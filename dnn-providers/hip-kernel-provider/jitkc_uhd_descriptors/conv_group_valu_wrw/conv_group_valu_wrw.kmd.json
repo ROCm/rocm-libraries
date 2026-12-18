@@ -1,0 +1,77 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "nchw",
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "default_value": 3,
+      "name": "fr",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "fs",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "sw",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "dw",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "pw",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "cb",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "kb",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "p",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "nw",
+      "type": "int"
+    },
+    {
+      "default_value": false,
+      "name": "ring",
+      "type": "bool"
+    },
+    {
+      "default_value": false,
+      "name": "dot2",
+      "type": "bool"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "10e6272c-074e-5d5f-a25e-cb59f69c086f",
+  "name": "jitkc:conv_group_valu_wrw knobs",
+  "version": "1.0"
+}

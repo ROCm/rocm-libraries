@@ -1,0 +1,52 @@
+{
+  "arch": [],
+  "dispatch": "deebedcf-819e-5976-a452-808c807dc266",
+  "engine": "deefdbcf-81a2-53b7-a456-ae8c8081f967",
+  "id": "abccdfcf-64e7-5a70-8815-b28d023856e0",
+  "kernelDescriptors": [
+    {
+      "id": "d8d9c616-bdea-5887-b562-75dbaade1ed7",
+      "kernel_source": {
+        "descriptor": "conv_naive_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32"
+      },
+      "name": "conv_naive_bwd.dtype=f32",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d8e0b216-bdf0-5539-b569-61dbaae41b89",
+      "kernel_source": {
+        "descriptor": "conv_naive_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16"
+      },
+      "name": "conv_naive_bwd.dtype=f16",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9d9fccc7-07d4-5113-8e20-886781e1ebc3",
+      "kernel_source": {
+        "descriptor": "conv_naive_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16"
+      },
+      "name": "conv_naive_bwd.dtype=bf16",
+      "priority": 0,
+      "version": "1.0"
+    }
+  ],
+  "matchers": [
+    "df0acbcf-81b8-503f-a471-9e8c8098a5ef"
+  ],
+  "name": "jitkc:conv_naive_bwd",
+  "version": "1.0"
+}

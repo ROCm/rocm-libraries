@@ -1,0 +1,7 @@
+{
+  "id": "31943bd7-94b9-5954-9b6c-4fb81adfdce4",
+  "match_symbol": "jitkc.conv_smallc_fwd.kernel_match",
+  "name": "jitkc:conv_smallc_fwd kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

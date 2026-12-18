@@ -1,0 +1,20 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_narrow_bwd.graph_match"
+  },
+  "id": "3e4faaf2-2b0b-51bb-af35-81e2e73ef74b",
+  "knobs": [
+    "tile"
+  ],
+  "metadata": "5096d0f2-35aa-5919-aa9a-c7e2536d6e49",
+  "name": "jitkc:conv_narrow_bwd",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "3e237cf2-2ae5-58a6-af09-93e2e719daf6"
+  },
+  "version": "1.0"
+}

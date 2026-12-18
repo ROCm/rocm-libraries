@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "jitkc.conv_winograd_fwd.dispatch",
+  "id": "fdc4b7c9-d448-5296-8b93-4c1cba93a986",
+  "name": "jitkc:conv_winograd_fwd dispatch",
+  "version": "1.0"
+}

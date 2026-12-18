@@ -1,0 +1,47 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "mma",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "stride",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "taps",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "flat",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "hdil",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "vec",
+      "type": "int"
+    },
+    {
+      "default_value": 640320201,
+      "name": "tile",
+      "type": "int"
+    }
+  ],
+  "id": "49568ec9-a89e-5272-9a37-859c68a64402",
+  "name": "jitkc:conv_igemm_nchw_bwd knobs",
+  "version": "1.0"
+}

@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "jitkc.conv_group_fwd_tf32.dispatch",
+  "id": "fd7028c9-3a95-5d9a-9a8f-1d7f4f6f676a",
+  "name": "jitkc:conv_group_fwd_tf32 dispatch",
+  "version": "1.0"
+}

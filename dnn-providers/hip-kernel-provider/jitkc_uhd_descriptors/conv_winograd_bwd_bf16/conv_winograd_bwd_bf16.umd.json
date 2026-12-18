@@ -1,0 +1,7 @@
+{
+  "id": "57eddeaf-96eb-5e65-8cf0-5a7832c45d95",
+  "match_symbol": "jitkc.conv_winograd_bwd_bf16.kernel_match",
+  "name": "jitkc:conv_winograd_bwd_bf16 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

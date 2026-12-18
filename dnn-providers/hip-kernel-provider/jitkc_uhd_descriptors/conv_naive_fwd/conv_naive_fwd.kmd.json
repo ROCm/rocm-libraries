@@ -1,0 +1,12 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    }
+  ],
+  "id": "ad212aca-9643-5b11-8870-507b0ca1d121",
+  "name": "jitkc:conv_naive_fwd knobs",
+  "version": "1.0"
+}

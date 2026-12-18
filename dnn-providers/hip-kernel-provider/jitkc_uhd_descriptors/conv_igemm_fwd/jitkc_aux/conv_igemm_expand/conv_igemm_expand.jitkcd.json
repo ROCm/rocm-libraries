@@ -1,0 +1,29 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_igemm_expand",
+  "std": "1",
+  "doc": "Group fusion's block-diagonal filter for conv_igemm's fuse configs: F groups as one of F C/G input channels, packed K T R S (F C/G), zero off the diagonal blocks; any filter strides, convolution mode reflected. Port of the hip kernel provider's ConvIgemmExpand (k1ExpandGroups).",
+  "params": [
+    {"name": "w", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true, "doc": "the graph's filter, element (k, c, t, r, s) at k w_sk + c w_sc + t w_sd + r w_sh + s w_sw"},
+    {"name": "wx", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true, "doc": "the expanded filter, packed K T R S (F C/G) (workspace)"},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]},
+    {"name": "G", "type": "i32", "facts": ["G >= 1"]},
+    {"name": "T", "type": "i32", "facts": ["T >= 1"]},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"]},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"]},
+    {"name": "fuse", "type": "i32", "facts": ["fuse >= 2"], "doc": "groups fused into one"},
+    {"name": "flip", "type": "i32", "doc": "1: convolution mode (taps reflected)"},
+    {"name": "w_sk", "type": "i64"},
+    {"name": "w_sc", "type": "i64"},
+    {"name": "w_sd", "type": "i64"},
+    {"name": "w_sh", "type": "i64"},
+    {"name": "w_sw", "type": "i64"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f16", "role": "semantic"}
+  ],
+  "let": {"total": "K * T * R * S * fuse * (C / G)"},
+  "applicability": ["C % G == 0 && K % G == 0 && G % fuse == 0"],
+  "launch": {"workgroup": ["256"], "grid": ["max(1, min(ceil_div(total, 256), 1048576))"]}
+}

@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "fd4718c9-3a72-5d56-9a66-0d7f4f4c4726",
+  "name": "jitkc:conv_group_fwd_tf32 score",
+  "native": {
+    "symbol": "jitkc.conv_group_fwd_tf32.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

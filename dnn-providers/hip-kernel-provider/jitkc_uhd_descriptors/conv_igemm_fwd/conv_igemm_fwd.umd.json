@@ -1,0 +1,7 @@
+{
+  "id": "fa4e1a26-fb64-5fdb-adb0-f1572d313ceb",
+  "match_symbol": "jitkc.conv_igemm_fwd.kernel_match",
+  "name": "jitkc:conv_igemm_fwd kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

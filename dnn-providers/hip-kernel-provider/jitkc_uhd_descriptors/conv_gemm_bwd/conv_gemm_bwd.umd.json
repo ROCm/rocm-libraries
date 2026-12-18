@@ -1,0 +1,7 @@
+{
+  "id": "f91ebf13-1663-555a-ad6c-f96cea3d0a0a",
+  "match_symbol": "jitkc.conv_gemm_bwd.kernel_match",
+  "name": "jitkc:conv_gemm_bwd kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

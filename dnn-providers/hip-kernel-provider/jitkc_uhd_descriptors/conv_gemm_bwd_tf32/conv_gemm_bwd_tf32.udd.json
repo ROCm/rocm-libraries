@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "jitkc.conv_gemm_bwd_tf32.dispatch",
+  "id": "bb7eb6c9-7976-5253-a97c-90a27ccf53e3",
+  "name": "jitkc:conv_gemm_bwd_tf32 dispatch",
+  "version": "1.0"
+}

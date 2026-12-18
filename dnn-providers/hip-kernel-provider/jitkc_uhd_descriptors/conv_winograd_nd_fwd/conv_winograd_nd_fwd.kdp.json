@@ -1,0 +1,73 @@
+{
+  "arch": [],
+  "dispatch": "9845c001-5cb8-55f5-a0e2-551aba3096a5",
+  "engine": "98429a01-5cb5-5f8c-a0de-6f1aba2cd9fc",
+  "id": "344ba201-b51f-5ba7-a605-371a74253297",
+  "kernelDescriptors": [
+    {
+      "id": "cd33fd2b-c307-53a7-a9f4-8726864e6317",
+      "kernel_source": {
+        "descriptor": "conv_winograd_nd_fwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "chunk": 256,
+        "dtype": "f32",
+        "gemm_bm": 64
+      },
+      "name": "conv_winograd_nd_fwd.dtype=f32_stage=main_gemm_bm=64_chunk=256",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "32137206-56af-523e-9117-ad3d1d1c20ee",
+      "kernel_source": {
+        "descriptor": "conv_winograd_nd_fwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "chunk": 256,
+        "dtype": "f32",
+        "gemm_bm": 128
+      },
+      "name": "conv_winograd_nd_fwd.dtype=f32_stage=main_gemm_bm=128_chunk=256",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "bb0bd14d-01ff-58c5-9ea8-d666d4a84ef5",
+      "kernel_source": {
+        "descriptor": "conv_winograd_nd_fwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "chunk": 4096,
+        "dtype": "f32",
+        "gemm_bm": 64
+      },
+      "name": "conv_winograd_nd_fwd.dtype=f32_stage=main_gemm_bm=64_chunk=4096",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "170329d7-2407-5516-a315-17e7da99db06",
+      "kernel_source": {
+        "descriptor": "conv_winograd_nd_fwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "chunk": 4096,
+        "dtype": "f32",
+        "gemm_bm": 128
+      },
+      "name": "conv_winograd_nd_fwd.dtype=f32_stage=main_gemm_bm=128_chunk=4096",
+      "priority": 0,
+      "version": "1.0"
+    }
+  ],
+  "matchers": [
+    "985dca01-5ccd-58d4-a0fa-5f1aba453984"
+  ],
+  "name": "jitkc:conv_winograd_nd_fwd",
+  "version": "1.0"
+}

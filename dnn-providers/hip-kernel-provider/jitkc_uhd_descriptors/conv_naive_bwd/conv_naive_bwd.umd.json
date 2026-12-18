@@ -1,0 +1,7 @@
+{
+  "id": "df0acbcf-81b8-503f-a471-9e8c8098a5ef",
+  "match_symbol": "jitkc.conv_naive_bwd.kernel_match",
+  "name": "jitkc:conv_naive_bwd kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

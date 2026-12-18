@@ -1,0 +1,34 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_narrow_wrw_reduce",
+  "std": "1",
+  "kernel": "conv_narrow_wrw_reduce.jitkc",
+  "doc": "The second launch of conv_narrow_wrw (ConvNarrowWrwReduce): each dw element is the sum, in split order, of its fp32 partials part[split][wide channel][ncp], rounded once to the element type and written in dw's layout and the graph's taps (convolution mode reflected). One thread an element of dw. An auxiliary descriptor: the engine's plan names it with a derived knob vector; it ships no catalog of its own.",
+  "params": [
+    {"name": "part", "type": "ptr<f32,global>", "readonly": true, "noalias": true, "doc": "the partial sums (workspace)"},
+    {"name": "w", "type": "ptr<${dtype},global>", "writeonly": true, "noalias": true, "doc": "dw [K, C, T, R, S], any element strides with distinct addresses"},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]},
+    {"name": "T", "type": "i32", "facts": ["T >= 1"]},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"]},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"]},
+    {"name": "w_sk", "type": "i32", "facts": ["w_sk >= 0"], "doc": "element strides of dw (k, c, t, r, s)"},
+    {"name": "w_sc", "type": "i32", "facts": ["w_sc >= 0"]},
+    {"name": "w_sd", "type": "i32", "facts": ["w_sd >= 0"]},
+    {"name": "w_sh", "type": "i32", "facts": ["w_sh >= 0"]},
+    {"name": "w_sw", "type": "i32", "facts": ["w_sw >= 0"]},
+    {"name": "flip", "type": "i32", "facts": ["flip == 0 || flip == 1"], "doc": "1: convolution (reflected filter)"},
+    {"name": "wide_is_c", "type": "i32", "facts": ["wide_is_c == 0 || wide_is_c == 1"], "doc": "1: an output layer (the wide channels are C)"},
+    {"name": "kmax", "type": "i32", "facts": ["kmax >= 1"], "doc": "narrow channels the main config serves at most (its ko knob)"},
+    {"name": "ncp", "type": "i32", "facts": ["ncp >= kmax * T * R * S"], "doc": "partial columns a wide channel"},
+    {"name": "splits", "type": "i32", "facts": ["splits >= 1"]},
+    {"name": "dw_elems", "type": "i32", "facts": ["dw_elems == K * C * T * R * S"], "doc": "elements of dw"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f32", "role": "semantic", "doc": "element type of dw"}
+  ],
+  "launch": {
+    "workgroup": ["256"],
+    "grid": ["ceil_div(dw_elems, 256)"]
+  }
+}

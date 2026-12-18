@@ -1,0 +1,563 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_group_fwd_tf32",
+  "std": "1",
+  "kernel": "conv_group.jitkc",
+  "doc": "Grouped convolution forward on block-diagonal 16x16 matrix-core tiles (std.mma: MFMA 16x16x16 f16/bf16, 16x16x4 f32; WMMA 16x16x16 gfx11/gfx12) or an fp32 FMA form, groups of 2-16 channels per 16-channel block and wide groups of 17-64; channels-last activations (staged by the engine) or channels-first in place (cf); the filter pre-expanded by conv_group_expand. Three bf16 parts of input and filter (TF32), f32 output. Port of the hip kernel provider's CONV_GROUP_FWD_TF32 (ConvGroupCore.h).",
+  "module_paths": [
+    "."
+  ],
+  "params": [
+    {
+      "name": "src",
+      "type": "ptr<bf16,global>",
+      "readonly": true,
+      "noalias": true,
+      "doc": "the gather's input: x (forward) or dy (backward data), channels-last N ID IH IW C (staged) or channels-first N C ID IH IW (cf); TF32: three bf16 parts XPS elements apart"
+    },
+    {
+      "name": "wexp",
+      "type": "ptr<bf16,global>",
+      "readonly": true,
+      "noalias": true,
+      "doc": "the expanded filter (conv_group_expand): small groups [C/16][taps][16][16] block-diagonal, wide [G][nbi][taps][nbi][16][16]; backward data stride 2 phase-fused: four phases WPS elements apart; TF32: three bf16 parts WPT elements apart"
+    },
+    {
+      "name": "dst",
+      "type": "ptr<f32,global>",
+      "writeonly": true,
+      "noalias": true,
+      "doc": "the gather's output: y (forward) or dx (backward data), channels-last N YD YH YW C or channels-first (cf)"
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ],
+      "doc": "channels of src and dst (C == K)"
+    },
+    {
+      "name": "G",
+      "type": "i32",
+      "facts": [
+        "G >= 2",
+        "C % G == 0"
+      ],
+      "doc": "groups"
+    },
+    {
+      "name": "ID",
+      "type": "i32",
+      "facts": [
+        "ID >= 1"
+      ],
+      "doc": "gather input depth"
+    },
+    {
+      "name": "IH",
+      "type": "i32",
+      "facts": [
+        "IH >= 1"
+      ],
+      "doc": "gather input height"
+    },
+    {
+      "name": "IW",
+      "type": "i32",
+      "facts": [
+        "IW >= 1"
+      ],
+      "doc": "gather input width"
+    },
+    {
+      "name": "OD",
+      "type": "i32",
+      "facts": [
+        "OD >= 1"
+      ],
+      "doc": "gather output depth (this launch: forward Z, a stride phase's dx planes)"
+    },
+    {
+      "name": "OH",
+      "type": "i32",
+      "facts": [
+        "OH >= 1"
+      ],
+      "doc": "gather output height"
+    },
+    {
+      "name": "OW",
+      "type": "i32",
+      "facts": [
+        "OW >= 1"
+      ],
+      "doc": "gather output width"
+    },
+    {
+      "name": "SD",
+      "type": "i32",
+      "facts": [
+        "SD >= 1"
+      ],
+      "doc": "gather depth stride (rows and columns: the baked stride)"
+    },
+    {
+      "name": "PD",
+      "type": "i32",
+      "doc": "gather leading padding (backward data phases: may be negative)"
+    },
+    {
+      "name": "PH",
+      "type": "i32",
+      "doc": "gather leading padding (backward data phases: may be negative)"
+    },
+    {
+      "name": "PW",
+      "type": "i32",
+      "doc": "gather leading padding (backward data phases: may be negative)"
+    },
+    {
+      "name": "YD",
+      "type": "i32",
+      "facts": [
+        "YD >= 1"
+      ],
+      "doc": "dst extents"
+    },
+    {
+      "name": "YH",
+      "type": "i32",
+      "facts": [
+        "YH >= 1"
+      ],
+      "doc": "dst extents"
+    },
+    {
+      "name": "YW",
+      "type": "i32",
+      "facts": [
+        "YW >= 1"
+      ],
+      "doc": "dst extents"
+    },
+    {
+      "name": "YSD",
+      "type": "i32",
+      "facts": [
+        "YSD >= 1"
+      ],
+      "doc": "dst step per gather position (backward data: the stride)"
+    },
+    {
+      "name": "YSH",
+      "type": "i32",
+      "facts": [
+        "YSH >= 1"
+      ],
+      "doc": "dst step per gather position (backward data: the stride)"
+    },
+    {
+      "name": "YSW",
+      "type": "i32",
+      "facts": [
+        "YSW >= 1"
+      ],
+      "doc": "dst step per gather position (backward data: the stride)"
+    },
+    {
+      "name": "YOD",
+      "type": "i32",
+      "facts": [
+        "YOD >= 0"
+      ],
+      "doc": "dst offset (backward data: the phase)"
+    },
+    {
+      "name": "YOH",
+      "type": "i32",
+      "facts": [
+        "YOH >= 0"
+      ],
+      "doc": "dst offset (backward data: the phase)"
+    },
+    {
+      "name": "YOW",
+      "type": "i32",
+      "facts": [
+        "YOW >= 0"
+      ],
+      "doc": "dst offset (backward data: the phase)"
+    },
+    {
+      "name": "XPS",
+      "type": "i32",
+      "facts": [
+        "XPS >= 0"
+      ],
+      "doc": "elements between src's three parts"
+    },
+    {
+      "name": "WPT",
+      "type": "i32",
+      "facts": [
+        "WPT >= 0"
+      ],
+      "doc": "elements between wexp's three parts"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dir",
+      "type": "enum",
+      "values": [
+        "fwd"
+      ],
+      "default": "fwd",
+      "role": "semantic",
+      "doc": "forward or backward data (one descriptor each; one kernel file)"
+    },
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "the graph's element type (fp32; the kernel multiplies bf16 parts)"
+    },
+    {
+      "name": "math",
+      "type": "int",
+      "values": [
+        1
+      ],
+      "default": 1,
+      "role": "semantic",
+      "doc": "three bf16 parts of input and filter, f32 accumulation and output (TF32 engines)"
+    },
+    {
+      "name": "form",
+      "type": "enum",
+      "values": [
+        "wide"
+      ],
+      "default": "wide",
+      "role": "semantic",
+      "doc": "halo: LDS halo, small groups; rows: row streaming; wide: groups of 17-64 channels; fma: no matrix core"
+    },
+    {
+      "name": "t",
+      "type": "int",
+      "values": [
+        1,
+        3
+      ],
+      "default": 1,
+      "role": "bucket",
+      "doc": "filter depth (1: 2-D and 1x3x3)"
+    },
+    {
+      "name": "r",
+      "type": "int",
+      "values": [
+        3
+      ],
+      "default": 3,
+      "role": "bucket",
+      "doc": "filter rows"
+    },
+    {
+      "name": "s",
+      "type": "int",
+      "values": [
+        3
+      ],
+      "default": 3,
+      "role": "bucket",
+      "doc": "filter columns"
+    },
+    {
+      "name": "stride",
+      "type": "int",
+      "values": [
+        1,
+        2
+      ],
+      "default": 1,
+      "role": "bucket",
+      "doc": "row and column stride"
+    },
+    {
+      "name": "th",
+      "type": "int",
+      "values": [
+        2,
+        4,
+        8,
+        32,
+        64
+      ],
+      "default": 4,
+      "doc": "output rows a workgroup (rows: a band)"
+    },
+    {
+      "name": "wp",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4
+      ],
+      "default": 1,
+      "doc": "16-column fragments a row (0: fma)"
+    },
+    {
+      "name": "cb",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4,
+        8,
+        16
+      ],
+      "default": 0,
+      "doc": "16-channel blocks a workgroup (rows: waves; 0: wide)"
+    },
+    {
+      "name": "cf",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "role": "semantic",
+      "doc": "1: packed channels-first src and dst read and written in place"
+    },
+    {
+      "name": "nbi",
+      "type": "int",
+      "values": [
+        0,
+        2,
+        3,
+        4
+      ],
+      "default": 2,
+      "doc": "wide groups: the 16-channel blocks a group spans (ceil(cg / 16)), the workgroup's channel tile"
+    },
+    {
+      "name": "nbo",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "default": 2,
+      "doc": "wide: output blocks a workgroup"
+    },
+    {
+      "name": "rs",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2
+      ],
+      "default": 0,
+      "doc": "rows: input rows in flight (0: other forms)"
+    },
+    {
+      "name": "cg",
+      "type": "int",
+      "values": [
+        0,
+        2,
+        4,
+        8,
+        16
+      ],
+      "default": 0,
+      "role": "bucket",
+      "doc": "fma: channels a group (baked; 0: other forms)"
+    },
+    {
+      "name": "oc",
+      "type": "int",
+      "values": [
+        0,
+        4,
+        8,
+        16
+      ],
+      "default": 0,
+      "doc": "fma: output channels a thread"
+    },
+    {
+      "name": "px",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4
+      ],
+      "default": 0,
+      "doc": "fma: output columns a thread"
+    }
+  ],
+  "let": {
+    "kt": "t",
+    "kr": "r",
+    "ks": "s",
+    "kst": "stride",
+    "eb": "2",
+    "oeb": "dtype == \"f32\" ? 4 : 2",
+    "vecn": "16 / eb",
+    "tw": "form == \"fma\" ? 256 * oc / (16 * cb) / th * px : 16 * wp",
+    "chb": "form == \"wide\" ? 16 * nbi : 16 * cb",
+    "pff": "0",
+    "hr": "pff == 1 ? th + kr : (th - 1) * kst + kr",
+    "hc": "pff == 1 ? tw + ks : (tw - 1) * kst + ks",
+    "ldshalo": "hr * hc * (chb + vecn) * eb",
+    "obk": "form == \"wide\" ? nbo : cb",
+    "ldstile": "pff == 1 ? (cf == 1 ? 2 * th * 16 * obk * (2 * tw + 1) * oeb : 4 * th * tw * (16 * obk + vecn) * oeb) : 0",
+    "ldsrows": "(2 * ((tw - 1) * kst + ks) * (16 * cb + vecn) + vecn) * eb",
+    "lds": "form == \"rows\" ? ldsrows : ldshalo + ldstile + (form == \"halo\" ? 16 : 0)",
+    "threads": "form == \"fma\" ? 256 : form == \"rows\" ? cb * target.wave_size : 4 * target.wave_size",
+    "rowsacc": "kr * wp * 256 / target.wave_size",
+    "rowsfilt": "kt * kr * ks * max(nbi, 1) * 256 * eb / (4 * target.wave_size)",
+    "rowsrow": "(rs * ((16 * wp - 1) * kst + ks) * 16 * eb + 4 * target.wave_size - 1) / (4 * target.wave_size)",
+    "rowsregs": "rowsacc + rowsfilt * (target.wmma_layout == \"gfx11\" ? 2 : 1) + rowsrow",
+    "acc": "form == \"fma\" ? oc * px : form == \"wide\" ? th / 4 * wp * nbo * 256 / target.wave_size : form == \"rows\" ? (kr * wp + kt * kr * ks * 256 / target.wave_size / 2) : th * cb / 4 * wp * 256 / target.wave_size",
+    "ctiles": "form == \"wide\" ? G * (nbi / max(nbo, 1)) : C / max(16 * cb, 1)",
+    "blocks": "N * OD * ((OH + th - 1) / th) * ((OW + tw - 1) / tw) * ctiles",
+    "taps": "kt * kr * ks",
+    "wexpelems": "form == \"wide\" ? G * nbi * nbi * taps * 256 : C / 16 * taps * 256"
+  },
+  "constraints": [
+    "lds <= 65536 && lds <= target.lds_bytes",
+    "form != \"halo\" || (wp >= 1 && cb >= 1 && nbi == 0 && nbo == 0 && rs == 0 && cg == 0 && oc == 0 && px == 0 && th * cb % 4 == 0)",
+    "form != \"wide\" || (wp >= 1 && cb == 0 && nbi >= 2 && nbo >= 1 && nbi % nbo == 0 && th % 4 == 0 && rs == 0 && cg == 0 && oc == 0 && px == 0)",
+    "form != \"rows\" || (rs >= 1 && cf == 0 && pff == 0 && (wp == 1 || wp == 2 || wp == 4) && cb >= 1 && cb * target.wave_size <= 1024 && nbo == 0 && cg == 0 && oc == 0 && px == 0 && (nbi == 0 || cb % nbi == 0) && nbi != 3 && kst <= 2)",
+    "form != \"fma\" || (wp == 0 && pff == 0 && nbi == 0 && nbo == 0 && rs == 0 && cg >= 2 && oc >= 4 && px >= 1 && cb >= 1 && (cg % oc == 0 || oc % cg == 0) && (256 * oc / (16 * cb)) % 64 == 0 && (256 * oc / (16 * cb)) % th == 0)",
+    "cf == 0 || pff == 1 || form == \"rows\" || th * 16 * obk * (tw + 1) * oeb <= ldshalo",
+    "acc <= 128",
+    "form != \"fma\" || dtype == \"f32\"",
+    "form != \"wide\" || target.wmma_layout != \"gfx11\" || acc <= 64",
+    "form != \"rows\" || (target.wave_size == 32 ? rowsregs <= 216 : 64 * (rowsacc + rowsfilt / 2 + rowsrow) <= 31 * 512 / max(1, cb * target.wave_size / 256))",
+    "form == \"fma\" || (target.has_mfma && target.name != \"gfx908\") || ((target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\") && (eb == 2))"
+  ],
+  "applicability": [
+    "C % G == 0",
+    "form == \"wide\" || (form == \"rows\" && nbi > 0 && C % (16 * cb) == 0) || (C / G >= 2 && C / G <= 16 && 16 % (C / G) == 0 && C % (16 * cb) == 0)",
+    "form != \"wide\" || (C / G > 16 * (nbi - 1) && C / G <= 16 * nbi && (C / G) % 8 == 0)",
+    "form != \"rows\" || nbi == 0 || C / G == 16 * nbi",
+    "form != \"fma\" || C / G == cg",
+    "blocks <= 2147483647",
+    "blocks * threads <= 4294967295",
+    "wexpelems < 2147483647",
+    "form != \"rows\" || (IW * C * eb < 2147483647 && YW * C * oeb < 2147483647)"
+  ],
+  "launch": {
+    "workgroup": [
+      "threads"
+    ],
+    "grid": [
+      "blocks"
+    ]
+  },
+  "fusion": {
+    "epilogues": [
+      {
+        "name": "y",
+        "param": "dst",
+        "coords": [
+          "n",
+          "k",
+          "z",
+          "p",
+          "q"
+        ],
+        "compute": "f32"
+      }
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_group_fwd_tf32",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [
+      "tensor_core"
+    ],
+    "metadata_knobs": [
+      "dir",
+      "dtype",
+      "math",
+      "form",
+      "t",
+      "r",
+      "s",
+      "stride",
+      "th",
+      "wp",
+      "cb",
+      "cf",
+      "nbi",
+      "nbo",
+      "rs",
+      "cg",
+      "oc",
+      "px"
+    ],
+    "auxiliaries": [
+      "conv_group_expand.jitkcd.json",
+      "../../../common/kernels/conv_transpose/conv_transpose.jitkcd.json",
+      "../../../common/kernels/conv_copy_strided/conv_copy_strided.jitkcd.json",
+      "../../../common/kernels/conv_tf32_split/conv_tf32_split.jitkcd.json"
+    ],
+    "doc": "Catalog: the hip kernel provider's shipped conv_group tiles (gen_group.py), reproduced (policy B with the original's seen tile lists: a sweep-winner domain, pending a user decision); the atom is the target's. Engine plan: staging, filter expansion per phase, three-bf16 split, the gather per phase, staging back.",
+    "symbols": {
+      "graph_match": "jitkc.conv_group_fwd_tf32.graph_match",
+      "kernel_match": "jitkc.conv_group_fwd_tf32.kernel_match",
+      "score": "jitkc.conv_group_fwd_tf32.score",
+      "dispatch": "jitkc.conv_group_fwd_tf32.dispatch"
+    },
+    "catalog": [
+      {"form": "wide", "th": 8, "wp": 1, "cb": 0, "cf": 0, "nbi": 2, "nbo": 2, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 1, "cb": 0, "cf": 0, "nbi": 2, "nbo": 2, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 2, "cb": 0, "cf": 0, "nbi": 2, "nbo": 2, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 8, "wp": 1, "cb": 0, "cf": 0, "nbi": 3, "nbo": 3, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 1, "cb": 0, "cf": 0, "nbi": 3, "nbo": 3, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 2, "cb": 0, "cf": 0, "nbi": 3, "nbo": 3, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 2, "cb": 0, "cf": 0, "nbi": 4, "nbo": 4, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 8, "wp": 2, "cb": 0, "cf": 0, "nbi": 4, "nbo": 4, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 8, "wp": 1, "cb": 0, "cf": 0, "nbi": 4, "nbo": 4, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 1, "cb": 0, "cf": 0, "nbi": 4, "nbo": 4, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 8, "wp": 1, "cb": 0, "cf": 1, "nbi": 2, "nbo": 2, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 1, "cb": 0, "cf": 1, "nbi": 2, "nbo": 2, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 2, "cb": 0, "cf": 1, "nbi": 2, "nbo": 2, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 8, "wp": 1, "cb": 0, "cf": 1, "nbi": 3, "nbo": 3, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 1, "cb": 0, "cf": 1, "nbi": 3, "nbo": 3, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 2, "cb": 0, "cf": 1, "nbi": 3, "nbo": 3, "rs": 0, "cg": 0, "oc": 0, "px": 0},
+      {"form": "wide", "th": 4, "wp": 1, "cb": 0, "cf": 1, "nbi": 4, "nbo": 4, "rs": 0, "cg": 0, "oc": 0, "px": 0}
+    ]
+  }
+}

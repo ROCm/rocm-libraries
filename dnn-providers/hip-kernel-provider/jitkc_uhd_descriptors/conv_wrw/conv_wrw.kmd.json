@@ -1,0 +1,97 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": 8,
+      "name": "loop",
+      "type": "int"
+    },
+    {
+      "default_value": "mfma32",
+      "name": "atom",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "layout",
+      "type": "int"
+    },
+    {
+      "default_value": 64064220016,
+      "name": "tile",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "taps",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "s",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "sw",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "dw",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "align",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "wq",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "win",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "flat",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "pb",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "vec",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "xcd",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "ns",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "5a676bc3-1ad7-5b54-bda4-56f51beadbe4",
+  "name": "jitkc:conv_wrw knobs",
+  "version": "1.0"
+}

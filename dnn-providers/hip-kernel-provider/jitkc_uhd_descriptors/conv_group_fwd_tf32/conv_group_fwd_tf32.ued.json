@@ -1,0 +1,29 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_group_fwd_tf32.graph_match"
+  },
+  "id": "fd7306c9-3a97-59ab-9a92-3b7f4f71d03b",
+  "knobs": [
+    "th",
+    "wp",
+    "cb",
+    "nbi",
+    "nbo",
+    "rs",
+    "oc",
+    "px"
+  ],
+  "metadata": "f8d84cc8-a6c5-50a9-acd9-617f5a10d799",
+  "name": "jitkc:conv_group_fwd_tf32",
+  "numerical_notes": [
+    "tensor_core"
+  ],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "fd4718c9-3a72-5d56-9a66-0d7f4f4c4726"
+  },
+  "version": "1.0"
+}

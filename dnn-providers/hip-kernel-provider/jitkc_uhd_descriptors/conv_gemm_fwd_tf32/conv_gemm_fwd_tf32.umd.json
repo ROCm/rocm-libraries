@@ -1,0 +1,7 @@
+{
+  "id": "18c29652-b314-5416-b625-3450501a4726",
+  "match_symbol": "jitkc.conv_gemm_fwd_tf32.kernel_match",
+  "name": "jitkc:conv_gemm_fwd_tf32 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

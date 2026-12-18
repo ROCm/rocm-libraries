@@ -1,0 +1,147 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_transpose",
+  "std": "1",
+  "kernel": "conv_transpose.jitkc",
+  "doc": "Batched 2-D transpose through a TT x TT LDS tile: dst[b * dst_sb + c * dst_sr + r] = src[b * src_sb + r * src_sr + c]. The conv engines' ...C <-> C... permutes (NCHW <-> NHWC, NCDHW <-> NDHWC, KCRS <-> KRSC, per-group filter transposes). 16-byte vector reads and writes where the rows are whole vectors and the pointers aligned. Port of the hip kernel provider's k1Transpose (ConvIgemmTranspose, ConvDirectTranspose, ConvGroupTranspose).",
+  "params": [
+    {
+      "name": "src",
+      "type": "ptr<${dtype},global>",
+      "readonly": true,
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "batches",
+          "rows",
+          "cols"
+        ],
+        "strides": [
+          "src_sb",
+          "src_sr",
+          "1"
+        ]
+      },
+      "doc": "x[b, r, c] at b * src_sb + r * src_sr + c"
+    },
+    {
+      "name": "dst",
+      "type": "ptr<${dtype},global>",
+      "writeonly": true,
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "batches",
+          "cols",
+          "rows"
+        ],
+        "strides": [
+          "dst_sb",
+          "dst_sr",
+          "1"
+        ]
+      },
+      "doc": "y[b, c, r] = x[b, r, c] at b * dst_sb + c * dst_sr + r; distinct addresses"
+    },
+    {
+      "name": "batches",
+      "type": "i32",
+      "facts": [
+        "batches >= 0"
+      ]
+    },
+    {
+      "name": "rows",
+      "type": "i64",
+      "facts": [
+        "rows >= 0"
+      ],
+      "doc": "source rows (destination columns); i64: a product of spatial extents (H W, D H W) can pass 2^31"
+    },
+    {
+      "name": "cols",
+      "type": "i64",
+      "facts": [
+        "cols >= 0"
+      ],
+      "doc": "source columns (destination rows); i64 like rows"
+    },
+    {
+      "name": "src_sb",
+      "type": "i64",
+      "facts": [
+        "src_sb >= 0"
+      ],
+      "doc": "source batch stride (elements); packed: rows * cols"
+    },
+    {
+      "name": "src_sr",
+      "type": "i64",
+      "facts": [
+        "src_sr >= cols"
+      ],
+      "doc": "source row stride; packed: cols"
+    },
+    {
+      "name": "dst_sb",
+      "type": "i64",
+      "facts": [
+        "dst_sb >= 0"
+      ],
+      "doc": "destination batch stride; packed: rows * cols"
+    },
+    {
+      "name": "dst_sr",
+      "type": "i64",
+      "facts": [
+        "dst_sr >= rows"
+      ],
+      "doc": "destination row stride; packed: rows"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of src and dst"
+    },
+    {
+      "name": "tile",
+      "values": [
+        32,
+        64
+      ],
+      "default": 64,
+      "role": "tuning",
+      "doc": "LDS tile edge TT (elements); 256 lanes move TT * TT / 256 elements each"
+    }
+  ],
+  "let": {
+    "tiles": "batches * ceil_div(rows, tile) * ceil_div(cols, tile)"
+  },
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "max(1, min(tiles, 1048576))"
+    ]
+  },
+  "op": {
+    "name": "transpose",
+    "bind": {
+      "src": "\"x\"",
+      "dst": "\"y\"",
+      "batches": "B",
+      "rows": "R",
+      "cols": "C"
+    }
+  }
+}

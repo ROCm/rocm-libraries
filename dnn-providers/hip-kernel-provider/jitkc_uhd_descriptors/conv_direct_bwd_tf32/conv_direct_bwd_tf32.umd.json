@@ -1,0 +1,7 @@
+{
+  "id": "65740fac-b0c1-5427-b06f-ef135e58f6f7",
+  "match_symbol": "jitkc.conv_direct_bwd_tf32.kernel_match",
+  "name": "jitkc:conv_direct_bwd_tf32 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

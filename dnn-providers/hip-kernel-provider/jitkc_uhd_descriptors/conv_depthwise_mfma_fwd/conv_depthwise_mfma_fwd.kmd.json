@@ -1,0 +1,57 @@
+{
+  "fields": [
+    {
+      "default_value": "f16",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "NHWC",
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "default_value": 16,
+      "name": "atom",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "k",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "stride",
+      "type": "int"
+    },
+    {
+      "default_value": 8,
+      "name": "waves",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "depth",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "fold",
+      "type": "int"
+    },
+    {
+      "default_value": 32,
+      "name": "rows",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "fastnf",
+      "type": "int"
+    }
+  ],
+  "id": "5ce8b6c7-5ee0-52c1-ae61-4f8c345e4db1",
+  "name": "jitkc:conv_depthwise_mfma_fwd knobs",
+  "version": "1.0"
+}

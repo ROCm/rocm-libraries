@@ -1,0 +1,30 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_gemm_fwd_xf32.graph_match"
+  },
+  "id": "ba845f35-2b57-59aa-a8ba-4faf0acc997a",
+  "knobs": [
+    "split",
+    "atom",
+    "bm",
+    "bn",
+    "bk",
+    "wm",
+    "wn",
+    "stages",
+    "xb"
+  ],
+  "metadata": "357c9935-717a-5504-8cd0-69aeb27df7b4",
+  "name": "jitkc:conv_gemm_fwd_xf32",
+  "numerical_notes": [
+    "tensor_core"
+  ],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "ba5f7d35-2b38-5067-a895-2daf0aad4377"
+  },
+  "version": "1.0"
+}

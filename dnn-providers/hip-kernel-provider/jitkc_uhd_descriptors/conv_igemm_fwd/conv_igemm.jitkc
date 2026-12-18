@@ -1,0 +1,1539 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Implicit-GEMM convolution, forward and backward data, channels-last (NDHWC activations, K T R S C/g
+# filter), on MFMA (CDNA), WMMA (gfx11, gfx12) or FMA micro-tiles (every target). A port of the hip
+# kernel provider's K1 kernels (ConvIgemmCore.h: K1Tiles, K1Halo, k1ConvMma, k1ConvFma), unsplit.
+#
+# GEMM view, per group g (and, backward data, per stride phase): out[m][n] = sum_k A[m][k] B[n][k].
+#   Forward: m = (image, output position z p q), n = output channel of the group, k = (tap t r s,
+#   input channel of the group), tap outer. A is gathered from x with per-row bounds; B is the filter
+#   row of output channel n, K T R S C/g as given.
+#   Backward data (knob dir "bwd"): per stride phase (grid z = groups x phases), m = the dx positions of
+#   the phase, n = input channel of the group, k = (tap that reaches the phase, output channel). Within a
+#   phase the dy gather is the forward gather at stride 1 with an offset and a negative tap step, so one
+#   gather serves both, and every dx element is written once (zero where no tap reaches it). B reads the
+#   K T R S C/g filter in place (knob wdirect 1, the original's direct form: a thread loads KV output
+#   channels x VEC input channels and stores them transposed into the row-major [n][k] tile), or
+#   (wdirect 0) the [g][tap][c][k] copy the engine stages, row-major like the forward filter.
+# 2-D problems pass D = Z = T = 1; 1-D also H = P = R = 1. Shapes and filter geometry are runtime.
+#
+# Block: waves_m x waves_n waves of a bm x bn tile (FMA: 256 threads, 16 x 16 of 4-runs), k-step bk.
+# Staging: a thread moves `vec` reduction channels of one row per pass; out-of-image taps, channel
+# tails and rows past the end read hardware zero through buffer resources (an offset past the
+# records), so padding needs no branch. The next k-step's loads are issued into registers before the
+# current step's multiplies (one LDS stage, two barriers a k-step), or (dma, gfx950) go straight into a
+# ring of swizzled LDS stages (one barrier a k-step).
+# Variants: swz (XOR-swizzled 16-byte LDS rows), halo (stride-1 "same" layers: a block's rows and
+# their taps' shifts staged once per channel chunk), pack 1 (whole taps per k-step), pack 2 (flat
+# reduction: taps x channels end to end), xcd (XCD-contiguous block order, gfx942 / gfx950), cfx (the
+# gathered tensor read in place from packed channels-first activations by the halo loop, any gather
+# stride: halo h stages h x bm pixels a block plus the taps' reach).
+# flex 1: the flex tiles (atom mfma16 on gfx942, mfma16x32 on gfx950), built by the tree modules k1flex.reg /
+# k1flex.dma instead.
+# Split-K (knob split): grid z holds the splits, each block a contiguous range of the k-steps; it
+# stores fp32 partials through the output pointer (bound to the engine's workspace, slab s at s x
+# the output's elements, indexed like the channels-last output) for the fixed-order reduce.
+# Epilogue: each wave stages 16 or 32 rows of its accumulators in LDS and stores 16-byte output
+# vectors where a row holds whole ones; the fused hook (forward) runs on each f32 accumulator.
+# Backward data sums only in-range dy (PyTorch): the GEMM multiplies a tap past the dy edge as zero,
+# which an infinite filter value turns NaN, so a NaN output is recomputed over in-range taps only.
+# Addressing: 32-bit buffer offsets from a per-block 64-bit base (the block's first image); the
+# applicability declines a block whose images, or a filter, span 2^31 bytes.
+# No `kernel:` line: two descriptors (conv_igemm_fwd, conv_igemm_bwd; knob `dir`) share this file.
+language: jkl
+code:
+  local buffer = jitkc.import("std.buffer")
+  local sched  = jitkc.import("std.sched")
+  local shuffle = jitkc.import("std.shuffle")
+  local DT   = knob.dtype                        -- (T is the filter depth param)
+  local FWD  = knob.dir == "fwd"
+  local EB   = DT == "f32" and 4 or 2            -- element bytes
+  local BM, BN, BK, VEC = knob.bm, knob.bn, knob.bk, knob.vec
+  local FMA  = knob.atom == "fma"
+  local HALO = (knob.halo or 0) >= 1
+  -- The patch tile (patch 2; k1PatchMma) swizzles its 16-byte rows (vec 8; the in-place backward-data
+  -- filter keeps padded rows) and runs the flat reduction (forward: pack 2 semantics).
+  local SWZ  = knob.swz == 1 or (knob.patch == 2 and VEC * EB == 16 and not (knob.dir ~= "fwd" and knob.wdirect == 1))
+  local DMA  = knob.dma
+  local PACK = (knob.patch == 2 and FWD) and 2 or knob.pack   -- backward data's view: one tap, flat already
+  local XCD  = knob.xcd == 1
+  local SPLIT = knob.split == 1                  -- split-K: fp32 partials of a range of the k-steps
+  -- TF32-class math on f32 data (the _tf32 descriptors' knob `math`; nil elsewhere): bf16x3 splits each
+  -- operand at the LDS store into bf16 hi / lo planes for the bf16 atoms; xf32 (gfx942) rounds each
+  -- fragment to TF32 once loaded.
+  local X3   = knob.math == "bf16x3"
+  local XF   = knob.math == "xf32"
+  -- K1b's state (one table: the main chunk is at Lua's 200-local limit): the bf16x3 tile geometry and
+  -- helpers, and the patch view (knob patch, nil elsewhere: 1 the patch convolution's view).
+  local KB   = {patch = knob.patch or 0, fuse = knob.fuse or 0, cf = knob.cf == 1, cfx = knob.cfx == 1}
+  KB.view = KB.patch == 1 or KB.patch == 2      -- the patch view (patch 2: with the patch tile's loop)
+  -- Backward data reads the K T R S C/g filter in place (wdirect 1) or the staged [g][tap][c][k] copy
+  -- (wdirect 0: rows of output channels, the forward form's B with the roles swapped).
+  local DIRECT = not FWD and knob.wdirect == 1
+  local OOB  = buffer.OOB
+  local function vt(n) return n == 1 and DT or ("vec<" .. DT .. "," .. n .. ">") end
+  local RAWT = {[16] = "vec<i32,4>", [8] = "vec<i32,2>", [4] = "i32", [2] = "i16"}
+  local VT   = vt(VEC)
+
+  -- ---- atom, block shape --------------------------------------------------------------------
+  local MMA, WAVE, DIM, KA, THREADS
+  local WMn, WNn = knob.wm, knob.wn
+  if FMA then
+    THREADS = 256
+  else
+    local AB = X3 and "bf16" or DT                 -- the atom's operand type
+    if knob.atom == "wmma" or knob.atom == "wmma125" then
+      -- wmma: gfx11 / gfx12 16x16x16; wmma125: gfx1250 16x16x32 (fp32: exact 16x16x4). std.wmma picks the
+      -- family from the target; the constraints keep each value on its own targets.
+      MMA = jitkc.import("std.wmma").atom(AB)
+    elseif XF then
+      MMA = jitkc.import("std.mfma").atom{ab = "xf32", shape = knob.atom == "mfma16" and "16x16x8" or "32x32x4"}
+    else
+      local F32 = AB == "f32"
+      local SHAPE = {mfma16 = F32 and "16x16x4" or "16x16x16", mfma32 = F32 and "32x32x2" or "32x32x8",
+                     mfma16x32 = "16x16x32", mfma32x16 = "32x32x16"}
+      MMA = jitkc.import("std.mfma").atom{ab = AB, shape = SHAPE[knob.atom]}
+    end
+    WAVE, DIM, KA = MMA.wave, MMA.m, MMA.k
+    THREADS = WMn * WNn * WAVE
+  end
+  local RT  = BK // VEC                          -- threads per staged row
+  local RPP = THREADS // RT                      -- rows per pass
+  local AP  = (BM + RPP - 1) // RPP              -- A passes (a tile shorter than a pass idles threads)
+  local KV  = EB == 2 and 2 or 1                 -- direct filter: output channels a unit loads
+  local KPAIRS = BK // KV
+  local UNITS  = KPAIRS * (BN // VEC)
+  local BP  = DIRECT and (UNITS + THREADS - 1) // THREADS or (BN + RPP - 1) // RPP
+  -- The XCD order deals over the device's XCDs: every gfx950 part has 8 (a constant, as the
+  -- original); elsewhere the `xcds` param (MI300X / MI325X 8, MI300A 6; 1 leaves the order alone).
+  local XCDS = target.name == "gfx950" and 8 or xcds
+
+  -- ---- block coordinates ----------------------------------------------------------------------
+  local tid = jitkc.thread_id(0)
+  local bx, by, bz = jitkc.block_id(0), jitkc.block_id(1), jitkc.block_id(2)
+  if XCD then
+    -- XCD-contiguous order (k1XcdOrder): the hardware deals blocks round-robin to the XCDs; logical
+    -- block ids are given out so each XCD runs a contiguous range, column tile fastest.
+    local gx, gy = jitkc.num_groups(0), jitkc.num_groups(1)
+    local total = gx * gy * jitkc.num_groups(2)
+    local id = bx + gx * (by + gy * bz)
+    local per, rem = jitkc.udiv(total, XCDS), jitkc.urem(total, XCDS)
+    local xcd, loc = jitkc.urem(id, XCDS), jitkc.udiv(id, XCDS)
+    local logical = jitkc.select(xcd:ult(rem), xcd * (per + 1) + loc, rem * (per + 1) + (xcd - rem) * per + loc)
+    by = jitkc.urem(logical, gy)
+    bx = jitkc.urem(jitkc.udiv(logical, gy), gx)
+    bz = jitkc.udiv(logical, gy * gx)
+  end
+  -- Split-K: grid z is (group [x stride phase]) x splits, the split fastest (the original's order).
+  local splitIdx, nSplits
+  if SPLIT then
+    local gp = FWD and G or G * stride_d * stride_h * stride_w
+    nSplits = jitkc.udiv(jitkc.num_groups(2), gp)
+    splitIdx = jitkc.urem(bz, nSplits)
+    bz = jitkc.udiv(bz, nSplits)
+  end
+  -- The flex tile (knob flex 1; atom mfma16: register-staged, gfx942, module k1flex.reg; mfma16x32: LDS DMA,
+  -- gfx950, k1flex.dma):
+  -- its own body; bz is the group (one phase).
+  if knob.flex == 1 then
+    local P = {x = x, w = w, y = y, N = N, C = C, K = K, G = G, D = D, H = H, W = W, Z = Z, P = P, Q = Q, T = T,
+               R = R, S = S, pad_d = pad_d, pad_h = pad_h, pad_w = pad_w, stride_d = stride_d,
+               stride_h = stride_h, stride_w = stride_w, dil_d = dil_d, dil_h = dil_h, dil_w = dil_w}
+    local function flexHook(v, im, k, z, p, q, ok)
+      if not FWD then return v end
+      local I64 = function(e) return e:cast("i64") end
+      return jitkc.epilogue("y", v, {n = I64(im), k = I64(k), z = I64(z), p = I64(p), q = I64(q)}, ok)
+    end
+    local fctx = {dt = DT, fwd = FWD, direct = DIRECT, split = SPLIT, bn = BN, bk = BK, P = P, bx = bx, by = by,
+                  bz = bz, splitIdx = splitIdx, nSplits = nSplits, tid = tid, hook = flexHook}
+    if knob.atom == "mfma16" then jitkc.import("k1flex.reg").build(fctx)
+    else jitkc.import("k1flex.dma").build(fctx) end
+    return
+  end
+
+  -- ---- the gather (k1Setup) -------------------------------------------------------------------
+  local cg, kg = C / G, K / G
+  -- GEMM columns; backward data's patch view: the filter's T R S C/g.
+  local NCOLS = FWD and kg or ((KB.view or KB.patch == 3) and cg * T * R * S or cg)
+  local g, phase
+  local gin, gout, gstr, gpad, gstep, gtaps      -- gathered tensor's extents, rows' positions, ...
+  local tapFirst, tapStep, dxFirst = {}, {}, {}
+  local chans, cgrp
+  if FWD and KB.view then
+    -- The patch view (withPatchView): the width folds, the input read as W / S pixels of S C channels
+    -- and the K T R S C filter as K T R 1 (S C), the same bytes; one tap a row along the width.
+    g = bz
+    chans, cgrp = C * S, cg * S
+    gin, gout = {D, H, W / S}, {Z, P, Q}
+    gstr, gpad, gstep, gtaps = {stride_d, stride_h, 1}, {pad_d, pad_h, 0}, {dil_d, dil_h, 1}, {T, R, 1}
+  elseif FWD then
+    g = bz
+    chans, cgrp = C, cg
+    gin, gout = {D, H, W}, {Z, P, Q}
+    gstr, gpad, gstep, gtaps = {stride_d, stride_h, stride_w}, {pad_d, pad_h, pad_w}, {dil_d, dil_h, dil_w}, {T, R, S}
+  elseif KB.view or KB.patch == 3 then
+    -- Backward data's patch view: one GEMM over dy's positions (1x1, unit stride) whose T R S C columns
+    -- scatter to dx (outOff); every dx element is written once, no stride phases. Col2im (patch 3, any
+    -- layer): the same GEMM, its fp32 columns to the workspace for conv_igemm_col2im.
+    g = bz
+    gin, gout, gstr, gpad, gstep, gtaps = {Z, P, Q}, {Z, P, Q}, {1, 1, 1}, {0, 0, 0}, {1, 1, 1}, {1, 1, 1}
+    for a = 1, 3 do tapFirst[a], tapStep[a], dxFirst[a] = 0, 1, 0 end
+    chans, cgrp = K, kg
+  else
+    local phases = stride_d * stride_h * stride_w
+    g = bz / phases
+    phase = bz - g * phases
+    local phi = {phase / (stride_w * stride_h), (phase / stride_w) % stride_h, phase % stride_w}
+    local size, filt = {D, H, W}, {T, R, S}
+    local st, pd, dl = {stride_d, stride_h, stride_w}, {pad_d, pad_h, pad_w}, {dil_d, dil_h, dil_w}
+    gin, gout, gstr, gpad, gstep, gtaps = {Z, P, Q}, {}, {1, 1, 1}, {}, {}, {}
+    local function gcd(a, b)
+      local va, vb = jitkc.var("i32", a), jitkc.var("i32", b)
+      jitkc.repeat_until(function()
+        local u, v = va:get(), vb:get()
+        local t = u % v
+        va:set(v)
+        vb:set(t)
+        return t:eq(0)
+      end)
+      return va:get()
+    end
+    for a = 1, 3 do
+      -- k1PhaseAxis: input positions i with (i + pad) % stride == phi, the taps that reach them
+      -- (first, step), and the gather over dy (offset, negative tap step).
+      local s, p, d, f = st[a], pd[a], dl[a], filt[a]
+      local first = ((phi[a] - p) % s + s) % s
+      local count = jitkc.select(first:lt(size[a]), (size[a] - 1 - first) / s + 1, 0)
+      local step = s / gcd(s, d)
+      -- The smallest tap r < min(filter, step) with (r d - phi) % s == 0, else -1.
+      -- TODO(break): a loop that stops at the first hit.
+      local found = jitkc.for_(0, jitkc.min(f, step), 1, {jitkc.const("i32", -1)}, function(r, fd)
+        local hit = (((r * d - phi[a]) % s + s) % s):eq(0)
+        return jitkc.select(jitkc.and_(fd:lt(0), hit), r, fd)
+      end)
+      local taps = jitkc.select(found:lt(0), 0, (f - 1 - found) / step + 1)
+      local tf = jitkc.max(found, 0)
+      local o0 = (first + p - tf * d) / s
+      dxFirst[a], gout[a], tapFirst[a], tapStep[a], gtaps[a] = first, count, tf, step, taps
+      gpad[a], gstep[a] = -o0, -((step * d) / s)
+    end
+    chans, cgrp = K, kg
+  end
+  local chanOff = g * cgrp
+  local taps0, taps1, taps2 = gtaps[1], gtaps[2], gtaps[3]
+  local nTaps = taps0 * taps1 * taps2
+
+  -- Rows: m0 is the block's first row (64-bit); a row is decoded from its offset past the block's
+  -- first image (32-bit), so the 64-bit division runs once a block.
+  local spatial = gout[1] * gout[2] * gout[3]
+  local spatialSafe = jitkc.max(spatial, 1)      -- a phase may have no positions
+  local spatial64 = spatialSafe:cast("i64")
+  local m0 = bx:cast("i64") * BM
+  local rowsLeft = N:cast("i64") * spatial:cast("i64") - m0
+  jitkc.if_(rowsLeft:le(0), function() jitkc.ret() end)
+  local img0 = (m0 / spatial64):cast("i32")      -- the block's first image
+  local r0 = (m0 - img0:cast("i64") * spatial64):cast("i32")
+  local mLim = jitkc.min(rowsLeft, jitkc.const("i64", BM)):cast("i32")   -- rows of this block
+  local n0 = by * BN
+
+  -- Row rl of the block: its image (from the block's first) and position (i32 divisions).
+  local function decode(rl)
+    local ml = r0 + rl
+    local im = ml / spatialSafe
+    local rest = ml - im * spatialSafe
+    local ow = rest % gout[3]
+    local t2 = rest / gout[3]
+    return im, t2 / gout[2], t2 % gout[2], ow
+  end
+
+  -- ---- buffers --------------------------------------------------------------------------------
+  local LIM = jitkc.const("i64", 0x7fffffff)
+  local function bytesFrom(elems64) return jitkc.min(elems64 * EB, LIM):cast("i32") end
+  local SRC = FWD and x or y                     -- the gathered tensor (forward x, backward dy)
+  local imgElems = gin[1] * gin[2] * gin[3] * chans
+  local imgElems64 = imgElems:cast("i64")
+  local ab = buffer.resource(SRC:at(img0:cast("i64") * imgElems64), bytesFrom((N - img0):cast("i64") * imgElems64))
+  local tapsAll = T * R * S
+  local wRow = tapsAll * cg                      -- filter elements per output channel
+  local wb = buffer.resource(w, (K * wRow) * EB)
+  -- A staged (row-major) filter: the first element of column n0 + r's row at tap 0, and the
+  -- elements between taps. Forward K T R S C/g; backward data the staged [g][tap][c][k].
+  local bTapStride = FWD and cg or cg * kg
+  local function bRowOff(n0_, r)
+    if FWD then return (g * kg + n0_ + r) * wRow end
+    return g * wRow * kg + (n0_ + r) * kg
+  end
+  local ob, outOff
+  if FWD then
+    ob = buffer.resource(y:at(m0 * K:cast("i64")), bytesFrom(rowsLeft * K:cast("i64")))
+    outOff = function(rl, n) return rl * K + g * kg + n end
+  else
+    local dxImg64 = (D * H * W * C):cast("i64")
+    ob = buffer.resource(x:at(img0:cast("i64") * dxImg64), bytesFrom((N - img0):cast("i64") * dxImg64))
+    outOff = function(rl, n)
+      if KB.patch == 3 then return rl * NCOLS + n end
+      local im, jd, jh, jw = decode(rl)
+      if KB.view then
+        -- Column n = ((t R + r) S + s) C + c of dy position (jd, jh, jw) is dx (jd T + t, jh R + r, jw S + s).
+        local c = n % cg
+        local tsr = n / cg
+        local s_ = tsr % S
+        local t2 = tsr / S
+        return (((im * D + jd * T + t2 / R) * H + jh * R + t2 % R) * W + jw * S + s_) * C + c
+      end
+      local id = dxFirst[1] + jd * stride_d
+      local ih = dxFirst[2] + jh * stride_h
+      local iw = dxFirst[3] + jw * stride_w
+      if KB.cf then return (((im * C + g * cg + n) * D + id) * H + ih) * W + iw end
+      return (((im * D + id) * H + ih) * W + iw) * C + g * cg + n
+    end
+  end
+  -- Channels-first output (knob cf): the output written packed N K Z P Q (forward; backward data
+  -- N C D H W) in place, no copy-out; forward addresses it from the block's first image.
+  if KB.cf and FWD then
+    local yImg64 = K:cast("i64") * spatial64
+    ob = buffer.resource(y:at(img0:cast("i64") * yImg64), bytesFrom((N - img0):cast("i64") * yImg64))
+    KB.posOf = function(rl)
+      local ml = r0 + rl
+      local im = ml / spatialSafe
+      return im, ml - im * spatialSafe
+    end
+    outOff = function(rl, n)
+      local im, pos = KB.posOf(rl)
+      return (im * K + g * kg + n) * spatial + pos
+    end
+  end
+  local function rawLoad(res, off, bytes) return res:load(off, RAWT[bytes]) end
+  local function vload(res, off)                 -- VEC elements (VT) at byte offset off
+    return rawLoad(res, off, VEC * EB):bitcast(VT)
+  end
+
+  -- ---- staged rows ----------------------------------------------------------------------------
+  local kv  = (tid % RT) * VEC                   -- this thread's channel offset in a k-step
+  local row = tid / RT                           -- this thread's row in pass 0
+  local A = {}
+  if not HALO then
+    for p = 0, AP - 1 do
+      local rl = row + p * RPP
+      local ok = rl:lt(mLim)
+      if BM % RPP ~= 0 then ok = jitkc.and_(ok, rl:lt(BM)) end
+      local im, od, oh, ow = decode(rl)
+      local aD = jitkc.select(ok, od * gstr[1] - gpad[1], -0x40000000)
+      local aH = jitkc.select(ok, oh * gstr[2] - gpad[2], 0)
+      local aW = jitkc.select(ok, ow * gstr[3] - gpad[3], 0)
+      local off = jitkc.select(ok, ((((im * gin[1] + aD) * gin[2] + aH) * gin[3] + aW) * chans + chanOff) * EB, 0)
+      A[p] = {d = aD, h = aH, w = aW, off = off, inTile = BM % RPP ~= 0 and rl:lt(BM) or nil}
+    end
+  end
+  -- Filter rows (B): forward the rows of output channels n0.., backward data units of KV output
+  -- channels x VEC input channels.
+  local Bp = {}
+  for p = 0, BP - 1 do
+    if DIRECT then
+      local u = tid + p * THREADS
+      local dK = (u % KPAIRS) * KV
+      local dCol = (u / KPAIRS) * VEC
+      local inTile = UNITS % THREADS ~= 0 and u:lt(UNITS) or nil
+      local ok = (n0 + dCol):lt(NCOLS)
+      if inTile then ok = jitkc.and_(ok, inTile) end
+      Bp[p] = {ok = ok, inTile = inTile, dK = dK, dCol = dCol,
+               off = jitkc.select(ok, ((g * kg + dK) * wRow + n0 + dCol) * EB, 0)}
+    else
+      local r = row + p * RPP
+      local inTile = BN % RPP ~= 0 and r:lt(BN) or nil
+      local ok = (n0 + r):lt(NCOLS)
+      if inTile then ok = jitkc.and_(ok, inTile) end
+      Bp[p] = {ok = ok, inTile = inTile, off = jitkc.select(ok, bRowOff(n0, r) * EB, 0)}
+    end
+  end
+
+  -- The filter element of gather tap (qt, qr, qs): forward the tap itself, backward data the
+  -- phase's taps (first + q * step) of the K T R S filter.
+  local function filterTap(qt, qr, qs)
+    if FWD then return (qt * R + qr) * S + qs end
+    return ((tapFirst[1] + qt * tapStep[1]) * R + tapFirst[2] + qr * tapStep[2]) * S + tapFirst[3] + qs * tapStep[3]
+  end
+
+  -- ---- LDS --------------------------------------------------------------------------------------
+  -- Row pad (bytes) of the padded row-major tiles. MFMA fragments of at most 8 bytes a lane (16-bit 32x32x8 /
+  -- 16x16x16, f32 and gfx908 bf16): rows an odd multiple of 8 bytes apart put a pass's fragment reads on distinct
+  -- banks, where 16 bytes (an odd multiple of 16) maps two rows to each bank pair (2-way). The stores then keep
+  -- 8-byte alignment (16-byte vectors as ds_write2_b64, priced as the aligned b128 on CDNA). xf32's fragments
+  -- (16x16x8 / 32x32x4: two f32 a lane) are 8 bytes too. Swizzled,
+  -- 16-byte-fragment (gfx950 K-packed), WMMA and fma tiles keep 16. (KB.rpad: the main chunk is at Lua's
+  -- 200-local limit.)
+  KB.rpad = 16
+  if not FMA and not SWZ and knob.atom:sub(1, 4) == "mfma" and MMA.k_per_lane * EB <= 8 then KB.rpad = 8 end
+  local LD = SWZ and BK or BK + KB.rpad // EB    -- row stride (elements)
+  local LDA, LDB = BM + 16 // EB, BN + 16 // EB  -- FMA k-major tiles
+  local HRPP = RPP
+  local HROWS = ((BM + 64 + HRPP - 1) // HRPP) * HRPP
+  -- Channels-first input (cfx): halo x bm pixels plus the reach, and a vector more for the aligned base.
+  if KB.cfx then HROWS = ((knob.halo * BM + 64 + 2 * (16 // EB) - 1) // (16 // EB)) * (16 // EB) end
+  local AROWS = HALO and HROWS + 1 or BM
+  local STAGE = (AROWS + BN) * LD                -- elements of one A + B stage
+  local MAIN
+  if FMA then MAIN = BK * (LDA + LDB)
+  elseif DMA > 0 then MAIN = DMA * (BM + BN) * BK
+  elseif KB.patch == 2 then MAIN = 2 * STAGE      -- the patch tile's two stages
+  else MAIN = STAGE end
+  local WTM, WTN, OLD, OUT = 0, 0, 0, 0
+  if not FMA then
+    WTM, WTN = BM // WMn, BN // WNn
+    OLD = WTN + 16 // EB                         -- epilogue strip row stride
+    OUT = WMn * WNn * DIM * OLD
+    -- Channels-first output: a wave's strip holds its WTN columns of DIM rows, column-major.
+    if KB.cf then OUT = math.max(OUT, WMn * WNn * WTN * (DIM + 16 // EB)) end
+  end
+  -- bf16x3: the tiles are bf16 planes over the same LDS, per operand its hi plane then its lo plane
+  -- (indices in bf16 elements through ldsS); the epilogue strip stays f32.
+  if X3 then
+    KB.LD = BK + 8
+    KB.APL, KB.BPL = AROWS * KB.LD, BN * KB.LD
+    KB.BOFF = 2 * KB.APL
+    MAIN = (2 * (KB.APL + KB.BPL) + 1) // 2
+  end
+  local lds = jitkc.lds(DT, math.max(MAIN, OUT))
+  if X3 then
+    KB.lds = lds:bitcast("ptr<bf16,lds>")
+    KB.bf16 = jitkc.import("convc.bf16")
+    -- f32 value(s) v as bf16 hi at idx and lo at idx + plane (convc.bf16: the original's k1FloatToBf /
+    -- k1BfLo).
+    KB.store = function(idx, plane, v)
+      local h = KB.bf16.hi(v)
+      local l = KB.bf16.lo(v, h)
+      KB.lds:store(idx, KB.bf16.store_bits(h), VEC * 2)
+      KB.lds:store(idx + plane, KB.bf16.store_bits(l), VEC * 2)
+    end
+  end
+  -- Backward data: the gather offsets (gpad) the NaN fix-up needs, parked in LDS so they do not stay
+  -- live in SGPRs across the main loop (they are dead there; register pressure there costs occupancy).
+  -- Split-K adds the split's k-step range (slots 3, 4).
+  local park
+  if not FWD then
+    park = jitkc.lds("i32", SPLIT and 6 or 4)
+    jitkc.if_(tid:eq(0), function()
+      for a = 1, 3 do park:store(a - 1, gpad[a]) end
+    end)
+  end
+  local BOFF = FMA and BK * LDA or AROWS * LD    -- B tile after A
+
+  -- Swizzled rows (K1Swz): the 16-byte chunk k / 8 of row r moves to chunk (k / 8) ^ key(r); the key
+  -- changes every 128 bytes of rows, so the 8 rows a 16-byte LDS access serves hit distinct banks.
+  local CPR = BK // 8
+  local RPL = CPR >= 8 and 1 or 8 // CPR
+  local function key(r) return (r / RPL) % CPR end
+
+  -- ---- reduction cursor -------------------------------------------------------------------------
+  -- PACK 0: (channel chunk c0, tap qs qr qt), stepped by compare-and-wrap; qt == taps0 marks the
+  -- end, where every load reads zero (so the last prefetch needs no branch). PACK 1 / 2: the
+  -- k-step index it; a thread's (tap, channel) follows from it by magic division.
+  local cC, cS, cR, cT = jitkc.var("i32", 0), jitkc.var("i32", 0), jitkc.var("i32", 0), jitkc.var("i32", 0)
+  local cI = jitkc.var("i32", 0)
+  local index = jitkc.import("std.index")
+  local packTaps, packSub, packChan, cgDiv, sDiv, rDiv
+  local iters
+  if PACK == 0 then
+    iters = nTaps * ((cgrp + (BK - 1)) / BK)
+  else
+    sDiv, rDiv = index.divisor(jitkc.max(taps2, 1)), index.divisor(jitkc.max(taps1, 1))
+    if PACK == 1 then
+      packTaps = BK / cgrp                        -- applicability: cgrp divides BK
+      packSub = kv / cgrp
+      packChan = kv - packSub * cgrp
+      iters = (nTaps + packTaps - 1) / packTaps
+    else
+      cgDiv = index.divisor(cgrp)
+      iters = (nTaps * cgrp + (BK - 1)) / BK
+    end
+  end
+  -- Split-K: this split's contiguous range of the k-steps (total * s / splits up to total * (s + 1)
+  -- / splits), the cursor started at its first.
+  local kCount = iters
+  if SPLIT then
+    local tot, s64, n64 = iters:cast("i64"), splitIdx:cast("i64"), nSplits:cast("i64")
+    local kFirst = (tot * s64 / n64):cast("i32")
+    kCount = (tot * (s64 + 1) / n64):cast("i32") - kFirst
+    KB.kFirst = kFirst
+    if PACK == 0 then
+      local chunks = jitkc.max((cgrp + (BK - 1)) / BK, 1)
+      local tap = kFirst / chunks
+      cC:set((kFirst - tap * chunks) * BK)
+      local t2s, t1s = jitkc.max(taps2, 1), jitkc.max(taps1, 1)
+      local u = tap / t2s
+      cS:set(tap - u * t2s)
+      cR:set(u % t1s)
+      cT:set(u / t1s)
+    else
+      cI:set(kFirst)
+    end
+    if not FWD then
+      jitkc.if_(tid:eq(0), function()
+        park:store(3, kFirst)
+        park:store(4, kFirst + kCount)
+      end)
+    end
+  end
+  -- The cursor's (c0, qt, qr, qs, c) for this k-step, the cursor one on, and whether the k-step's
+  -- channel c (this thread's) is real.
+  local function advance(kvT)
+    if PACK == 0 then
+      local c0, qs, qr, qt = cC:get(), cS:get(), cR:get(), cT:get()
+      local nc = c0 + BK
+      local wrapC = nc:ge(cgrp)
+      cC:set(jitkc.select(wrapC, 0, nc))
+      local ns = qs + jitkc.select(wrapC, 1, 0)
+      local wrapS = ns:ge(taps2)
+      cS:set(jitkc.select(wrapS, 0, ns))
+      local nr = qr + jitkc.select(wrapS, 1, 0)
+      local wrapR = nr:ge(taps1)
+      cR:set(jitkc.select(wrapR, 0, nr))
+      cT:set(qt + jitkc.select(wrapR, 1, 0))
+      local c = c0 + kvT
+      return c0, qt, qr, qs, c, jitkc.and_(c:lt(cgrp), qt:lt(taps0))
+    end
+    local it = cI:get()
+    cI:set(it + 1)
+    local q, c
+    if PACK == 1 then
+      q, c = it * packTaps + packSub, packChan
+    else
+      q, c = cgDiv:divrem(it * BK + kvT)
+    end
+    local t, qs = sDiv:divrem(q)                 -- divrem: quotient, remainder
+    local qr = rDiv:rem(t)
+    local qt = rDiv:div(t)
+    return nil, qt, qr, qs, c, q:lt(nTaps)
+  end
+
+  -- ---- global loads into registers -------------------------------------------------------------
+  local rA, rB = {}, {}
+  for p = 0, AP - 1 do rA[p] = jitkc.var(VT) end
+  for p = 0, BP * (DIRECT and KV or 1) - 1 do rB[p] = jitkc.var(VT) end
+  local function inside(i, n) return i:ult(n) end  -- 0 <= i < n, one unsigned compare
+
+  -- B of tap (qt, qr, qs) at this thread's channel c (valid with cOk); direct filter: KV output
+  -- channels of the chunk from c0.
+  local function loadB(c0, qt, qr, qs, c, cOk, itOk)
+    local tap = filterTap(qt, qr, qs)
+    for p = 0, BP - 1 do
+      if DIRECT then
+        for j = 0, KV - 1 do
+          local ok = jitkc.and_(jitkc.and_(itOk, Bp[p].ok), (c0 + Bp[p].dK + j):lt(kg))
+          local off = Bp[p].off + ((c0 + j) * wRow + tap * cg) * EB
+          rB[p * KV + j]:set(vload(wb, buffer.masked(off, ok)))
+        end
+      else
+        local ok = jitkc.and_(cOk, Bp[p].ok)
+        rB[p]:set(vload(wb, buffer.masked(Bp[p].off + (tap * bTapStride + c) * EB, ok)))
+      end
+    end
+  end
+
+  -- Channels-first A tile of the FMA kernel (cfx; K1TilesCf): the gathered tensor packed N C (D H W),
+  -- read in place. A unit is KV channels of MV consecutive rows: per channel the MV rows' pixels as
+  -- one vector (unit gather stride along the width, the rows in one output row and their pixels
+  -- inside the input row) or element by element, stored straight into the k-major As[k][m].
+  if FMA and KB.cfx then
+    local ELEMS = BM * BK // THREADS
+    local MV = math.min(ELEMS // 2, 16 // EB)
+    local CKV = math.min(ELEMS // MV, 16 // EB)
+    local KG = BK // CKV
+    local PASSES = ELEMS // (MV * CKV)
+    jitkc.require(ELEMS >= 2 and BM % MV == 0 and BK % CKV == 0 and ELEMS % (MV * CKV) == 0, "channels-first tile units")
+    local U = {}
+    for p = 0, PASSES - 1 do
+      local u = tid + p * THREADS
+      local un = {kg = u % KG, rg = u / KG, r = {}, at = {}}
+      local r0_ = un.rg * MV
+      -- The unit's rows: image and tap-0 input position (pads applied); rows past the end stay out.
+      for i = 0, MV - 1 do
+        local im, d, h, w2 = decode(r0_ + i)
+        local ok = (r0_ + i):lt(mLim)
+        un.at[i] = {im = im, d = jitkc.select(ok, d * gstr[1] - gpad[1], -0x40000000), h = h * gstr[2] - gpad[2],
+                    w = w2 * gstr[3] - gpad[3]}
+      end
+      local _, d0_, h0_, w0_ = decode(r0_)
+      -- Vector form: every row exists, one output row, unit stride along the width.
+      un.contig = jitkc.and_((r0_ + MV - 1):lt(mLim), (w0_ + MV):le(gout[3]))
+      if type(gstr[3]) ~= "number" then un.contig = jitkc.and_(un.contig, gstr[3]:eq(1)) end
+      for j = 0, CKV - 1 do un.r[j] = jitkc.var(vt(MV)) end
+      U[p] = un
+    end
+    KB.cfxFmaLoad = function(c0, qt, qr, qs, itOk)
+      local td, th, tw = qt * gstep[1], qr * gstep[2], qs * gstep[3]
+      for p = 0, PASSES - 1 do
+        local un = U[p]
+        local a0 = un.at[0]
+        local id0, ih0, iw0 = a0.d + td, a0.h + th, a0.w + tw
+        local vecOk = jitkc.and_(un.contig, jitkc.and_(inside(id0, gin[1]), jitkc.and_(inside(ih0, gin[2]),
+                        jitkc.and_(iw0:ge(0), (iw0 + MV):le(gin[3])))))
+        for j = 0, CKV - 1 do
+          local c = c0 + un.kg * CKV + j
+          local cOk = jitkc.and_(itOk, c:lt(cgrp))
+          un.r[j]:set(jitkc.if_(vecOk, function()
+            local o = (((a0.im * chans + chanOff + c) * gin[1] + id0) * gin[2] + ih0) * gin[3] + iw0
+            return rawLoad(ab, buffer.masked(o * EB, cOk), MV * EB):bitcast(vt(MV))
+          end, function()
+            local e = {}
+            for i = 0, MV - 1 do
+              local ai = un.at[i]
+              local id, ih, iw = ai.d + td, ai.h + th, ai.w + tw
+              local ok = jitkc.and_(cOk, jitkc.and_(inside(id, gin[1]), jitkc.and_(inside(ih, gin[2]), inside(iw, gin[3]))))
+              local o = (((ai.im * chans + chanOff + c) * gin[1] + id) * gin[2] + ih) * gin[3] + iw
+              e[i + 1] = rawLoad(ab, buffer.masked(o * EB, ok), EB):bitcast(DT)
+            end
+            return jitkc.vec(table.unpack(e))
+          end))
+        end
+      end
+    end
+    KB.cfxFmaStore = function()
+      for p = 0, PASSES - 1 do
+        local un = U[p]
+        for j = 0, CKV - 1 do
+          lds:store((un.kg * CKV + j) * LDA + un.rg * MV, un.r[j]:get(), MV * EB)
+        end
+      end
+    end
+  end
+  local function gload()
+    local c0, qt, qr, qs, c, cOk = advance(kv)
+    if KB.cfxFmaLoad then
+      KB.cfxFmaLoad(c0, qt, qr, qs, qt:lt(taps0))
+      return loadB(c0, qt, qr, qs, c, cOk, qt:lt(taps0))
+    end
+    local td, th, tw = qt * gstep[1], qr * gstep[2], qs * gstep[3]
+    local delta = ((td * gin[2] + th) * gin[3] + tw) * chans
+    for p = 0, AP - 1 do
+      local id, ih, iw = A[p].d + td, A[p].h + th, A[p].w + tw
+      local ok = jitkc.and_(cOk, jitkc.and_(inside(id, gin[1]), jitkc.and_(inside(ih, gin[2]), inside(iw, gin[3]))))
+      rA[p]:set(vload(ab, buffer.masked(A[p].off + (delta + c) * EB, ok)))
+    end
+    loadB(c0, qt, qr, qs, c, cOk, qt:lt(taps0))
+  end
+
+  -- ---- LDS stores ------------------------------------------------------------------------------
+  -- Element offset of (row r, k) in a row-major tile: swizzled (k a multiple of 8) or padded.
+  local function at(r, k, kr)
+    if SWZ then return r * BK + (((type(k) == "number" and k // 8 or k / 8) ~ kr) * 8) end
+    return r * LD + k
+  end
+  local function guarded(cond, fn) if cond then jitkc.if_(cond, fn) else fn() end end
+
+  local function storeB(bBase)
+    if X3 then
+      for p = 0, BP - 1 do
+        guarded(Bp[p].inTile, function()
+          local r = row + p * RPP
+          KB.store(KB.BOFF + r * KB.LD + kv, KB.BPL, rB[p]:get())
+        end)
+      end
+      return
+    end
+    for p = 0, BP - 1 do
+      guarded(Bp[p].inTile, function()
+        if DIRECT then
+          -- The KV x VEC unit transposed into Bs[n][k]: per column its KV output channels.
+          local col = bBase + Bp[p].dCol * LD + Bp[p].dK
+          for e = 0, VEC - 1 do
+            local vals = {}
+            for j = 0, KV - 1 do
+              local v = rB[p * KV + j]:get()
+              vals[j + 1] = VEC == 1 and v or v:extract(e)
+            end
+            local cell = KV == 1 and vals[1] or jitkc.vec(table.unpack(vals))
+            lds:store(col + e * LD, cell, KV * EB)
+          end
+        else
+          local r = row + p * RPP
+          lds:store(bBase + at(r, kv, SWZ and key(r) or nil), rB[p]:get(), math.min(VEC * EB, KB.rpad))
+        end
+      end)
+    end
+  end
+  local function storeA(aBase)
+    if X3 then
+      for p = 0, AP - 1 do
+        guarded(A[p].inTile, function() KB.store((row + p * RPP) * KB.LD + kv, KB.APL, rA[p]:get()) end)
+      end
+      return
+    end
+    for p = 0, AP - 1 do
+      guarded(A[p].inTile, function()
+        local r = row + p * RPP
+        lds:store(aBase + at(r, kv, SWZ and key(r) or nil), rA[p]:get(), math.min(VEC * EB, KB.rpad))
+      end)
+    end
+  end
+
+  -- FMA: k-major tiles As[k][m], Bs[k][n].
+  local function storeColumns()
+    if KB.cfxFmaStore then KB.cfxFmaStore() end
+    for p = 0, (KB.cfxFmaStore and 0 or AP) - 1 do
+      guarded(A[p].inTile, function()
+        local v = rA[p]:get()
+        for e = 0, VEC - 1 do lds:store((kv + e) * LDA + row + p * RPP, VEC == 1 and v or v:extract(e)) end
+      end)
+    end
+    for p = 0, BP - 1 do
+      guarded(Bp[p].inTile, function()
+        if DIRECT then
+          -- The filter rows are already k-major: one vector per output channel.
+          for j = 0, KV - 1 do
+            lds:store(BOFF + (Bp[p].dK + j) * LDB + Bp[p].dCol, rB[p * KV + j]:get(), VEC * EB)
+          end
+        else
+          local v = rB[p]:get()
+          for e = 0, VEC - 1 do lds:store(BOFF + (kv + e) * LDB + row + p * RPP, VEC == 1 and v or v:extract(e)) end
+        end
+      end)
+    end
+  end
+
+  -- ---- the matrix-core multiply ------------------------------------------------------------------
+  local lane, wave, wm, wn, ln, FM, FN, acc, arow, brow, akey, bkey, kb, kbp, PAIR
+  if not FMA then
+    lane = tid % WAVE
+    wave = tid / WAVE
+    wm, wn = wave % WMn, wave / WMn
+    ln = MMA:lanes(lane)
+    FM, FN = WTM // DIM, WTN // DIM
+    acc = {}
+    for i = 0, FM - 1 do
+      acc[i] = {}
+      for j = 0, FN - 1 do acc[i][j] = jitkc.var(MMA.acc_type, MMA:zero_acc()) end
+    end
+    local FB = MMA.k_per_lane * EB              -- fragment bytes
+    PAIR = (SWZ and FB == 8) and 2 or 1          -- 8-byte fragments: two k-steps per 16-byte chunk
+    kb = MMA:k0(ln)
+    kbp = kb * PAIR                              -- first k of a lane's chunk
+    arow, brow, akey, bkey = {}, {}, {}, {}
+    for i = 0, FM - 1 do
+      arow[i] = wm * WTM + i * DIM + ln.idx
+      if SWZ then akey[i] = key(arow[i]) end
+    end
+    for j = 0, FN - 1 do
+      brow[j] = wn * WTN + j * DIM + ln.idx
+      if SWZ then bkey[j] = key(brow[j]) end
+    end
+  end
+  local FRAG = MMA and MMA.frag_type
+
+  -- Swizzled fragment reads: whole 16-byte chunks; 8-byte fragments two k-steps at a time (A and
+  -- B permute k alike, so the products are unchanged).
+  local V8 = "vec<" .. DT .. ",8>"
+  local function readSwz(base, r, kr, kk)
+    local FB = MMA.k_per_lane * EB
+    local chunk = type(kbp) == "number" and (kk + kbp) // 8 or kbp / 8 + kk // 8
+    local function ld16(c) return lds:load(base + r * BK + ((c ~ kr) * 8), V8, 16) end
+    if FB == 32 then
+      return {MMA:operand(jitkc.concat(ld16(chunk), ld16(chunk + 1)))}
+    elseif FB == 16 then
+      return {MMA:operand(ld16(chunk))}
+    end
+    return MMA:split(ld16(chunk))
+  end
+  -- bf16x3 multiply: lo x hi', hi' x lo, hi x hi per k-step (hi' = hi with infinities zeroed, the
+  -- original's k1FiniteFrag, on whole dwords), so an infinite operand stays infinite through hi x hi.
+  KB.finite = function(f)
+    local types = jitkc.import("std.types")
+    local n = MMA.k_per_lane
+    local w = f:bitcast(n == 2 and "i32" or ("vec<i32," .. n // 2 .. ">"))
+    local lowInf = (w & 0x7FFF):eq(0x7F80)
+    local highInf = (w & 0x7FFF0000):eq(0x7F800000)
+    local zero = types.const(w, 0)
+    local m = jitkc.select(lowInf, types.const(w, 0xFFFF), zero) | jitkc.select(highInf, types.const(w, -65536), zero)
+    return (w & (m ~ types.const(w, -1))):bitcast(FRAG)
+  end
+  KB.multiply = function(rows)
+    local FB2 = MMA.k_per_lane * 2
+    for kk = 0, BK - 1, KA do
+      local ah, al, bh, bl = {}, {}, {}, {}
+      for i = 0, FM - 1 do
+        local at = rows[i] * KB.LD + kk + kb
+        ah[i] = KB.lds:load(at, FRAG, FB2)
+        al[i] = KB.lds:load(at + KB.APL, FRAG, FB2)
+      end
+      for j = 0, FN - 1 do
+        local at = KB.BOFF + brow[j] * KB.LD + kk + kb
+        bh[j] = KB.lds:load(at, FRAG, FB2)
+        bl[j] = KB.lds:load(at + KB.BPL, FRAG, FB2)
+      end
+      local af, bf = {}, {}
+      for i = 0, FM - 1 do af[i] = MMA:operand(KB.finite(ah[i])) end
+      for j = 0, FN - 1 do bf[j] = MMA:operand(KB.finite(bh[j])) end
+      for i = 0, FM - 1 do
+        for j = 0, FN - 1 do
+          local c = acc[i][j]:get()
+          c = MMA:mma(MMA:operand(al[i]), bf[j], c)
+          c = MMA:mma(af[i], MMA:operand(bl[j]), c)
+          c = MMA:mma(MMA:operand(ah[i]), MMA:operand(bh[j]), c)
+          acc[i][j]:set(c)
+        end
+      end
+    end
+  end
+  -- xf32: each fragment rounded to TF32 once loaded, for every MFMA that reuses it.
+  KB.frag = function(v) return MMA:operand(XF and MMA:round(v) or v) end
+  local function multiply(aBase, bBase, rows)
+    rows = rows or arow
+    if X3 then return KB.multiply(rows) end
+    local KSTEP = KA * PAIR
+    for kk = 0, BK - 1, KSTEP do
+      local af, bf = {}, {}
+      if XF and not SWZ then
+        -- xf32: the k step's fragments are read, then rounded. Rounding each right after its read made LLVM
+        -- wait for every read in turn (s_waitcnt lgkmcnt(0) before each fragment's rounding: the LDS latency
+        -- exposed once a fragment); behind the fence the reads stay one clause, waited on progressively.
+        for i = 0, FM - 1 do af[i] = lds:load(aBase + rows[i] * LD + kk + kb, FRAG, MMA.k_per_lane * EB) end
+        for j = 0, FN - 1 do bf[j] = lds:load(bBase + brow[j] * LD + kk + kb, FRAG, MMA.k_per_lane * EB) end
+        sched.fence()
+        for i = 0, FM - 1 do af[i] = {KB.frag(af[i])} end
+        for j = 0, FN - 1 do bf[j] = {KB.frag(bf[j])} end
+      else
+        for i = 0, FM - 1 do
+          if SWZ then af[i] = readSwz(aBase, rows[i], akey[i], kk)
+          else af[i] = {KB.frag(lds:load(aBase + rows[i] * LD + kk + kb, FRAG, MMA.k_per_lane * EB))} end
+        end
+        for j = 0, FN - 1 do
+          if SWZ then bf[j] = readSwz(bBase, brow[j], bkey[j], kk)
+          else bf[j] = {KB.frag(lds:load(bBase + brow[j] * LD + kk + kb, FRAG, MMA.k_per_lane * EB))} end
+        end
+      end
+      for q = 1, PAIR do
+        for i = 0, FM - 1 do
+          for j = 0, FN - 1 do
+            acc[i][j]:set(MMA:mma(af[i][q], bf[j][q], acc[i][j]:get()))
+          end
+        end
+      end
+    end
+  end
+
+  -- ---- FMA multiply ----------------------------------------------------------------------------
+  local TX, TY, TM, TN, tx, ty, facc
+  if FMA then
+    TX, TY = 16, THREADS // 16
+    TM, TN = BM // TY, BN // TX
+    tx, ty = tid % TX, tid / TX
+    facc = {}
+    for i = 0, TM - 1 do
+      facc[i] = {}
+      for j = 0, TN - 1 do facc[i][j] = jitkc.var("f32", jitkc.const("f32", 0.0)) end
+    end
+  end
+  local DOT2 = DT == "f16" and target.name ~= "gfx1250"
+  local function fmaStep(kk)                     -- one k (two with fdot2) of the register tile
+    if DOT2 then
+      local V4 = "vec<f16,4>"
+      local function pairs(base, ld, q, t)
+        local m = (q * t.n + t.i) * 4
+        local lo = lds:load(base + kk * ld + m, V4, 8)
+        local hi = lds:load(base + (kk + 1) * ld + m, V4, 8)
+        local out = {}
+        for e = 0, 3 do out[e] = jitkc.vec(lo:extract(e), hi:extract(e)) end
+        return out
+      end
+      local ap, bp = {}, {}
+      for q = 0, TM // 4 - 1 do
+        local r = pairs(0, LDA, q, {n = TY, i = ty})
+        for e = 0, 3 do ap[q * 4 + e] = r[e] end
+      end
+      for q = 0, TN // 4 - 1 do
+        local r = pairs(BOFF, LDB, q, {n = TX, i = tx})
+        for e = 0, 3 do bp[q * 4 + e] = r[e] end
+      end
+      for i = 0, TM - 1 do
+        for j = 0, TN - 1 do
+          facc[i][j]:set(jitkc.intrinsic("llvm.amdgcn.fdot2", "f32", ap[i], bp[j], facc[i][j]:get(), false))
+        end
+      end
+      return
+    end
+    local av, bv = {}, {}
+    for q = 0, TM // 4 - 1 do
+      for e = 0, 3 do av[q * 4 + e] = lds:load(kk * LDA + (q * TY + ty) * 4 + e, DT):cast("f32") end
+    end
+    for q = 0, TN // 4 - 1 do
+      for e = 0, 3 do bv[q * 4 + e] = lds:load(BOFF + kk * LDB + (q * TX + tx) * 4 + e, DT):cast("f32") end
+    end
+    for i = 0, TM - 1 do
+      for j = 0, TN - 1 do facc[i][j]:set(jitkc.fma(av[i], bv[j], facc[i][j]:get())) end
+    end
+  end
+  local function fmaMultiply()
+    -- Two k-steps (two pairs on fdot2) per iteration of a device loop (the original's unroll 2), and no further
+    -- unrolling ({unroll = 1}): LLVM otherwise unrolled the constant-count loop further, at 16 more VGPRs (median of
+    -- 55 sampled catalog vectors) and lower occupancy on 17 of them (NOTES 2026-12-05).
+    local KS = DOT2 and 2 or 1
+    jitkc.for_(0, BK, 2 * KS, function(kk)
+      fmaStep(kk)
+      fmaStep(kk + KS)
+    end, {unroll = 1})
+  end
+
+  -- Channels-first halo A tile (cfx; K1HaloCf): the gathered tensor packed N C (D H W), read in place.
+  -- A block's rows over all taps read one run of linear pixels (image, d, h, w), first to last,
+  -- clamped to the images of its first and last rows; LDS row 0 is the first pixel rounded down to a
+  -- vector of MV pixels. A unit is KV channels of MV pixels: per channel one MV-pixel vector where
+  -- the pixels are consecutive in one image (else element loads, crossing to the next image's same
+  -- channel), stored transposed (one LDS row a pixel). Row i at tap (d0, d1, d2) reads LDS row
+  -- (its tap-0 pixel - base) + the tap's linear offset, or the zero row HROWS outside the image.
+  KB.cfxHalo = function()
+    local MV = 16 // EB
+    local CKV = EB == 2 and 4 or 2
+    local KG = BK // CKV
+    local UNITS = (HROWS // MV) * KG
+    local PASSES = (UNITS + THREADS - 1) // THREADS
+    local lin = gin[1] * gin[2] * gin[3]
+    local axis = {gin[2] * gin[3], gin[3], 1}
+    -- Linear pixel of block row rl's tap 0 (pads aside), from the block's first image.
+    local function pixelOf(rl)
+      local im, d, h, w2 = decode(rl)
+      return im * lin + (d * gstr[1] * gin[2] + h * gstr[2]) * gin[3] + w2 * gstr[3]
+    end
+    local lo, hi = 0, 0
+    for a = 1, 3 do
+      local e = (gtaps[a] - 1) * gstep[a]
+      lo = lo + (jitkc.min(e, 0) - gpad[a]) * axis[a]
+      hi = hi + (jitkc.max(e, 0) - gpad[a]) * axis[a]
+    end
+    local imL = decode(mLim - 1)
+    local first = jitkc.min(jitkc.max(pixelOf(0) + lo, 0), lin)
+    local last = jitkc.min(jitkc.max(pixelOf(mLim - 1) + hi, imL * lin - 1), (imL + 1) * lin - 1)
+    local base = (first / MV) * MV
+    local need = last - base + 1
+    local pixLim = jitkc.min((N - img0):cast("i64") * lin:cast("i64"), jitkc.const("i64", 0x7fffffff)):cast("i32")
+    local U = {}
+    for p = 0, PASSES - 1 do
+      local u = tid + p * THREADS
+      local rg = u / KG
+      local live = (rg * MV):lt(need)
+      if UNITS % THREADS ~= 0 then live = jitkc.and_(live, u:lt(UNITS)) end
+      local p0 = base + rg * MV
+      local img = p0 / lin
+      local pos = p0 - img * lin
+      U[p] = {kg = u % KG, rg = rg, live = live, p0 = p0, off = (img * chans + chanOff) * lin + pos,
+              vec = jitkc.and_((pos + MV):le(lin), (p0 + MV):le(pixLim)), r = {}}
+      for j = 0, CKV - 1 do U[p].r[j] = jitkc.var(vt(MV)) end
+    end
+    local cf = {}
+    function cf.load(c0)
+      for p = 0, PASSES - 1 do
+        local un = U[p]
+        local cb = c0 + un.kg * CKV
+        for j = 0, CKV - 1 do
+          local c = cb + j
+          local cOk = jitkc.and_(un.live, c:lt(cgrp))
+          un.r[j]:set(jitkc.if_(un.vec, function()
+            return rawLoad(ab, buffer.masked((un.off + c * lin) * EB, cOk), 16):bitcast(vt(MV))
+          end, function()
+            local e = {}
+            for i = 0, MV - 1 do
+              local q = un.p0 + i
+              local im = q / lin
+              local o = (im * chans + chanOff + c) * lin + (q - im * lin)
+              e[i + 1] = rawLoad(ab, buffer.masked(o * EB, jitkc.and_(cOk, q:lt(pixLim))), EB):bitcast(DT)
+            end
+            return jitkc.vec(table.unpack(e))
+          end))
+        end
+      end
+    end
+    function cf.store()
+      for p = 0, PASSES - 1 do
+        local un = U[p]
+        jitkc.if_(un.live, function()
+          local v = {}
+          for j = 0, CKV - 1 do v[j] = un.r[j]:get() end
+          for e = 0, MV - 1 do
+            local cell = {}
+            for j = 0, CKV - 1 do cell[j + 1] = v[j]:extract(e) end
+            lds:store((un.rg * MV + e) * LD + un.kg * CKV, jitkc.vec(table.unpack(cell)), math.min(CKV * EB, KB.rpad))
+          end
+        end)
+      end
+    end
+    -- Each fragment row's tap-0 LDS row and gather position (rows past the end stay out of every image).
+    local rowAt, pd, ph, pw = {}, {}, {}, {}
+    for i = 0, FM - 1 do
+      local _, d, h, w2 = decode(arow[i])
+      rowAt[i] = pixelOf(arow[i]) - base
+      pd[i] = jitkc.select(arow[i]:lt(mLim), d * gstr[1], -0x40000000)
+      ph[i], pw[i] = h * gstr[2], w2 * gstr[3]
+    end
+    function cf.row(i, d0, d1, d2)
+      local ok = jitkc.and_(inside(pd[i] + d0, gin[1]), jitkc.and_(inside(ph[i] + d1, gin[2]), inside(pw[i] + d2, gin[3])))
+      return jitkc.select(ok, rowAt[i] + (d0 * gin[2] + d1) * gin[3] + d2, HROWS)
+    end
+    return cf
+  end
+
+  -- ---- main loops --------------------------------------------------------------------------------
+  if FMA then
+    gload()
+    jitkc.for_(0, kCount, 1, function()
+      jitkc.barrier("lds")
+      storeColumns()
+      jitkc.barrier("lds")
+      gload()
+      fmaMultiply()
+    end)
+  elseif HALO then
+    -- The halo A loop (K1Halo): unit gather stride and equal extents, so row m's tap reads pixel m
+    -- + shift(tap) of the gathered tensor. A block's rows over all taps read one run of BM + shift
+    -- range pixels: staged once per channel chunk; every tap reads its rows at an offset, and a row
+    -- whose tap leaves the image reads the zero LDS row HROWS. Reduction order: chunk outer, tap
+    -- inner. One B buffer: the next tap's B is loaded before this tap's multiplies, stored after.
+    local HP = HROWS // HRPP
+    -- The smallest pixel shift over the taps (k1HaloFits).
+    local S1, S2 = gin[2] * gin[3], gin[3]
+    local function lo(a) return jitkc.min((gtaps[a] - 1) * gstep[a], 0) - gpad[a] end
+    local minShift = lo(1) * S1 + lo(2) * S2 + lo(3)
+    local pix0 = m0 + minShift:cast("i64")       -- the first pixel the block reads (may be < 0)
+    local pixels = N:cast("i64") * spatial64
+    local hbase = jitkc.max(pix0, jitkc.const("i64", 0))
+    local hres = buffer.resource(SRC:at(hbase * chans:cast("i64")), bytesFrom((pixels - hbase) * chans:cast("i64")))
+    local hoff0 = (pix0 - hbase):cast("i32")
+    local pixLim = jitkc.min(pixels - hbase, jitkc.const("i64", HROWS + 64)):cast("i32")
+    local rH = {}
+    for p = 0, HP - 1 do rH[p] = jitkc.var(VT) end
+    local cfh = KB.cfx and KB.cfxHalo() or nil
+    local function haloLoad(c0)
+      if cfh then return cfh.load(c0) end
+      local c = c0 + kv
+      local cOk = c:lt(cgrp)
+      for p = 0, HP - 1 do
+        local pl = hoff0 + row + p * HRPP
+        local ok = jitkc.and_(cOk, inside(pl, pixLim))
+        rH[p]:set(vload(hres, buffer.masked((pl * chans + chanOff + c) * EB, ok)))
+      end
+    end
+    local function haloStore()
+      if cfh then return cfh.store() end
+      for p = 0, HP - 1 do
+        if X3 then KB.store((row + p * HRPP) * KB.LD + kv, KB.APL, rH[p]:get())
+        else lds:store((row + p * HRPP) * LD + kv, rH[p]:get(), math.min(VEC * EB, KB.rpad)) end
+      end
+    end
+    -- The zero row (both planes for bf16x3).
+    for e0 = 0, BK - 1, THREADS do
+      local e = tid + e0
+      guarded(BK - e0 < THREADS and e:lt(BK) or nil, function()
+        if X3 then
+          KB.lds:store(HROWS * KB.LD + e, jitkc.const("bf16", 0))
+          KB.lds:store(HROWS * KB.LD + KB.APL + e, jitkc.const("bf16", 0))
+        else
+          lds:store(HROWS * LD + e, jitkc.const(DT, 0))
+        end
+      end)
+    end
+    -- Each fragment row's output position (rows past the end stay out of every image).
+    local od, oh, ow = {}, {}, {}
+    for i = 0, FM - 1 do
+      local _, d, h, w2 = decode(arow[i])
+      od[i] = jitkc.select(arow[i]:lt(mLim), d, -0x40000000)
+      oh[i], ow[i] = h, w2
+    end
+    local function loadBTap(c0, qt, qr, qs)
+      local c = c0 + kv
+      loadB(c0, qt, qr, qs, c, c:lt(cgrp), jitkc.const("i1", 1))
+    end
+    local chunks = (cgrp + (BK - 1)) / BK
+    -- Split-K: the split's k-steps it = chunk x taps + tap (the halo loop's order), from chunk ch0 at
+    -- tap qlo0 to chunk ch1 - 1 at tap kEnd - (ch1 - 1) taps.
+    local nT = jitkc.max(nTaps, 1)
+    local ch0, ch1, kEnd, qlo0 = jitkc.const("i32", 0), chunks, nil, jitkc.const("i32", 0)
+    if SPLIT then
+      kEnd = KB.kFirst + kCount
+      ch0 = KB.kFirst / nT
+      ch1 = (kEnd + nT - 1) / nT
+      qlo0 = KB.kFirst - ch0 * nT
+    end
+    local function tapOfIndex(q)
+      local s_ = q % jitkc.max(taps2, 1)
+      local t2 = q / jitkc.max(taps2, 1)
+      return t2 / jitkc.max(taps1, 1), t2 % jitkc.max(taps1, 1), s_
+    end
+    haloLoad(ch0 * BK)
+    do
+      local t0, r0_, s0 = tapOfIndex(qlo0)
+      loadBTap(ch0 * BK, t0, r0_, s0)
+    end
+    jitkc.for_(ch0, ch1, 1, function(ch)
+      jitkc.barrier("lds")
+      haloStore()
+      storeB(BOFF)
+      jitkc.barrier("lds")
+      jitkc.if_((ch + 1):lt(ch1), function() haloLoad((ch + 1) * BK) end)
+      local qlo, qhi = jitkc.const("i32", 0), nTaps
+      if SPLIT then
+        qlo = jitkc.select(ch:eq(ch0), qlo0, 0)
+        qhi = jitkc.min(nTaps, kEnd - ch * nT)
+      end
+      local it0, ir0, is0 = tapOfIndex(qlo)
+      local qt, qr, qs = jitkc.var("i32", it0), jitkc.var("i32", ir0), jitkc.var("i32", is0)
+      jitkc.for_(qlo, qhi, 1, function(q)
+        local t, r, s = qt:get(), qr:get(), qs:get()
+        local ns = s + 1
+        local wS = ns:ge(taps2)
+        local nr = r + jitkc.select(wS, 1, 0)
+        local wR = nr:ge(taps1)
+        local nt, nr2, ns2 = t + jitkc.select(wR, 1, 0), jitkc.select(wR, 0, nr), jitkc.select(wS, 0, ns)
+        -- The next tap's B, or (after the last tap) the next chunk's first tap (zeros past the end).
+        local last = (q + 1):ge(qhi)
+        loadBTap(jitkc.select(last, (ch + 1) * BK, ch * BK), jitkc.select(last, 0, nt), jitkc.select(last, 0, nr2),
+                 jitkc.select(last, 0, ns2))
+        local d0, d1, d2 = t * gstep[1] - gpad[1], r * gstep[2] - gpad[2], s * gstep[3] - gpad[3]
+        local shift = (d0 * gin[2] + d1) * gin[3] + d2 - minShift
+        local rows = {}
+        for i = 0, FM - 1 do
+          if cfh then
+            rows[i] = cfh.row(i, d0, d1, d2)
+          else
+            local ok = jitkc.and_(inside(od[i] + d0, gin[1]), jitkc.and_(inside(oh[i] + d1, gin[2]), inside(ow[i] + d2, gin[3])))
+            rows[i] = jitkc.select(ok, arow[i] + shift, HROWS)
+          end
+        end
+        multiply(0, BOFF, rows)
+        jitkc.if_(jitkc.not_(last), function()
+          jitkc.barrier("lds")
+          storeB(BOFF)
+          jitkc.barrier("lds")
+        end)
+        qt:set(nt)
+        qr:set(nr2)
+        qs:set(ns2)
+      end)
+    end)
+  elseif DMA > 0 then
+    -- gfx950: buffer loads straight into a ring of DMA swizzled LDS stages (16 bytes a lane). A wave's
+    -- 64 lanes fill 1 KB of consecutive rows, so the lane in slot kv / VEC of row r loads the global
+    -- chunk slot ^ key(r) instead of the LDS address moving. Tile it + DMA - 1 loads while tile it
+    -- multiplies; one barrier a k-step, after this wave's older loads have landed.
+    local SS = (BM + BN) * BK                   -- elements of one stage
+    local RPW = 64 // RT                        -- rows a wave fills per pass
+    local waveU = jitkc.uniform(tid / 64)
+    local slot = tid % RT
+    local kvT = kv
+    if PACK == 2 then
+      -- Flat reduction: the thread's slot takes its row's swizzled chunk (the same key for all of
+      -- its rows: a pass is a whole number of key periods; constraint).
+      kvT = ((tid % RT) ~ key(row)) * VEC
+    end
+    local LOADS = AP + BP
+    local function dmaLoad(stage)
+      local c0, qt, qr, qs, c, cOk = advance(kvT)
+      local td, th, tw = qt * gstep[1], qr * gstep[2], qs * gstep[3]
+      local delta = ((td * gin[2] + th) * gin[3] + tw) * chans
+      local itOk = qt:lt(taps0)
+      for p = 0, AP - 1 do
+        local r = row + p * RPP
+        local ca = PACK == 2 and c or c0 + ((slot ~ key(r)) * VEC)
+        local okc = PACK == 2 and cOk or jitkc.and_(ca:lt(cgrp), itOk)
+        local id, ih, iw = A[p].d + td, A[p].h + th, A[p].w + tw
+        local ok = jitkc.and_(okc, jitkc.and_(inside(id, gin[1]), jitkc.and_(inside(ih, gin[2]), inside(iw, gin[3]))))
+        ab:load_lds(lds:at(stage + (waveU * RPW + p * RPP) * BK), 16, buffer.masked(A[p].off + (delta + ca) * EB, ok))
+      end
+      local tap = filterTap(qt, qr, qs)
+      for p = 0, BP - 1 do
+        local r = row + p * RPP
+        local cb = PACK == 2 and c or c0 + ((slot ~ key(r)) * VEC)
+        local okc = PACK == 2 and cOk or jitkc.and_(cb:lt(cgrp), itOk)
+        wb:load_lds(lds:at(stage + BM * BK + (waveU * RPW + p * RPP) * BK), 16,
+                    buffer.masked(Bp[p].off + (tap * bTapStride + cb) * EB, jitkc.and_(okc, Bp[p].ok)))
+      end
+    end
+    for st = 0, DMA - 2 do dmaLoad(st * SS) end
+    jitkc.for_(0, kCount, 1, function(it)
+      jitkc.wait{vm = LOADS * (DMA - 2), lgkm = 0}
+      jitkc.barrier("lds_nowait")
+      dmaLoad(((it + DMA - 1) % DMA) * SS)
+      local cur = (it % DMA) * SS
+      multiply(cur, cur + BM * BK)
+    end)
+  elseif KB.patch == 2 then
+    -- The patch tile (k1PatchMma): two LDS stages, one barrier a k-step; step it multiplies stage
+    -- it % 2 while step it + 1's global loads are in flight, then stores them into the other stage.
+    gload()
+    storeA(0)
+    storeB(BOFF)
+    jitkc.for_(0, kCount, 1, function(it)
+      jitkc.barrier("lds")
+      local more = (it + 1):lt(kCount)
+      jitkc.if_(more, function() gload() end)
+      sched.fence()
+      local cur = (it % 2) * STAGE
+      multiply(cur, cur + BOFF)
+      jitkc.if_(more, function()
+        local nxt = STAGE - cur
+        storeA(nxt)
+        storeB(nxt + BOFF)
+      end)
+    end)
+  else
+    gload()
+    jitkc.for_(0, kCount, 1, function()
+      jitkc.barrier("lds")
+      storeA(0)
+      storeB(BOFF)
+      jitkc.barrier("lds")
+      gload()
+      -- Keep the next k-step's global loads ahead of the multiplies (LLVM otherwise sinks them to
+      -- the loop end, exposing their latency at the next LDS store).
+      sched.fence()
+      multiply(0, BOFF)
+    end)
+  end
+
+  -- ---- epilogue ------------------------------------------------------------------------------------
+  -- The fused epilogue (forward) on an f32 accumulator: row rl of the block, column n of the group.
+  -- Its output position is decoded only for chains that read it (per-element operands); a chain
+  -- of per-channel or scalar operands leaves the decode dead.
+  -- Backward data, dx(row rl, column n) summed over the in-range dy positions only: PyTorch's
+  -- semantics, where a tap past the dy edge contributes nothing. The GEMM reads such taps as zero
+  -- and multiplies them by the filter, so an infinite filter value there turns the sum NaN.
+  -- Split-K: the sum over this split's k-steps only (the partial the slab holds).
+  local function exactDx(rl, n)
+    local im, od, oh, ow = decode(rl)
+    local function parked(a) return shuffle.readfirstlane(park:load(a - 1, "i32")) end
+    -- k-step of gather tap q (qs fastest) and channel kk of the group, per reduction order.
+    local inSplit = function() return nil end
+    if SPLIT then
+      local kLo, kHi = parked(4), parked(5)
+      inSplit = function(q, kk)
+        local step
+        if HALO then step = (kk / BK) * jitkc.max(nTaps, 1) + q
+        elseif PACK == 0 then step = q * ((cgrp + (BK - 1)) / BK) + kk / BK
+        elseif PACK == 1 then step = q / packTaps
+        else step = (q * cgrp + kk) / BK end
+        return jitkc.and_(step:ge(kLo), step:lt(kHi))
+      end
+    end
+    local d0 = od - parked(1)                    -- backward data gathers at stride 1
+    local h0 = oh - parked(2)
+    local w0 = ow - parked(3)
+    local function loop(n, s, body) return jitkc.for_(0, n, 1, {s}, body) end
+    return loop(taps0, jitkc.const("f32", 0), function(qt, s0)
+      local id = d0 + qt * gstep[1]
+      return loop(taps1, s0, function(qr, s1)
+        local ih = h0 + qr * gstep[2]
+        return loop(taps2, s1, function(qs, s2)
+          local iw = w0 + qs * gstep[3]
+          local tapOk = jitkc.and_(inside(id, gin[1]), jitkc.and_(inside(ih, gin[2]), inside(iw, gin[3])))
+          local aRow = (((im * gin[1] + id) * gin[2] + ih) * gin[3] + iw) * chans + chanOff
+          local aK = 1                           -- dy's channel stride: 1, or a channels-first plane (cfx)
+          if KB.cfx then
+            local lin = gin[1] * gin[2] * gin[3]
+            aRow, aK = (im * chans + chanOff) * lin + (id * gin[2] + ih) * gin[3] + iw, lin
+          end
+          -- The filter element (output channel kk, input channel n) of the tap: in place K T R S C/g, or
+          -- the staged [g][tap][c][k].
+          local bTap, bK
+          if DIRECT then
+            bTap, bK = g * kg * wRow + filterTap(qt, qr, qs) * cg + n, wRow
+          else
+            bTap, bK = bRowOff(n, 0) + filterTap(qt, qr, qs) * bTapStride, 1
+          end
+          local q = (qt * taps1 + qr) * taps2 + qs
+          -- Group fusion: only the output channels of column n's own group (the expanded filter's
+          -- zero blocks would turn another group's infinity into NaN).
+          local k0, k1 = 0, kg
+          if KB.fuse > 0 then
+            local kgR = kg / KB.fuse
+            k0 = (n / (cg / KB.fuse)) * kgR
+            k1 = k0 + kgR
+          end
+          return jitkc.for_(k0, k1, 1, {s2}, function(kk, s3)
+            local a = rawLoad(ab, buffer.masked((aRow + (KB.cfx and kk * aK or kk)) * EB, tapOk), EB):bitcast(DT):cast("f32")
+            local b = rawLoad(wb, (bTap + kk * bK) * EB, EB):bitcast(DT):cast("f32")
+            local take = tapOk
+            local inK = inSplit(q, kk)
+            if inK then take = jitkc.and_(take, inK) end
+            return jitkc.select(take, jitkc.fma(a, b, s3), s3)   -- fma: HIP's -ffp-contract
+          end)
+        end)
+      end)
+    end)
+  end
+  -- Only a NaN sum can differ from the in-range one (0 x finite adds zero): the hook folds each
+  -- output into a per-thread probe (probe + v x 0, NaN once any v is NaN or infinite; one fma, no
+  -- lane mask per element), and a fix-up pass, rarely taken, replaces NaN outputs by the exact sum.
+  -- (The patch view reads no padding: no fix-up.)
+  local nanProbe = (not FWD and KB.patch == 0) and jitkc.var("f32", jitkc.const("f32", 0)) or nil
+  local function isNan(v) return jitkc.fcmp("uno", v, v) end
+  local function hook(v, rl, n, ok)
+    if not FWD then
+      if nanProbe then nanProbe:set(jitkc.fma(v, jitkc.const("f32", 0), nanProbe:get())) end
+      return v
+    end
+    if KB.probe then KB.probe:set(jitkc.fma(v, jitkc.const("f32", 0), KB.probe:get())) end
+    local im, oz, op, oq = decode(rl)
+    local I64 = function(e) return e:cast("i64") end
+    return jitkc.epilogue("y", v, {n = I64(img0 + im), k = I64(g * kg + n), z = I64(oz), p = I64(op), q = I64(oq)}, ok)
+  end
+  -- Forward group fusion: the expanded filter's zero blocks turn another group's infinity or NaN into
+  -- NaN where the grouped convolution's output is finite. A thread (FMA) or wave whose accumulators
+  -- hold a NaN recomputes its tile (rarely taken) as the grouped sum, padding read as zeros and
+  -- multiplied as the reference does, then reapplies the epilogue.
+  if FWD and KB.fuse > 0 then
+    KB.probe = jitkc.var("f32", jitkc.const("f32", 0))
+    KB.exactFwd = function(rl, n)
+      local im, od, oh, ow = decode(rl)
+      local cgR, kgR = cg / KB.fuse, kg / KB.fuse
+      local c0 = (n / kgR) * cgR
+      local function loop(lo, hi, init, body) return jitkc.for_(lo, hi, 1, {init}, body) end
+      return loop(0, T, jitkc.const("f32", 0), function(qt, s0)
+        local id = od * stride_d - pad_d + qt * dil_d
+        return loop(0, R, s0, function(qr, s1)
+          local ih = oh * stride_h - pad_h + qr * dil_h
+          return loop(0, S, s1, function(qs, s2)
+            local iw = ow * stride_w - pad_w + qs * dil_w
+            local tapOk = jitkc.and_(inside(id, D), jitkc.and_(inside(ih, H), inside(iw, W)))
+            local aRow = (((im * D + id) * H + ih) * W + iw) * C + chanOff
+            local bRow = (g * kg + n) * wRow + ((qt * R + qr) * S + qs) * cg
+            return loop(c0, c0 + cgR, s2, function(c, s3)
+              local a = rawLoad(ab, buffer.masked((aRow + c) * EB, tapOk), EB):bitcast(DT):cast("f32")
+              local b = rawLoad(wb, (bRow + c) * EB, EB):bitcast(DT):cast("f32")
+              return jitkc.fma(a, b, s3)
+            end)
+          end)
+        end)
+      end)
+    end
+    KB.fixAll = function(flag, count, at)
+      jitkc.if_(flag, function()
+        jitkc.fence("acq_rel", "workgroup")
+        local t = jitkc.opaque(jitkc.thread_id(0))
+        jitkc.for_(0, count, 1, function(u)
+          local rl, nn, valid = at(u, t)
+          local ok = jitkc.and_(rl:lt(mLim), nn:lt(NCOLS))
+          if valid then ok = jitkc.and_(ok, valid) end
+          local v = hook(KB.exactFwd(rl, nn), rl, nn, ok)
+          ob:store(buffer.masked(outOff(rl, nn) * EB, ok), EB == 2 and v:cast(DT):bitcast("i16") or v)
+        end)
+      end)
+    end
+  end
+  -- The fix-up pass, where `flag` (taken rarely): count positions, at(u, t) -> row, column, extra
+  -- validity of position u for thread t. It reads the outputs back after the stores (the fence
+  -- orders this wave's stores before its loads) and rewrites each NaN one with the exact sum. The
+  -- thread id is re-read behind a barrier so the pass's per-lane coordinates are its own (shared
+  -- ones would stay live, in VGPRs, across the main loop).
+  -- Split-K passes its fp32 partials' buffer (part): the pass reads and writes f32 there.
+  local function fixNan(flag, count, at, part)
+    local res, esz = part or ob, part and 4 or EB
+    jitkc.if_(flag, function()
+      jitkc.fence("acq_rel", "workgroup")
+      local t = jitkc.opaque(jitkc.thread_id(0))
+      jitkc.for_(0, count, 1, function(u)
+        local rl, nn, valid = at(u, t)
+        local ok = jitkc.and_(rl:lt(mLim), nn:lt(NCOLS))
+        if valid then ok = jitkc.and_(ok, valid) end
+        local off = buffer.masked(outOff(rl, nn) * esz, ok)
+        local v = part and rawLoad(res, off, 4):bitcast("f32") or rawLoad(res, off, EB):bitcast(DT):cast("f32")
+        jitkc.if_(jitkc.and_(ok, isNan(v)), function()
+          local x = exactDx(rl, nn)
+          res:store(off, (not part and EB == 2) and x:cast(DT):bitcast("i16") or x)
+        end)
+      end)
+    end)
+  end
+  -- The fix-up positions: an FMA thread's own register tile, or (matrix cores) its wave's tile.
+  local function fmaAt(u, t)
+    local i, j = u / TN, u % TN
+    return ((i / 4) * TY + t / TX) * 4 + i % 4, n0 + ((j / 4) * TX + t % TX) * 4 + j % 4, nil
+  end
+  local function waveAt(s, t)
+    local tw = t / WAVE
+    local u0 = t % WAVE + s * WAVE
+    local inTile = WTM * WTN % WAVE == 0 and nil or u0:lt(WTM * WTN)
+    local u = inTile and jitkc.select(inTile, u0, 0) or u0
+    return (tw % WMn) * WTM + u / WTN, n0 + (tw / WMn) * WTN + u % WTN, inTile
+  end
+  if SPLIT or KB.patch == 3 then
+    -- Split-K: this split's fp32 partials, each accumulator stored straight into its slab of the
+    -- buffer the output pointer is bound to (slab s at s x the output's elements, indexed like the
+    -- channels-last output); the reduce adds the slabs in split order and rounds once. Col2im (patch
+    -- 3): the fp32 columns, row-major [dy position][T R S C].
+    local outP = FWD and y or x
+    local outElems, base, span
+    if KB.patch == 3 then
+      outElems = jitkc.const("i64", 0)
+      base, span = m0 * NCOLS:cast("i64"), rowsLeft * NCOLS:cast("i64")
+    elseif FWD then
+      outElems = N:cast("i64") * spatial64 * K:cast("i64")
+      base, span = m0 * K:cast("i64"), rowsLeft * K:cast("i64")
+    else
+      local dxImg64 = (D * H * W * C):cast("i64")
+      outElems = N:cast("i64") * dxImg64
+      base, span = img0:cast("i64") * dxImg64, (N - img0):cast("i64") * dxImg64
+    end
+    local slab0 = SPLIT and splitIdx:cast("i64") * outElems or jitkc.const("i64", 0)
+    local pb = buffer.resource(outP:at((slab0 + base) * (4 // EB)),
+                               jitkc.min(span * 4, LIM):cast("i32"))
+    local function pstore(rl, nn, v)
+      local ok = jitkc.and_(rl:lt(mLim), nn:lt(NCOLS))
+      if nanProbe then nanProbe:set(jitkc.fma(v, jitkc.const("f32", 0), nanProbe:get())) end
+      pb:store(buffer.masked(outOff(rl, nn) * 4, ok), v)
+    end
+    if FMA then
+      for i = 0, TM - 1 do
+        for j = 0, TN - 1 do
+          pstore(((i // 4) * TY + ty) * 4 + i % 4, n0 + ((j // 4) * TX + tx) * 4 + j % 4, facc[i][j]:get())
+        end
+      end
+    else
+      for i = 0, FM - 1 do
+        for j = 0, FN - 1 do
+          local d = acc[i][j]:get()
+          for e = 0, MMA.acc_slots - 1 do
+            pstore(wm * WTM + i * DIM + MMA:c_row(ln, e), n0 + wn * WTN + j * DIM + ln.idx, d:extract(e))
+          end
+        end
+      end
+    end
+    if nanProbe then
+      if FMA then
+        fixNan(isNan(nanProbe:get()), TM * TN, fmaAt, pb)
+      else
+        fixNan(shuffle.ballot(isNan(nanProbe:get())):ne(0), (WTM * WTN + WAVE - 1) // WAVE, waveAt, pb)
+      end
+    end
+  elseif FMA then
+    -- Straight from the register tile, one element a store.
+    for i = 0, TM - 1 do
+      local rl = ((i // 4) * TY + ty) * 4 + i % 4
+      for j = 0, TN - 1 do
+        local nn = n0 + ((j // 4) * TX + tx) * 4 + j % 4
+        local ok = jitkc.and_(rl:lt(mLim), nn:lt(NCOLS))
+        local v = hook(facc[i][j]:get(), rl, nn, ok)
+        local off = buffer.masked(outOff(rl, nn) * EB, ok)
+        ob:store(off, EB == 2 and v:cast(DT):bitcast("i16") or v)
+      end
+    end
+    if nanProbe then
+      -- The thread's own outputs: (i, j) of its register tile.
+      fixNan(isNan(nanProbe:get()), TM * TN, fmaAt)
+    end
+    if KB.fixAll then KB.fixAll(isNan(KB.probe:get()), TM * TN, fmaAt) end
+  else
+    if KB.cf then
+      -- Channels-first output: per DIM-row slab, the wave's accumulators to its LDS strip column-major
+      -- (column c at c x CLD), then runs of OV positions of one channel to global (16-byte vectors where
+      -- the run is contiguous and aligned in the output; elements otherwise), as the original's
+      -- channels-first epilogue. Forward runs are contiguous within an image; backward data's rows are a
+      -- stride phase's dx positions, contiguous only at unit stride within an image row span, so the run
+      -- checks its last element's offset.
+      jitkc.barrier("lds")
+      local CLD = DIM + 16 // EB
+      local strip = wave * (WTN * CLD)
+      local OV = 16 // EB
+      local RV = DIM // OV
+      local TOTAL = WTN * RV
+      for i = 0, FM - 1 do
+        for j = 0, FN - 1 do
+          local d = acc[i][j]:get()
+          for e = 0, MMA.acc_slots - 1 do
+            local r = MMA:c_row(ln, e)
+            local rl = wm * WTM + i * DIM + r
+            local nn = n0 + wn * WTN + j * DIM + ln.idx
+            local v = hook(d:extract(e), rl, nn, jitkc.and_(rl:lt(mLim), nn:lt(NCOLS)))
+            lds:store(strip + (j * DIM + ln.idx) * CLD + r, v:cast(DT))
+          end
+        end
+        jitkc.barrier("wave")
+        for s_ = 0, (TOTAL + WAVE - 1) // WAVE - 1 do
+          local u = lane + s_ * WAVE
+          local col, rv = u / RV, u % RV
+          local rl = wm * WTM + i * DIM + rv * OV
+          local nn = n0 + wn * WTN + col
+          local ok = jitkc.and_(rl:lt(mLim), nn:lt(NCOLS))
+          if TOTAL % WAVE ~= 0 then ok = jitkc.and_(ok, u:lt(TOTAL)) end
+          local o = outOff(rl, nn)
+          local whole
+          if FWD then
+            local _, pos = KB.posOf(rl)
+            whole = jitkc.and_(jitkc.and_((rl + OV):le(mLim), (pos + OV):le(spatial)), (o % OV):eq(0))
+          else
+            whole = jitkc.and_(jitkc.and_((rl + OV):le(mLim), (o % OV):eq(0)),
+                               (outOff(rl + (OV - 1), nn) - o):eq(OV - 1))
+          end
+          local src = strip + col * CLD + rv * OV
+          jitkc.if_(whole, function()
+            ob:store(buffer.masked(o * EB, ok), lds:load(src, vt(OV), 16):bitcast(RAWT[16]))
+          end, function()
+            for e = 0, OV - 1 do
+              local oke = jitkc.and_(ok, (rl + e):lt(mLim))
+              local val = lds:load(src + e, DT)
+              ob:store(buffer.masked(outOff(rl + e, nn) * EB, oke), EB == 2 and val:bitcast("i16") or val)
+            end
+          end)
+        end
+        jitkc.barrier("wave")
+      end
+      if KB.fixAll then KB.fixAll(shuffle.ballot(isNan(KB.probe:get())):ne(0), (WTM * WTN + WAVE - 1) // WAVE, waveAt) end
+      if nanProbe then
+        jitkc.fence("acq_rel", "workgroup")
+        fixNan(shuffle.ballot(isNan(nanProbe:get())):ne(0), (WTM * WTN + WAVE - 1) // WAVE, waveAt)
+      end
+      return
+    end
+    -- Per DIM-row slab: accumulators to the wave's LDS strip, then rows of OVEC columns to global
+    -- (16-byte vectors where a row holds whole ones; single columns past the last whole vector).
+    jitkc.barrier("lds")
+    local strip = wave * (DIM * OLD)
+    local OV = 16 // EB
+    -- (Backward data's patch view keeps VEC: its columns run contiguously in dx only within S C.)
+    local OVEC = (WTN % OV == 0 and not (KB.view and not FWD)) and OV or VEC
+    local ROW_VECS = WTN // OVEC
+    local TOTAL = DIM * ROW_VECS
+    local OT = vt(OVEC)
+    for i = 0, FM - 1 do
+      for j = 0, FN - 1 do
+        local d = acc[i][j]:get()
+        local col = wn * WTN + j * DIM + ln.idx
+        for e = 0, MMA.acc_slots - 1 do
+          local r = MMA:c_row(ln, e)
+          local rl = wm * WTM + i * DIM + r
+          local nn = n0 + col
+          local v = hook(d:extract(e), rl, nn, jitkc.and_(rl:lt(mLim), nn:lt(NCOLS)))
+          lds:store(strip + r * OLD + j * DIM + ln.idx, v:cast(DT))
+        end
+      end
+      jitkc.barrier("wave")
+      for s = 0, (TOTAL + WAVE - 1) // WAVE - 1 do
+        local v = lane + s * WAVE
+        local r = v / ROW_VECS
+        local col = (v % ROW_VECS) * OVEC
+        local rl = wm * WTM + i * DIM + r
+        local nn = n0 + wn * WTN + col
+        local ok = jitkc.and_(rl:lt(mLim), nn:lt(NCOLS))
+        if TOTAL % WAVE ~= 0 then ok = jitkc.and_(ok, v:lt(TOTAL)) end
+        local o = outOff(rl, nn)
+        local src = strip + r * OLD + col
+        if OVEC == 1 then
+          ob:store(buffer.masked(o * EB, ok), EB == 2 and lds:load(src, DT):bitcast("i16") or lds:load(src, DT))
+        else
+          local whole = jitkc.and_((nn + OVEC):le(NCOLS), (o % OVEC):eq(0))
+          jitkc.if_(whole, function()
+            ob:store(buffer.masked(o * EB, ok), lds:load(src, OT, OVEC * EB):bitcast(RAWT[OVEC * EB]))
+          end, function()
+            for e = 0, OVEC - 1 do
+              local oke = jitkc.and_(ok, (nn + e):lt(NCOLS))
+              local val = lds:load(src + e, DT)
+              ob:store(buffer.masked((o + e) * EB, oke), EB == 2 and val:bitcast("i16") or val)
+            end
+          end)
+        end
+      end
+      jitkc.barrier("wave")
+    end
+    if nanProbe then
+      -- The wave's tile (its lanes stored it): WTM x WTN, a lane per element per pass.
+      fixNan(shuffle.ballot(isNan(nanProbe:get())):ne(0), (WTM * WTN + WAVE - 1) // WAVE, waveAt)
+    end
+    if KB.fixAll then KB.fixAll(shuffle.ballot(isNan(KB.probe:get())):ne(0), (WTM * WTN + WAVE - 1) // WAVE, waveAt) end
+  end

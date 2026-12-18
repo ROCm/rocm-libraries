@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "33412d6d-890b-5095-8695-4152f7326225",
+  "name": "jitkc:conv_smallc_bwd score",
+  "native": {
+    "symbol": "jitkc.conv_smallc_bwd.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

@@ -1,0 +1,318 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# CONV_DIRECT weight pre-pass (port of the hip kernel provider's ConvDirectFormat, conv branch 59049d015af:
+# k2FormatWeights and k2FormatWeightsSplit). wf[((tap * cpad / ka + c / ka) * kpad + n) * ka + c % ka] from the
+# filter's (k, c, t, r, s) element strides, zero past the real channels. Backward data rotates the taps and swaps
+# the channel roles; flip reflects them; together they cancel (mirror = backward xor flip).
+# form mma, three uniform forms, grid-strided with 32-bit indices (the planner keeps wf below 2^31 elements):
+#   - forward, channels-last filter rows with 16-byte aligned channel runs: one 16-byte load and store a unit;
+#   - backward data, channels-last filter rows: a VEC x VEC square a unit, transposed in registers;
+#   - otherwise a run of ka reduction elements a thread, one element at a time.
+# form rows: the rows kernel's lane-major runs. tfn / tkpl set (the config's fn and ka / 4): the original's LDS-tiled
+#   transpose (k2rFormatWeights), up to 4 tiles of 16 fn x ka elements a block step; unset, and the three-bf16 values
+#   (rsplit3): one element a thread (k2rFormatWeightsElementwise).
+# form split3: one element a thread, the f32 weight split into [hi | lo | hi'] bf16 along a 3x reduction
+# (convc.bf16: k1FloatToBf / k1BfLo / k1BfFinite, except that a finite weight never splits into infinities: hi_sat).
+kernel: conv_direct_format
+language: jkl
+code:
+  local T = knob.src
+  local SZ = T == "f32" and 4 or 2
+  local VEC = 16 // SZ
+  local VT = "vec<" .. T .. "," .. VEC .. ">"
+  local I64 = "i64"
+  local BLOCK = jitkc.block_size(0)
+  local first = jitkc.block_id(0) * BLOCK + jitkc.thread_id(0)
+  local step = jitkc.num_groups(0) * BLOCK
+  local taps = kd * r * s
+  local cas = cpad / ka
+  local runs = taps * cas * kpad
+  local bw = backward:ne(0)
+  local cred = jitkc.select(bw, k0, c0)
+  local mirror = bw:ne(flip:ne(0))
+
+  -- Element offset (i64) of filter element (forward roles) k, c at tap (t, r, s); mirror reflects the taps.
+  local function foff(kk, cc, tap)
+    local ss = tap % s
+    local rest = tap / s
+    local rr = rest % r
+    local tt = rest / r
+    tt = jitkc.select(mirror, kd - 1 - tt, tt)
+    rr = jitkc.select(mirror, r - 1 - rr, rr)
+    ss = jitkc.select(mirror, s - 1 - ss, ss)
+    return kk:cast(I64) * ws_k + cc:cast(I64) * ws_c + tt:cast(I64) * ws_t + rr:cast(I64) * ws_r
+      + ss:cast(I64) * ws_s
+  end
+
+  if knob.form == "rows" and knob.tfn > 0 then
+    -- The rows kernel's layout, tiled (k2rFormatWeights): every (g, kc, s, r) run of the layout is one 16 FN x KA tile
+    -- (output columns x reduction slice of one tap), contiguous. A block step takes up to TB consecutive tiles (fewer
+    -- when the grid has a block for fewer tiles): each thread gathers its PT units of VL elements along the filter's
+    -- smaller-stride channel (one 16-byte load where that channel is unit-stride, in range and aligned; else VL
+    -- loads) before its LDS writes, the block transposes them through LDS (rows padded by one KPL run), and stores
+    -- the run as whole KPL-element pieces. Offsets are per-tile bases plus multiplies: no per-element index decode.
+    -- ka is 4 KPL (the planner's knobs; applicability).
+    local FN, KPL = knob.tfn, knob.tkpl
+    local KA = 4 * KPL
+    local TN = 16 * FN
+    local TILE = TN * KA
+    local ROW = KA + KPL
+    local TB = 4 -- K2R_FORMAT_TILES
+    local VL = VEC
+    local UPT = TILE // VL -- gathers a tile
+    local PT = (TB * UPT + BLOCK - 1) // BLOCK -- gathers a thread (one pass: PT x BLOCK covers TB tiles)
+    local RUNS = TILE // KPL -- KPL-element pieces a tile
+    assert(TN % VL == 0 and KA % VL == 0, "conv_direct_format: rows tiles of whole vectors")
+    local tile = jitkc.lds(T, TB * TN * ROW, {name = "tile"})
+    local tid = jitkc.thread_id(0)
+    local rk = kd * r
+    local cas = cpad / KA
+    local tiles = kpad / TN * cas * s * rk
+    -- Output column n and reduction channel c of the forward filter K C T R S: forward n = k, c = c; backward data
+    -- n = c, c = k.
+    local strideN = jitkc.select(bw, ws_c, ws_k)
+    local strideC = jitkc.select(bw, ws_k, ws_c)
+    local limN = jitkc.select(bw, c0, k0)
+    local limC = jitkc.select(bw, k0, c0)
+    local nFast = strideN:lt(strideC)
+    local fastStride = jitkc.select(nFast, strideN, strideC)
+    local grid = jitkc.num_groups(0)
+    local tbr = jitkc.min((tiles + grid - 1) / grid, jitkc.const("i32", TB))
+    local ZV = jitkc.splat(jitkc.const(T, 0.0), VL)
+    local ZE = jitkc.const(T, 0.0)
+    -- Unit uu of a tile: VL consecutive elements along the fast channel from (nl, cl).
+    local function place(uu)
+      local nl = jitkc.select(nFast, (uu % (TN // VL)) * VL, uu / (KA // VL))
+      local cl = jitkc.select(nFast, uu / (TN // VL), (uu % (KA // VL)) * VL)
+      return nl, cl
+    end
+    jitkc.for_(jitkc.block_id(0) * tbr, tiles, grid * tbr, function(t0)
+      local nt = jitkc.min(tiles - t0, tbr)
+      local live = nt * UPT
+      local vals = {}
+      for k = 0, PT - 1 do
+        local u = tid + k * BLOCK
+        vals[k] = jitkc.if_(u:lt(live), function()
+          local ti = u / UPT
+          local nl, cl = place(u - ti * UPT)
+          -- Tile t0 + ti's run (g, kc, s, r) with r fastest; its tap (t, r, s) of r = t R + r', reflected for
+          -- backward data or a flipped filter.
+          local rest = t0 + ti
+          local rr = rest % rk
+          rest = rest / rk
+          local sc = rest % s
+          rest = rest / s
+          local kc = rest % cas
+          local g = rest / cas
+          local tt = rr / r
+          local rq = rr - tt * r
+          tt = jitkc.select(mirror, kd - 1 - tt, tt)
+          rq = jitkc.select(mirror, r - 1 - rq, rq)
+          sc = jitkc.select(mirror, s - 1 - sc, sc)
+          local tapOff = tt:cast(I64) * ws_t + rq:cast(I64) * ws_r + sc:cast(I64) * ws_s
+          local n = g * TN + nl
+          local c = kc * KA + cl
+          local off = n:cast(I64) * strideN + c:cast(I64) * strideC + tapOff
+          local whole = jitkc.and_(jitkc.and_(fastStride:eq(1), (off % VL):eq(0)),
+            jitkc.select(nFast, jitkc.and_((n + VL):le(limN), c:lt(limC)),
+                         jitkc.and_((c + VL):le(limC), n:lt(limN))))
+          return jitkc.if_(whole, function()
+            return w:load(off, VT, 16)
+          end, function()
+            -- Element by element; a position past the real channels reads element 0 and is replaced by zero.
+            local e = {}
+            for m = 0, VL - 1 do
+              local ne = jitkc.select(nFast, n + m, n)
+              local ce = jitkc.select(nFast, c, c + m)
+              local ok = jitkc.and_(ne:lt(limN), ce:lt(limC))
+              local at = ne:cast(I64) * strideN + ce:cast(I64) * strideC + tapOff
+              e[m + 1] = jitkc.select(ok, w[jitkc.select(ok, at, jitkc.const(I64, 0))], ZE)
+            end
+            return jitkc.vec(table.unpack(e))
+          end)
+        end, function() return ZV end)
+      end
+      for k = 0, PT - 1 do
+        local u = tid + k * BLOCK
+        jitkc.if_(u:lt(live), function()
+          local ti = u / UPT
+          local nl, cl = place(u - ti * UPT)
+          local at = (ti * TN + nl) * ROW + cl
+          local stepE = jitkc.select(nFast, jitkc.const("i32", ROW), jitkc.const("i32", 1))
+          for m = 0, VL - 1 do
+            tile[at + stepE * m] = vals[k]:extract(m)
+          end
+        end)
+      end
+      jitkc.barrier("lds")
+      -- The run: piece (j 64 + l) holds column j 16 + l % 16, channels (l / 16) KPL ... + KPL - 1 of one LDS row.
+      local base = t0:cast(I64) * TILE
+      jitkc.for_(tid, nt * RUNS, BLOCK, function(u)
+        local ti = u / RUNS
+        local uu = u - ti * RUNS
+        local l = uu % 64
+        local j = uu / 64
+        local at = (ti * TN + j * 16 + l % 16) * ROW + (l / 16) * KPL
+        local dst = base + u:cast(I64) * KPL
+        if KPL > 1 then
+          local PV = "vec<" .. T .. "," .. KPL .. ">"
+          wf:store(dst, tile:load(at, PV, KPL * SZ), KPL * SZ)
+        else
+          wf[dst] = tile[at]
+        end
+      end)
+      jitkc.barrier("lds")
+    end)
+  elseif knob.form == "rows" then
+    -- The rows kernel's layout (k2rFormatWeightsElementwise): one element a thread,
+    -- i = (((((g ca + kc) S + s) KD R + r) FN + j) 64 + l) KPL + e: output column n = (g FN + j) 16 + l % 16,
+    -- reduction channel c = kc ka + (l / 16) KPL + e, tap (r, s) with r over KD R. KPL = ka / 4.
+    local bf16 = knob.rsplit3 and jitkc.import("convc.bf16") or nil
+    local KPLv = ka / 4
+    local RK = kd * r
+    local total = runs * ka
+    jitkc.for_(first, total, step, function(i)
+      local e = i % KPLv
+      local rest = i / KPLv
+      local l = rest % 64
+      rest = rest / 64
+      local j = rest % fn
+      rest = rest / fn
+      local rr = rest % RK
+      rest = rest / RK
+      local ss = rest % s
+      rest = rest / s
+      local kc = rest % cas
+      local g = rest / cas
+      local tap = rr * s + ss
+      local n = (g * fn + j) * 16 + l % 16
+      local c = kc * ka + (l / 16) * KPLv + e
+      if bf16 then
+        local part = c / cred
+        local cc = c - part * cred
+        local ok = jitkc.and_(c:lt(cred * 3), jitkc.select(bw, n:lt(c0), n:lt(k0)))
+        local v = jitkc.if_(ok, function()
+          return w[jitkc.select(bw, foff(cc, n, tap), foff(n, cc, tap))]
+        end, function() return jitkc.const("f32", 0.0) end)
+        local h = bf16.hi_sat(v)
+        local lo = bf16.lo(v, h)
+        local f = bf16.finite(h)
+        local bits = jitkc.select(part:eq(1), lo, jitkc.select(part:eq(2), f, h))
+        wf[i] = bf16.store_bits(jitkc.select(ok, bits, jitkc.const("i32", 0)))
+      else
+        local ok = jitkc.select(bw, jitkc.and_(n:lt(c0), c:lt(k0)), jitkc.and_(n:lt(k0), c:lt(c0)))
+        wf[i] = jitkc.if_(ok, function()
+          return w[jitkc.select(bw, foff(c, n, tap), foff(n, c, tap))]
+        end, function() return jitkc.const(T, 0.0) end)
+      end
+    end)
+  elseif knob.form == "split3" then
+    local bf16 = jitkc.import("convc.bf16")
+    local total = runs * ka
+    jitkc.for_(first, total, step, function(i)
+      local kk = i % ka
+      local rest = i / ka
+      local n = rest % kpad
+      rest = rest / kpad
+      local cai = rest % cas
+      local tap = rest / cas
+      local cs = cai * ka + kk
+      local part = cs / cred
+      local c = cs - part * cred
+      local ok = jitkc.and_(cs:lt(cred * 3), jitkc.select(bw, n:lt(c0), n:lt(k0)))
+      local v = jitkc.if_(ok, function()
+        return w[jitkc.select(bw, foff(c, n, tap), foff(n, c, tap))]
+      end, function() return jitkc.const("f32", 0.0) end)
+      local h = bf16.hi_sat(v)
+      local l = bf16.lo(v, h)
+      local f = bf16.finite(h)
+      local bits = jitkc.select(part:eq(1), l, jitkc.select(part:eq(2), f, h))
+      bits = jitkc.select(ok, bits, jitkc.const("i32", 0))
+      -- gfx12: the weights of every even alt-channel chunk negated (bf16 sign bit), for the main kernel's alternating
+      -- accumulation sign; alt is a power of two, so a chunk's parity is one bit of the channel index.
+      if target.wmma_layout == "gfx12" then
+        local neg = jitkc.and_(alt:gt(0), (cs & alt):eq(0))
+        bits = jitkc.select(neg, bits ~ 0x8000, bits)
+      end
+      wf[i] = bf16.store_bits(bits)
+    end)
+  else
+    local wa = w:bitcast(I64)
+    local fa = wf:bitcast(I64)
+    local function mul(v) return (v % VEC):eq(0) end
+    local strided = jitkc.and_(jitkc.and_(mul(ws_k), mul(ws_t)), jitkc.and_(mul(ws_r), mul(ws_s)))
+    local aligned = jitkc.and_((wa & 15):eq(0), (fa & 15):eq(0))
+    local common = jitkc.and_(jitkc.and_(ws_c:eq(1), (ka % VEC):eq(0)), jitkc.and_(strided, aligned))
+    local vecFwd = jitkc.and_(jitkc.and_(common, jitkc.not_(bw)), (cred % VEC):eq(0))
+    local vecBwd = jitkc.and_(jitkc.and_(common, bw), jitkc.and_((c0 % VEC):eq(0), (kpad % VEC):eq(0)))
+    local ZV = jitkc.splat(jitkc.const(T, 0.0), VEC)
+    local Z = jitkc.const(T, 0.0)
+    jitkc.if_(vecFwd, function()
+      -- One 16-byte unit: VEC reduction elements of one (tap, chunk, column).
+      local vpr = ka / VEC
+      local units = runs * vpr
+      jitkc.for_(first, units, step, function(u)
+        local i = u / vpr
+        local v = u - i * vpr
+        local n = i % kpad
+        local rest = i / kpad
+        local cai = rest % cas
+        local tap = rest / cas
+        local c = cai * ka + v * VEC
+        local val = jitkc.if_(jitkc.and_(n:lt(k0), c:lt(cred)), function()
+          return w:load(foff(n, c, tap), VT, 16)
+        end, function() return ZV end)
+        wf:store(u:cast(I64) * VEC, val, 16)
+      end)
+    end, function()
+      jitkc.if_(vecBwd, function()
+        -- A VEC x VEC square: VEC output channels' 16-byte runs of VEC input channels, transposed in
+        -- registers into the VEC input channels' 16-byte pieces of their runs.
+        local kgs = ka / VEC
+        local ngs = kpad / VEC
+        local units = runs / kpad * kgs * ngs
+        jitkc.for_(first, units, step, function(u)
+          local ng = u % ngs
+          local rest = u / ngs
+          local kg = rest % kgs
+          rest = rest / kgs
+          local cai = rest % cas
+          local tap = rest / cas
+          local n0 = ng * VEC
+          local r0 = cai * ka + kg * VEC
+          local rows = {}
+          for v = 0, VEC - 1 do
+            rows[v] = jitkc.if_(jitkc.and_(n0:lt(c0), (r0 + v):lt(cred)), function()
+              return w:load(foff(r0 + v, n0, tap), VT, 16)
+            end, function() return ZV end)
+          end
+          local dst = ((tap * cas + cai) * kpad + n0):cast(I64) * ka:cast(I64) + (kg * VEC):cast(I64)
+          for j = 0, VEC - 1 do
+            local col = {}
+            for v = 0, VEC - 1 do col[v + 1] = rows[v]:extract(j) end
+            wf:store(dst + ka:cast(I64) * j, jitkc.vec(table.unpack(col)), 16)
+          end
+        end)
+      end, function()
+        -- Runs of ka reduction elements (tap, chunk, column n): one filter offset a run.
+        local stepE = jitkc.select(bw, ws_k, ws_c)
+        jitkc.for_(first, runs, step, function(i)
+          local n = i % kpad
+          local rest = i / kpad
+          local cai = rest % cas
+          local tap = rest / cas
+          local cb = cai * ka
+          local live = jitkc.select(bw, n:lt(c0), n:lt(k0))
+          local base = jitkc.select(bw, foff(cb, n, tap), foff(n, cb, tap))
+          local dst = i:cast(I64) * ka:cast(I64)
+          jitkc.for_(0, ka, 1, function(kk)
+            local v = jitkc.if_(jitkc.and_(live, (cb + kk):lt(cred)), function()
+              return w[base + kk:cast(I64) * stepE]
+            end, function() return Z end)
+            wf[dst + kk:cast(I64)] = v
+          end)
+        end)
+      end)
+    end)
+  end

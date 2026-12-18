@@ -1,0 +1,7 @@
+{
+  "id": "f566b8a2-4952-581a-88d8-5b93757bd88a",
+  "match_symbol": "jitkc.conv_group_valu_fwd.kernel_match",
+  "name": "jitkc:conv_group_valu_fwd kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

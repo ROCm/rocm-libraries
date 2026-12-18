@@ -1,0 +1,576 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Grouped convolution backward weights (port of the hip kernel provider's CONV_GROUP_WRW: ConvGroupCore.h k4WrwMma,
+# k4WrwMmaWide, k4WrwFma). Per group, filter tap (t, r, s) and channels k, c of the group:
+#   dw[g cg + k][c][t][r][s] = sum over images and dy positions of
+#     dy[n][g cg + k][od][oh][ow] x[n][g cg + c][od SD - PD + t][oh ST - PH + r][ow ST - PW + s].
+# x and dy are read in place, both packed channels-last (N D H W C) or both packed channels-first (cf: N C D H W).
+# The dy positions run in tiles of TH rows x TW columns of one (image, output plane); the grid is (channel tiles) x
+# (depth taps) x splits, a split a contiguous run of tiles / SPLITS tiles. Per tile a workgroup stages the dy tile and
+# the x halo its taps reach ((TH - 1) ST + R rows x (TW - 1) ST + S columns) channels-last in LDS, then:
+#   mma   per 16-channel block, D[k][c] += A[k][q] B[c][q] (A = dy, B = x at the tap's shift, q the tile's positions
+#         flattened into the atom's k-steps, so a chunk may span rows): the block-diagonal product, of which the
+#         16 / cg diagonal cg x cg blocks (whole groups) are kept. Positions past the tile's valid rows and columns
+#         read a zero pixel in both operands. Waves: CB >= 4, CB / 4 blocks a wave; else 4 / CB waves a block, each
+#         taking every (4 / CB)-th chunk, their sums added in wave order through LDS at the end.
+#   wide  16 < cg <= 32 (nbi 2): a workgroup owns one group's NBO dy blocks against all NBI x blocks; wave w multiplies
+#         x block w % NBI, every (4 / NBI)-th chunk; dense per group.
+#   fma   256 threads; a unit is one (k, c) pair of a group among the tile's CB blocks (16 CB x CG units, CG baked),
+#         owning every tap; 256 / units threads share a unit, each taking every (256 / units)-th row segment of PX dy
+#         positions and holding the x row window its taps reach; the threads of a unit are added in order through LDS.
+# The workgroup writes its fp32 sums to its split's slot of the partials, [split][g][k][c][tap] (taps (t, r, s)
+# flattened, reflected under REFLECT: true convolution), which conv_split_reduce adds in a fixed order into dw. At one
+# split (DIRECT 1) the workgroup writes dw itself (element (k, c, t, r, s) at k sK + c sC + t sT + r sR + s sS), the
+# sum from +0 rounded once, as the reduce would. Deterministic: no atomics.
+# TF32 (conv_group_wrw_tf32, knob math 1): x and dy are the three bf16 parts conv_tf32_split writes, image-outermost
+# (x [hi | hi' | lo], dy [hi | lo | hi'], each N graph images), passed as 3N images. The products of the parts sum
+# hi hi + hi' lo + lo hi' over the tiles into the same f32 sums; the multiplies run on the bf16 atom, dw is f32.
+# No `kernel:` line: conv_group_wrw and conv_group_wrw_tf32 share this file (knob math).
+language: jkl
+code:
+  local types = jitkc.import("std.types")
+  local sched = jitkc.import("std.sched")
+
+  local MATH = knob.math or 0                     -- 1: three bf16 parts of x and dy (conv_group_wrw_tf32)
+  local DT = MATH == 1 and "bf16" or knob.dtype   -- x and dy elements
+  local DWT = knob.dtype                          -- dw elements (the graph's)
+  local EB = types.bytes(DT)
+  local VEC = 16 // EB
+  local VT = types.vec(DT, VEC)
+  local FORM = knob.form
+  local CF = knob.cf == 1
+  local ST = knob.stride
+  local R, S = 3, 3                               -- the filter rows and columns (the grid's depth taps are FT)
+  local TAPS = R * S
+  local TH, TW = knob.th, knob.tw
+  local HR, HC = (TH - 1) * ST + R, (TW - 1) * ST + S
+  local P = TH * TW                               -- dy positions a tile
+  local XPIX = HR * HC
+  local I64 = "i64"
+  local function c64(v) return v:cast(I64) end
+  local function zero(t) return types.const(t, 0) end
+  local function cdiv(a, b) return (a + b - 1) // b end
+  -- Staging: up to STAGE_UNITS 16-byte units a thread are loaded at once before the barrier (one batch of global
+  -- loads, as the original stages every tile); a larger tile is staged ROUND units a thread at a time after it, each
+  -- round a load round trip. A unit holds 4 VGPRs channels-last (one 16-byte load) and VEC channels-first (one
+  -- element load a channel). The matrix forms on wave64 targets take a batch of up to 48 VGPRs: 6 units of a 16-bit
+  -- channels-first tile, 12 of the other classes: every shipped tile but three 16-bit channels-first ones (rounds of 2
+  -- serialised a 6-unit channels-first tile into 4 round trips: 0.68-0.80x of the original, gfx942 matched; the batch
+  -- changes no shipped config's occupancy on gfx942). Wave32 and the fma form keep 4 units channels-last and 2
+  -- channels-first.
+  local UNIT_REGS = knob.cf == 1 and VEC or 4
+  local STAGE_UNITS, ROUND = 4, 4
+  if knob.cf == 1 then STAGE_UNITS, ROUND = 2, 2 end
+  if target.wave_size == 64 and FORM ~= "fma" then STAGE_UNITS = 48 // UNIT_REGS end
+  local tid = jitkc.thread_id(0)
+  local cg = C / G
+
+  local MMA, WAVE, KA, KPL
+  if FORM ~= "fma" then
+    if target.has_wmma then
+      MMA = jitkc.import("std.wmma").atom(DT)
+    else
+      -- 16x16 atoms: f32 16x16x4; f16 / bf16 16x16x16 (gfx908's bf16: its own 16x16x8, two k-steps a tap)
+      local shape = DT == "f32" and "16x16x4" or "16x16x16"
+      if DT == "bf16" and target.name == "gfx908" then shape = "16x16x8" end
+      MMA = jitkc.import("std.mfma").atom{ab = DT, shape = shape}
+    end
+    WAVE, KA, KPL = MMA.wave, MMA.k, MMA.k_per_lane
+  end
+
+  -- ---- the split's run of tiles ----------------------------------------------------------------------
+  local tilesW = (OW + (TW - 1)) / TW
+  local tilesH = (OH + (TH - 1)) / TH
+  local tiles = c64(N) * c64(OD) * c64(tilesH) * c64(tilesW)
+  local taps = FT * TAPS
+  local partialElems = c64(C) * c64(cg) * c64(taps)
+  local function splitRange(split)
+    local begin = c64(split) * tiles / c64(SPLITS)
+    local finish = c64(split + 1) * tiles / c64(SPLITS)
+    return begin, finish
+  end
+  -- The tile loop: coordinates of the first tile by division, later ones by stepping.
+  local function forTiles(begin, finish, body)
+    local t = begin
+    local twi0 = (t % c64(tilesW)):cast("i32")
+    t = t / c64(tilesW)
+    local thi0 = (t % c64(tilesH)):cast("i32")
+    t = t / c64(tilesH)
+    local od0 = (t % c64(OD)):cast("i32")
+    local img0 = (t / c64(OD)):cast("i32")
+    jitkc.for_(begin, finish, jitkc.const(I64, 1), {twi0, thi0, od0, img0}, function(_, twi, thi, od, img)
+      body(twi, thi, od, img)
+      local ntw = twi + 1
+      local wrapW = ntw:eq(tilesW)
+      local nth = thi + jitkc.select(wrapW, 1, 0)
+      local wrapH = nth:eq(tilesH)
+      local nod = od + jitkc.select(wrapH, 1, 0)
+      local wrapD = nod:eq(OD)
+      return jitkc.select(wrapW, 0, ntw), jitkc.select(wrapH, 0, nth), jitkc.select(wrapD, 0, nod),
+             img + jitkc.select(wrapD, 1, 0)
+    end)
+  end
+
+  -- One staging of NR x NC pixels of plane `plane` of image `img` (a tensor of `planes` x h x w pixels and C
+  -- channels) from row r0, column c0, CH channels from ch0 (cmax: channels at or past it read zero, never loaded),
+  -- zero outside the plane. load() issues every load of the thread into registers, store() puts them in LDS at
+  -- base + [pixel][pitch].
+  local function staging(p)
+    local VP = p.ch // VEC
+    local NU = VP * p.nr * p.nc
+    local IT = cdiv(NU, p.threads)
+    local st = {IT = IT}
+    -- One unit (VEC channels of one pixel) of the tile: i the unit index, live false past the last unit.
+    local function unit(i, live, src, img, plane, planes, h, w, ch0, r0, cc0, cmax)
+      local hw = c64(h) * c64(w)
+      if live then i = jitkc.select(live, i, 0) end
+      local pc, pr, vv
+      if CF then
+        pc = i % p.nc
+        pr = (i / p.nc) % p.nr
+        vv = i / (p.nc * p.nr)
+      else
+        vv = i % VP
+        pc = (i / VP) % p.nc
+        pr = i / VP / p.nc
+      end
+      local ih, iw = r0 + pr, cc0 + pc
+      local ok = jitkc.and_(ih:ult(h), iw:ult(w))
+      local sh, sw = jitkc.select(ok, ih, 0), jitkc.select(ok, iw, 0)
+      local val
+      if CF then
+        local image = c64(planes) * hw
+        -- cmax (wide groups: cg channels a group, a multiple of 8) is a multiple of VEC, so a unit is wholly inside
+        -- or wholly past it: one check a unit, its loads from the clamped unit, one address stepped a channel apart.
+        local inside = cmax and (vv * VEC):lt(cmax) or nil
+        local cv = inside and jitkc.select(inside, vv, 0) or vv
+        local at = (c64(img) * c64(C) + c64(ch0 + cv * VEC)) * image + c64(plane) * hw + c64(sh) * c64(w) + c64(sw)
+        local e = {}
+        for j = 0, VEC - 1 do
+          e[j + 1] = src:load(at + image * j, DT)
+        end
+        local good = inside and jitkc.and_(ok, inside) or ok
+        val = jitkc.select(good, jitkc.vec(table.unpack(e)), zero(VT))
+      else
+        local inside = cmax and (vv * VEC):lt(cmax) or nil
+        local cv = inside and jitkc.select(inside, vv, 0) or vv
+        local at = (((c64(img) * c64(planes) + c64(plane)) * c64(h) + c64(sh)) * c64(w) + c64(sw)) * c64(C)
+                   + c64(ch0 + cv * VEC)
+        val = src:load(at, VT, 16)
+        local good = inside and jitkc.and_(ok, inside) or ok
+        val = jitkc.select(good, val, zero(VT))
+      end
+      return {i = i, live = live, v = val}
+    end
+    local function put(lds, base, u)
+      local slot
+      if CF then
+        slot = (u.i % (p.nc * p.nr)) * p.pitch + (u.i / (p.nc * p.nr)) * VEC
+      else
+        slot = (u.i / VP) * p.pitch + (u.i % VP) * VEC
+      end
+      local function st_() lds:store(base + slot, u.v, 16) end
+      if u.live then jitkc.if_(u.live, st_) else st_() end
+    end
+    -- Every unit's value in registers at once (loads issued before the caller's barrier).
+    function st.load(...)
+      local vals = {}
+      for it = 0, IT - 1 do
+        local i = tid + it * p.threads
+        vals[it] = unit(i, NU % p.threads == 0 and nil or i:lt(NU), ...)
+      end
+      return vals
+    end
+    function st.store(lds, base, vals)
+      for it = 0, IT - 1 do put(lds, base, vals[it]) end
+    end
+    -- Load and store in rounds of ROUND units a thread (a device loop): at most ROUND units in registers.
+    function st.copy(lds, base, ...)
+      local args = table.pack(...)
+      jitkc.for_(0, jitkc.opaque(jitkc.const("i32", cdiv(IT, ROUND)), "s"), 1, function(rd)
+        local vals = {}
+        for u = 0, ROUND - 1 do
+          local i = tid + (rd * ROUND + u) * p.threads
+          vals[u] = unit(i, i:lt(NU), table.unpack(args, 1, args.n))
+        end
+        for u = 0, ROUND - 1 do put(lds, base, vals[u]) end
+      end)
+    end
+    return st
+  end
+
+  -- The stores of one (k over all groups, c of its group) pair: its sums at the R x S taps of the grid's depth tap ft,
+  -- into dw at one split (DIRECT 1: element (k, c, t, r, s) at k sK + c sC + t sT + r sR + s sS, the sum from +0
+  -- rounded once) or else into the split's partial slot [split][k][c][tap]. True convolution (REFLECT) reflects the
+  -- FT x R x S taps: (FT - 1 - ft, R - 1 - r, S - 1 - s). The tap coordinates come from the compile-time tap and one
+  -- uniform select, and each tap's offset is a uniform value formed once a workgroup, so an element's store costs one
+  -- add to its pair's row (no per-element division by S, R or TAPS, nor 64-bit multiplies a tap).
+  local direct = DIRECT:eq(1)
+  local function tapStores(ft, split)
+    local rfl = REFLECT:eq(1)
+    local function i32(v) return jitkc.const("i32", v) end
+    local tt = jitkc.select(rfl, FT - 1 - ft, ft)
+    local t0 = ft * TAPS
+    local pFirst = jitkc.select(rfl, taps - 1 - t0, t0)
+    local pStep = jitkc.select(rfl, i32(-1), i32(1))
+    local dwTap, pTap = {}, {}
+    for tap = 0, TAPS - 1 do
+      local r0, s0 = tap // S, tap % S
+      local r = jitkc.select(rfl, i32(R - 1 - r0), i32(r0))
+      local sc = jitkc.select(rfl, i32(S - 1 - s0), i32(s0))
+      dwTap[tap] = c64(tt) * sT + c64(r) * sR + c64(sc) * sS
+      pTap[tap] = c64(pFirst + pStep * tap)
+    end
+    local slot = c64(split) * partialElems
+    -- vals[tap]: the pair's f32 sum at each tap.
+    return function(kAll, c, vals)
+      jitkc.if_(direct, function()
+        local row = c64(kAll) * sK + c64(c) * sC
+        for tap = 0, TAPS - 1 do
+          local sum = jitkc.const("f32", 0) + vals[tap]
+          dw:store(row + dwTap[tap], sum:cast(DWT))
+        end
+      end, function()
+        local row = slot + (c64(kAll) * c64(cg) + c64(c)) * c64(taps)
+        for tap = 0, TAPS - 1 do partial:store(row + pTap[tap], vals[tap]) end
+      end)
+    end
+  end
+
+  -- ================================================================================================
+  -- mma (k4WrwMma) and wide (k4WrwMmaWide)
+  -- ================================================================================================
+  local function mmaForm(wide)
+    local THREADS = 4 * WAVE
+    local NBI, NBO = knob.nbi, knob.nbo
+    local CB = knob.cb
+    local XCH = wide and 16 * NBI or 16 * CB
+    local YCH = wide and 16 * NBO or 16 * CB
+    local XPITCH, YPITCH = XCH + VEC, YCH + VEC
+    local NCH = cdiv(P, KA)                       -- chunks a tile
+    local WPB, BPW
+    if wide then
+      WPB = (NBI >= 3) and 1 or 4 // NBI
+      BPW = 1
+    else
+      WPB = CB >= 4 and 1 or 4 // CB              -- waves a block
+      BPW = CB >= 4 and CB // 4 or 1              -- blocks a wave
+    end
+    jitkc.require(wide or CB == 1 or CB == 2 or CB % 4 == 0, "conv_group_wrw: whole blocks a wave or waves a block")
+    local YOFF = XPIX * XPITCH
+    local ZERO = YOFF + P * YPITCH                 -- one zero pixel (XPITCH wide)
+    local STAGE = ZERO + XPITCH
+    local ACC = MMA.acc_slots
+    local NACC = wide and NBO or BPW
+    local TAP_BYTES = (wide and NBI * NBO or CB) * ACC * WAVE * 4
+    local stageBytes = STAGE * EB
+    local TPR = stageBytes // TAP_BYTES >= TAPS and TAPS or math.max(stageBytes // TAP_BYTES, 1)
+    local RED = WPB > 1 and TPR * TAP_BYTES or 0
+    local sm = jitkc.lds(DT, math.max(stageBytes, RED) // EB, {name = "sm"})
+    local red = sm:bitcast("ptr<f32,lds>")
+
+    local lane = tid % WAVE
+    local wave = tid / WAVE
+    local ln = MMA:lanes(WAVE == 32 and tid or lane)
+    local c16 = ln.idx
+    local kb = MMA:k0(ln)
+    local b = jitkc.block_id(0)
+    local inner
+    if wide then inner = (NBI // NBO) * G else inner = C / XCH end
+    local cti = b % inner
+    b = b / inner
+    local ft = b % FT
+    local split = b / FT
+    local ot, g, cbt
+    if wide then
+      ot = cti % (NBI // NBO)
+      g = cti / (NBI // NBO)
+    else
+      cbt = cti
+    end
+    local ib = wide and wave % NBI or nil
+    local sub = wide and wave / NBI or wave % WPB
+    local active = (wide and NBI == 3) and wave:lt(3) or nil
+    local blk0 = (not wide) and (wave / WPB) * BPW or nil
+    local c0 = wide and g * cg or nil              -- the group's first channel
+    local k0 = wide and ot * YCH or nil            -- the tile's first dy channel within the group
+
+    for it = 0, cdiv(XPITCH, THREADS) - 1 do
+      local i = tid + it * THREADS
+      jitkc.if_(i:lt(XPITCH), function() sm:store(ZERO + i, zero(DT)) end)
+    end
+
+    local acc = {}
+    for a = 0, NACC - 1 do
+      acc[a] = {}
+      for tap = 0, TAPS - 1 do acc[a][tap] = jitkc.var(MMA.acc_type, MMA:zero_acc()) end
+    end
+    local xs = staging{ch = XCH, nr = HR, nc = HC, pitch = XPITCH, threads = THREADS}
+    local ys = staging{ch = YCH, nr = TH, nc = TW, pitch = YPITCH, threads = THREADS}
+    -- A fragment of KPL positions of one channel from the channels-last [pixel][channel] stage. Element by element
+    -- (NP = KPL reads), or on gfx950 for 16-bit atoms of 4 or 8 positions a lane by the transpose read
+    -- ds_read_b64_tr_b16 (NP = KPL / 4 reads, the original's K4WrwFrag): in each 16-lane group, source lane s reads
+    -- the 4 channels 4 (s % 4) .. at the group's position s / 4 (+ 4 i), and the read hands lane j channel j at the
+    -- 4 positions. Every lane supplies its own address, so the positions may be any pixels (chunks spanning rows,
+    -- the zero pixel). The 8-byte reads are aligned: pitches are whole 16-byte units and chan a multiple of 4.
+    local TR = jitkc.import("std.target").facts().has_ds_read_tr16 and EB == 2 and (KPL == 4 or KPL == 8)
+    local NP = TR and KPL // 4 or KPL
+    local ldsTr = TR and jitkc.import("std.lds") or nil
+    local s16 = lane % 16
+    local function pos(i) if TR then return s16 / 4 + 4 * i end return i end
+    local chan = TR and (lane % 4) * 4 or c16      -- the lane's channel within its 16-channel block, as addressed
+    local function read(offs)
+      if TR then
+        local v = ldsTr.read_tr16(sm, offs[0])
+        if NP == 2 then v = jitkc.shuffle(v, ldsTr.read_tr16(sm, offs[1]), {0, 1, 2, 3, 4, 5, 6, 7}) end
+        return MMA:operand(v)
+      end
+      if KPL == 1 then return MMA:operand(sm:load(offs[0], DT)) end
+      local e = {}
+      for i = 0, KPL - 1 do e[i + 1] = sm:load(offs[i], DT) end
+      return MMA:operand(jitkc.vec(table.unpack(e)))
+    end
+    local begin, finish = splitRange(split)
+    forTiles(begin, finish, function(twi, thi, od, img)
+      local id = od * SD - PD + ft
+      -- A plane past the input contributes nothing (uniform across the workgroup).
+      jitkc.if_(id:ult(ID), function()
+        local oh0, ow0 = thi * TH, twi * TW
+        local xa = {x, img, id, ID, IH, IW, wide and c0 or cbt * XCH, oh0 * ST - PH, ow0 * ST - PW, wide and cg or nil}
+        local ya = {dy, img, od, OD, OH, OW, wide and c0 + k0 or cbt * YCH, oh0, ow0, wide and cg - k0 or nil}
+        if xs.IT + ys.IT <= STAGE_UNITS then
+          local xv = xs.load(table.unpack(xa, 1, 10))
+          local yv = ys.load(table.unpack(ya, 1, 10))
+          jitkc.barrier("lds")                     -- the previous tile's reads are done
+          xs.store(sm, 0, xv)
+          ys.store(sm, YOFF, yv)
+        else
+          -- A tile larger than STAGE_UNITS units a thread: staged in rounds (the accumulators stay live meanwhile).
+          jitkc.barrier("lds")
+          xs.copy(sm, 0, table.unpack(xa, 1, 10))
+          ys.copy(sm, YOFF, table.unpack(ya, 1, 10))
+        end
+        jitkc.barrier("lds")
+        local function compute()
+          local vh, vw = OH - oh0, OW - ow0          -- the tile's valid rows and columns
+          -- A device loop over the chunks with a bound LLVM cannot see (a constant trip count is unrolled in full and
+          -- keeps every chunk's addresses live; with {unroll = 1} and the count known, a one-step loop becomes straight
+          -- code and VGPRs rose, NOTES 2026-12-05), two chunks a step as the original unrolls them: one chunk a step
+          -- left each chunk's LDS reads waiting on the previous chunk's multiplies (gfx942 3-D channels-first 4x16x2:
+          -- 0.90x of the original; the original's 2-chunk tiles are one step here). Wave64 only: on wave32 WMMA the
+          -- second chunk's operands spill (gfx1201, 24 of 88 matrix configs).
+          local TRIPS = cdiv(NCH, WPB)
+          local UN = (TRIPS >= 2 and WAVE == 64) and 2 or 1
+          local GUARD = NCH % WPB ~= 0 or TRIPS % UN ~= 0
+          jitkc.for_(0, jitkc.opaque(jitkc.const("i32", cdiv(TRIPS, UN)), "s"), 1, function(jj)
+            local function chunk(j)
+              local dyo, xo, ok = {}, {}, {}
+              for i = 0, NP - 1 do
+                local p = j * KA + kb + pos(i)
+                local r = p / TW
+                local q = p % TW
+                ok[i] = jitkc.and_(p:lt(P), jitkc.and_(r:lt(vh), q:lt(vw)))
+                dyo[i] = jitkc.select(ok[i], YOFF + p * YPITCH, ZERO)
+                xo[i] = (r * (ST * HC) + q * ST) * XPITCH
+              end
+              for a = 0, NACC - 1 do
+                local o = {}
+                local ybase = wide and a * 16 + chan or (blk0 + a) * 16 + chan
+                for i = 0, NP - 1 do o[i] = dyo[i] + ybase end
+                local af = read(o)
+                local xbase = wide and ib * 16 + chan or (blk0 + a) * 16 + chan
+                for fr = 0, R - 1 do
+                  for fs = 0, S - 1 do
+                    local tapo = (fr * HC + fs) * XPITCH
+                    for i = 0, NP - 1 do o[i] = jitkc.select(ok[i], xo[i] + tapo, ZERO) + xbase end
+                    local bf = read(o)
+                    local av = acc[a][fr * S + fs]
+                    av:set(MMA:mma(af, bf, av:get()))
+                    -- gfx11 WMMA holds each operand twice: one tap's fragment reads in flight at a time
+                    -- (the machine scheduler otherwise hoists them all and spills at stride 2).
+                    if target.wmma_layout == "gfx11" then sched.fence() end
+                  end
+                end
+              end
+            end
+            for u = 0, UN - 1 do
+              local j = (jj * UN + u) * WPB + sub
+              if GUARD then jitkc.if_(j:lt(NCH), function() chunk(j) end) else chunk(j) end
+            end
+          end)
+        end
+        if active then jitkc.if_(active, compute) else compute() end
+      end)
+    end)
+
+    if WPB > 1 then
+      -- Wave sub 0 of each block adds the others' sums in wave order, TPR taps a round.
+      local blk = wide and ib or wave / WPB
+      local NB_ = wide and NBI or CB
+      for t0 = 0, TAPS - 1, TPR do
+        for s = 1, WPB - 1 do
+          jitkc.barrier("lds")
+          jitkc.if_(sub:eq(s), function()
+            for t = 0, math.min(TPR, TAPS - t0) - 1 do
+              for a = 0, NACC - 1 do
+                local v = acc[a][t0 + t]:get()
+                for e = 0, ACC - 1 do
+                  red:store((((t * NB_ + blk) * NACC + a) * ACC + e) * WAVE + lane, v:extract(e))
+                end
+              end
+            end
+          end)
+          jitkc.barrier("lds")
+          jitkc.if_(sub:eq(0), function()
+            for t = 0, math.min(TPR, TAPS - t0) - 1 do
+              for a = 0, NACC - 1 do
+                local v = acc[a][t0 + t]:get()
+                for e = 0, ACC - 1 do
+                  v = v:insert(e, v:extract(e) + red:load((((t * NB_ + blk) * NACC + a) * ACC + e) * WAVE + lane))
+                end
+                acc[a][t0 + t]:set(v)
+              end
+            end
+          end)
+        end
+      end
+      jitkc.if_(sub:ne(0), function() jitkc.ret() end)
+    end
+    if active then jitkc.if_(jitkc.not_(active), function() jitkc.ret() end) end
+    -- The in-group entries into the split's slot (or dw at one split), a (k, c) pair's taps together.
+    local store = tapStores(ft, split)
+    for a = 0, NACC - 1 do
+      for e = 0, ACC - 1 do
+        local kAll, c, ok
+        if wide then
+          local k = k0 + a * 16 + MMA:c_row(ln, e)
+          c = ib * 16 + c16
+          ok = jitkc.and_(k:lt(cg), c:lt(cg))
+          kAll = g * cg + k
+        else
+          local ch = cbt * XCH + (blk0 + a) * 16
+          local k = MMA:c_row(ln, e)
+          ok = (k / cg):eq(c16 / cg)
+          local gg = (ch + k) / cg
+          kAll = gg * cg + k % cg
+          c = c16 % cg
+        end
+        local vals = {}
+        for tap = 0, TAPS - 1 do vals[tap] = acc[a][tap]:get():extract(e) end
+        jitkc.if_(ok, function() store(kAll, c, vals) end)
+      end
+    end
+  end
+
+  -- ================================================================================================
+  -- fma (k4WrwFma)
+  -- ================================================================================================
+  local function fmaForm()
+    local CB, CG, PX = knob.cb, knob.cg, knob.px
+    local THREADS = 256
+    local CH = 16 * CB
+    local PITCH = CH + VEC
+    local UNITS = CH * CG
+    local SUBS = THREADS // UNITS                 -- threads a unit
+    local SEGS = TH * (TW // PX)                  -- row segments a tile
+    local WIN = (PX - 1) * ST + S                 -- x columns a segment's taps reach
+    local ZERO = (XPIX + P) * PITCH
+    jitkc.require(16 % CG == 0 and THREADS % UNITS == 0, "conv_group_wrw fma: whole groups, whole units a block")
+    jitkc.require(TW % PX == 0, "conv_group_wrw fma: whole segments a row")
+    local RED = SUBS > 1 and THREADS * TAPS * 4 or 0
+    local STAGE = (XPIX + P + 1) * PITCH * EB
+    local sm = jitkc.lds(DT, math.max(STAGE, RED) // EB, {name = "sm"})
+    local red = sm:bitcast("ptr<f32,lds>")
+    local b = jitkc.block_id(0)
+    local cTiles = C / CH
+    local cbt = b % cTiles
+    b = b / cTiles
+    local ft = b % FT
+    local split = b / FT
+    local unit = tid % UNITS
+    local sub = tid / UNITS
+    local k = unit / CG                           -- the tile's channel k
+    local c = unit % CG                           -- c within k's group
+    local xc = (k / CG) * CG + c                  -- the tile's x channel
+    for it = 0, cdiv(PITCH, THREADS) - 1 do
+      local i = tid + it * THREADS
+      jitkc.if_(i:lt(PITCH), function() sm:store(ZERO + i, zero(DT)) end)
+    end
+    local acc = {}
+    for tap = 0, TAPS - 1 do acc[tap] = jitkc.var("f32", jitkc.const("f32", 0)) end
+    local xs = staging{ch = CH, nr = HR, nc = HC, pitch = PITCH, threads = THREADS}
+    local ys = staging{ch = CH, nr = TH, nc = TW, pitch = PITCH, threads = THREADS}
+    local begin, finish = splitRange(split)
+    forTiles(begin, finish, function(twi, thi, od, img)
+      local id = od * SD - PD + ft
+      jitkc.if_(id:ult(ID), function()
+        local oh0, ow0 = thi * TH, twi * TW
+        local xa = {x, img, id, ID, IH, IW, cbt * CH, oh0 * ST - PH, ow0 * ST - PW, nil}
+        local ya = {dy, img, od, OD, OH, OW, cbt * CH, oh0, ow0, nil}
+        if xs.IT + ys.IT <= STAGE_UNITS then
+          local xv = xs.load(table.unpack(xa, 1, 10))
+          local yv = ys.load(table.unpack(ya, 1, 10))
+          jitkc.barrier("lds")
+          xs.store(sm, 0, xv)
+          ys.store(sm, XPIX * PITCH, yv)
+        else
+          jitkc.barrier("lds")
+          xs.copy(sm, 0, table.unpack(xa, 1, 10))
+          ys.copy(sm, XPIX * PITCH, table.unpack(ya, 1, 10))
+        end
+        jitkc.barrier("lds")
+        local vh, vw = OH - oh0, OW - ow0
+        for si = 0, cdiv(SEGS, SUBS) - 1 do
+          local sg = sub + si * SUBS
+          local r = sg / (TW // PX)
+          local q0 = (sg % (TW // PX)) * PX
+          local live = jitkc.and_(r:lt(vh), q0:lt(vw))
+          if SEGS % SUBS ~= 0 then live = jitkc.and_(live, sg:lt(SEGS)) end
+          jitkc.if_(live, function()
+            -- Positions past the valid columns read the zero pixel's dy and skip their taps.
+            local d, ok = {}, {}
+            for p = 0, PX - 1 do
+              ok[p] = (q0 + p):lt(vw)
+              d[p] = sm:load(jitkc.select(ok[p], (XPIX + r * TW + q0 + p) * PITCH, ZERO) + k, DT):cast("f32")
+            end
+            for fr = 0, R - 1 do
+              local row = ((r * ST + fr) * HC + q0 * ST) * PITCH + xc
+              local xv2 = {}
+              for jw = 0, WIN - 1 do xv2[jw] = sm:load(row + jw * PITCH, DT):cast("f32") end
+              for p = 0, PX - 1 do
+                for fs = 0, S - 1 do
+                  local a = acc[fr * S + fs]
+                  local cur = a:get()
+                  a:set(jitkc.select(ok[p], jitkc.fma(d[p], xv2[p * ST + fs], cur), cur))
+                end
+              end
+            end
+          end)
+        end
+      end)
+    end)
+    if SUBS > 1 then
+      -- Thread sub 0 of each unit adds the others' sums in order.
+      jitkc.barrier("lds")
+      for tap = 0, TAPS - 1 do red:store(tap * THREADS + tid, acc[tap]:get()) end
+      jitkc.barrier("lds")
+      jitkc.if_(sub:ne(0), function() jitkc.ret() end)
+      for s = 1, SUBS - 1 do
+        for tap = 0, TAPS - 1 do
+          acc[tap]:set(acc[tap]:get() + red:load(tap * THREADS + s * UNITS + unit))
+        end
+      end
+    end
+    local g = (cbt * CH + k) / cg
+    local kAll = g * cg + k % cg
+    local vals = {}
+    for tap = 0, TAPS - 1 do vals[tap] = acc[tap]:get() end
+    tapStores(ft, split)(kAll, c, vals)
+  end
+
+  if FORM == "fma" then
+    fmaForm()
+  else
+    mmaForm(FORM == "wide")
+  end

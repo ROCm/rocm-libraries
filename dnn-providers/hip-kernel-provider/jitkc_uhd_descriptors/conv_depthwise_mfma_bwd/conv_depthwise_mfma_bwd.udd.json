@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "jitkc.conv_depthwise_mfma_bwd.dispatch",
+  "id": "e5ace6dd-bd9f-5b06-a04c-df9e45f3b816",
+  "name": "jitkc:conv_depthwise_mfma_bwd dispatch",
+  "version": "1.0"
+}

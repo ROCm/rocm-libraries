@@ -1,0 +1,7 @@
+{
+  "id": "ddc7452b-ea98-591d-8622-095a7856b14d",
+  "match_symbol": "jitkc.conv_group_valu_wrw.kernel_match",
+  "name": "jitkc:conv_group_valu_wrw kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

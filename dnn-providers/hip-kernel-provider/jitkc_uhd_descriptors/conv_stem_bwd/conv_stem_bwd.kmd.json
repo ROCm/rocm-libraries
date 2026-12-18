@@ -1,0 +1,57 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "fma",
+      "name": "atom",
+      "type": "string"
+    },
+    {
+      "default_value": "s2u4",
+      "name": "geom",
+      "type": "string"
+    },
+    {
+      "default_value": 1,
+      "name": "layout",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "vec",
+      "type": "int"
+    },
+    {
+      "default_value": 16,
+      "name": "nb",
+      "type": "int"
+    },
+    {
+      "default_value": 8,
+      "name": "kc",
+      "type": "int"
+    },
+    {
+      "default_value": 16,
+      "name": "th",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "fm",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "b142e4b0-1863-583b-8a7e-339e6fff2bcb",
+  "name": "jitkc:conv_stem_bwd knobs",
+  "version": "1.0"
+}

@@ -1,0 +1,38 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_igemm_bwd.graph_match"
+  },
+  "id": "0bb27126-bc0f-5617-be3b-8856ed226c27",
+  "knobs": [
+    "atom",
+    "bm",
+    "bn",
+    "bk",
+    "wm",
+    "wn",
+    "vec",
+    "xcd",
+    "halo",
+    "wdirect",
+    "swz",
+    "dma",
+    "pack",
+    "split",
+    "flex",
+    "patch",
+    "fuse",
+    "cf",
+    "cfx"
+  ],
+  "metadata": "d5487f26-9c8c-555d-9eb3-b6576c10988d",
+  "name": "jitkc:conv_igemm_bwd",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "0bd89326-bc30-5f1a-be61-6a56ed43086a"
+  },
+  "version": "1.0"
+}

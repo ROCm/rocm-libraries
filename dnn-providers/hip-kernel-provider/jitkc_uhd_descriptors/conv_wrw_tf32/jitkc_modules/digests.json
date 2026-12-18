@@ -1,0 +1,26 @@
+{
+ "modules": {
+  "k3.accurate": "3229de9ef9091f5a0beef295d7e1b04a",
+  "k3.alt": "971ab12104d2d9d4bc051e2b04e5dfe4",
+  "k3.cursor": "9d7210f90b72acd420fb6b8c508907a4",
+  "k3.direct": "7d5f19757b57e098abe20cb3cb157788",
+  "k3.flatpp": "afb6b08b935b75bf168ae73ddaa56e8f",
+  "k3.fma": "ec2db444c00541135c8707eee5b64b83",
+  "k3.generic": "aae678b95827205a5f7954104cee514a",
+  "k3.out": "2c43f14c2c63597e17ec10c60c4a29ee",
+  "k3.ring": "4ebcaafaf6323306aef5f27068b93d56",
+  "k3.smallk": "a08ccf73f909b5fd7ed1ce534bdd018d",
+  "k3.taptiled": "fcab8b013f2960e221c0205a225b15b2",
+  "std.buffer": "9a3a1d95ec6d7226c939246042a0fd36",
+  "std.index": "5f06a91ea4dfd66ba55baa245c3a13bb",
+  "std.lds": "266ba47a88f51d166691e8e1af0dd646",
+  "std.mfma": "ee95f62ba195032fd7536c8314cab33f",
+  "std.mma": "347975008ec4dd2aef703af0b70c04da",
+  "std.sched": "d2215d6c07e946fb3c4c0a50c83b97eb",
+  "std.shuffle": "ef769d4ba4e838fbb3c102454c45e48b",
+  "std.target": "3e3a9a3850c83deabafe1305a18b3bda",
+  "std.types": "17afc1fa93f098edb09c8f1fb8b6c3dd",
+  "std.wmma": "0ea400fb134c721284049014e1076762"
+ },
+ "std_version": "1.1.0"
+}

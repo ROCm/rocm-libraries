@@ -1,0 +1,27 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_group_bwd.graph_match"
+  },
+  "id": "796f896e-1600-5cb9-8ab7-f3ba977e1069",
+  "knobs": [
+    "th",
+    "wp",
+    "cb",
+    "nbi",
+    "nbo",
+    "rs",
+    "oc",
+    "px"
+  ],
+  "metadata": "f3a8f36e-5b80-5d9b-afc1-fdba3ffe0beb",
+  "name": "jitkc:conv_group_bwd",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "7942a36e-15d9-5afc-8a8b-cdba975894ec"
+  },
+  "version": "1.0"
+}

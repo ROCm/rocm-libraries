@@ -1,0 +1,613 @@
+{
+  "arch": [],
+  "dispatch": "165f32e7-7455-5f1f-939a-ef6329b3852f",
+  "engine": "165b44e7-7451-54de-9398-016329b16dee",
+  "id": "d50ae0e7-e05c-591d-bd17-5d62f8bac02d",
+  "kernelDescriptors": [
+    {
+      "id": "a7109878-3dea-55e5-bf0d-461b74fbc075",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 1,
+        "th": 4,
+        "tw": 14
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=4_tw=14_cb=0_cf=0_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "b56fc2f9-cd98-5986-a013-50e042795716",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 2,
+        "th": 4,
+        "tw": 14
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=4_tw=14_cb=0_cf=0_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "b0e41c93-89c1-5b3f-8792-14716f71e8cf",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 1,
+        "th": 4,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=4_tw=16_cb=0_cf=0_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "aa2ce297-607e-5af0-a7e0-cf7b22bf1cc0",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 2,
+        "th": 4,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=4_tw=16_cb=0_cf=0_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "1e39f736-9a4d-5673-8e08-a1e2bfa49ac3",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 1,
+        "th": 8,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=8_tw=16_cb=0_cf=0_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4eb6036f-6c02-599c-9d3b-67af77c8a7ac",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 2,
+        "th": 8,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=8_tw=16_cb=0_cf=0_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "80344775-2d1f-5e6e-bdab-f8c0d01b77fe",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 1,
+        "th": 4,
+        "tw": 14
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=4_tw=14_cb=0_cf=1_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "28e1910d-36fa-5c1d-83cb-d58ee05d36ad",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 2,
+        "th": 4,
+        "tw": 14
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=4_tw=14_cb=0_cf=1_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "69da2d91-c6d3-5f00-bdff-1d334b7dc150",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 1,
+        "th": 4,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=4_tw=16_cb=0_cf=1_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "5255e563-14d0-5c6f-8689-e8d9563bdaff",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 2,
+        "th": 4,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=4_tw=16_cb=0_cf=1_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "29b72232-52e5-5564-b5e4-35cab46fd274",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 1,
+        "th": 8,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=8_tw=16_cb=0_cf=1_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4f1dfe1d-1525-55ab-9ad9-97944b360abb",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 1,
+        "px": 0,
+        "stride": 2,
+        "th": 8,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=8_tw=16_cb=0_cf=1_nbi=2_nbo=1_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "04a4a2bc-2c96-55e6-86de-88ef59392eb6",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 1,
+        "th": 4,
+        "tw": 7
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=4_tw=7_cb=0_cf=0_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "07488fdb-ee9b-543b-a33b-2a62bd1fbc4b",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 2,
+        "th": 4,
+        "tw": 7
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=4_tw=7_cb=0_cf=0_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "87779f26-145f-584f-b85d-83163014801f",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 1,
+        "th": 8,
+        "tw": 8
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=8_tw=8_cb=0_cf=0_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "77435d0d-be57-5d02-92f1-60d95798d852",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 2,
+        "th": 8,
+        "tw": 8
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=8_tw=8_cb=0_cf=0_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "eb07d558-0034-5e12-a663-b5022e0b0722",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 1,
+        "th": 4,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=4_tw=16_cb=0_cf=0_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "1d7ea9f8-303f-5759-b028-c2b2105801e9",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 0,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 2,
+        "th": 4,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=4_tw=16_cb=0_cf=0_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "7d105cde-0ae4-5f1d-9b15-ee88323aa76d",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 1,
+        "th": 4,
+        "tw": 7
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=4_tw=7_cb=0_cf=1_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8570de7b-0827-550c-ad00-7bae7cb45e9c",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 2,
+        "th": 4,
+        "tw": 7
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=4_tw=7_cb=0_cf=1_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "0f70d4b5-9e17-5d10-bfa9-cccddb236120",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 1,
+        "th": 8,
+        "tw": 8
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=8_tw=8_cb=0_cf=1_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "5f1086df-d1f1-5899-aa0e-576b63d8ae69",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 2,
+        "th": 8,
+        "tw": 8
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=8_tw=8_cb=0_cf=1_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "723d217d-6df9-5429-bdce-0e0ef5bf2db9",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 1,
+        "th": 4,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=1_th=4_tw=16_cb=0_cf=1_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "839ff7fe-7460-53c2-990b-cc2004182bd2",
+      "kernel_source": {
+        "descriptor": "conv_group_wrw_tf32.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "cb": 0,
+        "cf": 1,
+        "cg": 0,
+        "dtype": "f32",
+        "form": "wide",
+        "jitkc_auxiliaries": "{\"conv_split_reduce\":\"jitkc_aux/conv_split_reduce/conv_split_reduce.jitkcd.json\",\"conv_tf32_split\":\"jitkc_aux/conv_tf32_split/conv_tf32_split.jitkcd.json\"}",
+        "math": 1,
+        "nbi": 2,
+        "nbo": 2,
+        "px": 0,
+        "stride": 2,
+        "th": 4,
+        "tw": 16
+      },
+      "name": "conv_group_wrw_tf32.dtype=f32_math=1_form=wide_stride=2_th=4_tw=16_cb=0_cf=1_nbi=2_nbo=2_cg=0_px=0",
+      "priority": 0,
+      "version": "1.0"
+    }
+  ],
+  "matchers": [
+    "164054e7-743b-5856-937c-d163299a54a6"
+  ],
+  "name": "jitkc:conv_group_wrw_tf32",
+  "version": "1.0"
+}

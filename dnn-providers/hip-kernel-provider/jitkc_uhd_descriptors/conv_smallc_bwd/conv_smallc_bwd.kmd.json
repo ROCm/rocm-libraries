@@ -1,0 +1,67 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "fma",
+      "name": "atom",
+      "type": "string"
+    },
+    {
+      "default_value": 1,
+      "name": "kd",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "r",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "cmax",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "fm",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "fn",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "wm",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "wq",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "wn",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "ep",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "fdbb256d-6a4a-52be-a63d-9953756f86ae",
+  "name": "jitkc:conv_smallc_bwd knobs",
+  "version": "1.0"
+}

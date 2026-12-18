@@ -1,0 +1,24 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_depthwise_mfma_fwd.graph_match"
+  },
+  "id": "c1f2c0c7-0760-5e43-a89b-798c79df64d3",
+  "knobs": [
+    "atom",
+    "waves",
+    "depth",
+    "fold",
+    "rows"
+  ],
+  "metadata": "5ce8b6c7-5ee0-52c1-ae61-4f8c345e4db1",
+  "name": "jitkc:conv_depthwise_mfma_fwd",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "c1fcb2c7-0768-5afe-a8a5-ab8c79e80e4e"
+  },
+  "version": "1.0"
+}

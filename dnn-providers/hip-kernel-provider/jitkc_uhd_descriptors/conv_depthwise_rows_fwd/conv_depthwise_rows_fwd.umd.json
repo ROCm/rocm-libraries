@@ -1,0 +1,7 @@
+{
+  "id": "35fef24e-2798-5267-b667-b4fef9116e17",
+  "match_symbol": "jitkc.conv_depthwise_rows_fwd.kernel_match",
+  "name": "jitkc:conv_depthwise_rows_fwd kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

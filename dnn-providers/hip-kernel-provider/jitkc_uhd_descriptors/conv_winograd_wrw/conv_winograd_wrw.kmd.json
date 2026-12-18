@@ -1,0 +1,57 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": 2,
+      "name": "r",
+      "type": "int"
+    },
+    {
+      "default_value": "f32",
+      "name": "optype",
+      "type": "string"
+    },
+    {
+      "default_value": "fma",
+      "name": "atom",
+      "type": "string"
+    },
+    {
+      "default_value": 128,
+      "name": "gemm_bm",
+      "type": "int"
+    },
+    {
+      "default_value": 128,
+      "name": "gemm_bn",
+      "type": "int"
+    },
+    {
+      "default_value": 16,
+      "name": "gemm_bk",
+      "type": "int"
+    },
+    {
+      "default_value": 8,
+      "name": "tm",
+      "type": "int"
+    },
+    {
+      "default_value": 8,
+      "name": "tn",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "f3b54e21-3082-50f2-b979-e7dbf1ec5f02",
+  "name": "jitkc:conv_winograd_wrw knobs",
+  "version": "1.0"
+}

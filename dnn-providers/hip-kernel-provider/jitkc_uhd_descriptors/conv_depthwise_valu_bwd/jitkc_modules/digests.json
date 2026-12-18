@@ -1,0 +1,10 @@
+{
+ "modules": {
+  "dw.common": "3250f4b6bcc8ab96160df9c18fa99846",
+  "dw.valu": "b848bbd0c49afc396324bd664c7008a9",
+  "std.sched": "d2215d6c07e946fb3c4c0a50c83b97eb",
+  "std.shuffle": "ef769d4ba4e838fbb3c102454c45e48b",
+  "std.target": "3e3a9a3850c83deabafe1305a18b3bda"
+ },
+ "std_version": "1.1.0"
+}

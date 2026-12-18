@@ -1,0 +1,31 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_smallc_format",
+  "std": "1",
+  "kernel": "conv_smallc_format.jitkc",
+  "doc": "The weight pre-pass of the small-input-channel convolutions (conv_smallc_fwd, conv_smallc_bwd): formats the graph's filter into the rows the main kernel reads. Row n (an output channel of the main kernel) holds kpl reduction elements kp = rho * sp + s, rho = (c, t, r) a filter row and s < sp a column tap (sp = S rounded up to a power of two); zero past the filter, past fc reduction channels and past fk output channels (rows up to kpad). Layout bn = 0: wf[n][kp] (MMA kernels); bn > 0: wf[n / bn][kp][n % bn] (FMA kernel: a block's rows by k). The filter is read through its element strides in the main kernel's roles (forward: (k, c, t, r, s); backward data: (c, k, t, r, s), the transpose), reflected when flipf is 1. Port of the hip kernel provider's ConvSmallcFormat.",
+  "params": [
+    {"name": "w", "type": "ptr<${dtype},global>", "readonly": true, "doc": "the graph's filter"},
+    {"name": "wf", "type": "ptr<${dtype},global>", "writeonly": true, "doc": "formatted weights, kpad x kpl elements (workspace)"},
+    {"name": "fk", "type": "i32", "facts": ["fk >= 1"], "doc": "output channels of the main kernel (forward K, backward data C)"},
+    {"name": "fc", "type": "i32", "facts": ["fc >= 1"], "doc": "reduction channels of the main kernel (forward C, backward data K)"},
+    {"name": "T", "type": "i32", "facts": ["T >= 1"], "doc": "filter depth"},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"]},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"]},
+    {"name": "f_sn", "type": "i32", "facts": ["f_sn >= 0"], "doc": "filter element strides in the main kernel's roles: output channel, reduction channel, t, r, s"},
+    {"name": "f_sc", "type": "i32", "facts": ["f_sc >= 0"]},
+    {"name": "f_st", "type": "i32", "facts": ["f_st >= 0"]},
+    {"name": "f_sr", "type": "i32", "facts": ["f_sr >= 0"]},
+    {"name": "f_ss", "type": "i32", "facts": ["f_ss >= 0"]},
+    {"name": "sp", "type": "i32", "facts": ["sp >= S"], "doc": "taps per filter row in the layout"},
+    {"name": "kpl", "type": "i32", "facts": ["kpl >= 1"], "doc": "row length: cmax kd r sp rounded up to whole MMA steps"},
+    {"name": "kpad", "type": "i32", "facts": ["kpad >= fk"], "doc": "rows: fk rounded up to the main kernel's block columns"},
+    {"name": "flipf", "type": "i32", "facts": ["flipf == 0 || flipf == 1"], "doc": "1: reflect every tap"},
+    {"name": "bn", "type": "i32", "facts": ["bn >= 0"], "doc": "0: wf[n][kp]; else the FMA layout by blocks of bn rows"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f32", "role": "semantic", "doc": "element type of w and wf"}
+  ],
+  "applicability": ["kpad * kpl < 2147483648"],
+  "launch": {"workgroup": ["256"], "grid": ["min(ceil_div(kpad * kpl, 256), 65536)"]}
+}

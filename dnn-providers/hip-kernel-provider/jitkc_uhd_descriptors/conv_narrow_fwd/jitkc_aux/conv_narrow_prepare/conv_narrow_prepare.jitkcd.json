@@ -1,0 +1,36 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_narrow_prepare",
+  "std": "1",
+  "kernel": "conv_narrow_prepare.jitkc",
+  "doc": "The first launch of conv_narrow_fwd / conv_narrow_bwd (ConvNarrowPrepare): writes the graph's filter as the products' B operand into the workspace, one thread an element. Matrix atoms: [group][ncp][cpad] in the element type; valu: [group][ci][ncp] f32. Column (t, j, r, s) = ((t kmax + j) R + r) S + s (t only when a column group holds every depth tap, gt > 1; otherwise the group is the depth tap); zero past the wide channels ci, past the columns and for narrow channels j >= ko. Convolution mode reflects the taps. Forward: ci = C, ko = K, the filter's (output, input) channel is (j, c); backward data: ci = K, ko = C, (c, j). An auxiliary descriptor: the engine's plan names it with a derived knob vector; it ships no catalog of its own.",
+  "params": [
+    {"name": "w", "type": "ptr<${dtype},global>", "readonly": true, "noalias": true, "doc": "the graph's filter [K, C, T, R, S], any element strides"},
+    {"name": "wp", "type": "ptr<i8,global>", "writeonly": true, "noalias": true, "doc": "the prepared filter (workspace)"},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]},
+    {"name": "T", "type": "i32", "facts": ["T >= 1"]},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"]},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"]},
+    {"name": "w_sk", "type": "i32", "facts": ["w_sk >= 0"], "doc": "element strides of w (k, c, t, r, s)"},
+    {"name": "w_sc", "type": "i32", "facts": ["w_sc >= 0"]},
+    {"name": "w_sd", "type": "i32", "facts": ["w_sd >= 0"]},
+    {"name": "w_sh", "type": "i32", "facts": ["w_sh >= 0"]},
+    {"name": "w_sw", "type": "i32", "facts": ["w_sw >= 0"]},
+    {"name": "flip", "type": "i32", "facts": ["flip == 0 || flip == 1"], "doc": "1: convolution (reflected filter)"},
+    {"name": "bwd", "type": "i32", "facts": ["bwd == 0 || bwd == 1"], "doc": "1: backward data (ci = K, ko = C)"},
+    {"name": "kmax", "type": "i32", "facts": ["kmax >= 1"], "doc": "narrow channels the main config serves at most (its ko knob)"},
+    {"name": "gt", "type": "i32", "facts": ["gt >= 1"], "doc": "depth taps a column group holds (depth streaming: T; else 1)"},
+    {"name": "ncp", "type": "i32", "facts": ["ncp >= gt * kmax * R * S"], "doc": "product columns (padded)"},
+    {"name": "cpad", "type": "i32", "facts": ["cpad >= 1"], "doc": "the wide channels padded to the main config's reduction step (valu: ci)"},
+    {"name": "prepared", "type": "i32", "facts": ["prepared >= 1"], "doc": "elements of wp"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f32", "role": "semantic", "doc": "element type of w (and of wp for matrix atoms)"},
+    {"name": "layout", "type": "enum", "values": ["mma", "valu"], "default": "mma", "role": "semantic", "doc": "mma: [group][ncp][cpad] in dtype; valu: [group][ci][ncp] f32"}
+  ],
+  "launch": {
+    "workgroup": ["256"],
+    "grid": ["ceil_div(prepared, 256)"]
+  }
+}

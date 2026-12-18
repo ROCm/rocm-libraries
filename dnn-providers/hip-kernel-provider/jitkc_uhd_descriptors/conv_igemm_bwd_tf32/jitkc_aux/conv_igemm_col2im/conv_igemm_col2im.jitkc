@@ -1,0 +1,57 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Col2im of the implicit-GEMM backward data's col2im form (conv_igemm_bwd knob patch 3): the GEMM over dy's
+# positions wrote fp32 columns cols[(n, oz, op, oq)][((t R + r) S + s) C + c]; dx(n, c, id, ih, iw) is their
+# sum over the taps whose dy position exists (oz = (id + pad_d - t dil_d) / stride_d exact and within Z,
+# likewise p, q), in filter order, rounded once. Only existing dy positions contribute (PyTorch's backward
+# data), so an infinite filter value never meets padding. A port of the hip kernel provider's k1Col2im.
+# dx is decoded with c fastest (the columns' order), written through its own strides (any layout).
+kernel: conv_igemm_col2im
+language: jkl
+code:
+  local DT = knob.dtype
+  local BLOCK = jitkc.block_size(0)
+  local taps = T * R * S
+  local cols_row = (taps * C):cast("i64")
+  local pixels = D * H * W
+  local total = N:cast("i64") * pixels:cast("i64") * C:cast("i64")
+  local first = jitkc.block_id(0):cast("i64") * BLOCK + jitkc.thread_id(0):cast("i64")
+  local step = jitkc.num_groups(0):cast("i64") * BLOCK
+  local zero = jitkc.const("f32", 0.0)
+  -- The dy coordinate tap q of input coordinate i reads, and whether it exists.
+  local function coord(i, q, stride, pad, dil, extent)
+    local t = i + pad - q * dil
+    local o = t / stride
+    return o, jitkc.and_(jitkc.and_(t:ge(0), (t % stride):eq(0)), o:lt(extent))
+  end
+  jitkc.for_(first, total, step, function(index)
+    local pix = index / C:cast("i64")
+    local c = (index - pix * C:cast("i64")):cast("i32")
+    local n64 = pix / pixels:cast("i64")
+    local inner = (pix - n64 * pixels:cast("i64")):cast("i32")
+    local iw = inner % W
+    local rest = inner / W
+    local ih, id = rest % H, rest / H
+    local nz = n64 * Z:cast("i64")
+    local acc = jitkc.for_(0, T, 1, {zero}, function(t, a0)
+      local oz, zok = coord(id, t, stride_d, pad_d, dil_d, Z)
+      return jitkc.if_(zok, function()
+        return jitkc.for_(0, R, 1, {a0}, function(r, a1)
+          local op, hok = coord(ih, r, stride_h, pad_h, dil_h, P)
+          return jitkc.if_(hok, function()
+            local rowBase = ((nz + oz:cast("i64")) * P:cast("i64") + op:cast("i64")) * Q:cast("i64")
+            return jitkc.for_(0, S, 1, {a1}, function(s, a2)
+              local oq, wok = coord(iw, s, stride_w, pad_w, dil_w, Q)
+              return jitkc.if_(wok, function()
+                local col = (rowBase + oq:cast("i64")) * cols_row + (((t * R + r) * S + s) * C + c):cast("i64")
+                return a2 + cols[col]
+              end, function() return a2 end)
+            end)
+          end, function() return a1 end)
+        end)
+      end, function() return a0 end)
+    end)
+    local xo = n64 * x_sn + c:cast("i64") * x_sc + id:cast("i64") * x_sd + ih:cast("i64") * x_sh + iw:cast("i64") * x_sw
+    x[xo] = DT == "f32" and acc or acc:cast(DT)
+  end)

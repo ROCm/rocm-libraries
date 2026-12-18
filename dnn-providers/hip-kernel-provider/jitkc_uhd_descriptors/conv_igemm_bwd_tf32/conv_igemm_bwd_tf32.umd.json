@@ -1,0 +1,7 @@
+{
+  "id": "3dd2649b-7d21-5b89-9ac3-3ff10d9a7ef9",
+  "match_symbol": "jitkc.conv_igemm_bwd_tf32.kernel_match",
+  "name": "jitkc:conv_igemm_bwd_tf32 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

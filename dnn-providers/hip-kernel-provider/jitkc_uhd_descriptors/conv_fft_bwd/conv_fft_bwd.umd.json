@@ -1,0 +1,7 @@
+{
+  "id": "ac1eecf8-029d-53ca-b578-fbe9615478fa",
+  "match_symbol": "jitkc.conv_fft_bwd.kernel_match",
+  "name": "jitkc:conv_fft_bwd kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

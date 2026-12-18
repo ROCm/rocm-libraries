@@ -1,0 +1,434 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_naive_wrw",
+  "std": "1",
+  "kernel": "conv_naive_wrw.jitkc",
+  "doc": "Naive direct convolution backward weights, the coverage floor: one 256-lane workgroup per dw element (grid-strided). Lane j sums, in f32 with one fma per term, the (image, output position) pairs whose flat index is j modulo 256; the workgroup then adds the 256 lane sums in a fixed binary tree in LDS (lane j adds lane j + half, half = 128 .. 1), so the result is bitwise repeatable, with no atomics and no workspace; one rounding at the store. Params in forward roles: w is dw, y is dy. Every extent, padding, stride, dilation and tensor stride is a runtime value (sizes i32, tensor strides i64). Port of the hip kernel provider's CONV_NAIVE_WRW (ConvNaiveWrw).",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "tensor": {
+        "dims": [
+          "N",
+          "C",
+          "D",
+          "H",
+          "W"
+        ],
+        "strides": [
+          "x_sn",
+          "x_sc",
+          "x_sd",
+          "x_sh",
+          "x_sw"
+        ]
+      },
+      "doc": "x, any element strides",
+      "readonly": true
+    },
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "tensor": {
+        "dims": [
+          "K",
+          "C / G",
+          "T",
+          "R",
+          "S"
+        ],
+        "strides": [
+          "w_sk",
+          "w_sc",
+          "w_sd",
+          "w_sh",
+          "w_sw"
+        ]
+      },
+      "doc": "dw (written) [K, C/G, T, R, S], any element strides with distinct addresses",
+      "writeonly": true
+    },
+    {
+      "name": "y",
+      "type": "ptr<${dtype},global>",
+      "tensor": {
+        "dims": [
+          "N",
+          "K",
+          "Z",
+          "P",
+          "Q"
+        ],
+        "strides": [
+          "y_sn",
+          "y_sk",
+          "y_sz",
+          "y_sp",
+          "y_sq"
+        ]
+      },
+      "doc": "dy, any element strides",
+      "readonly": true
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ]
+    },
+    {
+      "name": "K",
+      "type": "i32",
+      "facts": [
+        "K >= 1"
+      ]
+    },
+    {
+      "name": "G",
+      "type": "i32",
+      "facts": [
+        "G >= 1",
+        "C % G == 0",
+        "K % G == 0"
+      ],
+      "doc": "groups"
+    },
+    {
+      "name": "D",
+      "type": "i32",
+      "facts": [
+        "D >= 1"
+      ]
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "facts": [
+        "H >= 1"
+      ]
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "facts": [
+        "W >= 1"
+      ]
+    },
+    {
+      "name": "Z",
+      "type": "i32",
+      "facts": [
+        "Z >= 1"
+      ],
+      "doc": "output depth (with pre and post padding, so not derived from one pad)"
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "facts": [
+        "P >= 1"
+      ]
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "facts": [
+        "Q >= 1"
+      ]
+    },
+    {
+      "name": "T",
+      "type": "i32",
+      "facts": [
+        "T >= 1"
+      ]
+    },
+    {
+      "name": "R",
+      "type": "i32",
+      "facts": [
+        "R >= 1"
+      ]
+    },
+    {
+      "name": "S",
+      "type": "i32",
+      "facts": [
+        "S >= 1"
+      ]
+    },
+    {
+      "name": "pad_d",
+      "type": "i32",
+      "facts": [
+        "pad_d >= 0"
+      ],
+      "doc": "pre-padding; post-padding only shapes Z"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "facts": [
+        "pad_h >= 0"
+      ]
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "facts": [
+        "pad_w >= 0"
+      ]
+    },
+    {
+      "name": "stride_d",
+      "type": "i32",
+      "facts": [
+        "stride_d >= 1"
+      ]
+    },
+    {
+      "name": "stride_h",
+      "type": "i32",
+      "facts": [
+        "stride_h >= 1"
+      ]
+    },
+    {
+      "name": "stride_w",
+      "type": "i32",
+      "facts": [
+        "stride_w >= 1"
+      ]
+    },
+    {
+      "name": "dil_d",
+      "type": "i32",
+      "facts": [
+        "dil_d >= 1"
+      ]
+    },
+    {
+      "name": "dil_h",
+      "type": "i32",
+      "facts": [
+        "dil_h >= 1"
+      ]
+    },
+    {
+      "name": "dil_w",
+      "type": "i32",
+      "facts": [
+        "dil_w >= 1"
+      ]
+    },
+    {
+      "name": "x_sn",
+      "type": "i64",
+      "facts": [
+        "x_sn >= 0"
+      ],
+      "doc": "element strides of x, (n, c, d, h, w)"
+    },
+    {
+      "name": "x_sc",
+      "type": "i64",
+      "facts": [
+        "x_sc >= 0"
+      ]
+    },
+    {
+      "name": "x_sd",
+      "type": "i64",
+      "facts": [
+        "x_sd >= 0"
+      ]
+    },
+    {
+      "name": "x_sh",
+      "type": "i64",
+      "facts": [
+        "x_sh >= 0"
+      ]
+    },
+    {
+      "name": "x_sw",
+      "type": "i64",
+      "facts": [
+        "x_sw >= 0"
+      ]
+    },
+    {
+      "name": "w_sk",
+      "type": "i64",
+      "facts": [
+        "w_sk >= 0"
+      ],
+      "doc": "element strides of w, (k, c, t, r, s)"
+    },
+    {
+      "name": "w_sc",
+      "type": "i64",
+      "facts": [
+        "w_sc >= 0"
+      ]
+    },
+    {
+      "name": "w_sd",
+      "type": "i64",
+      "facts": [
+        "w_sd >= 0"
+      ]
+    },
+    {
+      "name": "w_sh",
+      "type": "i64",
+      "facts": [
+        "w_sh >= 0"
+      ]
+    },
+    {
+      "name": "w_sw",
+      "type": "i64",
+      "facts": [
+        "w_sw >= 0"
+      ]
+    },
+    {
+      "name": "y_sn",
+      "type": "i64",
+      "facts": [
+        "y_sn >= 0"
+      ],
+      "doc": "element strides of y, (n, k, z, p, q)"
+    },
+    {
+      "name": "y_sk",
+      "type": "i64",
+      "facts": [
+        "y_sk >= 0"
+      ]
+    },
+    {
+      "name": "y_sz",
+      "type": "i64",
+      "facts": [
+        "y_sz >= 0"
+      ]
+    },
+    {
+      "name": "y_sp",
+      "type": "i64",
+      "facts": [
+        "y_sp >= 0"
+      ]
+    },
+    {
+      "name": "y_sq",
+      "type": "i64",
+      "facts": [
+        "y_sq >= 0"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ],
+      "doc": "1: convolution (reflected filter), 0: cross-correlation"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of x, w and y"
+    }
+  ],
+  "applicability": [
+    "D + pad_d + Z * stride_d + T * dil_d < 2147483647",
+    "H + pad_h + P * stride_h + R * dil_h < 2147483647",
+    "W + pad_w + Q * stride_w + S * dil_w < 2147483647",
+    "K * (C / G) * T * R * S < 2147483647"
+  ],
+  "let": {
+    "total": "K * (C / G) * T * R * S",
+    "div_q_l": {"expr": "udiv_shift(Q)", "kernel": "i32"},
+    "div_q_m": {"expr": "udiv_magic64(Q)", "kernel": "i64", "doc": "magic divisor of Q (std.index.divisor64_from), evaluated by the host"},
+    "div_p_l": {"expr": "udiv_shift(P)", "kernel": "i32"},
+    "div_p_m": {"expr": "udiv_magic64(P)", "kernel": "i64", "doc": "magic divisor of P (std.index.divisor64_from), evaluated by the host"},
+    "div_z_l": {"expr": "udiv_shift(Z)", "kernel": "i32"},
+    "div_z_m": {"expr": "udiv_magic64(Z)", "kernel": "i64", "doc": "magic divisor of Z (std.index.divisor64_from), evaluated by the host"},
+    "div_s_l": {"expr": "udiv_shift(S)", "kernel": "i32"},
+    "div_s_m": {"expr": "udiv_magic32(S)", "kernel": "i32", "doc": "magic divisor of S (std.index.divisor_from), evaluated by the host"},
+    "div_r_l": {"expr": "udiv_shift(R)", "kernel": "i32"},
+    "div_r_m": {"expr": "udiv_magic32(R)", "kernel": "i32", "doc": "magic divisor of R (std.index.divisor_from), evaluated by the host"},
+    "div_t_l": {"expr": "udiv_shift(T)", "kernel": "i32"},
+    "div_t_m": {"expr": "udiv_magic32(T)", "kernel": "i32", "doc": "magic divisor of T (std.index.divisor_from), evaluated by the host"},
+    "div_g_l": {"expr": "udiv_shift((C / G))", "kernel": "i32"},
+    "div_g_m": {"expr": "udiv_magic32((C / G))", "kernel": "i32", "doc": "magic divisor of (C / G) (std.index.divisor_from), evaluated by the host"}
+  },
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "min(total, 1048576)"
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_naive_wrw",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionWrw node, x/dw/dy one of f32/f16/bf16, any strides, rank 3-5, any groups, padding, stride, dilation and conv mode, within the naive workload budget (256 lanes per dw element).",
+    "symbols": {
+      "graph_match": "jitkc.conv_naive_wrw.graph_match",
+      "kernel_match": "jitkc.conv_naive_wrw.kernel_match",
+      "score": "jitkc.conv_naive_wrw.score",
+      "dispatch": "jitkc.conv_naive_wrw.dispatch"
+    }
+  },
+  "op": {
+    "name": "conv_wgrad",
+    "bind": {
+      "w": "\"dw\"",
+      "y": "\"dy\"",
+      "w_sk": "dw_sk",
+      "w_sc": "dw_sc",
+      "w_sd": "dw_sd",
+      "w_sh": "dw_sh",
+      "w_sw": "dw_sw",
+      "y_sn": "dy_sn",
+      "y_sk": "dy_sk",
+      "y_sz": "dy_sz",
+      "y_sp": "dy_sp",
+      "y_sq": "dy_sq",
+      "pad_d": "pre_pad_d",
+      "pad_h": "pre_pad_h",
+      "pad_w": "pre_pad_w",
+      "flip": "conv_mode == \"CONVOLUTION\" ? 1 : 0"
+    },
+    "require": [
+      "compute_type == \"FLOAT\" || (compute_type == \"HALF\" && dtype == \"f16\")"
+    ]
+  }
+}

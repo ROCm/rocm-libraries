@@ -1,0 +1,25 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_smallc_bwd.graph_match"
+  },
+  "id": "3367076d-892c-5f40-86ba-5b52f751aa90",
+  "knobs": [
+    "fm",
+    "fn",
+    "wm",
+    "wq",
+    "wn",
+    "ep"
+  ],
+  "metadata": "fdbb256d-6a4a-52be-a63d-9953756f86ae",
+  "name": "jitkc:conv_smallc_bwd",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "33412d6d-890b-5095-8695-4152f7326225"
+  },
+  "version": "1.0"
+}

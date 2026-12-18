@@ -1,0 +1,108 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Strided copy of a rank-6 tensor (port of the hip kernel provider's ConvIgemmCopy / ConvDirectCopy /
+# ConvGroupCopy, k1StridedCopy): for every logical index (i0, ..., i5) < (e0, ..., e5)
+#   dst[sum_k i_k d_k] = src[sum_k i_k s_k]
+# with any element strides on both sides (negative ones too: the caller offsets the pointer to the element at
+# index 0, as the original's reflected filter staging does). Lower ranks pad with extent 1. The bits move
+# unchanged (no conversion). The dst views must give distinct addresses; src and dst do not overlap.
+#
+# Work: rows = e0 e1 e2 e3 e4 rows of e5 elements (convc.rows): tpr lanes share a row (a power of two up to
+# 256, from the row length), 256 / tpr rows share a unit, units are grid-strided. A lane takes `unroll` pieces
+# of a row tile: every load of the tile is issued before any store.
+#   - whole-vector form, when e5 % V == 0, s5 == d5 == 1, every other stride of a dimension longer than 1 is a
+#     multiple of V and both pointers are 16-byte aligned: 16-byte loads and stores (V = 16 bytes of elements),
+#     lane pieces V elements apart lane to lane;
+#   - element form otherwise: lane pieces interleaved one element apart lane to lane (contiguous across the
+#     wave when s5 or d5 is 1), in `unroll` rounds of V loads then V stores.
+# The caller puts the dimension where dst (or src) is contiguous last and merges dimensions that are
+# contiguous on both sides; a short innermost extent costs whole lanes. 64-bit offsets throughout.
+kernel: conv_copy_strided
+language: jkl
+code:
+  local walk = jitkc.import("convc.rows")
+  local DT = knob.dtype
+  local U = knob.unroll
+  local EB = DT == "f32" and 4 or 2
+  local V = 16 // EB
+  local VT = "vec<" .. DT .. "," .. V .. ">"
+  local I64 = "i64"
+  local LANES = jitkc.block_size(0)
+  local lane = jitkc.thread_id(0)
+
+  -- Extents arrive as i32; every product and offset is formed in 64 bits.
+  local ext = {[0] = e0:cast(I64), e1:cast(I64), e2:cast(I64), e3:cast(I64), e4:cast(I64), e5:cast(I64)}
+  local E5 = ext[5]
+  local ss = {[0] = s0, s1, s2, s3, s4, s5}
+  local ds = {[0] = d0, d1, d2, d3, d4, d5}
+
+  local function aligned(p)
+    return (p:bitcast(I64) & 15):eq(0)
+  end
+  local whole = jitkc.and_(jitkc.and_((E5 % V):eq(0), jitkc.and_(s5:eq(1), d5:eq(1))),
+                           jitkc.and_(aligned(src), aligned(dst)))
+  for k = 0, 4 do
+    local short = ext[k]:eq(1)
+    whole = jitkc.and_(whole, jitkc.or_(short, jitkc.and_((ss[k] % V):eq(0), (ds[k] % V):eq(0))))
+  end
+
+  local function bases(c)
+    local so, doff = c[0] * s0, c[0] * d0
+    for k = 1, 4 do
+      so = so + c[k] * ss[k]
+      doff = doff + c[k] * ds[k]
+    end
+    return so, doff
+  end
+
+  jitkc.if_(whole, function()
+    local w = walk.walk{extents = ext, lanes = LANES, lane = lane, per_lane = V * U}
+    w:each(function(c, tile0, cl, tpr)
+      local so, doff = bases(c)
+      local last = E5 - V
+      local vals, at = {}, {}
+      for k = 0, U - 1 do
+        local j = tile0 + ((tpr * k + cl) * V):cast(I64)
+        at[k] = j
+        vals[k] = src:load(so + jitkc.min(j, last), VT, 16)
+      end
+      for k = 0, U - 1 do
+        jitkc.if_(at[k]:lt(E5), function()
+          dst:store(doff + at[k], vals[k], 16)
+        end)
+      end
+    end)
+  end, function()
+    local w = walk.walk{extents = ext, lanes = LANES, lane = lane, per_lane = V * U}
+    w:each(function(c, tile0, cl, tpr)
+      local so, doff = bases(c)
+      -- U rounds of V elements: a round's loads, then its stores (V loads in flight, half the registers of
+      -- all V * U at once).
+      -- A piece no lane of the row reaches (tile0 + tpr (k V + m) >= e5: a short row, e.g. 3 channels) is skipped
+      -- by a uniform branch, so a lane issues only the loads its row can use.
+      local last = E5 - 1
+      local zero = jitkc.const(DT, 0)
+      for k = 0, U - 1 do
+        local vals, at = {}, {}
+        for m = 0, V - 1 do
+          -- Built in a wrap scope (perf, not range: these offsets cannot overflow): with the default nsw LLVM
+          -- rewrites each piece's first:lt(E5) as tile0 < E5 - const and keeps those V x unroll uniform 64-bit
+          -- bounds live, which spills SGPRs to VGPR lanes (0 -> 12 at the defaults on gfx942).
+          local first, j = jitkc.ir_flags("wrap", function()
+            local f = tile0 + (tpr * (k * V + m)):cast(I64)
+            return f, f + cl:cast(I64)
+          end)
+          at[m] = j
+          vals[m] = jitkc.if_(first:lt(E5), function()
+            return src[so + jitkc.min(j, last) * s5]
+          end, function() return zero end)
+        end
+        for m = 0, V - 1 do
+          jitkc.if_(at[m]:lt(E5), function()
+            dst[doff + at[m] * d5] = vals[m]
+          end)
+        end
+      end
+    end)
+  end)

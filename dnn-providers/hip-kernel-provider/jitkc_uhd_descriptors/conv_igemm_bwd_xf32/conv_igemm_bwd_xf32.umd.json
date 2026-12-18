@@ -1,0 +1,7 @@
+{
+  "id": "44065bc2-d670-5cdd-8ffe-792b84afb2cd",
+  "match_symbol": "jitkc.conv_igemm_bwd_xf32.kernel_match",
+  "name": "jitkc:conv_igemm_bwd_xf32 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

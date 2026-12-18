@@ -1,0 +1,90 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Convolution backward weights (port of the hip kernel provider's CONV_WRW, K3: ConvWrw.cpp, ConvWrwCore.h):
+#   dw[g][k][c][t][r][s] = sum over n, oz, op, oq of dy[n][g kg + k][oz][op][oq]
+#                                                 * x[n][g cg + c][oz sd - pd + t dd][op sh - ph + r dh][oq sw - pw + s dw]
+# an implicit GEMM per filter tap D[k][c] += A[k][q] B[c][q] whose reduction runs over output positions q. Each
+# block owns bk output by bc input channels of one group and a set of taps, walks its split's reduction steps (grid
+# z) and writes f32 partials [split][g][tap][k][c] to the workspace; the engine's next launch (conv_split_reduce,
+# four interleaved split groups) adds them in a fixed order into dw and rounds once. A plan of one split (direct 1)
+# writes dw itself instead, rounded once (k3.out), with no workspace and no reduce. True convolution (flip) writes
+# each partial at its reflected tap (t, r, s) -> (T-1-t, R-1-r, S-1-s), i.e. flattened tap -> T R S - 1 - tap.
+#
+# The `loop` knob is the original's loop body (CONV_K3_LOOP); each lives in a module under modules/k3/:
+#   0  k3.ring: matrix-core output rows (k3WrwRows): the ring's tiles, `taps` filter rows a block, one x window each,
+#      any height stride.
+#   6  k3.ring: small-C output rows (k3WrwRowsSmallC): loop 0 with the GEMM's N axis the (input channel, filter-width
+#      tap) pairs, any channel count (channels-last x by elements).
+#   7  k3.ring: packed output rows (k3WrwRows with K3PackTiles): several narrow output rows a step.
+#   1  k3.ring: the matrix-core row ring; filter width, its stride and dilation baked (s, sw, dw), the dy fragments
+#      of the last `taps` filter rows in registers, so one staged x window a step feeds every tap (k3WrwRing).
+#   3  k3.fma: the FMA row ring (exact f32 without an f32 matrix core; every type on gfx906), dy rows in LDS slots.
+#   4  k3.fma: FMA output rows, any stride (k3WrwRowsFma).
+#   5  k3.direct: the direct loop (k3WrwDirect; gfx950, 16-bit, packed channels-last, unit height and width stride):
+#      rows by 16-byte DMA into a ring of LDS slots (XOR-rotated channel groups, transposing fragment reads), the
+#      filter height's dy rows in registers, an 8-wave ping-pong, a persistent grid over (channel tile, row-segment
+#      strip) units; segs / segrows the plan's row segments, sps / tlen / tlong its walk (items a piece, the most
+#      pieces of a tile, cells 0 or stream 1).
+#   8  k3.generic: runtime filter, strides, dilations and padding; `taps` consecutive taps a block share the step's dy
+#      chunk; x gathered per tap (k3WrwGeneric).
+#      flat 2: k3.flatpp, the flattened positions as an 8-wave ping-pong of one tap a block on gfx942 (k3WrwFlatPP).
+#   9  k3.smallk: small K (K / G <= 4), packed channels-last, gfx1250: a thread an input channel, every output channel
+#      in f32 chains over loop 8's flattened steps, no LDS (k3WrwSmallK).
+#  10  k3.accurate: the fp32 accuracy floor, gfx1250 (ConvWrwAccurate): f32 staged unrounded, f64 FMA a thread a
+#      (k, c) pair, f64 partials (the f64 reduce conv_wrw_reduce_accurate rounds once at dw), loop 8's flattened steps.
+#  12  k3.taptiled: gfx1250 tap-tiled GEMM: the N axis the flattened (tap, input channel) columns, so a small-C
+#      layer's taps share fragments and the dy tile; runtime geometry, loop 8's flattened steps (k3WrwTapTiled).
+#
+# conv_wrw_tf32 (the TF32-class sibling, knob math "bf16x3") runs this kernel's bf16 loops on the three bf16 copies
+# of x and dy that conv_tf32_split writes (3N images): its x and y params are bf16, its dtype knob (the graph's) f32,
+# and dw at one split is written as f32 (E.dw_dtype).
+# Params in forward roles: x is the input, y is dy, partial the f32 workspace (f64 elements at loop 10), grad_w dw (direct 1). Sizes are i32; x and dy strides i64.
+language: jkl
+code:
+  -- The TF32-class sibling: the modules see the bf16 element type of its x and dy copies; dw stays f32.
+  local KN = knob
+  local DW_DTYPE = nil
+  if knob.math == "bf16x3" then
+    KN = setmetatable({dtype = "bf16"}, {__index = function(_, k) return knob[k] end})
+    DW_DTYPE = "f32"
+  end
+  local E = {
+    knob = KN, dw_dtype = DW_DTYPE,
+    x = x, y = y, partial = partial, grad_w = grad_w, direct = direct,
+    w_s1 = w_s1, w_s2 = w_s2, w_s3 = w_s3, w_s4 = w_s4, w_s5 = w_s5,
+    N = N, C = C, K = K, G = G, D = D, H = H, W = W, Z = Z, P = P, Q = Q, T = T, R = R, S = S,
+    pad_d = pad_d, pad_h = pad_h, pad_w = pad_w,
+    stride_d = stride_d, stride_h = stride_h, stride_w = stride_w,
+    dil_d = dil_d, dil_h = dil_h, dil_w = dil_w,
+    x_sn = x_sn, x_sc = x_sc, x_sd = x_sd, x_sh = x_sh, x_sw = x_sw,
+    y_sn = y_sn, y_sk = y_sk, y_sz = y_sz, y_sp = y_sp, y_sq = y_sq,
+    flip = flip, sps = sps, tlen = tlen, tlong = tlong, segs = segs, segrows = segrows,
+  }
+  -- Runtime divisors from the host's magic numbers (descriptor lets m_*): setting one up in the kernel costs a
+  -- 64-bit division per workgroup, which short splits pay on every block. d must be the value the let was
+  -- computed from; the shift is ceil(log2 d), two scalar instructions.
+  local index = jitkc.import("std.index")
+  E.divisor = function(name, d)
+    local l = 32 - jitkc.intrinsic("llvm.ctlz.i32", "i32", d - 1, false)
+    return index.divisor_from(jitkc.let("m_" .. name), l, d)
+  end
+  if knob.loop == 8 and knob.flat == 2 then
+    jitkc.import("k3.flatpp").run(E)
+  elseif knob.loop == 8 then
+    jitkc.import("k3.generic").run(E)
+  elseif knob.loop == 1 or knob.loop == 0 or knob.loop == 6 or knob.loop == 7 then
+    jitkc.import("k3.ring").run(E)
+  elseif knob.loop == 3 or knob.loop == 4 then
+    jitkc.import("k3.fma").run(E)
+  elseif knob.loop == 5 then
+    jitkc.import("k3.direct").run(E)
+  elseif knob.loop == 9 then
+    jitkc.import("k3.smallk").run(E)
+  elseif knob.loop == 10 then
+    jitkc.import("k3.accurate").run(E)
+  elseif knob.loop == 12 then
+    jitkc.import("k3.taptiled").run(E)
+  else
+    jitkc.require(false, "conv_wrw: loop " .. knob.loop .. " is not ported")
+  end

@@ -1,0 +1,1407 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_winograd_wrw",
+  "std": "1",
+  "kernel": "conv_winograd_wrw.jitkc",
+  "module_paths": [
+    "modules"
+  ],
+  "doc": "Winograd backward weights F(3,r), r 2 / 4 / 6, 3x3 stride 1, groups, any padding, conv mode and layout: x and dy transforms, a GEMM per Winograd position into f32 partials split over tiles, the dW transform. Port of the hip kernel provider's CONV_WINOGRAD_WRW (K5).",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "doc": "x (forward input) at the slice's first image, strides x_*",
+      "readonly": true
+    },
+    {
+      "name": "dy",
+      "type": "ptr<${dtype},global>",
+      "doc": "dy at the slice's first image, strides y_*",
+      "readonly": true
+    },
+    {
+      "name": "dw",
+      "type": "ptr<${dtype},global>",
+      "doc": "dw [K][C/G][3][3], strides w_*"
+    },
+    {
+      "name": "u",
+      "type": "ptr<${optype},global>",
+      "doc": "workspace: transformed dy [G][P][K/G][ldt]"
+    },
+    {
+      "name": "v",
+      "type": "ptr<${optype},global>",
+      "doc": "workspace: transformed x [G][P][C/G][ldt]"
+    },
+    {
+      "name": "part",
+      "type": "ptr<f32,global>",
+      "doc": "workspace: f32 partials [split][G][P][K/G][C/G]"
+    },
+    {
+      "name": "ni",
+      "type": "i32",
+      "doc": "images in this launch (a batch slice); stage out: the whole batch (its non-finite fix-up sums over it)",
+      "facts": [
+        "ni >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "doc": "in channels, all groups",
+      "facts": [
+        "C >= 1"
+      ]
+    },
+    {
+      "name": "K",
+      "type": "i32",
+      "doc": "out channels, all groups",
+      "facts": [
+        "K >= 1"
+      ]
+    },
+    {
+      "name": "G",
+      "type": "i32",
+      "doc": "groups",
+      "facts": [
+        "G >= 1",
+        "C % G == 0",
+        "K % G == 0"
+      ]
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "doc": "x height"
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "doc": "x width"
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "doc": "dy height",
+      "facts": [
+        "P >= 1"
+      ]
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "doc": "dy width",
+      "facts": [
+        "Q >= 1"
+      ]
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "doc": "top padding"
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "doc": "left padding"
+    },
+    {
+      "name": "th",
+      "type": "i32",
+      "doc": "dy tiles along H: ceil(P / r)",
+      "facts": [
+        "th >= 1"
+      ]
+    },
+    {
+      "name": "tw",
+      "type": "i32",
+      "doc": "dy tiles along W: ceil(Q / r)",
+      "facts": [
+        "tw >= 1"
+      ]
+    },
+    {
+      "name": "tiles",
+      "type": "i32",
+      "doc": "tiles of the slice: ni th tw",
+      "facts": [
+        "tiles >= 1"
+      ]
+    },
+    {
+      "name": "ldt",
+      "type": "i32",
+      "doc": "tile stride of U and V: tiles rounded up to 64",
+      "facts": [
+        "ldt % 64 == 0",
+        "ldt >= tiles"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "doc": "1: true convolution",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ]
+    },
+    {
+      "name": "splits",
+      "type": "i32",
+      "doc": "GEMM splits over the tiles",
+      "facts": [
+        "splits >= 1"
+      ]
+    },
+    {
+      "name": "split_tiles",
+      "type": "i32",
+      "doc": "tiles a split, a multiple of 64",
+      "facts": [
+        "split_tiles % 64 == 0",
+        "split_tiles >= 64"
+      ]
+    },
+    {
+      "name": "accumulate",
+      "type": "i32",
+      "doc": "GEMM: add onto the partials (batch slices after the first)",
+      "facts": [
+        "accumulate == 0 || accumulate == 1"
+      ]
+    },
+    {
+      "name": "x_sn",
+      "type": "i64",
+      "facts": [
+        "x_sn >= 0"
+      ]
+    },
+    {
+      "name": "x_sc",
+      "type": "i64",
+      "facts": [
+        "x_sc >= 0"
+      ]
+    },
+    {
+      "name": "x_sh",
+      "type": "i64",
+      "facts": [
+        "x_sh >= 0"
+      ]
+    },
+    {
+      "name": "x_sw",
+      "type": "i64",
+      "facts": [
+        "x_sw >= 0"
+      ]
+    },
+    {
+      "name": "y_sn",
+      "type": "i64",
+      "facts": [
+        "y_sn >= 0"
+      ]
+    },
+    {
+      "name": "y_sk",
+      "type": "i64",
+      "facts": [
+        "y_sk >= 0"
+      ]
+    },
+    {
+      "name": "y_sp",
+      "type": "i64",
+      "facts": [
+        "y_sp >= 0"
+      ]
+    },
+    {
+      "name": "y_sq",
+      "type": "i64",
+      "facts": [
+        "y_sq >= 0"
+      ]
+    },
+    {
+      "name": "w_sk",
+      "type": "i64",
+      "facts": [
+        "w_sk >= 0"
+      ]
+    },
+    {
+      "name": "w_sc",
+      "type": "i64",
+      "facts": [
+        "w_sc >= 0"
+      ]
+    },
+    {
+      "name": "w_sh",
+      "type": "i64",
+      "facts": [
+        "w_sh >= 0"
+      ]
+    },
+    {
+      "name": "w_sw",
+      "type": "i64",
+      "facts": [
+        "w_sw >= 0"
+      ]
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of x, dy and dw"
+    },
+    {
+      "name": "stage",
+      "type": "enum",
+      "values": [
+        "main",
+        "x",
+        "dy",
+        "out"
+      ],
+      "default": "main",
+      "role": "semantic",
+      "doc": "the launch: main (the GEMM), x / dy transforms, out (dW)"
+    },
+    {
+      "name": "r",
+      "type": "int",
+      "values": [
+        2,
+        4,
+        6
+      ],
+      "default": 2,
+      "doc": "F(3,r): dy tile r x r"
+    },
+    {
+      "name": "optype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16"
+      ],
+      "default": "f32",
+      "doc": "GEMM operand type: f32, or f16 (fp16 graphs' F(3,2) only)"
+    },
+    {
+      "name": "atom",
+      "type": "enum",
+      "values": [
+        "fma",
+        "mfma16",
+        "mfma16k32",
+        "wmma"
+      ],
+      "default": "fma",
+      "doc": "fma thread tiles (f32 fma, f16 v_dot2), MFMA 16x16 (f32 16x16x4, f16 16x16x16), gfx950 16x16x32, WMMA"
+    },
+    {
+      "name": "gemm_bm",
+      "type": "int",
+      "values": [
+        64,
+        128
+      ],
+      "default": 128,
+      "doc": "out channels a block"
+    },
+    {
+      "name": "gemm_bn",
+      "type": "int",
+      "values": [
+        64,
+        128
+      ],
+      "default": 128,
+      "doc": "in channels a block"
+    },
+    {
+      "name": "gemm_bk",
+      "type": "int",
+      "values": [
+        8,
+        16,
+        32,
+        64
+      ],
+      "default": 16,
+      "doc": "tiles a step"
+    },
+    {
+      "name": "tm",
+      "type": "int",
+      "values": [
+        2,
+        4,
+        8
+      ],
+      "default": 8,
+      "doc": "fma: rows a thread; atom: atoms a wave along rows"
+    },
+    {
+      "name": "tn",
+      "type": "int",
+      "values": [
+        2,
+        4,
+        8
+      ],
+      "default": 8,
+      "doc": "fma: columns a thread; atom: atoms a wave along columns"
+    }
+  ],
+  "let": {
+    "Pn": "(r + 2) * (r + 2)",
+    "kg": "K / G",
+    "cg": "C / G",
+    "ob": "optype == \"f32\" ? 4 : 2",
+    "threads": "atom == \"fma\" ? (gemm_bm / tm) * (gemm_bn / tn) : (gemm_bm / (16 * tm)) * (gemm_bn / (16 * tn)) * target.wave_size"
+  },
+  "constraints": [
+    "optype == \"f32\" || (dtype == \"f16\" && r == 2)",
+    "r != 6 || dtype != \"f32\"",
+    "atom != \"mfma16\" || target.has_mfma",
+    "atom != \"mfma16k32\" || (target.name == \"gfx950\" && optype == \"f16\")",
+    "atom != \"wmma\" || ((target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\") && optype == \"f16\")",
+    "atom == \"fma\" ? (gemm_bm % tm == 0 && gemm_bn % tn == 0 && threads % 64 == 0 && threads <= 1024) : (gemm_bm % (16 * tm) == 0 && gemm_bn % (16 * tn) == 0 && threads <= 1024)",
+    "gemm_bk % (16 / ob) == 0 && 64 % gemm_bk == 0",
+    "atom != \"mfma16k32\" || gemm_bk % 32 == 0",
+    "atom != \"wmma\" || gemm_bk < 64",
+    "(gemm_bm + gemm_bn) * (gemm_bk + 16 / ob) * ob <= 65536"
+  ],
+  "applicability": [
+    "stage != \"main\" || max(gemm_bm, gemm_bn) * ldt * ob <= 2147483647",
+    "stage != \"main\" || ceil_div(kg, gemm_bm) * ceil_div(cg, gemm_bn) * G * Pn * splits <= 2147483647",
+    "(stage != \"x\" && stage != \"dy\") || (ceil_div(cg, 4) <= 65535 && ceil_div(kg, 4) <= 65535 && G <= 65535)"
+  ],
+  "launch": {
+    "workgroup": [
+      "stage == \"main\" ? threads : 256"
+    ],
+    "grid": [
+      "stage == \"main\" ? ceil_div(kg, gemm_bm) * ceil_div(cg, gemm_bn) * G * Pn * splits : (stage == \"out\" ? ceil_div(G * kg * cg, 256) : ldt / 64)",
+      "stage == \"x\" ? ceil_div(cg, 4) : (stage == \"dy\" ? ceil_div(kg, 4) : 1)",
+      "stage == \"x\" || stage == \"dy\" ? G : 1"
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_winograd_wrw",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [
+      "winograd",
+      "winograd_tile_4x4",
+      "winograd_tile_6x6"
+    ],
+    "metadata_knobs": [
+      "dtype",
+      "r",
+      "optype",
+      "atom",
+      "gemm_bm",
+      "gemm_bn",
+      "gemm_bk",
+      "tm",
+      "tn"
+    ],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionBwdWeights node, 2-D 3x3 stride 1 dilation 1. Catalog: the original's WRW_FMA / WRW_ATOM tile lists (k5/NOTES.md).",
+    "auxiliaries": [
+      "../../../common/kernels/conv_transpose/conv_transpose.jitkcd.json"
+    ],
+    "symbols": {
+      "graph_match": "jitkc.conv_winograd_wrw.graph_match",
+      "kernel_match": "jitkc.conv_winograd_wrw.kernel_match",
+      "score": "jitkc.conv_winograd_wrw.score",
+      "dispatch": "jitkc.conv_winograd_wrw.dispatch"
+    },
+    "catalog": [
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 2,
+        "tn": 2
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 64,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 2
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 4
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 8
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 2,
+        "tn": 2
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 64,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 2
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 4
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 8
+      },
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "mfma16",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 2,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 64,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 2,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 64,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 2,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 64,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "mfma16k32",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "mfma16k32",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 2,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "mfma16k32",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 64,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "mfma16k32",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "wmma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "wmma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 2,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "wmma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 64,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "wmma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 2
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 4
+      },
+      {
+        "dtype": "f16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f16",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 8
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 2,
+        "tn": 2
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 64,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 2
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 2,
+        "tn": 2
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 64,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "mfma16",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 32,
+        "tm": 4,
+        "tn": 2
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 8
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 2,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 8
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 4,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 8
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "tm": 8,
+        "tn": 4
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "tm": 4,
+        "tn": 8
+      },
+      {
+        "dtype": "bf16",
+        "stage": "main",
+        "r": 6,
+        "optype": "f32",
+        "atom": "fma",
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "tm": 8,
+        "tn": 8
+      }
+    ]
+  }
+}

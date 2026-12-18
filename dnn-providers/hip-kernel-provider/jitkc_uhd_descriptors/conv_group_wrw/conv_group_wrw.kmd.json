@@ -1,0 +1,67 @@
+{
+  "fields": [
+    {
+      "default_value": "f16",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "mma",
+      "name": "form",
+      "type": "string"
+    },
+    {
+      "default_value": 1,
+      "name": "stride",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "th",
+      "type": "int"
+    },
+    {
+      "default_value": 16,
+      "name": "tw",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "cb",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "cf",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "nbi",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "nbo",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "cg",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "px",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "0aacefb8-5e9a-56f0-815e-ea6cece40740",
+  "name": "jitkc:conv_group_wrw knobs",
+  "version": "1.0"
+}

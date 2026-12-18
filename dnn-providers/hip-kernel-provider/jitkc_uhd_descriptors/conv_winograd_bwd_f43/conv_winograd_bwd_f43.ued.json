@@ -1,0 +1,43 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_winograd_bwd_f43.graph_match"
+  },
+  "id": "c0c20ecf-e896-5c3b-9693-d93b152457cb",
+  "knobs": [
+    "variant",
+    "m",
+    "layout",
+    "llc",
+    "gemm_bm",
+    "gemm_bn",
+    "gemm_bk",
+    "bk",
+    "bt",
+    "ccv",
+    "tm",
+    "tn",
+    "pf",
+    "catom",
+    "mt",
+    "nt",
+    "kw",
+    "f16math",
+    "sb",
+    "waves",
+    "bins"
+  ],
+  "metadata": "d30934cf-f335-5399-91f9-1f3a8152cec9",
+  "name": "jitkc:conv_winograd_bwd_f43",
+  "numerical_notes": [
+    "winograd",
+    "winograd_tile_6x6"
+  ],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "c095e0cf-e870-5326-9667-eb3b14ff3b76"
+  },
+  "version": "1.0"
+}

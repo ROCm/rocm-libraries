@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "23fe86ca-d8e8-5fae-ad84-4c7ab52a095e",
+  "name": "jitkc:conv_naive_fwd score",
+  "native": {
+    "symbol": "jitkc.conv_naive_fwd.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

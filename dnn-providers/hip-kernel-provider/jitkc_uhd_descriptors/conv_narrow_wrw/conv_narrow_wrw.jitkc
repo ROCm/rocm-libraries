@@ -1,0 +1,724 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# conv_narrow_wrw: the narrow backward weights (port of the hip kernel provider's ConvNarrowWrw,
+# descriptors/conv/narrow/kernels/ConvNarrowWrw.cpp; comments name its functions).
+#
+# Per wide channel m and column n = (t, j, r, s) -- a narrow channel j and a tap --
+#     D[m][n] = sum_q in[q][m] nar[map(q, t, r, s)][j]
+# over the wide operand's pixels q. Side c (a stem, MAPB 0): in = dy, nar = x, map = q * stride - pad +
+# tap * dilation. Side k (an output layer, MAPB 1): in = x, nar = dy, map = (q + pad - tap * dilation) /
+# stride where exact. A block owns CPB wide channels and the steps [s0, s1) of its split (image, wide
+# plane, band of RB rows, strip of WR columns; strip fastest). Per step it stores the narrow window its
+# taps reach (loaded into registers a step ahead) in LDS, expands it into the B operand (sB[n][k], k =
+# the step's KR = RB WR pixels, zero where the tap reaches no narrow pixel or the pixel lies outside in),
+# and multiplies the lanes' A fragments (KPL consecutive pixels of a wide channel, loaded a step ahead)
+# on a 16x16 matrix atom, or on the vector ALU (a lane a wide channel, B broadcast from LDS). The
+# block's sums go to fp32 partials part[split][m][NCP]; conv_narrow_wrw_reduce adds the splits in order.
+#
+# Non-finite values follow an explicitly padded GEMM. Side k: an infinite or NaN x pixel meets only the
+# taps that reach a dy pixel (the B zeros where a tap reaches none are no products): the matrix cores
+# multiply every column, so a step whose A fragments hold a non-finite value (a wave vote) runs them with
+# those values zeroed and adds the non-finite values' products on the reaching taps lane by lane; the
+# vector ALU skips the other taps for a non-finite x value.
+kernel: conv_narrow_wrw
+language: jkl
+code:
+  local buffer = jitkc.import("std.buffer")
+  local shuffle = jitkc.import("std.shuffle")
+
+  local function ints_of(name)
+    local out, cur = {}, nil
+    for i = 1, #name do
+      local ch = name:byte(i)
+      if ch >= 48 and ch <= 57 then
+        cur = (cur or 0) * 10 + (ch - 48)
+      elseif cur then
+        out[#out + 1] = cur
+        cur = nil
+      end
+    end
+    if cur then out[#out + 1] = cur end
+    return out
+  end
+  local function cdiv(a, b) return (a + b - 1) // b end
+  local function floor_div(a, b)
+    return jitkc.select(a:ge(0), a / b, -((-a + b - 1) / b))
+  end
+
+  local DT = knob.dtype
+  local ES = DT == "f32" and 4 or 2
+  local MAPB = knob.side == "k"
+  local VALU = knob.atom == "valu"
+  local AV = knob.av == 1
+  local KO = knob.ko
+  local FD, FR, FS = table.unpack(ints_of(knob.filt))
+  local WR, RB, NW, MPW = table.unpack(ints_of(knob.tile))
+  local XS = knob.xs
+  local TAPS = FD * FR * FS
+  local NCOL = KO * TAPS
+  local KR = RB * WR
+  local NT = jitkc.block_size(0)
+
+  -- roles: in (wide), nar (narrow)
+  local inp, nar, ci, ko, di, hi, wi, dn, hn, wn, is, ns
+  if MAPB then
+    inp, nar, ci, ko = x, y, C, K
+    di, hi, wi, dn, hn, wn = D, H, W, Z, P, Q
+    is, ns = {x_sn, x_sc, x_sd, x_sh, x_sw}, {y_sn, y_sk, y_sz, y_sp, y_sq}
+  else
+    inp, nar, ci, ko = y, x, K, C
+    di, hi, wi, dn, hn, wn = Z, P, Q, D, H, W
+    is, ns = {y_sn, y_sk, y_sz, y_sp, y_sq}, {x_sn, x_sc, x_sd, x_sh, x_sw}
+  end
+  local XWB = MAPB and (WR + 2 * FS) or ((WR - 1) * XS + FS)
+
+  local A, WAVE, CG, CPB, CPT, NCP, DIM, KA, KPL, KSR, NTL, BT
+  if VALU then
+    WAVE = target.wave_size
+    CG = MPW
+    jitkc.require(NW % CG == 0, "conv_narrow_wrw: whole waves a column group")
+    CPB = NT // CG
+    CPT = cdiv(NCOL, CG)
+    NCP = CG * CPT
+    BT = "f32"
+  else
+    local spec = ({
+      mfma16_f16 = {"mfma", "f16", "16x16x16"}, mfma16_bf16 = {"mfma", "bf16", "16x16x16"},
+      mfma16_f32 = {"mfma", "f32", "16x16x4"}, mfma16x32_f16 = {"mfma", "f16", "16x16x32"},
+      mfma16x32_bf16 = {"mfma", "bf16", "16x16x32"}, wmma11_f16 = {"wmma", "f16"},
+      wmma11_bf16 = {"wmma", "bf16"}, wmma12_f16 = {"wmma", "f16"}, wmma12_bf16 = {"wmma", "bf16"},
+      -- gfx1250 (16x16x32 16-bit, exact-fp32 16x16x4): A and B load runs of KPL pixels from A:k0, so the
+      -- 16-bit K permutation of a run load is the same on both operands
+      wmma125_f16 = {"wmma", "f16"}, wmma125_bf16 = {"wmma", "bf16"}, wmma125_f32 = {"wmma", "f32"},
+    })[knob.atom]
+    if spec[1] == "mfma" then
+      A = jitkc.import("std.mfma").atom{ab = spec[2], shape = spec[3]}
+    else
+      A = jitkc.import("std.wmma").atom(spec[2])
+    end
+    WAVE = A.wave
+    DIM, KA, KPL = 16, A.k, A.k_per_lane
+    jitkc.require(KR % KA == 0 and WR % KPL == 0, "conv_narrow_wrw: whole k-steps a step, whole lane runs a row")
+    KSR = KR // KA
+    NTL = cdiv(NCOL, DIM)
+    NCP = NTL * DIM
+    CPB = MPW * NW * DIM
+    BT = DT
+  end
+  jitkc.require(NT == NW * WAVE, "conv_narrow_wrw: the workgroup is nw waves")
+  local BE = BT == "f32" and 4 or 2
+  local BPITCH = KR + 16 // BE
+  local WROWS = KO * FD * FR * RB
+  local WE = WROWS * XWB
+  local WPT = cdiv(WE, NT)
+  local EPT = cdiv(NCP * KR, NT)
+
+  local tid = jitkc.thread_id(0)
+  local sB = jitkc.lds(BT, NCP * BPITCH, {name = "b"})
+  local sWin = jitkc.lds(DT, WE, {name = "window"})
+  local zero = jitkc.const("f32", 0.0)
+  local OOB = jitkc.const("i32", buffer.OOB)
+  local function widen(v) return DT == "f32" and v or v:cast("f32") end
+  local function narrowT(v) return DT == "f32" and v or v:cast(DT) end
+
+  -- the block: split fastest
+  local bid = jitkc.block_id(0)
+  local split = bid % splits
+  local cblock = bid / splits
+  local c0 = cblock * CPB
+  local s0 = (steps:cast("i64") * split:cast("i64") / splits:cast("i64")):trunc("i32")
+  local s1 = (steps:cast("i64") * (split + 1):cast("i64") / splits:cast("i64")):trunc("i32")
+
+  -- stepAt: image, plane, first row, first column of step st
+  local function stepAt(st)
+    local strip = st % strips
+    local rest = st / strips
+    local band = rest % bands
+    rest = rest / bands
+    return rest / di, rest % di, band * RB, strip * WR
+  end
+
+  -- mapAxis: the narrow coordinate tap k reaches from wide coordinate q (-1: none)
+  local function mapAxis(q, k, s, p, d, extent)
+    local v, ok
+    if MAPB then
+      local num = q + p - k * d
+      v = floor_div(num, s)
+      ok = (v * s):eq(num)
+    else
+      v = q * s - p + k * d
+      ok = jitkc.const("i1", 1)
+    end
+    ok = jitkc.and_(ok, jitkc.and_(v:ge(0), v:lt(extent)))
+    return jitkc.select(ok, v, jitkc.const("i32", -1))
+  end
+
+  -- buffer resources of an image of each operand (64-bit image base, 32-bit offsets within)
+  local function rsrcOf(ptr, stride, img, bytes)
+    return buffer.resource(ptr:at(img:cast("i64") * stride), bytes)
+  end
+  local function loadT(r, off)
+    return r:load_elem(off, DT)
+  end
+
+  -- loadWindow: the narrow window step st's taps reach, into registers; element e = (((j FD + t) FR +
+  -- r) RB + jr) XWB + x (rows at the compile-time pitch XWB >= the plan's row length xw: the decode stays
+  -- constant arithmetic); zero where no narrow pixel is.
+  local function loadWindow(st, any)
+    local img, z, q0, iw0 = stepAt(st)
+    local rn = rsrcOf(nar, ns[1], img, nar_bytes)
+    local colBase = MAPB and floor_div(iw0 + pad_w - (FS - 1) * dil_w, stride_w) or (iw0 * stride_w - pad_w)
+    local regs = {}
+    -- the thread id re-read each step (an opaque copy): the window decode stays in the step instead of
+    -- being hoisted out of the step loop as WPT x several live registers
+    local tidS = jitkc.opaque(tid)
+    for i = 0, WPT - 1 do
+      local e = tidS + i * NT
+      local xx = e % XWB
+      local row = e / XWB
+      local jr = row % RB
+      local r = (row / RB) % FR
+      local t = (row / (RB * FR)) % FD
+      local j = row / (RB * FR * FD)
+      local nz = mapAxis(z, t, stride_d, pad_d, dil_d, dn)
+      local nh = mapAxis(q0 + jr, r, stride_h, pad_h, dil_h, hn)
+      local nw_ = colBase + xx
+      local ok = jitkc.and_(jitkc.and_(any, jitkc.and_(e:lt(WE), j:lt(ko))),
+                            jitkc.and_(jitkc.and_(nz:ge(0), nh:ge(0)), jitkc.and_(nw_:ge(0), nw_:lt(wn))))
+      local off = (j * ns[2] + nz * ns[3] + nh * ns[4] + nw_ * ns[5]) * ES
+      regs[i] = loadT(rn, jitkc.select(ok, off, OOB))
+    end
+    return regs
+  end
+
+  local function storeWindow(regs)
+    local tidS = jitkc.opaque(tid)
+    for i = 0, WPT - 1 do
+      local e = tidS + i * NT
+      jitkc.if_(e:lt(WE), function() sWin[e] = regs[i] end)
+    end
+  end
+
+  -- reaches (MAPB): column n at the step's pixel k reaches a dy pixel. g holds the geometry (the
+  -- kernel's params, or a device function's own copies of them).
+  local function reachesIn(g, n, k, z, q0, iw0)
+    local s = n % FS
+    local r = (n / FS) % FR
+    local j = (n / (FS * FR)) % KO
+    local t = n / (FS * FR * KO)
+    local jr = k / WR
+    local q = q0 + jr
+    local w = iw0 + k - jr * WR
+    local ok = jitkc.and_(jitkc.and_(n:lt(NCOL), j:lt(g.ko)), jitkc.and_(q:lt(g.hi), w:lt(g.wi)))
+    ok = jitkc.and_(ok, mapAxis(z, t, g.sd, g.pd, g.dd, g.dn):ge(0))
+    ok = jitkc.and_(ok, mapAxis(q, r, g.sh, g.ph, g.dh, g.hn):ge(0))
+    return jitkc.and_(ok, mapAxis(w, s, g.sw, g.pw, g.dw, g.wn):ge(0))
+  end
+  local GEO = {"ko", "hi", "wi", "sd", "pd", "dd", "dn", "sh", "ph", "dh", "hn", "sw", "pw", "dw", "wn"}
+  local geo = {ko = ko, hi = hi, wi = wi, sd = stride_d, pd = pad_d, dd = dil_d, dn = dn, sh = stride_h,
+               ph = pad_h, dh = dil_h, hn = hn, sw = stride_w, pw = pad_w, dw = dil_w, wn = wn}
+  local function reaches(n, k, z, q0, iw0) return reachesIn(geo, n, k, z, q0, iw0) end
+
+  -- expand: the window into the B operand, column n = (t, j, r, s), pixel k = (jr, u) -> sB[n][k]
+  local function expand(st)
+    local _, _, q0, iw0 = stepAt(st)
+    local colBase = MAPB and floor_div(iw0 + pad_w - (FS - 1) * dil_w, stride_w) or (iw0 * stride_w - pad_w)
+    -- a device loop, four elements an iteration (the original's unroll 4): the decode depends on the
+    -- loop counter, so it is not hoisted into registers live across the step loop
+    -- (kept rolled with unroll = 1: LLVM unrolls a constant trip count in full otherwise, and then
+    -- schedules every element's loads and decode at once)
+    if NT % KR == 0 then
+      -- a thread's elements share its pixel k = tid mod KR (the workgroup covers whole B rows): the pixel's
+      -- row, column and edge check are once a step, and an element decodes only its column n (unsigned, by
+      -- constants)
+      local NPI = NT // KR
+      local k = jitkc.urem(tid, jitkc.const("i32", KR))
+      local n0 = jitkc.udiv(tid, jitkc.const("i32", KR))
+      local jr = jitkc.udiv(k, jitkc.const("i32", WR))
+      local u = k - jr * WR
+      local pixOk = jitkc.and_((q0 + jr):lt(hi), (iw0 + u):lt(wi))
+      local uw = MAPB and (iw0 + u + pad_w) or (u * stride_w)
+      jitkc.for_(0, cdiv(EPT, 4), 1, function(ii)
+        for q4 = 0, 3 do
+          local n = n0 + (ii * 4 + q4) * NPI
+          local s = jitkc.urem(n, jitkc.const("i32", FS))
+          local r = jitkc.urem(jitkc.udiv(n, jitkc.const("i32", FS)), jitkc.const("i32", FR))
+          local j = jitkc.urem(jitkc.udiv(n, jitkc.const("i32", FS * FR)), jitkc.const("i32", KO))
+          local t = jitkc.udiv(n, jitkc.const("i32", FS * FR * KO))
+          local xx, ok
+          if MAPB then
+            local num = uw - s * dil_w
+            local dd = floor_div(num, stride_w)
+            ok = (dd * stride_w):eq(num)
+            xx = dd - colBase
+          else
+            xx = uw + s * dil_w
+            ok = jitkc.const("i1", 1)
+          end
+          ok = jitkc.and_(ok, jitkc.and_(n:lt(NCOL), pixOk))
+          local idx = jitkc.select(ok, (((j * FD + t) * FR + r) * RB + jr) * XWB + xx, jitkc.const("i32", 0))
+          local v = jitkc.select(ok, widen(sWin[idx]), zero)
+          jitkc.if_(n:lt(NCP), function()
+            sB[n * BPITCH + k] = VALU and v or narrowT(v) -- exact: v came from a DT
+          end)
+        end
+      end, {unroll = 1})
+      return
+    end
+    jitkc.for_(0, cdiv(EPT, 4), 1, function(ii)
+    for q4 = 0, 3 do
+      local e = tid + (ii * 4 + q4) * NT
+      local n = e / KR
+      local k = e - n * KR
+      local s = n % FS
+      local r = (n / FS) % FR
+      local j = (n / (FS * FR)) % KO
+      local t = n / (FS * FR * KO)
+      local jr = k / WR
+      local u = k - jr * WR
+      local xx, ok
+      if MAPB then
+        local num = iw0 + u + pad_w - s * dil_w
+        local dd = floor_div(num, stride_w)
+        ok = (dd * stride_w):eq(num)
+        xx = dd - colBase
+      else
+        xx = u * stride_w + s * dil_w
+        ok = jitkc.const("i1", 1)
+      end
+      ok = jitkc.and_(ok, jitkc.and_(n:lt(NCOL), jitkc.and_((q0 + jr):lt(hi), (iw0 + u):lt(wi))))
+      local idx = jitkc.select(ok, (((j * FD + t) * FR + r) * RB + jr) * XWB + xx, jitkc.const("i32", 0))
+      local v = jitkc.select(ok, widen(sWin[idx]), zero)
+      jitkc.if_(e:lt(NCP * KR), function()
+        sB[n * BPITCH + k] = VALU and v or narrowT(v) -- exact: v came from a DT
+      end)
+    end
+    end, {unroll = 1})
+  end
+
+  -- expandFast: the same as expand from tables built once a block (EXPAND_HOIST: up to 8 elements a
+  -- thread). An element's window index, B index and pixel (row, column in the step) do not depend on the step
+  -- (a stem's window column is u * stride + s * dilation; an output layer's, with the step's first column a
+  -- multiple of the stride, floor((u + pad - s * dilation) / stride) less the window's first column), so a
+  -- step only checks the pixel against the image edge: one LDS read and one LDS write an element, as the
+  -- original, instead of the whole decode (the profile phase measured the port's wrw at 2-4.5x the
+  -- original's VALU instructions from it).
+  -- With whole B rows a workgroup (NT a multiple of KR) a thread's pixel is fixed and its elements are
+  -- columns n0, n0 + NPI, ...: a table needs only the window index (one register an element), so up to 40
+  -- elements a thread are hoisted (7x7 stems, 3-D output layers); otherwise three tables, up to 8.
+  local ROWFIXED = NT % KR == 0
+  local NPI = ROWFIXED and NT // KR or nil
+  local EXPAND_HOIST = EPT <= (ROWFIXED and 40 or 8)
+  local tabW, tabD, tabP, hoistOk
+  local rk, rn0, rjr, ru
+  if EXPAND_HOIST and ROWFIXED then
+    tabW = {}
+    local colBase0 = MAPB and floor_div(pad_w - (FS - 1) * dil_w, stride_w) or nil
+    rk = jitkc.urem(tid, jitkc.const("i32", KR))
+    rn0 = jitkc.udiv(tid, jitkc.const("i32", KR))
+    rjr = jitkc.udiv(rk, jitkc.const("i32", WR))
+    ru = rk - rjr * WR
+    local uw = MAPB and (ru + pad_w) or (ru * stride_w)
+    for i = 0, EPT - 1 do
+      local n = rn0 + i * NPI
+      local s = jitkc.urem(n, jitkc.const("i32", FS))
+      local r = jitkc.urem(jitkc.udiv(n, jitkc.const("i32", FS)), jitkc.const("i32", FR))
+      local j = jitkc.urem(jitkc.udiv(n, jitkc.const("i32", FS * FR)), jitkc.const("i32", KO))
+      local t = jitkc.udiv(n, jitkc.const("i32", FS * FR * KO))
+      local xx, ok
+      if MAPB then
+        local num = uw - s * dil_w
+        local dd = floor_div(num, stride_w)
+        ok = (dd * stride_w):eq(num)
+        xx = dd - colBase0
+      else
+        xx = uw + s * dil_w
+        ok = jitkc.const("i1", 1)
+      end
+      ok = jitkc.and_(ok, n:lt(NCOL))
+      tabW[i] = jitkc.select(ok, (((j * FD + t) * FR + r) * RB + rjr) * XWB + xx, jitkc.const("i32", -1))
+    end
+    hoistOk = MAPB and jitkc.urem(jitkc.const("i32", WR), stride_w):eq(0) or jitkc.const("i1", 1)
+  elseif EXPAND_HOIST then
+    tabW, tabD, tabP = {}, {}, {}
+    local colBase0 = MAPB and floor_div(pad_w - (FS - 1) * dil_w, stride_w) or nil
+    for i = 0, EPT - 1 do
+      local e = tid + i * NT
+      local n = jitkc.udiv(e, jitkc.const("i32", KR))
+      local k = e - n * KR
+      local s = jitkc.urem(n, jitkc.const("i32", FS))
+      local r = jitkc.urem(jitkc.udiv(n, jitkc.const("i32", FS)), jitkc.const("i32", FR))
+      local j = jitkc.urem(jitkc.udiv(n, jitkc.const("i32", FS * FR)), jitkc.const("i32", KO))
+      local t = jitkc.udiv(n, jitkc.const("i32", FS * FR * KO))
+      local jr = jitkc.udiv(k, jitkc.const("i32", WR))
+      local u = k - jr * WR
+      local xx, ok
+      if MAPB then
+        local num = u + pad_w - s * dil_w
+        local dd = floor_div(num, stride_w)
+        ok = (dd * stride_w):eq(num)
+        xx = dd - colBase0
+      else
+        xx = u * stride_w + s * dil_w
+        ok = jitkc.const("i1", 1)
+      end
+      ok = jitkc.and_(ok, n:lt(NCOL))
+      tabW[i] = jitkc.select(ok, (((j * FD + t) * FR + r) * RB + jr) * XWB + xx, jitkc.const("i32", -1))
+      tabD[i] = jitkc.select(e:lt(NCP * KR), n * BPITCH + k, jitkc.const("i32", -1))
+      tabP[i] = jr * 256 + u
+    end
+    -- an output layer's step starts at a multiple of the stride only when the step width is one
+    hoistOk = MAPB and jitkc.urem(jitkc.const("i32", WR), stride_w):eq(0) or jitkc.const("i1", 1)
+  end
+  local function expandFast(st)
+    local _, _, q0, iw0 = stepAt(st)
+    local rowsLeft = hi - q0
+    local colsLeft = wi - iw0
+    if ROWFIXED then
+      local pixOk = jitkc.and_(rjr:lt(rowsLeft), ru:lt(colsLeft))
+      local dbase = rn0 * BPITCH + rk
+      for i = 0, EPT - 1 do
+        local ok = jitkc.and_(tabW[i]:ge(0), pixOk)
+        local v = jitkc.select(ok, widen(sWin[jitkc.select(ok, tabW[i], jitkc.const("i32", 0))]), zero)
+        local store = function() sB[dbase + i * NPI * BPITCH] = VALU and v or narrowT(v) end -- exact: v came from a DT
+        if (i + 1) * NPI <= NCP then store() else jitkc.if_((rn0 + i * NPI):lt(NCP), store) end
+      end
+      return
+    end
+    for i = 0, EPT - 1 do
+      local jr = jitkc.ushr(tabP[i], jitkc.const("i32", 8))
+      local u = tabP[i] & 255
+      local ok = jitkc.and_(tabW[i]:ge(0), jitkc.and_(jr:lt(rowsLeft), u:lt(colsLeft)))
+      local v = jitkc.select(ok, widen(sWin[jitkc.select(ok, tabW[i], jitkc.const("i32", 0))]), zero)
+      local store = function() sB[tabD[i]] = VALU and v or narrowT(v) end -- exact: v came from a DT
+      if (i + 1) * NT <= NCP * KR then store() else jitkc.if_(tabD[i]:ge(0), store) end
+    end
+  end
+
+  -- ---- matrix atoms: lanes, A loads
+  local lane, wave, ln, col, kb
+  if not VALU then
+    lane = tid % WAVE
+    wave = jitkc.uniform(tid / WAVE)
+    ln = A:lanes(lane)
+    col = lane % DIM
+    kb = A:k0(ln)
+    if type(kb) == "number" then kb = jitkc.const("i32", kb) end
+  end
+  local vgroup
+  if VALU then vgroup = jitkc.uniform(tid / CPB) end
+
+  local function fragOf(elems)
+    local v = KPL == 1 and elems[1] or jitkc.vec(table.unpack(elems))
+    return A:operand(v)
+  end
+
+  -- loadStep: the A fragments of step st: wide channel c0 + row, KPL pixels a lane
+  local function loadStep(st, any)
+    local img, z, q0, iw0 = stepAt(st)
+    local r = rsrcOf(inp, is[1], img, in_bytes)
+    local frags = {}
+    for mt = 0, MPW - 1 do
+      frags[mt] = {}
+      local m = c0 + (mt * NW + wave) * DIM + col
+      local mOk = jitkc.and_(any, m:lt(ci))
+      for ks = 0, KSR - 1 do
+        local k0 = kb + ks * KA
+        local jr = k0 / WR
+        local u = k0 - jr * WR
+        local q = q0 + jr
+        local rowOk = jitkc.and_(mOk, q:lt(hi))
+        local base = m * is[2] + z * is[3] + q * is[4] + (iw0 + u) * is[5]
+        local avail = wi - (iw0 + u)
+        if AV and KPL * ES >= 4 then
+          local ok = jitkc.and_(rowOk, avail:gt(0))
+          local off = jitkc.select(ok, base * ES, OOB)
+          local nb = KPL * ES
+          local words = {}
+          if nb >= 16 then
+            for h = 0, nb // 16 - 1 do
+              local v = r:load(h == 0 and off or off + 16 * h, "vec<i32,4>")
+              for w = 0, 3 do words[#words + 1] = v:extract(w) end
+            end
+          elseif nb == 8 then
+            local v = r:load(off, "vec<i32,2>")
+            words = {v:extract(0), v:extract(1)}
+          else
+            words = {r:load(off, "i32")}
+          end
+          local v = #words == 1 and words[1] or jitkc.vec(table.unpack(words))
+          frags[mt][ks] = A:operand(v:bitcast(A.frag_type))
+        else
+          local elems = {}
+          for e = 0, KPL - 1 do
+            local ok = jitkc.and_(rowOk, avail:gt(e))
+            elems[e + 1] = loadT(r, jitkc.select(ok, (base + e * is[5]) * ES, OOB))
+          end
+          frags[mt][ks] = fragOf(elems)
+        end
+      end
+    end
+    return frags
+  end
+
+  local EXP = DT == "f32" and 0x7f800000 or (DT == "f16" and 0x7c00 or 0x7f80)
+  local IT = DT == "f32" and "i32" or "i16"
+  local function nonFinite(v)
+    local bits = v:bitcast(IT)
+    return (bits & EXP):eq(EXP)
+  end
+
+  -- The vector ALU's non-finite x value (MAPB): the mask of a column group's columns (CPT <= 64) that reach a
+  -- dy pixel from the step's pixel k, in a device function so the per-column decode (uniform) is not hoisted
+  -- out of the pixel loop into SGPRs.
+  local reachMask
+  if VALU and MAPB then
+    local ps = {"i32", "i32", "i32", "i32", "i32"}
+    for _ = 1, #GEO do ps[#ps + 1] = "i32" end
+    reachMask = jitkc.func{name = "reach_mask", params = ps, results = {"i64"}, body = function(k, z, q0, iw0, n0, ...)
+      local rest = {...}
+      local g = {}
+      for i, nm in ipairs(GEO) do g[nm] = rest[i] end
+      local mask = jitkc.const("i64", 0)
+      for nn = 0, CPT - 1 do
+        local bit = reachesIn(g, n0 + nn, k, z, q0, iw0):ucast("i64")
+        mask = mask | (bit << nn)
+      end
+      return mask
+    end}
+  end
+
+  -- ---- the state
+  -- ---- the state
+  local st0 = {}
+  if VALU then
+    st0.acc = {}
+    for nn = 0, CPT - 1 do st0.acc[nn] = zero end
+  else
+    st0.d = {}
+    for mt = 0, MPW - 1 do
+      st0.d[mt] = {}
+      for nt = 0, NTL - 1 do st0.d[mt][nt] = A:zero_acc() end
+    end
+  end
+  local anyFirst = s0:lt(s1)
+  st0.win = loadWindow(jitkc.select(anyFirst, s0, jitkc.const("i32", 0)), anyFirst)
+  if not VALU then
+    st0.abuf = {[0] = loadStep(jitkc.select(anyFirst, s0, jitkc.const("i32", 0)), anyFirst)}
+    st0.abuf[1] = st0.abuf[0]
+  end
+
+  local function pack(s)
+    local l = {}
+    if VALU then
+      for nn = 0, CPT - 1 do l[#l + 1] = s.acc[nn] end
+    else
+      for mt = 0, MPW - 1 do for nt = 0, NTL - 1 do l[#l + 1] = s.d[mt][nt] end end
+      for b = 0, 1 do for mt = 0, MPW - 1 do for ks = 0, KSR - 1 do l[#l + 1] = s.abuf[b][mt][ks] end end end
+    end
+    for i = 0, WPT - 1 do l[#l + 1] = s.win[i] end
+    return l
+  end
+  local function unpack(l)
+    local s, p = {}, 1
+    if VALU then
+      s.acc = {}
+      for nn = 0, CPT - 1 do s.acc[nn] = l[p]; p = p + 1 end
+    else
+      s.d = {}
+      for mt = 0, MPW - 1 do
+        s.d[mt] = {}
+        for nt = 0, NTL - 1 do s.d[mt][nt] = l[p]; p = p + 1 end
+      end
+      s.abuf = {}
+      for b = 0, 1 do
+        s.abuf[b] = {}
+        for mt = 0, MPW - 1 do
+          s.abuf[b][mt] = {}
+          for ks = 0, KSR - 1 do s.abuf[b][mt][ks] = l[p]; p = p + 1 end
+        end
+      end
+    end
+    s.win = {}
+    for i = 0, WPT - 1 do s.win[i] = l[p]; p = p + 1 end
+    return s
+  end
+
+  -- step on buffer B: the window into LDS, the next step's window and A issued, B expanded, products
+  local function step(s, B, st)
+    local n = unpack(pack(s)) -- fresh tables over the same values
+    jitkc.barrier("lds") -- the previous step's window and B reads are done
+    storeWindow(n.win)
+    local nxt = st + 1
+    local anyN = nxt:lt(s1)
+    local stN = jitkc.select(anyN, nxt, jitkc.const("i32", 0))
+    n.win = loadWindow(stN, anyN)
+    if not VALU then n.abuf[1 - B] = loadStep(stN, anyN) end
+    jitkc.barrier("lds")
+    if EXPAND_HOIST then
+      jitkc.if_(hoistOk, function() expandFast(st) end, function() expand(st) end)
+    else
+      expand(st)
+    end
+    jitkc.barrier("lds")
+    local img, z, q0, iw0 = stepAt(st)
+    if VALU then
+      local r = rsrcOf(inp, is[1], img, in_bytes)
+      local m = c0 + tid % CPB
+      local mOk = m:lt(ci)
+      local gbase = vgroup * CPT * BPITCH
+      for jr = 0, RB - 1 do
+        local q = q0 + jr
+        local rowOff = m * is[2] + z * is[3] + q * is[4] + iw0 * is[5]
+        local rowOk = jitkc.and_(mOk, q:lt(hi))
+        -- the row's WR pixels: a device loop (the original's is not unrolled either)
+        local init = {}
+        for nn = 0, CPT - 1 do init[nn + 1] = n.acc[nn] end
+        local res = {jitkc.for_(0, WR, 1, init, function(u, ...)
+          local cur = {...}
+          local ok = jitkc.and_(rowOk, (iw0 + u):lt(wi))
+          local xr = loadT(r, jitkc.select(ok, (rowOff + u * is[5]) * ES, OOB))
+          local xv = widen(xr)
+          local k = u + jr * WR
+          local function plain()
+            local o = {}
+            for nn = 0, CPT - 1 do o[nn + 1] = jitkc.fma(xv, sB[gbase + nn * BPITCH + k], cur[nn + 1]) end
+            return table.unpack(o)
+          end
+          if not MAPB then return plain() end
+          return jitkc.if_(nonFinite(xr), function()
+            -- only the taps that reach a dy pixel (reachMask)
+            local args = {k, z, q0, iw0, vgroup * CPT}
+            for _, nm in ipairs(GEO) do args[#args + 1] = geo[nm] end
+            local mask = reachMask(table.unpack(args))
+            local o = {}
+            for nn = 0, CPT - 1 do
+              local c = jitkc.fma(xv, sB[gbase + nn * BPITCH + k], cur[nn + 1])
+              o[nn + 1] = jitkc.select(((mask >> nn) & 1):ne(0), c, cur[nn + 1])
+            end
+            return table.unpack(o)
+          end, plain)
+        end)}
+        for nn = 0, CPT - 1 do n.acc[nn] = res[nn + 1] end
+      end
+    else
+      local ab = n.abuf[B]
+      local special
+      if MAPB then
+        local nf = jitkc.const("i1", 0)
+        for mt = 0, MPW - 1 do
+          for ks = 0, KSR - 1 do
+            local f = ab[mt][ks]
+            local elems = KPL == 1 and {f:bitcast(DT)} or {}
+            if KPL > 1 then
+              local v = f:bitcast(A.frag_type)
+              for e = 0, KPL - 1 do elems[e + 1] = v:extract(e) end
+            end
+            for e = 1, #elems do nf = jitkc.or_(nf, nonFinite(elems[e])) end
+          end
+        end
+        special = shuffle.ballot(nf):ne(0) -- wave-uniform
+        -- the step with its non-finite A values zeroed
+        local list = {}
+        for mt = 0, MPW - 1 do for ks = 0, KSR - 1 do list[#list + 1] = ab[mt][ks] end end
+        local fin = {jitkc.if_(special, function()
+          local o = {}
+          for i2 = 1, #list do
+            local f = list[i2]
+            if KPL == 1 then
+              local v = f:bitcast(DT)
+              o[i2] = A:operand(jitkc.select(nonFinite(v), jitkc.const(DT, 0), v))
+            else
+              local v = f:bitcast(A.frag_type)
+              for e = 0, KPL - 1 do
+                local el = v:extract(e)
+                v = v:insert(e, jitkc.select(nonFinite(el), jitkc.const(DT, 0), el))
+              end
+              o[i2] = A:operand(v)
+            end
+          end
+          return table.unpack(o)
+        end, function() return table.unpack(list) end)}
+        local p = 1
+        ab = {}
+        for mt = 0, MPW - 1 do
+          ab[mt] = {}
+          for ks = 0, KSR - 1 do ab[mt][ks] = fin[p]; p = p + 1 end
+        end
+      end
+      for ks = 0, KSR - 1 do
+        for nt = 0, NTL - 1 do
+          local bf = A:operand(A:load(sB, (nt * DIM + col) * BPITCH + ks * KA + kb, math.min(16, KPL * ES)))
+          for mt = 0, MPW - 1 do n.d[mt][nt] = A:mma(ab[mt][ks], bf, n.d[mt][nt]) end
+        end
+      end
+      if MAPB then
+        -- addNonFinite: the non-finite A values' products on the reaching taps, lane by lane
+        local list = {}
+        for mt = 0, MPW - 1 do for nt = 0, NTL - 1 do list[#list + 1] = n.d[mt][nt] end end
+        local res = {jitkc.if_(special, function()
+          local r = rsrcOf(inp, is[1], img, in_bytes)
+          local o = {}
+          local p = 1
+          for mt = 0, MPW - 1 do
+            for nt = 0, NTL - 1 do
+              local acc = list[p]
+              local nn = nt * DIM + col
+              for i = 0, A.acc_slots - 1 do
+                local m = c0 + (mt * NW + wave) * DIM + A:c_row(ln, i)
+                local s = jitkc.for_(0, KR, 1, {acc:extract(i)}, function(k, a)
+                  local jr = k / WR
+                  local q = q0 + jr
+                  local w = iw0 + k - jr * WR
+                  local ok = jitkc.and_(m:lt(ci), jitkc.and_(q:lt(hi), w:lt(wi)))
+                  local xr = loadT(r, jitkc.select(ok, (m * is[2] + z * is[3] + q * is[4] + w * is[5]) * ES, OOB))
+                  local use = jitkc.and_(jitkc.and_(ok, nonFinite(xr)), reaches(nn, k, z, q0, iw0))
+                  local bv = widen(sB[nn * BPITCH + k])
+                  return jitkc.select(use, a + widen(xr) * bv, a)
+                end)
+                acc = acc:insert(i, s)
+              end
+              o[p] = acc
+              p = p + 1
+            end
+          end
+          return table.unpack(o)
+        end, function() return table.unpack(list) end)}
+        local p = 1
+        for mt = 0, MPW - 1 do for nt = 0, NTL - 1 do n.d[mt][nt] = res[p]; p = p + 1 end end
+      end
+    end
+    return n
+  end
+
+  -- the steps: one step body in the loop, the A buffers swapped at its end (the next step's fragments,
+  -- loaded into buffer 1, become buffer 0). The original's pairs (step<0>, step<1>) and a tail step
+  -- put three copies of the step, each with its cold non-finite path, in the loop: the profile phase
+  -- measured the larger loop's instruction fetch (SQ_WAIT_INST_ANY 9.8x, TCC hits 5.6x the original's on
+  -- the 64x1 output-layer tile); one copy keeps the loop's code within the instruction cache.
+  local res = {jitkc.for_(s0, s1, 1, pack(st0), function(st, ...)
+    local s = step(unpack({...}), 0, st)
+    if not VALU then s.abuf[0], s.abuf[1] = s.abuf[1], s.abuf[0] end
+    return table.unpack(pack(s))
+  end)}
+  local s = unpack(res)
+
+  -- ---- the block's partial sums: part[split][wide channel][column]
+  if VALU then
+    local m = c0 + tid % CPB
+    jitkc.if_(m:lt(ci), function()
+      local base = (split:cast("i64") * ci:cast("i64") + m:cast("i64")) * NCP + (vgroup * CPT):cast("i64")
+      for nn = 0, CPT - 1 do part[base + nn] = s.acc[nn] end
+    end)
+  else
+    for mt = 0, MPW - 1 do
+      for i = 0, A.acc_slots - 1 do
+        local m = c0 + (mt * NW + wave) * DIM + A:c_row(ln, i)
+        jitkc.if_(m:lt(ci), function()
+          local base = (split:cast("i64") * ci:cast("i64") + m:cast("i64")) * NCP
+          for nt = 0, NTL - 1 do part[base + (nt * DIM + col):cast("i64")] = s.d[mt][nt]:extract(i) end
+        end)
+      end
+    end
+  end

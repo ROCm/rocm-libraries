@@ -1,0 +1,102 @@
+{
+  "fields": [
+    {
+      "default_value": "fwd",
+      "name": "dir",
+      "type": "string"
+    },
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "bf16x3",
+      "name": "math",
+      "type": "string"
+    },
+    {
+      "default_value": "bf16",
+      "name": "operands",
+      "type": "string"
+    },
+    {
+      "default_value": "cl",
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "split",
+      "type": "int"
+    },
+    {
+      "default_value": "mma",
+      "name": "atom",
+      "type": "string"
+    },
+    {
+      "default_value": 128,
+      "name": "bm",
+      "type": "int"
+    },
+    {
+      "default_value": 64,
+      "name": "bn",
+      "type": "int"
+    },
+    {
+      "default_value": 32,
+      "name": "bk",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "wm",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "wn",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "stages",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "va",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "vb",
+      "type": "int"
+    },
+    {
+      "default_value": "auto",
+      "name": "xb",
+      "type": "string"
+    },
+    {
+      "default_value": "main",
+      "name": "stage",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "chunk",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "d7a4f853-1f4a-5f60-9fd7-b6501f4f3390",
+  "name": "jitkc:conv_gemm_fwd_tf32 knobs",
+  "version": "1.0"
+}

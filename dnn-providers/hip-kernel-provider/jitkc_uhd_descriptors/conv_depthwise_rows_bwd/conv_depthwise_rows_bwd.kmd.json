@@ -1,0 +1,42 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "NCHW",
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "default_value": "tile",
+      "name": "variant",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "kh",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "kw",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "stride",
+      "type": "int"
+    },
+    {
+      "default_value": "tx256_ty1_rh1_rw2_lds4096",
+      "name": "tile",
+      "type": "string"
+    }
+  ],
+  "id": "395606bc-3780-59a9-bed8-dc6fd1a88839",
+  "name": "jitkc:conv_depthwise_rows_bwd knobs",
+  "version": "1.0"
+}

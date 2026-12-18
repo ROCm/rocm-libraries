@@ -1,0 +1,179 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_tf32_split",
+  "std": "1",
+  "kernel": "conv_tf32_split.jitkc",
+  "module_paths": [
+    "../modules"
+  ],
+  "doc": "Three-bf16 split of an f32 operand pair (the TF32 forms' pre-pass): each packed f32 operand [outer][groups][cg][inner] becomes bf16 [outer][groups][3][cg][inner], channel block p holding the high part, the low part or the high part with infinities zeroed, by 2 bits of the operand's pattern (convc.bf16, bit-identical to the hip kernel provider's k1FloatToBf / k1BfLo / k1BfFinite). Operand b is optional (b_outer = 0). Port of the hip kernel provider's ConvTf32Split (K1Split3Args); its ConvWrwSplit and the direct engine's input split are the cases groups = cg = 1 and inner = 1.",
+  "params": [
+    {
+      "name": "a_src",
+      "type": "ptr<f32,global>",
+      "readonly": true,
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "a_outer",
+          "a_groups",
+          "a_cg",
+          "a_inner"
+        ]
+      },
+      "doc": "operand a, packed f32 [outer][groups][cg][inner]"
+    },
+    {
+      "name": "a_dst",
+      "type": "ptr<bf16,global>",
+      "writeonly": true,
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "a_outer",
+          "a_groups",
+          "3",
+          "a_cg",
+          "a_inner"
+        ]
+      },
+      "doc": "split a, packed bf16 [outer][groups][3][cg][inner] (workspace)"
+    },
+    {
+      "name": "a_outer",
+      "type": "i32",
+      "facts": [
+        "a_outer >= 0"
+      ]
+    },
+    {
+      "name": "a_groups",
+      "type": "i32",
+      "facts": [
+        "a_groups >= 0"
+      ]
+    },
+    {
+      "name": "a_cg",
+      "type": "i32",
+      "facts": [
+        "a_cg >= 0"
+      ],
+      "doc": "channels per group (the split axis)"
+    },
+    {
+      "name": "a_inner",
+      "type": "i32",
+      "facts": [
+        "a_inner >= 0"
+      ]
+    },
+    {
+      "name": "a_pattern",
+      "type": "i32",
+      "facts": [
+        "a_pattern >= 0 && a_pattern < 64",
+        "a_pattern % 4 != 3 && a_pattern / 4 % 4 != 3 && a_pattern / 16 != 3"
+      ],
+      "doc": "2 bits a block (block p: bits 2p+1..2p): 0 high part, 1 low part, 2 high part with infinities zeroed. [hi | hi' | lo] = 0 | 2 << 2 | 1 << 4 = 24, [hi | lo | hi'] = 0 | 1 << 2 | 2 << 4 = 36"
+    },
+    {
+      "name": "b_src",
+      "type": "ptr<f32,global>",
+      "readonly": true,
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "b_outer",
+          "b_groups",
+          "b_cg",
+          "b_inner"
+        ]
+      },
+      "doc": "operand b, as a (unused, may be null, when b_outer * b_groups * b_cg * b_inner == 0)"
+    },
+    {
+      "name": "b_dst",
+      "type": "ptr<bf16,global>",
+      "writeonly": true,
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "b_outer",
+          "b_groups",
+          "3",
+          "b_cg",
+          "b_inner"
+        ]
+      },
+      "doc": "split b, as a_dst"
+    },
+    {
+      "name": "b_outer",
+      "type": "i32",
+      "facts": [
+        "b_outer >= 0"
+      ]
+    },
+    {
+      "name": "b_groups",
+      "type": "i32",
+      "facts": [
+        "b_groups >= 0"
+      ]
+    },
+    {
+      "name": "b_cg",
+      "type": "i32",
+      "facts": [
+        "b_cg >= 0"
+      ]
+    },
+    {
+      "name": "b_inner",
+      "type": "i32",
+      "facts": [
+        "b_inner >= 0"
+      ]
+    },
+    {
+      "name": "b_pattern",
+      "type": "i32",
+      "facts": [
+        "b_pattern >= 0 && b_pattern < 64",
+        "b_pattern % 4 != 3 && b_pattern / 4 % 4 != 3 && b_pattern / 16 != 3"
+      ]
+    }
+  ],
+  "let": {
+    "a_total": "a_outer * a_groups * a_cg * a_inner",
+    "b_total": "b_outer * b_groups * b_cg * b_inner"
+  },
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "max(1, min(ceil_div(max(a_total, b_total), 2048), 65536))"
+    ]
+  },
+  "op": {
+    "name": "bf16x3_split",
+    "bind": {
+      "a_src": "\"a\"",
+      "a_dst": "\"a_split\"",
+      "a_outer": "Oa",
+      "a_groups": "Ga",
+      "a_cg": "Ca",
+      "a_inner": "Ia",
+      "a_pattern": "pattern_a",
+      "b_src": "\"b\"",
+      "b_dst": "\"b_split\"",
+      "b_outer": "Ob",
+      "b_groups": "Gb",
+      "b_cg": "Cb",
+      "b_inner": "Ib",
+      "b_pattern": "pattern_b"
+    }
+  }
+}

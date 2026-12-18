@@ -1,0 +1,127 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "fwd",
+      "name": "direction",
+      "type": "string"
+    },
+    {
+      "default_value": "multipass",
+      "name": "variant",
+      "type": "string"
+    },
+    {
+      "default_value": 2,
+      "name": "m",
+      "type": "int"
+    },
+    {
+      "default_value": "nchw",
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "llc",
+      "type": "int"
+    },
+    {
+      "default_value": 64,
+      "name": "gemm_bm",
+      "type": "int"
+    },
+    {
+      "default_value": 64,
+      "name": "gemm_bn",
+      "type": "int"
+    },
+    {
+      "default_value": 16,
+      "name": "gemm_bk",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "bk",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "bt",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "ccv",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "tm",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "tn",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "pf",
+      "type": "int"
+    },
+    {
+      "default_value": "none",
+      "name": "catom",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "mt",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "nt",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "kw",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "f16math",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "sb",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "waves",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "bins",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "cac4b3c9-b7ac-551d-ac0e-a81d398459ed",
+  "name": "jitkc:conv_winograd_fwd knobs",
+  "version": "1.0"
+}

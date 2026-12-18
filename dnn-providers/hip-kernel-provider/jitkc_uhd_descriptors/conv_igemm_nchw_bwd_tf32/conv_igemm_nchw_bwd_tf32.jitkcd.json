@@ -1,0 +1,507 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_igemm_nchw_bwd_tf32",
+  "std": "1",
+  "kernel": "conv_igemm_nchw_bwd.jitkc",
+  "doc": "TF32-class sibling of conv_igemm_nchw_bwd on f32 graphs, bf16x3 form: the engine first splits dy and the filter along K into 3K bf16 channels (conv_tf32_split: dy [hi | hi' | lo], the filter [hi | lo | hi'], hi' = hi with infinities zeroed), then this kernel runs the bf16 matrix-core kernel on the 3K problem, so its k loop accumulates hi x hi, hi' x lo and lo x hi' in f32 (lo x lo dropped: about 2^-16 relative per product), and writes dx in f32. Otherwise as conv_igemm_nchw_bwd: channels-first backward data with the col2im fused by stride phase, dx written in place (dy and the filter are read from the split in the workspace). Port of the hip kernel provider's CONV_IGEMM_NCHW_BWD_TF32 (its f32x3 configs): the bf16 atoms MFMA 16x16 (gfx90a, gfx942, gfx950), WMMA 16x16 (gfx11, gfx12) and gfx1250's 16x16x32.",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<f32,global>",
+      "tensor": {
+        "dims": [
+          "N",
+          "C",
+          "D",
+          "H",
+          "W"
+        ]
+      },
+      "writeonly": true,
+      "doc": "dx (written, f32): packed N C D H W (NCHW / NCDHW; 1-D and 2-D lead with extent 1)"
+    },
+    {
+      "name": "w",
+      "type": "ptr<bf16,global>",
+      "tensor": {
+        "dims": [
+          "K",
+          "C",
+          "T",
+          "R",
+          "S"
+        ]
+      },
+      "readonly": true,
+      "doc": "the split filter (workspace), packed 3K C T R S bf16: k blocks hi | lo | hi' of the f32 filter"
+    },
+    {
+      "name": "y",
+      "type": "ptr<bf16,global>",
+      "tensor": {
+        "dims": [
+          "N",
+          "K",
+          "Z",
+          "P",
+          "Q"
+        ]
+      },
+      "readonly": true,
+      "doc": "the split dy (workspace), packed N 3K Z P Q bf16: k blocks hi | hi' | lo of the f32 dy"
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ],
+      "doc": "dx channels"
+    },
+    {
+      "name": "K",
+      "type": "i32",
+      "facts": [
+        "K >= 1"
+      ],
+      "doc": "the split's reduction channels: 3 times the graph's dy channels"
+    },
+    {
+      "name": "D",
+      "type": "i32",
+      "facts": [
+        "D >= 1"
+      ],
+      "doc": "dx depth"
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "facts": [
+        "H >= 1"
+      ]
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "facts": [
+        "W >= 1"
+      ]
+    },
+    {
+      "name": "Z",
+      "type": "i32",
+      "facts": [
+        "Z >= 1"
+      ],
+      "doc": "dy depth"
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "facts": [
+        "P >= 1"
+      ]
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "facts": [
+        "Q >= 1"
+      ]
+    },
+    {
+      "name": "T",
+      "type": "i32",
+      "facts": [
+        "T >= 1"
+      ],
+      "doc": "filter depth"
+    },
+    {
+      "name": "R",
+      "type": "i32",
+      "facts": [
+        "R >= 1"
+      ]
+    },
+    {
+      "name": "S",
+      "type": "i32",
+      "facts": [
+        "S >= 1"
+      ],
+      "doc": "filter width"
+    },
+    {
+      "name": "pad_d",
+      "type": "i32",
+      "facts": [
+        "pad_d >= 0"
+      ],
+      "doc": "pre-padding; post-padding only shapes Z, P, Q"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "facts": [
+        "pad_h >= 0"
+      ]
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "facts": [
+        "pad_w >= 0"
+      ]
+    },
+    {
+      "name": "stride_d",
+      "type": "i32",
+      "facts": [
+        "stride_d >= 1"
+      ]
+    },
+    {
+      "name": "stride_h",
+      "type": "i32",
+      "facts": [
+        "stride_h >= 1"
+      ]
+    },
+    {
+      "name": "stride_w",
+      "type": "i32",
+      "facts": [
+        "stride_w >= 1"
+      ]
+    },
+    {
+      "name": "dil_d",
+      "type": "i32",
+      "facts": [
+        "dil_d >= 1"
+      ]
+    },
+    {
+      "name": "dil_h",
+      "type": "i32",
+      "facts": [
+        "dil_h >= 1"
+      ]
+    },
+    {
+      "name": "dil_w",
+      "type": "i32",
+      "facts": [
+        "dil_w >= 1"
+      ]
+    },
+    {
+      "name": "G",
+      "type": "i64",
+      "host_only": true,
+      "doc": "groups (served: 1)"
+    },
+    {
+      "name": "flip",
+      "type": "i64",
+      "host_only": true,
+      "doc": "1: convolution mode (not served)"
+    },
+    {
+      "name": "x_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of x (n c d h w); must be packed channels-first"
+    },
+    {
+      "name": "x_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sk",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of w (k c t r s); must be packed channels-first"
+    },
+    {
+      "name": "w_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of the split dy (n k z p q): packed channels-first, y_sn = 3K Z P Q"
+    },
+    {
+      "name": "y_sk",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sz",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sp",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sq",
+      "type": "i64",
+      "host_only": true
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "the graph's element type (f32; the kernel multiplies bf16 parts)"
+    },
+    {
+      "name": "math",
+      "type": "enum",
+      "values": [
+        "bf16x3"
+      ],
+      "default": "bf16x3",
+      "role": "semantic",
+      "doc": "bf16x3: three bf16 products of the split operands, f32 accumulation and output (the TF32 engine)"
+    },
+    {
+      "name": "mma",
+      "type": "int",
+      "values": [
+        16
+      ],
+      "default": 16,
+      "role": "tuning",
+      "doc": "16: the bf16 matrix-core kernel on the target's 16x16 atom (MFMA 16x16x16 on CDNA, WMMA 16x16x16 on gfx11 / gfx12, 16x16x32 on gfx1250)"
+    },
+    {
+      "name": "stride",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        8
+      ],
+      "default": 2,
+      "role": "bucket",
+      "doc": "the width stride (the problem's): the stride phases each block computes"
+    },
+    {
+      "name": "taps",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        3,
+        5,
+        7,
+        9,
+        11
+      ],
+      "default": 2,
+      "role": "bucket",
+      "doc": "taps of the fullest stride phase, ceil(S / stride) (the problem's)"
+    },
+    {
+      "name": "flat",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4
+      ],
+      "default": 0,
+      "role": "bucket",
+      "doc": "0: per dx row; > 0: the dy plane flattened, this many phases computed (flat problems: no padding, filter <= stride, dx = stride x dy)"
+    },
+    {
+      "name": "hdil",
+      "type": "int",
+      "values": [
+        1
+      ],
+      "default": 1,
+      "role": "bucket",
+      "doc": "the width dilation the dy window's halo is sized for: 1 (the original's f32x3 configs; halo = max(vec, align_up((taps - 1) + (stride > 1), vec)))"
+    },
+    {
+      "name": "vec",
+      "type": "int",
+      "values": [
+        8
+      ],
+      "default": 8,
+      "role": "tuning",
+      "doc": "bf16 elements per global load (16 bytes)"
+    },
+    {
+      "name": "tile",
+      "type": "int",
+      "values": [
+        320322121,
+        640161151,
+        640161181,
+        640162121,
+        640162141,
+        640164111,
+        640322141,
+        640322211,
+        640322221,
+        640324111,
+        640642211,
+        640644111,
+        1280164111,
+        1280164121,
+        1280324121
+      ],
+      "default": 1280324121,
+      "role": "tuning",
+      "doc": "the block tile, bmq * 10^7 + bn * 10^4 + a * 1000 + b * 100 + c * 10 + d: bmq phase indices x bn channels; matrix core (a > 0): a b c = waves along phase indices, channels and phase groups (wm wn wp), d = the k-step in units of 16 (f32) or 32 (16-bit); FMA (a = 0): 16 x (8 b) threads, d = LDS stages, k-step 8"
+    }
+  ],
+  "let": {
+    "eb": "2",
+    "pade": "16 / eb",
+    "halo": "max(vec, align_up((taps - 1) * hdil + (stride > 1 ? 1 : 0), vec))",
+    "phases": "flat > 0 ? flat : stride",
+    "smax": "stride * taps",
+    "bmq": "tile / 10000000",
+    "bn": "tile / 10000 % 1000",
+    "wm": "tile / 1000 % 10",
+    "wn": "tile / 100 % 10",
+    "wp": "tile / 10 % 10",
+    "bk": "tile % 10 * 32",
+    "ka": "target.wmma_layout == \"gfx1250\" ? 32 : 16",
+    "threads": "wm * wn * wp * target.wave_size",
+    "frags": "(bmq / (wm * mma)) * (bn / (wn * mma)) * (phases / wp)",
+    "lds_out": "bn * (bmq * stride + 16 / oeb) * oeb",
+    "lds_rows": "((bmq + halo) * (bk + pade) + (bmq + halo) / vec * pade + smax * bn * (bk + pade)) * eb",
+    "lds": "max(lds_rows, lds_out)",
+    "kv": "2",
+    "stg_a": "ceil_div((bk / kv) * ((bmq + halo) / vec), threads)",
+    "stg_b": "ceil_div((bk / kv) * (bn * smax / vec), threads)",
+    "staged": "(stg_a + stg_b) * kv * vec * eb / 4",
+    "oeb": "4"
+  },
+  "constraints": [
+    "wm > 0",
+    "(target.has_mfma && target.name != \"gfx908\" && target.wave_size == 64) || target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\"",
+    "flat == 0 || (taps == 1 && (flat == 1 || flat == stride))",
+    "hdil == 1",
+    "bmq % vec == 0 && (bmq * stride) % vec == 0 && (bn * smax) % vec == 0",
+    "bk % ka == 0 && phases % wp == 0 && bmq % (wm * mma) == 0 && bn % (wn * mma) == 0 && frags >= 2 && frags <= (target.wave_size == 64 ? 32 : 16) && threads <= 512",
+    "lds <= 65536",
+    "target.wave_size == 64 || frags * 4 + 2 * staged <= (target.wmma_layout == \"gfx1250\" ? 448 / ceil_div(threads, 128) : 112)",
+    "target.wave_size != 64 || (stride == 2 && taps == 2 && flat == 0 && tile == 320322121) || (stride == 2 && taps == 2 && flat == 0 && tile == 1280324121) || (stride == 3 && taps == 3 && flat == 0 && tile == 640164111) || (stride == 4 && taps == 2 && flat == 0 && tile == 640162141) || (stride == 4 && taps == 2 && flat == 0 && tile == 1280164121) || (stride == 5 && taps == 2 && flat == 0 && tile == 640161151) || (stride == 5 && taps == 2 && flat == 0 && tile == 1280164111) || (stride == 6 && taps == 2 && flat == 0 && tile == 1280164121) || (stride == 8 && taps == 2 && flat == 0 && tile == 640162141) || (stride == 8 && taps == 2 && flat == 0 && tile == 640161181) || (stride == 2 && taps == 1 && flat == 0 && tile == 640164111) || (stride == 2 && taps == 1 && flat == 0 && tile == 640162121) || (stride == 2 && taps == 1 && flat == 1 && tile == 640644111) || (stride == 2 && taps == 1 && flat == 1 && tile == 640642211) || (stride == 2 && taps == 1 && flat == 2 && tile == 640644111) || (stride == 2 && taps == 1 && flat == 2 && tile == 640642211) || (stride == 4 && taps == 1 && flat == 0 && tile == 640164111) || (stride == 4 && taps == 1 && flat == 0 && tile == 640162121) || (stride == 1 && taps == 3 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 3 && flat == 0 && tile == 640322211) || (stride == 1 && taps == 5 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 5 && flat == 0 && tile == 640322211) || (stride == 1 && taps == 7 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 7 && flat == 0 && tile == 640322211) || (stride == 1 && taps == 9 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 9 && flat == 0 && tile == 640322211) || (stride == 1 && taps == 11 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 11 && flat == 0 && tile == 640322211)",
+    "target.wave_size == 64 || (stride == 2 && taps == 2 && flat == 0 && tile == 640322221) || (stride == 2 && taps == 2 && flat == 0 && tile == 1280324121) || (stride == 3 && taps == 3 && flat == 0 && tile == 640164111) || (stride == 3 && taps == 3 && flat == 0 && tile == 1280164111) || (stride == 4 && taps == 2 && flat == 0 && tile == 640162141) || (stride == 4 && taps == 2 && flat == 0 && tile == 640322141) || (stride == 5 && taps == 2 && flat == 0 && tile == 640161151) || (stride == 6 && taps == 2 && flat == 0 && tile == 1280164121) || (stride == 6 && taps == 2 && flat == 0 && tile == 640164111) || (stride == 8 && taps == 2 && flat == 0 && tile == 640162141) || (stride == 2 && taps == 1 && flat == 0 && tile == 640164111) || (stride == 2 && taps == 1 && flat == 0 && tile == 640162121) || (stride == 2 && taps == 1 && flat == 1 && tile == 640644111) || (stride == 2 && taps == 1 && flat == 1 && tile == 640642211) || (stride == 2 && taps == 1 && flat == 2 && tile == 640644111) || (stride == 2 && taps == 1 && flat == 2 && tile == 640642211) || (stride == 4 && taps == 1 && flat == 0 && tile == 640164111) || (stride == 4 && taps == 1 && flat == 0 && tile == 640162121) || (stride == 1 && taps == 3 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 3 && flat == 0 && tile == 640322211) || (stride == 1 && taps == 5 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 5 && flat == 0 && tile == 640322211) || (stride == 1 && taps == 7 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 7 && flat == 0 && tile == 640322211) || (stride == 1 && taps == 9 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 9 && flat == 0 && tile == 640322211) || (stride == 1 && taps == 11 && flat == 0 && tile == 640324111) || (stride == 1 && taps == 11 && flat == 0 && tile == 640322211)"
+  ],
+  "applicability": [
+    "G == 1",
+    "flip == 0",
+    "stride_w == stride",
+    "ceil_div(S, stride) == taps",
+    "dil_w == 1 || stride_w == 1",
+    "dil_h == 1 || stride_h == 1",
+    "dil_d == 1 || stride_d == 1",
+    "(taps - 1) * dil_w + (stride > 1 ? 1 : 0) <= halo",
+    "mma > 0 || halo > vec || dil_w == 1",
+    "(bn * S) % vec == 0",
+    "(W == 1 || x_sw == 1) && (H == 1 || x_sh == W) && (D == 1 || x_sd == H * W) && (C == 1 || x_sc == D * H * W) && (N == 1 || x_sn == C * D * H * W)",
+    "(S == 1 || w_sw == 1) && (R == 1 || w_sh == S) && (T == 1 || w_sd == R * S) && (C == 1 || w_sc == T * R * S) && (K == 1 || w_sk == C * T * R * S)",
+    "(Q == 1 || y_sq == 1) && (P == 1 || y_sp == Q) && (Z == 1 || y_sz == P * Q) && (K == 1 || y_sk == Z * P * Q) && (N == 1 || y_sn == K * Z * P * Q)",
+    "K * Z * P * Q * eb <= 2147483647",
+    "K * C * T * R * S * eb <= 2147483647",
+    "N * D * H <= 65535",
+    "ceil_div(C, bn) <= 65535",
+    "(flat > 0 ? ceil_div(N * Z * P * Q, bmq) : ceil_div(W, bmq * stride)) * threads <= 4294967295",
+    "flat > 0 || ceil_div(W, bmq * stride) * bmq * stride <= 2147483647",
+    "flat == 0 || (pad_d == 0 && pad_h == 0 && pad_w == 0 && dil_d == 1 && dil_h == 1 && dil_w == 1 && T <= stride_d && R <= stride_h && S <= stride_w && D == stride_d * Z && H == stride_h * P && W == stride_w * Q && N * K * Z * P * Q * eb <= 2147483647 && N * D * H * W <= 2147483647 && flat >= S && (flat == S || (flat == stride && S != 1)) && (Z * P * Q) % vec == 0 && stride_d * stride_h <= 65535 && ceil_div(N * Z * P * Q, bmq) * bmq * stride <= 2147483647)"
+  ],
+  "launch": {
+    "workgroup": [
+      "threads"
+    ],
+    "grid": [
+      "flat > 0 ? ceil_div(N * Z * P * Q, bmq) : ceil_div(W, bmq * stride)",
+      "ceil_div(C, bn)",
+      "flat > 0 ? stride_d * stride_h : N * D * H"
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_igemm_nchw_bwd_tf32",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [
+      "tensor_core"
+    ],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionBwd node (backward data), f32 dx, w and dy (TF32-class math, numerical note tensor_core), packed NCHW or NCDHW and K C T R S, one group, cross-correlation, dilation only along unit-stride axes. Engine plan: conv_tf32_split (dy and the filter into the workspace), then this kernel on the 3K problem. Catalog: the hip kernel provider's shipped f32x3 configs, 28 per atom family (the last two constraints list them: MFMA on wave64 targets, WMMA on wave32 ones).",
+    "symbols": {
+      "graph_match": "jitkc.conv_igemm_nchw_bwd_tf32.graph_match",
+      "kernel_match": "jitkc.conv_igemm_nchw_bwd_tf32.kernel_match",
+      "score": "jitkc.conv_igemm_nchw_bwd_tf32.score",
+      "dispatch": "jitkc.conv_igemm_nchw_bwd_tf32.dispatch"
+    },
+    "auxiliaries": [
+      "../../../common/kernels/conv_tf32_split/conv_tf32_split.jitkcd.json"
+    ]
+  }
+}

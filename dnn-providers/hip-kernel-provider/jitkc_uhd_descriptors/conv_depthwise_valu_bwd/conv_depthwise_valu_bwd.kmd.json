@@ -1,0 +1,47 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "NHWC",
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "default_value": 2,
+      "name": "ndims",
+      "type": "int"
+    },
+    {
+      "default_value": "floor",
+      "name": "variant",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "k",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "stride",
+      "type": "int"
+    },
+    {
+      "default_value": "w4",
+      "name": "tile",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "vec",
+      "type": "int"
+    }
+  ],
+  "id": "dad92f1e-b374-5122-858b-c43000d831d2",
+  "name": "jitkc:conv_depthwise_valu_bwd knobs",
+  "version": "1.0"
+}

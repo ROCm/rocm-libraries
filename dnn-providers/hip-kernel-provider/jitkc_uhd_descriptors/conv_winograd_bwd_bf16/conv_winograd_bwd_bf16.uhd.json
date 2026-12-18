@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "57f808af-96f3-5a48-8cfb-447832ce3fb8",
+  "name": "jitkc:conv_winograd_bwd_bf16 score",
+  "native": {
+    "symbol": "jitkc.conv_winograd_bwd_bf16.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

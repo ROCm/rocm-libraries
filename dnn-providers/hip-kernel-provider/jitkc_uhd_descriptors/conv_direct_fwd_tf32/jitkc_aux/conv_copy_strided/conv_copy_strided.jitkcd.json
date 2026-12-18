@@ -1,0 +1,200 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_copy_strided",
+  "std": "1",
+  "kernel": "conv_copy_strided.jitkc",
+  "module_paths": [
+    "../modules"
+  ],
+  "doc": "Strided copy of a rank-6 tensor: dst[sum i_k d_k] = src[sum i_k s_k] for every logical index, any element strides on both sides, the bits unchanged. Rows of the innermost extent, a power-of-two lane count per row, 16-byte vectors where both views are contiguous and aligned along it. Port of the hip kernel provider's k1StridedCopy (ConvIgemmCopy, ConvDirectCopy, ConvGroupCopy).",
+  "params": [
+    {
+      "name": "src",
+      "type": "ptr<${dtype},global>",
+      "readonly": true,
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "e0",
+          "e1",
+          "e2",
+          "e3",
+          "e4",
+          "e5"
+        ],
+        "strides": [
+          "s0",
+          "s1",
+          "s2",
+          "s3",
+          "s4",
+          "s5"
+        ]
+      },
+      "doc": "source view: element (i0..i5) at sum i_k s_k from this pointer"
+    },
+    {
+      "name": "dst",
+      "type": "ptr<${dtype},global>",
+      "writeonly": true,
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "e0",
+          "e1",
+          "e2",
+          "e3",
+          "e4",
+          "e5"
+        ],
+        "strides": [
+          "d0",
+          "d1",
+          "d2",
+          "d3",
+          "d4",
+          "d5"
+        ]
+      },
+      "doc": "destination view: element (i0..i5) at sum i_k d_k from this pointer; distinct addresses"
+    },
+    {
+      "name": "e0",
+      "type": "i32",
+      "facts": [
+        "e0 >= 0"
+      ],
+      "doc": "logical extents (i32 each; the products are formed in 64 bits), e5 innermost (the walk's rows run along it); lower ranks pad with 1"
+    },
+    {
+      "name": "e1",
+      "type": "i32",
+      "facts": [
+        "e1 >= 0"
+      ]
+    },
+    {
+      "name": "e2",
+      "type": "i32",
+      "facts": [
+        "e2 >= 0"
+      ]
+    },
+    {
+      "name": "e3",
+      "type": "i32",
+      "facts": [
+        "e3 >= 0"
+      ]
+    },
+    {
+      "name": "e4",
+      "type": "i32",
+      "facts": [
+        "e4 >= 0"
+      ]
+    },
+    {
+      "name": "e5",
+      "type": "i32",
+      "facts": [
+        "e5 >= 0"
+      ]
+    },
+    {
+      "name": "s0",
+      "type": "i64",
+      "doc": "src element strides (i64: any sign, may pass 2^31)"
+    },
+    {
+      "name": "s1",
+      "type": "i64"
+    },
+    {
+      "name": "s2",
+      "type": "i64"
+    },
+    {
+      "name": "s3",
+      "type": "i64"
+    },
+    {
+      "name": "s4",
+      "type": "i64"
+    },
+    {
+      "name": "s5",
+      "type": "i64"
+    },
+    {
+      "name": "d0",
+      "type": "i64",
+      "doc": "dst element strides (i64: any sign, may pass 2^31)"
+    },
+    {
+      "name": "d1",
+      "type": "i64"
+    },
+    {
+      "name": "d2",
+      "type": "i64"
+    },
+    {
+      "name": "d3",
+      "type": "i64"
+    },
+    {
+      "name": "d4",
+      "type": "i64"
+    },
+    {
+      "name": "d5",
+      "type": "i64"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of src and dst"
+    },
+    {
+      "name": "unroll",
+      "values": [
+        1,
+        2,
+        4
+      ],
+      "default": 2,
+      "role": "tuning",
+      "doc": "row pieces a lane takes per unit (16-byte vectors, or 16 bytes of elements in the element form); every load is issued before any store"
+    }
+  ],
+  "let": {
+    "rows": "e0 * e1 * e2 * e3 * e4",
+    "per_lane": "(dtype == \"f32\" ? 4 : 8) * unroll",
+    "cpr": "ceil_div(e5, per_lane)"
+  },
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "max(1, min(ceil_div(rows * min(cpr, 256), 256) * ceil_div(cpr, 256), 1048576))"
+    ]
+  },
+  "op": {
+    "name": "copy_nd",
+    "bind": {
+      "src": "\"x\"",
+      "dst": "\"y\""
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "e5a77b83-98d7-5453-a7e3-ef274c031ce3",
+  "match_symbol": "jitkc.conv_direct_fwd_tf32.kernel_match",
+  "name": "jitkc:conv_direct_fwd_tf32 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

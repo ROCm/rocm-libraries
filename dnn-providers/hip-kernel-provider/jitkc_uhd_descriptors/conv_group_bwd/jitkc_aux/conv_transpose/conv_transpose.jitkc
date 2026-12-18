@@ -1,0 +1,145 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Batched 2-D transpose through an LDS tile (port of the hip kernel provider's ConvIgemmTranspose /
+# ConvDirectTranspose / ConvGroupTranspose, k1Transpose):
+#   dst[b * dst_sb + c * dst_sr + r] = src[b * src_sb + r * src_sr + c]      b < batches, r < rows, c < cols
+# It is every "...C <-> C..." permute of the conv engines:
+#   NCHW -> NHWC (and NCDHW -> NDHWC):  batches N, rows C, cols H W (D H W);
+#   NHWC -> NCHW:                        batches N, rows H W, cols C;
+#   KCRS -> KRSC (KCTRS -> KTRSC):       batches K, rows C/G, cols R S (T R S); the reverse swaps rows and cols;
+#   per group [K/G][taps C/G] -> [taps C/G][K/G]: batches G.
+# Packed operands have src_sr = cols, dst_sr = rows, src_sb = dst_sb = rows * cols; larger strides address views.
+# One workgroup of 256 lanes per TT x TT tile (tile column fastest, then tile row, then batch), grid-strided.
+# Reads are 16-byte vectors along the source rows when cols, src_sr and src_sb are whole vectors and src is
+# 16-byte aligned, else one element per load; writes are 16-byte vectors along the destination rows (gathered
+# down an LDS column) under the same conditions on rows, dst_sr, dst_sb and dst. A lane issues all its loads
+# before its LDS stores; loads past the tile's edge read a clamped in-range address and their values are never
+# stored. The LDS pitch is TT + 1 (32-bit) or TT + 2 (16-bit) elements, so the rows of a column sit on different
+# banks. 64-bit offsets throughout.
+kernel: conv_transpose
+language: jkl
+code:
+  local DT = knob.dtype
+  local TT = knob.tile
+  local EB = DT == "f32" and 4 or 2
+  local V = 16 // EB
+  local VT = "vec<" .. DT .. "," .. V .. ">"
+  local LANES = jitkc.block_size(0)
+  jitkc.require(LANES == 256, "conv_transpose: the tile walk assumes 256 lanes")
+  local RV = TT // V                 -- vectors per tile row
+  -- A tile holds NV 16-byte vectors; with fewer than one per lane (16-bit elements at TT = 32: 128 vectors for
+  -- 256 lanes) the lanes past NV take none, so VPT rounds up and every vector access is guarded by i < NV.
+  local NV = TT * RV
+  local VPT = (NV + LANES - 1) // LANES -- vectors per lane (the last round partial when NV % LANES ~= 0)
+  local EPT = TT * TT // LANES       -- elements per lane
+  jitkc.require(VPT * LANES >= NV and VPT >= 1, "conv_transpose: the lanes must cover every vector of a tile")
+  jitkc.require(EPT * LANES == TT * TT, "conv_transpose: the lanes must cover every element of a tile")
+  local function vec_live(i)
+    if NV % LANES == 0 then return nil end
+    return i:lt(NV)
+  end
+  local function when(ok, fn)
+    if ok == nil then fn() else jitkc.if_(ok, fn) end
+  end
+  local PITCH = TT + (EB == 2 and 2 or 1)
+  local I64 = "i64"
+  local lane = jitkc.thread_id(0)
+  local tile = jitkc.lds(DT, TT * PITCH, {name = "tile"})
+
+  local function aligned(p)
+    return (p:bitcast(I64) & 15):eq(0)
+  end
+  local B64 = batches:cast(I64) -- i32 batch count; rows and cols are i64 (a D H W product can pass 2^31)
+  local one_batch = batches:le(1)
+  local vec_in = jitkc.and_(jitkc.and_((cols % V):eq(0), (src_sr % V):eq(0)),
+                            jitkc.and_(jitkc.or_(one_batch, (src_sb % V):eq(0)), aligned(src)))
+  local vec_out = jitkc.and_(jitkc.and_((rows % V):eq(0), (dst_sr % V):eq(0)),
+                             jitkc.and_(jitkc.or_(one_batch, (dst_sb % V):eq(0)), aligned(dst)))
+
+  local col_tiles = (cols + (TT - 1)) / TT
+  local row_tiles = (rows + (TT - 1)) / TT
+  local tiles = B64 * row_tiles * col_tiles
+  local first = jitkc.block_id(0):cast(I64)
+  local step = jitkc.num_groups(0):cast(I64)
+  local last_row = rows - 1
+
+  jitkc.for_(first, tiles, step, function(t)
+    local tc = t % col_tiles
+    local rest = t / col_tiles
+    local tr = rest % row_tiles
+    local b = rest / row_tiles
+    local r0 = tr * TT
+    local c0 = tc * TT
+    local sbase = b * src_sb
+    local dbase = b * dst_sb
+
+    jitkc.if_(vec_in, function()
+      local vals, at = {}, {}
+      local last_col = cols - V
+      for k = 0, VPT - 1 do
+        local i = lane + k * LANES
+        local r = i / RV
+        local c = (i % RV) * V
+        at[k] = {r, c, vec_live(i)}
+        local rr = jitkc.min(r0 + r:cast(I64), last_row)
+        local cc = jitkc.min(c0 + c:cast(I64), last_col)
+        vals[k] = src:load(sbase + rr * src_sr + cc, VT, 16)
+      end
+      for k = 0, VPT - 1 do
+        local r, c = at[k][1], at[k][2]
+        when(at[k][3], function()
+          for j = 0, V - 1 do
+            tile[r * PITCH + c + j] = vals[k]:extract(j)
+          end
+        end)
+      end
+    end, function()
+      local vals, at = {}, {}
+      local last_col = cols - 1
+      for k = 0, EPT - 1 do
+        local i = lane + k * LANES
+        local r = i / TT
+        local c = i % TT
+        at[k] = r * PITCH + c
+        local rr = jitkc.min(r0 + r:cast(I64), last_row)
+        local cc = jitkc.min(c0 + c:cast(I64), last_col)
+        vals[k] = src[sbase + rr * src_sr + cc]
+      end
+      for k = 0, EPT - 1 do
+        tile[at[k]] = vals[k]
+      end
+    end)
+    jitkc.barrier("lds")
+
+    jitkc.if_(vec_out, function()
+      for k = 0, VPT - 1 do
+        local i = lane + k * LANES
+        local c = i / RV
+        local r = (i % RV) * V
+        local cg = c0 + c:cast(I64)
+        local rg = r0 + r:cast(I64)
+        local inside = jitkc.and_(cg:lt(cols), rg:lt(rows))
+        local live = vec_live(i)
+        jitkc.if_(live == nil and inside or jitkc.and_(inside, live), function()
+          local e = {}
+          for j = 0, V - 1 do
+            e[j + 1] = tile[(r + j) * PITCH + c]
+          end
+          dst:store(dbase + cg * dst_sr + rg, jitkc.vec(table.unpack(e)), 16)
+        end)
+      end
+    end, function()
+      for k = 0, EPT - 1 do
+        local i = lane + k * LANES
+        local c = i / TT
+        local r = i % TT
+        local cg = c0 + c:cast(I64)
+        local rg = r0 + r:cast(I64)
+        jitkc.if_(jitkc.and_(cg:lt(cols), rg:lt(rows)), function()
+          dst[dbase + cg * dst_sr + rg] = tile[r * PITCH + c]
+        end)
+      end
+    end)
+    jitkc.barrier("lds") -- the next tile reuses the LDS tile
+  end)

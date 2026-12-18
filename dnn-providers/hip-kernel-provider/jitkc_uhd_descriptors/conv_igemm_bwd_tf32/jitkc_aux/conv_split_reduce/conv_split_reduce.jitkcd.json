@@ -1,0 +1,254 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_split_reduce",
+  "std": "1",
+  "kernel": "conv_split_reduce.jitkc",
+  "module_paths": [
+    "../modules"
+  ],
+  "doc": "Fixed-order reduce of f32 partial slabs into a strided output: y[i] = round(epilogue(alpha * sum_z partial[z][i] (+ beta * y[i]))), the sum in a fixed association (groups 1: splits in order; groups G of 2 to 16: G interleaved split groups added in group order), so the result is bitwise repeatable; one rounding at the store. Port of the hip kernel provider's split-K / split-C reduces (k1ReduceSplits, k2SplitReduce) and its wrw partial reduces (k3Reduce and variants).",
+  "params": [
+    {
+      "name": "partial",
+      "type": "ptr<f32,global>",
+      "readonly": true,
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "splits",
+          "e0",
+          "e1",
+          "e2",
+          "e3",
+          "e4",
+          "e5"
+        ],
+        "strides": [
+          "slab",
+          "e1 * e2 * e3 * e4 * e5",
+          "e2 * e3 * e4 * e5",
+          "e3 * e4 * e5",
+          "e4 * e5",
+          "e5",
+          "1"
+        ]
+      },
+      "doc": "f32 partials: split z's packed [e0..e5] slab at z * slab (workspace)"
+    },
+    {
+      "name": "y",
+      "type": "ptr<${otype},global>",
+      "noalias": true,
+      "tensor": {
+        "dims": [
+          "e0",
+          "e1",
+          "e2",
+          "e3",
+          "e4",
+          "e5"
+        ],
+        "strides": [
+          "y_s0",
+          "y_s1",
+          "y_s2",
+          "y_s3",
+          "y_s4",
+          "y_s5"
+        ]
+      },
+      "doc": "output view: element (i0..i5) at sum i_k y_s_k from this pointer; distinct addresses; read only with blend"
+    },
+    {
+      "name": "e0",
+      "type": "i32",
+      "facts": [
+        "e0 >= 0"
+      ],
+      "doc": "logical extents (i32 each; products formed in 64 bits), e5 innermost (packed order of the partials)"
+    },
+    {
+      "name": "e1",
+      "type": "i32",
+      "facts": [
+        "e1 >= 0"
+      ]
+    },
+    {
+      "name": "e2",
+      "type": "i32",
+      "facts": [
+        "e2 >= 0"
+      ]
+    },
+    {
+      "name": "e3",
+      "type": "i32",
+      "facts": [
+        "e3 >= 0"
+      ]
+    },
+    {
+      "name": "e4",
+      "type": "i32",
+      "facts": [
+        "e4 >= 0"
+      ]
+    },
+    {
+      "name": "e5",
+      "type": "i32",
+      "facts": [
+        "e5 >= 0"
+      ]
+    },
+    {
+      "name": "slab",
+      "type": "i64",
+      "facts": [
+        "slab >= e0 * e1 * e2 * e3 * e4 * e5"
+      ],
+      "doc": "elements from one split's partials to the next (i64: may pass 2^31)"
+    },
+    {
+      "name": "splits",
+      "type": "i32",
+      "facts": [
+        "splits >= 0"
+      ],
+      "doc": "number of partial slabs (0: y = epilogue(beta * y) or epilogue(0))"
+    },
+    {
+      "name": "y_s0",
+      "type": "i64",
+      "doc": "y element strides (any sign: reflected taps run backwards)"
+    },
+    {
+      "name": "y_s1",
+      "type": "i64"
+    },
+    {
+      "name": "y_s2",
+      "type": "i64"
+    },
+    {
+      "name": "y_s3",
+      "type": "i64"
+    },
+    {
+      "name": "y_s4",
+      "type": "i64"
+    },
+    {
+      "name": "y_s5",
+      "type": "i64"
+    },
+    {
+      "name": "alpha",
+      "type": "f32",
+      "doc": "scale of the sum"
+    },
+    {
+      "name": "beta",
+      "type": "f32",
+      "doc": "scale of the old y (blend knob only)"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "otype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of y"
+    },
+    {
+      "name": "groups",
+      "values": [
+        1,
+        2,
+        4,
+        8,
+        16
+      ],
+      "default": 1,
+      "role": "semantic",
+      "doc": "split groups G: the association of the sum (1: z in order; G > 1: group j sums z = j mod G in order, then ((g0 + g1) + g2) + ... in group order: 4 is the wrw reduces' order, and the split count rounded up to a power of two (at most 16) the grouped wrw reduce's). G puts G lanes on each element (few elements, many splits)"
+    },
+    {
+      "name": "blend",
+      "type": "bool",
+      "default": false,
+      "role": "semantic",
+      "doc": "read y and add beta * y (fma) to alpha * sum; off: y is only written"
+    },
+    {
+      "name": "depth",
+      "values": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "default": 4,
+      "role": "tuning",
+      "doc": "partial slabs whose loads a lane issues before adding them (vector form; the element form takes half, at least 1); the order of the adds does not change"
+    }
+  ],
+  "let": {
+    "rows": "e0 * e1 * e2 * e3 * e4",
+    "lanes": "256 / groups",
+    "cpr": "ceil_div(e5, 4)"
+  },
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "max(1, min(ceil_div(rows * min(cpr, lanes), lanes) * ceil_div(cpr, lanes), 1048576))"
+    ]
+  },
+  "fusion": {
+    "epilogues": [
+      {
+        "name": "y",
+        "param": "y",
+        "coords": [
+          "i0",
+          "i1",
+          "i2",
+          "i3",
+          "i4",
+          "i5"
+        ],
+        "compute": "f32"
+      }
+    ]
+  },
+  "op": {
+    "name": "split_reduce",
+    "bind": {
+      "partial": "\"p\"",
+      "y": "\"y\"",
+      "e0": "1",
+      "e1": "1",
+      "e2": "1",
+      "e3": "1",
+      "e4": "M",
+      "e5": "N",
+      "slab": "M * N",
+      "splits": "S",
+      "y_s0": "0",
+      "y_s1": "0",
+      "y_s2": "0",
+      "y_s3": "0",
+      "y_s4": "N",
+      "y_s5": "1"
+    }
+  }
+}

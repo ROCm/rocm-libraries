@@ -1,0 +1,52 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "k",
+      "name": "side",
+      "type": "string"
+    },
+    {
+      "default_value": "valu",
+      "name": "atom",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "av",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "ko",
+      "type": "int"
+    },
+    {
+      "default_value": "1x3x3",
+      "name": "filt",
+      "type": "string"
+    },
+    {
+      "default_value": 1,
+      "name": "xs",
+      "type": "int"
+    },
+    {
+      "default_value": "w32r2n4g4",
+      "name": "tile",
+      "type": "string"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "31e5c216-3af7-5e3a-8e37-a91ce1079eaa",
+  "name": "jitkc:conv_narrow_wrw knobs",
+  "version": "1.0"
+}

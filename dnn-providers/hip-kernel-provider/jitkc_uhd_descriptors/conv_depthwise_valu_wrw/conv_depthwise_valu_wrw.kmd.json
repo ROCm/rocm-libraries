@@ -1,0 +1,67 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "NHWC",
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "default_value": "floor",
+      "name": "variant",
+      "type": "string"
+    },
+    {
+      "default_value": 1,
+      "name": "mult",
+      "type": "int"
+    },
+    {
+      "default_value": "none",
+      "name": "filter",
+      "type": "string"
+    },
+    {
+      "default_value": "none",
+      "name": "vtile",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "bpc",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "fill",
+      "type": "int"
+    },
+    {
+      "default_value": "none",
+      "name": "hankel",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "hstride",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "form",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "c03606a9-e25e-5e15-ac75-edc8ed9cda85",
+  "name": "jitkc:conv_depthwise_valu_wrw knobs",
+  "version": "1.0"
+}

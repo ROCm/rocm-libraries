@@ -1,0 +1,58 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Winograd convolution, 3x3, forward and backward data (port of the hip kernel provider's CONV_WINOGRAD, K5:
+# ConvWinograd.cpp and its headers). Every launch is a "forward-form" problem: src (N, ci, hi, wi) -> dst
+# (N, co, ho, wo), a 3x3 correlation with top/left padding (ph, pw), groups G:
+#   forward:       src = x,  dst = y,  ci = C, co = K, pad = (pre_h, pre_w);
+#   backward data: src = dy, dst = dx, ci = K, co = C, pad = (2 - pre_h, 2 - pre_w); the filter pass rotates the
+#                  filter by 180 degrees and swaps its K/C roles.
+# flip (true convolution) reflects the filter in the same pass. m 3 runs stride 2 by phases: F(3,2) on the four
+# 2x2 phase sub-filters as one stride-1 convolution over 4x the channels (forward: x phase-gathered as virtual
+# in-channel 4c + phase over (ho + 1) x (wo + 1); backward data: virtual out-channel 4c + phase scattered into dx,
+# dy padded by 1). xh, xw, xph, xpw are the original x (forward) or dx (backward data) extents and padding.
+#
+# Shared by the six forward-form descriptors (conv_winograd_{fwd,bwd}{,_bf16,_f43}). The `variant` knob is the
+# original's CONV_WINO_VARIANT, the `stage` knob the launch of it (main, and its filter / input / output passes);
+# each variant lives in a module under modules/k5/:
+#   multipass  k5.multipass: filter, input, main (batched GEMM), output.
+#   fused      k5.fused: filter (U as dwords), main (persistent fused VALU kernel).
+#   coop       k5.coop: filter (U fragment-major), main (persistent cooperative MFMA / WMMA kernel).
+#   sreg       k5.sreg: filter (k5.fused's U), main (wave64 register-operand VALU kernel, scalar-cache U).
+#   wmma       k5.wmma: filter (U bin-major), main (persistent fused WMMA kernel, gfx11 / gfx12).
+#   wreg       k5.wreg: filter (k5.wmma's U), main (persistent WMMA kernel with register-built operands).
+# Float ops are built with LLVM's contract flag (the original's HIP default -ffp-contract=fast-honor-pragmas).
+# Fused epilogue: hook "y" on (n, k, z, p, q) in the kernel that writes y (forward only); n is the launch's first
+# image n0 plus the image within the launch.
+language: jkl
+code:
+  local E = {
+    knob = knob, dtype = knob.dtype,
+    src = src, wt = wt, dst = dst, u = u, v = v, mw = mw,
+    ni = ni, n0 = n0, G = G, ci = ci, co = co, hi = hi, wi = wi, ho = ho, wo = wo, ph = ph, pw = pw,
+    th = th, tw = tw, tiles = tiles, flip = flip, order = order, xh = xh, xw = xw, xph = xph, xpw = xpw,
+    s_n = s_n, s_c = s_c, s_h = s_h, s_w = s_w, d_n = d_n, d_c = d_c, d_h = d_h, d_w = d_w,
+    f_k = f_k, f_c = f_c, f_r = f_r, f_s = f_s,
+  }
+  E.epilogue = function(val, n, k, p, q)
+    return jitkc.epilogue("y", val, {n = n, k = k, z = jitkc.const("i64", 0), p = p, q = q})
+  end
+  -- The original is HIPRTC-compiled with HIP's default -ffp-contract=fast-honor-pragmas: every float multiply-add
+  -- may fuse. The same contraction keeps the transforms' rounding the original's (F(4,3) f32 error).
+  jitkc.fast_math("contract", function()
+    if knob.variant == "multipass" then
+      jitkc.import("k5.multipass").run(E)
+    elseif knob.variant == "fused" then
+      jitkc.import("k5.fused").run(E)
+    elseif knob.variant == "coop" then
+      jitkc.import("k5.coop").run(E)
+    elseif knob.variant == "sreg" then
+      jitkc.import("k5.sreg").run(E)
+    elseif knob.variant == "wmma" then
+      jitkc.import("k5.wmma").run(E)
+    elseif knob.variant == "wreg" then
+      jitkc.import("k5.wreg").run(E)
+    else
+      jitkc.require(false, "conv_winograd: variant " .. knob.variant .. " is not ported")
+    end
+  end)

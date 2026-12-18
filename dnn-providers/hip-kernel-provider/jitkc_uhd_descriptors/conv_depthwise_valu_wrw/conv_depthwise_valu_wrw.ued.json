@@ -1,0 +1,25 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_depthwise_valu_wrw.graph_match"
+  },
+  "id": "7fbb88aa-4f1e-510f-95f2-4fc8bca4011f",
+  "knobs": [
+    "variant",
+    "vtile",
+    "bpc",
+    "fill",
+    "hankel",
+    "form"
+  ],
+  "metadata": "c03606a9-e25e-5e15-ac75-edc8ed9cda85",
+  "name": "jitkc:conv_depthwise_valu_wrw",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "7faa8aaa-4f0f-5142-95e1-51c8bc959152"
+  },
+  "version": "1.0"
+}

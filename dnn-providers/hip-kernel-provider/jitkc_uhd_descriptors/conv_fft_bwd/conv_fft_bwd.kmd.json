@@ -1,0 +1,47 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "bwd",
+      "name": "direction",
+      "type": "string"
+    },
+    {
+      "default_value": 16,
+      "name": "th",
+      "type": "int"
+    },
+    {
+      "default_value": 16,
+      "name": "tw",
+      "type": "int"
+    },
+    {
+      "default_value": 8,
+      "name": "pb",
+      "type": "int"
+    },
+    {
+      "default_value": 64,
+      "name": "tb",
+      "type": "int"
+    },
+    {
+      "default_value": 64,
+      "name": "gn",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "tm",
+      "type": "int"
+    }
+  ],
+  "id": "9a7aa6f7-f888-575c-b904-95e9f4404b6c",
+  "name": "jitkc:conv_fft_bwd knobs",
+  "version": "1.0"
+}

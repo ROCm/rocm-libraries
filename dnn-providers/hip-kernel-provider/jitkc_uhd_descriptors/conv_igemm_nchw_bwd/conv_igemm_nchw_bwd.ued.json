@@ -1,0 +1,22 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_igemm_nchw_bwd.graph_match"
+  },
+  "id": "ad6ba8c9-504e-5dac-952e-bf9caec6ec5c",
+  "knobs": [
+    "mma",
+    "vec",
+    "tile"
+  ],
+  "metadata": "49568ec9-a89e-5272-9a37-859c68a64402",
+  "name": "jitkc:conv_igemm_nchw_bwd",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "ad97cec9-5073-5929-955a-a59caeebfb19"
+  },
+  "version": "1.0"
+}

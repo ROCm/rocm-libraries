@@ -1,0 +1,7 @@
+{
+  "id": "7fa098aa-4f07-5487-95d6-5fc8bc8ba197",
+  "match_symbol": "jitkc.conv_depthwise_valu_wrw.kernel_match",
+  "name": "jitkc:conv_depthwise_valu_wrw kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

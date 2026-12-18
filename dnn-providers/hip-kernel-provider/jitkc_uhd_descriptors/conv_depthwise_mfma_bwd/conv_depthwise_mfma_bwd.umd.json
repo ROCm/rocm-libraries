@@ -1,0 +1,7 @@
+{
+  "id": "e5cb04dd-bdb8-5b8f-a06b-bd9e460e2edf",
+  "match_symbol": "jitkc.conv_depthwise_mfma_bwd.kernel_match",
+  "name": "jitkc:conv_depthwise_mfma_bwd kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

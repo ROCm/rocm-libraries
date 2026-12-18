@@ -1,0 +1,3613 @@
+{
+  "arch": [],
+  "dispatch": "55d44f1e-f998-5625-a9a4-042fa88a5375",
+  "engine": "55d0691e-f994-597c-a9a0-de2fa887dd0c",
+  "id": "daf7311e-b38d-5217-85a9-e63000f16927",
+  "kernelDescriptors": [
+    {
+      "id": "9c32a71d-905c-5cda-97fb-95b8f41ec6ea",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "none",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=floor_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d68181cf-a1aa-5e80-b44b-71f948a46dd0",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "none",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=floor_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "520bd45f-a99d-51d0-8c33-46166e284c40",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "none",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=floor_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "5bbf9fdf-8b49-5e43-b848-74cac82134d3",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "none",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=3_variant=floor_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "7e5a0f47-f1f6-58f9-ac8c-c409a4cd2f49",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "none",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=3_variant=floor_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "0a4d2670-05c6-5349-8346-df36545513b9",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "none",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=3_variant=floor_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "fc8c58f7-b390-55af-b0b5-dd9864cdabff",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "806ae0e2-fb21-5f99-9981-d2650b4428e9",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "605d065b-d24a-54e9-97fc-ad50c14bf559",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "6367fc9f-8d88-54c1-a34c-7a7ef24b68d1",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "729f0076-525d-589b-bfc5-29795ceb69ab",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "86a05d70-23f2-55ab-9a63-39ba43fdf95b",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "152522f8-27f6-5dfc-9f8f-a07be679300c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=3_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a156a929-e85c-56f6-80e5-84591a0bbd86",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=3_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "c7c0b84f-e112-5986-b05f-5a67d44988b6",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=3_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8b197b51-b059-527e-85ef-4701dbfbb00e",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=3_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f49f8f9c-7469-52c8-ab88-53d62105de58",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=3_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "726387cc-e80c-5a58-b1d0-0e21e27dda88",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 0,
+        "layout": "NCHW",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "none",
+        "variant": "gather",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=3_variant=gather_k=0_stride=0_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "1d1badd9-e925-5d6c-8348-a2c6cf0c489c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "none",
+        "variant": "phase",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=phase_k=3_stride=2_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "7de64b0f-3250-55f6-b793-b6489866a2a6",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "none",
+        "variant": "phase",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=phase_k=3_stride=2_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "155418ae-f95f-56a6-8145-6c51f6353fb6",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "none",
+        "variant": "phase",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=phase_k=3_stride=2_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a4231fb9-4e74-5e4e-9a1e-9b8ce0c16e7e",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "none",
+        "variant": "phase",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=phase_k=5_stride=2_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "2eb14aae-3fa3-5dd4-80b1-cdfbf17438c4",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "none",
+        "variant": "phase",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=phase_k=5_stride=2_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "5e723062-526d-5cc4-b1c7-e8e2fefd3294",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "none",
+        "variant": "phase",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=phase_k=5_stride=2_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4030b4f5-083e-5868-b274-99ddfd074258",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "none",
+        "variant": "phase",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=phase_k=7_stride=2_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "7a77eefd-4cb0-55ca-9355-a82977afebba",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "none",
+        "variant": "phase",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=phase_k=7_stride=2_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "31160a8f-d8a8-5fba-bcba-2de7b16ce58a",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "none",
+        "variant": "phase",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=phase_k=7_stride=2_tile=none_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a39624d6-ccf2-5c11-a7d1-20f57fec0da1",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "w4",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=floor_k=0_stride=0_tile=w4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "ab018204-1c80-531f-8c8d-92ded9bd39ef",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "w4",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=floor_k=0_stride=0_tile=w4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9fe9077c-5e21-5def-9a61-6cbd455cff5f",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 0,
+        "tile": "w4",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=floor_k=0_stride=0_tile=w4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8b8a51b4-f0a3-526c-9048-de206ecca23c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "w4",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=3_variant=floor_k=0_stride=0_tile=w4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "e096914a-591a-5d9a-90b5-546445d2d06a",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "w4",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=3_variant=floor_k=0_stride=0_tile=w4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "6410c901-ca36-546a-9d2f-f035cdcda8da",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 0,
+        "layout": "NHWC",
+        "ndims": 3,
+        "stride": 0,
+        "tile": "w4",
+        "variant": "floor",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=3_variant=floor_k=0_stride=0_tile=w4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "57a80248-1d1c-5da2-a414-4dd226ae6892",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x4",
+        "variant": "microtile",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=microtile_k=3_stride=1_tile=t2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "3d257190-fe0b-50d8-996c-16c0ca792848",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x4",
+        "variant": "microtile",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=microtile_k=3_stride=1_tile=t2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d3245777-0eab-5c48-b052-feb6d3af1298",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x4",
+        "variant": "microtile",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=microtile_k=3_stride=1_tile=t2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "32cb6754-ecef-5c56-8cfa-884c22763a46",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x8",
+        "variant": "microtile",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=microtile_k=3_stride=1_tile=t2x8_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f31c19d7-36f7-553c-b5d5-72578343062c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x8",
+        "variant": "microtile",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=microtile_k=3_stride=1_tile=t2x8_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "2f8db30d-c775-5a2c-8201-d194c8a42efc",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x8",
+        "variant": "microtile",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=microtile_k=3_stride=1_tile=t2x8_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "ddeb7e92-9073-564c-b106-dad337a5493c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "microtile",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=microtile_k=3_stride=1_tile=t4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "c90d6d11-5101-5196-8dd5-374af010e1c6",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "microtile",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=microtile_k=3_stride=1_tile=t4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "078d7801-3443-55c6-9822-585239644456",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "microtile",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=microtile_k=3_stride=1_tile=t4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9fee2a3f-836d-5c92-a528-ff8057b109a2",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x32r4x4",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=fused_k=5_stride=1_tile=b16x16x32r4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "7e13780b-e929-5790-b525-3188e44d1660",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x32r4x4",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=fused_k=5_stride=1_tile=b16x16x32r4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d615c724-193f-5260-961b-c1eabf59ea50",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x32r4x4",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=fused_k=5_stride=1_tile=b16x16x32r4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a22ab758-c40f-5f64-a9c8-e7a0f768c3f4",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x32r4x4",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=fused_k=7_stride=1_tile=b16x16x32r4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "b54350c2-5f05-526e-b509-b69b74ae4efe",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x32r4x4",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=fused_k=7_stride=1_tile=b16x16x32r4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d5fa4c36-a9a0-5afe-88ab-9299e3d9762e",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x32r4x4",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=fused_k=7_stride=1_tile=b16x16x32r4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d6606e5b-7c7b-5a50-8d75-7babc0918360",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x32r2x2",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=fused_k=5_stride=1_tile=b8x8x32r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "cd29f770-e1b9-58ae-93dc-b02f1c2adbfe",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x32r2x2",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=fused_k=5_stride=1_tile=b8x8x32r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "e2a913b5-654b-57fe-b570-4089af06d86e",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x32r2x2",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=fused_k=5_stride=1_tile=b8x8x32r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "786b774f-d53b-5ee2-a9fd-02a7f70df632",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x32r2x2",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=fused_k=7_stride=1_tile=b8x8x32r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "1a6b633a-be6b-5dcc-9166-fc71c5f4589c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x32r2x2",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=fused_k=7_stride=1_tile=b8x8x32r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "60335ff8-0f15-549c-b391-ea4ea789818c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x32r2x2",
+        "variant": "fused",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=fused_k=7_stride=1_tile=b8x8x32r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "dad1569e-9003-53ec-ba33-ab4f86deac1c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 9,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x16r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=lds_k=9_stride=1_tile=b8x8x16r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "abaa3c1a-7a36-559a-9566-90aa488aa70a",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 9,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x16r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=lds_k=9_stride=1_tile=b8x8x16r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9bb08660-29d9-530a-96df-a50dcc908f5a",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 9,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x16r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=lds_k=9_stride=1_tile=b8x8x16r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "de5bb2fb-78a3-5724-a384-4f3987bb6d54",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 3,
+        "stride": 1,
+        "tile": "b4x8x8x8r2x2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=3_variant=lds_k=3_stride=1_tile=b4x8x8x8r2x2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "7bd2edc2-1533-5b82-a62e-303745fee8b2",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 3,
+        "stride": 1,
+        "tile": "b4x8x8x8r2x2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=3_variant=lds_k=3_stride=1_tile=b4x8x8x8r2x2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "ac374d65-889e-5cb2-97a4-338d32b128c2",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 3,
+        "stride": 1,
+        "tile": "b4x8x8x8r2x2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=3_variant=lds_k=3_stride=1_tile=b4x8x8x8r2x2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "3876bb6e-94e8-5c63-9fdb-53114c84ddd3",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x64x1r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b16x64x1r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "0d6e3e68-9a53-5b41-b982-fa90c68752f1",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x64x1r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b16x64x1r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "378b7e9e-9ead-56f1-a40d-d892f6613281",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x64x1r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b16x64x1r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "0da488c1-0ad2-5365-9cc2-c44e04bffbd5",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x32x2r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b16x32x2r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "b744a32e-aa29-53ab-af3e-1951a548171b",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x32x2r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b16x32x2r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "2d469d5f-7d6e-5b1b-a469-3d541e393feb",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x32x2r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b16x32x2r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "fc3a1f10-f41a-5307-8bdd-7d38ff930ef7",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x32x2r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=lds_k=5_stride=1_tile=b16x32x2r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a041d0a7-5b81-5f01-890c-db9863e296f1",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x32x2r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=lds_k=5_stride=1_tile=b16x32x2r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "07155fa6-3c08-5af1-8e8b-5c9b4ea29941",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x32x2r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=lds_k=5_stride=1_tile=b16x32x2r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "50854b0c-f579-5581-a6bd-57572e0c94f1",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x32x2r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=lds_k=7_stride=1_tile=b16x32x2r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4bf6a4ab-5a22-5c87-ae2d-017a356910f7",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x32x2r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=lds_k=7_stride=1_tile=b16x32x2r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "2c358588-0d8f-54f7-abd8-9ec4748106c7",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x32x2r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=lds_k=7_stride=1_tile=b16x32x2r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a3b33ebf-0604-5c58-9fca-4516af3a9f48",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x16x8r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b8x16x8r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "6707267d-3632-5b52-a352-ebbe00904b82",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x16x8r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b8x16x8r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "299ce173-e1de-5782-89bb-37d967c2af12",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x16x8r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b8x16x8r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "43bb1c5a-0b5d-5c21-89d0-ef188a27d111",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x8r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b16x16x8r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "94060267-905b-5c17-a88c-bd103d01a647",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x8r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b16x16x8r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "6695411e-1527-5a47-b45c-2f09fdbfb057",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x8r2x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=lds_k=3_stride=1_tile=b16x16x8r2x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d09d4054-9301-5cb3-afa0-98e55cdcef23",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x8r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=lds_k=5_stride=1_tile=b8x8x8r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "edf0128d-2eec-5c29-8c3c-ac283c087159",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x8r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=lds_k=5_stride=1_tile=b8x8x8r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "85f4ecde-803a-5559-a58c-08f321199e69",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x8r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=lds_k=5_stride=1_tile=b8x8x8r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "08d56738-488e-5ea9-9343-d959db503f59",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x8r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=lds_k=7_stride=1_tile=b8x8x8r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "b5b7eba9-795f-5a33-a899-6bb3bd952123",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x8r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=lds_k=7_stride=1_tile=b8x8x8r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "6251ac6a-01c7-5523-9f95-d9a3e0ddaf73",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b8x8x8r2x2",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=lds_k=7_stride=1_tile=b8x8x8r2x2_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "2da529d6-37e0-546b-ae66-8ceb8e4ebb1b",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x4r4x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NCHW_ndims=2_variant=lds_k=7_stride=1_tile=b16x16x4r4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "32def32c-ae2a-5455-8907-406d55097445",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x4r4x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NCHW_ndims=2_variant=lds_k=7_stride=1_tile=b16x16x4r4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "070fc47b-2d2f-5845-bf0c-0c1a4ba6e095",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NCHW",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "b16x16x4r4x4",
+        "variant": "lds",
+        "vec": 0
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NCHW_ndims=2_variant=lds_k=7_stride=1_tile=b16x16x4r4x4_vec=0",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "717af04c-57e4-51f1-8c00-3691b0a9c601",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t2x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "88ea97bc-f971-5137-b0b1-f0d424d4cc07",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t2x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9dc73d28-550f-5007-aece-7e187b32c7f7",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t2x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "595133f2-163d-5357-84b0-012f44dca9a7",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x4_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8c9a5a70-f9ef-5ee1-b196-a1afbb4795b1",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x4_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9eabee03-eb82-59b1-ad16-16541444dda1",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x4_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4b07731c-13b9-511d-b8f9-0c165a08382d",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x4_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "6a8170db-7632-5b03-b906-0c47bebd2353",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x4_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "661b589b-eef8-5753-bf96-9d3517afd9c3",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x4_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "caeaef71-5aaa-52cb-ab7c-ba720085f59b",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x4_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a8e387de-e0fc-5d75-8ea7-eb4ba6949f85",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x4_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "7bbd379f-d6cf-5385-b8c1-cce23a998e35",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x4_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f0c8e1d9-382d-5883-acbe-46b254414b53",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4d0d0469-d52e-595d-a0ec-7625e5f1132d",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "0e01c27a-162c-572d-9c8c-b7d76529771d",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "1b90d198-c2d4-57a1-89a3-37a02f5ebab1",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d309c2f4-5442-55d7-90f7-c6c4af5881a7",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "fe0d1318-df93-55a7-9702-19cb452a1797",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "1c99c24f-4f9f-5f2f-9ffc-c8f6ac86c77f",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "3380dbca-eda8-50a9-a9cb-505876676e39",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "56e09cac-a6a2-5239-99cf-edfac21edd69",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x8_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "00301b0f-7599-5f6f-8268-12971e3c043f",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t7x7_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "35567c13-c30d-5fa9-b30f-3d145017bf39",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t7x7_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a0248968-8052-5339-bf89-05bda52a7569",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t7x7_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "38afc01f-6b6c-5bf5-8023-cac0c192b645",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t7x7_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "004cbc7a-4435-5a3b-96c6-4c3d2f86ff4b",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t7x7_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "c3db9891-5fc2-534b-bef1-1ba76ad8fcfb",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t7x7_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "e5e49c18-f56e-5de3-8938-e54be9582d33",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t7x7_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "0fadb7f0-bab4-506d-b60a-7928db95897d",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t7x7_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "e31fc57d-0bd0-5d7d-9702-1e7bf911dd2d",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t7x7_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "67123ae2-ef83-5814-b251-8b87602b2824",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x14",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t2x14_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "155c6461-6346-5106-b5f1-b832a526fed6",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x14",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t2x14_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8c366b40-9989-5ad6-ab82-15654448ad46",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x14",
+        "variant": "rowtile",
+        "vec": 1
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t2x14_vec=1",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "717aed4c-57e4-5cd8-8c00-3391b0a9c0e8",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t2x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "88ea98bc-f971-52ea-b0b1-f1d424d4cdba",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t2x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9dc73e28-550f-51ba-aece-7f187b32c9aa",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t2x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "595134f2-163d-550a-84b0-022f44dcab5a",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x4_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8c9a5770-f9ef-59c8-b196-9eafbb479098",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x4_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9eabeb03-eb82-5498-ad16-13541444d888",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x4_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4b07701c-13b9-5c04-b8f9-09165a083314",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x4_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "6a8171db-7632-5cb6-b906-0d47bebd2506",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x4_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "661b599b-eef8-5906-bf96-9e3517afdb76",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x4_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "caeaf071-5aaa-547e-ab7c-bb720085f74e",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x4_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a8e384de-e0fc-585c-8ea7-e84ba6949a6c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x4_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "7bbd349f-d6cf-5e6c-b8c1-c9e23a99891c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x4",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x4_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f0c8e2d9-382d-5a36-acbe-47b254414d06",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4d0d0169-d52e-5444-a0ec-7325e5f10e14",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "0e01bf7a-162c-5214-9c8c-b4d765297204",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t4x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "1b90ce98-c2d4-5288-89a3-34a02f5eb598",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d309c3f4-5442-578a-90f7-c7c4af58835a",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "fe0d1418-df93-575a-9702-1acb452a194a",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t4x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "1c99c34f-4f9f-50e2-9ffc-c9f6ac86c932",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "3380d8ca-eda8-5b90-a9cb-4d5876676920",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "56e099ac-a6a2-5d20-99cf-eafac21ed850",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t4x8",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t4x8_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "00301c0f-7599-5122-8268-13971e3c05f2",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t7x7_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "35567913-c30d-5a90-b30f-3a145017ba20",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t7x7_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a0248668-8052-5e20-bf89-02bda52a7050",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=3_stride=1_tile=t7x7_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "38afbd1f-6b6c-56dc-8023-c7c0c192b12c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t7x7_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "004cbd7a-4435-5bee-96c6-4d3d2f8700fe",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t7x7_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "c3db9991-5fc2-54fe-bef1-1ca76ad8feae",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=5_stride=1_tile=t7x7_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "e5e49d18-f56e-5f96-8938-e64be9582ee6",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t7x7_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "0fadb4f0-bab4-5b54-b60a-7628db958464",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t7x7_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "e31fc27d-0bd0-5864-9702-1b7bf911d814",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t7x7",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t7x7_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "67123de2-ef83-5d2d-b251-8e87602b2d3d",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x14",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t2x14_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "155c6361-6346-5f53-b5f1-b732a526fd23",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x14",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t2x14_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "8c366a40-9989-5923-ab82-14654448ab93",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 1,
+        "tile": "t2x14",
+        "variant": "rowtile",
+        "vec": 2
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=rowtile_k=7_stride=1_tile=t2x14_vec=2",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "4a06c228-98c6-5933-98e2-aa0ca5cb23c3",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c8",
+        "variant": "phase",
+        "vec": 4
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=phase_k=3_stride=2_tile=c8_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9f65e1ea-f683-5a29-9b4a-ba7c9b6fdd79",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c8",
+        "variant": "phase",
+        "vec": 4
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=phase_k=5_stride=2_tile=c8_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "25ec6bfc-80c2-5877-9f08-ba99aa5b05c7",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c8",
+        "variant": "phase",
+        "vec": 4
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=phase_k=7_stride=2_tile=c8_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "52da4130-254f-5b9e-8100-0fc0bec7102e",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c16",
+        "variant": "phase",
+        "vec": 4
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=phase_k=3_stride=2_tile=c16_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a1c827c8-cc5f-532c-b7cc-57151eeb767c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c16",
+        "variant": "phase",
+        "vec": 4
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=phase_k=5_stride=2_tile=c16_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "2b7a8803-454b-52f2-ab91-ca6b2bc0ec82",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c16",
+        "variant": "phase",
+        "vec": 4
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=phase_k=7_stride=2_tile=c16_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "988ab303-29a4-5c4c-809a-16facd13479c",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c32",
+        "variant": "phase",
+        "vec": 4
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=phase_k=3_stride=2_tile=c32_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "ae7e4413-70af-51f6-87b1-dff16615d1c6",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c32",
+        "variant": "phase",
+        "vec": 4
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=phase_k=5_stride=2_tile=c32_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "7b308fcd-8e00-5218-a6dc-0d07a11bfea8",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c32",
+        "variant": "phase",
+        "vec": 4
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f32_layout=NHWC_ndims=2_variant=phase_k=7_stride=2_tile=c32_vec=4",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9e292ad2-f718-5d29-b85f-908833754db9",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c8",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=phase_k=3_stride=2_tile=c8_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "cbbb0525-b7d9-51b9-9654-52dc65a3a869",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c8",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=phase_k=3_stride=2_tile=c8_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "313de63e-994c-560b-934b-5211c443529b",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c8",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=phase_k=5_stride=2_tile=c8_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "66a6c6af-48a7-569b-a687-e16b4ff0734b",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c8",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=phase_k=5_stride=2_tile=c8_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "fe3935c9-b6cf-50c5-8044-8de07036fa15",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c8",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=phase_k=7_stride=2_tile=c8_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "53a0027d-f49a-5e15-aa51-efe2cff07005",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c8",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=phase_k=7_stride=2_tile=c8_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "bf70a33e-7f83-59f4-8780-a321646ae204",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c16",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=phase_k=3_stride=2_tile=c16_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "cfbbcac9-5a0c-5e04-a661-fd9845e7ebb4",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c16",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=phase_k=3_stride=2_tile=c16_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "e00cd81b-fb7f-5dd6-95ae-7bb6a28bbca6",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c16",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=phase_k=5_stride=2_tile=c16_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "dde9a35e-982c-58a6-b0d7-8f241e92c796",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c16",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=phase_k=5_stride=2_tile=c16_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "53c35c96-e798-5570-b249-9728a9e5d880",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c16",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=phase_k=7_stride=2_tile=c16_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "ba84bed0-9f87-5480-9b2e-22be2de29330",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c16",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=phase_k=7_stride=2_tile=c16_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "e236d532-9bf2-59be-9e2b-22fe8c088f4e",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c32",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=phase_k=3_stride=2_tile=c32_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "a6664aa6-81a9-5b4e-9c32-6264cf7c9a7e",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 3,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c32",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=phase_k=3_stride=2_tile=c32_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "214eb1c4-ff34-5384-be40-bed2c24f9d14",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c32",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=phase_k=5_stride=2_tile=c32_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "c67be67a-b7f0-5914-a75d-46aaf0986644",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 5,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c32",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=phase_k=5_stride=2_tile=c32_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "e3a8ed73-2ec2-5e52-af03-e0c8edb70522",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c32",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=f16_layout=NHWC_ndims=2_variant=phase_k=7_stride=2_tile=c32_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "f73f0870-e358-5122-8184-80c6efe60812",
+      "kernel_source": {
+        "descriptor": "conv_depthwise_valu_bwd.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "k": 7,
+        "layout": "NHWC",
+        "ndims": 2,
+        "stride": 2,
+        "tile": "c32",
+        "variant": "phase",
+        "vec": 8
+      },
+      "name": "conv_depthwise_valu_bwd.dtype=bf16_layout=NHWC_ndims=2_variant=phase_k=7_stride=2_tile=c32_vec=8",
+      "priority": 0,
+      "version": "1.0"
+    }
+  ],
+  "matchers": [
+    "55ec591e-f9ad-5904-a9bc-0e2fa89ef654"
+  ],
+  "name": "jitkc:conv_depthwise_valu_bwd",
+  "version": "1.0"
+}

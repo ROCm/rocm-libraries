@@ -1,0 +1,63 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# The conv_group filter expansion (port of k4Expand / k4ExpandWide): element i of the expanded filter, grid-strided.
+#   small (NBI 0): wdst[cb][tap][nn][kk], n = 16 cb + nn, k = 16 cb + kk: the filter value when n and k are in one
+#                  group, else 0 (block-diagonal);
+#   wide:          wdst[g][ob][tap][ib][nn][kk], n = 16 ob + nn, k = 16 ib + kk within group g: zero past CG.
+# Tap (v, q, u) of the TC x RC x SC expanded taps reads filter tap (TB + TSTEP v, RB + RSTEP q, SB + SSTEP u),
+# zero outside the filter; REFLECT reflects it (true convolution). SWAP: n is the input channel (backward data).
+# The element's bits are copied (no conversion). 64-bit filter offsets; the expanded index stays below 2^31.
+kernel: conv_group_expand
+language: jkl
+code:
+  local DT = knob.dtype
+  local I64 = "i64"
+  local taps = TC * RC * SC
+  local wide = NBI:gt(0)
+  local nb = jitkc.max(NBI, 1)
+  local total = jitkc.select(wide, (C / CG) * nb * taps * nb * 256, (C / 16) * taps * 256)
+  local lanes = jitkc.num_groups(0) * 256
+  jitkc.for_(jitkc.block_id(0) * 256 + jitkc.thread_id(0), total, lanes, function(i)
+    local kk = i % 16
+    local nn = (i / 16) % 16
+    -- small: tap = (i / 256) % taps, cb = i / (256 taps); wide: ib, tap, ob, g
+    local sTap = (i / 256) % taps
+    local sCb = i / (256 * taps)
+    local wIb = (i / 256) % nb
+    local wTap = (i / (256 * nb)) % taps
+    local wOb = (i / (256 * nb * taps)) % nb
+    local wG = i / (256 * nb * taps * nb)
+    local tap = jitkc.select(wide, wTap, sTap)
+    local v = tap / (RC * SC)
+    local q = (tap / SC) % RC
+    local u = tap % SC
+    local ft = TB + TSTEP * v
+    local fr = RB + RSTEP * q
+    local fs = SB + SSTEP * u
+    local inside = jitkc.and_(jitkc.and_(ft:ult(FT), fr:ult(FR)), fs:ult(FS))
+    local refl = REFLECT:eq(1)
+    ft = jitkc.select(refl, FT - 1 - ft, ft)
+    fr = jitkc.select(refl, FR - 1 - fr, fr)
+    fs = jitkc.select(refl, FS - 1 - fs, fs)
+    local swap = SWAP:eq(1)
+    -- small: n, k over all channels; the graph's output channel and the group-local input channel
+    local n = sCb * 16 + nn
+    local k = sCb * 16 + kk
+    local soc = jitkc.select(swap, k, n)
+    local sic = jitkc.select(swap, n, k)
+    local sOwn = (soc / CG):eq(sic / CG)
+    -- wide: group-local n, k
+    local wn = wOb * 16 + nn
+    local wk = wIb * 16 + kk
+    local wOwn = jitkc.and_(wn:lt(CG), wk:lt(CG))
+    local woc = wG * CG + jitkc.select(swap, wk, wn)
+    local wic = jitkc.select(swap, wn, wk)
+    local own = jitkc.and_(inside, jitkc.select(wide, wOwn, sOwn))
+    local oc = jitkc.select(wide, woc, soc)
+    local ic = jitkc.select(wide, wic, sic % CG)
+    local at = oc:cast(I64) * sK + ic:cast(I64) * sC + ft:cast(I64) * sT + fr:cast(I64) * sR + fs:cast(I64) * sS
+    at = jitkc.select(own, at, jitkc.const(I64, 0))
+    local val = wsrc:load(at, DT)
+    wdst[i] = jitkc.select(own, val, jitkc.const(DT, 0))
+  end)

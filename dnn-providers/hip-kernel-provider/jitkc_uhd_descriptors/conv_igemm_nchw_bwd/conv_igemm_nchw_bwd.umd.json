@@ -1,0 +1,7 @@
+{
+  "id": "ad86d8c9-5065-56f4-9549-af9caedd98e4",
+  "match_symbol": "jitkc.conv_igemm_nchw_bwd.kernel_match",
+  "name": "jitkc:conv_igemm_nchw_bwd kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

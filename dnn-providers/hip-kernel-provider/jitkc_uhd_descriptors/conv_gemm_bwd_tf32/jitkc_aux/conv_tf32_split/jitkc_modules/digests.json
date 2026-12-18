@@ -1,0 +1,8 @@
+{
+ "modules": {
+  "convc.bf16": "b241093661feaa4b45b72cb9447216db",
+  "std.index": "5f06a91ea4dfd66ba55baa245c3a13bb",
+  "std.types": "17afc1fa93f098edb09c8f1fb8b6c3dd"
+ },
+ "std_version": "1.1.0"
+}

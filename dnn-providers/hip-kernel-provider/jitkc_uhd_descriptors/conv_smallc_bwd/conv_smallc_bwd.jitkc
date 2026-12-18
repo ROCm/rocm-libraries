@@ -1,0 +1,22 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Backward data at unit stride into few dy channels, port of the hip kernel provider's
+# CONV_SMALLC_BWD: smallc.core (../smallc/core.lua) as the forward convolution over dy (K
+# channels, extents Z P Q) writing dx (C channels, D H W). dx row i reads dy rows i + pad - f,
+# so the forward padding is (f - 1) - pad on each axis (negative where the graph pads past the
+# filter); the formatted weights (conv_smallc_format) are transposed and reflected.
+kernel: conv_smallc_bwd
+language: jkl
+code:
+  local core = jitkc.import("smallc.core")
+  core.conv{
+    dtype = knob.dtype, atom = knob.atom, cmax = knob.cmax, kd = knob.kd, r = knob.r,
+    sd = 1, sh = 1, dir = "bwd",
+    fm = knob.fm, fn = knob.fn, wm = knob.wm, wq = knob.wq, wn = knob.wn, ep = knob.ep,
+    x = dy, wf = wf, y = dx,
+    n = N, cin = K, cout = C, di = Z, hi = P, wi = Q, dout = D, ho = H, wo = W,
+    pd = (knob.kd - 1) - pad_d, ph = (knob.r - 1) - pad_h, pw = (knob.r - 1) - pad_w,
+    xs = {sn = y_sn, sc = y_sk, sd = y_sz, sh = y_sp, sw = y_sq},
+    ys = {sn = x_sn, sc = x_sc, sd = x_sd, sh = x_sh, sw = x_sw},
+  }

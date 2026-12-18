@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "74edf372-60e0-5c7b-b131-3e141fb57f0b",
+  "name": "jitkc:conv_gemm_bwd_xf32 score",
+  "native": {
+    "symbol": "jitkc.conv_gemm_bwd_xf32.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

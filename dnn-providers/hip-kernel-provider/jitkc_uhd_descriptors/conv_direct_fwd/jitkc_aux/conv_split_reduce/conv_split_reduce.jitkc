@@ -1,0 +1,162 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Fixed-order reduce of f32 partials (split-K, split-C and backward-weights partial sums; port of the hip
+# kernel provider's k1ReduceSplits, k2SplitReduce and the wrw reduces k3Reduce / k3ReduceDeep / k3ReduceTile /
+# k3ReduceRows / k4WrwReduce). The partials are `splits` packed slabs of the rank-6 logical tensor
+# [e0][e1][e2][e3][e4][e5] (e5 fastest), `slab` elements apart; the output is any strided view of the same
+# logical tensor:
+#   s    = the sum over z of partial[z * slab + flat(i)], in the fixed order below (f32)
+#   v    = alpha * s                    (blend knob: v = fma(beta, y[i], alpha * s), y read in f32)
+#   y[i] = round(epilogue(v))           one rounding to the output type, at the store
+# Order (`groups`, semantic): G = 1 adds splits 0, 1, 2, ... to +0 one after the other (the igemm and direct
+# reduces); G of 2 to 16 lets group j add splits j, j + G, j + 2G, ... to +0 and then forms ((g0 + g1) + g2) + ...
+# in group order (G = 4: the wrw reduces, every variant; G = the split count rounded up to a power of two, at most
+# 16: the grouped wrw reduce, k4WrwReduce). The association depends only on the split count, so the result is
+# bitwise repeatable, and it is the original's for the same G. Plain loads; no atomics; one rounding.
+# Taps reflected in dw (true convolution) are a negative output stride with the pointer at the last tap.
+#
+# Work: rows = e0 e1 e2 e3 e4 rows of e5 elements (convc.rows) over 256 / G lanes; the G lane groups of a
+# workgroup share every unit and combine through LDS. A lane takes 4 elements of a row:
+#   - partial loads are 16-byte vectors when e5 and slab are multiples of 4 and partial is 16-byte aligned,
+#     else 4 elements one apart lane to lane;
+#   - y is read and written in 4-element vectors when the loads are, y_s5 is 1, every other y stride of a
+#     dimension longer than 1 is a multiple of 4 and y is aligned to 4 elements, else element by element.
+# The split loop issues 4 slabs' loads before adding them (the order of the adds is unchanged).
+kernel: conv_split_reduce
+language: jkl
+code:
+  local walk = jitkc.import("convc.rows")
+  local OT = knob.otype
+  local G = knob.groups
+  local BETA = knob.blend
+  local I64 = "i64"
+  local F4 = "vec<f32,4>"
+  local LANES = jitkc.block_size(0)
+  local L = LANES // G
+  local tid = jitkc.thread_id(0)
+  local lane = tid % L
+  local grp = tid / L
+  local grp64 = grp:cast(I64)
+  local OB = OT == "f32" and 4 or 2
+
+  -- Extents and the split count arrive as i32; every product and offset is formed in 64 bits.
+  local ext = {[0] = e0:cast(I64), e1:cast(I64), e2:cast(I64), e3:cast(I64), e4:cast(I64), e5:cast(I64)}
+  local E5 = ext[5]
+  local S64 = splits:cast(I64)
+  local ys = {[0] = y_s0, y_s1, y_s2, y_s3, y_s4, y_s5}
+  local function aligned(p, bytes)
+    return (p:bitcast(I64) & (bytes - 1)):eq(0)
+  end
+  local vin = jitkc.and_(jitkc.and_((E5 % 4):eq(0), (slab % 4):eq(0)), aligned(partial, 16))
+  local vout = jitkc.and_(vin, jitkc.and_(y_s5:eq(1), aligned(y, 4 * OB)))
+  for k = 0, 4 do
+    vout = jitkc.and_(vout, jitkc.or_(ext[k]:eq(1), (ys[k] % 4):eq(0)))
+  end
+  -- This lane group's split count: splits j, j + G, ... < splits.
+  local mine = jitkc.max((S64 - grp64 + (G - 1)) / G, jitkc.const(I64, 0))
+  local gslab = slab * G -- elements from one of this group's splits to its next
+  local part = G > 1 and jitkc.lds("f32", (G - 1) * L * 4, {name = "part"}) or nil
+
+  -- The group's sum of 4 elements (vector form: one F4 at flat offset f; element form: the 4 flat offsets f[m]),
+  -- DEPTH slabs' loads issued before their adds.
+  local function sum4(load, DEPTH)
+    local zero = jitkc.splat(jitkc.const("f32", 0.0), 4)
+    local whole = mine / DEPTH * DEPTH
+    -- The slab offset of the group's next split walks by G slabs a split (carried, not recomputed).
+    local acc, zo = jitkc.for_(jitkc.const(I64, 0), whole, DEPTH, {zero, grp64 * slab}, function(q, a, z)
+      local v = {}
+      for u = 0, DEPTH - 1 do v[u] = load(z + u * gslab) end
+      for u = 0, DEPTH - 1 do a = a + v[u] end
+      return a, z + DEPTH * gslab
+    end)
+    local fin = jitkc.for_(whole, mine, 1, {acc, zo}, function(q, a, z)
+      return a + load(z), z + gslab
+    end)
+    return fin
+  end
+
+  -- Groups 1 .. G-1 hand their sums to group 0 through LDS, which adds them in group order.
+  local function combine(acc)
+    if G == 1 then return acc end
+    jitkc.if_(grp:gt(0), function()
+      local at = ((grp - 1) * L + lane) * 4
+      for m = 0, 3 do part[at + m] = acc:extract(m) end
+    end)
+    jitkc.barrier("lds")
+    local s = acc
+    for g = 1, G - 1 do
+      local at = ((g - 1) * L + lane) * 4
+      s = s + jitkc.vec(part[at], part[at + 1], part[at + 2], part[at + 3])
+    end
+    return s
+  end
+
+  local function finish(s, yo, coords, j, ok)
+    local v = s * alpha
+    if BETA then
+      local old = y[yo]
+      v = jitkc.fma(beta, OT == "f32" and old or old:cast("f32"), v)
+    end
+    v = jitkc.epilogue("y", v, {i0 = coords[0], i1 = coords[1], i2 = coords[2], i3 = coords[3], i4 = coords[4],
+                                i5 = j}, ok)
+    y[yo] = OT == "f32" and v or v:cast(OT)
+  end
+
+  local function ybase(c)
+    local o = c[0] * y_s0
+    for k = 1, 4 do o = o + c[k] * ys[k] end
+    return o
+  end
+
+  local w = walk.walk{extents = ext, lanes = L, lane = lane, per_lane = 4}
+  w:each(function(c, tile0, cl, tpr, live_or_nil, row)
+    local live = live_or_nil or jitkc.const("i1", 1)
+    local rowbase = jitkc.min(row, w.rows - 1) * E5
+    jitkc.if_(vin, function()
+      local j = tile0 + (cl * 4):cast(I64)
+      local f = rowbase + jitkc.min(j, E5 - 4)
+      local s = combine(sum4(function(zoff) return partial:load(zoff + f, F4, 16) end, knob.depth))
+      local ok = jitkc.and_(live, j:lt(E5))
+      jitkc.if_(jitkc.and_(grp:eq(0), ok), function()
+        local yo = ybase(c) + j * y_s5
+        jitkc.if_(vout, function()
+          local v = s * jitkc.splat(alpha, 4)
+          if BETA then
+            local old = y:load(yo, "vec<" .. OT .. ",4>", 4 * OB)
+            v = jitkc.fma(jitkc.splat(beta, 4), OT == "f32" and old or old:cast(F4), v)
+          end
+          local e = {}
+          for m = 0, 3 do
+            e[m + 1] = jitkc.epilogue("y", v:extract(m), {i0 = c[0], i1 = c[1], i2 = c[2], i3 = c[3], i4 = c[4],
+                                                           i5 = j + m}, ok)
+          end
+          local out = jitkc.vec(table.unpack(e))
+          y:store(yo, OT == "f32" and out or out:cast("vec<" .. OT .. ",4>"), 4 * OB)
+        end, function()
+          for m = 0, 3 do
+            finish(s:extract(m), yo + m * y_s5, c, j + m, ok)
+          end
+        end)
+      end)
+    end, function()
+      local js, fs = {}, {}
+      for m = 0, 3 do
+        js[m] = tile0 + (cl + tpr * m):cast(I64)
+        fs[m] = rowbase + jitkc.min(js[m], E5 - 1)
+      end
+      local s = combine(sum4(function(zoff)
+        return jitkc.vec(partial[zoff + fs[0]], partial[zoff + fs[1]], partial[zoff + fs[2]], partial[zoff + fs[3]])
+      end, math.max(1, knob.depth // 2)))
+      jitkc.if_(jitkc.and_(grp:eq(0), live), function()
+        local base = ybase(c)
+        for m = 0, 3 do
+          local ok = jitkc.and_(live, js[m]:lt(E5))
+          jitkc.if_(ok, function()
+            finish(s:extract(m), base + js[m] * y_s5, c, js[m], ok)
+          end)
+        end
+      end)
+    end)
+    if G > 1 then jitkc.barrier("lds") end -- part is reused by the next unit
+  end, {all_lanes = G > 1})

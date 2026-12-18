@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "jitkc.conv_fft_fwd.dispatch",
+  "id": "7b5789e5-af8e-5aff-9b1d-6590d9b9706f",
+  "name": "jitkc:conv_fft_fwd dispatch",
+  "version": "1.0"
+}

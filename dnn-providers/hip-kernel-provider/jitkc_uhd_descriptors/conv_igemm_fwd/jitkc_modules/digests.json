@@ -1,0 +1,17 @@
+{
+ "modules": {
+  "convc.bf16": "b241093661feaa4b45b72cb9447216db",
+  "k1flex.common": "cecdb26d26c3fca1e7f3f9ca95186491",
+  "k1flex.dma": "e9b300dfa0923291fd3b14a6ac9a5481",
+  "k1flex.reg": "8d67aa1400107d9f89520152f737a6ef",
+  "std.buffer": "9a3a1d95ec6d7226c939246042a0fd36",
+  "std.index": "5f06a91ea4dfd66ba55baa245c3a13bb",
+  "std.mfma": "ee95f62ba195032fd7536c8314cab33f",
+  "std.sched": "d2215d6c07e946fb3c4c0a50c83b97eb",
+  "std.shuffle": "ef769d4ba4e838fbb3c102454c45e48b",
+  "std.target": "3e3a9a3850c83deabafe1305a18b3bda",
+  "std.types": "17afc1fa93f098edb09c8f1fb8b6c3dd",
+  "std.wmma": "0ea400fb134c721284049014e1076762"
+ },
+ "std_version": "1.1.0"
+}

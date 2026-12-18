@@ -1,0 +1,52 @@
+{
+  "arch": [],
+  "dispatch": "62ae9b4d-ec72-55c9-8ff5-0f521ce5b2b9",
+  "engine": "62ab754d-ec6f-5f60-8ff1-29521ce1f610",
+  "id": "304d9d4d-d05c-5afb-af5d-51529aeccdeb",
+  "kernelDescriptors": [
+    {
+      "id": "d5b29d2f-a914-5840-abc9-94dd714d7e50",
+      "kernel_source": {
+        "descriptor": "conv_naive_wrw.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f32"
+      },
+      "name": "conv_naive_wrw.dtype=f32",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "d5ac312f-a90f-550e-abc2-a8dd7147819e",
+      "kernel_source": {
+        "descriptor": "conv_naive_wrw.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "f16"
+      },
+      "name": "conv_naive_wrw.dtype=f16",
+      "priority": 0,
+      "version": "1.0"
+    },
+    {
+      "id": "9377d2dc-9632-55d6-94fd-3f25f728ef06",
+      "kernel_source": {
+        "descriptor": "conv_naive_wrw.jitkcd.json",
+        "kind": "jitkc"
+      },
+      "metadata": {
+        "dtype": "bf16"
+      },
+      "name": "conv_naive_wrw.dtype=bf16",
+      "priority": 0,
+      "version": "1.0"
+    }
+  ],
+  "matchers": [
+    "6290854d-ec58-52d8-8fd6-39521ccb4988"
+  ],
+  "name": "jitkc:conv_naive_wrw",
+  "version": "1.0"
+}

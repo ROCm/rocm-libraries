@@ -1,0 +1,124 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Naive direct convolution forward (port of the hip kernel provider's ConvNaiveFwd):
+#   y[n, k, z, p, q] = sum over c in k's group, taps (t, r, s) whose input is in range, of
+#                      x[n, g*C/G + c, z*sd - pd + t*dd, p*sh - ph + r*dh, q*sw - pw + s*dw] * w[k, c, f(t), f(r), f(s)]
+# f(.) reflects a tap for convolution mode (flip = 1). One thread per y element, grid-strided
+# with a 64-bit flat index decoded by std.index.divisor64_from (magic numbers the host computes as
+# descriptor lets: no division in the kernel).
+# Extents, padding, stride and dilation are runtime i32 (coordinates are 32-bit; the descriptor's
+# applicability bounds them), tensor strides runtime i64 (offsets are 64-bit products of a 32-bit
+# coordinate and a stride), so any layout and any filter geometry run on one code object per dtype.
+# Accumulation: f32, one fma per tap in the order c, t, r, s; padding taps are skipped, not
+# multiplied by zero; one rounding to the element type at the store. Epilogue hook "y" runs on
+# the f32 accumulator. No knobs besides the dtype: there is nothing to tune yet.
+kernel: conv_naive_fwd
+language: jkl
+code:
+  local DT = knob.dtype
+  local I32, I64 = "i32", "i64"
+  local BLOCK = jitkc.block_size(0)
+  local index = jitkc.import("std.index")
+
+  local function widen(v)
+    return DT == "f32" and v or v:cast("f32")
+  end
+  -- A 64-bit element offset: a 32-bit coordinate times an i64 stride.
+  local function off(i, stride)
+    return i:cast(I64) * stride
+  end
+
+  -- The filter element a tap reads: the tap itself, or its reflection in convolution mode.
+  local flipped = flip:ne(0)
+  local function filter_index(tap, extent)
+    return jitkc.select(flipped, extent - 1 - tap, tap)
+  end
+
+  -- Tensor accesses carry GEP inbounds (jitkc.ir_flags("inbounds")): every offset formed here is an element of its
+  -- tensor (an input read only after its coordinates passed the range check, the output at a decoded coordinate), so
+  -- no address leaves the allocation.
+  local function inb(fn) return jitkc.ir_flags("inbounds", fn) end
+
+  local cpg = C / G
+  local kpg = K / G
+  local total = N:cast(I64) * K:cast(I64) * Z:cast(I64) * P:cast(I64) * Q:cast(I64)
+  -- magic divisors from the host (descriptor lets div_<t>_m / div_<t>_l): no division in the kernel,
+  -- not even at setup
+  local function hdiv64(t, d) return index.divisor64_from(jitkc.let("div_" .. t .. "_m"), jitkc.let("div_" .. t .. "_l"), d) end
+  local DQ, DP = hdiv64("q", Q), hdiv64("p", P)
+  local DZ, DK = hdiv64("z", Z), hdiv64("k", K)
+  local first = jitkc.block_id(0):cast(I64) * BLOCK + jitkc.thread_id(0):cast(I64)
+  local step = jitkc.num_groups(0):cast(I64) * BLOCK
+  local zero = jitkc.const("f32", 0.0)
+  -- Per-tap steps (uniform): the input moves by dil * stride; the filter by its stride, backwards in
+  -- convolution mode, starting at its last element there.
+  local xstep_d, xstep_h, xstep_w = off(dil_d, x_sd), off(dil_h, x_sh), off(dil_w, x_sw)
+  local wstep_d = jitkc.select(flipped, -w_sd, w_sd)
+  local wstep_h = jitkc.select(flipped, -w_sh, w_sh)
+  local wstep_w = jitkc.select(flipped, -w_sw, w_sw)
+  local wd0 = off(filter_index(jitkc.const(I32, 0), T), w_sd)
+  local wh0 = off(filter_index(jitkc.const(I32, 0), R), w_sh)
+  local ww0 = off(filter_index(jitkc.const(I32, 0), S), w_sw)
+
+  jitkc.for_(first, total, step, function(flat)
+    -- y is decoded (n, k, z, p, q), q fastest, whatever its strides.
+    local rest, q64 = DQ:divrem(flat)
+    local p64, z64, k64
+    rest, p64 = DP:divrem(rest)
+    rest, z64 = DZ:divrem(rest)
+    local n64
+    n64, k64 = DK:divrem(rest)
+    local oq, op, oz, k, n = q64:trunc(I32), p64:trunc(I32), z64:trunc(I32), k64:trunc(I32), n64:trunc(I32)
+    local c0 = (k / kpg) * cpg
+
+    -- Every loop carries its input coordinate and its x and w element offsets, stepping them by
+    -- uniform increments (no 64-bit multiply inside a loop); the order and the arithmetic of the
+    -- accumulation are unchanged: c, then depth, row and column taps, padding taps skipped.
+    local iz0, ih0, iw0 = oz * stride_d - pad_d, op * stride_h - pad_h, oq * stride_w - pad_w
+    local xd0, xh0, xw0 = off(iz0, x_sd), off(ih0, x_sh), off(iw0, x_sw)
+    local xc0 = off(n, x_sn) + off(c0, x_sc)
+    local wc0 = off(k, w_sk)
+
+    -- A unit filter (1x1x1, uniform) has one tap per channel whose range check does not depend on
+    -- c: check it once and run a channel loop with no tap loops. Same taps in the same order.
+    local unit = jitkc.and_(jitkc.and_(T:eq(1), R:eq(1)), S:eq(1))
+    local acc = jitkc.if_(unit, function()
+      local inside = jitkc.and_(jitkc.and_(jitkc.and_(iz0:ge(0), iz0:lt(D)), jitkc.and_(ih0:ge(0), ih0:lt(H))),
+                                jitkc.and_(iw0:ge(0), iw0:lt(W)))
+      return jitkc.if_(inside, function()
+        local a_c = jitkc.for_(0, cpg, 1, {zero, xc0 + xd0 + xh0 + xw0, wc0 + wd0 + wh0 + ww0}, function(c, acc_c, xo, wo)
+          return inb(function() return jitkc.fma(widen(x[xo]), widen(w[wo]), acc_c) end), xo + x_sc, wo + w_sc
+        end)
+        return a_c
+      end, function() return zero end)
+    end, function()
+      local a_g = jitkc.for_(0, cpg, 1, {zero, xc0, wc0}, function(c, acc_c, xc, wc)
+        local acc_cn = jitkc.for_(0, T, 1, {acc_c, iz0, xc + xd0, wc + wd0}, function(ft, acc_t, iz, xz, wz)
+          local acc_tn = jitkc.if_(jitkc.and_(iz:ge(0), iz:lt(D)), function()
+            local a_r = jitkc.for_(0, R, 1, {acc_t, ih0, xz + xh0, wz + wh0}, function(fr, acc_r, ih, xh, wh)
+              local acc_rn = jitkc.if_(jitkc.and_(ih:ge(0), ih:lt(H)), function()
+                local a_s = jitkc.for_(0, S, 1, {acc_r, iw0, xh + xw0, wh + ww0}, function(fs, acc_s, iw, xw, ww)
+                  local acc_sn = jitkc.if_(jitkc.and_(iw:ge(0), iw:lt(W)), function()
+                    return inb(function() return jitkc.fma(widen(x[xw]), widen(w[ww]), acc_s) end)
+                  end, function() return acc_s end)
+                  return acc_sn, iw + dil_w, xw + xstep_w, ww + wstep_w
+                end)
+                return a_s
+              end, function() return acc_r end)
+              return acc_rn, ih + dil_h, xh + xstep_h, wh + wstep_h
+            end)
+            return a_r
+          end, function() return acc_t end)
+          return acc_tn, iz + dil_d, xz + xstep_d, wz + wstep_d
+        end)
+        return acc_cn, xc + x_sc, wc + w_sc
+      end)
+      return a_g
+    end)
+
+    -- The hook coordinates stay i64 (the provider's fusion requests address y with i64 strides).
+    local out = jitkc.epilogue("y", acc, {n = n64, k = k64, z = z64, p = p64, q = q64})
+    local yo = off(n, y_sn) + off(k, y_sk) + off(oz, y_sz) + off(op, y_sp) + off(oq, y_sq)
+    inb(function() y[yo] = DT == "f32" and out or out:cast(DT) end)
+  end)

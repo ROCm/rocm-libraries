@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "c1fcb2c7-0768-5afe-a8a5-ab8c79e80e4e",
+  "name": "jitkc:conv_depthwise_mfma_fwd score",
+  "native": {
+    "symbol": "jitkc.conv_depthwise_mfma_fwd.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

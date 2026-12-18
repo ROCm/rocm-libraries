@@ -1,0 +1,207 @@
+{
+  "fields": [
+    {
+      "default_value": "f16",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "f16",
+      "name": "xt",
+      "type": "string"
+    },
+    {
+      "default_value": 0,
+      "name": "math",
+      "type": "int"
+    },
+    {
+      "default_value": "mma",
+      "name": "kind",
+      "type": "string"
+    },
+    {
+      "default_value": "mfma16",
+      "name": "atom",
+      "type": "string"
+    },
+    {
+      "default_value": 1,
+      "name": "kd",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "r",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "s",
+      "type": "int"
+    },
+    {
+      "default_value": 128,
+      "name": "bm",
+      "type": "int"
+    },
+    {
+      "default_value": 64,
+      "name": "bn",
+      "type": "int"
+    },
+    {
+      "default_value": 32,
+      "name": "bc",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "wm",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "wn",
+      "type": "int"
+    },
+    {
+      "default_value": 8,
+      "name": "vec",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "ring",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "bl",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "split",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "xpf",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "run",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "cf",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "tm",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "tn",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "nt",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "threads",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "pipe",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "pw",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "fn",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "wp",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "wq",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "wk",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "pp",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "epi",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "un",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "line",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "dil",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "bpu",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "large",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "edges",
+      "type": "int"
+    },
+    {
+      "default_value": 511,
+      "name": "ship",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "8406745b-f58b-501f-997f-60eb490527af",
+  "name": "jitkc:conv_direct_fwd knobs",
+  "version": "1.0"
+}

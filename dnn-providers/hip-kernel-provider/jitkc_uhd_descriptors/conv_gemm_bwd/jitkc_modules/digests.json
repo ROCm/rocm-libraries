@@ -1,0 +1,22 @@
+{
+ "modules": {
+  "convc.bf16": "b241093661feaa4b45b72cb9447216db",
+  "std.block.gemm": "e454ae81f104debc00b4e25c8aee98ac",
+  "std.buffer": "9a3a1d95ec6d7226c939246042a0fd36",
+  "std.copy": "19d52777f466d8093749a1009cbc2ff9",
+  "std.frag": "f073390ba7be98598060e95e173fdbc9",
+  "std.grid": "86a77db2d4e0bde25dd4dee6a1fc2e52",
+  "std.hook": "987ff8133a11c1329f545e28c45dade2",
+  "std.index": "5f06a91ea4dfd66ba55baa245c3a13bb",
+  "std.lds": "266ba47a88f51d166691e8e1af0dd646",
+  "std.mfma": "ee95f62ba195032fd7536c8314cab33f",
+  "std.mma": "347975008ec4dd2aef703af0b70c04da",
+  "std.pipeline": "6e8703d9b04bfc74d4beaca159551804",
+  "std.sched": "d2215d6c07e946fb3c4c0a50c83b97eb",
+  "std.shuffle": "ef769d4ba4e838fbb3c102454c45e48b",
+  "std.target": "3e3a9a3850c83deabafe1305a18b3bda",
+  "std.types": "17afc1fa93f098edb09c8f1fb8b6c3dd",
+  "std.wmma": "0ea400fb134c721284049014e1076762"
+ },
+ "std_version": "1.1.0"
+}

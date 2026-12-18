@@ -1,0 +1,7 @@
+{
+  "id": "74dcf572-60d2-5cae-b120-40141fa70f3e",
+  "match_symbol": "jitkc.conv_gemm_bwd_xf32.kernel_match",
+  "name": "jitkc:conv_gemm_bwd_xf32 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

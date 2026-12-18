@@ -1,0 +1,32 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_wrw.graph_match"
+  },
+  "id": "f65251c3-7327-501a-82ad-1cf4d5ca338a",
+  "knobs": [
+    "loop",
+    "atom",
+    "layout",
+    "tile",
+    "taps",
+    "align",
+    "wq",
+    "win",
+    "flat",
+    "pb",
+    "vec",
+    "xcd",
+    "ns"
+  ],
+  "metadata": "5a676bc3-1ad7-5b54-bda4-56f51beadbe4",
+  "name": "jitkc:conv_wrw",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "f62c2fc3-7306-5717-8287-3af4d5a99747"
+  },
+  "version": "1.0"
+}

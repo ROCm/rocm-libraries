@@ -1,0 +1,645 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# conv_gemm: a 1x1, stride-1, unpadded, ungrouped convolution (forward or backward data) as one GEMM over packed
+# NHWC or NCHW activations. The GEMM (rows x cols, reduction r, f32 accumulators):
+#   NHWC (layout cl): rows = positions (n, s), cols = output channels, r = input channels.
+#     A = the activation read, [pos][r]; B = w, forward [K][C] (r contiguous), backward data read transposed.
+#   NCHW (layout cf): rows = output channels, cols = positions across images (one launch, no batch loop).
+#     A = w (backward data: read transposed); B = the activation read, [n][r][s] (positions contiguous).
+# Matrix-core tiles run std.block.gemm (its LDS layouts, fragment reads, atoms and accumulators); the tile loads are
+# this kernel's own: masked buffer loads (row and column edges, the reduction tail read 0), the transposed operands
+# packed in registers into kv-element LDS writes. The fma tile is the VALU floor (every target; f32 on WMMA ones).
+# Large tensors: each operand and the output window start at a 64-bit base per tile; offsets inside a window are
+# 32-bit buffer offsets (the descriptor's applicability bounds the window, not the tensor).
+# TF32-class siblings (knob `math`; DESIGN.md "TF32"): bf16x3 runs the bf16 tile on operands conv_tf32_split wrote
+# as three bf16 parts along the reduction (the engine passes the tripled channel count: a plain bf16 GEMM over 3r,
+# f32 output); xf32 (gfx942) runs the f32 tile on the xf32 MFMA, each operand rounded to TF32 (half up) once at its
+# LDS store.
+# No `kernel:` line: the descriptors conv_gemm_{fwd,bwd} and their _tf32 / _xf32 siblings (knob `dir`) share this file.
+language: jkl
+code:
+  local mma, gemm = jitkc.import("std.mma"), jitkc.import("std.block.gemm")
+  local grid, buffer, index = jitkc.import("std.grid"), jitkc.import("std.buffer"), jitkc.import("std.index")
+  local lds, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.frag"), jitkc.import("std.pipeline")
+  local hook = jitkc.import("std.hook")
+  local types = jitkc.import("std.types")
+
+  local X3, XF = knob.math == "bf16x3", knob.math == "xf32"
+  local YT = knob.dtype                          -- the graph's type: the written activation's
+  local T = X3 and "bf16" or YT                  -- the operands' type (bf16x3: the split parts)
+  local EB = T == "f32" and 4 or 2
+  -- bf16x3 operands (knob operands): "bf16", conv_tf32_split's parts (the reduction already tripled); "f32", the
+  -- graph's tensors, split in registers at the LDS store (convc.bf16.split3) into a tile of 3 x BK bf16 columns a row.
+  local XR = X3 and knob.operands == "f32"
+  local bf16 = XR and jitkc.import("convc.bf16") or nil
+  local GT = XR and "f32" or T                   -- the loaded operand elements' type
+  local GEB = GT == "f32" and 4 or 2
+  local IT = GEB == 4 and "i32" or "i16"         -- raw bits of one loaded element (buffer loads)
+  local FWD, CF, SPLIT, FMA = knob.dir == "fwd", knob.layout == "cf", knob.split == 1, knob.atom == "fma"
+  local BM, BN, BK, ST = knob.bm, knob.bn, knob.bk, knob.stages
+  local LBK = XR and 3 * BK or BK                -- LDS (and matrix-core) reduction columns a k-tile; BK: loaded ones
+  -- one LDS buffer: two tiles of register prefetch; two buffers on MFMA tiles: also two (the fused step writes tile
+  -- t + 1 while computing tile t, so the global loads run two tiles ahead of their LDS writes)
+  local MFMA = not FMA and jitkc.import("std.target").facts().mma == "mfma"
+  local DEPTH = (ST == 1 or MFMA) and 2 or 1
+  -- LDS rows of BK + PAD elements. f32 matrix-core tiles: the 16x16x4 atom (one element a lane a K group) with rows
+  -- padded by 2 elements (rows BK + 2 dwords apart, 2 mod 32 banks): a half-wave's fragment reads (16 rows x 2 K
+  -- groups) land on 32 distinct banks. With the 32x32x2 atom and PAD 8 (rows 40 dwords apart, 8 mod 32) they hit
+  -- 4 banks, 8-way conflicts: 82% of LDS cycles conflicted on gfx942 (SQ_LDS_BANK_CONFLICT / SQ_LDS_IDX_ACTIVE,
+  -- matched by gemm/tools/ldsmodel.py). 16-bit MFMA tiles (32x32x8: 8 bytes a lane, ds_read_b64): rows padded by
+  -- 4 elements, an odd multiple of 8 bytes apart, so a pass's fragment reads hit distinct banks; an odd multiple of
+  -- 16 bytes (PAD 8) maps two rows of a pass to each bank pair (2-way). The 8-byte row alignment turns the 16-byte
+  -- tile stores into ds_write2_b64, which the CDNA LDS model prices as the aligned b128 (DESIGN.md, implementation design).
+  -- WMMA and fma tiles keep PAD 8 (their reads are 16 bytes a lane / 4 elements).
+  -- xf32 (16x16x8: 8 bytes a lane, two elements of one row a K group) keeps the f32 pad of 2: rows BK + 2 dwords
+  -- apart (2 mod 32 banks), so the 16 rows of a pass's ds_read_b64 start on 16 distinct even banks and cover all 32.
+  -- A pad of 4 (4 mod 32) put rows r and r + 8 on the same bank pair: 2-way reads (45% of LDS cycles conflicted
+  -- on gfx942: SQ_LDS_BANK_CONFLICT / SQ_LDS_IDX_ACTIVE, a hipBLASLt-comparison profile).
+  -- gfx950 16-bit MFMA tiles with BK >= 32 run the double-K atom (std.block.gemm: 32x32x16, half the MFMAs): its
+  -- fragment reads are 16 bytes a lane, so their rows keep 16-byte alignment (PAD 8, as the WMMA tiles).
+  local F32MMA = T == "f32" and not FMA
+  local WIDE = MFMA and EB == 2 and LBK >= 32 and LBK % 16 == 0 and jitkc.import("std.mfma").wide_shape(T, "32x32x8") ~= nil
+  local PAD = F32MMA and 2 or ((MFMA and EB == 2 and not WIDE) and 4 or 8)
+  -- The byte alignment LDS row starts keep (at most 16): stores never claim more.
+  local LALIGN = 16
+  while ((LBK + PAD) * EB) % LALIGN ~= 0 do LALIGN = LALIGN // 2 end
+  local OOB = jitkc.const("i32", buffer.OOB)
+  local WIN = jitkc.const("i64", 0x7fffffff)
+
+  local tid = jitkc.thread_id(0)
+  local NT = jitkc.block_size(0)
+  local S = jitkc.let("spatial")                 -- D * H * W
+  local NP = jitkc.let("positions")              -- N * D * H * W (< 2^31)
+  local Sd = index.divisor_from(jitkc.let("s_m"), jitkc.let("s_l"), S)
+  local OUTC, RED = K, C
+  if not FWD then OUTC, RED = C, K end
+  local ROWS, COLS = NP, OUTC
+  if CF then ROWS, COLS = OUTC, NP end
+  local xin, xout = x, y                         -- the activation read and the one written
+  if not FWD then xin, xout = y, x end
+  local function wide(v) return v:cast("i64") end
+
+  -- Stages (knob stage; DESIGN.md "Stream-K tail"). main computes whole tiles (workgroup i: tile i of the grouped
+  -- raster). The tail is the last `tail` tiles of that raster; unit and reduce take tail and the piece count from
+  -- their execute-time grid (no argument). A tail tile's NC chunks are cut into c pieces at chunk boundaries
+  -- (piece p: chunks [p NC / c, (p + 1) NC / c)). unit (grid tail x c; workgroup (i, p): tail tile i, piece p):
+  -- piece 0 sums its chunks as main does and stores the running total; a later piece stores each of its chunks'
+  -- sums (from zero) apart, since a range that does not start at chunk 0 cannot be pre-summed. Workspace (through the
+  -- written activation's param): a 256-byte header (s1 = NC / c, the prefix's chunks), then per tail tile
+  -- NC - s1 + 1 f32 tiles, row-major: the prefix total, then chunks s1 .. NC - 1. reduce (grid tail x RG, RG
+  -- workgroups a tile, 4 elements a thread; the workspace through the read activation's param) starts from the
+  -- prefix total and adds the chunk sums in chunk order: the main stage's association, so the main stage's bits.
+  local STAGE = knob.stage
+  local KPER = jitkc.let("kper")                 -- k-tiles a launch (a split) runs: a multiple of DEPTH
+  local NCHUNK = 8                               -- chunks of a launch's k-tiles, at most (chunked sums)
+  local CHUNK_MIN = 4                            -- k-tiles a chunk, at least (a fold every 4 k-tiles at most)
+  local function chunk_len()
+    return (jitkc.max((KPER + (NCHUNK - 1)) / NCHUNK, jitkc.const("i32", CHUNK_MIN)) + (DEPTH - 1)) / DEPTH * DEPTH
+  end
+  local SKH = 256                                -- workspace header bytes
+  local NTC = knob.wm * knob.wn * 64             -- threads a workgroup (unit / reduce: MFMA wave64 tiles)
+  local RG = (BM * BN) // (NTC * 4)              -- reduce: workgroups a tail tile
+  local lin, CHUNK, nchunks = jitkc.block_id(0), nil, nil
+  local tail, piece, npieces, s1, stride
+  if STAGE ~= "main" then
+    jitkc.require(not SPLIT and not FMA and YT == "f32", "conv_gemm: stage " .. STAGE .. " is for unsplit f32 MMA tiles")
+    CHUNK = chunk_len()
+    nchunks = (KPER + (CHUNK - 1)) / CHUNK
+  end
+
+  -- Tile origins: a grouped raster over row tiles (std.grid), split ks along y (DESIGN.md "Raster"). Groups of
+  -- `group` row tiles are walked column by column; the planner sizes a group so the tiles one L2 runs at once form a
+  -- near-square block that shares A and B panels. On targets that deal a dispatch's workgroups round-robin over
+  -- several XCDs (each with its own L2), the main stage first gives XCD x a contiguous run of the raster: the
+  -- hardware sends workgroup w to XCD w % xcds as its (w / xcds)-th, which becomes raster tile start(x) + w / xcds,
+  -- the first total % xcds XCDs taking one tile more (a bijection for any grid; xcds 1 leaves the order alone).
+  local tilesR, tilesC = (ROWS + (BM - 1)) / BM, (COLS + (BN - 1)) / BN
+  if STAGE == "unit" then
+    tail, npieces = jitkc.num_groups(0), jitkc.num_groups(1)
+    piece = jitkc.block_id(1)
+    s1 = nchunks / npieces
+    stride = nchunks - s1 + 1
+    lin = tilesR * tilesC - tail + jitkc.block_id(0)
+  elseif STAGE == "reduce" then
+    tail = jitkc.num_groups(0) / RG
+    lin = tilesR * tilesC - tail + jitkc.block_id(0) / RG
+  end
+  if STAGE == "main" and jitkc.import("std.target").facts().xcds > 1 then
+    local total = jitkc.num_groups(0)
+    local per, rem = jitkc.udiv(total, xcds), jitkc.urem(total, xcds)
+    local xcd, loc = jitkc.urem(lin, xcds), jitkc.udiv(lin, xcds)
+    lin = jitkc.select(xcd:ult(rem), xcd * (per + 1) + loc, rem * (per + 1) + (xcd - rem) * per + loc)
+  end
+  local tr, tc = grid.grouped(lin, {tiles_m = tilesR, tiles_n = tilesC, group_m = group})
+  local m0, n0 = tr * BM, tc * BN
+  local ks = SPLIT and jitkc.block_id(1) or nil
+  local kbeg = SPLIT and ks * KPER * BK or jitkc.const("i32", 0)
+  local KRUN = KPER                              -- k-tiles this workgroup runs
+  local cbeg                                     -- unit: the piece's first chunk
+  if STAGE == "unit" then
+    cbeg = piece * nchunks / npieces
+    local cend = (piece + 1) * nchunks / npieces
+    kbeg = cbeg * CHUNK * BK
+    KRUN = jitkc.min(cend * CHUNK, KPER) - cbeg * CHUNK
+  end
+  local img0 = CF and Sd:div(n0) or nil          -- NCHW: the image of the tile's first column
+
+  -- A buffer resource over [base, min(base + 2^31 - 1, end)): `done` bytes of `total` lie before base.
+  local function window(ptr, done, total)
+    return buffer.resource(ptr, jitkc.min(total - done, WIN):cast("i32"))
+  end
+
+  -- One operand's tile loader: rows x BK elements of the operand (rows of the GEMM's A or B), element (i, r) at
+  -- byte (off(i) + r * kstride) * EB of `res`; ok(i) says row i exists. Mode "rc": r contiguous, chunks of `vec`
+  -- along r (std.lds copy plan). Mode "xc": rows contiguous, chunks of vec rows x kv reductions, written to LDS as
+  -- vec stores of kv elements. Rows past the operand, idle chunks and the reduction tail read 0 (masked offsets).
+  -- xf32: each operand element rounded to TF32 at its LDS store: half up on the magnitude (2^12 added to the 13
+  -- dropped mantissa bits, then cleared: the same half-ulp bound as round-to-nearest-even, ties away from zero), a NaN
+  -- to the canonical quiet NaN (the add would carry a low-payload NaN into infinity or the sign). Four VALU operations
+  -- an element; std.mfma's round (nearest even, payload kept) costs about 12 and bounded the main loop.
+  local function xround(v)
+    local types = jitkc.import("std.types")
+    local u = v:bitcast(types.vec("i32", types.lanes(v:type())))
+    local r = jitkc.ir_flags("wrap", function() return (u + 0x1000) & -8192 end)
+    return jitkc.select(jitkc.fcmp("uno", v, v), types.const(r, 0x7FC00000), r):bitcast(v:type())
+  end
+  local function loader(p)
+    local L = {layout = p.layout, ptr = p.lds, entries = {}, mode = p.mode, vec = p.vec}
+    local vec = p.vec
+    L.vt = vec == 1 and IT or ("vec<" .. IT .. "," .. vec .. ">")
+    if p.mode == "xc" and p.layout.kmajor then
+      -- k-major tile (f32 matrix-core tiles): chunks of vec rows (up to 16 bytes) at one reduction index,
+      -- consecutive threads along the rows: whole-line global reads and one vec-wide LDS store a chunk, no
+      -- transpose (the layout is [reduction][rows]: the fragment reads take one element at a time).
+      local rchunks = p.rows // vec
+      local total = rchunks * BK
+      local rounds = (total + NT - 1) // NT
+      for n = 0, rounds - 1 do
+        local c = tid + n * NT
+        local valid = (n + 1) * NT > total and c:lt(total) or nil
+        local i, r = (c % rchunks) * vec, c / rchunks
+        local ok = p.ok(i)
+        if valid then ok = jitkc.and_(ok, valid) end
+        L.entries[#L.entries + 1] = {r = i, c = r, valid = valid, kv = 1,
+                                     offs = {jitkc.select(ok, (p.off(i) + r * p.kstride) * GEB, OOB)}}
+      end
+      L.mode = "km"
+      L.kstep = p.kstride * GEB
+    elseif p.mode == "rc" then
+      local plan = lds.copy_plan{rows = p.rows, cols = BK, vec = vec, threads = NT, tid = tid}
+      for _, e in ipairs(plan.entries) do
+        local ok = p.ok(e.r)
+        if e.valid then ok = jitkc.and_(ok, e.valid) end
+        L.entries[#L.entries + 1] = {r = e.r, c = e.c, valid = e.valid, kv = 1,
+                                     offs = {jitkc.select(ok, (p.off(e.r) + e.c) * GEB, OOB)}}
+      end
+      L.kstep = GEB
+    else
+      -- Two chunk orders (knob xa / xb, per operand; measured per layout and direction, see NOTES.md):
+      --   red: chunks of 8 bytes each way (f16: 4 rows x 4 reductions, f32: 2 x 2; fewer rows where the operand's
+      --        vector is narrower), consecutive threads along the reduction first. Each LDS store writes kv elements
+      --        of one row and a wave's stores cover whole padded rows (no LDS bank conflicts), but a wave's global
+      --        loads touch 8 reduction rows x 64 bytes: half of each 128-byte line.
+      --   row: chunks of vec rows (up to 16 bytes) x kv reductions, consecutive threads along the rows first: a
+      --        wave's global loads read whole lines, but the vec rows of one thread lie a multiple of 128 bytes apart
+      --        in LDS, so every lane of a store writes the same banks.
+      -- auto (fma and WMMA tiles; MFMA tiles keep an auto operand k-major): row where its chunks keep at least 2 reductions
+      -- (4-byte LDS stores) on a 256-thread tile, red elsewhere. Measured on gfx942 (40 same-tile order pairs over
+      -- four NCHW and NHWC backward layers): row won 10 of the 12 such pairs (by up to 19%; one tie); red won all 7
+      -- 256-thread pairs with one-reduction row chunks (by 8-22%) and 19 of 21 512-thread pairs.
+      -- bf16x3 in registers: auto is red. A row chunk's vec rows each take three plane stores, all on the lanes'
+      -- shared banks (gfx1201 LDS model: a 4-row chunk's 8-byte stores 16 cycles, 8-way, against 1 for red's 4-byte
+      -- ones): 192 store cycles a wave a k-tile of a 256-row operand against about 24. Measured on gfx1201 (A/B
+      -- 68867367): with row order the 256 x 64 tile of a backward-data layer with 1024 output channels tuned at
+      -- 1.11 ms (its forward twin, whose 256-row operand is row-major, at 0.76), and the layer ran at 0.94x the pass.
+      local kvrow = 16 // GEB
+      while kvrow > 1 and (p.rows // vec) * (BK // kvrow) < NT do kvrow = kvrow // 2 end
+      local row = p.order == "row" or (p.order == "auto" and kvrow >= 2 and NT <= 256 and not XR)
+      if not row then
+        vec = math.min(vec, 8 // GEB)
+        L.vec = vec
+        L.vt = vec == 1 and IT or ("vec<" .. IT .. "," .. vec .. ">")
+      end
+      local kv = (row and 16 or 8) // GEB
+      local rchunks = p.rows // vec
+      while kv > 1 and rchunks * (BK // kv) < NT do kv = kv // 2 end
+      local rgroups = BK // kv
+      local total = rchunks * rgroups
+      local rounds = (total + NT - 1) // NT
+      for n = 0, rounds - 1 do
+        local c = tid + n * NT
+        local valid = (n + 1) * NT > total and c:lt(total) or nil
+        local i, r = (c / rgroups) * vec, (c % rgroups) * kv
+        if row then i, r = (c % rchunks) * vec, (c / rchunks) * kv end
+        local ok = p.ok(i)
+        if valid then ok = jitkc.and_(ok, valid) end
+        local offs = {}
+        for q = 0, kv - 1 do offs[q + 1] = jitkc.select(ok, (p.off(i) + (r + q) * p.kstride) * GEB, OOB) end
+        L.entries[#L.entries + 1] = {r = i, c = r, valid = valid, kv = kv, offs = offs}
+      end
+      L.kstep = p.kstride * GEB
+    end
+    L.res = p.res
+    L.act = p.act
+    -- Stage 1: this thread's chunks of the tile at reduction k (wave-uniform) -> registers.
+    function L:issue(k)
+      local lim = RED - k
+      -- A split's k-steps past the reduction (every lane masked) keep the scalar offset within the operand, so a
+      -- masked offset plus it stays below 2^32.
+      local soff = jitkc.min(k, RED) * self.kstep
+      local regs = {}
+      for _, e in ipairs(self.entries) do
+        local vals = {}
+        for q = 0, e.kv - 1 do
+          local o = jitkc.select((e.c + q):lt(lim), e.offs[q + 1], OOB)
+          vals[q + 1] = self.res:load(o, self.vt, soff)
+        end
+        regs[#regs + 1] = vals
+      end
+      return regs
+    end
+    -- Stage 2: registers -> LDS buffer buf (the caller owns the barriers); xf32 rounds each element to TF32 here,
+    -- once a tile, not at every fragment read.
+    -- bf16x3 in registers: the three parts of each loaded f32 value (or vector) v, stored at reduction columns
+    -- c, c + BK and c + 2 BK of row r: the activation [hi | hi' | lo], the filter [hi | lo | hi'] (the pre-pass's
+    -- patterns, so every product pair is the pre-pass's: hi hi, hi' lo, lo hi'). One test for the commit: where no
+    -- element is an infinity or a NaN (one compare an element), every store takes split3_finite (hi' = hi); else
+    -- (a branch finite data never enters) hi_sat / lo / finite. The same bits as conv_tf32_split either way.
+    local function commit3(L, buf, regs)
+      local items = {}
+      for n, e in ipairs(L.entries) do
+        local vals = regs[n]
+        local function f32(v) return v:bitcast(types.vec("f32", types.lanes(v:type()))) end
+        if L.mode == "rc" or L.mode == "km" then
+          items[#items + 1] = {e = e, r = e.r, c = e.c, v = f32(vals[1]),
+                               align = math.min(vec * EB, L.layout.kmajor and 16 or LALIGN)}
+        else
+          for j = 0, vec - 1 do
+            local el = {}
+            for q = 1, e.kv do el[q] = vec == 1 and vals[q] or vals[q]:extract(j) end
+            items[#items + 1] = {e = e, r = e.r + j, c = e.c, v = f32(e.kv == 1 and el[1] or jitkc.vec(table.unpack(el))),
+                                 align = math.min(e.kv * EB, LALIGN)}
+          end
+        end
+      end
+      local any
+      for _, it in ipairs(items) do
+        local a = bf16.nonfinite(it.v)
+        any = any and jitkc.or_(any, a) or a
+      end
+      local function emit(finite)
+        for _, it in ipairs(items) do
+          local function st()
+            local h, l, f
+            if finite then
+              h, l = bf16.split3_finite(it.v)
+              f = h
+            else
+              local hb = bf16.hi_sat(it.v)
+              h, l, f = bf16.store_bits(hb), bf16.store_bits(bf16.lo(it.v, hb)), bf16.store_bits(bf16.finite(hb))
+            end
+            local parts = L.act and {h, f, l} or {h, l, f}
+            for q = 1, 3 do L.ptr:store(L.layout:offset(buf, it.r, it.c + (q - 1) * BK), parts[q], it.align) end
+          end
+          if it.e.valid then jitkc.if_(it.e.valid, st) else st() end
+        end
+      end
+      jitkc.if_(any, function() emit(false) end, function() emit(true) end)
+    end
+    function L:commit(buf, regs)
+      if XR then return commit3(self, buf, regs) end
+      for n, e in ipairs(self.entries) do
+        local vals = regs[n]
+        local function put()
+          if self.mode == "rc" or self.mode == "km" then
+            local v = vec == 1 and vals[1]:bitcast(T) or vals[1]:bitcast("vec<" .. T .. "," .. vec .. ">")
+            if XF then v = xround(v) end
+            self.ptr:store(self.layout:offset(buf, e.r, e.c), v, math.min(vec * EB, self.layout.kmajor and 16 or LALIGN))
+          else
+            for j = 0, vec - 1 do
+              local el = {}
+              for q = 1, e.kv do el[q] = vec == 1 and vals[q] or vals[q]:extract(j) end
+              local v = e.kv == 1 and el[1]:bitcast(T) or jitkc.vec(table.unpack(el)):bitcast("vec<" .. T .. "," .. e.kv .. ">")
+              if XF then v = xround(v) end
+              self.ptr:store(self.layout:offset(buf, e.r + j, e.c), v, math.min(e.kv * EB, LALIGN))
+            end
+          end
+        end
+        if e.valid then jitkc.if_(e.valid, put) else put() end
+      end
+    end
+    -- LDS stores of one commit, and whether it is straight-line (no idle-chunk guard: a schedule region needs one
+    -- basic block)
+    function L:stores()
+      local n = 0
+      for _, e in ipairs(self.entries) do n = n + ((self.mode == "rc" or self.mode == "km") and 1 or vec) end
+      return XR and 3 * n or n
+    end
+    function L:straight()
+      if XR then return false end            -- the commit branches on non-finite values
+      for _, e in ipairs(self.entries) do if e.valid then return false end end
+      return true
+    end
+    return L
+  end
+
+  -- The LDS tiles and the compute: std.block.gemm over the target's atom, or the fma tile.
+  local G, LA, LB, As, Bs
+  if FMA then
+    LA = lds.layout{rows = BM, cols = BK, pad = PAD, buffers = ST}
+    LB = lds.layout{rows = BN, cols = BK, pad = PAD, buffers = ST}
+    As, Bs = LA:alloc(T), LB:alloc(T)
+  else
+    local A
+    if XF then
+      A = jitkc.import("std.mfma").atom{ab = "xf32", shape = "16x16x8"}
+    else
+      A = F32MMA and mma.atom{ab = T, shape = "16x16x4"} or mma.atom{ab = T}
+    end
+    -- MFMA tiles keep a transposed operand whose order is auto k-major in LDS ([reduction][rows + pad]), in place
+    -- of the block's row-major layout (std.block.gemm layout_a / layout_b): chunks of up to 16 bytes along the
+    -- contiguous rows (whole-line global reads), one store a chunk, no register transpose. A lane's fragment is
+    -- k_per_lane reductions of one row: f32 (16x16x4) one element (rows + 16: a half-wave's 16 consecutive rows at
+    -- two reduction indices land on 32 distinct banks); 16-bit (32x32x8) four elements a row apart, gathered
+    -- (ds_read_u16, as the BLAS kernels on these layers read their transposed operand; a half-wave reads one
+    -- reduction index: rows, no pad).
+    local function kmajor(rows)
+      local L = {rows = rows, cols = LBK, kmajor = true, stride = EB == 4 and rows + 16 or rows}
+      L.size = LBK * L.stride
+      L.total = L.size * ST
+      function L:offset(buf, r, c) return buf * self.size + c * self.stride + r end
+      function L:frag_base(W, ln, row0) return (row0 + ln.idx) + W:k0(ln) * self.stride end
+      function L:frag_at(base, buf, drow, k) return buf * self.size + base + (drow + k * self.stride) end
+      function L:reads_per_frag(W) return W.k_per_lane end
+      function L:load_frag(W, ptr, base, buf, drow, k)
+        local at = self:frag_at(base, buf, drow, k)
+        if W.k_per_lane == 1 then return W:load(ptr, at) end
+        local e = {}
+        for j = 0, W.k_per_lane - 1 do e[j + 1] = ptr:load(at + j * self.stride, T, EB) end
+        return jitkc.vec(table.unpack(e))
+      end
+      return L
+    end
+    -- gfx950 16-bit: the k-major tile of std.block.gemm (kmajor_layout) instead, read with ds_read_b64_tr_b16 (one
+    -- read per 4 reductions of a fragment in place of 4 ds_read_u16; its pad from the LDS model, conflict-free). The
+    -- loader's "km" stores go through its offset(buf, row, reduction) as before.
+    local km = A.kind == "mfma"
+    local TR = km and EB == 2 and jitkc.import("std.target").facts().has_ds_read_tr16
+    local W = gemm.atom{atom = A, bk = LBK, pad = PAD}
+    local function kmaj(rows)
+      if TR then return gemm.kmajor_layout{rows = rows, bk = LBK, elem = T, atom = W, buffers = ST, read = "tr16"} end
+      return kmajor(rows)
+    end
+    local kla = km and CF and not FWD and knob.xa == "auto" and kmaj(BM) or nil
+    local klb = km and (CF or not FWD) and knob.xb == "auto" and kmaj(BN) or nil
+    -- xf32 with both operands row-major (NHWC forward): the 8-byte row alignment (pad 2) makes the tile stores
+    -- ds_write2_b64 and pairs the fragment reads differently, whose offsets reach only 2040 bytes, so LLVM keeps
+    -- more base VGPRs: the 128 x 128 x 16 one-stage tile went from 168 to 170 VGPRs, 2 waves a SIMD in place of
+    -- the 3 its LDS allows. Ask for the waves the tile's LDS allows (the descriptor's LDS bound) where that is 2 or
+    -- 3 a SIMD (168 or 256 VGPRs: room for any catalog tile's accumulators and operands); at 4 the eight-wave
+    -- 256 x 128 tiles spilled (128 VGPRs). Not with a k-major operand: those tiles stay within their waves, and the
+    -- request made two of them spill.
+    if XF and not kla and not klb then
+      local ldsb = ST * EB * (math.max(BM * (BK + PAD), BK * (BM + 16)) + math.max(BN * (BK + PAD), BK * (BN + 16)))
+      local wpe = (target.lds_bytes // ldsb) * knob.wm * knob.wn // 4
+      if wpe == 2 or wpe == 3 then jitkc.fn_attr("amdgpu-waves-per-eu", tostring(wpe)) end
+    end
+    G = gemm.new{atom = A, bm = BM, bn = BN, bk = LBK, waves_m = knob.wm, waves_n = knob.wn, stages = ST, pad = PAD,
+                 tid = tid, a = xin, lda = RED, b = w, ldb = RED, m0 = m0, n0 = n0, layout_a = kla, layout_b = klb,
+                 overlap = km}
+    LA, LB, As, Bs = G.LA, G.LB, G.As, G.Bs
+  end
+
+  -- Operand A (tile rows) and B (tile columns).
+  local wbytes = wide(K) * wide(C) * GEB
+  local wres = buffer.resource(w, wbytes:cast("i32"))
+  local actBytes = wide(NP) * wide(RED) * GEB
+  local la, lb
+  if not CF then
+    local done = wide(m0) * wide(RED) * GEB
+    la = loader{mode = "rc", rows = BM, vec = knob.va, layout = LA, lds = As, act = true,
+                res = window(xin:at(wide(m0) * wide(RED)), done, actBytes),
+                off = function(i) return i * RED end, ok = function(i) return (m0 + i):lt(ROWS) end}
+    if FWD then
+      lb = loader{mode = "rc", rows = BN, vec = knob.vb, layout = LB, lds = Bs, res = wres,
+                  off = function(j) return (n0 + j) * C end, ok = function(j) return (n0 + j):lt(COLS) end}
+    else
+      lb = loader{mode = "xc", order = knob.xb, rows = BN, vec = knob.vb, layout = LB, lds = Bs, res = wres,
+                  kstride = C,
+                  off = function(j) return n0 + j end, ok = function(j) return (n0 + j):lt(COLS) end}
+    end
+  else
+    if FWD then
+      la = loader{mode = "rc", rows = BM, vec = knob.va, layout = LA, lds = As, res = wres,
+                  off = function(i) return (m0 + i) * C end, ok = function(i) return (m0 + i):lt(ROWS) end}
+    else
+      la = loader{mode = "xc", order = knob.xa, rows = BM, vec = knob.va, layout = LA, lds = As, res = wres,
+                  kstride = C,
+                  off = function(i) return m0 + i end, ok = function(i) return (m0 + i):lt(ROWS) end}
+    end
+    local imgElems = RED * S                     -- one image of the activation read (< 2^31: applicability)
+    local done = wide(img0) * wide(imgElems) * GEB
+    lb = loader{mode = "xc", order = knob.xb, rows = BN, vec = knob.vb, layout = LB, lds = Bs, kstride = S, act = true,
+                res = window(xin:at(wide(img0) * wide(imgElems)), done, actBytes),
+                off = function(j)
+                  local n, s = Sd:divrem(n0 + j)
+                  return (n - img0) * imgElems + s
+                end,
+                ok = function(j) return (n0 + j):lt(COLS) end}
+  end
+
+  -- The fma tile: 16 x 16 threads, each (BM / 16) x (BN / 16) outputs at rows ty + 16 i, columns tx + 16 j.
+  local TM, TN, ty, tx, acc
+  local KV = 4
+  if FMA then
+    TM, TN, ty, tx = BM // 16, BN // 16, tid / 16, tid % 16
+    acc = {}
+    for i = 0, TM - 1 do
+      acc[i] = {}
+      for j = 0, TN - 1 do acc[i][j] = jitkc.var("f32", jitkc.const("f32", 0.0)) end
+    end
+  end
+  local function fma_compute(buf)
+    local vt = "vec<" .. T .. "," .. KV .. ">"
+    for kk = 0, BK - 1, KV do
+      local a, b = {}, {}
+      for i = 0, TM - 1 do
+        local v = As:load(LA:offset(buf, ty + 16 * i, kk), vt, KV * EB)
+        a[i] = {}
+        for e = 0, KV - 1 do a[i][e] = v:extract(e):cast("f32") end
+      end
+      for j = 0, TN - 1 do
+        local v = Bs:load(LB:offset(buf, tx + 16 * j, kk), vt, KV * EB)
+        b[j] = {}
+        for e = 0, KV - 1 do b[j][e] = v:extract(e):cast("f32") end
+      end
+      for i = 0, TM - 1 do
+        for j = 0, TN - 1 do
+          local s = acc[i][j]:get()
+          for e = 0, KV - 1 do s = jitkc.fma(a[i][e], b[j][e], s) end
+          acc[i][j]:set(s)
+        end
+      end
+      -- A scheduling fence a step: without it the scheduler hoists every step's LDS reads to the top (gfx942:
+      -- 238-271 VGPRs for a 64 x 64 f32 tile, against about 100 on gfx1151).
+      jitkc.intrinsic("llvm.amdgcn.sched.barrier", "void", 0)
+    end
+  end
+
+  -- Main loop (std.pipeline.kloop): KPER tiles of BK from kbeg.
+  -- Fused (MFMA tiles with two LDS buffers and straight-line commits): compute(t) is deferred to the commit of tile
+  -- t + 1 that follows it, and both run as one schedule region (std.block.gemm compute_fused: tile t's MFMAs with
+  -- the next k-step's fragment reads and tile t + 1's LDS writes into the other buffer between them, and
+  -- one barrier before its last k-step; the last step's MFMAs cover the reads of tile t + 1's first fragments, which
+  -- stay in registers for the next region). Per tile the matrix pipe waits only for that barrier's skew, not for
+  -- read latency, a barrier, the writes and a second barrier. The last tile computes alone.
+  local FUSED = G ~= nil and G.overlap and ST == 2 and la:straight() and lb:straight()
+  local pending = nil
+  -- KPER is rounded up to a multiple of DEPTH: a last tile past the reduction (all zeros) is loaded and written to
+  -- LDS but not computed (3 tiles of bk 32 at reduction 80 would otherwise run a third more MFMAs).
+  local function holds(t) return (kbeg + t * BK):lt(RED) end
+  -- Chunked sums (fused f32 tiles; DESIGN.md "Stream-K tail"; 16-bit tiles keep one accumulator set: a second
+  -- costs them VGPR occupancy, and they need no tail fix): the launch's KPER k-tiles in chunks of CHUNK (at most
+  -- NCHUNK chunks, CHUNK a multiple of DEPTH, from KPER alone), each summed from zero and added into the tile's
+  -- total in chunk order (std.block.gemm chunked / fold / total): the bits do not depend on how a tile's chunks
+  -- are shared between workgroups.
+  -- Stream-K capable: the chunked tiles. The engine reads the note (artifact metadata "notes") and runs the
+  -- unit / reduce stages only for them; on another tile those stages compile to an empty kernel.
+  local SK = FUSED and YT == "f32" and knob.chunk == 1   -- the chunked twin (knob chunk; autotune picks)
+  local CHUNKED = SK and (STAGE == "main" or STAGE == "unit")
+  jitkc.note("conv_gemm.stream_k", SK and {nchunk_max = NCHUNK, chunk_min = CHUNK_MIN} or false)
+  -- unit: the workspace (header, then per tail tile `stride` partial tiles) and one f32 tile store into it
+  local TE = BM * BN
+  local pres
+  local function pstore(slot, F)
+    local base = SKH // 4 + ((lin - (tilesR * tilesC - tail)) * stride + slot) * TE
+    frag.each(F, function(_, _, _, r, c, v) pres:store((base + (G.wrow + r) * BN + (G.wcol + c)) * 4, v) end)
+  end
+  if CHUNKED then
+    G:chunked()
+    CHUNK = CHUNK or chunk_len()
+    if STAGE == "unit" then
+      pres = buffer.resource(xout:bitcast("ptr<f32,global>"), SKH + tail * stride * (TE * 4))
+    end
+  end
+  local function chunk_end(t)   -- after tile t's MFMAs: a chunk boundary short of the launch's end
+    local n = t + 1
+    jitkc.if_(jitkc.and_((n % CHUNK):eq(0), n:lt(KRUN)), function()
+      if STAGE == "main" then
+        G:fold()
+      else
+        -- piece 0 folds as main; a later piece stores this chunk's sum apart and starts the next from zero
+        jitkc.if_(piece:eq(0), function() G:fold() end, function()
+          pstore(cbeg + n / CHUNK - 1 - s1 + 1, G.C)
+          for i = 0, G.tm - 1 do
+            for j = 0, G.tn - 1 do frag.set(G.C, i, j, G.atom:zero_acc()) end
+          end
+        end)
+      end
+    end)
+  end
+  local pending_t = nil
+  if STAGE == "main" or (STAGE == "unit" and SK) then
+    pipeline.kloop{
+      tiles = KRUN, depth = DEPTH,
+      primed = FUSED and function() G:prime_fragments(0) end or nil,
+      last = (not FUSED and DEPTH > 1) and holds or nil,
+      load = function(t) local k = kbeg + t * BK; return {la:issue(k), lb:issue(k)} end,
+      compute = function(t)
+        local buf = ST == 1 and 0 or t % ST
+        if FUSED then pending, pending_t = buf, t; return end
+        if FMA then fma_compute(buf) else G:compute(buf) end
+      end,
+      commit = function(t, regs)
+        local buf = ST == 1 and 0 or t % ST
+        if pending ~= nil then
+          G:compute_fused(pending, buf, {writes = la:stores() + lb:stores(),
+                                         emit = function() la:commit(buf, regs[1]); lb:commit(buf, regs[2]) end})
+          if CHUNKED then chunk_end(pending_t) end
+          pending, pending_t = nil, nil
+          return
+        end
+        if ST == 1 then jitkc.barrier("lds") end
+        la:commit(buf, regs[1])
+        lb:commit(buf, regs[2])
+        jitkc.barrier("lds")
+      end,
+    }
+    if pending ~= nil then
+      local b = pending
+      jitkc.if_(holds(KRUN - 1), function() G:compute(b) end)
+      pending = nil
+    end
+  end
+
+  -- Output: the written activation (rounded once, through hook y forward), or this split's f32 partials laid out
+  -- like it (packed, split ks at ks * N * S * OUTC). Rows / columns past the output are dropped (masked stores).
+  local OEB = (SPLIT or YT == "f32") and 4 or 2
+  local optr = SPLIT and xout:bitcast("ptr<f32,global>") or xout
+  local total = wide(NP) * wide(OUTC)
+  local start = SPLIT and wide(ks) * total or jitkc.const("i64", 0)
+  if CF then
+    start = start + wide(img0) * wide(OUTC) * wide(S)
+  else
+    start = start + wide(m0) * wide(OUTC)
+  end
+  local ores = window(optr:at(start), start * OEB, wide(jitkc.let("slabs")) * total * OEB)
+  local fuse = FWD and not SPLIT and hook.requested("y")
+  local HWd, Wd
+  if fuse then HWd, Wd = index.divisor(H * W), index.divisor(W) end
+  local function put(rl, cl, v)
+    local row, col = m0 + rl, n0 + cl
+    local ok = jitkc.and_(row:lt(ROWS), col:lt(COLS))
+    local off, n, s, ch
+    if CF then
+      local cn, cs = Sd:divrem(col)
+      n, s, ch = cn, cs, row
+      off = (cn - img0) * (OUTC * S) + row * S + cs
+    else
+      off = rl * OUTC + col
+      ch = col
+      if fuse then n, s = Sd:divrem(row) end
+    end
+    if fuse then
+      local z, zr = HWd:divrem(s)
+      local p, q = Wd:divrem(zr)
+      v = hook.epilogue("y", v, {n = wide(n), k = wide(ch), z = wide(z), p = wide(p), q = wide(q)}, ok)
+    end
+    local o = jitkc.select(ok, off * OEB, OOB)
+    if SPLIT then ores:store(o, v) else ores:store_elem(o, v:cast(YT)) end
+  end
+  if STAGE ~= "main" and not SK then
+    -- not a Stream-K tile: nothing (never launched)
+  elseif STAGE == "unit" then
+    -- piece 0: its running total at slot 0, and the header (s1) from tail tile 0; a later piece: its last chunk
+    jitkc.if_(piece:eq(0), function()
+      pstore(jitkc.const("i32", 0), G:total())
+      jitkc.if_(jitkc.and_(jitkc.block_id(0):eq(0), tid:eq(0)), function() pres:store(jitkc.const("i32", 0), s1) end)
+    end, function()
+      pstore(cbeg + (KRUN + (CHUNK - 1)) / CHUNK - 1 - s1 + 1, G.C)
+    end)
+  elseif STAGE == "reduce" then
+    -- 4 elements a thread (RG workgroups a tile); every partial loaded before the adds, added in chunk order
+    local hres = buffer.resource(xin:bitcast("ptr<f32,global>"), jitkc.const("i32", SKH))
+    local hs1 = hres:load(jitkc.const("i32", 0), "i32")
+    local hstride = nchunks - hs1 + 1
+    local TB = TE * 4
+    local tlocal = jitkc.block_id(0) / RG
+    local e0 = ((jitkc.block_id(0) % RG) * NTC + tid) * 4
+    local pbase = xin:bitcast("ptr<f32,global>"):at(jitkc.const("i64", SKH // 4) + wide(tlocal) * wide(hstride) * TE)
+    local pr = buffer.resource(pbase, hstride * TB)
+    local parts = {}
+    for k = 0, NCHUNK - 1 do
+      parts[k] = pr:load(buffer.masked((k * TE + e0) * 4, hstride:gt(k)), "vec<f32,4>")
+    end
+    local sum = parts[0]
+    for k = 1, NCHUNK - 1 do sum = jitkc.select(hstride:gt(k), sum + parts[k], sum) end
+    for q = 0, 3 do put((e0 + q) / BN, (e0 + q) % BN, sum:extract(q)) end
+  elseif FMA then
+    for i = 0, TM - 1 do
+      for j = 0, TN - 1 do put(ty + 16 * i, tx + 16 * j, acc[i][j]:get()) end
+    end
+  else
+    frag.each(G:total(), function(_, _, _, r, c, v) put(G.wrow + r, G.wcol + c, v) end)
+  end

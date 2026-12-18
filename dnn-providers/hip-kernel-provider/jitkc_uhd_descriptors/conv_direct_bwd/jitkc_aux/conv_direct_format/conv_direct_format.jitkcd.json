@@ -1,0 +1,231 @@
+{
+ "schema": "jitkc.descriptor/v0",
+ "name": "conv_direct_format",
+ "std": "1",
+ "kernel": "conv_direct_format.jitkc",
+ "module_paths": [
+  "../../../common/kernels/modules"
+ ],
+ "doc": "The CONV_DIRECT weight pre-pass (port of the hip kernel provider's ConvDirectFormat: k2FormatWeights, k2FormatWeightsSplit): lays the graph's filter out in the order a conv_direct config reads, wf[((tap * cpad / ka + c / ka) * kpad + n) * ka + c % ka], zero past the real channels, read through the filter's element strides (k, c, t, r, s of the forward filter K C T R S). Backward data rotates the taps and swaps the channel roles (n runs over the forward input channels, the reduction c over the forward output channels); true convolution (flip) reflects the taps, which cancels the rotation. form split3 writes the three-bf16 form of an f32 filter, [hi | lo | hi'] along a 3x reduction. Runs on every execution, grid-strided. form rows: wf[(((((g ca + kc) S + s) KD R + r) FN + j) 64 + l) KPL + e] (k2rFormatWeights' layout: one wave's step of FN column tiles x KD R filter rows is one contiguous run), one element a thread, or (tfn, tkpl set) the original's LDS-tiled transpose, up to 4 tiles of 16 fn x ka elements a block step, the grid a block per 4 tiles (at least 256 blocks while there are tiles).",
+ "params": [
+  {
+   "name": "w",
+   "type": "ptr<${src},global>",
+   "noalias": true,
+   "readonly": true,
+   "align": 2,
+   "doc": "the graph's filter, forward roles K C T R S at any element strides"
+  },
+  {
+   "name": "wf",
+   "type": "ptr<${dst},global>",
+   "noalias": true,
+   "writeonly": true,
+   "align": 16,
+   "doc": "formatted weights (workspace): kd r s * cpad * kpad elements"
+  },
+  {
+   "name": "ws_k",
+   "type": "i64",
+   "doc": "filter element strides (i64: a view may pass 2^31)"
+  },
+  {
+   "name": "ws_c",
+   "type": "i64"
+  },
+  {
+   "name": "ws_t",
+   "type": "i64"
+  },
+  {
+   "name": "ws_r",
+   "type": "i64"
+  },
+  {
+   "name": "ws_s",
+   "type": "i64"
+  },
+  {
+   "name": "k0",
+   "type": "i32",
+   "facts": [
+    "k0 >= 1"
+   ],
+   "doc": "the forward convolution's output channels"
+  },
+  {
+   "name": "c0",
+   "type": "i32",
+   "facts": [
+    "c0 >= 1"
+   ],
+   "doc": "the forward convolution's input channels"
+  },
+  {
+   "name": "kd",
+   "type": "i32",
+   "facts": [
+    "kd >= 1"
+   ],
+   "doc": "filter extent"
+  },
+  {
+   "name": "r",
+   "type": "i32",
+   "facts": [
+    "r >= 1"
+   ]
+  },
+  {
+   "name": "s",
+   "type": "i32",
+   "facts": [
+    "s >= 1"
+   ]
+  },
+  {
+   "name": "kpad",
+   "type": "i32",
+   "facts": [
+    "kpad >= 1"
+   ],
+   "doc": "formatted columns (output channels of the forward form, whole blocks)"
+  },
+  {
+   "name": "cpad",
+   "type": "i32",
+   "facts": [
+    "cpad >= 1"
+   ],
+   "doc": "formatted reduction channels (whole chunks; 3x for split3)"
+  },
+  {
+   "name": "ka",
+   "type": "i32",
+   "facts": [
+    "ka >= 1",
+    "cpad % ka == 0"
+   ],
+   "doc": "reduction granule of the format"
+  },
+  {
+   "name": "backward",
+   "type": "i32",
+   "doc": "1: backward data (rotated taps, channel roles swapped)"
+  },
+  {
+   "name": "flip",
+   "type": "i32",
+   "doc": "1: true convolution (reflected taps)"
+  },
+  {
+   "name": "fn",
+   "type": "i32",
+   "facts": [
+    "fn >= 1"
+   ],
+   "doc": "form rows: 16-column fragments per wave (the config's fn); 1 for the other forms"
+  },
+  {
+   "name": "alt",
+   "type": "i32",
+   "facts": [
+    "alt >= 0"
+   ],
+   "doc": "form split3 on gfx12: when > 0 (the main kernel's chunk, a power of two), the weights of every even alt-channel chunk of the 3x reduction are negated, for the main kernel's alternating accumulation sign (DESIGN.md); 0, and ignored on other targets, otherwise"
+  }
+ ],
+ "knobs": [
+  {
+   "name": "src",
+   "type": "enum",
+   "values": [
+    "f32",
+    "f16",
+    "bf16"
+   ],
+   "default": "f16",
+   "role": "semantic",
+   "doc": "the filter's element type"
+  },
+  {
+   "name": "dst",
+   "type": "enum",
+   "values": [
+    "f32",
+    "f16",
+    "bf16"
+   ],
+   "default": "f16",
+   "role": "semantic",
+   "doc": "formatted element type: src, or bf16 for split3"
+  },
+  {
+   "name": "form",
+   "type": "enum",
+   "values": [
+    "mma",
+    "split3",
+    "rows"
+   ],
+   "default": "mma",
+   "role": "semantic",
+   "doc": "mma: the halo-tile fragment order (also FMA with ka 1, bl 1 with ka bc); split3: the three-bf16 form; rows: the rows kernel's lane-major runs (ka = 4 KPL)"
+  },
+  {
+   "name": "rsplit3",
+   "type": "bool",
+   "default": false,
+   "role": "semantic",
+   "doc": "form rows: the three-bf16 values ([hi | lo | hi'] along a 3x reduction; src f32, dst bf16)"
+  },
+  {
+   "name": "tfn",
+   "values": [
+    0,
+    1,
+    2,
+    3,
+    4
+   ],
+   "default": 0,
+   "role": "semantic",
+   "doc": "form rows: the config's fn (16 fn output columns a tile) for the LDS-tiled form (k2rFormatWeights); 0: one element a thread"
+  },
+  {
+   "name": "tkpl",
+   "values": [
+    0,
+    1,
+    2,
+    4,
+    8
+   ],
+   "default": 0,
+   "role": "semantic",
+   "doc": "form rows, tiled: the atom's reduction elements a lane (ka / 4); 0 with tfn 0"
+  }
+ ],
+ "let": {
+  "runs": "kd * r * s * (cpad / ka) * kpad",
+  "units": "form == \"split3\" || form == \"rows\" ? runs * ka : runs",
+  "tiles": "tfn > 0 ? kd * r * s * (cpad / ka) * (kpad / (16 * tfn)) : 0"
+ },
+ "constraints": [
+  "form == \"split3\" || (form == \"rows\" && rsplit3) ? (src == \"f32\" && dst == \"bf16\") : dst == src",
+  "form == \"rows\" || !rsplit3",
+  "tfn == 0 ? tkpl == 0 : (tkpl > 0 && form == \"rows\" && !rsplit3 && (src == \"f32\" || tkpl >= 2))"
+ ],
+ "applicability": [
+  "kd * r * s * cpad * kpad < 2147483648",
+  "tfn == 0 || (ka == 4 * tkpl && kpad % (16 * tfn) == 0 && cpad % ka == 0)"
+ ],
+ "launch": {
+  "workgroup": [
+   "256"
+  ],
+  "grid": [
+   "tfn > 0 ? max(1, min(max(ceil_div(tiles, 4), min(tiles, 256)), 1048576)) : max(1, min(ceil_div(units, 256), 1048576))"
+  ]
+ }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "88e9da6b-3c1d-52a2-b373-8957f4c5fa72",
+  "match_symbol": "jitkc.conv_wrw_tf32.kernel_match",
+  "name": "jitkc:conv_wrw_tf32 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

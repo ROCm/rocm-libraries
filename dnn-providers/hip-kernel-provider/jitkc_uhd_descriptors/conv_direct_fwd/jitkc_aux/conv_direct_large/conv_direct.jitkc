@@ -1,0 +1,36 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Stride-1 direct convolution in its forward form (port of the hip kernel provider's CONV_DIRECT kernels,
+# ConvDirect.cpp / ConvDirectCore.h, conv branch 59049d015af). x is the forward form's input (x, or dy for
+# backward data) channels-last N D H W c, y its output (y, or dx) channels-last N D H W k, w the filter as
+# conv_direct_format laid it out for this config (backward data: rotated, channel roles swapped).
+# Shared by the conv_direct_{fwd,bwd}{,_tf32} descriptors and conv_direct_large (the K2_LARGE build: 64-bit
+# window bases, 32-bit offsets), so it carries no `kernel:` header. The knob `kind` picks the kernel:
+#   mma  the halo-tile matrix-core kernel (modules/k2/halo.lua)
+#   fma  the FMA micro-tile kernel (modules/k2/fma.lua)
+#   rows the filter-row reuse kernel (modules/k2/rows.lua: LDS DMA halo, persistent tile walk; cf 1 / 2, packed
+#        channels-first activations in place: modules/k2/rows_cf.lua)
+#   zring the 3-D depth-ring tile (modules/k2/zring.lua: one block per unit, the depth taps' output planes in
+#        its accumulators)
+# Shapes are runtime (i32 params, the planner's tile); the filter extent, the tile and the variant flags are
+# compile-time. Accumulation f32, one rounding at the store (split: f32 partials, conv_split_reduce rounds).
+language: jkl
+code:
+  local P = {x = x, w = w, y = y, ws = ws, n = n, c = c, k = k, di = di, hi = hi, wi = wi,
+             dout = dout, ho = ho, wo = wo, pad_d = pad_d, pad_h = pad_h, pad_w = pad_w,
+             kpad = kpad, ca = ca, th = th, tw = tw, ds = ds, tiles_w = tiles_w, tiles_h = tiles_h,
+             tiles_d = tiles_d, splits = splits, cps = cps, xcds = xcds, xcd_run = xcd_run}
+  if knob.kind == "mma" then
+    jitkc.import("k2.halo").build(P, knob)
+  elseif knob.kind == "fma" then
+    jitkc.import("k2.fma").build(P, knob)
+  elseif knob.kind == "zring" then
+    jitkc.import("k2.zring").build(P, knob)
+  elseif knob.kind == "rows" and knob.cf ~= 0 then
+    jitkc.import("k2.rows_cf").build(P, knob)
+  elseif knob.kind == "rows" then
+    jitkc.import("k2.rows").build(P, knob)
+  else
+    jitkc.require(false, "conv_direct: kind " .. knob.kind .. " is not ported yet")
+  end

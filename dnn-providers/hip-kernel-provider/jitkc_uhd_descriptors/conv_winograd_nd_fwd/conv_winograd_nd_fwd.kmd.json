@@ -1,0 +1,22 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": 64,
+      "name": "gemm_bm",
+      "type": "int"
+    },
+    {
+      "default_value": 4096,
+      "name": "chunk",
+      "type": "int"
+    }
+  ],
+  "id": "342d8001-b506-5452-a5e7-351a740c31a2",
+  "name": "jitkc:conv_winograd_nd_fwd knobs",
+  "version": "1.0"
+}

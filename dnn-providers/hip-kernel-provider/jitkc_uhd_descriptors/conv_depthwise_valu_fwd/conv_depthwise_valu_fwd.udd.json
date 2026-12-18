@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "jitkc.conv_depthwise_valu_fwd.dispatch",
+  "id": "57c24ab4-ee22-5559-ab91-ffc59d1422a9",
+  "name": "jitkc:conv_depthwise_valu_fwd dispatch",
+  "version": "1.0"
+}

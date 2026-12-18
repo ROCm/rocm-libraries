@@ -1,0 +1,7 @@
+{
+  "id": "35455dde-d054-5bff-8272-4ed3062ae00f",
+  "match_symbol": "jitkc.conv_winograd_fwd_f43.kernel_match",
+  "name": "jitkc:conv_winograd_fwd_f43 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

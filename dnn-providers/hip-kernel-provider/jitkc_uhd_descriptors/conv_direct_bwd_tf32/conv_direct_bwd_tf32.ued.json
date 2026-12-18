@@ -1,0 +1,51 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_direct_bwd_tf32.graph_match"
+  },
+  "id": "658effac-b0d8-50af-b08a-df135e6fa37f",
+  "knobs": [
+    "kind",
+    "atom",
+    "bm",
+    "bn",
+    "bc",
+    "wm",
+    "wn",
+    "vec",
+    "ring",
+    "bl",
+    "split",
+    "xpf",
+    "run",
+    "cf",
+    "tm",
+    "tn",
+    "nt",
+    "threads",
+    "pipe",
+    "pw",
+    "fn",
+    "wp",
+    "wq",
+    "wk",
+    "pp",
+    "epi",
+    "un",
+    "line",
+    "bpu",
+    "ship"
+  ],
+  "metadata": "a60a7dac-441a-50b5-870e-7d138f687ce5",
+  "name": "jitkc:conv_direct_bwd_tf32",
+  "numerical_notes": [
+    "tensor_core"
+  ],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "657e01ac-b0ca-50e2-b079-e1135e6133b2"
+  },
+  "version": "1.0"
+}

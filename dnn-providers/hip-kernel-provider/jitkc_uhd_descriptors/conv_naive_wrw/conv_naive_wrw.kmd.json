@@ -1,0 +1,12 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    }
+  ],
+  "id": "3065934d-d071-5bde-af74-67529affd22e",
+  "name": "jitkc:conv_naive_wrw knobs",
+  "version": "1.0"
+}

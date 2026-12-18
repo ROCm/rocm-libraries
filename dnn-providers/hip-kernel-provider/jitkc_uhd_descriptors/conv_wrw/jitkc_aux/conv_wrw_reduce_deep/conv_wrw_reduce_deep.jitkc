@@ -1,0 +1,93 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# The deep reduce of conv_wrw (port of the hip kernel provider's k3ReduceDeep): dw from the f32 partials
+# [split][G][taps][K/G][C/G] when many splits feed few quads.
+#   block   `quads` quads by 4 split groups (thread = group x quads + lane); quad i over [g][tap][k][c / 4], the
+#           partials' order, c fastest
+#   sum     group j adds splits j, j + 4, ... to +0 in order, 16 slabs' loads in flight before their adds; groups
+#           1-3 hand their sums to group 0 through LDS, which forms ((g0 + g1) + g2) + g3: conv_split_reduce's
+#           association at groups 4, so every wrw reduce writes the same bits
+#   store   group 0 writes the quad's channels to dw through its strides, rounded once (the partials already hold
+#           the reflected taps of true convolution: conv_wrw's main kernel writes them so)
+# Partial loads are 16-byte vectors when C/G and the slab are multiples of 4 and partial is 16-byte aligned, else
+# 4 elements (zeros past the channels, never stored). Plain loads (the original's are non-temporal below 64 splits;
+# jitkc has no non-temporal hint).
+kernel: conv_wrw_reduce_deep
+language: jkl
+code:
+  local OT = knob.dtype
+  local QN = knob.quads
+  local DEPTH = 16
+  local I64 = "i64"
+  local F4 = "vec<f32,4>"
+  local function i32(v) return jitkc.const("i32", v) end
+  local tid = jitkc.thread_id(0)
+  local lane, grp = tid % QN, tid / QN
+  local taps = T * R * S
+  local cq = (cg + 3) / 4
+  local cq64, cg64 = cq:cast(I64), cg:cast(I64)
+  local total = (G * taps * kg):cast(I64) * cq64
+  local i = jitkc.block_id(0):cast(I64) * QN + lane:cast(I64)
+  local live = i:lt(total)
+  local ic = jitkc.select(live, i, jitkc.const(I64, 0))
+  local c = (ic % cq64):trunc("i32") * 4
+  local r1 = ic / cq64
+  local src = r1 * cg64 + c:cast(I64)
+  local vec = jitkc.and_(jitkc.and_((cg % 4):eq(0), (slab % 4):eq(0)), (partial:bitcast(I64) & 15):eq(0))
+  local zero4 = jitkc.splat(jitkc.const("f32", 0.0), 4)
+  local part = jitkc.lds("f32", 3 * QN * 4, {name = "part"})
+
+  local function load(sp)
+    local o = src + sp:cast(I64) * slab
+    return jitkc.if_(vec, function() return partial:load(o, F4, 16) end, function()
+      local e = {}
+      for j = 0, 3 do
+        local ok = (c + j):lt(cg)
+        local v = partial[o + jitkc.select(ok, jitkc.const(I64, j), jitkc.const(I64, 0))]
+        e[j + 1] = jitkc.select(ok, v, jitkc.const("f32", 0.0))
+      end
+      return jitkc.vec(table.unpack(e))
+    end)
+  end
+
+  -- The group's splits grp, grp + 4, ...: whole runs of DEPTH (16 loads, then their adds), then one at a time.
+  local sum = jitkc.if_(live, function()
+    local span = 4 * DEPTH
+    local runs = jitkc.max((splits - grp - 4 * (DEPTH - 1) + span - 1) / span, i32(0))
+    local s = jitkc.for_(i32(0), runs, 1, {zero4}, function(b, a)
+      local sp0 = grp + b * span
+      local v = {}
+      for j = 0, DEPTH - 1 do v[j] = load(sp0 + 4 * j) end
+      for j = 0, DEPTH - 1 do a = a + v[j] end
+      return a
+    end)
+    return jitkc.for_(grp + runs * span, splits, 4, {s}, function(sp, a) return a + load(sp) end)
+  end, function() return zero4 end)
+
+  jitkc.if_(grp:gt(0), function()
+    local at = ((grp - 1) * QN + lane) * 4
+    for m = 0, 3 do part[at + m] = sum:extract(m) end
+  end)
+  jitkc.barrier("lds")
+  jitkc.if_(jitkc.and_(grp:eq(0), live), function()
+    local s = sum
+    for gi = 0, 2 do
+      local at = (gi * QN + lane) * 4
+      s = s + jitkc.vec(part[at], part[at + 1], part[at + 2], part[at + 3])
+    end
+    local k = (r1 % kg:cast(I64)):trunc("i32")
+    local r2 = r1 / kg:cast(I64)
+    local tap = (r2 % taps:cast(I64)):trunc("i32")
+    local g = (r2 / taps:cast(I64)):trunc("i32")
+    local wt = tap
+    local ws, wr = wt % S, (wt / S) % R
+    local wd = wt / (S * R)
+    local o = (g * kg + k):cast(I64) * w_sk + wd:cast(I64) * w_sd + wr:cast(I64) * w_sh + ws:cast(I64) * w_sw
+    for j = 0, 3 do
+      jitkc.if_((c + j):lt(cg), function()
+        local v = s:extract(j)
+        grad_w[o + (c + j):cast(I64) * w_sc] = OT == "f32" and v or v:cast(OT)
+      end)
+    end
+  end)

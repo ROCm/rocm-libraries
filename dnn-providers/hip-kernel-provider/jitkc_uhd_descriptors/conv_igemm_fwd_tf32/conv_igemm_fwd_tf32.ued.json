@@ -1,0 +1,39 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_igemm_fwd_tf32.graph_match"
+  },
+  "id": "b65d0e7b-d07c-5b5d-a3d8-8242c5d2e40d",
+  "knobs": [
+    "atom",
+    "bm",
+    "bn",
+    "bk",
+    "wm",
+    "wn",
+    "vec",
+    "xcd",
+    "halo",
+    "swz",
+    "dma",
+    "pack",
+    "split",
+    "flex",
+    "patch",
+    "fuse",
+    "cf",
+    "cfx"
+  ],
+  "metadata": "75abb07c-3d0d-5247-8d1e-c44294ac44d7",
+  "name": "jitkc:conv_igemm_fwd_tf32",
+  "numerical_notes": [
+    "tensor_core"
+  ],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "b64c087b-d06d-5df8-a3c7-7c42c5c466a8"
+  },
+  "version": "1.0"
+}

@@ -1,0 +1,72 @@
+{
+  "fields": [
+    {
+      "default_value": "f32",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "nchw",
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "default_value": "bwd",
+      "name": "direction",
+      "type": "string"
+    },
+    {
+      "default_value": 1,
+      "name": "fd",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "fr",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "fs",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "sw",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "dw",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "pw",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "kb",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "cb",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "p",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "nw",
+      "type": "int"
+    }
+  ],
+  "id": "449e8649-90d1-5870-9a19-af746b306140",
+  "name": "jitkc:conv_group_valu_bwd knobs",
+  "version": "1.0"
+}

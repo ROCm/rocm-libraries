@@ -1,0 +1,6 @@
+{
+  "dispatch_symbol": "jitkc.conv_igemm_fwd.dispatch",
+  "id": "fa300c26-fb4b-5a82-ad91-e3572d167492",
+  "name": "jitkc:conv_igemm_fwd dispatch",
+  "version": "1.0"
+}

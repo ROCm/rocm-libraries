@@ -1,0 +1,18 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_naive_wrw.graph_match"
+  },
+  "id": "62ab754d-ec6f-5f60-8ff1-29521ce1f610",
+  "knobs": [],
+  "metadata": "3065934d-d071-5bde-af74-67529affd22e",
+  "name": "jitkc:conv_naive_wrw",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "62869b4d-ec50-53b5-8fcc-0f521cc2ada5"
+  },
+  "version": "1.0"
+}

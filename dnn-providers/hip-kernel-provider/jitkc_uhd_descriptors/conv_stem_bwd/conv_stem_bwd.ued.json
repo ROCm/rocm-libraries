@@ -1,0 +1,23 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_stem_bwd.graph_match"
+  },
+  "id": "37097aaf-d2e3-5759-a574-299ec77f3049",
+  "knobs": [
+    "nb",
+    "kc",
+    "th",
+    "fm"
+  ],
+  "metadata": "b142e4b0-1863-583b-8a7e-339e6fff2bcb",
+  "name": "jitkc:conv_stem_bwd",
+  "numerical_notes": [],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "36dd94af-d2be-589c-a548-039ec759b4cc"
+  },
+  "version": "1.0"
+}

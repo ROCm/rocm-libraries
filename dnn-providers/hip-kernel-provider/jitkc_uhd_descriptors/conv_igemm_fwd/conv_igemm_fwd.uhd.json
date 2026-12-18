@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "fa3d1c26-fb56-500e-ad9f-f3572d22cd1e",
+  "name": "jitkc:conv_igemm_fwd score",
+  "native": {
+    "symbol": "jitkc.conv_igemm_fwd.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

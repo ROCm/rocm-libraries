@@ -1,0 +1,43 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# The f64 reduce of conv_wrw's accuracy floor (loop 10; port of the hip kernel provider's ConvWrwAccurateReduce): dw
+# from the f64 partials [split][G][taps][K/G][C/G].
+#   thread  one element i of a slab, in the partials' order [g][tap][k][c] (c fastest), so a wave's partial loads are
+#           contiguous; the original decodes dw's packed order instead (contiguous stores, strided loads), and reads
+#           `splits` times what it writes
+#   sum     0 + p0 + p1 + ... in split order, in f64: runs of 8 slabs' loads in flight, then their adds in order (the
+#           association is the original's sequential fold)
+#   store   dw through its strides, rounded once to f32 (the partials already hold the reflected taps of true
+#           convolution: conv_wrw's main kernel writes them so)
+kernel: conv_wrw_reduce_accurate
+language: jkl
+code:
+  local I32, I64, F64 = "i32", "i64", "f64"
+  local DEPTH = 8
+  local taps = T * R * S
+  local cg64, kg64 = cg:cast(I64), kg:cast(I64)
+  local total = (G * taps * kg):cast(I64) * cg64
+  local i = jitkc.block_id(0):cast(I64) * 256 + jitkc.thread_id(0):cast(I64)
+  jitkc.if_(i:lt(total), function()
+    local runs = splits / DEPTH
+    local s = jitkc.for_(jitkc.const(I32, 0), runs, 1, {jitkc.const(F64, 0.0)}, function(b, a)
+      local sp0 = (b * DEPTH):cast(I64)
+      local v = {}
+      for j = 0, DEPTH - 1 do v[j] = partial[i + (sp0 + j) * slab] end
+      for j = 0, DEPTH - 1 do a = a + v[j] end
+      return a
+    end)
+    s = jitkc.for_(runs * DEPTH, splits, 1, {s}, function(sp, a) return a + partial[i + sp:cast(I64) * slab] end)
+    local c = (i % cg64):trunc(I32)
+    local r1 = i / cg64
+    local k = (r1 % kg64):trunc(I32)
+    local r2 = r1 / kg64
+    local tap = (r2 % taps:cast(I64)):trunc(I32)
+    local g = (r2 / taps:cast(I64)):trunc(I32)
+    local ws, wr = tap % S, (tap / S) % R
+    local wd = tap / (S * R)
+    local o = (g * kg + k):cast(I64) * w_sk + c:cast(I64) * w_sc + wd:cast(I64) * w_sd + wr:cast(I64) * w_sh
+              + ws:cast(I64) * w_sw
+    grad_w[o] = s:cast("f32")
+  end)

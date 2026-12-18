@@ -1,0 +1,10 @@
+{
+  "adapter": "native",
+  "id": "3608e44e-27a0-5f22-b672-a6fef91b5dd2",
+  "name": "jitkc:conv_depthwise_rows_fwd score",
+  "native": {
+    "symbol": "jitkc.conv_depthwise_rows_fwd.score"
+  },
+  "objective": "max",
+  "version": "1.0"
+}

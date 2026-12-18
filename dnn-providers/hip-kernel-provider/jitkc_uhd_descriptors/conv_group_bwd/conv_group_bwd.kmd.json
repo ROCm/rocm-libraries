@@ -1,0 +1,107 @@
+{
+  "fields": [
+    {
+      "default_value": "bwd",
+      "name": "dir",
+      "type": "string"
+    },
+    {
+      "default_value": "f16",
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "default_value": "halo",
+      "name": "form",
+      "type": "string"
+    },
+    {
+      "default_value": 1,
+      "name": "t",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "r",
+      "type": "int"
+    },
+    {
+      "default_value": 3,
+      "name": "s",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "stride",
+      "type": "int"
+    },
+    {
+      "default_value": 1,
+      "name": "dstride",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "pf",
+      "type": "int"
+    },
+    {
+      "default_value": 4,
+      "name": "th",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "wp",
+      "type": "int"
+    },
+    {
+      "default_value": 2,
+      "name": "cb",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "cf",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "nbi",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "nbo",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "rs",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "cg",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "oc",
+      "type": "int"
+    },
+    {
+      "default_value": 0,
+      "name": "px",
+      "type": "int"
+    },
+    {
+      "default_value": "",
+      "name": "jitkc_auxiliaries",
+      "type": "string"
+    }
+  ],
+  "id": "f3a8f36e-5b80-5d9b-afc1-fdba3ffe0beb",
+  "name": "jitkc:conv_group_bwd knobs",
+  "version": "1.0"
+}

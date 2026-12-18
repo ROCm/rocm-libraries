@@ -1,0 +1,7 @@
+{
+  "id": "2b051a38-9cf8-5037-be8a-c26075d2fb47",
+  "match_symbol": "jitkc.conv_group_bwd_tf32.kernel_match",
+  "name": "jitkc:conv_group_bwd_tf32 kernel match",
+  "scope": "kernel",
+  "version": "1.0"
+}

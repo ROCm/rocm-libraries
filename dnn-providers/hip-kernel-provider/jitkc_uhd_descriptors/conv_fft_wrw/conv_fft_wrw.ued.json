@@ -1,0 +1,27 @@
+{
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "graph_match": {
+    "native": "jitkc.conv_fft_wrw.graph_match"
+  },
+  "id": "f49934ab-4e70-5dc9-be66-f7e1ffc474f9",
+  "knobs": [
+    "th",
+    "tw",
+    "pb",
+    "tb",
+    "gn",
+    "tm"
+  ],
+  "metadata": "59a33eaa-f6f0-594b-b8a0-61e2454445db",
+  "name": "jitkc:conv_fft_wrw",
+  "numerical_notes": [
+    "fft"
+  ],
+  "sdk_version": "1.2.0",
+  "sort_kernel_catalog": {
+    "default": "f46d0eab-4e4a-524c-be3b-11e1ff9f663c"
+  },
+  "version": "1.0"
+}
