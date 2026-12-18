@@ -2283,6 +2283,20 @@ TEST_P(local_matrix_formats, lu_factorizations_solve_a_banded_system)
     });
 }
 
+TYPED_TEST(local_matrix, ic_factorize_accepts_a_stored_zero_that_becomes_a_nonzero_pivot)
+{
+    using T = typename TypeParam::value_type;
+
+    // The second diagonal becomes sqrt(abs(0 - 2^2)) = 2.
+    auto ref       = from_dense<T>(2, 2, {4, 4, 4, 1});
+    ref.val.back() = T(0);
+    auto A         = make_local_matrix(this->backend(), ref);
+    auto inv       = make_local_vector(*A, {});
+
+    A->ICFactorize(inv.get());
+    expect_near(values_of(*inv), std::vector<T>{T(0.5), T(0.5)}, tol<T>());
+}
+
 TEST_P(local_matrix_formats, incomplete_cholesky_solves_a_tridiagonal_system)
 {
     for_each_type<RealTypes>([&](auto type) {
@@ -4735,12 +4749,10 @@ TEST(local_matrix_preconditions, null_pointer_arguments_end_the_program)
 }
 
 // As on the host (host_matrix_csr_DeathTest), IC(0) of a row without a diagonal
-// ends the program, either in the HIP backend or in the host fallback
-TEST(local_matrix_preconditions, ic_factorize_of_a_row_without_a_diagonal_ends_the_program)
+// ends the program before the inverse diagonal can be used in a solve.
+TEST(local_matrix_DeathTest, ic_factorize_of_a_row_without_a_diagonal_ends_the_program)
 {
     REQUIRE_BACKEND(Backend::Accelerator);
-    KNOWN_BUG("the HIP ICFactorize does not check the zero pivot, so a row without a diagonal "
-              "leaves 0 in the inverse diagonal and the factorization succeeds");
     for(double upper : {-1.0, 0.0})
     {
         SCOPED_TRACE(upper != 0.0 ? "an entry above the diagonal" : "only an entry below it");
@@ -4753,9 +4765,43 @@ TEST(local_matrix_preconditions, ic_factorize_of_a_row_without_a_diagonal_ends_t
         // clang-format on
         auto A   = make_local_matrix(Backend::Accelerator, from_dense(3, 3, D));
         auto inv = make_local_vector(Backend::Accelerator, std::vector<double>(3, 0.0));
-        EXPECT_LOGGED_EXIT(A->ICFactorize(inv.get()),
-                           "Fatal error - the program will be terminated");
+        EXPECT_LOGGED_EXIT(A->ICFactorize(inv.get()), "IC breakdown: zero pivot in row 1");
     }
+}
+
+TEST(local_matrix_DeathTest, ic_factorize_checks_the_diagonal_after_hip_unit_lower_analysis)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    auto A   = make_local_matrix(Backend::Accelerator, from_dense<double>(2, 2, {4, 1, 1, 0}));
+    auto inv = make_local_vector(*A, {});
+
+    // A unit lower solve needs no stored diagonal, but IC(0) does.
+    A->LAnalyse(true);
+    EXPECT_LOGGED_EXIT(A->ICFactorize(inv.get()), "IC breakdown: zero pivot in row 1");
+    A->LAnalyseClear();
+}
+
+TEST(local_matrix_DeathTest, ic_factorize_reports_a_stored_zero_pivot_on_a_nonzero_hip_rank)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    DescriptorGuard guard;
+    rocalution::_get_backend_descriptor()->rank = 1;
+
+    auto ref        = from_dense<double>(2, 2, {4, 2, 2, 1});
+    ref.val.front() = 0;
+    auto A          = make_local_matrix(Backend::Accelerator, ref);
+    auto inv        = make_local_vector(*A, {});
+    EXPECT_LOGGED_EXIT(A->ICFactorize(inv.get()),
+                       "\\[rank:1\\] *IC breakdown: zero pivot in row 0");
+}
+
+TEST(local_matrix_DeathTest, ic_factorize_reports_a_zero_last_pivot_on_the_accelerator)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    // The last pivot cancels exactly, and no later row divides by it.
+    auto A   = make_local_matrix(Backend::Accelerator, from_dense<double>(2, 2, {4, 2, 2, 1}));
+    auto inv = make_local_vector(*A, {});
+    EXPECT_LOGGED_EXIT(A->ICFactorize(inv.get()), "IC breakdown: zero pivot in row 1");
 }
 
 // The LU analysis of a format without one ends the program, so that LU and the ILU
