@@ -520,10 +520,10 @@ Cases generated (own level / cumulative):
 
 | Level | Plain conv | Fused | Own | Cumulative | Claim | Probe | Regression |
 |---|---|---|---|---|---|---|---|
-| quick | 40 | 133 | **173** | 173 | 83 | 90 | 0 |
-| PR | 195 | 184 | **379** | 552 | 181 | 198 | 0 |
-| nightly | 1,376 | 1,033 | **2,409** | 2,961 | 1,260 | 1,147 | 2 |
-| full | 963 | 973 | **1,936** | 4,897 | 1,252 | 684 | 0 |
+| quick | 40 | 133 | **173** | 173 | 101 | 72 | 0 |
+| PR | 195 | 184 | **379** | 552 | 208 | 171 | 0 |
+| nightly | 1,376 | 1,033 | **2,409** | 2,961 | 1,272 | 1,135 | 2 |
+| full | 963 | 973 | **1,936** | 4,897 | 1,314 | 622 | 0 |
 
 By size class: quick S 173. PR S 326, H 18, M 3, R 30, X 2. Nightly S 1,626, L 385,
 M 122, H 162, A 12, E 42, R 60. Full S 1,040, L 831, R 47, X 18. 552 distinct conv
@@ -548,14 +548,14 @@ writes the reasons into `metadata.notes`:
 
 | Probe class | Items |
 |---|---|
-| Unsupported feature | F13 `CONVOLUTION`; F11 asymmetric padding; F19 fp8, int8, double; F1 4D spatial; F26 non-ReLU activation except `sigmoid` and `tanh` in `act`; F26 ReLU with a nonzero lower clip or a slope (`relu_lo`, `relu_leaky`); F27–F29 scale, residual and chains beyond conv → bias → activation |
+| Unsupported feature | F13 `CONVOLUTION`; F11 asymmetric padding; F19 fp8, int8, double; F1 4D spatial; F26 non-ReLU activation except `sigmoid` and `tanh` in `act`; F26 ReLU with a nonzero lower clip or a slope (`relu_lo`, `relu_leaky`); F27–F29 unexecuted topologies (`scale_bias_act`, `add_relu`, `act_add`) |
 | Awkward combination | F15 mixed layouts; F16 non-packed strides; F20 mixed precision and compute type; F25 bias variants; F30 materialised conv output; F31 io-type intermediate; F35 override shape |
 | Value domain | F21 zero, const, large, tiny |
 | Hazard | every H shape; X3 (F18) |
 
 Everything else is a `claim`: ranks 1–3, both layouts, fp32, fp16 and bf16, the
 S, L, M, R and A shapes, per-channel bias, plain ReLU, ReLU6, clamp, zero lower
-clip and zero slope, `sigmoid` and `tanh` in `act`, and X1, X2, X4.
+clip and zero slope, `sigmoid` and `tanh` in `act`, `bias_add_relu`, `scaled_res_add_bias_relu`, and X1, X2, X4.
 When an engine adds a probe feature, the run reports `unclaimed_support`; the
 plan then moves those cases to `claim` and the generator is edited, not the
 bundles.

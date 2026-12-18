@@ -366,13 +366,7 @@ def probe_reasons(c):
     if "X3" in c["ids"]:
         why.append("F18 64-bit indexing")
     topo = c["topo"]
-    if topo in (
-        "scale_bias_act",
-        "add_relu",
-        "bias_add_relu",
-        "act_add",
-        "scaled_res_add_bias_relu",
-    ):
+    if topo in UNEXECUTED_TOPOLOGIES:
         why.append("F27-F29 topology")
     if topo in HAS_ACT_PLACEHOLDERS:
         if c["act"] in PROBE_ACTS:

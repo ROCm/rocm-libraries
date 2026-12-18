@@ -195,7 +195,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1358705946,
         "inputs": {
@@ -223,8 +223,7 @@
             "hi": 1.0,
             "seed": 1198082952
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -430,7 +429,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 493230099,
         "inputs": {
@@ -458,8 +457,7 @@
             "hi": 1.0,
             "seed": 1766519677
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -665,7 +663,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 465707301,
         "inputs": {
@@ -693,8 +691,7 @@
             "hi": 1.0,
             "seed": 1730048475
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -900,7 +897,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1562937886,
         "inputs": {
@@ -928,8 +925,7 @@
             "hi": 1.0,
             "seed": 1377312742
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -1135,7 +1131,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 678283658,
         "inputs": {
@@ -1163,8 +1159,7 @@
             "hi": 1.0,
             "seed": 866761130
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -1370,7 +1365,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1012275850,
         "inputs": {
@@ -1398,8 +1393,7 @@
             "hi": 1.0,
             "seed": 1312488942
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -1627,7 +1621,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 806823186,
         "inputs": {
@@ -1655,8 +1649,7 @@
             "hi": 1.0,
             "seed": 661665144
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -1884,7 +1877,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1658971832,
         "inputs": {
@@ -1912,8 +1905,7 @@
             "hi": 1.0,
             "seed": 2116768569
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -2141,7 +2133,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 193851311,
         "inputs": {
@@ -2169,8 +2161,7 @@
             "hi": 1.0,
             "seed": 499994201
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -2398,7 +2389,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 1358900604,
         "inputs": {
@@ -2426,8 +2417,7 @@
             "hi": 1.0,
             "seed": 1577756792
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -2655,7 +2645,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 877372878,
         "inputs": {
@@ -2683,8 +2673,7 @@
             "hi": 1.0,
             "seed": 1399423819
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {
@@ -2912,7 +2901,7 @@
         "plan_items": [
           "S3"
         ],
-        "purpose": "probe",
+        "purpose": "claim",
         "size_class": "S",
         "seed": 283256415,
         "inputs": {
@@ -2940,8 +2929,7 @@
             "hi": 1.0,
             "seed": 1254462062
           }
-        },
-        "notes": "probe: F27-F29 topology"
+        }
       },
       "tensor_patches": [
         {

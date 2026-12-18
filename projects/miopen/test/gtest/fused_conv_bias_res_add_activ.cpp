@@ -29,7 +29,6 @@
 #include <gtest/gtest.h>
 #include <gtest/gtest_ck_common.hpp>
 #include <miopen/miopen.h>
-#include <miopen/env.hpp>
 
 #include "tensor_util.hpp"
 #include "get_handle.hpp"
@@ -107,166 +106,40 @@ void RunAndVerifyFusedConvBiasResAddActiv(miopen::Handle& handle,
         << "Error beyond tolerance Error:" << error << ",  Threshold: " << threshold;
 }
 
-std::vector<Conv3DTestCase> ConvTestConfigs()
-{ // g   n   c   k   image   filter   pad   stride   dilation
-    // clang-format off
-    return {{1, 1, 4, 4, {14, 11, 1}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
-            {1, 1, 1, 1, {1, 4, 4}, {2, 2, 2}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
-            {1, 1, 1, 1, {8, 8, 8}, {2, 2, 2}, {0, 0, 0}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
-            {1, 1, 1, 1, {8, 8, 8}, {2, 2, 2}, {0, 0, 0}, {2, 2, 2}, {1, 1, 1}, miopenConvolution},
-            {2, 8, 8, 4, {12, 14, 4}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
-            {4, 8, 8, 16, {11, 11, 11}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
-            {6, 8, 18, 18, {11, 11, 11}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
-            {8, 8, 8, 8, {11, 11, 11}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
-            {4, 8, 4, 8, {11, 11, 11}, {3, 4, 5}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
-            {2, 8, 2, 2, {11, 11, 11}, {4, 4, 4}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution}};
-    // clang-format on
-}
-
-template <typename T = float>
-struct ConvFwdBiasResAddFixture
-    : public ::testing::TestWithParam<
-          std::tuple<miopenConvFwdAlgorithm_t, Conv3DTestCase, float, float, miopenTensorLayout_t>>
+template <typename T>
+void SetupAndRunFusedConvBiasResAddActiv(miopen::Handle& handle,
+                                         miopenTensorLayout_t tensor_layout,
+                                         const std::vector<std::size_t>& in_lens,
+                                         const std::vector<std::size_t>& wei_lens,
+                                         miopen::ConvolutionDescriptor& conv_desc,
+                                         miopenConvFwdAlgorithm_t algo,
+                                         float alpha1,
+                                         float alpha2,
+                                         bool plain_first = false)
 {
-
-protected:
-    void SetUp() override
-    {
-        if(!TestIsApplicable())
-            return;
-
-        std::tie(algo, conv_config, alpha1, alpha2, tensor_layout) = GetParam();
-
-        input          = tensor<T>{tensor_layout, conv_config.GetInput()};
-        weights        = tensor<T>{tensor_layout, conv_config.GetWeights()};
-        auto gen_value = [](auto...) {
-            return prng::gen_A_to_B(static_cast<T>(-3.0), static_cast<T>(3.0));
-        };
-        input.generate(gen_value);
-        weights.generate(gen_value);
-        conv_desc = conv_config.GetConv();
-
-        miopen::TensorDescriptor output_desc =
-            conv_desc.GetForwardOutputTensor(input.desc, weights.desc, miopen_type<T>());
-        output = tensor<T>{tensor_layout, output_desc.GetLengths()};
-        // set output to zero since now beta is enabled in ref gpu kernel
-        std::fill(output.begin(), output.end(), 0.0);
-
-        z = tensor<T>{tensor_layout, output_desc.GetLengths()};
-        z.generate(gen_value);
-
-        const std::vector<std::size_t>& strides = {1, 1, 1, 1, 1};
-        bias = tensor<T>{tensor_layout, {1, conv_config.K, 1, 1, 1}, strides};
-
-        bias.generate(gen_value);
-
-        auto& handle = get_handle();
-        in_dev       = handle.Write(input.data);
-        wei_dev      = handle.Write(weights.data);
-        out_dev      = handle.Write(output.data);
-        z_dev        = handle.Write(z.data);
-        bias_dev     = handle.Write(bias.data);
-    }
-
-    Conv3DTestCase conv_config;
-    float alpha1 = 1.0f;
-    float alpha2 = 1.0f;
-    miopen::ConvolutionDescriptor conv_desc;
-    tensor<T> input;
-    tensor<T> weights;
-    tensor<T> output;
-    tensor<T> z;
-    tensor<T> bias;
-    miopen::Allocator::ManageDataPtr in_dev;
-    miopen::Allocator::ManageDataPtr wei_dev;
-    miopen::Allocator::ManageDataPtr out_dev;
-    miopen::Allocator::ManageDataPtr z_dev;
-    miopen::Allocator::ManageDataPtr bias_dev;
-    miopenConvFwdAlgorithm_t algo      = miopenConvolutionFwdAlgoImplicitGEMM;
-    miopenTensorLayout_t tensor_layout = miopenTensorNDHWC;
-};
-
-struct GPU_ConvFwdBiasResAddActiv_FP16 : ConvFwdBiasResAddFixture<half_float::half>
-{
-};
-
-} // end namespace conv_bias_act_res_add_fwd
-  //
-
-using namespace conv_bias_act_res_add_fwd;
-
-TEST_P(GPU_ConvFwdBiasResAddActiv_FP16, ConvFusedAPI)
-{
-    if(!TestIsApplicable())
-        GTEST_SKIP();
-
-    RunAndVerifyFusedConvBiasResAddActiv(get_handle(),
-                                         input,
-                                         weights,
-                                         conv_desc,
-                                         algo,
-                                         alpha1,
-                                         alpha2,
-                                         z,
-                                         bias,
-                                         output,
-                                         in_dev,
-                                         wei_dev,
-                                         z_dev,
-                                         bias_dev,
-                                         out_dev);
-}
-
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         GPU_ConvFwdBiasResAddActiv_FP16,
-                         testing::Combine(testing::Values(miopenConvolutionFwdAlgoImplicitGEMM),
-                                          testing::ValuesIn(ConvTestConfigs()),
-                                          testing::ValuesIn({1.0f, 2.0f}), // alpha1
-                                          testing::ValuesIn({1.0f, 2.0f}), // alpha2
-                                          testing::Values(miopenTensorNDHWC)));
-
-// 2-D NHWC (ALMIOPEN-3485). The solver drives a 3-D CK op, so 2-D strides have to be widened;
-// run once alone and once after a plain convolution, because stale stack contents made the
-// broken version fault only in that order. alpha2 != 0 makes z (read with the output strides)
-// matter.
-struct GPU_ConvFwdBiasResAddActiv2D_FP16
-    : public ::testing::TestWithParam<std::tuple<bool, float, float>>
-{
-};
-
-TEST_P(GPU_ConvFwdBiasResAddActiv2D_FP16, ConvFusedAPIMatchesCpuReference)
-{
-    if(!TestIsApplicable())
-        GTEST_SKIP();
-
-    using T                = half_float::half;
-    const bool plain_first = std::get<0>(GetParam());
-    const float alpha1     = std::get<1>(GetParam());
-    const float alpha2     = std::get<2>(GetParam());
-
+    tensor<T> input{tensor_layout, in_lens};
+    tensor<T> weights{tensor_layout, wei_lens};
     auto gen_value = [](auto...) {
         return prng::gen_A_to_B(static_cast<T>(-3.0), static_cast<T>(3.0));
     };
-    tensor<T> input{miopenTensorNHWC, 1, 16, 8, 8};
-    tensor<T> weights{miopenTensorNHWC, 16, 16, 3, 3};
     input.generate(gen_value);
     weights.generate(gen_value);
-    // pad, stride, dilation
-    miopen::ConvolutionDescriptor conv_desc(
-        std::vector<int>{1, 1}, std::vector<int>{1, 1}, std::vector<int>{1, 1});
 
     const auto output_desc =
         conv_desc.GetForwardOutputTensor(input.desc, weights.desc, miopen_type<T>());
-    tensor<T> output{miopenTensorNHWC, output_desc.GetLengths()};
+    tensor<T> output{tensor_layout, output_desc.GetLengths()};
+    // set output to zero since now beta is enabled in ref gpu kernel
     std::fill(output.begin(), output.end(), 0.0);
-    tensor<T> z{miopenTensorNHWC, output_desc.GetLengths()};
+
+    tensor<T> z{tensor_layout, output_desc.GetLengths()};
     z.generate(gen_value);
-    const std::vector<std::size_t> bias_lens    = {1, 16, 1, 1};
-    const std::vector<std::size_t> bias_strides = {1, 1, 1, 1};
-    tensor<T> bias{miopenTensorNHWC, bias_lens, bias_strides};
+
+    std::vector<std::size_t> bias_lens(in_lens.size(), 1);
+    bias_lens[1] = wei_lens[0];
+    const std::vector<std::size_t> bias_strides(in_lens.size(), 1);
+    tensor<T> bias{tensor_layout, bias_lens, bias_strides};
     bias.generate(gen_value);
 
-    auto& handle  = get_handle();
     auto in_dev   = handle.Write(input.data);
     auto wei_dev  = handle.Write(weights.data);
     auto out_dev  = handle.Write(output.data);
@@ -275,7 +148,7 @@ TEST_P(GPU_ConvFwdBiasResAddActiv2D_FP16, ConvFusedAPIMatchesCpuReference)
 
     if(plain_first)
     {
-        tensor<T> plain_out{miopenTensorNHWC, output_desc.GetLengths()};
+        tensor<T> plain_out{tensor_layout, output_desc.GetLengths()};
         auto plain_out_dev  = handle.Write(plain_out.data);
         std::size_t ws_size = 0;
         ASSERT_EQ(miopenConvolutionForwardGetWorkSpaceSize(
@@ -321,7 +194,7 @@ TEST_P(GPU_ConvFwdBiasResAddActiv2D_FP16, ConvFusedAPIMatchesCpuReference)
                                          input,
                                          weights,
                                          conv_desc,
-                                         miopenConvolutionFwdAlgoImplicitGEMM,
+                                         algo,
                                          alpha1,
                                          alpha2,
                                          z,
@@ -332,6 +205,103 @@ TEST_P(GPU_ConvFwdBiasResAddActiv2D_FP16, ConvFusedAPIMatchesCpuReference)
                                          z_dev,
                                          bias_dev,
                                          out_dev);
+}
+
+void Run2dNhwcFusedConvBiasResAddActiv(miopen::Handle& handle,
+                                       std::size_t height,
+                                       std::size_t width,
+                                       float alpha1,
+                                       float alpha2,
+                                       bool plain_first = false)
+{
+    miopen::ConvolutionDescriptor conv_desc(
+        std::vector<int>{1, 1}, std::vector<int>{1, 1}, std::vector<int>{1, 1});
+    SetupAndRunFusedConvBiasResAddActiv<half_float::half>(handle,
+                                                          miopenTensorNHWC,
+                                                          {1, 16, height, width},
+                                                          {16, 16, 3, 3},
+                                                          conv_desc,
+                                                          miopenConvolutionFwdAlgoImplicitGEMM,
+                                                          alpha1,
+                                                          alpha2,
+                                                          plain_first);
+}
+
+std::vector<Conv3DTestCase> ConvTestConfigs()
+{ // g   n   c   k   image   filter   pad   stride   dilation
+    // clang-format off
+    return {{1, 1, 4, 4, {14, 11, 1}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
+            {1, 1, 1, 1, {1, 4, 4}, {2, 2, 2}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
+            {1, 1, 1, 1, {8, 8, 8}, {2, 2, 2}, {0, 0, 0}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
+            {1, 1, 1, 1, {8, 8, 8}, {2, 2, 2}, {0, 0, 0}, {2, 2, 2}, {1, 1, 1}, miopenConvolution},
+            {2, 8, 8, 4, {12, 14, 4}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
+            {4, 8, 8, 16, {11, 11, 11}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
+            {6, 8, 18, 18, {11, 11, 11}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
+            {8, 8, 8, 8, {11, 11, 11}, {3, 3, 3}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
+            {4, 8, 4, 8, {11, 11, 11}, {3, 4, 5}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution},
+            {2, 8, 2, 2, {11, 11, 11}, {4, 4, 4}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}, miopenConvolution}};
+    // clang-format on
+}
+
+template <typename T = float>
+struct ConvFwdBiasResAddFixture
+    : public ::testing::TestWithParam<
+          std::tuple<miopenConvFwdAlgorithm_t, Conv3DTestCase, float, float, miopenTensorLayout_t>>
+{
+};
+
+struct GPU_ConvFwdBiasResAddActiv_FP16 : ConvFwdBiasResAddFixture<half_float::half>
+{
+};
+
+} // end namespace conv_bias_act_res_add_fwd
+  //
+
+using namespace conv_bias_act_res_add_fwd;
+
+TEST_P(GPU_ConvFwdBiasResAddActiv_FP16, ConvFusedAPI)
+{
+    if(!TestIsApplicable())
+        GTEST_SKIP();
+
+    auto [algo, conv_config, alpha1, alpha2, tensor_layout] = GetParam();
+    auto conv_desc                                          = conv_config.GetConv();
+    SetupAndRunFusedConvBiasResAddActiv<half_float::half>(get_handle(),
+                                                          tensor_layout,
+                                                          conv_config.GetInput(),
+                                                          conv_config.GetWeights(),
+                                                          conv_desc,
+                                                          algo,
+                                                          alpha1,
+                                                          alpha2);
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         GPU_ConvFwdBiasResAddActiv_FP16,
+                         testing::Combine(testing::Values(miopenConvolutionFwdAlgoImplicitGEMM),
+                                          testing::ValuesIn(ConvTestConfigs()),
+                                          testing::ValuesIn({1.0f, 2.0f}), // alpha1
+                                          testing::ValuesIn({1.0f, 2.0f}), // alpha2
+                                          testing::Values(miopenTensorNDHWC)));
+
+// 2-D NHWC (ALMIOPEN-3485). The solver drives a 3-D CK op, so 2-D strides have to be widened;
+// run once alone and once after a plain convolution, because stale stack contents made the
+// broken version fault only in that order. alpha2 != 0 makes z (read with the output strides)
+// matter.
+struct GPU_ConvFwdBiasResAddActiv2D_FP16
+    : public ::testing::TestWithParam<std::tuple<bool, float, float>>
+{
+};
+
+TEST_P(GPU_ConvFwdBiasResAddActiv2D_FP16, ConvFusedAPIMatchesCpuReference)
+{
+    if(!TestIsApplicable())
+        GTEST_SKIP();
+
+    const bool plain_first = std::get<0>(GetParam());
+    const float alpha1     = std::get<1>(GetParam());
+    const float alpha2     = std::get<2>(GetParam());
+    Run2dNhwcFusedConvBiasResAddActiv(get_handle(), 8, 8, alpha1, alpha2, plain_first);
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard,
@@ -349,9 +319,12 @@ TEST_P(GPU_ConvFwdBiasResAddActiv2DFastFind_FP16, FastFindModeWithTuningPolicySe
     if(!TestIsApplicable())
         GTEST_SKIP();
 
-    using T = half_float::half;
-    const ScopedEnvironment<std::string> find_mode_env(
-        lib_env::LibEnvVar{"MIOPEN_FIND_MODE_FUSION"}, "FAST");
+    // GetFindModeValue() (projects/miopen/src/find_controls.cpp) caches MIOPEN_FIND_MODE_FUSION
+    // in a function-local static const on first call per process, so ScopedEnvironment has no
+    // effect after any earlier fusion call in the same binary. This test relies on the default
+    // FindMode::Values::Fast (when MIOPEN_FIND_MODE_FUSION is unset at process launch) and uses
+    // an uncached 7x7 spatial shape to exercise the FAST find-mode miss path under
+    // miopenTuningPolicySearch.
 
     auto& handle                         = get_handle();
     miopenTuningPolicy_t original_policy = miopenTuningPolicyNone;
@@ -364,48 +337,7 @@ TEST_P(GPU_ConvFwdBiasResAddActiv2DFastFind_FP16, FastFindModeWithTuningPolicySe
     } policy_guard{handle, original_policy};
     ASSERT_EQ(miopenSetTuningPolicy(&handle, miopenTuningPolicySearch), miopenStatusSuccess);
 
-    auto gen_value = [](auto...) {
-        return prng::gen_A_to_B(static_cast<T>(-3.0), static_cast<T>(3.0));
-    };
-    tensor<T> input{miopenTensorNHWC, 1, 16, 7, 7};
-    tensor<T> weights{miopenTensorNHWC, 16, 16, 3, 3};
-    input.generate(gen_value);
-    weights.generate(gen_value);
-    miopen::ConvolutionDescriptor conv_desc(
-        std::vector<int>{1, 1}, std::vector<int>{1, 1}, std::vector<int>{1, 1});
-
-    const auto output_desc =
-        conv_desc.GetForwardOutputTensor(input.desc, weights.desc, miopen_type<T>());
-    tensor<T> output{miopenTensorNHWC, output_desc.GetLengths()};
-    std::fill(output.begin(), output.end(), 0.0);
-    tensor<T> z{miopenTensorNHWC, output_desc.GetLengths()};
-    z.generate(gen_value);
-    const std::vector<std::size_t> bias_lens    = {1, 16, 1, 1};
-    const std::vector<std::size_t> bias_strides = {1, 1, 1, 1};
-    tensor<T> bias{miopenTensorNHWC, bias_lens, bias_strides};
-    bias.generate(gen_value);
-
-    auto in_dev   = handle.Write(input.data);
-    auto wei_dev  = handle.Write(weights.data);
-    auto out_dev  = handle.Write(output.data);
-    auto z_dev    = handle.Write(z.data);
-    auto bias_dev = handle.Write(bias.data);
-
-    RunAndVerifyFusedConvBiasResAddActiv(handle,
-                                         input,
-                                         weights,
-                                         conv_desc,
-                                         miopenConvolutionFwdAlgoImplicitGEMM,
-                                         1.0f,
-                                         1.0f,
-                                         z,
-                                         bias,
-                                         output,
-                                         in_dev,
-                                         wei_dev,
-                                         z_dev,
-                                         bias_dev,
-                                         out_dev);
+    Run2dNhwcFusedConvBiasResAddActiv(handle, 7, 7, 1.0f, 1.0f);
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard, GPU_ConvFwdBiasResAddActiv2DFastFind_FP16, testing::Values(0));

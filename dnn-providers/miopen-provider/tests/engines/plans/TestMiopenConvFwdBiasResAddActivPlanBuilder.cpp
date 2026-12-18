@@ -201,41 +201,31 @@ TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, CustomKnobsEmptyAndInitSe
     EXPECT_FALSE(settings.benchmarkingEnabled());
 }
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFourNodeGraph)
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder,
+       DeterministicEngineDeclinesFourAndFiveNodeGraphs)
 {
-    const ConvFwdBiasResAddActivGraphSpec spec;
-    const auto fbb = createConvFwdBiasResAddActivGraph(spec);
-    const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
-
     MiopenContainer container;
     auto& engineManager = container.getEngineManager();
-    const auto applicableIds = engineManager.getApplicableEngineIds(*_handle, graph);
 
-    const bool hasDeterministic
-        = std::find(applicableIds.begin(),
-                    applicableIds.end(),
-                    hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID)
-          != applicableIds.end();
-    EXPECT_FALSE(hasDeterministic);
-}
+    for(const bool fiveNode : {false, true})
+    {
+        SCOPED_TRACE(fiveNode ? "fiveNode=true" : "fiveNode=false");
+        ConvFwdBiasResAddActivGraphSpec spec;
+        if(fiveNode)
+        {
+            spec.initScaledResidualDefaults();
+        }
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
 
-TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFiveNodeGraph)
-{
-    ConvFwdBiasResAddActivGraphSpec spec;
-    spec.initScaledResidualDefaults();
-    const auto fbb = createConvFwdBiasResAddActivGraph(spec);
-    const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
-
-    MiopenContainer container;
-    auto& engineManager = container.getEngineManager();
-    const auto applicableIds = engineManager.getApplicableEngineIds(*_handle, graph);
-
-    const bool hasDeterministic
-        = std::find(applicableIds.begin(),
-                    applicableIds.end(),
-                    hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID)
-          != applicableIds.end();
-    EXPECT_FALSE(hasDeterministic);
+        const auto applicableIds = engineManager.getApplicableEngineIds(*_handle, graph);
+        const bool hasDeterministic
+            = std::find(applicableIds.begin(),
+                        applicableIds.end(),
+                        hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID)
+              != applicableIds.end();
+        EXPECT_FALSE(hasDeterministic);
+    }
 }
 
 TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder,
@@ -243,6 +233,7 @@ TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder,
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
     using miopen_plugin::conv_fwd_bias_res_add_activ_applicability::isArchAndDataTypeSupported;
+    using miopen_plugin::conv_fwd_bias_res_add_activ_applicability::isGroupCountSupportedOnArch;
 
     const MiopenConvFwdBiasResAddActivPlanBuilder builder;
     const std::string arch = hipdnn_plugin_sdk::getDeviceArch(_handle->getStream());
@@ -285,5 +276,30 @@ TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder,
             EXPECT_EQ(builder.isApplicable(*_handle, graph), expectApplicable)
                 << "is2d=" << is2d << ", fiveNode=" << fiveNode << ", arch=" << arch;
         }
+    }
+
+    for(const int groupCount : {65535, 65536})
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.setIoDataType(DataType::HALF);
+        spec.x.dims = {1, groupCount, 1, 1};
+        spec.w.dims = {groupCount, 1, 1, 1};
+        spec.prePadding = {0, 0};
+        spec.postPadding = {0, 0};
+        spec.stride = {1, 1};
+        spec.dilation = {1, 1};
+        spec.convY.dims = {1, groupCount, 1, 1};
+        spec.z.dims = {1, groupCount, 1, 1};
+        spec.scaledZ.dims = {1, groupCount, 1, 1};
+        spec.bias.dims = {1, groupCount, 1, 1};
+        spec.t1.dims = {1, groupCount, 1, 1};
+        spec.t2.dims = {1, groupCount, 1, 1};
+        spec.y.dims = {1, groupCount, 1, 1};
+
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_EQ(builder.isApplicable(*_handle, graph),
+                  expectApplicable && isGroupCountSupportedOnArch(arch, groupCount))
+            << "groupCount=" << groupCount << ", arch=" << arch;
     }
 }
