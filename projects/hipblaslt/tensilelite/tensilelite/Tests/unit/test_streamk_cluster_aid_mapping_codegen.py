@@ -230,7 +230,7 @@ def test_which_streamk_kernels_renumber_their_workers(overrides, remapped):
 _GPU_CONFIG = Path(__file__).resolve().parents[1] / "common/streamk/gfx1250/static_streamk_cluster_aid_mapping.yaml"
 
 
-@pytest.mark.parametrize("group, kernels", [(0, 6), (1, 2)])
+@pytest.mark.parametrize("group, kernels", [(0, 8), (1, 3)])
 def test_gpu_config_kernels_number_their_workers(group, kernels):
     results = emit_kernels_from_config(str(_GPU_CONFIG), limit=None, arch="gfx1250", size_group_index=group)
     assert len(results) == kernels
