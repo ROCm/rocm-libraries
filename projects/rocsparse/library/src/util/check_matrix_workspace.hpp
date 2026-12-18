@@ -134,7 +134,7 @@ namespace rocsparse
     // Keys that one block of the segmented sort handles per tile of a long segment.
     constexpr int64_t check_matrix_ell_sort_tile = check_matrix_ell_sort_config::tile_size;
 
-    static_assert(check_matrix_ell_sort_config::block_size > 0
+    static_assert(check_matrix_ell_sort_config::block_size > 0 && check_matrix_ell_sort_tile > 0
                       && check_matrix_ell_sort_tile
                              == int64_t(check_matrix_ell_sort_config::block_size)
                                     * check_matrix_ell_sort_config::items_per_thread

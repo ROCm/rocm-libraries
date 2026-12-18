@@ -1511,8 +1511,9 @@ TEST_F(CheckMatrixDefects, EllUnsortedBatches)
 }
 
 // A batch of the library default fits both the 32-bit sizes of the segmented sort and the
-// 32-bit work-item count of its launches, which give a row at most 256 threads. With
-// 2^29 rows, the entry limit alone allows more than 2^32 / 256 rows for widths up to 256.
+// 32-bit work-item count of its launches, which give a row at most one block of the sort
+// configuration. With 2^29 rows, the entry limit alone allows more than 2^32 / block_size
+// rows for the widths up to block_size.
 TEST_F(CheckMatrixDefects, EllUnsortedBatchFitsSortLaunch)
 {
     using sort_config = rocsparse::primitives::segmented_radix_sort_keys_config;
