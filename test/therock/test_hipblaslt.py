@@ -127,6 +127,9 @@ if int(SHARD_INDEX) == 1:
     subprocess.run(store_cmd, cwd=THEROCK_DIR, check=True, env=store_env)
 
 cmd = [f"{THEROCK_BIN_DIR}/hipblaslt-test"] + test_filter
+if hang_retries := os.getenv("HOST_ASAN_HANG_RETRIES"):
+    cmd.append(f"--hang_retries={hang_retries}")
+
 
 logging.info(f"++ Exec [{THEROCK_DIR}]$ {shlex.join(cmd)}")
 subprocess.run(cmd, cwd=THEROCK_DIR, check=True, env=environ_vars)

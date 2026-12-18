@@ -15,6 +15,7 @@ on:
       # The Python bindings are tested by Component CI; negations must follow what they negate.
       - "!projects/hipblaslt/python/**"
       - "projects/hipsparselt/**"
+      - "cmake/gtest-supervisor/**"
       - "test/therock/test_hipblaslt.py"
       - "test/therock/test_hipsparselt.py"
       - "test/therock/lsan.supp"
@@ -351,6 +352,16 @@ jobs:
         env:
           SHARD_INDEX: 1
           TOTAL_SHARDS: 1
+          HOST_ASAN_HANG_RETRIES: "1"
+          # Per-phase limits, in seconds. Other tiers keep the binary defaults.
+          HIPBLASLT_TEST_TIMEOUT: >-
+            ${{ matrix.component == 'hipblaslt' &&
+                ((needs.setup.outputs.test_type == 'quick' && '120') ||
+                 (needs.setup.outputs.test_type == 'standard' && '450')) || '' }}
+          HIPSPARSELT_TEST_TIMEOUT: >-
+            ${{ matrix.component == 'hipsparselt' &&
+                ((needs.setup.outputs.test_type == 'quick' && '60') ||
+                 (needs.setup.outputs.test_type == 'standard' && '108')) || '' }}
           TEST_TYPE: ${{ needs.setup.outputs.test_type }}
           TEST_COMMAND_TIMEOUT: ${{ fromJSON(needs.setup.outputs.timeouts)[matrix.family][matrix.component].command_timeout }}
           RUNNER_NAME: ${{ runner.name }}

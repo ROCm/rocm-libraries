@@ -47,6 +47,9 @@ elif test_type == "standard":
     test_filter.append("--gtest_filter=*smoke*:*quick*:*pre_checkin*-*known_bug*")
 
 cmd = [f"{THEROCK_BIN_DIR}/hipsparselt-test"] + test_filter
+if hang_retries := os.getenv("HOST_ASAN_HANG_RETRIES"):
+    cmd.append(f"--hang_retries={hang_retries}")
+
 
 logging.info(f"++ Exec [{THEROCK_DIR}]$ {shlex.join(cmd)}")
 subprocess.run(cmd, cwd=THEROCK_DIR, check=True, env=environ_vars)
