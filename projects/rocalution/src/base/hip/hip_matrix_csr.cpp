@@ -1307,6 +1307,20 @@ namespace rocalution
         }
     }
 
+    // Returning false would retry the in-place factorization on the host.
+    static void
+        check_ilu0_pivot(rocsparse_handle handle, rocsparse_mat_info info, const char* reason)
+    {
+        rocsparse_int          row;
+        const rocsparse_status status = rocsparse_csrilu0_zero_pivot(handle, info, &row);
+        if(status == rocsparse_status_zero_pivot)
+        {
+            LOG_INFO("ILU(0) breakdown: " << reason << " in row " << row);
+            FATAL_ERROR(__FILE__, __LINE__);
+        }
+        CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
+    }
+
     template <typename ValueType>
     bool HIPAcceleratorMatrixCSR<ValueType>::ILU0Factorize(void)
     {
@@ -1353,6 +1367,9 @@ namespace rocalution
                 rocsparse_solve_policy_auto,
                 this->mat_buffer_);
             CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
+            check_ilu0_pivot(ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle),
+                             this->mat_info_,
+                             "missing diagonal");
 
             status = rocsparseTcsrilu0(ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle),
                                        this->nrow_,
@@ -1365,6 +1382,9 @@ namespace rocalution
                                        rocsparse_solve_policy_auto,
                                        this->mat_buffer_);
             CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
+            check_ilu0_pivot(ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle),
+                             this->mat_info_,
+                             "zero pivot");
 
             status = rocsparse_csrilu0_clear(
                 ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle), this->mat_info_);

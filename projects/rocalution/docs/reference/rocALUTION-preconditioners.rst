@@ -69,6 +69,11 @@ ILU
 
 The Incomplete LU Factorization based on levels computes a sparse lower and sparse upper triangular matrix such that :math:`A = LU - R`.
 
+ILU(0) preserves the sparsity pattern. For a CSR matrix with stored entries, each row
+must have a diagonal entry to hold the pivot. A stored zero can become a nonzero pivot
+during elimination. If a diagonal entry is missing or a computed pivot is zero,
+factorization stops with a fatal error identifying the row.
+
 :cpp:class:`rocalution::ILU`
 
 ILUT

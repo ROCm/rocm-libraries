@@ -488,7 +488,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         void ZeroBlockPermutation(int& size, LocalVector<int>* permutation) const;
 
-        /** \brief Perform ILU(0) factorization */
+        /** \brief Perform ILU(0) factorization.
+         *  \details For a CSR matrix with stored entries, a missing diagonal entry
+         *  or an exact zero pivot after elimination is a fatal error.
+         */
         ROCALUTION_EXPORT
         void ILU0Factorize(void);
         /** \brief Perform Iterative ILU(0) factorization */

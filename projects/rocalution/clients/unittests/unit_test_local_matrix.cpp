@@ -4734,6 +4734,48 @@ TEST(local_matrix_preconditions, null_pointer_arguments_end_the_program)
     EXPECT_ASSERT_DEATH(E.LeaveDataPtrDENSE(&d), at("LeaveDataPtrDENSE") + "\\*val == NULL");
 }
 
+namespace
+{
+    template <typename P>
+    class local_matrix_ilu0_DeathTest : public TypedBackendTest<P>
+    {
+    };
+}
+
+TYPED_TEST_SUITE(local_matrix_ilu0_DeathTest, WithBackends<FloatingTypes>, TypedName);
+
+TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_missing_diagonal_in_csr)
+{
+    using T = typename TypeParam::value_type;
+
+    // The search for the diagonal stops at an upper entry or at the end of the row.
+    auto A = make_local_matrix(TypeParam::backend,
+                               from_dense<T>(3, 3, {4, -1, 0, -1, 0, -1, 0, -1, 4}));
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+
+    auto B = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 1, 1, 0}));
+    EXPECT_LOGGED_EXIT(B->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+}
+
+TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_zero_pivot_in_csr)
+{
+    using T = typename TypeParam::value_type;
+
+    auto ref        = from_dense<T>(2, 2, {1, 1, 1, 1});
+    ref.val.front() = T(0);
+    auto A          = make_local_matrix(TypeParam::backend, ref);
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 0");
+
+    // Elimination creates a zero pivot even though the matrix is nonsingular.
+    auto B
+        = make_local_matrix(TypeParam::backend, from_dense<T>(3, 3, {1, 1, 0, 1, 1, 1, 0, 1, 2}));
+    EXPECT_LOGGED_EXIT(B->ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
+
+    // No later row uses the last pivot until the triangular solve.
+    auto C = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 1, 1, 1}));
+    EXPECT_LOGGED_EXIT(C->ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
+}
+
 // As on the host (host_matrix_csr_DeathTest), IC(0) of a row without a diagonal
 // ends the program, either in the HIP backend or in the host fallback
 TEST(local_matrix_preconditions, ic_factorize_of_a_row_without_a_diagonal_ends_the_program)
