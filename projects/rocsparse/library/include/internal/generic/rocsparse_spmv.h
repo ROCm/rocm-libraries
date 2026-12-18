@@ -58,8 +58,10 @@ extern "C" {
 *  buffer and call \p rocsparse_spmv with the stage parameter set to \ref rocsparse_spmv_stage_preprocess. Depending on the algorithm
 *  and sparse matrix format, this will perform analysis on the sparsity pattern of \f$op(A)\f$. Finally, complete the operation
 *  by calling \p rocsparse_spmv with the stage parmeter set to \ref rocsparse_spmv_stage_compute. The buffer size, buffer allocation, and
-*  preprocess stages only need to be called once for a given sparse matrix \f$op(A)\f$, while the computation stage can be repeatedly used
-*  with different \f$x\f$ and \f$y\f$ vectors. After all calls to \p rocsparse_spmv are complete, the temporary buffer can be deallocated.
+*  preprocess stages only need to be called once for a given matrix, \p trans, and \p alg, while the computation
+*  stage can be repeatedly used with different \f$x\f$ and \f$y\f$ vectors. For CSR and CSC matrices, a preprocess stage with another
+*  algorithm or operation replaces the stored analysis (see the notes below). After all calls to \p rocsparse_spmv are complete, the
+*  temporary buffer can be deallocated.
 *
 *  \p rocsparse_spmv supports multiple different algorithms. These algorithms have different trade-offs depending on the sparsity
 *  pattern of the matrix, whether or not the results need to be deterministic, and how many times the sparse-vector product will
@@ -150,10 +152,21 @@ extern "C" {
 *  support execution in a hipGraph context. The \ref rocsparse_spmv_stage_preprocess stage does not support hipGraph.
 *
 *  \note
-*  The \ref rocsparse_spmv_stage_preprocess stage stores analysis for only one \p alg at a time in \p mat.
-*  Calling \ref rocsparse_spmv_stage_preprocess again on the same \p mat clears any previous analysis before
-*  computing the new one. Calling \ref rocsparse_spmv_stage_compute with an \p alg that does not match the
-*  currently stored analysis returns \ref rocsparse_status_invalid_value.
+*  For \ref rocsparse_format_csr and \ref rocsparse_format_csc, the \ref rocsparse_spmv_stage_preprocess stage
+*  stores analysis for only one \p alg and \p trans at a time in \p mat. Calling
+*  \ref rocsparse_spmv_stage_preprocess again on the same \p mat frees any previous analysis before computing the
+*  new one, even for the same \p alg. Calling \ref rocsparse_spmv_stage_compute with an \p alg that does not match
+*  the currently stored analysis returns \ref rocsparse_status_invalid_value, and so does an adaptive or LRB compute
+*  with another \p trans; \ref rocsparse_spmv_alg_csr_rowsplit needs no analysis and runs with any stored
+*  analysis. A compute with \ref rocsparse_spmv_alg_default uses the algorithm that a preprocess with
+*  \ref rocsparse_spmv_alg_default selects (adaptive for a non-transposed CSR matrix), so after a preprocess with
+*  another \p alg, pass that \p alg to the compute stage too. COO and BSR matrices keep the analysis of their first
+*  \ref rocsparse_spmv_stage_preprocess call.
+*
+*  \note
+*  A hipGraph that captured a \ref rocsparse_spmv_stage_compute call on a CSR or CSC matrix holds the addresses of
+*  the analysis data of \p mat. After another \ref rocsparse_spmv_stage_preprocess call on \p mat, capture the graph
+*  again before replaying it, or run the new analysis on a separate matrix descriptor.
 *
 *  @param[in]
 *  handle       handle to the rocSPARSE library context queue.

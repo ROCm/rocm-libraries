@@ -1489,6 +1489,7 @@ TEST_F(HostInternalBranches, copy_csrmv_info)
               info.nnz                                        = 1;
               info.max_rows                                   = 1;
               info.trans                                      = rocsparse_operation_transpose;
+              info.analysed_alg                               = rocsparse::csrmv_alg_lrb;
               info.adaptive.size                              = 1;
               info.adaptive.first_row                         = 0;
               info.adaptive.last_row                          = 1;
@@ -1539,6 +1540,7 @@ TEST_F(HostInternalBranches, copy_csrmv_info)
         EXPECT_EQ(d.nnz, s.nnz);
         EXPECT_EQ(d.max_rows, s.max_rows);
         EXPECT_EQ(d.trans, s.trans);
+        EXPECT_EQ(d.analysed_alg, s.analysed_alg);
         EXPECT_EQ(d.adaptive.size, s.adaptive.size);
         EXPECT_EQ(d.adaptive.first_row, s.adaptive.first_row);
         EXPECT_EQ(d.adaptive.last_row, s.adaptive.last_row);
