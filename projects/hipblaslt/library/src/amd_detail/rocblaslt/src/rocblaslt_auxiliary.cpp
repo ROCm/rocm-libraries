@@ -674,6 +674,28 @@ namespace
         std::unordered_map<TensileLite::ProblemOverride, std::shared_ptr<ReplayCandidates>> m_byKey;
     };
 
+    // Probe the same solution in FP32 without changing the saved XF32 problem.
+    bool supports_xf32_fallback(rocblaslt_handle                   handle,
+                                const RocblasltContractionProblem& problem,
+                                const std::shared_ptr<void>&       gemmData,
+                                rocblaslt_matmul_algo*             algo,
+                                size_t*                            workspaceSizeInBytes)
+    {
+        if(problem.compute_type != rocblaslt_compute_f32_fast_xf32)
+            return false;
+
+        RocblasltContractionProblem fallback = problem;
+        fallback.compute_type                = rocblaslt_compute_f32;
+        size_t required                      = 0;
+        if(isSolutionSupportedNoMutation(handle, fallback, gemmData, algo, &required)
+               != rocblaslt_status_success
+           || required > algo->max_workspace_bytes)
+            return false;
+
+        *workspaceSizeInBytes = required;
+        return true;
+    }
+
     /** Whether an index supports this call within the workspace, filling *algo to launch it. */
     bool index_supports_call(rocblaslt_handle                   handle,
                              int                                index,
@@ -694,21 +716,7 @@ namespace
            && required <= max_workspace_bytes)
             return true;
 
-        // The heuristic replay's XF32 fallback, as a pure probe: the call may
-        // go on to launch some other algorithm, which must not find gemmData
-        // left in FP32 mode.
-        if(problem.compute_type == rocblaslt_compute_f32_fast_xf32)
-        {
-            RocblasltContractionProblem supportProblem = problem;
-            supportProblem.compute_type                = rocblaslt_compute_f32;
-            required                                   = 0;
-            if(rocblaslt_status_success
-                   == isSolutionSupportedNoMutation(
-                       handle, supportProblem, gemmData, algo, &required)
-               && required <= max_workspace_bytes)
-                return true;
-        }
-        return false;
+        return supports_xf32_fallback(handle, problem, gemmData, algo, &required);
     }
 
     /** The first candidate that supports this call, with the algo to launch it, or -1. */
@@ -3508,6 +3516,8 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         void* betaf  = (void*)beta;
         auto  prob   = construct_rocblaslt_problem(
             handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, rocblaslt::algo::maxWorkspaceBytes(*algo));
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+            return gate;
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
         if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);
@@ -3516,6 +3526,9 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         if(fused_a2a_lacks_sdma_queues(prob))
             return rocblaslt_status_invalid_value;
         status = isSolutionSupported(handle, prob, gemmData, algo, workspaceSizeInBytes);
+        if(status == rocblaslt_status_invalid_value
+           && supports_xf32_fallback(handle, prob, gemmData, algo, workspaceSizeInBytes))
+            return rocblaslt_status_success;
 
         if(status != rocblaslt_status_success)
         {
@@ -3576,6 +3589,7 @@ rocblaslt_status
                                                            requestedAlgoCount,
                                                            heuristicResultsArray,
                                                            returnAlgoCount);
+
     /* Clamp the workspace limit for native kernel paths (which use 32-bit byte
      * offsets) without affecting the unclamped pref->max_workspace_bytes that
      * emulation callers (e.g. hipblasLtMatmulAlgoGetHeuristic) read directly. */
@@ -3626,6 +3640,13 @@ rocblaslt_status
         }
         auto prob = construct_rocblaslt_problem(
             handle, matmul_desc, matA, matB, matC, matD, &alpha, &beta, native_max_ws);
+
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+        {
+            if(dummy_bias_address)
+                matmul_desc->bias = nullptr;
+            return gate;
+        }
 
         // Invalid arguments come back with M, N and K zeroed. No algorithm applies to an empty
         // problem, and searching for one is slow and can divide by zero.

@@ -498,9 +498,10 @@ endif()
 #   ffm-full        " ffm-full"        device only      emulation/full
 #   bench           " bench"           device (bench)   bench
 # where "config dir" is the bin/hiptensor/configs/<dir>/ subtree the -y path
-# points at. Host tests are emitted once under quick; the shared parser's tier
-# nesting (quick->standard->comprehensive->full) carries them up, so they run
-# under every tier without duplicate entries. Labels are attached by the shared
+# points at. Host tests are emitted once under quick (those of
+# _HIPTENSOR_COMPREHENSIVE_HOST_TESTS once under comprehensive); the shared
+# parser's tier nesting (quick->standard->comprehensive->full) carries them up,
+# so they run under every higher tier without duplicate entries. Labels are attached by the shared
 # category parser from test_categories.yaml.
 
 set(_HIPTENSOR_HOST_TESTS
@@ -531,6 +532,13 @@ set(_HIPTENSOR_HOST_TESTS
   tensor_size_limit_test
   util_test
   yaml_test
+)
+
+# Host tests too heavy for the PR tiers, emitted once under comprehensive (nesting into full) and
+# run serially: brute_force_selection_test fills the device memory and measures it with
+# hipMemGetInfo, which other tests running at the same time change.
+set(_HIPTENSOR_COMPREHENSIVE_HOST_TESTS
+  brute_force_selection_test
 )
 
 # Device tests encoded as "binary|config-or-NONE". The config path is
@@ -711,8 +719,9 @@ endfunction()
 # Tiers (quick / standard / comprehensive / full): host + device.
 # Each family is "<test name suffix>|<config dir under configs/>".
 # Tier & ffm entries omit run-count flags (the binary defaults are
-# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick, and
-# nest up into the higher tiers via the parser.
+# --hot_runs 1 --cold_runs 0). Host tests are emitted once, under quick (the
+# comprehensive host tests under comprehensive), and nest up into the higher
+# tiers via the parser.
 foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard" "comprehensive|validation/comprehensive" "full|validation/full")
     string(REPLACE "|" ";" _hiptensor_ff "${_hiptensor_family}")
     list(GET _hiptensor_ff 0 _hiptensor_suffix)
@@ -737,6 +746,13 @@ foreach(_hiptensor_family "quick|validation/quick" "standard|validation/standard
             _hiptensor_emit_test("abi_exported_symbols ${_hiptensor_suffix}"
                 "python3 abi/check_exported_symbols.py ../../${CMAKE_INSTALL_LIBDIR}/libhiptensor.so")
         endif()
+    endif()
+    if(_hiptensor_suffix STREQUAL "comprehensive")
+        foreach(_hiptensor_host IN LISTS _HIPTENSOR_COMPREHENSIVE_HOST_TESTS)
+            _hiptensor_emit_test("${_hiptensor_host} ${_hiptensor_suffix}" "\"../${_hiptensor_host}\"")
+            file(APPEND "${INSTALL_TEST_FILE}"
+                 "set_tests_properties(\"${_hiptensor_host} ${_hiptensor_suffix}\" PROPERTIES RUN_SERIAL TRUE)\n")
+        endforeach()
     endif()
 
     foreach(_hiptensor_dev IN LISTS _HIPTENSOR_DEVICE_TESTS)
