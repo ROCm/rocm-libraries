@@ -35,7 +35,11 @@ struct FmhaTdmSchedFp8MxDescales
 };
 
 // Blockscale and MX descale handling and the P quantization helpers of the FP8 sched pipeline.
-template <typename Geometry, index_t kBlockSize, index_t kK1, index_t kQKHeaddim>
+template <typename Geometry,
+          index_t kBlockSize,
+          index_t kK1,
+          index_t kQKHeaddim,
+          bool LaneHalfScales = false>
 struct FmhaTdmSchedFp8QuantScale
 {
     static constexpr index_t kN0 = Geometry::kN;
@@ -190,6 +194,26 @@ struct FmhaTdmSchedFp8QuantScale
     // D192 runs K64 steps 0+1 as one K128 WMMA, which takes its four scale bytes from plane 1.
     static constexpr bool kMxPairedK64 = kMxStepScaleBytes == 2 && kMxQkScaleDwords == 3;
 
+    // D64 runs a QK stage's two K64 column tiles as one K128 WMMA, K scale bytes 0-1 / 2-3 each.
+    static constexpr bool kMxPairedNTiles =
+        kMxStepScaleBytes == 2 && kMxQkScaleDwords == 1 && Geometry::kQkSuNIter == 2;
+    // One scale VGPR feeds two WMMAs, lanes 0-15 and 16-31 (SCL_OPSEL) each holding 16 rows.
+    static constexpr bool kMxLaneHalfScales = kMxPairedNTiles && LaneHalfScales;
+    static constexpr index_t kMxScaleHalves = kMxLaneHalfScales ? 2 : 1;
+    // K scale dwords held per KV tile: one per QK stage when paired, else one per column tile.
+    static constexpr index_t kMxKScaleRegs =
+        kMxKScalesPerPlane * kMxQkScaleDwords / (kMxPairedNTiles ? 2 : 1) / kMxScaleHalves;
+
+    // Q scale for both [Q | 0] and [0 | Q]: the two Q bytes in each half (zeros take any scale).
+    template <index_t N>
+    CK_TILE_DEVICE static void DupMxQScales(array<int32_t, N>& scales)
+    {
+        static_for<0, N, 1>{}([&](auto i) {
+            const int32_t lo = scales[i] & 0xffff;
+            scales(i)        = lo | (lo << 16);
+        });
+    }
+
     template <index_t N>
     CK_TILE_DEVICE static void PairMxQkScales(array<int32_t, N>& scales)
     {
@@ -204,7 +228,9 @@ struct FmhaTdmSchedFp8QuantScale
     template <index_t N>
     CK_TILE_DEVICE static void PadMxKScales(array<int32_t, N>& scales)
     {
-        if constexpr(kMxStepScaleBytes == 2)
+        if constexpr(kMxPairedNTiles)
+            return; // the LDS dwords already hold both tiles' bytes
+        else if constexpr(kMxStepScaleBytes == 2)
             static_for<0, N, 1>{}(
                 [&](auto i) { scales(i) = (scales[i] & 0xffff) | kMxQkPadScale; });
         if constexpr(kMxPairedK64)
@@ -223,13 +249,22 @@ struct FmhaTdmSchedFp8QuantScale
     }
 
     // Per-thread scale copy offsets that stay fixed across KV tiles.
-    struct MxCopyOffsets
+    struct MxCopyOffsetsBase
     {
         index_t k;        // offset of this thread's K scale row from the tile's first row
         index_t v;        // offset of this thread's V scale row
         index_t fast_end; // tiles starting below this are full and dword aligned
     };
+    // Paired N tiles also keep the LDS byte offset of this thread's K scale store in a tile.
+    struct MxCopyOffsetsPaired : MxCopyOffsetsBase
+    {
+        index_t k_lds;
+    };
+    using MxCopyOffsets =
+        std::conditional_t<kMxPairedNTiles, MxCopyOffsetsPaired, MxCopyOffsetsBase>;
 
+    // PinLane = false leaves the paired lane offset unpinned: an asm pin limits it to v0-v255.
+    template <bool PinLane = true>
     CK_TILE_DEVICE static MxCopyOffsets
     MakeMxCopyOffsets(const FmhaTdmSchedFp8MxDescales& mx, index_t kv_load_start, index_t kv_last)
     {
@@ -247,10 +282,17 @@ struct FmhaTdmSchedFp8QuantScale
         const auto pin = [](index_t v) {
             return kMxQkScaleBytes == kScaleBytes ? FmhaTdmSchedFp8Pins::PinToVgpr(v) : v;
         };
-        return {pin(t * mx.stride_k),
-                pin(v_row * mx.stride_v),
-                // kv_base < fast_end iff [kv_base, kv_base + kN0) ends by seqlen_k = kv_last + 1.
-                aligned ? kv_last + 2 - kN0 : 0};
+        // kv_base < fast_end iff [kv_base, kv_base + kN0) ends by seqlen_k = kv_last + 1.
+        const MxCopyOffsetsBase base{
+            pin(t * mx.stride_k), pin(v_row * mx.stride_v), aligned ? kv_last + 2 - kN0 : 0};
+        // Paired N tiles: row R goes to byte 2 * (R / 16 % 2) of dword R / 32 * 16 + R % 16.
+        if constexpr(kMxPairedNTiles)
+        {
+            const index_t lane = t / 32 * 64 + t % 16 * 4 + t / 16 % 2 * 2;
+            return MxCopyOffsets{base, PinLane ? FmhaTdmSchedFp8Pins::PinToVgpr(lane) : lane};
+        }
+        else
+            return base;
     }
 
     // Full tiles copy one K and one V dword per thread; edge tiles clamp K and copy V bytewise.
@@ -268,6 +310,14 @@ struct FmhaTdmSchedFp8QuantScale
         using lchar_t = __attribute__((address_space(3))) char;
         auto* k_dst   = fmha_tdm_sched_fp8_lds_ptr<int32_t>(fmha_tdm_sched_fp8_lds_offset(lds)) +
                       get_thread_id();
+        // Paired N tiles: the K store is the tile base plus the thread's fixed offset.
+        [[maybe_unused]] lchar_t* k_dst_paired = nullptr;
+        if constexpr(kMxPairedNTiles)
+        {
+            static_assert(kBlockSize % 32 == 0 && kMxQkScaleDwords == 1);
+            k_dst_paired =
+                fmha_tdm_sched_fp8_lds_ptr<char>(fmha_tdm_sched_fp8_lds_offset(lds) + off.k_lds);
+        }
         auto* v_dst = k_dst + kMxKDwords;
         // Unsigned adds keep each lane offset one 32-bit value next to the scalar base.
         const auto lane = [](index_t tile, index_t lane_off) {
@@ -294,13 +344,25 @@ struct FmhaTdmSchedFp8QuantScale
                     });
                 });
         };
+        // Bytewise copy of this thread's K row r (row t + r * kBlockSize) into the paired layout.
+        // The bytes share one address pair; the instruction offset steps both.
+        [[maybe_unused]] const auto copy_k_paired = [&](const e8m0_t* src, auto r) {
+            static_for<0, kMxStepScaleBytes, 1>{}([&](auto i) {
+                __builtin_amdgcn_global_load_async_to_lds_b8(
+                    ToGlobalPtr<gchar_t>(src), k_dst_paired + r * kBlockSize * 2, i, 0);
+            });
+        };
         const index_t k_off = lane(kv_base * mx.stride_k, off.k);
         // K row r of this thread is tile row t + r * kBlockSize.
         const auto k_row_off = [&](auto r) { return k_off + r * kBlockSize * mx.stride_k; };
         if(kAllFast || __builtin_expect(kv_base < off.fast_end, 1))
         {
-            static_for<0, kMxKRowsPerThread, 1>{}(
-                [&](auto r) { copy_k(mx.k_ptr + k_row_off(r), k_dst + r * kBlockSize); });
+            static_for<0, kMxKRowsPerThread, 1>{}([&](auto r) {
+                if constexpr(kMxPairedNTiles)
+                    copy_k_paired(mx.k_ptr + k_row_off(r), r);
+                else
+                    copy_k(mx.k_ptr + k_row_off(r), k_dst + r * kBlockSize);
+            });
             __builtin_amdgcn_global_load_async_to_lds_b32(
                 ToGlobalPtr<gint_t>(mx.v_ptr + lane(kv_base / kMxGranularity, off.v)), v_dst, 0, 0);
             static_for<1, kMxVRowsPerThread, 1>{}([&](auto r) {
@@ -315,7 +377,11 @@ struct FmhaTdmSchedFp8QuantScale
         else
         {
             static_for<0, kMxKRowsPerThread, 1>{}([&](auto r) {
-                copy_k(mx.k_ptr + min(k_row_off(r), kv_last * mx.stride_k), k_dst + r * kBlockSize);
+                if constexpr(kMxPairedNTiles)
+                    copy_k_paired(mx.k_ptr + min(k_row_off(r), kv_last * mx.stride_k), r);
+                else
+                    copy_k(mx.k_ptr + min(k_row_off(r), kv_last * mx.stride_k),
+                           k_dst + r * kBlockSize);
             });
             static_for<0, kMxVRowsPerThread, 1>{}([&](auto r) {
                 static_for<0, kScaleBytes, 1>{}([&](auto i) {
@@ -332,10 +398,12 @@ struct FmhaTdmSchedFp8QuantScale
     }
 
     // Lane l reads the scales of WMMA row/column i * 16 + l % 16; p points at its lane's first.
+    // Lane-half packing: lane l reads row/column i * 32 + l, two WMMAs' scales per dword.
     template <typename LanePtr, index_t N>
     CK_TILE_DEVICE static void ReadMxScalesFromLds(LanePtr p, array<int32_t, N>& scales)
     {
-        static_for<0, N, 1>{}([&](auto i) { scales(i) = p[i * Geometry::QkWmma::kN]; });
+        static_for<0, N, 1>{}(
+            [&](auto i) { scales(i) = p[i * Geometry::QkWmma::kN * kMxScaleHalves]; });
     }
 
     // LDS pointer from a byte address computed (and pinned) ahead of the barrier.
@@ -347,6 +415,40 @@ struct FmhaTdmSchedFp8QuantScale
     CK_TILE_DEVICE static int32_t LdsByteAddress(const int32_t* p)
     {
         return static_cast<int32_t>(fmha_tdm_sched_fp8_lds_offset(p));
+    }
+
+    // Four fp8 1.0 bytes per dword: the all-ones operand of the quantized row-sum WMMAs.
+    static constexpr int32_t kFp8OnesDword = 0x38383838;
+
+    // One K64 step of the all-ones WMMA row sum: adds half Half of the lane's 64-byte P fragment.
+    template <index_t Half>
+    CK_TILE_DEVICE static fp32x8_t
+    QuantizedMassStep(const int32x8_t& ones, const int32x16_t& p, const fp32x8_t& acc)
+    {
+        static_assert(Half == 0 || Half == 1);
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+        return __builtin_amdgcn_wmma_f32_16x16x64_fp8_fp8(
+            ones,
+            Half == 0 ? __builtin_shufflevector(p, p, 0, 1, 2, 3, 4, 5, 6, 7)
+                      : __builtin_shufflevector(p, p, 8, 9, 10, 11, 12, 13, 14, 15),
+            0,
+            acc,
+            false,
+            false);
+#else
+        ignore = ones;
+        ignore = p;
+        ignore = acc;
+        return fp32x8_t{};
+#endif
+    }
+
+    // Rescales row MIter of row_sum like l and adds its step-accumulated quantized mass.
+    template <index_t MIter, typename RowSum>
+    CK_TILE_DEVICE static void
+    FoldQuantizedMass(RowSum& row_sum, number<MIter>, float scale, const fp32x8_t& acc)
+    {
+        row_sum[MIter] = __builtin_fmaf(scale, row_sum[MIter], acc[0]);
     }
 
     // Rescales row_sum like l and adds all-ones-WMMA row sums of the fp8 P, truncated like gemm_1.
@@ -362,25 +464,23 @@ struct FmhaTdmSchedFp8QuantScale
         constexpr auto a_warp_y_lengths =
             to_sequence(AWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
         constexpr auto a_warp_y_index_zeros = uniform_sequence_gen_t<AWarpDstr::NDimY, 0>{};
-        // Four fp8 1.0 bytes per dword; kVgprOnes builds it in VGPRs, as an SGPR copy gets spilled.
-        constexpr int32_t kOnes = 0x38383838;
-        const int32x8_t ones    = [] {
+        // kVgprOnes builds the fp8 1.0 operand in VGPRs, as an SGPR copy gets spilled.
+        const int32x8_t ones = [] {
             if constexpr(kVgprOnes)
             {
                 using Pins = FmhaTdmSchedFp8Pins;
-                return int32x8_t{Pins::PinToVgpr(kOnes),
-                                 Pins::PinToVgpr(kOnes),
-                                 Pins::PinToVgpr(kOnes),
-                                 Pins::PinToVgpr(kOnes),
-                                 Pins::PinToVgpr(kOnes),
-                                 Pins::PinToVgpr(kOnes),
-                                 Pins::PinToVgpr(kOnes),
-                                 Pins::PinToVgpr(kOnes)};
+                return int32x8_t{Pins::PinToVgpr(kFp8OnesDword),
+                                 Pins::PinToVgpr(kFp8OnesDword),
+                                 Pins::PinToVgpr(kFp8OnesDword),
+                                 Pins::PinToVgpr(kFp8OnesDword),
+                                 Pins::PinToVgpr(kFp8OnesDword),
+                                 Pins::PinToVgpr(kFp8OnesDword),
+                                 Pins::PinToVgpr(kFp8OnesDword),
+                                 Pins::PinToVgpr(kFp8OnesDword)};
             }
             else
-                return int32x8_t{} + kOnes;
+                return int32x8_t{} + kFp8OnesDword;
         }();
-        auto& lq = row_sum.get_thread_buffer();
         static_for<0, Geometry::kPvMIter, 1>{}([&](auto m_iter) {
             AWarpTensor a_warp_tensor;
             a_warp_tensor.get_thread_buffer() = p_tile.get_y_sliced_thread_data(
@@ -388,29 +488,12 @@ struct FmhaTdmSchedFp8QuantScale
                 merge_sequences(sequence<1, 1>{}, a_warp_y_lengths));
             // gemm_1 runs P as WMMA source B, so each lane's sums belong to its query row.
             const auto p = bit_cast<int32x16_t>(a_warp_tensor.get_thread_buffer());
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
-            fp32x8_t c = __builtin_amdgcn_wmma_f32_16x16x64_fp8_fp8(
-                ones,
-                __builtin_shufflevector(p, p, 0, 1, 2, 3, 4, 5, 6, 7),
-                0,
-                fp32x8_t{},
-                false,
-                false);
-            c = __builtin_amdgcn_wmma_f32_16x16x64_fp8_fp8(
-                ones,
-                __builtin_shufflevector(p, p, 8, 9, 10, 11, 12, 13, 14, 15),
-                0,
-                c,
-                false,
-                false);
-            const float s = c[0];
-#else
-            ignore        = p;
-            ignore        = ones;
-            const float s = 0.f;
-#endif
-            lq(m_iter) =
-                __builtin_fmaf(decltype(m_iter)::value == 0 ? scale_m0 : scale_m1, lq[m_iter], s);
+            const fp32x8_t c =
+                QuantizedMassStep<1>(ones, p, QuantizedMassStep<0>(ones, p, fp32x8_t{}));
+            FoldQuantizedMass(row_sum.get_thread_buffer(),
+                              m_iter,
+                              decltype(m_iter)::value == 0 ? scale_m0 : scale_m1,
+                              c);
         });
     }
 };

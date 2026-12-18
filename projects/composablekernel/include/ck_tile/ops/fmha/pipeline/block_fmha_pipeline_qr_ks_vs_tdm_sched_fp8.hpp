@@ -193,7 +193,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
     using TileIndex  = FmhaTdmSchedFp8TileIndex;
     using Pins       = FmhaTdmSchedFp8Pins;
     using MergedRows = FmhaTdmSchedFp8MergedRows;
-    using QuantScale = FmhaTdmSchedFp8QuantScale<Geometry, kBlockSize, kK1, kQKHeaddim>;
+    // Packed-scale D64 MX instances pack their scales by lane half.
+    using QuantScale = FmhaTdmSchedFp8QuantScale<Geometry,
+                                                 kBlockSize,
+                                                 kK1,
+                                                 kQKHeaddim,
+                                                 Features::kD64MxPackedScales>;
     // The kernel stores O through the inherited StoreOutput and kOLdsBytes.
     using OutputStore = FmhaTdmSchedFp8OutputStore<Geometry, ODataType>;
     using BiasLoad    = FmhaTdmSchedFp8BiasLoad<Geometry>;
@@ -227,6 +232,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     Policy::template kPairsScaledK64<
                         remove_cvref_t<decltype(Policy::template GetQKBlockGemmSu<Problem>())>>,
         "MX Q/K scale pairing must match the paired K128 QK WMMA");
+    static_assert(
+        !kMx || QuantScale::kMxPairedNTiles ==
+                    Policy::template kPairsScaledNTiles<
+                        remove_cvref_t<decltype(Policy::template GetQKBlockGemmSu<Problem>())>>,
+        "MX K scale tile pairing must match the paired-tile K128 QK WMMA");
 #endif
     // Read by the kernel's host-side argument checks.
     static constexpr index_t kKVScaleAlign   = QuantScale::kKVScaleAlign;
@@ -321,6 +331,13 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                       ? kLdsWorkgroupsPerCu >= 1 && kLdsWorkgroupsPerCu <= 4 * kBlockPerCu
                       : kLdsWorkgroupsPerCu >= kBlockPerCu);
 #endif
+    // Four 8-dword zero blocks: the zero quarters of the unmasked paired-tile Q operands.
+    CK_TILE_DEVICE static int32_t* ZeroLds()
+    {
+        __shared__ int32_t buf[32];
+        return buf;
+    }
+
     CK_TILE_DEVICE static int32_t* MxScaleLds(index_t tile)
     {
         __shared__ int32_t buf[2 * QuantScale::kMxLdsTileDwords];
@@ -361,6 +378,56 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                              bool_constant<false>{},
                              bool_constant<true>{});
     }
+
+    // TDM loads from make_tdm_groups output: the DRAM window moves only by rows, LDS by pointer.
+    struct TdmRowLoads
+    {
+        TDMGroups groups;
+        uint32_t lds_offset; // the box's LDS offset from the LDS window's data pointer
+        index_t box_offset;  // the box's element offset with the window at row 0
+        index_t row_end;     // the box's rows to the pre-pad end with the window at row 0
+        index_t row_stride;
+
+        template <typename Window>
+        CK_TILE_DEVICE static auto* DataPtr(const Window& window)
+        {
+            return window.get_bottom_tensor_view().get_buffer_view().p_data_;
+        }
+
+        template <typename DramWindow, typename LdsWindow>
+        CK_TILE_DEVICE static TdmRowLoads
+        Make(const TDMConfig& config, const DramWindow& dram, const LdsWindow& lds)
+        {
+            using DataType = remove_cvref_t<typename DramWindow::DataType>;
+            using View     = remove_cvref_t<decltype(dram.get_bottom_tensor_view())>;
+            static_assert(numeric_traits<DataType>::PackedSize == 1 && !View::LargeTensor);
+            const TDMGroups groups = dram.make_tdm_groups(config, lds);
+            const View view        = dram.get_bottom_tensor_view();
+            const auto& desc       = view.get_tensor_descriptor();
+            const index_t row      = dram.get_window_origin().at(number<0>{});
+            const index_t stride   = desc.calculate_offset(make_multi_index(1, 0));
+            const auto box_bytes =
+                groups.g0.getGlobalAddr() - reinterpret_cast<uintptr_t>(DataPtr(dram));
+            const auto lds_base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(DataPtr(lds)));
+            return {groups,
+                    groups.g0.lds_addr - lds_base,
+                    static_cast<index_t>(box_bytes / sizeof(DataType)) - row * stride,
+                    detail::tdm_real_lengths(desc).at(number<0>{}) -
+                        dram.get_tile_distribution().calculate_index().at(number<0>{}),
+                    stride};
+        }
+
+        template <typename DramWindow, typename LdsWindow>
+        CK_TILE_DEVICE void Load(const DramWindow& dram, const LdsWindow& lds) const
+        {
+            const index_t row = dram.get_window_origin().at(number<0>{});
+            amd_tdm_load<1>(
+                groups,
+                static_cast<uint32_t>(reinterpret_cast<uintptr_t>(DataPtr(lds))) + lds_offset,
+                reinterpret_cast<uintptr_t>(DataPtr(dram) + (row * row_stride + box_offset)),
+                static_cast<uint32_t>(max(row_end - row, index_t{0})));
+        }
+    };
 
     // Stochastic-rounding seeds of the two query rows a lane holds.
     using PSeeds = array<uint32_t, 2>;
@@ -556,7 +623,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
 
         const auto num_sink_loop = integer_divide_ceil(sink_seq_end, kN0);
 
-        // Seeded by query position and KV tile, so merged GQA rows match their unmerged heads.
+        // Seeded by query position and KV tile; a scalar P seed takes the wavefront's first row.
         [[maybe_unused]] PSeeds p_seeds{};
         if constexpr(kStochasticP)
         {
@@ -637,6 +704,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
 
         // Lane l carries the scales of WMMA row/column l % 16 (both K halves agree).
         [[maybe_unused]] const index_t mx_lane = get_lane_id() % Geometry::QkWmma::kM;
+        // LDS scale reads: lane-half packing gives each lane its own row.
+        [[maybe_unused]] const index_t mx_read_lane =
+            QuantScale::kMxLaneHalfScales ? get_lane_id() : mx_lane;
 
         // K tile in LDS (sink-aware start)
         const auto kv_load_start =
@@ -839,10 +909,13 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                               Geometry::QkWmma::kM,
                               Geometry::kWaves>(),
                           "MX Q scale rows assume wave-interleaved score row bands");
-            static_for<0, Geometry::kQkMIter, 1>{}([&](auto m_iter) {
+            // Lane-half packing: lanes 16 * m .. 16 * m + 15 load row band m, one load in all.
+            static_for<0, Geometry::kQkMIter / QuantScale::kMxScaleHalves, 1>{}([&](auto m_iter) {
+                const index_t band =
+                    QuantScale::kMxLaneHalfScales ? get_lane_id() / Geometry::QkWmma::kM : m_iter;
                 const index_t row =
                     q_origin.at(I0) +
-                    (m_iter * Geometry::kWaves + get_warp_id()) * Geometry::QkWmma::kM + mx_lane;
+                    (band * Geometry::kWaves + get_warp_id()) * Geometry::QkWmma::kM + mx_lane;
                 static_for<0, QuantScale::kMxQkScaleDwords, 1>{}([&](auto j) {
                     q_scales(number<j * Geometry::kQkMIter + m_iter>{}) =
                         QuantScale::LoadMxRowScale(mx.q_ptr + j * QuantScale::kMxStepScaleBytes,
@@ -852,18 +925,41 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
             });
         }
         // MX scales of tile j + 1 land in LDS during iteration j; K is read one iteration early.
-        [[maybe_unused]] array<int32_t,
-                               QuantScale::kMxKScalesPerPlane * QuantScale::kMxQkScaleDwords>
-            k_scales;
-        [[maybe_unused]] array<int32_t, Geometry::kPvNIter> v_scales;
+        [[maybe_unused]] array<int32_t, QuantScale::kMxKScaleRegs> k_scales;
+        [[maybe_unused]] array<int32_t, Geometry::kPvNIter / QuantScale::kMxScaleHalves> v_scales;
         [[maybe_unused]] MxCopyOffsets mx_copy;
         if constexpr(kMx)
         {
-            mx_copy = QuantScale::MakeMxCopyOffsets(mx, kv_load_start, kv_last);
+            // Masked loops keep more VGPRs live; a pinned (v0-v255) lane offset spills there.
+            mx_copy = QuantScale::template MakeMxCopyOffsets<!FmhaMask::IsMasking>(
+                mx, kv_load_start, kv_last);
             QuantScale::IssueMxScalesToLds(mx, mx_copy, MxScaleLds(0), kv_load_start, kv_last);
             if constexpr(QuantScale::kMxPairedK64)
                 QuantScale::PairMxQkScales(q_scales);
-            Pins::PinEachToVgpr(q_scales);
+            if constexpr(QuantScale::kMxLaneHalfScales)
+            {
+                // One dword: lanes 0-15 hold row band 0, lanes 16-31 band 1, both K halves.
+                const int32_t lo      = q_scales[number<0>{}] & 0xffff;
+                q_scales(number<0>{}) = Pins::PinToVgpr(lo | (lo << 16));
+            }
+            else
+            {
+                if constexpr(QuantScale::kMxPairedNTiles)
+                    QuantScale::DupMxQScales(q_scales);
+                Pins::PinEachToVgpr(q_scales);
+            }
+        }
+        // Unmasked paired-tile MX QK reads its Q operands' zero quarters from LDS.
+        constexpr bool kQkLdsZeros = kMx && QuantScale::kMxLaneHalfScales && !FmhaMask::IsMasking;
+        using LdsI32               = const __attribute__((address_space(3))) int32_t;
+        [[maybe_unused]] LdsI32* zero_lds = nullptr;
+        if constexpr(kQkLdsZeros)
+        {
+            if(get_thread_id() < 32)
+                ZeroLds()[get_thread_id()] = 0;
+            // One VGPR base for the four loads (immediate offsets), not one per address.
+            zero_lds = reinterpret_cast<LdsI32*>(static_cast<uint32_t>(
+                Pins::PinToVgpr(static_cast<int32_t>(QuantScale::LdsByteAddress(ZeroLds())))));
         }
         // MX scale loads above do not touch Q's LDS, so they overlap the Q transfer.
         s_wait_tensorcnt_barrier<kTdmIssuedAfterQ>();
@@ -913,7 +1009,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         if constexpr(kMx)
         {
             Pins::CompilerMemoryFence();
-            QuantScale::ReadMxScalesFromLds(MxScaleLds(0) + mx_lane, k_scales);
+            QuantScale::ReadMxScalesFromLds(MxScaleLds(0) + mx_read_lane, k_scales);
             QuantScale::PadMxKScales(k_scales);
         }
         __builtin_amdgcn_sched_barrier(0);
@@ -931,6 +1027,17 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
         auto k_su0_tile = load_tile(initial_k_lds_su_read_window);
 
         __builtin_amdgcn_sched_barrier(0);
+
+        // Dense D64 MX reuses K/V TDM descriptors built once; masked loops would spill them.
+        constexpr bool kTdmGroupLoads =
+            kMx && QuantScale::kMxPairedNTiles && !kLdsSegSplit && kUseCountdownLoop;
+        [[maybe_unused]] TdmRowLoads tdm_loads_k;
+        [[maybe_unused]] TdmRowLoads tdm_loads_v;
+        if constexpr(kTdmGroupLoads)
+        {
+            tdm_loads_k = TdmRowLoads::Make(tdm_config_k, k_dram_window, k_lds_write_window);
+            tdm_loads_v = TdmRowLoads::Make(tdm_config_v, v_dram_window, v_lds_write_window);
+        }
 
         auto mainloop = [&](KDataType* __restrict__ k_lds_cur_ptr,
                             KDataType* __restrict__ k_lds_next_ptr,
@@ -970,6 +1077,14 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                                                    kVSplit>{v_lds_read_window, &lds_bases[kVBase]};
             };
 
+            // D64 MX: the q(P) row-sum WMMAs run inside the PV stream (two K64 steps per
+            // M iteration, issued with the first two PV WMMAs of that M iteration) and fold into
+            // l after its last PV WMMA, so neither waits on the other.
+            constexpr bool kRowSumInPv = Features::kD64MxWmmaRowSum;
+            [[maybe_unused]] fp32x8_t rs_acc;
+            [[maybe_unused]] int32x8_t rs_ones;
+            // l is copied through rs_l around the PV stream, so the WMMA lambda never captures l.
+            [[maybe_unused]] fp32x2_t rs_l;
             auto run_fragment_pv_stage = [&](auto stage,
                                              const auto& a_block_tensor,
                                              const auto& b_block_tensor,
@@ -1014,8 +1129,39 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     CWarpTensor c_warp_tensor;
                     c_warp_tensor.get_thread_buffer().template set_as<fp32x8_t>(
                         number<0>{}, o_acc.at(number<ordinal>{}));
+                    constexpr index_t kRsStep = decltype(wmma)::value % 4;
+                    if constexpr(kRowSumInPv)
+                    {
+                        static_assert(Policy::OutputFragments::kNumN * 2 == 4 &&
+                                      decltype(wmma)::value / 4 == m_iter);
+                        if constexpr(kRsStep < 2)
+                        {
+                            // The all-ones operand, rebuilt once per tile (no live SGPRs).
+                            if constexpr(decltype(wmma)::value == 0)
+                            {
+                                const auto one8 = [] {
+                                    int64_t x = QuantScale::kFp8OnesDword * 0x100000001ll;
+                                    asm volatile("" : "+v"(x));
+                                    return x;
+                                };
+                                rs_ones = bit_cast<int32x8_t>(
+                                    ext_vector_t<int64_t, 4>{one8(), one8(), one8(), one8()});
+                            }
+                            rs_acc = QuantScale::template QuantizedMassStep<kRsStep>(
+                                rs_ones,
+                                bit_cast<int32x16_t>(a_warp_tensor.get_thread_buffer()),
+                                kRsStep == 0 ? fp32x8_t{} : rs_acc);
+                        }
+                    }
                     // LDS-read MX scales are already VGPRs; a pin would add a wait per scale.
-                    if constexpr(kMx)
+                    if constexpr(kMx && QuantScale::kMxLaneHalfScales)
+                        WarpGemm{}.template operator()<OpSelB<full_n_iter % 2>>(
+                            c_warp_tensor,
+                            a_warp_tensor,
+                            b_warp_tensor,
+                            QuantScale::kE8m0One,
+                            v_scales[number<full_n_iter / 2>{}]);
+                    else if constexpr(kMx)
                         WarpGemm{}(c_warp_tensor,
                                    a_warp_tensor,
                                    b_warp_tensor,
@@ -1031,6 +1177,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         WarpGemm{}(c_warp_tensor, a_warp_tensor, b_warp_tensor);
                     o_acc.at(number<ordinal>{}) =
                         c_warp_tensor.get_thread_buffer().template get_as<fp32x8_t>(number<0>{});
+                    if constexpr(kRowSumInPv && kRsStep == 3)
+                        QuantScale::FoldQuantizedMass(rs_l,
+                                                      number<m_iter>{},
+                                                      m_iter == 0 ? pv_output_scale_m0
+                                                                  : pv_output_scale_m1,
+                                                      rs_acc);
                 };
 
                 // Dword next-K stores drop QK byte permutes; MX and blockscale keep bytes for size.
@@ -1053,6 +1205,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
             constexpr int16_t kQkPrio = 2, kSoftmaxMaxPrio = 0, kSoftmaxExpPrio = 1, kPvPrio = 3;
             auto run_pv = [&](const auto& p_tile) {
                 __builtin_amdgcn_s_setprio(kPvPrio);
+                if constexpr(kRowSumInPv)
+                    rs_l = fp32x2_t{l.get_thread_buffer()[number<0>{}],
+                                    l.get_thread_buffer()[number<1>{}]};
                 if constexpr(kBlockScale)
                 {
                     static_for<0, k1_loops, 1>{}([&](auto i_k1) {
@@ -1097,7 +1252,12 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     v_tile,
                     k_su0_tile,
                     pinned(k_lds_su0_read_window, number<kNextKBase>{}, number<1>{}));
-                if constexpr(kNormalizeQuantizedP)
+                if constexpr(kRowSumInPv)
+                {
+                    l.get_thread_buffer()(number<0>{}) = rs_l[0];
+                    l.get_thread_buffer()(number<1>{}) = rs_l[1];
+                }
+                if constexpr(kNormalizeQuantizedP && !kRowSumInPv)
                     QuantScale::template AccumulateQuantizedMass<decltype(gemm_1),
                                                                  kVgprScaleOperands>(
                         p_tile,
@@ -1137,9 +1297,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         kv_last);
                     // Address the post-softmax scale reads now so they need no fresh VALU there.
                     mx_k_read = Pins::PinToVgpr(
-                        QuantScale::LdsByteAddress(MxScaleLds(mx_loop + 1) + mx_lane));
+                        QuantScale::LdsByteAddress(MxScaleLds(mx_loop + 1) + mx_read_lane));
                     mx_v_read = Pins::PinToVgpr(QuantScale::LdsByteAddress(
-                        MxScaleLds(mx_loop) + QuantScale::kMxKDwords + mx_lane));
+                        MxScaleLds(mx_loop) + QuantScale::kMxKDwords + mx_read_lane));
                 }
                 // V is prefetched one iteration before its consumer.
                 if constexpr(kHasSink)
@@ -1153,7 +1313,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                         v_seg(v_lds_next_ptr, seg_write));
                 else
                     v_lds_write_window.set_bottom_tensor_view_data_ptr(v_lds_next_ptr);
-                LoadTileTdmInLoop(tdm_config_v, v_lds_write_window, v_dram_window);
+                if constexpr(kTdmGroupLoads)
+                    tdm_loads_v.Load(v_dram_window, v_lds_write_window);
+                else
+                    LoadTileTdmInLoop(tdm_config_v, v_lds_write_window, v_dram_window);
             };
 
             auto run_qk = [&] {
@@ -1187,6 +1350,27 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                     lds_bases(number<kNextKBase>{}) += seg_k_lo;
                 }
                 Pins::PinEachToVgpr(lds_bases);
+                // Paired-tile MX QK (D64) takes [Q | 0] / [0 | Q] (opaque zero); masked, [Q | 0]
+                // only.
+                constexpr bool kQkPairedQ         = kMx && QuantScale::kMxPairedNTiles;
+                [[maybe_unused]] auto qk_paired_q = [&]() {
+                    if constexpr(kQkLdsZeros)
+                        return Policy::template MakeLdsZeroPairedNTileQ<decltype(gemm_0_su)>(
+                            q_tile, zero_lds);
+                    else if constexpr(kQkPairedQ)
+                    {
+                        int32_t zero = 0;
+                        asm volatile("" : "+s"(zero));
+                        auto q =
+                            Policy::template MakePairedNTileQ<decltype(gemm_0_su)>(q_tile, zero);
+                        if constexpr(FmhaMask::IsMasking)
+                            return typename Policy::IsolatedPairedNTileQ{q};
+                        else
+                            return q;
+                    }
+                    else
+                        return number<0>{};
+                }();
                 auto s_acc_su  = gemm_0_su.MakeCBlockTile();
                 auto k_su_tile = k_su0_tile;
                 decltype(k_su_tile) k_su_tile_next;
@@ -1205,7 +1389,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 auto qk_a_scale = [&](auto) {
                     if constexpr(kMx)
                         return [&](auto m_iter, auto k_iter) {
-                            return q_scales[number<k_iter * Geometry::kQkMIter + m_iter>{}];
+                            if constexpr(QuantScale::kMxLaneHalfScales)
+                                return FmhaTdmSchedScaleHalf<decltype(m_iter)::value>{
+                                    q_scales[number<0>{}]};
+                            else
+                                return q_scales[number<k_iter * Geometry::kQkMIter + m_iter>{}];
                         };
                     else
                         return typename Policy::NoScale{};
@@ -1213,9 +1401,16 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                 auto qk_b_scale = [&](auto stage) {
                     if constexpr(kMx)
                         return [&](auto n_iter, auto k_iter) {
-                            return k_scales[number<k_iter * QuantScale::kMxKScalesPerPlane +
-                                                   decltype(stage)::value * Geometry::kQkSuNIter +
-                                                   decltype(n_iter)::value>{}];
+                            constexpr index_t st = decltype(stage)::value;
+                            if constexpr(QuantScale::kMxLaneHalfScales)
+                                return FmhaTdmSchedScaleHalf<st % 2>{k_scales[number<st / 2>{}]};
+                            else if constexpr(QuantScale::kMxPairedNTiles)
+                                return k_scales[number<st>{}];
+                            else
+                                return k_scales[number<k_iter * QuantScale::kMxKScalesPerPlane +
+                                                       decltype(stage)::value *
+                                                           Geometry::kQkSuNIter +
+                                                       decltype(n_iter)::value>{}];
                         };
                     else
                         return typename Policy::NoScale{};
@@ -1225,28 +1420,52 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                                              const auto& window,
                                              auto& lead_tile,
                                              const auto& lead_window) {
-                    Policy::template RunQkScheduledLeadStage<decltype(stage)::value, Mode>(
-                        gemm_0_su,
-                        s_acc_su,
-                        q_tile,
-                        k_su_tile,
-                        next_tile,
-                        window,
-                        lead_tile,
-                        lead_window,
-                        qk_a_scale(stage),
-                        qk_b_scale(stage));
+                    if constexpr(kQkPairedQ)
+                        Policy::template RunQkScheduledLeadStage<decltype(stage)::value, Mode>(
+                            gemm_0_su,
+                            s_acc_su,
+                            qk_paired_q,
+                            k_su_tile,
+                            next_tile,
+                            window,
+                            lead_tile,
+                            lead_window,
+                            qk_a_scale(stage),
+                            qk_b_scale(stage));
+                    else
+                        Policy::template RunQkScheduledLeadStage<decltype(stage)::value, Mode>(
+                            gemm_0_su,
+                            s_acc_su,
+                            q_tile,
+                            k_su_tile,
+                            next_tile,
+                            window,
+                            lead_tile,
+                            lead_window,
+                            qk_a_scale(stage),
+                            qk_b_scale(stage));
                 };
                 auto run_qk_stage = [&](auto stage, auto& next_tile, const auto& window) {
-                    Policy::template RunQkScheduledStage<decltype(stage)::value, Mode>(
-                        gemm_0_su,
-                        s_acc_su,
-                        q_tile,
-                        k_su_tile,
-                        next_tile,
-                        window,
-                        qk_a_scale(stage),
-                        qk_b_scale(stage));
+                    if constexpr(kQkPairedQ)
+                        Policy::template RunQkScheduledStage<decltype(stage)::value, Mode>(
+                            gemm_0_su,
+                            s_acc_su,
+                            qk_paired_q,
+                            k_su_tile,
+                            next_tile,
+                            window,
+                            qk_a_scale(stage),
+                            qk_b_scale(stage));
+                    else
+                        Policy::template RunQkScheduledStage<decltype(stage)::value, Mode>(
+                            gemm_0_su,
+                            s_acc_su,
+                            q_tile,
+                            k_su_tile,
+                            next_tile,
+                            window,
+                            qk_a_scale(stage),
+                            qk_b_scale(stage));
                 };
                 static_for<0, Geometry::kQkStages, 1>{}([&](auto i_su) {
                     // Re-issued mid-QK so the extra setprio also splits the QK schedule.
@@ -1691,7 +1910,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedFp8
                                 k_seg(k_lds_cur_ptr, seg_write));
                         else
                             k_lds_write_window.set_bottom_tensor_view_data_ptr(k_lds_cur_ptr);
-                        LoadTileTdmInLoop(tdm_config_k, k_lds_write_window, k_dram_window);
+                        if constexpr(kTdmGroupLoads)
+                            tdm_loads_k.Load(k_dram_window, k_lds_write_window);
+                        else
+                            LoadTileTdmInLoop(tdm_config_k, k_lds_write_window, k_dram_window);
                     });
             };
 
