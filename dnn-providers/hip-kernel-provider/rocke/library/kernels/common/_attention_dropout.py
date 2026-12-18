@@ -498,7 +498,7 @@ def load_dropout_mask_tile(
             for keys in run_keys:
                 for key in keys:
                     run = b.global_load_vN(
-                        row, key, _MASK_TYPE, KEYS_PER_CALL, align=_MASK_BYTES
+                        row, key, _MASK_TYPE, align=_MASK_BYTES, n=KEYS_PER_CALL
                     )
                     vals += [
                         b.cast_to_f32(b.vec_extract(run, w))

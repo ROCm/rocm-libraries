@@ -154,10 +154,10 @@ def test_both_engines_refuse_it_on_gfx942_in_arch_domain_error_mode(
     from rocke.core.ir_serialize import serialize
 
     engine = native_engine_or_skip()
-    key = "amdgcn.bitop3.i32"
-    cell = arch_domain.load(flavor).lookup(key, "gfx942")
+    intrinsic = "amdgcn.bitop3.i32"
+    cell = arch_domain.load(flavor).lookup(intrinsic, "gfx942")
     assert cell is not None and cell.status == "arch_absent", cell
-    want = arch_domain.message(key, "gfx942", flavor, cell.status, cell.evidence)
+    want = arch_domain.message(intrinsic, "gfx942", flavor, cell.status, cell.evidence)
     kernel = _bitop3_kernel("bitop3_gfx942")
     monkeypatch.setenv(arch_domain.MODE_ENV, "error")
     with pytest.raises(ArchDomainError) as py:
