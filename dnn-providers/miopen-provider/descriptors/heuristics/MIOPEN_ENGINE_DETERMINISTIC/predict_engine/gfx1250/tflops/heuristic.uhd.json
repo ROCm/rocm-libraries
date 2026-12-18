@@ -2738,10 +2738,20 @@
   ],
   "features_hash": "sha256:972ece83f4475cb4",
   "trained_against": {
-    "selector_revision": "miopen-provider/0.2.0/MIOPEN_ENGINE_DETERMINISTIC-untuned-v2/miopen-3.6.4",
+    "selector_revision": "miopen-provider/0.2.0/MIOPEN_ENGINE_DETERMINISTIC-ootb-v1/miopen-3.6.4",
     "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "selector_revision",
+        "from": "miopen-provider/0.2.0/MIOPEN_ENGINE_DETERMINISTIC-untuned-v2/miopen-3.6.4",
+        "to": "miopen-provider/0.2.0/MIOPEN_ENGINE_DETERMINISTIC-ootb-v1/miopen-3.6.4",
+        "proof": "forced",
+        "reason": "Selector policy revision renamed untuned-v2 -> ootb-v1 (642a075a191, MIOPEN_FIND_MODE=5 + MIOPEN_FIND_ENFORCE=NONE). These rows were already collected with exactly that pin (bench_env.py overridden to DYNAMIC_HYBRID + NONE, see x-find-mode), so only the label changes; model.bin untouched.",
+        "unproven": []
+      }
+    ],
     "x-find-mode": "DYNAMIC_HYBRID",
-    "x-find-mode-note": "collected with MIOPEN_FIND_MODE=DYNAMIC_HYBRID (bench_env FAST pin overridden), MIOPEN_FIND_ENFORCE=NONE, HIPDNN_FORCE_BENCHMARKING=0, engine MIOPEN_ENGINE_DETERMINISTIC (MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC=1); label untuned-v2 kept so it binds with the shipped provider"
+    "x-find-mode-note": "collected with MIOPEN_FIND_MODE=DYNAMIC_HYBRID (bench_env FAST pin overridden), MIOPEN_FIND_ENFORCE=NONE, HIPDNN_FORCE_BENCHMARKING=0, engine MIOPEN_ENGINE_DETERMINISTIC (MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC=1); matches the ootb-v1 policy revision"
   },
   "objective": "max",
   "score": {
