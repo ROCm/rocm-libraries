@@ -797,7 +797,7 @@ TEST(TestMiopenEngine, ReportsNoEstimateWhenItsDeclaredL1ModelIsNotDeployed)
     const MiopenEngine engine(
         1, "test:miopen", {{"default", {{"tflops", "0f4d2c8b-6a19-4e73-9d05-8b1746ca3e2f"}}}});
 
-    auto builder = createValidBatchnormInferenceGraph();
+    const auto builder = createValidBatchnormInferenceGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     const EngineConfigWrapper config(nullptr, 0);
     HipdnnMiopenHandle handle;
@@ -821,7 +821,7 @@ TEST(TestMiopenEngine, DeclinesTheConfigurationPredictionQuery)
 
     const MiopenEngine engine(1, "test:miopen", {});
 
-    auto builder = createValidBatchnormInferenceGraph();
+    const auto builder = createValidBatchnormInferenceGraph();
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     flatbuffers::FlatBufferBuilder configBuilder;
     configBuilder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateEngineConfigDirect(
@@ -894,7 +894,7 @@ EnginePredictionT predictConv(const MiopenEngine& engine,
 {
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter benchmarking(
         hipdnn_plugin_sdk::FORCE_BENCHMARKING_ENV_NAME, forceBenchmarking);
-    auto graphBuilder = createValidConvFwdGraph();
+    const auto graphBuilder = createValidConvFwdGraph();
     const GraphWrapper graph(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
     flatbuffers::FlatBufferBuilder configBuilder;
     configBuilder.Finish(hipdnn_flatbuffers_sdk::data_objects::CreateEngineConfigDirect(
@@ -1067,7 +1067,7 @@ nlohmann::json deployedL1Document(const std::string& id,
             {"objective",
              std::string(hipdnn_data_sdk::utilities::objectiveOf(
                  *hipdnn_data_sdk::utilities::findRankingMetric(metric)))},
-            {"score", {{"metric", metric}, {"calibrated", true}, {"transform", "log1p"}}},
+            {"score", {{"metric", metric}, {"calibrated", true}, {"transform", "log"}}},
             {"trained_against", {{"selector_revision", selectorRevision}}}};
 }
 
@@ -1103,7 +1103,7 @@ std::string deployedModelScenario()
             .setFeaturesHash(
                 hipdnn_plugin_sdk::uhd::FeatureExtractor::computeHash({"$graph.node_count"}))
             .setTrainingArches({arch})
-            .setBaseScore(std::log1p(42.0))
+            .setBaseScore(std::log(42.0))
             .addTree(hipdnn_test_sdk::utilities::makeLeafTreeSpec(0.0))
             .buildToFile((root.path() / "model.fb").string()))
     {
@@ -1187,8 +1187,10 @@ TEST(TestMiopenEngine, DeployedModelsForTheDeclaredIdsAnswerThroughTheEngine)
     // "threadsafe" re-executes the binary rather than forking an already-parsed process.
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     // EXPECT_EXIT's expansion has a switch with no default label; -isystem doesn't cover it.
+#if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wswitch-default"
+#endif
     EXPECT_EXIT(
         {
             const auto failures = deployedModelScenario();
@@ -1197,7 +1199,9 @@ TEST(TestMiopenEngine, DeployedModelsForTheDeclaredIdsAnswerThroughTheEngine)
         },
         testing::ExitedWithCode(0),
         "");
+#if defined(__clang__)
 #pragma clang diagnostic pop
+#endif
 }
 
 /// A shipped model that records another revision is refused at load and the engine reports

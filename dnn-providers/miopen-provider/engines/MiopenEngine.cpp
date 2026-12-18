@@ -415,13 +415,20 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT MiopenEngine::getPredict
                             "untuned selection only";
             return result;
         }
-        const auto& device = hipdnn_plugin_sdk::heuristics::predictionDevice(handle.getStream());
+        const auto& device
+            = hipdnn_plugin_sdk::heuristics::predictionDeviceProperties(handle.getStream());
         const auto features = hipdnn_plugin_sdk::heuristics::engineFeatures(graph, config, device);
-        auto prediction = _l1Models.predict(
-            _id, _name, _selectorRevision, result.metric, device.gcnArchName, features, evaluate);
+        auto prediction = _l1Models.predict(_id,
+                                            _name,
+                                            _selectorRevision,
+                                            result.metric,
+                                            device.properties.gcnArchName,
+                                            features,
+                                            evaluate);
         // A description names the declared id even before a model is deployed, so
         // collection knows what to promote a first model under.
-        if(const auto* declared = declaredModelId(_l1ModelIds, result.metric, device.gcnArchName);
+        if(const auto* declared
+           = declaredModelId(_l1ModelIds, result.metric, device.properties.gcnArchName);
            !evaluate && declared != nullptr && !prediction.binding_json.empty())
         {
             auto binding = nlohmann::json::parse(prediction.binding_json);

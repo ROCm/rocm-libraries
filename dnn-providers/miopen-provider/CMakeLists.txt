@@ -263,7 +263,9 @@ target_compile_definitions(miopen_plugin_impl PUBLIC MIOPEN_BETA_API)
 # them (HIPDNN_DESCRIPTOR_DIR replaces that tree). The configure-time install path is the
 # fallback for a plugin linked into an executable, which has no module directory to measure from.
 set(MIOPENPROVIDER_DESCRIPTOR_SUBDIR "arch_content/miopen-provider")
-target_compile_definitions(miopen_plugin_impl PRIVATE
+# PUBLIC, as MIOPEN_BETA_API is: miopen_plugin_public_stand_in compiles the same sources from
+# miopen_plugin_impl's INTERFACE_COMPILE_DEFINITIONS.
+target_compile_definitions(miopen_plugin_impl PUBLIC
     MIOPENPROVIDER_DESCRIPTOR_SUBDIR="${MIOPENPROVIDER_DESCRIPTOR_SUBDIR}"
     MIOPENPROVIDER_DESCRIPTOR_INSTALL_DIR="${CMAKE_INSTALL_PREFIX}/${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}/${MIOPENPROVIDER_DESCRIPTOR_SUBDIR}"
 )
@@ -721,6 +723,8 @@ if(_miopen_provider_sdk_definitions AND "HIPDNN_ENABLE_KERNEL_INGESTOR" IN_LIST 
     add_custom_target(miopen_provider_descriptors ALL DEPENDS ${_miopen_provider_staged}
                       COMMENT "Staging miopen-provider engine-level models")
     add_dependencies(miopen_plugin miopen_provider_descriptors)
+    # The engine tests link miopen_plugin_impl and read the staged tree, so stage it first.
+    add_dependencies(miopen_plugin_impl miopen_provider_descriptors)
 endif()
 
 add_clang_tidy_custom_target()
