@@ -451,8 +451,8 @@ workflow configuration, and the text below names a sampled run where one exists.
 | Windows gfx101X | RDNA1 | Never | Never | TheRock's family matrix sets no Windows test runner (build only) |
 | gfx117X (Linux and Windows) | | Downstream only | Never | TheRock's own family matrix runs it on TheRock's nightly at the quick level, because of limited resources, and its release builds bypass tests. This repository's nightly does not list it |
 | gfx125X (gfx1250) | MI455 | Never | Never | Built on pull requests and in the nightly, not tested: this repository's nightly sets no test runner for it, and TheRock's test configuration excludes gfx125X-dcgpu for these projects (known failures and hangs) |
-| ASAN, full (Linux) | MI300 and MI350 / MI355 (gfx94X, gfx950) | After merge (nightly) | Never | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). The nightly also lists gfx125X, but that family has no full-ASAN build variant, so it is skipped. Math CI has no ASAN lane (`.jenkins/` has no `asan.groovy`). See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
-| ASAN, host-only (Linux) | gfx90a, gfx94X and gfx950 | Only on some PRs | Never | Needs `ci:host-asan` on the pull request. gfx90a is built and tested by default, with no `ci:gfx90a` label. Any other `ci:gfx<family>` label adds that family to the host-ASAN build without testing it. gfx94X and gfx950 list a host-ASAN variant. gfx125X has one too, but TheRock excludes these projects' tests on gfx125X-dcgpu (see the gfx125X row). It does not instrument device kernels. Math CI has no host-only ASAN lane. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, full (Linux) | MI300 (gfx94X); MI350 / MI355 (gfx950) built only | After merge (nightly) | Never | Instruments host code and the rocSPARSE device code that hipSPARSE calls (`xnack+` objects, run with `HSA_XNACK=1`). Since #17737 the nightly builds the `asan-debug` variant (full ASAN with debug info) for gfx94X and gfx950 only, and runs no gfx950 GPU tests: TheRock's family matrix tests gfx950 only on submodule bumps. Math CI has no ASAN lane (`.jenkins/` has no `asan.groovy`). See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, host-only (Linux) | MI200 (gfx90a); other families built only | Only on some PRs | Never | Needs `ci:host-asan` on the pull request. gfx90a is built and tested by default, with no `ci:gfx90a` label. Any other `ci:gfx<family>` label adds that family to the host-ASAN build without testing it. gfx94X and gfx950 list a host-ASAN variant. gfx125X has one too, but TheRock excludes these projects' tests on gfx125X-dcgpu (see the gfx125X row). It does not instrument device kernels. Math CI has no host-only ASAN lane. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
 | gfx900 / gfx906 | | Never | Never | Older GCN/CDNA |
 
 The "Earlier tier from Math CI" column comes from Math CI. Its `precheckin(hipsparse)` job ran Test
@@ -479,8 +479,9 @@ hipSPARSE or rocALUTION between 2026-11-25 and 2026-12-15 (by UTC merge date) ar
 none ran these tests on gfx950. Docs-only pull requests #17595 and #16712 skip CI, and staging pull
 request #16733 is not part of this check. The TheRock nightlies of 2026-12-10, 2026-12-12,
 2026-12-14 and 2026-12-15 ran other projects on gfx950. Math CI is what runs hipSPARSE on gfx950
-before merge. On 2026-12-15 the hipSPARSE gfx950 jobs lost the runner during the Test step. On
-2026-12-12, gfx950 shards 1 and 2 ran `comprehensive` with `HSA_XNACK=1` and passed 9,492 and 10,212
+before merge. In the ASAN nightlies before #17737 stopped their gfx950 tests, the hipSPARSE
+gfx950 jobs lost the runner during the Test step on 2026-12-15. On 2026-12-12, gfx950 shards 1 and
+2 ran `comprehensive` with `HSA_XNACK=1` and passed 9,492 and 10,212
 cases with no failure and no AddressSanitizer report, then the 30-minute step timeout stopped them.
 The other hipSPARSE jobs that night lost the runner.
 
@@ -510,15 +511,19 @@ no sanitizer result can gate a merge yet.
 
 **Lanes:** hipSPARSE has no Jenkins ASAN lane (`.jenkins/` has none). Its ASAN coverage is the two
 TheRock workflows in the table above: the host-only presubmit opt-in and the full-ASAN nightly.
-Device instrumentation applies only to the `xnack+` objects of the full-ASAN build, and it runs only
-where XNACK is enabled.
+hipSPARSE has no kernels; the `xnack+` objects of the full-ASAN nightly are rocSPARSE's, because the
+nightly builds the whole stack with ASAN. Device instrumentation applies only to those objects, and
+it runs only where XNACK is enabled. A local hipSPARSE ASAN build checks only hipSPARSE's host
+code, unless it links a rocSPARSE built with `--address-sanitizer` for an `xnack+` target (for MI350,
+`-a gfx950:xnack+`).
 
 **What is explicitly not covered:** TSAN, UBSAN, and MSAN are not wired into hipSPARSE. Device
-instrumentation is the same constraint as rocSPARSE: an `xnack+` object run with XNACK enabled
-(`HSA_XNACK=1`; gfx908 also needs `amdgpu.noretry=0`). The full-ASAN nightly builds gfx94X and
-gfx950 and skips gfx125X, which has no full-ASAN variant. On 2026-12-15 the hipSPARSE gfx950 jobs
-lost the runner during the Test step. On 2026-12-12, gfx950 shards 1 and 2 ran `comprehensive` with
-`HSA_XNACK=1` and passed 9,492 and 10,212 cases with no failure and no AddressSanitizer report, then
+instrumentation of the rocSPARSE kernels that hipSPARSE calls has the same constraint as in
+rocSPARSE: an `xnack+` object run with XNACK enabled (`HSA_XNACK=1`; gfx908 also needs
+`amdgpu.noretry=0`). Since #17737 the full-ASAN nightly builds the `asan-debug` variant for gfx94X
+and gfx950 only, and runs no gfx950 GPU tests. Before that change, the hipSPARSE gfx950 jobs lost
+the runner during the Test step on 2026-12-15. On 2026-12-12, gfx950 shards 1 and 2 ran
+`comprehensive` with `HSA_XNACK=1` and passed 9,492 and 10,212 cases with no failure and no AddressSanitizer report, then
 the 30-minute step timeout stopped them. The other hipSPARSE jobs that night lost the runner.
 
 ---

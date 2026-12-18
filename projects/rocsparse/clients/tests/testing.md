@@ -242,9 +242,13 @@ atomic-add regression test, instantiated as `Float16/` and `BFloat16/`. TheRock'
 none of these suites. Jenkins `precheckin`, `codecov`, `static` and `asan` select them with
 `*quick*:*pre_checkin*`.
 
-**Managed-memory (HMM) coverage:** on gfx90a/gfx942 the Math CI (the internal AMD Jenkins) lane
-executes the entire pre-checkin filter twice — once with `HSA_XNACK=0` and once with `HSA_XNACK=1` —
-to cover managed memory. `rtest.xml` also defines a dedicated `hmm` set
+**Managed-memory (HMM) coverage:** the `csrmv_managed` cases are in `quick` and `pre_checkin`, so
+every lane selects them (they skip on a device without managed memory). TheRock's pull-request and
+regular nightly lanes set no `HSA_XNACK`, and their gfx94X runners report `xnack-`. The full-ASAN
+nightly runs with `HSA_XNACK=1`, but none of its sampled jobs finished. On gfx90a and gfx942, Math CI
+(the internal AMD Jenkins) reruns the whole pre-checkin filter with `HSA_XNACK=0` and `HSA_XNACK=1`;
+the `HSA_XNACK=1` run is the only finished CI run in which GPU page faults bring managed pages in on
+demand. `rtest.xml` also defines a dedicated `hmm` set
 (`--gtest_filter=*csrmv_managed*`, run with `HSA_XNACK=1`).
 
 **What runs on PRs:** the CTest `standard` category on changed projects, via TheRock CI (default
@@ -531,8 +535,8 @@ hipSPARSE and rocALUTION have no such job. Six builds ran, on 2026-11-25, 2026-1
 gfx942, gfx950 and gfx12 (RDNA4) passed every time. Every build still ended ABORTED, because the
 gfx90a or gfx908 compile stage was aborted after about 12,000 s (once the gfx908 Docker stage
 failed). gfx90a reached its Test stage in one build (2026-12-10) and gfx908 in one (2026-12-11).
-This job is the only nightly run of these tests on gfx950 and RDNA4 in the records sampled, apart
-from the ASAN nightly; the TheRock nightly runs gfx94X and Windows gfx1151 (see [Known Gaps
+This job is the only nightly run of these tests on gfx950 and RDNA4 in the records sampled (the
+ASAN nightly runs no gfx950 tests since #17737); the TheRock nightly runs gfx94X and Windows gfx1151 (see [Known Gaps
 Summary](#known-gaps-summary)).
 
 ---
@@ -585,8 +589,8 @@ configuration, and the text below names a sampled run where one exists.
 | Windows gfx101X | RDNA1 | Never | Never | TheRock's family matrix sets no Windows test runner (build only) |
 | gfx117X (Linux and Windows) | | Downstream only | Never | TheRock's own family matrix runs it on TheRock's nightly at the quick level, because of limited resources, and its release builds bypass tests. This repository's nightly does not list it |
 | gfx125X (gfx1250) | MI455 | Never | Never | Built on pull requests and in the nightly, not tested: this repository's nightly sets no test runner for it, and TheRock's test configuration excludes gfx125X-dcgpu for these projects (known failures and hangs) |
-| ASAN, full (Linux) | MI300 and MI350 / MI355 (gfx94X, gfx950) | After merge (nightly) | Never | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). The nightly also lists gfx125X, but that family has no full-ASAN build variant, so it is skipped. `.jenkins/asan.groovy` runs `*quick*:*pre_checkin*`, and this table cites no Math CI ASAN job that reached Test. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
-| ASAN, host-only (Linux) | gfx90a, gfx94X and gfx950 | Only on some PRs | Never | Needs `ci:host-asan` on the pull request. gfx90a is built and tested by default, with no `ci:gfx90a` label. Any other `ci:gfx<family>` label adds that family to the host-ASAN build without testing it. gfx94X and gfx950 list a host-ASAN variant. gfx125X has one too, but TheRock excludes these projects' tests on gfx125X-dcgpu (see the gfx125X row). It does not instrument device kernels. Math CI has no host-only ASAN lane. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, full (Linux) | MI300 (gfx94X); MI350 / MI355 (gfx950) built only | After merge (nightly) | Never | Instruments host and device code (`xnack+` objects, run with `HSA_XNACK=1`). Since #17737 the nightly builds the `asan-debug` variant (full ASAN with debug info) for gfx94X and gfx950 only, and runs no gfx950 GPU tests: TheRock's family matrix tests gfx950 only on submodule bumps. `.jenkins/asan.groovy` runs `*quick*:*pre_checkin*`, and this table cites no Math CI ASAN job that reached Test. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| ASAN, host-only (Linux) | MI200 (gfx90a); other families built only | Only on some PRs | Never | Needs `ci:host-asan` on the pull request. gfx90a is built and tested by default, with no `ci:gfx90a` label. Any other `ci:gfx<family>` label adds that family to the host-ASAN build without testing it. gfx94X and gfx950 list a host-ASAN variant. gfx125X has one too, but TheRock excludes these projects' tests on gfx125X-dcgpu (see the gfx125X row). It does not instrument device kernels. Math CI has no host-only ASAN lane. See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
 | gfx900 / gfx906 | | Never | Never | Older GCN/CDNA |
 
 The "Earlier tier from Math CI" column comes from Math CI. Its `precheckin(rocsparse)` job ran Test
@@ -612,7 +616,7 @@ none ran these tests on gfx950. Docs-only pull requests #17595 and #16712 skip C
 request #16733 is not part of this check. The TheRock nightlies of 2026-12-10, 2026-12-12,
 2026-12-14 and 2026-12-15 ran other projects on gfx950. Math CI is what runs rocSPARSE on gfx950
 before merge, and its `extended` job reaches the Test stage there. In the ASAN nightlies of
-2026-12-12 and 2026-12-15, no rocSPARSE job finished: each ended when the self-hosted runner lost
+2026-12-12 and 2026-12-15, before #17737 stopped their gfx950 tests, no rocSPARSE job finished: each ended when the self-hosted runner lost
 communication during the Test step. No test failure or sanitizer report was recorded.
 
 **Explicitly not tested / guaranteed:**
@@ -638,9 +642,10 @@ on `hip-runtime-amd-asan`. With no `-a` / `GPU_TARGETS`, the ASAN build defaults
 instrumentation needs an `xnack+` target and XNACK enabled at run time (`HSA_XNACK=1`; on gfx908 /
 MI100 the node also needs the `amdgpu.noretry=0` kernel parameter, which `HSA_XNACK=1` alone does
 not replace), so a target without `xnack+` (for example `-a gfx950`) builds uninstrumented device
-code. To match the nightly on MI350, use `-a gfx950:xnack+`. The Fortran clients are forced off. The
-nightly lists gfx94X, gfx950 and gfx125X, and gfx125X is skipped because it has no full-ASAN build
-variant. In the ASAN nightlies of 2026-12-12 and 2026-12-15, no rocSPARSE job finished: each ended
+code. To build what the nightly builds for MI350, use `-a gfx950:xnack+`. The Fortran clients are forced off.
+Since #17737 the nightly builds the `asan-debug` variant (full ASAN with debug info) for gfx94X and
+gfx950 only, and runs no gfx950 GPU tests: TheRock's family matrix tests gfx950 only on submodule
+bumps. In the ASAN nightlies of 2026-12-12 and 2026-12-15, no rocSPARSE job finished: each ended
 when the self-hosted runner lost communication during the Test step. No test failure or sanitizer
 report was recorded. A finished run would catch host and (xnack+) device memory errors:
 out-of-bounds and use-after-free. The PR opt-in (`ci:host-asan`) covers host code only, per the
@@ -698,6 +703,7 @@ device configurations are not ASAN-covered.
 | No TSAN/UBSAN/MSAN | High | High | ASAN only |
 | Several GPU families that ship have no pre-merge lane in TheRock CI: MI355 (a label, or a gfx950 presubmit run whose scope already includes this project), MI200, MI100, Radeon on Linux | High | High | MI300 and Windows RDNA3 are the pre-merge lanes; Math CI adds MI355, MI200, MI100 and RDNA4 before merge (see [Supported Configurations](#supported-configurations)) |
 | MI355, MI200, MI100 and Linux RDNA4 pre-merge coverage depends on Math CI | High | High | None in TheRock CI today; update this document if the Math CI lanes change |
+| Managed memory with XNACK on is tested only by the Math CI `HSA_XNACK=1` rerun on gfx90a and gfx942, the only finished run with XNACK on | Medium | Medium | TheRock's pull-request and regular nightly lanes run the `csrmv_managed` cases with XNACK off; the full-ASAN nightly sets `HSA_XNACK=1` but has not finished |
 | RDNA2 (gfx103X) and Strix Point (gfx1150) have a nightly test runner in TheRock's own family matrix, and this document cites no run record. Krackan (gfx1152) and RDNA1 (gfx101X) have no test runner. MI455 (gfx1250) has no test lane although the nightly builds it | Medium | High | Compile-only for gfx1250; no test plan yet for a new gfx target |
 | Jenkins `extended.groovy` (nightly tier) never completes: in six sampled builds (2026-11-25 to 2026-12-14) the gfx90a or gfx908 compile stage was aborted after about 12,000 s | Medium | Medium | Its gfx942, gfx950 and RDNA4 Test stages pass; the TheRock nightly runs the `comprehensive` category on gfx94X and Windows gfx1151 |
 | Suites without a `pre_checkin/` prefix are not in the TheRock filter | High | Medium | `test_auxiliary.cpp` (`TEST()`), `test_bfloat16.cpp` and `test_complex_types.cpp` (`TEST_F()`), and `test_atomic_add.cpp` (`TEST_P`, instantiated as `Float16/` and `BFloat16/`, and it launches a kernel) are selected by Jenkins `precheckin`, `codecov`, `static` and `asan` (`*quick*:*pre_checkin*`) and by no TheRock tier. Proposed: rename the two `INSTANTIATE_TEST_SUITE_P` prefixes in `test_atomic_add.cpp` to `pre_checkin`, and add `*_pre_checkin.*` to the `standard`, `comprehensive` and `full` patterns in `test_categories.yaml` for the `TEST()` and `TEST_F()` suites |
