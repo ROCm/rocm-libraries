@@ -1222,7 +1222,15 @@ per ranking metric, coverage and per-regime winners over the graphs more than on
 serves on the same device: an engine's measurements of one graph on two kinds of GPU are two
 problems, never merged into one best. A row counts only toward the metric its `binding.metric` was collected under, so a
 label may name both of an engine's corpora (`MIOpen=corpus_tflops.csv`,
-`MIOpen=corpus_time.csv`).
+`MIOpen=corpus_time.csv`). `reproduce/score_predictions.py` scores a bake-off: given each
+engine's `predict_engine` answer per graph and the same engines' L1 corpora, it reports, per
+ranking metric and regime, how often the engine predicted best is the one measured best, and
+the regret of the pick when it is not. `--tuned ENGINE=l2/corpus.csv` adds an engine's L2
+sweep over the same corpus, for the regret against full tuning; an engine measured but never
+predicted has no model, and the report says what the heuristic loses for want of one. It reads
+measurements through `correctness.measured_rows`, like training, and scores one kind of GPU.
+The UHD pipeline's `trigger_uhd_bakeoff` runs it from the image's checkout, so an image built
+from this tree can score a bake-off.
 
 ### Engine-level immediate predictions
 

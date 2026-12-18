@@ -127,7 +127,8 @@ def test_64_bit_benchmark_keys_join_when_a_blank_key_would_make_the_column_float
     monkeypatch, tmp_path
 ):
     """Keys are 64-bit hashes; with a blank key, pandas reads a column of keys below 2^63 as
-    float, whose rounding no longer matches the manifest, and A would silently drop out.
+    float, whose rounding no longer matches the manifest, and A would silently drop out. The
+    manifest holds them as JSON numbers, which must join the corpus's text keys too.
     """
     big, small = "1234567890123456789", "1234"
     manifest = tmp_path / "manifest.json"
@@ -135,8 +136,8 @@ def test_64_bit_benchmark_keys_join_when_a_blank_key_would_make_the_column_float
         json.dumps(
             {
                 "graphs": [
-                    {"benchmark": big, "name": "g1", "regime": "r"},
-                    {"benchmark": small, "name": "g2", "regime": "r"},
+                    {"benchmark": int(big), "name": "g1", "regime": "r"},
+                    {"benchmark": int(small), "name": "g2", "regime": "r"},
                 ]
             }
         ),
@@ -306,3 +307,119 @@ def test_an_engine_without_a_model_shows_what_the_heuristic_loses_for_want_of_on
     assert not g2["contested"] and g2["predicted_winner"] == "A"
     assert g2["unmodelled_regret"] == 0, "C was slower"
     assert g3["contested"] and g3["unmodelled"] == ""
+
+
+def test_a_row_that_holds_no_measurement_never_wins(monkeypatch, tmp_path):
+    """A 0 ms time, an `is_valid=False` row and a row bound to no metric are not
+    measurements; counted, A's g1 at 0 ms would win and its regret divide by zero."""
+    bound = json.dumps({"engine": "A", "metric": "time"})
+    a = tmp_path / "a.csv"
+    pd.DataFrame(
+        [
+            {
+                "engine_name": "A",
+                "benchmark": f"id-{graph}",
+                "binding": binding,
+                "is_valid": valid,
+                "tflops": 1.0,
+                "avgTimeMs": ms,
+            }
+            for graph, binding, valid, ms in (
+                ("g1", bound, True, 0.0),
+                ("g1", None, True, 0.05),
+                ("g2", bound, True, 2.0),
+                ("g3", bound, False, 0.1),
+            )
+        ]
+    ).to_csv(a, index=False)
+    b = _measured(
+        tmp_path / "b.csv",
+        "B",
+        "time",
+        [("g1", 1, 1.0), ("g2", 1, 1.0), ("g3", 1, 1.0)],
+    )
+    values = {"g1": 0.5, "g2": 0.5, "g3": 0.5}
+    predictions = _predict("A", "time", values) + _predict(
+        "B", "time", {g: 1.5 for g in values}
+    )
+    code, rows = _run(monkeypatch, tmp_path, predictions, [a, b])
+    assert code == 0
+    assert [row["graph"] for row in rows] == ["g2"], "only g2 has two measured engines"
+    assert rows[0]["measured_winner"] == "B" and rows[0]["regret"] == pytest.approx(1.0)
+
+
+def test_a_configuration_checked_wrong_or_infinite_is_never_the_best(
+    monkeypatch, tmp_path
+):
+    """A wrong-but-fast configuration would otherwise be the tuned best (RFC 0019 §13.2)."""
+    measured = [
+        _measured(tmp_path / "a.csv", "A", "tflops", [("g1", 100, 1.0)]),
+        _measured(tmp_path / "b.csv", "B", "tflops", [("g1", 80, 1.25)]),
+    ]
+    predictions = _predict("A", "tflops", {"g1": 90}) + _predict(
+        "B", "tflops", {"g1": 70}
+    )
+    sweep = tmp_path / "a2.csv"
+    pd.DataFrame(
+        {
+            "benchmark": ["id-g1"] * 3,
+            "kernel": ["k1", "k2", "k3"],
+            "is_valid": [True, True, True],
+            "numerically_valid": [True, False, None],
+            "tflops": [120.0, 999.0, float("inf")],
+            "avgTimeMs": [0.8, 0.1, 0.0],
+        }
+    ).to_csv(sweep, index=False)
+    code, rows = _run(
+        monkeypatch, tmp_path, predictions, measured, "--tuned", f"A={sweep}"
+    )
+    assert code == 0
+    assert rows[0]["config_regret"] == pytest.approx(1 - 100 / 120)
+
+
+def test_an_invalid_prediction_is_no_prediction(monkeypatch, tmp_path):
+    """A's NaN estimate would win `max` by position; it leaves A without a model there."""
+    measured = [
+        _measured(tmp_path / f"{e}.csv", e, "tflops", [("g1", t, 1.0)])
+        for e, t in (("A", 100), ("B", 80), ("C", 50))
+    ]
+    predictions = (
+        _predict("A", "tflops", {"g1": float("nan")})
+        + _predict("B", "tflops", {"g1": 70})
+        + _predict("C", "tflops", {"g1": 60})
+    )
+    code, rows = _run(monkeypatch, tmp_path, predictions, measured)
+    assert code == 0
+    assert rows[0]["predicted_winner"] == "B" and rows[0]["unmodelled"] == "A"
+
+
+def test_corpora_of_two_kinds_of_device_are_refused(monkeypatch, tmp_path):
+    """The best of two GPUs is no engine's number on either."""
+    paths = []
+    for engine, device in (("A", "gfx950-a"), ("B", "gfx942-b")):
+        path = _measured(tmp_path / f"{engine}.csv", engine, "tflops", [("g1", 1, 1.0)])
+        pd.read_csv(path).assign(device=device).to_csv(path, index=False)
+        paths.append(path)
+    predictions = _predict("A", "tflops", {"g1": 1}) + _predict(
+        "B", "tflops", {"g1": 2}
+    )
+    with pytest.raises(SystemExit, match="several kinds of device"):
+        _run(monkeypatch, tmp_path, predictions, paths)
+
+
+def test_a_collection_without_its_metric_column_is_refused_by_name(
+    monkeypatch, tmp_path
+):
+    path = _measured(tmp_path / "a.csv", "A", "time", [("g1", 1, 1.0)])
+    pd.read_csv(path).drop(columns="avgTimeMs").to_csv(path, index=False)
+    with pytest.raises(SystemExit, match=r"a\.csv: .* no avgTimeMs column"):
+        _run(monkeypatch, tmp_path, _predict("A", "time", {"g1": 1}), [path])
+
+
+def test_predictions_in_no_registered_metric_fail_and_say_what_was_found(
+    monkeypatch, tmp_path, capsys
+):
+    path = _measured(tmp_path / "a.csv", "A", "tflops", [("g1", 1, 1.0)])
+    code, rows = _run(monkeypatch, tmp_path, _predict("A", "TFLOPS", {"g1": 1}), [path])
+    assert code == 1 and rows is None
+    assert "found: TFLOPS" in capsys.readouterr().err

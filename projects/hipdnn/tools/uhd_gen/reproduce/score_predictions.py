@@ -1,9 +1,15 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
 """Does the engine whose model predicts the better value actually run better?
 
 Joins a bake-off's predictions with per-engine measured L1 corpora and reports, per ranking
 metric and per regime, over graphs two or more engines predicted and measured: agreement of
 predicted and measured winners, and the regret of the predicted pick. A measured row counts
-only toward the metric its collection was selected under.
+only toward the metric its collection was selected under, and only if it holds a measurement:
+rows are read through `correctness.measured_rows`, as training reads them (not checked wrong,
+`is_valid`, no `error`, a finite value), and the value must be a valid one for the metric
+(`is_valid_metric_value`: positive). A bake-off is one kind of GPU's: corpora that name
+several devices are refused.
 
 An L1 row is the engine's own untuned pick, so that regret is the cost of choosing the
 engine. With --tuned, an engine's L2 sweep (every kernel configuration it offers, timed) on
@@ -35,9 +41,11 @@ import sys
 
 import pandas as pd
 
-# The runtime's metric registry, from this checkout rather than a second copy.
+# The runtime's metric registry and the training's row filter, from this checkout rather than
+# a second copy.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-from uhd_gen.ranking_metrics import RANKING_METRICS  # noqa: E402
+from uhd_gen.correctness import measured_rows  # noqa: E402
+from uhd_gen.ranking_metrics import RANKING_METRICS, is_valid_metric_value  # noqa: E402
 
 
 def _regret(metric, best: float, picked: float) -> float:
@@ -47,36 +55,96 @@ def _regret(metric, best: float, picked: float) -> float:
     )
 
 
-def _measured(paths, by_benchmark, metrics):
-    """metric -> graph name -> engine -> the engine's measured value in that metric."""
+def _read(path, devices: dict) -> pd.DataFrame:
+    """A corpus CSV; records each kind of device it names into `devices` (device -> path)."""
+    # Benchmark keys are unsigned 64-bit hashes: read as text, so a column pandas would
+    # infer as float (a blank key, or uint64 and int64 shards concatenated) keeps them exact.
+    frame = pd.read_csv(path, dtype={"benchmark": str})
+    if "device" in frame:
+        for device in frame["device"].dropna().astype(str).unique():
+            devices.setdefault(device, str(path))
+    return frame
+
+
+def _values(frame: pd.DataFrame, metric, path) -> pd.DataFrame:
+    """The rows holding a measurement in `metric`, its value in `_value`.
+
+    A row the shared filter drops (checked wrong, invalid, errored, not finite), or whose
+    value is no valid one for the metric (a zero time would win every graph), never counts;
+    how many were left out is reported, so a corpus that contributes nothing says so.
+    """
+    kept, excluded = measured_rows(frame, metric.label)
+    values = pd.to_numeric(kept[metric.label], errors="coerce")
+    valid = values.map(
+        lambda value: is_valid_metric_value(metric.name, float(value))
+    ).astype(bool)
+    left_out = {
+        **{key: count for key, count in vars(excluded).items() if count},
+        **({"not positive": int((~valid).sum())} if not valid.all() else {}),
+    }
+    if left_out:
+        reasons = ", ".join(
+            f"{key.replace('_', ' ')} {n}" for key, n in left_out.items()
+        )
+        print(
+            f"{path}: {metric.name}: left out {sum(left_out.values())} of {len(frame)} "
+            f"rows ({reasons})",
+            file=sys.stderr,
+        )
+    return kept.assign(_value=values)[valid]
+
+
+def _keep_best(scores: dict, engine: str, value: float, metric) -> None:
+    """Hold the engine's better value: an engine measured in several files is one engine."""
+    held = scores.get(engine)
+    if held is None or (value > held if metric.objective == "max" else value < held):
+        scores[engine] = value
+
+
+def _best(values: pd.Series, metric) -> float:
+    return float(values.max() if metric.objective == "max" else values.min())
+
+
+def _measured(paths, by_benchmark, metrics, devices):
+    """metric -> graph name -> engine -> the engine's best measured value in that metric."""
     measured = {name: collections.defaultdict(dict) for name in metrics}
     for path in paths:
-        # Benchmark keys are unsigned 64-bit hashes: read as text, so a column pandas would
-        # infer as float (a blank key, or uint64 and int64 shards concatenated) keeps them exact.
-        frame = pd.read_csv(path, dtype={"benchmark": str})
-        if "binding" in frame:
-            frame["_metric"] = frame["binding"].map(
-                lambda value: json.loads(value).get("metric")
-            )
-        else:
+        frame = _read(path, devices)
+        if "binding" not in frame:
             raise SystemExit(
                 f"{path}: no binding column, so the metric it was collected under is unknown"
             )
-        for (metric_name, engine, benchmark), group in frame.groupby(
-            ["_metric", "engine_name", "benchmark"]
-        ):
-            if metric_name not in measured:
+        # A blank binding cell reads as NaN: that row was collected under no metric.
+        frame["_metric"] = frame["binding"].map(
+            lambda value: (
+                json.loads(value).get("metric") if isinstance(value, str) else None
+            )
+        )
+        for metric_name in metrics:
+            rows = frame[frame["_metric"] == metric_name]
+            if rows.empty:
                 continue
             metric = RANKING_METRICS[metric_name]
-            values = pd.to_numeric(group[metric.label], errors="coerce").dropna()
-            name = by_benchmark.get(str(benchmark))
-            if name and not values.empty:
-                best = values.max() if metric.objective == "max" else values.min()
-                measured[metric_name][name][engine] = float(best)
+            if metric.label not in rows:
+                raise SystemExit(
+                    f"{path}: rows collected under {metric_name} but no {metric.label} column"
+                )
+            rows = _values(rows, metric, path)
+            for (engine, benchmark), values in rows.groupby(
+                ["engine_name", "benchmark"]
+            )["_value"]:
+                name = by_benchmark.get(str(benchmark))
+                if name:
+                    _keep_best(
+                        measured[metric_name][name],
+                        engine,
+                        _best(values, metric),
+                        metric,
+                    )
     return measured
 
 
-def _tuned(specs, by_benchmark, metrics):
+def _tuned(specs, by_benchmark, metrics, devices):
     """metric -> graph name -> engine -> the engine's best valid configuration in that metric.
 
     An L2 sweep row is one configuration timed on its own, so its throughput and its time
@@ -88,27 +156,18 @@ def _tuned(specs, by_benchmark, metrics):
         engine, separator, path = spec.partition("=")
         if not separator or not engine or not path:
             raise SystemExit(f"--tuned {spec!r}: expected ENGINE=path/to/l2/corpus.csv")
-        frame = pd.read_csv(path, dtype={"benchmark": str})
-        if "is_valid" in frame:
-            frame = frame[frame["is_valid"].astype(str).str.lower() == "true"]
-        for benchmark, group in frame.groupby("benchmark"):
-            name = by_benchmark.get(str(benchmark))
-            if not name:
+        frame = _read(path, devices)
+        for metric_name in metrics:
+            metric = RANKING_METRICS[metric_name]
+            if metric.label not in frame:
                 continue
-            for metric_name in metrics:
-                metric = RANKING_METRICS[metric_name]
-                if metric.label not in group:
-                    continue
-                values = pd.to_numeric(group[metric.label], errors="coerce").dropna()
-                values = values[values > 0]
-                if values.empty:
-                    continue
-                best = values.max() if metric.objective == "max" else values.min()
-                held = tuned[metric_name][name].get(engine)
-                if held is None or (
-                    best > held if metric.objective == "max" else best < held
-                ):
-                    tuned[metric_name][name][engine] = float(best)
+            rows = _values(frame, metric, path)
+            for benchmark, values in rows.groupby("benchmark")["_value"]:
+                name = by_benchmark.get(str(benchmark))
+                if name:
+                    _keep_best(
+                        tuned[metric_name][name], engine, _best(values, metric), metric
+                    )
     return tuned
 
 
@@ -240,7 +299,8 @@ def main() -> int:
 
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     regime = {row["name"]: row["regime"] for row in manifest["graphs"]}
-    by_benchmark = {row["benchmark"]: row["name"] for row in manifest["graphs"]}
+    # The manifest may hold a key as a JSON number; corpus keys are read as text.
+    by_benchmark = {str(row["benchmark"]): row["name"] for row in manifest["graphs"]}
 
     predictions = json.loads(args.predictions.read_text(encoding="utf-8"))
     metrics = list(
@@ -253,12 +313,32 @@ def main() -> int:
             ]
         )
     )
+    if not metrics:
+        found = sorted({str(row.get("metric")) for row in predictions})
+        print(
+            f"{args.predictions}: no prediction carries a registered ranking metric "
+            f"(found: {', '.join(found) or 'none'}; registered: {', '.join(RANKING_METRICS)})",
+            file=sys.stderr,
+        )
+        return 1
     predicted = {name: collections.defaultdict(dict) for name in metrics}
     for row in predictions:
-        if row.get("metric") in predicted and row.get("value") is not None:
+        # A NaN, zero or negative estimate is no prediction: it would make the pick arbitrary.
+        if row.get("metric") in predicted and is_valid_metric_value(
+            row["metric"], row.get("value")
+        ):
             predicted[row["metric"]][row["graph"]][row["engine"]] = float(row["value"])
-    measured = _measured(args.measured, by_benchmark, metrics)
-    tuned = _tuned(args.tuned, by_benchmark, metrics) if args.tuned else None
+    devices: dict[str, str] = {}
+    measured = _measured(args.measured, by_benchmark, metrics, devices)
+    tuned = _tuned(args.tuned, by_benchmark, metrics, devices) if args.tuned else None
+    if len(devices) > 1:
+        raise SystemExit(
+            "the corpora name several kinds of device ("
+            + ", ".join(
+                f"{device} in {path}" for device, path in sorted(devices.items())
+            )
+            + "); a bake-off is scored on one, so pass one device's corpora"
+        )
 
     scored = []
     for name in metrics:
