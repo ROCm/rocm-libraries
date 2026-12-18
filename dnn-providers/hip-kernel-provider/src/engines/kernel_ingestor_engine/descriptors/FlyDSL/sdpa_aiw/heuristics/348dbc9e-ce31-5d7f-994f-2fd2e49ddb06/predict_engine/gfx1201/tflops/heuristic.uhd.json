@@ -1,15 +1,21 @@
 {
-  "version": "1.0",
-  "id": "a145e17a-4392-434f-bdda-e5c59e411a2e",
-  "name": "hipkernel:flydsl_sdpa_aiw (gfx1201, 155 contribution(s))",
+  "version": "1.2",
+  "id": "ed51186d-cd5b-4edd-b978-618e668d19ad",
+  "name": "hipkernel:flydsl_sdpa_aiw (gfx1201, 62 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
     "$flydsl_sdpa_rdna.align_bottom_right",
     "$flydsl_sdpa_rdna.causal",
     "$flydsl_sdpa_rdna.dropout_p",
     "$flydsl_sdpa_rdna.left_bound",
+    "$flydsl_sdpa_rdna.ragged_mul_k",
+    "$flydsl_sdpa_rdna.ragged_mul_o",
+    "$flydsl_sdpa_rdna.ragged_mul_q",
+    "$flydsl_sdpa_rdna.ragged_mul_stats",
+    "$flydsl_sdpa_rdna.ragged_mul_v",
     "$flydsl_sdpa_rdna.right_bound",
     "$flydsl_sdpa_rdna.scale_source",
+    "$flydsl_sdpa_rdna.sink.float",
     "$flydsl_sdpa_rdna.sink.stride",
     "$graph.arithmetic_intensity",
     "$graph.flops",
@@ -632,7 +638,25 @@
     },
     {
       "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_o.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
         "$flydsl_sdpa_rdna.ragged_offset_q.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_stats.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_v.uid",
         -1
       ]
     },
@@ -661,7 +685,7 @@
       ]
     }
   ],
-  "features_hash": "sha256:7a2c8052c4d6ba4b",
+  "features_hash": "sha256:eff499ce688ff42d",
   "trained_against": {
     "ued": {
       "id": "348dbc9e-ce31-5d7f-994f-2fd2e49ddb06",
@@ -677,31 +701,19 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/b3cb951f80cb3fa8c0e3e26264980eeef63933effea121a44eff78c90464954c",
+    "selector_revision": "generic-untuned-v1/fa903637dd888f2927f27bd050b49c6b88a894289d80faca1dbe61d493d2bf09",
+    "codegen_revision": "generic-codegen-v1/a96191e1d1a1e3841a203eec71ec42f326cddc5a9767eca261f33123e0bea1d8",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
-        "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
-        ]
-      },
-      {
         "member": "selector_revision",
-        "from": "generic-untuned-v1/56138e727363f4954c715f30857396587ac35628eac2c01354ad440435e75676",
-        "to": "generic-untuned-v1/b3cb951f80cb3fa8c0e3e26264980eeef63933effea121a44eff78c90464954c",
+        "from": "generic-untuned-v1/118df24ca3e02dc1b6da8295f9e78092b38218bf5c7f0bd54e5121acb4656396",
+        "to": "generic-untuned-v1/fa903637dd888f2927f27bd050b49c6b88a894289d80faca1dbe61d493d2bf09",
         "proof": "forced",
-        "reason": "ALMIOPEN-3836/ALMIOPEN-3837 correctness-only FlyDSL SDPA kernel fixes (per-lane causal lazy rescale + canonical 0..num_shards-1 cross-shard reduction); applicability, catalog, matchers, and rankers unchanged."
+        "reason": "PR #18142 expanded FlyDSL SDPA forward/backward catalogs and regenerated non-gfx1250 SDPA objects (including gfx12-generic R-MIR tracker overrides); re-stamped after merging origin/develop (#18170) so shipped L1 predictors remain active pending post-merge UHD retraining.",
+        "unproven": [
+          "PR #18142 regenerated non-gfx1250 SDPA code objects and expanded descriptors; retrain post-merge via UHD pipeline"
+        ]
       }
     ]
   },
@@ -713,6 +725,6 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "8e5de3ad4900fec381437832f40cc667a01f99c1c543e7f8102bd019d9483bd0"
+    "hash": "98ee2f8c49c8ae97ce5107c8f989d9d8c034e5c3b1c51b5afe33dba252784e0e"
   }
 }

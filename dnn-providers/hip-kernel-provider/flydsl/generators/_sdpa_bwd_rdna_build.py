@@ -307,6 +307,9 @@ _RMIR_LLVM_OPTION_OVERRIDES: dict[str, dict[str, object]] = {
     "973637b759cb": {"amdgpu-use-amdgpu-trackers": False},
     "b5d566b60d80": {"amdgpu-use-amdgpu-trackers": False},
     "e25b7eef2ab1": {"amdgpu-use-amdgpu-trackers": False},
+    # gfx12-generic (2 d160/d192 hashes under POLICY_GFX12 derived schedule)
+    "bbac350d2a32": {"amdgpu-use-amdgpu-trackers": False},
+    "a7d5601c0fe0": {"amdgpu-use-amdgpu-trackers": False},
 }
 
 

@@ -1,15 +1,21 @@
 {
-  "version": "1.0",
-  "id": "dd9804c1-4a4e-4af3-ac98-17550213bd0b",
-  "name": "hipkernel:flydsl_sdpa_rdna (gfx1101, 251 contribution(s))",
-  "adapter": "mlp_data",
+  "version": "1.2",
+  "id": "160706df-6ddc-4481-9ac8-6516d33c4b3c",
+  "name": "hipkernel:flydsl_sdpa_rdna (gfx1101, 37 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
     "$flydsl_sdpa_rdna.align_bottom_right",
     "$flydsl_sdpa_rdna.causal",
     "$flydsl_sdpa_rdna.dropout_p",
     "$flydsl_sdpa_rdna.left_bound",
+    "$flydsl_sdpa_rdna.ragged_mul_k",
+    "$flydsl_sdpa_rdna.ragged_mul_o",
+    "$flydsl_sdpa_rdna.ragged_mul_q",
+    "$flydsl_sdpa_rdna.ragged_mul_stats",
+    "$flydsl_sdpa_rdna.ragged_mul_v",
     "$flydsl_sdpa_rdna.right_bound",
     "$flydsl_sdpa_rdna.scale_source",
+    "$flydsl_sdpa_rdna.sink.float",
     "$flydsl_sdpa_rdna.sink.stride",
     "$graph.arithmetic_intensity",
     "$graph.flops",
@@ -632,7 +638,25 @@
     },
     {
       "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_o.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
         "$flydsl_sdpa_rdna.ragged_offset_q.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_stats.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_v.uid",
         -1
       ]
     },
@@ -661,7 +685,7 @@
       ]
     }
   ],
-  "features_hash": "sha256:7a2c8052c4d6ba4b",
+  "features_hash": "sha256:eff499ce688ff42d",
   "trained_against": {
     "ued": {
       "id": "2a208217-b77d-53d8-a467-4970f47c4986",
@@ -678,22 +702,17 @@
       }
     ],
     "selector_revision": "generic-untuned-v1/4b047f7a112fb20cca2a9f113df9bd344ee2990cf5c6f8a52d0aa27e40c0043d",
+    "codegen_revision": "generic-codegen-v1/b4513de089de7726f631e6f43b0a03e3158c335b7093948c085eb87ac521f6ca",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/f2a4a8c7221030d3e234e3d6838271157f4c1ca9c1f0b8faf9cf25b955cdab91",
+        "to": "generic-untuned-v1/4b047f7a112fb20cca2a9f113df9bd344ee2990cf5c6f8a52d0aa27e40c0043d",
         "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
+        "reason": "PR #18142 expanded FlyDSL SDPA forward/backward catalogs and regenerated non-gfx1250 SDPA objects (including gfx12-generic R-MIR tracker overrides); re-stamped after merging origin/develop (#18170) so shipped L1 predictors remain active pending post-merge UHD retraining.",
         "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
+          "PR #18142 regenerated non-gfx1250 SDPA code objects and expanded descriptors; retrain post-merge via UHD pipeline"
         ]
       }
     ]
@@ -704,8 +723,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "cd63f01943d460da7f79757b66c0b14616023612189cc47e53e8d525a92bda15"
+    "hash": "dd5888f3893ba40ee6bcf741a08622be29a3441b5e5740b9288840361d74ecea"
   }
 }

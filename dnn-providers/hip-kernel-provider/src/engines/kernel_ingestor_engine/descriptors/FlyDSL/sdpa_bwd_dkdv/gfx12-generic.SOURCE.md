@@ -7,7 +7,7 @@
 `flydsl/kernels_src/` in the hip-kernel-provider tree. Regenerate with:
 
 ```
-python -m generators.gen_sdpa_bwd_dkdv --arch gfx12-generic --out-dir <content root> --reference-dir <S1 reference dir>
+python -m generators.gen_sdpa_bwd_dkdv --arch gfx12-generic
 ```
 
 run from `flydsl/`; see `flydsl/REGEN.md` for the environment.
@@ -27,7 +27,7 @@ instance list is untouched.
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | rocm_version | `10.4.0` |
 | generic_target_shim | `chipset=gfx1200 flydsl_gpu_arch=gfx1200` |
-| inputs_sha256 | `be73190e1c9bc663d69e087bc8adba716f50f4570d2c6a7143f1e9abdb0c155f` |
+| inputs_sha256 | `d9b9f560cacc24798834177dd5deff8bd77a652cc87b0d7c569c5f9ef7adbea0` |
 
 ## Instances
 
@@ -71,7 +71,7 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_bwd_dkdv_bf16_d16_causal0_pad1_flg1_dfbk` | 161 | 88 | 5120 | `13a75bf082035d9e` |
 | `sdpa_bwd_dkdv_bf16_d16_causal0_pad1_flg1_dfbk_splitq1` | 4257 | 87 | 5120 | `61d7b80472d0bf67` |
 | `sdpa_bwd_dkdv_bf16_d16_causal0_dropout1_pad1_flg1_dfbk` | 161 | 102 | 5120 | `debe36ad3ad17830` |
-| `sdpa_bwd_dkdv_bf16_d160_causal0_bias1_pad1_flg1_dfbk` | 125 | 187 | 18816 | `7a029683d05f38c3` |
+| `sdpa_bwd_dkdv_bf16_d160_causal0_bias1_pad1_flg1_dfbk` | 125 | 184 | 18816 | `48da03758f20a8f9` |
 | `sdpa_bwd_dkdv_bf16_d160_causal0_bias1_dropout1_pad1_flg1_dfbk` | 125 | 196 | 18816 | `69d411b3ee8d27b5` |
 | `sdpa_bwd_dkdv_bf16_d160_causal1_pad1_flg1_dfbk` | 125 | 184 | 18816 | `e1bbc20529cb211c` |
 | `sdpa_bwd_dkdv_bf16_d160_causal1_dropout1_pad1_flg1_dfbk` | 125 | 188 | 18816 | `7702c9eff9be4359` |
@@ -230,7 +230,7 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_bwd_dkdv_f16_d192_causal0_bias1_pad1_flg1_dfbk` | 117 | 244 | 41728 | `81f970078d0a86e7` |
 | `sdpa_bwd_dkdv_f16_d192_causal0_bias1_dropout1_pad1_flg1_dfbk` | 117 | 256 | 41728 | `824919e204ce2f0d` |
 | `sdpa_bwd_dkdv_f16_d192_causal1_pad1_flg1_dfbk` | 117 | 241 | 41728 | `c11aae1de14350ae` |
-| `sdpa_bwd_dkdv_f16_d192_causal1_dropout1_pad1_flg1_dfbk` | 117 | 256 | 41728 | `c8c93cfccfcedc96` |
+| `sdpa_bwd_dkdv_f16_d192_causal1_dropout1_pad1_flg1_dfbk` | 117 | 256 | 41728 | `8138449a57278918` |
 | `sdpa_bwd_dkdv_f16_d192_causal0_pad1_flg1_dfbk` | 117 | 240 | 41728 | `520620b27fca399f` |
 | `sdpa_bwd_dkdv_f16_d192_causal0_dropout1_pad1_flg1_dfbk` | 117 | 256 | 41728 | `4367a5ae03dd10c8` |
 | `sdpa_bwd_dkdv_f16_d224_causal0_bias1_pad1_flg1_dfbk` | 109 | 249 | 45824 | `0acf91e0c02c2a96` |
@@ -416,13 +416,3 @@ changes when the object does. The full record is `gfx12-generic/manifest.json`.
 | `sdpa_bwd_dkdv_fp32_d96_causal1_dropout1_pad1_flg1_dfbk` | 141 | 256 | 10496 | `7bb96fed10e8d42f` |
 | `sdpa_bwd_dkdv_fp32_d96_causal0_pad1_flg1_dfbk` | 141 | 224 | 10496 | `29ae393565fcab6b` |
 | `sdpa_bwd_dkdv_fp32_d96_causal0_dropout1_pad1_flg1_dfbk` | 141 | 256 | 10496 | `123a74321726ad0d` |
-
-## Companion objects
-
-Objects the instances launch beside their own, named by Spec hash.
-
-| Object | Symbol | SHA256 |
-| --- | --- | --- |
-| `0688d2240921.hsaco` (`split_reduce,f16;arch=gfx12-generic`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `8ce4b18776b7d365` |
-| `56fb3906180f.hsaco` (`split_reduce,bf16;arch=gfx12-generic`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `ecc5c0ca0c40b25d` |
-| `cc429179d56c.hsaco` (`split_reduce,fp32;arch=gfx12-generic`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `d01882ee0d0231a1` |

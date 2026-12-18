@@ -7,7 +7,7 @@
 `flydsl/kernels_src/` in the hip-kernel-provider tree. Regenerate with:
 
 ```
-python -m generators.gen_sdpa_bwd_dkdv --arch gfx90a --out-dir <content root> --reference-dir <S1 reference dir>
+python -m generators.gen_sdpa_bwd_dkdv --arch gfx90a
 ```
 
 run from `flydsl/`; see `flydsl/REGEN.md` for the environment.
@@ -24,7 +24,7 @@ instance list is untouched.
 | flydsl_kernels_commit | `89ad52fbbb9e252396829a8a44b12e18b7acd970` |
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | rocm_version | `10.4.0` |
-| inputs_sha256 | `f00ee34d15bd6b3432b4197f835cff61b846099e21f726aa88b0a181442092c0` |
+| inputs_sha256 | `162fe60799b893d3ef4038621460efcd5f981741b2167187740bd25aa253ccbd` |
 
 ## Instances
 
@@ -335,13 +335,3 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 | `sdpa_bwd_dkdv_fp32_d96_causal1_dropout1_pad1_flg1_dfbk_bq16` | 311 | 169 | 13056 | `4fe613057a14ea4c` |
 | `sdpa_bwd_dkdv_fp32_d96_causal0_pad1_flg1_dfbk_bq16` | 311 | 163 | 13056 | `13381cea06df513a` |
 | `sdpa_bwd_dkdv_fp32_d96_causal0_dropout1_pad1_flg1_dfbk_bq16` | 311 | 161 | 13056 | `584defba05f2ad89` |
-
-## Companion objects
-
-Objects the instances launch beside their own, named by Spec hash.
-
-| Object | Symbol | SHA256 |
-| --- | --- | --- |
-| `148683d6511d.hsaco` (`split_reduce,f16;arch=gfx90a`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `fe01d9eefda56d10` |
-| `76157352a184.hsaco` (`split_reduce,bf16;arch=gfx90a`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `af6063d6ea9ab722` |
-| `1321991aadbc.hsaco` (`split_reduce,fp32;arch=gfx90a`) | `fmha_bwd_dkdv_split_reduce_kernel_0` | `5a6eb1e259f6a0d4` |

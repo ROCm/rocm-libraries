@@ -41,7 +41,7 @@ Everything below runs from the provider's `flydsl/` directory.
 | Python | 3.12 | — |
 | `flydsl` | **0.6.0** (pip wheel; bundled `_mlir/_rocm` + in-process LLD 24.0.0) | `generators/_flydsl_env.py` `FLYDSL_VERSION` |
 | FlyDSL kernel sources | commit `89ad52fbbb9e…` (`v0.3.4.1-19-g89ad52f`) | `_flydsl_env.py` `FLYDSL_KERNELS_*`, and vendored under `kernels_src/` |
-| ROCm | **10.3.0** (49 manifests: `rmsnorm`, `sdpa_dropout_mask`, `sdpa_head_pad`, all 5 `sdpa_rdna*`/`sdpa_cdna*` SDPA forward ops, and all 5 SDPA backward ops) and **10.2.0** (6 manifests: `rmsnorm_bwd` and `sdpa_aiw`; FlyDSL 0.6.0 links objects in-process with its bundled LLD 24.0.0, so `$ROCM_PATH` supplies `llvm-objdump` and the provenance `rocm_version` string recorded in manifests) | read at runtime from `$ROCM_PATH/.info/version` |
+| ROCm | **10.4.0** (35 manifests: all 5 non-`gfx1250` arches of `sdpa_aiw`, `sdpa_rdna`, `sdpa_rdna_decode`, `sdpa_cdna`, `sdpa_cdna_decode`, `sdpa_cdna_dualwave`, `sdpa_bwd_prep`, `sdpa_bwd_dkdv`, `sdpa_bwd_dq`, `sdpa_bwd_merged`), **10.3.0** (17 manifests: `rmsnorm`, `sdpa_dropout_mask`, `sdpa_head_pad`), and **10.2.0** (12 manifests: `rmsnorm_bwd` and all `gfx1250` manifests; FlyDSL 0.6.0 links objects in-process with its bundled LLD 24.0.0, so `$ROCM_PATH` supplies `llvm-objdump` and the provenance `rocm_version` string recorded in manifests) | read at runtime from `$ROCM_PATH/.info/version` |
 | LLVM tools (`llvm-objdump`) | the `sdpa_bwd_*` gate and `tools/analyze.py` take them from `$LLVM_BIN`, else `$ROCM_PATH/llvm/bin` | `tools/analyze.py` `llvm_bin()` |
 | `torch` | any CPU or ROCm build (the tree was built with `2.15.0+cpu`) | imported by the vendored kernel sources |
 | `msgpack` | any (the tree was built with `1.2.4`) | reads the AMDGPU metadata note out of each object |
@@ -68,7 +68,7 @@ procedure you paste runs against your toolchain rather than someone else's:
 ```bash
 PY=${PY:?the interpreter holding the pinned flydsl wheel}
 CONTENT=../src/engines/kernel_ingestor_engine/descriptors/FlyDSL
-export ROCM_PATH=${ROCM_PATH:-/opt/rocm}   # 10.3.0 install (49 manifests); rmsnorm_bwd and sdpa_aiw record 10.2.0
+export ROCM_PATH=${ROCM_PATH:-/opt/rocm}   # 10.4.0 (35 SDPA manifests), 10.3.0 (17 manifests), 10.2.0 (12 manifests: rmsnorm_bwd and gfx1250)
 export REGEN_OUT=${REGEN_OUT:-/tmp/flydsl-regen}
 export REF_ROOT=${REF_ROOT:-/tmp/flydsl-regen-pins}   # the pinned objects, one directory per arch
 ```
@@ -83,7 +83,7 @@ and a bare `python3` without it would fail later, at the first import, rather
 than here. `assert_flydsl_version()` then refuses any wheel but the pinned one.
 
 The tree as committed was produced with Python 3.12.3, `flydsl` 0.6.0 (bundled in-process
-LLD 24.0.0), `torch` 2.15.0+cpu, and ROCm 10.3.0 (`ROCM_PATH=/opt/rocm`; `rmsnorm_bwd` and `sdpa_aiw` record ROCm 10.2.0 in their manifests).
+LLD 24.0.0), `torch` 2.15.0+cpu, and ROCm 10.4.0 for the 35 non-`gfx1250` SDPA manifests (`rmsnorm`, `sdpa_dropout_mask`, and `sdpa_head_pad` record 10.3.0 across 17 manifests; `rmsnorm_bwd` and `gfx1250` record 10.2.0 across 12 manifests).
 Those versions are the contract; where they live on disk is not.
 `ROCM_PATH` matters beyond finding the compiler: `rocm_version()` reads
 `$ROCM_PATH/.info/version` and writes it into `manifest.json` and `<arch>.SOURCE.md`.
@@ -314,7 +314,7 @@ done
 $PY tools/check_trans_hazards.py --content-dir $CONTENT
 ```
 
-The SDPA backward ops (prep, dK/dV, dQ and, on CDNA, merged) use `ROCM_PATH` (backward objects regenerated locally under ROCm 10.3.0)
+The SDPA backward ops (prep, dK/dV, dQ and, on CDNA, merged) use `ROCM_PATH` (5-arch backward objects regenerated under ROCm 10.4.0; `gfx1250` manifests record 10.2.0)
 and take the arch's pinned-object dir (built from the content before it moves, as §2 does). A generator writes
 `<op>/<arch>/` under `--out-dir` and requires that directory to be empty, so move the old content aside to `$STORED` (`dvc checkout`
 restores it). Full worker counts (`FLYDSL_GEN_JOBS`) work cleanly across all ops including `gfx950` dQ.

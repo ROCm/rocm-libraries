@@ -2365,7 +2365,7 @@ changed.
   the `sdpa_head_pad` op's object (`kernels_src/kernels/head_pad/`, one per target), launched
   by the natives on the attention launch's stream, three times before it (Q, K, V) and once after (O;
   the LSE passes straight through to the inner engine with no scratch buffer or extra launch); it
-  moves 16-bit units, so f32 is two per element. 49 manifests (`rmsnorm`, `sdpa_dropout_mask`, `sdpa_head_pad`, and all `sdpa_rdna*`/`sdpa_cdna*`/`sdpa_bwd_*` ops) record ROCm 10.3.0; `rmsnorm_bwd` and `sdpa_aiw` (6 manifests) record ROCm 10.2.0.
+  moves 16-bit units, so f32 is two per element. Across all 64 manifests, 35 non-`gfx1250` SDPA manifests record ROCm 10.4.0, 17 (`rmsnorm`, `sdpa_dropout_mask`, `sdpa_head_pad`) record ROCm 10.3.0, and 12 (`rmsnorm_bwd` and all `gfx1250` manifests) record ROCm 10.2.0.
 - **Packed origins.** A packed operand is copied from its own ragged offset table with its runtime
   `ragged_offset_multiplier >= 1` (`offset[b] * mul` elements), for its per-batch or cumulative
   length when the graph gives one (`seq_len_q`/`cu_seq_len_q` for Q and O, `seq_len_kv`/`cu_seq_len_kv`
@@ -2459,8 +2459,8 @@ belongs to one engine (tile routing, bias staging, workspace bounds) is that eng
 
 | Engine | Launches | Ops (rows) |
 |---|---|---|
-| `hipkernel:flydsl_sdpa_bwd_merged` | one: dK, dV, dQ and, on a bias graph, dBias in one grid, with no prep kernel | `sdpa_bwd_merged` (334 on gfx950; 48 each on gfx942 and gfx90a) |
-| `hipkernel:flydsl_sdpa_bwd_split` | three, in order, one per slot: prep (Delta and the statistics), dK/dV, dQ (and dBias) | `sdpa_bwd_prep` (108), `sdpa_bwd_dkdv` (1,351), `sdpa_bwd_dq` (954); `sdpa_bwd_split` carries the descriptors only |
+| `hipkernel:flydsl_sdpa_bwd_merged` | one: dK, dV, dQ and, on a bias graph, dBias in one grid, with no prep kernel | `sdpa_bwd_merged` (334 on gfx950; 52 each on gfx942 and gfx90a) |
+| `hipkernel:flydsl_sdpa_bwd_split` | three, in order, one per slot: prep (Delta and the statistics), dK/dV, dQ (and dBias) | `sdpa_bwd_prep` (108), `sdpa_bwd_dkdv` (1,383), `sdpa_bwd_dq` (958); `sdpa_bwd_split` carries the descriptors only |
 
 Backward rows exist for gfx950, gfx942, gfx90a, gfx11-generic and gfx12-generic (the merged engine on gfx950, gfx942 and gfx90a),
 and the concrete gfx1250 training cases are in [§10.4](#104-forwardbackward-pairs-on-gfx1250).

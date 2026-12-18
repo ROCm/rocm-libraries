@@ -1653,6 +1653,10 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQUnequal
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvU2SplitQ)
 {
+    if(deviceArch().rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "dkdv_u2_split_q is not shipped on gfx1250";
+    }
     auto c = plainCase();
     c.batch = 1;
     c.heads = 8;

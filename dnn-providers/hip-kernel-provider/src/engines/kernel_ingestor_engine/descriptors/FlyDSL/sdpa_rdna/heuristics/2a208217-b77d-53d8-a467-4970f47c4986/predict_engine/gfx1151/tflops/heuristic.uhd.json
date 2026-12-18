@@ -1,25 +1,22 @@
 {
-  "version": "1.0",
-  "id": "64c14275-9c65-4eeb-ac5c-b298bf3f2259",
+  "version": "1.2",
+  "id": "e8d57ec4-42c1-4696-86c0-7261b139f3cd",
   "name": "Generated UHD",
-  "adapter": "mlp_data",
+  "adapter": "tree_data",
   "features_signature": [
     "$flydsl_sdpa_rdna.align_bottom_right",
-    "$flydsl_sdpa_rdna.bias.uid",
     "$flydsl_sdpa_rdna.causal",
-    "$flydsl_sdpa_rdna.dropout_offset.uid",
     "$flydsl_sdpa_rdna.dropout_p",
-    "$flydsl_sdpa_rdna.dropout_seed.uid",
-    "$flydsl_sdpa_rdna.ragged_offset_kv.uid",
-    "$flydsl_sdpa_rdna.ragged_offset_q.uid",
+    "$flydsl_sdpa_rdna.left_bound",
+    "$flydsl_sdpa_rdna.ragged_mul_k",
+    "$flydsl_sdpa_rdna.ragged_mul_o",
+    "$flydsl_sdpa_rdna.ragged_mul_q",
+    "$flydsl_sdpa_rdna.ragged_mul_stats",
+    "$flydsl_sdpa_rdna.ragged_mul_v",
     "$flydsl_sdpa_rdna.right_bound",
-    "$flydsl_sdpa_rdna.scale",
     "$flydsl_sdpa_rdna.scale_source",
-    "$flydsl_sdpa_rdna.seq_len_kv.uid",
-    "$flydsl_sdpa_rdna.seq_len_q.uid",
+    "$flydsl_sdpa_rdna.sink.float",
     "$flydsl_sdpa_rdna.sink.stride",
-    "$flydsl_sdpa_rdna.sink.uid",
-    "$flydsl_sdpa_rdna.stats.uid",
     "$graph.arithmetic_intensity",
     "$graph.flops",
     "$graph.flops_by_type.SdpaAttributes",
@@ -51,12 +48,6 @@
     {
       "value_or_default": [
         "$graph.nodes[0].attn_mask.dims[3]",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].attn_mask.numel",
         -1
       ]
     },
@@ -96,12 +87,6 @@
         -1
       ]
     },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].attn_scale_value",
-        1.0
-      ]
-    },
     "$graph.nodes[0].data_dependent",
     "$graph.nodes[0].diagonal_alignment",
     {
@@ -124,16 +109,20 @@
     "$graph.nodes[0].k.dims[1]",
     "$graph.nodes[0].k.dims[2]",
     "$graph.nodes[0].k.dims[3]",
-    "$graph.nodes[0].k.numel",
     "$graph.nodes[0].k.strides[0]",
     "$graph.nodes[0].k.strides[1]",
     "$graph.nodes[0].k.strides[2]",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].left_bound",
+        -1
+      ]
+    },
     "$graph.nodes[0].o.data_type",
     "$graph.nodes[0].o.dims[0]",
     "$graph.nodes[0].o.dims[1]",
     "$graph.nodes[0].o.dims[2]",
     "$graph.nodes[0].o.dims[3]",
-    "$graph.nodes[0].o.numel",
     "$graph.nodes[0].o.strides[0]",
     "$graph.nodes[0].o.strides[1]",
     "$graph.nodes[0].o.strides[2]",
@@ -164,12 +153,6 @@
     {
       "value_or_default": [
         "$graph.nodes[0].offset.dims[3]",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].offset.numel",
         -1
       ]
     },
@@ -215,7 +198,6 @@
     "$graph.nodes[0].q.dims[1]",
     "$graph.nodes[0].q.dims[2]",
     "$graph.nodes[0].q.dims[3]",
-    "$graph.nodes[0].q.numel",
     "$graph.nodes[0].q.strides[0]",
     "$graph.nodes[0].q.strides[1]",
     "$graph.nodes[0].q.strides[2]",
@@ -252,12 +234,6 @@
     {
       "value_or_default": [
         "$graph.nodes[0].scale.dims[3]",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].scale.numel",
         -1
       ]
     },
@@ -329,12 +305,6 @@
     },
     {
       "value_or_default": [
-        "$graph.nodes[0].seed.numel",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
         "$graph.nodes[0].seed.rank",
         -1
       ]
@@ -396,12 +366,6 @@
     {
       "value_or_default": [
         "$graph.nodes[0].seq_len_kv.dims[3]",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].seq_len_kv.numel",
         -1
       ]
     },
@@ -473,12 +437,6 @@
     },
     {
       "value_or_default": [
-        "$graph.nodes[0].seq_len_q.numel",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
         "$graph.nodes[0].seq_len_q.rank",
         -1
       ]
@@ -540,12 +498,6 @@
     {
       "value_or_default": [
         "$graph.nodes[0].sink_token.dims[3]",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].sink_token.numel",
         -1
       ]
     },
@@ -617,12 +569,6 @@
     },
     {
       "value_or_default": [
-        "$graph.nodes[0].stats.numel",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
         "$graph.nodes[0].stats.rank",
         -1
       ]
@@ -662,45 +608,428 @@
     "$graph.nodes[0].v.dims[1]",
     "$graph.nodes[0].v.dims[2]",
     "$graph.nodes[0].v.dims[3]",
-    "$graph.nodes[0].v.numel",
     "$graph.nodes[0].v.strides[0]",
     "$graph.nodes[0].v.strides[1]",
     "$graph.nodes[0].v.strides[2]",
     "$graph.tensor_count",
-    "$graph.tensors[0].data_type",
-    "$graph.tensors[0].dims[0]",
-    "$graph.tensors[0].dims[1]",
-    "$graph.tensors[0].dims[2]",
-    "$graph.tensors[0].dims[3]",
-    "$graph.tensors[0].strides[0]",
-    "$graph.tensors[0].strides[1]",
-    "$graph.tensors[0].strides[2]",
-    "$graph.tensors[1].data_type",
-    "$graph.tensors[1].dims[0]",
-    "$graph.tensors[1].dims[1]",
-    "$graph.tensors[1].dims[2]",
-    "$graph.tensors[1].dims[3]",
-    "$graph.tensors[1].strides[0]",
-    "$graph.tensors[1].strides[1]",
-    "$graph.tensors[1].strides[2]",
-    "$graph.tensors[2].data_type",
-    "$graph.tensors[2].dims[0]",
-    "$graph.tensors[2].dims[1]",
-    "$graph.tensors[2].dims[2]",
-    "$graph.tensors[2].dims[3]",
-    "$graph.tensors[2].strides[0]",
-    "$graph.tensors[2].strides[1]",
-    "$graph.tensors[2].strides[2]",
-    "$graph.tensors[3].data_type",
-    "$graph.tensors[3].dims[0]",
-    "$graph.tensors[3].dims[1]",
-    "$graph.tensors[3].dims[2]",
-    "$graph.tensors[3].dims[3]",
-    "$graph.tensors[3].strides[0]",
-    "$graph.tensors[3].strides[1]",
-    "$graph.tensors[3].strides[2]"
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.bias.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.dropout_offset.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.dropout_seed.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_kv.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_o.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_q.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_stats.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.ragged_offset_v.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.seq_len_kv.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.seq_len_q.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.sink.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.stats.uid",
+        -1
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].o.dims[2]",
+        {
+          "if": [
+            {
+              "<=": [
+                "$graph.nodes[0].o.dims[2]",
+                32
+              ]
+            },
+            32,
+            {
+              "<=": [
+                "$graph.nodes[0].o.dims[2]",
+                64
+              ]
+            },
+            64,
+            {
+              "<=": [
+                "$graph.nodes[0].o.dims[2]",
+                128
+              ]
+            },
+            128,
+            "$graph.nodes[0].o.dims[2]"
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "if": [
+            {
+              "<=": [
+                "$graph.nodes[0].q.dims[2]",
+                32
+              ]
+            },
+            32,
+            {
+              "<=": [
+                "$graph.nodes[0].q.dims[2]",
+                64
+              ]
+            },
+            64,
+            {
+              "<=": [
+                "$graph.nodes[0].q.dims[2]",
+                128
+              ]
+            },
+            128,
+            "$graph.nodes[0].q.dims[2]"
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].o.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].o.dims[2]",
+                8
+              ]
+            },
+            8
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].o.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].o.dims[2]",
+                16
+              ]
+            },
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "*": [
+        "$graph.nodes[0].o.dims[0]",
+        "$graph.nodes[0].o.dims[1]",
+        {
+          "ceil_div": [
+            "$graph.nodes[0].o.dims[2]",
+            128
+          ]
+        }
+      ]
+    },
+    {
+      "*": [
+        "$graph.nodes[0].o.dims[0]",
+        "$graph.nodes[0].o.dims[2]",
+        {
+          "ceil_div": [
+            "$graph.nodes[0].o.dims[1]",
+            64
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[2]",
+                8
+              ]
+            },
+            8
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].q.dims[2]",
+                8
+              ]
+            },
+            8
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].q.dims[2]",
+        {
+          "if": [
+            {
+              "<=": [
+                "$graph.nodes[0].q.dims[2]",
+                32
+              ]
+            },
+            32,
+            {
+              "<=": [
+                "$graph.nodes[0].q.dims[2]",
+                64
+              ]
+            },
+            64,
+            "$graph.nodes[0].q.dims[2]"
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].o.dims[2]",
+        {
+          "value_or_default": [
+            "$graph.nodes[0].offset.dims[0]",
+            -1
+          ]
+        }
+      ]
+    },
+    {
+      "*": [
+        "$graph.nodes[0].o.dims[0]",
+        "$graph.nodes[0].o.dims[1]",
+        {
+          "ceil_div": [
+            "$graph.nodes[0].o.dims[2]",
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[3]",
+        {
+          "value_or_default": [
+            "$graph.nodes[0].offset.dims[0]",
+            -1
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[2]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[2]",
+                32
+              ]
+            },
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].o.dims[3]",
+        {
+          "if": [
+            {
+              "<=": [
+                "$graph.nodes[0].o.dims[3]",
+                0
+              ]
+            },
+            0,
+            {
+              "<=": [
+                "$graph.nodes[0].o.dims[3]",
+                32
+              ]
+            },
+            32,
+            {
+              "<=": [
+                "$graph.nodes[0].o.dims[3]",
+                64
+              ]
+            },
+            64,
+            {
+              "<=": [
+                "$graph.nodes[0].o.dims[3]",
+                96
+              ]
+            },
+            96,
+            {
+              "<=": [
+                "$graph.nodes[0].o.dims[3]",
+                128
+              ]
+            },
+            128,
+            {
+              "<=": [
+                "$graph.nodes[0].o.dims[3]",
+                256
+              ]
+            },
+            256,
+            "$graph.nodes[0].o.dims[3]"
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[3]",
+        {
+          "*": [
+            {
+              "ceil_div": [
+                "$graph.nodes[0].k.dims[3]",
+                16
+              ]
+            },
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "/": [
+        "$graph.nodes[0].k.dims[3]",
+        {
+          "if": [
+            {
+              "<=": [
+                "$graph.nodes[0].k.dims[3]",
+                0
+              ]
+            },
+            0,
+            {
+              "<=": [
+                "$graph.nodes[0].k.dims[3]",
+                32
+              ]
+            },
+            32,
+            {
+              "<=": [
+                "$graph.nodes[0].k.dims[3]",
+                64
+              ]
+            },
+            64,
+            {
+              "<=": [
+                "$graph.nodes[0].k.dims[3]",
+                96
+              ]
+            },
+            96,
+            {
+              "<=": [
+                "$graph.nodes[0].k.dims[3]",
+                128
+              ]
+            },
+            128,
+            {
+              "<=": [
+                "$graph.nodes[0].k.dims[3]",
+                256
+              ]
+            },
+            256,
+            "$graph.nodes[0].k.dims[3]"
+          ]
+        }
+      ]
+    }
   ],
-  "features_hash": "sha256:599d84c3f84cfd9e",
+  "features_hash": "sha256:7c0499c41659fdc8",
   "trained_against": {
     "ued": {
       "id": "2a208217-b77d-53d8-a467-4970f47c4986",
@@ -717,22 +1046,17 @@
       }
     ],
     "selector_revision": "generic-untuned-v1/6ef6ecadcb2b47a2c3993d17b3359217472760579cbd6b5fab605cd647e1b273",
+    "codegen_revision": "generic-codegen-v1/0660bb3843a0de5eee22719ac263d00b24e7700dc48b12f0d4298d63d61f954e",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/34ec0a135fa4871016d2a80d2d5b175bede7b634fedcb9c668ddeff938e8f0db",
+        "to": "generic-untuned-v1/6ef6ecadcb2b47a2c3993d17b3359217472760579cbd6b5fab605cd647e1b273",
         "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
+        "reason": "PR #18142 expanded FlyDSL SDPA forward/backward catalogs and regenerated non-gfx1250 SDPA objects (including gfx12-generic R-MIR tracker overrides); re-stamped after merging origin/develop (#18170) so shipped L1 predictors remain active pending post-merge UHD retraining.",
         "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
+          "PR #18142 regenerated non-gfx1250 SDPA code objects and expanded descriptors; retrain post-merge via UHD pipeline"
         ]
       }
     ]
@@ -743,8 +1067,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "9fa108b18b8a342ef77d729ae20f7b1c20734723681c16ad3222a4b8f6d3005f"
+    "hash": "84775156caf4f787929fbc27144c2ee1852a1cf4e43419c84f568abe0e58aa4b"
   }
 }

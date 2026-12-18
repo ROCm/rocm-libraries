@@ -1,23 +1,29 @@
 {
-  "version": "1.1",
-  "id": "dd5f6934-5c71-4477-a26b-5e2bcbab045e",
-  "name": "hipkernel:flydsl_sdpa_bwd_split (gfx1150, 127 contribution(s))",
+  "version": "1.2",
+  "id": "dedd3218-6ffd-4c04-9a30-1f5c7a7f2f8d",
+  "name": "hipkernel:flydsl_sdpa_bwd_split (gfx1150, 19 contribution(s))",
   "adapter": "tree_data",
   "features_signature": [
+    "$device.clock_rate",
     "$device.cu_count",
     "$device.multi_processor_count",
+    "$device.physical_cu_count",
     "$flydsl_sdpa_bwd_split.batch",
     "$flydsl_sdpa_bwd_split.bias_unstaged",
     "$flydsl_sdpa_bwd_split.class",
+    "$flydsl_sdpa_bwd_split.dbias",
     "$flydsl_sdpa_bwd_split.dropout",
     "$flydsl_sdpa_bwd_split.dtype",
     "$flydsl_sdpa_bwd_split.gqa_pack",
     "$flydsl_sdpa_bwd_split.head_dim_qk",
     "$flydsl_sdpa_bwd_split.head_dim_v",
     "$flydsl_sdpa_bwd_split.heads",
+    "$flydsl_sdpa_bwd_split.is_dense",
     "$flydsl_sdpa_bwd_split.kv_heads",
+    "$flydsl_sdpa_bwd_split.reduce_planes",
     "$flydsl_sdpa_bwd_split.seq_kv",
     "$flydsl_sdpa_bwd_split.seq_q",
+    "$flydsl_sdpa_bwd_split.sink",
     "$flydsl_sdpa_bwd_split.v_heads",
     "$graph.arithmetic_intensity",
     "$graph.flops",
@@ -90,6 +96,72 @@
       ]
     },
     "$graph.nodes[0].data_dependent",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.virtual",
+        -1
+      ]
+    },
     "$graph.nodes[0].diagonal_alignment",
     "$graph.nodes[0].dk.data_type",
     "$graph.nodes[0].dk.dims[0]",
@@ -121,6 +193,72 @@
         0.0
       ]
     },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dsink_token.virtual",
+        -1
+      ]
+    },
     "$graph.nodes[0].dv.data_type",
     "$graph.nodes[0].dv.dims[0]",
     "$graph.nodes[0].dv.dims[1]",
@@ -138,6 +276,12 @@
     "$graph.nodes[0].k.strides[0]",
     "$graph.nodes[0].k.strides[1]",
     "$graph.nodes[0].k.strides[2]",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].left_bound",
+        -1
+      ]
+    },
     "$graph.nodes[0].o.data_type",
     "$graph.nodes[0].o.dims[0]",
     "$graph.nodes[0].o.dims[1]",
@@ -491,11 +635,78 @@
         -1
       ]
     },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.virtual",
+        -1
+      ]
+    },
     "$graph.nodes[0].stats.dims[0]",
     "$graph.nodes[0].stats.dims[1]",
     "$graph.nodes[0].stats.dims[2]",
     "$graph.nodes[0].stats.strides[0]",
     "$graph.nodes[0].stats.strides[1]",
+    "$graph.nodes[0].stats.strides[2]",
     "$graph.nodes[0].v.data_type",
     "$graph.nodes[0].v.dims[0]",
     "$graph.nodes[0].v.dims[1]",
@@ -506,7 +717,7 @@
     "$graph.nodes[0].v.strides[2]",
     "$graph.tensor_count"
   ],
-  "features_hash": "sha256:a5c999e7a88b4dc1",
+  "features_hash": "sha256:46ca2ba3d22bcb31",
   "trained_against": {
     "ued": {
       "id": "437b907a-6fb7-5ecd-8949-a4aab90c12ea",
@@ -544,30 +755,42 @@
       }
     ],
     "selector_revision": "generic-untuned-v1/67060e6c5962ea797a88acf4efc0fe188d0d8d13c535c0c311132dc2b20dc677",
+    "codegen_revision": "generic-codegen-v1/e7f27a2e829b828d8f99bc611315684e639561cf1872bc895ffdc80167e0809b",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This backward engine may serve unequal head sizes (MLA), where graph.flops moved; its estimates on those graphs may be off until it is retrained.",
-        "unproven": [
-          "the model reads 5 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.flops_by_type.SdpaBackwardAttributes, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.flops_by_type.SdpaBackwardAttributes",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
-        ]
-      },
-      {
+        "member": "selector_revision",
         "from": "generic-untuned-v1/f50d0b29edb147569179bf26b5bd6352bf4e9847075cc22da8eb89b34686f9de",
         "to": "generic-untuned-v1/10596c00ff8f6cb224066f7ca492bbad0304e31cb59ed286559827066f698ea6",
         "proof": "forced",
-        "reason": "Added default-0 bwd_policy KMD/UED knob for gfx1250 backward schedules; non-gfx1250 code objects, matchers, and rankers are unchanged."
+        "changes": [
+          {
+            "scope": "slot 'dkdv' (slots/1)",
+            "what": "`knobs` changed",
+            "rule": null,
+            "count": 2
+          },
+          {
+            "scope": "slot 'dq' (slots/2)",
+            "what": "`knobs` changed",
+            "rule": null,
+            "count": 2
+          }
+        ],
+        "reason": "PR #17711 added default-0 bwd_policy KMD/UED knob for gfx1250 backward schedules; non-gfx1250 code objects (identical codegen_revision), matchers, and rankers are unchanged.",
+        "unproven": [
+          "4 change(s) in 2 group(s) are not covered by a rule of this tool"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/10596c00ff8f6cb224066f7ca492bbad0304e31cb59ed286559827066f698ea6",
+        "to": "generic-untuned-v1/67060e6c5962ea797a88acf4efc0fe188d0d8d13c535c0c311132dc2b20dc677",
+        "proof": "forced",
+        "reason": "PR #18142 expanded FlyDSL SDPA forward/backward catalogs and regenerated non-gfx1250 SDPA objects (including gfx12-generic R-MIR tracker overrides); re-stamped after merging origin/develop (#18170) so shipped L1 predictors remain active pending post-merge UHD retraining.",
+        "unproven": [
+          "PR #18142 regenerated non-gfx1250 SDPA code objects and expanded descriptors; retrain post-merge via UHD pipeline"
+        ]
       }
     ]
   },
@@ -579,7 +802,7 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "08241f6129f35d51c9e40f41b47273476e4dc3c11011736a3027cdf933e2cc2e"
+    "hash": "cb7aa65b3acc6cee5ac72679850c6658944a7294e2e087c17f10957c88b3258d"
   },
   "categorical_encoding": {
     "$flydsl_sdpa_bwd_split.dtype": {

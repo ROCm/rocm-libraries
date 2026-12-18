@@ -470,8 +470,8 @@ upstream FlyDSL @ 89ad52fbbb9e, AITER @ 8253efc40595
 kernels_src/
    │  gen_<op>.py (flydsl 0.6.0,      — byte-reproducible: 8,644 shipped instances across 55 (op, arch) manifests
    │  in-process LLD 24.0.0;            (1,244/1,244 gfx11-generic, 1,544/1,544 gfx12-generic, 3,397/3,397 gfx950,
-   │  49 manifests @ ROCm 10.3.0,       1,236/1,236 gfx942, 1,223/1,223 gfx90a) + 64 companion .hsaco files
-   │  6 @ ROCm 10.2.0)                  (14 each on gfx11-generic, gfx12-generic, gfx942, gfx90a; 8 on gfx950);
+   │  35 SDPA @ ROCm 10.4.0, 17 @ 10.3.0, 1,236/1,236 gfx942, 1,223/1,223 gfx90a) + 64 companion .hsaco files
+   │  12 @ ROCm 10.2.0)                 (14 each on gfx11-generic, gfx12-generic, gfx942, gfx90a; 8 on gfx950);
    │                                    all 5,498 backward reference pins 100% deterministic
 <content>/<op>/<arch>/*.hsaco + manifest.json
    │  gen_descriptors.py --check      — objects match manifest SHA256 and target; descriptors agree

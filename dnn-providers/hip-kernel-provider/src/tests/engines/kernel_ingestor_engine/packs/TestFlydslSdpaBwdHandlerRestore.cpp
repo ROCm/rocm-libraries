@@ -1260,7 +1260,7 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RestoresPrepSinkV1AndV2WithLegacyDsinkBloc
     const auto v3Dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
         {std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3),
          flydslSdpaBwdPrepSinkV3LaunchValues(launch)},
-        std::move(codes));
+        codes);
     EXPECT_EQ(v3Dump.dsinkBlockThreads, 256U);
 }
 
@@ -1289,7 +1289,7 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RestoresDkdvSplitQV1AndDqSplitKvV1WithLega
         const auto dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
             {std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1),
              flydslSdpaBwdDkdvSplitQLaunchValues(launch)},
-            std::move(codes));
+            codes);
         EXPECT_TRUE(dump.useLegacySplitReduce);
         EXPECT_TRUE(dump.splitQ);
         EXPECT_EQ(dump.numSplits, 4);
@@ -1329,7 +1329,7 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RestoresDkdvSplitQV1AndDqSplitKvV1WithLega
         const auto dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
             {std::string(FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1),
              flydslSdpaBwdDqSplitKvLaunchValues(launch)},
-            std::move(codes));
+            codes);
         EXPECT_TRUE(dump.useLegacySplitReduce);
         EXPECT_TRUE(dump.splitKv);
         EXPECT_EQ(dump.numSplits, 8);
@@ -1353,7 +1353,7 @@ TEST(TestFlydslSdpaBwdHandlerRestore, RestoresDkdvU2SplitQWithDvonlyAndSplitRedu
     const auto dump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitRestoreForTesting(
         {std::string(FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1),
          flydslSdpaBwdDkdvU2SplitQLaunchValues(launch)},
-        std::move(codes));
+        codes);
     EXPECT_FALSE(dump.useLegacySplitReduce);
     EXPECT_TRUE(dump.u2);
     EXPECT_TRUE(dump.splitQ);
@@ -2242,6 +2242,10 @@ TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
 TEST_F(TestGpuFlydslSdpaBwdHandlerRestore,
        RestoredDkdvU2SplitQHandlerLaunchesWhatThePreparedOneLaunches)
 {
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "dkdv_u2_split_q is not shipped on gfx1250";
+    }
     auto c = plainCase();
     c.batch = 1;
     c.heads = 8;

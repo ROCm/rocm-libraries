@@ -1,15 +1,21 @@
 {
-  "version": "1.0",
-  "id": "23ed57a9-eaa6-4b12-b0af-db740c1733fd",
-  "name": "hipkernel:flydsl_sdpa_cdna (gfx942, 100 contribution(s))",
-  "adapter": "mlp_data",
+  "version": "1.2",
+  "id": "d3df4904-1d19-4b55-bf5e-23cce2cfde5f",
+  "name": "hipkernel:flydsl_sdpa_cdna (gfx942, 57 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
     "$flydsl_sdpa_cdna.bias.vectorized",
     "$flydsl_sdpa_cdna.causal",
     "$flydsl_sdpa_cdna.diag_bottom_right",
     "$flydsl_sdpa_cdna.diag_offset",
     "$flydsl_sdpa_cdna.dropout_p",
+    "$flydsl_sdpa_cdna.ragged_mul_k",
+    "$flydsl_sdpa_cdna.ragged_mul_o",
+    "$flydsl_sdpa_cdna.ragged_mul_q",
+    "$flydsl_sdpa_cdna.ragged_mul_stats",
+    "$flydsl_sdpa_cdna.ragged_mul_v",
     "$flydsl_sdpa_cdna.scale_source",
+    "$flydsl_sdpa_cdna.sink.float",
     "$flydsl_sdpa_cdna.sink.stride",
     "$flydsl_sdpa_cdna.stats.packed",
     "$flydsl_sdpa_cdna.v.heads",
@@ -635,7 +641,25 @@
     },
     {
       "!=": [
+        "$flydsl_sdpa_cdna.ragged_offset_o.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
         "$flydsl_sdpa_cdna.ragged_offset_q.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_cdna.ragged_offset_stats.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_cdna.ragged_offset_v.uid",
         -1
       ]
     },
@@ -664,7 +688,7 @@
       ]
     }
   ],
-  "features_hash": "sha256:47dd466bb88d44af",
+  "features_hash": "sha256:d79e5d234e485055",
   "trained_against": {
     "ued": {
       "id": "692d2b1e-2ab7-58b5-b07b-ed0e794e9b38",
@@ -680,23 +704,36 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/67e17f2c3d97f112991dddbdadef510625e5fc22a6d87edd341d449e388ac8e1",
+    "selector_revision": "generic-untuned-v1/d416b2714b4fb44b000a261a9077b788344cd21011ca1b87699725d71423ae8a",
+    "codegen_revision": "generic-codegen-v1/248c14a786f93b2f74d31a132cf3074705348cda4fdf75640c6d9050b92b53c2",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/0254c8bbfe0d47d2356a662ceb74caa540ae56d381b651c9deee2572efac31aa",
+        "to": "generic-untuned-v1/0bde0c85d70bc91296ebc582233f62c354e92912d8a220c16564efbef3cd5526",
         "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
-        "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "`rankers` changed",
+            "rule": null,
+            "count": 1
+          }
         ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
+        "reason": "Only sibling-arch entries in rankers.tflops changed when merging parallel per-arch CDNA L2 ranker packets; this arch's own L2 ranker, kernels, KMDs, UMDs, knobs, and dispatches are bit-for-bit identical to the Stage-V-validated training selector document.",
+        "unproven": [
+          "1 change(s) in 1 group(s) are not covered by a rule of this tool"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/0bde0c85d70bc91296ebc582233f62c354e92912d8a220c16564efbef3cd5526",
+        "to": "generic-untuned-v1/d416b2714b4fb44b000a261a9077b788344cd21011ca1b87699725d71423ae8a",
+        "proof": "forced",
+        "reason": "PR #18142 expanded FlyDSL SDPA forward/backward catalogs and regenerated non-gfx1250 SDPA objects (including gfx12-generic R-MIR tracker overrides); re-stamped after merging origin/develop (#18170) so shipped L1 predictors remain active pending post-merge UHD retraining.",
+        "unproven": [
+          "PR #18142 regenerated non-gfx1250 SDPA code objects and expanded descriptors; retrain post-merge via UHD pipeline"
         ]
       }
     ]
@@ -707,8 +744,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "9a1c0a2c78b865c9a0587f0cbd85cfe7cd76b2a02637d584e5a94817e826fbc1"
+    "hash": "538263ee1dcfa107eb2df5d6251b7277a9e5494e75636e6da24cbe2556a2a315"
   }
 }
