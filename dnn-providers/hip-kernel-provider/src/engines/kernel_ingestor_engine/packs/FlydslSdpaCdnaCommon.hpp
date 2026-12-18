@@ -368,7 +368,8 @@ inline int64_t cdnaElementBytes(data_objects::DataType dataType)
  *
  * Logical shape [B, H, S, D] with head_dim contiguous; the batch, sequence and head strides
  * are kernel arguments, so BSHD, BHSD and packed-QKV views are all served. Each stride on an
- * axis longer than 1 must be positive and keep every row 16-byte aligned. Each (batch, head)
+ * axis longer than 1 must be positive (or 0 on dense batch/head when @p allowBroadcast is true
+ * for read-only Q/K/V) and keep every row 16-byte aligned. Each (batch, head)
  * slice is one buffer view of (S - 1) * stride_s + D elements, which must stay within 32-bit
  * addressing; rows past the sequence -- a query tile's padding rows -- read as zero and
  * store nowhere only because they fall outside it, which needs a sequence stride of at
@@ -386,9 +387,11 @@ inline std::optional<OperandStrides> servableStrides(const data_objects::TensorA
                                                      int64_t batch,
                                                      int64_t heads,
                                                      int64_t sequence,
-                                                     int64_t headDim)
+                                                     int64_t headDim,
+                                                     bool allowBroadcast = false)
 {
     const bool packed = tensor.ragged_offset_tensor_uid().has_value();
+    const bool broadcastAllowed = allowBroadcast && !packed;
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
     if(dims == nullptr || strides == nullptr || dims->size() != SDPA_RANK
@@ -408,6 +411,10 @@ inline std::optional<OperandStrides> servableStrides(const data_objects::TensorA
             return axis == SEQ_AXIS ? headDim : 0;
         }
         const int64_t stride = strides->Get(axis);
+        if(stride == 0 && broadcastAllowed && (axis == BATCH_AXIS || axis == HEAD_AXIS))
+        {
+            return 0;
+        }
         if(stride <= 0 || stride % VECTOR_ELEMENTS != 0 || stride > INT32_LIMIT)
         {
             return std::nullopt;
@@ -454,14 +461,14 @@ inline std::optional<ViewStrides> viewStridesFor(const data_objects::TensorAttri
                                                  const data_objects::TensorAttributes& o,
                                                  const SdpaProblem& problem)
 {
-    const auto qStrides
-        = servableStrides(q, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDim);
-    const auto oStrides
-        = servableStrides(o, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDimV);
-    const auto kStrides
-        = servableStrides(k, problem.batch, problem.numKvHeads, problem.seqLenKv, problem.headDim);
-    const auto vStrides
-        = servableStrides(v, problem.batch, problem.numVHeads, problem.seqLenKv, problem.headDimV);
+    const auto qStrides = servableStrides(
+        q, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDim, true);
+    const auto oStrides = servableStrides(
+        o, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDimV, false);
+    const auto kStrides = servableStrides(
+        k, problem.batch, problem.numKvHeads, problem.seqLenKv, problem.headDim, true);
+    const auto vStrides = servableStrides(
+        v, problem.batch, problem.numVHeads, problem.seqLenKv, problem.headDimV, true);
     if(!qStrides.has_value() || !oStrides.has_value() || !kStrides.has_value()
        || !vStrides.has_value())
     {
@@ -1623,10 +1630,10 @@ inline bool reachesWithin32Bits(const MatchContext& context,
     {
         return false;
     }
-    const auto qStrides
-        = servableStrides(*q, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDim);
-    const auto oStrides
-        = servableStrides(*o, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDimV);
+    const auto qStrides = servableStrides(
+        *q, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDim, true);
+    const auto oStrides = servableStrides(
+        *o, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDimV, false);
     if(!qStrides.has_value() || !oStrides.has_value())
     {
         return false;

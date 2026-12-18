@@ -2278,17 +2278,22 @@ TEST(TestFlydslSdpaHeadPad, IgnoresThePackedBatchStrideOfEveryOperand)
     }
 }
 
-// A dense operand's batch stride is read, so a zero or negative one is still declined.
+// Dense read-only inputs allow zero batch stride (broadcast) while negative strides decline;
+// dense outputs decline both zero and negative batch strides.
 TEST(TestFlydslSdpaHeadPad, DeclinesADenseOperandWithANonPositiveBatchStride)
 {
-    for(const int64_t batchStride : {int64_t{0}, int64_t{-5}})
+    for(const int64_t uid : {FLYDSL_SDPA_RDNA_Q_UID, FLYDSL_SDPA_RDNA_O_UID})
     {
-        SCOPED_TRACE(batchStride);
-        const GraphFixture fixture(
-            withTensorEdit(compactSpec(37), FLYDSL_SDPA_RDNA_Q_UID, [batchStride](auto& tensor) {
-                tensor.strides.at(0) = batchStride;
-            }));
-        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        for(const int64_t batchStride : {int64_t{0}, int64_t{-5}})
+        {
+            SCOPED_TRACE("uid=" + std::to_string(uid) + " stride=" + std::to_string(batchStride));
+            const GraphFixture fixture(
+                withTensorEdit(compactSpec(37), uid, [batchStride](auto& tensor) {
+                    tensor.strides.at(0) = batchStride;
+                }));
+            const bool expectAccepted = uid != FLYDSL_SDPA_RDNA_O_UID && batchStride == 0;
+            EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()) != nullptr, expectAccepted);
+        }
     }
 }
 
@@ -3658,6 +3663,74 @@ TEST(TestFlydslSdpaHeadPad,
     const size_t totalWorkspace = handler.workspaceBytes(context, *bound, paddedKernel);
     EXPECT_GT(totalWorkspace, INNER_BYTES);
     EXPECT_EQ(capturedMulQ, spec.heads * 40);
+}
+
+TEST(TestFlydslSdpaHeadPad, BroadcastInputsCopyableWhileOutputsAndPackedDecline)
+{
+    auto spec = compactSpec(7);
+    spec.batch = 2;
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.seqLenQ = 4;
+    spec.seqLenKv = 4;
+
+    {
+        SCOPED_TRACE("Dense Q/K/V with batch and head broadcast");
+        const GraphFixture fixture(withTensorEdit(
+            spec, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& q) { q.strides = {0, 0, 7, 1}; }));
+        const auto context = fixture.context();
+        EXPECT_TRUE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID), true));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("Dense K/V with batch and head broadcast");
+        const auto buffer = buildFlydslSdpaRdnaGraph(spec);
+        const auto graph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID || tensor->uid == FLYDSL_SDPA_RDNA_V_UID)
+            {
+                tensor->strides = {0, 0, 7, 1};
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+        const GraphFixture fixture(std::move(builder));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+    }
+    {
+        SCOPED_TRACE("SEQ_AXIS zero stride declines");
+        const GraphFixture fixture(withTensorEdit(
+            spec, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& q) { q.strides = {14, 7, 0, 1}; }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID), true));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("Output broadcast declines");
+        const GraphFixture fixture(withTensorEdit(
+            spec, FLYDSL_SDPA_RDNA_O_UID, [](TensorAttributesT& o) { o.strides = {0, 28, 7, 1}; }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(
+            flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_O_UID), false));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("Packed tensor with HEAD_AXIS zero stride declines");
+        auto packed = compactSpec(7);
+        packed.batch = 2;
+        packed.heads = 2;
+        packed.kvHeads = 2;
+        testing::setPacked(packed, {3, 2}, {3, 2});
+        const GraphFixture fixture(
+            withTensorEdit(packed, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& q) {
+                q.strides = {0, 0, 14, 1};
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID), true));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
 }
 
 } // namespace

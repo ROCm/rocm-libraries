@@ -9676,18 +9676,22 @@ TEST(TestFlydslSdpaCdnaPackedBatchStride, IsNeverReadOnAPackedOperand)
             EXPECT_TRUE(cdnaGraphMatch(spec).has_value()) << name << " " << stride;
         }
     }
-    // A dense operand's batch stride places its batches: zero or negative declines.
+    // Dense read-only inputs allow zero batch stride (broadcast), while negative strides decline;
+    // dense outputs (output, stats) decline both zero and negative batch strides.
     auto dense = cdnaSpec();
     dense.batch = 2;
     dense.stats = SdpaStats::LSE;
     ASSERT_TRUE(cdnaGraphMatch(dense).has_value());
     for(const auto& [name, edit] : operands)
     {
+        const bool isOutput
+            = std::string_view(name) == "output" || std::string_view(name) == "stats";
         for(const int64_t stride : {int64_t{0}, int64_t{-1}})
         {
             auto spec = dense;
             edit(spec, stride);
-            EXPECT_FALSE(cdnaGraphMatch(spec).has_value()) << name << " " << stride;
+            const bool expectAccepted = !isOutput && stride == 0;
+            EXPECT_EQ(cdnaGraphMatch(spec).has_value(), expectAccepted) << name << " " << stride;
         }
     }
 }
@@ -11482,6 +11486,114 @@ TEST(TestGpuFlydslSdpaCdnaGraphCapture, LaunchesTwoCapturedGraphsConcurrently)
         expectOutputsMatch(actualA, expectedA, BF16_TOLERANCE);
         expectOutputsMatch(actualB, expectedB, BF16_TOLERANCE);
     }
+}
+
+TEST(TestFlydslSdpaCdnaZeroStrideBroadcast, AcceptsInputsAndDeclinesOutputsAndSequence)
+{
+    const auto matchWithStrides = [](const SdpaGraphSpec& spec,
+                                     const std::vector<int64_t>& qStrides,
+                                     const std::vector<int64_t>& kStrides,
+                                     const std::vector<int64_t>& vStrides,
+                                     const std::vector<int64_t>& oStrides) {
+        const auto buffer = buildFlydslSdpaRdnaGraph(spec);
+        const auto graph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID)
+            {
+                tensor->strides = qStrides;
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID)
+            {
+                tensor->strides = kStrides;
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_V_UID)
+            {
+                tensor->strides = vStrides;
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_O_UID)
+            {
+                tensor->strides = oStrides;
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+        const GraphFixture fixture(std::move(builder));
+        return matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
+    };
+
+    // Exact ALMIOPEN-3868 broadcast shape for both BF16 and FP16.
+    for(const auto dtype : {DataType::BFLOAT16, DataType::HALF})
+    {
+        SdpaGraphSpec spec;
+        spec.dataType = dtype;
+        spec.batch = 8;
+        spec.heads = 2;
+        spec.kvHeads = 2;
+        spec.seqLenQ = 64;
+        spec.seqLenKv = 16;
+        spec.headDim = 128;
+        spec.valueHeadDim = 64;
+        spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
+        EXPECT_TRUE(matchWithStrides(
+                        spec, {0, 0, 128, 1}, {0, 0, 128, 1}, {0, 0, 64, 1}, {4096, 32768, 64, 1})
+                        .has_value());
+    }
+
+    // K head-broadcast with non-broadcast V sets V_OWN_STRIDES_TOKEN = 1.
+    {
+        SdpaGraphSpec spec = cdnaSpec();
+        spec.batch = 2;
+        spec.heads = 4;
+        spec.kvHeads = 4;
+        spec.seqLenQ = 32;
+        spec.seqLenKv = 32;
+        spec.headDim = 64;
+        const auto buffer = buildFlydslSdpaRdnaGraph(spec);
+        const auto graph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID || tensor->uid == FLYDSL_SDPA_RDNA_V_UID
+               || tensor->uid == FLYDSL_SDPA_RDNA_O_UID)
+            {
+                tensor->strides = {8192, 2048, 64, 1};
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID)
+            {
+                tensor->strides = {2048, 0, 64, 1};
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+        const GraphFixture fixture(std::move(builder));
+        const auto bound = matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(std::get<int64_t>(bound->at(std::string(flydsl_sdpa_cdna::V_OWN_STRIDES_TOKEN))),
+                  1);
+        // Also exercise reachesWithin32Bits() through matchesCdnaKernel with broadcast strides.
+        const auto kernel
+            = makeCdnaKernel("generic", 64, 0, "bf16", 64, 0, 1, 0, int64_t{64}, 1, 0);
+        EXPECT_TRUE(matchesCdnaKernel(fixture.context(), kernel, *bound));
+    }
+
+    // Negative cases: SEQ_AXIS stride 0, output broadcast, and negative strides decline.
+    SdpaGraphSpec base = cdnaSpec();
+    base.batch = 2;
+    base.heads = 2;
+    base.kvHeads = 2;
+    base.seqLenQ = 16;
+    base.seqLenKv = 16;
+    base.headDim = 64;
+    const std::vector<int64_t> dense{2048, 1024, 64, 1};
+    EXPECT_FALSE(matchWithStrides(base, {2048, 1024, 0, 1}, dense, dense, dense).has_value());
+    EXPECT_FALSE(matchWithStrides(base, dense, {2048, 1024, 0, 1}, dense, dense).has_value());
+    EXPECT_FALSE(matchWithStrides(base, dense, dense, {2048, 1024, 0, 1}, dense).has_value());
+    EXPECT_FALSE(matchWithStrides(base, dense, dense, dense, {0, 1024, 64, 1}).has_value());
+    EXPECT_FALSE(matchWithStrides(base, dense, dense, dense, {2048, 0, 64, 1}).has_value());
+    EXPECT_FALSE(matchWithStrides(base, {2048, -8, 64, 1}, dense, dense, dense).has_value());
+    EXPECT_FALSE(matchWithStrides(base, dense, {-8, 1024, 64, 1}, dense, dense).has_value());
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

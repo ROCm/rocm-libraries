@@ -462,12 +462,19 @@ void expectServed(const AttentionDenseTestArch& arch, const GraphSpec& spec)
 TEST_P(TestAttentionDenseMatch, DeclinesAZeroOrNegativeStrideOnAnAxisThatSteps)
 {
     // The default graph has extents above 1 everywhere, so every axis steps.
+    // Q, K, and V admit stride 0 on batch (0) and head (1) for read-only broadcast, while
+    // declining negative strides on all axes and stride 0 on token (2); O declines stride <= 0
+    // on every stepped axis.
     for(const int64_t uid : {Q_UID, K_UID, V_UID, O_UID})
     {
         for(size_t axis = 0; axis < 3; ++axis)
         {
             for(const int64_t value : {int64_t{0}, int64_t{-8}, int64_t{-1024}})
             {
+                if(value == 0 && uid != O_UID && axis < 2)
+                {
+                    continue;
+                }
                 SCOPED_TRACE("uid " + std::to_string(uid) + " axis " + std::to_string(axis)
                              + " stride " + std::to_string(value));
                 auto spec = baseGraph();
@@ -477,6 +484,48 @@ TEST_P(TestAttentionDenseMatch, DeclinesAZeroOrNegativeStrideOnAnAxisThatSteps)
                 EXPECT_EQ(declineCause(arch(), spec), "stride_alignment");
             }
         }
+    }
+}
+
+TEST_P(TestAttentionDenseMatch, ServesZeroStrideBroadcastOnReadOnlyInputsAndDeclinesOnOutput)
+{
+    // Q, K, and V with stride 0 on batch, head, or both are served.
+    for(const int64_t uid : {Q_UID, K_UID, V_UID})
+    {
+        for(const size_t axis : {size_t{0}, size_t{1}})
+        {
+            SCOPED_TRACE("uid " + std::to_string(uid) + " axis " + std::to_string(axis));
+            auto spec = baseGraph();
+            auto strides = spec.stridesOf(uid);
+            strides[axis] = 0;
+            spec.operand(uid).strides = strides;
+            expectServed(arch(), spec);
+        }
+        auto both = baseGraph();
+        auto strides = both.stridesOf(uid);
+        strides[0] = 0;
+        strides[1] = 0;
+        both.operand(uid).strides = strides;
+        expectServed(arch(), both);
+    }
+
+    // Asymmetric K-only batch broadcast (K broadcast, V stepped) is served.
+    {
+        auto spec = baseGraph();
+        auto kStrides = spec.stridesOf(K_UID);
+        kStrides[0] = 0;
+        spec.operand(K_UID).strides = kStrides;
+        expectServed(arch(), spec);
+    }
+
+    // Output O with stride 0 on batch or head is declined.
+    for(const size_t axis : {size_t{0}, size_t{1}})
+    {
+        auto spec = baseGraph();
+        auto oStrides = spec.stridesOf(O_UID);
+        oStrides[axis] = 0;
+        spec.operand(O_UID).strides = oStrides;
+        EXPECT_EQ(declineCause(arch(), spec), "stride_alignment");
     }
 }
 

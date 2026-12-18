@@ -170,6 +170,7 @@
           "bf16_02f2f08dadf36020",
           "bf16_03269f9183328875",
           "bf16_0392a282b2985b68",
+          "bf16_03b7ffd99765ab79",
           "bf16_04d770336b312a64",
           "bf16_06ea2849400b59ef",
           "bf16_06ebd15bd6f3bd30",
@@ -426,6 +427,7 @@
           "bf16_7fb8a7d4c80d8dba",
           "bf16_7ff28cf0b8daea15",
           "bf16_804abd4c564e5de1",
+          "bf16_81bf51854d5b408c",
           "bf16_820ae322af2a4232",
           "bf16_82a724966b1164b7",
           "bf16_83232de1c196bc0b",
@@ -517,6 +519,7 @@
           "bf16_acddbccc060c858e",
           "bf16_acff6d766dde0d3d",
           "bf16_ad095e61456e6833",
+          "bf16_ad3c1293f4406948",
           "bf16_ae8add45938bcd71",
           "bf16_aff68f1661731dc8",
           "bf16_b0dad0a49db37a60",
@@ -837,6 +840,7 @@
           "bf16_7c93243aec58e3ff",
           "bf16_7f5ddb266c3aa2ad",
           "bf16_804abd4c564e5de1",
+          "bf16_81bf51854d5b408c",
           "bf16_83232de1c196bc0b",
           "bf16_87ed92971c1d050c",
           "bf16_884e938150020129",
@@ -928,6 +932,7 @@
           "bf16_02f2f08dadf36020",
           "bf16_03269f9183328875",
           "bf16_0392a282b2985b68",
+          "bf16_03b7ffd99765ab79",
           "bf16_06ea2849400b59ef",
           "bf16_095475d86c744d01",
           "bf16_0a309b2de12f7b76",
@@ -990,6 +995,7 @@
           "bf16_7c3820ceaa530901",
           "bf16_7c93243aec58e3ff",
           "bf16_804abd4c564e5de1",
+          "bf16_81bf51854d5b408c",
           "bf16_83232de1c196bc0b",
           "bf16_87ed92971c1d050c",
           "bf16_884e938150020129",
@@ -1010,6 +1016,7 @@
           "bf16_abb2529ffcd14959",
           "bf16_ac9f56077d940486",
           "bf16_ad095e61456e6833",
+          "bf16_ad3c1293f4406948",
           "bf16_ae8add45938bcd71",
           "bf16_b1ebc75b49c0bccb",
           "bf16_b52b073e2930bda5",
@@ -2559,6 +2566,18 @@
             "windows"
           ]
         }
+      },
+      {
+        "cases": [
+          "bf16_03b7ffd99765ab79",
+          "bf16_81bf51854d5b408c",
+          "bf16_ad3c1293f4406948"
+        ],
+        "support": {
+          "gfx1151": [
+            "linux"
+          ]
+        }
       }
     ],
     "hipkernel:flydsl_sdpa_rdna_decode": [
@@ -2804,6 +2823,18 @@
             "windows"
           ],
           "gfx1250": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "bf16_03b7ffd99765ab79",
+          "bf16_81bf51854d5b408c",
+          "bf16_ad3c1293f4406948"
+        ],
+        "support": {
+          "gfx1151": [
             "linux"
           ]
         }

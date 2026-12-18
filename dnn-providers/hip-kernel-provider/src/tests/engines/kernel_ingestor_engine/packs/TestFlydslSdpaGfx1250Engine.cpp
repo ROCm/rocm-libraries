@@ -1635,6 +1635,117 @@ TEST(TestFlydslSdpaGfx1250Graph, PrefillDeclinesUnalignedOrOverflowingUnitExtent
     // Overflowing (>INT32_MAX) unit-extent SEQ_AXIS stride must be declined.
     EXPECT_FALSE(matchesWithQStrides({128, 128, int64_t{1} << 32, 1}));
 }
+TEST(TestFlydslSdpaGfx1250Graph, BroadcastStridesRoutingBetweenPrefillAndGeneral)
+{
+    const auto buildWithMutatedStrides = [](const SdpaGraphSpec& baseSpec,
+                                            std::optional<std::vector<int64_t>> qStrides,
+                                            std::optional<std::vector<int64_t>> kStrides,
+                                            std::optional<std::vector<int64_t>> vStrides,
+                                            std::optional<std::vector<int64_t>> oStrides) {
+        const auto buffer = buildFlydslSdpaRdnaGraph(baseSpec);
+        const auto graph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID && qStrides.has_value())
+            {
+                tensor->strides = std::move(*qStrides);
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID && kStrides.has_value())
+            {
+                tensor->strides = std::move(*kStrides);
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_V_UID && vStrides.has_value())
+            {
+                tensor->strides = std::move(*vStrides);
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_O_UID && oStrides.has_value())
+            {
+                tensor->strides = std::move(*oStrides);
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+        return builder;
+    };
+
+    SdpaGraphSpec baseSpec;
+    baseSpec.dataType = DataType::BFLOAT16;
+    baseSpec.headDim = 128;
+    baseSpec.batch = 2;
+    baseSpec.heads = 8;
+    baseSpec.kvHeads = 2;
+    baseSpec.seqLenQ = 64;
+    baseSpec.seqLenKv = 64;
+    const auto prefillCandidate = fastCandidate(baseSpec);
+    const auto general = generalCandidate(baseSpec);
+
+    const auto matchesPrefill = [&](flatbuffers::FlatBufferBuilder builder) {
+        const GraphFixture fixture(std::move(builder), devicePropertiesFor("gfx1250"));
+        const auto bound = matchesGraph(FLYDSL_SDPA_GFX1250_PREFILL, fixture.context());
+        return bound.has_value()
+               && matchesKernel(
+                   FLYDSL_SDPA_GFX1250_PREFILL, fixture.context(), prefillCandidate, *bound);
+    };
+    const auto matchesGeneral = [&](flatbuffers::FlatBufferBuilder builder) {
+        const GraphFixture fixture(std::move(builder), devicePropertiesFor("gfx1250"));
+        const auto bound = matchesGraph(FLYDSL_SDPA_GFX1250, fixture.context());
+        return bound.has_value()
+               && matchesKernel(FLYDSL_SDPA_GFX1250, fixture.context(), general, *bound);
+    };
+
+    // Prefill declines Q head broadcast (QManagerV2 3-D TDM), falling back to non-TDM general.
+    EXPECT_FALSE(matchesPrefill(buildWithMutatedStrides(
+        baseSpec, std::vector<int64_t>{0, 0, 128, 1}, std::nullopt, std::nullopt, std::nullopt)));
+    EXPECT_TRUE(matchesGeneral(buildWithMutatedStrides(
+        baseSpec, std::vector<int64_t>{0, 0, 128, 1}, std::nullopt, std::nullopt, std::nullopt)));
+
+    // Prefill accepts Q batch broadcast (non-zero head stride) and K/V batch+head broadcast.
+    EXPECT_TRUE(matchesPrefill(buildWithMutatedStrides(baseSpec,
+                                                       std::vector<int64_t>{0, 8192, 128, 1},
+                                                       std::vector<int64_t>{0, 0, 128, 1},
+                                                       std::vector<int64_t>{0, 0, 128, 1},
+                                                       std::nullopt)));
+
+    // Direct FP32 WMMA path (direct_odd=1, fp32_wmma=1) accepts Q/K/V batch+head broadcast
+    // and declines O broadcast / seq 0. Odd head dim 219 guarantees only matchesDirectFp32Wmma
+    // can serve this kernel.
+    SdpaGraphSpec fp32Spec;
+    fp32Spec.dataType = DataType::FLOAT;
+    fp32Spec.mask = SdpaMask::NONE;
+    fp32Spec.batch = 2;
+    fp32Spec.heads = 8;
+    fp32Spec.kvHeads = 2;
+    fp32Spec.seqLenQ = 128;
+    fp32Spec.seqLenKv = 128;
+    fp32Spec.headDim = 219;
+    fp32Spec.valueHeadDim = 203;
+    auto fp32Kernel = generalCandidate(fp32Spec);
+    fp32Kernel.metadata["direct_odd"] = int64_t{1};
+    fp32Kernel.metadata["fp32_wmma"] = int64_t{1};
+    fp32Kernel.metadata["block_m"] = int64_t{64};
+    fp32Kernel.metadata["block_n"] = int64_t{64};
+    fp32Kernel.metadata["dv_split"] = int64_t{2};
+    const auto matchesFp32 = [&](flatbuffers::FlatBufferBuilder builder) {
+        const GraphFixture fixture(std::move(builder), devicePropertiesFor("gfx1250"));
+        const auto bound = matchesGraph(FLYDSL_SDPA_GFX1250, fixture.context());
+        return bound.has_value()
+               && matchesKernel(FLYDSL_SDPA_GFX1250, fixture.context(), fp32Kernel, *bound);
+    };
+    EXPECT_TRUE(matchesFp32(buildWithMutatedStrides(fp32Spec,
+                                                    std::vector<int64_t>{0, 0, 219, 1},
+                                                    std::vector<int64_t>{0, 0, 219, 1},
+                                                    std::vector<int64_t>{0, 0, 203, 1},
+                                                    std::nullopt)));
+    EXPECT_FALSE(matchesFp32(buildWithMutatedStrides(
+        fp32Spec, std::vector<int64_t>{0, 0, 0, 1}, std::nullopt, std::nullopt, std::nullopt)));
+    EXPECT_FALSE(matchesFp32(buildWithMutatedStrides(fp32Spec,
+                                                     std::nullopt,
+                                                     std::nullopt,
+                                                     std::nullopt,
+                                                     std::vector<int64_t>{0, 25984, 203, 1})));
+}
+
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 

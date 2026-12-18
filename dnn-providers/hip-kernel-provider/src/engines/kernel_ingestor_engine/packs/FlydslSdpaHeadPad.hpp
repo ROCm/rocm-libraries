@@ -299,13 +299,15 @@ inline bool headPadOperandCumulative(const HeadPadLengths& lengths,
 /**
  * @brief Whether the copy can read (or, for O, write) @p tensor: a rank-4 device tensor in a
  *        dtype the objects take, head-dim stride 1, every other axis of more than one element at
- *        a positive stride whose 16-bit-unit scaling fits in int64, and the offset of its last
+ *        a positive stride (or 0 on dense batch/head when @p allowBroadcast is true for read-only
+ *        Q/K/V) whose 16-bit-unit scaling fits in int64, and the offset of its last
  *        element within int64; packed, with `ragged_offset_multiplier >= 1` (when `mul !=
  *        sequenceStride`, `TABLE_CONVERT` converts the table) and a positive sequence stride even
  *        for one token. A packed tensor's batch stride is not read: its sequences start at their
  *        table entries.
  */
-inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
+inline bool headPadCopyable(const data_objects::TensorAttributes& tensor,
+                            bool allowBroadcast = false)
 {
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
@@ -320,6 +322,7 @@ inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
     const int64_t maxStride = std::numeric_limits<int64_t>::max() / *units;
     int64_t last = 0;
     const bool packed = tensor.ragged_offset_tensor_uid().has_value();
+    const bool broadcastAllowed = allowBroadcast && !packed;
     for(uint32_t axis = 0; axis < SDPA_RANK; ++axis)
     {
         const int64_t extent = dims->Get(axis);
@@ -336,6 +339,10 @@ inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
             continue;
         }
         const int64_t stride = strides->Get(axis);
+        if(stride == 0 && broadcastAllowed && (axis == BATCH_AXIS || axis == HEAD_AXIS))
+        {
+            continue;
+        }
         const auto reach = checkedProduct({extent - 1, stride});
         if(stride <= 0 || stride > maxStride || !reach.has_value()
            || *reach > std::numeric_limits<int64_t>::max() - last)
@@ -512,7 +519,8 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
     for(const int64_t uid : {qUid, kUid, vUid, oUid})
     {
         const auto* tensor = findTensor(context, uid);
-        if(tensor == nullptr || !headPadCopyable(*tensor))
+        const bool allowBroadcast = uid != oUid;
+        if(tensor == nullptr || !headPadCopyable(*tensor, allowBroadcast))
         {
             return nullptr;
         }

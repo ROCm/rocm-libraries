@@ -344,6 +344,7 @@
           "bf16_09dfc521edc133bd",
           "bf16_0a0df8b14ef241ac",
           "bf16_0a58dd16bdf4c296",
+          "bf16_0a851447867ccb66",
           "bf16_0ab148162e700373",
           "bf16_0ac3a617aa0cfae3",
           "bf16_0afa76d5eb35c9d8",
@@ -375,6 +376,7 @@
           "bf16_10a2bf89bc0cb918",
           "bf16_10f15ffa9f24d47d",
           "bf16_114f063b96460c82",
+          "bf16_1178039ae15f0a2e",
           "bf16_120e3ec4db405bb8",
           "bf16_12b9835b1c989b58",
           "bf16_12d81fa3ba56675d",
@@ -450,6 +452,7 @@
           "bf16_2924b2cf6c711df4",
           "bf16_296f2fcedb188826",
           "bf16_29b9fba6645a71a6",
+          "bf16_29c17cb9eaa07820",
           "bf16_2a7cc6455f5eb6c2",
           "bf16_2b6fc765a3e051be",
           "bf16_2b9c80d766e3f225",
@@ -486,6 +489,7 @@
           "bf16_364e80e6c4d76f5e",
           "bf16_366e70c0144cb676",
           "bf16_36c6cf35e88cc328",
+          "bf16_370fa3851b17f2ce",
           "bf16_3783827cef162597",
           "bf16_3861d3f62635abe6",
           "bf16_387fb9ad43888ad0",
@@ -602,6 +606,7 @@
           "bf16_582f579a8d0b8b5c",
           "bf16_5839e39e8f5f4a8e",
           "bf16_583a239fcfabf7a3",
+          "bf16_589e93f7368148be",
           "bf16_58a9a0fe7b053919",
           "bf16_58bd08d7d718a2dd",
           "bf16_590ebf2065049604",
@@ -616,6 +621,7 @@
           "bf16_5cbe2f67aeeab3eb",
           "bf16_5d3754e3749a7bf6",
           "bf16_5e39b79fda1a6797",
+          "bf16_5ed7ba4c341d4795",
           "bf16_5f01d41aa712cde8",
           "bf16_5f6de331fdbb2ad3",
           "bf16_5f89f9b67c137d29",
@@ -822,6 +828,7 @@
           "bf16_98c15fbd4b5c8488",
           "bf16_98d66cacb076800e",
           "bf16_98da667cab127f19",
+          "bf16_998791ac80ceae42",
           "bf16_99889536bd1438db",
           "bf16_999cfee7de0c644c",
           "bf16_9a57f984d6c50ca4",
@@ -1096,6 +1103,7 @@
           "bf16_ed27e01b341c111b",
           "bf16_eda051fcf158993a",
           "bf16_edd264532d1bc8ed",
+          "bf16_ee3d1ea3071cddaf",
           "bf16_ee6df824ea35293d",
           "bf16_ee80cea85ac58333",
           "bf16_eed833bebdc3726e",
@@ -1112,6 +1120,7 @@
           "bf16_f20d11be779fa135",
           "bf16_f227b6316145bb94",
           "bf16_f298d265726b0278",
+          "bf16_f342adaefd4db0db",
           "bf16_f352b86dd4dbd8b8",
           "bf16_f362fdbed627a348",
           "bf16_f40d91d7e91ce9e8",
@@ -1371,6 +1380,7 @@
           "bf16_09ceebce2d7a6b65",
           "bf16_09dfc521edc133bd",
           "bf16_0a0df8b14ef241ac",
+          "bf16_0a851447867ccb66",
           "bf16_0bd409b991552c24",
           "bf16_0c6842c9ac2f0abd",
           "bf16_0c78de609af1ef3c",
@@ -1462,6 +1472,7 @@
           "bf16_5b7580b9e4a53962",
           "bf16_5cbe2f67aeeab3eb",
           "bf16_5d3754e3749a7bf6",
+          "bf16_5ed7ba4c341d4795",
           "bf16_5f01d41aa712cde8",
           "bf16_603d00830c6f47d2",
           "bf16_60a22b883ccd89cf",
@@ -1608,6 +1619,7 @@
           "bf16_ec49d4f3ffc0fddb",
           "bf16_ec76d93430d76461",
           "bf16_eda051fcf158993a",
+          "bf16_ee3d1ea3071cddaf",
           "bf16_ef9fb293022d37bb",
           "bf16_f0d1c5e51c21a4bb",
           "bf16_f10d4c4b33851729",
@@ -1706,6 +1718,7 @@
           "bf16_09ceebce2d7a6b65",
           "bf16_09dfc521edc133bd",
           "bf16_0a0df8b14ef241ac",
+          "bf16_0a851447867ccb66",
           "bf16_0ab148162e700373",
           "bf16_0ba4722fc09db210",
           "bf16_0bd409b991552c24",
@@ -1718,6 +1731,7 @@
           "bf16_103efbea25849556",
           "bf16_10a2bf89bc0cb918",
           "bf16_114f063b96460c82",
+          "bf16_1178039ae15f0a2e",
           "bf16_120e3ec4db405bb8",
           "bf16_12d81fa3ba56675d",
           "bf16_138d850a218664a2",
@@ -1748,6 +1762,7 @@
           "bf16_24a714a9ed6ab051",
           "bf16_24d25c658ad67d0e",
           "bf16_2885b5ebde0fba57",
+          "bf16_29c17cb9eaa07820",
           "bf16_2e1ddca3d85e1633",
           "bf16_2e6a423499631d30",
           "bf16_300fc3c668cff7a3",
@@ -1755,6 +1770,7 @@
           "bf16_34c064cf84a205f3",
           "bf16_3625604b3d41655f",
           "bf16_36c6cf35e88cc328",
+          "bf16_370fa3851b17f2ce",
           "bf16_3783827cef162597",
           "bf16_3a92f63ce22e7ba9",
           "bf16_3bad57449be70c85",
@@ -1792,9 +1808,11 @@
           "bf16_569628e8b23080df",
           "bf16_582f579a8d0b8b5c",
           "bf16_583a239fcfabf7a3",
+          "bf16_589e93f7368148be",
           "bf16_5b7580b9e4a53962",
           "bf16_5cbe2f67aeeab3eb",
           "bf16_5d3754e3749a7bf6",
+          "bf16_5ed7ba4c341d4795",
           "bf16_5f01d41aa712cde8",
           "bf16_603d00830c6f47d2",
           "bf16_60a22b883ccd89cf",
@@ -1860,6 +1878,7 @@
           "bf16_974ed2acba9b6b5f",
           "bf16_97a47b700e7465e9",
           "bf16_98d66cacb076800e",
+          "bf16_998791ac80ceae42",
           "bf16_9ab29b39bdc83a8e",
           "bf16_9d916367efd8e633",
           "bf16_9fca619412b8337a",
@@ -1934,11 +1953,13 @@
           "bf16_ec49d4f3ffc0fddb",
           "bf16_ec76d93430d76461",
           "bf16_eda051fcf158993a",
+          "bf16_ee3d1ea3071cddaf",
           "bf16_ef9fb293022d37bb",
           "bf16_f0d1c5e51c21a4bb",
           "bf16_f177666544f74d19",
           "bf16_f1fca1f88354dd16",
           "bf16_f227b6316145bb94",
+          "bf16_f342adaefd4db0db",
           "bf16_f352b86dd4dbd8b8",
           "bf16_f55557922cc6c523",
           "bf16_f65e45ef757c8c8e",
@@ -4810,6 +4831,24 @@
             "windows"
           ]
         }
+      },
+      {
+        "cases": [
+          "bf16_0a851447867ccb66",
+          "bf16_1178039ae15f0a2e",
+          "bf16_29c17cb9eaa07820",
+          "bf16_370fa3851b17f2ce",
+          "bf16_589e93f7368148be",
+          "bf16_5ed7ba4c341d4795",
+          "bf16_998791ac80ceae42",
+          "bf16_ee3d1ea3071cddaf",
+          "bf16_f342adaefd4db0db"
+        ],
+        "support": {
+          "gfx1151": [
+            "linux"
+          ]
+        }
       }
     ],
     "hipkernel:flydsl_sdpa_rdna_decode": [
@@ -5333,6 +5372,24 @@
             "windows"
           ],
           "gfx1250": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "bf16_0a851447867ccb66",
+          "bf16_1178039ae15f0a2e",
+          "bf16_29c17cb9eaa07820",
+          "bf16_370fa3851b17f2ce",
+          "bf16_589e93f7368148be",
+          "bf16_5ed7ba4c341d4795",
+          "bf16_998791ac80ceae42",
+          "bf16_ee3d1ea3071cddaf",
+          "bf16_f342adaefd4db0db"
+        ],
+        "support": {
+          "gfx1151": [
             "linux"
           ]
         }
