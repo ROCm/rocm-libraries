@@ -1,10 +1,13 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Emitted gfx950 MXFP6 subtile kernels: how canonical tiles are copied to LDS.
+"""Emitted gfx950 MXFP6 subtile kernels: how tiles are copied to LDS.
 
 A 16x128 fp6 tile is 1536 B, its rows packed at 96 B.  A 64-lane load copies
-1 KB, so a tile is two loads, the second placed 512 B in so both stay inside
-the tile (ldsLoadBackoff); where they overlap they copy the same bytes.
+1 KB, so a canonical tile is two loads, the second placed 512 B in so both
+stay inside the tile (ldsLoadBackoff); where they overlap they copy the same
+bytes.  Pre-shuffled tiles are copied in pairs, 1 KB chunks of two tiles.
+At DepthU 512 PGR1 canonical operands are cacheline images and pre-shuffled ones
+a two-slot K-step ring, which also allow a K tail.
 """
 
 import re
@@ -99,7 +102,131 @@ def test_pre_shuffled_operand_reads_its_lane_bytes(gp_gfx950, gfx950_iim, assemb
     assert "A: canonical operand" not in src
 
 
-def test_pre_shuffled_depth_u_stops_at_the_load_immediate(gfx950_iim, assembler):
-    # A pre-shuffled K step is 1536 B; at DepthU 512 the fourth passes the 12-bit load immediate.
-    assert solve(gfx950_iim, assembler, _MT64x64, 256, _STA).get("Valid")
-    assert not solve(gfx950_iim, assembler, _MT64x64, 512, _STA).get("Valid")
+@pytest.mark.parametrize("depth_u,valid", [(256, True), (512, True), (1024, False)])
+def test_pre_shuffled_depth_u_stops_at_512(gfx950_iim, assembler, depth_u, valid):
+    # A pre-shuffled K step is 1536 B; at DepthU 512 the fourth passes the 12-bit
+    # load immediate and is copied through the address VGPR.
+    assert bool(solve(gfx950_iim, assembler, _MT64x64, depth_u, _STA).get("Valid")) is valid
+
+
+def _ldsDestsByKStep(src, tc):
+    """LDS byte addresses (m0 plus the load immediate) of tc's chunk loads,
+    by K step, from the main loop's 'fp6 K' load comments."""
+    m0 = None
+    dests = {}
+    for l in src.splitlines():
+        m = re.search(r"s_add_u32 m0, s\[sgprLocalWriteBaseAddr(\w+)\], (-?\d+)", l)
+        if m:
+            m0 = (m.group(1), int(m.group(2)))
+            continue
+        m = re.search(r"buffer_load_dwordx4 .*Srd%s.* offset:(\d+) lds // %s fp6 K (\d+)" % (tc, tc), l)
+        if m:
+            assert m0[0] == tc
+            dests.setdefault(int(m.group(2)), set()).add(m0[1] + int(m.group(1)))
+    return dests
+
+
+_DU512_MT64x64 = dict(mi=_MT64x64, depth_u=512, PrefetchGlobalRead=1)
+
+
+@pytest.mark.parametrize("plr", [1, 0])
+def test_ring_slots_alternate_by_k_step(gp_gfx950, gfx950_iim, assembler, plr):
+    # At DepthU 512 PGR1 the canonical operand is held as cacheline images and the
+    # other one as a two-slot ring of K steps: K step k lands in slot k % 2.
+    # A K step is 4 tiles = 6 chunks: two rounds of 4 waves, the second starting
+    # at chunk 2 so the slot is just its 6 KB.
+    src = emit(gfx950_iim, assembler, problem=_STA, PrefetchLocalRead=plr, **_DU512_MT64x64)
+    assert "B: fp6 cacheline-image GR offsets" in src
+    slot = 6 * 1024
+    assert _ldsDestsByKStep(src, "A") == {k: {(k % 2) * slot, (k % 2) * slot + 2048} for k in range(4)}
+
+
+@pytest.mark.parametrize("problem", [{}, _STB], ids=["cachelines", "cachelines_ring"])
+def test_cacheline_images_follow_double_buffered_lds(gp_gfx950, gfx950_iim, assembler, problem):
+    # A canonical operand in cacheline images keeps one LDS image, which goes after
+    # the double-buffered regions, so its LDS addresses take a start offset.
+    # With both in cacheline images, B's starts where A's 64 rows of 384 B end.
+    src = emit(gfx950_iim, assembler, problem=problem, **_DU512_MT64x64)
+    assert "A matrix offset in LDS" in src
+    starts = {}
+    for tc in "AB" if not problem else "A":
+        assert "%s: fp6 cacheline-image GR offsets" % tc in src
+        m = re.search(r"s\[sgprLocalWriteBaseAddr%s\], (0x[0-9a-f]+) // %s: \+ ldsStartOffset" % (tc, tc), src)
+        starts[tc] = int(m.group(1), 16)
+    if not problem:
+        assert starts["B"] - starts["A"] == 64 * 384
+
+
+@pytest.mark.parametrize("pgr", [0, 2])
+@pytest.mark.parametrize("problem", [{}, _STA], ids=["canonical", "STA"])
+def test_depth_u_512_keeps_k_step_images_off_pgr1(gp_gfx950, gfx950_iim, assembler, problem, pgr):
+    # Cacheline images and rings are PGR1 only: canonical operands copy packed rows,
+    # and each pre-shuffled K step has its own 6 KB rather than a ring slot.
+    # A pre-shuffled K step is 1536 B: K steps 1 and 2 fit the 12-bit load
+    # immediate, and K step 3 (4608 B) adds its offset into the load's address
+    # VGPR instead.
+    src = emit(gfx950_iim, assembler, _MT64x64, 512, problem, PrefetchGlobalRead=pgr)
+    assert "cacheline-image" not in src
+    assert "B: fp6 packed-row GR offsets" in src
+    if not problem:
+        assert "A: fp6 packed-row GR offsets" in src
+        return
+    assert "A: pre-shuffled fp6 paired GR offsets" in src
+    assert _ldsDestsByKStep(src, "A") == {k: {6144 * k, 6144 * k + 2048} for k in range(4)}
+    loads = _dtlLoads(src, "A")
+    assert any("offset:1536 lds" in l for l in loads)
+    assert any("offset:3072 lds" in l for l in loads)
+    adds = re.findall(r"v_add_u32 (v\d+), 0x1200, v\d+ +// A: K step 3", src)
+    assert adds
+    assert any(re.search(r"buffer_load_dwordx4 %s, .* 0 offen offset:0 lds // A fp6 K 3" % adds[0], l)
+               for l in loads)
+
+
+@pytest.mark.parametrize("problem,mi,depth_u,pgr,asem,tail", [
+    ({}, _MT64x64, 512, 1, 128, True),                         # cacheline images
+    (_STA, _MT64x64, 512, 1, 128, True),                       # cacheline images and a ring
+    ({**_STA, **_STB}, _MT64x64, 512, 1, 128, True),           # rings
+    ({}, _MT64x64, 512, 1, 64, False),                         # partial MFMA K steps
+    ({}, _MT64x64, 512, 2, 128, False),                        # generic images
+    ({}, _MT64x64, 256, 1, 128, False),                        # generic images
+    (_STA, [16, 16, 128, 1, 1, 2, 8, 4, 1], 512, 1, 128, False),  # canonical B, 4 waves along M
+], ids=["cachelines", "cachelines_ring", "rings", "asem64", "pgr2", "du256", "4x1_canonB"])
+def test_k_tail_needs_cacheline_images_or_rings(gp_gfx950, gfx950_iim, assembler, problem, mi, depth_u, pgr, asem, tail):
+    # Without a tail, K is raised to a whole number of DepthU.
+    sol = solve(gfx950_iim, assembler, mi, depth_u, problem,
+                PrefetchGlobalRead=pgr, AssertSummationElementMultiple=asem)
+    assert sol.get("Valid")
+    assert sol["AssertSummationElementMultiple"] == (asem if tail else depth_u)
+    assert sol["NoTailLoop"] is not tail
+
+
+@pytest.mark.parametrize("asem", [128, 64])
+@pytest.mark.parametrize("problem", [{}, _STA], ids=["cachelines", "cachelines_ring"])
+def test_k_tail_runs_whole_k_steps(gp_gfx950, gfx950_iim, assembler, problem, asem):
+    # With ASEM a multiple of the MFMA K, the tail runs one to three whole K
+    # steps, leaving after each once no K is left, and masks no K.  Otherwise
+    # there is no tail.
+    src = emit(gfx950_iim, assembler, problem=problem, AssertSummationElementMultiple=asem, **_DU512_MT64x64)
+    exits = re.findall(r"early-exit tail after subIterK=(\d)", src)
+    assert exits == (["0", "1", "2"] if asem == 128 else [])
+    assert ("TAILLOOP" in src) is (asem == 128)
+    assert "tail_kReg" not in src
+
+
+@pytest.mark.parametrize("mi,problem", [
+    ([16, 16, 128, 1, 1, 10, 2, 2, 2], _STA),
+    ([16, 16, 128, 1, 1, 2, 10, 2, 2], _STB),
+], ids=["MT320x64_A", "MT64x320_B"])
+def test_pre_shuffled_uneven_last_round_fits_lds(gp_gfx950, gfx950_iim, assembler, mi, problem):
+    # 20 tiles pair into 30 chunks over 4 waves: the last round starts early
+    # rather than padding the slot, so the kernel fits LDS at DepthU 256.
+    emit(gfx950_iim, assembler, mi, problem=problem)
+
+
+@pytest.mark.parametrize("mi,problem,depth_u", [
+    ([16, 16, 128, 1, 1, 8, 2, 1, 4], _STB, 512),  # canonical A, 4 waves along N: generic image
+    ([16, 16, 128, 1, 1, 2, 8, 4, 1], _STA, 256),  # no cacheline images at DepthU 256
+    ([16, 16, 128, 1, 1, 2, 8, 4, 1], _STB, 512),  # B pre-shuffled, A's other axis has 1 wave
+], ids=["1x4_canonA", "4x1_du256", "4x1_canonA"])
+def test_cacheline_or_k_step_images_for_any_waves_across(gfx950_iim, assembler, mi, problem, depth_u):
+    assert solve(gfx950_iim, assembler, mi, depth_u, problem, PrefetchGlobalRead=1).get("Valid")

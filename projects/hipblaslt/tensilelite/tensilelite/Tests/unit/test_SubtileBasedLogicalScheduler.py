@@ -2960,7 +2960,7 @@ class TestEmitWaitGrPlacementCounts:
                  withScale=True):
         from tensilelite.Components.Subtile.InstructionEmitter import InstructionEmitter
         cfg = make_cfg_256x256_fp4()
-        mk = lambda r: MagicMock(subtileShape=[1, 1], loadRatioGR=r)
+        mk = lambda r: MagicMock(subtileShape=[1, 1], loadRatioGR=r, fp6Paired=False)
         return InstructionEmitter(
             writer=MagicMock(), kernel={}, config=cfg,
             tileInfoA=mk(loadRatioA), tileInfoB=mk(loadRatioB),
@@ -8128,7 +8128,7 @@ class TestSccClassification:
     def test_carries_selects_and_branches_read_scc(self):
         from rocisa.container import sgpr
         from rocisa.instruction import (
-            SAddCU32, SAddU32, SCBranchSCC0, SCBranchSCC1, SCSelectB32, SCmpEQU32,
+            SAddCU32, SAddU32, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCmpEQU32,
             SMovB32, SSubBU32)
         from tensilelite.Components.Subtile.InstructionPredicates import (
             _readsScc, _writesScc, readsSccCarry,
@@ -8144,6 +8144,7 @@ class TestSccClassification:
         assert all(readsSccCarry(inst) for inst in carries)
         assert not any(readsSccCarry(inst) for inst in branches + writers + neutral)
         assert all(_readsScc(inst) for inst in carries + branches)
+        assert _readsScc(SCMovB32(dst=a, src=b))
         assert not any(_readsScc(inst) for inst in writers + neutral)
         assert all(_writesScc(inst) for inst in writers)
         assert not any(_writesScc(inst) for inst in branches + neutral)
