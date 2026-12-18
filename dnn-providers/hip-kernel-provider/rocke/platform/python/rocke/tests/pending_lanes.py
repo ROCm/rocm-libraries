@@ -987,6 +987,14 @@ PENDING: tuple[PendingTest, ...] = (
         node="TestNongroupedF32Gpu::test_sweep_candidates",
     ),
     _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_blocks_tooling.py",
+        "the conv block benchmark tooling checks run only in "
+        "rocke_library_conv_blocks_tooling_pytest, a comprehensive-tier entry, "
+        "until their time is recorded for the standard tier",
+        _LIBRARY,
+        whole_file=True,
+    ),
+    _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_gfx950_wip_cells_numeric.py",
         "it builds about 900 conv kernels and needs gfx950: it runs only in "
         "rocke_library_conv_gfx950_wip_gpu_pytest, a comprehensive-tier entry",
