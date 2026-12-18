@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <map>
 #include <random>
+#include <set>
 #include <vector>
 
 namespace
@@ -283,9 +284,9 @@ namespace
         EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({1, 4}, {1, big}, maf2_1Options(2)),
                      std::invalid_argument);
         // Sorted by stride; the offset of the last element, 2 * 2^63, overflows.
-        EXPECT_THROW(maf2_1CheckLayout({1, 3, 1}, {1, index_t(1) << 63, index_t(1) << 63}),
+        EXPECT_THROW(maf2_1CheckLayout({1, 3, 1}, {1, index_t(1) << 63, index_t(1) << 63}, 2),
                      std::invalid_argument);
-        EXPECT_NO_THROW(maf2_1CheckLayout({6, 6}, {1, 12}));
+        EXPECT_NO_THROW(maf2_1CheckLayout({6, 6}, {1, 12}, 2));
     }
 
     // Padded leading dimensions that are a multiple of the contiguous dimension keep every row
@@ -301,6 +302,30 @@ namespace
         // A size-1 dimension below the largest stride may have any stride.
         EXPECT_NO_THROW(
             DataGenerator<ocp_e4m3_mxfp8>().generate({6, 1, 2}, {1, 5, 6}, maf2_1Options(2)));
+    }
+
+    // Rows 32 wide hold two whole 16-element blocks, so a leading dimension of 48 (a multiple of
+    // the block size, not of the row) keeps every logical block on one scale.
+    TEST(Maf2_1Mode, BlockAlignedStridesAreAccepted)
+    {
+        DataGenerator<ocp_e4m3_mxfp8> dgen;
+        ASSERT_NO_THROW(dgen.generate({32, 32}, {1, 48}, maf2_1Options(16)));
+        std::set<index_t> seen;
+        for(index_t r = 0; r < 32; r++)
+            for(index_t b = 0; b < 2; b++)
+            {
+                const index_t first = dgen.scaleIndexForData(r * 48 + b * 16);
+                for(index_t i = 1; i < 16; i++)
+                    ASSERT_EQ(dgen.scaleIndexForData(r * 48 + b * 16 + i), first)
+                        << "row " << r << " block " << b;
+                EXPECT_TRUE(seen.insert(first).second) << "row " << r << " block " << b;
+            }
+        // A row that is not a whole number of blocks still needs whole-row strides: rows 6 wide
+        // with block 4 end in a partial block.
+        EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({6, 6}, {1, 8}, maf2_1Options(4)),
+                     std::invalid_argument);
+        EXPECT_NO_THROW(
+            DataGenerator<ocp_e4m3_mxfp8>().generate({6, 6}, {1, 12}, maf2_1Options(4)));
     }
 
     TYPED_TEST(Maf2_1Test, DeterministicPerSeed)

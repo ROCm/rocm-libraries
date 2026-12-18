@@ -784,11 +784,16 @@ namespace DGen
     //   {6, 3, 2}, strides {1, 12, 18}: offset 47 in a 36-element buffer);
     // - the buffer is not a whole number of runs (sizes {6, 5}, strides {1, 7}: the tail would
     //   stay unwritten);
-    // - a row starts partway through a run (sizes {6, 6}, strides {1, 7}, block 2: offsets 7 and
-    //   8, one logical block, would get different scales), so every other stride of a dimension
-    //   larger than one must be a multiple of the contiguous dimension.
+    // - a row would start partway through a scale block (sizes {6, 6}, strides {1, 7}, block 2:
+    //   offsets 7 and 8, one logical block, would get different scales). When the contiguous
+    //   dimension is a multiple of the block size, the blocks lie at multiples of the block size
+    //   in memory, so every other stride of a dimension larger than one must be a multiple of
+    //   the block size (sizes {32, 32}, strides {1, 48}, block 16 is accepted); otherwise each
+    //   run ends in a partial block and the strides must be multiples of the contiguous
+    //   dimension.
     inline void maf2_1CheckLayout(const std::vector<index_t>& size,
-                                  const std::vector<index_t>& stride)
+                                  const std::vector<index_t>& stride,
+                                  index_t                     blockSize)
     {
         auto fail = [](const char* what) {
             throw std::invalid_argument(std::string("Maf2_1 layout: ") + what);
@@ -810,11 +815,16 @@ namespace DGen
         const index_t run = size[0];
         if(buffer % run != 0)
             fail("the buffer size must be a multiple of the contiguous dimension");
+        const bool    wholeBlocks = run % blockSize == 0;
+        const index_t align       = wholeBlocks ? blockSize : run;
         for(size_t d = 1; d < size.size(); d++)
         {
-            if(size[d] > 1 && stride[d] % run != 0)
-                fail("each stride other than the contiguous one must be a multiple of the "
-                     "contiguous dimension");
+            if(size[d] > 1 && stride[d] % align != 0)
+                fail(wholeBlocks ? "each stride other than the contiguous one must be a multiple "
+                                   "of the block size"
+                                 : "each stride other than the contiguous one must be a multiple "
+                                   "of the contiguous dimension (which is not a multiple of the "
+                                   "block size)");
         }
     }
 
@@ -990,7 +1000,7 @@ namespace DGen
             }
             // Before anything is allocated.
             if(std::holds_alternative<Maf2_1>(options.initMode))
-                maf2_1CheckLayout(sorted_size, sorted_stride);
+                maf2_1CheckLayout(sorted_size, sorted_stride, options.blockScaling);
             m_scaleDesc.array_size = numScaleBlocks(options.blockScaling);
             m_scaleDesc.bit_size   = getScaleSignBits<DTYPE>() + getScaleExponentBits<DTYPE>()
                                    + getScaleMantissaBits<DTYPE>();
