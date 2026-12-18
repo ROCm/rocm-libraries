@@ -490,7 +490,14 @@ endif()
     set(_hkp_shipped_ued_names "")
     foreach(_hkp_ued_file IN LISTS _hkp_shipped_ued_files)
         file(READ "${_hkp_ued_file}" _hkp_ued_text)
-        string(JSON _hkp_ued_name GET "${_hkp_ued_text}" name)
+        # Authored descriptors are strict JSON (hkp_pack rejects comments), so this parse
+        # matches what ships.
+        string(JSON _hkp_ued_name ERROR_VARIABLE _hkp_ued_err GET "${_hkp_ued_text}" name)
+        if(_hkp_ued_err)
+            message(FATAL_ERROR
+                "${_hkp_ued_file}: cannot read `name` (${_hkp_ued_err}); a UED must be strict "
+                "JSON with no // or /* */ comments (RFC 0020 § 4.4)")
+        endif()
         list(APPEND _hkp_shipped_ued_names "${_hkp_ued_name}")
     endforeach()
     string(REPLACE ";" "," _hkp_shipped_ued_names "${_hkp_shipped_ued_names}")
