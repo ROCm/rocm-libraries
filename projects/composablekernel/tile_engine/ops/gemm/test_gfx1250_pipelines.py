@@ -1048,11 +1048,10 @@ class TestCompTdmRa(_BuilderCase):
             b.USE_OP_WARP_TILE_ROWS = True  # as GemmUniversalKernelBuilder
             names = sorted(k["name"] for k in b._get_sampled_kernel_list())
             want = sorted(
-                f"gemm_universal_{dtype}_rcr_{p}_tdm_intrawave_False_False_False_"
-                f"{persistent}_{t}_2x2x1_{warp_tile}"
+                f"gemm_universal_{dtype}_rcr_{p}_tdm_intrawave_False_False_False_False"
+                f"_{t}_2x2x1_{warp_tile}"
                 for p in pipelines
                 for t in tiles
-                for persistent in ("False", "True")
             )
             self.assertEqual(names, want, dtype)
 
