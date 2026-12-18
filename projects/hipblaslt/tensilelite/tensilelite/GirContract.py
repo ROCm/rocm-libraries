@@ -21,6 +21,7 @@ import rocisa
 from rocisa.code import Label
 from rocisa.instruction import BranchInstruction, GirActionKind, SSchedulingFence, TensorLoadToLds
 
+from .Components.GirFrame.Recorder import dropTokens
 from .Components.TDMFuse import liveGroups, tdmStashedMembers, tdmWaveSeparated
 # Seam helpers so the contract walk sees through a LogicalLeaf (eager trial path):
 # an eager-flipped ds_read / tensor_load is a rocisa.LogicalLeaf, not a rocisa
@@ -213,7 +214,7 @@ def finalizeGirContract(module, ring, edges):
     item.setGirActionData(nextId, nextId, kind, accesses)
     if accesses:
       # The frame graph orders this access now; a static token would add its own edges and waits.
-      item.setMemToken(None)
+      dropTokens([item])
     if kind == GirActionKind.Ds and not accesses[0]["is_write"]:
       readTokens.append((position, accesses[0]["gdelta"]))
     if anchors:
