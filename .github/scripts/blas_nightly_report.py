@@ -60,16 +60,16 @@ def parse_gtest(pattern, why):
     logs = sorted(glob.glob(pattern))
     status, total = {}, 0
     for path in logs:
-        running, alarm = None, False
+        running, timed_out = None, False
         with open(path, errors="replace") as f:
             lines = f.readlines()
         for line in lines:
             if m := re.match(r"^\[ RUN      \] (\S+)", line):
                 running = m.group(1)
             elif line.startswith(
-                "Aborting tests due to an alarm timeout"
-            ):  # test client
-                alarm = True
+                ("Aborting tests due to an alarm timeout", "[ TIMEOUT  ]")
+            ):
+                timed_out = True
             elif m := re.match(r"^\[==========\] (\d+) tests? from .* ran", line):
                 total += int(m.group(1))
             elif m := re.match(r"^\[       OK \] (\S+)", line):
@@ -83,7 +83,7 @@ def parse_gtest(pattern, why):
             if running in status:
                 running = None
         if running:  # the shard stopped in this test
-            status[running], why[running] = FAIL, "timeout" if alarm else "crashed"
+            status[running], why[running] = FAIL, "timeout" if timed_out else "crashed"
     if not total and not status:
         return None, {}
     counts = {

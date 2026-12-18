@@ -635,7 +635,7 @@ def run_hipblaslt(args):
         BLIS_NUM_THREADS=str(min(threads, 8)),
         # StreamKMultiStream.ConcurrentStreamsDoNotDeadlock fails without it.
         HSA_HOTSWAP_DISABLE="1",
-        # Seconds one test may take before hipblaslt-test stops all testing (default 600).
+        # Seconds allowed for each test, startup, exit, or the gap between tests (default 1200).
         HIPBLASLT_TEST_TIMEOUT="3600",
         # No "(N ms)" per test: timings stay out of the public log.
         GTEST_PRINT_TIME="0",
