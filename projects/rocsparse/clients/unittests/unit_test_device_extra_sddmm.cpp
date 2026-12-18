@@ -153,6 +153,8 @@ namespace
         Csr P = c.empty_C ? csr_with_row_lengths<T>(
                     c.m, c.n, std::vector<int64_t>(static_cast<size_t>(c.m), 0), rng)
                           : random_csr<T>(c.m, c.n, std::min<int64_t>(c.n, 4), rng);
+        if(c.base == rocsparse_index_base_one && !c.empty_C)
+            add_last_entry<T>(P, rng);
         for(auto& v : P.val)
             v = round_to<T>(rand_val<T>(rng));
 
@@ -212,8 +214,15 @@ namespace
         const Dense   B_stored  = apply_op(B_logical, c.opB);
         const int64_t ldA       = min_ld(A_stored, c.order_A) + c.ld_pad;
         const int64_t ldB       = min_ld(B_stored, c.order_B) + c.ld_pad;
-        DevBuf<T>     dA        = up_raw<T>(store_dense<T>(A_stored, c.order_A, ldA));
-        DevBuf<T>     dB        = up_raw<T>(store_dense<T>(B_stored, c.order_B, ldB));
+        // A and B are each followed by one line of NaNs. A one-based C samples the last row
+        // and column, and a row or column index that keeps its base selects the padding of
+        // A or B or this line instead of reading past the allocation.
+        std::vector<T> hA = store_dense<T>(A_stored, c.order_A, ldA);
+        std::vector<T> hB = store_dense<T>(B_stored, c.order_B, ldB);
+        hA.insert(hA.end(), static_cast<size_t>(ldA), rocsparse_ut::nan_of<T>());
+        hB.insert(hB.end(), static_cast<size_t>(ldB), rocsparse_ut::nan_of<T>());
+        DevBuf<T> dA = up_raw<T>(hA);
+        DevBuf<T> dB = up_raw<T>(hB);
         ASSERT_TRUE(dA.ptr && dB.ptr);
 
         // Sparse C.

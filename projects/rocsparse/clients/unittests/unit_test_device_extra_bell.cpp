@@ -722,10 +722,16 @@ namespace
         DevBuf<T> dval = up_val<T>(val);
         // B follows a NaN guard that covers block column -2: a one-based -1 padding slot
         // taken for a stored block reads the guard, and its zero block turns C into NaN.
+        // B is also followed by bd * ldb NaNs: a stored block column left in base one
+        // (3 for the last one) selects rows 6 and 7 of the six-row B. Depending on the
+        // layout of B these are whole lines in this tail, or the one padding entry of each
+        // line followed by the start of the next line or of this tail, instead of reads past
+        // the allocation.
         const int64_t        guard = 2 * bd * ldb;
         const std::vector<T> hB    = store_dense<T>(Bs, order_B, ldb);
         std::vector<T>       hBg(static_cast<size_t>(guard), rocsparse_ut::nan_of<T>());
         hBg.insert(hBg.end(), hB.begin(), hB.end());
+        hBg.insert(hBg.end(), static_cast<size_t>(bd * ldb), rocsparse_ut::nan_of<T>());
         DevBuf<T> dB = up_raw<T>(hBg);
         DevBuf<T> dC = up_raw<T>(store_dense<T>(C0, order_C, ldc));
         ASSERT_TRUE(dind.ptr && dval.ptr && dB.ptr && dC.ptr);
@@ -782,7 +788,11 @@ namespace
         expect_dense_equal<T>(dC.host(), want, order_C, ldc, "C");
         const std::vector<T> gotB = dB.host();
         expect_dense_equal<T>(
-            std::vector<T>(gotB.begin() + guard, gotB.end()), Bs, order_B, ldb, "B");
+            std::vector<T>(gotB.begin() + guard, gotB.begin() + guard + hB.size()),
+            Bs,
+            order_B,
+            ldb,
+            "B");
     }
 }
 

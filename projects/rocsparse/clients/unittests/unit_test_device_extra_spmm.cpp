@@ -166,15 +166,19 @@ namespace
         const int64_t ldb = min_ld(B_stored, c.order_B) + c.ld_pad;
         const int64_t ldc = min_ld(C0, c.order_C) + c.ld_pad;
 
-        // One-based indices: B is followed by `ldb` NaN entries, so a kernel that keeps
-        // the base in an index and reads past the last line of B (row-major B, or a
-        // transposed column-major B) turns C into NaN instead of reading past the
-        // allocation. With column-major B and opB = none that read lands in the
-        // leading-dimension padding instead.
+        // One-based indices: B is followed by one line of NaN entries per row of a block
+        // (one line for CSR and COO). A kernel that keeps the base in a column index of A
+        // selects the row of op(B) just past its last one (the next bd rows for BSR). With
+        // row-major B and opB = none, or column-major B and a (conjugate) transpose, these
+        // are whole lines past the end of B, which read the NaN tail and turn C into NaN
+        // instead of reading past the allocation. With the other two layouts the read
+        // lands in the leading-dimension padding (for BSR with bd > ld_pad, partly in the
+        // next line or in this tail).
         std::vector<T> hB     = store_dense<T>(B_stored, c.order_B, ldb);
         const size_t   size_B = hB.size();
         if(c.base == rocsparse_index_base_one)
-            hB.resize(size_B + static_cast<size_t>(ldb), rocsparse_ut::nan_of<T>());
+            hB.resize(size_B + static_cast<size_t>((c.fmt == SFmt::bsr ? c.bd : 1) * ldb),
+                      rocsparse_ut::nan_of<T>());
         DevBuf<T> dB = up_raw<T>(hB);
         DevBuf<T> dC = up_raw<T>(store_dense<T>(C0, c.order_C, ldc));
         ASSERT_TRUE(dB.ptr && dC.ptr);

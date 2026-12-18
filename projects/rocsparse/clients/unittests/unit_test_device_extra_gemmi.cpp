@@ -64,8 +64,10 @@ namespace
         SCOPED_TRACE("m=" + std::to_string(c.m) + " n=" + std::to_string(c.n)
                      + " k=" + std::to_string(c.k) + " device=" + std::to_string(c.device)
                      + " base=" + std::to_string(static_cast<int>(c.base)));
-        Rng         rng(static_cast<uint64_t>(c.m * 7 + c.n * 3 + c.k) + 11);
-        const Csr   B  = random_csr<T>(c.n, c.k, 4, rng); // n x k, op(B) = B^T is k x n
+        Rng rng(static_cast<uint64_t>(c.m * 7 + c.n * 3 + c.k) + 11);
+        Csr B = random_csr<T>(c.n, c.k, 4, rng); // n x k, op(B) = B^T is k x n
+        if(c.base == rocsparse_index_base_one)
+            add_last_entry<T>(B, rng);
         const Dense Ad = random_dense<T>(c.m, c.k, rng);
         const Dense C0 = random_dense<T>(c.m, c.n, rng);
 
@@ -103,7 +105,12 @@ namespace
             }
         }
 
-        DevBuf<T>             dA  = up_raw<T>(store_dense<T>(Ain, rocsparse_order_column, lda));
+        // A is followed by one column of NaNs. With a one-based B, which stores the last
+        // column, a column index that keeps its base selects this column instead of reading
+        // past the allocation.
+        std::vector<T> hA = store_dense<T>(Ain, rocsparse_order_column, lda);
+        hA.insert(hA.end(), static_cast<size_t>(lda), rocsparse_ut::nan_of<T>());
+        DevBuf<T>             dA  = up_raw<T>(hA);
         DevBuf<T>             dC  = up_raw<T>(store_dense<T>(Cin, rocsparse_order_column, ldc));
         const int64_t         b   = static_cast<int64_t>(c.base);
         DevBuf<rocsparse_int> ptr = up_idx<rocsparse_int>(B.ptr, b);
