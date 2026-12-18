@@ -1541,6 +1541,13 @@ sets `ROCKE_BACKEND=both`: its tests run the kernels the Python engine builds,
 which the provider ships, and each lowering fails when the C++ engine's output
 differs.
 
+**Before a push.** `python tools/ci_forecast.py --install <prefix>` runs, on an
+install of the branch, the `rocke-*` hooks on the change and this check, and
+says which failures the branch introduced and which the base already has
+(exactly with `--base-install <base prefix>`), with the commands that fix them;
+`--fix scale` or `--fix local-run` applies the re-record. Its docstring says
+what it runs and what it cannot forecast.
+
 #### Which engine lowers an installed entry's kernels
 
 In a build that installs the shared C++ engine (`librocke`) beside the
