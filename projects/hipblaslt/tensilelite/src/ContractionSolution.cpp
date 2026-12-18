@@ -7426,16 +7426,22 @@ namespace TensileLite
     namespace
     {
         // The grid static StreamK selects for reductionStrat: a fixed grid, the
-        // persistentDynamicGrid algorithm (origami select_grid_size, whose own
-        // workspace check returns tiles), or the CU-count settings. Static
-        // StreamK adjusts it further per launch (getPersistentGridImpl(),
+        // persistentDynamicGrid algorithm (origami select_grid_size, which
+        // returns tiles when its grid does not divide the tiles and its partials
+        // do not fit the workspace it is given), or the CU-count settings.
+        // Static StreamK adjusts it further per launch (getPersistentGridImpl(),
         // resolveStreamKSettings()); the dynamic split derives its parts from it
         // (ContractionSolution::streamKDynamicDecomposition()).
+        // Origami is given an unlimited workspace when a later step re-cuts the
+        // grid and checks its own partials against the workspace: the
+        // spatial-cluster schedule, and getPersistentGridImpl's
+        // uniform-summation-order snap (uniformOrderSnap).
         size_t selectStaticGrid(ContractionSolution const&    self,
                                 ContractionProblemGemm const& problem,
                                 Hardware const&               hardware,
                                 origami::reduction_t          reductionStrat,
-                                bool*                         outFixedGridUsed)
+                                bool*                         outFixedGridUsed,
+                                bool                          uniformOrderSnap = false)
         {
             AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
 
@@ -7511,10 +7517,11 @@ namespace TensileLite
                 // The config Origami ranked this kernel with, and the launch's own workspace
                 // and reduction.
                 origami::config_t origami_config = makeOrigamiConfig(self);
-                // The spatial-cluster schedule re-cuts this grid and checks its own
-                // (unpadded) workspace requirement, so the per-WG tile check must not
-                // turn the exact size it reports into a whole-tile grid.
-                origami_config.workspace_size = self.usesStreamKSpatialCluster()
+                // The spatial-cluster schedule and the uniform-summation-order snap
+                // re-cut this grid and check their own workspace requirement, so the
+                // per-WG tile check must not turn the exact size they report into a
+                // whole-tile grid: the snap's grid needs no more partials than this one.
+                origami_config.workspace_size = self.usesStreamKSpatialCluster() || uniformOrderSnap
                                                     ? std::numeric_limits<size_t>::max()
                                                     : problem.workspaceSize();
                 origami_config.workspace_size_per_elem_c
@@ -7613,6 +7620,14 @@ namespace TensileLite
             assert(pAMDGPU != nullptr && pAMDGPU->computeUnitCount != 0);
             size_t cuCount = pAMDGPU->computeUnitCount;
 
+            // Whether the uniform-summation-order snap below re-cuts the grid.
+            const bool uniformOrderSnap
+                = problem.getParams().uniformSummationOrder() != 0 && tiles > 0
+                  && !self.usesStreamKSpatialCluster()
+                  && !self.sizeMapping.isPersistentDataParallel()
+                  && (self.sizeMapping.hasStaticAssignment()
+                      || (self.sizeMapping.hasHybridAssignment() && !sk5DynamicSubMode()));
+
             size_t grid = 0;
             // A dynamic launch that keeps every tile whole: it uses no per-part
             // flags or arrival counters, so the flag-region clamp below skips it.
@@ -7630,7 +7645,8 @@ namespace TensileLite
             }
             else
             {
-                grid = selectStaticGrid(self, problem, hardware, reductionStrat, outFixedGridUsed);
+                grid = selectStaticGrid(
+                    self, problem, hardware, reductionStrat, outFixedGridUsed, uniformOrderSnap);
             }
 
             if(self.usesStreamKSpatialCluster())
@@ -7717,84 +7733,73 @@ namespace TensileLite
             // run before the magic-division guard below so that guard still
             // validates the final grid (a snap after it can emit out-of-range
             // itersPerWG). Same ABI predicate as checkUniformSummationOrder.
-            if(problem.getParams().uniformSummationOrder() != 0 && tiles > 0 && grid > 0)
+            if(uniformOrderSnap && grid > 0)
             {
-                const bool effectiveDynamic
-                    = (self.sizeMapping.hasHybridAssignment())
-                      && (sk5EffectiveDynamic != nullptr
-                              ? *sk5EffectiveDynamic
-                              : self.streamK5EffectiveDynamic(problem, hardware));
-                const bool staticTwoTilePacking
-                    = (self.sizeMapping.hasStaticAssignment())
-                      || (self.sizeMapping.hasHybridAssignment() && !effectiveDynamic);
-                if(staticTwoTilePacking)
+                const size_t g0 = grid;
+                // Same clamp as the packer / gate: K==0 yields I==0 otherwise.
+                const size_t I = std::max(size_t{1}, problem.getItersPerTile(self.sizeMapping));
+                // "will RUN", not "is supported": the device branches on the
+                // packed uniform-summation-order bit, which the packer sets
+                // only when both terms hold. The mode term is redundant under
+                // uniformOrderSnap but keeps the
+                // local meaning what the search below assumes.
+                const bool perTileExtraIters = self.internalArgsSupport.perTileExtraIters
+                                               && problem.getParams().uniformSummationOrder() != 0;
+
+                // The flag-region bound is a constraint ON this selection, not
+                // a correction applied after it. Every grid this snap can emit
+                // for F >= 2 is tiles * F > tiles, so tiles % grid == tiles
+                // != 0 and the flag clamp below would fire on exactly these
+                // grids -- rewriting tiles * F to StreamKFlagElements, which is
+                // not in general a multiple of tiles and so is refused by
+                // checkUniformSummationOrder as a non-row-uniform static split.
+                // Folding the bound in here instead means the search picks a
+                // uniform grid that already satisfies it and the clamp becomes
+                // a no-op, so the flag-region invariant is enforced exactly as
+                // before and never has to rewrite a uniform grid.
+                //
+                // Conditioned on the same three predicates the clamp uses, so a
+                // launch that never touches the flag region is not constrained
+                // by its size. The clamp's fourth predicate (tiles % grid !=
+                // 0) is implied for every F >= 2 candidate and so is omitted.
+                // The all-full grid (F == 1, grid == tiles) satisfies
+                // tiles % grid == 0, uses no flag region at all, and is
+                // therefore admissible at any tile count -- which is what keeps
+                // FStar = 1 a valid floor even when tiles itself exceeds the
+                // bound.
+                const bool flagRegionBinds = self.sizeMapping.streamKAtomic == 0
+                                             && !self.sizeMapping.isPersistentDataParallel()
+                                             && reductionStrat != origami::reduction_t::parallel;
+
+                static_assert(StreamKFlagElements == origami::streamk::FLAG_ELEMENTS);
+                if(g0 < tiles)
                 {
-                    const size_t g0 = grid;
-                    // Same clamp as the packer / gate: K==0 yields I==0 otherwise.
-                    const size_t I
-                        = std::max(size_t{1}, problem.getItersPerTile(self.sizeMapping));
-                    // "will RUN", not "is supported": the device branches on the
-                    // packed uniform-summation-order bit, which the packer sets
-                    // only when both terms hold. The mode term is redundant under
-                    // the enclosing uniformSummationOrder() test but keeps the
-                    // local meaning what the search below assumes.
-                    const bool perTileExtraIters = self.internalArgsSupport.perTileExtraIters
-                                                   && problem.getParams().uniformSummationOrder() != 0;
+                    // A grid below the tile count is kept when every tile runs whole.
+                    // uniformOrderSnap holds only in a static (sub-)mode.
+                    const bool effectiveDynamic = false;
+                    if(!self.streamKUniformOrderDataParallel(
+                           problem, hardware, tiles, g0, &effectiveDynamic))
+                        grid = tiles;
+                }
+                else
+                {
+                    grid = origami::streamk::uniform_grid(
+                        g0,
+                        tiles,
+                        I,
+                        reductionStrat,
+                        clusterWidth,
+                        perTileExtraIters,
+                        self.partialTileSize(1),
+                        problem.workspaceSize(),
+                        flagRegionBinds ? static_cast<size_t>(StreamKFlagElements) : 0);
+                }
 
-                    // The flag-region bound is a constraint ON this selection, not
-                    // a correction applied after it. Every grid this snap can emit
-                    // for F >= 2 is tiles * F > tiles, so tiles % grid == tiles
-                    // != 0 and the flag clamp below would fire on exactly these
-                    // grids -- rewriting tiles * F to StreamKFlagElements, which is
-                    // not in general a multiple of tiles and so is refused by
-                    // checkUniformSummationOrder as a non-row-uniform static split.
-                    // Folding the bound in here instead means the search picks a
-                    // uniform grid that already satisfies it and the clamp becomes
-                    // a no-op, so the flag-region invariant is enforced exactly as
-                    // before and never has to rewrite a uniform grid.
-                    //
-                    // Conditioned on the same three predicates the clamp uses, so a
-                    // launch that never touches the flag region is not constrained
-                    // by its size. The clamp's fourth predicate (tiles % grid !=
-                    // 0) is implied for every F >= 2 candidate and so is omitted.
-                    // The all-full grid (F == 1, grid == tiles) satisfies
-                    // tiles % grid == 0, uses no flag region at all, and is
-                    // therefore admissible at any tile count -- which is what keeps
-                    // FStar = 1 a valid floor even when tiles itself exceeds the
-                    // bound.
-                    const bool flagRegionBinds
-                        = self.sizeMapping.streamKAtomic == 0
-                          && !self.sizeMapping.isPersistentDataParallel()
-                          && reductionStrat != origami::reduction_t::parallel;
-
-                    static_assert(StreamKFlagElements == origami::streamk::FLAG_ELEMENTS);
-                    if(g0 < tiles)
-                    {
-                        // A grid below the tile count is kept when every tile runs whole.
-                        if(!self.streamKUniformOrderDataParallel(
-                               problem, hardware, tiles, g0, &effectiveDynamic))
-                            grid = tiles;
-                    }
-                    else
-                    {
-                        grid = origami::streamk::uniform_grid(
-                            g0,
-                            tiles,
-                            I,
-                            reductionStrat,
-                            clusterWidth,
-                            perTileExtraIters,
-                            self.partialTileSize(1),
-                            problem.workspaceSize(),
-                            flagRegionBinds ? static_cast<size_t>(StreamKFlagElements) : 0);
-                    }
-
-                    if(grid != g0
-                       && (pAMDGPU->persistentFixedGrid > 0 || pAMDGPU->persistentMaxCUs > 0
-                           || pAMDGPU->persistentGridMultiplier > 1))
-                    {
-                        StreamK::warnUniformityGridSnapOnce(g0, grid);
-                    }
+                if(grid != g0
+                   && (pAMDGPU->persistentFixedGrid > 0 || pAMDGPU->persistentMaxCUs > 0
+                       || pAMDGPU->persistentGridMultiplier > 1))
+                {
+                    StreamK::warnUniformityGridSnapOnce(g0, grid);
                 }
             }
 
