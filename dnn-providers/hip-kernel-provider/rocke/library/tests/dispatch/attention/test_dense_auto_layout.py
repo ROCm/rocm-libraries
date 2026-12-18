@@ -51,8 +51,16 @@ def _request(arch, **overrides):
         ({"sliding_window": 1024}, "attention_gfx950_dense_persist_widedma"),
         ({"use_sinks": True}, "attention_gfx950_dense_persist_widedma"),
         ({"use_sinks": True, "mask_type": 0}, "attention_gfx950_dense_persist_widedma"),
-        # Near misses keep the plain persistent body.
+        # Near misses keep the plain persistent body: no causal band, a window
+        # without the causal band (with or without sinks), LSE output, D64.
         ({"mask_type": 0}, "attention_gfx950_dense_persist"),
+        ({"sliding_window": 1024, "mask_type": 0}, "attention_gfx950_dense_persist"),
+        (
+            {"sliding_window": 1024, "use_sinks": True, "mask_type": 0},
+            "attention_gfx950_dense_persist",
+        ),
+        ({"sliding_window": 1024, "emit_lse": True}, "attention_gfx950_dense_persist"),
+        ({"use_sinks": True, "emit_lse": True}, "attention_gfx950_dense_persist"),
         ({"hdim_q": 64, "hdim_v": 64}, "attention_gfx950_dense_persist"),
         (
             {"hdim_q": 64, "hdim_v": 64, "use_sinks": True},
@@ -199,6 +207,19 @@ _D64 = {"hdim_q": 64, "hdim_v": 64, "nhead_q": 64}
             256,
             256,
         ),
+        # Lengths that are not a multiple of the 128-row tile, or unequal.
+        (
+            {**_D64, "use_sinks": True, "seqlen_q": 1984, "seqlen_k": 1984},
+            "attention_gfx950_dense_persist",
+            256,
+            256,
+        ),
+        (
+            {**_D64, "use_sinks": True, "seqlen_q": 1024, "seqlen_k": 2048},
+            "attention_gfx950_dense_persist",
+            256,
+            256,
+        ),
     ],
 )
 def test_gfx950_short_sinks_prefill_default(
@@ -208,6 +229,38 @@ def test_gfx950_short_sinks_prefill_default(
     assert result.candidate.name == candidate
     spec = result.spec.kernel_spec
     assert (spec.block_m, spec.num_persistent) == (block_m, num_persistent)
+
+
+def test_gfx950_short_sinks_cohort_excludes_unmeasured_operands():
+    # No dense candidate serves these with D64 sinks, so check the predicate.
+    from dispatch.attention.gfx950_dense import _short_sinks_cohort
+
+    fields = {**_D64, "use_sinks": True, "seqlen_q": 2048, "seqlen_k": 2048}
+    assert _short_sinks_cohort(_request("gfx950", **fields))
+    for extra in (
+        {"use_fp8": True},
+        {"use_attn_bias": True},
+        {"hdim_v": 128},
+    ):
+        assert not _short_sinks_cohort(_request("gfx950", **{**fields, **extra})), extra
+
+
+@pytest.mark.parametrize(
+    "overrides, candidate, block_m",
+    [
+        # Past the grid's CTA cap the persistent bodies keep the window tile...
+        ({}, "attention_gfx950_dense_persist_widedma", 128),
+        # ...but not with LSE output, which was not measured there.
+        ({"emit_lse": True}, "attention_gfx950_dense_persist", 256),
+    ],
+)
+def test_gfx950_persistent_window_tile_past_the_cta_cap(overrides, candidate, block_m):
+    # 16 query blocks x 128 heads x 4 batches = 8192 shared-tile CTAs, over the
+    # 8 per CU cap.
+    req = _request("gfx950", batch=4, nhead_q=128, sliding_window=1024, **overrides)
+    result = dispatch_attention(req)
+    assert result.candidate.name == candidate
+    assert result.spec.kernel_spec.block_m == block_m
 
 
 def test_gfx942_dense_layout_picks_dense():

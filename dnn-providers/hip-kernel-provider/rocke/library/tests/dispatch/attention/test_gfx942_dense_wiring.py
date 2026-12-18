@@ -1116,6 +1116,46 @@ class TestGfx942D64SinksDefault(unittest.TestCase):
             self.assertTrue(chunked.causal_bottom_right)
             self.assertEqual(chunked.block_m, 256)
 
+    def test_unmeasured_requests_keep_the_previous_picks(self):
+        """Outside the measured cohort (equal lengths of 512 to 4096, no bias or
+        LSE): the shared tile above the under-fill count, and the kernel's
+        ``waves_per_eu`` below it."""
+        from kernels.gfx942.attention_dense import _tuned_waves_per_eu
+
+        policy = _tuned_waves_per_eu(64, "bf16")
+        big = dict(batch=4, seqlen_q=4096, seqlen_k=4096)
+        small = dict(seqlen_q=512, seqlen_k=512)
+        with _Gfx942Arch():
+            above = {
+                "bias": self._d64(use_attn_bias=True, **big),
+                "LSE": self._d64(emit_lse=True, **big),
+                "cross-length": self._d64(batch=4, seqlen_q=4096, seqlen_k=8192),
+                "past 4096": self._d64(batch=4, seqlen_q=16384, seqlen_k=16384),
+            }
+            for name, spec in above.items():
+                with self.subTest(name):
+                    self.assertEqual(spec.block_m, 256)
+                    self.assertEqual(spec.waves_per_eu, policy)
+            below = {
+                "bias": self._d64(use_attn_bias=True, **small),
+                "LSE": self._d64(emit_lse=True, **small),
+                "cross-length": self._d64(seqlen_q=1024, seqlen_k=8192),
+                "under 512": self._d64(seqlen_q=256, seqlen_k=256),
+            }
+            for name, spec in below.items():
+                with self.subTest(name):
+                    self.assertEqual(spec.waves_per_eu, policy)
+
+    def test_cohort_needs_head_size_64_for_v_and_no_fp8(self):
+        # The dense candidate refuses these, so check the predicate itself.
+        from dispatch.attention.gfx942_dense import _d64_sinks_cohort
+
+        fields = dict(hdim_q=64, hdim_v=64, nhead_q=64, use_sinks=True)
+        fields.update(seqlen_q=512, seqlen_k=512)
+        self.assertTrue(_d64_sinks_cohort(_req(**fields)))
+        self.assertFalse(_d64_sinks_cohort(_req(**{**fields, "hdim_v": 128})))
+        self.assertFalse(_d64_sinks_cohort(_req(**{**fields, "use_fp8": True})))
+
     def test_bf16_waves_per_eu_follows_the_work_count(self):
         from kernels.gfx942.attention_dense import _tuned_waves_per_eu
 

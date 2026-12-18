@@ -126,18 +126,28 @@ def _masking_window(req: AttentionRequest) -> bool:
     return 0 < window < max(int(req.seqlen_q), int(req.seqlen_k))
 
 
+# Lengths of the D64 sinks cohort (see _d64_sinks_cohort).
+_D64_SINKS_MIN_SEQLEN = 512
+_D64_SINKS_MAX_SEQLEN = 4096
+
+
 def _d64_sinks_cohort(req: AttentionRequest) -> bool:
     """D64 attention-sink requests that take the 128-row tile at every work count.
 
     Measured on the 304-CU part (bf16 and fp16, causal and full, Sq = Sk from
     512 to 4096, batch 1 and 4, 64 query heads): the 128-row tile was ahead of
     the 256-row one on every shape but two, which were level within noise. Scoped
-    to what was measured: no masking window (narrow windows have their own
+    to what was measured: equal lengths in that range, head_size 64 for Q and V,
+    no fp8, bias or LSE output, no masking window (narrow windows have their own
     geometry), not a bottom-right (chunked) band, and K/V that fit the tile.
     """
+    sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     return (
-        int(req.hdim_q) == 64
+        int(req.hdim_q) == int(req.hdim_v) == 64
         and bool(req.use_sinks)
+        and sq == sk
+        and _D64_SINKS_MIN_SEQLEN <= sq <= _D64_SINKS_MAX_SEQLEN
+        and not (req.use_fp8 or req.use_attn_bias or req.emit_lse)
         and not _masking_window(req)
         and "causal_bottom_right" not in req.features()
         and dense_paged_tile_fits(req, 128, _DENSE_BLOCK_N)
@@ -278,11 +288,12 @@ def tuned_base_spec(req: AttentionRequest):
     each item's KV range across CTAs, where the kernel admits the split (never with a
     bias: the segment store returns before the bias epilogue).
     ``waves_per_eu`` comes from the kernel's own per-config policy
-    (``_tuned_waves_per_eu``) except in that bias geometry. Either way the factory
-    sets the spec's field once, and the ``kernel_name`` tag and the emitted
-    attribute both read it, so a name can never promise another occupancy than the
-    binary has. Every gfx942-private codegen knob stays at the concrete spec's
-    default; the knob space varies them.
+    (``_tuned_waves_per_eu``) except in that bias geometry and for bf16 D64 sinks
+    requests that under-fill the GPU (:func:`_d64_sinks_waves_per_eu`). Either way
+    the factory sets the spec's field once, and the ``kernel_name`` tag and the
+    emitted attribute both read it, so a name can never promise another occupancy
+    than the binary has. Every gfx942-private codegen knob stays at the concrete
+    spec's default; the knob space varies them.
     """
     from dataclasses import replace
 

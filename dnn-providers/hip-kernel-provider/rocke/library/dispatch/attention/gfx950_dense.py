@@ -171,6 +171,12 @@ def _dense_band(req: AttentionRequest) -> Tuple[bool, int, bool]:
     return True, 0, True  # plain causal, compile-time shifted diagonal
 
 
+def _plain_operands(req: AttentionRequest) -> bool:
+    """No fp8, bias or LSE output: the operands every window and sinks rule
+    below was measured with."""
+    return not (req.use_fp8 or req.use_attn_bias or req.emit_lse)
+
+
 def _short_sinks_cohort(req: AttentionRequest) -> bool:
     """Sinks prefill with no window, equal lengths of at most
     ``_SHORT_SINKS_MAX_SEQLEN`` and a multiple of the 128-row tile: head_size 64
@@ -186,7 +192,7 @@ def _short_sinks_cohort(req: AttentionRequest) -> bool:
         return False
     if sq > _SHORT_SINKS_MAX_SEQLEN or sq % 128:
         return False
-    if req.use_fp8 or req.use_attn_bias or req.emit_lse:
+    if not _plain_operands(req):
         return False
     if int(req.hdim_q) != int(req.hdim_v):
         return False
@@ -200,11 +206,12 @@ def _default_block_m(req: AttentionRequest, variant: Gfx950DenseVariant) -> int:
     """Query tile of the variant's default spec.
 
     The 128-row tile for short sinks prefill on every body
-    (:func:`_short_sinks_cohort`). Otherwise the shared 256-row tile, except on the wide-DMA body (the only one whose
-    ``block_m`` is recorded, so its tuning IDs already name the tile) when that
-    tile leaves CTAs idle: while the full-tile work count (query blocks x query
-    heads x batch) is at most the persistent CTA count, a 128-row tile doubles
-    the work items and halves each causal item's KV loop. Measured on the
+    (:func:`_short_sinks_cohort`). Otherwise the shared 256-row tile, except on
+    the wide-DMA body (the only one whose ``block_m`` is recorded, so its tuning
+    IDs already name the tile) when that tile leaves CTAs idle: while the
+    full-tile work count (query blocks x query heads x batch) is at most the
+    persistent CTA count, a 128-row tile doubles the work items and halves each
+    causal item's KV loop. Measured on the
     256-CU part at D128, both dtypes, plain causal: the 128-row tile wins every
     shape at or below that count and loses at every larger one. A non-causal
     request (sinks) keeps the shared tile: it has no KV loop to halve.
@@ -264,9 +271,12 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
     num_cus = int(req.num_cus) or _DEFAULT_NUM_PERSISTENT
     window_geometry = DENSE_TILE_GEOMETRIES[_WINDOW_TILE]
     # A paged request whose pages do not fit the window tile keeps the shared one.
+    # The persistent bodies' exemption from the CTA cap was measured without fp8,
+    # bias or LSE output.
+    persistent_window = variant.persistent and _plain_operands(req)
     window_tile = (
         bool(window)
-        and (variant.persistent or shared_ctas < _WINDOW_TILE_MAX_CTAS_PER_CU * num_cus)
+        and (persistent_window or shared_ctas < _WINDOW_TILE_MAX_CTAS_PER_CU * num_cus)
         and dense_paged_tile_fits(
             req, int(window_geometry["block_m"]), int(window_geometry["block_n"])
         )
@@ -369,8 +379,9 @@ def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
     needs a causal D128 problem whose lengths are tile multiples. For plain
     causal (no lookahead) it is also taken below that work count: its default
     tile halves there (:func:`_default_block_m`), which keeps every persistent
-    CTA busy. On the persistent grid wide DMA also serves sliding-window and
-    sinks requests, sinks with or without the causal band. Short head_size-64
+    CTA busy. On the persistent grid wide DMA also serves causal sliding-window
+    requests, with or without sinks, and sinks requests without a window under
+    any mask, all without fp8, bias or LSE output. Short head_size-64
     sinks prefill (:func:`_short_sinks_cohort`) takes the grid body first. Each
     later entry is a fallback for when an earlier body refuses the request.
     """
@@ -395,8 +406,12 @@ def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
     )
     wide_ok = wide_shape and causal and not window and not sinks
     # Measured on the persistent grid only: the under-filled grid keeps the
-    # plain causal rule below.
-    wide_masked_ok = wide_shape and (window > 0 or sinks) and (causal or sinks)
+    # plain causal rule below. A window was measured only under the causal band.
+    wide_masked_ok = (
+        wide_shape
+        and _plain_operands(req)
+        and ((causal and (window > 0 or sinks)) or (sinks and not window))
+    )
     by_id = {v.variant_id: v.candidate_name for v in GFX950_DENSE_VARIANTS}
     if persistent and int(req.hdim_q) == 64 and _short_sinks_cohort(req):
         order = ("grid", "persist")
