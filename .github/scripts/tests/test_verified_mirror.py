@@ -135,6 +135,26 @@ class VerifyAndAdvanceTest(unittest.TestCase):
         self.assertEqual(state.verified_source_cursor, SOURCE)
         store.write.assert_called_once_with(entry, state)
 
+    def test_healthy_transition_reuses_blob_observed_at_read(self):
+        entry = make_entry()
+        previous = healthy_state(
+            "ROCm/rocm-libraries", entry, SOURCE, HEAD, TREE, now="before"
+        )
+        previous.state_blob_sha = "observed-blob"
+        store = MagicMock()
+        observation = sut.MirrorObservation(SOURCE, HEAD, TREE, TREE)
+        with patch.object(sut, "observe_mirror", return_value=observation):
+            state = sut.verify_and_advance(
+                MagicMock(),
+                store,
+                "ROCm/rocm-libraries",
+                entry,
+                SOURCE,
+                previous=previous,
+            )
+        self.assertEqual(state.state_blob_sha, "observed-blob")
+        store.write.assert_called_once_with(entry, state)
+
     def test_tree_mismatch_does_not_advance_state(self):
         entry = make_entry()
         store = MagicMock()

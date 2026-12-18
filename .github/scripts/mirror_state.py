@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from github_cli_client import GitHubCLIClient
 from repo_config_model import RepoEntry
@@ -14,6 +14,14 @@ from repo_config_model import RepoEntry
 STATE_BRANCH = "rocm-libraries-mirror-state"
 STATE_PATH = ".rocm-libraries/mirror-state.json"
 _SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+
+
+class MirrorStateReadError(RuntimeError):
+    """State content is present but cannot be trusted."""
+
+    def __init__(self, message: str, blob_sha: str) -> None:
+        super().__init__(message)
+        self.blob_sha = blob_sha
 
 
 class MirrorState(BaseModel):
@@ -38,6 +46,7 @@ class MirrorState(BaseModel):
     last_error: Optional[str] = None
     last_attempt_at: str
     last_verified_at: Optional[str] = None
+    state_blob_sha: Optional[str] = Field(default=None, exclude=True, repr=False)
 
 
 def subtree_name(entry: RepoEntry) -> str:
@@ -116,12 +125,15 @@ class MirrorStateStore:
         stored = self.client.get_repository_file(entry.url, STATE_PATH, STATE_BRANCH)
         if stored is None:
             return None
-        content, _ = stored
+        content, blob_sha = stored
         try:
             state = MirrorState(**json.loads(content))
-        except (json.JSONDecodeError, TypeError, ValueError) as error:
-            raise RuntimeError(f"Invalid mirror state in {entry.url}") from error
-        validate_state(state, entry, self.source_repo)
+            validate_state(state, entry, self.source_repo)
+        except (json.JSONDecodeError, TypeError, ValueError, RuntimeError) as error:
+            raise MirrorStateReadError(
+                f"Invalid mirror state in {entry.url}", blob_sha
+            ) from error
+        state.state_blob_sha = blob_sha
         return state
 
     def write(self, entry: RepoEntry, state: MirrorState) -> str:
@@ -135,16 +147,19 @@ class MirrorStateStore:
             entry.url, STATE_BRANCH, allow_missing=True
         )
         if state_head is None:
+            if state.state_blob_sha is not None:
+                raise RuntimeError(
+                    f"State branch {entry.url}@{STATE_BRANCH} disappeared after read"
+                )
             blob_sha = self.client.create_git_blob(entry.url, content)
             tree_sha = self.client.create_git_tree(entry.url, STATE_PATH, blob_sha)
             commit_sha = self.client.create_git_commit(entry.url, message, tree_sha)
             self.client.create_repository_ref(entry.url, STATE_BRANCH, commit_sha)
             return commit_sha
 
-        stored = self.client.get_repository_file(entry.url, STATE_PATH, STATE_BRANCH)
-        if stored is None:
+        if state.state_blob_sha is None:
             raise RuntimeError(
-                f"State branch {entry.url}@{STATE_BRANCH} lacks {STATE_PATH}"
+                f"Updating {entry.url}@{STATE_BRANCH} requires the blob SHA observed at read"
             )
         return self.client.put_repository_file(
             entry.url,
@@ -152,7 +167,7 @@ class MirrorStateStore:
             STATE_BRANCH,
             content,
             message,
-            blob_sha=stored[1],
+            blob_sha=state.state_blob_sha,
         )
 
 
@@ -224,4 +239,5 @@ def blocked_state(
         last_error=safe_error_summary(error_class),
         last_attempt_at=now or utc_now(),
         last_verified_at=previous.last_verified_at if previous else None,
+        state_blob_sha=previous.state_blob_sha if previous else None,
     )

@@ -111,6 +111,7 @@ def verify_and_advance(
     source_cursor: str,
     *,
     previous: Optional[MirrorState],
+    expected_blob_sha: Optional[str] = None,
     observation: Optional[MirrorObservation] = None,
     dry_run: bool = False,
 ) -> MirrorState:
@@ -128,6 +129,11 @@ def verify_and_advance(
         source_cursor,
         observed.mirror_head,
         observed.expected_tree,
+    )
+    state.state_blob_sha = (
+        expected_blob_sha
+        if expected_blob_sha is not None
+        else previous.state_blob_sha if previous else None
     )
     if not dry_run:
         store.write(entry, state)
@@ -171,10 +177,13 @@ def record_blocked_failure(
     dry_run: bool = False,
 ) -> MirrorState:
     """Retain the previous cursor while publishing structured failure state."""
-    mirror_head = client.get_repository_ref(entry.url, entry.branch, allow_missing=True)
+    mirror_head: Optional[str] = None
     expected_tree: Optional[str]
     observed_tree: Optional[str]
     try:
+        mirror_head = client.get_repository_ref(
+            entry.url, entry.branch, allow_missing=True
+        )
         expected_tree = source_subtree_tree(source_cursor, subtree_name(entry))
         observed_tree = (
             client.get_commit_tree_sha(entry.url, mirror_head) if mirror_head else None

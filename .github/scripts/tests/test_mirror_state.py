@@ -58,6 +58,7 @@ class MirrorStateValidationTest(unittest.TestCase):
         previous = sut.healthy_state(
             "ROCm/rocm-libraries", entry, SHA1, SHA2, TREE, now="before"
         )
+        previous.state_blob_sha = "observed-blob"
         state = sut.blocked_state(
             "ROCm/rocm-libraries",
             entry,
@@ -74,9 +75,22 @@ class MirrorStateValidationTest(unittest.TestCase):
         self.assertEqual(state.verified_tree, TREE)
         self.assertEqual(state.last_verified_at, "before")
         self.assertEqual(state.pending_count, 3)
+        self.assertEqual(state.state_blob_sha, "observed-blob")
 
 
 class MirrorStateStoreTest(unittest.TestCase):
+    def test_read_tracks_observed_blob_without_serializing_it(self):
+        entry = make_entry()
+        state = sut.healthy_state(
+            "ROCm/rocm-libraries", entry, SHA1, SHA2, TREE, now="now"
+        )
+        client = MagicMock()
+        client.get_repository_file.return_value = (sut.state_json(state), "blob-sha")
+        store = sut.MirrorStateStore(client, "ROCm/rocm-libraries")
+        observed = store.read(entry)
+        self.assertEqual(observed.state_blob_sha, "blob-sha")
+        self.assertNotIn("state_blob_sha", sut.state_json(observed))
+
     def test_missing_state_returns_none(self):
         client = MagicMock()
         client.get_repository_file.return_value = None
@@ -126,7 +140,7 @@ class MirrorStateStoreTest(unittest.TestCase):
         client = MagicMock()
         client.get_repository_file.return_value = (sut.state_json(state), "blob")
         store = sut.MirrorStateStore(client, "ROCm/rocm-libraries")
-        with self.assertRaisesRegex(RuntimeError, "does not match"):
+        with self.assertRaisesRegex(RuntimeError, "Invalid mirror state"):
             store.read(entry)
 
     def test_first_write_creates_parentless_state_branch(self):
@@ -155,16 +169,15 @@ class MirrorStateStoreTest(unittest.TestCase):
         )
         client.put_repository_file.assert_not_called()
 
-    def test_existing_state_branch_without_state_file_fails_closed(self):
+    def test_existing_state_branch_without_observed_blob_fails_closed(self):
         entry = make_entry()
         state = sut.healthy_state(
             "ROCm/rocm-libraries", entry, SHA1, SHA2, TREE, now="now"
         )
         client = MagicMock()
         client.get_repository_ref.return_value = "state-head"
-        client.get_repository_file.return_value = None
         store = sut.MirrorStateStore(client, "ROCm/rocm-libraries")
-        with self.assertRaisesRegex(RuntimeError, "lacks"):
+        with self.assertRaisesRegex(RuntimeError, "requires the blob SHA"):
             store.write(entry, state)
         client.put_repository_file.assert_not_called()
 
@@ -175,15 +188,29 @@ class MirrorStateStoreTest(unittest.TestCase):
         )
         client = MagicMock()
         client.get_repository_ref.return_value = "state-head"
-        client.get_repository_file.return_value = ("old", "blob-sha")
+        state.state_blob_sha = "blob-sha"
         store = sut.MirrorStateStore(client, "ROCm/rocm-libraries")
 
         store.write(entry, state)
 
         client.create_repository_ref.assert_not_called()
+        client.get_repository_file.assert_not_called()
         self.assertEqual(
             client.put_repository_file.call_args.kwargs["blob_sha"], "blob-sha"
         )
+
+    def test_stale_blob_conflict_fails_closed(self):
+        entry = make_entry()
+        state = sut.healthy_state(
+            "ROCm/rocm-libraries", entry, SHA1, SHA2, TREE, now="now"
+        )
+        state.state_blob_sha = "stale-blob"
+        client = MagicMock()
+        client.get_repository_ref.return_value = "state-head"
+        client.put_repository_file.side_effect = RuntimeError("HTTP 409 conflict")
+        store = sut.MirrorStateStore(client, "ROCm/rocm-libraries")
+        with self.assertRaisesRegex(RuntimeError, "HTTP 409"):
+            store.write(entry, state)
 
 
 if __name__ == "__main__":
