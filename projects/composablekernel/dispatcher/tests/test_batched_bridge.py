@@ -221,6 +221,13 @@ class TestBatchedRunnerStrides(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._run(self._problem(batch_stride_B=0), self.BATCH, 1, batch_pad_B=4)
 
+    def test_negative_pad_is_rejected(self):
+        # A pad of -slab would otherwise yield stride 0 and share the last matrix.
+        with self.assertRaises(ValueError):
+            self._run(self._problem(), self.BATCH, self.BATCH, batch_pad_A=-self.M * self.K)
+        with self.assertRaises(ValueError):
+            self._run(self._problem(), self.BATCH, self.BATCH, batch_pad_B=-self.K * self.N)
+
 
 class TestBatchedShippedConfigs(unittest.TestCase):
     """The configs/*.json the bridge codegens from must be well-formed sweeps."""

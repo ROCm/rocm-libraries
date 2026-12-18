@@ -413,6 +413,8 @@ class BatchedGemmDispatcherLib:
 
 def _resolve_batch_stride(name: str, given: Optional[int], pad: int, slab: int) -> int:
     """Batch stride of operand ``name``: the problem's, else the packed slab plus ``pad``."""
+    if pad < 0:
+        raise ValueError(f"batch_pad_{name}={pad} must be non-negative")
     if given is None:
         return slab + int(pad)
     if pad:
