@@ -5,14 +5,13 @@
 
 #include <stdexcept>
 #include <unordered_map>
+#include <vector>
 
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 
 #include "RaggedGraphTestUtils.hpp"
-#include "harness/gpu-graph-executor/detail/GpuPlanBuilderRegistry.hpp"
 #include "harness/gpu-graph-executor/detail/GpuReductionPlan.hpp"
-#include "harness/gpu-graph-executor/detail/GpuReductionSignatureKey.hpp"
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_integration_tests::gpu_graph_executor::detail;
@@ -23,12 +22,11 @@ TEST(TestGpuReductionPlanBuilder, PlanConstruction)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuReductionPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuReductionPlanBuilder patient;
 
     const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuReductionPlan<float, float, float>*>(builtPlan.get()) != nullptr;
+    const bool result = dynamic_cast<GpuReductionPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
 }
 
@@ -38,27 +36,22 @@ TEST(TestGpuReductionPlanBuilder, IsApplicable)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuReductionPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Half builder must not be applicable to a float graph
-    const GpuReductionPlanBuilder<DataType::HALF, DataType::HALF, DataType::HALF> halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const GpuReductionPlanBuilder patient;
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 
     // Missing input tensor must make the plan inapplicable
     auto tensorMapCopy = graph.getTensorMap();
     const auto* nodeAttributes = graph.getNode(0).attributes_as_ReductionAttributes();
     EXPECT_NE(nodeAttributes, nullptr);
     tensorMapCopy.erase(nodeAttributes->in_tensor_uid());
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graph.getNode(0), tensorMapCopy));
+    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMapCopy));
 }
 
 TEST(TestGpuReductionPlanBuilder, IsNotApplicableForRaggedTensors)
 {
     const auto builder = hipdnn_test_sdk::utilities::createReductionGraph();
 
-    const GpuReductionPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuReductionPlanBuilder patient;
 
     const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
@@ -77,31 +70,58 @@ TEST(TestGpuReductionPlanBuilder, IsApplicableReturnsFalseForWrongAttributesType
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuReductionPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuReductionPlanBuilder patient;
 
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
-TEST(TestGpuReductionPlanBuilder, IsApplicableReturnsFalseForWrongOutputDataType)
+// The builder asks the shared rule; the rule's own contract is tested with the rule, and
+// TestGpuReductionDataTypeParity checks that both executors follow it.
+TEST(TestGpuReductionPlanBuilder, IsApplicableFollowsTheRule)
 {
-    const auto builder = hipdnn_test_sdk::utilities::createReductionGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
+    const GpuReductionPlanBuilder patient;
 
-    const GpuReductionPlanBuilder<DataType::FLOAT, DataType::BFLOAT16, DataType::FLOAT> patient;
+    struct Types
+    {
+        DataType x;
+        DataType y;
+        DataType compute;
+    };
 
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
-}
+    const std::vector<Types> accepted
+        = {{DataType::FLOAT, DataType::BFLOAT16, DataType::FLOAT},
+           {DataType::HALF, DataType::FLOAT, DataType::DOUBLE},
+           {DataType::FP8_E4M3, DataType::HALF, DataType::HALF},
+           {DataType::BFLOAT16, DataType::BFLOAT16, DataType::BFLOAT16}};
+    for(const auto& types : accepted)
+    {
+        auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 3, 4, 5}, {2, 3, 1, 1}, types.x);
+        spec.yDataType = types.y;
+        spec.computeDataType = types.compute;
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << types.x << " " << types.y << " " << types.compute;
+    }
 
-TEST(TestGpuReductionPlanBuilder, IsApplicableReturnsFalseForWrongComputeDataType)
-{
-    const auto builder = hipdnn_test_sdk::utilities::createReductionGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuReductionPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::HALF> patient;
-
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const std::vector<Types> declined = {{DataType::FLOAT, DataType::INT32, DataType::FLOAT},
+                                         {DataType::DOUBLE, DataType::FLOAT, DataType::FLOAT},
+                                         {DataType::FLOAT, DataType::FLOAT, DataType::INT32},
+                                         {DataType::FLOAT, DataType::FLOAT, DataType::UNSET}};
+    for(const auto& types : declined)
+    {
+        auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 3, 4, 5}, {2, 3, 1, 1}, types.x);
+        spec.yDataType = types.y;
+        spec.computeDataType = types.compute;
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << types.x << " " << types.y << " " << types.compute;
+    }
 }
 
 TEST(TestGpuReductionPlanBuilder, IsApplicableReturnsFalseForIncorrectReductionMode)
@@ -112,7 +132,7 @@ TEST(TestGpuReductionPlanBuilder, IsApplicableReturnsFalseForIncorrectReductionM
         builder.GetBufferPointer(), builder.GetSize());
     // NOLINTEND(misc-const-correctness)
 
-    const GpuReductionPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuReductionPlanBuilder patient;
 
     auto nodeAttributes
         = const_cast<ReductionAttributes*>(graph.getNode(0).attributes_as_ReductionAttributes());
@@ -128,16 +148,7 @@ TEST(TestGpuReductionPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuReductionPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuReductionPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::invalid_argument);
-}
-
-TEST(TestGpuReductionPlanBuilder, UnregisteredSignatureThrows)
-{
-    GpuPlanBuilderRegistry registry;
-
-    const GpuReductionSignatureKey unregisteredKey{DataType::INT8, DataType::INT8, DataType::FLOAT};
-
-    EXPECT_THROW(registry.getPlanBuilder(unregisteredKey), std::runtime_error);
 }

@@ -45,16 +45,21 @@ using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 constexpr const char* METRIC = "tflops";
 
 /// Every FlyDSL engine, whether or not it ships models today.
-constexpr std::array<std::string_view, 10> FLYDSL_ENGINES{
+constexpr std::array<std::string_view, 15> FLYDSL_ENGINES{
     "hipkernel:flydsl_rmsnorm",
     "hipkernel:flydsl_rmsnorm_bwd",
     "hipkernel:flydsl_sdpa_aiw",
     "hipkernel:flydsl_sdpa_cdna",
     "hipkernel:flydsl_sdpa_cdna_decode",
     "hipkernel:flydsl_sdpa_cdna_dualwave",
+    "hipkernel:flydsl_sdpa_gfx1250",
+    "hipkernel:flydsl_sdpa_gfx1250_prefill",
     "hipkernel:flydsl_sdpa_rdna",
     "hipkernel:flydsl_sdpa_rdna_decode",
+    "hipkernel:flydsl_sdpa_bwd_decode",
+    "hipkernel:flydsl_sdpa_bwd_direct",
     "hipkernel:flydsl_sdpa_bwd_merged",
+    "hipkernel:flydsl_sdpa_bwd_selective",
     "hipkernel:flydsl_sdpa_bwd_split",
 };
 

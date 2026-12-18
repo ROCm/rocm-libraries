@@ -386,6 +386,25 @@ TEST(PredictionLibraryTest, Gfx1250KnobsReachOrigamiConfig)
     EXPECT_EQ(config.cache_hints_d, 4);
 }
 
+// The Stream-K launch inputs Origami models the launch with (and OLC's features read) are the
+// kernel's own: its per-element workspace and whether it hands out per-tile extra iterations.
+TEST(PredictionLibraryTest, StreamKLaunchInputsReachOrigamiConfig)
+{
+    auto plain                                     = makeMappedSolution(7);
+    auto streamK                                   = makeMappedSolution(8);
+    streamK->sizeMapping.workspaceSizePerElemC     = 4;
+    streamK->internalArgsSupport.perTileExtraIters = true;
+
+    SolutionMap<ContractionSolution>    solutions{{7, plain}, {8, streamK}};
+    ContractionProblemPredictionLibrary lib;
+    loadPredictionLibrary({7, 8}, solutions, lib);
+    ASSERT_EQ(lib.origami_config_list.size(), 2u);
+    EXPECT_EQ(lib.origami_config_list[0].workspace_size_per_elem_c, 0u);
+    EXPECT_FALSE(lib.origami_config_list[0].tensile().stream_k_per_tile_extra_iters);
+    EXPECT_EQ(lib.origami_config_list[1].workspace_size_per_elem_c, 4u);
+    EXPECT_TRUE(lib.origami_config_list[1].tensile().stream_k_per_tile_extra_iters);
+}
+
 // Without TemporalHint the hints are unknown, so Origami sees -1 for all three.
 TEST(PredictionLibraryTest, MissingTemporalHintReachesOrigamiAsUnknown)
 {
@@ -476,4 +495,73 @@ TEST(PredictionLibraryTest, Gfx950ConfigsKeepTheirDeclaredValues)
 TEST(PredictionLibraryTest, Int4MapsToOrigamiInt4)
 {
     EXPECT_EQ(datatypeToAnalyticalDatatype(rocisa::DataType::Int4), origami::data_type_t::Int4);
+}
+
+namespace
+{
+    // An FP4 GEMM; mxBlock 0 leaves the problem without block scales.
+    ContractionProblemGemm makeMXProblem(size_t m,
+                                         size_t n,
+                                         size_t k,
+                                         int    mxBlockA,
+                                         int    mxBlockB,
+                                         int    mxBlockFreeA = 1,
+                                         int    mxBlockFreeB = 1)
+    {
+        auto problem = ContractionProblemGemm::GEMM_Strides(true,
+                                                            false,
+                                                            rocisa::DataType::Float4,
+                                                            rocisa::DataType::Float4,
+                                                            rocisa::DataType::BFloat16,
+                                                            rocisa::DataType::BFloat16,
+                                                            m,
+                                                            n,
+                                                            k,
+                                                            1,
+                                                            k,
+                                                            k * m,
+                                                            k,
+                                                            k * n,
+                                                            m,
+                                                            m * n,
+                                                            m,
+                                                            m * n,
+                                                            0.0);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        if(mxBlockA)
+            problem.setMXScaleA(rocisa::DataType::E8, mxBlockA, {}, true, mxBlockFreeA);
+        if(mxBlockB)
+            problem.setMXScaleB(rocisa::DataType::E8, mxBlockB, {}, true, mxBlockFreeB);
+        return problem;
+    }
+}
+
+// Origami counts elements per scale: the K extent of the scaling tile times its free-dimension
+// extent. A 1x32 layout is 32, a 4x32 tile is 128, and an operand without scales is 0.
+TEST(PredictionLibraryTest, MXBlockSizesFollowTheProblemScaleLayout)
+{
+    origami::problem_t origamiProblem;
+
+    setOrigamiMXBlockSizes(origamiProblem, makeMXProblem(256, 256, 1024, 32, 32));
+    EXPECT_EQ(origamiProblem.a_mx_block_size, 32u);
+    EXPECT_EQ(origamiProblem.b_mx_block_size, 32u);
+
+    // Each operand has its own scale layout.
+    setOrigamiMXBlockSizes(origamiProblem, makeMXProblem(256, 256, 1024, 32, 16));
+    EXPECT_EQ(origamiProblem.a_mx_block_size, 32u);
+    EXPECT_EQ(origamiProblem.b_mx_block_size, 16u);
+
+    setOrigamiMXBlockSizes(origamiProblem, makeMXProblem(256, 256, 1024, 32, 32, 4, 2));
+    EXPECT_EQ(origamiProblem.a_mx_block_size, 32u * 4u);
+    EXPECT_EQ(origamiProblem.b_mx_block_size, 32u * 2u);
+
+    // The problem is reused across calls: a stale size must not survive a problem without scales.
+    setOrigamiMXBlockSizes(origamiProblem, makeMXProblem(256, 256, 1024, 0, 0));
+    EXPECT_EQ(origamiProblem.a_mx_block_size, 0u);
+    EXPECT_EQ(origamiProblem.b_mx_block_size, 0u);
+
+    setOrigamiMXBlockSizes(origamiProblem, makeMXProblem(256, 256, 1024, 32, 0));
+    EXPECT_EQ(origamiProblem.a_mx_block_size, 32u);
+    EXPECT_EQ(origamiProblem.b_mx_block_size, 0u);
 }

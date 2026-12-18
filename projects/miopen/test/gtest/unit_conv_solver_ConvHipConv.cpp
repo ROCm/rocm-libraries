@@ -10,7 +10,7 @@
 //   - fp16, bf16, or fp32 with tf32 compute enabled
 //   - NHWC/NDHWC, or 2D NCHW (served by transposing through NHWC scratch); 3D NCDHW is
 //     not applicable, MakeTransposePlan() being 4D
-//   - architectures recognised by hipconv (gfx950, gfx1250)
+//   - architectures recognised by hipconv (gfx950, gfx1250, gfx1250-strict)
 //   - the hipconv library must have a valid kernel for the (params, direction) tuple
 
 #include "unit_conv_solver.hpp"
@@ -430,6 +430,18 @@ auto GetConv3dDenseFlexTestCases(miopenDataType_t datatype)
     };
 }
 
+template <class Base>
+class HipConvTest : public Base
+{
+protected:
+    void SetUp() override
+    {
+        if(!IsHipConvSupportedByDevice())
+            GTEST_SKIP();
+        Base::SetUp();
+    }
+};
+
 auto MakeTestParams(Gpu supported_gpus, std::size_t tuning_iterations)
 {
     auto p = miopen::unit_tests::UnitTestConvSolverParams(supported_gpus);
@@ -488,29 +500,29 @@ const auto& GetTestParamsGfx950TopRanked()
 
 } // namespace
 
-using GPU_UnitTestConvSolverConvHipConvFwdNhwc_FP16 = GPU_UnitTestConvSolverFwd_FP16;
-using GPU_UnitTestConvSolverConvHipConvBwdNhwc_FP16 = GPU_UnitTestConvSolverBwd_FP16;
-using GPU_UnitTestConvSolverConvHipConvWrwNhwc_FP16 = GPU_UnitTestConvSolverWrw_FP16;
+using GPU_UnitTestConvSolverConvHipConvFwdNhwc_FP16 = HipConvTest<GPU_UnitTestConvSolverFwd_FP16>;
+using GPU_UnitTestConvSolverConvHipConvBwdNhwc_FP16 = HipConvTest<GPU_UnitTestConvSolverBwd_FP16>;
+using GPU_UnitTestConvSolverConvHipConvWrwNhwc_FP16 = HipConvTest<GPU_UnitTestConvSolverWrw_FP16>;
 
-using GPU_UnitTestConvSolverConvHipConvFwdNchw_FP16 = GPU_UnitTestConvSolverFwd_FP16;
-using GPU_UnitTestConvSolverConvHipConvBwdNchw_FP16 = GPU_UnitTestConvSolverBwd_FP16;
-using GPU_UnitTestConvSolverConvHipConvWrwNchw_FP16 = GPU_UnitTestConvSolverWrw_FP16;
+using GPU_UnitTestConvSolverConvHipConvFwdNchw_FP16 = HipConvTest<GPU_UnitTestConvSolverFwd_FP16>;
+using GPU_UnitTestConvSolverConvHipConvBwdNchw_FP16 = HipConvTest<GPU_UnitTestConvSolverBwd_FP16>;
+using GPU_UnitTestConvSolverConvHipConvWrwNchw_FP16 = HipConvTest<GPU_UnitTestConvSolverWrw_FP16>;
 
-using GPU_UnitTestConvSolverConvHipConvFwdNhwc_BFP16 = GPU_UnitTestConvSolverFwd_BFP16;
-using GPU_UnitTestConvSolverConvHipConvBwdNhwc_BFP16 = GPU_UnitTestConvSolverBwd_BFP16;
-using GPU_UnitTestConvSolverConvHipConvWrwNhwc_BFP16 = GPU_UnitTestConvSolverWrw_BFP16;
+using GPU_UnitTestConvSolverConvHipConvFwdNhwc_BFP16 = HipConvTest<GPU_UnitTestConvSolverFwd_BFP16>;
+using GPU_UnitTestConvSolverConvHipConvBwdNhwc_BFP16 = HipConvTest<GPU_UnitTestConvSolverBwd_BFP16>;
+using GPU_UnitTestConvSolverConvHipConvWrwNhwc_BFP16 = HipConvTest<GPU_UnitTestConvSolverWrw_BFP16>;
 
-using GPU_UnitTestConvSolverConvHipConvFwdNchw_BFP16 = GPU_UnitTestConvSolverFwd_BFP16;
-using GPU_UnitTestConvSolverConvHipConvBwdNchw_BFP16 = GPU_UnitTestConvSolverBwd_BFP16;
-using GPU_UnitTestConvSolverConvHipConvWrwNchw_BFP16 = GPU_UnitTestConvSolverWrw_BFP16;
+using GPU_UnitTestConvSolverConvHipConvFwdNchw_BFP16 = HipConvTest<GPU_UnitTestConvSolverFwd_BFP16>;
+using GPU_UnitTestConvSolverConvHipConvBwdNchw_BFP16 = HipConvTest<GPU_UnitTestConvSolverBwd_BFP16>;
+using GPU_UnitTestConvSolverConvHipConvWrwNchw_BFP16 = HipConvTest<GPU_UnitTestConvSolverWrw_BFP16>;
 
-using GPU_UnitTestConvSolverConvHipConvFwdNhwc_TF32 = GPU_UnitTestConvSolverFwd_TF32;
-using GPU_UnitTestConvSolverConvHipConvBwdNhwc_TF32 = GPU_UnitTestConvSolverBwd_TF32;
-using GPU_UnitTestConvSolverConvHipConvWrwNhwc_TF32 = GPU_UnitTestConvSolverWrw_TF32;
+using GPU_UnitTestConvSolverConvHipConvFwdNhwc_TF32 = HipConvTest<GPU_UnitTestConvSolverFwd_TF32>;
+using GPU_UnitTestConvSolverConvHipConvBwdNhwc_TF32 = HipConvTest<GPU_UnitTestConvSolverBwd_TF32>;
+using GPU_UnitTestConvSolverConvHipConvWrwNhwc_TF32 = HipConvTest<GPU_UnitTestConvSolverWrw_TF32>;
 
-using GPU_UnitTestConvSolverConvHipConvFwdNchw_TF32 = GPU_UnitTestConvSolverFwd_TF32;
-using GPU_UnitTestConvSolverConvHipConvBwdNchw_TF32 = GPU_UnitTestConvSolverBwd_TF32;
-using GPU_UnitTestConvSolverConvHipConvWrwNchw_TF32 = GPU_UnitTestConvSolverWrw_TF32;
+using GPU_UnitTestConvSolverConvHipConvFwdNchw_TF32 = HipConvTest<GPU_UnitTestConvSolverFwd_TF32>;
+using GPU_UnitTestConvSolverConvHipConvBwdNchw_TF32 = HipConvTest<GPU_UnitTestConvSolverBwd_TF32>;
+using GPU_UnitTestConvSolverConvHipConvWrwNchw_TF32 = HipConvTest<GPU_UnitTestConvSolverWrw_TF32>;
 
 TEST_P(GPU_UnitTestConvSolverConvHipConvFwdNhwc_FP16, ConvHipConv)
 {
@@ -2172,7 +2184,7 @@ using GPU_ConvHipConvDataConfigs_BFP16 = ::testing::TestWithParam<int>;
 // a valid config, so the config the constructor makes must be valid.
 TEST_P(GPU_ConvHipConvSearch_FP16, IteratorStartsAtFirstConfig)
 {
-    if(!IsTestSupportedByDevice(Gpu::gfx950 | Gpu::gfx125X))
+    if(!IsHipConvSupportedByDevice())
         GTEST_SKIP();
     const auto test_case = GetConvDenseTestCases(miopenHalf)[2];
     const auto x         = test_case.GetXTensorDescriptor();
@@ -2200,7 +2212,7 @@ TEST_P(GPU_ConvHipConvSearch_FP16, IteratorStartsAtFirstConfig)
 
 TEST_P(GPU_ConvHipConvWrwConfigs_FP16, FindThenImmediate)
 {
-    if(!IsTestSupportedByDevice(Gpu::gfx950 | Gpu::gfx125X))
+    if(!IsHipConvSupportedByDevice())
         GTEST_SKIP();
     for(const auto& test_case : GetWrwFamilyTestCases(miopenHalf))
         RunFindThenImmediateWrw<half_float::half>(test_case);
@@ -2208,7 +2220,7 @@ TEST_P(GPU_ConvHipConvWrwConfigs_FP16, FindThenImmediate)
 
 TEST_P(GPU_ConvHipConvWrwConfigs_FP16, Workspace)
 {
-    if(!IsTestSupportedByDevice(Gpu::gfx950 | Gpu::gfx125X))
+    if(!IsHipConvSupportedByDevice())
         GTEST_SKIP();
     const auto cases = GetWrwFamilyTestCases(miopenHalf);
     int with_ws      = 0;
@@ -2230,7 +2242,7 @@ TEST_P(GPU_ConvHipConvWrwConfigs_FP16, Workspace)
 
 TEST_P(GPU_ConvHipConvWrwConfigs_BFP16, Workspace)
 {
-    if(!IsTestSupportedByDevice(Gpu::gfx950 | Gpu::gfx125X))
+    if(!IsHipConvSupportedByDevice())
         GTEST_SKIP();
     const auto cases = GetWrwFamilyTestCases(miopenBFloat16);
     int with_ws      = 0;
@@ -2414,14 +2426,14 @@ void RunDeterministicGfx125X(miopenDataType_t datatype)
 
 TEST_P(GPU_ConvHipConvWrwConfigs_FP16, DeterministicGfx125X)
 {
-    if(!IsTestSupportedByDevice(Gpu::gfx125X))
+    if(!IsHipConvSupportedByDevice(Gpu::gfx125X))
         GTEST_SKIP();
     RunDeterministicGfx125X<half_float::half>(miopenHalf);
 }
 
 TEST_P(GPU_ConvHipConvWrwConfigs_BFP16, DeterministicGfx125X)
 {
-    if(!IsTestSupportedByDevice(Gpu::gfx125X))
+    if(!IsHipConvSupportedByDevice(Gpu::gfx125X))
         GTEST_SKIP();
     RunDeterministicGfx125X<bfloat16>(miopenBFloat16);
 }

@@ -170,48 +170,44 @@ class TestMultipleB32FalseBranch:
 class TestMultipleB32TrueBranch:
     """TRUE branch: enableAsserts=True -> if-block at L9867 is entered.
 
-    The TRUE branch enters the if-block and proceeds to line 10816 where it
-    uses SAndB64/SAndB32 (imported in the KernelWriter module scope but not
-    in the Assert class namespace).  This causes a NameError at line 10816,
-    which is INSIDE the if-block — proving the predicate evaluated True and
-    execution proceeded past line 9867.
-
-    This is a pre-existing import-scope detail inside the block; the predicate
-    verdict is the entry into the if-block, confirmed by the exception line.
+    The TRUE branch enters the if-block and builds the mask instruction from
+    ``sval``.  These tests pass ``sval=None``, which the instruction rejects
+    with a TypeError raised INSIDE the if-block — proving the predicate
+    evaluated True and execution proceeded past line 9867.
     """
 
     def test_true_branch_enters_if_block(self):
         """multiple_b32 with enableAsserts=True enters the if-block at L9867.
 
-        Proven by the NameError at L10816 (inside the block), which would not
+        Proven by the TypeError raised inside the block, which would not
         occur if the branch were not taken.
         """
         a = Assert(laneSGPRCount=2, wavefrontSize=64, enableAsserts=True)
-        with pytest.raises(NameError):
+        with pytest.raises(TypeError):
             a.multiple_b32(sval=None, multiple2=8, vtmp=None)
 
     def test_true_branch_exception_is_inside_if_block(self):
-        """The NameError originates at the ``SAndBX`` statement inside the if-block.
+        """The TypeError originates at the ``SAndBX(...)`` call inside the if-block.
 
-        The statement is ``SAndBX = SAndB64 if self.wavefrontSize else SAndB32``.
-        It is the first statement INSIDE the ``if self.enableAsserts:`` block, so
-        reaching it proves the predicate evaluated True. The exact source line
+        The statement is ``module.add(SAndBX(dst=stmp, src0=sval, ...))``.
+        It is INSIDE the ``if self.enableAsserts:`` block, so reaching it
+        proves the predicate evaluated True. The exact source line
         number drifts as KernelWriter.py changes, so the frame is matched by the
         statement text rather than a hardcoded line number.
         """
         a = Assert(laneSGPRCount=2, wavefrontSize=64, enableAsserts=True)
         try:
             a.multiple_b32(sval=None, multiple2=8, vtmp=None)
-            pytest.fail("Expected NameError from inside the if-block")
-        except NameError as exc:
+            pytest.fail("Expected TypeError from inside the if-block")
+        except TypeError as exc:
             tb_frames = traceback.extract_tb(exc.__traceback__)
             deepest = tb_frames[-1]
             assert "KernelWriter.py" in deepest.filename, (
                 f"Deepest frame not in KernelWriter.py: {deepest.filename}"
             )
             src_line = linecache.getline(deepest.filename, deepest.lineno)
-            assert "SAndBX = SAndB64" in src_line, (
-                f"Expected exception at the SAndBX statement inside the if-block, "
+            assert "SAndBX(dst=stmp" in src_line, (
+                f"Expected exception at the SAndBX call inside the if-block, "
                 f"got L{deepest.lineno}: {src_line.strip()!r}"
             )
 
@@ -219,5 +215,5 @@ class TestMultipleB32TrueBranch:
         """End-to-end: makeDebugConfig(EnableAsserts=True) -> enters if-block at L9867."""
         dc = makeDebugConfig({"EnableAsserts": True})
         a = Assert(laneSGPRCount=2, wavefrontSize=64, enableAsserts=dc.enableAsserts)
-        with pytest.raises(NameError):
+        with pytest.raises(TypeError):
             a.multiple_b32(sval=None, multiple2=8, vtmp=None)

@@ -16,7 +16,7 @@
 #include "origami/logger.hpp"
 #include "origami/math.hpp"
 #include "origami/nn/detail/recommender.hpp"
-#if ORIGAMI_ENABLE_NN
+#if ORIGAMI_ENABLE_NN || ORIGAMI_ENABLE_OLC
 #include "origami/nn/nn.hpp"
 #endif
 #include "origami/origami.hpp"
@@ -453,6 +453,156 @@ workgroup_mapping_t select_workgroup_mapping(const problem_t& problem,
   }
 
   return workgroup_mapping_t{out_wgmxccsplitk, out_wgmxccchunk, out_wgmxcc, out_wgm};
+}
+
+/**
+ * @brief Selects the best ClusterDim [Cm, Cn] of a gfx1250 kernel given fixed macro tile sizes.
+ *
+ * A ClusterDim is scored as the time of its launch in rounds; one round is every usable WGP
+ * running all K-iterations of a tile once:
+ *   score = rounds + split + phantoms + REQUEST_SHARE * loads
+ *   rounds    L / I: the launch ends with its longest worker, and a cluster runs in lockstep.
+ *   split     cost of the K split / I: partial tiles are stored and summed afterwards.  The
+ *             parallel reduction costs SPLIT_COST per launch; the tree reduction costs
+ *             SPLIT_COST_PER_CHUNK for every K chunk of a tile after the first.
+ *   phantoms  (padded - real tiles) / WGPs: a tile past the grid edge runs with its cluster and
+ *             holds a WGP.
+ *   loads     unshared tile loads / WGPs: multicast loads A once per Cn peers and B once per Cm
+ *             peers; a tile that shares nothing loads MT_M + MT_N rows, which is the unit, and
+ *             PrefetchGL2 issues about as many requests again.
+ * I is the K-iterations of a tile and L those of the longest worker.  The launch is Origami's
+ * (gemm::context_t): the tile grid, the real tiles, the K split and the usable WGPs.  The weights
+ * are fitted on measured kernel times (heuristic_defaults_t::GFX1250_CLUSTER_DIM_*); the score
+ * compares the ClusterDims of one problem and tile and predicts no wall time.
+ * rank_configs() is not used for this: the latency model's picks among the nine ClusterDims are
+ * 9 % slower than the fastest on the measured kernel times (geometric mean over 2,052 groups),
+ * about as always picking 1x1, where this score is 2 % slower.
+ * Measured range: BF16 TN, batch 1 to 256, multicast, ClusterDim sides 1, 2, 4, tile sides 64 to
+ * 384, DepthU 64 to 256, CUOccupancy 1 to 3, 256 WGPs.
+ * TODO: verify for other data types and transposes.  It should work: the launch comes from
+ * Origami for the given problem and config, and the sharing of A and B among the peers is a
+ * property of the cluster.  To check:
+ *   - REQUEST_SHARE and the two split costs, fitted on BF16 TN kernel times;
+ *   - the unit of loads (MT_M + MT_N rows), which counts the requests of a TN tile;
+ *   - the stride rule, measured on the K stride of TN operands, and its 8 B limit, measured on
+ *     2 B elements.
+ *
+ * @param problem Problem description (M, N, K, etc.)
+ * @param hardware Hardware characteristics
+ * @param config Kernel configuration.
+ * @return A dim3_t: best predicted {Cm, Cn, 1}; {1, 1, 1} when there is nothing to select.
+ */
+dim3_t select_cluster_dim(const problem_t& problem,
+                          const hardware_t& hardware,
+                          const config_t& config) {
+  dim3_t best{1, 1, 1};
+
+  // Early Exit: only gfx1250 has clusters
+  if (hardware.arch != hardware_t::architecture_t::gfx1250) return best;
+
+  // Early Exit: problem or tile sizes are invalid
+  if (problem.size.m < 1 || problem.size.n < 1 || problem.size.k < 1 || problem.batch < 1 ||
+      config.mt.m < 1 || config.mt.n < 1 || config.mt.k < 1)
+    return best;
+
+  // Early Exit: only static StreamK and non-persistent kernels are covered
+  if (config.stream_k != 0 && config.stream_k != 3) return best;
+
+  // Early Exit: the leading dimensions of A and B are taken as the default, the rows of the
+  // operand as stored (K for both in TN).  On a stride that is not a multiple of 8 B a multicast
+  // cluster is far slower than 1x1 (measured: 2 to 5 times at 4 B, 3 to 20 times at an odd
+  // stride).  Strides from 8 B to 128 B are scored as aligned ones (256 B): there a cluster loses
+  // less, and less the smaller DepthU is (measured regret of the pick 1.07, against 1.01).
+  const size_t min_stride_bits = 8 * heuristic_defaults_t::GFX1250_CLUSTER_DIM_MIN_STRIDE;
+  const size_t a_stride_bits =
+      ((problem.a_transpose == transpose_t::T) ? problem.size.k : problem.size.m) *
+      static_cast<size_t>(datatype_to_bits(problem.a_dtype));
+  const size_t b_stride_bits =
+      ((problem.b_transpose == transpose_t::T) ? problem.size.n : problem.size.k) *
+      static_cast<size_t>(datatype_to_bits(problem.b_dtype));
+  if (a_stride_bits % min_stride_bits != 0 || b_stride_bits % min_stride_bits != 0) return best;
+
+  const size_t grid_m = math::safe_ceil_div(problem.size.m, config.mt.m);
+  const size_t grid_n = math::safe_ceil_div(problem.size.n, config.mt.n);
+  const double iters  = static_cast<double>(math::safe_ceil_div(problem.size.k, config.mt.k));
+  const double unit   = static_cast<double>(config.mt.m + config.mt.n);
+  // A config without TensileLite params has no PrefetchGL2.
+  const double requests = (config.has_tensile_params() && config.tensile().prefetch_gl2 > 0)
+                              ? heuristic_defaults_t::GFX1250_CLUSTER_DIM_PREFETCH_REQUESTS
+                              : 1.0;
+
+  // Lowest score wins; ties go to the smaller [Cm, Cn], which comes first.
+  double best_score = std::numeric_limits<double>::max();
+  for (size_t cm : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES) {
+    for (size_t cn : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SIDES) {
+      const size_t cluster = cm * cn;
+
+      // The launch of the candidate.  The context gets a fixed workgroup mapping, as in
+      // select_workgroup_mapping_gfx1250: the launch does not read it, and an auto mapping would
+      // run that selector for the 1x1 candidate.
+      config_t candidate          = config;
+      candidate.cluster_dim       = {cm, cn, 1};
+      candidate.workgroup_mapping = 1;
+      if (!candidate.has_tensile_params()) candidate.tensile();
+      // TensileLite asks for the grid of a spatial-cluster kernel with an unlimited workspace
+      // (ContractionSolution.cpp, usesStreamKSpatialCluster): the schedule re-cuts the grid and
+      // checks its own workspace need.
+      if (cluster > 1 && candidate.stream_k == 3)
+        candidate.workspace_size = std::numeric_limits<size_t>::max();
+      const gemm::context_t context(problem, hardware, candidate);
+
+      // Blocks of Cm x Cn tiles cover the grid; boundary blocks are padded.
+      const size_t blocks_m = math::safe_ceil_div(grid_m, cm);
+      const size_t blocks_n = math::safe_ceil_div(grid_n, cn);
+      const size_t blocks   = blocks_m * blocks_n * problem.batch;
+      // A worker is one cluster.  Each is placed whole inside one shader engine (two per XCD),
+      // so that many run at once.  A StreamK grid is cut into whole clusters; a non-persistent
+      // kernel runs one cluster per block.
+      const size_t num_se     = std::max<size_t>(hardware.NUM_XCD * 2, 1);
+      const size_t wgp_per_se = std::max<size_t>(context.n_cu / num_se, 1);
+      const size_t per_wave   = std::max<size_t>(num_se * (wgp_per_se / cluster), 1);
+      const size_t workers    = std::max<size_t>(
+          (config.stream_k > 0) ? context.num_wgs / cluster : std::min(blocks, per_wave), 1);
+      // Further waves wait for a free slot, so a K chunk or a block lasts all waves.  A StreamK
+      // worker takes blocks / workers blocks, a fraction when the grid has fewer workgroups than
+      // tiles; the workers of a non-persistent kernel take whole blocks, and those with one
+      // block more than the others fill waves of their own.
+      const size_t waves = math::safe_ceil_div(workers, per_wave);
+      const double rounds =
+          (context.splitting_factor > 1) ? static_cast<double>(context.k_iters * waves) / iters
+          : (config.stream_k > 0)
+              ? std::max(static_cast<double>(blocks * waves) / static_cast<double>(workers), 1.0)
+              : static_cast<double>((blocks / workers) * waves +
+                                    math::safe_ceil_div(blocks % workers, per_wave));
+
+      // K-iterations a K split costs: the parallel reduction sums all chunks at once, the tree
+      // reduction one chunk after the other.
+      const double split_cost =
+          (context.splitting_factor <= 1) ? 0.0
+          : (context.reduction_strategy == reduction_t::parallel)
+              ? heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST
+              : heuristic_defaults_t::GFX1250_CLUSTER_DIM_SPLIT_COST_PER_CHUNK *
+                    static_cast<double>(context.splitting_factor - 1);
+      const double split = split_cost / iters;
+
+      const double wgps = static_cast<double>(context.n_cu);
+      const double phantoms =
+          static_cast<double>(blocks * cluster - context.num_output_tiles) / wgps;
+
+      // A is loaded once per block along N and B once per block along M.
+      const size_t rows =
+          (blocks_n * grid_m * config.mt.m + blocks_m * grid_n * config.mt.n) * problem.batch;
+      const double loads = static_cast<double>(rows) / unit * requests / wgps;
+
+      const double score = rounds + split + phantoms +
+                           heuristic_defaults_t::GFX1250_CLUSTER_DIM_REQUEST_SHARE * loads;
+      if (score < best_score) {
+        best_score = score;
+        best       = candidate.cluster_dim;
+      }
+    }
+  }
+  return best;
 }
 
 /**
@@ -931,7 +1081,8 @@ std::vector<prediction_result_t> rank_configs(const problem_t& problem,
 #if ORIGAMI_ENABLE_NN
   options = nn::detail::resolve_rank_options(options);
 
-  if (options.inference != inference_mode_t::analytical) {
+  if (options.inference == inference_mode_t::nn ||
+      options.inference == inference_mode_t::nn_fallback) {
     if (const nn::model_handle_t handle = nn::detail::resolve_model_handle(options);
         handle >= 0) {
       if (auto results = nn::detail::try_rank_with_model(
@@ -960,7 +1111,14 @@ std::vector<prediction_result_t> rank_configs(const problem_t& problem,
     throw std::runtime_error("origami built without NN support (ORIGAMI_ENABLE_NN=OFF)");
   }
 #endif
-  return rank_configs_analytical(problem, hardware, configs, options.analytical_model);
+  auto results = rank_configs_analytical(problem, hardware, configs, options.analytical_model);
+#if ORIGAMI_ENABLE_OLC
+  if (options.inference == inference_mode_t::analytical_rerank) {
+    nn::detail::try_rerank_with_model(
+        nn::detail::resolve_rerank_handle(options), problem, hardware, results, options.nn);
+  }
+#endif
+  return results;
 }
 
 std::vector<prediction_result_t> rank_configs(const problem_t& problem,
