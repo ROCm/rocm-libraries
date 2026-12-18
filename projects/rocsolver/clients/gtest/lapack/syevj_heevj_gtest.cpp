@@ -35,11 +35,16 @@ using namespace std;
 
 typedef std::tuple<vector<int>, vector<printable_char>> syevj_heevj_tuple;
 
-// each size_range vector is a {n, lda}
+// each size_range vector is a {n, lda, nsweeps, infnan}
+// if nsweeps = 0, test will run with the default max number of sweeps
+// if nsweeps > 0, test will run at most 'nsweeps' sweeps.
+// if infnan = 1, the input matrix have inf values.
+// if infnan = 2, the input matrix have NaNs.
+// if infnan = 0, normal input. 
 
 // each op_range vector is a {evect, uplo}
 
-// case when n == 0, evect == N, and uplo = L will also execute the bad arguments test
+// case when n == 0, evect == N, uplo = L, and nsweeps == 0 will also execute the bad arguments test
 // (null handle, null pointers and invalid values)
 
 const vector<vector<printable_char>> op_range = {{'N', 'L'}, {'N', 'U'}, {'V', 'L'}, {'V', 'U'}};
@@ -47,27 +52,33 @@ const vector<vector<printable_char>> op_range = {{'N', 'L'}, {'N', 'U'}, {'V', '
 // for checkin_lapack tests
 const vector<vector<int>> size_range = {
     // quick return
-    {0, 1},
+    {0, 1, 0, 0},
     // invalid
-    {-1, 1},
-    {10, 5},
+    {-1, 1, 0, 0},
+    {10, 5, 0, 0},
     // normal (valid) samples
-    {1, 1},
-    {12, 12},
-    {23, 30},
-    {40, 45},
+    {1, 1, 0, 0},
+    {12, 12, 0, 0},
+    {23, 30, 0, 0},
+    {40, 45, 0, 0},     
+    {40, 45, 1, 0},    // to verify the mechanism detecting non-convergence
+    {45, 45, 0, 1},
+    {45, 45, 0, 2},
     // small-kernel path (n <= SYEVJ_BLOCKED_SWITCH) with a 2D thread array exceeding
     // ~512 threads: previously untested window that exposed an eigenvector/eigenvalue
     // corruption on gfx11
-    {48, 50},
-    {56, 56},
-    {58, 60},
-    {67, 70},
-    {70, 70},
+    {48, 50, 0, 0},
+    {56, 56, 0, 0},
+    {58, 60, 0, 0},
+    {67, 70, 0, 0},
+    {70, 70, 0, 0},
+    {70, 70, 1, 0},    // to verify the mechanism detecting non-convergence
+    {85, 85, 0, 1},
+    {85, 85, 0, 2}
 };
 
 // for daily_lapack tests
-const vector<vector<int>> large_size_range = {{192, 192}, {256, 270}, {300, 300}};
+const vector<vector<int>> large_size_range = {{192, 192, 0, 0}, {256, 270, 0, 0}, {300, 300, 0, 0}};
 
 Arguments syevj_heevj_setup_arguments(syevj_heevj_tuple tup)
 {
@@ -85,11 +96,17 @@ Arguments syevj_heevj_setup_arguments(syevj_heevj_tuple tup)
     // only need to test the sorted case
     arg.set<char>("esort", 'A');
 
-    arg.set<double>("abstol", 0);
-    arg.set<rocblas_int>("max_sweeps", 100);
+    // using default max_sweeps (currently set to 100) unless nsweeps > 0
+    int nsweeps = size[2];
+    if(nsweeps > 0)
+        arg.set<rocblas_int>("max_sweeps", nsweeps);
+
+    // using singular to test matrices with INFs or NaNs
+    arg.singular = size[3];
 
     // only testing standard use case/defaults for strides
 
+    arg.set<double>("abstol", 0);
     arg.timing = 0;
 
     return arg;

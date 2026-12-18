@@ -184,7 +184,8 @@ __device__ void run_syevj(const rocblas_int dimx,
     rocblas_int count = (half_n - 1) / dimx + 1;
     while(sweeps < max_sweeps && local_res > tolerance)
     {
-        // for each off-diagonal element (indexed using top/bottom pairs), calculate the Jacobi rotation and apply it to Acpy
+        // for each off-diagonal element (indexed using top/bottom pairs), 
+        // calculate the Jacobi rotation and apply it to Acpy
         for(rocblas_int k = 0; k < even_n - 1; ++k)
         {
             for(rocblas_int cc = 0; cc < count; ++cc)
@@ -344,10 +345,9 @@ __device__ void run_syevj(const rocblas_int dimx,
             *residual = sqrt(local_res);
             *n_sweeps = sweeps;
 
-            // 1 when the cap ended the loop or the residual is NaN or Inf, as on the blocked path;
-            // callers that solve sub-blocks into a shared info (STEDCJ) pass nullptr
-            if(info)
-                *info = (std::isfinite(local_res) && local_res <= tolerance) ? 0 : 1;
+            // info is set to 1 when the cap on the number of sweeps ended the loop 
+            // or when inf or nan are present;
+            *info = (std::isfinite(tolerance) && std::isfinite(local_res) && local_res <= tolerance) ? 0 : 1;
         }
 
         // update W
@@ -575,7 +575,7 @@ ROCSOLVER_KERNEL void syevj_init(const rocblas_evect evect,
 
         norms[bid] = (local_res + local_diag) * abstol * abstol;
         residual[bid] = local_res;
-        if(local_res < norms[bid])
+        if(!(local_res > norms[bid]))
         {
             completed[bid + 1] = 1;
             atomicAdd(completed, 1);
@@ -2035,7 +2035,7 @@ ROCSOLVER_KERNEL void syevj_calc_norm(const rocblas_int n,
             local_res += sh_res[i];
 
         residual[bid] = local_res;
-        if(local_res < norms[bid])
+        if(!(local_res > norms[bid]))
         {
             completed[bid + 1] = sweeps + 1;
             atomicAdd(completed, 1);
@@ -2062,6 +2062,7 @@ ROCSOLVER_KERNEL void syevj_finalize(const rocblas_esort esort,
                                      const rocblas_stride strideW,
                                      rocblas_int* info,
                                      T* AcpyA,
+                                     S* norms,
                                      rocblas_int* completed)
 {
     rocblas_int tid = hipThreadIdx_x;
@@ -2080,17 +2081,16 @@ ROCSOLVER_KERNEL void syevj_finalize(const rocblas_esort esort,
     if(tid == 0)
     {
         rocblas_int sweeps = completed[bid + 1] - 1;
-        residual[bid] = sqrt(residual[bid]);
-        if(sweeps >= 0)
-        {
-            n_sweeps[bid] = sweeps;
-            info[bid] = 0;
-        }
-        else
-        {
-            n_sweeps[bid] = max_sweeps;
-            info[bid] = 1;
-        }
+        if(sweeps < 0)
+            sweeps = max_sweeps;
+        S res = residual[bid];        
+        S tolerance = norms[bid];
+        n_sweeps[bid] = sweeps;
+        residual[bid] = sqrt(res);
+
+        // info is set to 1 when the cap on the number of sweeps ended the loop 
+        // or when inf or nan are present;
+        info[bid] = (std::isfinite(tolerance) && std::isfinite(res) && res <= tolerance) ? 0 : 1;
     }
 
     // put eigenvalues into output array
@@ -2422,7 +2422,7 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
         ROCSOLVER_LAUNCH_KERNEL(syevj_init<T>, grid, threads, lmemsizeInit, stream, evect, uplo,
                                 half_blocks, n, A, shiftA, lda, strideA, atol, residual, Acpy,
                                 norms, top, bottom, completed);
-
+            
         while(h_sweeps < max_sweeps)
         {
             // if all instances in the batch have finished, exit the loop
@@ -2579,7 +2579,7 @@ rocblas_status rocsolver_syevj_heevj_template(rocblas_handle handle,
         // set outputs and sort eigenvalues & vectors
         ROCSOLVER_LAUNCH_KERNEL(syevj_finalize<T>, grid, threads, 0, stream, esort, evect, n, A,
                                 shiftA, lda, strideA, residual, max_sweeps, n_sweeps, W, strideW,
-                                info, Acpy, completed);
+                                info, Acpy, norms, completed);
     }
 
     return rocblas_status_success;
