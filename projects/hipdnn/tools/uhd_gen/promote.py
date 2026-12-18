@@ -759,6 +759,56 @@ def _bridge_semantics(descriptor: dict, manifest: dict, feature_evaluator) -> No
     )
 
 
+def _adopt_shipped_record(
+    descriptor: dict, descriptor_path: Path, manifest: dict, descriptor_tree
+) -> None:
+    """Bake-off branch only, never for develop. An incoming model whose artifact is
+    byte-identical to the one the tree already installs under the same UHD id is that
+    installed model: it takes the installed `trained_against`, in memory, with any
+    `x-restamps` develop applied in-tree (FlyDSL SDPA, #18170; ASM SDPA). Otherwise a
+    bake-off installs the registry copy's training-time record over the shipped one, and
+    the loader refuses a model the build ships and loads (selector revision mismatch).
+    """
+    adapter = descriptor.get("adapter")
+    body = descriptor.get(adapter) if isinstance(adapter, str) else None
+    payload = body.get("artifact") if isinstance(body, dict) else None
+    incoming = descriptor_path.parent / payload if isinstance(payload, str) else None
+    if not descriptor.get("id") or incoming is None or not incoming.is_file():
+        return
+    data = incoming.read_bytes()
+    for path in sorted(Path(descriptor_tree).rglob(f"*{UHD_SUFFIX}")):
+        if path.name == UHD_SUFFIX:
+            continue
+        try:
+            installed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(installed, dict) or installed.get("id") != descriptor["id"]:
+            continue
+        kind = installed.get("adapter")
+        own = installed.get(kind) if isinstance(kind, str) else None
+        artifact = own.get("artifact") if isinstance(own, dict) else None
+        shipped = installed.get("trained_against")
+        if (
+            not isinstance(artifact, str)
+            or not isinstance(shipped, dict)
+            or not (path.parent / artifact).is_file()
+            or (path.parent / artifact).read_bytes() != data
+        ):
+            continue
+        if shipped != descriptor.get("trained_against"):
+            descriptor["trained_against"] = copy.deepcopy(shipped)
+            if isinstance(manifest.get("trained_against"), dict):
+                manifest["trained_against"] = copy.deepcopy(shipped)
+            logger.warning(
+                "%s is the model installed at %s (same artifact bytes): promoting it "
+                "with the installed trained_against",
+                descriptor["id"],
+                path,
+            )
+        return
+
+
 def _check_model(
     descriptor: dict, descriptor_path, manifest: dict, role: str, feature_evaluator
 ) -> None:
@@ -872,6 +922,7 @@ def _build_plan(
         else {}
     )
     arch = _promotion_arch(manifest, arch)
+    _adopt_shipped_record(descriptor, descriptor_path, manifest, descriptor_tree)
     provenance = descriptor.get("trained_against", {})
     _bridge_semantics(descriptor, manifest, feature_evaluator)
     _check_model(descriptor, descriptor_path, manifest, role, feature_evaluator)
