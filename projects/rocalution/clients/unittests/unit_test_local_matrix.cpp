@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -4438,7 +4439,6 @@ TYPED_TEST(local_matrix, set_data_ptr_dia_with_descending_offsets)
     A->ApplyAdd(*make_local_vector(this->backend(), x), 3.0, y.get());
     expect_vector(*y, expected, this->backend(), 0);
 
-    KNOWN_BUG("dia_to_csr keeps the order of the diagonals, so the columns of a row are unsorted");
     expect_matrix(*A, ref, Format{DIA, 1}, this->backend());
 }
 
@@ -4736,6 +4736,16 @@ TEST(local_matrix_preconditions, null_pointer_arguments_end_the_program)
 
 namespace
 {
+    // SetDataPtr takes ownership of the arrays.
+    template <typename T>
+    T* host_data(std::initializer_list<T> values)
+    {
+        T* data = nullptr;
+        rocalution::allocate_host(values.size(), &data);
+        std::copy(values.begin(), values.end(), data);
+        return data;
+    }
+
     template <typename P>
     class local_matrix_ilu0_DeathTest : public TypedBackendTest<P>
     {
@@ -4782,6 +4792,37 @@ TEST(local_matrix_DeathTest, ilu0_reports_a_missing_diagonal_in_the_csr_fallback
 {
     auto A = make_local_matrix(Backend::Host, from_dense<double>(2, 2, {1, 1, 1, 0}), {COO, 1});
     EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+}
+
+TEST(local_matrix_ilu0, csr_fallback_finds_the_diagonal_after_an_upper_entry)
+{
+    LocalMatrix<double> A;
+    auto                offset = host_data({1, 0});
+    auto                val    = host_data({1., 0., 2., 3.});
+    A.SetDataPtrDIA(&offset, &val, "upper triangular", 4, 2, 2, 2);
+    A.ILU0Factorize();
+    expect_matrix(A, from_dense<double>(2, 2, {2, 1, 0, 3}), {DIA, 1}, Backend::Host);
+
+    auto col = host_data({1, 1, 0, 0});
+    val      = host_data({1., 3., 2., 4.});
+    A.SetDataPtrELL(&col, &val, "reversed columns", 4, 2, 2, 2);
+    A.ILU0Factorize();
+    expect_matrix(A, from_dense<double>(2, 2, {2, 1, 2, 1}), {ELL, 1}, Backend::Host);
+}
+
+TEST(local_matrix_DeathTest, ilu0_csr_fallback_eliminates_lower_entries_stored_after_the_diagonal)
+{
+    // Both matrices are all ones. The last pivot is zero only after elimination.
+    LocalMatrix<double> A;
+    auto                offset = host_data({0, -1, 1});
+    auto                val    = host_data({1., 1., 0., 1., 1., 0.});
+    A.SetDataPtrDIA(&offset, &val, "main diagonal first", 6, 2, 2, 3);
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
+
+    auto col = host_data({0, 1, 1, 0});
+    val      = host_data({1., 1., 1., 1.});
+    A.SetDataPtrELL(&col, &val, "main diagonal first", 4, 2, 2, 2);
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
 }
 
 TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_zero_pivot_in_csr)

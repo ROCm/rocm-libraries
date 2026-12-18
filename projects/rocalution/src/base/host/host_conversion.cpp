@@ -29,9 +29,12 @@
 #include "../matrix_formats_ind.hpp"
 #include "rocalution/utils/types.hpp"
 
+#include <algorithm>
 #include <complex>
 #include <cstdlib>
 #include <limits>
+#include <utility>
+#include <vector>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -686,6 +689,33 @@ namespace rocalution
         return true;
     }
 
+    // Caller-supplied ELL columns and DIA offsets need not be in CSR order.
+    template <typename ValueType, typename IndexType, typename PointerType>
+    static void sort_csr_row(MatrixCSR<ValueType, IndexType, PointerType>* dst, IndexType row)
+    {
+        const PointerType begin = dst->row_offset[row];
+        const PointerType end   = dst->row_offset[row + 1];
+        if(end - begin < 2 || std::is_sorted(dst->col + begin, dst->col + end))
+        {
+            return;
+        }
+
+        std::vector<std::pair<IndexType, ValueType>> entries;
+        entries.reserve(end - begin);
+        for(PointerType j = begin; j < end; ++j)
+        {
+            entries.emplace_back(dst->col[j], dst->val[j]);
+        }
+        std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+            return a.first < b.first;
+        });
+        for(PointerType j = begin; j < end; ++j)
+        {
+            dst->col[j] = entries[j - begin].first;
+            dst->val[j] = entries[j - begin].second;
+        }
+    }
+
     template <typename ValueType, typename IndexType, typename PointerType>
     bool ell_to_csr(int                                           omp_threads,
                     int64_t                                       nnz,
@@ -756,6 +786,7 @@ namespace rocalution
                     ++ind;
                 }
             }
+            sort_csr_row(dst, ai);
         }
 
         return true;
@@ -1114,6 +1145,7 @@ namespace rocalution
                     }
                 }
             }
+            sort_csr_row(dst, i);
         }
 
         return true;

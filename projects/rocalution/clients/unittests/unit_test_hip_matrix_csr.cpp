@@ -34,6 +34,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef ROCALUTION_UNIT_TEST_ILU0_WORKSPACE
+#include <dlfcn.h>
+#include <rocsparse/rocsparse.h>
+#endif
+
 #include "unit_test_common.hpp"
 #include "unit_test_reference.hpp"
 #include "unit_test_types.hpp"
@@ -44,6 +49,49 @@
 #include "utils/allocate_free.hpp"
 
 using namespace rocalution_unit;
+
+#ifdef ROCALUTION_UNIT_TEST_ILU0_WORKSPACE
+// A too-small workspace can still give correct factors in Release. Check the real
+// allocation before rocSPARSE writes to it, without exposing private matrix data.
+static thread_local bool check_ilu0_workspace = false;
+
+extern "C" rocsparse_status rocsparse_scsrilu0_analysis(rocsparse_handle          handle,
+                                                        rocsparse_int             m,
+                                                        rocsparse_int             nnz,
+                                                        const rocsparse_mat_descr descr,
+                                                        const float*              val,
+                                                        const rocsparse_int*      row,
+                                                        const rocsparse_int*      col,
+                                                        rocsparse_mat_info        info,
+                                                        rocsparse_analysis_policy analysis,
+                                                        rocsparse_solve_policy    solve,
+                                                        void*                     buffer)
+{
+    static const auto real = reinterpret_cast<decltype(&rocsparse_scsrilu0_analysis)>(
+        dlsym(RTLD_NEXT, "rocsparse_scsrilu0_analysis"));
+    if(real == nullptr)
+    {
+        return rocsparse_status_internal_error;
+    }
+    if(check_ilu0_workspace)
+    {
+        check_ilu0_workspace = false;
+        size_t     required = 0, capacity = 0;
+        const auto status
+            = rocsparse_scsrilu0_buffer_size(handle, m, nnz, descr, val, row, col, info, &required);
+        if(status != rocsparse_status_success)
+        {
+            return status;
+        }
+        if(hipMemPtrGetInfo(buffer, &capacity) != hipSuccess || capacity < required)
+        {
+            ADD_FAILURE() << "ILU(0) workspace has " << capacity << " bytes, needs " << required;
+            return rocsparse_status_invalid_size;
+        }
+    }
+    return real(handle, m, nnz, descr, val, row, col, info, analysis, solve, buffer);
+}
+#endif
 
 namespace
 {
@@ -111,6 +159,27 @@ namespace
         EXPECT_EQ(A.row_offset, ref.row_offset);
         EXPECT_EQ(A.col, ref.col);
         expect_all_near(A.val, ref.val, tolerance);
+    }
+
+    // Factorization must leave the original triangular analysis usable.
+    template <typename T>
+    void expect_ilu0_solve(const BaseMatrix<T>& A, const Csr<T>& factors, bool iterative)
+    {
+        const int  n   = factors.n;
+        const auto b   = rhs<T>(n);
+        const auto D   = dense(factors);
+        auto       in  = make_vector(Backend::Accelerator, b);
+        auto       out = make_vector(Backend::Accelerator, std::vector<T>(n, T(0)));
+        if(iterative)
+        {
+            ASSERT_TRUE(A.ItLUSolve(100, 0.0, false, *in, out.get()));
+        }
+        else
+        {
+            ASSERT_TRUE(A.LUSolve(*in, out.get()));
+        }
+        expect_all_near(
+            values_of(*out), upper_solve(D, n, lower_solve(D, n, b, true), false), tol<T>());
     }
 
     template <typename T>
@@ -660,28 +729,38 @@ TYPED_TEST(hip_matrix_csr_backend, transpose_of_a_matrix_without_entries)
 // In float the iterative analysis can leave a smaller workspace than csrilu0 needs.
 TYPED_TEST(hip_matrix_csr_backend, ilu0_after_an_iterative_analysis)
 {
-    using T          = typename TypeParam::value_type;
-    const Csr<T> ref = dominant<T>(1000);
-    auto         A   = accelerator(ref);
+    using T              = typename TypeParam::value_type;
+    const Csr<T> ref     = dominant<T>(1000);
+    const auto   factors = ilu0(ref);
+    auto         A       = accelerator(ref);
     ASSERT_NE(A, nullptr);
 
     A->ItLUAnalyse();
+#ifdef ROCALUTION_UNIT_TEST_ILU0_WORKSPACE
+    check_ilu0_workspace = std::is_same_v<T, float>;
+#endif
     ASSERT_TRUE(A->ILU0Factorize());
+#ifdef ROCALUTION_UNIT_TEST_ILU0_WORKSPACE
+    EXPECT_FALSE(check_ilu0_workspace) << "The float analysis did not reach the workspace check";
+#endif
+    expect_ilu0_solve(*A, factors, true);
     A->ItLUAnalyseClear();
-    expect_csr_near(csr_of(*A), ilu0(ref), scaled_tol<T>(1e-13));
+    expect_csr_near(csr_of(*A), factors, scaled_tol<T>(1e-13));
 }
 
 TYPED_TEST(hip_matrix_csr_backend, ilu0_after_a_triangular_analysis)
 {
-    using T          = typename TypeParam::value_type;
-    const Csr<T> ref = dominant<T>(10);
-    auto         A   = accelerator(ref);
+    using T              = typename TypeParam::value_type;
+    const Csr<T> ref     = dominant<T>(10);
+    const auto   factors = ilu0(ref);
+    auto         A       = accelerator(ref);
     ASSERT_NE(A, nullptr);
 
     A->LUAnalyse();
     ASSERT_TRUE(A->ILU0Factorize());
+    expect_ilu0_solve(*A, factors, false);
     A->LUAnalyseClear();
-    expect_csr_near(csr_of(*A), ilu0(ref), scaled_tol<T>(1e-13));
+    expect_csr_near(csr_of(*A), factors, scaled_tol<T>(1e-13));
 }
 
 TYPED_TEST(hip_matrix_csr_backend, multi_coloring_of_isolated_nodes)
