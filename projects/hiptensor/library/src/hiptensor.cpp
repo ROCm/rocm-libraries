@@ -47,29 +47,44 @@
 #include "plancache_autotune.hpp"
 #include "util.hpp"
 
-#if HIPTENSOR_CODE_COVERAGE
+#if HIPTENSOR_ENABLE_COVERAGE
 extern "C" {
 uint64_t    __llvm_profile_get_size_for_buffer(void);
 int         __llvm_profile_write_buffer(char* buffer);
 const char* __llvm_profile_get_filename(void);
 void        __llvm_profile_set_dumped(void);
+int         __llvm_profile_register_write_file_atexit(void);
+int         __llvm_profile_is_continuous_mode_enabled(void);
 }
 
 namespace
 {
-    // The profile runtime linked into libhiptensor.so writes the host profile when the library
-    // unloads and then collects device counters by looking up a per-TU device symbol. Some CK
-    // instance TUs get that symbol without its CUID suffix (ROCm 10.1 compiler), so HIP aborts
-    // the lookup and the process crashes at exit. This writes only the host profile, before
-    // the library unloads, and marks it written so the runtime skips its own write. The file is
-    // overwritten rather than merged, so LLVM_PROFILE_FILE should be unique per process (%p).
+    // The profile runtime linked into libhiptensor.so writes the host profile at exit and then
+    // collects device counters by looking up a per-TU device symbol. Some CK instance TUs get
+    // that symbol without its CUID suffix (ROCm 10.1 compiler), so HIP aborts the lookup and
+    // the process crashes at exit. This writes only the host profile, before the runtime does,
+    // and marks it written so the runtime skips its own write.
+    //
+    // The profile is appended to the file. Without %m in LLVM_PROFILE_FILE, the runtime does the
+    // same: it emptied the file when the process started, and an instrumented executable
+    // appends its own profile to it. With %m, the runtime would merge the profile into the one
+    // the file holds; appended, both are kept, and llvm-profdata adds up the profiles of a file.
     void writeHostProfile()
     {
+        // In continuous mode the counters are in the file already: the runtime writes nothing.
+        if(__llvm_profile_is_continuous_mode_enabled())
+        {
+            return;
+        }
+
         std::vector<char> buffer(__llvm_profile_get_size_for_buffer());
         if(__llvm_profile_write_buffer(buffer.data()) == 0)
         {
-            if(FILE* file = std::fopen(__llvm_profile_get_filename(), "wb"))
+            if(FILE* file = std::fopen(__llvm_profile_get_filename(), "ab"))
             {
+                // Unbuffered, the profile is one write: processes that share the file each
+                // append a whole profile.
+                std::setvbuf(file, nullptr, _IONBF, 0);
                 std::fwrite(buffer.data(), 1, buffer.size(), file);
                 std::fclose(file);
             }
@@ -77,10 +92,14 @@ namespace
         __llvm_profile_set_dumped();
     }
 
-    void registerHostProfileWrite()
+    // Runs when the library is loaded, before its static objects are constructed (101 is the
+    // first priority open to user code), so that writeHostProfile runs after their destructors
+    // and the profile includes them. Exit handlers run in reverse order of registration: the
+    // runtime's write is registered first so that writeHostProfile runs before it.
+    __attribute__((constructor(101))) void registerHostProfileWrite()
     {
-        static bool const registered = (std::atexit(writeHostProfile) == 0);
-        (void)registered;
+        __llvm_profile_register_write_file_atexit();
+        std::atexit(writeHostProfile);
     }
 }
 #endif
@@ -252,10 +271,6 @@ hiptensorStatus_t hiptensorCreate(hiptensorHandle_t* handle)
     snprintf(
         msg, sizeof(msg), "handle=0x%0*llX", 2 * (int)sizeof(void*), (unsigned long long)handle);
     logger->logAPITrace("hiptensorCreate", msg);
-
-#if HIPTENSOR_CODE_COVERAGE
-    registerHostProfileWrite();
-#endif
 
     if(handle == nullptr)
     {

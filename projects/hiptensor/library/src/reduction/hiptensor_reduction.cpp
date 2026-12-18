@@ -149,30 +149,6 @@ namespace
 
         return HIPTENSOR_STATUS_SUCCESS;
     }
-
-    // The strides of `desc`, whose modes are `modes`, along the modes `outModes` of an output
-    // with extents `outLengths`. False when `desc` lacks one of the modes or has another extent
-    // along it.
-    bool stridesAlongModes(hiptensorTensorDescriptor const& desc,
-                           int32_t const*                   modes,
-                           std::vector<int32_t> const&      outModes,
-                           std::vector<std::size_t> const&  outLengths,
-                           std::vector<std::size_t>&        strides)
-    {
-        auto const rank = desc.mLengths.size();
-        strides.clear();
-        for(std::size_t i = 0; i < outModes.size(); i++)
-        {
-            auto const pos = static_cast<std::size_t>(
-                std::distance(modes, std::find(modes, modes + rank, outModes[i])));
-            if(pos == rank || i >= outLengths.size() || desc.mLengths[pos] != outLengths[i])
-            {
-                return false;
-            }
-            strides.push_back(desc.mStrides[pos]);
-        }
-        return true;
-    }
 }
 
 // Checks, when a reduction plan is created (or its workspace estimated), that the CK path can run

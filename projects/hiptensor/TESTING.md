@@ -316,20 +316,24 @@ Tiers are applied to the installed tree only (`<prefix>/bin/hiptensor/CTestTestf
 
 ## Coverage
 
-**Tool:** Clang source-based coverage (`-fprofile-instr-generate -fcoverage-mapping`), enabled with `-DHIPTENSOR_CODE_COVERAGE=ON`.
+**Tool:** Clang source-based coverage (`-fprofile-instr-generate -fcoverage-mapping`), enabled with `-DHIPTENSOR_ENABLE_COVERAGE=ON` (the `<PROJECT>_ENABLE_COVERAGE` flag that TheRock passes, see [RFC0014](https://github.com/ROCm/TheRock/blob/main/docs/rfcs/RFC0014-Code-Coverage-Infrastructure.md)). `-DHIPTENSOR_CODE_COVERAGE=ON` is a deprecated alias. Host and device code are both instrumented, so kernels run much slower than in a regular build. Host-only instrumentation (`-Xarch_host`) is not used: with the ROCm 10.1 compiler, every test executable then aborts at exit when its profile runtime looks for device profile data that was never generated.
 
 **How to build and run:**
 ```bash
-CXX=/opt/rocm/llvm/bin/clang++ cmake -B build -DGPU_TARGETS=<gfx> -DHIPTENSOR_CODE_COVERAGE=ON
+CC=/opt/rocm/llvm/bin/clang CXX=/opt/rocm/llvm/bin/clang++ cmake -B build -DGPU_TARGETS=<gfx> -DHIPTENSOR_ENABLE_COVERAGE=ON
 cmake --build build -- -j$(nproc)
 scripts/code_coverage/run_coverage.sh build   # outputs in build/coverage/
 ```
 
 `run_coverage.sh` runs every test of the `codecoverage` set in its own process, merges the profiles, and writes the line-by-line HTML report (`report/html/`), a per-file summary, an lcov export, and a one-page dashboard (`report/dashboard.html`, rendered by `scripts/code_coverage/coverage_dashboard.py`). It lists `libhiptensor.so` and every test executable as `llvm-cov` objects, restricted to `library/` sources, so library header code compiled into the tests is counted. It puts `<build>/lib` first on `LD_LIBRARY_PATH`, because an `LD_LIBRARY_PATH` that contains `/opt/rocm/lib` (common in containers) overrides the binaries' RUNPATH and loads an uninstrumented `libhiptensor.so`.
 
-With `HIPTENSOR_CODE_COVERAGE=ON`, `hiptensorCreate` registers an exit handler that writes libhiptensor's host profile and marks it written, so the profile runtime skips its own write at library unload. That write would also collect device counters through a per-TU device symbol that some CK instance TUs are built without (ROCm 10.1 compiler), and HIP aborts the process at exit. The handler overwrites the profile file instead of merging into it, so keep `%p` in `LLVM_PROFILE_FILE` (the script does).
+The script gives each test the verdict CTest would: `SKIP` when the test exited by itself and its output matches the skip expression CTest has for it (`HIPTENSOR_STATUS_ARCH_MISMATCH` or `unsupported host device`), `FAIL` on any other non-zero exit status, including a timeout or a signal, and `PASS` otherwise. The verdicts are in `results.tsv`; the dashboard counts GoogleTest cases from the logs, takes the verdict of a test without GoogleTest output from `results.tsv`, and lists every failed process. The script exits with 1 when a test failed or a report could not be generated.
+
+With `HIPTENSOR_ENABLE_COVERAGE=ON`, libhiptensor registers an exit handler when it is loaded. The handler writes libhiptensor's host profile and marks it written, so the profile runtime skips its own write. That write would also collect device counters through a per-TU device symbol that some CK instance TUs are built without (ROCm 10.1 compiler), and HIP aborts the process at exit. The handler appends libhiptensor's profile to the file that `LLVM_PROFILE_FILE` names. With `%m`, the runtime would merge the profile into the one already in libhiptensor's file; appended, the file holds one profile per process and `llvm-profdata merge` adds them up, so the counts are the same but the file grows with every process that shares it. Without `%m`, the test executable and libhiptensor write to the same file, and it holds both profiles. The script uses `%p-%m`: one file per process and instrumented binary.
 
 **Coverage test configs:** the `codecoverage` set in `rtest.xml` reads its YAML configs from `<build_dir>/code_coverage_config/`, which the build populates (`copy_code_coverage_config_files` in `cmake/Functions/CopyYamlFolder.cmake`). Contraction and reduction copy from their `configs/code_coverage/` directories; elementwise copies from `configs/emulation/quick/` (permutation, binary_op, trinary_op). `test/02_elementwise/configs/code_coverage/` is not used — edit `emulation/quick` to change elementwise coverage.
+
+The set runs every test and sample executable of the build except three: `plan_cache_test`, which does not finish in 15 minutes in an instrumented build, and the `simple_bilinear_contraction_unary_ops` and `simple_scale_contraction_unary_ops` samples, which end with `HIPTENSOR_STATUS_NOT_SUPPORTED` on their F64-input, F32-compute case (gfx950). Add a new test executable to the set when you add it to the build. `yaml_test` leaves through `std::quick_exit`, which skips the exit handlers, so it writes no profile.
 
 **Coverage targets:**
 

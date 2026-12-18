@@ -7,11 +7,14 @@
 #   --json      output of `llvm-cov export -summary-only ... --sources <hiptensor>/library`
 #   --logs      directory holding one <test>.log per test executable run (optional). gtest
 #               logs are counted per test case; other executables count as one case each.
+#   --results   results.tsv of run_coverage.sh (optional): the verdict and exit code of each
+#               process. It decides the result of an executable that is not a gtest, and a
+#               failed process is listed whatever its log says.
 #
 # Usage:
 #   python3 scripts/code_coverage/coverage_dashboard.py --json summary.json \
-#       --source-root <hiptensor>/library --logs <logs_dir> --build-dir <build_dir> \
-#       --html-report <llvm-cov html dir> --out dashboard.html
+#       --source-root <hiptensor>/library --logs <logs_dir> --results results.tsv \
+#       --build-dir <build_dir> --html-report <llvm-cov html dir> --out dashboard.html
 
 import argparse
 import datetime
@@ -25,13 +28,18 @@ from collections import defaultdict
 GOOD, FAIR, LOW = 80.0, 60.0, 40.0
 COLORS = {"good": "#16a34a", "fair": "#eab308", "low": "#f0883e", "poor": "#dc2626"}
 
-GTEST_RUN = re.compile(r"\[ RUN      \] (\S+)")
-GTEST_DONE = re.compile(r"\[\s+(OK|FAILED|SKIPPED)\s+\] (\S+) \(\d+ ms\)")
+GTEST_RUN = re.compile(r"^\[ RUN      \] (\S+)", re.MULTILINE)
+# A result line names the case, then ", where GetParam() = ..." for a failed parameterized case,
+# then the time. The summary gtest prints at the end repeats the failed and skipped cases.
+GTEST_DONE = re.compile(r"^\[\s+(OK|FAILED|SKIPPED)\s+\] ([^\s,]+)", re.MULTILINE)
+# Without results.tsv, the result of an executable that is not a gtest is read from its log.
 NOT_RUNNABLE = re.compile(r"No such file or directory|command not found")
 UNSUPPORTED = re.compile(r"unsupported host device", re.IGNORECASE)
 ERROR = re.compile(
     r"terminate called|HIP runtime error|hipTensor error|Assertion .* failed|\bFAILED\b"
 )
+GTEST_RESULT = {"OK": "passed", "FAILED": "failed", "SKIPPED": "skipped"}
+PROCESS_RESULT = {"PASS": "passed", "SKIP": "skipped"}
 
 
 def grade(pct):
@@ -48,28 +56,40 @@ def pct(covered, total):
     return 100.0 * covered / total if total else 0.0
 
 
-def count_tests(log_dir):
-    """Returns per-case counts. A gtest case that starts but never reports a result crashed."""
+def read_results(path):
+    """Returns {test: (verdict, exit code)} from the results.tsv of run_coverage.sh."""
+    results = {}
+    if path:
+        with open(path) as f:
+            for line in f:
+                fields = line.rstrip("\n").split("\t")
+                if len(fields) >= 3:
+                    results[fields[0]] = (fields[1], fields[2])
+    return results
+
+
+def count_tests(log_dir, results):
+    """Returns per-case counts and the failed processes, as (test, exit code).
+
+    A gtest case that starts but never reports a result crashed. An executable that ran no
+    gtest case counts as one case, with the verdict of its process.
+    """
     stats = defaultdict(int)
     if not log_dir or not os.path.isdir(log_dir):
-        return None
+        return None, []
     for name in sorted(os.listdir(log_dir)):
         if not name.endswith(".log"):
             continue
         with open(os.path.join(log_dir, name), errors="replace") as f:
             text = f.read()
+        verdict = results.get(name[: -len(".log")], (None, None))[0]
         started = GTEST_RUN.findall(text)
         if started:
-            done = {}
-            for result, case in GTEST_DONE.findall(text):
-                done[case] = result
+            done = {case: result for result, case in GTEST_DONE.findall(text)}
             for case in dict.fromkeys(started):
-                result = done.get(case)
-                stats[
-                    {"OK": "passed", "FAILED": "failed", "SKIPPED": "skipped"}.get(
-                        result, "crashed"
-                    )
-                ] += 1
+                stats[GTEST_RESULT.get(done.get(case), "crashed")] += 1
+        elif verdict:
+            stats[PROCESS_RESULT.get(verdict, "failed")] += 1
         elif NOT_RUNNABLE.search(text):
             stats["failed"] += 1
         elif UNSUPPORTED.search(text):
@@ -79,7 +99,10 @@ def count_tests(log_dir):
         else:
             stats["passed"] += 1
     stats["cases"] = sum(stats[k] for k in ("passed", "failed", "crashed", "skipped"))
-    return stats
+    failed_processes = [
+        (test, code) for test, (verdict, code) in results.items() if verdict == "FAIL"
+    ]
+    return stats, failed_processes
 
 
 def git_info(path):
@@ -175,7 +198,8 @@ def render(args):
     line_pct = pct(line_total["covered"], line_total["count"])
     line_cls = grade(line_pct)
 
-    stats = count_tests(args.logs)
+    results = read_results(args.results)
+    stats, failed_processes = count_tests(args.logs, results)
     chips = ""
     if stats:
         chips = "".join(
@@ -188,6 +212,20 @@ def render(args):
                 ("Skipped", "skipped"),
             )
         )
+    # A process can fail though every case it ran passed, for example when it crashes at exit.
+    failures = ""
+    if results:
+        cls = "chip bad" if failed_processes else "chip"
+        chips += (
+            f'<span class="{cls}">Failed processes <b>{len(failed_processes):,}</b>'
+            f" of {len(results):,}</span>"
+        )
+    if failed_processes:
+        failures = '<div class="failures">Failed processes: ' + ", ".join(
+            f"{html.escape(test)} (exit code {html.escape(code)})"
+            for test, code in failed_processes
+        )
+        failures += "</div>"
 
     legend = "".join(
         f'<span><i style="background:{COLORS[c]}"></i>{t}</span>'
@@ -245,6 +283,8 @@ h1{{font-size:24px;margin:0 0 4px;font-weight:700}}
 .sub{{color:#8b949e;font-size:13px;margin-bottom:12px}}
 .row{{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}}
 .chip{{display:inline-block;border:1px solid #30363d;border-radius:6px;padding:3px 9px;margin-right:6px;font-size:12px;color:#c9d1d9}}
+.chip.bad{{border-color:#dc2626;color:#fca5a5}}
+.failures{{color:#fca5a5;font-size:12px;margin-top:8px}}
 .legend span{{margin-left:14px;font-size:12px;color:#c9d1d9}}
 i{{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px;vertical-align:0}}
 .panel{{background:#11151c;border:1px solid #262c36;border-radius:8px;padding:20px 22px;margin-top:16px}}
@@ -273,6 +313,7 @@ a{{color:#58a6ff}}
 <h1>{html.escape(args.title)}</h1>
 <div class="sub">{html.escape(subtitle)}</div>
 <div class="row"><div>{chips}</div><div class="legend">{legend}</div></div>
+{failures}
 
 <div class="panel row" style="align-items:stretch">
   <div style="flex:1;min-width:420px">
@@ -307,6 +348,7 @@ def main():
     )
     p.add_argument("--out", required=True, help="output HTML file")
     p.add_argument("--logs", help="directory of per-test .log files")
+    p.add_argument("--results", help="results.tsv of run_coverage.sh: process verdicts")
     p.add_argument(
         "--build-dir", help="build tree, used to read GPU_TARGETS from CMakeCache.txt"
     )
@@ -315,7 +357,9 @@ def main():
     )
     p.add_argument("--title", default="hipTensor code coverage")
     p.add_argument("--suite", default="rtest codecoverage set")
-    p.add_argument("--note", default="HIPTENSOR_CODE_COVERAGE=ON, one process per test")
+    p.add_argument(
+        "--note", default="HIPTENSOR_ENABLE_COVERAGE=ON, one process per test"
+    )
     p.add_argument("--date", help="report date (default: today)")
     p.add_argument(
         "--min-lines",

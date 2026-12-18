@@ -24,42 +24,19 @@
  *
  *******************************************************************************/
 
-#include <algorithm>
 #include <cstring>
 #include <vector>
 
 #include <ck/utility/type_convert.hpp>
 
-#include "../elementwise/elementwise_cpu_reference.hpp"
 #include "hiptensor_element_wise_operation.hpp"
 #include "reduction_cpu_reference.hpp"
 #include "reduction_cpu_reference_impl.hpp"
 #include "reduction_cpu_reference_instances.hpp"
+#include "reduction_epilogue.hpp"
 
 namespace
 {
-    // Strides of desc along outModes, or false if desc does not carry one of them.
-    bool stridesAlongModes(hiptensorTensorDescriptor const& desc,
-                           int32_t const*                   modes,
-                           int32_t const*                   outModes,
-                           std::size_t                      outRank,
-                           std::vector<std::size_t>&        strides)
-    {
-        auto const rank = desc.mLengths.size();
-        strides.clear();
-        for(std::size_t i = 0; i < outRank; i++)
-        {
-            auto const pos = static_cast<std::size_t>(
-                std::distance(modes, std::find(modes, modes + rank, outModes[i])));
-            if(pos == rank)
-            {
-                return false;
-            }
-            strides.push_back(desc.mStrides[pos]);
-        }
-        return true;
-    }
-
     // D = alpha * opA(A) + beta * opC(C) at every index of D, as the reduction epilogue kernel
     // computes a reduction that keeps every mode of A. C is not read when beta is 0.
     template <typename T, typename ComputeT>
@@ -117,11 +94,12 @@ namespace
                                             const hiptensorTensorDescriptor_t descD,
                                             const int32_t                     modeD[])
     {
-        auto const               rank = descD->mLengths.size();
-        std::vector<std::size_t> stridesA;
-        std::vector<std::size_t> stridesC;
-        if(!stridesAlongModes(*descA, modeA, modeD, rank, stridesA)
-           || !stridesAlongModes(*descC, modeC, modeD, rank, stridesC))
+        // As hiptensorReduce: A and C must carry every mode of D with D's extents.
+        std::vector<int32_t> const modesD(modeD, modeD + descD->mLengths.size());
+        std::vector<std::size_t>   stridesA;
+        std::vector<std::size_t>   stridesC;
+        if(!hiptensor::stridesAlongModes(*descA, modeA, modesD, descD->mLengths, stridesA)
+           || !hiptensor::stridesAlongModes(*descC, modeC, modesD, descD->mLengths, stridesC))
         {
             return HIPTENSOR_STATUS_INVALID_VALUE;
         }
@@ -190,43 +168,21 @@ hiptensorStatus_t hiptensorReductionReference(const void*                       
 
     if(descA->mLengths.size() == descD->mLengths.size())
     {
-        // Composable Kernels (CK) does not handle reductions where the input and
-        // output tensors maintain the same rank. For those scenarios, employ
-        // elementwise binary operations, whose CPU references exist for ranks 2 to 6.
-        if(rankA < 2 || rankA > 6)
-        {
-            return keepAllModesReference(
-                alpha != nullptr ? hiptensor::readVal<double>(alpha, typeCompute) : 0.0,
-                A,
-                descA,
-                modeA,
-                opA,
-                beta != nullptr ? hiptensor::readVal<double>(beta, typeCompute) : 0.0,
-                C,
-                descC,
-                modeC,
-                opC,
-                D,
-                descD,
-                modeD);
-        }
-        return hiptensorElementwiseBinaryOpReference(
-            alpha,
+        // The output keeps every mode of A: there is nothing to reduce, whatever the rank.
+        return keepAllModesReference(
+            alpha != nullptr ? hiptensor::readVal<double>(alpha, typeCompute) : 0.0,
             A,
             descA,
             modeA,
             opA,
-            beta,
+            beta != nullptr ? hiptensor::readVal<double>(beta, typeCompute) : 0.0,
             C,
             descC,
             modeC,
             opC,
             D,
             descD,
-            modeD,
-            HIPTENSOR_OP_ADD,
-            *hiptensor::convertToHipTensorDataType(typeCompute),
-            stream);
+            modeD);
     }
 
     auto& instances = hiptensor::ReductionCpuReferenceInstances::instance();
