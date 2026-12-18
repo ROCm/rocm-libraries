@@ -274,14 +274,26 @@ def dense_admissible(general: AttnBwdPlan, dense: AttnBwdPlan) -> tuple[str, str
     want, got = _prep_step(general), _prep_step(dense)
     if want is None or got is None:
         return DENSE_PREP, "a plan without a prep launch"
-    if (
-        want.kernel != got.kernel
-        or tuple(want.grid) != tuple(got.grid)
-        or want.block != got.block
-        or dict(want.scalars) != dict(got.scalars)
-        or dict(want.pointers) != dict(got.pointers)
+    for field, pick, cand in (
+        ("kernel", want.kernel, got.kernel),
+        ("grid", tuple(want.grid), tuple(got.grid)),
+        ("block", want.block, got.block),
+        ("scalars", dict(want.scalars), dict(got.scalars)),
+        ("pointers", dict(want.pointers), dict(got.pointers)),
     ):
-        return DENSE_PREP, f"prep {got.kernel} is not the engine's {want.kernel}"
+        if pick == cand:
+            continue
+        if isinstance(pick, dict):
+            # name the entries that differ: the launches agree on the rest, so
+            # "the prep kernel" alone never says what to change in the knobs.
+            why = ", ".join(
+                f"{k} {pick.get(k)!r} != {cand.get(k)!r}"
+                for k in sorted(set(pick) | set(cand))
+                if pick.get(k) != cand.get(k)
+            )
+        else:
+            why = f"{pick!r} != {cand!r}"
+        return DENSE_PREP, f"the dense prep differs from the engine's in {field}: {why}"
     if int(general.workspace_bytes) != int(dense.workspace_bytes) or {
         k: tuple(v) for k, v in general.workspace_layout.items()
     } != {k: tuple(v) for k, v in dense.workspace_layout.items()}:
