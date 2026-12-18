@@ -142,10 +142,10 @@ class _SKWriter:
     def releasePersistentConstSgpr(self, nameOrIdx):
         pass
 
-    def isPersistentConstantsToVgprEnabled(self, kernel):
+    def isPersistentConstantsToVgprEnabled(self, kernel, name=None):
         return False
 
-    def readbackStreamKConst(self, kernel, dst, name):
+    def readbackPersistentConst(self, kernel, dst, name):
         return Module("readback %s" % name)
 
     def cmpNamedArgTypeEq(self, module, value, comment=""):
