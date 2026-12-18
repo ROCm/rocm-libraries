@@ -748,12 +748,13 @@ def a_rotate_reason(state):
         if state.get("DirectToVgprMXSA"):                     return "MX: DirectToVgprMXSA not supported"
         if state.get("MXScaleFormat") != "InMemorySwizzle":   return "MX: needs MXScaleFormat InMemorySwizzle"
         nA = state["MIWaveTile"][0] // state["VectorWidthA"] if state["VectorWidthA"] > 0 else 0
-        if nA % 2 == 0 and state["MatrixInstM"] != state["WavefrontSize"] // 2:
-            return "MX: MXSA rotation needs MatrixInstM == WavefrontSize/2"
-        if nA != 2 and (pt.get("MXBlockFreeA") or 1) > 1:
-            return "MX: 2D MXSA scales need MIWaveTile[0]/VectorWidthA == 2"
-        if nA != 2 and (state.get("LdsPadMXSA") or 0) > 0:
-            return "MX: padded MXSA needs MIWaveTile[0]/VectorWidthA == 2"
+        fullWave = state["MatrixInstM"] == state["WavefrontSize"]
+        if nA % 2 == 0 and not fullWave and state["MatrixInstM"] != state["WavefrontSize"] // 2:
+            return "MX: MXSA rotation needs MatrixInstM == WavefrontSize/2 or WavefrontSize"
+        if (nA != 2 or fullWave) and (pt.get("MXBlockFreeA") or 1) > 1:
+            return "MX: 2D MXSA scales need MIWaveTile[0]/VectorWidthA == 2 with MatrixInstM == WavefrontSize/2"
+        if (nA != 2 or fullWave) and (state.get("LdsPadMXSA") or 0) > 0:
+            return "MX: padded MXSA needs MIWaveTile[0]/VectorWidthA == 2 with MatrixInstM == WavefrontSize/2"
     if pt.get("SwizzleTensorA"):                              return "SwizzleTensorA not supported"
     o = state.get("LDSSegInterleaveOffsets") or {}
     h = a_rotate_mid_group(state)
@@ -844,7 +845,8 @@ def b_rotate_reason(state):
             if wtb // vwb != 2 and (state.get("LdsPadMXSB") or 0) > 0:
                 return "MX: padded MXSB needs MIWaveTile[1]/VectorWidthB == 2"
         elif state["MatrixInstN"] == state["WavefrontSize"]:
-            if list(state["MIWaveGroup"]) != [2, 2]:          return "MX: full-wave MXSB rotation needs MIWaveGroup [2,2]"
+            if list(state["MIWaveGroup"]) != [2, 2] and not is14:
+                return "MX: full-wave MXSB rotation needs MIWaveGroup [2,2], [1,4] or [1,2] with LocalSplitU=2"
             if (pt.get("MXBlockFreeB") or 1) > 1:             return "MX: 2D MXSB scales not supported"
         else:
             return "MX: needs MatrixInstN == WavefrontSize/2 or WavefrontSize"

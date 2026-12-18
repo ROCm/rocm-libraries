@@ -1633,11 +1633,12 @@ def test_brotate_mx_scales_on_41_and_14():
     s = _with_mx(_brot14_state(MIWaveTile=[8, 2], VectorWidthA=2, VectorWidthB=1), MXBlockA=32, MXBlockB=32)
     assert b_rotate_reason(s) is None
 
-def test_brotate_rejects_full_wave_mxsb_outside_2x2():
-    for build in (_brot41_state, _brot14_state):
-        s = _with_mx(build(MatrixInstN=32, DepthU=128), MXBlockB=32)
-        reason = b_rotate_reason(s)
-        assert reason is not None and "full-wave MXSB rotation needs MIWaveGroup [2,2]" in reason, (build.__name__, reason)
+def test_brotate_full_wave_mxsb_on_2x2_and_1xn_only():
+    s = _with_mx(_brot41_state(MatrixInstN=32, DepthU=128), MXBlockB=32)
+    reason = b_rotate_reason(s)
+    assert reason is not None and "full-wave MXSB rotation needs MIWaveGroup [2,2]" in reason, reason
+    s = _with_mx(_brot14_state(MatrixInstN=32, DepthU=128), MXBlockB=32)
+    assert b_rotate_reason(s) is None
 
 
 from tensilelite.SolutionStructs.segment_interleave import a_rotate_reason
@@ -1746,7 +1747,10 @@ def test_abrotate_mx_scales_gate():
     _arot_rejects(_with_mx(_abrot14_state(VectorWidthA=2, LdsPadMXSA=4), MXBlockA=32), "padded MXSA")
     assert a_rotate_reason(_with_mx(_abrot14_state(LdsPadMXSA=4), MXBlockA=32)) is None
     _arot_rejects(_with_mx(_abrot14_state(DirectToVgprMXSA=True), MXBlockA=32), "DirectToVgprMXSA")
-    _arot_rejects(_with_mx(_abrot14_state(MatrixInstM=32), MXBlockA=32), "MatrixInstM")
+    assert a_rotate_reason(_with_mx(_abrot14_state(MatrixInstM=32), MXBlockA=32)) is None
+    _arot_rejects(_with_mx(_abrot14_state(MatrixInstM=32, LdsPadMXSA=4), MXBlockA=32), "padded MXSA")
+    _arot_rejects(_with_mx(_abrot14_state(MatrixInstM=32), MXBlockA=32, MXBlockFreeA=32), "2D MXSA")
+    _arot_rejects(_with_mx(_abrot14_state(MatrixInstM=8), MXBlockA=32), "MatrixInstM")
     s = _with_mx(_abrot14_state(), MXBlockA=32)
     s["MXScaleFormat"] = "Auto"
     _arot_rejects(s, "InMemorySwizzle")
