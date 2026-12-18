@@ -319,11 +319,12 @@ own value.
 | Direction | float | half | bfloat16 |
 |---|---|---|---|
 | forward | `summation_order` 9 | `lambda` 12 | the SDK's (gfx11 `summation_order` 9) |
-| backward data | `lambda` 15 (gfx90a 18) | `lambda` 15 (gfx90a 46) | `lambda` 6 |
+| backward data | `summation_order` 9, `lambda` 15 (gfx90a `lambda` 18) | `lambda` 15 (gfx90a 46) | `lambda` 6 |
 | backward weights | `lambda` 15 | `lambda` 13 + 2.5 `K^(1/4)`, at most 54 (gfx90a 37 + 2 `K^(1/4)`, at most 62) | `lambda` 2 + 2 `K^(1/4)`, at most 24 |
 
-The float tables of backward data and backward weights keep `c` = 4, and the
-forward float table keeps the SDK's `lambda` of 0.
+The backward-weights float table and the gfx90a backward-data float table (which
+replaces the type table whole) keep the SDK's `c` = 4, and the forward float
+table keeps the SDK's `lambda` of 0.
 
 ### What kind of tolerance this is
 
@@ -1193,7 +1194,7 @@ the dynamic tolerance at the SDK's defaults and at MIOpen's allowance):
 
 | Direction | Output | per-op default | worst-case bound | dynamic, SDK defaults | dynamic, MIOpen |
 |---|---|---|---|---|---|
-| backward data | float | 9.25e-6 | 0.344 | 1.65e-5 | 1.82e-5 |
+| backward data | float | 9.25e-6 | 0.344 | 1.65e-5 | 3.84e-5 |
 | backward data | half | 0.022 | 1.6 | 0.0020 | 0.017 |
 | backward data | bfloat16 | 0.022 | 10.1 | 0.016 | 0.063 |
 | backward weights | float | 2.18e-4 | 0.344 | 1.64e-5 | 1.82e-5 |
@@ -1539,23 +1540,34 @@ and against the float64 result:
 (One seed, every element; the reference itself needs up to 1.90 against
 float64.) As for forward, the exact oracle lowers the need by at most about
 0.4 for the non-Winograd families and by 0.68 for backward-data Winograd
-(4.59 to 3.91; backward-weights Winograd stays at 10.1): `c` stays 4. These
+(4.59 to 3.91; backward-weights Winograd stays at 10.1): the SDK's `c` stays 4. These
 are the data of the earlier calibration, one seed and the solver families of a
 find run; on the same-run data of "Calibration:
 backward data and backward weights" (every seed, K above 64) the largest `c`
 needed against the reference is 2.69 for backward data (rocBLAS GEMM; Winograd
 3.79) and 2.16 for backward weights (assembly implicit GEMM; Winograd 1.84),
 and the reading is the same.
+MIOpen's `[conv_dgrad_tolerance.float]` sets `summation_order = 9.0` (matching
+`[conv_fwd_tolerance.float]` for Winograd under `ALMIOPEN-3243`, e.g., when
+MIOpen selects `ConvBinWinogradRxSf3x2` on `gfx1151`
+`r072_2d_i80x80_n2c512k128_f1x1_fp32_cf`), while
+`[conv_dgrad_tolerance.float.gfx90a]` keeps the SDK default `c = 4`.
 
 Two operands with a nonzero mean (uniform on `[0, a]`: the class `F21large`,
 the only such class in the data of the earlier gfx942 fit, now excluded) are
 not modeled by an engine's `lambda`, which is priced on `sigma` like the SDK's.
-Float and backward data do not need it: the `|ref|` term of the band carries
-the mean, as the derivation says (`c` needed 0.75 to 1.0). The split-K error
-of backward-weights half and bfloat16 may grow with the partial sums, which
-with a nonzero mean on both operands grow with `|ref|`; no calibration output
-has such inputs, so the tolerance does not model it. A calibration with them
-would show whether an engine needs more.
+Float and non-gfx90a backward data do not need extra `lambda`: the `|ref|` term
+of the band carries the mean, as the derivation says (`c` needed 0.75 to 1.0).
+On gfx90a, however, `MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL` truncates fp16
+operands to bfloat16 and introduces a coherent ~0.56-0.67% downward bias on
+`F21large` positive inputs (`13` fp16 dgrad probe cases, `K <= 864`, 6 of which
+exceed flat `lambda = 46`), which a narrow `[[tolerance_overrides]]` entry in
+`MIOPEN_ENGINE.toml` (`*_ConvolutionBwd_Default.*_f21large_*_fp16_*`) covers
+rather than widening `[conv_dgrad_tolerance.half.gfx90a]` for all zero-mean
+fp16 dgrad cases. The split-K error of backward-weights half and bfloat16 may grow
+with the partial sums, which with a nonzero mean on both operands grow with
+`|ref|`; no calibration output has such inputs, so the tolerance does not model
+it. A calibration with them would show whether an engine needs more.
 
 ### The cases the SDK bound failed, backward
 

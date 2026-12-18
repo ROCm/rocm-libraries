@@ -503,3 +503,46 @@ python dnn-providers/integration-tests/reference-data-scripts/generate_conv_fwd_
   the distinct geometries, the largest case of each level, and the cases the
   generator dropped or trimmed.
 - `--dry-run` writes nothing and prints the same report.
+
+## `generate_conv_bwd_bundles.py`
+
+Writes the convolution backward-data (dgrad) sweeps from the convolution
+backward-data test plan (`docs/test-plans/convolution-bwd.md`). Nobody edits
+those bundles by hand.
+
+| File | Holds |
+|---|---|
+| `conv_bwd_plan.py` | axes, legality, shape catalog (S, L, M, H, A, X), level ceilings, backward activations, value domains, purpose rule, trimmed products (`TRIMS`) |
+| `generate_conv_bwd_bundles.py` | level rules, graph templates, sweep writer, duplicate plan-item merging, report |
+| `conv_bwd_corpus.json` | the R set: the corpus pick, its selection rule and its provenance |
+
+From the `rocm-libraries/` repo root:
+
+```bash
+python dnn-providers/integration-tests/reference-data-scripts/generate_conv_bwd_bundles.py \
+  --bundle-dir dnn-providers/integration-tests/integration-test-bundles \
+  --report
+```
+
+- It writes `{quick,standard,comprehensive,full}/ConvolutionBwd/Default` and
+  `{standard,comprehensive,full}/ConvolutionBwdPointwise/{Default,Variant2..Variant4}`,
+  each with `graph.template.json`, `sweep.json` and `support.json`. A topology
+  that has no case at a level gets no directory there (`quick` holds only plain
+  `ConvolutionBwd/Default`).
+- Before it writes, it removes the `ConvolutionBwd` and `ConvolutionBwdPointwise`
+  directories of all four levels and writes them again. Nothing else under the
+  bundle directory changes.
+- It never creates a claim. A `support.json` keeps the claims of the case ids the
+  generator writes (across every level, so moving a case preserves its harvest)
+  and drops every other claim; a sweep with no claims gets an empty sidecar.
+- `--report` prints the counts by level and topology, by purpose and size class,
+  the distinct geometries, the largest case of each level, and the cases the
+  generator dropped, merged or trimmed.
+- `--dry-run` writes nothing and prints the same report.
+
+`tests/test_generate_conv_bwd_bundles.py` (CTest
+`hipdnn_conv_bwd_bundle_generator_python_tests`, pytest) fails when the
+checked-in sweeps drift from the generator output. It also checks determinism,
+legality, ceilings, signatures, `accum_len`, `S22`/`L22` resolution, duplicate
+plan-item merging, cross-level `support.json` claim preservation, the `quick`
+tier invariants, and the §5 golden case table.

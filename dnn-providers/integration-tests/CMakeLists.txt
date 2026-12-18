@@ -284,6 +284,18 @@ if(Python3_FOUND)
     )
     set(HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST
         hipdnn_batchnorm_inference_bundle_generator_python_tests)
+    # The ConvolutionBwd* bundles are generated from the test plan; this pytest
+    # suite fails when they drift from the generator.
+    add_test(
+        NAME hipdnn_conv_bwd_bundle_generator_python_tests
+        COMMAND ${Python3_EXECUTABLE} -m pytest -q -p no:cacheprovider
+                ${CMAKE_CURRENT_SOURCE_DIR}/reference-data-scripts/tests/test_generate_conv_bwd_bundles.py
+    )
+    set_tests_properties(
+        hipdnn_conv_bwd_bundle_generator_python_tests
+        PROPERTIES ENVIRONMENT "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1"
+    )
+    set(HIPDNN_IT_CONV_BWD_GENERATOR_TEST hipdnn_conv_bwd_bundle_generator_python_tests)
 endif()
 
 # Install integration test bundles so installed tests can find them at
@@ -506,6 +518,9 @@ if(EXISTS "${HIPDNN_IT_GTEST_CATEGORIES_YAML}"
     endif()
     if(HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST)
         _apply_provider_ctest_category_labels(${HIPDNN_IT_BN_INFERENCE_GENERATOR_TEST})
+    endif()
+    if(HIPDNN_IT_CONV_BWD_GENERATOR_TEST)
+        _apply_provider_ctest_category_labels(${HIPDNN_IT_CONV_BWD_GENERATOR_TEST})
     endif()
     foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
         _apply_provider_ctest_category_labels(${_refusal_test})

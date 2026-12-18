@@ -41,8 +41,12 @@ lambda = 12.0
 [conv_fwd_tolerance.bfloat16.gfx11]
 summation_order = 9.0
 
-# Backward data, float: Winograd at short reductions (ALMIOPEN-3243).
+# Backward data, float: Winograd at short reductions (lambda = 15.0) and Winograd summation order
+# on longer reductions (summation_order = 9.0, matching [conv_fwd_tolerance.float], e.g.
+# ConvBinWinogradRxSf3x2 on gfx1151 r072, where c needed reaches ~4.59 in tolerances.md;
+# ALMIOPEN-3243).
 [conv_dgrad_tolerance.float]
+summation_order = 9.0
 lambda = 15.0
 
 # Backward data, float, on gfx90a: Winograd as above (ALMIOPEN-3243).
@@ -137,6 +141,17 @@ rtol = 1e-3
 [[tolerance_overrides]]
 filters = ["*_MatmulPointwise_Variant3.*bfp16*swish*"]
 atol = 0.035
+rtol = 0.01
+
+# ConvolutionBwd F21large fp16 probes (13 cases, K <= 864): strictly positive uniform [0, a]
+# inputs. On gfx90a, MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL truncates fp16 operands to bf16
+# before MFMA, producing a coherent ~0.56-0.67% downward bias proportional to |ref| (6 of 13
+# cases fail at flat lambda = 46.0). A scoped override on *_f21large_*_fp16_* with rtol = 0.01
+# (~1.5x headroom) and atol = 36.0 covers all 13 F21large fp16 probes while keeping calibrated
+# lambda = 46.0 on all zero-mean gfx90a fp16 claim cases.
+[[tolerance_overrides]]
+filters = ["*_ConvolutionBwd_Default.*_f21large_*_fp16_*"]
+atol = 36.0
 rtol = 0.01
 
 # -- Test Skips --
