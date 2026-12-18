@@ -1,0 +1,422 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""The conv coverage map: its ratchet over the committed declarations, and
+unit tests of the tool (``tests/conv_coverage.py``) and of the kernel recorder
+(``tests/_conv_kernel_records.py``) on synthetic data. Host only."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests import conv_coverage as cov
+from tests._conv_kernel_records import KERNEL_RECORDS_SUBDIR, describe_build
+from tests.conv_coverage_declarations import (
+    DECLARATIONS,
+    HOLE_FLOOR,
+    HOLES,
+    Covers,
+    Hole,
+)
+
+# ---------------------------------------------------------------------------
+# The ratchet
+# ---------------------------------------------------------------------------
+
+
+def test_the_committed_map_holds():
+    """Every conv test file is declared, every catalog family has numeric
+    evidence declared on its arch or a hole, and the holes number exactly
+    HOLE_FLOOR. ``python tests/conv_coverage.py check`` prints the same."""
+    problems = cov.ratchet_problems(
+        cov.all_rows(), cov.conv_test_files(), DECLARATIONS, HOLES, HOLE_FLOOR
+    )
+    assert not problems, "\n".join(problems)
+
+
+# ---------------------------------------------------------------------------
+# The ratchet's rules, on synthetic rows and files
+# ---------------------------------------------------------------------------
+
+_ROWS = [
+    cov.Row("gfx950", "fwd", "implicit_gemm", "fp16", 3, "gfx950_fwd"),
+    cov.Row("gfx950", "fwd", "direct_nongrouped", "fp16", 2, "gfx950_fwd"),
+    cov.Row("", "fwd", "direct_fwd_pp_mfma", ""),
+]
+_FILES = ["test_a.py", "test_b.py"]
+_DECLARED = (
+    Covers("test_a.py", 2, "fwd", "implicit_gemm", "gfx950", "numpy"),
+    Covers("test_b.py", 0, "*", "direct_*", "*", "refusal"),
+)
+_HOLE = Hole("gfx950", "fwd", "direct_nongrouped", "no test launches it")
+
+
+def _problems(rows=_ROWS, files=_FILES, declared=_DECLARED, holes=(_HOLE,), floor=1):
+    return cov.ratchet_problems(rows, files, declared, holes, floor)
+
+
+def test_a_consistent_synthetic_map_holds():
+    assert _problems() == []
+
+
+def test_a_new_instance_of_a_declared_family_needs_no_edit():
+    more = [*_ROWS, cov.Row("gfx950", "fwd", "implicit_gemm", "bf16", 7, "gfx950_fwd")]
+    assert _problems(rows=more) == []
+
+
+def test_an_undeclared_test_file_fails():
+    [problem] = _problems(files=[*_FILES, "test_new.py"])
+    assert "test_new.py is a conv test file with no declaration" in problem
+
+
+def test_a_new_catalog_family_without_declaration_fails():
+    new = cov.Row("gfx950", "fwd", "direct_grouped_halo", "fp16", 1, "gfx950_fwd")
+    [problem] = _problems(rows=[*_ROWS, new])
+    assert problem.startswith("gfx950/fwd/direct_grouped_halo ships in a catalog")
+
+
+def test_a_closed_hole_must_go_and_lower_the_floor():
+    closing = (
+        *_DECLARED,
+        Covers("test_b.py", 2, "fwd", "direct_nongrouped", "gfx950", "numpy"),
+    )
+    problems = _problems(declared=closing)
+    assert any("hole gfx950/fwd/direct_nongrouped is closed" in p for p in problems)
+    assert _problems(declared=closing, holes=(), floor=0) == []
+
+
+def test_the_floor_matches_the_holes_exactly():
+    assert any("lower HOLE_FLOOR to 1" in p for p in _problems(floor=2))
+    assert any("raise HOLE_FLOOR to 1" in p for p in _problems(floor=0))
+
+
+def test_evidence_on_another_arch_or_dtype_does_not_cover_a_row():
+    elsewhere = (
+        Covers("test_a.py", 2, "fwd", "implicit_gemm", "gfx942", "numpy"),
+        _DECLARED[1],
+    )
+    assert any(
+        "gfx950/fwd/implicit_gemm ships" in p for p in _problems(declared=elsewhere)
+    )
+    tf32_only = (
+        Covers("test_a.py", 2, "fwd", "implicit_gemm", "gfx950", "numpy", "tf32"),
+        _DECLARED[1],
+    )
+    assert any(
+        "gfx950/fwd/implicit_gemm ships" in p for p in _problems(declared=tf32_only)
+    )
+
+
+def test_unknown_families_levels_and_oracles_fail():
+    bad = (
+        *_DECLARED,
+        Covers("test_b.py", 5, "sideways", "no_such_family", "*", "magic"),
+    )
+    text = "\n".join(_problems(declared=bad))
+    for expected in (
+        "level 5",
+        "oracle 'magic'",
+        "directions 'sideways'",
+        "'no_such_family'",
+    ):
+        assert expected in text
+
+
+def test_a_declaration_matching_no_file_fails():
+    stale = (*_DECLARED, Covers("test_gone.py", 0, "*", "*", "*", "host-contract"))
+    assert any(
+        "'test_gone.py' matches no conv test file" in p
+        for p in _problems(declared=stale)
+    )
+
+
+def test_the_catalog_keyword_covers_shipped_families_only():
+    [claim] = cov.resolve_claims(
+        [Covers("test_a.py", 1, "fwd", "catalog", "gfx950", "compile")], _FILES
+    )
+    assert claim.covers_row(_ROWS[0])
+    assert not claim.covers_row(_ROWS[2])
+
+
+# ---------------------------------------------------------------------------
+# What exists
+# ---------------------------------------------------------------------------
+
+
+def test_catalog_rows_count_instances_per_family_and_dtype(tmp_path):
+    catalog = {
+        "arch": "gfx950",
+        "direction": "fwd",
+        "instances": [
+            {"algorithm": "implicit_gemm", "dtype": "fp16"},
+            {"algorithm": "implicit_gemm", "dtype": "fp16"},
+            {"algorithm": "implicit_gemm", "dtype": ["bf16", "bf16", "bf16"]},
+        ],
+    }
+    (tmp_path / "gfx950_fwd.json").write_text(json.dumps(catalog))
+    assert cov.catalog_rows(tmp_path) == [
+        cov.Row("gfx950", "fwd", "implicit_gemm", "bf16", 1, "gfx950_fwd"),
+        cov.Row("gfx950", "fwd", "implicit_gemm", "fp16", 2, "gfx950_fwd"),
+    ]
+
+
+def test_direct_vocabulary_reads_the_builder_table(tmp_path):
+    source = tmp_path / "direct_variants.py"
+    source.write_text(
+        'DIRECT_X = "direct_x"\n'
+        "def select_direct_kernel_builder(variant, spec, arch):\n"
+        "    from kernels.common import conv_a as a\n"
+        "    from kernels.common.conv_b import build_b\n"
+        '    builders = {DIRECT_X: a.build_x, "direct_y": a.build_x, "direct_z": build_b}\n'
+        "    return builders[variant](spec, arch=arch)\n"
+    )
+    variants, builders = cov.direct_vocabulary(source)
+    assert variants == {"direct_x", "direct_y", "direct_z"}
+    assert builders == {
+        "conv_a:build_x": ("direct_x", "direct_y"),
+        "conv_b:build_b": ("direct_z",),
+    }
+
+
+def test_conv_test_files_are_found_by_name_or_by_import(tmp_path):
+    sources = {
+        "test_conv_x.py": "",
+        "test_attention_bias_convert.py": "",
+        "test_uses.py": "    from kernels.common import conv_abi\n",
+        "test_bench.py": "from benchmarks.common import benchmark_implicit_gemm_conv as B\n",
+        "test_gdn.py": "from kernels.common.gdn_short_conv import build\n",
+    }
+    for name, text in sources.items():
+        (tmp_path / name).write_text(text)
+    assert cov.conv_test_files(tmp_path) == [
+        "test_bench.py",
+        "test_conv_x.py",
+        "test_uses.py",
+    ]
+
+
+def test_family_directions_come_from_their_names():
+    assert cov.algorithm_direction("direct_depthwise_dgrad_win") == "dgrad"
+    assert cov.algorithm_direction("direct_nchw_dw_wgrad") == "wgrad"
+    assert cov.algorithm_direction("direct_depthwise_win") == "fwd"
+
+
+# ---------------------------------------------------------------------------
+# Registration: which entries run a claim, and whether CI does
+# ---------------------------------------------------------------------------
+
+
+def _ref(name, os_name="linux", tier="standard", gpu=True, markers="not exhaustive"):
+    ci = tier in ("quick", "standard")
+    return cov.EntryRef(name, os_name, "installed", tier, ci, gpu, markers)
+
+
+def _state(level, arches, row, refs):
+    [claim] = cov.resolve_claims(
+        [Covers("test_a.py", level, "fwd", "implicit_gemm", arches, "numpy")], _FILES
+    )
+    return cov._cell_state(claim, row, {"library/tests/test_a.py": refs})[0]
+
+
+def test_numeric_evidence_runs_in_ci_only_on_a_runner_arch():
+    gfx942 = cov.Row("gfx942", "fwd", "implicit_gemm", "fp16", 1, "gfx942_fwd")
+    gfx950 = _ROWS[0]
+    refs = [_ref("gpu"), _ref("gpu", "windows")]
+    assert _state(2, "gfx942 gfx950", gfx942, refs) == "C"
+    assert _state(2, "gfx942 gfx950", gfx950, refs) == "S"
+    assert _state(2, "gfx950", gfx950, [_ref("wip", tier="comprehensive")]) == "X"
+    assert _state(2, "gfx950", gfx950, []) == "U"
+    assert _state(0, "*", gfx950, [_ref("host", gpu=False)]) == "C"
+
+
+def test_only_an_exhaustive_entry_gives_l4():
+    row = cov.Row("gfx942", "fwd", "implicit_gemm", "fp16", 1, "gfx942_fwd")
+    assert _state(4, "gfx942", row, [_ref("gpu")]) == "U"
+    sweep = _ref("sweep", tier="comprehensive", markers="exhaustive")
+    assert _state(4, "gfx942", row, [sweep]) == "X"
+    assert _state(2, "gfx942", row, [sweep]) == "U"
+
+
+# ---------------------------------------------------------------------------
+# Observed: records, placement, folding, disagreements
+# ---------------------------------------------------------------------------
+
+_BUILDERS = {
+    "conv_direct_grouped:build_direct_conv": (
+        "direct_grouped",
+        "direct_grouped_dgrad_mfma",
+    )
+}
+_FAMILIES = frozenset({"implicit_gemm", "direct_grouped", "direct_grouped_dgrad_mfma"})
+
+
+def test_a_kernel_is_placed_by_identity_variant_or_builder():
+    place = lambda info: cov.classify_kernel(info, _BUILDERS, _FAMILIES)
+    by_identity = {"algorithm": "direct_grouped", "direction": "direct_fwd"}
+    assert place(by_identity) == (("fwd", "direct_grouped"),)
+    assert place({"variant": "direct_grouped_dgrad_mfma"}) == (
+        ("dgrad", "direct_grouped_dgrad_mfma"),
+    )
+    assert place({"variant": "fp16", "builder": "conv_implicit_gemm_wgrad:build"}) == (
+        ("wgrad", "implicit_gemm"),
+    )
+    assert len(place({"builder": "conv_direct_grouped:build_direct_conv"})) == 2
+    assert place({"builder": "attention:build_attention"}) == ()
+
+
+def _write_records(directory: Path, lines: list[dict]) -> Path:
+    kernels = directory / KERNEL_RECORDS_SUBDIR
+    kernels.mkdir(parents=True)
+    head = {"e": "process", "pid": 1, "os": "linux", "host": "h", "commit": "c"}
+    text = "".join(json.dumps(line) + "\n" for line in [head, *lines])
+    (kernels / "1-a.jsonl").write_text(text)
+    return directory
+
+
+def _test_id(name: str) -> str:
+    return f"/tree/rocke/library/tests/{name}::test_x"
+
+
+def test_records_fold_into_launches_and_disagreements(tmp_path):
+    a, b = _test_id("test_a.py"), _test_id("test_b.py")
+    built = {"e": "built", "t": a, "k": "k1", "algorithm": "implicit_gemm"}
+    lines = [
+        {
+            **built,
+            "direction": "fwd",
+            "dtype": "fp16",
+            "arch": "gfx950",
+            "identity": "fwd-x-llvm22",
+        },
+        {"e": "launched", "t": a, "k": "k1", "arch": "gfx950"},
+        {"e": "outcome", "t": a, "r": "passed"},
+        {
+            "e": "built",
+            "t": b,
+            "k": "k2",
+            "algorithm": "direct_grouped",
+            "direction": "direct_fwd",
+        },
+        {"e": "launched", "t": b, "k": "k2", "arch": "gfx950"},
+        {"e": "outcome", "t": b, "r": "passed"},
+    ]
+    [seen] = cov.read_records([_write_records(tmp_path, lines)], _BUILDERS, _FAMILIES)
+    assert seen.arch == "gfx950"
+    assert seen.launched["library/tests/test_a.py"] == {
+        ("fwd", "implicit_gemm", "fp16", "gfx950")
+    }
+    assert set(seen.instances) == {"fwd-x"}
+    declared = (
+        Covers("test_a.py", 2, "fwd", "implicit_gemm", "gfx950", "numpy"),
+        Covers("test_b.py", 2, "fwd", "direct_nongrouped", "gfx950", "numpy"),
+    )
+    found = cov.contradictions(seen, cov.resolve_claims(declared, _FILES))
+    assert len(found) == 2
+    assert "test_b.py: declares L2 direct_nongrouped on gfx950" in found[0]
+    assert "test_b.py: launched fwd/direct_grouped on gfx950" in found[1]
+    table = cov.matrix(_ROWS[:2], cov.resolve_claims(declared, _FILES), None, [seen])
+    assert table[_ROWS[0]][2].text() == "?1+"
+    assert table[_ROWS[1]][2].text() == "?1!"
+
+
+def test_a_failing_test_proves_nothing(tmp_path):
+    a = _test_id("test_a.py")
+    lines = [
+        {
+            "e": "built",
+            "t": a,
+            "k": "k1",
+            "algorithm": "implicit_gemm",
+            "direction": "fwd",
+        },
+        {"e": "launched", "t": a, "k": "k1", "arch": "gfx950"},
+        {"e": "outcome", "t": a, "r": "failed"},
+    ]
+    [seen] = cov.read_records([_write_records(tmp_path, lines)], _BUILDERS, _FAMILIES)
+    assert not seen.launched
+
+
+# ---------------------------------------------------------------------------
+# The recorder
+# ---------------------------------------------------------------------------
+
+
+def build_probe(spec, arch):
+    """Stands in for a library builder: the frame describe_build reads."""
+    from kernels.conv.kernel_identity import KernelIdentity
+
+    identity = KernelIdentity.from_label(
+        "fwd-implicit_gemm-fp16-2d-t64x64x16-w1x1-a32x32x16-v1x1x1-mem-default"
+        "-wave64-gfx950-llvm22"
+    )
+    assert identity
+    import sys
+
+    return describe_build(sys._getframe())
+
+
+def test_describe_build_reads_an_identity_from_the_frames():
+    described = build_probe(spec=None, arch="gfx950")
+    assert described["algorithm"] == "implicit_gemm"
+    assert described["direction"] == "fwd"
+    assert described["identity"].endswith("-gfx950-llvm22")
+
+
+def test_the_recorder_restores_what_it_patches_and_keeps_the_ir(tmp_path):
+    from rocke.core import ir
+    from rocke.core.ir_print import print_ir
+    from rocke.runtime import hip_module
+
+    from tests._conv_kernel_records import KernelRecorder
+
+    def kernel_text() -> str:
+        return print_ir(ir.IRBuilder("coverage_probe").kernel)
+
+    before = (ir.IRBuilder.__init__, hip_module.Module.get_function)
+    plain = kernel_text()
+    recorder = KernelRecorder(tmp_path)
+    try:
+        recorded = kernel_text()
+    finally:
+        recorder.close()
+    assert recorded == plain
+    assert (ir.IRBuilder.__init__, hip_module.Module.get_function) == before
+    [records] = tmp_path.glob("*.jsonl")
+    events = [json.loads(line)["e"] for line in records.read_text().splitlines()]
+    assert events == ["process", "built"]
+
+
+def test_the_recorder_is_off_without_the_variable(monkeypatch):
+    from tests._conv_kernel_records import register
+
+    class _Plugins:
+        def __init__(self):
+            self.registered = []
+
+        def has_plugin(self, name):
+            return False
+
+        def register(self, plugin, name):
+            self.registered.append(name)
+
+    class _Config:
+        pluginmanager = _Plugins()
+
+    config = _Config()
+    monkeypatch.delenv("ROCKE_RUN_RECORDS_DIR", raising=False)
+    register(config)
+    assert config.pluginmanager.registered == []
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("fwd-a-b-wave64-gfx950-llvm22", "fwd-a-b-wave64-gfx950"),
+        ("fwd-a-gfx950", "fwd-a-gfx950"),
+    ],
+)
+def test_instance_labels_compare_without_their_llvm_flavor(label, expected):
+    assert cov.normalized_label(label) == expected
