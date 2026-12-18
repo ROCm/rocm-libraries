@@ -18,6 +18,8 @@
 #include <hipdnn_test_sdk/utilities/pointwise/PointwiseErrorClassification.hpp>
 #include <hipdnn_test_sdk/utilities/pointwise/ReferencePointwiseBase.hpp>
 
+#include <type_traits>
+
 namespace gpu_pointwise_ref_test
 {
 
@@ -46,6 +48,25 @@ double getDynamicTolerance(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode o
             effectiveScale, errorClass));
 }
 
+// Fills `tensor` with random values in [minVal, maxVal], or {false, true} when DataType is bool
+// (since static_cast<bool>(-fillRange) evaluates to true).
+template <typename DataType>
+void fillPointwiseRandomValues(hipdnn_data_sdk::utilities::TensorBase<DataType>& tensor,
+                               [[maybe_unused]] float minVal,
+                               [[maybe_unused]] float maxVal,
+                               unsigned int seed)
+{
+    if constexpr(std::is_same_v<DataType, bool>)
+    {
+        fillWithRandomValues(tensor, false, true, seed);
+    }
+    else
+    {
+        fillWithRandomValues(
+            tensor, static_cast<DataType>(minVal), static_cast<DataType>(maxVal), seed);
+    }
+}
+
 // ComputeType defaults to float, the compute type the unary cases and the FP32 and mixed-precision
 // binary cases run in
 template <typename DataType, typename ComputeType = float>
@@ -66,21 +87,31 @@ void runGpuVsCpuPointwiseUnary(hipdnn_flatbuffers_sdk::data_objects::PointwiseMo
           || operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RSQRT
           || operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RECIPROCAL;
     const float fillMin = positiveDomain ? 0.25f * fillRange : -fillRange;
-    fillWithRandomValues(
-        inputTensor, static_cast<DataType>(fillMin), static_cast<DataType>(fillRange), seed);
+    fillPointwiseRandomValues(inputTensor, fillMin, fillRange, seed);
 
     // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
     inputTensor.memory().hostData();
 
-    CpuReferencePointwiseImpl<DataType, ComputeType, DataType>::pointwiseCompute(
+    // CpuReferencePointwiseImpl instantiates float math functors for every mode; logical modes
+    // never use ComputeType.
+    using CpuComputeType
+        = std::conditional_t<std::is_same_v<ComputeType, bool>, float, ComputeType>;
+    CpuReferencePointwiseImpl<DataType, CpuComputeType, DataType>::pointwiseCompute(
         operation, outputCpu, inputTensor);
 
     GpuReferencePointwise::pointwiseCompute<DataType, DataType, ComputeType>(
         operation, outputGpu, inputTensor);
 
-    assertAllClose(outputCpu,
-                   outputGpu,
-                   getDynamicTolerance<DataType, DataType, ComputeType>(operation, fillRange));
+    if constexpr(std::is_same_v<DataType, bool>)
+    {
+        assertAllEqual(outputCpu, outputGpu);
+    }
+    else
+    {
+        assertAllClose(outputCpu,
+                       outputGpu,
+                       getDynamicTolerance<DataType, DataType, ComputeType>(operation, fillRange));
+    }
 }
 
 template <typename DataType, typename ComputeType = float>
@@ -97,35 +128,37 @@ void runGpuVsCpuPointwiseBinary(hipdnn_flatbuffers_sdk::data_objects::PointwiseM
 
     // A different seed per operand, so that an operation that returns the wrong operand (MAX vs.
     // MIN, or one of the inputs) can be told apart from the right one.
-    fillWithRandomValues(
-        input0Tensor, static_cast<DataType>(-fillRange), static_cast<DataType>(fillRange), seed);
+    fillPointwiseRandomValues(input0Tensor, -fillRange, fillRange, seed);
     // Integer division cannot cleanly handle division by zero, so the tested divisors will be strictly non-zero positive values
     if(operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::DIV
        && std::is_same_v<DataType, int>)
     {
-        fillWithRandomValues(
-            input1Tensor, static_cast<DataType>(1), static_cast<DataType>(fillRange), seed + 1);
+        fillPointwiseRandomValues(input1Tensor, 1.0f, fillRange, seed + 1);
     }
     else
     {
-        fillWithRandomValues(input1Tensor,
-                             static_cast<DataType>(-fillRange),
-                             static_cast<DataType>(fillRange),
-                             seed + 1);
+        fillPointwiseRandomValues(input1Tensor, -fillRange, fillRange, seed + 1);
     }
 
     // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
     input0Tensor.memory().hostData();
     input1Tensor.memory().hostData();
 
-    CpuReferencePointwiseImpl<DataType, ComputeType, DataType, DataType>::pointwiseCompute(
+    // CpuReferencePointwiseImpl instantiates float math functors for every mode; logical modes
+    // never use ComputeType.
+    using CpuComputeType
+        = std::conditional_t<std::is_same_v<ComputeType, bool>, float, ComputeType>;
+    CpuReferencePointwiseImpl<DataType, CpuComputeType, DataType, DataType>::pointwiseCompute(
         operation, outputCpu, input0Tensor, input1Tensor);
 
     GpuReferencePointwise::pointwiseCompute<DataType, DataType, DataType, ComputeType>(
         operation, outputGpu, input0Tensor, input1Tensor);
 
-    // Division can yield infinities through division by zero
-    if(operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::DIV)
+    if constexpr(std::is_same_v<DataType, bool>)
+    {
+        assertAllEqual(outputCpu, outputGpu);
+    }
+    else if(operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::DIV)
     {
         assertAllCloseWithSpecialValues(
             outputCpu,
@@ -153,12 +186,8 @@ void runGpuVsCpuPointwiseCompare(hipdnn_flatbuffers_sdk::data_objects::Pointwise
     auto outputCpu = Tensor<bool>(ioDims);
     auto outputGpu = Tensor<bool>(ioDims);
 
-    fillWithRandomValues(
-        input0Tensor, static_cast<DataType>(-fillRange), static_cast<DataType>(fillRange), seed);
-    fillWithRandomValues(input1Tensor,
-                         static_cast<DataType>(-fillRange),
-                         static_cast<DataType>(fillRange),
-                         seed + 1);
+    fillPointwiseRandomValues(input0Tensor, -fillRange, fillRange, seed);
+    fillPointwiseRandomValues(input1Tensor, -fillRange, fillRange, seed + 1);
 
     // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
     input0Tensor.memory().hostData();
@@ -197,12 +226,8 @@ void runGpuVsCpuPointwiseTernary(hipdnn_flatbuffers_sdk::data_objects::Pointwise
     auto outputCpu = Tensor<DataType>(ioDims);
     auto outputGpu = Tensor<DataType>(ioDims);
 
-    fillWithRandomValues(
-        input0Tensor, static_cast<DataType>(-fillRange), static_cast<DataType>(fillRange), seed);
-    fillWithRandomValues(input1Tensor,
-                         static_cast<DataType>(-fillRange),
-                         static_cast<DataType>(fillRange),
-                         seed + 1);
+    fillPointwiseRandomValues(input0Tensor, -fillRange, fillRange, seed);
+    fillPointwiseRandomValues(input1Tensor, -fillRange, fillRange, seed + 1);
     fillMaskWithAlternatingValues(maskTensor);
 
     // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
