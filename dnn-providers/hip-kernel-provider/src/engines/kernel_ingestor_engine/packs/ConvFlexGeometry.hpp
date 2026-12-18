@@ -91,6 +91,9 @@ struct Instance
     /// rb: the emitter's register-budget mode (scheduler / lane-base forming); no effect on
     /// the launch geometry.
     int64_t rb = 0;
+    /// cold_pf: the emitter's cold-robust load schedule (a third LDS stage, two steps of DMA
+    /// look-ahead); no effect on the geometry, the grid or the workspace.
+    int64_t coldPf = 0;
 };
 
 /// @p text as a flex instance of the gfx950 engines, or nullopt: a fp16 / bf16 wave64
@@ -136,6 +139,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.flag("sw", instance.sw);
     read.flag("onchw", instance.onchw);
     read.integer("rb", instance.rb);
+    read.integer("cold_pf", instance.coldPf);
     if(!read.complete())
     {
         return std::nullopt;
