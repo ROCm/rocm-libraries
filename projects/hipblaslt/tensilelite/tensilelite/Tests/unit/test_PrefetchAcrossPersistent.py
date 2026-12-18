@@ -23,6 +23,7 @@ import tensilelite.KernelWriterAssembly as kwa_module
 from tensilelite.Components.StreamK import StreamKDynamic, StreamKHybrid, StreamKTwoTileDPFirst
 from tensilelite.Components.TDMFuse import TDM_GROUPS, tdmGrouping, tdmPapRejectReason, tdmScaleSharesDataSet
 from tensilelite.Components.TileProcessingStrategy import DataParallel
+from tensilelite.Components.GirFrame.Recorder import recorderOf
 from tensilelite.Components.PersistentLoop import PersistentKernelState, PersistentLoopOn
 from tensilelite.Components.WorkAssignment import StaticGrid, DynamicWorkQueue, Hybrid
 from tensilelite.Common.GlobalParameters import defaultSolution, globalParameters
@@ -82,15 +83,12 @@ def _tensor_module(name, comment, tensor_parameters):
 
 class _ClassicPapWriter:
     def __init__(self, *, version=(9, 5, 0), use64b_shadow=False, use64b_shadow_mx=False):
+        from tensilelite.Components.GirFrame.Recorder import LdsTokenState
         self.states = SimpleNamespace(
             a=SimpleNamespace(numVgprGlobalReadOffsets=2),
             b=SimpleNamespace(numVgprGlobalReadOffsets=2),
-            dcpTokenGate=False,
             kernel={"TDMPlusLdsBuf": 0},
-            ldsReadTokenIdx=0,
-            ldsTensorTokenIdx=0,
-            memTokenLdsBuffer0=0,
-            memTokenLdsBuffer1=1,
+            ldsTokens=LdsTokenState(buffer0=0, buffer1=1, readIdx=0, tensorIdx=0, dcpTokenGate=False),
             numItersPLR=0,
             numLDSBlk=2,
             staggerUCode=False,
@@ -164,7 +162,6 @@ class _ClassicPapWriter:
 
 
 _ClassicPapWriter.setupPrefetchAcrossPersistentLoads = KernelWriter.setupPrefetchAcrossPersistentLoads
-_ClassicPapWriter._nextLdsToken = KernelWriter._nextLdsToken
 _ClassicPapWriter._papWriteToken = KernelWriter._papWriteToken
 _ClassicPapWriter._dcpDivergent = kwa_module.KernelWriterAssembly._dcpDivergent
 _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
@@ -172,15 +169,13 @@ _ClassicPapWriter._dcpThickThinIssueOrder = KernelWriter._dcpThickThinIssueOrder
 
 class _SetupNewTilePapTdmWriter:
     def __init__(self):
+        from tensilelite.Components.GirFrame.Recorder import LdsTokenState
         self.states = SimpleNamespace(
             actualSummationLoops=1,
-            dcpTokenGate=False,
             deferLdsAddrs=False,
             doShadowInit=2,
             IncLdsBufSwitch=False,
-            ldsTensorTokenIdx=0,
-            memTokenLdsBuffer0=0,
-            memTokenLdsBuffer1=1,
+            ldsTokens=LdsTokenState(buffer0=0, buffer1=1, tensorIdx=0, dcpTokenGate=False),
             numLDSBlk=2,
             staggerUCode=False,
             unrollIdx=0,
@@ -294,9 +289,6 @@ class _SetupNewTilePapTdmWriter:
 
     def isPrefetchAcrossPersistentEnabled(self, kernel):
         return KernelWriter.isPrefetchAcrossPersistentEnabled(self, kernel)
-
-    def _nextLdsToken(self, idx):
-        return KernelWriter._nextLdsToken(self, idx)
 
     def papTdmRestoreLdsBank(self, kernel, tpa, tpb):
         return self._module("papTdmRestoreLdsBank")
@@ -1107,7 +1099,7 @@ def test_classic_pap_saves_direct_to_lds_bank_state_after_priming():
     save_lds_bank = _module_index(items, "papDtlSaveLdsBank")
 
     assert primed < save_lds_bank
-    assert writer.states.ldsTensorTokenIdx == writer.states.memTokenLdsBuffer1
+    assert writer.states.ldsTokens.tensorIdx == writer.states.ldsTokens.buffer1
 
 
 @pytest.mark.parametrize(
@@ -1159,12 +1151,12 @@ def test_classic_pap_tags_its_loads_with_the_bank_they_write(plr, read_token, te
     names neither, and is advanced as before once the group is issued."""
     writer = _ClassicPapWriter()
     writer.states.numItersPLR = plr
-    writer.states.ldsReadTokenIdx = read_token
-    writer.states.ldsTensorTokenIdx = tensor_token
+    writer.states.ldsTokens.readIdx = read_token
+    writer.states.ldsTokens.tensorIdx = tensor_token
     tags = []
 
     def global_read_do(kernel, offset, tensor_parameters):
-        tags.append(writer.states.ldsTensorTokenIdx)
+        tags.append(writer.states.ldsTokens.tensorIdx)
         return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
 
     writer.globalReadDo = global_read_do
@@ -1172,7 +1164,7 @@ def test_classic_pap_tags_its_loads_with_the_bank_they_write(plr, read_token, te
     writer.setupPrefetchAcrossPersistentLoads(_classic_kernel(), tpa, tpb)
 
     assert len(tags) == 2 and set(tags) == {written}
-    assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(tensor_token)
+    assert writer.states.ldsTokens.tensorIdx == recorderOf(writer).cursor.next(tensor_token)
 
 
 @pytest.mark.parametrize("plr", [0, 1], ids=["plr0", "plr1"])
@@ -1184,12 +1176,12 @@ def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
     writer = _ClassicPapWriter()
     writer.states.numItersPLR = plr
     # Outside a cluster the group would be tagged with bank 0 for both PLRs.
-    writer.states.ldsReadTokenIdx = 0 if plr == 0 else 1
-    writer.states.ldsTensorTokenIdx = 1
+    writer.states.ldsTokens.readIdx = 0 if plr == 0 else 1
+    writer.states.ldsTokens.tensorIdx = 1
     tags = []
 
     def global_read_do(kernel, offset, tensor_parameters):
-        tags.append(writer.states.ldsTensorTokenIdx)
+        tags.append(writer.states.ldsTokens.tensorIdx)
         return _tensor_module("globalReadDo", "unit: GR", tensor_parameters)
 
     writer.globalReadDo = global_read_do
@@ -1199,7 +1191,7 @@ def test_classic_pap_in_a_spatial_cluster_keeps_the_tensor_token(plr):
     writer.setupPrefetchAcrossPersistentLoads(kernel, tpa, tpb)
 
     assert len(tags) == 2 and set(tags) == {1}
-    assert writer.states.ldsTensorTokenIdx == writer._nextLdsToken(1)
+    assert writer.states.ldsTokens.tensorIdx == recorderOf(writer).cursor.next(1)
 
 
 def _assert_loop_counters_checkpointed_in_vgprs(writer, items):

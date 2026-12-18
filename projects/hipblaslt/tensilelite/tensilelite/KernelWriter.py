@@ -33,7 +33,7 @@ from .ir import SAndB64, SAndSaveExecB32, SAndSaveExecB64, SOrSaveExecB32, \
   VCmpXLtI32, VCmpXLtU32, VCmpXNeU16, VCmpXNeU32
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, RegSet, Label
-from rocisa.container import RegisterContainer, RegName, replaceHolder, HWRegContainer, VCC, MemTokenData, sgpr, vgpr
+from rocisa.container import RegisterContainer, RegName, replaceHolder, HWRegContainer, VCC, sgpr, vgpr
 from rocisa.label import LabelManager
 from rocisa.asmpass import rocIsaPass, rocIsaPassOption
 from .ir import BranchInstruction, BufferLoadB128, BufferLoadB192, BufferLoadB32, BufferLoadB64, BufferLoadB96, \
@@ -69,10 +69,11 @@ from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
 from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
-from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
+from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT
 from .Components.TDMFuse import tdmWavePartition, tdmPairedSwapMask, tdmPairedSwapOwners
-from .Components import TDMSplit as _tdm_split
 from .Components.GirFrame import Mode as GirFrameMode
+from .Components.GirFrame.Recorder import (LOCAL_WRITES, WRITE, LdsStorageMap, LdsTokenState,
+                                            recorderOf)
 from .Components.GirFrame.TokenDump import tokenDumpPath, writeTokenDump
 from .Components.LoopModel.Emit import (
     loopModelDrainIter, loopModelPrologue, loopModelSteadyBlocks, loopModelSteadyIter)
@@ -700,7 +701,6 @@ class StateValues:
   # Wave-separated TDM packs loop-invariant WaveIdx bits into ArgType[8+] before
   # releasing WaveIdx; named ArgType comparisons must mask 0xFF.
   tdmParityPackedInArgType: bool         = False
-  dcpTokenGate: bool                     = False
   # Main-loop LDS accesses carry GIR frame-contract records (GirContract.py).
   useGirFrame: bool                      = False
   # Number of WaveIdx bits packed from ArgType bit 8.
@@ -712,20 +712,15 @@ class StateValues:
   numLDSBlk: int                         = 0
   # Loop bodies emitted per unroll-loop iteration. Each advances the LDS tokens
   # once, so this is also how far the back edge rotates them; see
-  # _ldsTokenBackEdgeMap.
+  # LdsCursor.backEdgeMap.
   unrollLoopCopies: int                  = 1
   IncLdsBufSwitch: bool                  = False
-  # First token of the TDMSplit half-1 block used when tokens rotate. Buffer
-  # tokens occupy 0..numLDSBlk-1 and metadata uses memTokenLdsBufferMeta (4), so
-  # the half-1 block starts past both to keep every token unambiguous.
-  memTokenLdsSplitBase: int              = 8
-  memTokenEpilogue: int                  = 0
+  ldsTokens: LdsTokenState               = field(default_factory=LdsTokenState)
   oneBufferScheduling: bool              = False
   doPackPreSchedulingThisLoop: bool      = False
   doPackPreSchedulingNextLoop: bool      = False
   doFullPackCodePrefetch: bool           = False
   useTF32EmuInfSupport: bool             = False
-  lockLdsReadTokenSwap: bool             = False
   useCommonSgprSwap: bool                = False
 
   # Epilogue states
@@ -1109,7 +1104,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     late = Module("TDM decoupled late fill %s" % singleTc)
     incNames = dcpLateFillIncrements(kernel, singleTc)
     pinThinFence = (incNames is not None
-                    and self.states.dcpTokenGate)
+                    and self.states.ldsTokens.dcpTokenGate)
     if pinThinFence:
       late.add(SSchedulingFence(comment="pin all local reads before %s-thin WAR fence" % singleTc))
     late.add(SWaitCnt(dscnt=0, comment="TDM decoupled: all ds_reads done before %s refill" % singleTc))
@@ -1178,16 +1173,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
   def _dcpCurrentToken(self, kind, tc):
     side = self._dcpTokenSide(tc)
-    return getattr(self.states, "lds%sTokenIdx%s" % (kind, side))
-
-  def _dcpAdvanceTokens(self, kind):
-    if not self.states.dcpTokenGate:
-      return
-    for side in ("A", "B"):
-      attr = "lds%sTokenIdx%s" % (kind, side)
-      stages = self.states.memTokenLdsDcp[side]
-      current = getattr(self.states, attr)
-      setattr(self.states, attr, stages[1] if current == stages[0] else stages[0])
+    return self.states.ldsTokens.sideIdx[kind.lower()][side]
 
   def _dcpRelaxThickTextGate(self, kernel, asm):
     """Relax a shared-token DCP gate in emitted assembly.
@@ -3930,10 +3916,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           # Decoupled PGR advances both tensors; legality comes from late fill placement.
           module.add(self.globalReadIncrementAB(kernel, tPA, tPB, self.states.unrollIdx, pfi))
           # swap Tensor memToken
-          self.states.ldsTensorTokenIdx = \
-              self._nextLdsToken(self.states.ldsTensorTokenIdx)
-          if self.states.dcpTokenGate:
-            self._dcpAdvanceTokens("Tensor")
+          recorderOf(self).cursor.swapTensor()
 
     module.addComment2("End setupNewTile")
 
@@ -4151,16 +4134,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       skip2ndWaitForDtl = kernel["DirectToLds%s" % tensorParameters1st["tensorChar"]]
       # Tag the loads with the bank they write (_papWriteToken); the token
       # state after the issue is unchanged.
-      previousToken = self.states.ldsTensorTokenIdx
-      self.states.ldsTensorTokenIdx = self._papWriteToken(kernel)
-      try:
+      with recorderOf(self).cursor.tensorTagged(self._papWriteToken(kernel)):
         _emitGlobalReadsSplatFirst(
           kernel, tensorParameters1st, tensorParameters2nd,
           lambda: emitTensorLoad(tensorParameters1st),
           lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
           lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
-      finally:
-        self.states.ldsTensorTokenIdx = previousToken
 
     # A next K range holding only the partial last iteration runs no unrolled
     # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
@@ -4193,10 +4172,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if ((kernel["DirectToLdsA"] or kernel["DirectToLdsB"])
         and not (kernel["enableTDMA"] and kernel["enableTDMB"])):
       module.add(self.papDtlSaveLdsBank(kernel, tensorParametersA, tensorParametersB))
-    self.states.ldsTensorTokenIdx = \
-        self._nextLdsToken(self.states.ldsTensorTokenIdx)
-    if self.states.dcpTokenGate:
-      self._dcpAdvanceTokens("Tensor")
+    recorderOf(self).cursor.swapTensor()
 
     module.addComment2("End setupPrefetchAcrossPersistentLoads")
     return module
@@ -4535,14 +4511,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       doReadMXSA = doReadMXSA and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "MXSA")
       doReadB = doReadB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "B")
       doReadMXSB = doReadMXSB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "MXSB")
-      if ((hasLiveLdsData and doNext) or (self.states.numItersPLR == 0 and uIdx == 0)) and not self.states.lockLdsReadTokenSwap:
+      if (hasLiveLdsData and doNext) or (self.states.numItersPLR == 0 and uIdx == 0):
         # swap LR buffer token only when the LR buffer actually changes
-        self.states.ldsReadTokenIdx = self._nextLdsToken(self.states.ldsReadTokenIdx)
-        if self.states.dcpTokenGate:
-          self._dcpAdvanceTokens("Read")
-      if isOptNLL and not self.states.lockLdsReadTokenSwap:
+        recorderOf(self).cursor.swapRead()
+      if isOptNLL:
         # After entering OptNLL body, keep the read token fixed.
-        self.states.lockLdsReadTokenSwap = True
+        recorderOf(self).cursor.lockRead()
       for iui in range(0,kernel["InnerUnroll"]):
         reverseLocalReadSides = self.states.localReadSideOrder[0] == "B"
         localReadsA = Module() if reverseLocalReadSides else localReads
@@ -4728,8 +4702,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                 pointerLWCode.addComment1("tdm swap offsets metadata")
                 pointerLWCode.add(self.tdmSwapLdsOffset(kernel, tPM))
             # Swap local write memory token
-            self.states.ldsWriteTokenIdx = \
-              self._nextLdsToken(self.states.ldsWriteTokenIdx)
+            recorderOf(self).cursor.swapWrite()
 
           if isSwapLroIter: # ResetLroIter
             # Swap, reset, or increment the LRO:
@@ -4905,16 +4878,16 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         NLLfirst = False
     if isNGLL:
       self.codes.perIterLocalWrite = deepcopy(self.codes.perIterLocalWriteCodeNGLL)
-      # perIterLocalWriteCodeNGLL may be generated before ldsWriteTokenIdx flips to
+      # perIterLocalWriteCodeNGLL may be generated before ldsTokens.writeIdx flips to
       # the current LDS buffer, so refresh each local-write instruction token here.
-      localWriteMemToken = MemTokenData([self.states.ldsWriteTokenIdx])
+      recorder = recorderOf(self)
       for _, localWriteCode in self.codes.perIterLocalWrite:
         for item in localWriteCode.flatitems():
           if isinstance(item, DSStoreInstruction):
-            item.setMemToken(localWriteMemToken)
+            recorder.ldsAccess(item, LOCAL_WRITES, WRITE)
             # Keep debug/comment text aligned with the actual updated memory token.
             if isinstance(item.comment, str):
-              syncComment = "sync LDS%u"%(self.states.ldsWriteTokenIdx)
+              syncComment = "sync LDS%u"%(self.states.ldsTokens.writeIdx)
               item.comment = item.comment.replace("sync LDS0", syncComment).replace("sync LDS1", syncComment)
       self.states.perIterLocalWriteCanSkip = [ 0 for i in range (kernel["LoopIters"]) ]
       if kernel["ExpandPointerSwap"] == 1 or self.states.scheduleIterAlg==0:
@@ -5064,10 +5037,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     if kernel["PrefetchGlobalRead"] > 1:
       # swap Tensor memToken before doing global read
-      self.states.ldsTensorTokenIdx = \
-          self._nextLdsToken(self.states.ldsTensorTokenIdx)
-      if self.states.dcpTokenGate:
-        self._dcpAdvanceTokens("Tensor")
+      recorderOf(self).cursor.swapTensor()
 
     g2lBufIdx1st = 0
     if kernel.get("UseLoopModel", False) and not kernel["UseCustomMainLoopSchedule"]:
@@ -5078,10 +5048,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.codes.globalReadMXSB = StructuredModule()
       self.codes.globalReadB = StructuredModule()
       if kernel["PrefetchGlobalRead"] <= 1:
-        self.states.ldsTensorTokenIdx = \
-            self._nextLdsToken(self.states.ldsTensorTokenIdx)
-        if self.states.dcpTokenGate:
-          self._dcpAdvanceTokens("Tensor")
+        recorderOf(self).cursor.swapTensor()
       self.codes.globalReadIncrements = Module("globalReadIncrementAB")
       self.codes.globalReadIncrements.add(Module("globalReadIncrementA"))
       self.codes.globalReadIncrements.add(Module("globalReadIncrementB"))
@@ -5133,10 +5100,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     if kernel["PrefetchGlobalRead"] <= 1:
       # swap Tensor memToken after doing global read
-      self.states.ldsTensorTokenIdx = \
-          self._nextLdsToken(self.states.ldsTensorTokenIdx)
-      if self.states.dcpTokenGate:
-        self._dcpAdvanceTokens("Tensor")
+      recorderOf(self).cursor.swapTensor()
 
     # unrolled loop: increment global read addresses
     self.codes.globalReadIncrements = self.globalReadIncrementAB(kernel, tensorParametersA, tensorParametersB, self.states.unrollIdx, 0)
@@ -5444,11 +5408,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       doReadB = doReadB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "B")
       doReadMXSB = doReadMXSB and not rapPastBlock and not self.rapSkipsResidentLoads(kernel, "MXSB")
       # Prefetch reads for next loop target LDS1; current iteration reads target LDS0
-      if hasLiveLdsData and doNext and not self.states.lockLdsReadTokenSwap:
+      if hasLiveLdsData and doNext:
         # swap LR buffer
-        self.states.ldsReadTokenIdx = self._nextLdsToken(self.states.ldsReadTokenIdx)
-        if self.states.dcpTokenGate:
-          self._dcpAdvanceTokens("Read")
+        recorderOf(self).cursor.swapRead()
       if kernel["_HalfPLR"]:
         self.states.halfPLRGroups = self.getHalfPLRGroups(kernel, lc, (u+pflr))
       for iui in range(0,kernel["InnerUnroll"]):
@@ -5670,18 +5632,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
         if isSwapAndResetLwoIter: # ResetLroIter
           # Swap local write memory token
-          self.states.ldsWriteTokenIdx = \
-            self._nextLdsToken(self.states.ldsWriteTokenIdx)
+          recorderOf(self).cursor.swapWrite()
           if kernel["ExpertSchedulingMode"] > 0:
             pointerLWCode.add(SWaitAlu(vm_vsrc=0, comment="wait for local read to vgpr complete"))
           if kernel["enableTDMA"] and kernel["enableTDMB"] and kernel["_ScheduleIterAlg"] == 0 and \
              kernel["PrefetchGlobalRead"] == 2:
             pointerLWCode.add(self._wait(kernel, tensorParametersA, tensorParametersB, -1, -1, 0, \
               "wait for local read before cross-wave TDM swap sync"))
-            pointerLWCode.add(self._syncThreads(
-              kernel,
-              "Waiting current LR finish for next GR(TDM), sync LDS%d"%self.states.ldsWriteTokenIdx,
-              memoryToken=[self.states.ldsWriteTokenIdx]))
+            pointerLWCode.add(recorderOf(self).barrier(
+              self._syncThreads(
+                kernel,
+                "Waiting current LR finish for next GR(TDM), sync LDS%d"%self.states.ldsTokens.writeIdx),
+              storage=LOCAL_WRITES))
           # local write for next iter, used to have local writes here
           # Swap offsets A(MXSA)
           if kernel["enableTDMA"]:
@@ -6700,8 +6662,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           module.addComment1("TDM swap lds metadata")
           module.add(self.tdmSwapLdsOffset(kernel, tPM))
       # swap local write memory token
-      self.states.ldsWriteTokenIdx = \
-          self._nextLdsToken(self.states.ldsWriteTokenIdx)
+      recorderOf(self).cursor.swapWrite()
 
       # prefetch global read for PGR>=2
       if kernel["PrefetchGlobalRead"] >= 2:
@@ -6775,10 +6736,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             prefetchIdx = kernel["PrefetchGlobalRead"] - 1 - idxPgr
             module.add(self.globalReadIncrementAB(kernel, tensorParametersA, tensorParametersB, self.states.unrollIdx, prefetchIdx))
             # swap Tensor memToken
-            self.states.ldsTensorTokenIdx = \
-                self._nextLdsToken(self.states.ldsTensorTokenIdx)
-            if self.states.dcpTokenGate:
-              self._dcpAdvanceTokens("Tensor")
+            recorderOf(self).cursor.swapTensor()
 
           # swap local ptrs again if DirectToLds is enabled
           skipMetaSwap = kernel["ProblemType"]["Sparse"] and not kernel["DirectToLdsMetadata"]
@@ -6794,9 +6752,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           if kernel["DirectToLdsB"]:
             module.addComment1("local write swap b")
             module.add(self.localWriteSwapOffsets(kernel, expand, tensorParametersB, prefetch=True, skipMetaSwap=skipMetaSwap))
-          # swap ldsDirectToLDSTokenIdx
-          self.states.ldsDirectToLDSTokenIdx = \
-            self._nextLdsToken(self.states.ldsDirectToLDSTokenIdx)
+          # swap ldsTokens.directToLdsIdx
+          recorderOf(self).cursor.swapDirectToLds()
 
         # generate exit code.  Under the loop model the guard belongs at GIR's branch point, in the
         # prologue fork below; emitting the labels here would put the peel past both of them.
@@ -7061,9 +7018,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               # prefetch no read in the body advances the token to it, and a read
               # token left behind the tensor token lets the scheduler hoist that
               # section's TDM above the reads of the buffer it overwrites.
-              self.states.ldsReadTokenIdx = self._nextLdsToken(self.states.ldsReadTokenIdx)
-              if self.states.dcpTokenGate:
-                self._dcpAdvanceTokens("Read")
+              recorderOf(self).cursor.swapRead()
             loop.add(SSubU32(dst=loopCounter, src0=loopCounter, src1=1,
                              comment="dec counterL (RAP k-tile %u of %u)"%(lc + 1, rapKTileCopies)))
             # Leave for the shared exit once this problem's K is used up, so one
@@ -7124,9 +7079,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           loop.add(self._loopBody( kernel, tensorParametersA, tensorParametersB, pack, packPre, lc, loopCopies, finalLoop, isDTVGRSecondBuf=isDTVGRSecondBuf, nta=nta, ntb=ntb ))
           if self.states.numItersPLR == 0 and not finalLoop:
             # swap LDS read buffer
-            self.states.ldsReadTokenIdx = self._nextLdsToken(self.states.ldsReadTokenIdx)
-            if self.states.dcpTokenGate:
-              self._dcpAdvanceTokens("Read")
+            recorderOf(self).cursor.swapRead()
 
       if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
         # Each trip reads its own k-tile from LDS, so a ds_load DsSpread holds back is waited
@@ -7184,7 +7137,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.add(self.longBranchScc1(ntLabels[2], 1, comment="-> NTA4_NTB0"))
         # Fall through to ntLabels[0] (NTA0_NTB0)
 
-      # _kernelBody() mutates self.states (ldsWriteTokenIdx,
+      # _kernelBody() mutates self.states (ldsTokens,
       # setMemTokenInsts, localReadDoCnt*, ...), the pack/packPre dicts
       # and the tensorParameters dicts as a side-effect of codegen.
       # Because only one body executes at runtime but all are emitted
@@ -7263,9 +7216,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if(kernel["DirectToLdsB"]):
         module.addComment1("local write swap offsets b")
         module.add(self.localWriteSwapOffsets(kernel, expand, tensorParametersB))
-      # swap ldsDirectToLDSTokenIdx
-      self.states.ldsDirectToLDSTokenIdx = \
-          self._nextLdsToken(self.states.ldsDirectToLDSTokenIdx)
+      # swap ldsTokens.directToLdsIdx
+      recorderOf(self).cursor.swapDirectToLds()
 
     # RAP owns every resident k-tile in the loop shell, so the drain sections would
     # recompute the last two into the same accumulators. See rapUnrolledLoopCopies.
@@ -8283,7 +8235,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           module.add(self.resetTDMDescriptorForTail(kernel, tPM))
 
       # LDS mem tokens: baseline buffer 0 for tail-loop codegen
-      self.resetLdsTokensForTailLoop()
+      recorderOf(self).cursor.resetForTailLoop()
       module.addComment1("Update M0 for DTLDS")
       moduleTmp = self.directToLdsM0Update(kernel, 2, tensorParameters1st)
       module.add(replaceHolder(moduleTmp, 0))
@@ -8443,7 +8395,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           if kernel["ProblemType"]["MXBlockB"] and self.states.mxsb.numVgprLocalReadAddr > 0:
             module.add(self.lraAddressesInitFor3LDSBlk(kernel, tensorParametersB["MX"], False, True))
       module.add(self._wait(kernel, tensorParametersA, tensorParametersB, -1, 0, -1, "5wait for local write"))
-      module.add(self._syncThreads(kernel, "Tail loop LW->LR, sync LDS0", memoryToken=self._tailLoopBarrierTokens(kernel)))
+      recorder = recorderOf(self)
+      module.add(recorder.barrier(self._syncThreads(kernel, "Tail loop LW->LR, sync LDS0"),
+                                  recorder.cursor.tailBarrierTokens()))
       #module.add(self.dumpLds(kernel, 0, 8))
 
       # tail: free G2L Vgpr
@@ -8666,7 +8620,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # generate wait code for early exit
       module.add(self._wait(kernel, tensorParametersA, tensorParametersB, 0, -1, -1, " tailloopInNll: wait for global read"))
       module.add(self._wait(kernel, tensorParametersA, tensorParametersB, -1, 0, -1, " tailloopInNll: wait for local read"))
-      module.add(self._syncThreads(kernel, "tailloopInNll: wait until LR done, sync LDS0", memoryToken=self._tailLoopBarrierTokens(kernel)))
+      recorder = recorderOf(self)
+      module.add(recorder.barrier(
+        self._syncThreads(kernel, "tailloopInNll: wait until LR done, sync LDS0"),
+        recorder.cursor.tailBarrierTokens()))
 
     if self.states.lastValuMXSAB:
       mxsRanges = self.rapReclaimableValuMXSABRanges(kernel)
@@ -8690,10 +8647,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.addComment1("global read inc AB")
       module.add(self.globalReadIncrementAB(kernel, tensorParametersA, tensorParametersB, i, 0))
       # swap Tensor memToken
-      self.states.ldsTensorTokenIdx = \
-          self._nextLdsToken(self.states.ldsTensorTokenIdx)
-      if self.states.dcpTokenGate:
-        self._dcpAdvanceTokens("Tensor")
+      recorderOf(self).cursor.swapTensor()
       module.add(self.closeLoop(kernel, tensorParametersA, tensorParametersB, i, True))
 
     module.add(self.a2aExitTally(kernel))
@@ -9632,67 +9586,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
        ((kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]) or \
          kernel["StoreSwapAddr"] and not kernel["UseCustomMainLoopSchedule"]):
       self.states.useCommonSgprSwap = True
-    # set memory token by LDS buffer setting
-    self.states.memTokenLdsBufferMeta = 4
     self.states.localReadSideOrder = self._dcpThickThinIssueOrder(kernel)
-    # Collapse legacy stages for 1LDSBuffer or a per-tensor single-buffered side;
-    # per-tensor DCP tokens are installed below.
-    if kernel["1LDSBuffer"] or decoupledSingleBuffered(kernel):
-      self.states.memTokenLdsBuffer0 = 0
-      self.states.memTokenLdsBuffer1 = 0
-      self.states.memTokenLdsSplit = [[1, 2], [1, 2]]
-    else:
-      self.states.memTokenLdsBuffer0 = 0
-      self.states.memTokenLdsBuffer1 = 1
-      # [bufferParity][half]; half-0 reuses buffer token so MXSA/MXSB share it
-      self.states.memTokenLdsSplit = [[self.states.memTokenLdsBuffer0, 2], [self.states.memTokenLdsBuffer1, 6]]
-    if kernel["TDMPlusLdsBuf"] == 1:
-      # Rotating tokens (see _nextLdsToken) reach numLDSBlk-1, so memTokenLdsSplit needs one row per
-      # physical buffer (indexing row 2 of the 2-row table above is out of range),
-      # and buffer token 2 would otherwise collide with that table's half-1 token
-      # for buffer 0 -- the barrier pass would then treat writes to buffer 2 and
-      # reads of buffer 0's second half as the same resource. Renumber the half-1
-      # tokens into a block disjoint from the buffer tokens (0..numLDSBlk-1) and
-      # from memTokenLdsBufferMeta, so every token names exactly one LDS region.
-      # The 2-buffer numbering above is left untouched so existing TDMSplit
-      # kernels keep their token stream byte-for-byte.
-      splitBase = self.states.memTokenLdsSplitBase
-      half1Tokens = [splitBase + blk for blk in range(self.states.numLDSBlk)]
-      reserved = set(range(self.states.numLDSBlk)) | {self.states.memTokenLdsBufferMeta}
-      assert not (set(half1Tokens) & reserved), \
-        "TDMSplit half-1 tokens %s alias the buffer/metadata tokens %s; raise memTokenLdsSplitBase(%u)" \
-        % (half1Tokens, sorted(reserved), splitBase)
-      self.states.memTokenLdsSplit = \
-        [[blk, half1Tokens[blk]] for blk in range(self.states.numLDSBlk)]
-    # Separate A/B tokens let wait-count insertion relax the thick gate independently.
-    _dcpGate = decoupledThickGateRelaxation(kernel)
-    if _dcpGate is not None and _dcpGate.mechanism == DCP_THICK_GATE_TOKENS:
-      _, numLdsBlkA, numLdsBlkB = decouplePGRBlocks(kernel)
-      self.states.memTokenLdsDcp = {
-        "A": [0, 1 if numLdsBlkA > 1 else 0],
-        "B": [2, 3 if numLdsBlkB > 1 else 2],
-      }
-      self.states.dcpTokenGate = True
-      self.states.ldsReadTokenIdxA = self.states.memTokenLdsDcp["A"][0]
-      self.states.ldsReadTokenIdxB = self.states.memTokenLdsDcp["B"][0]
-      self.states.ldsTensorTokenIdxA = self.states.memTokenLdsDcp["A"][0]
-      self.states.ldsTensorTokenIdxB = self.states.memTokenLdsDcp["B"][0]
-    # Epilogue scratch must not alias a TDM/PAP token: otherwise scheduling
-    # its LDS stores drains unrelated prefetched tensor loads.
-    self.states.memTokenEpilogue = self.states.memTokenLdsBuffer0
-    if kernel.get("_SeparateEpilogueLds", False):
-      usedTokens = set(range(self.states.numLDSBlk)) | {self.states.memTokenLdsBufferMeta}
-      usedTokens.update(token for row in self.states.memTokenLdsSplit for token in row)
-      if self.states.dcpTokenGate:
-        usedTokens.update(token for row in self.states.memTokenLdsDcp.values() for token in row)
-      self.states.memTokenEpilogue = max(usedTokens) + 1
-    self.states.ldsReadTokenIdx = self.states.memTokenLdsBuffer0
-    self.states.ldsTensorTokenIdx = self.states.memTokenLdsBuffer0
-    self.states.ldsDirectToLDSTokenIdx = self.states.memTokenLdsBuffer0
-    self.states.ldsWriteTokenIdx = self.states.memTokenLdsBuffer0
-    self.states.lockLdsReadTokenSwap = False
+    # set memory token by LDS buffer setting
+    LdsStorageMap.install(self.states, kernel)
     self.states.useGirFrame = girFrameApplies(kernel, self.states.numLDSBlk,
-                                              self.states.dcpTokenGate)
+                                              self.states.ldsTokens.dcpTokenGate)
     # Kept off self.states, which is restored between body copies and would drop earlier copies' edges.
     self.girEdges = []
 
@@ -13554,9 +13452,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   ##############################################################################
   # SyncThreads
   ##############################################################################
-  def _syncThreads(self, kernel, comment="", skipForceWaitcnt0=False, memoryToken=None):
+  def _syncThreads(self, kernel, comment="", skipForceWaitcnt0=False):
     if self.do["Sync"]:
-      return syncThreads(kernel, self.states.archCaps, self.states.asmCaps, comment, skipForceWaitcnt0=skipForceWaitcnt0, memoryToken=memoryToken)
+      return syncThreads(kernel, self.states.archCaps, self.states.asmCaps, comment, skipForceWaitcnt0=skipForceWaitcnt0)
     return Module("SyncThreads (Empty)")
 
   def _pgrEscapeBarrier(self, kernel, comment):
@@ -13597,17 +13495,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Several loop bodies per trip advance the ring more than once; not modeled yet.
     return self.states.useGirFrame and self.states.unrollLoopCopies == 1
 
-  def _tailLoopBarrierTokens(self, kernel):
-    # Explicit tail barriers must list every token; the auto-barrier pass doesn't cover them.
-    tokens = [self.states.memTokenLdsBuffer0]
-    if self.states.dcpTokenGate:
-      for stages in self.states.memTokenLdsDcp.values():
-        tokens.extend(stages)
-    if _tdm_split.any_split(kernel):
-      for row in self.states.memTokenLdsSplit:
-        tokens.extend(row)
-    return sorted(set(tokens))
-
   ##############################################################################
   # PostMainLoopBarrierCheckAndReset
   # Rebuild SBarrier placement by memory-token read/write phase transitions.
@@ -13634,7 +13521,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     numItersPLR == 0 the read token still names that bank at the issue, since
     the next trip swaps it at the start of its body. With numItersPLR >= 1 the
     read-ahead has already swapped it to the bank read next, so the group
-    writes the other one. ldsTensorTokenIdx is no guide: no load advances it
+    writes the other one. ldsTokens.tensorIdx is no guide: no load advances it
     in the NLLs.
     The token barrier planner drops the barrier ahead of the issue and rebuilds
     barriers from the tags alone, so a tag naming the other bank hides the other
@@ -13642,19 +13529,19 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     The HalfPLR body, shared by every loop copy, has no single static bank; each
     entry follows its copy's own TDM issue and the barrier ahead of it, after
     which the copy reads only the other bank.
-    A spatial cluster keeps ldsTensorTokenIdx: persistentClusterPrefetchHandoff
+    A spatial cluster keeps ldsTokens.tensorIdx: persistentClusterPrefetchHandoff
     already drains the reads, barriers and syncs the cluster ahead of the
     group, and a bank tag would make the planner and the cluster barrier pass
     add a second barrier and cluster sync of their own.
-    The decoupled-wave token mode tags from ldsTensorTokenIdxA/B, which this
+    The decoupled-wave token mode tags from ldsTokens.sideIdx["tensor"], which this
     does not touch; PAP rejects it.
     """
-    assert not self.states.dcpTokenGate, "PAP write tag: decoupled-wave tokens are not supported"
+    assert not self.states.ldsTokens.dcpTokenGate, "PAP write tag: decoupled-wave tokens are not supported"
     if persistentSpatialCluster(kernel):
-      return self.states.ldsTensorTokenIdx
+      return self.states.ldsTokens.tensorIdx
     if self.states.numItersPLR == 0:
-      return self.states.ldsReadTokenIdx
-    return self._nextLdsToken(self.states.ldsReadTokenIdx)
+      return self.states.ldsTokens.readIdx
+    return recorderOf(self).cursor.next(self.states.ldsTokens.readIdx)
 
   def _needsSingleLoopPGRSync(self, kernel):
     # PGL1+ and a pre-loop local-read transition drain tensorcnt and barrier
@@ -13966,7 +13853,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # exactly that linear pass. Rotating tokens are the exception at any PGR: the
     # back edge renames them, so the linear walk reads each token's phase off the
     # wrong buffer and misses every loop-carried hazard.
-    ldsTokenBackEdgeMap = self._ldsTokenBackEdgeMap()
+    ldsTokenBackEdgeMap = recorderOf(self).cursor.backEdgeMap()
     loopEntryOverride = {}
     loopPendingTokens = set()
     loopHeadInfo = _detectLoopHeadInfo() \
@@ -14159,12 +14046,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       self.setOverflowedResources(kernel, 10)
       return
 
+    recorder = recorderOf(self)
     for owner, entries in barriersByOwner.values():
       items = list(owner.items())
       for pos, _order, tokens, prefix in sorted(entries, key=lambda e: (e[0], e[1]), reverse=True):
         syncComments = ", ".join([f"sync LDS{token}" for token in tokens])
-        barrier = SBarrier(comment=f"{prefix}, {syncComments}")
-        barrier.setMemToken(MemTokenData(tokens))
+        barrier = recorder.barrier(SBarrier(comment=f"{prefix}, {syncComments}"), tokens)
         items.insert(pos, barrier)
         insertedCount += 1
       owner.setItems(items)
@@ -14669,81 +14556,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   @abc.abstractmethod
   def gl2PrefetchSkipPGR(self, kernel, tPA, tPB) -> Module:
     return ""
-
-  def _nextLdsToken(self, idx: int) -> int:
-    """Advance an LDS memory-token index to the next physical buffer.
-
-    For the 3-buffer non-DTL TDM TDMPlusLdsBuf path the tokens rotate 0->1->2->0
-    (mod ``numLDSBlk``) so each token names exactly one physical LDS buffer and
-    stays in lockstep with the modulo-N address rotation in ``tdmSwapLdsOffset`` /
-    ``localReadSwapOffsets``. That keeps the auto barrier pass from either missing
-    a write/read hazard or over-syncing the prefetch the 3rd buffer exists to
-    hide. Every other configuration (2 buffers, DTL, PGR>=3) keeps the original
-    binary 0<->1 toggle so its token stream is byte-for-byte unchanged.
-
-    ``TDMPlusLdsBuf == 1`` alone names this path: assignDerivedParameters clears
-    the parameter unless TDM A+B + PGR2, and pins NumLdsBlk to 3 wherever it stays
-    set (the one path that falls back to 2 buffers also clears it), so numLDSBlk
-    needs no separate check here. It is compared against 1 rather than tested for
-    truth because the unresolved auto value is -1, which is itself truthy.
-    """
-    if self.states.kernel.get("TDMPlusLdsBuf", 0) == 1:
-      return (idx + 1) % self.states.numLDSBlk
-    return self.states.memTokenLdsBuffer1 if idx == self.states.memTokenLdsBuffer0 \
-      else self.states.memTokenLdsBuffer0
-
-  def _ldsTokenBackEdgeMap(self) -> dict:
-    """Map each LDS token to the token naming the same LDS region one iteration later.
-
-    A token names a physical buffer only for the iteration it was emitted from:
-    the runtime LDS addresses advance one block per loop body, so on trip ``k+1``
-    the instruction tagged ``t`` touches whatever the instruction tagged
-    ``map[t]`` touched on trip ``k``. postMainLoopBarrierCheckAndReset uses that
-    to carry loop-tail phases onto the right token across the back edge. Empty
-    when the tokens do not rotate, which leaves the carry an identity - the
-    classic behaviour, and what the binary 0<->1 toggle already amounts to once
-    ExpandPointerSwap's two loop copies have each taken it.
-
-    A token is not an LDS buffer index, so the advance cannot be arithmetic on
-    the token itself: ``_getLdsReadMemToken`` builds it as
-    ``memTokenLdsSplit[buffer][half]``, which for TDMSplit puts the half-1 tokens
-    in a numbering disjoint from the buffer tokens. Rotate the buffer row with
-    ``_nextLdsToken``, the same primitive codegen swaps with, then read the token
-    back out of the same table so each LDS region stays in its own ring.
-    Tokens outside the table (the metadata token) name no rotating buffer and are
-    left out, so the caller's lookup falls back to identity for them.
-    """
-    if self.states.kernel.get("TDMPlusLdsBuf", 0) != 1:
-      return {}
-    splitTable = self.states.memTokenLdsSplit
-    backEdgeMap = {}
-    for buf, row in enumerate(splitTable):
-      # One _nextLdsToken per loop body is what the body itself does to the read
-      # and tensor tokens, so a whole iteration advances the buffer loopCopies times.
-      nextBuf = buf
-      for _ in range(self.states.unrollLoopCopies):
-        nextBuf = self._nextLdsToken(nextBuf)
-      for half, token in enumerate(row):
-        backEdgeMap[token] = splitTable[nextBuf][half]
-    return backEdgeMap
-
-  def resetLdsTokensForTailLoop(self) -> None:
-    """Point all LDS-related memory tokens at buffer 0 before tail-loop codegen.
-
-    Keep assignments in sync with the baseline next to ``memTokenLdsBuffer*`` setup
-    (``ldsReadTokenIdx`` / ``ldsTensorTokenIdx`` / ``ldsDirectToLDSTokenIdx`` /
-    ``ldsWriteTokenIdx``).
-    """
-    t0 = self.states.memTokenLdsBuffer0
-    self.states.ldsWriteTokenIdx = t0
-    self.states.ldsReadTokenIdx = t0
-    self.states.ldsTensorTokenIdx = t0
-    self.states.ldsDirectToLDSTokenIdx = t0
-    if self.states.dcpTokenGate:
-      for side in ("A", "B"):
-        token = self.states.memTokenLdsDcp[side][0]
-        setattr(self.states, "ldsReadTokenIdx%s" % side, token)
-        setattr(self.states, "ldsTensorTokenIdx%s" % side, token)
 
   def resetTDMDescriptorForTail(self, kernel, tP) -> Module:
     assert False, "Should be overrided"

@@ -73,6 +73,7 @@ from collections.abc import Mapping
 import inspect
 from dataclasses import dataclass
 from .Components import TDMSplit as _tdm_split
+from .Components.GirFrame.Recorder import READ, operand, recorderOf
 
 @dataclass
 class LraTileProperties:
@@ -221,18 +222,20 @@ class LocalRead(Component):
     """
     def _getLdsReadMemToken(self, writer, kernel, tP, ldsByteOffset=None, bothHalves=False,
                             memToken=None):
-        from rocisa.container import MemTokenData
+        """`(tokens, first token)` of one LDS read: GIR's when it states them, else the legacy
+        rule's."""
         if memToken is not None:
             toks = [int(t) for t in memToken]
-            return MemTokenData(toks), toks[0]
+            return toks, toks[0]
         # Per operand: `TDMSplitA`/`TDMSplitB` are independent, and the byte-offset half
         # classifier only means anything for a tensor that actually has two regions.
         # Offset first: with nothing to classify the operand is never consulted, so a caller
         # that has no byte offset to give need not name a tensor either.
         useSplit = (ldsByteOffset is not None
                     and _tdm_split.split_of(kernel, tP["tensorChar"])[0] > 1)
+        t = writer.states.ldsTokens
         if useSplit:
-            parity = writer.states.ldsReadTokenIdx
+            parity = t.readIdx
             if bothHalves:
                 # Tile whose per-wave reads do not statically separate the two TDMSplit halves
                 # (numVectorsPerTile==1, e.g. B with MIWaveTile[N] == VectorWidth): a single read's
@@ -240,25 +243,23 @@ class LocalRead(Component):
                 # below can never reach the half1 boundary so it would tag everything half0 and the
                 # half1 load would go un-waited. Carry BOTH half tokens so StinkyTofu waits on the
                 # youngest of the two (fine-grained min(count-1), not a full drain).
-                toks = [writer.states.memTokenLdsSplit[parity][0],
-                        writer.states.memTokenLdsSplit[parity][1]]
-                return MemTokenData(toks), toks[0]
+                toks = [t.split[parity][0], t.split[parity][1]]
+                return toks, toks[0]
             inBuf  = ldsByteOffset - tP["localReadSwapByteOffset"]
             half   = 1 if inBuf >= writer.tdmSplitLdsBoundary(kernel, tP) else 0
-            tok    = writer.states.memTokenLdsSplit[parity][half]
-        elif writer.states.dcpTokenGate:
+            tok    = t.split[parity][half]
+        elif t.dcpTokenGate:
             side = writer._dcpTokenSide(tP["tensorChar"])
-            tok = getattr(writer.states, "ldsReadTokenIdx%s" % side)
+            tok = t.sideIdx["read"][side]
         else:
-            tok = writer.states.ldsReadTokenIdx
-        return MemTokenData([tok]), tok
+            tok = t.readIdx
+        return [tok], tok
 
     def _emitLdsRead(self, writer, kernel, tP, LocalReadX, dst, src, ds, module, ldsByteOffset=None, bothHalves=False, comment="", memToken=None):
         # Only GIR states the token; the scaffold path calls exactly as it always did.
         tokenArg = () if memToken is None else (memToken,)
-        ldsMemToken, ldsMemTokenIdx = self._getLdsReadMemToken(
+        tokenList, ldsMemTokenIdx = self._getLdsReadMemToken(
             writer, kernel, tP, ldsByteOffset, bothHalves, *tokenArg)
-        tokenList = list(getattr(ldsMemToken, "tokens", []))
         if len(tokenList) == 1:
             syncComment = "sync LDS%u" % tokenList[0]
         elif len(tokenList) > 1:
@@ -267,9 +268,10 @@ class LocalRead(Component):
             syncComment = "sync LDS%u" % ldsMemTokenIdx
         fullComment = "%s %s" % (comment, syncComment) if comment else syncComment
         inst = LocalReadX(dst=dst, src=src, ds=ds, comment=fullComment)
-        inst.setMemToken(ldsMemToken)
+        tc = tP["tensorChar"]
+        recorderOf(writer).ldsAccess(inst, operand(tc), READ, tokenList, gir=memToken is not None)
         from .GirContract import girTagLdsRead
-        girTagLdsRead(writer, inst, tP["tensorChar"] if tP else None, ldsMemTokenIdx)
+        girTagLdsRead(writer, inst, tc, ldsMemTokenIdx)
         module.add(inst)
 
 class SumUnroll(Component):
