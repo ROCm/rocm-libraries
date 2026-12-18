@@ -103,7 +103,7 @@ namespace
                 (void)hipFree(ptr);
             }
         }
-        DevBuf(const DevBuf&)            = delete;
+        DevBuf(const DevBuf&) = delete;
         DevBuf& operator=(const DevBuf&) = delete;
     };
 
