@@ -181,8 +181,13 @@ The tests in `tests/jkl` run in CTest (`-L nogpu`):
 
 | Test | Checks |
 |---|---|
-| `jitkc_jkl_semantics` | 213 cases (`tests/jkl/cases/semantics.cases`: errors and their names, tracebacks, lines of multi-line expressions, numbers, strings, metamethods, closures, sort ties, syntax errors, budgets) against their recorded outputs (`semantics.expected`, which match Lua 5.4.7's) |
+| `jitkc_jkl_semantics` | the cases of `tests/jkl/cases/semantics.cases` (errors and their names, tracebacks, lines of multi-line expressions, numbers, strings, metamethods, closures, sort ties, syntax errors, budgets) against their recorded outputs (`semantics.expected`); a case without a recorded output, a recorded output without a case and a run with no case fail |
 | `jitkc_jkl_unit` | memory accounting and the cap, a close that frees everything (cycles included), the step budget, the recursion and nesting limits, the iteration order, states on several threads, recovery after errors |
+
+`tests/jkl/cases/semantics.expected` is the maintained record of jkl's semantics; no check compares it with Lua. A
+change to a recorded output changes jkl's semantics, so the commit that rewrites the file
+(`differential.py MOCK MOCK --cases-only --write-expected tests/jkl/cases/semantics.expected`) explains every
+output it changes, and a new case comes with its recorded output in the same commit.
 
 `tests/jkl/mutation_check.py` mutates the interpreter in the places that must match Lua exactly (floor division,
 number text, constructor lengths, operand and store order, sort ties, every line rule, value names, tail calls,
