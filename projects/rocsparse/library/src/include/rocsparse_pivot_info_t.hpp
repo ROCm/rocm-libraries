@@ -55,6 +55,11 @@ namespace rocsparse
         // or copy allocates one of indextype. position_t does not retype a buffer in place.
         rocsparse_status drop_zero_pivot_unless_indextype_async(rocsparse_indextype indextype,
                                                                 hipStream_t         stream);
+
+        // Frees the zero pivot in the order of stream, after the work already queued
+        // there. The destructor frees it with hipFree, which does not wait for a
+        // stream-ordered allocation since HIP 7.
+        rocsparse_status free_zero_pivot_async(hipStream_t stream);
     };
 
 }

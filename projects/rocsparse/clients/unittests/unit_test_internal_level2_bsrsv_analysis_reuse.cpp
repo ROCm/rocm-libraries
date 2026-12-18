@@ -42,10 +42,13 @@
 #include "rocsparse.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
 #include <memory>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -56,6 +59,55 @@ namespace
     // The index width the public entry points do not take.
     using other_int
         = std::conditional_t<std::is_same<rocsparse_int, int32_t>::value, int64_t, int32_t>;
+
+    // Destroys stream, after setting the default stream back on handle.
+    struct stream_guard
+    {
+        rocsparse_handle handle;
+        hipStream_t      stream{};
+        ~stream_guard()
+        {
+            if(stream != nullptr)
+            {
+                (void)rocsparse_set_stream(handle, nullptr);
+                (void)hipStreamDestroy(stream);
+            }
+        }
+    };
+
+    // Holds stream with a host function until open() or destruction, or for 10
+    // seconds at most, so that a test that waits on the stream by mistake fails
+    // instead of hanging. The destructor waits for the host function, which
+    // reads the gate.
+    struct stream_gate
+    {
+        hipStream_t       stream;
+        std::atomic<bool> is_open{false};
+
+        hipError_t close()
+        {
+            return hipLaunchHostFunc(stream, wait, this);
+        }
+        void open()
+        {
+            is_open.store(true);
+        }
+        ~stream_gate()
+        {
+            open();
+            (void)hipStreamSynchronize(stream);
+        }
+
+        static void wait(void* p)
+        {
+            const auto* gate     = static_cast<const stream_gate*>(p);
+            const auto  deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while(!gate->is_open.load() && std::chrono::steady_clock::now() < deadline)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+    };
 
     // Drops the diagonal block of block row missing_row from a zero-based matrix.
     // The analysis sees a structural zero there, which the solve does not.
@@ -1507,19 +1559,7 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, rebuild_strides_over_clamped_grid)
 // as well, so the pivot is read right after the reuse without a synchronize.
 TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_on_non_blocking_stream_is_blocking)
 {
-    struct stream_guard
-    {
-        rocsparse_handle handle;
-        hipStream_t      stream{};
-        ~stream_guard()
-        {
-            if(stream != nullptr)
-            {
-                (void)rocsparse_set_stream(handle, nullptr);
-                (void)hipStreamDestroy(stream);
-            }
-        }
-    } guard{handle};
+    stream_guard guard{handle};
 
     ASSERT_NO_FATAL_FAILURE(build(3));
     ASSERT_EQ(hipStreamCreateWithFlags(&guard.stream, hipStreamNonBlocking), hipSuccess);
@@ -1535,6 +1575,88 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_on_non_blocking_stream_is_blo
     ASSERT_EQ(solve_public(), rocsparse_status_success);
     ASSERT_EQ(hipStreamSynchronize(guard.stream), hipSuccess);
     expect_public_zero_pivot(3);
+    ASSERT_EQ(donor_clear(donor_t::bsric0), rocsparse_status_success);
+}
+
+// The only bsrsv slot borrows the bsric0 analysis, so clearing bsrsv deletes no
+// analysis and does not wait for the device. A gate holds the non-blocking
+// stream, so the solve, which resets the zero pivot, is still queued when the
+// clear releases that pivot. The clear must release it in the order of the
+// handle stream, without waiting for the solve: the retained bsrsv container
+// has no pivot left right after the clear. Once that container goes, an
+// allocation of the pivot size on another stream must not get memory that the
+// queued solve still writes.
+TEST_F(internal_level2_bsrsv_analysis_reuse, clear_right_after_solve_on_non_blocking_stream)
+{
+    struct stream_owner
+    {
+        hipStream_t stream{};
+        ~stream_owner()
+        {
+            if(stream != nullptr)
+            {
+                (void)hipStreamDestroy(stream);
+            }
+        }
+    };
+
+    stream_guard guard{handle};
+    stream_owner other;
+
+    ASSERT_NO_FATAL_FAILURE(build());
+    ASSERT_EQ(hipStreamCreateWithFlags(&guard.stream, hipStreamNonBlocking), hipSuccess);
+    ASSERT_EQ(hipStreamCreateWithFlags(&other.stream, hipStreamNonBlocking), hipSuccess);
+    ASSERT_EQ(rocsparse_set_stream(handle, guard.stream), rocsparse_status_success);
+
+    ASSERT_EQ(donor_analysis(donor_t::bsric0), rocsparse_status_success);
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
+    ASSERT_NE(donor_slot(donor_t::bsric0), nullptr);
+    ASSERT_EQ(info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
+              donor_slot(donor_t::bsric0));
+
+    std::shared_ptr<_rocsparse_bsrsv_info> retained = info.d->get_shared_bsrsv_info();
+    ASSERT_NE(retained->get_position(), nullptr);
+
+    stream_gate gate{guard.stream};
+    ASSERT_EQ(gate.close(), hipSuccess);
+    ASSERT_EQ(solve_public(), rocsparse_status_success);
+    ASSERT_EQ(rocsparse_bsrsv_clear(handle, info.d), rocsparse_status_success);
+    EXPECT_EQ(retained->get_position(), nullptr);
+    EXPECT_EQ(hipStreamQuery(guard.stream), hipErrorNotReady);
+    (void)hipGetLastError();
+    retained.reset();
+
+    // The gate opens before any stream is waited on, since the pool may make
+    // the probe allocation wait for the free queued behind the gate.
+    constexpr int64_t probe_fill = 0x5A5A5A5A5A5A5A5A;
+    void*             probe      = nullptr;
+    ASSERT_EQ(hipMallocAsync(&probe, sizeof(int64_t), other.stream), hipSuccess);
+    ASSERT_EQ(hipMemsetAsync(probe, 0x5A, sizeof(int64_t), other.stream), hipSuccess);
+
+    gate.open();
+    ASSERT_EQ(hipStreamSynchronize(guard.stream), hipSuccess);
+    ASSERT_EQ(hipStreamSynchronize(other.stream), hipSuccess);
+    int64_t probe_value = 0;
+    EXPECT_EQ(hipMemcpy(&probe_value, probe, sizeof(int64_t), hipMemcpyDeviceToHost), hipSuccess);
+    EXPECT_EQ(probe_value, probe_fill);
+    EXPECT_EQ(hipFreeAsync(probe, other.stream), hipSuccess);
+    ASSERT_EQ(hipStreamSynchronize(other.stream), hipSuccess);
+
+    ASSERT_NO_FATAL_FAILURE(expect_lower_solution());
+    EXPECT_EQ(info.d->find_bsrsv_info(), nullptr);
+    ASSERT_NE(donor_slot(donor_t::bsric0), nullptr);
+
+    // The bsric0 analysis still serves a new reuse.
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
+    EXPECT_EQ(info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
+              donor_slot(donor_t::bsric0));
+    ASSERT_EQ(solve_public(), rocsparse_status_success);
+    ASSERT_NO_FATAL_FAILURE(expect_lower_solution());
+    expect_public_no_zero_pivot();
     ASSERT_EQ(donor_clear(donor_t::bsric0), rocsparse_status_success);
 }
 
