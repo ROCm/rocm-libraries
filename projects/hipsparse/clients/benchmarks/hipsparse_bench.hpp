@@ -95,9 +95,11 @@ private:
     Arguments         config{};
     hipsparse_routine routine{};
     int               device_id{};
+    bool              help_requested{};
 
 public:
     hipsparseStatus_t preflight(int& argc, char**& argv);
+    void              print_help_if_requested() const;
     hipsparseStatus_t check_backend() const;
     void              select_device() const;
     hipsparseStatus_t run() const;

@@ -127,6 +127,7 @@ int main(int argc, char* argv[])
             hipsparseStatus_t status = bench.preflight(argc, argv);
             if(status != HIPSPARSE_STATUS_SUCCESS)
                 return status;
+            bench.print_help_if_requested();
             status = bench.check_backend();
             if(status != HIPSPARSE_STATUS_SUCCESS)
                 return status;

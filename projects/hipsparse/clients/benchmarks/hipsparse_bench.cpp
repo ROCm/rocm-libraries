@@ -70,13 +70,23 @@ hipsparseStatus_t hipsparse_bench::preflight(int& argc, char**& argv)
     hipsparse_arguments_config args;
     options_description        desc("hipsparse client command line options");
     args.set_description(desc);
-    if(args.parse(argc, argv, desc) == -2)
-        exit(0);
+    help_requested = args.parse(argc, argv, desc) == -2;
+    config         = args;
+    if(help_requested)
+        return HIPSPARSE_STATUS_SUCCESS;
 
     routine(args.function_name.c_str());
-    config    = args;
     device_id = args.device_id;
     return routine.dispatch(config, hipsparse_routine::dispatch_mode::preflight);
+}
+
+void hipsparse_bench::print_help_if_requested() const
+{
+    if(help_requested)
+    {
+        hipsparse_arguments_config::print_help(config.function);
+        exit(0);
+    }
 }
 
 hipsparseStatus_t hipsparse_bench::check_backend() const

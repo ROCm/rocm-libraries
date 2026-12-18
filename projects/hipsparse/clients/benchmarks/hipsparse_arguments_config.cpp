@@ -57,8 +57,19 @@ namespace
 #define HIPSPARSE_DO_ROUTINE(name) {#name, supported_options(hipsparse_parameters::name)},
         static const std::map<std::string_view, option_names> options{HIPSPARSE_FOREACH_ROUTINE};
 #undef HIPSPARSE_DO_ROUTINE
+        if(function.empty())
+            return nullptr;
+
         const auto found = options.find(function);
-        return found == options.end() ? nullptr : &found->second;
+        if(found == options.end())
+        {
+            std::ostringstream message;
+            message << "Invalid value for --function: '" << function << "'. Valid functions:";
+            for(const auto& entry : options)
+                message << "\n  - " << entry.first;
+            throw std::invalid_argument(message.str());
+        }
+        return &found->second;
     }
 
     void validate_options(const std::string&   function,
@@ -141,25 +152,42 @@ namespace
 
     // CLI codes need not match the underlying hipSPARSE enum values.
     template <typename Enum>
-    Enum parse_code(const char*                                  name,
+    Enum parse_code(const parsed_option&                         input,
                     char                                         value,
-                    std::initializer_list<std::pair<char, Enum>> options)
+                    std::initializer_list<std::pair<char, Enum>> options,
+                    const char*                                  supported = nullptr)
     {
         std::string expected;
         for(const auto& [code, option] : options)
         {
-            if(value == code)
+            if(!input.conversion_error && value == code)
                 return option;
             if(!expected.empty())
                 expected += ", ";
             expected += code;
         }
-        invalid_value(name, value, expected);
+        input.reject(supported ? supported : expected);
     }
 
-    hipsparseOperation_t parse_operation(const char* name, char value)
+    hipsparseOperation_t parse_operation(const parsed_option& input,
+                                         char                 value,
+                                         const std::string&   routine,
+                                         bool                 operand_a)
     {
-        return parse_code<hipsparseOperation_t>(name,
+        // Apply the routine's restrictions even when the token isn't a single letter.
+        if(routine == "csrgemm"
+           || (operand_a && (routine == "sellmv" || routine == "bsrmm" || routine == "gemvi")))
+        {
+            if(input.conversion_error || value != 'N')
+                input.reject("N for " + routine);
+        }
+        else if(routine.rfind("sddmm_", 0) == 0 || (operand_a && routine == "bsrsv2")
+                || (!operand_a && routine == "bsrmm"))
+        {
+            if(input.conversion_error || (value != 'N' && value != 'T'))
+                input.reject("N or T for " + routine);
+        }
+        return parse_code<hipsparseOperation_t>(input,
                                                 value,
                                                 {{'N', HIPSPARSE_OPERATION_NON_TRANSPOSE},
                                                  {'T', HIPSPARSE_OPERATION_TRANSPOSE},
@@ -168,9 +196,10 @@ namespace
 
     // Validate integer IDs before casting. Some enum sets have holes and vary by toolkit.
     template <typename Enum>
-    Enum parse_enum(const char* name, int value, const std::vector<int>& choices)
+    Enum parse_enum(const parsed_option& input, int value, const std::vector<int>& choices)
     {
-        if(std::find(choices.begin(), choices.end(), value) == choices.end())
+        if(input.conversion_error
+           || std::find(choices.begin(), choices.end(), value) == choices.end())
         {
             std::string expected;
             for(int choice : choices)
@@ -179,16 +208,16 @@ namespace
                     expected += ", ";
                 expected += std::to_string(choice);
             }
-            invalid_value(name, value, expected);
+            input.reject(expected);
         }
         return static_cast<Enum>(value);
     }
 
     template <typename Enum>
-    Enum parse_default_algorithm(const char* name, int value, Enum default_algorithm)
+    Enum parse_default_algorithm(const parsed_option& input, int value, Enum default_algorithm)
     {
-        if(value != static_cast<int>(default_algorithm))
-            invalid_value(name, value, std::to_string(default_algorithm));
+        if(input.conversion_error || value != static_cast<int>(default_algorithm))
+            input.reject(std::to_string(default_algorithm));
         return default_algorithm;
     }
 
@@ -326,7 +355,10 @@ namespace
         invalid_value(name, value, "i32, i64 or auto");
     }
 
-    hipDataType parse_data_type(const char* name, const std::string& value, hipDataType fallback)
+    hipDataType parse_data_type(const char*        name,
+                                const std::string& value,
+                                hipDataType        fallback,
+                                const std::string& routine)
     {
         if(value == "auto")
             return fallback;
@@ -340,14 +372,28 @@ namespace
                          HIP_C_64F})
             if(value == hipsparse_datatype2string(type))
                 return type;
-        invalid_value(
-            name, value, "i8_r, i32_r, f16_r, bf16_r, f32_r, f64_r, f32_c, f64_c or auto");
+
+        // Suggest types usable in this operand's role. Dispatch checks the full tuple.
+        const auto*            options = routine_options(routine);
+        const std::string_view field   = name;
+        std::string            choices;
+        if(!options || options->count("spmm_alg") || options->count("spmv_alg"))
+        {
+            const bool input = field == "a_type" || field == "b_type" || field == "x_type";
+            choices          = input ? "i8_r, " : "i32_r, ";
+        }
+        if(field != "compute_type")
+            choices += "f16_r, bf16_r, ";
+        choices += "f32_r, f64_r";
+        if(routine != "roti")
+            choices += ", f32_c, f64_c";
+        invalid_value(name, value, choices + " or auto");
     }
 
-    bool parse_flag(const char* name, int value)
+    bool parse_flag(const parsed_option& input, int value)
     {
-        if(value != 0 && value != 1)
-            invalid_value(name, value, "0 or 1");
+        if(input.conversion_error || (value != 0 && value != 1))
+            input.reject("0 or 1");
         return value != 0;
     }
 }
@@ -361,7 +407,7 @@ void hipsparse_arguments_config::set_description(options_description& desc,
                                                  const std::string&   routine)
 {
     desc.reject_duplicates();
-    const auto* options = routine.empty() ? nullptr : routine_options(routine);
+    const auto* options = routine_options(routine);
     const bool  uniform = options && !options->count("a_type");
 
     // Keep the options in Arguments declaration order, followed by benchmark-only options.
@@ -684,6 +730,26 @@ void hipsparse_arguments_config::set_description(options_description& desc,
     // clang-format on
 }
 
+void hipsparse_arguments_config::print_help(const std::string& routine)
+{
+    // Always show the original defaults, even if other options accompanied --help.
+    hipsparse_arguments_config defaults;
+    options_description        help("bench");
+    defaults.set_description(help, routine);
+    if(const auto* options = routine_options(routine))
+    {
+        std::cout << "Usage: hipsparse-bench -f " << routine << " [options]\n\n";
+        help.print(std::cout, [&](const std::string& name) {
+            return name != "function" && options->count(name);
+        });
+    }
+    else
+    {
+        std::cout << help << std::endl;
+        hipsparse_bench_cmdlines::help(std::cout);
+    }
+}
+
 int hipsparse_arguments_config::parse(int& argc, char**& argv, options_description& desc)
 {
     for(int i = 1; i < argc; ++i)
@@ -694,33 +760,142 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
 
     variables_map vm;
     store(parse_command_line(argc, argv, desc), vm);
-    notify(vm);
+    // Global help has no selected routine, unlike a run with the default function.
+    if(vm.count("help") && !vm.count("function"))
+        function_name.clear();
+    validate_values(vm);
+    return vm.count("help") ? -2 : 0;
+}
 
+void hipsparse_arguments_config::validate_values(const variables_map& vm)
+{
+    copy_option("function", function_name, function);
     const auto* options = routine_options(function_name);
-    if(vm.count("help"))
-    {
-        if(vm.count("function") && options)
-        {
-            // The parser binds options to mutable values. Show the original
-            // defaults even when the user passed other options alongside --help.
-            hipsparse_arguments_config defaults;
-            options_description        help("bench");
-            defaults.set_description(help, function_name);
-            std::cout << "Usage: hipsparse-bench -f " << function_name << " [options]\n\n";
-            help.print(std::cout, [&](const std::string& name) {
-                return name != "function" && options->count(name);
-            });
-        }
-        else
-        {
-            std::cout << desc << std::endl;
-            hipsparse_bench_cmdlines::help(std::cout);
-        }
-        return -2;
-    }
-
     if(options)
         validate_options(function_name, *options, vm);
+    copy_option("file", b_filename, filename);
+
+    // A failed conversion leaves the bound value at its default. Check the original
+    // token as well so "true" and "2" both get the same choices for --verify.
+    const auto input = [&](const char* name) -> const parsed_option& {
+        static const parsed_option omitted{};
+        const auto                 it = vm.find(name);
+        return it == vm.end() ? omitted : it->second;
+    };
+
+    // Explicit index types override --indextype independently of argv order.
+    const auto& index = input("indextype");
+    if(index.conversion_error || (indextype != 's' && indextype != 'd' && indextype != 'm'))
+        index.reject(options && !options->count("index_type_I") ? "s for " + function_name
+                                                                : "s, d, m");
+
+    index_type_I = parse_index_type("index_type_I",
+                                    b_index_type_I,
+                                    indextype == 's' ? HIPSPARSE_INDEX_32I : HIPSPARSE_INDEX_64I);
+    index_type_J = parse_index_type("index_type_J",
+                                    b_index_type_J,
+                                    indextype == 'd' ? HIPSPARSE_INDEX_64I : HIPSPARSE_INDEX_32I);
+
+    // COO has only one index type. Preserve the historical use of I for --indextype m.
+    if(options && options->count("index_type_I") && !options->count("index_type_J"))
+        index_type_J = index_type_I;
+    if(index_type_I == HIPSPARSE_INDEX_32I && index_type_J == HIPSPARSE_INDEX_64I)
+        throw std::invalid_argument("Unsupported index combination: i32/i64");
+
+    const auto storage = parse_code<hipDataType>(
+        input("precision"),
+        precision,
+        {{'s', HIP_R_32F}, {'d', HIP_R_64F}, {'c', HIP_C_32F}, {'z', HIP_C_64F}, {'h', HIP_R_16F}},
+        function_name == "roti" ? "s, d for roti" : "s, d, c, z");
+
+    compute_type = parse_data_type("compute_type", b_compute_type, storage, function_name);
+    // A uniform-type routine has no independent storage options. Keep the
+    // dispatcher's storage slots in sync when --compute_type is used without -r.
+    const auto data_type = options && !options->count("a_type") ? compute_type : storage;
+    a_type               = parse_data_type("a_type", b_a_type, data_type, function_name);
+    b_type               = parse_data_type("b_type", b_b_type, data_type, function_name);
+    c_type               = parse_data_type("c_type", b_c_type, data_type, function_name);
+    x_type               = parse_data_type("x_type", b_x_type, data_type, function_name);
+    y_type               = parse_data_type("y_type", b_y_type, data_type, function_name);
+
+    if(vm.count("precision")
+       && (a_type != storage || b_type != storage || c_type != storage || x_type != storage
+           || y_type != storage || compute_type != storage))
+        throw std::invalid_argument(
+            "--precision sets uniform storage and compute types; "
+            "omit --precision and use individual types for mixed precision");
+
+    transA = parse_operation(input("transposeA"), b_transA, function_name, true);
+    transB = parse_operation(input("transposeB"), b_transB, function_name, false);
+
+    diag_type = parse_code<hipsparseDiagType_t>(
+        input("diag"),
+        b_diag,
+        {{'N', HIPSPARSE_DIAG_TYPE_NON_UNIT}, {'U', HIPSPARSE_DIAG_TYPE_UNIT}});
+    fill_mode = parse_code<hipsparseFillMode_t>(
+        input("uplo"),
+        b_uplo,
+        {{'L', HIPSPARSE_FILL_MODE_LOWER}, {'U', HIPSPARSE_FILL_MODE_UPPER}});
+    solve_policy = parse_code<hipsparseSolvePolicy_t>(
+        input("solve_policy"),
+        b_spol,
+        {{'N', HIPSPARSE_SOLVE_POLICY_NO_LEVEL}, {'L', HIPSPARSE_SOLVE_POLICY_USE_LEVEL}});
+
+    baseA  = parse_flag(input("indexbaseA"), b_baseA) ? HIPSPARSE_INDEX_BASE_ONE
+                                                      : HIPSPARSE_INDEX_BASE_ZERO;
+    baseB  = parse_flag(input("indexbaseB"), b_baseB) ? HIPSPARSE_INDEX_BASE_ONE
+                                                      : HIPSPARSE_INDEX_BASE_ZERO;
+    baseC  = parse_flag(input("indexbaseC"), b_baseC) ? HIPSPARSE_INDEX_BASE_ONE
+                                                      : HIPSPARSE_INDEX_BASE_ZERO;
+    baseD  = parse_flag(input("indexbaseD"), b_baseD) ? HIPSPARSE_INDEX_BASE_ONE
+                                                      : HIPSPARSE_INDEX_BASE_ZERO;
+    action = parse_flag(input("action"), b_action) ? HIPSPARSE_ACTION_SYMBOLIC
+                                                   : HIPSPARSE_ACTION_NUMERIC;
+    part   = parse_enum<hipsparseHybPartition_t>(
+        input("hybpart"),
+        b_part,
+        {HIPSPARSE_HYB_PARTITION_AUTO, HIPSPARSE_HYB_PARTITION_USER, HIPSPARSE_HYB_PARTITION_MAX});
+
+    dirA = parse_flag(input("dirA"), b_dir) ? HIPSPARSE_DIRECTION_COLUMN : HIPSPARSE_DIRECTION_ROW;
+    orderA  = parse_flag(input("orderA"), b_orderA) ? HIPSPARSE_ORDER_COL : HIPSPARSE_ORDER_ROW;
+    orderB  = parse_flag(input("orderB"), b_orderB) ? HIPSPARSE_ORDER_COL : HIPSPARSE_ORDER_ROW;
+    orderC  = parse_flag(input("orderC"), b_orderC) ? HIPSPARSE_ORDER_COL : HIPSPARSE_ORDER_ROW;
+    formatA = parse_enum<hipsparseFormat_t>(input("formatA"), b_formatA, formats);
+    formatB = parse_enum<hipsparseFormat_t>(input("formatB"), b_formatB, formats);
+
+    csr2csc_alg = parse_enum<hipsparseCsr2CscAlg_t>(
+        input("csr2csc_alg"), b_csr2csc_alg, csr2csc_alg_support::get_supported_algorithms());
+    dense2sparse_alg = parse_default_algorithm(input("dense2sparse_alg"),
+                                               b_dense2sparse_alg,
+                                               dense2sparse_alg_support::get_default_algorithm());
+    sparse2dense_alg = parse_default_algorithm(input("sparse2dense_alg"),
+                                               b_sparse2dense_alg,
+                                               sparse2dense_alg_support::get_default_algorithm());
+    sddmm_alg        = parse_default_algorithm(
+        input("sddmm_alg"), b_sddmm_alg, sddmm_alg_support::get_default_algorithm());
+    spgemm_alg
+        = parse_enum<hipsparseSpGEMMAlg_t>(input("spgemm_alg"), b_spgemm_alg, spgemm_algorithms);
+    spmm_alg = parse_enum<hipsparseSpMMAlg_t>(
+        input("spmm_alg"), b_spmm_alg, spmm_algorithms(function_name));
+    spmv_alg = parse_enum<hipsparseSpMVAlg_t>(
+        input("spmv_alg"), b_spmv_alg, spmv_algorithms(function_name));
+    spsm_alg = parse_default_algorithm(
+        input("spsm_alg"), b_spsm_alg, spsm_alg_support::get_default_algorithm());
+    spsv_alg = parse_default_algorithm(
+        input("spsv_alg"), b_spsv_alg, spsv_alg_support::get_default_algorithm());
+
+    parse_enum<int>(input("gtsv_alg"), gtsv_alg, {0, 1, 2, 3});
+    parse_flag(input("gpsv_alg"), gpsv_alg);
+    parse_flag(input("numericboost"), numericboost);
+    parse_flag(input("permute"), permute);
+    parse_flag(input("verify"), unit_check);
+    graph_test      = parse_flag(input("graph_test"), b_graph_test);
+    call_preprocess = parse_flag(input("call_preprocess"), b_call_preprocess);
+
+    // Help still requires well-formed arguments, but not runnable dimensions or scalar ranges.
+    notify(vm);
+    if(vm.count("help"))
+        return;
 
     check_nonnegative("sizem", M);
     check_nonnegative("sizen", N);
@@ -752,45 +927,6 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
 
     if(nnz > N && options && options->count("sizennz"))
         invalid_value("sizennz", nnz, "at most --sizen for " + function_name);
-
-    // Explicit index types override --indextype independently of argv order.
-    if(indextype != 's' && indextype != 'd' && indextype != 'm')
-        invalid_value("indextype", indextype, "s, d, m");
-
-    index_type_I = parse_index_type("index_type_I",
-                                    b_index_type_I,
-                                    indextype == 's' ? HIPSPARSE_INDEX_32I : HIPSPARSE_INDEX_64I);
-    index_type_J = parse_index_type("index_type_J",
-                                    b_index_type_J,
-                                    indextype == 'd' ? HIPSPARSE_INDEX_64I : HIPSPARSE_INDEX_32I);
-
-    // COO has only one index type. Preserve the historical use of I for --indextype m.
-    if(options && options->count("index_type_I") && !options->count("index_type_J"))
-        index_type_J = index_type_I;
-    if(index_type_I == HIPSPARSE_INDEX_32I && index_type_J == HIPSPARSE_INDEX_64I)
-        throw std::invalid_argument("Unsupported index combination: i32/i64");
-
-    const auto storage = parse_code<hipDataType>(
-        "precision",
-        precision,
-        {{'s', HIP_R_32F}, {'d', HIP_R_64F}, {'c', HIP_C_32F}, {'z', HIP_C_64F}, {'h', HIP_R_16F}});
-
-    compute_type = parse_data_type("compute_type", b_compute_type, storage);
-    // A uniform-type routine has no independent storage options. Keep the
-    // dispatcher's storage slots in sync when --compute_type is used without -r.
-    const auto data_type = options && !options->count("a_type") ? compute_type : storage;
-    a_type               = parse_data_type("a_type", b_a_type, data_type);
-    b_type               = parse_data_type("b_type", b_b_type, data_type);
-    c_type               = parse_data_type("c_type", b_c_type, data_type);
-    x_type               = parse_data_type("x_type", b_x_type, data_type);
-    y_type               = parse_data_type("y_type", b_y_type, data_type);
-
-    if(vm.count("precision")
-       && (a_type != storage || b_type != storage || c_type != storage || x_type != storage
-           || y_type != storage || compute_type != storage))
-        throw std::invalid_argument(
-            "--precision sets uniform storage and compute types; "
-            "omit --precision and use individual types for mixed precision");
 
     // All inputs are finite doubles. Check narrowing only after resolving the compute type.
     const auto check_scalar = [&](const char* name, double scalar) {
@@ -830,72 +966,6 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
     if(percentage < 0 || percentage > 100)
         invalid_value("percentage", percentage, "a value from 0 to 100");
 
-    transA           = parse_operation("transposeA", b_transA);
-    transB           = parse_operation("transposeB", b_transB);
-    const bool sddmm = options && options->count("sddmm_alg");
-    if((function_name == "sellmv" || function_name == "bsrmm" || function_name == "gemvi"
-        || function_name == "csrgemm")
-       && transA != HIPSPARSE_OPERATION_NON_TRANSPOSE)
-        invalid_value("transposeA", b_transA, "N for " + function_name);
-    if(function_name == "csrgemm" && transB != HIPSPARSE_OPERATION_NON_TRANSPOSE)
-        invalid_value("transposeB", b_transB, "N for csrgemm");
-    if((sddmm || function_name == "bsrsv2") && transA == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE)
-        invalid_value("transposeA", b_transA, "N or T for " + function_name);
-    if((sddmm || function_name == "bsrmm") && transB == HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE)
-        invalid_value("transposeB", b_transB, "N or T for " + function_name);
-
-    baseA
-        = parse_flag("indexbaseA", b_baseA) ? HIPSPARSE_INDEX_BASE_ONE : HIPSPARSE_INDEX_BASE_ZERO;
-    baseB
-        = parse_flag("indexbaseB", b_baseB) ? HIPSPARSE_INDEX_BASE_ONE : HIPSPARSE_INDEX_BASE_ZERO;
-    baseC
-        = parse_flag("indexbaseC", b_baseC) ? HIPSPARSE_INDEX_BASE_ONE : HIPSPARSE_INDEX_BASE_ZERO;
-    baseD
-        = parse_flag("indexbaseD", b_baseD) ? HIPSPARSE_INDEX_BASE_ONE : HIPSPARSE_INDEX_BASE_ZERO;
-    action = parse_flag("action", b_action) ? HIPSPARSE_ACTION_SYMBOLIC : HIPSPARSE_ACTION_NUMERIC;
-    part   = parse_enum<hipsparseHybPartition_t>(
-        "hybpart",
-        b_part,
-        {HIPSPARSE_HYB_PARTITION_AUTO, HIPSPARSE_HYB_PARTITION_USER, HIPSPARSE_HYB_PARTITION_MAX});
-    diag_type = parse_code<hipsparseDiagType_t>(
-        "diag", b_diag, {{'N', HIPSPARSE_DIAG_TYPE_NON_UNIT}, {'U', HIPSPARSE_DIAG_TYPE_UNIT}});
-    fill_mode = parse_code<hipsparseFillMode_t>(
-        "uplo", b_uplo, {{'L', HIPSPARSE_FILL_MODE_LOWER}, {'U', HIPSPARSE_FILL_MODE_UPPER}});
-    solve_policy = parse_code<hipsparseSolvePolicy_t>(
-        "solve_policy",
-        b_spol,
-        {{'N', HIPSPARSE_SOLVE_POLICY_NO_LEVEL}, {'L', HIPSPARSE_SOLVE_POLICY_USE_LEVEL}});
-
-    dirA   = parse_flag("dirA", b_dir) ? HIPSPARSE_DIRECTION_COLUMN : HIPSPARSE_DIRECTION_ROW;
-    orderA = parse_flag("orderA", b_orderA) ? HIPSPARSE_ORDER_COL : HIPSPARSE_ORDER_ROW;
-    orderB = parse_flag("orderB", b_orderB) ? HIPSPARSE_ORDER_COL : HIPSPARSE_ORDER_ROW;
-    orderC = parse_flag("orderC", b_orderC) ? HIPSPARSE_ORDER_COL : HIPSPARSE_ORDER_ROW;
-    const auto format = vm.find("formatA");
-    formatA           = parse_enum<hipsparseFormat_t>(
-        format != vm.end() && format->second.name == "--format" ? "format" : "formatA",
-        b_formatA,
-        formats);
-    formatB = parse_enum<hipsparseFormat_t>("formatB", b_formatB, formats);
-
-    csr2csc_alg = parse_enum<hipsparseCsr2CscAlg_t>(
-        "csr2csc_alg", b_csr2csc_alg, csr2csc_alg_support::get_supported_algorithms());
-    dense2sparse_alg = parse_default_algorithm(
-        "dense2sparse_alg", b_dense2sparse_alg, dense2sparse_alg_support::get_default_algorithm());
-    sparse2dense_alg = parse_default_algorithm(
-        "sparse2dense_alg", b_sparse2dense_alg, sparse2dense_alg_support::get_default_algorithm());
-    sddmm_alg = parse_default_algorithm(
-        "sddmm_alg", b_sddmm_alg, sddmm_alg_support::get_default_algorithm());
-    spgemm_alg = parse_enum<hipsparseSpGEMMAlg_t>("spgemm_alg", b_spgemm_alg, spgemm_algorithms);
-    spmm_alg
-        = parse_enum<hipsparseSpMMAlg_t>("spmm_alg", b_spmm_alg, spmm_algorithms(function_name));
-    spmv_alg
-        = parse_enum<hipsparseSpMVAlg_t>("spmv_alg", b_spmv_alg, spmv_algorithms(function_name));
-    spsm_alg = parse_default_algorithm(
-        "spsm_alg", b_spsm_alg, spsm_alg_support::get_default_algorithm());
-    spsv_alg = parse_default_algorithm(
-        "spsv_alg", b_spsv_alg, spsv_alg_support::get_default_algorithm());
-
-    parse_flag("numericboost", numericboost);
     // boosttol is always passed to the backend as a double.
     check_nonnegative("boosttol", boosttol);
     check_scalar("boostval", boostval);
@@ -908,19 +978,6 @@ int hipsparse_arguments_config::parse(int& argc, char**& argv, options_descripti
         invalid_value("slice_size", slice_size, "at most --sizem for sellmv");
     if(function_name != "csr2hyb" || ell_width != -33)
         check_nonnegative("ell_width", ell_width);
-    parse_flag("permute", permute);
-    if(gtsv_alg < 0 || gtsv_alg > 3)
-        invalid_value("gtsv_alg", gtsv_alg, "0, 1, 2, 3");
-    parse_flag("gpsv_alg", gpsv_alg);
-
-    parse_flag("verify", unit_check);
     check_positive("iters", iters);
-    graph_test = parse_flag("graph_test", b_graph_test);
-
-    call_preprocess = parse_flag("call_preprocess", b_call_preprocess);
-    copy_option("file", b_filename, filename);
-    copy_option("function", function_name, function);
     check_nonnegative("device", device_id);
-
-    return 0;
 }

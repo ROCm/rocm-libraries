@@ -245,9 +245,8 @@ private:
             this->m_has_bench_option
                 = (detected_option_bench_x || detected_option_bench_o || detected_option_bench_n);
 
-            this->m_no_rawdata = detect_flag(argc, argv, "--bench-no-rawdata");
-
-            this->m_is_stdout_disabled = (false == detect_flag(argc, argv, "--bench-std"));
+            this->m_no_rawdata         = find_unique_option(argc, argv, "--bench-no-rawdata") != 0;
+            this->m_is_stdout_disabled = find_unique_option(argc, argv, "--bench-std") == 0;
 
             int jarg = -1;
             for(int iarg = 1; iarg < argc; ++iarg)
@@ -463,17 +462,22 @@ private:
             return c;
         }
 
-        static bool detect_flag(int argc, char** argv, const char* option_name)
+        // argv[0] is the program name, so zero means the option was not supplied.
+        static int find_unique_option(int argc, char** argv, const char* option_name)
         {
+            int index = 0;
             for(int iarg = 1; iarg < argc; ++iarg)
             {
                 if(!strcmp(argv[iarg], option_name))
                 {
-                    return true;
+                    if(index != 0)
+                        throw std::invalid_argument(std::string("Duplicate option ") + option_name);
+                    index = iarg;
                 }
             }
-            return false;
+            return index;
         }
+
         template <typename T>
         static int detect_option(int argc, char** argv, const char* option_name, T& value)
         {
@@ -491,16 +495,7 @@ private:
         static int
             detect_option_string(int argc, char** argv, const char* option_name, const char*& value)
         {
-            int index = 0;
-            for(int iarg = 1; iarg < argc; ++iarg)
-            {
-                if(!strcmp(argv[iarg], option_name))
-                {
-                    if(index != 0)
-                        throw std::invalid_argument(std::string("Duplicate option ") + option_name);
-                    index = iarg;
-                }
-            }
+            const int index = find_unique_option(argc, argv, option_name);
             if(index == 0)
                 return 0;
             if(index + 1 == argc)

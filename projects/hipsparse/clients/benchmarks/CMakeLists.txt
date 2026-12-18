@@ -86,6 +86,12 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
         --bench-x -m 10 20 --bench-o a.json --bench-o b.json)
     hipsparse_test_preflight(duplicate-axis "Duplicate option --bench-x"
         --bench-x -m 10 20 --bench-x -n 10 20)
+    hipsparse_test_preflight(duplicate-std "Duplicate option --bench-std"
+        -f axpyi --bench-x -n 32 64 --bench-std --bench-std)
+    hipsparse_test_preflight(duplicate-no-rawdata "Duplicate option --bench-no-rawdata"
+        --bench-no-rawdata -f axpyi --bench-x -n 32 64 --bench-no-rawdata)
+    hipsparse_test_preflight(duplicate-axis-alias "Duplicate option --sizen"
+        -f axpyi --bench-x -n 32 64 --sizen=128)
     hipsparse_test_preflight(real-only "Unsupported type combination for roti: .*compute_type=f32_c"
         -f roti --bench-x --precision s c)
     foreach(operand IN ITEMS A B)
@@ -122,6 +128,15 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
             -f gpsv_interleaved_batch --bench-x --gpsv_alg 0 1)
     endif()
 
+    hipsparse_test_bench(unknown-function-help
+        "Invalid value for --function: 'bad'" "Usage:;SPARSE function to test;Query device"
+        -f bad --help)
+    hipsparse_test_bench(unknown-sweep-function-help
+        "Invalid value for --function: 'bad'" "Usage:;SPARSE function to test;Query device"
+        -h --bench-x -f csrmv bad)
+    hipsparse_test_bench(unsupported-option-help
+        "Option --orderC is not supported for sddmm_csr" "Usage:;Query device"
+        --help -f sddmm_csr --orderC 0)
     hipsparse_test_bench(sddmm-csr-help
         "--indexbaseC.*--orderA.*--orderB.*--sddmm_alg"
         "--orderC;--x_type;--y_type;--sizennz;--spmm_alg;Query device"

@@ -46,9 +46,8 @@ namespace
 #undef HIPSPARSE_DO_ROUTINE
 
     // Some general CLI options (e.g. --format) have no registered consumer.
-    // Exercise their value parsing before routine lookup, separately from
-    // checking that registered routines reject them.
-    constexpr const char* unregistered = "unregistered";
+    // Test their value constraints without selecting a fictitious routine.
+    constexpr const char* unregistered = "";
 
     struct routine_option
     {
@@ -61,7 +60,7 @@ namespace
     protected:
         hipsparse_arguments_config config;
 
-        void parse(std::vector<std::string> args)
+        void parse(std::vector<std::string> args, bool global_options = false)
         {
             args.insert(args.begin(), "hipsparse-bench");
             std::vector<char*> tokens;
@@ -72,7 +71,14 @@ namespace
             char**              argv = tokens.data();
             options_description desc("bench");
             config.set_description(desc);
+            if(global_options)
+                config.function_name.clear();
             ASSERT_EQ(config.parse(argc, argv, desc), 0);
+        }
+
+        void parse_global(std::vector<std::string> args)
+        {
+            parse(std::move(args), true);
         }
 
         void expect_unsupported(const std::string& function,
@@ -95,20 +101,31 @@ namespace
             }
         }
 
-        void expect_invalid_value(const char* function, const char* option, const char* value)
+        void expect_invalid_value(const char* function,
+                                  const char* option,
+                                  const char* value,
+                                  const char* choices = nullptr)
         {
             SCOPED_TRACE(function);
             SCOPED_TRACE(option);
             SCOPED_TRACE(value);
             try
             {
-                parse({"-f", function, option, value});
+                if(*function)
+                    parse({"-f", function, option, value});
+                else
+                    parse_global({option, value});
                 FAIL() << "Invalid value accepted";
             }
             catch(const std::invalid_argument& ex)
             {
-                EXPECT_EQ(std::string(ex.what()).find(std::string("Invalid value for ") + option),
-                          0u);
+                const std::string message = ex.what();
+                EXPECT_EQ(message.find(std::string("Invalid value for ") + option), 0u);
+                EXPECT_NE(message.find(" (expected "), std::string::npos);
+                if(choices)
+                    EXPECT_EQ(message,
+                              std::string("Invalid value for ") + option + ": '" + value
+                                  + "' (expected " + choices + ")");
             }
         }
     };
@@ -811,6 +828,35 @@ namespace
         EXPECT_EQ(config.get_beta<int32_t>(), -100);
     }
 
+    TEST_P(bench_arguments, symbolic_errors_precede_help_and_numeric_errors)
+    {
+        for(const auto& [function, option, value] :
+            {std::make_tuple("csrmm", "--precision", "Q"),
+             std::make_tuple("csrmv", "--indextype", "Q"),
+             std::make_tuple("csrmv", "--index_type_I", "i23"),
+             std::make_tuple("csrmv", "--x_type", "f23_r"),
+             std::make_tuple("csrmm", "--compute_type", "f23_r"),
+             std::make_tuple("csrmm", "--transposeB", "Z"),
+             std::make_tuple("bsrsv2", "--diag", "Z"),
+             std::make_tuple("bsrsv2", "--uplo", "Z"),
+             std::make_tuple("bsrsv2", "--solve_policy", "Z")})
+        {
+            SCOPED_TRACE(option);
+            for(const char* size : {"-1", "bad"})
+            {
+                try
+                {
+                    parse({"-m", size, "--help", "-f", function, option, value});
+                    FAIL() << "Help must not hide invalid symbolic values";
+                }
+                catch(const std::invalid_argument& error)
+                {
+                    EXPECT_NE(std::string(error.what()).find(option), std::string::npos);
+                }
+            }
+        }
+    }
+
     TEST_P(bench_arguments, invalid_values)
     {
         expect_invalid_value("csrmv", "--index_type_I", "u16");
@@ -837,13 +883,11 @@ namespace
         EXPECT_THROW(parse({"-f", "csrmm", "-k=10", "--sizek=10"}), std::invalid_argument);
         EXPECT_THROW(parse({"--alpha=1e99", "--alpha", "1"}), std::invalid_argument);
         EXPECT_THROW(parse({"-r", "s", "--precision=d"}), std::invalid_argument);
-        EXPECT_THROW(parse({"-f", unregistered, "--format", "-1", "--formatA", "1"}),
-                     std::invalid_argument);
-        EXPECT_THROW(parse({"-f", unregistered, "--formatA=1", "--format=2"}),
-                     std::invalid_argument);
+        EXPECT_THROW(parse_global({"--format", "-1", "--formatA", "1"}), std::invalid_argument);
+        EXPECT_THROW(parse_global({"--formatA=1", "--format=2"}), std::invalid_argument);
         try
         {
-            parse({"-f", unregistered, "--format", "1", "--formatA", "-1"});
+            parse_global({"--format", "1", "--formatA", "-1"});
             FAIL() << "Aliases must not overwrite one another";
         }
         catch(const std::invalid_argument& error)
@@ -856,12 +900,12 @@ namespace
     {
         for(const std::string option : {"--format", "--formatA"})
         {
-            parse({"-f", unregistered, option, "1", "--formatB", "3"});
+            parse_global({option, "1", "--formatB", "3"});
             EXPECT_EQ(config.formatA, HIPSPARSE_FORMAT_CSR);
             EXPECT_EQ(config.formatB, HIPSPARSE_FORMAT_COO);
             try
             {
-                parse({"-f", unregistered, option + "=-1"});
+                parse_global({option + "=-1"});
                 FAIL() << "Invalid format must stop the benchmark";
             }
             catch(const std::invalid_argument& error)
@@ -892,6 +936,26 @@ namespace
         }
     }
 
+    TEST_P(bench_arguments, invalid_text_lists_supported_choices)
+    {
+        expect_invalid_value("csrmm", "--verify", "true", "0 or 1");
+        expect_invalid_value("csrmm", "-v", "false", "0 or 1");
+        expect_invalid_value("csrmv", "--transposeA", "NT", "N, T, C");
+        expect_invalid_value("bsrmm", "--transposeA", "Z", "N for bsrmm");
+        expect_invalid_value("sddmm_csr", "--transposeB", "CT", "N or T for sddmm_csr");
+        expect_invalid_value("csrsv", "--diag", "unit", "N, U");
+        expect_invalid_value("csrsv", "--uplo", "lower", "L, U");
+        expect_invalid_value("bsrsv2", "--solve_policy", "level", "N, L");
+        expect_invalid_value("csrmm", "-r", "single", "s, d, c, z");
+        expect_invalid_value("roti", "--precision", "complex", "s, d for roti");
+        expect_invalid_value("roti", "--compute_type", "fp32", "f32_r, f64_r or auto");
+        expect_invalid_value("axpyi", "--indextype", "int32", "s for axpyi");
+        expect_invalid_value("csrmv", "--indextype", "int32", "s, d, m");
+        expect_invalid_value("csrmv", "--index_type_I", "int32", "i32, i64 or auto");
+        expect_invalid_value("csrmm", "--iters", "ten", "an integer");
+        expect_invalid_value("csrmm", "--alpha", "NaN", "a finite number");
+    }
+
     TEST_P(bench_arguments, invalid_enums_and_flags)
     {
         expect_invalid_value("csrmm", "--transposeB", "Z");
@@ -919,6 +983,7 @@ namespace
         {
             expect_invalid_value(function, option, "2");
             expect_invalid_value(function, option, "-1");
+            expect_invalid_value(function, option, "yes", "0 or 1");
         }
         const routine_option enums[] = {{"csr2hyb", "--hybpart"},
                                         {unregistered, "--format"},
@@ -939,6 +1004,7 @@ namespace
         {
             expect_invalid_value(function, option, "99");
             expect_invalid_value(function, option, "-1");
+            expect_invalid_value(function, option, "default");
         }
         expect_invalid_value("csrmm", "--spmm_alg", "7");
         expect_invalid_value("csrmv", "--spmv_alg", "1");
@@ -979,6 +1045,26 @@ namespace
                      std::invalid_argument);
         EXPECT_THROW(parse({"--function", std::string(sizeof(config.function), 'x')}),
                      std::invalid_argument);
+    }
+
+    TEST_P(bench_arguments, missing_value_before_short_option_with_equals)
+    {
+        for(const std::string option : {"--file", "--alpha"})
+        {
+            try
+            {
+                parse({"-f", "csrmm", option, "-i=1"});
+                FAIL() << "Expected a missing value for " << option;
+            }
+            catch(const std::invalid_argument& error)
+            {
+                EXPECT_EQ(std::string(error.what()), "Missing value for " + option);
+            }
+        }
+
+        parse({"-f", "csrmm", "--file=-i=1", "-i=2"});
+        EXPECT_STREQ(config.filename, "-i=1");
+        EXPECT_EQ(config.iters, 2);
     }
 
     TEST_P(bench_arguments, malformed_values_and_unknown_options)
@@ -1054,12 +1140,12 @@ namespace
         parse({"-f", "csr2hyb", "--hybpart", "2", "--ell_width", "-33"});
         EXPECT_EQ(config.part, HIPSPARSE_HYB_PARTITION_MAX);
         EXPECT_EQ(config.ell_width, -33);
-        parse({"-f", unregistered, "--percentage", "100"});
+        parse_global({"--percentage", "100"});
         EXPECT_EQ(config.percentage, 100);
 #if !defined(CUDART_VERSION)
         parse({"-f", "csrmm", "--spmm_alg=12"});
         EXPECT_EQ(config.spmm_alg, HIPSPARSE_SPMM_CSR_ALG3);
-        parse({"-f", unregistered, "--formatA=7"});
+        parse_global({"--formatA=7"});
         EXPECT_EQ(config.formatA, HIPSPARSE_FORMAT_BSR);
         parse({"-f", "csrmv", "--spmv_alg=7"});
         EXPECT_EQ(config.spmv_alg, HIPSPARSE_SPMV_CSR_ALG3);

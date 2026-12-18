@@ -29,6 +29,19 @@ struct parsed_option
 {
     std::string name;
     std::string text;
+    const char* conversion_error = nullptr;
+
+    [[noreturn]] void reject(const std::string& expected) const
+    {
+        throw std::invalid_argument("Invalid value for " + name + ": '" + text + "' (expected "
+                                    + expected + ")");
+    }
+
+    void validate() const
+    {
+        if(conversion_error)
+            reject(conversion_error);
+    }
 };
 using variables_map = std::map<std::string, parsed_option>;
 
@@ -44,8 +57,9 @@ public:
         return m_has_default;
     }
 
-    virtual bool parse(const std::string& text) const = 0;
-    virtual ~value_base()                             = default;
+    virtual bool        parse(const std::string& text) const = 0;
+    virtual const char* expected_format() const              = 0;
+    virtual ~value_base()                                    = default;
 };
 
 // Value parameters
@@ -65,6 +79,17 @@ public:
     T* get_ptr() const
     {
         return m_var;
+    }
+
+    const char* expected_format() const override
+    {
+        if constexpr(std::is_floating_point_v<T>)
+            return "a finite number";
+        if constexpr(std::is_same_v<T, char>)
+            return "a single character";
+        if constexpr(std::is_integral_v<T>)
+            return "an integer";
+        return "text";
     }
 
     bool parse(const std::string& text) const override
@@ -188,7 +213,7 @@ class options_description
             return m_desc;
         }
 
-        std::string
+        parsed_option
             set_val(const std::string& name, const char* attached, int& argc, char**& argv) const
         {
             auto* flag = dynamic_cast<bool_switch*>(m_val);
@@ -198,7 +223,7 @@ class options_description
                     throw std::invalid_argument(name + " does not take a value");
                 if(flag)
                     *flag->get_ptr() = true;
-                return {};
+                return {name, {}};
             }
 
             if(!attached)
@@ -209,16 +234,19 @@ class options_description
                 const char* next = *argv;
                 if(next[0] == '-'
                    && (next[1] == '-'
-                       || (std::isalpha(static_cast<unsigned char>(next[1])) && next[2] == '\0')))
+                       || (std::isalpha(static_cast<unsigned char>(next[1]))
+                           && (next[2] == '\0' || next[2] == '='))))
                     throw std::invalid_argument("Missing value for " + name);
                 attached = *argv++;
                 --argc;
             }
             if(!*attached)
                 throw std::invalid_argument("Missing value for " + name);
-            if(!m_val->parse(attached))
-                throw std::invalid_argument("Invalid value for " + name + ": '" + attached + "'");
-            return attached;
+            parsed_option result{name, attached};
+            // Defer conversion errors so a more specific validator can list the valid choices.
+            if(!m_val->parse(result.text))
+                result.conversion_error = m_val->expected_format();
+            return result;
         }
     };
 
@@ -308,7 +336,11 @@ public:
                     --argc;
 
                     // Record explicit options even when their value matches the default.
-                    vm[canonical_name] = {name, opt.set_val(name, attached, argc, argv)};
+                    auto result = opt.set_val(name, attached, argc, argv);
+                    // Repeated options must not overwrite an earlier conversion error.
+                    if(!m_reject_duplicates)
+                        result.validate();
+                    vm[canonical_name] = std::move(result);
                     return; // Return successfully
                 }
             }
@@ -421,5 +453,9 @@ public:
     }
 };
 
-// We can define the notify() function as a no-op for our purposes
-inline void notify(const variables_map&) {}
+// Let the benchmark diagnose misspelled options and symbolic values before numeric errors.
+inline void notify(const variables_map& vm)
+{
+    for(const auto& entry : vm)
+        entry.second.validate();
+}

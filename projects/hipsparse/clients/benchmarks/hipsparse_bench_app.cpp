@@ -57,6 +57,9 @@ hipsparseStatus_t hipsparse_bench_app_base::run_cases()
             return status;
     }
 
+    // A later sample may contain a typo even when the first sample requests help.
+    samples.front().print_help_if_requested();
+
     // Check dispatch support as a batch so a missing API cannot leave partial timings.
     for(const auto& sample : samples)
     {
