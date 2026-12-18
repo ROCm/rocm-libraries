@@ -25,8 +25,10 @@
 //
 // Device unit tests of the COO, COO AoS, ELL, sliced ELL and HYB matrix vector
 // products (legacy routines and the generic rocsparse_spmv): every operation,
-// scalars, pointer modes, index bases, very long rows and empty matrices.
-// Every result is compared with a host product of the CSR matrix.
+// scalars, pointer modes, index bases, very long rows and empty matrices, plus a
+// COO matrix sized from the device so that every block of the segmented kernel
+// loops over several chunks of entries. Every result is compared with a host
+// product of the CSR matrix.
 //
 #include "unit_test_device_level2_common.hpp"
 

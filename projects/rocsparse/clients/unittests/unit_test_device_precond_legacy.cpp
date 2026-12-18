@@ -760,6 +760,7 @@ TEST_F(PrecondLegacy, csrilu0_numeric_boost_types_and_pointer_modes)
             ASSERT_NO_FATAL_FAILURE((run_csr<Kind::ilu, T>(
                 handle, grid, rocsparse_index_base_zero, -1.0, req, false, out)));
             ASSERT_EQ(out.compute_status, rocsparse_status_success);
+            EXPECT_EQ(out.singular_pivot, -1);
             expect_close(out.values,
                          host_ilu0(grid, req.enable ? req.tol : -1.0, req.val),
                          tolerance<T>(max_row_length(grid)));
@@ -774,6 +775,7 @@ TEST_F(PrecondLegacy, csrilu0_numeric_boost_types_and_pointer_modes)
                 ASSERT_NO_FATAL_FAILURE((run_csr<Kind::ilu, T>(
                     handle, grid, rocsparse_index_base_zero, -1.0, req, false, out)));
                 ASSERT_EQ(out.compute_status, rocsparse_status_success);
+                EXPECT_EQ(out.singular_pivot, -1);
                 expect_close(out.values,
                              host_ilu0(grid, req.tol, req.val),
                              tolerance<T>(max_row_length(grid)));

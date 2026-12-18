@@ -25,9 +25,10 @@
 //
 // rocsparse_?gemmi: C = alpha * A * B^T + beta * C with a dense A and a sparse
 // B. Covers the launch configurations for every number of rows m, the quick
-// returns (k == 0, alpha == 0, empty C) and host / device scalars. The whole C
-// matrix, including its leading-dimension padding, is compared with a host
-// reference.
+// returns (k == 0, alpha == 0, empty C), host / device scalars and a one-based
+// B, whose index base has to be removed before a column of A is selected. The
+// whole C matrix, including its leading-dimension padding, is compared with a
+// host reference.
 //
 #include "unit_test_extra_common.hpp"
 
