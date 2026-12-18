@@ -659,9 +659,9 @@ def build_config(
         "knobs": list(engine_knobs(arch)),
         "heuristic": "native",
     }
-    if engine_name == product:
+    if engine_name == product and arch == "gfx950":
         engine["behavior_notes"] = ["supports_graph_capture"]
-    else:
+    if engine_name != product:
         engine["native_symbols_from"] = product_native_namespace(arch)
     return {
         "dialect": "packaged",

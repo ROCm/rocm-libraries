@@ -155,9 +155,7 @@ These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, u
   ``hipkernel:flydsl_sdpa_bwd_decode``. (``hipkernel:flydsl_sdpa_bwd_selective`` is not yet
   verified by an external graph-capture lane.)
 - Convolution kernel ingestor engines: ``hipkernel:Gfx950ConvFwdAot`` (gfx950),
-  ``hipkernel:Gfx950ConvDgradAot`` (gfx950), and ``hipkernel:Gfx1250ConvDgradAot`` (shares
-  ``ConvDgradAotNative.cpp`` with ``Gfx950ConvDgradAot``, verified on gfx950; not yet run on
-  gfx1250 hardware).
+  and ``hipkernel:Gfx950ConvDgradAot`` (gfx950).
 - gfx1250 SDPA forward kernel ingestor engines: ``hipkernel:flydsl_sdpa_gfx1250`` and
   ``hipkernel:flydsl_sdpa_gfx1250_prefill``.
 - Pure-HIP gfx1250 SDPA kernel ingestor engines: ``hipkernel:gfx1250_sdpa_split_kv`` and

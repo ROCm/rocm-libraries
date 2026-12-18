@@ -707,16 +707,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # bundle tree pinned to this engine and runs without TEST_ENVIRONMENT (ASAN symbolizer,
     # HSA_XNACK).
     #
-    # Only the engines in _graph_capture_attention_engines report SUPPORTS_GRAPH_CAPTURE and get
-    # a graph-capture lane (today all 6 pinned attention engines).
-    set(_graph_capture_attention_engines
-        Gfx950AttentionDense
-        Gfx942AttentionDense
-        Gfx942AttentionUnified2D
-        Gfx942AttentionUnified3d
-        Gfx950AttentionUnified2D
-        Gfx950AttentionUnified3D
-    )
+    # Every pinned attention engine advertises graph-capture support.
     set(_engines ${HKP_PINNED_ATTENTION_ENGINES})
     while(_engines)
         list(POP_FRONT _engines _arch _snake _local _filter_var _toml _categories_var)
@@ -757,16 +748,14 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 ${_category_args}
             )
             message(STATUS "Created ${_target} target")
-            if(_local IN_LIST _graph_capture_attention_engines)
-                _hkp_add_graph_capture_lane(
-                    ${PROJECT_NAME}-${_arch}-attention-${_dash} "${_shard_ctest}"
-                    ENGINE_NAME    "hipkernel:${_local}"
-                    INSTALL_SUBDIR hip_kernel_provider
-                    INSTALL_DESTINATION "${_shard_dest}"
-                    INSTALL_STAGING_KEY hkp_census_${_arch}
-                    TEST_CONFIG    ${_config}
-                )
-            endif()
+            _hkp_add_graph_capture_lane(
+                ${PROJECT_NAME}-${_arch}-attention-${_dash} "${_shard_ctest}"
+                ENGINE_NAME    "hipkernel:${_local}"
+                INSTALL_SUBDIR hip_kernel_provider
+                INSTALL_DESTINATION "${_shard_dest}"
+                INSTALL_STAGING_KEY hkp_census_${_arch}
+                TEST_CONFIG    ${_config}
+            )
         else()
             message(STATUS "hipkernel:${_local} is not shipped for ${_arch} by this "
                            "configuration - skipping ${_target}")

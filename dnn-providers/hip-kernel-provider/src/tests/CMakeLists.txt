@@ -944,7 +944,6 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         TestGfx1151WmmaAttentionDecodePacks
         TestGfx950ConvFwdAotPacks
         TestGfx950ConvDgradAotPacks
-        TestGfx1250ConvDgradAotPacks
     )
     # A suite whose engine config declares numerical_notes, an empty list included, renders
     # one more case. The list names those suites; keep it in step with the configs'
