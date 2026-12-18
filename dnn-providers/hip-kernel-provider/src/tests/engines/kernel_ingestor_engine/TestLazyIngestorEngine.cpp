@@ -1100,55 +1100,79 @@ TEST_F(TestLazyShippedIngestorEngine, LogsOneCompletionLineNamingTheTriggerAndTh
     }
 }
 
-// RFC 0028 § 4.2: an engine whose engine object fails to build is declined for the rest
-// of the load with one ERROR naming the cause, logs no completion line, answers no by-id call
-// and is never applicable, in every Container. The seam is setEngineBuilderForTesting().
+// RFC 0028 § 4.2: an engine whose first engine-object build fails, before any engine object
+// was built for it, is declined for the rest of the load with one ERROR naming the cause, logs
+// no completion line, answers no by-id call and is never applicable, in every Container. The
+// seam is setEngineBuilderForTesting(). A builder that throws a standard exception and one
+// that throws a value of any other type each decline with one ERROR; the second names its
+// cause as an exception of unknown type.
 TEST_F(TestLazyShippedIngestorEngine, AConstructionFailureDeclinesWithOneErrorAndNoCompletionLine)
 {
-    const auto pointwise = findRecord(POINTWISE_ENGINE);
-    ASSERT_TRUE(pointwise.has_value());
-    const auto engineId = pointwise->engineId;
-    const auto runtime = lazyRuntime();
-    runtime->setEngineBuilderForTesting(
-        [](const LazyRuntime::Ready& /*ready*/) -> std::unique_ptr<Engine> {
-            throw std::runtime_error("scripted construction failure");
-        });
-
-    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    const auto graph = packs::buildPointwiseGraph();
-    const std::string notFound = "Engine with ID " + std::to_string(engineId) + " not found.";
-    for(int containerIndex = 0; containerIndex < 2; ++containerIndex)
+    struct ThrownKind
     {
-        SCOPED_TRACE(containerIndex == 0 ? "first Container" : "second Container");
-        Container container;
-        auto& manager = container.getEngineManager();
-        const auto applicable = manager.getApplicableEngineIds(_handle, wrap(graph));
-        EXPECT_EQ(std::find(applicable.begin(), applicable.end(), engineId), applicable.end());
-        try
-        {
-            hipdnnPluginConstData_t details{};
-            manager.getEngineDetails(_handle, wrap(graph), engineId, details);
-            ADD_FAILURE() << "an engine that failed to construct answered";
-        }
-        catch(const HipdnnPluginException& error)
-        {
-            EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
-            EXPECT_EQ(error.getMessage(), notFound);
-        }
-    }
-    runtime->setEngineBuilderForTesting(nullptr);
+        const char* label;
+        LazyRuntime::EngineBuilder builder;
+        std::string cause;
+    };
+    const std::vector<ThrownKind> kinds{
+        {"std::exception",
+         [](const LazyRuntime::Ready& /*ready*/) -> std::unique_ptr<Engine> {
+             throw std::runtime_error("scripted construction failure");
+         },
+         "scripted construction failure"},
+        {"non-standard exception",
+         [](const LazyRuntime::Ready& /*ready*/) -> std::unique_ptr<Engine> { throw 42; },
+         "an exception of unknown type"},
+    };
 
-    // The catalog completed it; only the engine object failed.
-    EXPECT_EQ(stateOf(engineId), CompletionState::COMPLETED);
-    EXPECT_TRUE(runtime->constructionDeclined(engineId));
-    EXPECT_EQ(countLogsContaining(HIPDNN_SEV_ERROR,
-                                  "'" + pointwise->name
-                                      + "' declined at completion: its engine failed to "
-                                        "construct: scripted construction failure"),
-              1u)
-        << recorder.getRecordedLogsAsString();
-    EXPECT_EQ(countLogsContaining(HIPDNN_SEV_INFO, "'" + pointwise->name + "' completed ("), 0u)
-        << recorder.getRecordedLogsAsString();
+    const auto graph = packs::buildPointwiseGraph();
+    for(const auto& kind : kinds)
+    {
+        SCOPED_TRACE(kind.label);
+        // The decline latches per engine and per runtime, so each kind starts from a fresh one.
+        rediscoverSharedStatesForTesting();
+        const auto pointwise = findRecord(POINTWISE_ENGINE);
+        ASSERT_TRUE(pointwise.has_value());
+        const auto engineId = pointwise->engineId;
+        const auto runtime = lazyRuntime();
+        runtime->setEngineBuilderForTesting(kind.builder);
+
+        const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        const std::string notFound = "Engine with ID " + std::to_string(engineId) + " not found.";
+        for(int containerIndex = 0; containerIndex < 2; ++containerIndex)
+        {
+            SCOPED_TRACE(containerIndex == 0 ? "first Container" : "second Container");
+            Container container;
+            auto& manager = container.getEngineManager();
+            const auto applicable = manager.getApplicableEngineIds(_handle, wrap(graph));
+            EXPECT_EQ(std::find(applicable.begin(), applicable.end(), engineId), applicable.end());
+            try
+            {
+                hipdnnPluginConstData_t details{};
+                manager.getEngineDetails(_handle, wrap(graph), engineId, details);
+                ADD_FAILURE() << "an engine that failed to construct answered";
+            }
+            catch(const HipdnnPluginException& error)
+            {
+                EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
+                EXPECT_EQ(error.getMessage(), notFound);
+            }
+        }
+        runtime->setEngineBuilderForTesting(nullptr);
+
+        // The catalog completed it; only the engine object failed.
+        EXPECT_EQ(stateOf(engineId), CompletionState::COMPLETED);
+        EXPECT_TRUE(runtime->constructionDeclined(engineId));
+        EXPECT_EQ(countLogsContaining(HIPDNN_SEV_ERROR,
+                                      "'" + pointwise->name
+                                          + "' declined at completion: its engine failed to "
+                                            "construct: "
+                                          + kind.cause),
+                  1u)
+            << recorder.getRecordedLogsAsString();
+        EXPECT_EQ(countLogsContaining(HIPDNN_SEV_INFO, "'" + pointwise->name + "' completed ("), 0u)
+            << recorder.getRecordedLogsAsString();
+    }
 }
 
 // RFC 0028 § 4.2 declines an engine whose first engine object fails to build. Once one was
@@ -1268,6 +1292,11 @@ protected:
         resetLazyRuntimeForTesting();
     }
 
+    // Device facts come from a scripted resolver, so no case queries the HIP runtime. Both are
+    // declared before anything that builds an engine, so they outlive every engine holding the
+    // resolver.
+    ArchDeviceResolver _resolver{"gfx942"};
+    ScopedDeviceResolver _substitutedResolver{_resolver};
     Handle _handle;
 };
 
