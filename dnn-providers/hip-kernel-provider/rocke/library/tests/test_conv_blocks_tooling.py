@@ -19,13 +19,14 @@ from rocke.analysis.lds import predict_lds_conflicts
 from rocke.analysis.lds.model import LdsAccess
 from rocke.core.ir_serialize import serialize
 
-from benchmarks.common.conv_blocks import block_kernels, harness, stats
+from benchmarks.common.conv_blocks import ab, block_kernels, harness, stats
 from benchmarks.common.conv_blocks.__main__ import _catalog_records, build_parser
 from benchmarks.common.conv_blocks.config import (
     DEFAULT_CONFIGS,
     config_from_record,
     geometry,
 )
+from builders.common import conv_instances
 
 ARCH = "gfx950"
 
@@ -246,8 +247,10 @@ def test_ratio_to_ceiling_cancels_a_drift_both_arms_share():
         (100.4, 100.0, 0.0, 24, "within noise"),
         # 1.5% off, inside a control band of 1.8%.
         (101.5, 101.8, 0.0, 24, "within noise"),
-        # Two loads of one binary disagree by 3%: nothing can be said.
-        (90.0, 103.0, 0.0, 24, "too noisy"),
+        # Two loads of one binary disagree by 3%: a change inside that band
+        # cannot be judged, one well outside it still can.
+        (98.5, 103.0, 0.0, 24, "too noisy"),
+        (90.0, 103.0, 0.0, 24, "faster"),
         # A change of 1.2% with a per-round wobble of 2%: its interval straddles the band.
         (101.2, 100.0, 0.02, 24, "within noise"),
         (90.0, 100.0, 0.0, 8, "too noisy"),
@@ -322,6 +325,64 @@ def test_diff_rows_never_calls_an_unmeasured_block_within_noise():
 
 
 # ---------------------------------------------------------------------
+# Whole-kernel A/B
+# ---------------------------------------------------------------------
+
+
+def test_default_ab_shape_grows_the_main_loop_and_stays_admitted():
+    instance = next(
+        i
+        for i in conv_instances.catalog_instances(ARCH, "fwd")
+        if i.algorithm == "implicit_gemm"
+    )
+    small = conv_instances.smallest_shapes(instance)[-1]
+    shape = ab.default_shape(instance, conv_instances)
+    assert shape == ab.default_shape(instance, conv_instances)
+    assert conv_instances.admits(instance, shape)[0]
+    # The filter geometry is the instance's own; only extents grew.
+    assert (shape.Y, shape.X, shape.stride_h, shape.pad_h) == (
+        small.Y,
+        small.X,
+        small.stride_h,
+        small.pad_h,
+    )
+    assert shape.Y * shape.X * shape.cpg >= ab.MAIN_LOOP_REDUCTION
+    assert ab._macs(shape) >= ab.TARGET_MACS > ab._macs(small)
+
+
+def test_default_ab_shape_stops_where_the_instance_refuses():
+    """Growth keeps only admitted steps: an instance that admits nothing
+    larger is timed on its smallest shape."""
+    instance = conv_instances.catalog_instances(ARCH, "fwd")[0]
+    small = conv_instances.smallest_shapes(instance)[-1]
+
+    class Frozen:
+        smallest_shapes = staticmethod(conv_instances.smallest_shapes)
+
+        @staticmethod
+        def admits(_instance, shape):
+            return shape == small, "frozen"
+
+    assert ab.default_shape(instance, Frozen) == small
+
+
+def test_exported_kernargs_name_their_buffers():
+    bases = {"x": ab._SENTINEL_BASE + ab._SENTINEL_SPAN, "y": ab._SENTINEL_BASE * 2}
+    assert ab._spell(bases["x"] + 48, bases) == {"ptr": "x", "offset": 48}
+    assert ab._spell(4096, bases) == 4096
+    plan = {
+        "instance": "i",
+        "label": "l",
+        "arch": ARCH,
+        "shape": {"N": 1},
+        "inputs": ["x", "w"],
+        "output": {"name": "y", "dtype": "fp16", "shape": [1]},
+    }
+    assert ab._same_plan(plan, dict(plan)) == ""
+    assert "shape differs" in ab._same_plan(plan, {**plan, "shape": {"N": 2}})
+
+
+# ---------------------------------------------------------------------
 # Command line
 # ---------------------------------------------------------------------
 
@@ -338,3 +399,17 @@ def test_command_line_shapes():
         parser.parse_args(["run", "--block", "no_such_block", "-o", "out"])
     args = parser.parse_args(["diff", "a", "b"])
     assert str(args.base_dir) == "a" and str(args.head_dir) == "b"
+    args = parser.parse_args(
+        [
+            "ab",
+            "--instance",
+            "gfx950/fwd/implicit_gemm/fp16/0",
+            "--base",
+            "R",
+            "-o",
+            "o",
+        ]
+    )
+    assert args.head is None and args.shape is None and args.rounds >= stats.MIN_ROUNDS
+    with pytest.raises(SystemExit):
+        parser.parse_args(["ab", "--instance", "x", "-o", "o"])

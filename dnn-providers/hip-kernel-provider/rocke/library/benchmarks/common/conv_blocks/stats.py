@@ -82,25 +82,25 @@ def ab_verdict(
 
     ``change`` and ``control`` are :func:`ratio_summary` results of
     ``t_head / t_base`` and of ``t_control / t_base``, the control being the
-    base's own code loaded a second time. The band is the control's distance
-    from 1.0, never below :data:`BAND_FLOOR`. A control further than
-    :data:`NOISY_P95` from 1.0, or fewer than :data:`MIN_ROUNDS` paired
-    rounds, is ``too noisy``: two loads of one binary disagree by more than
-    the method resolves. Otherwise the head is ``faster`` (``slower``) when
-    the whole interval of its ratio lies below ``1 - band`` (above
-    ``1 + band``).
+    base's own code loaded a second time. The band is how far the control's
+    interval reaches from 1.0, never below :data:`BAND_FLOOR`: what two loads
+    of one binary differ by in this run. The head is ``faster`` (``slower``)
+    when the whole interval of its ratio lies below ``1 - band`` (above
+    ``1 + band``). A ratio inside the band is ``within noise`` when the band
+    is at most :data:`NOISY_P95`, and ``too noisy`` when it is wider: the run
+    could not have shown a change of the size the method resolves. Fewer than
+    :data:`MIN_ROUNDS` paired rounds are always ``too noisy``.
     """
     if change is None or control is None:
         return "too noisy", None
-    off = abs(control["median"] - 1.0)
-    band = max(BAND_FLOOR, off)
-    if off > NOISY_P95 or min(change["rounds"], control["rounds"]) < MIN_ROUNDS:
+    band = max(BAND_FLOOR, *(abs(control[k] - 1.0) for k in ("median", "lo", "hi")))
+    if min(change["rounds"], control["rounds"]) < MIN_ROUNDS:
         return "too noisy", band
     if change["hi"] < 1.0 - band:
         return "faster", band
     if change["lo"] > 1.0 + band:
         return "slower", band
-    return "within noise", band
+    return ("too noisy" if band > NOISY_P95 else "within noise"), band
 
 
 def diff_verdict(

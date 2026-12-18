@@ -43,6 +43,7 @@ __all__ = [
     "host_inputs",
     "output_bytes",
     "plan_workload",
+    "settled_sample",
 ]
 
 # Workgroups along M and N of the default grid: enough to keep every compute
@@ -58,10 +59,38 @@ LOAD_K_TILES = 4
 CALIBRATION_REPS = 16
 MAX_REPS = 1 << 20
 
+# Warmup chunks before a sample: until two agree to this, at most this many.
+SETTLE_TOLERANCE = 0.01
+SETTLE_CHUNKS = 12
+
 # A launch at half the repetitions must take this share of the full one, or
 # the timed loop is not what the launch spends its time in (the compiler
 # folded the loop, or the launch itself dominates).
 LOOP_SHARE = (0.40, 0.62)
+
+
+def settled_sample(fn: Callable[[], None], iters: int) -> float:
+    """Mean device time of ``fn`` in microseconds over ``iters`` back-to-back
+    calls, taken once the device has settled into ``fn``'s load.
+
+    The device's clocks follow the load of the last tens of milliseconds, so
+    the kernel timed before an arm leaks into its sample when the two draw
+    different power: a cheap arm leaves the device fast for the next one.
+    Short chunks of calls run first until two in a row agree to
+    :data:`SETTLE_TOLERANCE` (at most :data:`SETTLE_CHUNKS`); arms of equal
+    load settle in two.
+    """
+    from rocke.runtime import time_launches
+
+    chunk = max(2, iters // 4)
+    last = time_launches(fn, warmup=1, iters=chunk)
+    for _ in range(SETTLE_CHUNKS - 1):
+        now = time_launches(fn, warmup=0, iters=chunk)
+        settled = abs(now - last) <= SETTLE_TOLERANCE * last
+        last = now
+        if settled:
+            break
+    return time_launches(fn, warmup=0, iters=iters) * 1e3
 
 
 @dataclass(frozen=True)
@@ -448,6 +477,6 @@ class Bench:
         out = []
         for r, order in enumerate(order_schedule(labels, rounds)):
             for pos, label in enumerate(order):
-                us = self.time_once(by_label[label], iters=iters[label], warmup=1)
+                us = settled_sample(self.launch_fn(by_label[label]), iters[label])
                 out.append({"round": r, "pos": pos, "arm": label, "us": us})
         return out

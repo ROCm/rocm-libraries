@@ -9,8 +9,9 @@ From ``rocke/library`` with ``platform/python`` and ``.`` on ``PYTHONPATH``::
     python -m benchmarks.common.conv_blocks diff BASE_DIR HEAD_DIR
     python -m benchmarks.common.conv_blocks export -o DIR      # host only
     python -m benchmarks.common.conv_blocks configs --top 10   # host only
+    python -m benchmarks.common.conv_blocks ab --instance ID --base REF -o DIR
 
-``run`` needs a device of ``--arch``. See the package README.
+``run`` and ``ab`` need a device of ``--arch``. See the package README.
 """
 
 from __future__ import annotations
@@ -103,6 +104,12 @@ def _cmd_diff(args: argparse.Namespace) -> int:
     return run_diff(args.base_dir, args.head_dir)
 
 
+def _cmd_ab(args: argparse.Namespace) -> int:
+    from .ab import run_ab
+
+    return run_ab(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The argument parser of ``python -m benchmarks.common.conv_blocks``."""
     parser = argparse.ArgumentParser(
@@ -151,6 +158,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--top", type=int, default=10)
     p_cfg.set_defaults(func=_cmd_configs)
 
+    p_ab = sub.add_parser("ab", help="whole-kernel A/B of one catalog instance")
+    p_ab.add_argument("--instance", required=True, help="catalog instance id")
+    p_ab.add_argument("--base", required=True, help="git revision of the base arm")
+    p_ab.add_argument(
+        "--head", help="git revision of the head arm (default: this tree)"
+    )
+    p_ab.add_argument("--shape", help="N,C,H,W,K of the problem (default: derived)")
+    p_ab.add_argument("--rounds", type=int, default=24)
+    p_ab.add_argument("--sample-ms", type=float, default=20.0)
+    p_ab.add_argument("--seed", type=int, default=0)
+    p_ab.add_argument("-o", "--output", type=Path, required=True)
+    p_ab.set_defaults(func=_cmd_ab)
     return parser
 
 

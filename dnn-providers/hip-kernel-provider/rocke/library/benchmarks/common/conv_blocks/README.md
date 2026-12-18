@@ -83,7 +83,8 @@ Not covered, and why:
   No instance of the gfx950 lists selects them today.
 - **The descriptor DAG** (`make_a_descriptor_dynamic` and the magic
   divisions). `tile_load` uses the pointwise descriptors, so the address
-  arithmetic of a spatial filter is outside it.
+  arithmetic of a spatial filter is outside it. A change there is seen by the
+  whole-kernel A/B below.
 - **`prefetch_global_regs` and `unroll_k` loop forms.** They call the same
   loader methods the blocks cover (`load_global`, `store_lds`, `load`), in
   another order.
@@ -135,9 +136,46 @@ python -m benchmarks.common.conv_blocks configs --top 10      # no device: commo
   the two-worktree procedure: run once in each checkout (same device, same
   options), then diff the two output directories.
 - Timing is `rocke.runtime.time_launches` ("block" protocol) in rounds of a
-  mirrored order; the statistics are those of
+  mirrored order, each sample taken once the device has settled into the
+  arm's load; the statistics are those of
   `benchmarks.common.attention_ab_stats`. MFMA-heavy blocks are the noisiest;
   raise `--rounds` when a row reads `too noisy`.
+
+## Whole-kernel confirmation
+
+```
+python -m benchmarks.common.conv_blocks ab --instance ID --base REF [--head REF] [--shape N,C,H,W,K] -o OUT
+```
+
+Confirmation only, for one catalog instance: that a part which got faster
+made the whole kernel faster. No shape corpus and no sweep.
+
+- `ID` is the instance id of `builders.common.conv_instances`
+  (`<arch>/<direction>/<algorithm>/<dtype>/<hash>`, or the instance label).
+- The launch plan of the instance is exported from the base revision and
+  from the head (this tree, or `--head REF`), each in a subprocess that
+  imports that tree's `rocke`, `kernels`, `dispatch` and `builders` with this
+  checkout's instance harness, so a base that predates the harness works.
+- Both arms and a control (the base's code objects loaded a second time) are
+  checked against the float64 CPU reference before and after the timing, on
+  the shape they are timed on, then timed in one process in mirrored rounds.
+- Verdict: `faster`, `slower`, `within noise` or `too noisy`, on the
+  head-over-base time ratio with its 95% interval against the control's
+  noise band. `[same IR as base]` marks a change that did not reach the
+  instance.
+- Default shape: the smallest shape the instance accepts that spans several
+  workgroups (the harness's `smallest_shapes`), grown by doubling one extent
+  at a time while the dispatcher still admits the instance: first the
+  channels per group, until the reduction is long enough that the main loop
+  outweighs a workgroup's prologue and epilogue, then outputs, image, batch
+  and groups until a launch is long enough to time. `--shape` overrides the
+  size on the instance's own filter geometry.
+
+A sample is taken only after short chunks of the same launch agree with each
+other: the device's clocks follow the load of the last tens of milliseconds,
+so an arm that draws less power leaves the device faster for the arm timed
+after it. This matters when the arms differ a lot; it is why a large change
+comes with a wide control band.
 
 ## Adding a block
 
