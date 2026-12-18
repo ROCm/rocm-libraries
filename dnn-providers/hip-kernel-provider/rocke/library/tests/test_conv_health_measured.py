@@ -456,3 +456,11 @@ def test_analyze_drops_the_cold_first_dispatch(gemm, tmp_path):
     assert report["cold_dispatches_dropped"] == 1
     assert report["dispatches"] == 2
     assert report["cycle_share"][ph.LOAD]["spread"] == pytest.approx(0.0)
+
+
+def test_phase_map_is_the_count_mapping(gemm):
+    pm, _ = gemm
+    # The static health report reads the counts as a mapping.
+    assert dict(pm) == pm.counts
+    text, _ = _objdump(GEMM)
+    assert dict(ph.classify(text, arch="gfx950")) == pm.counts

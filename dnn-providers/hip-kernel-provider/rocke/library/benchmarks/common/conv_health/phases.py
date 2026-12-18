@@ -86,7 +86,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 LOAD = "load"
@@ -260,7 +260,7 @@ def parse_disassembly(text: str, kernel: str | None = None) -> list[Instr]:
             taken = current
         elif current != taken:
             continue
-        mn, ops = m.group("mn"), m.group("ops").strip()
+        mn, ops = m.group("mn"), " ".join(m.group("ops").split())
         addr = int(m.group("addr"), 16)
         target = None
         if mn == "s_branch" or mn.startswith("s_cbranch"):
@@ -435,15 +435,26 @@ class Span:
     count: int
 
 
-@dataclass
-class PhaseMap:
-    """:func:`classify`'s result for one kernel."""
+@dataclass(eq=False)
+class PhaseMap(Mapping):
+    """:func:`classify`'s result for one kernel. As a mapping it is the static
+    instruction count of each phase (``dict(phase_map)``), every phase of
+    :data:`PHASES` present."""
 
     instructions: list[Classified]
     loops: list[Loop]
     anchor: str  # "matrix", "fma" or "none"
     counts: dict[str, int] = field(default_factory=dict)
     spans: list[Span] = field(default_factory=list)
+
+    def __getitem__(self, phase: str) -> int:
+        return self.counts[phase]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.counts)
+
+    def __len__(self) -> int:
+        return len(self.counts)
 
     @property
     def unsure(self) -> list[Classified]:
@@ -681,12 +692,17 @@ def classify_instructions(instrs: Sequence[Instr]) -> PhaseMap:
     )
 
 
-def classify(disassembly: str, *, kernel: str | None = None) -> PhaseMap:
+def classify(
+    disassembly: str, *, kernel: str | None = None, arch: str | None = None
+) -> PhaseMap:
     """Phases of one kernel's ``llvm-objdump -d`` text.
 
     Returns a :class:`PhaseMap`: per instruction its phase and the rule that
     decided it, the runs of consecutive instructions of one phase
-    (``spans``), and the static instruction count of each phase
-    (``counts``, every phase of :data:`PHASES` present).
+    (``spans``), and the static instruction count of each phase (``counts``,
+    and the map itself as a mapping; every phase of :data:`PHASES` present).
+    ``arch`` is accepted for callers that pass it: the rules read mnemonics
+    and control flow, which name the same things on every CDNA / RDNA target
+    the conv catalogs build for.
     """
     return classify_instructions(parse_disassembly(disassembly, kernel))
