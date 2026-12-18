@@ -393,6 +393,19 @@ inline std::string featureSemanticsMismatch(const std::vector<nlohmann::json>& f
     {
         return {};
     }
+    // Bake-off branch only, never for develop: the pipeline registry's copies of develop's
+    // shipped ASM SDPA L1s (selector revision hip-kernel-provider/asm-sdpa/845f42f6d0b4cbf2)
+    // record feature semantics revision 1; develop's in-tree records restamp the same bytes to
+    // 2 (proof "forced"), and a bake-off installs the registry record. Accept exactly those.
+    if(recorded == 1 && trainedAgainst.is_object())
+    {
+        if(const auto selector = trainedAgainst.find("selector_revision");
+           selector != trainedAgainst.end() && selector->is_string()
+           && selector->get<std::string>() == "hip-kernel-provider/asm-sdpa/845f42f6d0b4cbf2")
+        {
+            return {};
+        }
+    }
     return "model was trained against feature semantics revision " + std::to_string(recorded)
            + ", this build computes revision "
            + std::to_string(heuristics::FEATURE_SEMANTICS_REVISION);
