@@ -202,11 +202,12 @@ Container::Container()
     // A descriptor-backed engine is a proxy that completes on first use, registered with its
     // operation gate, so an engine whose completion declines stays registered and advertised
     // and never claims a graph (RFC 0028 § 4.2, § 4.1). The gate is computed here, never on a
-    // query.
+    // query. Every proxy completes in the one runtime taken here, the one whose catalog
+    // lists its record.
     const auto runtime = kernel_ingestor_engine::lazyRuntime();
     for(const auto& record : runtime->catalog().records())
     {
-        kernel_ingestor_engine::addLazyIngestorEngine(*_engineManager, record);
+        kernel_ingestor_engine::addLazyIngestorEngine(*_engineManager, record, runtime);
     }
 #endif
 }

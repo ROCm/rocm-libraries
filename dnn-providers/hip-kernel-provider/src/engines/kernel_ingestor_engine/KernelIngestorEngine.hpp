@@ -146,9 +146,11 @@ public:
     /// complete(), then one engine object over the completed state, for one proxy engine.
     /// The first engine object built for @p engineId logs
     /// `ingestor: engine '<name>' completed (graph|by-id): N file(s), M kernel(s)` at INFO,
-    /// naming the trigger of the completion. A builder that throws declines the engine for the
-    /// rest of the runtime's life and logs one ERROR naming the cause, and no completion line.
-    /// Null when the engine declined. Never throws. Thread-safe.
+    /// naming the trigger of the completion. A builder failure before any engine object for
+    /// @p engineId was built declines the engine for the rest of the runtime's life and logs one
+    /// ERROR naming the cause, and no completion line. A builder failure after one was built
+    /// fails only that call, with one WARN naming the cause. Null when the engine declined or
+    /// the build failed. Never throws. Thread-safe.
     std::unique_ptr<Engine> buildEngine(int64_t engineId, CompletionTrigger trigger);
 
     /// Whether building an engine object for @p engineId threw.

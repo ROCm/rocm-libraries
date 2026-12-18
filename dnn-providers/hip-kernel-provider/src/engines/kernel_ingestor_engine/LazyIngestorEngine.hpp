@@ -184,11 +184,12 @@ private:
     mutable hipdnn_plugin_sdk::ingestor::IStagedApplicability<Handle>* _staged = nullptr;
 };
 
-/// The proxy engine of @p record, completing in lazyRuntime().
+/// The proxy engine of @p record, completing in @p runtime.
 inline std::unique_ptr<hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>>
-    makeLazyIngestorEngine(const hipdnn_plugin_sdk::ingestor::UedRecord& record)
+    makeLazyIngestorEngine(const hipdnn_plugin_sdk::ingestor::UedRecord& record,
+                           std::shared_ptr<LazyRuntime> runtime)
 {
-    return std::make_unique<LazyIngestorEngine>(record.engineId, lazyRuntime());
+    return std::make_unique<LazyIngestorEngine>(record.engineId, std::move(runtime));
 }
 
 /// The operation gate of @p record: the arms its `operations` names and its
@@ -219,13 +220,17 @@ inline core::ApplicabilityManager::OperationGate
     return gate;
 }
 
-/// Registers @p record's proxy in @p manager as the Container does: under the record's name
-/// and `sdk_version`, always with the record's operation gate (operationGateOf()).
+/// Registers @p record's proxy, completing in @p runtime, in @p manager as the Container
+/// does: under the record's name and `sdk_version`, always with the record's operation gate
+/// (operationGateOf()).
 inline void addLazyIngestorEngine(core::ApplicabilityManager& manager,
-                                  const hipdnn_plugin_sdk::ingestor::UedRecord& record)
+                                  const hipdnn_plugin_sdk::ingestor::UedRecord& record,
+                                  std::shared_ptr<LazyRuntime> runtime)
 {
-    manager.addEngine(
-        makeLazyIngestorEngine(record), record.name, record.sdkVersion, operationGateOf(record));
+    manager.addEngine(makeLazyIngestorEngine(record, std::move(runtime)),
+                      record.name,
+                      record.sdkVersion,
+                      operationGateOf(record));
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

@@ -407,12 +407,30 @@ std::unique_ptr<LazyRuntime::Engine> LazyRuntime::buildEngine(int64_t engineId,
     {
         cause = "an exception of unknown type";
     }
+    auto* slot = slotOf(engineId);
     if(engine == nullptr)
     {
-        declineConstruction(engineId, cause.empty() ? "no engine object was built" : cause);
+        const std::string reason = cause.empty() ? "no engine object was built" : cause;
+        // Once an engine object was built for this id, a later build failure affects only the
+        // requesting Container; the engine has already served and stays available.
+        if(slot->completionReported.load(std::memory_order_acquire))
+        {
+            try
+            {
+                HIPDNN_PLUGIN_LOG_WARN("ingestor: engine '"
+                                       << ready->engine.name
+                                       << "' failed to build an engine object: " << reason
+                                       << "; this Container gets no engine object; the engine "
+                                          "stays available");
+            }
+            catch(...) // NOLINT(bugprone-empty-catch)
+            {
+            }
+            return nullptr;
+        }
+        declineConstruction(engineId, reason);
         return nullptr;
     }
-    auto* slot = slotOf(engineId);
     if(!slot->completionReported.exchange(true, std::memory_order_acq_rel))
     {
         // The engine is built; a logging failure must neither discard it nor throw.

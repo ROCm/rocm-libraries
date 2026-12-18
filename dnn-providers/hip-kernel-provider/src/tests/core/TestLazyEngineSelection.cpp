@@ -960,10 +960,11 @@ TEST_F(TestLazyShippedEngineSelection, TheOperationGateAdmitsWhatEveryShippedEng
         bool everyEngineBuilt = true;
         for(const auto& record : recordsUnder(*setup.root))
         {
-            addLazyIngestorEngine(gated, record);
+            addLazyIngestorEngine(gated, record, lazyRuntime());
             // Registered without a gate, so every graph reaches the proxy's own matcher: the
             // reference the gated admissions are compared against.
-            bypassed.addEngine(makeLazyIngestorEngine(record), record.name, record.sdkVersion);
+            bypassed.addEngine(
+                makeLazyIngestorEngine(record, lazyRuntime()), record.name, record.sdkVersion);
             auto engine = eagerEngineFor(record);
             if(engine == nullptr)
             {
@@ -1089,7 +1090,7 @@ TEST_F(TestLazyShippedEngineSelection, EveryShippedOnlyEngineSkipsFusedGraphsAnd
             WorkerBudget budget{8};
             ApplicabilityPool pool{budget};
             ApplicabilityManager manager{pool};
-            addLazyIngestorEngine(manager, record);
+            addLazyIngestorEngine(manager, record, lazyRuntime());
             for(const auto* entry : fused)
             {
                 SCOPED_TRACE(entry->label);
@@ -1142,16 +1143,16 @@ TEST_F(TestLazyShippedEngineSelection, EveryApplicabilityPathAdmitsTheSameShippe
         base.reserve(records.size());
         for(const auto& record : records)
         {
-            addLazyIngestorEngine(staged, record);
+            addLazyIngestorEngine(staged, record, lazyRuntime());
 
             auto sequential = std::make_unique<ApplicabilityManager>(pool);
             addBelowTheFloorEngine(*sequential);
-            addLazyIngestorEngine(*sequential, record);
+            addLazyIngestorEngine(*sequential, record, lazyRuntime());
             EXPECT_EQ(sequential->stagedEngineCount(), 1u);
             guarded.push_back(std::move(sequential));
 
             auto lone = std::make_unique<ApplicabilityManager>(pool);
-            addLazyIngestorEngine(*lone, record);
+            addLazyIngestorEngine(*lone, record, lazyRuntime());
             base.push_back(std::move(lone));
         }
         ASSERT_GE(staged.stagedEngineCount(), 2u);
@@ -1309,8 +1310,8 @@ TEST_F(TestLazyShippedEngineSelection, AByIdCallCompletesTheEngineItNamesAndNoOt
 // RFC 0028 § 3.3 and § 7.1: completing a shipped engine by id, on every architecture its packs
 // claim, makes none of the HIP calls the interposers of TestLazyHostOnlyCompletion.cpp count:
 // no device, managed or pinned-host allocation or release, no device memory fill or copy, no
-// code-object load and no synchronization. Each claimed architecture must complete at least one
-// engine inside a counted window, so the case cannot pass on windows that completed nothing.
+// code-object load and no synchronization. Every engine claiming an architecture must complete
+// on it inside a counted window, so the case cannot pass on windows that completed nothing.
 TEST_F(TestLazyShippedEngineSelection, CompletingEveryShippedEngineByIdMakesNoCountedHipCall)
 {
 #if defined(__linux__)
@@ -1339,6 +1340,7 @@ TEST_F(TestLazyShippedEngineSelection, CompletingEveryShippedEngineByIdMakesNoCo
         const auto runtime = lazyRuntime();
         Container container;
         auto& manager = container.getEngineManager();
+        std::size_t expected = 0;
         std::size_t completed = 0;
         for(const auto& record : setup.records)
         {
@@ -1347,6 +1349,7 @@ TEST_F(TestLazyShippedEngineSelection, CompletingEveryShippedEngineByIdMakesNoCo
                 continue;
             }
             SCOPED_TRACE(record.name);
+            ++expected;
             HipCallCounts counted{};
             {
                 const HipCallCounting counting;
@@ -1360,13 +1363,16 @@ TEST_F(TestLazyShippedEngineSelection, CompletingEveryShippedEngineByIdMakesNoCo
             EXPECT_EQ(counted, HipCallCounts{})
                 << "completing '" << record.name << "' on " << arch << " made these HIP calls:\n"
                 << nonZeroCounts(counted);
-            if(runtime->catalog().completionState(record.engineId) == CompletionState::COMPLETED)
+            const auto state = runtime->catalog().completionState(record.engineId);
+            EXPECT_EQ(state, CompletionState::COMPLETED)
+                << "'" << record.name << "' claims " << arch << " but did not complete";
+            if(state == CompletionState::COMPLETED)
             {
                 ++completed;
             }
         }
-        EXPECT_GT(completed, 0u) << "no shipped engine claiming " << arch
-                                 << " completed inside a counted window";
+        EXPECT_GT(expected, 0u) << "no shipped engine claims " << arch;
+        EXPECT_EQ(completed, expected);
     }
 #else
     GTEST_SKIP() << "HIP call interposition needs ELF symbol resolution (Linux only)";
@@ -1540,7 +1546,7 @@ TEST_F(TestLazyDeclineEngineSelection, ADeclinedEngineLeavesEveryOtherEngineAsIt
         ApplicabilityManager reference{pool};
         for(const auto& record : others)
         {
-            addLazyIngestorEngine(reference, record);
+            addLazyIngestorEngine(reference, record, runtime);
         }
         EXPECT_EQ(onlyRecords(first),
                   onlyRecords(reference.getApplicableEngineIds(_handle, wrap(graph))))

@@ -470,7 +470,7 @@ std::set<int64_t> admittedOn(Path path,
         ApplicabilityManager manager{pool};
         for(const auto& record : records)
         {
-            addLazyIngestorEngine(manager, record);
+            addLazyIngestorEngine(manager, record, lazyRuntime());
         }
         EXPECT_GE(manager.stagedEngineCount(), 2u) << "the staged walk needs two staged engines";
         query(manager);
@@ -484,7 +484,7 @@ std::set<int64_t> admittedOn(Path path,
         {
             addBelowTheFloorEngine(manager);
         }
-        addLazyIngestorEngine(manager, record);
+        addLazyIngestorEngine(manager, record, lazyRuntime());
         EXPECT_EQ(manager.stagedEngineCount(), 1u);
         query(manager);
     }
@@ -579,7 +579,7 @@ TEST_F(TestLazyIngestorEngine, AnEngineBuiltUnderASubstitutedResolverSeesItsDevi
         const ScopedDeviceResolver substituted(resolver);
         EXPECT_EQ(&deviceResolver(), &resolver);
 
-        const auto engine = makeLazyIngestorEngine(*record);
+        const auto engine = makeLazyIngestorEngine(*record, lazyRuntime());
         const auto graph = packs::buildPointwiseGraph();
         // Only which resolver the engine consulted is asserted here.
         static_cast<void>(exceptionMessageOf(
@@ -798,7 +798,7 @@ TEST_F(TestLazyIngestorEngine, AnUnusableTagLogsOneErrorAndLeavesTheEngineConsid
     WorkerBudget budget{8};
     ApplicabilityPool pool{budget};
     ApplicabilityManager manager{pool};
-    addLazyIngestorEngine(manager, bogus);
+    addLazyIngestorEngine(manager, bogus, lazyRuntime());
     const auto graph = test_graphs::createValidMatmulGraph();
     static_cast<void>(manager.getApplicableEngineIds(_handle, wrap(graph)));
     EXPECT_EQ(stateOf(bogus.engineId), CompletionState::COMPLETED)
@@ -827,11 +827,12 @@ TEST_F(TestLazyIngestorEngine, ABypassRegistrationLetsAGraphOutsideTheTagComplet
         ApplicabilityManager manager{pool};
         if(bypass)
         {
-            manager.addEngine(makeLazyIngestorEngine(outside), outside.name, outside.sdkVersion);
+            manager.addEngine(
+                makeLazyIngestorEngine(outside, lazyRuntime()), outside.name, outside.sdkVersion);
         }
         else
         {
-            addLazyIngestorEngine(manager, outside);
+            addLazyIngestorEngine(manager, outside, lazyRuntime());
         }
         static_cast<void>(manager.getApplicableEngineIds(_handle, wrap(graph)));
         EXPECT_EQ(stateOf(outside.engineId),
@@ -990,7 +991,7 @@ TEST_F(TestLazyIngestorEngine, EachByIdCallCompletesAnEngineTheGateSkips)
         WorkerBudget budget{8};
         ApplicabilityPool pool{budget};
         ApplicabilityManager manager{pool};
-        addLazyIngestorEngine(manager, outside);
+        addLazyIngestorEngine(manager, outside, lazyRuntime());
 
         EXPECT_TRUE(manager.getApplicableEngineIds(_handle, wrap(graph)).empty());
         EXPECT_EQ(stateOf(outside.engineId), CompletionState::NOT_STARTED);
@@ -1147,6 +1148,45 @@ TEST_F(TestLazyShippedIngestorEngine, AConstructionFailureDeclinesWithOneErrorAn
               1u)
         << recorder.getRecordedLogsAsString();
     EXPECT_EQ(countLogsContaining(HIPDNN_SEV_INFO, "'" + pointwise->name + "' completed ("), 0u)
+        << recorder.getRecordedLogsAsString();
+}
+
+// RFC 0028 § 4.2 declines an engine whose first engine object fails to build. Once one was
+// built, a later build failure fails only that build with one WARN: the engine is not declined
+// and the next build succeeds.
+TEST_F(TestLazyShippedIngestorEngine, ABuildFailureAfterASuccessfulBuildDeclinesOnlyThatBuild)
+{
+    const auto pointwise = findRecord(POINTWISE_ENGINE);
+    ASSERT_TRUE(pointwise.has_value());
+    const auto engineId = pointwise->engineId;
+    const auto runtime = lazyRuntime();
+    int builds = 0;
+    runtime->setEngineBuilderForTesting(
+        [&builds](const LazyRuntime::Ready& ready) -> std::unique_ptr<Engine> {
+            if(++builds == 2)
+            {
+                throw std::runtime_error("scripted transient failure");
+            }
+            return hipdnn_plugin_sdk::ingestor::makeEngine<Handle, Settings, Context>(
+                ready.engine, ready.completed->set, ready.state, deviceResolver());
+        });
+
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_NE(runtime->buildEngine(engineId, CompletionTrigger::BY_ID), nullptr);
+    EXPECT_EQ(runtime->buildEngine(engineId, CompletionTrigger::BY_ID), nullptr);
+    EXPECT_FALSE(runtime->constructionDeclined(engineId));
+    EXPECT_NE(runtime->buildEngine(engineId, CompletionTrigger::BY_ID), nullptr);
+    runtime->setEngineBuilderForTesting(nullptr);
+
+    EXPECT_EQ(builds, 3);
+    EXPECT_FALSE(runtime->constructionDeclined(engineId));
+    EXPECT_EQ(countLogsContaining(HIPDNN_SEV_WARN,
+                                  "'" + pointwise->name
+                                      + "' failed to build an engine object: scripted "
+                                        "transient failure"),
+              1u)
+        << recorder.getRecordedLogsAsString();
+    EXPECT_EQ(countLogsContaining(HIPDNN_SEV_ERROR, "'" + pointwise->name + "' declined"), 0u)
         << recorder.getRecordedLogsAsString();
 }
 
