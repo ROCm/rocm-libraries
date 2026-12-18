@@ -1,0 +1,340 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Host checks of the conv block benchmark tooling (no device, no compiler).
+
+What a wrong tool would get wrong without anyone noticing: a block that no
+longer calls the helper it claims to isolate, a ceiling whose LDS addresses
+conflict, a verdict that reads noise as a change (or the reverse), a diff
+that calls an unmeasured block "within noise", and a reference that accepts
+a wrong output. The timing itself is a developer tool and is not tested here.
+"""
+
+from __future__ import annotations
+
+import importlib
+
+import numpy as np
+import pytest
+from rocke.analysis.lds import predict_lds_conflicts
+from rocke.analysis.lds.model import LdsAccess
+from rocke.core.ir_serialize import serialize
+
+from benchmarks.common.conv_blocks import block_kernels, harness, stats
+from benchmarks.common.conv_blocks.__main__ import _catalog_records, build_parser
+from benchmarks.common.conv_blocks.config import (
+    DEFAULT_CONFIGS,
+    config_from_record,
+    geometry,
+)
+
+ARCH = "gfx950"
+
+
+def _ir(kernel) -> str:
+    return serialize(kernel)
+
+
+# ---------------------------------------------------------------------
+# Builders and helper coupling
+# ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("config", DEFAULT_CONFIGS, ids=lambda c: c.label)
+def test_every_block_and_ceiling_builds_with_the_shared_abi(config):
+    geo = geometry(config, ARCH)
+    for definition in block_kernels.BLOCKS.values():
+        for build in (definition.build, definition.build_ceiling):
+            kernel = build(geo)
+            assert tuple(p.name for p in kernel.params) == block_kernels.ARG_NAMES
+            assert kernel.attrs["max_workgroup_size"] == geo.threads
+
+
+def test_default_configs_are_records_of_the_instance_lists():
+    shipped = set()
+    for record in _catalog_records(ARCH):
+        try:
+            shipped.add(config_from_record(record))
+        except ValueError:
+            continue
+    assert shipped, "no implicit_gemm record read from the instance lists"
+    missing = [c.label for c in DEFAULT_CONFIGS if c not in shipped]
+    assert not missing, f"built-in configs no instance uses: {missing}"
+
+
+def _resolve(target: str):
+    module_name, qualname = target.split(":")
+    owner = importlib.import_module(module_name)
+    *path, attr = qualname.split(".")
+    for name in path:
+        owner = getattr(owner, name)
+    return owner, attr
+
+
+@pytest.mark.parametrize("block", sorted(block_kernels.BLOCKS))
+def test_block_calls_and_follows_the_helpers_it_names(block, monkeypatch):
+    """A build makes the declared number of calls to each named helper, and
+    a helper that emits something else changes the block's IR."""
+    definition = block_kernels.BLOCKS[block]
+    geos = [geometry(c, ARCH) for c in DEFAULT_CONFIGS]
+    before = [_ir(definition.build(geo)) for geo in geos]
+    for target, expected_calls in definition.helpers:
+        owner, attr = _resolve(target)
+        original = getattr(owner, attr)
+        calls = []
+
+        def wrapped(*args, _original=original, _calls=calls, **kwargs):
+            _calls.append(1)
+            builder = next(
+                a for a in (*args, *kwargs.values()) if hasattr(a, "const_i32")
+            )
+            # What a changed helper looks like to the block: one more op.
+            builder.s_setprio(3)
+            return _original(*args, **kwargs)
+
+        used = False
+        for geo, unchanged in zip(geos, before):
+            calls.clear()
+            with monkeypatch.context() as patch:
+                patch.setattr(owner, attr, wrapped)
+                changed = _ir(definition.build(geo)) != unchanged
+            expected = expected_calls(geo)
+            assert len(calls) == expected, (block, target, geo.config.label)
+            assert changed == (expected > 0), (block, target, geo.config.label)
+            used = used or expected > 0
+        assert used, f"no built-in config makes {block} call {target}"
+    assert [_ir(definition.build(geo)) for geo in geos] == before
+
+
+def test_lds_floor_addresses_are_conflict_free_in_the_arch_model():
+    """Every write and read instruction of the LDS floor, wave by wave."""
+    for config in DEFAULT_CONFIGS:
+        geo = geometry(config, ARCH)
+        for rows, reads in ((geo.tile_m, geo.mfmas_m), (geo.tile_n, geo.mfmas_n)):
+            slots, stride, stored = block_kernels.lds_floor_plan(rows, geo)
+            assert stored <= slots
+            plans = (
+                ("ds_write_b128", stored // geo.threads, False),
+                ("ds_read_b128", geo.k_atoms * reads, True),
+            )
+            for opcode, count, is_read in plans:
+                for j in range(count):
+                    for wave in range(geo.threads // 64):
+                        accesses = []
+                        for lane in range(64):
+                            tid = wave * 64 + lane
+                            chunk = j * geo.threads + tid
+                            if is_read:
+                                rot = (tid + j) % geo.threads
+                                chunk = (j * geo.threads + rot) % stored
+                            accesses.append(
+                                LdsAccess(
+                                    access_id=lane,
+                                    lane=lane,
+                                    lds_byte_address=chunk * stride % slots * 16,
+                                    access_width_bytes=16,
+                                )
+                            )
+                        result = predict_lds_conflicts(
+                            target=ARCH, opcode=opcode, wave_size=64, accesses=accesses
+                        )
+                        kinds = {a.classification.value for a in result.accesses}
+                        assert kinds == {"normal"}, (config.label, opcode, j, wave)
+
+
+# ---------------------------------------------------------------------
+# References
+# ---------------------------------------------------------------------
+
+
+def _workload(block, geo):
+    return harness.plan_workload(block, geo, reps=16, wgs=(2, 2))
+
+
+def test_tile_load_reference_accepts_the_tile_and_rejects_one_flipped_bit():
+    geo = geometry(DEFAULT_CONFIGS[0], ARCH)
+    wl = _workload("tile_load", geo)
+    a, b = harness.host_inputs("tile_load", geo, wl, seed=3)
+    tail = wl.K - geo.tile_k
+    good = np.concatenate([a[:, tail:].ravel(), b[:, tail:].ravel()]).view(np.uint8)
+    assert good.nbytes == harness.output_bytes("tile_load", geo, wl)
+    assert harness.check_output("tile_load", geo, wl, a, b, good.copy())["pass"]
+    bad = good.copy()
+    bad[5] ^= 1
+    result = harness.check_output("tile_load", geo, wl, a, b, bad)
+    assert not result["pass"] and result["mismatches"] == 1
+
+
+def test_checksum_reference_follows_the_inputs_and_the_repetitions():
+    geo = geometry(DEFAULT_CONFIGS[2], ARCH)
+    wl = _workload("lds_handoff", geo)
+    a, b = harness.host_inputs("lds_handoff", geo, wl, seed=4)
+    # One thread per workgroup carries the whole sum; the rest carry zero.
+    want_a = harness._chunk_sums(a, geo.tile_m).astype(np.uint64)
+    want_b = harness._chunk_sums(b, geo.tile_n).astype(np.uint64)
+    total = (
+        wl.reps * geo.spec.warp_n * want_a[:, None, :]
+        + wl.reps * geo.spec.warp_m * want_b[None, :, :]
+    ).astype(np.uint32)
+    out = np.zeros((wl.grid[1], wl.grid[0], wl.threads, 4), dtype=np.uint32)
+    out[:, :, 0, :] = total
+    for kind in ("lds_handoff", "lds_floor"):
+        assert harness.check_output(kind, geo, wl, a, b, out.view(np.uint8))["pass"]
+    out[0, 0, 0, 0] += 1
+    assert not harness.check_output("lds_handoff", geo, wl, a, b, out.view(np.uint8))[
+        "pass"
+    ]
+
+
+def test_mfma_references_are_the_products():
+    geo = geometry(DEFAULT_CONFIGS[0], ARCH)
+    wl = _workload("mfma_inner", geo)
+    a, b = harness.host_inputs("mfma_inner", geo, wl, seed=5)
+    av = a.view(np.float16).astype(np.float64)
+    bv = b.view(np.float16).astype(np.float64)
+    assert set(np.unique(av)) <= {-1.0, 0.0, 1.0}
+    product = (wl.reps * (av @ bv.T)).astype(np.float32)
+    assert harness.check_output("mfma_inner", geo, wl, a, b, product.view(np.uint8))[
+        "pass"
+    ]
+    # The peak kernel stores one accumulator at every atom position of a warp.
+    assert geo.mfmas_m * geo.mfmas_n > 1
+    assert not harness.check_output("mfma_peak", geo, wl, a, b, product.view(np.uint8))[
+        "pass"
+    ]
+
+
+# ---------------------------------------------------------------------
+# Statistics and verdicts
+# ---------------------------------------------------------------------
+
+
+def _rounds(times: dict[str, float], rounds: int = 24, wobble: float = 0.0):
+    """Synthetic measurements: arm times in microseconds, with a per-round
+    drift every arm shares and an optional alternating wobble."""
+    out = []
+    for r in range(rounds):
+        drift = 1.0 + 0.05 * (r % 5)
+        for pos, (arm, us) in enumerate(times.items()):
+            sign = 1 if (r + pos) % 2 else -1
+            out.append(
+                {
+                    "round": r,
+                    "pos": pos,
+                    "arm": arm,
+                    "us": us * drift * (1 + sign * wobble),
+                }
+            )
+    return out
+
+
+def test_ratio_to_ceiling_cancels_a_drift_both_arms_share():
+    summary = stats.ratio_summary(
+        _rounds({"block": 200.0, "ceiling": 150.0}), "ceiling", "block"
+    )
+    assert summary["median"] == pytest.approx(0.75)
+    assert summary["lo"] == pytest.approx(0.75) and summary["hi"] == pytest.approx(0.75)
+    assert summary["spread"] == pytest.approx(0.0, abs=1e-12)
+    assert summary["rounds"] == 24
+    assert stats.ratio_summary([], "ceiling", "block") is None
+
+
+@pytest.mark.parametrize(
+    "head, control, wobble, rounds, expected",
+    [
+        (90.0, 100.0, 0.0, 24, "faster"),
+        (110.0, 100.0, 0.0, 24, "slower"),
+        (100.4, 100.0, 0.0, 24, "within noise"),
+        # 1.5% off, inside a control band of 1.8%.
+        (101.5, 101.8, 0.0, 24, "within noise"),
+        # Two loads of one binary disagree by 3%: nothing can be said.
+        (90.0, 103.0, 0.0, 24, "too noisy"),
+        # A change of 1.2% with a per-round wobble of 2%: its interval straddles the band.
+        (101.2, 100.0, 0.02, 24, "within noise"),
+        (90.0, 100.0, 0.0, 8, "too noisy"),
+    ],
+)
+def test_ab_verdict(head, control, wobble, rounds, expected):
+    meas = _rounds(
+        {"base": 100.0, "block": head, "control": control}, rounds=rounds, wobble=wobble
+    )
+    change = stats.ratio_summary(meas, "block", "base")
+    ctl = stats.ratio_summary(meas, "control", "base")
+    verdict, band = stats.ab_verdict(change, ctl)
+    assert verdict == expected
+    assert band >= 0.01
+    assert stats.ab_verdict(None, ctl)[0] == "too noisy"
+
+
+def _summary(median, half_width, rounds=24):
+    return {
+        "median": median,
+        "lo": median - half_width,
+        "hi": median + half_width,
+        "spread": half_width,
+        "rounds": rounds,
+    }
+
+
+def test_diff_verdict():
+    base = _summary(0.80, 0.002)
+    assert stats.diff_verdict(base, _summary(0.90, 0.002))[0] == "faster"
+    assert stats.diff_verdict(base, _summary(0.70, 0.002))[0] == "slower"
+    verdict, change = stats.diff_verdict(base, _summary(0.803, 0.002))
+    assert verdict == "within noise" and change == pytest.approx(0.803 / 0.80)
+    # Not separated, and one run could not have shown a difference this small.
+    assert stats.diff_verdict(base, _summary(0.81, 0.02))[0] == "too noisy"
+    assert stats.diff_verdict(base, _summary(0.803, 0.002, rounds=6))[0] == "too noisy"
+    # A wide interval does not hide a difference larger than itself.
+    assert stats.diff_verdict(base, _summary(0.95, 0.02))[0] == "faster"
+    assert stats.diff_verdict(None, base)[0] == "too noisy"
+
+
+def _row(block, ratio, status="ok", sha="a"):
+    return {
+        "block": block,
+        "label": "cfg",
+        "status": status,
+        "ratio_to_ceiling": ratio,
+        "arms": {"block": {"ir_sha256": sha}},
+    }
+
+
+def test_diff_rows_never_calls_an_unmeasured_block_within_noise():
+    base = [
+        _row("tile_load", _summary(0.80, 0.002)),
+        _row("lds_handoff", _summary(0.90, 0.002)),
+        _row("mfma_inner", None, status="check_failed"),
+        _row("epilogue_store", _summary(0.70, 0.002)),
+    ]
+    head = [
+        _row("tile_load", _summary(0.801, 0.002)),
+        _row("lds_handoff", _summary(0.60, 0.002), sha="b"),
+        _row("mfma_inner", _summary(0.95, 0.002)),
+    ]
+    by_block = {e["block"]: e for e in stats.diff_rows(base, head)}
+    assert by_block["tile_load"]["verdict"] == "within noise"
+    assert by_block["tile_load"]["same_code"] is True
+    assert by_block["lds_handoff"]["verdict"] == "slower"
+    assert by_block["lds_handoff"]["same_code"] is False
+    assert by_block["mfma_inner"]["verdict"].startswith("not compared")
+    assert by_block["epilogue_store"]["verdict"] == "only in base"
+    assert all(v in stats.VERDICTS for v in ("faster", "slower"))
+
+
+# ---------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------
+
+
+def test_command_line_shapes():
+    parser = build_parser()
+    args = parser.parse_args(
+        ["run", "--block", "tile_load", "--base", "HEAD~1", "-o", "out"]
+    )
+    assert args.block == ["tile_load"] and args.base == "HEAD~1"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["run", "--base", "x", "--base-tree", "y", "-o", "out"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["run", "--block", "no_such_block", "-o", "out"])
+    args = parser.parse_args(["diff", "a", "b"])
+    assert str(args.base_dir) == "a" and str(args.head_dir) == "b"
