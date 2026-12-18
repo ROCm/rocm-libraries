@@ -149,7 +149,7 @@ class UnifiedAttentionProblem:
     use_sinks: bool = False
     use_alibi: bool = False
     use_qq_bias: bool = False
-    use_additive_bias: bool = False
+    use_additive_bias: bool = False  # gfx950 only; RDNA uses the WMMA kernels' bias
     use_fp8: bool = False
     fp8_fnuz: bool = False
     num_cus: int = 120

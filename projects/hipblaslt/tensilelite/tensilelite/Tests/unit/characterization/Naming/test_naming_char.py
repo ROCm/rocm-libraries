@@ -142,24 +142,71 @@ def test_name_custom_kernel_early_return(make_state, snapshot):
     } == snapshot
 
 
-def test_generated_solution_name_keeps_runtime_tokens(make_state):
-    # A generated CustomKernel stamp is the assembly identity. Kernel names
-    # stay that stamp. Solution names fall through and pick up the same
-    # runtime dispatch tokens as an unstamped solution.
+def test_generated_names_are_derived_from_live_state(make_state):
+    # A generated CustomKernel stamp only records the symbol codegen emitted.
+    # Names are derived from the live state, so the stamp (current, stale or
+    # from before a parameter existed) never decides the name.
     plain = make_state()
-    generated = make_state(CustomKernel={"name": "stamped_kernel", "generated": True})
-    handwritten = make_state(CustomKernel={"name": "hand_ck"})
+    stale = make_state(CustomKernel={"name": "stale_symbol_CLS0", "generated": True})
 
-    assert N.getKernelNameMin(generated, splitGSU=False) == "stamped_kernel"
-    assert N.getSolutionNameMin(generated, splitGSU=False) == N.getSolutionNameMin(plain, splitGSU=False)
-    assert N.getSolutionNameFull(generated, splitGSU=False) == N.getSolutionNameFull(plain, splitGSU=False)
+    assert N.getKernelNameMin(stale, splitGSU=False) == N.getKernelNameMin(plain, splitGSU=False)
+    assert N.getSolutionNameMin(stale, splitGSU=False) == N.getSolutionNameMin(plain, splitGSU=False)
+    assert N.getSolutionNameFull(stale, splitGSU=False) == N.getSolutionNameFull(plain, splitGSU=False)
 
-    tokens = set(N.getSolutionNameMin(generated, splitGSU=False).split("_"))
+    # Solution names still carry the runtime dispatch tokens.
+    tokens = set(N.getSolutionNameMin(stale, splitGSU=False).split("_"))
     for token in ("WGM1", "WGMXCCG0", "SU0", "SUM0", "SUS0", "GSUC0", "GSUWGMRR0"):
         assert token in tokens
 
+    # Handwritten kernels have no parameter encoding; the stamp is the name.
+    handwritten = make_state(CustomKernel={"name": "hand_ck"})
     assert N.getSolutionNameMin(handwritten, splitGSU=False) == "hand_ck"
     assert N.getKernelNameMin(handwritten, splitGSU=False) == "hand_ck"
+
+
+def test_generated_kernel_name_tracks_compact_loop_store(make_state):
+    # CompactLoopStore can change after the stamp is written (new default, or
+    # the Solution.py overrides to False). The symbol follows the live field
+    # and the stamp's name key is left alone for CustomKernel.FromOriginalState.
+    stamp = {"name": "Cijk_stale_CLS0", "generated": True}
+    off = make_state(CompactLoopStore=False, CustomKernel=dict(stamp))
+    on = make_state(CompactLoopStore=True, CustomKernel=dict(stamp))
+
+    name_off = N.getKernelNameMin(off, splitGSU=False)
+    name_on = N.getKernelNameMin(on, splitGSU=False)
+    assert name_off == N.getKernelNameMin(make_state(CompactLoopStore=False), splitGSU=False)
+    assert name_on == N.getKernelNameMin(make_state(CompactLoopStore=True), splitGSU=False)
+    assert name_off != name_on
+    assert "CLS0" in name_off.split("_")
+    assert "CLS1" in name_on.split("_")
+
+    assert off["CustomKernel"] == stamp
+    assert on["CustomKernel"] == stamp
+
+    # A handwritten name is not a parameter encoding; it is never rewritten.
+    hand = make_state(CompactLoopStore=True, CustomKernel={"name": "Cijk_hand_CLS0"})
+    assert N.getKernelNameMin(hand, splitGSU=False) == "Cijk_hand_CLS0"
+
+
+def test_compact_loop_store_token_is_in_sorted_position(make_state):
+    # Parameters are named in sorted key order, so CLS sits between
+    # ClusterLocalRead and ConvertAfterDS, whatever the stamp looked like.
+    params = dict(
+        BufferLoad=True,
+        ClusterLocalRead=1,
+        ConvertAfterDS=False,
+        DirectToLdsA=False,
+        ISA=(9, 5, 0),
+        CompactLoopStore=True,
+    )
+    fresh = N.getKernelNameMin(make_state(**params), splitGSU=False)
+    tokens = fresh.split("_")
+    assert tokens[tokens.index("CLS1") - 1] == "CLR1"
+    assert tokens[tokens.index("CLS1") + 1] == "CADS0"
+
+    legacy = "_".join(t for t in tokens if t != "CLS1")
+    stamped = make_state(**params, CustomKernel={"name": legacy, "generated": True})
+    assert N.getKernelNameMin(stamped, splitGSU=False) == fresh
 
 
 def test_name_with_thread_tile_no_matrix_inst(make_state, snapshot):
