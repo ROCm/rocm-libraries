@@ -1,13 +1,14 @@
 {
-  "version": "1.0",
-  "id": "97421d23-cae9-4aa9-bffb-d32f70a05210",
-  "name": "hipkernel:flydsl_sdpa_cdna_decode (gfx90a, 163 contribution(s))",
+  "version": "1.2",
+  "id": "82e35e5c-a55a-44a9-8003-acdc7fe5ee8d",
+  "name": "hipkernel:flydsl_sdpa_cdna_decode (gfx90a, 53 contribution(s))",
   "adapter": "tree_data",
   "features_signature": [
     "$flydsl_sdpa_cdna.causal",
     "$flydsl_sdpa_cdna.diag_bottom_right",
     "$flydsl_sdpa_cdna.diag_offset",
     "$flydsl_sdpa_cdna.scale_source",
+    "$flydsl_sdpa_cdna.sink.float",
     "$flydsl_sdpa_cdna.sink.stride",
     "$flydsl_sdpa_cdna.v.heads",
     "$flydsl_sdpa_cdna.window_lo",
@@ -426,7 +427,7 @@
       ]
     }
   ],
-  "features_hash": "sha256:a4687621393dd9be",
+  "features_hash": "sha256:411ccb533c935577",
   "trained_against": {
     "ued": {
       "id": "acf5db6b-0bbb-5bfc-9c26-9b20ab943de1",
@@ -443,25 +444,8 @@
       }
     ],
     "selector_revision": "generic-untuned-v1/fec671afc29fa3f0a8d23d1faf47b069bfc95f0f2dd7b25c040d2dd6596a7e04",
-    "feature_semantics_revision": 2,
-    "x-restamps": [
-      {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This engine serves none of those graphs (read from its applicability code).",
-        "unproven": [
-          "the model reads 4 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
-        ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
-        ]
-      }
-    ]
+    "codegen_revision": "generic-codegen-v1/bd7b89e1098549df5428a826039d49772e0353fb0c156e3404df7016a74d5af7",
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
@@ -471,6 +455,6 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "f9c9d67180a8e9b266f88ffaf6c21f564f4ac44fad242a6f0df5639dcbd17545"
+    "hash": "44e8342f94cb64344256897ced9308b761fbbc69661235307e1b7e38f1d209db"
   }
 }

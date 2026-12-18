@@ -2,8 +2,9 @@
 
 This root holds the descriptors the provider **ships**. Its sibling `test_descriptors/`
 stages into the build tree for the unit and integration binaries and is installed only
-under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
-`FlyDSL/<op>/` bundles and the `conv/<family>/` bundles of the conv engine group.
+under `HIPKERNELPROVIDER_ENABLE_TESTS`. The production root is organized by the
+producer that builds the kernels, not by operation or GPU architecture: the rocKE bundles
+below, `FlyDSL/<op>/` bundles and the `conv/<family>/` bundles of the conv engine group.
 
 | Bundle | Engine | Native pack |
 |---|---|---|

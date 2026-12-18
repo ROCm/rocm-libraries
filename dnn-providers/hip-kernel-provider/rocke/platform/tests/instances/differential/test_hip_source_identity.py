@@ -107,6 +107,7 @@ FAMILIES_WITHOUT_HIP_LOWERING = {
     "gfx942_attention_4warp_gqa": "math.exp2_fast",
     "gfx942_attention_tiled_3d": "math.exp2_fast; tile.readlane",
     "gfx950_attention_tiled_3d": "math.exp2_fast; tile.readlane",
+    "gfx950_gdn_decode": "math.exp2_fast",
     "xf32_bf16x3_mma": "the emulated XF32 atoms, which only the LLVM path expands",
 }
 

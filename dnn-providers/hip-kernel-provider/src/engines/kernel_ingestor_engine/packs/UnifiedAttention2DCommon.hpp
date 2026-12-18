@@ -26,6 +26,7 @@
 
 #include "compilation/KpackKernelLoader.hpp"
 #include "core/Handle.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/helpers/MetadataFillProgram.hpp"
 #include "engines/kernel_ingestor_engine/helpers/UnifiedAttentionMetadataSections.hpp"

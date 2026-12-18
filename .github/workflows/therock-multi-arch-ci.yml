@@ -13,7 +13,7 @@
 
 name: TheRock Multi-Arch CI
 
-# TheRock ref: pinned to ROCm/TheRock commit b0309473522cb8006538eb489f3dff4e93824a9b.
+# TheRock ref: pinned to ROCm/TheRock commit 751be1d134c944d71b14aea7c2b795c31763e39b.
 # NOTE: update all `@<ref>` refs and `ref:` inputs together when switching.
 
 on:
@@ -188,7 +188,7 @@ jobs:
 
   setup:
     needs: [ci-env, ci_overrides]
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@b0309473522cb8006538eb489f3dff4e93824a9b # 2026-12-16
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@751be1d134c944d71b14aea7c2b795c31763e39b # 2026-12-18
     with:
       build_variant: "release"
       # Limit GPU families for rocm-libraries CI.
@@ -244,7 +244,7 @@ jobs:
           'off'
         }}
       repository: ROCm/TheRock
-      ref: b0309473522cb8006538eb489f3dff4e93824a9b # 2026-12-16
+      ref: 751be1d134c944d71b14aea7c2b795c31763e39b # 2026-12-18
       # Pass external repo info for stage-impact analysis.
       # extra_cmake_options is appended to the cmake configure line of every
       # build stage, scoped to this repository's CI runs. TheRock keeps
@@ -324,7 +324,7 @@ jobs:
         needs.setup.outputs.linux_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@b0309473522cb8006538eb489f3dff4e93824a9b # 2026-12-16
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@751be1d134c944d71b14aea7c2b795c31763e39b # 2026-12-18
     secrets: inherit
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
@@ -344,7 +344,7 @@ jobs:
       changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
       # Concrete SHA resolved once by setup; do not re-resolve main here.
-      ref: b0309473522cb8006538eb489f3dff4e93824a9b # 2026-12-16
+      ref: 751be1d134c944d71b14aea7c2b795c31763e39b # 2026-12-18
     permissions:
       contents: read
       id-token: write
@@ -357,7 +357,7 @@ jobs:
         needs.setup.outputs.windows_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@b0309473522cb8006538eb489f3dff4e93824a9b # 2026-12-16
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@751be1d134c944d71b14aea7c2b795c31763e39b # 2026-12-18
     secrets: inherit
     with:
       build_config: ${{ needs.setup.outputs.windows_build_config }}
@@ -370,7 +370,7 @@ jobs:
       changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
       # Concrete SHA resolved once by setup; do not re-resolve main here.
-      ref: b0309473522cb8006538eb489f3dff4e93824a9b # 2026-12-16
+      ref: 751be1d134c944d71b14aea7c2b795c31763e39b # 2026-12-18
     permissions:
       contents: read
       id-token: write
@@ -443,7 +443,7 @@ jobs:
         with:
           repository: "ROCm/TheRock"
           # Concrete SHA resolved once by setup; do not re-resolve main here.
-          ref: b0309473522cb8006538eb489f3dff4e93824a9b # 2026-12-16
+          ref: 751be1d134c944d71b14aea7c2b795c31763e39b # 2026-12-18
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
 
