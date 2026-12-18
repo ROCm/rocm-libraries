@@ -327,7 +327,7 @@ def canon(c):
 
 
 def short_hash(c):
-    return hashlib.sha1(canon(c).encode()).hexdigest()[:6]
+    return hashlib.sha1(canon(c).encode(), usedforsecurity=False).hexdigest()[:6]
 
 
 # --------------------------------------------------------------------------
