@@ -27,6 +27,7 @@ import numpy as np
 import pytest
 from rocke.numeric import storage
 from rocke.numeric.compare import Tolerance, max_abs_error, within_tolerance
+from rocke.numeric.sdpa_reference import alibi_bias, alibi_slopes, sdpa_reference
 from rocke.runtime.device_array import DeviceArray, host_values
 from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.host_arrays import HostArray
@@ -2839,6 +2840,84 @@ class TestDenseScalarKnobsNumeric:
             assert_close(lse_got[has_key], expected_lse[has_key], LSE_TOLERANCE)
             assert bool((lse_got[~has_key] == float("-inf")).all())
             assert same_bits(host_values(on_lse), host_values(off_lse))
+
+
+@requires_gfx950_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,causal,alibi",
+    [
+        pytest.param("bf16", True, False, id="bf16-True"),
+        pytest.param("fp16", True, False, id="fp16-True"),
+        pytest.param("bf16", False, False, id="bf16-False"),
+        pytest.param("bf16", True, True, id="bf16-True-alibi"),
+    ],
+)
+def test_dispatched_packed_single_sequence(dtype, causal, alibi):
+    """One packed sequence (``layout='ragged'``, ``batch=1``) dispatches to the dense
+    kernel, writes the bits the contiguous layout writes, and matches fp32 SDPA.
+    ALiBi positions are in-sequence, so the packed row takes the same built-in slopes.
+
+    The packed tensors are ``[S, H, D]`` with an int32 ``[0, S]`` ``cu_seqlens``
+    pair; the binding views them as the one ``[1, S, H, D]`` row, so ``out`` is
+    written in place and equals the contiguous launch's.
+    """
+    from dispatch.attention import AttentionRequest, dispatch_attention
+
+    sq, hq, hkv, d = 2048, 32, 8, 128
+
+    def request(layout):
+        return AttentionRequest(
+            batch=1,
+            nhead_q=hq,
+            nhead_k=hkv,
+            seqlen_q=sq,
+            seqlen_k=sq,
+            hdim_q=d,
+            hdim_v=d,
+            arch="gfx950",
+            mask_type=1 if causal else 0,
+            dtype=dtype,
+            layout=layout,
+            use_alibi=alibi,
+        )
+
+    packed = dispatch_attention(request("ragged"))
+    contiguous = dispatch_attention(request("dense"))
+    assert packed.candidate.name == contiguous.candidate.name
+    assert packed.spec.path == "dense"
+
+    rng = np.random.default_rng(7)
+    scale = 1.0 / math.sqrt(d)
+    q = operand(rng, (sq, hq, d), dtype)
+    k = operand(rng, (sq, hkv, d), dtype)
+    v = operand(rng, (sq, hkv, d), dtype)
+    cu = DeviceArray(np.array([0, sq], dtype=np.int32), "int32")
+
+    def rows(array):
+        return array.view((1, *array.shape))
+
+    out = filled((sq, hq, d), dtype)
+    packed.bind_torch(
+        {"q": q, "k": k, "v": v, "out": out, "cu_seqlens_q": cu, "cu_seqlens_k": cu},
+        scale=scale,
+    ).launch()
+    out_rows = filled((1, sq, hq, d), dtype)
+    contiguous.bind_torch(
+        {"q": rows(q), "k": rows(k), "v": rows(v), "out": out_rows}, scale=scale
+    ).launch()
+
+    assert same_bits(host_values(out), host_values(out_rows)[0])
+    if alibi:
+        ref = sdpa_reference(
+            *(values(rows(x)).transpose(0, 2, 1, 3) for x in (q, k, v)),
+            scale=scale,
+            bias=alibi_bias(np.float32(alibi_slopes(hq)), sq, sq),
+            right_bound=0 if causal else None,
+        )[0].transpose(0, 2, 1, 3)
+    else:
+        ref = dense_reference(rows(q), rows(k), rows(v), scale, causal=causal)[0]
+    assert_close(out, ref[0], attention_tolerance(dtype))
 
 
 if __name__ == "__main__":

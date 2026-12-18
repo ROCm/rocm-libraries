@@ -49,13 +49,22 @@ import sys
 import typing
 
 from kernels.common.attention_dense_decode import PERSIST_DECODES
+from kernels.gfx950.attention_dense import Gfx950AttentionDenseSpec
 
 # label -> ({spec field: value}, ((KMD field, value), ...) the engine sees). A string KMD value is
 # spelled as a C++ string, an integer (a flag too) as an integer.
 _PERSISTENT = ({"persistent": True}, (("persistent", 1),))
 _RAGGED = ({"ragged": True}, (("ragged", 1),))
 _BIAS = ({"use_additive_bias": True}, (("use_additive_bias", 1),))
-_GFX950_DECODES = ("auto", *PERSIST_DECODES)
+# The orders gfx950's spec accepts (the shared registry also holds gfx942's xcd_local).
+_GFX950_DECODES = (
+    "auto",
+    *(
+        d
+        for d in PERSIST_DECODES
+        if d in Gfx950AttentionDenseSpec.supported_persist_decodes()
+    ),
+)
 _FLIPS = {
     "gfx950": {
         "persistent": _PERSISTENT,

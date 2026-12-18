@@ -4629,6 +4629,34 @@ bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& pr
                && (isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType)));
 }
 
+rocblaslt_status validateFp8InputEncoding(rocblaslt_handle                   handle,
+                                          const RocblasltContractionProblem& prob)
+{
+    const auto isFnuz
+        = [](hipDataType type) { return type == HIP_R_8F_E4M3_FNUZ || type == HIP_R_8F_E5M2_FNUZ; };
+    if(!isFnuz(prob.a_type) && !isFnuz(prob.b_type))
+        return rocblaslt_status_success;
+
+    const bool gfx950 = std::string_view(handle->properties.gcnArchName).substr(0, 6) == "gfx950";
+    // gfx950 has no FNUZ MX kernels, including in the TensileLite library.
+    if(gfx950 && (isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType)))
+        return rocblaslt_status_not_supported;
+
+    // Check the original types before rocRoller folds FNUZ and OCP into the same kernel key.
+    if(useRocRoller(handle, prob)
+#ifdef HIPBLASLT_USE_ROCROLLER
+       && rocRollerUsesOcpFp8(handle)
+#else
+       // Checked-in gfx950 kernels already require exact types. Return the same
+       // status as the JIT build when forcing this backend with FNUZ.
+       && gfx950
+#endif
+    )
+        return rocblaslt_status_not_supported;
+
+    return rocblaslt_status_success;
+}
+
 namespace
 {
     /**
@@ -7516,7 +7544,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     return status;
 }
 
-rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
+rocblaslt_status gemmCreate(rocblaslt_handle                   handle,
+                            RocblasltContractionProblem const& problem,
                             std::shared_ptr<void>&             gemmData,
                             size_t&                            gemmCount)
 {
@@ -7541,6 +7570,10 @@ rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
             log_error(__func__, "invalid data pointer");
             return rocblaslt_status_invalid_pointer;
         }
+        if(auto status = validateFp8InputEncoding(handle, problem);
+           status != rocblaslt_status_success)
+            return status;
+
         gemmCount = 1;
 
         // Building the key queries the device, and this runs on every gemm
@@ -8238,6 +8271,59 @@ rocblaslt_status getDeviceUserArgumentsValuesFromContractionProblem(rocblaslt_ha
     return status;
 }
 
+static_assert(kGroupedNativeArgsOffset == TENSILE_COMMON_KERNEL_ARGS_SIZE,
+              "the native argument block starts over the ArgType 2 records pointer");
+
+namespace
+{
+    void logGroupedRun(const TensileDataGroupedGemm&           data,
+                       const TensileLite::ContractionSolution& solution)
+    {
+        UserClientArguments ClientArguments;
+        bool                flush              = ClientArguments.GetFlushValue();
+        int32_t             rotatingBufferSize = ClientArguments.GetRotatingBufferSizeValue();
+        int32_t             hotIterations      = ClientArguments.GetHotIterationsValue();
+        int32_t             coldIterations     = ClientArguments.GetColdIterationsValue();
+        if((get_logger_layer_mode() & rocblaslt_layer_mode_log_bench)
+           || rocblaslt::Debug::Instance().printLogAsMarker()
+           || rocblaslt::Debug::Instance().benchPrintCommand())
+        {
+            logBenchFromTensileDataGemm(data.problem,
+                                        data.inputs,
+                                        data.algoIndex,
+                                        flush,
+                                        rotatingBufferSize,
+                                        coldIterations,
+                                        hotIterations,
+                                        true);
+        }
+        if((get_logger_layer_mode() & rocblaslt_layer_mode_log_profile))
+        {
+            logProfileFromTensileDataGemm(data.problem,
+                                          data.inputs,
+                                          data.algoIndex,
+                                          flush,
+                                          rotatingBufferSize,
+                                          coldIterations,
+                                          hotIterations,
+                                          false);
+        }
+        if(get_logger_layer_mode() & rocblaslt_layer_mode_log_extended_profile)
+        {
+            logExtendedProfileFromTensileDataGemm(data.problem,
+                                                  data.inputs,
+                                                  data.algoIndex,
+                                                  solution.kernelName,
+                                                  solution.solutionName,
+                                                  flush,
+                                                  rotatingBufferSize,
+                                                  coldIterations,
+                                                  hotIterations,
+                                                  false);
+        }
+    }
+} // namespace
+
 // HIPBLASLT_CHECK_NUMERICS is intentionally NOT wired here: the kernel reads
 // per-gemm D pointers from `deviceUserArgs` (a GPU buffer), which may differ
 // from the host-side `data->inputs.grouped[i].d` captured at create time.
@@ -8263,55 +8349,12 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
             return rocblaslt_status_invalid_pointer;
         }
 
-        // Get the values of static member variables flush and rotating size from UserClientArguments
-        UserClientArguments ClientArguments;
-        bool                flush              = ClientArguments.GetFlushValue();
-        int32_t             rotatingBufferSize = ClientArguments.GetRotatingBufferSizeValue();
-        int32_t             hotIterations      = ClientArguments.GetHotIterationsValue();
-        int32_t             coldIterations     = ClientArguments.GetColdIterationsValue();
-
         if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM)
         {
             std::shared_ptr<TensileDataGroupedGemm> data
                 = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
-            if((get_logger_layer_mode() & rocblaslt_layer_mode_log_bench)
-               || rocblaslt::Debug::Instance().printLogAsMarker()
-               || rocblaslt::Debug::Instance().benchPrintCommand())
-            {
-                logBenchFromTensileDataGemm(data->problem,
-                                            data->inputs,
-                                            data->algoIndex,
-                                            flush,
-                                            rotatingBufferSize,
-                                            coldIterations,
-                                            hotIterations,
-                                            true);
-            }
-            if((get_logger_layer_mode() & rocblaslt_layer_mode_log_profile))
-            {
-                logProfileFromTensileDataGemm(data->problem,
-                                              data->inputs,
-                                              data->algoIndex,
-                                              flush,
-                                              rotatingBufferSize,
-                                              coldIterations,
-                                              hotIterations,
-                                              false);
-            }
             auto solution = library->getSolutionByIndex(*hardware, data->algoIndex);
-            if(get_logger_layer_mode() & rocblaslt_layer_mode_log_extended_profile)
-            {
-                logExtendedProfileFromTensileDataGemm(data->problem,
-                                                      data->inputs,
-                                                      data->algoIndex,
-                                                      solution->kernelName,
-                                                      solution->solutionName,
-                                                      flush,
-                                                      rotatingBufferSize,
-                                                      coldIterations,
-                                                      hotIterations,
-                                                      false);
-            }
+            logGroupedRun(*data, *solution);
 
             for(auto& it : data->kernels)
             {
@@ -8320,14 +8363,14 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
                 {
                     if(deviceUserArgs != nullptr)
                     {
-                        int gemmCount = 0;
-                        memcpy(&gemmCount, arg, sizeof(int));
+                        uint32_t gemmCount = 0;
+                        memcpy(&gemmCount, arg, sizeof(gemmCount));
                         // Device user args: the per-gemm epilogue is unknown on the host. These
                         // calls come from the grouped path, which never sets the pure-gemm bit
                         // (ContractionSolution::PureGemmArgBit); clearing it is only defensive.
-                        gemmCount = gemmCount & 0x1FFFFFFF;
-                        gemmCount = gemmCount | (2 << 30);
-                        memcpy(arg, &gemmCount, sizeof(int));
+                        gemmCount = gemmCount & 0x1FFFFFFF & ~kGroupedNativeArgsFlag;
+                        gemmCount = gemmCount | (2u << 30);
+                        memcpy(arg, &gemmCount, sizeof(gemmCount));
                     }
                     memcpy(arg + TENSILE_COMMON_KERNEL_ARGS_SIZE, &deviceUserArgs, sizeof(void*));
                 }
@@ -8353,6 +8396,94 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
     }
 
     return status;
+}
+
+bool groupedNativeArgsDeclared(rocblaslt_handle      handle,
+                               std::shared_ptr<void> gemmData,
+                               size_t*               kernels)
+{
+    try
+    {
+        std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
+                                               library;
+        std::shared_ptr<hipDeviceProp_t>       deviceProp;
+        std::shared_ptr<TensileLite::Hardware> hardware;
+        get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+        auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
+        *kernels  = data->kernels.size();
+        if(!library)
+            return false;
+        auto solution = library->getSolutionByIndex(*hardware, data->algoIndex);
+        return solution && solution->internalArgsSupport.groupedNativeArgs
+               && solution->internalArgsSupport.useUniversalArgs;
+    }
+    catch(const std::exception& e)
+    {
+        log_info(__func__, "packing records after an exception:", e.what());
+        return false;
+    }
+    catch(...)
+    {
+        log_info(__func__, "packing records after an unknown exception");
+        return false;
+    }
+}
+
+bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> gemmData)
+{
+    // A GSU reduction kernel after the GEMM reads records, so the GEMM must run alone.
+    size_t kernels = 0;
+    return groupedNativeArgsDeclared(handle, gemmData, &kernels) && kernels == 1;
+}
+
+// HIPBLASLT_CHECK_NUMERICS is not wired here, for the reason given above
+// runKernelFromNewDeviceUserArguments.
+rocblaslt_status runKernelFromGroupedNativeArgs(rocblaslt_handle      handle,
+                                                std::shared_ptr<void> gemmData,
+                                                const void*           native,
+                                                size_t                nativeBytes,
+                                                hipStream_t           stream)
+{
+    try
+    {
+        std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
+                                               library;
+        std::shared_ptr<hipDeviceProp_t>       deviceProp;
+        std::shared_ptr<TensileLite::Hardware> hardware;
+        auto adapter = get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+        if(!library)
+            return rocblaslt_status_invalid_pointer;
+
+        auto data     = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
+        auto solution = library->getSolutionByIndex(*hardware, data->algoIndex);
+        if(!solution || !solution->internalArgsSupport.groupedNativeArgs
+           || data->kernels.size() != 1)
+            return rocblaslt_status_internal_error;
+        logGroupedRun(*data, *solution);
+
+        // HIP passes only the bytes of declared arguments, which run through the block.
+        auto&        args = data->kernels[0].args;
+        const size_t end  = (kGroupedNativeArgsOffset + nativeBytes + 7) / 8 * 8;
+        if(args.size() < end)
+            args.appendPadding(end - args.size());
+        uint8_t* arg       = args.rawdata();
+        uint32_t gemmCount = 0;
+        memcpy(&gemmCount, arg, sizeof(gemmCount));
+        gemmCount = (gemmCount & 0x1FFFFFFF & ~kGroupedNativeArgsFlag) | (2u << 30)
+                    | kGroupedNativeArgsFlag;
+        memcpy(arg, &gemmCount, sizeof(gemmCount));
+        memcpy(arg + kGroupedNativeArgsOffset, native, nativeBytes);
+
+        rocblaslt_status status
+            = hip2RocStatus(adapter->launchKernels(data->kernels, stream, nullptr, nullptr));
+        if(rocblaslt::Debug::Instance().printLogAsMarker())
+            rocblaslt::Debug::Instance().logMarkerStop();
+        return status;
+    }
+    catch(...)
+    {
+        return rocblaslt_status_internal_error;
+    }
 }
 
 // HIPBLASLT_CHECK_NUMERICS is intentionally NOT wired here: same reason as
@@ -9337,6 +9468,12 @@ rocblaslt_status getAllSolutions(RocblasltContractionProblem&                   
                                  size_t                                          maxWorkSpaceBytes,
                                  TensileLite::SolutionLibrarySearchType          searchType)
 {
+    if(auto status = validateFp8InputEncoding(handle, prob); status != rocblaslt_status_success)
+    {
+        heuristicResults.clear();
+        return status;
+    }
+
 #ifdef HIPBLASLT_USE_ROCROLLER
     if(useRocRoller(handle, prob))
         return getAllSolutionsRocRoller(prob, handle, heuristicResults, maxWorkSpaceBytes);

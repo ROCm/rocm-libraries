@@ -258,6 +258,59 @@ def test_mask_limit_softmax_refuses_post_score(spec_cls):
         spec_cls(**kw, alibi_mode="post_score")
 
 
+# The bodies whose ``auto`` ALiBi mode is a fused one (``resolved_alibi_mode``).
+_FUSED_AUTO_BODIES = {
+    "gfx950_grouped_kv2": (
+        Gfx950Spec2D,
+        dict(
+            num_query_heads=32,
+            num_kv_heads=32,
+            tile_size=64,
+            block_m_per_warp=32,
+            use_mfma_32x32=True,
+            use_transposed_qk_32x32=True,
+            use_transposed_scalar_state=True,
+            use_transposed_mask_once=True,
+            use_grouped_kv2_softmax=True,
+        ),
+    ),
+    "gfx950_register_p": (
+        Gfx950Spec2D,
+        dict(num_query_heads=32, num_kv_heads=32, use_register_pv=True),
+    ),
+    "gfx942_register_p": (Gfx942Spec2D, dict(use_register_pv=True)),
+    "gfx950_mask_limit": (Gfx950Spec2D, _MASK_LIMIT[Gfx950Spec2D]),
+    "gfx942_mask_limit": (Gfx942Spec2D, _MASK_LIMIT[Gfx942Spec2D]),
+}
+_SOFTCAP_AND_SCORE_BIASES = {
+    "softcap": (dict(has_softcap=True), "softcap"),
+    "qq_bias": (dict(use_qq_bias=True), "QQ bias"),
+    "additive_bias": (dict(use_additive_bias=True), "bias"),
+}
+
+
+@pytest.mark.parametrize(
+    "body,feature",
+    [
+        (body, feature)
+        for body in _FUSED_AUTO_BODIES
+        for feature in _SOFTCAP_AND_SCORE_BIASES
+        # The gfx942 tiled 2D spec has no additive bias.
+        if not (body.startswith("gfx942") and feature == "additive_bias")
+    ],
+)
+def test_fused_auto_alibi_bodies_refuse_softcap_and_score_biases(body, feature):
+    """``auto`` picks a fused mode on these bodies without looking at softcap or a
+    score bias, which would sit between the scale and the fused term: that holds
+    only because each body refuses both in its own spec rules."""
+    spec_cls, body_kw = _FUSED_AUTO_BODIES[body]
+    extra, match = _SOFTCAP_AND_SCORE_BIASES[feature]
+    kw = {**_SPEC_BASE, **body_kw, "use_alibi": True}
+    assert spec_cls(**kw).resolved_alibi_mode != "post_score"
+    with pytest.raises(ValueError, match=match):
+        spec_cls(**{**kw, **extra})
+
+
 def test_fastkv_register_p_experiment_refuses_alibi():
     spec = Gfx950Spec2D(
         head_size=64,
