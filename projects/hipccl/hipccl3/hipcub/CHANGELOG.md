@@ -35,6 +35,10 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 * Removed the deprecated `hipcub::AliasTemporaries`.
 * Deprecated `hipcub::MergePathSearch`.
 
+### Changed
+
+* Benchmarks now accept a `--sync` command-line option, which marks the benchmarked kernel as synchronous and disables stream blocking. It replaces `primbench::flags::sync`. In the JSON results, the `context.flags` object was removed, `sync` is now reported in `context.settings`, and `results_version` is now `5.0.0`.
+
 ### Resolved issues
 
 * Fixed `BUILD_OFFLOAD_COMPRESS` having no effect when `USE_HIPCXX` is `OFF`. Device code is compiled as `CXX` in that case, but `--offload-compress` was only passed to `HIP` sources, so the tests, benchmarks, and examples contained uncompressed device code.

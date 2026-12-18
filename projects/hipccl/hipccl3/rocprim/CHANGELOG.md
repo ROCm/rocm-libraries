@@ -15,6 +15,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 ### Changed
 
+* Benchmarks now accept a `--sync` command-line option, which marks the benchmarked kernel as synchronous and disables stream blocking. It replaces `primbench::flags::sync`. In the JSON results, the `context.flags` object was removed, `sync` is now reported in `context.settings`, and `results_version` is now `5.0.0`.
 * Temporary storage size now includes padding so its pointers are aligned.
 
 ### Optimizations
