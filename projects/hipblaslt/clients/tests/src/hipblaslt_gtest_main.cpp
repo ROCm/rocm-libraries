@@ -266,6 +266,7 @@ int main(int argc, char** argv)
     hipblaslt_gtest_run_child(argc, argv);
 
 #ifdef ROCM_GTEST_SUPERVISOR
+    // The FindAllAlgo store-extent case exceeded 600 s on MI300A in Math CI (ROCM-33774).
     rocm::gtest_supervisor::supervise(argc, argv, "HIPBLASLT_TEST_TIMEOUT", 1200);
 #endif
 
