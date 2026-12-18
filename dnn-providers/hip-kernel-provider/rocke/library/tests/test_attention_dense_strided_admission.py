@@ -503,10 +503,22 @@ _CASES: tuple[dict, ...] = (
         _prob(num_query_heads=1, num_kv_heads=1, head_size=64),
         v=mod(sS=56),
     ),
-    _case("stride_alignment_k_batch_zero_broadcast", "stride_alignment", k=mod(sB=0)),
-    _case("stride_alignment_q_head_zero_broadcast", "stride_alignment", q=mod(sH=0)),
+    _case("admit_k_batch_zero_broadcast", "admit", k=mod(sB=0)),
+    _case("admit_q_head_zero_broadcast", "admit", q=mod(sH=0)),
+    _case("admit_v_head_zero_broadcast", "admit", v=mod(sH=0)),
+    _case(
+        "admit_qkv_batch_and_head_zero_broadcast",
+        "admit",
+        q=mod(sB=0, sH=0),
+        k=mod(sB=0, sH=0),
+        v=mod(sB=0, sH=0),
+    ),
     _case("stride_alignment_v_head_negative", "stride_alignment", v=mod(sH=-128)),
     _case("stride_alignment_q_batch_negative", "stride_alignment", q=mod(sB=-65536)),
+    _case("stride_alignment_q_token_zero", "stride_alignment", q=mod(sS=0)),
+    _case("stride_alignment_k_token_zero", "stride_alignment", k=mod(sS=0)),
+    _case("stride_alignment_o_batch_zero", "stride_alignment", o=mod(sB=0)),
+    _case("stride_alignment_o_head_zero", "stride_alignment", o=mod(sH=0)),
     _case("stride_alignment_o_token_zero", "stride_alignment", o=mod(sS=0)),
     # ---- overlap ----
     _case(
@@ -518,6 +530,21 @@ _CASES: tuple[dict, ...] = (
     _case("overlap_q_token_stride_inside_head_span", "overlap", q=mod(sS=512)),
     _case("overlap_q_batch_stride_below_slab", "overlap", q=mod(sB=8192)),
     _case("overlap_q_batch_stride_equals_token_stride", "overlap", q=mod(sB=1024)),
+    _case(
+        "overlap_q_batch_zero_token_below_head_span",
+        "overlap",
+        q=mod(sB=0, sS=512),
+    ),
+    _case(
+        "overlap_k_batch_zero_head_and_token_equal",
+        "overlap",
+        k=mod(sB=0, sH=128, sS=128),
+    ),
+    _case(
+        "overlap_k_head_zero_batch_equals_token",
+        "overlap",
+        k=mod(sB=256, sH=0, sS=256),
+    ),
     # ---- pointer_alignment ----
     _case("pointer_alignment_q_8", "pointer_alignment", q=mod(align=8)),
     _case("pointer_alignment_v_2", "pointer_alignment", v=mod(align=2)),
@@ -659,7 +686,7 @@ _CASES: tuple[dict, ...] = (
     _case(
         "order_stride_alignment_k_beats_overlap_v",
         "stride_alignment",
-        k=mod(sB=0),
+        k=mod(sS=0),
         v=mod(sH=128, sS=128),
     ),
     _case(
@@ -961,7 +988,7 @@ def test_first_failing_operand_is_named_in_the_detail():
     defects = {
         "operand": mod(virtual=True),
         "head_dim_stride": mod(sD=2),
-        "stride_alignment": mod(sB=0),
+        "stride_alignment": mod(sS=0),
         "overlap": mod(sB=8),
         "pointer_alignment": mod(align=8),
         "size_limit": mod(sB=INT32),

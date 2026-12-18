@@ -524,9 +524,12 @@ def dense_strides_admit(
       and dims equal to the spec's ``(B, H, S, D)``;
     * ``head_dim_stride``: the head-dim stride is exactly 1;
     * ``stride_alignment``: on every axis of extent > 1 the stride is positive
+      (or 0 on ``batch`` or ``head`` of Q, K, and V for read-only broadcast)
       and a multiple of :data:`DENSE_STRIDE_MULTIPLE` elements, and the token
-      stride is at least D (zero and negative strides are declined);
-    * ``overlap``: no operand overlaps itself;
+      stride is at least D (negative strides, zero token strides, and zero
+      strides on O are declined);
+    * ``overlap``: no operand overlaps itself over its non-zero-stride axes
+      (all axes for O);
     * ``pointer_alignment``: the base is a multiple of
       :data:`DENSE_POINTER_ALIGN` bytes;
     * ``size_limit``: every canonical stride is below 2^31, the slab offsets fit
@@ -574,7 +577,8 @@ def dense_strides_admit(
             n, s = op.dims[i], op.strides[i]
             if n == 1:
                 continue
-            if s <= 0:
+            can_broadcast = t != "o" and i < 2
+            if s < 0 or (s == 0 and not can_broadcast):
                 return _decline(
                     "stride_alignment",
                     f"{t} {axis} stride {s} is not positive (extent {n})",
@@ -592,7 +596,13 @@ def dense_strides_admit(
                 )
     for t in names:
         op = operands[t]
-        if not sorted_strides_prove_disjoint(op.dims, op.strides):
+        if t == "o":
+            disjoint = sorted_strides_prove_disjoint(op.dims, op.strides)
+        else:
+            nz_dims = [n for n, s in zip(op.dims, op.strides) if s > 0]
+            nz_strides = [s for s in op.strides if s > 0]
+            disjoint = sorted_strides_prove_disjoint(nz_dims, nz_strides)
+        if not disjoint:
             return _decline(
                 "overlap",
                 f"{t} dims {tuple(op.dims)} with strides {tuple(op.strides)} "
@@ -640,9 +650,9 @@ def _byte_span(
     """``[first, end)`` bytes of the elements of a view at base address ``addr``:
     ``addr`` plus ``elem_bytes * (1 + sum((n - 1) * s))``. None when the address
     is 0 or unknown or the view is empty. The launch calls it only on admitted
-    views, whose axes of extent > 1 all have positive strides
-    (:func:`dense_strides_admit` or the packed check refused the rest), so the
-    first element is at ``addr``."""
+    views, whose axes of extent > 1 all have non-negative strides
+    (:func:`dense_strides_admit` or the packed check refused negative strides),
+    so the first element is at ``addr``."""
     if not addr or any(n <= 0 for n in dims):
         return None
     last = sum((n - 1) * s for n, s in zip(dims, strides))
