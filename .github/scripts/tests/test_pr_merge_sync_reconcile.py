@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
 import pr_merge_sync_reconcile as sut
-from mirror_state import healthy_state
+from mirror_state import MirrorStateReadError, blocked_state, healthy_state
 from repo_config_model import RepoEntry
 from verified_mirror import MirrorObservation
 
@@ -110,6 +110,27 @@ class ReplaceWorktreeTest(unittest.TestCase):
             self.assertTrue(git(destination, "diff", "--cached", "--name-only"))
 
 
+class BlockedTransitionTest(unittest.TestCase):
+    def test_secondary_state_failure_does_not_mask_primary_failure(self):
+        primary = RuntimeError("tree mismatch")
+        with patch.object(
+            sut, "record_blocked_failure", side_effect=RuntimeError("HTTP 409 conflict")
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError, "tree mismatch.*HTTP 409 conflict"
+            ):
+                sut.record_blocked_or_raise(
+                    MagicMock(),
+                    MagicMock(),
+                    "ROCm/rocm-libraries",
+                    make_entry(),
+                    SOURCE,
+                    None,
+                    primary,
+                    dry_run=False,
+                )
+
+
 class ReconcileVerifiedDestinationTest(unittest.TestCase):
     def test_bootstraps_only_from_exact_tree(self):
         entry = make_entry()
@@ -174,6 +195,120 @@ class ReconcileVerifiedDestinationTest(unittest.TestCase):
                     SOURCE,
                 )
         blocked.assert_called_once()
+
+    def test_cursorless_blocked_state_requires_repair_before_validation(self):
+        entry = make_entry()
+        state = blocked_state(
+            "ROCm/rocm-libraries",
+            entry,
+            None,
+            mirror_head=HEAD,
+            expected_tree=TREE,
+            observed_tree="b" * 40,
+            error_class="tree_mismatch",
+            pending_count=1,
+            now="before",
+        )
+        store = MagicMock()
+        store.read.return_value = state
+        with patch.object(sut, "MirrorStateStore", return_value=store), patch.object(
+            sut, "validate_persisted_state"
+        ) as validate, patch.object(sut, "observe_mirror") as observe:
+            with self.assertRaisesRegex(RuntimeError, "without a verified cursor"):
+                sut.reconcile_verified_destination(
+                    MagicMock(),
+                    [entry],
+                    "ROCm/rocm-libraries",
+                    "projects/composablekernel",
+                    SOURCE,
+                )
+        validate.assert_not_called()
+        observe.assert_not_called()
+
+    def test_cursorless_blocked_state_can_be_repaired(self):
+        entry = make_entry()
+        state = blocked_state(
+            "ROCm/rocm-libraries",
+            entry,
+            None,
+            mirror_head=HEAD,
+            expected_tree=TREE,
+            observed_tree="b" * 40,
+            error_class="tree_mismatch",
+            pending_count=1,
+            now="before",
+        )
+        state.state_blob_sha = "blob"
+        store = MagicMock()
+        store.read.return_value = state
+        observation = MirrorObservation(SOURCE, HEAD, TREE, "b" * 40)
+        with patch.object(sut, "MirrorStateStore", return_value=store), patch.object(
+            sut, "validate_persisted_state"
+        ) as validate, patch.object(
+            sut, "observe_mirror", return_value=observation
+        ), patch.object(
+            sut, "repair_destination_tree"
+        ) as repair, patch.object(
+            sut, "verify_and_advance"
+        ) as verify:
+            sut.reconcile_verified_destination(
+                MagicMock(),
+                [entry],
+                "ROCm/rocm-libraries",
+                "projects/composablekernel",
+                SOURCE,
+                repair_tree=True,
+                repair_reason="operator approved",
+            )
+        validate.assert_not_called()
+        repair.assert_called_once()
+        self.assertIs(verify.call_args.kwargs["previous"], state)
+
+    def test_corrupt_state_repair_uses_observed_blob_for_cas(self):
+        entry = make_entry()
+        store = MagicMock()
+        store.read.side_effect = MirrorStateReadError("invalid", "corrupt-blob")
+        observation = MirrorObservation(SOURCE, HEAD, TREE, TREE)
+        with patch.object(sut, "MirrorStateStore", return_value=store), patch.object(
+            sut, "observe_mirror", return_value=observation
+        ), patch.object(sut, "verify_and_advance") as verify:
+            sut.reconcile_verified_destination(
+                MagicMock(),
+                [entry],
+                "ROCm/rocm-libraries",
+                "projects/composablekernel",
+                SOURCE,
+                repair_tree=True,
+                repair_reason="replace corrupt state",
+            )
+        self.assertEqual(verify.call_args.kwargs["expected_blob_sha"], "corrupt-blob")
+
+    def test_non_dry_repair_commits_and_pushes(self):
+        entry = make_entry()
+        with patch.object(sut.mirror_git, "clone_subrepo"), patch.object(
+            sut.mirror_git, "run_git", return_value=HEAD
+        ), patch.object(sut.mirror_git, "configure_git_user"), patch.object(
+            sut, "replace_worktree_from_source"
+        ) as replace, patch.object(
+            sut.mirror_git, "has_staged_changes", return_value=True
+        ), patch.object(
+            sut.mirror_git, "commit_changes"
+        ) as commit, patch.object(
+            sut.mirror_git, "set_authenticated_remote"
+        ), patch.object(
+            sut.mirror_git, "push_changes"
+        ) as push:
+            sut.repair_destination_tree(
+                entry,
+                SOURCE,
+                "projects/composablekernel",
+                TREE,
+                repair_reason="operator approved",
+                dry_run=False,
+            )
+        replace.assert_called_once()
+        self.assertIn("Reason: operator approved", commit.call_args.args[1])
+        push.assert_called_once()
 
     def test_current_exact_state_is_noop(self):
         entry = make_entry()
@@ -255,6 +390,77 @@ class ReconcileVerifiedDestinationTest(unittest.TestCase):
         self.assertEqual(sync.call_args.args[3], SOURCE)
         self.assertEqual(sync.call_args.args[4], "3" * 40)
         self.assertIs(sync.call_args.kwargs["state_store"], store)
+
+    def test_blocked_current_cursor_returns_to_healthy_when_parity_recovers(self):
+        entry = make_entry()
+        previous = healthy_state(
+            "ROCm/rocm-libraries", entry, SOURCE, HEAD, TREE, now="before"
+        )
+        previous.status = "blocked"
+        previous.pending_count = 1
+        previous.last_error_class = "tree_mismatch"
+        previous.last_error = "Expected and observed trees differ"
+        store = MagicMock()
+        store.read.return_value = previous
+        observation = MirrorObservation(SOURCE, HEAD, TREE, TREE)
+        with patch.object(sut, "MirrorStateStore", return_value=store), patch.object(
+            sut, "validate_persisted_state"
+        ), patch.object(sut, "observe_mirror", return_value=observation), patch.object(
+            sut, "verify_and_advance"
+        ) as verify:
+            sut.reconcile_verified_destination(
+                MagicMock(),
+                [entry],
+                "ROCm/rocm-libraries",
+                "projects/composablekernel",
+                SOURCE,
+            )
+        verify.assert_called_once()
+        self.assertIs(verify.call_args.kwargs["previous"], previous)
+
+    def test_bootstrap_at_source_tip_records_tree_mismatch_not_empty_range(self):
+        entry = make_entry()
+        store = MagicMock()
+        store.read.return_value = None
+        observation = MirrorObservation(SOURCE, HEAD, TREE, "b" * 40)
+        with patch.object(sut, "MirrorStateStore", return_value=store), patch.object(
+            sut, "observe_mirror", return_value=observation
+        ), patch.object(sut, "sync_push_range") as sync, patch.object(
+            sut, "record_blocked_failure"
+        ) as blocked:
+            with self.assertRaisesRegex(RuntimeError, "explicit repair is required"):
+                sut.reconcile_verified_destination(
+                    MagicMock(),
+                    [entry],
+                    "ROCm/rocm-libraries",
+                    "projects/composablekernel",
+                    SOURCE,
+                    bootstrap_start=SOURCE,
+                )
+        sync.assert_not_called()
+        self.assertIn("Tree mismatch", str(blocked.call_args.args[6]))
+
+    def test_exact_bootstrap_write_failure_is_not_mislabeled_as_drift(self):
+        entry = make_entry()
+        store = MagicMock()
+        store.read.return_value = None
+        observation = MirrorObservation(SOURCE, HEAD, TREE, TREE)
+        with patch.object(sut, "MirrorStateStore", return_value=store), patch.object(
+            sut, "observe_mirror", return_value=observation
+        ), patch.object(
+            sut, "verify_and_advance", side_effect=RuntimeError("HTTP 409 conflict")
+        ), patch.object(
+            sut, "record_blocked_failure"
+        ) as blocked:
+            with self.assertRaisesRegex(RuntimeError, "state publication failed"):
+                sut.reconcile_verified_destination(
+                    MagicMock(),
+                    [entry],
+                    "ROCm/rocm-libraries",
+                    "projects/composablekernel",
+                    SOURCE,
+                )
+        blocked.assert_not_called()
 
     def test_explicit_repair_dry_run_never_advances_state(self):
         entry = make_entry()

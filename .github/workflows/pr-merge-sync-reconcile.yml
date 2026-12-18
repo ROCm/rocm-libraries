@@ -33,15 +33,15 @@ jobs:
       - name: Validate manual caller
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
-          ACTOR: ${{ github.actor }}
+          ACTOR: ${{ github.triggering_actor }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          permission=$(gh api \
+          authorized=$(gh api \
             "repos/$REPOSITORY/collaborators/$ACTOR/permission" \
-            --jq .permission)
-          if [[ "$permission" != "admin" && "$permission" != "maintain" ]]; then
-            echo "User $ACTOR is not authorized to repair verified mirrors" >&2
+            --jq '(.user.permissions.admin // false) or (.user.permissions.maintain // false)')
+          if [[ "$authorized" != "true" ]]; then
+            echo "User $ACTOR is not authorized to reconcile verified mirrors" >&2
             exit 1
           fi
 
@@ -62,9 +62,12 @@ jobs:
             matrix=$(jq -c --arg subtree "$REQUESTED_SUBTREE" '
               {include: [
                 .repositories[]
-                | select(.verify_tree_parity == true)
+                | select(.auto_subtree_push == true and .verify_tree_parity == true)
                 | select((.category + "/" + .name) == $subtree)
-                | {subtree: (.category + "/" + .name)}
+                | {
+                    subtree: (.category + "/" + .name),
+                    repository: (.url | split("/")[1])
+                  }
               ]}
             ' .github/repos-config.json)
             if [[ "$(jq '.include | length' <<< "$matrix")" -ne 1 ]]; then
@@ -75,8 +78,11 @@ jobs:
             matrix=$(jq -c '
               {include: [
                 .repositories[]
-                | select(.verify_tree_parity == true)
-                | {subtree: (.category + "/" + .name)}
+                | select(.auto_subtree_push == true and .verify_tree_parity == true)
+                | {
+                    subtree: (.category + "/" + .name),
+                    repository: (.url | split("/")[1])
+                  }
               ]}
             ' .github/repos-config.json)
           fi
@@ -107,16 +113,14 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: |
             rocm-libraries
-            composable_kernel
+            ${{ matrix.repository }}
           permission-contents: write
           permission-pull-requests: read
 
       - name: Checkout tooling and source subtree
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          sparse-checkout: |
-            .github
-            ${{ matrix.subtree }}
+          sparse-checkout: .github
           sparse-checkout-cone-mode: true
           fetch-depth: 0
           persist-credentials: false

@@ -224,6 +224,34 @@ class DestinationQueueTest(unittest.TestCase):
         self.assertEqual(starts["projects/hipblaslt"], self.SHAS[0])
         self.assertEqual(starts["projects/rocblas"], self.SHAS[1])
 
+    def test_blocked_snapshot_retains_verified_start_for_legacy_rollback(self):
+        client = MagicMock()
+        client.get_workflow_runs.return_value = [{"id": 20, "head_sha": self.SHAS[1]}]
+        client.get_workflow_run_jobs.return_value = [
+            {"name": "Plan destination queues", "conclusion": "success"},
+            self._job("projects/composablekernel", "failure"),
+        ]
+        client.get_workflow_run_artifact_json.return_value = {
+            "include": [
+                {
+                    "subtree": "projects/composablekernel",
+                    "start": self.SHAS[0],
+                    "after": self.SHAS[2],
+                    "mode": "blocked",
+                }
+            ]
+        }
+        with patch.object(sut, "_run_git", return_value="\n".join(reversed(self.SHAS))):
+            starts = sut.find_destination_queue_starts(
+                client,
+                "ROCm/rocm-libraries",
+                "pr-merge-sync-patches.yml",
+                "develop",
+                self.SHAS[2],
+                ["projects/composablekernel"],
+            )
+        self.assertEqual(starts["projects/composablekernel"], self.SHAS[0])
+
     def test_failed_snapshot_does_not_regress_past_older_success(self):
         client = MagicMock()
         client.get_workflow_runs.return_value = [
@@ -486,6 +514,7 @@ class DestinationQueueTest(unittest.TestCase):
             )
         self.assertEqual(len(matrix), 1)
         self.assertEqual(matrix[0].mode, "blocked")
+        self.assertEqual(matrix[0].start_exclusive_sha, self.SHAS[0])
         self.assertIn("patch_conflict", matrix[0].message)
         legacy.assert_not_called()
 
@@ -499,7 +528,10 @@ class DestinationQueueTest(unittest.TestCase):
         with patch.object(
             sut,
             "find_destination_queue_starts",
-            return_value={"projects/hipblaslt": self.SHAS[2]},
+            return_value={
+                "projects/composablekernel": self.SHAS[0],
+                "projects/hipblaslt": self.SHAS[2],
+            },
         ) as legacy:
             matrix = sut.build_destination_matrix(
                 MagicMock(),
@@ -517,7 +549,11 @@ class DestinationQueueTest(unittest.TestCase):
             matrix[0].message,
             "Durable state is unavailable; inspect the planner log",
         )
-        self.assertEqual(legacy.call_args.args[5], ["projects/hipblaslt"])
+        self.assertEqual(
+            legacy.call_args.args[5],
+            ["projects/composablekernel", "projects/hipblaslt"],
+        )
+        self.assertEqual(matrix[0].start_exclusive_sha, self.SHAS[0])
 
     def test_invalid_verified_evidence_becomes_visible_state_error(self):
         config = [make_entry("composablekernel", verified=True)]
@@ -546,9 +582,28 @@ class DestinationQueueTest(unittest.TestCase):
                 state_store=state_store,
             )
         self.assertEqual(matrix[0].mode, "state_error")
+        self.assertEqual(matrix[0].start_exclusive_sha, self.SHAS[1])
         self.assertEqual(
             matrix[0].message,
             "Durable state evidence is invalid; inspect the planner log",
+        )
+
+    def test_manifest_preserves_blocked_mode_and_safe_start(self):
+        payload = {
+            "include": [
+                {
+                    "subtree": "projects/composablekernel",
+                    "start": self.SHAS[0],
+                    "after": self.SHAS[2],
+                    "mode": "blocked",
+                }
+            ]
+        }
+        queues = sut._parse_plan_manifest(payload, ["projects/composablekernel"])
+        self.assertEqual(queues["projects/composablekernel"].mode, "blocked")
+        self.assertEqual(
+            queues["projects/composablekernel"].start_exclusive_sha,
+            self.SHAS[0],
         )
 
     def test_manifest_ignores_destination_outside_requested_subset(self):
@@ -786,6 +841,25 @@ class PushPlanTest(unittest.TestCase):
                 ),
             ],
         )
+
+    def test_automatic_range_refuses_already_blocked_state(self):
+        entry = make_entry("composablekernel", verified=True)
+        store = MagicMock()
+        store.read.return_value = MagicMock(status="blocked")
+        with patch.object(sut, "build_push_plan") as build:
+            with self.assertRaisesRegex(
+                RuntimeError, "only replay through reconciliation"
+            ):
+                sut.sync_push_range(
+                    MagicMock(),
+                    [entry],
+                    "ROCm/rocm-libraries",
+                    self.SHAS[0],
+                    self.SHAS[1],
+                    subtree="projects/composablekernel",
+                    state_store=store,
+                )
+        build.assert_not_called()
 
     def test_verified_range_advances_only_after_all_items_sync(self):
         entry = make_entry("composablekernel", verified=True)

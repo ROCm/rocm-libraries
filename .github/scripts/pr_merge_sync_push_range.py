@@ -209,6 +209,7 @@ def sync_push_range(
     subtree: Optional[str] = None,
     dry_run: bool = False,
     state_store: Optional[MirrorStateStore] = None,
+    allow_blocked_state: bool = False,
 ) -> None:
     """Synchronize one ordered range and transactionally verify opted-in state."""
     selected_entry = next(
@@ -222,6 +223,14 @@ def sync_push_range(
     if verified_entry and state_store is None:
         raise RuntimeError(f"{subtree} requires a durable mirror state store")
     previous_state = state_store.read(verified_entry) if verified_entry else None
+    if (
+        previous_state is not None
+        and previous_state.status == "blocked"
+        and not allow_blocked_state
+    ):
+        raise RuntimeError(
+            f"{subtree} is blocked and may only replay through reconciliation"
+        )
     plan: List[PushSyncItem] = []
     completed_items = 0
     try:
@@ -300,18 +309,20 @@ def _parse_plan_manifest(
         subtree = item.get("subtree")
         start_sha = item.get("start")
         after_sha = item.get("after")
+        mode = item.get("mode", "sync")
         if (
             not isinstance(subtree, str)
             or not isinstance(start_sha, str)
             or not isinstance(after_sha, str)
             or len(start_sha) != 40
             or len(after_sha) != 40
+            or mode not in {"sync", "bootstrap", "blocked", "state_error"}
             or subtree in queues
         ):
             raise RuntimeError("Mirror plan artifact contains an invalid queue")
         if subtree not in valid_subtrees:
             continue
-        queues[subtree] = DestinationQueue(subtree, start_sha, after_sha)
+        queues[subtree] = DestinationQueue(subtree, start_sha, after_sha, mode=mode)
     return queues
 
 
@@ -378,6 +389,10 @@ def find_destination_queue_starts(
                         jobs_by_subtree.setdefault(subtree, []).append(job)
                 for subtree, queue in expected.items():
                     matching_jobs = jobs_by_subtree.get(subtree, [])
+                    if queue.mode in {"blocked", "state_error"}:
+                        starts[subtree] = queue.start_exclusive_sha
+                        unresolved_failures.add(subtree)
+                        continue
                     if (
                         len(matching_jobs) == 1
                         and matching_jobs[0].get("conclusion") == "success"
@@ -410,6 +425,7 @@ def find_destination_queue_starts(
                 matching_jobs = jobs_by_subtree.get(subtree, [])
                 if (
                     not queue
+                    or queue.mode in {"blocked", "state_error"}
                     or len(matching_jobs) != 1
                     or matching_jobs[0].get("conclusion") != "success"
                 ):
@@ -470,6 +486,7 @@ def build_destination_matrix(
                 "state_error",
                 "Durable state is unavailable; inspect the planner log",
             )
+            legacy_subtrees.append(subtree)
             continue
         if state is None:
             logger.warning(
@@ -478,6 +495,10 @@ def build_destination_matrix(
             outcomes[subtree] = ("bootstrap", "Initialize verified state")
             legacy_subtrees.append(subtree)
         elif state.status == "blocked":
+            if state.verified_source_cursor is not None:
+                starts[subtree] = state.verified_source_cursor
+            else:
+                legacy_subtrees.append(subtree)
             message = (
                 f"Blocked at {(state.verified_source_cursor or 'unverified')[:12]}: "
                 f"{state.last_error_class}: {state.last_error}"
@@ -488,8 +509,9 @@ def build_destination_matrix(
             if state.verified_source_cursor is None:
                 raise RuntimeError(f"Healthy {subtree} state has no verified cursor")
             try:
-                validate_persisted_state(client, entry, state, source_tip)
+                validate_persisted_state(state_store.client, entry, state, source_tip)
             except RuntimeError as error:
+                starts[subtree] = state.verified_source_cursor
                 logger.error(f"{subtree}: durable state validation failed: {error}")
                 outcomes[subtree] = (
                     "state_error",
@@ -521,7 +543,7 @@ def build_destination_matrix(
             matrix.append(
                 DestinationQueue(
                     subtree,
-                    source_tip,
+                    starts[subtree],
                     source_tip,
                     outcome[0],
                     outcome[1],

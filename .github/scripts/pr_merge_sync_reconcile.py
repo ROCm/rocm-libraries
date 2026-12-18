@@ -12,7 +12,12 @@ from typing import List, Optional
 import mirror_git
 from config_loader import load_repo_config
 from github_cli_client import GitHubCLIClient
-from mirror_state import MirrorStateStore, subtree_name
+from mirror_state import (
+    MirrorState,
+    MirrorStateReadError,
+    MirrorStateStore,
+    subtree_name,
+)
 from pr_merge_sync_push_range import sync_push_range
 from repo_config_model import RepoEntry
 from verified_mirror import (
@@ -150,6 +155,37 @@ def repair_destination_tree(
         mirror_git.push_changes(destination, entry.branch)
 
 
+def record_blocked_or_raise(
+    client: GitHubCLIClient,
+    store: MirrorStateStore,
+    source_repo: str,
+    entry: RepoEntry,
+    source_tip: str,
+    previous: Optional[MirrorState],
+    error: BaseException,
+    *,
+    dry_run: bool,
+) -> None:
+    """Persist a blocked transition without masking its primary failure."""
+    try:
+        record_blocked_failure(
+            client,
+            store,
+            source_repo,
+            entry,
+            source_tip,
+            previous,
+            error,
+            pending_count=1,
+            dry_run=dry_run,
+        )
+    except Exception as state_error:
+        raise RuntimeError(
+            f"Mirror reconciliation failed ({error}); additionally failed to "
+            f"persist blocked state ({state_error})"
+        ) from error
+
+
 def reconcile_verified_destination(
     client: GitHubCLIClient,
     config: List[RepoEntry],
@@ -165,14 +201,20 @@ def reconcile_verified_destination(
     """Bootstrap exact state, replay from its cursor, or explicitly repair content."""
     entry = get_verified_entry(config, subtree)
     store = MirrorStateStore(client, source_repo)
-    previous = store.read(entry)
-    if previous is not None:
-        validate_persisted_state(client, entry, previous, source_tip)
-    observation = observe_mirror(client, entry, source_tip)
+    previous = None
+    repair_blob_sha = None
+    try:
+        previous = store.read(entry)
+    except MirrorStateReadError as error:
+        if not repair_tree:
+            raise
+        logger.warning("Ignoring unreadable prior state for explicit repair: %s", error)
+        repair_blob_sha = error.blob_sha
 
     if repair_tree:
         if not repair_reason:
             raise RuntimeError("Explicit repair requires an operator-supplied reason")
+        observation = observe_mirror(client, entry, source_tip)
         if observation.exact:
             logger.info("%s is already exact; no repair commit is needed", entry.url)
         else:
@@ -193,13 +235,22 @@ def reconcile_verified_destination(
             entry,
             source_tip,
             previous=previous,
+            expected_blob_sha=repair_blob_sha,
             observation=observation if observation.exact else None,
             dry_run=dry_run,
         )
         return
 
+    if previous is not None and previous.verified_source_cursor is None:
+        raise RuntimeError(
+            f"{subtree} is blocked without a verified cursor; explicit repair is required"
+        )
+    if previous is not None:
+        validate_persisted_state(client, entry, previous, source_tip)
+    observation = observe_mirror(client, entry, source_tip)
+
     if previous is None:
-        if not observation.exact and bootstrap_start:
+        if not observation.exact and bootstrap_start and bootstrap_start != source_tip:
             sync_push_range(
                 client,
                 config,
@@ -211,6 +262,24 @@ def reconcile_verified_destination(
                 state_store=store,
             )
             return
+        if not observation.exact:
+            error = RuntimeError(
+                f"Tree mismatch: expected {observation.expected_tree}, "
+                f"observed {observation.observed_tree}"
+            )
+            record_blocked_or_raise(
+                client,
+                store,
+                source_repo,
+                entry,
+                source_tip,
+                None,
+                error,
+                dry_run=dry_run,
+            )
+            raise RuntimeError(
+                f"{subtree} has no verified baseline; explicit repair is required"
+            ) from error
         try:
             verify_and_advance(
                 client,
@@ -223,40 +292,37 @@ def reconcile_verified_destination(
                 dry_run=dry_run,
             )
         except Exception as error:
-            record_blocked_failure(
+            raise RuntimeError(
+                f"{subtree} parity is exact, but initial state publication failed"
+            ) from error
+        return
+
+    cursor = previous.verified_source_cursor
+    if cursor == source_tip:
+        if observation.exact:
+            if previous.status == "healthy":
+                logger.info(
+                    "%s is already verified at %s; reconciliation is a no-op",
+                    entry.url,
+                    source_tip[:12],
+                )
+                return
+            verify_and_advance(
                 client,
                 store,
                 source_repo,
                 entry,
                 source_tip,
-                None,
-                error,
-                pending_count=1,
+                previous=previous,
+                observation=observation,
                 dry_run=dry_run,
-            )
-            raise RuntimeError(
-                f"{subtree} has no verified baseline; explicit repair is required"
-            ) from error
-        return
-
-    cursor = previous.verified_source_cursor
-    if cursor is None:
-        raise RuntimeError(
-            f"{subtree} is blocked without a verified cursor; explicit repair is required"
-        )
-    if cursor == source_tip:
-        if observation.exact:
-            logger.info(
-                "%s is already verified at %s; reconciliation is a no-op",
-                entry.url,
-                source_tip[:12],
             )
             return
         error = RuntimeError(
             f"Tree mismatch: expected {observation.expected_tree}, "
             f"observed {observation.observed_tree}"
         )
-        record_blocked_failure(
+        record_blocked_or_raise(
             client,
             store,
             source_repo,
@@ -264,7 +330,6 @@ def reconcile_verified_destination(
             source_tip,
             previous,
             error,
-            pending_count=1,
             dry_run=dry_run,
         )
         raise error
@@ -278,6 +343,7 @@ def reconcile_verified_destination(
         subtree=subtree,
         dry_run=dry_run,
         state_store=store,
+        allow_blocked_state=True,
     )
 
 
