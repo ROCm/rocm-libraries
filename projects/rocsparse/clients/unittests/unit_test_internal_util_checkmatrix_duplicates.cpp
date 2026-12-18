@@ -403,31 +403,19 @@ namespace
             }
     }
 
+    // `cols` holds the m * width column indices in column-major order.
     template <typename T, typename I>
-    void expect_ell(rocsparse_handle                     handle,
-                    const char*                          type_name,
-                    const char*                          name,
-                    int                                  m,
-                    int                                  n,
-                    int                                  width,
-                    const std::vector<std::vector<int>>& rows,
-                    rocsparse_index_base                 base,
-                    rocsparse_storage_mode               storage,
-                    rocsparse_data_status                expected,
-                    bool                                 spmat)
+    void expect_ell_spmat(rocsparse_handle       handle,
+                          int64_t                m,
+                          int64_t                n,
+                          int64_t                width,
+                          const std::vector<I>&  cols,
+                          rocsparse_index_base   base,
+                          rocsparse_storage_mode storage,
+                          rocsparse_data_status  expected)
     {
-        SCOPED_TRACE(std::string(type_name) + " " + name + " base " + std::to_string(base_of(base))
-                     + " storage " + std::to_string(storage) + (spmat ? " spmat" : " api"));
-        std::vector<I> cols;
-        ell_pack<I>(rows, width, base_of(base), cols);
-        std::vector<T> vals(cols.size(), scalar<T>(1));
-        if(!spmat)
-        {
-            std::vector<rocsparse_int> cols32(cols.begin(), cols.end());
-            expect_ell_public<T>(handle, m, n, width, cols32, vals, base, storage, expected);
-            return;
-        }
         const bool       empty = cols.empty();
+        std::vector<T>   vals(cols.size(), scalar<T>(1));
         device_vector<I> dcol(cols);
         device_vector<T> dval(vals);
         Spmat            descr;
@@ -446,6 +434,33 @@ namespace
                 handle, descr, rocsparse_matrix_type_general, rocsparse_fill_mode_lower, storage),
             expected);
         EXPECT_EQ(to_host(dcol), cols);
+    }
+
+    template <typename T, typename I>
+    void expect_ell(rocsparse_handle                     handle,
+                    const char*                          type_name,
+                    const char*                          name,
+                    int                                  m,
+                    int                                  n,
+                    int                                  width,
+                    const std::vector<std::vector<int>>& rows,
+                    rocsparse_index_base                 base,
+                    rocsparse_storage_mode               storage,
+                    rocsparse_data_status                expected,
+                    bool                                 spmat)
+    {
+        SCOPED_TRACE(std::string(type_name) + " " + name + " base " + std::to_string(base_of(base))
+                     + " storage " + std::to_string(storage) + (spmat ? " spmat" : " api"));
+        std::vector<I> cols;
+        ell_pack<I>(rows, width, base_of(base), cols);
+        if(spmat)
+        {
+            expect_ell_spmat<T, I>(handle, m, n, width, cols, base, storage, expected);
+            return;
+        }
+        std::vector<rocsparse_int> cols32(cols.begin(), cols.end());
+        std::vector<T>             vals(cols.size(), scalar<T>(1));
+        expect_ell_public<T>(handle, m, n, width, cols32, vals, base, storage, expected);
     }
 
     template <typename T>
@@ -1087,24 +1102,8 @@ namespace
         std::vector<int64_t> cols(row.size());
         for(size_t j = 0; j < row.size(); ++j)
             cols[j] = row[j] < 0 ? int64_t(-1) : row[j] + base_of(base);
-        device_vector<int64_t> dcol(cols);
-        device_vector<float>   dval(std::vector<float>(cols.size(), 1.0f));
-        Spmat                  descr;
-        ASSERT_EQ(rocsparse_create_ell_descr(&descr,
-                                             1,
-                                             n,
-                                             dcol.ptr,
-                                             dval.ptr,
-                                             static_cast<int64_t>(cols.size()),
-                                             rocsparse_indextype_i64,
-                                             base,
-                                             rocsparse_datatype_f32_r),
-                  rocsparse_status_success);
-        EXPECT_EQ(
-            run_spmat(
-                handle, descr, rocsparse_matrix_type_general, rocsparse_fill_mode_lower, storage),
-            expected);
-        EXPECT_EQ(to_host(dcol), cols);
+        expect_ell_spmat<float, int64_t>(
+            handle, 1, n, static_cast<int64_t>(cols.size()), cols, base, storage, expected);
     }
 
     template <typename T>
