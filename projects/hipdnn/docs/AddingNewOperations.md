@@ -481,7 +481,7 @@ The complete surface area for a single op, using **Matmul** as the canonical exa
 | Frontend Graph API | `frontend/include/hipdnn_frontend/Graph.hpp` (`Graph::matmul(...)`) |
 | JSON utility | `flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/MatmulAttributes.hpp` |
 | Work model (FLOPs) | `plugin_sdk/include/hipdnn_plugin_sdk/heuristics/EngineFeatures.hpp` (`nodeFlops` overload + `logicalFlops` case, or a `NO_COUNTING_CONVENTION` entry — see [Work Model (FLOPs)](#work-model-flops)) |
-| Operation family (UED `operations` opcode) | `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/OperationFamily.hpp` (`OPERATION_FAMILIES` row), `tools/IngestorGenerator/codegen/models.py` (`OPERATIONS`), `dnn-providers/hip-kernel-provider/descriptor-packaging/python/hkp_pack/descriptors.py` at the repository root (`_OPERATIONS`) |
+| Operation family (UED `operations` opcode) | `plugin_sdk/include/hipdnn_plugin_sdk/ingestor/OperationFamily.hpp` (`OPERATION_FAMILIES` row), `plugin_sdk/schemas/universal_engine_descriptor.schema.json` (`properties.operations.items.enum`), `tools/IngestorGenerator/codegen/models.py` (`OPERATIONS`), `dnn-providers/hip-kernel-provider/descriptor-packaging/python/hkp_pack/descriptors.py` at the repository root (`_OPERATIONS`) |
 | Python bindings (optional) | `python/frontend_bindings/src/graph_bindings.cpp`, `python/frontend_bindings/src/attributes_bindings.cpp`; cuDNN keyword overload in `python/frontend_bindings/src/graph_kwargs_bindings.cpp`; named pointwise methods in `python/frontend_bindings/src/pointwise_bindings.cpp` |
 | Backend descriptor unit test | `backend/tests/descriptors/TestMatmulOperationDescriptor.cpp` |
 | Backend fromNode test | `backend/tests/descriptors/TestMatmulOperationFromNode.cpp` |
