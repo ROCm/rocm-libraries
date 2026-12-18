@@ -740,6 +740,11 @@ def _feedsCell(em, cellSources) -> bool:
         for inst in em.instructions if _isDsRead(inst))
 
 
+def _isDataRead(em) -> bool:
+    """A local read of A or B (not of a scale tensor)."""
+    return em.opType == "lr" and getattr(em.source, "tensor", None) in ("A", "B")
+
+
 def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     """Sort a half-disjoint cell's paths into what each placement step takes.
 
@@ -749,11 +754,59 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     wait, the reads the cell's own MFMAs consume, and the opener when such
     a read needs it. reads, requests and others are the paths that carry a
     local read, a global read, or neither.
+
+    The chain ahead of the MFMAs is kept up to the last read that feeds
+    the cell. In a cell with a scale fix-up that read is a scale read (the
+    epoch-start reads of a "perm" odd tile that does not prefetch its
+    entry scales), and an A or B read ordered ahead of it feeds a later
+    cell: it goes with reads, into the MFMA gaps, so the cell does not
+    issue the next cell's data reads in front of its own first MFMA. A
+    scale read that feeds a later cell stays where it is: the swap of its
+    address register is an op of the same chain. A cell without a fix-up
+    keeps the whole chain; the even kernels whose scale reads stay in C0
+    are split as they were.
     """
     cellSources = set()
     for mfma in mfmas:
         for name in ("a", "b", "mxsa", "mxsb"):
             cellSources.update(_vgprIndices(getattr(mfma, name, None)))
+    # An odd-MIWaveTile scale fix-up (ScaleFixOp) rewrites a scale register in
+    # front of its first consumer, which is an MFMA of this cell: it stays
+    # ahead of MFMA 0 behind the cell's local-read wait, and so do the reads
+    # of the registers it takes its bytes from ("perm" reads the next
+    # register as read), whether or not an MFMA of this cell names them.
+    # A fix-up is an op of its consumer MFMA (LogicalScheduler._attach_scale_fix_ops),
+    # so it is only ever part of the chain ahead of the MFMAs, and its op emits
+    # nothing but the v_perm_b32 on vgprs (InstructionEmitter.emit_scale_fix).
+    # Anything else is a defect of the writer, not a kernel to drop:
+    # OddScaleSchemeError stops the build (a RuntimeError would become error
+    # code -2).  The caller that knows them names the kernel and the region
+    # (LogicalScheduler._emitLoop).
+    from .SubtileScaleEmit import OddScaleSchemeError    # (imported here, as LogicalScheduler.checkScaleFixOrder does)
+    from .WaitAluInsertion import vgprPermRegisters
+
+    def firstMfma():
+        return str(mfmas[0]).strip() if mfmas else "none"
+
+    for order in pathOrders:
+        for mid in order:
+            if emittedModules[mid].opType == "scale_fix":
+                raise OddScaleSchemeError(
+                    "a scale fix-up outside the pre-MFMA chain of its cell (first MFMA: %s): %s"
+                    % (firstMfma(), "; ".join(str(inst).strip() for inst in emittedModules[mid].instructions)))
+    for order in preMfmaOrders:
+        for mid in order:
+            if emittedModules[mid].opType == "scale_fix":
+                for inst in emittedModules[mid].instructions:
+                    operands = vgprPermRegisters(inst)
+                    if operands is None:
+                        raise OddScaleSchemeError(
+                            "a scale fix-up op holds something other than a v_perm_b32 on vgprs "
+                            "(first MFMA of its cell: %s): %s" % (firstMfma(), str(inst).strip()))
+                    dst, src0 = operands[:2]
+                    cellSources.update((dst, src0))
+    # Whether the cell holds a fix-up: only then do the next cell's data reads leave the prefix (see above).
+    fixesScales = any(emittedModules[mid].opType == "scale_fix" for order in preMfmaOrders for mid in order)
     syncItems, prefix, reads, requests, others = [], [], [], [], []
     for order, preMfma in ([(o, True) for o in preMfmaOrders]
                            + [(o, False) for o in pathOrders]):
@@ -775,7 +828,9 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
             if em.opType == "wait_gr" or inSync:
                 inSync = em.opType != "sync"
                 (prefix if i <= keepUntil else syncItems).extend(items)
-            elif i <= keepUntil or (preMfma and em.opType == "wait_lr"):
+            elif fixesScales and i <= keepUntil and _isDataRead(em) and not _feedsCell(em, cellSources):
+                reads.extend(items)
+            elif i <= keepUntil or (preMfma and em.opType in ("wait_lr", "scale_fix")):
                 prefix.extend(items)
             else:
                 dest.extend(items)

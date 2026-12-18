@@ -59,6 +59,27 @@ inline constexpr PackSymbols FLYDSL_SDPA_AIW{"hipkernel:flydsl_sdpa_aiw",
                                              "flydsl_sdpa_rdna.q.uid",
                                              "flydsl_sdpa_rdna.k.uid",
                                              "flydsl_sdpa_rdna.o.uid"};
+
+inline constexpr PackSymbols FLYDSL_SDPA_GFX1250{"hipkernel:flydsl_sdpa_gfx1250",
+                                                 "hipkernel.flydsl_sdpa_gfx1250.graph_match",
+                                                 "",
+                                                 "hipkernel.flydsl_sdpa_gfx1250.kernel_match",
+                                                 "hipkernel.flydsl_sdpa_gfx1250.score",
+                                                 "hipkernel.flydsl_sdpa_gfx1250.dispatch",
+                                                 "flydsl_sdpa_rdna.q.uid",
+                                                 "flydsl_sdpa_rdna.k.uid",
+                                                 "flydsl_sdpa_rdna.o.uid"};
+
+inline constexpr PackSymbols FLYDSL_SDPA_GFX1250_PREFILL{
+    "hipkernel:flydsl_sdpa_gfx1250_prefill",
+    "hipkernel.flydsl_sdpa_gfx1250_prefill.graph_match",
+    "",
+    "hipkernel.flydsl_sdpa_gfx1250_prefill.kernel_match",
+    "hipkernel.flydsl_sdpa_gfx1250_prefill.score",
+    "hipkernel.flydsl_sdpa_gfx1250_prefill.dispatch",
+    "flydsl_sdpa_rdna.q.uid",
+    "flydsl_sdpa_rdna.k.uid",
+    "flydsl_sdpa_rdna.o.uid"};
 constexpr const char* FLYDSL_SDPA_AIW_BIAS_F32_FIELD = "bias_f32";
 constexpr const char* FLYDSL_SDPA_AIW_BIAS_KSTRIDED_FIELD = "bias_kstrided";
 constexpr const char* FLYDSL_SDPA_AIW_BLOCK_THREADS_FIELD = "block_threads";
@@ -450,6 +471,8 @@ struct SdpaGraphSpec
     /// and column (device values; both device harnesses). NaN or infinity there must not reach
     /// O: the references never read such a key (SEM-027), and neither may a kernel.
     std::optional<float> unseenValue;
+    /// NaN in one V key for every batch/head/column, including when other rows see that key.
+    std::optional<int64_t> valueNanPosition;
     /// NaN in every element of Q, K and V a row pitch leaves past the head dim, and O's gaps
     /// checked still unwritten (the RDNA device harness; give pitches past the head dims).
     bool nanGaps = false;
@@ -1264,10 +1287,6 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
 
     auto qStrides = spec.packedQkv ? sdpaPackedQkvStrides(spec)
                                    : sdpaStrides(spec.layout, spec.heads, qStrideSeq, spec.headDim);
-    if(spec.queryBatchStride.has_value())
-    {
-        qStrides[0] = *spec.queryBatchStride;
-    }
     if(spec.queryHeadDimStride.has_value())
     {
         qStrides[3] = *spec.queryHeadDimStride;
@@ -1275,6 +1294,10 @@ inline flatbuffers::FlatBufferBuilder buildFlydslSdpaRdnaGraph(const SdpaGraphSp
     if(spec.querySequenceStride.has_value())
     {
         qStrides[2] = *spec.querySequenceStride;
+    }
+    if(spec.queryBatchStride.has_value())
+    {
+        qStrides[0] = *spec.queryBatchStride;
     }
     auto kStrides = spec.packedQkv
                         ? sdpaPackedQkvStrides(spec)
@@ -2059,14 +2082,10 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
                                    std::pair{FLYDSL_SDPA_RDNA_O_UID, "Output"}})
     {
         const int64_t operand = uid;
-        const bool querySide = uid == FLYDSL_SDPA_RDNA_Q_UID || uid == FLYDSL_SDPA_RDNA_O_UID;
         add(std::string("Dense") + name,
             [operand](SdpaGraphSpec& s) { s.unpackedTensors.insert(operand); });
-        add(std::string(name) + "CountingElements",
-            [operand](SdpaGraphSpec& s) { s.raggedMultiplierOf[operand] = 1; });
-        add(std::string(name) + "ThroughTheOtherTable", [operand, querySide](SdpaGraphSpec& s) {
-            s.raggedOffsetOf[operand] = querySide ? KV_TABLE : Q_TABLE;
-        });
+        add(std::string(name) + "ZeroMultiplier",
+            [operand](SdpaGraphSpec& s) { s.raggedMultiplierOf[operand] = 0; });
     }
     add("KeyThroughATableTheGraphLacks", [](SdpaGraphSpec& s) {
         s.raggedOffsetOf[FLYDSL_SDPA_RDNA_K_UID] = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_UID;
@@ -2076,13 +2095,10 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
         s.querySequenceStride = 8;
         s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
     });
-    // The LSE: dense beside packed operands, or packed other than Q is.
+    // The LSE: dense beside packed operands, or zero multiplier.
     add("DenseLse", [](SdpaGraphSpec& s) { s.packedStats = false; });
-    add("LseThroughTheKeyTable",
-        [](SdpaGraphSpec& s) { s.raggedOffsetOf[FLYDSL_SDPA_RDNA_STATS_UID] = KV_TABLE; });
-    add("LseCountingElements",
-        [](SdpaGraphSpec& s) { s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_STATS_UID] = 1; });
-    // The LSE head-major (H, T) with a head stride under the sequence extent: a head's run
+    add("LseZeroMultiplier",
+        [](SdpaGraphSpec& s) { s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_STATS_UID] = 0; });
     // overlaps the next head's.
     add("LseHeadSeqOverlap", [](SdpaGraphSpec& s) {
         s.statsSequenceMajor = false;
@@ -2198,13 +2214,13 @@ inline std::vector<SdpaFieldDecline> sdpaPackedDeclines(const std::function<Sdpa
         padThePackedSlots(s);
         s.raggedOffsetDataType = DataType::INT64;
     });
-    add("PaddedWithOffsetsCountingElements", [](SdpaGraphSpec& s) {
+    add("PaddedWithZeroMultiplierOutput", [](SdpaGraphSpec& s) {
         padThePackedSlots(s);
-        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_O_UID] = 1;
+        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_O_UID] = 0;
     });
-    add("PaddedWithKeysCountingElements", [](SdpaGraphSpec& s) {
+    add("PaddedWithZeroMultiplierKey", [](SdpaGraphSpec& s) {
         padThePackedSlots(s);
-        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_K_UID] = 1;
+        s.raggedMultiplierOf[FLYDSL_SDPA_RDNA_K_UID] = 0;
     });
     add("PaddedWithVirtualQueryOffsets", [](SdpaGraphSpec& s) {
         padThePackedSlots(s);

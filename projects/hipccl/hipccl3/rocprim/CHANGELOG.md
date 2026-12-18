@@ -7,16 +7,26 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Added
 
 * gfx1251 support.
+* Added virtual shared memory as a fallback option in `rocprim::device_reduce_by_key` when it exceeds shared memory capacity.
+* Added support for partial `rocprim::warp_scan::inclusive_scan`, `rocprim::warp_scan::exclusive_scan` and `rocprim::warp_scan::scan`.
+* Added `rocprim::warp_scan::scan` variant without initial value.
+* Added support for predicated `rocprim::device_transform`.
+* Added support for nullary transform `rocprim::device_generate`.
 
 ### Changed
 
 * Temporary storage size now includes padding so its pointers are aligned.
+
+### Optimizations
+
+* Reduced branching in `device_search` and `device_find_end`.
 
 ### Resolved issues
 
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
 * Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
 * Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
+* Fixed `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and the segmented radix sorts ordering 32-bit and 64-bit keys by the wrong bits when `end_bit` is the key width and `begin_bit` is greater than 0.
 * Fixed `rocprim::radix_sort_keys` and `rocprim::radix_sort_pairs` (and `hipcub::DeviceRadixSort`) losing and duplicating elements when floating-point keys mix signaling and quiet NaNs, for 1025 to 1048576 items (below 100000 for `rocprim::half` and `rocprim::bfloat16`), and the matching mis-ordering of such keys in short segments of `rocprim::segmented_radix_sort_keys` and `rocprim::segmented_radix_sort_pairs`.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0

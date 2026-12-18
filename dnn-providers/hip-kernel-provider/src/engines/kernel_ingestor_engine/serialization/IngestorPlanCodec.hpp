@@ -33,8 +33,9 @@ struct EncodedIngestorPlan
 };
 
 /// Writes the header and the FlatBuffer body of `payload` into one buffer. A kind 1 payload
-/// (`IngestorPlanPayload`) writes a kind 1 body, and a kind 2 payload
-/// (`IngestorMultiKernelPayload`) a kind 2 body.
+/// (`IngestorPlanPayload`) writes a kind 1 body, a kind 2 payload
+/// (`IngestorMultiKernelPayload`) writes a kind 2 body, and a kind 3 payload
+/// (`SlotProgramPayload`) writes a kind 3 (`HKSL`) body.
 ///
 /// The function frees the code bytes of `payload` after it copies them. Move the payload in
 /// to keep the number of code object copies low.
@@ -52,12 +53,14 @@ EncodedIngestorPlan encodeIngestorPlanToBuffer(IngestorSavedPlan payload);
 /// `symbol` or `dispatchSymbol`, or a `sha256` that is not 64 lowercase hex characters. A
 /// kind 2 payload also breaks a rule when it has no stage, a stage has no kernel, a kernel
 /// names a code object outside `codeObjects`, a stage repeats a launch name, or the shared
-/// workspace region is larger than the total workspace.
+/// workspace region is larger than the total workspace. A kind 3 payload also checks the
+/// slot-program writer invariants (non-empty graph, stages, unique stage/launch names, scratch
+/// bounds, and kernel digests).
 /// Throws `HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE` when the code object is too large for the
 /// format.
 std::vector<uint8_t> encodeIngestorPlan(const IngestorSavedPlan& payload);
 
-/// Reads the payload bytes at `data`, of either kind. The header kind selects the body. `data`
+/// Reads the payload bytes at `data`, of kind 1, 2, or 3. The header kind selects the body. `data`
 /// needs no particular alignment.
 ///
 /// The checks run in this order, and the first failure throws:
@@ -70,7 +73,8 @@ std::vector<uint8_t> encodeIngestorPlan(const IngestorSavedPlan& payload);
 ///    For a kind 2 payload the rules are: both workspace fields are present and the shared
 ///    region is not above the total, at least one stage, at least one kernel in each stage,
 ///    launch names unique within a stage, every code object index in range, and every code
-///    object's SHA-256 text valid and matching its bytes.
+///    object's SHA-256 text valid and matching its bytes. For a kind 3 payload the rules also
+///    verify the embedded graph, non-empty unique stage names, scratch bounds, and launch names.
 ///
 /// A payload that lists runtime pass-by-value UIDs reads like any other: the caller checks
 /// the list against the handlers it restores.
@@ -82,6 +86,9 @@ IngestorSavedPlan decodeIngestorSavedPlan(const uint8_t* data, size_t size);
 /// Reads a kind 1 payload. The checks are those of `decodeIngestorSavedPlan`. A kind 2
 /// payload throws `HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE`.
 IngestorPlanPayload decodeIngestorPlan(const uint8_t* data, size_t size);
+
+EncodedIngestorPlan encodeSlotProgram(SlotProgramPayload payload);
+SlotProgramPayload decodeSlotProgram(const uint8_t* data, size_t size);
 
 /// Returns `text` for use in an error message. Text longer than 80 characters is cut, and
 /// the result gives the full length.
