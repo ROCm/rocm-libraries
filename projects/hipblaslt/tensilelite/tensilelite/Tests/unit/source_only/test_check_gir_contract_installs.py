@@ -6,8 +6,7 @@
 `install_contract` is where a contract's facts become `rocisa.GirFrameContract` calls, for the
 recorder's `LegacyFrame` and for the loop model's `install_frame_contract` alike. Outside it, no
 package module may name `GirFrameContract`, under any name, or call `setGirFrameContract`,
-directly, as a bound method or through `getattr`. `_EXCEPTIONS` names the modules that still hand
-over a contract of their own, and each of them must still do so.
+directly, as a bound method or through `getattr`.
 """
 
 from __future__ import annotations
@@ -22,9 +21,6 @@ pytestmark = pytest.mark.unit
 _PACKAGE_DIR = Path(__file__).resolve().parents[3]
 _HELPER = "Lowering/gir/st_contract.py"
 _NAMES = frozenset({"GirFrameContract", "setGirFrameContract"})
-#: Develop's GirContract.py orders the 3-LDS TDM kernels with a contract it builds itself, which
-#: KernelWriter installs, until the GIR frame recorder takes those kernels over.
-_EXCEPTIONS = {"GirContract.py": {"GirFrameContract"}, "KernelWriter.py": {"setGirFrameContract"}}
 
 
 def _find_contract_uses(source: str) -> list[tuple[int, str]]:
@@ -69,18 +65,12 @@ def test_ignores_other_code(snippet):
 
 
 def test_the_package_hands_over_contracts_only_through_st_contract():
-    offenders, used = [], {}
+    offenders = []
     for path in sorted(_PACKAGE_DIR.rglob("*.py")):
         rel = path.relative_to(_PACKAGE_DIR).as_posix()
         if rel.startswith("Tests/") or rel == _HELPER:
             continue
         for lineno, name in _find_contract_uses(path.read_text(encoding="utf-8")):
-            if name in _EXCEPTIONS.get(rel, ()):
-                used.setdefault(rel, set()).add(name)
-            else:
-                offenders.append(f"{rel}:{lineno}: {name}")
+            offenders.append(f"{rel}:{lineno}: {name}")
     assert offenders == [], "GIR frame contracts handed over outside %s:\n%s" % (
         _HELPER, "\n".join(offenders))
-    assert used == _EXCEPTIONS, "exceptions no longer used: %s" % {
-        rel: sorted(names - used.get(rel, set())) for rel, names in _EXCEPTIONS.items()
-        if names - used.get(rel, set())}

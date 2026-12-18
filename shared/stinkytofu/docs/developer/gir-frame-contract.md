@@ -616,14 +616,13 @@ instructions with `CHECK-NEXT`. See
 
 ## 2.8 Contracts from the TensileLite recorder
 
-TensileLite writes a UseLoopModel kernel's contract from its loop model, and in
-the default mode `tensilelite/GirContract.py` writes that of a legacy kernel with
-three LDS buffers it covers, from tags its emit sites place. For a kernel
-written without the loop model, its GIR frame recorder
+TensileLite writes a UseLoopModel kernel's contract from its loop model. For a
+kernel written without the loop model, its GIR frame recorder
 (`tensilelite/Components/GirFrame/`) derives one from the code the kernel writer
-emits. It does so for the `tdm3` family, and only when `StinkyTofuGirFrameMode` is
-`observe`, so StinkyTofu
-imports, dumps, checks and drops the contract and the kernel comes out as with
+emits. It does so for the `tdm3` family. Under Own, which TensileLite sets for
+a kernel of an owned family (`tdm3` by default, where `Mode.ownable` holds),
+StinkyTofu orders the kernel's LDS from the contract. Under a forced Observe it
+imports, dumps, checks and drops the contract, and the kernel comes out as with
 Off, except that a forced Observe keeps TDMPlusLdsBuf's third LDS buffer (see
 [Enabling](gir-frame-passes.md#enabling)).
 
