@@ -187,7 +187,14 @@ loads and nothing installs; it takes no `BUNDLES` and gets no lane. Its pack is 
 build with `HIPKERNELPROVIDER_JITKC_TESTS`, and no shipped descriptor names it.
 
 `src/tests/engines/jitkc/test/rownorm/` registers `test:rownorm` from jitKC's test kernel `rownorm`
-(`jitkc/tests/kernels/rownorm`): its descriptor path is relative to its `hkp_engine.cmake`, its pack serves no graph,
-and it states one order rule. `TestJitkcEngineRegistration.cpp` checks that the pack reaches the pack table, that
-its rule runs before the provider's rules, that its symbols register, that its engine test definitions name its
-directory, and that the packed descriptors name the pack's engine and dispatch symbol. The adapter's device cases (`TestJitkcPrebuilt.cpp`) run its packed AOT objects.
+(`jitkc/tests/kernels/rownorm`): its descriptor path is relative to its `hkp_engine.cmake`, and it states one order
+rule. Its pack serves one hipDNN graph through the adapter, the inference RMS-norm graph `rownorm` computes (one
+RMS-norm node, no bias, packed x, y and gamma in one dtype, 16-byte aligned): the kernel matcher calls
+`checkJitkcMatch`, prepare calls `loadJitkcKernel` and `applyJitkcLaunchDims`, and launch calls `launchJitkc`.
+`TestJitkcEngineRegistration.cpp` checks that the pack reaches the pack table, that its rule runs before the
+provider's rules, that its symbols register, that its engine test definitions name its directory, and that the
+packed descriptors name the pack's engine and dispatch symbol. `TestJitkcRownormGraph.cpp` checks the graph matcher
+and the catalog the engine offers on the host (`TestJitkcRownormGraph`), and on a GPU builds the engine over the
+packed catalog, plans and executes the graph against a host reference, and runs the JIT path and
+`compileJitkcForSignature` (`TestJitkcRownormOnDevice`). The adapter's device cases (`TestJitkcPrebuilt.cpp`) run
+its packed AOT objects.
