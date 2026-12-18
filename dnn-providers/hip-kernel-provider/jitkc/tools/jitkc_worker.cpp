@@ -36,6 +36,7 @@
 #include "core/compiler.h"
 #include "core/env.h"
 #include "core/phase.h"
+#include "core/sanitizers.h"
 #include "worker/process.h"
 #include "worker/protocol.h"
 
@@ -123,9 +124,13 @@ const char* memoryContext()
 
 // operator new failed: the first time, release the reserve and throw std::bad_alloc, which unwinds to
 // the compile's handler, and the reserve then pays for the reply (its diagnostic names the phase).
-// Again (memory ran out while replying): note the phase on stderr and end the process with the code the
-// host reads as out of memory.
+// Again (memory ran out while replying): note the phase on stderr, send the out-of-memory reply encoded
+// when the request arrived (gOomFrame: no allocation), and end the process with the code the host reads as
+// out of memory. The reply is what the host classifies by: a host whose SIGCHLD is SIG_IGN cannot reap
+// the worker, so it never sees the exit code.
 std::array<char, 256> gOomAt{}; // memoryContext() when operator new first failed
+std::vector<uint8_t>
+    gOomFrame; // the request in flight's out-of-memory reply; empty when none is due
 
 void newHandler()
 {
@@ -142,6 +147,10 @@ void newHandler()
     {
         std::fwrite(
             line.data(), 1, std::min<size_t>(static_cast<size_t>(n), line.size() - 1), stderr);
+    }
+    if(!gOomFrame.empty())
+    {
+        proc::writeChannel(gOomFrame.data(), gOomFrame.size());
     }
     proc::quickExit(EXIT_OUT_OF_MEMORY);
 }
@@ -339,7 +348,22 @@ void injectBefore(TestFault f)
             std::this_thread::sleep_for(std::chrono::seconds(1));
         }
     case TestFault::MEMORY:
+    case TestFault::MEMORY_UNRECOVERED:
     {
+        if(f == TestFault::MEMORY_UNRECOVERED)
+        {
+            // The reserve already spent: the first failed allocation is the unrecoverable one.
+            releaseReserve();
+        }
+        if constexpr(jitkc::SANITIZER_BUILD)
+        {
+            // No cap in a sanitizer build (core/sanitizers.h): run the new-handler as a failed
+            // allocation would, rather than exhaust the machine.
+            for(;;)
+            {
+                std::get_new_handler()();
+            }
+        }
         // Address space past the cap (pages untouched: RLIMIT_AS counts reservations).
         std::vector<char*> keep;
         for(;;)
@@ -484,6 +508,23 @@ ResultMsg handle(const CompileMsg& m, bool armed)
     gInCompile = true;
     gCurrentId = m.id;
     gCurrentKey.clear();
+    {
+        // The reply newHandler sends when memory runs out with the reserve already spent: encoded now,
+        // while memory is there to do it.
+        ResultMsg oom;
+        oom.id = m.id;
+        oom.stage = static_cast<uint64_t>(Stage::WORKER);
+        oom.failure = static_cast<uint64_t>(Failure::MEMORY);
+        oom.diag = "compile worker: memory: the compile ran out of memory under the worker's "
+                   + ((gMemoryCap != 0u) ? std::to_string(gMemoryCap >> 20) + " MiB cap"
+                                         : std::string("memory limit"))
+                   + ", and again while reporting it (the phase and sizes are on the worker's "
+                     "stderr), compiling kernel "
+                   + d.name + " for " + m.target + " with knobs " + m.knobsJson
+                   + "; a defect to root-cause (kb/policy/memory.md)";
+        oom.exiting = 1;
+        gOomFrame = encodeResult(oom);
+    }
     try
     {
 #if JITKC_WORKER_TEST_FAULTS
@@ -688,7 +729,10 @@ int run(int argc, char** argv)
             continue; // the host must notice and kill us
         }
 #endif
-        send(encodeResult(r));
+        const std::vector<uint8_t> frame = encodeResult(r);
+        gOomFrame
+            .clear(); // the reply is built: no other may follow it (keeps the capacity, frees nothing)
+        send(frame);
         if(r.exiting != 0u)
         {
             proc::quickExit(EXIT_AFTER_FAILURE);

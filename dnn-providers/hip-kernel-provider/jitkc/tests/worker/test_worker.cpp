@@ -32,6 +32,7 @@
 #include "core/env.h"
 #include "core/input_limits.h"
 #include "core/local_compiler.h"
+#include "core/sanitizers.h"
 #include "core/secure_env.h"
 #include "jitkc/jitkc.h"
 #include "runtime/hip_runtime.h"
@@ -64,6 +65,7 @@
 #include "test_platform.h"
 
 #if !defined(_WIN32)
+#include <csignal>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -331,8 +333,17 @@ int testFaults()
          .status = JITKC_STATUS_WORKER_ERROR,
          .failure = JITKC_FAILURE_MEMORY,
          // the phase that was growing, the sizes, and the request (kb/policy/memory.md)
-         .diagHas
-         = "ran out of memory under the worker's 1024 MiB cap in phase worker: request (peak RSS"},
+         .diagHas = jitkc::SANITIZER_BUILD
+                        ? "ran out of memory under the worker's memory limit in phase worker: "
+                          "request (peak RSS"
+                        : "ran out of memory under the worker's 1024 MiB cap in phase worker: "
+                          "request (peak RSS"},
+        // Memory runs out again while replying: the worker sends the reply it encoded when the request
+        // arrived, then exits with 86.
+        {.name = "memory-unrecovered",
+         .status = JITKC_STATUS_WORKER_ERROR,
+         .failure = JITKC_FAILURE_MEMORY,
+         .diagHas = "and again while reporting it"},
         {.name = "llvm-fatal",
          .status = JITKC_STATUS_COMPILE_ERROR,
          .failure = JITKC_FAILURE_LLVM_FATAL,
@@ -482,6 +493,33 @@ int testFaults()
                     next.st == JITKC_STATUS_SUCCESS && restarted ? "yes" : "NO",
                     d1.c_str());
     }
+#if !defined(_WIN32)
+    // A host whose SIGCHLD is SIG_IGN cannot read a worker's exit status (the kernel reaps the worker,
+    // waitpid fails with ECHILD): the out-of-memory class comes from the worker's reply, not exit code 86.
+    {
+        struct sigaction ignore
+        {
+        };
+        struct sigaction saved
+        {
+        };
+        ignore.sa_handler = SIG_IGN;
+        sigemptyset(&ignore.sa_mask);
+        ::sigaction(SIGCHLD, &ignore, &saved);
+        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::MEMORY_UNRECOVERED);
+        const Res r = compileDesc(ctx, va, "gfx1151", "fault memory-unrecovered, SIGCHLD ignored");
+        jitkc::worker::setThreadTestFault(jitkc::worker::TestFault::NONE);
+        ::sigaction(SIGCHLD, &saved, nullptr);
+        CHECK(r.failure == JITKC_FAILURE_MEMORY,
+              "SIGCHLD ignored: class %s, want memory: %s",
+              jitkcFailureString(r.failure),
+              r.diag.c_str());
+        std::printf("  %-18s %-8.0f %-11s (SIGCHLD ignored)\n",
+                    "memory-unrecovered",
+                    r.ms,
+                    jitkcFailureString(r.failure));
+    }
+#endif
     jitkcContextDestroy(ctx);
     CHECK(tp::childProcesses().empty(), "worker processes left after the context was destroyed");
     jitkcSetLogCallback(nullptr, nullptr);

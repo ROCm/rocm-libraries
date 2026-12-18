@@ -282,25 +282,11 @@ const char* failureName(Failure f)
     return "unknown";
 }
 
-static const auto FAULT_NAMES = std::to_array<const char*>({"none",
-                                                            "segv",
-                                                            "segv-unrecovered",
-                                                            "abort",
-                                                            "abort-unrecovered",
-                                                            "hang",
-                                                            "memory",
-                                                            "llvm-fatal",
-                                                            "lld-fatal",
-                                                            "exit",
-                                                            "stdout-junk",
-                                                            "bad-magic",
-                                                            "oversize",
-                                                            "truncated",
-                                                            "bad-field",
-                                                            "bad-checksum",
-                                                            "wrong-key",
-                                                            "deep-json",
-                                                            "quit"});
+static const auto FAULT_NAMES = std::to_array<const char*>(
+    {"none",         "segv",      "segv-unrecovered", "abort",     "abort-unrecovered",
+     "hang",         "memory",    "llvm-fatal",       "lld-fatal", "exit",
+     "stdout-junk",  "bad-magic", "oversize",         "truncated", "bad-field",
+     "bad-checksum", "wrong-key", "deep-json",        "quit",      "memory-unrecovered"});
 
 const char* testFaultName(TestFault f)
 {
