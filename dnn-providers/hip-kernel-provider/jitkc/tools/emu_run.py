@@ -340,7 +340,8 @@ def main():
         t.join()
     if timelog is not None:
         timelog.close()
-    if reports and rc == 0:
+    if reports and rc in (0, 77):
+        # a report fails the run, also when the command exits 77 (skipped): it must not show as Skipped
         print(
             "emu_run.py: FAIL: %d emulator check report(s), first: %s"
             % (len(reports), reports[0]),

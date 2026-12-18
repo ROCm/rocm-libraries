@@ -19,8 +19,9 @@ the defaults do not have. An ISA rule bounds a count in the code object's instru
 (tools/golden.py check_isa; kb/policy/testing.md). The descriptor is not involved: these files never change an
 artifact key.
 
-  python3 kb/tools/kernel_policy.py [ROOT...]   # validate the defaults (part of jitkc_check_kb) and every kernel test
-                                                # file under the kernel-tree ROOTs
+  python3 kb/tools/kernel_policy.py [--require] [ROOT...]   # validate the defaults (part of jitkc_check_kb) and
+                                                # every kernel test file under the kernel-tree ROOTs (a ROOT that does
+                                                # not exist fails; --require: so do ROOTs holding no test file)
 """
 import fnmatch
 import glob
@@ -279,7 +280,11 @@ def test_files(roots):
 
 
 def main(roots=None):
+    """roots: kernel trees to validate the test files of. `--require` (command line) also fails when the roots hold
+    no test file at all."""
     roots = sys.argv[1:] if roots is None else roots
+    require = "--require" in roots
+    roots = [r for r in roots if r != "--require"]
     errs = []
     d = _json(BUDGETS)
     if not d or not isinstance(d.get("default"), dict):
@@ -296,7 +301,7 @@ def main(roots=None):
     missing = [r for r in roots if not os.path.isdir(r)]
     if missing:
         errs.append("no such kernel tree: %s" % ", ".join(missing))
-    elif roots and not files:
+    elif require and not files:
         errs.append("no <kernel>%s under %s" % (SUFFIX, ", ".join(roots)))
     for f in files:
         errs += check_test_file(f)

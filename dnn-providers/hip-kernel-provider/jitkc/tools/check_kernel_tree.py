@@ -326,6 +326,14 @@ def main():
     )
     a = ap.parse_args()
     root = os.path.abspath(a.root)
+    if not os.path.isdir(root):
+        print("check_kernel_tree: FAIL: no such directory %s" % root)
+        return 1
+    if not any(
+        f.endswith(".jitkcd.json") for _, _, files in os.walk(root) for f in files
+    ):
+        print("check_kernel_tree: FAIL: no descriptor (*.jitkcd.json) under %s" % root)
+        return 1
     bases = [root, os.path.dirname(root)] + [os.path.abspath(b) for b in a.path_base]
     policy = []
     if kernel_policy.main([root]) != 0:

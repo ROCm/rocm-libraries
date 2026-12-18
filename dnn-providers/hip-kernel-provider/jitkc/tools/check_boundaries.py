@@ -215,6 +215,26 @@ def check_kernel_imports(B):
     return bad
 
 
+def check_readable(B):
+    """Every file the checks read can be read: a text file (TEXT_EXT) that is not UTF-8 would be skipped, and a
+    descriptor that is not JSON would have its module_paths go unchecked."""
+    bad = []
+    for p in files_under(B):
+        rel = os.path.relpath(p, B)
+        if os.path.splitext(p)[1] in TEXT_EXT:
+            try:
+                open(p, encoding="utf-8").read()
+            except UnicodeDecodeError as e:
+                bad.append("%s: not UTF-8 (%s)" % (rel, e))
+                continue
+        if p.endswith(".jitkcd.json"):
+            try:
+                json.load(open(p, encoding="utf-8"))
+            except ValueError as e:
+                bad.append("%s: not valid JSON (%s)" % (rel, e))
+    return bad
+
+
 def check_ported_isolation(B):
     bad = []
     proot = os.path.join(B, "ported")
@@ -255,6 +275,7 @@ def main():
     )
     present = [t for t in TREES if os.path.isdir(os.path.join(B, t))]
     checks = [
+        ("every checked file is readable", check_readable(B)),
         ("platform does not refer to kernel trees", check_platform_text(B)),
         ("std imports only std", check_std_imports(B)),
         ("kernels/<family> imports std + own family", check_kernel_imports(B)),

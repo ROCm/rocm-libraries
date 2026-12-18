@@ -113,6 +113,7 @@ def main():
                 # kernel trees that are present
                 [
                     os.path.join(KB, "tools", "kernel_policy.py"),
+                    "--require",
                     os.path.join(B, "tests"),
                 ]
                 + [
