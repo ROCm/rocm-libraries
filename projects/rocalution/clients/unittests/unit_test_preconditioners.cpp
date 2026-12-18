@@ -1204,6 +1204,7 @@ TYPED_TEST(preconditioners, jacobi_and_tns_treat_missing_and_stored_zero_diagona
     const std::vector<std::pair<std::string, Csr<T>>> cases = {
         {"one zero", from_dense<T>(3, 3, {2, -1, 0, -1, 1, -1, 0, -1, 4})},
         {"zero diagonal", from_dense<T>(2, 2, {1, -1, -1, 1})},
+        {"upper triangular", from_dense<T>(2, 2, {1, 1, 0, 2})},
         {"zero matrix", from_dense<T>(2, 2, {1, 0, 0, 1})},
     };
     for(const auto& [name, ref] : cases)
@@ -1213,15 +1214,19 @@ TYPED_TEST(preconditioners, jacobi_and_tns_treat_missing_and_stored_zero_diagona
             = transformed(ref, [](int i, int j, T v) { return i == j && v == T(1) ? T(0) : v; });
         const auto           missing = filtered(stored, [](int, int, T v) { return v != T(0); });
         const std::vector<T> r(ref.n, 2);
-        for(bool store_zero : {true, false})
-        {
-            SCOPED_TRACE(store_zero ? "stored zero" : "missing diagonal");
-            auto A = this->make(store_zero ? stored : missing);
+        const auto           expected_jacobi = jacobi(ref, r);
+        const auto           expected_tns    = truncated_neumann(ref, r);
+
+        auto check = [&](const Csr<T>& input, Format f) {
+            SCOPED_TRACE(format_name(f));
+            auto A = this->make(input, f);
+            ASSERT_EQ(A->GetFormat(), f.id);
 
             rocalution::Jacobi<Matrix<T>, Vector<T>, T> p;
             p.SetOperator(*A);
             p.Build();
-            expect_near(apply(p, *A, r), jacobi(ref, r), 0.0);
+            expect_near(apply(p, *A, r), expected_jacobi, 0.0);
+            EXPECT_EQ(A->GetFormat(), f.id);
 
             for(bool implicit : {true, false})
             {
@@ -1229,9 +1234,24 @@ TYPED_TEST(preconditioners, jacobi_and_tns_treat_missing_and_stored_zero_diagona
                 rocalution::TNS<Matrix<T>, Vector<T>, T> tns;
                 tns.Set(implicit);
                 tns.SetOperator(*A);
-                tns.Build();
-                expect_near(apply(tns, *A, r), truncated_neumann(ref, r), 0.0);
+                // The second build reuses L_, which can retain the input format even when empty.
+                for(int pass = 0; pass < 2; ++pass)
+                {
+                    SCOPED_TRACE(pass);
+                    tns.Build();
+                    expect_near(apply(tns, *A, r), expected_tns, 0.0);
+                    EXPECT_EQ(A->GetFormat(), f.id);
+                }
             }
+        };
+
+        for(bool store_zero : {true, false})
+        {
+            SCOPED_TRACE(store_zero ? "stored zero" : "missing diagonal");
+            const auto& input = store_zero ? stored : missing;
+            check(input, {rocalution::CSR, 1});
+            check(input, {rocalution::COO, 1});
+            check(input, {rocalution::ELL, 1});
         }
     }
 }

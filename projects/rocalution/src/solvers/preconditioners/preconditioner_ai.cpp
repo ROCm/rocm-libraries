@@ -583,6 +583,9 @@ namespace rocalution
         else
         {
             this->op_->ExtractInverseDiagonal(&this->Dinv_);
+
+            // Clear() preserves the previous factor's format, but ExtractL needs a CSR destination.
+            this->L_.ConvertToCSR();
             this->op_->ExtractL(&this->L_, false);
             this->L_.DiagonalMatrixMultR(this->Dinv_);
         }
