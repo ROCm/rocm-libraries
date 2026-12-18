@@ -35,6 +35,10 @@ namespace rocisa
             if(auto compositeInstruction = dynamic_cast<CompositeInstruction*>(item.get()))
             {
                 auto items = compositeInstruction->getInstructions();
+                for(auto& inst : items)
+                {
+                    inst->parent = module.get();
+                }
                 itemList.insert(itemList.end(),
                                 std::make_move_iterator(items.begin()),
                                 std::make_move_iterator(items.end()));

@@ -353,8 +353,12 @@ namespace rocisa
                 for(size_t i = 0; i < macroInst->args.size(); i++)
                     std::get<1>(params->at(i)) = InstructionInputToString(macroInst->args[i]);
 
-                std::vector<bool> branch = {true};
+                size_t            startIdx = newItems.size();
+                std::vector<bool> branch   = {true};
                 expandMacroBody(newItems, macro->itemList, *params, branch);
+                // Attach cloned instructions to the enclosing container.
+                for(size_t i = startIdx; i < newItems.size(); i++)
+                    newItems[i]->parent = container.get();
             }
             else
             {
