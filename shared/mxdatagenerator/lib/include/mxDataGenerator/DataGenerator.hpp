@@ -535,6 +535,10 @@ namespace DGen
         BufferDesc m_dataDesc;
         BufferDesc m_scaleDesc;
 
+        // Elements the getters return: the largest stride times its size. Maf2_1 may pad
+        // m_dataDesc.array_size past it to a whole number of runs; the padding stays internal.
+        index_t m_returnedArraySize = 0;
+
         std::vector<uint8_t> m_dataBytes;
         std::vector<uint8_t> m_scaleBytes;
 
@@ -780,7 +784,8 @@ namespace DGen
     // dimension. Returns the data buffer size in elements: the largest stride times its size,
     // rounded up to a whole number of runs, so that every element has a scale (sizes {32, 3},
     // strides {1, 48}, block 16: 144 elements are 4.5 runs, so the buffer gets 160 and the scales
-    // 10). Throws std::invalid_argument when
+    // 10). The padding stays internal: getDataBytes and getReferenceFloat still return 144.
+    // Throws std::invalid_argument when
     // - that buffer size, or the last element's offset (sum of (size - 1) * stride), overflows;
     // - the strides are not nested: a dimension larger than one has a stride no larger than the
     //   last offset of the dimensions below it, so two elements would share an offset (sizes
@@ -992,6 +997,7 @@ namespace DGen
 
         // find array sizes (unpacked)
         m_dataDesc.array_size = sorted_stride[n_size - 1] * sorted_size[n_size - 1];
+        m_returnedArraySize   = m_dataDesc.array_size;
         m_dataDesc.bit_size   = getDataSignBits<DTYPE>() + getDataExponentBits<DTYPE>()
                               + getDataMantissaBits<DTYPE>();
         m_dataDesc.byte_size   = (m_dataDesc.bit_size + 7) / 8;
@@ -1177,7 +1183,16 @@ namespace DGen
     template <typename DTYPE>
     std::vector<uint8_t> DataGenerator<DTYPE>::getDataBytes() const
     {
-        return DataGenerator::packArray(m_dataDesc, m_dataBytes);
+        if(m_returnedArraySize == m_dataDesc.array_size)
+            return DataGenerator::packArray(m_dataDesc, m_dataBytes);
+        BufferDesc desc  = m_dataDesc;
+        desc.array_size  = m_returnedArraySize;
+        desc.buffer_size = desc.byte_size * desc.array_size;
+        return DataGenerator::packArray(
+            desc,
+            std::vector<uint8_t>(m_dataBytes.begin(),
+                                 m_dataBytes.begin()
+                                     + static_cast<std::ptrdiff_t>(desc.buffer_size)));
     }
 
     template <typename DTYPE>
@@ -1189,12 +1204,12 @@ namespace DGen
     template <typename DTYPE>
     std::vector<double> DataGenerator<DTYPE>::getReferenceDouble() const
     {
-        std::vector<double> ret(m_dataDesc.array_size);
+        std::vector<double> ret(m_returnedArraySize);
 
         const auto block_size = (isScaled<DTYPE>() ? m_options.blockScaling : 1);
 
 #pragma omp parallel for num_threads(m_num_threads)
-        for(index_t i = 0; i < m_dataDesc.array_size; i++)
+        for(index_t i = 0; i < m_returnedArraySize; i++)
         {
             const auto scale_idx = scaleIndexForData(i, block_size);
             ret[i] = toDouble<DTYPE>(m_scaleBytes.data(), m_dataBytes.data(), scale_idx, i);
@@ -1206,12 +1221,12 @@ namespace DGen
     template <typename DTYPE>
     std::vector<float> DataGenerator<DTYPE>::getReferenceFloat() const
     {
-        std::vector<float> ret(m_dataDesc.array_size);
+        std::vector<float> ret(m_returnedArraySize);
 
         const auto block_size = (isScaled<DTYPE>() ? m_options.blockScaling : 1);
 
 #pragma omp parallel for num_threads(m_num_threads)
-        for(index_t i = 0; i < m_dataDesc.array_size; i++)
+        for(index_t i = 0; i < m_returnedArraySize; i++)
         {
             const auto scale_idx = scaleIndexForData(i, block_size);
             ret[i] = toFloat<DTYPE>(m_scaleBytes.data(), m_dataBytes.data(), scale_idx, i);
