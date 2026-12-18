@@ -133,9 +133,15 @@ namespace
         if(query != rocsparse_status_success)
             return k_fill;
         guarded_buffer work(bytes);
-        data             = k_fill;
-        const auto check = rocsparse_check_spmat(
-            handle, descr, &data, rocsparse_check_spmat_stage_compute, &bytes, work.ptr());
+        data = k_fill;
+        // The compute stage does not use buffer_size.
+        const auto check
+            = rocsparse_check_spmat(handle,
+                                    descr,
+                                    &data,
+                                    rocsparse_check_spmat_stage_compute,
+                                    storage == rocsparse_storage_mode_unsorted ? nullptr : &bytes,
+                                    work.ptr());
         EXPECT_EQ(check, rocsparse_status_success);
         work.expect_canary();
         if(check != rocsparse_status_success)
