@@ -31,9 +31,12 @@ if( BUILD_WITH_TENSILE )
       multiheaded_gtest.cpp
       # use of tensile based functions (gemm)
       atomics_mode_gtest.cpp
-      get_solutions_gtest.cpp
 
   )
+endif()
+
+if( BUILD_WITH_TENSILE OR BUILD_WITH_HIPBLASLT )
+  list(APPEND rocblas_tensile_test_source get_solutions_gtest.cpp)
 endif()
 
 set(rocblas_no_tensile_test_source
