@@ -5142,9 +5142,10 @@ namespace TensileLite
         if(usesStreamKSpatialCluster())
         {
             const auto& c = sizeMapping.clusterDim;
+            // An axis need not be a power of two: the kernel multiplies and
+            // divides by the cluster extents.
             const bool supportedShape = c.z == 1 && c.x > 0 && c.x < 16
-                && c.y > 0 && c.y <= 8 && (c.x & (c.x - 1)) == 0
-                && (c.y & (c.y - 1)) == 0 && c.x * c.y >= 2 && c.x * c.y <= 16;
+                && c.y > 0 && c.y <= 8 && c.x * c.y >= 2 && c.x * c.y <= 16;
             if(!sizeMapping.isStreamK() || !sizeMapping.hasStaticAssignment()
                || sizeMapping.streamKAtomic || sizeMapping.prefetchAcrossPersistent
                || !supportedShape)

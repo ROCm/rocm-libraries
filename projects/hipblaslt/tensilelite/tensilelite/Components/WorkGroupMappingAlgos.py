@@ -41,6 +41,7 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, \
 
 from ..Common import roundUp, log2, ceilDivide, clusterEnabled, persistentSpatialCluster
 from .FusedA2ALayout import fusedA2AKernArgLayout
+from .ClusterTileMapping import clusterPow2, clusterDiv, clusterMul
 
 def clusterRemapEnabled(kernel):
     """True when ClusterAIDRemap is emitted. Whenever it runs it exits the padded
@@ -54,16 +55,14 @@ def clusterRemapEnabled(kernel):
 def persistentClusterAIDRemap(kernel):
     """True when a persistent DataParallel kernel runs ClusterAIDRemap on every tile.
 
-    Covers spatial clusters with power-of-two ClusterDim, as clusterRemapEnabled does
-    for dispatched clusters. StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels
-    keep their own tile order and are not remapped.
+    Unlike clusterRemapEnabled, a ClusterDim axis need not be a power of two: the remap
+    divides and multiplies by the cluster extents. StreamK, ReuseAcrossPersistent and
+    SpaceFillingAlgo kernels keep their own tile order and are not remapped.
     """
-    cs, ck = kernel["ClusterDim"]
     return (kernel["ClusterAIDMapping"] == -2 and isPersistentDataParallel(kernel)
             and persistentSpatialCluster(kernel) and not kernel["ReuseAcrossPersistent"]
             and not len(kernel["SpaceFillingAlgo"])
-            and kernel["ProblemType"]["FusedA2A"] != "GemmA2A"
-            and not cs & (cs - 1) and not ck & (ck - 1))
+            and kernel["ProblemType"]["FusedA2A"] != "GemmA2A")
 
 def streamKClusterAIDRemap(kernel):
     """True when a persistent StreamK kernel with spatial clusters numbers its workers by AID.
@@ -713,7 +712,6 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
     persistentDP = persistentClusterAIDRemap(kernel)
     if not (clusterRemapEnabled(kernel) or persistentDP):
         return module
-    log2cs, log2ck = int(log2(cs)), int(log2(ck))
 
     module.addComment1("remap clusters onto AIDs: one contiguous part of the cluster grid per GL2")
     labelEnd      = Label(writer.labels.getNameInc("ClusterAIDRemapEnd"), "")
@@ -752,23 +750,51 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
             module.add(SAndB32(dst=sgpr(sT), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="Restore GSU"))
             module.add(SCmpEQU32(src0=sgpr(sT), src1=1, comment="GSU == 1?"))
             module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
-        # Cx / Cy are recomputed from NumWorkGroups0/1 where needed instead of held across the remap.
-        def loadClusterGrid():
-            module.add(SAddU32(dst=sgpr(sCx), src0=sgpr("NumWorkGroups0"), src1=cs - 1))
-            module.add(SLShiftRightB32(dst=sgpr(sCx), shiftHex=hex(log2cs), src=sgpr(sCx), comment="Cx = ceil(tilesM / Cs)"))
-            module.add(SAddU32(dst=sgpr(sCy), src0=sgpr("NumWorkGroups1"), src1=ck - 1))
-            module.add(SLShiftRightB32(dst=sgpr(sCy), shiftHex=hex(log2ck), src=sgpr(sCy), comment="Cy = ceil(tilesN / Ck)"))
+        # A ClusterDim axis that is not a power of two (persistent DataParallel only) divides by
+        # its extent through scalarStaticDivideAndRemainder, which takes an even-aligned pair of
+        # scratch registers: each divide takes it from the registers that are free at that point.
+        pow2 = clusterPow2(kernel)
+        def freePair(*regs):
+            if pow2:
+                return None
+            for r in sorted(regs):
+                if r % 2 == 0 and r + 1 in regs:
+                    return ContinuousRegister(idx=r, size=2)
+            raise RuntimeError("ClusterAIDRemap: no even-aligned scratch pair among %s" % (regs,))
 
-        loadClusterGrid()
-        module.add(SMulI32(dst=sgpr(sB), src0=sgpr(sCx), src1=sgpr(sCy), comment="Nc"))
+        def loadClusterDim(dst, tiles, c, divTmp, comment):
+            module.add(SAddU32(dst=sgpr(dst), src0=sgpr(tiles), src1=c - 1))
+            clusterDiv(module, dst, dst, c, divTmp, comment=comment)
+
+        # Cx / Cy are recomputed from NumWorkGroups0/1 where needed instead of held across the remap.
+        def loadClusterGrid(divTmp):
+            loadClusterDim(sCx, "NumWorkGroups0", cs, divTmp, "Cx = ceil(tilesM / Cs)")
+            loadClusterDim(sCy, "NumWorkGroups1", ck, divTmp, "Cy = ceil(tilesN / Ck)")
 
         # ---- dispatch id c of this cluster; keep only the peer position in WorkGroup0/1 ----
-        module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(log2ck), src=sgpr("WorkGroup1"), comment="cy"))
-        module.add(SMulI32(dst=sgpr(sL), src0=sgpr(sT), src1=sgpr(sCx)))
-        module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(log2cs), src=sgpr("WorkGroup0"), comment="cx"))
-        module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sT), comment="c = cx + Cx*cy"))
-        module.add(SAndB32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=hex(cs - 1), comment="peer x"))
-        module.add(SAndB32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=hex(ck - 1), comment="peer y"))
+        if pow2:
+            loadClusterGrid(None)
+            module.add(SMulI32(dst=sgpr(sB), src0=sgpr(sCx), src1=sgpr(sCy), comment="Nc"))
+            clusterDiv(module, sT, "WorkGroup1", ck, None, comment="cy")
+            module.add(SMulI32(dst=sgpr(sL), src0=sgpr(sT), src1=sgpr(sCx)))
+            clusterDiv(module, sT, "WorkGroup0", cs, None, comment="cx")
+            module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sT), comment="c = cx + Cx*cy"))
+            module.add(SAndB32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=hex(cs - 1), comment="peer x"))
+            module.add(SAndB32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=hex(ck - 1), comment="peer y"))
+        else:
+            # cx and cy first, so that Cx, Cy and the divides fit in the 7 registers
+            divTmp = freePair(sCx, sCy, sB, sL)
+            clusterDiv(module, sT, "WorkGroup1", ck, divTmp, comment="cy")
+            clusterMul(module, sP, sgpr(sT), ck)
+            module.add(SSubU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sP), comment="peer y = WorkGroup1 - cy*Ck"))
+            clusterDiv(module, sS, "WorkGroup0", cs, divTmp, comment="cx")
+            clusterMul(module, sP, sgpr(sS), cs)
+            module.add(SSubU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(sP), comment="peer x = WorkGroup0 - cx*Cs"))
+            loadClusterDim(sCx, "NumWorkGroups0", cs, freePair(sCy, sB, sL, sP), "Cx = ceil(tilesM / Cs)")
+            module.add(SMulI32(dst=sgpr(sL), src0=sgpr(sT), src1=sgpr(sCx)))
+            module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sS), comment="c = cx + Cx*cy"))
+            loadClusterDim(sCy, "NumWorkGroups1", ck, freePair(sB, sT, sP, sS), "Cy = ceil(tilesN / Ck)")
+            module.add(SMulI32(dst=sgpr(sB), src0=sgpr(sCx), src1=sgpr(sCy), comment="Nc"))
 
         # ---- AIDs and XCCs of the partition; without two AIDs keep l = c, B = Nc ----
         clusterAIDSplit(module, divide, sgprInternalArgs1, labelSplitDim, sL, sB, sT, sP, sS, sJ, sR,
@@ -776,7 +802,7 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
 
         # ---- choose the split dim (split N along cy, split M along cx) ----
         module.add(labelSplitDim)
-        loadClusterGrid()
+        loadClusterGrid(freePair(sT, sP, sS))
         module.add(SMulI32(dst=sgpr(sT), src0=sgpr("NumWorkGroups0"), src1=kernel["MacroTile0"], comment="M (A rows)"))
         module.add(SMulI32(dst=sgpr(sP), src0=sgpr("NumWorkGroups1"), src1=kernel["MacroTile1"], comment="N (B cols)"))
         module.add(SCmpLeU32(src0=sgpr(sT), src1=sgpr(sP), comment="duplicate the smaller operand"))
@@ -888,9 +914,9 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
 
         module.add(labelApply)
         # ---- new (cx, cy) back to WorkGroup0/1, peer position unchanged ----
-        module.add(SLShiftLeftB32(dst=sgpr(sP), shiftHex=hex(log2cs), src=sgpr(sP), comment="new cx * Cs"))
+        clusterMul(module, sP, sgpr(sP), cs, comment="new cx * Cs")
         module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(sP), comment="WorkGroup0 = new cx * Cs + peer x"))
-        module.add(SLShiftLeftB32(dst=sgpr(sT), shiftHex=hex(log2ck), src=sgpr(sT), comment="new cy * Ck"))
+        clusterMul(module, sT, sgpr(sT), ck, comment="new cy * Ck")
         module.add(SAddU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sT), comment="WorkGroup1 = new cy * Ck + peer y"))
 
         if not persistentDP:

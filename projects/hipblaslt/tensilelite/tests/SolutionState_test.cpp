@@ -1076,6 +1076,21 @@ TEST(SolutionState, RejectsPersistentLoopArgsVersion2WithoutASpatialCluster)
     }
 }
 
+// A StreamK cluster axis need not be a power of two.
+TEST(SolutionState, AcceptsAStreamKClusterAxisThatIsNotAPowerOfTwo)
+{
+    StateOptions options;
+    options.tileStrategy              = "StreamK";
+    options.workAssignment            = "StaticGrid";
+    options.kernArgsVersion           = 3;
+    options.persistentLoopArgsVersion = 2;
+    for(auto clusterDim : {std::vector<int64_t>{1, 3}, std::vector<int64_t>{3, 2}})
+    {
+        options.clusterDim = clusterDim;
+        EXPECT_NO_THROW(build(options)) << clusterDim[0] << "x" << clusterDim[1];
+    }
+}
+
 // Solution.FromOriginalState accepts the next two states; the library could
 // not launch them.
 TEST(SolutionState, RejectsAnUnsupportedStreamKClusterShape)
@@ -1083,13 +1098,13 @@ TEST(SolutionState, RejectsAnUnsupportedStreamKClusterShape)
     StateOptions options;
     options.tileStrategy              = "StreamK";
     options.workAssignment            = "StaticGrid";
-    options.clusterDim                = {1, 3};
+    options.clusterDim                = {1, 16};
     options.kernArgsVersion           = 3;
     options.persistentLoopArgsVersion = 2;
     try
     {
         build(options);
-        FAIL() << "ClusterDim [1, 3] was accepted";
+        FAIL() << "ClusterDim [1, 16] was accepted";
     }
     catch(std::runtime_error const& error)
     {

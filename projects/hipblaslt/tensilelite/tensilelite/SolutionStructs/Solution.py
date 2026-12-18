@@ -40,7 +40,7 @@ from ..AsmStoreState import VectorDataTypes
 from ..Common import assignParameterWithDefault, IsaInfo, \
                     print1, print2, printExit, printWarning, \
                     roundUp, INDEX_CHARS, IsaVersion, SemanticVersion, \
-                    roundUpToNearestMultiple, effectiveMatrixInstMN, isPow2, \
+                    roundUpToNearestMultiple, effectiveMatrixInstMN, \
                     clusterEnabled, streamKCluster, streamKMulticast, \
                     deriveWaveParams, \
                     swizzleGeometry
@@ -849,12 +849,13 @@ def _validateStreamKForceDPOnly(state, printRejectionReason):
 def _validateStreamKClusterShape(cs, ck):
   """Shape check for a StreamK cluster [Cs, Ck].
 
-  Cs and Ck must each be powers of two and the total cluster C = Cs*Ck must lie
-  in the hardware-supported [2, 16] range. The mask bit-math assumes powers of
-  two, so a non-pow2 factoring is rejected. A 1-D [Cs, 1] cluster is the Ck == 1
-  case of the same check.
+  The total cluster C = Cs*Ck must lie in the hardware-supported [2, 16] range,
+  with Cs below 16 and Ck at most 8 (the host library checks the same). An axis
+  need not be a power of two: the rank and block arithmetic multiplies and
+  divides by the cluster extents (see ClusterTileMapping). A 1-D [Cs, 1] cluster
+  is the Ck == 1 case of the same check.
   """
-  return isPow2(cs) and isPow2(ck) and 2 <= cs * ck <= 16
+  return 1 <= cs < 16 and 1 <= ck <= 8 and 2 <= cs * ck <= 16
 
 
 def _validateStreamKMulticast(state, printRejectionReason, isaInfoMap):
@@ -922,8 +923,8 @@ def _validateStreamKMulticast(state, printRejectionReason, isaInfoMap):
   clusterDim = state["ClusterDim"]
   if not _validateStreamKClusterShape(clusterDim[0], clusterDim[1]):
     reject(state, printRejectionReason,
-           "Persistent spatial clustering requires Cs=ClusterDim[0] and "
-           "Ck=ClusterDim[1] each a power of two with C=Cs*Ck in [2, 16] "
+           "Persistent spatial clustering requires Cs=ClusterDim[0] below 16 and "
+           "Ck=ClusterDim[1] at most 8 with C=Cs*Ck in [2, 16] "
            "(got %s)" % clusterDim)
     return False
 

@@ -331,7 +331,10 @@ class GL2PrefetchLoad(GL2Prefetch):
         nc: int = tp["gl2nc"]
         nl: int = tp["gl2nl"]
         ncPerInst: int = ceil(nc / tp["gl2nl"])
-        inactiveShiftBits: int = int(log2(numCooperativeThreads // ncPerInst))
+        # floor(log2(threads per chunk)): with a cluster that is not a power of two the
+        # ratio is not either, and rounding down keeps threads >> shift >= ncPerInst,
+        # so every chunk is still covered (the extra indices clamp to nc-1 below).
+        inactiveShiftBits: int = (numCooperativeThreads // ncPerInst).bit_length() - 1
         useSAddr: bool = self.useSAddr(kernel)
         numTmpSgpr = 4
         # TailFolding's K-index clamp: an MX scale keeps its perp stride in idx2, so its clamp limit goes to idx3

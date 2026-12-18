@@ -233,10 +233,14 @@ class TestValidation:
             assert streamKMulticast(st)
             assert streamK2DCluster(st)
 
-    def test_reject_non_pow2_cluster(self, tmp_path):
+    def test_accept_non_pow2_cluster(self, tmp_path):
         cfg = _write_variant(tmp_path, "cd3.yaml",
                              fork_overrides={"ClusterDim": [[3, 1]]})
-        assert _derive_states(cfg) == []
+        states = _derive_states(cfg)
+        assert states, "[3,1] must derive as a cluster multicast solution"
+        for st in states:
+            assert st["ClusterDim"] == [3, 1]
+            assert streamKMulticast(st)
 
     # NB: C > 16 is not an expressible ClusterDim (validParameters caps
     # ClusterDim x at 16), so the "> 16" branch of the validator is defensive

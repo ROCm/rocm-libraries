@@ -13,6 +13,7 @@ from ..AsmMemoryHelpers import isTensorLoadNoopAtomic, ldsMemTokens, ldsNoopAtom
 from ..Component import Component
 from ..Common import log2, clusterEnabled, persistentSpatialCluster
 from ..Common.DebugInstrMask import keepInstrComment
+from .ClusterTileMapping import clusterDivTmp, clusterDiv, clusterMul, clusterRem
 from rocisa.enum import CacheScope
 from rocisa.functions import scalarUInt32DivideAndRemainder, scalarStaticDivideAndRemainder
 from ..ExecutionPolicy import hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, isStreamKSpatialCluster
@@ -831,33 +832,31 @@ class StaticGrid(WorkAssignment):
         #   rank = cluster*(Cs*Ck) + peerY*Cs + peerX
         if isStreamKSpatialCluster(kernel):
             cs = kernel["ClusterDim"][0]
-            with writer.allocTmpSgpr(1, tag="ClusterPeer") as tmp:
-                module.add(SAndB32(dst=sgpr("StreamKClusterPeer"), src0=sgpr("WorkGroup0"), src1=cs - 1,
-                                   comment="cluster peerX"))
-                module.add(SLShiftLeftB32(dst=sgpr(tmp.idx), src=sgpr("WorkGroup1"), shiftHex=log2(cs),
-                                          comment="cluster peerY * Cs"))
+            with writer.allocTmpSgpr(1, tag="ClusterPeer") as tmp, \
+                 clusterDivTmp(writer, kernel, "ClusterPeerDiv") as divTmp:
+                clusterRem(module, "StreamKClusterPeer", "WorkGroup0", cs, divTmp,
+                           comment="cluster peerX", asHex=False)
+                clusterMul(module, tmp.idx, sgpr("WorkGroup1"), cs,
+                           comment="cluster peerY * Cs", asHex=False)
                 module.add(SAddU32(dst=sgpr("StreamKClusterPeer"), src0=sgpr("StreamKClusterPeer"), src1=sgpr(tmp.idx),
                                    comment="physical peer = peerY * Cs + peerX"))
-                module.add(SLShiftRightB32(dst=sgpr("WorkGroup0"), src=sgpr("WorkGroup0"), shiftHex=log2(cs),
-                                           comment="logical StreamK worker = hardware cluster"))
+                clusterDiv(module, "WorkGroup0", "WorkGroup0", cs, divTmp,
+                           comment="logical StreamK worker = hardware cluster", asHex=False)
             from .WorkGroupMappingAlgos import StreamKClusterAIDWorker
             module.add(StreamKClusterAIDWorker(writer, kernel, processing))
         elif persistentSpatialCluster(kernel):
             cs, ck = kernel["ClusterDim"]
-            with writer.allocTmpSgpr(1, tag="ClusterDPFold") as tRes:
+            with writer.allocTmpSgpr(1, tag="ClusterDPFold") as tRes, \
+                 clusterDivTmp(writer, kernel, "ClusterDPFoldDiv") as divTmp:
                 t0 = tRes.idx
-                module.add(SAndB32(dst=sgpr(t0), src0=sgpr("WorkGroup0"), src1=hex(cs - 1),
-                                   comment="DP fold: peerX"))
-                module.add(SLShiftRightB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs)), src=sgpr("WorkGroup0"),
-                                           comment="DP fold: cluster"))
+                clusterRem(module, t0, "WorkGroup0", cs, divTmp, comment="DP fold: peerX")
+                clusterDiv(module, "WorkGroup0", "WorkGroup0", cs, divTmp, comment="DP fold: cluster")
                 from .WorkGroupMappingAlgos import loadClusterAIDStart
                 module.add(loadClusterAIDStart(writer, kernel, "WorkGroup0"))
-                module.add(SLShiftLeftB32(dst=sgpr("WorkGroup0"), shiftHex=hex(log2(cs * ck)), src=sgpr("WorkGroup0"),
-                                          comment="DP fold: cluster * Cs*Ck"))
+                clusterMul(module, "WorkGroup0", sgpr("WorkGroup0"), cs * ck, comment="DP fold: cluster * Cs*Ck")
                 module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(t0),
                                    comment="DP fold: + peerX"))
-                module.add(SLShiftLeftB32(dst=sgpr(t0), shiftHex=hex(log2(cs)), src=sgpr("WorkGroup1"),
-                                          comment="DP fold: peerY * Cs"))
+                clusterMul(module, t0, sgpr("WorkGroup1"), cs, comment="DP fold: peerY * Cs")
                 module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(t0),
                                    comment="DP fold: rank = cluster*Cs*Ck + peerY*Cs + peerX"))
 
