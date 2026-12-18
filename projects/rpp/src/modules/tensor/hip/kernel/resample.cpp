@@ -249,6 +249,9 @@ RppStatus hip_exec_resample_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32
                                    RpptDescPtr dstDescPtr, Rpp32f* inRateTensor,
                                    Rpp32f* outRateTensor, Rpp32s* srcDimsTensor,
                                    RpptResamplingWindow& window, rpp::Handle& handle) {
+    if (!window.lookupPinned || window.lookupSize <= 0)
+        return RPP_ERROR_INVALID_ARGUMENTS;
+
     Rpp32s globalThreads_x = dstDescPtr->strides.hStride;
     Rpp32s globalThreads_y = 1;
     Rpp32s globalThreads_z = dstDescPtr->n;
