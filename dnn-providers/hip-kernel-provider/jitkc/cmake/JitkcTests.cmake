@@ -189,7 +189,8 @@ if(Python3_FOUND)
 endif()
 
 # Installed jitkc / jitkc-worker find the SDK's LLVM and comgr with no environment search path:
-# - Linux: ELF RUNPATH, no LD_LIBRARY_PATH (check_install.sh);
+# - Linux: ELF RUNPATH with $ORIGIN-relative entries only (no build-machine path), no LD_LIBRARY_PATH, in a prefix
+#   laid out as the SDK's (check_install.sh);
 # - Windows: delay-loaded DLLs from executable-relative and build-time dirs, no ROCM_PATH/HIP_PATH/PATH
 #   (check_install_win.py).
 if(WIN32)
@@ -203,7 +204,8 @@ if(WIN32)
   endif()
 else()
   jitkc_linux_only_test(jitkc_install_runpath "ELF RUNPATH and LD_LIBRARY_PATH"
-                      bash ${_B}/tests/worker/check_install.sh ${CMAKE_BINARY_DIR} ${_K} ${CMAKE_BINARY_DIR}/ctest-install)
+                      bash ${_B}/tests/worker/check_install.sh ${CMAKE_BINARY_DIR} ${_K} ${CMAKE_BINARY_DIR}/ctest-install
+                      ${_jitkc_llvm_libdir} $<TARGET_FILE_DIR:amd_comgr>)
   set_tests_properties(jitkc_install_runpath PROPERTIES LABELS "nogpu;worker" TIMEOUT 300)
 endif()
 

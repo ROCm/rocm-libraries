@@ -193,6 +193,7 @@ inline nlohmann::json codeIdentity(const KernelSource& source)
 /// Adds a `jitkc` source's own knob vector to @p described under `knobs`: it is what the
 /// kernel is compiled from, so two catalogs that differ only in it are different selectors.
 /// A source without one adds no key, so its revision does not depend on this field.
+/// Introduced in hipdnn_plugin_sdk 1.3.0.
 inline void describeKnobs(nlohmann::json& described, const KernelSource& source)
 {
     for(const auto& [name, value] : source.knobs)

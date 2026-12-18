@@ -4,9 +4,11 @@
 #   cmake -DSRC=<B> -DOUT=<file.cpp> [-DBUILD_ID=<id>] -P build_id.cmake
 # The id is, in order:
 #   1. BUILD_ID when given (packagers);
-#   2. in a git checkout: the last commit that touched SRC (12 hex digits), with "-dirty" when tracked files under
-#      SRC differ from it. Commits outside SRC leave the id, and so every artifact key, unchanged;
-#   3. without git or outside a checkout (a source archive): "src-" and 12 hex digits of a SHA-256 over the
+#   2. in a full git checkout: the last commit that touched SRC (12 hex digits), with "-dirty" when tracked files
+#      under SRC differ from it. Commits outside SRC leave the id, and so every artifact key, unchanged;
+#   3. without git, outside a checkout (a source archive), or in a shallow clone (where the last commit that
+#      touched SRC may lie beyond the history, and `git log` would name the shallow tip, which moves with every
+#      unrelated commit): "src-" and 12 hex digits of a SHA-256 over the
 #      compiler's sources: every file under src/, std/, include/ and cmake/, CMakeLists.txt and tools/*.cpp
 #      (relative path and content, in path order). Two archives of one tree get one id; any source edit changes it.
 # A tree with none of those sources is an error, never an "unknown" id that two different compilers would share.
@@ -17,7 +19,12 @@ if(BUILD_ID)
 else()
   set(_id "")
   find_package(Git QUIET)
+  set(_shallow "")
   if(GIT_EXECUTABLE)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SRC}" rev-parse --is-shallow-repository
+                    OUTPUT_VARIABLE _shallow OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  endif()
+  if(GIT_EXECUTABLE AND NOT _shallow STREQUAL "true")
     execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SRC}" log -1 --format=%h --abbrev=12 -- .
                     OUTPUT_VARIABLE _sha RESULT_VARIABLE _rc OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
     if(_rc EQUAL 0 AND _sha MATCHES "^[0-9a-f]+$")

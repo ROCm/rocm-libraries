@@ -268,11 +268,10 @@ endif()
 
 # How the worker finds its libraries, deterministically (never the host's search path; the worker's
 # environment carries no LD_LIBRARY_PATH, see src/worker/process.h):
-# - Linux: RUNPATH. The installed jitkc-worker and jitkc keep the absolute SDK directories they link from
-#   (INSTALL_RPATH_USE_LINK_PATH: ${ROCM_PATH}/lib/llvm/lib, ${ROCM_PATH}/lib, ...) and add
-#   $ORIGIN-relative ones for an install into the SDK's own prefix (worker in <prefix>/lib, libLLVM in
-#   <prefix>/lib/llvm/lib, comgr in <prefix>/lib). jitkc_set_install_rpath(<target> <install dir>) does
-#   it for any other install directory (the HKP plugin directory).
+# - Linux: RUNPATH. The installed jitkc-worker and jitkc carry $ORIGIN-relative directories only, for an install
+#   into the SDK's own prefix (worker in <prefix>/lib, libLLVM in <prefix>/lib/llvm/lib, comgr in <prefix>/lib):
+#   no path of the build machine. jitkc_set_install_rpath(<target> <install dir>) does it for any other install
+#   directory (the HKP plugin directory). The build tree keeps absolute SDK directories (jitkc_set_build_rpath).
 # - Windows: the code generator's DLLs, comgr and LLVM-C.dll, are delay-loaded and loaded at start by absolute
 #   path (proc::loadWorkerLibraries), with PATH and the current directory out of the search: the executable's
 #   own directory, then <sdk>\bin and <sdk>\lib\llvm\bin of JITKC_ROCM_PATH / ROCM_PATH / HIP_PATH, then
@@ -312,13 +311,11 @@ function(jitkc_set_install_rpath target install_dir)
       list(APPEND _rp "$ORIGIN/${_rel}")
     endif()
   endforeach()
-  # Append the SDK dirs explicitly in addition to INSTALL_RPATH_USE_LINK_PATH: when a toolchain or
-  # superproject puts -L<dir> in CMAKE_EXE_LINKER_FLAGS, CMake treats <dir> as an implicit link dir
-  # and omits it from INSTALL_RPATH_USE_LINK_PATH. (TheRock overrides INSTALL_RPATH at post-configure
-  # with pure $ORIGIN-relative paths.)
-  list(APPEND _rp "${_jitkc_llvm_libdir}" "$<TARGET_FILE_DIR:amd_comgr>")
+  # $ORIGIN-relative entries only: an installed tree names no directory of the machine that built it (the
+  # link directories INSTALL_RPATH_USE_LINK_PATH would add are the build machine's SDK). Off explicitly, since a
+  # host project may turn it on for every target (CMAKE_INSTALL_RPATH_USE_LINK_PATH).
   list(REMOVE_DUPLICATES _rp)
-  set_target_properties(${target} PROPERTIES INSTALL_RPATH "${_rp}" INSTALL_RPATH_USE_LINK_PATH TRUE)
+  set_target_properties(${target} PROPERTIES INSTALL_RPATH "${_rp}" INSTALL_RPATH_USE_LINK_PATH FALSE)
 endfunction()
 # Explicit build-tree RUNPATH on POSIX: superprojects such as TheRock inject -L<stage/lib> into
 # CMAKE_EXE_LINKER_FLAGS before project(), which makes CMake treat those directories as implicit link dirs and

@@ -2104,6 +2104,28 @@ int testDllDirs()
           "getSecureEnv must return the variable outside secure execution");
     CHECK(!jitkc::getSecureEnv("PATH", true).has_value(),
           "getSecureEnv must ignore the environment in secure execution");
+    // 7d. HIP runtime names come from the one list of majors: one name per major, newest first, then the
+    //     unversioned name.
+    {
+        const std::vector<std::string> names = jitkc::hip::runtimeLibraryNames();
+        CHECK(names.size() == jitkc::hip::RUNTIME_MAJORS.size() + 1,
+              "runtime names: %zu",
+              names.size());
+        for(size_t i = 0; i < jitkc::hip::RUNTIME_MAJORS.size() && i < names.size(); ++i)
+        {
+            const std::string major = std::to_string(jitkc::hip::RUNTIME_MAJORS[i]);
+            CHECK(names[i].find("amdhip64") != std::string::npos
+                      && (names[i].ends_with("_" + major + ".dll")
+                          || names[i].ends_with(".so." + major)),
+                  "runtime name %zu (%s) does not carry major %s",
+                  i,
+                  names[i].c_str(),
+                  major.c_str());
+        }
+        CHECK(std::ranges::is_sorted(jitkc::hip::RUNTIME_MAJORS, std::greater<>()),
+              "RUNTIME_MAJORS must be newest first");
+        CHECK(jitkc::hip::RUNTIME_MAJORS.front() >= 8, "HIP 8 must be known");
+    }
 
 #if defined(_WIN32)
     // 8. Live workerDllDirectories() returns only existing absolute directories, selfDir first.

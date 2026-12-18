@@ -17,6 +17,7 @@
 #include "core/env.h"
 #include "core/sanitizers.h"
 #include "core/secure_env.h"
+#include "runtime/hip_runtime.h"
 
 #include <algorithm>
 #include <array>
@@ -1333,11 +1334,10 @@ HANDLE gChannel = nullptr; // worker side
 // its SDK root so split-wheel installs can locate comgr and LLVM-C.dll without ROCM_PATH.
 std::filesystem::path hostHipSdkRoot()
 {
-    static constexpr std::array<const wchar_t*, 3> kHipDlls
-        = {L"amdhip64_7.dll", L"amdhip64_6.dll", L"amdhip64.dll"};
-    for(const wchar_t* dll : kHipDlls)
+    for(const std::string& name : jitkc::hip::runtimeLibraryNames())
     {
-        const HMODULE mod = GetModuleHandleW(dll);
+        const std::wstring dll(name.begin(), name.end()); // ASCII
+        const HMODULE mod = GetModuleHandleW(dll.c_str());
         if(mod == nullptr)
         {
             continue;

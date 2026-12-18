@@ -5,10 +5,38 @@
 // jitkcArtifactPrepare and jitkcLaunch load it.
 #pragma once
 
+#include <array>
 #include <string>
+#include <vector>
 
 namespace jitkc::hip
 {
+
+// The HIP runtime majors jitkc knows, newest first: the one list every HIP library name comes from (the
+// runtime loader here, the worker's probe for the host's loaded runtime in worker/process.cpp). A new HIP major
+// is one entry here.
+inline constexpr std::array<int, 3> RUNTIME_MAJORS = {8, 7, 6};
+
+// The HIP runtime library's file names on this OS, newest major first, then the unversioned name:
+// libamdhip64.so.<major> / libamdhip64.so, amdhip64_<major>.dll / amdhip64.dll.
+inline std::vector<std::string> runtimeLibraryNames()
+{
+    std::vector<std::string> names;
+    for(const int major : RUNTIME_MAJORS)
+    {
+#if defined(_WIN32)
+        names.push_back("amdhip64_" + std::to_string(major) + ".dll");
+#else
+        names.push_back("libamdhip64.so." + std::to_string(major));
+#endif
+    }
+#if defined(_WIN32)
+    names.emplace_back("amdhip64.dll");
+#else
+    names.emplace_back("libamdhip64.so");
+#endif
+    return names;
+}
 
 // The few HIP entry points the launch path calls, with their C ABI (hipError_t is an int enum, the handle
 // types are pointers). Resolved once per process.

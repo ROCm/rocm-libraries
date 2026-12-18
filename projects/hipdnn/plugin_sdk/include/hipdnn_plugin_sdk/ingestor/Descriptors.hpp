@@ -704,7 +704,8 @@ enum class KernelSourceKind
     ROCKE_BUILDER, ///< rocke builder name plus build values. No adapter yet.
     /// jitkc kernel: a jitkc descriptor (params, knobs, launch) and its knob values
     /// (the source's own `knobs`, else the UKD's metadata); compiled for the plan's device at
-    /// plan-build time.
+    /// plan-build time. A kernel's single `kernel_source` only, never a launch of `sources`.
+    /// Introduced in hipdnn_plugin_sdk 1.3.0.
     JITKC,
 };
 
@@ -828,8 +829,8 @@ struct KernelSource
     std::string identity;
     /// JITKC: the knob vector, when it is not the UKD's metadata. A kernel whose
     /// metadata holds another producer's variant fields (an engine's KMD that a native
-    /// matcher reads) names its knobs here; each launch of a multi-launch kernel names its
-    /// own. Empty: the knobs are the UKD's metadata.
+    /// matcher reads) names its knobs here. Empty: the knobs are the UKD's metadata.
+    /// Introduced in hipdnn_plugin_sdk 1.3.0.
     std::map<std::string, MetadataValue> knobs;
 };
 

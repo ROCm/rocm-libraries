@@ -27,9 +27,6 @@ namespace
 {
 
 #if defined(_WIN32)
-// The HIP SDK's runtime DLL carries the major version in its name; an unversioned name is a fallback.
-const std::array<const char*, 3> NAMES = {"amdhip64_7.dll", "amdhip64_6.dll", "amdhip64.dll"};
-
 std::wstring toWidePath(const char* name)
 {
     if(name == nullptr || name[0] == '\0')
@@ -118,8 +115,6 @@ std::string lastError()
     return "error " + std::to_string(static_cast<unsigned long>(::GetLastError()));
 }
 #else
-const std::array<const char*, 3> NAMES = {"libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so"};
-
 // A host that links HIP already has it loaded: use that copy (RTLD_NOLOAD finds it without loading another).
 void* findLoaded(const char* name)
 {
@@ -153,10 +148,8 @@ void loadOnce()
     }
     else
     {
-        for(const char* n : NAMES)
-        {
-            names.emplace_back(n);
-        }
+        // The SDK's runtime carries its major in its name; the unversioned name is the fallback.
+        names = runtimeLibraryNames();
     }
     void* lib = nullptr;
     std::string tried;

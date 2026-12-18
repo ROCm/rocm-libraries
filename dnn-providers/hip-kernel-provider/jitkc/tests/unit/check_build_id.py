@@ -51,6 +51,49 @@ def copy_sources(dst):
             shutil.copy(os.path.join(B, "tools", f), os.path.join(dst, "tools"))
 
 
+def check_shallow_clone(cmake, git, tmp, archive_id):
+    """A depth-1 clone has no history to find the last commit that touched jitkc in: `git log -- .` names the
+    shallow tip, which moves with every unrelated commit. The id must be the source hash instead, equal to a
+    source archive's of the same tree and unchanged by an unrelated commit."""
+    repo = os.path.join(tmp, "repo")
+    os.makedirs(repo)
+
+    def g(*args, cwd=repo):
+        subprocess.run(
+            [
+                git,
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=cwd,
+            check=True,
+            capture_output=True,
+        )
+
+    g("init", "-q")
+    copy_sources(os.path.join(repo, "jitkc"))
+    g("add", "-A")
+    g("commit", "-q", "-m", "jitkc")
+
+    def shallow_id(name):
+        g("commit", "-q", "--allow-empty", "-m", "unrelated " + name)
+        clone = os.path.join(tmp, name)
+        g("clone", "-q", "--depth", "1", "file://" + repo, clone, cwd=tmp)
+        return build_id(cmake, os.path.join(clone, "jitkc"))[1]
+
+    first = shallow_id("shallow1")
+    second = shallow_id("shallow2")
+    check(first == archive_id, "a shallow clone gets the source hash (%s)" % first)
+    check(
+        first == second, "an unrelated commit leaves a shallow clone's id (%s)" % second
+    )
+
+
 def main():
     cmake = sys.argv[1] if len(sys.argv) > 1 else shutil.which("cmake")
     tmp = tempfile.mkdtemp(prefix="jitkc-build-id-")
@@ -82,6 +125,10 @@ def main():
             "a tree without jitkc sources fails, naming -DJITKC_BUILD_ID",
         )
         git = shutil.which("git")
+        if git:
+            check_shallow_clone(cmake, git, tmp, ida)
+        else:
+            print("SKIP a shallow clone hashes its sources (no git)")
         inside = (
             git
             and subprocess.run(
