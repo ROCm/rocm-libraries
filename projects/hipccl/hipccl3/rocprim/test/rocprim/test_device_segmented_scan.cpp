@@ -44,6 +44,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <random>
 #include <stdint.h>
 #include <vector>
@@ -802,4 +804,194 @@ TYPED_TEST(RocprimDeviceSegmentedScan, ExclusiveScanUsingHeadFlags)
     {
         HIP_CHECK(hipStreamDestroy(stream));
     }
+}
+
+// Output iterator that keeps the items written at indices [window_begin, window_begin + size)
+// in window[index - window_begin] and discards the others, so a scan of more than 2^32 items
+// needs no full-size output buffer.
+template<class T>
+class window_output_iterator
+{
+public:
+    class reference_proxy
+    {
+    public:
+        __host__ __device__
+        reference_proxy(T* window, size_t size, size_t offset)
+            : window_{window}, size_{size}, offset_{offset}
+        {}
+
+        __host__ __device__
+        reference_proxy& operator=(const T& value)
+        {
+            // The offset of an index before the window wraps around to a large value
+            if(offset_ < size_)
+            {
+                window_[offset_] = value;
+            }
+            return *this;
+        }
+
+    private:
+        T*     window_;
+        size_t size_;
+        size_t offset_;
+    };
+
+    using value_type        = T;
+    using reference         = reference_proxy;
+    using pointer           = reference_proxy*;
+    using iterator_category = std::random_access_iterator_tag;
+    using difference_type   = std::ptrdiff_t;
+
+    __host__ __device__
+    window_output_iterator(T* window, size_t window_begin, size_t size, size_t index = 0)
+        : window_{window}, window_begin_{window_begin}, size_{size}, index_{index}
+    {}
+
+    // clang-format off
+    __host__ __device__ reference operator*() const { return reference{window_, size_, index_ - window_begin_}; }
+    __host__ __device__ reference operator[](const difference_type distance) const { return *(*this + distance); }
+
+    __host__ __device__ window_output_iterator& operator+=(const difference_type rhs) { index_ += rhs; return *this; }
+    __host__ __device__ window_output_iterator& operator-=(const difference_type rhs) { index_ -= rhs; return *this; }
+
+    __host__ __device__ window_output_iterator operator+(const difference_type rhs) const { return window_output_iterator(*this) += rhs; }
+    __host__ __device__ window_output_iterator operator-(const difference_type rhs) const { return window_output_iterator(*this) -= rhs; }
+
+    __host__ __device__ difference_type operator-(const window_output_iterator& rhs) const { return index_ - rhs.index_; }
+
+    __host__ __device__ window_output_iterator& operator++() { ++index_; return *this; }
+    __host__ __device__ window_output_iterator& operator--() { --index_; return *this; }
+    // clang-format on
+
+private:
+    T*     window_;
+    size_t window_begin_;
+    size_t size_;
+    size_t index_;
+};
+
+// Segments with offsets of 2^32 or more, and segments that end just below 2^32.
+template<bool Exclusive>
+void testLargeIndices()
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T                = size_t;
+    using output_iterator  = window_output_iterator<T>;
+    constexpr size_t two32 = size_t{1} << 32;
+
+    // Segment k is [offsets[k], offsets[k + 1]). The output is checked at [window_begin, window_end).
+    struct test_case
+    {
+        const char*         name;
+        std::vector<size_t> offsets;
+        size_t              window_begin;
+        size_t              window_end;
+    };
+
+    // A kernel that keeps offsets in 32 bits fails the first case: it scans only the first 1000
+    // items of the first segment, and scans the second segment to [1000, 5000). It can loop
+    // forever on the second case, so that case comes second.
+    // A segment is scanned by a single block, so the first segment of more than 2^32 items takes
+    // a few seconds.
+    // clang-format off
+    const test_case cases[] = {
+        {"of more than 2^32 items and after 2^32",
+         {0, two32 + 1000, two32 + 5000},
+         two32 - 1000,
+         two32 + 5000},
+        {"ending just below 2^32 and straddling it",
+         {two32 - 65536, two32 - 10, two32 - 1, two32 + 1000},
+         two32 - 65536,
+         two32 + 1000},
+    };
+    // clang-format on
+
+    // Input item i is i, so the scan of segment [b, e) at index i is the sum of [b, i] or [b, i).
+    const rocprim::counting_iterator<T> input{0};
+    const T                             initial_value = 1234;
+
+    // Sum of [0, n), wrapping like the device's rocprim::plus<size_t>
+    const auto gauss_sum = [](T n) { return (n % 2 == 0) ? (n / 2) * (n - 1) : n * ((n - 1) / 2); };
+
+    hipStream_t stream = 0; // default
+
+    for(const test_case& c : cases)
+    {
+        SCOPED_TRACE(testing::Message() << "with segments " << c.name);
+
+        const unsigned int segments    = static_cast<unsigned int>(c.offsets.size() - 1);
+        const size_t       window_size = c.window_end - c.window_begin;
+
+        common::device_ptr<size_t> d_offsets(c.offsets);
+        common::device_ptr<T>      d_window(window_size);
+        // An item that is never written keeps the value ~0, which is never expected
+        HIP_CHECK(hipMemset(d_window.get(), 0xFF, window_size * sizeof(T)));
+        const output_iterator output{d_window.get(), c.window_begin, window_size};
+
+        test_utils::test_kernel_wrapper(
+            [&](void* temp_storage, size_t& storage_bytes)
+            {
+                if constexpr(Exclusive)
+                {
+                    return rocprim::segmented_exclusive_scan(temp_storage,
+                                                             storage_bytes,
+                                                             input,
+                                                             output,
+                                                             segments,
+                                                             d_offsets.get(),
+                                                             d_offsets.get() + 1,
+                                                             initial_value,
+                                                             rocprim::plus<T>(),
+                                                             stream);
+                }
+                else
+                {
+                    return rocprim::segmented_inclusive_scan(temp_storage,
+                                                             storage_bytes,
+                                                             input,
+                                                             output,
+                                                             segments,
+                                                             d_offsets.get(),
+                                                             d_offsets.get() + 1,
+                                                             rocprim::plus<T>(),
+                                                             stream);
+                }
+            },
+            stream);
+        if(::testing::Test::IsSkipped())
+        {
+            return;
+        }
+
+        const std::vector<T> window = d_window.load();
+        for(size_t i = c.window_begin; i < c.window_end; ++i)
+        {
+            const size_t begin    = *(std::upper_bound(c.offsets.begin(), c.offsets.end(), i) - 1);
+            const T      expected = Exclusive ? initial_value + gauss_sum(i) - gauss_sum(begin)
+                                              : gauss_sum(i + 1) - gauss_sum(begin);
+            ASSERT_EQ(window[i - c.window_begin], expected)
+                << "at index " << i << " of the segment that begins at " << begin;
+        }
+    }
+}
+
+TEST(RocprimDeviceSegmentedScan, LargeIndicesInclusiveScan)
+{
+    GTEST_SKIP_ASAN();
+    GTEST_SKIP_VALGRIND();
+
+    testLargeIndices<false>();
+}
+
+TEST(RocprimDeviceSegmentedScan, LargeIndicesExclusiveScan)
+{
+    GTEST_SKIP_ASAN();
+    GTEST_SKIP_VALGRIND();
+
+    testLargeIndices<true>();
 }
