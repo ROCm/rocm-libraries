@@ -803,4 +803,70 @@ TEST(TestLoadGraphAndTensors, LoadsSdpaBwdBundleWrittenBeforeTheNewKeys)
 
 #endif // HIPDNN_FLATBUFFERS_SDK_SKIP_JSON_LIB
 
+TEST(TestLoadGraphAndTensors, FindRaggedLengthsMaterializesCumulativeAndValidates)
+{
+    using hipdnn_data_sdk::utilities::ITensor;
+    using hipdnn_data_sdk::utilities::Tensor;
+
+    // Per-sequence tensor (isCumulative = false) returned directly by both overloads.
+    auto seqLen = std::make_shared<Tensor<int32_t>>(std::vector<int64_t>{2, 1, 1, 1});
+    seqLen->setHostValue(3, {0, 0, 0, 0});
+    seqLen->setHostValue(5, {1, 0, 0, 0});
+
+    // Cumulative tensor with negative diff and oversized diff to exercise [0, maxSeq] clamping.
+    auto cuSeqLen = std::make_shared<Tensor<int32_t>>(std::vector<int64_t>{4, 1, 1, 1});
+    cuSeqLen->setHostValue(2, {0, 0, 0, 0});
+    cuSeqLen->setHostValue(1, {1, 0, 0, 0}); // diff -1 -> clamped to 0
+    cuSeqLen->setHostValue(4, {2, 0, 0, 0}); // diff 3  -> kept as 3
+    cuSeqLen->setHostValue(20, {3, 0, 0, 0}); // diff 16 -> clamped to maxSeq=6
+
+    auto badFloat = std::make_shared<Tensor<float>>(std::vector<int64_t>{3, 1, 1, 1});
+    auto tooShort = std::make_shared<Tensor<int32_t>>(std::vector<int64_t>{1, 1, 1, 1});
+
+    const std::unordered_map<int64_t, std::shared_ptr<ITensor>> tensorMap{
+        {10, seqLen},
+        {11, cuSeqLen},
+        {12, badFloat},
+        {13, tooShort},
+    };
+
+    // Backward-compatible int64_t overload.
+    const std::unordered_map<int64_t, int64_t> legacyUids{{1, 10}, {9, 99}};
+    EXPECT_EQ(findRaggedLengths(legacyUids, tensorMap, 1), seqLen);
+    EXPECT_EQ(findRaggedLengths(legacyUids, tensorMap, 2), nullptr);
+    EXPECT_THROW(findRaggedLengths(legacyUids, tensorMap, 9), std::runtime_error);
+
+    // RaggedLengthUid overload: per-sequence, cumulative with/without maxSeq, and error cases.
+    const std::unordered_map<int64_t, RaggedLengthUid> specs{
+        {1, {10, false}},
+        {2, {11, true}},
+        {3, {12, true}},
+        {4, {13, true}},
+        {5, {99, true}},
+    };
+    EXPECT_EQ(findRaggedLengths(specs, tensorMap, 1), seqLen);
+    EXPECT_EQ(findRaggedLengths(specs, tensorMap, 42), nullptr);
+
+    const auto unclamped = findRaggedLengths(specs, tensorMap, 2);
+    ASSERT_NE(unclamped, nullptr);
+    auto* unclampedTyped = dynamic_cast<Tensor<int32_t>*>(unclamped.get());
+    ASSERT_NE(unclampedTyped, nullptr);
+    EXPECT_EQ(unclampedTyped->dims(), (std::vector<int64_t>{3, 1, 1, 1}));
+    EXPECT_EQ(unclampedTyped->getHostValue(0, 0, 0, 0), 0);
+    EXPECT_EQ(unclampedTyped->getHostValue(1, 0, 0, 0), 3);
+    EXPECT_EQ(unclampedTyped->getHostValue(2, 0, 0, 0), 16);
+
+    const auto clamped = findRaggedLengths(specs, tensorMap, 2, int64_t{6});
+    ASSERT_NE(clamped, nullptr);
+    auto* clampedTyped = dynamic_cast<Tensor<int32_t>*>(clamped.get());
+    ASSERT_NE(clampedTyped, nullptr);
+    EXPECT_EQ(clampedTyped->getHostValue(0, 0, 0, 0), 0);
+    EXPECT_EQ(clampedTyped->getHostValue(1, 0, 0, 0), 3);
+    EXPECT_EQ(clampedTyped->getHostValue(2, 0, 0, 0), 6);
+
+    EXPECT_THROW(findRaggedLengths(specs, tensorMap, 3), std::runtime_error);
+    EXPECT_THROW(findRaggedLengths(specs, tensorMap, 4), std::runtime_error);
+    EXPECT_THROW(findRaggedLengths(specs, tensorMap, 5), std::runtime_error);
+}
+
 }

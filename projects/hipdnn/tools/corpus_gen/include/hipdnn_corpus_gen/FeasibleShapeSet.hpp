@@ -192,11 +192,11 @@ inline Shape drawLogUniform(const std::vector<ShapeDimension>& dimensions, std::
 }
 
 /// A log-uniform draw with about half its coordinates taken from @p seed instead, each clamped
-/// into the box. A region pinned to a few values of one parameter (head_dim 192 or 576 under
-/// MLA) is a set of measure zero that a log-uniform draw never lands in, and a seed that holds
-/// the value can still be refused for another coordinate (a sequence length outside the
-/// regime); crossing the two keeps the seed's value where the region needs it and redraws the
-/// rest.
+/// into the box and moved to the dimension's required multiple, as every random start is. A
+/// region pinned to a few values of one parameter (head_dim 192 or 576 under MLA) is a set of
+/// measure zero that a log-uniform draw never lands in, and a seed that holds the value can
+/// still be refused for another coordinate (a sequence length outside the regime); crossing
+/// the two keeps the seed's value where the region needs it and redraws the rest.
 inline Shape drawCrossedWithSeed(const std::vector<ShapeDimension>& dimensions,
                                  const Shape& seed,
                                  std::mt19937_64& rng)
@@ -206,7 +206,8 @@ inline Shape drawCrossedWithSeed(const std::vector<ShapeDimension>& dimensions,
     {
         if(bernoulli(rng, 0.5))
         {
-            shape[d] = std::clamp(seed[d], dimensions[d].low, dimensions[d].high);
+            shape[d] = snapToStep(std::clamp(seed[d], dimensions[d].low, dimensions[d].high),
+                                  dimensions[d]);
         }
     }
     return shape;

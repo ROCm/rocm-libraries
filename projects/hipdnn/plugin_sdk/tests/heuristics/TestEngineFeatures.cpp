@@ -32,6 +32,11 @@ struct Device
     int memoryBusWidth = 256;
     int memoryClockRate = 1000;
     size_t sharedMemPerBlock = 65536;
+    int clockRate = 2100000;
+    int l2CacheSize = 4194304;
+    int regsPerBlock = 32768;
+    int xcdCount = 8;
+    int physicalMultiProcessorCount = 128;
 };
 
 void addTensor(GraphT& graph,
@@ -225,10 +230,11 @@ GraphT convBiasReluGraph()
 // Features published for these graphs. Shipped models read these names, so each must keep
 // its name, value and JSON kind.
 constexpr const char* GOLDEN_DEVICE = R"json({
-    "device.cu_count": 64, "device.lds_size": 65536, "device.memory_bus_width": 256,
-    "device.memory_clock_rate": 1000, "device.multi_processor_count": 64,
-    "device.peak_memory_bandwidth": 64000000.0, "device.total_global_mem": 1024,
-    "device.warp_size": 32
+    "device.clock_rate": 2100000, "device.cu_count": 64, "device.l2_cache_size": 4194304,
+    "device.lds_size": 65536, "device.memory_bus_width": 256, "device.memory_clock_rate": 1000,
+    "device.multi_processor_count": 64, "device.peak_memory_bandwidth": 64000000.0,
+    "device.physical_cu_count": 128, "device.regs_per_block": 32768,
+    "device.total_global_mem": 1024, "device.warp_size": 32, "device.xcd_count": 8
 })json";
 
 constexpr const char* GOLDEN_MATMUL_BROADCAST = R"json({
@@ -1417,36 +1423,37 @@ GraphT backwardGraph(void (*vary)(SdpaBackwardAttributesT&))
                   sdpa);
 }
 
-// The backward counts 2.5x the forward over the same band; a bias gradient, inverse-scaled
-// dropout and a sink with its gradient are elementwise, and valid lengths leave the declared
-// extent.
+// The backward counts its five products over the same band, three over D_qk and two over D_v:
+// 2 * B (2) * H (8) * pairs * (3 * 16 + 2 * 32) = 3584 per pair. A bias gradient,
+// inverse-scaled dropout and a sink with its gradient are elementwise, and valid lengths leave
+// the declared extent.
 TEST(TestEngineFeatures, AttentionBackwardCountsItsBandAndNotItsElementwiseOperands)
 {
     using Variation = void (*)(SdpaBackwardAttributesT&);
     const std::vector<std::tuple<const char*, Variation, double, bool>> variations = {
-        {"causal", [](SdpaBackwardAttributesT&) {}, 23040.0, false},
+        {"causal", [](SdpaBackwardAttributesT&) {}, 21504.0, false},
         {"bias gradient and dropout",
          [](SdpaBackwardAttributesT& op) {
              op.dbias_tensor_uid = 10;
              op.dropout_scale_inv_tensor_uid = 11;
          },
-         23040.0,
+         21504.0,
          false},
         {"sink and its gradient",
          [](SdpaBackwardAttributesT& op) {
              op.sink_token_tensor_uid = 10;
              op.dsink_token_tensor_uid = 11;
          },
-         23040.0,
+         21504.0,
          false},
-        // Rows 0-2 keep keys [0, 0], [0, 1], [1, 2]: 5 pairs, 2.5 x 7680.
-        {"causal window", [](SdpaBackwardAttributesT& op) { op.left_bound = 2; }, 19200.0, false},
+        // Rows 0-2 keep keys [0, 0], [0, 1], [1, 2]: 5 pairs.
+        {"causal window", [](SdpaBackwardAttributesT& op) { op.left_bound = 2; }, 17920.0, false},
         {"valid lengths",
          [](SdpaBackwardAttributesT& op) {
              op.seq_len_q_tensor_uid = 12;
              op.seq_len_kv_tensor_uid = 13;
          },
-         23040.0,
+         21504.0,
          true},
     };
     for(const auto& [name, vary, flops, dataDependent] : variations)
@@ -1480,7 +1487,7 @@ TEST(TestEngineFeatures, AttentionCountsKAndVWithTheirOwnHeadCounts)
     {
         SCOPED_TRACE(vHeads);
         EXPECT_DOUBLE_EQ(features(forward(vHeads)).at("graph.flops").get<double>(), 32256.0);
-        EXPECT_DOUBLE_EQ(features(backward(vHeads)).at("graph.flops").get<double>(), 23040.0);
+        EXPECT_DOUBLE_EQ(features(backward(vHeads)).at("graph.flops").get<double>(), 21504.0);
     }
     // K with more heads than V counts the same.
     auto moreKeyHeads = forward(2);
@@ -1492,6 +1499,80 @@ TEST(TestEngineFeatures, AttentionCountsKAndVWithTheirOwnHeadCounts)
         EXPECT_FALSE(published.contains("graph.nodes[0].flops"));
         EXPECT_FALSE(published.contains("graph.flops"));
     }
+}
+
+// The conventions feature semantics revision 2 changed (RFC 0019 section 6.8):
+// - SDPA backward weighs each product by its own head dimension: MLA's 192/128 counts
+//   2 * pairs * (3 * 192 + 2 * 128), not 2.5x the forward's 2 * pairs * (192 + 128).
+// - Max-pool backward routes each dy element once; average pooling spreads it over the window.
+// - A paged KV cache's bytes are the keys the graph declares, not the cache's spare blocks,
+//   and never more than the cache holds.
+TEST(TestEngineFeatures, BackwardConventionsOfRevisionTwo)
+{
+    SdpaBackwardAttributesT sdpa;
+    sdpa.q_tensor_uid = 1;
+    sdpa.k_tensor_uid = 2;
+    sdpa.v_tensor_uid = 3;
+    sdpa.o_tensor_uid = 4;
+    sdpa.do_tensor_uid = 5;
+    sdpa.stats_tensor_uid = 6;
+    sdpa.dq_tensor_uid = 7;
+    sdpa.dk_tensor_uid = 8;
+    sdpa.dv_tensor_uid = 9;
+    // One batch and head, 2 queries against 2 keys: 4 pairs.
+    const auto mla = single({{1, 1, 2, 192},
+                             {1, 1, 2, 192},
+                             {1, 1, 2, 128},
+                             {1, 1, 2, 128},
+                             {1, 1, 2, 128},
+                             {1, 1, 2, 1},
+                             {1, 1, 2, 192},
+                             {1, 1, 2, 192},
+                             {1, 1, 2, 128}},
+                            sdpa);
+    const auto backward = features(mla).at("graph.flops").get<double>();
+    EXPECT_DOUBLE_EQ(backward, 2.0 * 4 * (3 * 192 + 2 * 128));
+    EXPECT_NE(backward, 2.5 * 2.0 * 4 * (192 + 128));
+
+    ResampleBwdAttributesT pool;
+    pool.dy_tensor_uid = 1;
+    pool.dx_tensor_uid = 2;
+    pool.window = {2, 2};
+    pool.stride = {2, 2};
+    pool.resample_mode = ResampleMode::MAXPOOL;
+    // dy [2, 8, 4, 4]: 256 elements, each routed once.
+    EXPECT_DOUBLE_EQ(
+        features(single({{2, 8, 4, 4}, {2, 8, 8, 8}}, pool)).at("graph.flops").get<double>(),
+        256.0);
+    pool.resample_mode = ResampleMode::AVGPOOL_EXCLUDE_PADDING;
+    EXPECT_DOUBLE_EQ(
+        features(single({{2, 8, 4, 4}, {2, 8, 8, 8}}, pool)).at("graph.flops").get<double>(),
+        1024.0);
+    // Max pooling still refuses a window the forward would refuse.
+    pool.resample_mode = ResampleMode::MAXPOOL;
+    pool.window = {2};
+    EXPECT_FALSE(features(single({{2, 8, 4, 4}, {2, 8, 8, 8}}, pool)).contains("graph.flops"));
+
+    // Both sides paged, 3 pages of 4 per sequence: 12 keys. Each cache holds 10 blocks of 4
+    // (40 slots) for the 2 sequences' 24 keys.
+    auto paged = attention();
+    paged.page_table_k_tensor_uid = 5;
+    paged.page_table_v_tensor_uid = 6;
+    const auto published
+        = features(pagedGraph(paged, {10, 2, 4, 16}, {10, 2, 4, 32}, {2, 1, 3, 1}, {2, 1, 3, 1}));
+    EXPECT_DOUBLE_EQ(published.at("graph.flops").get<double>(), 2.0 * 2 * 8 * 3 * 12 * 48);
+    // Q (768), K at B (2) x heads (2) x keys (12) x D (16) = 768 rather than its 1280, V at
+    // 1536 rather than 2560, O (1536), the tables (6 each) and the mask (48), in half precision.
+    EXPECT_DOUBLE_EQ(published.at("graph.logical_bytes").get<double>(),
+                     (768.0 + 768.0 + 1536.0 + 1536.0 + 6.0 + 6.0 + 48.0) * 2.0);
+
+    // The 2 sequences share a pool of 3 blocks (prefix sharing): the 24 keys they declare
+    // exceed what each cache holds, so each counts once, at its own size: K 3 x 2 x 4 x 16
+    // (384), V 768.
+    const auto shared
+        = features(pagedGraph(paged, {3, 2, 4, 16}, {3, 2, 4, 32}, {2, 1, 3, 1}, {2, 1, 3, 1}));
+    EXPECT_DOUBLE_EQ(shared.at("graph.logical_bytes").get<double>(),
+                     (768.0 + 384.0 + 768.0 + 1536.0 + 6.0 + 6.0 + 48.0) * 2.0);
 }
 
 /// The key a reference keeps for query row @p row, as CpuFpReferenceSdpa masks (SEM-001).
@@ -1689,8 +1770,10 @@ TEST(TestEngineFeatures, WorkModelMatchesEveryGoldenCount)
     // FEATURE_SEMANTICS_REVISION. Publishing a value where none was (a band, dropout, a paged
     // cache) does not (RFC 0019 section 6.9). Bands outside hipDNN's domain, which the work
     // model once counted, are no longer counted without a bump: no engine serves them, and
-    // their training rows are re-collected (RFC 0019 section 6.8).
-    EXPECT_EQ(hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION, 1);
+    // their training rows are re-collected (RFC 0019 section 6.8). Revision 2 changed the SDPA
+    // backward count, max-pool backward and a paged cache's bytes
+    // (BackwardConventionsOfRevisionTwo).
+    EXPECT_EQ(hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION, 2);
     struct Case
     {
         const char* name;
@@ -1892,7 +1975,8 @@ TEST(TestEngineFeatures, EveryNodeTypeHasDeclaredWorkOrNoCountingConvention)
              return single({{2, 8, 7, 7}, {2, 12, 5, 5}, {12, 4, 3, 3}}, conv);
          },
          43200.0},
-        // 2.5 * the causal top-left forward's 9216.
+        // The causal top-left band's 6 pairs: 3584 per pair (3 products over D_qk 16, 2 over
+        // D_v 32).
         {[] {
              SdpaBackwardAttributesT sdpa;
              sdpa.q_tensor_uid = 1;
@@ -1916,7 +2000,7 @@ TEST(TestEngineFeatures, EveryNodeTypeHasDeclaredWorkOrNoCountingConvention)
                             {2, 2, 7, 32}},
                            sdpa);
          },
-         23040.0},
+         21504.0},
         // One per output element, boolean or not.
         {[] {
              PointwiseAttributesT compare;
@@ -2584,6 +2668,63 @@ TEST(TestProblemFeatureCache, ConcurrentCallersEachGetTheirGraphsFeatures)
 
     EXPECT_EQ(wrong.load(), 0U);
     EXPECT_LE(problemFeatureCache().size(), ProblemFeatureCache::CAPACITY);
+}
+
+TEST(TestEngineFeatures, DeviceFeatureValuesSupportsPlainAndComposedProperties)
+{
+    struct PlainHipLikeDevice
+    {
+        int multiProcessorCount = 38;
+        int warpSize = 64;
+        size_t totalGlobalMem = 1024;
+        int memoryBusWidth = 8192;
+        int memoryClockRate = 2600000;
+        size_t sharedMemPerBlock = 65536;
+        int clockRate = 2100000;
+        int l2CacheSize = 4194304;
+        int regsPerBlock = 32768;
+    };
+
+    struct ComposedPredictionLikeDevice
+    {
+        PlainHipLikeDevice properties{};
+        int xcdCount = 8;
+        int physicalMultiProcessorCount = 304;
+    };
+
+    const auto toMap = [](const auto& values) {
+        std::unordered_map<std::string, int64_t> out;
+        for(const auto& [name, value] : values)
+        {
+            if(const auto* asInt = std::get_if<int64_t>(&value))
+            {
+                out.emplace(name, *asInt);
+            }
+        }
+        return out;
+    };
+
+    // Plain property structs without supplemental fields exercise the SFINAE 0-fallback.
+    const auto plain
+        = toMap(hipdnn_plugin_sdk::heuristics::deviceFeatureValues(PlainHipLikeDevice{}));
+    EXPECT_EQ(plain.at("cu_count"), 38);
+    EXPECT_EQ(plain.at("lds_size"), 65536);
+    EXPECT_EQ(plain.at("clock_rate"), 2100000);
+    EXPECT_EQ(plain.at("l2_cache_size"), 4194304);
+    EXPECT_EQ(plain.at("regs_per_block"), 32768);
+    EXPECT_EQ(plain.at("xcd_count"), 0);
+    EXPECT_EQ(plain.at("physical_cu_count"), 0);
+
+    // Composed structs (like PredictionDevice) forward base fields and supplemental attributes.
+    const auto composed
+        = toMap(hipdnn_plugin_sdk::heuristics::deviceFeatureValues(ComposedPredictionLikeDevice{}));
+    EXPECT_EQ(composed.at("cu_count"), 38);
+    EXPECT_EQ(composed.at("lds_size"), 65536);
+    EXPECT_EQ(composed.at("clock_rate"), 2100000);
+    EXPECT_EQ(composed.at("l2_cache_size"), 4194304);
+    EXPECT_EQ(composed.at("regs_per_block"), 32768);
+    EXPECT_EQ(composed.at("xcd_count"), 8);
+    EXPECT_EQ(composed.at("physical_cu_count"), 304);
 }
 
 } // namespace

@@ -214,7 +214,7 @@ def test_release_wheel_records_the_given_revision_and_validates(tmp_path):
     environment = {
         key: value
         for key, value in os.environ.items()
-        if key not in ("ROCM_PATH", "ROCM_VERSION")
+        if key not in ("ROCM_PATH", "ROCM_VERSION", "TENSILELITE_ROCM_VERSION")
     }
     environment.update(TENSILELITE_SOURCE_REVISION=_SHA, SOURCE_DATE_EPOCH="1700000000")
 

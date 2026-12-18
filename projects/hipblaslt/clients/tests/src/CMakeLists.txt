@@ -6,9 +6,11 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt_gtest_main.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/client_handle_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/handle_lifecycle_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/hip_buffer_transfer_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/device_vector_guard_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/caching_library_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/get_all_algos_search_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/concurrent_handles_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/contraction_problem_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/hip_solution_adapter_gtest.cpp
@@ -26,6 +28,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/auxiliary_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/check_numerics_flag_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/heuristic_workspace_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/heuristic_large_lda_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/grouped_matmul_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/data_type_names_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/benchmark_stats_gtest.cpp
@@ -35,6 +38,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/matrix_transform_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt_gtest_ext_op.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/error_paths_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/matmul_desc_recycle_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/utility_helpers_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_off_gtest.cpp
@@ -45,6 +49,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_null_stream_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/synchronizer_size_check_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/row_uniformity_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/solution_index_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/algo_order_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/solution_uid_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/contraction_problem_update_gtest.cpp
@@ -84,11 +89,17 @@ set_source_files_properties(
         "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/fp_emulation/include"
 )
 
+# Only a lazy-loading library ships a SolutionUID map; any other build must have one.
+if(HIPBLASLT_ENABLE_DEVICE AND DEFINED HIPBLASLT_ENABLE_LAZY_LOAD AND NOT HIPBLASLT_ENABLE_LAZY_LOAD)
+    target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_TEST_NO_UID_MAP)
+endif()
+
 if(NOT WIN32)
     target_sources(hipblaslt-test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/multi_gpu_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/cotenant_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/debug_env_matmul_gtest.cpp
     )
     # A filtered or custom device library may leave out the fused kernels.
     if(HIPBLASLT_ENABLE_DEVICE AND NOT TENSILELITE_LOGIC_FILTER AND NOT HIPBLASLT_LIBLOGIC_PATH)

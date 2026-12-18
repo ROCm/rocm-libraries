@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "54dedfb0-c021-52e0-b8df-395b922000d7",
+  "name": "flydsl direct backward dkdv dispatch",
+  "dispatch_symbol": "hipkernel.flydsl_sdpa_bwd_direct.dkdv.dispatch"
+}
