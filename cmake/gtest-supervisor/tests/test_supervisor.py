@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 FIXTURE = sys.argv.pop(1)
@@ -197,9 +198,11 @@ class SupervisorTests(unittest.TestCase):
         self.assertIn("1 flaky, 1 failed, 0 crashed, 0 hung", output)
 
     def test_long_progress_line(self):
-        # The protocol adds two bytes before the filter text and then a newline.
+        # Match read_progress's buffer in gtest_supervisor.cpp. The two-byte F prefix
+        # and filter fill that buffer, so a full read leaves the newline for the next read.
+        read_buffer_size = 8192
         prefix = "Work.Gate:Work.After-"
-        test_filter = prefix.ljust(8192 - 2, "x")
+        test_filter = prefix.ljust(read_buffer_size - 2, "x")
         with tempfile.TemporaryDirectory() as temp:
             flagfile = Path(temp, "selection")
             flagfile.write_text(f"--gtest_filter={test_filter}\n", encoding="utf-8")
@@ -208,7 +211,6 @@ class SupervisorTests(unittest.TestCase):
                 f"--gtest_flagfile={flagfile}",
                 "--hang_retries=1",
                 gates=("stop", "release"),
-                SPLIT_FILTER_EVENT="1",
             )
         self.assertIn("[ RUN      ] Work.After", output)
         self.assertIn("[  FLAKY   ] Work.Gate", output)
@@ -288,23 +290,32 @@ class SupervisorTests(unittest.TestCase):
                 self.assertNotIn("[  FLAKY   ]", output)
 
     def test_timeout_limit_parsing(self):
-        for override, multiplier, seconds in (
+        cases = (
             ("", "2", 2),
             ("", "", 1),
             ("invalid", "2", 2),
             ("invalid", "02", 1),
             ("", "1x", 1),
             ("1", "2", 1),
-        ):
-            with self.subTest(override=override, multiplier=multiplier):
-                output = self.run_fixture(
+        )
+        # Each probe has its own process group. Overlap the deadline waits.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            runs = [
+                pool.submit(
+                    self.run_fixture,
                     "Work.Gate",
                     gates=("stop",),
                     status=1,
                     FIXTURE_TEST_TIMEOUT=override,
                     ROCM_TEST_TIMEOUT_MULTIPLIER=multiplier,
                 )
-                self.assertIn(f"Work.Gate did not finish within {seconds} s", output)
+                for override, multiplier, _ in cases
+            ]
+            for (override, multiplier, seconds), run in zip(cases, runs):
+                with self.subTest(override=override, multiplier=multiplier):
+                    self.assertIn(
+                        f"Work.Gate did not finish within {seconds} s", run.result()
+                    )
 
     def test_threadsafe_death_test_after_restart(self):
         output = self.run_fixture(

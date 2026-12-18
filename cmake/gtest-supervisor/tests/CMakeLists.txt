@@ -16,7 +16,7 @@ add_executable(supervisor-fixture supervisor_fixture.cpp ../gtest_supervisor.cpp
 target_include_directories(supervisor-fixture PRIVATE ..)
 target_compile_features(supervisor-fixture PRIVATE cxx_std_17)
 target_link_libraries(supervisor-fixture PRIVATE GTest::gtest)
-target_link_options(supervisor-fixture PRIVATE "LINKER:--wrap=kill" "LINKER:--wrap=read")
+target_link_options(supervisor-fixture PRIVATE "LINKER:--wrap=kill")
 
 enable_testing()
 add_test(NAME gtest-supervisor

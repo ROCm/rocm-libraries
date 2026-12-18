@@ -7,7 +7,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -133,19 +132,6 @@ extern "C" int __wrap_kill(pid_t pid, int signal) {
         raise(SIGTERM);
     }
     return __real_kill(pid, signal);
-}
-
-extern "C" ssize_t __real_read(int fd, void* buffer, size_t size);
-
-extern "C" ssize_t __wrap_read(int fd, void* buffer, size_t size) {
-    // Force a read boundary immediately before the long filter event's newline.
-    static size_t remaining = 8192;
-    if (size == 8192 && remaining && option("SPLIT_FILTER_EVENT", "1")) {
-        const auto count = __real_read(fd, buffer, std::min(size, remaining));
-        if (count > 0) remaining -= count;
-        return count;
-    }
-    return __real_read(fd, buffer, size);
 }
 
 int main(int argc, char** argv) {
