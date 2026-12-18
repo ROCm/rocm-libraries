@@ -23,9 +23,12 @@
 
 #include "stinkytofu/transforms/asm/LegalizationUtils.hpp"
 
+#include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <limits>
 #include <regex>
+#include <vector>
 
 #include "stinkytofu/hardware/ArchHelper.hpp"
 #include "stinkytofu/hardware/GfxIsa.hpp"
@@ -638,21 +641,25 @@ void legalizeImplicitSpecialRegisters(StinkyInstruction* inst, uint32_t wavefron
         addUniqueSpecialDest(inst, StinkyRegister::getEXECRegister(wavefrontSize));
 }
 
-void legalizeReadWriteSources(StinkyInstruction* inst) {
-    if (inst == nullptr) return;
+bool legalizeReadWriteSources(StinkyInstruction* inst) {
+    if (inst == nullptr) return true;
     const HwInstDesc* desc = inst->getHwInstDesc();
-    if (desc == nullptr || desc->operandFields.empty()) return;
+    if (desc == nullptr || desc->operandFields.empty()) return true;
 
     // operandFields describes the printed operands in order, so the slot a dest
     // field names is its position among the dest fields -- the same walk
     // collectReadWriteTies and the verifier use, so all three agree on which
     // register a field means.
+    bool complete = true;
     size_t destSlot = 0;
     for (const HwInstDesc::OperandFieldDesc& field : desc->operandFields) {
         if (!field.isDest) continue;
         const size_t slot = destSlot++;
         if (!readsDestination(*inst, slot)) continue;
-        if (slot >= inst->getDestRegs().size()) continue;
+        if (slot >= inst->getDestRegs().size()) {
+            complete = false;
+            continue;
+        }
 
         // By value: addSrcReg can reallocate the dest vector's neighbour, and a
         // reference into getDestRegs() would not survive that.
@@ -670,6 +677,7 @@ void legalizeReadWriteSources(StinkyInstruction* inst) {
         }
         if (!present) inst->addSrcReg(rw);
     }
+    return complete;
 }
 
 }  // namespace stinkytofu

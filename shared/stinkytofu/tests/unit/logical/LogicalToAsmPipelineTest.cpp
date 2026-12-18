@@ -23,6 +23,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <memory>
 #include <sstream>
 
@@ -245,4 +246,82 @@ TEST_F(IRToAsmPipelineTest, True16HalfSelectSurvivesLowering) {
             << "\nfull assembly:\n"
             << asmText;
     }
+}
+
+/**
+ * A packed conversion that writes one half of its destination keeps the other,
+ * so it also reads the destination, and lowering must list it as a source.
+ * Without that source the half an earlier write made looks dead, and a register
+ * allocator that moves values can give its register to another value.
+ */
+TEST_F(IRToAsmPipelineTest, KeptHalfOfPackedConversionIsSource) {
+    Function func("kernel");
+    BasicBlock* entryBB = func.createBasicBlock("entry");
+
+    auto add = [&](LogicalInstruction* inst, const std::vector<int>& opSel) {
+        inst->vop3 = VOP3PModifiers(opSel);
+        entryBB->appendIR(static_cast<IRBase*>(inst));
+    };
+    add(VCvtPkF32toFP8(v0, v1, v2), {0, 0, 1});  // writes the high half
+    add(VCvtPkF32toBF8(v0, v1, v2), {0, 0, 1});
+    add(VCvtPkF32toFP8(v0, v1, v2), {0, 0, 0});  // writes the low half
+
+    PassManager pm;
+    GemmTileConfig config;
+    config.arch = {12, 5, 0};  // Gfx1250
+    pm.setGemmTileConfig(config);
+    pm.addPass(createToStinkyAsmPass());
+    pm.run(func);
+
+    std::vector<StinkyInstruction*> lowered;
+    for (BasicBlock& bb : func)
+        for (IRBase& ir : bb)
+            if (ir.getType() == IRBase::IRType::StinkyTofu)
+                lowered.push_back(static_cast<StinkyInstruction*>(&ir));
+    ASSERT_EQ(lowered.size(), 3u);
+
+    const std::vector<StinkyRegister> expectedSrcs = {v1, v2, v0};
+    for (StinkyInstruction* inst : lowered) {
+        EXPECT_EQ(inst->getSrcRegs(), expectedSrcs) << inst->getHwInstDesc()->mnemonic;
+    }
+
+    // The added source is not an operand the instruction prints.
+    StinkyAsmEmitter emitter;
+    const std::string text = emitter.emit(*lowered[0]);
+    EXPECT_NE(text.find("v_cvt_pk_fp8_f32 v0, v1, v2 op_sel:[0,0,1]"), std::string::npos) << text;
+}
+
+/**
+ * A destination the instruction also reads is lowered as a source too: both
+ * operands of v_swap_b32, and s_cmov_b32's, which keeps its old value when SCC
+ * is clear.
+ */
+TEST_F(IRToAsmPipelineTest, ReadWriteDestinationsAreSources) {
+    Function func("kernel");
+    BasicBlock* entryBB = func.createBasicBlock("entry");
+    const StinkyRegister s0 = test::sgpr(0);
+    entryBB->appendIR(static_cast<IRBase*>(VSwapB32(v0, v1)));
+    entryBB->appendIR(static_cast<IRBase*>(SCMovB32(s0, test::sgpr(1))));
+
+    PassManager pm;
+    GemmTileConfig config;
+    config.arch = {12, 5, 0};  // Gfx1250
+    pm.setGemmTileConfig(config);
+    pm.addPass(createToStinkyAsmPass());
+    pm.run(func);
+
+    std::vector<StinkyInstruction*> lowered;
+    for (BasicBlock& bb : func)
+        for (IRBase& ir : bb)
+            if (ir.getType() == IRBase::IRType::StinkyTofu)
+                lowered.push_back(static_cast<StinkyInstruction*>(&ir));
+    ASSERT_EQ(lowered.size(), 2u);
+
+    const auto readsAsSource = [](const StinkyInstruction& inst, const StinkyRegister& reg) {
+        const std::vector<StinkyRegister>& srcs = inst.getSrcRegs();
+        return std::find(srcs.begin(), srcs.end(), reg) != srcs.end();
+    };
+    EXPECT_TRUE(readsAsSource(*lowered[0], v0)) << lowered[0]->getHwInstDesc()->mnemonic;
+    EXPECT_TRUE(readsAsSource(*lowered[0], v1)) << lowered[0]->getHwInstDesc()->mnemonic;
+    EXPECT_TRUE(readsAsSource(*lowered[1], s0)) << lowered[1]->getHwInstDesc()->mnemonic;
 }
