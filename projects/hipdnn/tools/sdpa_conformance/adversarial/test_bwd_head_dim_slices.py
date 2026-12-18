@@ -47,11 +47,14 @@ def test_bwd_head_dim_slices_bitwise(sdpa_device, d, dtype):
     )
     bias = torch.randn((b, h, sq, sk), dtype=dtype, device=sdpa_device)
     do = torch.randn((b, h, sq, d), dtype=dtype, device=sdpa_device)
-    o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
-    stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
+    o = torch.full((b, h, sq, d), float("nan"), dtype=dtype, device=sdpa_device)
+    stats = torch.full(
+        (b, h, sq, 1), float("nan"), dtype=torch.float32, device=sdpa_device
+    )
 
     fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
     assert bool(torch.isfinite(o).all()), "O has non-finite elements"
+    assert bool((o != 0).any()), "O is all zeros"
     ragged_o = _ragged_rows_32(o)
     assert (
         ragged_o == 0
@@ -59,10 +62,10 @@ def test_bwd_head_dim_slices_bitwise(sdpa_device, d, dtype):
 
     runs = []
     for _ in range(2):
-        dq = torch.empty_like(q)
-        dk = torch.empty_like(k)
-        dv = torch.empty_like(v)
-        dbias = torch.empty_like(bias)
+        dq = torch.full_like(q, float("nan"))
+        dk = torch.full_like(k, float("nan"))
+        dv = torch.full_like(v, float("nan"))
+        dbias = torch.full_like(bias, float("nan"))
         try:
             hipdnn_sdpa.sdpa_bwd(
                 q,
@@ -84,6 +87,7 @@ def test_bwd_head_dim_slices_bitwise(sdpa_device, d, dtype):
 
     for name, tensor in zip(("dQ", "dK", "dV", "dB"), runs[0]):
         assert bool(torch.isfinite(tensor).all()), f"{name} has non-finite elements"
+        assert bool((tensor != 0).any()), f"{name} is all zeros"
 
     ragged_dq = _ragged_rows_32(runs[0][0])
     assert (

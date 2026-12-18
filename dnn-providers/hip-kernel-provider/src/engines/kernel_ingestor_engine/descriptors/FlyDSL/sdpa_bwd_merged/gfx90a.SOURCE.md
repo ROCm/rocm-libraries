@@ -7,7 +7,7 @@
 `flydsl/kernels_src/` in the hip-kernel-provider tree. Regenerate with:
 
 ```
-python -m generators.gen_sdpa_bwd_merged --arch gfx90a
+python -m generators.gen_sdpa_bwd_merged --arch gfx90a --out-dir <content root> --reference-dir <S1 reference dir>
 ```
 
 run from `flydsl/`; see `flydsl/REGEN.md` for the environment.
@@ -81,3 +81,15 @@ changes when the object does. The full record is `gfx90a/manifest.json`.
 | `sdpa_bwd_merged_f16_d96_causal0_pad1_fltail_dfbk_nw1` | 309 | 199 | 13056 | `85e3763bd28d5fe7` |
 | `sdpa_bwd_merged_f16_d96_causal0_pad1_fltail_dfbk_nw2` | 309 | 180 | 13056 | `b3f1f4ee3b7c64de` |
 | `sdpa_bwd_merged_f16_d96_causal0_pad1_fltail_dfbk_nw4` | 309 | 166 | 13056 | `e8e1aedbf689d63c` |
+
+## Companion objects
+
+Objects the instances launch beside their own, named by Spec hash.
+
+| Object | Symbol | SHA256 |
+| --- | --- | --- |
+| `../../sdpa_bwd_dq/gfx90a/9e60b3d00b04.hsaco` (`tailzero,f16;arch=gfx90a`) | `fmha_bwd_tailzero_gfx11_kernel_0` | `8524aaadb9f25023` |
+| `../../sdpa_bwd_dq/gfx90a/c4cf5a309dba.hsaco` (`tailzero,bf16;arch=gfx90a`) | `fmha_bwd_tailzero_gfx11_kernel_0` | `8524aaadb9f25023` |
+| `../../sdpa_bwd_dq/gfx90a/07c0c837ec73.hsaco` (`tailzero,fp32;arch=gfx90a`) | `fmha_bwd_tailzero_gfx950_kernel_0` | `dc423a36ebc6cb35` |
+| `../../sdpa_bwd_dq/gfx90a/259f7bbb356c.hsaco` (`tailzero_hv,f16;arch=gfx90a`) | `fmha_bwd_tailzero_hv_gfx11_kernel_0` | `6574dda08d6fc543` |
+| `../../sdpa_bwd_dq/gfx90a/a702c0369b5c.hsaco` (`tailzero_hv,bf16;arch=gfx90a`) | `fmha_bwd_tailzero_hv_gfx11_kernel_0` | `6574dda08d6fc543` |

@@ -13,7 +13,7 @@ The kernels import `../attention_bwd_cdna/fmha_common_gfx1201.py` and `fmha_bwd_
 - Kernels: `fmha_bwd_prep_gfx11`, `fmha_bwd_dkdv_gfx11`, `fmha_bwd_dq_gfx11`, `fmha_bwd_dbias_reduce_gfx11`, `fmha_bwd_tailzero_gfx11`.
 - fp32 kernels: `fmha_bwd_prep_f32_gfx11`, `fmha_bwd_dkdv_f32_gfx11`, `fmha_bwd_dq_f32_gfx11`, `fmha_bwd_dbias_reduce_f32_gfx11`.
 - Tuning: `fmha_tuning_bwd_dkdv_gfx11`, `fmha_tuning_bwd_dq_gfx11`, `fmha_tuning_bwd_dkdv_f32_gfx11`, `fmha_tuning_bwd_dq_f32_gfx11`.
-- Shared: `fmha_common_gfx11` (guarded-staging helpers over `_if_then`, which the pinned FlyDSL's `kernels.common` lacks; `flyc_polyfill` defines it), `rdna_layout_gfx11` (layout algebra of the three ABIs `v16`, `v8`, `mfma16`: lane maps, operand and accumulator coordinates, exchanges, epilogue), `mfma16_gfx9` (the MFMA16 atom), `flyc_polyfill`. `fmha_common_gfx11` also holds the ABI-wide operand reads and packs (`read_operand_parts`, `bf16_pack_parts`) and the cross-shard reduction. Imported from `attention_bwd_cdna`: `fmha_common_gfx1201`, `fmha_bwd_tailzero_addressing`.
+- Shared: `fmha_common_gfx11` (guarded-staging helpers over `_if_then`, which the pinned FlyDSL's `kernels.common` lacks; `flyc_polyfill` defines it), `rdna_layout_gfx11` (layout algebra of the three ABIs `v16`, `v8`, `mfma16`: lane maps, operand and accumulator coordinates, exchanges, epilogue), `mfma16_gfx9` (the MFMA16 atom), `flyc_polyfill`. `fmha_common_gfx11` also holds the ABI-wide operand reads and packs (`read_operand_parts`, `bf16_pack_parts`) and the legacy cross-shard reduction (kept untouched for `gfx1250` cohort provenance). Imported from `attention_rdna4`: `fmha_reduce_canonical` (canonical `0..num_shards-1` cross-shard `S`/`dP` reduction). Imported from `attention_bwd_cdna`: `fmha_common_gfx1201`, `fmha_bwd_tailzero_addressing`.
 
 ## Shared-module choices
 
@@ -21,6 +21,7 @@ The kernels import `../attention_bwd_cdna/fmha_common_gfx1201.py` and `fmha_bwd_
 |---|---|---|
 | `kernels.common.{buffer_ops, kernels_common, mem_ops}` | in-tree `kernels/common` | byte-identical to the sweep's |
 | `philox` | in-tree `kernels.attention_rdna4.philox` | code-identical to the sweep's |
+| `fmha_reduce_canonical` | in-tree `kernels.attention_rdna4.fmha_reduce_canonical` | canonical `0..num_shards-1` cross-shard `S`/`dP` LDS reduction under `FastMathFlags.none` shared with `attention_rdna4` |
 | `fmha_common_gfx1201`, `fmha_bwd_tailzero_addressing` | `kernels.attention_bwd_cdna` | one copy for both arches; it carries the helper variants each arch's bytes need |
 | `flyc_polyfill` | this package | differs from `attention_rdna4` and `attention_bwd_cdna` (it carries no dual-wave trait record); supplies `_if_then` to `fmha_common_gfx11` |
 

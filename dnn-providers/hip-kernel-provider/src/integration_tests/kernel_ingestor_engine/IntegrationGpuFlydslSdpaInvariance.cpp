@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
@@ -70,13 +71,13 @@ inline constexpr int64_t Q = 1;
 inline constexpr int64_t K = 2;
 inline constexpr int64_t V = 3;
 inline constexpr int64_t O = 4;
-inline constexpr int64_t DO = 5;
-inline constexpr int64_t STATS = 6;
-inline constexpr int64_t DQ = 7;
-inline constexpr int64_t DK = 8;
-inline constexpr int64_t DV = 9;
-inline constexpr int64_t BIAS = 10;
-inline constexpr int64_t DBIAS = 11;
+[[maybe_unused]] inline constexpr int64_t DO = 5;
+[[maybe_unused]] inline constexpr int64_t STATS = 6;
+[[maybe_unused]] inline constexpr int64_t DQ = 7;
+[[maybe_unused]] inline constexpr int64_t DK = 8;
+[[maybe_unused]] inline constexpr int64_t DV = 9;
+[[maybe_unused]] inline constexpr int64_t BIAS = 10;
+[[maybe_unused]] inline constexpr int64_t DBIAS = 11;
 } // namespace uid
 
 std::string queryDeviceArch()
@@ -199,13 +200,13 @@ void fillNormal(hipdnn_data_sdk::utilities::ITensor& tensor,
     tensor.markHostModified();
 }
 
-void fillEqualColumnsBshd(hipdnn_data_sdk::utilities::ITensor& tensor,
-                          DataType type,
-                          int64_t batch,
-                          int64_t heads,
-                          int64_t seq,
-                          int64_t headSize,
-                          uint32_t seed)
+[[maybe_unused]] void fillEqualColumnsBshd(hipdnn_data_sdk::utilities::ITensor& tensor,
+                                           DataType type,
+                                           int64_t batch,
+                                           int64_t heads,
+                                           int64_t seq,
+                                           int64_t headSize,
+                                           uint32_t seed)
 {
     std::mt19937 rng(seed);
     std::normal_distribution<float> dist(0.0F, 1.0F);
@@ -244,7 +245,8 @@ void assertAllFinite16(hipdnn_data_sdk::utilities::ITensor& tensor,
     }
 }
 
-void assertAllFiniteF32(hipdnn_data_sdk::utilities::ITensor& tensor, const char* label)
+[[maybe_unused]] void assertAllFiniteF32(hipdnn_data_sdk::utilities::ITensor& tensor,
+                                         const char* label)
 {
     const auto* raw = static_cast<const float*>(tensor.rawHostData());
     const size_t count = tensor.elementSpace();
@@ -313,11 +315,11 @@ void executePoisoned(fe::graph::Graph& graph,
     }
 }
 
-size_t countRaggedRows32Bshd(hipdnn_data_sdk::utilities::ITensor& tensor,
-                             int64_t batch,
-                             int64_t heads,
-                             int64_t seq,
-                             int64_t headSize)
+[[maybe_unused]] size_t countRaggedRows32Bshd(hipdnn_data_sdk::utilities::ITensor& tensor,
+                                              int64_t batch,
+                                              int64_t heads,
+                                              int64_t seq,
+                                              int64_t headSize)
 {
     const auto* bits = static_cast<const uint16_t*>(tensor.rawHostData());
     const auto strides = bshdStrides(heads, seq, headSize);
@@ -352,7 +354,7 @@ size_t countRaggedRows32Bshd(hipdnn_data_sdk::utilities::ITensor& tensor,
     return raggedRows;
 }
 
-bool hasAnyNonZero16(hipdnn_data_sdk::utilities::ITensor& tensor)
+[[maybe_unused]] bool hasAnyNonZero16(hipdnn_data_sdk::utilities::ITensor& tensor)
 {
     const auto* bits = static_cast<const uint16_t*>(tensor.rawHostData());
     const size_t count = tensor.elementSpace();

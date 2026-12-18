@@ -7,7 +7,7 @@
 `flydsl/kernels_src/` in the hip-kernel-provider tree. Regenerate with:
 
 ```
-python -m generators.gen_sdpa_bwd_dsink_reduce --arch gfx11-generic
+python -m generators.gen_sdpa_bwd_dsink_reduce --arch gfx11-generic --out-dir <content root>
 ```
 
 run from `flydsl/`; see `flydsl/REGEN.md` for the environment.
