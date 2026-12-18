@@ -36,7 +36,7 @@ from .ir import SGetPositivePCOffset, SLongBranch, SLongBranchPositive, SCLongBr
                         SMulInt64to32, VCvtBF16toFP32, SBfeU32
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorUInt32CeilDivideAndRemainder, \
                         vectorStaticDivideAndRemainder, scalarStaticDivideAndRemainder, scalarStaticCeilDivide, \
-                        scalarStaticCeilDivideUInt32, \
+                        scalarStaticCeilDivideUInt32, scalarEvenSplitStart, scalarEvenSplitCount, \
                         scalarStaticRemainder, scalarUInt32DivideAndRemainder, scalarUInt24DivideAndRemainder, \
                         sMagicDiv, vectorStaticMultiply, \
                         vectorStaticMultiplyAdd, scalarStaticMultiply64, BranchIfZero, BranchIfNotZero, DSInit, \
@@ -10388,10 +10388,9 @@ class KernelWriterAssembly(KernelWriter):
     module.add(scalarUInt32DivideAndRemainder(quotient, dividend, remainder, remainder, tmpVgprRes, wavewidth=kernel["WavefrontSize"]))
     self.vgprPool.checkIn(tmpVgpr)
 
-    # if gsuSumIdx < numIterPerWgRemainder
-    module.add(SAddU32(dst=sgpr(tmpSgprRes.idx), src0=1, src1=loopCounter, comment="tmp<-numIterMyWg+1"))
-    module.add(SCmpLtU32(src0=sgpr("GSUSumIdx"), src1=sgpr("GSUSumIdx+1"), comment="gsuSumIdx < numIterPerWgRemainder"))
-    module.add(SCMovB32(dst=loopCounter, src=sgpr(tmpSgprRes.idx), comment="numIterMyWg++ if needed"))
+    # numIterMyWg += gsuSumIdx < numIterPerWgRemainder
+    module.appendModule(scalarEvenSplitCount(dstReg=loopCounter, qReg=loopCounter, rReg=sgpr(remainder),
+                                             gReg=sgpr("GSUSumIdx"), tmpReg=sgpr(tmpSgprRes.idx)))
 
     return module
 
@@ -10409,15 +10408,10 @@ class KernelWriterAssembly(KernelWriter):
     module.add(scalarUInt32DivideAndRemainder(quotient, dividend, remainder, remainder, tmpVgprRes, wavewidth=kernel["WavefrontSize"]))
     self.vgprPool.checkIn(tmpVgpr)
 
-    # calculate offset number of loop iterations for each wg
+    # offset number of loop iterations for each wg: quotient*GSUSumIdx + min(GSUSumIdx, remainder)
     stmp = tmpSgprRes.idx
-    module.add(SMulI32(dst=sgpr(stmp+1), src0=loopCounter, src1=sgpr("GSUSumIdx"), comment="quotient*GSUSumIdx"))
-    module.add(SAddU32(dst=sgpr(stmp+0), src0=1, src1=loopCounter, comment="quotient+1"))
-    module.add(SAddU32(dst=sgpr(stmp+1), src0=sgpr(stmp+1), src1=sgpr("GSUSumIdx+1"), comment="quotient*GSUSumIdx+remainder"))
-    module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr("GSUSumIdx"), comment="(quotient+1)*GSUSumIdx"))
-    # if gsuSumIdx < numIterPerWgRemainder
-    module.add(SCmpLtU32(src0=sgpr("GSUSumIdx"), src1=sgpr("GSUSumIdx+1"), comment="gsuSumIdx < numIterPerWgRemainder"))
-    module.add(SCSelectB32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr(stmp+1), comment="(quotient+1)*GSUSumIdx if needed"))
+    module.appendModule(scalarEvenSplitStart(dstReg=sgpr(stmp), qReg=loopCounter, rReg=sgpr(remainder),
+                                             gReg=sgpr("GSUSumIdx"), tmpReg=sgpr(stmp+1)))
 
     return module
 

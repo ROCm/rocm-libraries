@@ -26,13 +26,18 @@ from rocisa import rocIsa
 from rocisa.asmpass import rocIsaPass, rocIsaPassOption
 from rocisa.code import KernelBody, Module, RegSet
 from rocisa.container import ContinuousRegister, sgpr, vgpr
+from rocisa.enum import RegisterType
 from rocisa.functions import (isStinkyTofuTarget, scalarEvenSplitCount, scalarEvenSplitStart,
                               scalarStaticCeilDivideUInt31, scalarStaticCeilDivideUInt32,
                               scalarStaticDivideAndRemainder, scalarStaticDivideUInt32,
                               scalarStaticIsEdgeTileFromOffsetUInt31, scalarStaticIsEdgeTileUInt31,
-                              scalarStaticPaddedOffset, vectorStaticAlignDown)
-from rocisa.instruction import SAddCU32, SCmpGtU32, SMovB32, SMulI32
+                              scalarStaticPaddedOffset, scalarUInt32DivideAndRemainder,
+                              vectorStaticAlignDown)
+from rocisa.instruction import (SAddCU32, SAddU32, SAndB32, SCMovB32, SCSelectB32, SCmpGtU32,
+                                SCmpLtU32, SMovB32, SMulI32)
+from rocisa.register import RegisterPool
 from tensilelite.Components.TileDecode import udiv32, udiv32Reciprocal, udiv32WithReciprocal
+from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
 pytestmark = pytest.mark.unit
 
@@ -1119,18 +1124,16 @@ def test_calculate_wg_text_unchanged_on_old_targets(isa):
         assert [type(i).__name__ for i in now.items()] == [type(i).__name__ for i in today.items()]
 
 
-def _wg_after_kernel_pass(isa, build):
-    """calculateWG between an SALU write of r and an SALU read of the counts, after the kernel
-    pass that places s_delay_alu (per module, from the direct items)."""
+def _after_kernel_pass(isa, names, fill, name="site"):
+    """fill(module) after RegSets for the named SGPRs, as text after the kernel pass that
+    places s_delay_alu (per module, from the direct items)."""
     _target(isa)
-    wg = Module("Calculate Workgroup")
-    for i, name in enumerate(("NumWorkGroups0", "NumWorkGroups1", "SizesFree")):
-        wg.add(RegSet("s", "sgpr" + name, 10 + 2 * i))
-    wg.add(SMovB32(dst=sgpr(_WG_R), src=5))
-    build(wg, (96, 160))
-    wg.add(SMulI32(dst=sgpr(_WG_R), src0=sgpr("NumWorkGroups0"), src1=sgpr("NumWorkGroups1")))
+    site = Module(name)
+    for i, reg in enumerate(names):
+        site.add(RegSet("s", "sgpr" + reg, 10 + 2 * i))
+    fill(site)
     body = Module("body")
-    body.add(wg)
+    body.add(site)
     kb = KernelBody("k")
     kb.setGprs(totalVgprs=64, totalAgprs=0, totalSgprs=64)
     kb.addBody(body)
@@ -1139,6 +1142,16 @@ def _wg_after_kernel_pass(isa, build):
     opt.getCycles = False
     rocIsaPass(kb, opt)
     return str(body)
+
+
+def _wg_after_kernel_pass(isa, build):
+    """calculateWG between an SALU write of r and an SALU read of the counts."""
+    def fill(wg):
+        wg.add(SMovB32(dst=sgpr(_WG_R), src=5))
+        build(wg, (96, 160))
+        wg.add(SMulI32(dst=sgpr(_WG_R), src0=sgpr("NumWorkGroups0"), src1=sgpr("NumWorkGroups1")))
+    return _after_kernel_pass(isa, ("NumWorkGroups0", "NumWorkGroups1", "SizesFree"), fill,
+                              "Calculate Workgroup")
 
 
 @pytest.mark.parametrize("isa", [(9, 5, 0), (11, 0, 0), (12, 0, 0)])
@@ -1164,3 +1177,176 @@ def test_calculate_wg_counts_on_gfx1250():
             out = prog.run({"s[sgprSizesFree+0]": s0, "s[sgprSizesFree+1]": s1})
             assert (out["sNumWorkGroups0"], out["sNumWorkGroups1"]) == (
                 -(-s0 // mts[0]), -(-s1 // mts[1])), (s0, s1, mts)
+
+
+def _item_types(module):
+    return [type(i).__name__ for i in module.items()]
+
+
+# A2, A2b sites: KernelWriterAssembly.calculateLoopNumIterOffsetGsu (start) and
+# calculateLoopNumIterGsu with its twin GSUOn.calculateLoopNumIterGsu (count), called on a
+# writer with what they use. *_today are the emitters before the switch, verbatim.
+class _GsuWriter:
+    gsuMaskHex = KernelWriterAssembly.gsuMaskHex
+    calculateLoopNumIterGsu = KernelWriterAssembly.calculateLoopNumIterGsu
+    calculateLoopNumIterOffsetGsu = KernelWriterAssembly.calculateLoopNumIterOffsetGsu
+
+    def __init__(self):
+        self.vgprPool = RegisterPool(0, RegisterType.Vgpr, defaultPreventOverflow=False,
+                                     printRP=False)
+
+
+def _gsu_kernel(isa):
+    return {"WavefrontSize": 64 if isa[0] == 9 else 32, "ProblemType": {"UseScaleAlphaVec": 0}}
+
+
+def _count_gsu_today(self, kernel, destName, tmpSgprRes: ContinuousRegister):
+    module = Module("calculateLoopNumIterGsu")
+
+    loopCounter = sgpr(destName)
+    quotient = destName
+    remainder = "GSUSumIdx+1" # numIterPerWgRemainder
+    dividend = destName
+
+    tmpVgpr = self.vgprPool.checkOut(2, tag="calculateLoopNumIterGsu_tmpVgpr")
+    tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
+    module.add(SAndB32(dst=sgpr(remainder), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+    module.add(scalarUInt32DivideAndRemainder(quotient, dividend, remainder, remainder, tmpVgprRes, wavewidth=kernel["WavefrontSize"]))
+    self.vgprPool.checkIn(tmpVgpr)
+
+    # if gsuSumIdx < numIterPerWgRemainder
+    module.add(SAddU32(dst=sgpr(tmpSgprRes.idx), src0=1, src1=loopCounter, comment="tmp<-numIterMyWg+1"))
+    module.add(SCmpLtU32(src0=sgpr("GSUSumIdx"), src1=sgpr("GSUSumIdx+1"), comment="gsuSumIdx < numIterPerWgRemainder"))
+    module.add(SCMovB32(dst=loopCounter, src=sgpr(tmpSgprRes.idx), comment="numIterMyWg++ if needed"))
+
+    return module
+
+
+def _start_gsu_today(self, kernel, destName, tmpSgprRes: ContinuousRegister):
+    module = Module("calculateLoopNumIterOffsetGsu")
+
+    loopCounter = sgpr(destName)
+    quotient = destName
+    remainder = "GSUSumIdx+1" # numIterPerWgRemainder
+    dividend = destName
+
+    tmpVgpr = self.vgprPool.checkOut(2, tag="calculateLoopNumIterOffsetGsu_tmpVgpr")
+    tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
+    module.add(SAndB32(dst=sgpr(remainder), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+    module.add(scalarUInt32DivideAndRemainder(quotient, dividend, remainder, remainder, tmpVgprRes, wavewidth=kernel["WavefrontSize"]))
+    self.vgprPool.checkIn(tmpVgpr)
+
+    # calculate offset number of loop iterations for each wg
+    stmp = tmpSgprRes.idx
+    module.add(SMulI32(dst=sgpr(stmp+1), src0=loopCounter, src1=sgpr("GSUSumIdx"), comment="quotient*GSUSumIdx"))
+    module.add(SAddU32(dst=sgpr(stmp+0), src0=1, src1=loopCounter, comment="quotient+1"))
+    module.add(SAddU32(dst=sgpr(stmp+1), src0=sgpr(stmp+1), src1=sgpr("GSUSumIdx+1"), comment="quotient*GSUSumIdx+remainder"))
+    module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr("GSUSumIdx"), comment="(quotient+1)*GSUSumIdx"))
+    # if gsuSumIdx < numIterPerWgRemainder
+    module.add(SCmpLtU32(src0=sgpr("GSUSumIdx"), src1=sgpr("GSUSumIdx+1"), comment="gsuSumIdx < numIterPerWgRemainder"))
+    module.add(SCSelectB32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr(stmp+1), comment="(quotient+1)*GSUSumIdx if needed"))
+
+    return module
+
+
+def _count_gsu_on_today(self, writer, kernel, destName, tmpSgprRes: ContinuousRegister):
+    module = Module("calculateLoopNumIterGsu")
+
+    loopCounter = sgpr(destName)
+    quotient = destName
+    remainder = "GSUSumIdx+1" # numIterPerWgRemainder
+    dividend = destName
+
+    tmpVgpr = writer.vgprPool.checkOut(2, tag="GSUOn_calculateLoopNumIter_tmpVgpr")
+    tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
+    module.add(scalarUInt32DivideAndRemainder(quotient, dividend, "GSU", remainder, tmpVgprRes, wavewidth=kernel["WavefrontSize"]))
+    writer.vgprPool.checkIn(tmpVgpr)
+
+    # if gsuSumIdx < numIterPerWgRemainder
+    module.add(SAddU32(dst=sgpr(tmpSgprRes.idx), src0=1, \
+        src1=loopCounter, comment="tmp<-numIterMyWg+" ))
+    module.add(SCmpLtU32(src0=sgpr("GSUSumIdx"), src1=sgpr("GSUSumIdx+1"), \
+        comment="gsuSumIdx < numIterPerWgRemainder" ))
+    module.add(SCMovB32(dst=loopCounter, src=sgpr(tmpSgprRes.idx), comment="numIterMyWg++ if needed"))
+
+    return module
+
+
+def _count_gsu_on(writer, *args):
+    from tensilelite.Components.GSU import GSUOn  # not at the top: Components import in a cycle
+    return GSUOn().calculateLoopNumIterGsu(writer, *args)
+
+
+_GSU_SITES = {  # name: (now, today, items before the split), called as (writer, kernel, dest, tmp)
+    "start": (_GsuWriter.calculateLoopNumIterOffsetGsu, _start_gsu_today, 2),
+    "count": (_GsuWriter.calculateLoopNumIterGsu, _count_gsu_today, 2),
+    "count GSUOn": (_count_gsu_on, lambda w, *a: _count_gsu_on_today(None, w, *a), 1),
+}
+# The loop counter by name (graIncrements, calculateLoopNumIter, computeLoadSrd) and as a
+# scratch SGPR after the tmp pair (TensorDataMover's GSU iteration offset).
+_GSU_DESTS = [("LoopCounterL", ContinuousRegister(TMP, 3)), (TMP + 2, ContinuousRegister(TMP, 2))]
+
+
+@pytest.mark.parametrize("site", sorted(_GSU_SITES))
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_gsu_split_sites_text_unchanged_on_old_targets(isa, site):
+    """Targets without StinkyTofu: the GSU start and count print as before, with the same items
+    directly in the emitter's module."""
+    _target(isa)
+    now_fn, today_fn, _ = _GSU_SITES[site]
+    for dest, tmp in _GSU_DESTS:
+        now = now_fn(_GsuWriter(), _gsu_kernel(isa), dest, tmp)
+        today = today_fn(_GsuWriter(), _gsu_kernel(isa), dest, tmp)
+        assert str(now) == str(today), (site, dest)
+        assert _item_types(now) == _item_types(today), (site, dest)
+
+
+@pytest.mark.parametrize("site", sorted(_GSU_SITES))
+@pytest.mark.parametrize("isa", [(9, 5, 0), (11, 0, 0), (12, 0, 0)])
+def test_gsu_split_sites_delay_alu_unchanged(isa, site):
+    """The GSU sites between their inputs and an SALU read of the result keep s_delay_alu."""
+    def fill(emit):
+        def f(mod):
+            mod.add(SMovB32(dst=sgpr("GSUSumIdx"), src=3))
+            mod.add(emit(_GsuWriter(), _gsu_kernel(isa), "LoopCounterL", ContinuousRegister(TMP, 3)))
+            mod.add(SMulI32(dst=sgpr(TMP + 2), src0=sgpr(TMP), src1=sgpr("LoopCounterL")))
+        return f
+    names = ("GSUSumIdx", "GSU", "LoopCounterL")
+    now_fn, today_fn, _ = _GSU_SITES[site]
+    assert _after_kernel_pass(isa, names, fill(now_fn)) == _after_kernel_pass(isa, names,
+                                                                             fill(today_fn))
+
+
+def _gsu_split_inputs():
+    """(q, r, g) of the kernels' splits, numIter divmod GSU with g < GSU, and any u32 triples."""
+    rng = random.Random(222)
+    out = []
+    for n in _EDGES + _RANDOM[:200]:
+        for gsu in (1, 2, 3, 7, 16, 255, 4095, 0x3FFF):
+            q, r = divmod(n, gsu)
+            out += [(q, r, g) for g in {0, 1, r - 1, r, r + 1, gsu - 1} if 0 <= g < gsu]
+    return out + [(rng.getrandbits(32), rng.getrandbits(32), rng.getrandbits(32))
+                  for _ in range(1000)]
+
+
+def test_gsu_split_sites_on_gfx1250():
+    """gfx1250: after the divide, start = q*g + min(g, r) in 3 instructions and count =
+    q + (g < r) in 2, exact for every tested u32 q, r, g; q, r, g are left as they were."""
+    _target(NEW)
+    inputs = _gsu_split_inputs()
+    for site, (now_fn, _, skip) in _GSU_SITES.items():
+        for dest, tmp in _GSU_DESTS:
+            module = now_fn(_GsuWriter(), _gsu_kernel(NEW), dest, tmp)
+            tail = Module("after the divide")
+            for item in module.items()[skip:]:
+                tail.add(item)
+            prog = Program(tail)
+            assert len(prog) == (3 if site == "start" else 2), site
+            q_key = "s%s" % dest
+            for q, r, g in inputs:
+                out = prog.run({q_key: q, "s[sgprGSUSumIdx+1]": r, "sGSUSumIdx": g})
+                assert (out["s[sgprGSUSumIdx+1]"], out["sGSUSumIdx"]) == (r, g)
+                if site == "start":
+                    assert (out["s%d" % tmp.idx], out[q_key]) == ((q * g + min(g, r)) & M32, q)
+                else:
+                    assert out[q_key] == (q + (g < r)) & M32, (site, q, r, g)

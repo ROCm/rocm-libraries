@@ -30,7 +30,8 @@ from rocisa.instruction import SAddCU32, SAddU32, SAndB32, SLoadB32, SStoreB32, 
     SCmpLeI32, VCmpGEI32, SSubI32, SCBranchSCC0, VMovB32, SLShiftLeftB32, SWaitCnt, SWaitXCnt, SBarrier, \
     SNop, SSleep, VAddF32, VAddI32, VReadfirstlaneB32, SMulHIU32, VAddPKF32, VCndMaskB32, SAtomicDec, \
     SCmpEQU64, BufferStoreB32, BufferLoadB32, VMovB64, FlatAtomicDecU32, VAddCOU32, VAddCCOU32
-from rocisa.functions import scalarStaticMultiply64, scalarUInt32DivideAndRemainder, vectorStaticMultiply
+from rocisa.functions import scalarStaticMultiply64, scalarUInt32DivideAndRemainder, vectorStaticMultiply, \
+    scalarEvenSplitCount
 
 from ..Common import ceilDivide, log2, print2, INDEX_CHARS
 from ..Common.MxScaleLayout import mxFreeTile, mulScaleRows
@@ -610,12 +611,9 @@ class GSUOn(GSU):
         module.add(scalarUInt32DivideAndRemainder(quotient, dividend, "GSU", remainder, tmpVgprRes, wavewidth=kernel["WavefrontSize"]))
         writer.vgprPool.checkIn(tmpVgpr)
 
-        # if gsuSumIdx < numIterPerWgRemainder
-        module.add(SAddU32(dst=sgpr(tmpSgprRes.idx), src0=1, \
-            src1=loopCounter, comment="tmp<-numIterMyWg+" ))
-        module.add(SCmpLtU32(src0=sgpr("GSUSumIdx"), src1=sgpr("GSUSumIdx+1"), \
-            comment="gsuSumIdx < numIterPerWgRemainder" ))
-        module.add(SCMovB32(dst=loopCounter, src=sgpr(tmpSgprRes.idx), comment="numIterMyWg++ if needed"))
+        # numIterMyWg += gsuSumIdx < numIterPerWgRemainder
+        module.appendModule(scalarEvenSplitCount(dstReg=loopCounter, qReg=loopCounter, rReg=sgpr(remainder), \
+            gReg=sgpr("GSUSumIdx"), tmpReg=sgpr(tmpSgprRes.idx), comment="tmp<-numIterMyWg+"))
 
         return module
 
