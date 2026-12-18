@@ -1590,6 +1590,45 @@ TEST_F(CheckMatrixDefects, EllUnsortedSortSizeUsesDoubleBuffer)
     EXPECT_GE(single_buf, keys_bytes);
 }
 
+// One row of 4097 columns is longer than one 4096-key tile of the segmented sort, and
+// n = 8192 needs two 7-bit radix passes. The two zeros of the duplicate row are still apart
+// after the first pass, so a scan of the first-pass keys instead of the sorted keys misses
+// them.
+TEST_F(CheckMatrixDefects, EllUnsortedLongRow)
+{
+    const int64_t n     = 8192;
+    const int64_t width = 4097;
+    for(auto base : {rocsparse_index_base_zero, rocsparse_index_base_one})
+        for(auto storage : {rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted})
+        {
+            SCOPED_TRACE("base " + std::to_string(base_of(base)) + " storage "
+                         + std::to_string(storage));
+            const bool           unsorted = storage == rocsparse_storage_mode_unsorted;
+            std::vector<int64_t> row(width);
+            std::iota(row.begin(), row.end(), int64_t(base_of(base)));
+            expect_ell_spmat<float, int64_t>(handle, 1, n, width, row, base, storage, k_ok);
+            expect_ell_spmat<float, int32_t>(handle,
+                                             1,
+                                             n,
+                                             width,
+                                             std::vector<int32_t>(row.begin(), row.end()),
+                                             base,
+                                             storage,
+                                             k_ok);
+            row.back() = base_of(base);
+            expect_ell_spmat<float, int64_t>(
+                handle, 1, n, width, row, base, storage, unsorted ? k_dup : k_sort);
+            expect_ell_spmat<float, int32_t>(handle,
+                                             1,
+                                             n,
+                                             width,
+                                             std::vector<int32_t>(row.begin(), row.end()),
+                                             base,
+                                             storage,
+                                             unsorted ? k_dup : k_sort);
+        }
+}
+
 // The public stages for ELL widths around the 2^32 - 4096 entries of one unsorted batch, and
 // for 32-bit indices, widths that do not fit them. The buffer size stage reads no matrix
 // data, so the arrays are one-element placeholders; only descriptors that both stages reject
