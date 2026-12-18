@@ -17,10 +17,14 @@ pulls the device harness in.
   the IR and device tests parametrise over.
 * :func:`fake_bench_ok`: a stand-in for the bench driver's ``main`` that
   writes one passing cell per id (every rocKE arm faster than the bar arm).
+* :func:`reaches_shipped_tuning`: whether every knob value of a variant is
+  one the shipped tuning tables set (the standard tier keeps those variants;
+  the rest are exhaustive).
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 from pathlib import Path
@@ -33,6 +37,7 @@ __all__ = [
     "fake_bench_ok",
     "find_bwd_case",
     "kernel_signature",
+    "reaches_shipped_tuning",
 ]
 
 _KERNEL_HEAD = re.compile(r"define amdgpu_kernel void @\S+\((.*?)\) #0")
@@ -94,6 +99,29 @@ def distinct_configs(arch: str) -> list:
         seen.append(knobs)
         out.append(cfg)
     return out
+
+
+@functools.lru_cache(maxsize=None)
+def _shipped_knob_values() -> frozenset:
+    """Every ``(knob, value)`` pair the shipped backward tuning tables set, on
+    the general and dense routes of every tuned arch (the dispatch's
+    ``ARCH_TUNING``)."""
+    from dispatch.attention_bwd.routing import ARCH_TUNING
+
+    pairs = set()
+    for mod in ARCH_TUNING.values():
+        for table in (mod.GENERAL_TUNED_TABLE, mod.DENSE_TUNED):
+            for knobs in table.values():
+                pairs.update((k, repr(v)) for k, v in knobs.items())
+    return frozenset(pairs)
+
+
+def reaches_shipped_tuning(overrides: dict) -> bool:
+    """True when every knob value in ``overrides`` is one the shipped tuning
+    tables set, so the shipped dispatch can launch the variant. Runtime-only
+    values (``xcd_chunk``) and knobs no table sets are False."""
+    shipped = _shipped_knob_values()
+    return all((k, repr(v)) in shipped for k, v in overrides.items())
 
 
 def device_configs(arch: Optional[str], device_archs: Sequence[str]) -> list:

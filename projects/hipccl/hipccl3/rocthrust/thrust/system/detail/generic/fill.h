@@ -31,19 +31,14 @@
 #include <thrust/system/detail/generic/tag.h>
 
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
-namespace detail
-{
-namespace generic
-{
-
 template <typename DerivedPolicy, typename OutputIterator, typename Size, typename T>
 THRUST_HOST_DEVICE OutputIterator
 fill_n(thrust::execution_policy<DerivedPolicy>& exec, OutputIterator first, Size n, const T& value)
 {
   // XXX consider using the placeholder expression _1 = value
-  return thrust::generate_n(exec, first, n, thrust::detail::fill_functor<T>(value));
+  return thrust::generate_n(exec, first, n, thrust::detail::fill_functor<T>{value});
 }
 
 template <typename DerivedPolicy, typename ForwardIterator, typename T>
@@ -53,8 +48,5 @@ fill(thrust::execution_policy<DerivedPolicy>& exec, ForwardIterator first, Forwa
   // XXX consider using the placeholder expression _1 = value
   thrust::generate(exec, first, last, thrust::detail::fill_functor<T>(value));
 }
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END

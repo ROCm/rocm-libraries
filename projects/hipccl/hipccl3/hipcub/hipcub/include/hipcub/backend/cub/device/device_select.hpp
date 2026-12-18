@@ -35,7 +35,7 @@
 
 #include <cub/device/device_select.cuh> // IWYU pragma: export
 
-#include <type_traits>
+#include <cuda/std/type_traits> // IWYU pragma: export
 
 BEGIN_HIPCUB_NAMESPACE
 
@@ -263,8 +263,8 @@ public:
              typename NumItemsT,
              typename EqualityOpT>
     HIPCUB_RUNTIME_FUNCTION
-    static
-        typename std::enable_if_t<!std::is_convertible<EqualityOpT, hipStream_t>::value, hipError_t>
+    static typename _HIPCUB_STD::
+        enable_if_t<!_HIPCUB_STD::is_convertible<EqualityOpT, hipStream_t>::value, hipError_t>
         UniqueByKey(void*                d_temp_storage,
                     size_t&              temp_storage_bytes,
                     KeyIteratorT         d_keys_input,
@@ -305,15 +305,16 @@ public:
                                   NumItemsT            num_items,
                                   hipStream_t          stream = 0)
     {
-        return UniqueByKey(d_temp_storage,
-                           temp_storage_bytes,
-                           d_keys_input,
-                           d_values_input,
-                           d_keys_output,
-                           d_values_output,
-                           d_num_selected_out,
-                           num_items,
-                           stream);
+        return hipCUDAErrorTohipError(
+            ::cub::DeviceSelect::UniqueByKey(d_temp_storage,
+                                             temp_storage_bytes,
+                                             d_keys_input,
+                                             d_values_input,
+                                             d_keys_output,
+                                             d_values_output,
+                                             d_num_selected_out,
+                                             num_items,
+                                             stream));
     }
 };
 

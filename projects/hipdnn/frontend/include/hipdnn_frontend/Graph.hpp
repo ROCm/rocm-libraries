@@ -71,6 +71,7 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -200,13 +201,24 @@ struct OverrideEntry
  *      .set_name("my_graph");
  * @endcode
  *
+ * Set the graph data types (set_io_data_type(), set_intermediate_data_type(),
+ * set_compute_data_type()) before adding operations: each operation copies the
+ * graph data types when it is added, so a type set afterwards does not reach
+ * operations added before it, as in cuDNN.
+ *
+ * Tensors that no operation produces are graph inputs and must be non-virtual
+ * (the default for Graph::tensor()). Operation outputs are virtual until marked
+ * with set_output(true); mark every tensor you read back after execution.
+ * validate() checks neither rule.
+ *
  * @see hipdnn_frontend::graph::TensorAttributes, hipdnn_frontend::graph::ConvFpropAttributes,
  *      hipdnn_frontend::graph::BatchnormAttributes, hipdnn_frontend::graph::PointwiseAttributes
  */
 class Graph : public INode
 {
 private:
-    std::unique_ptr<detail::ScopedHipdnnBackendDescriptor> _graphDesc;
+    // Shared with copies only once finalized; see the copy constructor.
+    std::shared_ptr<detail::ScopedHipdnnBackendDescriptor> _graphDesc;
     bool _graphDescFinalized = false;
 
 protected:
@@ -215,16 +227,21 @@ protected:
     // settings produced it. The single-plan lifecycle populates a vector of size 1
     // at index 0; autotuning populates multiple entries and sets the active index
     // to the winner.
+    //
+    // A copy of the graph shares the engine config, which is finalized when created, and
+    // the execution plan once it is finalized. An unfinalized execution plan is finalized
+    // in place, so a copy gets a new one.
     struct CompiledPlan
     {
-        std::unique_ptr<detail::ScopedHipdnnBackendDescriptor> engineConfigDesc;
-        std::unique_ptr<detail::ScopedHipdnnBackendDescriptor> executionPlanDesc;
+        std::shared_ptr<detail::ScopedHipdnnBackendDescriptor> engineConfigDesc;
+        std::shared_ptr<detail::ScopedHipdnnBackendDescriptor> executionPlanDesc;
         int64_t engineId = -1;
         std::vector<KnobSetting> knobSettings;
         int64_t workspaceSize = -1; ///< Cached workspace size; -1 = not yet queried
         bool barred = false; ///< A filter removed the plan; never set on the finalized active plan
         bool deserialized
             = false; ///< Installed by deserialization: no engine config, never filtered
+        bool executionPlanFinalized = false; ///< executionPlanDesc is finalized
     };
 
     // All compiled plans. create_execution_plans() retains all engine configs
@@ -307,6 +324,10 @@ protected:
         }
 
         _executionPlanFinalized = (finalization == detail::ActivePlanFinalization::FINALIZED);
+        if(_executionPlanFinalized)
+        {
+            _compiledPlans[_activePlanIndex].executionPlanFinalized = true;
+        }
         _selectedEngineId = _compiledPlans[_activePlanIndex].engineId;
     }
 
@@ -334,7 +355,8 @@ protected:
         CompiledPlan plan;
         plan.deserialized = true;
         plan.executionPlanDesc
-            = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(executionPlan);
+            = std::make_shared<detail::ScopedHipdnnBackendDescriptor>(executionPlan);
+        plan.executionPlanFinalized = true;
 
         // A deserialized compiled plan is finalized by construction. Saving it again returns the
         // plan bytes the backend kept at load; the plan is not serialized again.
@@ -495,7 +517,7 @@ protected:
     // identifying the step that failed.
     static Error finalizePlanDescriptor(CompiledPlan& plan)
     {
-        auto setStatus = detail::hipdnnBackend()->backendSetAttribute(
+        const auto setStatus = detail::hipdnnBackend()->backendSetAttribute(
             plan.executionPlanDesc->get(),
             HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG,
             HIPDNN_TYPE_BACKEND_DESCRIPTOR,
@@ -510,7 +532,8 @@ protected:
                         + " Backend error: " + backendErrMsg.data()};
         }
 
-        auto finStatus = detail::hipdnnBackend()->backendFinalize(plan.executionPlanDesc->get());
+        const auto finStatus
+            = detail::hipdnnBackend()->backendFinalize(plan.executionPlanDesc->get());
         if(finStatus != HIPDNN_STATUS_SUCCESS)
         {
             std::array<char, 1024> backendErrMsg{};
@@ -519,9 +542,10 @@ protected:
                     std::string("Failed to finalize execution plan descriptor")
                         + " Backend error: " + backendErrMsg.data()};
         }
+        plan.executionPlanFinalized = true;
 
         int64_t wsSize = 0;
-        auto wsStatus = detail::hipdnnBackend()->backendGetAttribute(
+        const auto wsStatus = detail::hipdnnBackend()->backendGetAttribute(
             plan.executionPlanDesc->get(),
             HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE,
             HIPDNN_TYPE_INT64,
@@ -844,6 +868,7 @@ private:
         std::vector<Knob> knobVector;
         HIPDNN_CHECK_ERROR(detail::unpackKnobsFromDescriptors(engineDesc, knobVector));
 
+        // NOLINTNEXTLINE(misc-const-correctness) knob is moved from; const would copy
         for(auto& knob : knobVector)
         {
             knobs.try_emplace(knob.knobId(), std::move(knob));
@@ -916,7 +941,7 @@ private:
     // Add a plan spec to _planSpecs if no duplicate exists (linear scan dedup).
     void addPlanSpecIfUnique(const autotune::detail::PlanSpec& spec)
     {
-        auto it = std::find(_planSpecs.begin(), _planSpecs.end(), spec);
+        const auto it = std::find(_planSpecs.begin(), _planSpecs.end(), spec);
         if(it == _planSpecs.end())
         {
             _planSpecs.push_back(spec);
@@ -1037,7 +1062,7 @@ private:
 
         for(const auto& setting : settings)
         {
-            auto knobIt = existingKnobs.find(setting.knobId());
+            const auto knobIt = existingKnobs.find(setting.knobId());
             if(knobIt == existingKnobs.end())
             {
                 HIPDNN_FE_LOG_WARN("Ignoring knob " << setting.knobId()
@@ -1083,7 +1108,7 @@ private:
                 continue;
             }
 
-            auto knobIt = knobLookup.find(setting.knobId());
+            const auto knobIt = knobLookup.find(setting.knobId());
             if(knobIt == knobLookup.end())
             {
                 return {ErrorCode::INVALID_VALUE,
@@ -1091,7 +1116,7 @@ private:
                             + std::to_string(engineId)};
             }
 
-            auto valErr = knobIt->second.validate(setting);
+            const auto valErr = knobIt->second.validate(setting);
             if(valErr.is_bad())
             {
                 return {ErrorCode::INVALID_VALUE,
@@ -1127,7 +1152,7 @@ private:
     }
 
     /// Set the graph descriptor and its finalization state atomically
-    void setGraphDesc(std::unique_ptr<detail::ScopedHipdnnBackendDescriptor> desc, bool finalized)
+    void setGraphDesc(std::shared_ptr<detail::ScopedHipdnnBackendDescriptor> desc, bool finalized)
     {
         _noteVerdicts.clear();
         _graphDesc = std::move(desc);
@@ -1218,7 +1243,7 @@ private:
 
     void assignUnsetTensorUids()
     {
-        std::unordered_set<std::shared_ptr<TensorAttributes>> allTensors;
+        detail::OrderedTensorSet allTensors;
         gatherHipdnnTensorsSubtree(allTensors);
         auto usedIds = detail::getUsedIds(allTensors);
         detail::populateHipdnnTensorIds(allTensors, usedIds);
@@ -1312,6 +1337,18 @@ private:
         return tensor;
     }
 
+    // Names an input tensor after its node when the tensor has no name yet. A null tensor is
+    // skipped so that the node's pre_validate_node() reports it as a missing input.
+    static void nameInputIfUnset(const std::shared_ptr<TensorAttributes>& tensor,
+                                 const std::string& nodeName,
+                                 std::string_view suffix)
+    {
+        if(tensor && tensor->get_name().empty())
+        {
+            tensor->set_name(std::string(nodeName).append(suffix));
+        }
+    }
+
     /// Whether the engine advertises the SUPPORTS_EXECUTION_PLAN_SERIALIZATION
     /// behavior note. A query error or a missing note returns false, so probing
     /// the capability never fails a plan build.
@@ -1329,7 +1366,7 @@ private:
                != notes.end();
     }
 
-    Error initializeEngineConfig(hipdnnBackendDescriptor_t engineHeuristicDesc)
+    Error initializeEngineConfig(const std::vector<HeuristicMode>& modes)
     {
         // The backend's SelectionHeuristic::Config built-in honors
         // HIPDNN_HEUR_CONFIG_PATH inside the policy loop, so the
@@ -1340,14 +1377,14 @@ private:
         // back to the heuristic's choice.
         std::vector<std::unique_ptr<detail::ScopedHipdnnBackendDescriptor>> engineConfigs;
         std::vector<int64_t> engineIds;
-        HIPDNN_CHECK_ERROR(hipdnn_frontend::detail::getEngineConfigs(
-            engineConfigs, engineIds, engineHeuristicDesc, /*getAll=*/true));
+        HIPDNN_CHECK_ERROR(hipdnn_frontend::detail::getEngineConfigsForModes(
+            engineConfigs, engineIds, _graphDesc->get(), modes, _rankingMetric));
 
         size_t selectedIndex = 0;
         if(_preferredEngineId.has_value())
         {
             const int64_t preferredId = _preferredEngineId.value();
-            auto it = std::find(engineIds.begin(), engineIds.end(), preferredId);
+            const auto it = std::find(engineIds.begin(), engineIds.end(), preferredId);
             if(it != engineIds.end())
             {
                 selectedIndex = static_cast<size_t>(std::distance(engineIds.begin(), it));
@@ -1391,10 +1428,10 @@ private:
 
         for(size_t inputNodeIndex = 0; inputNodeIndex < nodeCount; ++inputNodeIndex)
         {
-            auto inputs = _sub_nodes[inputNodeIndex]->getNodeInputTensorAttributes();
-            for(auto& input : inputs)
+            const auto inputs = _sub_nodes[inputNodeIndex]->getNodeInputTensorAttributes();
+            for(const auto& input : inputs)
             {
-                auto it = tensorToOriginNode.find(input);
+                const auto it = tensorToOriginNode.find(input);
                 if(it != tensorToOriginNode.end())
                 {
                     const size_t outputNodeIndex = it->second;
@@ -1413,8 +1450,8 @@ private:
 
         for(size_t i = 0; i < nodeCount; ++i)
         {
-            auto outputs = _sub_nodes[i]->getNodeOutputTensorAttributes();
-            for(auto& output : outputs)
+            const auto outputs = _sub_nodes[i]->getNodeOutputTensorAttributes();
+            for(const auto& output : outputs)
             {
                 tensorToOriginNode[output] = i;
             }
@@ -1428,7 +1465,7 @@ private:
         std::vector<std::shared_ptr<INode>> reorderedNodes;
         reorderedNodes.reserve(topologicalOrder.size());
 
-        for(auto idx : topologicalOrder)
+        for(const auto idx : topologicalOrder)
         {
             reorderedNodes.push_back(_sub_nodes[idx]);
         }
@@ -1443,11 +1480,11 @@ private:
         std::unordered_set<std::shared_ptr<TensorAttributes>> allNodeOutputs;
         std::unordered_set<std::shared_ptr<TensorAttributes>> graphInputs;
 
-        auto collectNodeOutputs = [&](const INode& node) {
+        const auto collectNodeOutputs = [&](const INode& node) {
             auto nodeOutputs = node.getNodeOutputTensorAttributes();
             allNodeOutputs.insert(nodeOutputs.begin(), nodeOutputs.end());
         };
-        auto collectGraphInputs = [&](const INode& node) {
+        const auto collectGraphInputs = [&](const INode& node) {
             auto nodeInputs = node.getNodeInputTensorAttributes();
             std::copy_if(nodeInputs.begin(),
                          nodeInputs.end(),
@@ -1527,7 +1564,7 @@ private:
 
         // --- Validate variantPack contains all required tensor UIDs ---
         {
-            std::unordered_set<std::shared_ptr<TensorAttributes>> allTensors;
+            detail::OrderedTensorSet allTensors;
             gatherHipdnnTensorsSubtree(allTensors);
 
             std::vector<int64_t> missingUids;
@@ -1765,7 +1802,7 @@ private:
                 size_t primingSupportedCount = 0;
                 for(size_t specIdx = 0; specIdx < filteredSpecs.size(); ++specIdx)
                 {
-                    auto& spec = filteredSpecs[specIdx];
+                    const auto& spec = filteredSpecs[specIdx];
                     if(!spec.supportsExhaustive)
                     {
                         HIPDNN_FE_LOG_INFO("autotune: engine "
@@ -1780,7 +1817,8 @@ private:
                     primingKnobs.emplace_back(autotune::detail::BENCHMARKING_KNOB_NAME, int64_t{1});
 
                     CompiledPlan primingPlan;
-                    auto compileErr = compilePlanFromSpec(spec.engineId, primingKnobs, primingPlan);
+                    const auto compileErr
+                        = compilePlanFromSpec(spec.engineId, primingKnobs, primingPlan);
                     if(compileErr.is_bad())
                     {
                         if(config.primingFailurePolicy
@@ -1801,7 +1839,7 @@ private:
 
                     // Finalize the priming plan (sets engine config, finalizes,
                     // and queries the compiled workspace into primingPlan.workspaceSize).
-                    auto finErr = finalizePlanDescriptor(primingPlan);
+                    const auto finErr = finalizePlanDescriptor(primingPlan);
                     if(finErr.is_bad())
                     {
                         if(config.primingFailurePolicy
@@ -1855,7 +1893,7 @@ private:
                     }
 
                     // Execute priming plan once
-                    auto execErr = detail::executeWithPlan(
+                    const auto execErr = detail::executeWithPlan(
                         handle, *primingPlan.executionPlanDesc, variantPackDesc);
                     if(execErr.is_bad())
                     {
@@ -1903,9 +1941,10 @@ private:
             {
                 const auto& spec = filteredSpecs[specIdx];
                 CompiledPlan plan = std::move(evaluatedSpecPlans[specIdx]);
-                auto compileErr = plan.engineConfigDesc != nullptr
-                                      ? Error{ErrorCode::OK, ""}
-                                      : compilePlanFromSpec(spec.engineId, spec.knobSettings, plan);
+                const auto compileErr
+                    = plan.engineConfigDesc != nullptr
+                          ? Error{ErrorCode::OK, ""}
+                          : compilePlanFromSpec(spec.engineId, spec.knobSettings, plan);
                 if(compileErr.is_bad())
                 {
                     HIPDNN_FE_LOG_WARN("autotune: failed to compile plan for engine "
@@ -1926,7 +1965,7 @@ private:
 
                 // Finalize the plan (sets engine config, finalizes, and queries
                 // the compiled workspace into plan.workspaceSize).
-                auto finErr = finalizePlanDescriptor(plan);
+                const auto finErr = finalizePlanDescriptor(plan);
                 if(finErr.is_bad())
                 {
                     HIPDNN_FE_LOG_WARN("autotune: failed to finalize plan for engine "
@@ -2280,7 +2319,7 @@ private:
                 bool warmupFailed = false;
                 for(int w = 0; w < config.warmupIterations; ++w)
                 {
-                    auto execErr
+                    const auto execErr
                         = detail::executeWithPlan(handle, *plan.executionPlanDesc, variantPackDesc);
                     if(execErr.is_bad())
                     {
@@ -2296,7 +2335,7 @@ private:
                 }
 
                 // --- Device sync before timed iterations ---
-                auto syncErr = autotune::detail::syncDevice();
+                const auto syncErr = autotune::detail::syncDevice();
                 if(syncErr.is_bad())
                 {
                     HIPDNN_FE_LOG_ERROR(
@@ -2318,13 +2357,13 @@ private:
                 std::vector<float> timings;
                 bool benchmarkFailed = false;
                 bool restartUnstalled = false;
+                auto restartReason = autotune::StallRestartReason::NONE;
                 int discardedNegativeSamples = 0;
                 auto candidateQuality = ::hipdnn_frontend::TimingQuality::INVALID;
-
                 // One lambda for both strategies: it just runs the reusable profiling
                 // sequence against this comparison's shared context; the loop helpers
                 // classify the result (record / restart-unstalled / malformed).
-                auto timeOnce = [&](::hipdnn_frontend::ExecutionTiming& timing) -> Error {
+                const auto timeOnce = [&](::hipdnn_frontend::ExecutionTiming& timing) -> Error {
                     return ::hipdnn_frontend::detail::executeWithPlanTimed(handle,
                                                                            *plan.executionPlanDesc,
                                                                            variantPackDesc,
@@ -2335,7 +2374,7 @@ private:
 
                 if(config.strategy == AutotuneStrategy::FIXED_AVERAGE)
                 {
-                    auto onIteration = [&](int t, float elapsed) {
+                    const auto onIteration = [&](int t, float elapsed) {
                         HIPDNN_FE_LOG_INFO("autotune: engine "
                                            << result.engineName << ": iter " << (t + 1) << "/"
                                            << config.timedIterations << ", time=" << elapsed
@@ -2346,6 +2385,7 @@ private:
                     timings = std::move(outcome.timings);
                     benchmarkFailed = outcome.benchmarkFailed;
                     restartUnstalled = outcome.restartUnstalled;
+                    restartReason = outcome.restartReason;
                     discardedNegativeSamples = outcome.discardedNegativeSamples;
                     candidateQuality = outcome.finalQuality;
                     if(benchmarkFailed)
@@ -2357,7 +2397,7 @@ private:
                 }
                 else // RUN_UNTIL_STABLE
                 {
-                    auto onIteration = [&](int t, float elapsed, float cov, bool covValid) {
+                    const auto onIteration = [&](int t, float elapsed, float cov, bool covValid) {
                         const std::string covStr = covValid ? std::to_string(cov) : "N/A";
                         HIPDNN_FE_LOG_INFO("autotune: engine "
                                            << result.engineName << ": iter " << (t + 1) << "/"
@@ -2374,6 +2414,7 @@ private:
                     timings = std::move(outcome.timings);
                     benchmarkFailed = outcome.benchmarkFailed;
                     restartUnstalled = outcome.restartUnstalled;
+                    restartReason = outcome.restartReason;
                     discardedNegativeSamples = outcome.discardedNegativeSamples;
                     candidateQuality = outcome.finalQuality;
                     if(benchmarkFailed)
@@ -2388,10 +2429,10 @@ private:
                 {
                     HIPDNN_FE_LOG_WARN(
                         "autotune: engine "
-                        << result.engineName
-                        << ": stall watchdog fired, stalling was declined, or stalled "
-                           "timing kept reading negative mid-sweep; discarding this pass and "
-                           "re-measuring every candidate unstalled.");
+                        << result.engineName << ": "
+                        << autotune::detail::stallRestartReasonString(restartReason)
+                        << " (discardedNegativeSamples=" << discardedNegativeSamples
+                        << "); discarding this pass and re-measuring every candidate unstalled.");
                     restartUnstalledRequested = true;
                     break;
                 }
@@ -2508,7 +2549,7 @@ private:
                     tensorIds.emplace_back(tensor.tensorId);
                 }
 
-                auto writeErr = autotune::detail::writeAutotuneResults(
+                const auto writeErr = autotune::detail::writeAutotuneResults(
                     storageConfig.filePath,
                     matchKey->opName,
                     allResults,
@@ -2550,8 +2591,72 @@ public:
         HIPDNN_FE_LOG_INFO("Creating new Graph instance");
     }
 
-    // Copy operations disabled via INode base class
-    // Move operations defaulted - automatically handles all members
+    /**
+     * @brief Copy a graph the way a cuDNN frontend graph is copied
+     *
+     * The copy shares the nodes and tensors, the built operation graph and the finalized
+     * execution plans with @p other. It owns its plan list, active plan, engine filters and
+     * graph settings, so recreating plans, changing filters or building through one graph
+     * leaves the other alone. Nodes added to one graph after the copy are not in the other.
+     *
+     * Descriptors that are not finalized yet are finalized in place later, so they are never
+     * shared: an operation graph lowered without a handle stays with @p other and the copy
+     * lowers its own when it next needs one, and each unfinalized execution plan gets a new
+     * descriptor.
+     */
+    Graph(const Graph& other)
+        : INode(other.graph_attributes)
+    {
+        // Copies every data member; a member added to Graph must be added here too.
+        _sub_nodes = other._sub_nodes;
+
+        if(other._graphDescFinalized)
+        {
+            _graphDesc = other._graphDesc;
+            _graphDescFinalized = true;
+        }
+
+        _compiledPlans = other._compiledPlans;
+        for(auto& plan : _compiledPlans)
+        {
+            if(plan.executionPlanDesc && !plan.executionPlanFinalized)
+            {
+                plan.executionPlanDesc = std::make_shared<detail::ScopedHipdnnBackendDescriptor>(
+                    HIPDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR);
+            }
+        }
+        _activePlanIndex = other._activePlanIndex;
+        _executionPlanFinalized = other._executionPlanFinalized;
+        _selectedEngineId = other._selectedEngineId;
+        _planSpecs = other._planSpecs;
+
+        _maxWorkspaceAllowed = other._maxWorkspaceAllowed;
+        _barredEngineIds = other._barredEngineIds;
+        _selectedNumericalNotes = other._selectedNumericalNotes;
+        _deselectedNumericalNotes = other._deselectedNumericalNotes;
+        _selectedBehaviorNotes = other._selectedBehaviorNotes;
+        _deselectedBehaviorNotes = other._deselectedBehaviorNotes;
+        // Verdicts belong to the operation graph, so they carry over only with it.
+        if(_graphDescFinalized)
+        {
+            _noteVerdicts = other._noteVerdicts;
+        }
+
+        _preferredEngineId = other._preferredEngineId;
+        _isOverrideShapeEnabled = other._isOverrideShapeEnabled;
+        _rankingMetric = other._rankingMetric;
+    }
+
+    /// @brief Replace this graph with a copy of @p other; see the copy constructor.
+    Graph& operator=(const Graph& other)
+    {
+        if(this != &other)
+        {
+            *this = Graph(other);
+        }
+        return *this;
+    }
+
     Graph(Graph&&) = default;
     Graph& operator=(Graph&&) = default;
 
@@ -2559,11 +2664,21 @@ public:
      * @brief Validate the graph structure and tensor configurations
      *
      * Validates that:
-     * - No duplicate tensor UIDs exist
+     * - No duplicate tensor UIDs exist among all graph tensors, including the
+     *   ragged-offset tensors and batchnorm peer statistics
      * - Graph is a valid DAG (no cycles)
      * - Graph is a single connected component
      * - All tensor attributes are set (dims, type, strides)
+     * - Every ragged-offset tensor has valid attributes of its own. A ragged-offset
+     *   tensor does not take the graph's data types: set its data type (INT32 or
+     *   INT64) explicitly
      * - All operation nodes have valid configurations
+     *
+     * Not checked here, as in cuDNN: a tensor that no node produces is a graph
+     * input and must be non-virtual, because its data comes from the variant pack;
+     * a tensor read back after execution must be marked with set_output(true).
+     * A graph whose inputs are virtual, or whose results are all virtual,
+     * passes validate().
      *
      * @return Error with ErrorCode::INVALID_VALUE or ErrorCode::ATTRIBUTE_NOT_SET
      *         on failure. Call get_message() for the specific failure reason.
@@ -2572,10 +2687,10 @@ public:
     {
         HIPDNN_FE_LOG_INFO("Validating graph " << graph_attributes.get_name());
 
-        auto [inputTensors, remainingTensors] = getGraphInputTensorAttributesAndRemainder();
+        const auto inputTensors = getGraphInputTensorAttributesAndRemainder().first;
 
-        std::unordered_set<std::shared_ptr<TensorAttributes>> allTensors = inputTensors;
-        allTensors.insert(remainingTensors.begin(), remainingTensors.end());
+        detail::OrderedTensorSet allTensors;
+        gatherHipdnnTensorsSubtree(allTensors);
 
         HIPDNN_CHECK_ERROR(detail::checkNoDuplicateTensorIdsImpl(allTensors));
 
@@ -2585,6 +2700,15 @@ public:
         {
             tensor->fill_from_context(graph_attributes);
             HIPDNN_CHECK_ERROR(tensor->validate());
+        }
+
+        // A ragged-offset tensor is not a node operand, so no node validates it.
+        for(const auto& tensor : allTensors)
+        {
+            if(tensor && tensor->has_ragged_offset())
+            {
+                HIPDNN_CHECK_ERROR(tensor->get_ragged_offset()->validate());
+            }
         }
 
         HIPDNN_CHECK_ERROR(validateSubtree());
@@ -2599,7 +2723,7 @@ public:
      */
     Error checkNoDuplicateTensorIds()
     {
-        std::unordered_set<std::shared_ptr<TensorAttributes>> allTensors;
+        detail::OrderedTensorSet allTensors;
         gatherHipdnnTensorsSubtree(allTensors);
 
         return detail::checkNoDuplicateTensorIdsImpl(allTensors);
@@ -2613,7 +2737,7 @@ public:
      */
     Error checkTensorUidsSet() const
     {
-        std::unordered_set<std::shared_ptr<TensorAttributes>> allTensors;
+        detail::OrderedTensorSet allTensors;
         gatherHipdnnTensorsSubtree(allTensors);
 
         return detail::checkTensorUidsSetImpl(allTensors);
@@ -2630,7 +2754,7 @@ public:
     {
         std::unordered_map<int64_t, std::shared_ptr<TensorAttributes>> result;
 
-        std::unordered_set<std::shared_ptr<TensorAttributes>> allTensors;
+        detail::OrderedTensorSet allTensors;
         gatherHipdnnTensorsSubtree(allTensors);
 
         for(const auto& tensor : allTensors)
@@ -2655,7 +2779,7 @@ public:
     {
         std::unordered_map<std::string, std::shared_ptr<TensorAttributes>> result;
 
-        std::unordered_set<std::shared_ptr<TensorAttributes>> allTensors;
+        detail::OrderedTensorSet allTensors;
         gatherHipdnnTensorsSubtree(allTensors);
 
         for(const auto& tensor : allTensors)
@@ -2688,10 +2812,11 @@ public:
             return {ErrorCode::OK, ""};
         }
 
-        auto tensorToOriginNode = buildTensorToOriginNodeMap();
-        auto graphStructure = buildAdjacencyList(tensorToOriginNode);
+        const auto tensorToOriginNode = buildTensorToOriginNodeMap();
+        const auto graphStructure = buildAdjacencyList(tensorToOriginNode);
 
-        auto sortResult = detail::performTopologicalSortWithComponentDetection(graphStructure);
+        const auto sortResult
+            = detail::performTopologicalSortWithComponentDetection(graphStructure);
 
         if(sortResult.hasCycle)
         {
@@ -2861,7 +2986,7 @@ public:
      */
     // NOLINTNEXTLINE(readability-identifier-naming, readability-convert-member-functions-to-static)
     Error get_ranked_engine_ids(std::vector<int64_t>& rankedEngineIds,
-                                const std::vector<HeuristicMode>& modes = {HeuristicMode::FALLBACK})
+                                const std::vector<HeuristicMode>& modes = {HeuristicMode::A})
     {
         if(!hasReadyGraphDesc())
         {
@@ -2870,13 +2995,9 @@ public:
                     "ranked engine ids."};
         }
 
-        detail::ScopedHipdnnBackendDescriptor engineHeuristicDesc;
-        HIPDNN_CHECK_ERROR(hipdnn_frontend::detail::createEngineHeuristicDescriptorForGraph(
-            engineHeuristicDesc, _graphDesc->get(), modes, /*findFirst=*/false, _rankingMetric));
-
         std::vector<std::unique_ptr<detail::ScopedHipdnnBackendDescriptor>> engineConfigs;
-        HIPDNN_CHECK_ERROR(detail::getEngineConfigs(
-            engineConfigs, rankedEngineIds, engineHeuristicDesc.get(), true));
+        HIPDNN_CHECK_ERROR(detail::getEngineConfigsForModes(
+            engineConfigs, rankedEngineIds, _graphDesc->get(), modes, _rankingMetric));
 
         return {ErrorCode::OK, ""};
     }
@@ -2946,7 +3067,7 @@ public:
         }
 
         notes.reserve(backendNotes.size());
-        for(auto note : backendNotes)
+        for(const auto note : backendNotes)
         {
             // A note this frontend does not recognize is dropped rather than
             // surfaced: a newer backend may define notes past this frontend's
@@ -3052,7 +3173,7 @@ public:
         }
 
         notes.reserve(backendNotes.size());
-        for(auto note : backendNotes)
+        for(const auto note : backendNotes)
         {
             // A note this frontend does not recognize is dropped rather than
             // surfaced: a newer backend may define notes past this frontend's
@@ -3087,8 +3208,7 @@ public:
      *         get_message() for the specific failure reason.
      */
     // NOLINTNEXTLINE(readability-identifier-naming)
-    Error create_execution_plans(const std::vector<HeuristicMode>& modes
-                                 = {HeuristicMode::FALLBACK})
+    Error create_execution_plans(const std::vector<HeuristicMode>& modes = {HeuristicMode::A})
     {
         HIPDNN_FE_LOG_INFO("Creating execution plans for graph " << graph_attributes.get_name());
 
@@ -3108,11 +3228,7 @@ public:
                     "execution plan."};
         }
 
-        detail::ScopedHipdnnBackendDescriptor engineHeuristicDesc;
-        HIPDNN_CHECK_ERROR(hipdnn_frontend::detail::createEngineHeuristicDescriptorForGraph(
-            engineHeuristicDesc, _graphDesc->get(), modes, /*findFirst=*/false, _rankingMetric));
-
-        HIPDNN_CHECK_ERROR(initializeEngineConfig(engineHeuristicDesc.get()));
+        HIPDNN_CHECK_ERROR(initializeEngineConfig(modes));
 
         // Allocate an unfinalized execution plan descriptor for each engine
         // config. build_plans() will finalize the active plan (default) or all
@@ -3137,10 +3253,11 @@ public:
      * @brief Create an execution plan with specific engine and knob settings
      *
      * Creates an execution plan for a specific engine, configured via knob
-     * settings. Settings for deprecated knobs or knobs that are not supported
-     * by the engine are skipped and a log message is added describing this. The engine
-     * filters persist and apply to the plan this call creates: when a filter removes the
-     * named engine, check_support() and build_plans() fail with
+     * settings. Settings for knobs that the engine does not support are skipped and
+     * a warning is logged. A setting for a deprecated knob is still validated and
+     * applied; a warning is logged.
+     * The engine filters persist and apply to the plan this call creates: when a filter
+     * removes the named engine, check_support() and build_plans() fail with
      * ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED.
      *
      * @param engineId The engine ID to use
@@ -3246,7 +3363,7 @@ public:
      */
     // NOLINTNEXTLINE(readability-identifier-naming)
     Error is_supported_ext(hipdnnHandle_t handle,
-                           const std::vector<HeuristicMode>& modes = {HeuristicMode::FALLBACK})
+                           const std::vector<HeuristicMode>& modes = {HeuristicMode::A})
     {
         HIPDNN_FE_LOG_INFO("Checking engine support for graph " << graph_attributes.get_name());
 
@@ -3259,9 +3376,18 @@ public:
             HIPDNN_CHECK_ERROR(finalizeGraphDescWithHandle(handle));
         }
 
+        // Applicability does not depend on the mode, so one query answers for every mode.
+        if(modes.empty())
+        {
+            return {ErrorCode::INVALID_VALUE, "No heuristic mode was requested."};
+        }
         detail::ScopedHipdnnBackendDescriptor engineHeuristicDesc;
-        HIPDNN_CHECK_ERROR(hipdnn_frontend::detail::createEngineHeuristicDescriptorForGraph(
-            engineHeuristicDesc, _graphDesc->get(), modes, /*findFirst=*/true, _rankingMetric));
+        HIPDNN_CHECK_ERROR(
+            hipdnn_frontend::detail::createEngineHeuristicDescriptorForGraph(engineHeuristicDesc,
+                                                                             _graphDesc->get(),
+                                                                             modes.front(),
+                                                                             /*findFirst=*/true,
+                                                                             _rankingMetric));
 
         HIPDNN_CHECK_ERROR(detail::hasEngineConfigs(engineHeuristicDesc.get()));
 
@@ -3566,6 +3692,9 @@ public:
     /** @brief Serialize a previously built graph to a JSON string.
      *
      * Requires a valid backend descriptor (call build_operation_graph() first).
+     *
+     * JSON cannot represent NaN or infinity. A graph holding such a value fails with
+     * an error and leaves @p jsonData unspecified; use the binary serialization for it.
      *
      * @param[out] jsonData The serialized JSON string.
      * @return Error indicating success or failure.
@@ -3880,11 +4009,11 @@ public:
 
             for(const size_t i : candidates)
             {
-                auto& plan = _compiledPlans[i];
+                const auto& plan = _compiledPlans[i];
 
                 // The active plan, and any plan an earlier ALL or build_plan_at_index()
                 // finalized, is already built: finalizing it again fails in the backend.
-                if(isFinalizedActivePlan(i) || plan.workspaceSize != -1)
+                if(plan.executionPlanFinalized)
                 {
                     continue;
                 }
@@ -3946,7 +4075,7 @@ public:
             return {ErrorCode::OK, ""};
         }
 
-        auto& activePlan = _compiledPlans[_activePlanIndex];
+        const auto& activePlan = _compiledPlans[_activePlanIndex];
         if(!activePlan.engineConfigDesc || !activePlan.executionPlanDesc)
         {
             return {ErrorCode::INVALID_VALUE, "No active execution plan / engine config"};
@@ -4079,7 +4208,7 @@ public:
      */
     // NOLINTBEGIN(readability-identifier-naming)
     Error build(hipdnnHandle_t handle,
-                const std::vector<HeuristicMode>& modes = {HeuristicMode::FALLBACK},
+                const std::vector<HeuristicMode>& modes = {HeuristicMode::A},
                 BuildPlanPolicy policy = BuildPlanPolicy::HEURISTICS_CHOICE,
                 [[maybe_unused]] bool do_multithreaded_builds = false)
     // NOLINTEND(readability-identifier-naming)
@@ -4091,7 +4220,7 @@ public:
                     "The plan-spec path and compiled-plan path are mutually exclusive."};
         }
 
-        auto graphName
+        const auto graphName
             = graph_attributes.get_name().empty() ? "unnamed" : graph_attributes.get_name();
         HIPDNN_FE_LOG_INFO("BUILD with handle for graph '"
                            << graphName << "', policy: " << static_cast<int>(policy)
@@ -4135,7 +4264,7 @@ public:
     // NOLINTNEXTLINE(readability-identifier-naming)
     Error get_engine_configs(hipdnnHandle_t handle,
                              std::vector<EngineConfigInfo>& configs,
-                             const std::vector<HeuristicMode>& modes = {HeuristicMode::FALLBACK})
+                             const std::vector<HeuristicMode>& modes = {HeuristicMode::A})
     {
         configs.clear();
 
@@ -4145,14 +4274,10 @@ public:
                     "Graph has not been built. Call build_operation_graph() first."};
         }
 
-        detail::ScopedHipdnnBackendDescriptor engineHeuristicDesc;
-        HIPDNN_CHECK_ERROR(hipdnn_frontend::detail::createEngineHeuristicDescriptorForGraph(
-            engineHeuristicDesc, _graphDesc->get(), modes, /*findFirst=*/false, _rankingMetric));
-
         std::vector<std::unique_ptr<detail::ScopedHipdnnBackendDescriptor>> engineConfigDescs;
         std::vector<int64_t> engineIds;
-        HIPDNN_CHECK_ERROR(detail::getEngineConfigs(
-            engineConfigDescs, engineIds, engineHeuristicDesc.get(), /*getAll=*/true));
+        HIPDNN_CHECK_ERROR(detail::getEngineConfigsForModes(
+            engineConfigDescs, engineIds, _graphDesc->get(), modes, _rankingMetric));
 
         configs.reserve(engineIds.size());
         for(size_t i = 0; i < engineIds.size(); ++i)
@@ -4164,7 +4289,7 @@ public:
             info.engineName = engineNameFor(handle, engineIds[i]);
 
             // Get knobs for this engine (failure is non-fatal; info.knobs stays empty)
-            auto knobErr = get_knobs_for_engine(engineIds[i], info.knobs);
+            const auto knobErr = get_knobs_for_engine(engineIds[i], info.knobs);
             if(knobErr.is_bad())
             {
                 HIPDNN_FE_LOG_WARN("Failed to get knobs for engine " << engineIds[i]);
@@ -4175,7 +4300,7 @@ public:
 
             // Query workspace size from finalized engine config descriptor
             int64_t wsSize = 0;
-            auto wsStatus
+            const auto wsStatus
                 = detail::hipdnnBackend()->backendGetAttribute(engineConfigDescs[i]->get(),
                                                                HIPDNN_ATTR_ENGINECFG_WORKSPACE_SIZE,
                                                                HIPDNN_TYPE_INT64,
@@ -4213,7 +4338,7 @@ public:
      */
     // NOLINTNEXTLINE(readability-identifier-naming)
     Error get_engine_configs(std::vector<EngineConfigInfo>& configs,
-                             const std::vector<HeuristicMode>& modes = {HeuristicMode::FALLBACK})
+                             const std::vector<HeuristicMode>& modes = {HeuristicMode::A})
     {
         return get_engine_configs(nullptr, configs, modes);
     }
@@ -4271,7 +4396,7 @@ public:
 
         // Validate engine exists for this graph by querying knobs
         std::vector<Knob> knobs;
-        auto engineErr = get_knobs_for_engine(engineId, knobs);
+        const auto engineErr = get_knobs_for_engine(engineId, knobs);
         if(engineErr.is_bad())
         {
             return {ErrorCode::INVALID_VALUE,
@@ -4360,7 +4485,7 @@ public:
         {
             // Skip engines that don't work for this graph (batch semantics)
             std::vector<Knob> knobs;
-            auto err = get_knobs_for_engine(variant.engineId, knobs);
+            const auto err = get_knobs_for_engine(variant.engineId, knobs);
             if(err.is_bad())
             {
                 HIPDNN_FE_LOG_WARN("Skipping engine " << variant.engineId
@@ -4384,7 +4509,7 @@ public:
                 = autotune::detail::stripBenchmarkingKnob(variantSettings, "add_engine_variants()");
 
             // Validate knob settings - return hard error for invalid knobs
-            auto knobErr = validateKnobSettingsStrict(spec.knobSettings, variant.engineId);
+            const auto knobErr = validateKnobSettingsStrict(spec.knobSettings, variant.engineId);
             if(knobErr.is_bad())
             {
                 return {ErrorCode::INVALID_VALUE,
@@ -4424,7 +4549,7 @@ public:
         {
             // Validate engine
             std::vector<Knob> knobs;
-            auto validateErr = get_knobs_for_engine(sweepSpec.engineId, knobs);
+            const auto validateErr = get_knobs_for_engine(sweepSpec.engineId, knobs);
             if(validateErr.is_bad())
             {
                 HIPDNN_FE_LOG_WARN("Skipping engine " << sweepSpec.engineId
@@ -4515,7 +4640,7 @@ public:
      * @return ErrorCode::OK on success
      */
     // NOLINTNEXTLINE(readability-identifier-naming)
-    Error add_all_engines(const std::vector<HeuristicMode>& modes = {HeuristicMode::FALLBACK})
+    Error add_all_engines(const std::vector<HeuristicMode>& modes = {HeuristicMode::A})
     {
         if(!_compiledPlans.empty())
         {
@@ -5036,7 +5161,7 @@ public:
                         + " has no valid execution plan descriptor."};
         }
 
-        auto variantPackDesc = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(
+        const auto variantPackDesc = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(
             HIPDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
         if(!variantPackDesc || !variantPackDesc->valid())
         {
@@ -5205,9 +5330,8 @@ public:
                         + " is filtered: " + verdict.skipReason};
         }
 
-        // If workspace size is still -1, the plan has not been finalized yet.
-        // Compile it using the same pattern as build_plans(ALL).
-        if(plan.workspaceSize == -1)
+        // Finalize the plan unless it already is, using the same pattern as build_plans(ALL).
+        if(!plan.executionPlanFinalized)
         {
             std::string rejection;
             HIPDNN_CHECK_ERROR(finalizePlanWithinLimit(planIndex, rejection));
@@ -5479,6 +5603,9 @@ public:
     /**
      * @brief Execute the graph with tensor pointers mapped by tensor handles
      *
+     * @see execute(hipdnnHandle_t, std::unordered_map<int64_t, void*>&, void*) for
+     *      output-buffer non-aliasing and device-stream preconditions.
+     *
      * @param handle The hipDNN handle
      * @param tensorLookup Map from std::shared_ptr<TensorAttributes> (tensor handles) to device
      * memory pointers
@@ -5513,6 +5640,13 @@ public:
      * deserialized for; a handle on another device fails with
      * HIPDNN_BACKEND_ERROR. To run on another device, serialize the plan and
      * deserialize it with a handle on that device.
+     *
+     * @note Buffers bound to output tensors (for example SDPA `O`, `stats`,
+     *       `rng_dump`) must not overlap buffers bound to any input, auxiliary
+     *       tensor (`seq_len_*`, `ragged_offset`, scale, bias, mask), or other
+     *       output, even under distinct tensor UIDs. Engines do not check
+     *       pointer overlap at execute(); aliased or in-place execution is
+     *       undefined behavior.
      *
      * @param handle The hipDNN handle
      * @param variantPack Map from tensor UID to device memory pointers
@@ -5551,7 +5685,7 @@ public:
                     "from_compiled_plan_binary() first."};
         }
 
-        auto variantPackDesc = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(
+        const auto variantPackDesc = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(
             HIPDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
         if(!variantPackDesc || !variantPackDesc->valid())
         {
@@ -5577,7 +5711,9 @@ public:
      *        measuring gap-free device execution time
      *
      * Tensor-attribute-keyed counterpart of execute_timed_ext(handle, variantPack,
-     * workspace, timing); see that overload for the timing contract.
+     * workspace, timing); see that overload for the timing contract and
+     * execute(hipdnnHandle_t, std::unordered_map<int64_t, void*>&, void*) for
+     * output-buffer non-aliasing and device-stream preconditions.
      *
      * @param handle The hipDNN handle
      * @param tensorLookup Map from std::shared_ptr<TensorAttributes> (tensor handles) to
@@ -5645,6 +5781,9 @@ public:
      *         same active-plan validation and backend-execution paths as execute(). Call
      *         get_message() for the specific failure reason.
      *
+     * @see execute(hipdnnHandle_t, std::unordered_map<int64_t, void*>&, void*) for
+     *      output-buffer non-aliasing and device-stream preconditions.
+     *
      * @code{.cpp}
      * ExecutionTiming timing;
      * graph.execute_timed_ext(handle, variantPack, workspace, timing);
@@ -5681,7 +5820,7 @@ public:
                     "from_compiled_plan_binary() first."};
         }
 
-        auto variantPackDesc = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(
+        const auto variantPackDesc = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(
             HIPDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
         if(!variantPackDesc || !variantPackDesc->valid())
         {
@@ -5718,6 +5857,9 @@ public:
      * the call fails fast with `INVALID_VALUE`. Plan-only objects additionally receive
      * structural validation only (no graph-aware shape checks).
      * Empty override arrays dispatch through the non-override path.
+     *
+     * @see execute(hipdnnHandle_t, std::unordered_map<int64_t, void*>&, void*) for
+     *      output-buffer non-aliasing and device-stream preconditions.
      */
     Error execute(hipdnnHandle_t handle,
                   std::unordered_map<int64_t, void*>& variantPack,
@@ -5801,7 +5943,7 @@ public:
         HIPDNN_FE_LOG_INFO("Executing graph " << graph_attributes.get_name() << " with "
                                               << overrideUids.size() << " override entries.");
 
-        auto variantPackDesc = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(
+        const auto variantPackDesc = std::make_unique<detail::ScopedHipdnnBackendDescriptor>(
             HIPDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
         if(!variantPackDesc || !variantPackDesc->valid())
         {
@@ -5826,7 +5968,12 @@ public:
         return {ErrorCode::OK, ""};
     }
 
-    /// Execute with map-keyed runtime shape/stride overrides.
+    /**
+     * @brief Execute with map-keyed runtime shape/stride overrides.
+     *
+     * @see execute(hipdnnHandle_t, std::unordered_map<int64_t, void*>&, void*) for
+     *      output-buffer non-aliasing and device-stream preconditions.
+     */
     Error execute(hipdnnHandle_t handle,
                   std::unordered_map<int64_t, void*>& variantPack,
                   void* workspace,
@@ -5918,6 +6065,9 @@ public:
      * you might store tensors in fp16 (`io_data_type = HALF`) but
      * accumulate in fp32 (`compute_data_type = FLOAT`) for numerical
      * stability.
+     *
+     * Set it before adding operations: an operation copies the graph data
+     * types when it is added and does not see later changes.
      */
     Graph& set_compute_data_type(DataType computeType) // NOLINT(readability-identifier-naming)
     {
@@ -5929,6 +6079,9 @@ public:
      *
      * When the backend fuses multiple operations, intermediate results
      * are stored in this precision. Usually matches compute_data_type.
+     *
+     * Set it before adding operations: an operation copies the graph data
+     * types when it is added and does not see later changes.
      */
     // NOLINTNEXTLINE(readability-identifier-naming)
     Graph& set_intermediate_data_type(DataType intermediateType)
@@ -5942,6 +6095,9 @@ public:
      * This is the dtype of the tensors you feed in and read out.
      * Individual tensors can override this by calling
      * TensorAttributes::set_data_type().
+     *
+     * Set it before adding operations: an operation copies the graph data
+     * types when it is added and does not see later changes.
      */
     Graph& set_io_data_type(DataType ioType) // NOLINT(readability-identifier-naming)
     {
@@ -5993,13 +6149,13 @@ public:
             attributes.set_name("Batchnorm_" + std::to_string(_sub_nodes.size()));
         }
 
-        auto y = outputTensor(attributes.get_name() + "::Y");
-        auto meanOut = outputTensor(attributes.get_name() + "::MEAN");
-        auto invVarianceOut = outputTensor(attributes.get_name() + "::INV_VARIANCE");
+        const auto y = outputTensor(attributes.get_name() + "::Y");
+        const auto meanOut = outputTensor(attributes.get_name() + "::MEAN");
+        const auto invVarianceOut = outputTensor(attributes.get_name() + "::INV_VARIANCE");
 
-        auto prevRunningMean = attributes.get_prev_running_mean();
-        auto prevRunningVariance = attributes.get_prev_running_variance();
-        auto momentum = attributes.get_momentum();
+        const auto prevRunningMean = attributes.get_prev_running_mean();
+        const auto prevRunningVariance = attributes.get_prev_running_variance();
+        const auto momentum = attributes.get_momentum();
 
         std::shared_ptr<TensorAttributes> nextRunningMean;
         std::shared_ptr<TensorAttributes> nextRunningVariance;
@@ -6060,9 +6216,9 @@ public:
             attributes.set_name("BatchnormBackward_" + std::to_string(_sub_nodes.size()));
         }
 
-        auto dx = outputTensor(attributes.get_name() + "::DX");
-        auto dscale = outputTensor(attributes.get_name() + "::DSCALE");
-        auto dbias = outputTensor(attributes.get_name() + "::DBIAS");
+        const auto dx = outputTensor(attributes.get_name() + "::DX");
+        const auto dscale = outputTensor(attributes.get_name() + "::DSCALE");
+        const auto dbias = outputTensor(attributes.get_name() + "::DBIAS");
 
         attributes.set_x(std::move(x));
         attributes.set_dy(std::move(dy));
@@ -6221,26 +6377,12 @@ public:
             attributes.set_name("Layernorm_" + std::to_string(_sub_nodes.size()));
         }
 
-        if(x->get_name().empty())
-        {
-            x->set_name(attributes.get_name() + "::X");
-        }
-        if(scale->get_name().empty())
-        {
-            scale->set_name(attributes.get_name() + "::SCALE");
-        }
-        if(bias->get_name().empty())
-        {
-            bias->set_name(attributes.get_name() + "::BIAS");
-        }
+        nameInputIfUnset(x, attributes.get_name(), "::X");
+        nameInputIfUnset(scale, attributes.get_name(), "::SCALE");
+        nameInputIfUnset(bias, attributes.get_name(), "::BIAS");
+        nameInputIfUnset(attributes.get_epsilon(), attributes.get_name(), "::EPSILON");
 
-        auto epsilon = attributes.get_epsilon();
-        if(epsilon && epsilon->get_name().empty())
-        {
-            epsilon->set_name(attributes.get_name() + "::EPSILON");
-        }
-
-        auto y = outputTensor(attributes.get_name() + "::Y");
+        const auto y = outputTensor(attributes.get_name() + "::Y");
 
         std::shared_ptr<TensorAttributes> mean = nullptr;
         std::shared_ptr<TensorAttributes> invVariance = nullptr;
@@ -6303,38 +6445,16 @@ public:
         {
             attributes.set_name("LayernormBackward_" + std::to_string(_sub_nodes.size()));
         }
-        if(dy->get_name().empty())
-        {
-            dy->set_name(attributes.get_name() + "::DY");
-        }
-        if(x->get_name().empty())
-        {
-            x->set_name(attributes.get_name() + "::X");
-        }
-        if(scale->get_name().empty())
-        {
-            scale->set_name(attributes.get_name() + "::SCALE");
-        }
+        nameInputIfUnset(dy, attributes.get_name(), "::DY");
+        nameInputIfUnset(x, attributes.get_name(), "::X");
+        nameInputIfUnset(scale, attributes.get_name(), "::SCALE");
+        nameInputIfUnset(attributes.get_mean(), attributes.get_name(), "::MEAN");
+        nameInputIfUnset(attributes.get_inv_variance(), attributes.get_name(), "::INV_VARIANCE");
+        nameInputIfUnset(attributes.get_epsilon(), attributes.get_name(), "::EPSILON");
 
-        auto mean = attributes.get_mean();
-        if(mean && mean->get_name().empty())
-        {
-            mean->set_name(attributes.get_name() + "::MEAN");
-        }
-        auto invVariance = attributes.get_inv_variance();
-        if(invVariance && invVariance->get_name().empty())
-        {
-            invVariance->set_name(attributes.get_name() + "::INV_VARIANCE");
-        }
-        auto epsilon = attributes.get_epsilon();
-        if(epsilon && epsilon->get_name().empty())
-        {
-            epsilon->set_name(attributes.get_name() + "::EPSILON");
-        }
-
-        auto dx = outputTensor(attributes.get_name() + "::DX");
-        auto dscale = outputTensor(attributes.get_name() + "::DSCALE");
-        auto dbias = outputTensor(attributes.get_name() + "::DBIAS");
+        const auto dx = outputTensor(attributes.get_name() + "::DX");
+        const auto dscale = outputTensor(attributes.get_name() + "::DSCALE");
+        const auto dbias = outputTensor(attributes.get_name() + "::DBIAS");
 
         attributes.set_dy(std::move(dy));
         attributes.set_x(std::move(x));
@@ -6351,27 +6471,32 @@ public:
 
     /** @brief RMS normalization forward pass
      *
-     * Normalizes the input using the root mean square across the channel
-     * dimension, without mean subtraction. Unlike layer normalization,
-     * RMSNorm does not center the activations.
+     * Normalizes the input using the root mean square over a trailing suffix of
+     * its dimensions (the normalized shape), without mean subtraction. Unlike
+     * layer normalization, RMSNorm does not center the activations.
      *
-     * Formula:
+     * Formula (x and scale of shape [N, C, H, W], normalized over C, H and W):
      * @code
-     * rms[n,h,w]  = sqrt((1/C) * sum_c x[n,c,h,w]^2 + epsilon)
-     * y[n,c,h,w]  = scale[c] * (x[n,c,h,w] / rms[n,h,w]) + bias[c]
+     * rms[n]          = sqrt(mean_{c,h,w}(x[n,c,h,w]^2) + epsilon)
+     * y[n,c,h,w]      = scale[c,h,w] * (x[n,c,h,w] / rms[n]) + bias[c,h,w]
      * @endcode
-     * where C = number of channels.
      *
      * In training phase, the inverse RMS is also returned as an output for use
      * in the backward pass.
      *
-     * @param x Input tensor [N, C, H, W, ...] (minimum 2 dimensions)
-     * @param scale Per-channel scale (gamma) tensor [1, C, 1, 1, ...]
+     * @param x Input tensor [N, ...] (minimum 2 dimensions)
+     * @param scale Scale (gamma) tensor of the rank of x. Its shape encodes the
+     *        normalized shape: dim 0 is 1, the trailing dims equal x's, and every
+     *        dim before them is 1, with at least one trailing dim matching x.
+     *        For x [N, C, H, W] with C, H, W > 1, scale [1, C, H, W], [1, 1, H, W]
+     *        and [1, 1, 1, W] are accepted; a per-channel scale [1, C, 1, 1] is
+     *        rejected.
      * @param attributes Configuration including epsilon, forward phase,
-     *        and optional bias [1, C, 1, 1, ...]
+     *        and optional bias (same shape as scale)
      * @return Array of 2 output tensors:
      *         - [0] y: Normalized output (same shape as x)
-     *         - [1] invRms: Inverse RMS values (nullptr in inference mode)
+     *         - [1] invRms: Inverse RMS values (nullptr in inference mode). Its shape
+     *           is x with the normalized dims set to 1.
      *
      * @see hipdnn_frontend::graph::RMSNormAttributes, hipdnn_frontend::graph::LayernormAttributes
      */
@@ -6385,7 +6510,7 @@ public:
             attributes.set_name("RMSNorm_" + std::to_string(_sub_nodes.size()));
         }
 
-        auto y = outputTensor(attributes.get_name() + "::Y");
+        const auto y = outputTensor(attributes.get_name() + "::Y");
 
         std::shared_ptr<TensorAttributes> invRmsOut;
         if(attributes.get_forward_phase() == NormFwdPhase::TRAINING)
@@ -6410,14 +6535,14 @@ public:
      *
      * @param dy Upstream gradient (loss gradient w.r.t. output, same shape as x)
      * @param x Original input from forward pass
-     * @param scale Per-channel scale (gamma)
+     * @param scale Scale (gamma); its shape encodes the normalized shape
      * @param inv_rms Saved inv_rms from the forward pass
      * @param attributes Configuration; optionally include dbias
      *        computation via set_compute_dbias(true)
      * @return Array of 3 output tensors:
      *         - [0] dx: Gradient w.r.t. input (same shape as x)
-     *         - [1] dscale: Per-channel gradient w.r.t. scale
-     *         - [2] dbias: Per-channel gradient w.r.t. bias; nullptr unless
+     *         - [1] dscale: Gradient w.r.t. scale (shape of scale)
+     *         - [2] dbias: Gradient w.r.t. bias (shape of scale); nullptr unless
      *           attributes.set_compute_dbias(true) was called before this
      *
      * @see hipdnn_frontend::graph::RMSNormBackwardAttributes
@@ -6436,8 +6561,8 @@ public:
             attributes.set_name("RMSNormBackward_" + std::to_string(_sub_nodes.size()));
         }
 
-        auto dx = outputTensor(attributes.get_name() + "::DX");
-        auto dscale = outputTensor(attributes.get_name() + "::DSCALE");
+        const auto dx = outputTensor(attributes.get_name() + "::DX");
+        const auto dscale = outputTensor(attributes.get_name() + "::DSCALE");
 
         std::shared_ptr<TensorAttributes> dbias;
         if(attributes.get_compute_dbias())
@@ -6518,8 +6643,8 @@ public:
             attributes.set_name("BlockScaleQuantize_" + std::to_string(_sub_nodes.size()));
         }
 
-        auto y = outputTensor(attributes.get_name() + "::Y");
-        auto scale = outputTensor(attributes.get_name() + "::Scale");
+        const auto y = outputTensor(attributes.get_name() + "::Y");
+        const auto scale = outputTensor(attributes.get_name() + "::Scale");
 
         attributes.set_x(std::move(x));
         attributes.set_y(y);
@@ -6551,10 +6676,7 @@ public:
         {
             attributes.set_name("Pointwise_" + std::to_string(_sub_nodes.size()));
         }
-        if(in0->get_name().empty())
-        {
-            in0->set_name(attributes.get_name() + "::IN_0");
-        }
+        nameInputIfUnset(in0, attributes.get_name(), "::IN_0");
         auto out0 = outputTensor(attributes.get_name() + "::OUT_0");
 
         attributes.set_input_0(std::move(in0));
@@ -6587,14 +6709,8 @@ public:
         {
             attributes.set_name("Pointwise_" + std::to_string(_sub_nodes.size()));
         }
-        if(in0->get_name().empty())
-        {
-            in0->set_name(attributes.get_name() + "::IN_0");
-        }
-        if(in1->get_name().empty())
-        {
-            in1->set_name(attributes.get_name() + "::IN_1");
-        }
+        nameInputIfUnset(in0, attributes.get_name(), "::IN_0");
+        nameInputIfUnset(in1, attributes.get_name(), "::IN_1");
         auto out0 = outputTensor(attributes.get_name() + "::OUT_0");
 
         attributes.set_input_0(std::move(in0));
@@ -6631,18 +6747,9 @@ public:
         {
             attributes.set_name("Pointwise_" + std::to_string(_sub_nodes.size()));
         }
-        if(in0->get_name().empty())
-        {
-            in0->set_name(attributes.get_name() + "::IN_0");
-        }
-        if(in1->get_name().empty())
-        {
-            in1->set_name(attributes.get_name() + "::IN_1");
-        }
-        if(in2->get_name().empty())
-        {
-            in2->set_name(attributes.get_name() + "::IN_2");
-        }
+        nameInputIfUnset(in0, attributes.get_name(), "::IN_0");
+        nameInputIfUnset(in1, attributes.get_name(), "::IN_1");
+        nameInputIfUnset(in2, attributes.get_name(), "::IN_2");
         auto out0 = outputTensor(attributes.get_name() + "::OUT_0");
 
         attributes.set_input_0(std::move(in0));
@@ -6663,7 +6770,11 @@ public:
      *
      * @param x Input tensor (arbitrary shape)
      * @param attributes Configuration specifying the reduction mode
-     * @return y: Output tensor (graph-managed, shape inferred during build)
+     * @return y: Output tensor (graph-managed)
+     *
+     * @note The returned `y` tensor's dimensions must be set explicitly to the reduced
+     *       shape with `set_dim(...)` before graph validation/build. If `y` dimensions
+     *       are provided and strides are omitted, hipDNN infers the tensor strides.
      *
      * @see ReductionAttributes, ReductionMode
      */
@@ -6674,10 +6785,7 @@ public:
         {
             attributes.set_name("Reduction_" + std::to_string(_sub_nodes.size()));
         }
-        if(x->get_name().empty())
-        {
-            x->set_name(attributes.get_name() + "::X");
-        }
+        nameInputIfUnset(x, attributes.get_name(), "::X");
         auto y = outputTensor(attributes.get_name() + "::Y");
 
         attributes.set_x(std::move(x));
@@ -6710,14 +6818,8 @@ public:
         {
             attributes.set_name("Reduction_" + std::to_string(_sub_nodes.size()));
         }
-        if(x->get_name().empty())
-        {
-            x->set_name(attributes.get_name() + "::X");
-        }
-        if(y->get_name().empty())
-        {
-            y->set_name(attributes.get_name() + "::Y");
-        }
+        nameInputIfUnset(x, attributes.get_name(), "::X");
+        nameInputIfUnset(y, attributes.get_name(), "::Y");
 
         attributes.set_x(std::move(x));
         attributes.set_y(y);
@@ -6755,14 +6857,8 @@ public:
         {
             attributes.set_name("Matmul_" + std::to_string(_sub_nodes.size()));
         }
-        if(a->get_name().empty())
-        {
-            a->set_name(attributes.get_name() + "::A");
-        }
-        if(b->get_name().empty())
-        {
-            b->set_name(attributes.get_name() + "::B");
-        }
+        nameInputIfUnset(a, attributes.get_name(), "::A");
+        nameInputIfUnset(b, attributes.get_name(), "::B");
 
         auto c = outputTensor(attributes.get_name() + "::C");
 
@@ -6806,26 +6902,11 @@ public:
         {
             attributes.set_name("MoeGroupedMatmul_" + std::to_string(_sub_nodes.size()));
         }
-        if(token->get_name().empty())
-        {
-            token->set_name(attributes.get_name() + "::TOKEN");
-        }
-        if(weight->get_name().empty())
-        {
-            weight->set_name(attributes.get_name() + "::WEIGHT");
-        }
-        if(firstTokenOffset->get_name().empty())
-        {
-            firstTokenOffset->set_name(attributes.get_name() + "::FIRST_TOKEN_OFFSET");
-        }
-        if(tokenIndex && tokenIndex->get_name().empty())
-        {
-            tokenIndex->set_name(attributes.get_name() + "::TOKEN_INDEX");
-        }
-        if(tokenKs && tokenKs->get_name().empty())
-        {
-            tokenKs->set_name(attributes.get_name() + "::TOKEN_KS");
-        }
+        nameInputIfUnset(token, attributes.get_name(), "::TOKEN");
+        nameInputIfUnset(weight, attributes.get_name(), "::WEIGHT");
+        nameInputIfUnset(firstTokenOffset, attributes.get_name(), "::FIRST_TOKEN_OFFSET");
+        nameInputIfUnset(tokenIndex, attributes.get_name(), "::TOKEN_INDEX");
+        nameInputIfUnset(tokenKs, attributes.get_name(), "::TOKEN_KS");
 
         auto output = outputTensor(attributes.get_name() + "::OUTPUT");
         attributes.set_token(std::move(token));
@@ -6866,20 +6947,9 @@ public:
         {
             attributes.set_name("MoeGroupedMatmulBwd_" + std::to_string(_sub_nodes.size()));
         }
-        // Null tensors are tolerated here so the error surfaces from pre_validate_node() as a
-        // missing-input error rather than a crash while auto-naming.
-        if(dOutput && dOutput->get_name().empty())
-        {
-            dOutput->set_name(attributes.get_name() + "::DOUTPUT");
-        }
-        if(token && token->get_name().empty())
-        {
-            token->set_name(attributes.get_name() + "::TOKEN");
-        }
-        if(firstTokenOffset && firstTokenOffset->get_name().empty())
-        {
-            firstTokenOffset->set_name(attributes.get_name() + "::FIRST_TOKEN_OFFSET");
-        }
+        nameInputIfUnset(dOutput, attributes.get_name(), "::DOUTPUT");
+        nameInputIfUnset(token, attributes.get_name(), "::TOKEN");
+        nameInputIfUnset(firstTokenOffset, attributes.get_name(), "::FIRST_TOKEN_OFFSET");
 
         auto dweight = outputTensor(attributes.get_name() + "::DWEIGHT");
 
@@ -6988,20 +7058,11 @@ public:
             HIPDNN_FE_LOG_WARN("Ignoring SDPA unfuse-FMA hint on node '"
                                << attributes.get_name() << "'; hipDNN selects fusion internally");
         }
-        if(q->get_name().empty())
-        {
-            q->set_name(attributes.get_name() + "::Q");
-        }
-        if(k->get_name().empty())
-        {
-            k->set_name(attributes.get_name() + "::K");
-        }
-        if(v->get_name().empty())
-        {
-            v->set_name(attributes.get_name() + "::V");
-        }
+        nameInputIfUnset(q, attributes.get_name(), "::Q");
+        nameInputIfUnset(k, attributes.get_name(), "::K");
+        nameInputIfUnset(v, attributes.get_name(), "::V");
 
-        auto o = outputTensor(attributes.get_name() + "::O");
+        const auto o = outputTensor(attributes.get_name() + "::O");
         std::array<std::shared_ptr<TensorAttributes>, 2> ret = {o, nullptr};
 
         attributes.set_q(std::move(q));
@@ -7013,7 +7074,7 @@ public:
         {
             HIPDNN_FE_LOG_INFO("SDPA node '" << attributes.get_name()
                                              << "' is configured to generate stats output.");
-            auto stats = outputTensor(attributes.get_name() + "::STATS");
+            const auto stats = outputTensor(attributes.get_name() + "::STATS");
             attributes.set_stats(stats);
             ret[1] = stats;
         }
@@ -7064,26 +7125,14 @@ public:
         {
             attributes.set_name("SdpaBwd_" + std::to_string(_sub_nodes.size()));
         }
-        if(q->get_name().empty())
-        {
-            q->set_name(attributes.get_name() + "::Q");
-        }
-        if(k->get_name().empty())
-        {
-            k->set_name(attributes.get_name() + "::K");
-        }
-        if(v->get_name().empty())
-        {
-            v->set_name(attributes.get_name() + "::V");
-        }
-        if(dO->get_name().empty())
-        {
-            dO->set_name(attributes.get_name() + "::dO");
-        }
+        nameInputIfUnset(q, attributes.get_name(), "::Q");
+        nameInputIfUnset(k, attributes.get_name(), "::K");
+        nameInputIfUnset(v, attributes.get_name(), "::V");
+        nameInputIfUnset(dO, attributes.get_name(), "::dO");
 
-        auto dq = outputTensor(attributes.get_name() + "::dQ");
-        auto dk = outputTensor(attributes.get_name() + "::dK");
-        auto dv = outputTensor(attributes.get_name() + "::dV");
+        const auto dq = outputTensor(attributes.get_name() + "::dQ");
+        const auto dk = outputTensor(attributes.get_name() + "::dK");
+        const auto dv = outputTensor(attributes.get_name() + "::dV");
 
         attributes.set_q(std::move(q));
         attributes.set_k(std::move(k));
@@ -7135,12 +7184,9 @@ public:
         {
             attributes.set_name("ResampleFwd_" + std::to_string(_sub_nodes.size()));
         }
-        if(x->get_name().empty())
-        {
-            x->set_name(attributes.get_name() + "::X");
-        }
+        nameInputIfUnset(x, attributes.get_name(), "::X");
 
-        auto y = outputTensor(attributes.get_name() + "::Y");
+        const auto y = outputTensor(attributes.get_name() + "::Y");
         std::shared_ptr<TensorAttributes> index = nullptr;
         const bool generateIndex = attributes.get_generate_index().value_or(false);
         if(generateIndex && attributes.get_resample_mode() == ResampleMode::MAXPOOL)
@@ -7191,10 +7237,7 @@ public:
         {
             attributes.set_name("ResampleFwd_" + std::to_string(_sub_nodes.size()));
         }
-        if(x->get_name().empty())
-        {
-            x->set_name(attributes.get_name() + "::X");
-        }
+        nameInputIfUnset(x, attributes.get_name(), "::X");
 
         auto y = outputTensor(attributes.get_name() + "::Y");
 
@@ -7227,14 +7270,8 @@ public:
         {
             attributes.set_name("ResampleBwd_" + std::to_string(_sub_nodes.size()));
         }
-        if(dy->get_name().empty())
-        {
-            dy->set_name(attributes.get_name() + "::DY");
-        }
-        if(index && index->get_name().empty())
-        {
-            index->set_name(attributes.get_name() + "::INDEX");
-        }
+        nameInputIfUnset(dy, attributes.get_name(), "::DY");
+        nameInputIfUnset(index, attributes.get_name(), "::INDEX");
 
         auto dx = outputTensor(attributes.get_name() + "::DX");
 
@@ -7261,14 +7298,8 @@ public:
         {
             attributes.set_name("ConvolutionFprop_" + std::to_string(_sub_nodes.size()));
         }
-        if(x->get_name().empty())
-        {
-            x->set_name(attributes.get_name() + "::X");
-        }
-        if(w->get_name().empty())
-        {
-            w->set_name(attributes.get_name() + "::W");
-        }
+        nameInputIfUnset(x, attributes.get_name(), "::X");
+        nameInputIfUnset(w, attributes.get_name(), "::W");
 
         auto y = outputTensor(attributes.get_name() + "::Y");
 
@@ -7317,14 +7348,8 @@ public:
         {
             attributes.set_name("ConvolutionDgrad_" + std::to_string(_sub_nodes.size()));
         }
-        if(dy->get_name().empty())
-        {
-            dy->set_name(attributes.get_name() + "::DY");
-        }
-        if(w->get_name().empty())
-        {
-            w->set_name(attributes.get_name() + "::W");
-        }
+        nameInputIfUnset(dy, attributes.get_name(), "::DY");
+        nameInputIfUnset(w, attributes.get_name(), "::W");
 
         auto dx = outputTensor(attributes.get_name() + "::DX");
 
@@ -7373,14 +7398,8 @@ public:
         {
             attributes.set_name("ConvolutionWgrad_" + std::to_string(_sub_nodes.size()));
         }
-        if(x->get_name().empty())
-        {
-            x->set_name(attributes.get_name() + "::X");
-        }
-        if(dy->get_name().empty())
-        {
-            dy->set_name(attributes.get_name() + "::DY");
-        }
+        nameInputIfUnset(x, attributes.get_name(), "::X");
+        nameInputIfUnset(dy, attributes.get_name(), "::DY");
 
         auto dw = outputTensor(attributes.get_name() + "::DW");
 
@@ -7458,8 +7477,9 @@ public:
      * @brief Choose the ranking metric engine selection and kernel choice optimize.
      *
      * @c "tflops" ranks higher first; @c "time" (milliseconds) lower first (RFC 0019 §4.4).
-     * Engine order changes only under HeuristicMode A/B, where engines with no model for the
-     * metric rank last; the default FALLBACK mode (Config, then StaticOrdering) ignores it.
+     * Engine order follows it under every heuristic mode while an applicable engine has a
+     * model for the metric; engines with none rank last. HeuristicMode A (the default) ranks
+     * by ModeA, B by ModeB; FALLBACK is model-free and ignores the metric for engine order.
      * An engine that ranks its own kernels ranks them by it in every mode. Applies to later
      * heuristic queries and explicit-engine configurations; HIPDNN_HEUR_RANKING_METRIC
      * overrides it for heuristic selection.

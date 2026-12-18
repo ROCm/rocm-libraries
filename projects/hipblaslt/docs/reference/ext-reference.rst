@@ -104,47 +104,6 @@ GroupedGemm
     :protected-members:
     :private-members:
 
-PartitionedGemm
--------------------------------------
-
-.. warning::
-
-   ``PartitionedGemm`` is a beta API. It may change in a future release.
-
-``PartitionedGemm`` is supported on gfx1250 devices only. On any other architecture
-``setProblem`` returns ``HIPBLAS_STATUS_NOT_SUPPORTED``.
-
-``PartitionedGemm`` runs one GEMM as slices on the devices of a partitioned GPU, for example the
-two partitions of a DPX card, where each partition is a separate HIP device. The caller passes
-one hipBLASLt handle per partition (created with that partition's device current), and one
-stream, workspace, and event per partition when it initializes and runs. ``SplitDim`` picks the
-dimension to split (M, N, or the batch). The first ``N - 1`` partitions take ``size / N`` rounded up to a
-256-byte boundary of every matrix they cut when that changes the balance by at most 1%, and the last takes the
-rest; otherwise they take ``size / N`` and a hint is logged (``HIPBLASLT_LOG_MASK=4``). A slice that starts
-off a 256-byte boundary runs much slower, so pad the leading dimensions (and batch strides) to multiples of
-256 bytes, which is enough for N and Batch splits; for an M split also make M a multiple of
-``parts * 256 / element size``. hipBLASLt does not allocate or copy any matrix, and does not enable
-peer access: every partition's slices must be accessible from its device (local memory, or peer or VMM access
-that the caller has set up), otherwise the run faults like any GEMM given an inaccessible pointer.
-Run in DPX mode for speed; SPX (every partition on one device) gives correct results but is only meant for
-checking them without a DPX GPU. ``setProblem`` queries where the memory is, so call it when a pointer or the
-shape changes, not on every launch. The caller passes one pointer per
-partition for each matrix: the same pointer shares a matrix between the partitions, different
-pointers give each partition its own copy. Where the memory lives (``hipMalloc`` on one
-device, or a VMM range with pages on several devices) is up to the caller: the library gives
-each partition the slice whose pages are on that partition's device, and ``getSlice`` reports it. See
-``clients/samples/31_hipblaslt_gemm_partitioned_ext`` for an example and
-``hipblaslt-bench --partitions`` to benchmark it. This current implementation supports plain GEMM; the device
-user arguments overloads are declared and return ``HIPBLAS_STATUS_NOT_SUPPORTED``.
-The API is in the ``hipblaslt_ext::experimental`` namespace because it is a beta API that can still change.
-
-.. doxygenclass:: hipblaslt_ext::experimental::PartitionedGemm
-    :members:
-    :protected-members:
-    :private-members:
-
-.. doxygenenum:: hipblaslt_ext::experimental::SplitDim
-
 hipBLASLtExt API reference
 ================================
 
@@ -159,6 +118,14 @@ getIndexFromAlgo()
 getAlgosFromIndex()
 ------------------------------------------
 .. doxygenfunction:: getAlgosFromIndex
+
+getUidFromAlgo()
+------------------------------------------
+.. doxygenfunction:: getUidFromAlgo
+
+getAlgosFromUid()
+------------------------------------------
+.. doxygenfunction:: getAlgosFromUid
 
 matmulIsAlgoSupported()
 ------------------------------------------
@@ -301,7 +268,42 @@ you can call the run API to launch the kernel directly.
 Grouped GEMM
 --------------
 
-``hipblasLtExt`` supports grouped GEMM. It shares the same class with normal GEMM.
+``hipblasLtExt`` supports grouped GEMM through the ``GroupedGemm`` class.
+``GroupedGemm`` and ``Gemm``, the class for normal GEMM, derive from the same
+``GemmInstance`` base class, but they don't support the same data types.
+
+Grouped GEMM can use only kernels built for grouped GEMM. Those kernels cover a
+smaller set of data type combinations and transposes than ``hipblasLtMatmul``
+with ordinary, non-grouped layouts, and the set depends on the GPU architecture.
+This applies to ``GroupedGemm`` and to ``hipblasLtMatmul`` with grouped layouts
+(``HIPBLASLT_BATCH_MODE_GROUPED``).
+
+To find out whether a problem is supported, set it up and call the grouped
+heuristic: ``GroupedGemm::algoGetHeuristic``, or
+``hipblasLtMatmulAlgoGetHeuristic`` with grouped layouts. If the call succeeds
+but returns no algorithms, no grouped kernel on that architecture can run the
+problem as you set it up, including its data types, transposes, compute type,
+scaling, epilogue, and workspace limit. Once the API accepts a problem, a data
+type combination that has no grouped kernels on that architecture always gives
+this result.
+
+Two settings are easy to miss:
+
+* Grouped kernels for one ``HIP_R_16F`` input and one 8-bit float input, such as
+  ``HIP_R_8F_E4M3_FNUZ``, compute in FP16. To select them, use the compute type
+  ``HIPBLAS_COMPUTE_32F_FAST_16F``, which makes hipBLASLt multiply such inputs as
+  FP16. With ``HIPBLAS_COMPUTE_32F``, it multiplies them as 8-bit floats, and the
+  heuristic doesn't return these kernels.
+* On gfx950, grouped kernels for MX block-scaled FP8 and FP4 inputs use
+  pre-swizzled scales. To select them, set the A and B scale modes to
+  ``HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_32_8_EXT``, through
+  ``HIPBLASLT_MATMUL_DESC_A_SCALE_MODE`` and ``HIPBLASLT_MATMUL_DESC_B_SCALE_MODE``
+  or through ``GemmEpilogue::setScalingAType`` and ``setScalingBType``. With
+  ``HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0``, the heuristic doesn't return
+  them.
+
+The compute types are described in :ref:`hipblaslt-data-type-support`, and the
+scale modes under ``hipblasLtMatmulMatrixScale_t`` in :ref:`datatypes`.
 
 After the problem is set, you can check the problem type using the function ``getGemmType()``.
 

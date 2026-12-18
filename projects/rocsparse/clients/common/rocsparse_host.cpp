@@ -2787,10 +2787,13 @@ void host_bsrmm(rocsparse_handle     handle,
         return;
     }
 
-    if(transB != rocsparse_operation_none && transB != rocsparse_operation_transpose)
+    if(transB != rocsparse_operation_none && transB != rocsparse_operation_transpose
+       && transB != rocsparse_operation_conjugate_transpose)
     {
         return;
     }
+
+    const bool conj_B = (transB == rocsparse_operation_conjugate_transpose);
 
     J M = Mb * block_dim;
 
@@ -2833,7 +2836,7 @@ void host_bsrmm(rocsparse_handle     handle,
                     }
 
                     sum = std::fma(static_cast<T>(bsr_val_A[idx_A]),
-                                   static_cast<T>(dense_B[idx_B]),
+                                   static_cast<T>(conj_val(dense_B[idx_B], conj_B)),
                                    static_cast<T>(sum));
                 }
             }
@@ -6441,14 +6444,12 @@ void host_bsrilu0(rocsparse_direction               dir,
                                                            : diag;
                     bsr_val[BSR_IND(j, bi, bi, dir)] = diag;
                 }
-                else
+
+                // A pivot that is still zero after the optional boost is a numerical zero.
+                if(diag == static_cast<T>(0))
                 {
-                    // Check for numeric pivot
-                    if(diag == static_cast<T>(0))
-                    {
-                        *numeric_pivot = std::min(*numeric_pivot, bsr_col_ind[j]);
-                        continue;
-                    }
+                    *numeric_pivot = std::min(*numeric_pivot, bsr_col_ind[j]);
+                    continue;
                 }
 
                 // Process all rows within the BSR block after bi-th row
@@ -6603,7 +6604,7 @@ void host_csric0(rocsparse_int                     M,
                 if(nnz_entries[col_k] != 0)
                 {
                     rocsparse_int idx = nnz_entries[col_k];
-                    local_sum = std::fma(csr_val[k], rocsparse_conj(csr_val[idx]), local_sum);
+                    local_sum = std::fma(csr_val[idx], rocsparse_conj(csr_val[k]), local_sum);
                 }
             }
 
@@ -6746,15 +6747,15 @@ void host_csrilu0(rocsparse_int                     M,
                                               ? (col_j + base)
                                               : std::min(*singular_pivot, col_j + base);
                     }
+                }
 
-                    // Check for numeric zero pivot
-                    if(diag_val == static_cast<T>(0))
-                    {
-                        *numeric_pivot = (*numeric_pivot == -1)
-                                             ? (col_j + base)
-                                             : std::min(*numeric_pivot, col_j + base);
-                        continue;
-                    }
+                // A pivot that is still zero after the optional boost is a numerical zero.
+                if(diag_val == static_cast<T>(0))
+                {
+                    *numeric_pivot = (*numeric_pivot == -1)
+                                         ? (col_j + base)
+                                         : std::min(*numeric_pivot, col_j + base);
+                    continue;
                 }
 
                 {
@@ -6811,7 +6812,6 @@ void host_csrilu0(rocsparse_int                     M,
                 const bool is_diag = (diag_pos >= 0) && (csr_col_ind[diag_pos] == (ai + base));
 
                 const bool is_singular_diag = is_diag && (std::abs(csr_val[diag_pos]) <= tol);
-                const bool is_zero_diag     = is_diag && (csr_val[diag_pos] == static_cast<T>(0));
 
                 // check for singular diagonal
                 if(is_singular_diag)
@@ -6820,13 +6820,13 @@ void host_csrilu0(rocsparse_int                     M,
                                           ? (ai + base)
                                           : std::min(*singular_pivot, (ai + base));
                 }
+            }
 
-                // check for zero diagonal
-                if(is_zero_diag)
-                {
-                    *numeric_pivot = (*numeric_pivot == -1) ? (ai + base)
-                                                            : std::min(*numeric_pivot, (ai + base));
-                }
+            // A pivot that is still zero after the optional boost is a numerical zero.
+            if(csr_val[diag_pos] == static_cast<T>(0))
+            {
+                *numeric_pivot
+                    = (*numeric_pivot == -1) ? (ai + base) : std::min(*numeric_pivot, (ai + base));
             }
 
             // clear nnz entries
@@ -9564,7 +9564,9 @@ void host_bsrpad_value(rocsparse_int m,
             // then we pad.
             for(rocsparse_int i = start_local_index; i < block_dim; ++i)
             {
-                bsr_val[(end - 1) * block_dim * block_dim + i * block_dim + i] = value;
+                bsr_val[static_cast<int64_t>(end - 1) * block_dim * block_dim
+                        + static_cast<int64_t>(i) * block_dim + i]
+                    = value;
             }
         }
         else
@@ -9577,7 +9579,9 @@ void host_bsrpad_value(rocsparse_int m,
                     // then we pad.
                     for(int i = start_local_index; i < block_dim; ++i)
                     {
-                        bsr_val[index * block_dim * block_dim + i * block_dim + i] = value;
+                        bsr_val[static_cast<int64_t>(index) * block_dim * block_dim
+                                + static_cast<int64_t>(i) * block_dim + i]
+                            = value;
                     }
 
                     break;

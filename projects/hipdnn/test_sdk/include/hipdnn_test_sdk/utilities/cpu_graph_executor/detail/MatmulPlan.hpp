@@ -5,11 +5,12 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceMatmul.hpp>
-#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/MatmulRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
@@ -19,19 +20,25 @@ struct MatmulParams
     MatmulParams() = default;
     MatmulParams(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& aAttributes,
                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& bAttributes,
-                 const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& cAttributes)
+                 const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& cAttributes,
+                 const hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+                 = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : aTensor(unpackTensorAttributes(aAttributes))
         , bTensor(unpackTensorAttributes(bAttributes))
         , cTensor(unpackTensorAttributes(cAttributes))
+        , computeType(computeType)
     {
     }
 
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT aTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT bTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT cTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename ADataType, typename BDataType, typename CDataType, typename ComputeDataType>
+// The tensor data types are read at run time: a and b are loaded into compute-type copies, the
+// matmul runs on those, and c is stored back in its own type.
 class MatmulPlan : public IGraphNodePlanExecutor
 {
 public:
@@ -47,41 +54,37 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        auto shallowATensor = bindShallowTensor<ADataType>(_params.aTensor, variantPack);
-        auto shallowBTensor = bindShallowTensor<BDataType>(_params.bTensor, variantPack);
-        auto shallowCTensor = bindShallowTensor<CDataType>(_params.cTensor, variantPack);
+        visitComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
 
-        utilities::CpuFpReferenceMatmul::matmul<ADataType, BDataType, CDataType, ComputeDataType>(
-            *shallowATensor, *shallowBTensor, *shallowCTensor);
+            auto a = ComputeTypeTensor<ComputeType>::load(_params.aTensor,
+                                                          variantPack.at(_params.aTensor.uid));
+            auto b = ComputeTypeTensor<ComputeType>::load(_params.bTensor,
+                                                          variantPack.at(_params.bTensor.uid));
+            auto c = ComputeTypeTensor<ComputeType>::output(_params.cTensor,
+                                                            variantPack.at(_params.cTensor.uid));
+
+            utilities::CpuFpReferenceMatmul::
+                matmul<ComputeType, ComputeType, ComputeType, ComputeType>(
+                    a.tensor(), b.tensor(), c.tensor());
+
+            c.store(_params.cTensor, variantPack.at(_params.cTensor.uid));
+        });
     }
 
 private:
     MatmulParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType ADataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType BDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType CDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class MatmulPlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using ADataType = utilities::DataTypeToNative<ADataTypeEnum>;
-    using BDataType = utilities::DataTypeToNative<BDataTypeEnum>;
-    using CDataType = utilities::DataTypeToNative<CDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_MatmulAttributes();
         if(nodeAttributes == nullptr)
         {
@@ -92,9 +95,11 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->b_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->c_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->a_tensor_uid(), ADataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->b_tensor_uid(), BDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->c_tensor_uid(), CDataTypeEnum);
+        if(!utilities::reference_rules::acceptsMatmul(
+               utilities::reference_rules::matmulDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
@@ -113,10 +118,11 @@ public:
 
         const auto& tensorMap = graph.getTensorMap();
 
-        return std::make_unique<MatmulPlan<ADataType, BDataType, CDataType, ComputeDataType>>(
+        return std::make_unique<MatmulPlan>(
             MatmulParams(*tensorMap.at(nodeAttributes->a_tensor_uid()),
                          *tensorMap.at(nodeAttributes->b_tensor_uid()),
-                         *tensorMap.at(nodeAttributes->c_tensor_uid())));
+                         *tensorMap.at(nodeAttributes->c_tensor_uid()),
+                         node.compute_data_type()));
     }
 };
 

@@ -283,6 +283,16 @@ struct UniversalGemmKernel
              TilePartitioner::BlockGemmShape::kclusterK >
          1);
 
+    template <typename T>
+    using has_grid_2d = decltype(T::kGrid2D);
+    /// The partitioner's GridSize is 2D without a cluster (GemmTile2DNMajorPartitioner).
+    static constexpr bool kPartitionerGrid2D = []() {
+        if constexpr(is_detected<has_grid_2d, TilePartitioner>{})
+            return TilePartitioner::kGrid2D;
+        else
+            return false;
+    }();
+
     static constexpr auto I0 = number<0>();
     static constexpr auto I1 = number<1>();
     static constexpr auto I2 = number<2>();
@@ -358,9 +368,12 @@ struct UniversalGemmKernel
 
     CK_TILE_HOST static constexpr auto ClusterSize()
     {
-        return dim3(TilePartitioner::BlockGemmShape::kclusterM,
-                    TilePartitioner::BlockGemmShape::kclusterN,
-                    TilePartitioner::BlockGemmShape::kclusterK);
+        using S = typename TilePartitioner::BlockGemmShape;
+        // The 2D partitioner walks N tiles along grid x and M tiles along grid y.
+        if constexpr(kPartitionerGrid2D)
+            return dim3(S::kclusterN, S::kclusterM, S::kclusterK);
+        else
+            return dim3(S::kclusterM, S::kclusterN, S::kclusterK);
     }
 
     /**
@@ -421,6 +434,13 @@ struct UniversalGemmKernel
         // load imbalance. Uses ceil division to distribute remainder work evenly.
         __device__ SplitKBatchOffset(const KernelArgs& kargs, const index_t k_id = blockIdx.z)
         {
+            if constexpr(!kPipelineSupportsSplitK)
+            {
+                as_k_split_offset.fill(0);
+                bs_k_split_offset.fill(0);
+                splitted_k = kargs.K;
+                return;
+            }
             constexpr auto K1     = TilePartitioner::BlockGemmShape::WarpTile::at(number<2>{});
             const index_t num_all = amd_wave_read_first_lane(
                 kargs.K / K1); // num of all loops not including potential tail
@@ -486,6 +506,20 @@ struct UniversalGemmKernel
         index_t splitted_k;
     };
 
+    template <typename T>
+    using has_ksplit_check_type = decltype(&T::IsSupportedKSplit);
+
+    template <typename T>
+    using has_rebases_e_type = decltype(T::kRebasesE);
+    /// True for an epilogue that rebases E's view per tile with a 64-bit pointer
+    /// (TdmEpilogueRebaseE), so E may exceed 2^31 elements.
+    static constexpr bool EpilogueRebasesE = []() {
+        if constexpr(is_detected<has_rebases_e_type, EpiloguePipeline>{})
+            return static_cast<bool>(EpiloguePipeline::kRebasesE);
+        else
+            return false;
+    }();
+
     // for skipping validation of launch parameters especially for TDM where padding is unused
     struct has_skip_check_valid_launch_params
     {
@@ -509,8 +543,8 @@ struct UniversalGemmKernel
     using has_gemm_kernel_only = decltype(T::kGemmKernelOnly);
     /// True for a pipeline validated only in this kernel itself, persistent or not (comp_tdm_ra).
     /// Every kernel that derives from or wraps UniversalGemmKernel static_asserts against it:
-    /// through kIsPlainGemmOnlyPipeline, which it implies, and directly in the Stream-K and MX
-    /// kernels, which accept plain-GEMM-only pipelines.
+    /// through kIsPlainGemmOnlyPipeline, which it implies, and directly in the batched, Stream-K
+    /// and MX kernels, which accept plain-GEMM-only pipelines.
     static constexpr bool kIsGemmKernelOnlyPipeline = []() {
         if constexpr(is_detected<has_gemm_kernel_only, GemmPipeline>{})
             return static_cast<bool>(GemmPipeline::kGemmKernelOnly);
@@ -520,14 +554,59 @@ struct UniversalGemmKernel
 
     template <typename T>
     using has_plain_gemm_only = decltype(T::kPlainGemmOnly);
-    /// True for a pipeline tested only in the plain GEMM kernel and the kernels built directly on
-    /// it, Stream-K and MX (comp_tdm_v3), and for every kIsGemmKernelOnlyPipeline. The multi-D,
-    /// grouped, batched, multi-ABD and batched-contraction kernels static_assert against it.
+    /// True for a pipeline tested only in the plain, batched, Stream-K and MX GEMM kernels
+    /// (comp_tdm_v3), and for every kIsGemmKernelOnlyPipeline. The multi-D, grouped, multi-ABD
+    /// and batched-contraction kernels static_assert against it.
     static constexpr bool kIsPlainGemmOnlyPipeline = []() {
         if constexpr(is_detected<has_plain_gemm_only, GemmPipeline>{})
             return static_cast<bool>(GemmPipeline::kPlainGemmOnly) || kIsGemmKernelOnlyPipeline;
         else
             return kIsGemmKernelOnlyPipeline;
+    }();
+
+    template <typename T>
+    using has_supports_multi_d = decltype(T::kSupportsMultiD);
+    /// True for a kIsPlainGemmOnlyPipeline that is also validated in the multi-D kernel
+    /// (comp_tdm_ra with TdmMultiDEpilogue). GemmMultiDKernel accepts it; every other kernel that
+    /// rejects kIsPlainGemmOnlyPipeline still does.
+    static constexpr bool kPipelineSupportsMultiD = []() {
+        if constexpr(is_detected<has_supports_multi_d, GemmPipeline>{})
+            return static_cast<bool>(GemmPipeline::kSupportsMultiD);
+        else
+            return false;
+    }();
+
+    template <typename T>
+    using has_supports_stream_k = decltype(T::kSupportsStreamK);
+    /// True for a kIsGemmKernelOnlyPipeline that is also validated in the Stream-K kernel
+    /// (comp_tdm_ra). StreamKKernel accepts it; the batched and MX kernels still reject it.
+    static constexpr bool kPipelineSupportsStreamK = []() {
+        if constexpr(is_detected<has_supports_stream_k, GemmPipeline>{})
+            return static_cast<bool>(GemmPipeline::kSupportsStreamK);
+        else
+            return false;
+    }();
+
+    template <typename T>
+    using has_split_k = decltype(T::kSupportsSplitK);
+    /// False for a pipeline that only runs k_batch == 1 (its kernel rejects k_batch != 1):
+    /// SplitKBatchOffset is then the whole K with no offset.
+    static constexpr bool kPipelineSupportsSplitK = []() {
+        if constexpr(is_detected<has_split_k, GemmPipeline>{})
+            return static_cast<bool>(GemmPipeline::kSupportsSplitK);
+        else
+            return true;
+    }();
+
+    template <typename T>
+    using has_exact_pad_mn = decltype(T::kExactPadMN);
+    /// True for a pipeline whose kPadM is false only when its tiles divide M: the E view then pads
+    /// M only as kPadM says.
+    static constexpr bool kPipelineExactPadMN = []() {
+        if constexpr(is_detected<has_exact_pad_mn, GemmPipeline>{})
+            return static_cast<bool>(GemmPipeline::kExactPadMN);
+        else
+            return false;
     }();
 
     template <typename T>
@@ -691,6 +770,22 @@ struct UniversalGemmKernel
         }
     }
 
+    // The same opt-in for the B base pointers along N: the B descriptors then span at most one N
+    // tile. E keeps all of N, so only B is checked against the offsetted extent.
+    CK_TILE_HOST_DEVICE static constexpr bool IsLargeTensorNOffsettingSupported() { return false; }
+
+    CK_TILE_HOST_DEVICE static index_t ClampNToOffsettedTile(index_t N, index_t i_n)
+    {
+        if constexpr(SelfType::IsLargeTensorNOffsettingSupported())
+        {
+            return std::min(N - i_n, TilePartitioner::NPerBlock);
+        }
+        else
+        {
+            return N;
+        }
+    }
+
     // Pad/guard sequence for a 2D block tile. The leading (strided) dimension carries the
     // 64-bit global-path OOB guard (that path has no hardware bounds check); the contiguous
     // dimension carries its tile pad, plus the guard when it is the contraction (K) dimension
@@ -728,10 +823,12 @@ struct UniversalGemmKernel
                 return false;
             }
         }
-        // A tensor whose single-dimension byte extent reaches the 2GB buffer-addressing limit
-        // overflows the 32-bit offset arithmetic. Only the 64-bit global load/store path can
-        // address it, so without that path the argument must be rejected rather than silently
-        // producing wrong results.
+        // A tensor view whose extent reaches 2^31 elements or 2^31 bytes overflows the 32-bit
+        // offset arithmetic: tensor_view offsets count logical elements in index_t and divide by
+        // PackedSize only afterwards, and buffer addressing counts bytes, so a packed type such
+        // as pk_fp4 wraps at half the byte limit. Only the 64-bit global load/store path can
+        // address such a view, so without that path the argument must be rejected rather than
+        // silently producing wrong results.
         //
         // This precedes the skipCheckValidLaunchParams short-circuit below. That opt-out exists
         // for pipelines that bound-clip on real descriptor extents (TDM), so the divisibility
@@ -752,13 +849,16 @@ struct UniversalGemmKernel
                     std::is_same_v<tensor_layout::gemm::RowMajor, remove_cvref_t<decltype(layout)>>
                         ? static_cast<size_t>(rows)
                         : static_cast<size_t>(cols);
-                return n * static_cast<size_t>(stride) * sizeof(data_type) / PackedSize >=
-                       SizeLimit;
+                const size_t elems = n * static_cast<size_t>(stride);
+                const size_t bytes = elems * sizeof(data_type) / PackedSize;
+                return std::max(elems, bytes) >= SizeLimit;
             };
 
             // A and E are addressed through descriptors a derived kernel may restrict to a
-            // single M tile; D is not, so it is checked against the full kargs.M below.
+            // single M tile, and B through ones it may restrict to a single N tile; D is not, so
+            // it is checked against the full kargs.M and kargs.N below.
             const index_t m_extent = SelfType::ClampMToOffsettedTile(kargs.M, 0);
+            const index_t n_extent = SelfType::ClampNToOffsettedTile(kargs.N, 0);
 
             const bool any_large_tensor = [&]() {
                 bool r = false;
@@ -773,7 +873,7 @@ struct UniversalGemmKernel
                     using BiLayout   = remove_cvref_t<std::tuple_element_t<i.value, BsLayout>>;
                     using BiDataType = remove_cvref_t<std::tuple_element_t<i.value, BsDataType>>;
                     r                = r || is_large_tensor(
-                                 BiLayout{}, kargs.K, kargs.N, kargs.stride_Bs[i], BiDataType{});
+                                 BiLayout{}, kargs.K, n_extent, kargs.stride_Bs[i], BiDataType{});
                 });
                 static_for<0, NumDTensor, 1>{}([&](auto i) {
                     using DiLayout   = remove_cvref_t<std::tuple_element_t<i.value, DsLayout>>;
@@ -781,7 +881,13 @@ struct UniversalGemmKernel
                     r                = r || is_large_tensor(
                                  DiLayout{}, kargs.M, kargs.N, kargs.stride_Ds[i], DiDataType{});
                 });
-                r = r || is_large_tensor(CLayout{}, m_extent, kargs.N, kargs.stride_E, EDataType{});
+                // An epilogue that rebases E per tile (TdmEpilogue with kRebasesE) stores any E
+                // size; the A, B and D checks still apply.
+                if constexpr(!EpilogueRebasesE)
+                {
+                    r = r ||
+                        is_large_tensor(CLayout{}, m_extent, kargs.N, kargs.stride_E, EDataType{});
+                }
 
                 return r;
             }();
@@ -866,6 +972,22 @@ struct UniversalGemmKernel
                 {
                     CK_TILE_ERROR("A TDM pipeline needs K to be a multiple of k_batch * KPerBlock "
                                   "for split-K!");
+                }
+                return false;
+            }
+        }
+
+        // A pipeline may restrict the K range each workgroup runs (e.g. comp_tdm_v3's read-ahead
+        // loop needs an even K-tile count per split).
+        if constexpr(is_detected<has_ksplit_check_type, GemmPipeline>{})
+        {
+            constexpr index_t kKStep = GemmPipeline::BlockGemmShape::WarpTile::at(number<2>{});
+            if(!GemmPipeline::IsSupportedKSplit(kargs.K, kargs.k_batch, kKStep))
+            {
+                if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
+                {
+                    CK_TILE_ERROR("The pipeline does not support this K / k_batch (read-ahead K "
+                                  "loop: an even K-tile count per split)");
                 }
                 return false;
             }
@@ -1521,7 +1643,9 @@ struct UniversalGemmKernel
             std::is_same_v<EDataType, bf16_t> && DstInMemOp == memory_operation_enum::atomic_add;
 
         // The 64-bit global path is likewise unmasked, so it needs the same guard.
-        constexpr bool pad_leading_dim = pad_not_contiguous_dim || kCGlobalLoad;
+        constexpr bool pad_leading_dim =
+            pad_not_contiguous_dim ||
+            (kCGlobalLoad && (!kPipelineExactPadMN || GemmPipeline::kPadM));
 
         // Step 2: Create padded view
         const auto& e_pad_view = [&]() {
@@ -1680,32 +1804,44 @@ struct UniversalGemmKernel
     CK_TILE_DEVICE static auto
     GetTileCoordinates(const KernelArgs& kargs) -> tuple<index_t, index_t>
     {
-        index_t iM, iN;
-
-        if constexpr(ClusterLaunch)
+        if constexpr(kPartitionerGrid2D)
         {
-            // Cluster launch: use 2D block indexing
-            const auto blockIdX = amd_wave_read_first_lane(blockIdx.x);
-            const auto blockIdY = amd_wave_read_first_lane(blockIdx.y);
-            const auto [tile_m, tile_n] =
-                TilePartitioner{kargs.M, kargs.N}.GetOutputTileIndex(blockIdX, blockIdY);
-            iM = tile_m;
-            iN = tile_n;
+            // The workgroup ids are wave-uniform already: amd_wave_read_first_lane would hide
+            // from LLVM that the tile origin is a multiple of the tile.
+            const auto [tile_m, tile_n] = TilePartitioner{kargs.M, kargs.N}.GetOutputTileIndex(
+                static_cast<index_t>(blockIdx.x), static_cast<index_t>(blockIdx.y));
+            return make_tuple(tile_m * TilePartitioner::MPerBlock,
+                              tile_n * TilePartitioner::NPerBlock);
         }
         else
         {
-            // Regular launch: use 1D block indexing
-            const auto blockId = amd_wave_read_first_lane(blockIdx.x);
-            const auto [tile_m, tile_n] =
-                TilePartitioner{kargs.M, kargs.N}.GetOutputTileIndex(blockId);
-            iM = tile_m;
-            iN = tile_n;
+            index_t iM, iN;
+
+            if constexpr(ClusterLaunch)
+            {
+                // Cluster launch: use 2D block indexing
+                const auto blockIdX = amd_wave_read_first_lane(blockIdx.x);
+                const auto blockIdY = amd_wave_read_first_lane(blockIdx.y);
+                const auto [tile_m, tile_n] =
+                    TilePartitioner{kargs.M, kargs.N}.GetOutputTileIndex(blockIdX, blockIdY);
+                iM = tile_m;
+                iN = tile_n;
+            }
+            else
+            {
+                // Regular launch: use 1D block indexing
+                const auto blockId = amd_wave_read_first_lane(blockIdx.x);
+                const auto [tile_m, tile_n] =
+                    TilePartitioner{kargs.M, kargs.N}.GetOutputTileIndex(blockId);
+                iM = tile_m;
+                iN = tile_n;
+            }
+
+            const index_t i_m = amd_wave_read_first_lane(iM * TilePartitioner::MPerBlock);
+            const index_t i_n = amd_wave_read_first_lane(iN * TilePartitioner::NPerBlock);
+
+            return make_tuple(i_m, i_n);
         }
-
-        const index_t i_m = amd_wave_read_first_lane(iM * TilePartitioner::MPerBlock);
-        const index_t i_n = amd_wave_read_first_lane(iN * TilePartitioner::NPerBlock);
-
-        return make_tuple(i_m, i_n);
     }
 
     // Helper functions for persistent kernel with cluster support
