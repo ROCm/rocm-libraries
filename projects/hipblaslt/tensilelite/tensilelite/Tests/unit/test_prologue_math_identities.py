@@ -17,7 +17,9 @@ import functools
 import random
 import shutil
 import struct
+from contextlib import contextmanager
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 
@@ -34,10 +36,14 @@ from rocisa.functions import (isStinkyTofuTarget, scalarEvenSplitCount, scalarEv
                               scalarStaticPaddedOffset, scalarUInt32DivideAndRemainder,
                               vectorStaticAlignDown)
 from rocisa.instruction import (SAddCU32, SAddU32, SAndB32, SCMovB32, SCSelectB32, SCmpGtU32,
-                                SCmpLtU32, SMovB32, SMulI32)
+                                SCmpLtU32, SLShiftRightB32, SMovB32, SMulI32)
 from rocisa.register import RegisterPool
+from tensilelite.Common import log2
+from tensilelite.Common.MxScaleLayout import mxSegmentSplit
+from tensilelite.Components import TDMSplit as _tdm_split
 from tensilelite.Components.TileDecode import udiv32, udiv32Reciprocal, udiv32WithReciprocal
-from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+from tensilelite.KernelWriterAssembly import KernelWriterAssembly, _tdmPadDivideTmp
+from tensilelite.Lowering.lds_geometry import seg_component_fold
 
 pytestmark = pytest.mark.unit
 
@@ -1350,3 +1356,262 @@ def test_gsu_split_sites_on_gfx1250():
                     assert (out["s%d" % tmp.idx], out[q_key]) == ((q * g + min(g, r)) & M32, q)
                 else:
                     assert out[q_key] == (q + (g < r)) & M32, (site, q, r, g)
+
+
+# A7 sites: the TDM descriptor's LDS address in KernelWriterAssembly.tdmWaveLdsAddr (A, B, MX
+# scales and metadata of wave-separated descriptors) and in initTDMDescriptor.
+class _TdmWriter:
+    """tdmWaveLdsAddr's writer; logs the scratch it checks out."""
+    tdmWaveLdsAddr = KernelWriterAssembly.tdmWaveLdsAddr
+
+    def __init__(self):
+        self.checkouts = []
+
+    @contextmanager
+    def allocTmpSgpr(self, num, alignment=None, tag=None):
+        self.checkouts.append((num, alignment, tag))
+        yield ContinuousRegister(TMP + 4, num)
+
+
+def _tdm_wave_lds_addr_today(self, kernel, tc: str, numComp: int, pieceBytes: int, ldsConstOffset: int,
+                             ldsBlockSizePerPad: int, ldsPadSize: int, offsetIdx: int, tmpIdx: int) -> Module:
+    """Turn the TDM component id in SGPR `offsetIdx` into the LDS address of its piece."""
+    mod = Module(f"TDM LDS address {tc}")
+    dataBytes = pieceBytes
+    _segOffAB = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
+    # Active tensor only gets the component wave jump; the baseline tensor (aBaseline/bBaseline) is untouched.
+    _segAB = bool(kernel.get("LDSSegmentInterleave") in (1, 2)) and (
+        (tc == "A" and not _segOffAB.get("aBaseline", False)) or
+        (tc == "B" and not _segOffAB.get("bBaseline", False)))
+    _segPortSplit = _segAB and ((tc == "A" and _segOffAB.get("portSplitA", False)) or
+                                (tc == "B" and _segOffAB.get("portSplitB", False)))
+    # componentSplit: the wave base carries the component segment jump (wId * writeStrideBytes);
+    # the per-vIdx split stays within the segment.
+    _segComponentSplit = _segAB and _segOffAB.get("componentSplit", False) and _segOffAB.get("activeTC") == tc
+    # Per operand: a split tensor gets the component displacement from its region walk, an
+    # unsplit one needs it on the wave base -- and the reads look for it there either way.
+    _segWaveJump = ((_segAB and _tdm_split.split_of(kernel, tc)[0] <= 1)
+                    or _segPortSplit or _segComponentSplit)
+    _segFootprint = _segWaveJump and kernel["LDSSegInterleaveOffsets"].get("footprintPacked", False)
+    if _segWaveJump:
+        dataBytes = kernel["LDSSegInterleaveOffsets"]["writeStrideBytes"]
+    if mxSegmentSplit(kernel, tc):
+        dataBytes = kernel["LDSSegInterleaveOffsets"]["mxsaStrideBytes"]
+    # The interleaved layout has NumWaves // 2 components, so a tensor moved in more
+    # pieces packs consecutive pieces into each component.
+    piecesPerComp, pieceStride = 1, 0
+    if _segFootprint:
+      # `writeStrideBytes` steps between LDS COMPONENTS, so only a component index may scale it.
+      piecesPerComp, pieceStride = seg_component_fold(
+          numComp, kernel["NumWaves"] // 2, pieceBytes,
+          kernel["LDSSegInterleaveOffsets"]["writeStrideBytes"])
+      # The component jump is post-pad, so the within-component step must be too.
+      if pieceStride and ldsBlockSizePerPad != 0 and ldsPadSize != 0:
+        pieceStride += pieceStride // ldsBlockSizePerPad * ldsPadSize
+    if piecesPerComp > 1:
+      assert piecesPerComp & (piecesPerComp - 1) == 0, \
+          "pieces per LDS component must be a power of two, got %d" % piecesPerComp
+      mod.add(SAndB32(dst=sgpr(tmpIdx), src0=sgpr(offsetIdx), src1=piecesPerComp - 1,
+                      comment="piece within its component"))
+      mod.add(SMulI32(sgpr(tmpIdx), sgpr(tmpIdx), pieceStride, "pieceOffset = piece * padded piece bytes"))
+      mod.add(SLShiftRightB32(sgpr(offsetIdx), int(log2(piecesPerComp)), sgpr(offsetIdx), "wId = component of the piece"))
+    mod.add(SMulI32(sgpr(offsetIdx), sgpr(offsetIdx), dataBytes, f"woffset = wId * (mt // numComp * du * bpe // dim1Divisor)"))
+    if piecesPerComp > 1:
+      mod.add(SAddU32(sgpr(offsetIdx), sgpr(offsetIdx), sgpr(tmpIdx), "woffset += pieceOffset"))
+    # footprintPacked: writeStrideBytes is the post-pad footprint fA+fB; A/B tiles are packed
+    # exactly, so the component jump must NOT be re-padded (tile-internal pad is set below).
+    if ldsBlockSizePerPad != 0 and ldsPadSize != 0 and not _segFootprint and not mxSegmentSplit(kernel, tc):
+      if ldsBlockSizePerPad & (ldsBlockSizePerPad - 1) == 0:
+        mod.add(SLShiftRightB32(sgpr(tmpIdx), int(log2(ldsBlockSizePerPad)), sgpr(offsetIdx), \
+              f"numPadBlocks = woffset >> log2({ldsBlockSizePerPad=})"))
+      else:
+        # Padding intervals can be non-powers of two (e.g. six rows).
+        with self.allocTmpSgpr(2, tag="tdmPaddingDivide") as divideTmp:
+          mod.add(scalarStaticDivideAndRemainder(
+              tmpIdx, -1, offsetIdx, ldsBlockSizePerPad, divideTmp, 0))
+      mod.add(SMulI32(sgpr(tmpIdx), sgpr(tmpIdx), ldsPadSize, \
+              f"padBytes = numPadBlocks * ({ldsPadSize=})"))
+      mod.add(SAddU32(sgpr(offsetIdx), sgpr(offsetIdx), sgpr(tmpIdx), \
+              "woffset += padBytes"))
+    if kernel.get("LDSSegmentInterleave") in (1, 2) and _segOffAB.get("ldsBase" + tc) is not None:
+        # A/B interleaved-or-shared base (e.g. ldsBaseB for [2,2]/[4,1], ldsBaseA for [1,4]),
+        # or relocated MX scale base.
+        ldsConstOffset = _segOffAB["ldsBase" + tc]
+    mod.add(SAddU32(sgpr(offsetIdx), sgpr(offsetIdx), ldsConstOffset, "ldsOffset = woffset + ldsConstOffset"))
+    return mod
+
+
+_PLAIN = {"LDSSegmentInterleave": 0, "NumWaves": 4}
+_SEG = {"LDSSegmentInterleave": 1, "NumWaves": 4,
+        "LDSSegInterleaveOffsets": {"writeStrideBytes": 66048, "ldsBaseB": 4352}}
+_SEG_PIECES = {"LDSSegmentInterleave": 1, "NumWaves": 4,
+               "LDSSegInterleaveOffsets": {"writeStrideBytes": 8704, "footprintPacked": True,
+                                           "ldsBaseA": 1024}}
+_SEG_MXS = {"LDSSegmentInterleave": 1, "NumWaves": 4,
+            "LDSSegInterleaveOffsets": {"mxsSplitA": True, "mxsaStrideBytes": 4096,
+                                        "ldsBaseMXSA": 99328}}
+_TDM_LDS_CASES = [  # (kernel, tc, numComp, pieceBytes, ldsConstOffset, padBlock, padSize)
+    # (S, B, P, c) of generated gfx1250 kernels
+    (_PLAIN, "A", 2, 2048, 0, 256, 16), (_PLAIN, "B", 2, 2048, 2176, 256, 32),
+    (_PLAIN, "A", 2, 32768, 4352, 1024, 16), (_PLAIN, "B", 2, 12288, 6144, 512, 24),
+    (_PLAIN, "A", 2, 1280, 0, 256, 8), (_PLAIN, "B", 2, 3072, 43520, 256, 16),
+    (_PLAIN, "MXSA", 2, 384, 5312, 128, 16), (_PLAIN, "A", 2, 1024, 2176, 0, 0),
+    (_PLAIN, "B", 2, 132096, 66048, 0, 0), (_PLAIN, "A", 4, 256, 576, 256, 64),
+    # pad blocks that are not powers of two, a 0 block or pad, a replicated tile (0 bytes)
+    (_PLAIN, "A", 2, 24576, 8448, 1536, 16), (_PLAIN, "B", 2, 1024, 0, 1536, 16),
+    (_PLAIN, "A", 2, 1000, 7, 7, 16), (_PLAIN, "A", 2, 2048, 0, 96, 8),
+    (_PLAIN, "A", 2, 2048, 0, 0, 16), (_PLAIN, "A", 2, 2048, 0, 256, 0),
+    (_PLAIN, "A", 2, 0, 128, 256, 16),
+    # LDSSegmentInterleave: component jump and base; footprint pieces (no pad); split MX scales
+    (_SEG, "B", 2, 4096, 0, 256, 16), (_SEG_PIECES, "A", 4, 4096, 0, 256, 16),
+    (_SEG_MXS, "MXSA", 2, 512, 99328, 256, 16),
+    # mode 2 takes the same layout
+    (dict(_SEG, LDSSegmentInterleave=2), "B", 2, 4096, 0, 256, 16),
+    (dict(_SEG_PIECES, LDSSegmentInterleave=2), "A", 4, 4096, 0, 256, 16),
+    (dict(_SEG_MXS, LDSSegmentInterleave=2), "MXSA", 2, 512, 99328, 256, 16),
+]
+_LDS_W, _LDS_T = 50, 51  # offsetIdx (component id in, address out), tmpIdx
+
+
+def _tdm_lds_addr(writer, case, emit=None):
+    return (emit or type(writer).tdmWaveLdsAddr)(writer, *case, _LDS_W, _LDS_T)
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_tdm_wave_lds_addr_text_unchanged_on_old_targets(isa):
+    """Targets without StinkyTofu: tdmWaveLdsAddr prints as before, with the same direct items
+    and the same scratch checked out."""
+    _target(isa)
+    for case in _TDM_LDS_CASES:
+        today_w, now_w = _TdmWriter(), _TdmWriter()
+        today = _tdm_lds_addr(today_w, case, _tdm_wave_lds_addr_today)
+        now = _tdm_lds_addr(now_w, case)
+        assert str(now) == str(today), case[1:]
+        assert _item_types(now) == _item_types(today), case[1:]
+        assert now_w.checkouts == today_w.checkouts, case[1:]
+
+
+@pytest.mark.parametrize("isa", [(9, 5, 0), (11, 0, 0), (12, 0, 0)])
+def test_tdm_wave_lds_addr_delay_alu_unchanged(isa):
+    """tdmWaveLdsAddr between a write of the component id and a read of the address keeps
+    s_delay_alu."""
+    for case in _TDM_LDS_CASES:
+        def fill(emit):
+            def f(mod):
+                mod.add(SMovB32(dst=sgpr(_LDS_W), src=1))
+                mod.add(_tdm_lds_addr(_TdmWriter(), case, emit))
+                mod.add(SMovB32(dst=sgpr(_LDS_T), src=sgpr(_LDS_W)))
+            return f
+        assert _after_kernel_pass(isa, (), fill(None)) == _after_kernel_pass(
+            isa, (), fill(_tdm_wave_lds_addr_today)), case[1:]
+
+
+def test_tdm_wave_lds_addr_on_gfx1250():
+    """gfx1250: tdmWaveLdsAddr gives today's address for every component (below 2^23 bytes, where
+    today's divide is exact) and the padded offset's math; a stride that is a multiple of the
+    pad block takes one multiply, plus one add for a base."""
+    for case in _TDM_LDS_CASES:
+        kernel, tc, numComp, pieceBytes, c, b, p = case
+        _target(NEW)
+        new = Program(_tdm_lds_addr(_TdmWriter(), case))
+        _target(OLD)
+        old = Program(_tdm_lds_addr(_TdmWriter(), case, _tdm_wave_lds_addr_today))
+        plain = kernel is _PLAIN
+        if plain and (not (b and p) or pieceBytes % b == 0):
+            assert len(new) == 1 + (c != 0), case[1:]
+        for w in sorted(set(range(64)) | {((1 << 23) - 1) // max(pieceBytes, 1)}):
+            got = new.run({"s%d" % _LDS_W: w})["s%d" % _LDS_W]
+            assert got == old.run({"s%d" % _LDS_W: w})["s%d" % _LDS_W], (case[1:], w)
+            if plain:
+                o = w * pieceBytes
+                assert got == o + (o // b * p if b and p else 0) + c, (case[1:], w)
+
+
+def _descriptor_lds_offset_today(self, mod, waveSepMetadata, dataBytes, ldsBlockSizePerPad,
+                                 ldsPadSize, ldsConstOffset, waveOffsetSgprIdx, tmpPadSgprIdx):
+    """initTDMDescriptor's LDS offset before the switch, verbatim (after _emitTdmCompId)."""
+    if waveSepMetadata:
+      mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), dataBytes, f"woffset = wCompId * (mt // numComp * du * bpe // dim1Divisor)"))
+    else:
+      mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr("WaveIdx"), dataBytes, f"woffset = WaveIdx * (mt // numWaves * du * bpe // dim1Divisor)"))
+    if ldsBlockSizePerPad != 0 and ldsPadSize != 0:
+      if ldsBlockSizePerPad & (ldsBlockSizePerPad - 1) == 0:
+        mod.add(SLShiftRightB32(sgpr(tmpPadSgprIdx), int(log2(ldsBlockSizePerPad)), sgpr(waveOffsetSgprIdx), \
+              f"numPadBlocks = woffset >> log2({ldsBlockSizePerPad=})"))
+      else:
+        # Padding intervals can be non-powers of two (e.g. six rows).
+        with self.allocTmpSgpr(2, tag="tdmPaddingDivide") as divideTmp:
+          mod.add(scalarStaticDivideAndRemainder(
+              tmpPadSgprIdx, -1, waveOffsetSgprIdx, ldsBlockSizePerPad, divideTmp, 0))
+      mod.add(SMulI32(sgpr(tmpPadSgprIdx), sgpr(tmpPadSgprIdx), ldsPadSize, \
+              f"padBytes = numPadBlocks * ({ldsPadSize=})"))
+      mod.add(SAddU32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), sgpr(tmpPadSgprIdx), \
+              "woffset += padBytes"))
+    mod.add(SAddU32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), ldsConstOffset, "ldsOffset = woffset + ldsConstOffset"))
+
+
+def _descriptor_lds_offset_now(self, mod, waveSepMetadata, dataBytes, ldsBlockSizePerPad,
+                               ldsPadSize, ldsConstOffset, waveOffsetSgprIdx, tmpPadSgprIdx):
+    """initTDMDescriptor's call, as written there."""
+    if waveSepMetadata:
+      waveId, woffsetComment = sgpr(waveOffsetSgprIdx), "woffset = wCompId * (mt // numComp * du * bpe // dim1Divisor)"
+    else:
+      waveId, woffsetComment = sgpr("WaveIdx"), "woffset = WaveIdx * (mt // numWaves * du * bpe // dim1Divisor)"
+    # Padding intervals can be non-powers of two (e.g. six rows).
+    with _tdmPadDivideTmp(self, ldsBlockSizePerPad, ldsPadSize) as divideTmp:
+      mod.appendModule(scalarStaticPaddedOffset(sgpr(waveOffsetSgprIdx), waveId, dataBytes, ldsBlockSizePerPad, ldsPadSize,
+                                                ldsConstOffset, sgpr(tmpPadSgprIdx), woffsetComment, divideTmp))
+
+
+# (S, B, P, c) of initTDMDescriptor in generated gfx1250 kernels, then other pad blocks.
+_DESCRIPTOR_CASES = [(1024, 256, 16, 0), (1024, 256, 16, 1152), (16384, 1024, 16, 16640),
+                     (4096, 1024, 16, 0), (1024, 0, 0, 1024), (2048, 0, 0, 0),
+                     (24576, 1536, 16, 0), (1024, 1536, 16, 2176), (1000, 7, 16, 0), (2048, 0, 16, 64)]
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_descriptor_lds_offset_text_unchanged_on_old_targets(isa):
+    """Targets without StinkyTofu: initTDMDescriptor's LDS offset (the call as written there)
+    prints as before, with the same direct items and scratch."""
+    _target(isa)
+    for waveSep in (False, True):
+        for case in _DESCRIPTOR_CASES:
+            today_w, now_w = _TdmWriter(), _TdmWriter()
+            today, now = Module("Init TDM Descriptor A"), Module("Init TDM Descriptor A")
+            _descriptor_lds_offset_today(today_w, today, waveSep, *case, _LDS_W, _LDS_T)
+            _descriptor_lds_offset_now(now_w, now, waveSep, *case, _LDS_W, _LDS_T)
+            assert str(now) == str(today), (waveSep, case)
+            assert _item_types(now) == _item_types(today), (waveSep, case)
+            assert now_w.checkouts == today_w.checkouts, (waveSep, case)
+
+
+_TDM_SINGLE_WAVE = Path(__file__).resolve().parents[1] / "common/gemm/gfx12/tdm_single_wave_gfx1250.yaml"
+
+
+def test_descriptor_lds_offset_in_a_gfx1250_kernel():
+    """initTDMDescriptor in an emitted gfx1250 kernel (one wave, A and B padded): each LDS offset
+    is WaveIdx times the padded stride, plus the base when it is not 0."""
+    from config_harness import derive_states, emit_kernels_from_config
+
+    state = derive_states(_TDM_SINGLE_WAVE, arch="gfx1250", limit_solutions=1)[0]
+    (_, source, err), = emit_kernels_from_config(_TDM_SINGLE_WAVE, limit=1, arch="gfx1250",
+                                                 canonical=False)
+    assert err == 0 and state["NumWaves"] == 1
+    lines = [line.split("//")[0].replace(",", " ").split() for line in source.splitlines()]
+    found = []
+    for i, line in enumerate(source.splitlines()):
+        ops = lines[i]
+        if "// w * padded stride" in line and ops[2] == "s[sgprWaveIdx]":
+            dst, c = ops[1], 0
+            nxt = next(o for o in lines[i + 1:] if len(o) > 1 and o[1] == dst)
+            if nxt[0] == "s_add_u32" and nxt[2] == dst:
+                c = int(nxt[3], 0)
+            found.append((int(ops[3], 0), c))
+    expect = []
+    for tc, mt in (("A", state["MacroTile0"]), ("B", state["MacroTile1"])):
+        bpe = state["ProblemType"]["DataType%s" % tc].numBytes()
+        s, b, p = int(mt * state["DepthU"] * bpe), state["LdsBlockSizePerPad%s" % tc], int(
+            state["LdsPad%s" % tc] * bpe)
+        assert b and p and s % b == 0, (tc, s, b, p)
+        expect.append((s + s // b * p, state["LdsOffset%s" % tc]))
+    assert sorted(found) == sorted(expect)

@@ -37,6 +37,7 @@ from .ir import SGetPositivePCOffset, SLongBranch, SLongBranchPositive, SCLongBr
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorUInt32CeilDivideAndRemainder, \
                         vectorStaticDivideAndRemainder, scalarStaticDivideAndRemainder, scalarStaticCeilDivide, \
                         scalarStaticCeilDivideUInt32, scalarEvenSplitStart, scalarEvenSplitCount, \
+                        scalarStaticPaddedOffset, \
                         scalarStaticRemainder, scalarUInt32DivideAndRemainder, scalarUInt24DivideAndRemainder, \
                         sMagicDiv, vectorStaticMultiply, \
                         vectorStaticMultiplyAdd, scalarStaticMultiply64, BranchIfZero, BranchIfNotZero, DSInit, \
@@ -208,6 +209,12 @@ def _tdmSparseMetadataKOffset(writer, kernel):
     mod.add(SAddCU32(dst=sgpr("tdmMetadataGroup0+3"), src0=sgpr("tdmMetadataGroup0+3"),
                      src1=sgpr(lo + 1), comment="Apply metadata K-offset high word and address carry"))
   return mod
+
+def _tdmPadDivideTmp(writer, padBlock, padSize):
+  """The SGPR pair scalarStaticPaddedOffset divides with when the pad block is not a power of two."""
+  if padBlock and padSize and padBlock & (padBlock - 1):
+    return writer.allocTmpSgpr(2, tag="tdmPaddingDivide")
+  return contextlib.nullcontext()
 
 def _tailPacksTwoElementsPerLoad(kernel, tP):
   """Return whether the tail global read packs two 16-bit elements per load."""
@@ -28234,23 +28241,13 @@ class KernelWriterAssembly(KernelWriter):
       dataBytes = mt // numComp * du * int(bpe * 4) // (4 * dim1Divisor)
       if waveSepMetadata:
         self._emitTdmCompId(mod, kernel, "Metadata", waveOffsetSgprIdx)
-        mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), dataBytes, f"woffset = wCompId * (mt // numComp * du * bpe // dim1Divisor)"))
+        waveId, woffsetComment = sgpr(waveOffsetSgprIdx), "woffset = wCompId * (mt // numComp * du * bpe // dim1Divisor)"
       else:
-        mod.add(SMulI32(sgpr(waveOffsetSgprIdx), sgpr("WaveIdx"), dataBytes, f"woffset = WaveIdx * (mt // numWaves * du * bpe // dim1Divisor)"))
-      if ldsBlockSizePerPad != 0 and ldsPadSize != 0:
-        if ldsBlockSizePerPad & (ldsBlockSizePerPad - 1) == 0:
-          mod.add(SLShiftRightB32(sgpr(tmpPadSgprIdx), int(log2(ldsBlockSizePerPad)), sgpr(waveOffsetSgprIdx), \
-                f"numPadBlocks = woffset >> log2({ldsBlockSizePerPad=})"))
-        else:
-          # Padding intervals can be non-powers of two (e.g. six rows).
-          with self.allocTmpSgpr(2, tag="tdmPaddingDivide") as divideTmp:
-            mod.add(scalarStaticDivideAndRemainder(
-                tmpPadSgprIdx, -1, waveOffsetSgprIdx, ldsBlockSizePerPad, divideTmp, 0))
-        mod.add(SMulI32(sgpr(tmpPadSgprIdx), sgpr(tmpPadSgprIdx), ldsPadSize, \
-                f"padBytes = numPadBlocks * ({ldsPadSize=})"))
-        mod.add(SAddU32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), sgpr(tmpPadSgprIdx), \
-                "woffset += padBytes"))
-      mod.add(SAddU32(sgpr(waveOffsetSgprIdx), sgpr(waveOffsetSgprIdx), ldsConstOffset, "ldsOffset = woffset + ldsConstOffset"))
+        waveId, woffsetComment = sgpr("WaveIdx"), "woffset = WaveIdx * (mt // numWaves * du * bpe // dim1Divisor)"
+      # Padding intervals can be non-powers of two (e.g. six rows).
+      with _tdmPadDivideTmp(self, ldsBlockSizePerPad, ldsPadSize) as divideTmp:
+        mod.appendModule(scalarStaticPaddedOffset(sgpr(waveOffsetSgprIdx), waveId, dataBytes, ldsBlockSizePerPad, ldsPadSize,
+                                                  ldsConstOffset, sgpr(tmpPadSgprIdx), woffsetComment, divideTmp))
       mod.add(comp.setLdsAddr(descSgprName(0), sgpr(waveOffsetSgprIdx)))
 
     #TODO: refactor, currently special handling for FP4 along K-dim
@@ -28458,36 +28455,31 @@ class KernelWriterAssembly(KernelWriter):
       # The component jump is post-pad, so the within-component step must be too.
       if pieceStride and ldsBlockSizePerPad != 0 and ldsPadSize != 0:
         pieceStride += pieceStride // ldsBlockSizePerPad * ldsPadSize
+    if kernel.get("LDSSegmentInterleave") in (1, 2) and _segOffAB.get("ldsBase" + tc) is not None:
+        # A/B interleaved-or-shared base (e.g. ldsBaseB for [2,2]/[4,1], ldsBaseA for [1,4]),
+        # or relocated MX scale base.
+        ldsConstOffset = _segOffAB["ldsBase" + tc]
+    woffsetComment = "woffset = wId * (mt // numComp * du * bpe // dim1Divisor)"
     if piecesPerComp > 1:
+      # Only with footprintPacked, so unpadded; the piece offset goes before the base.
       assert piecesPerComp & (piecesPerComp - 1) == 0, \
           "pieces per LDS component must be a power of two, got %d" % piecesPerComp
       mod.add(SAndB32(dst=sgpr(tmpIdx), src0=sgpr(offsetIdx), src1=piecesPerComp - 1,
                       comment="piece within its component"))
       mod.add(SMulI32(sgpr(tmpIdx), sgpr(tmpIdx), pieceStride, "pieceOffset = piece * padded piece bytes"))
       mod.add(SLShiftRightB32(sgpr(offsetIdx), int(log2(piecesPerComp)), sgpr(offsetIdx), "wId = component of the piece"))
-    mod.add(SMulI32(sgpr(offsetIdx), sgpr(offsetIdx), dataBytes, f"woffset = wId * (mt // numComp * du * bpe // dim1Divisor)"))
-    if piecesPerComp > 1:
+      mod.add(SMulI32(sgpr(offsetIdx), sgpr(offsetIdx), dataBytes, woffsetComment))
       mod.add(SAddU32(sgpr(offsetIdx), sgpr(offsetIdx), sgpr(tmpIdx), "woffset += pieceOffset"))
+      mod.add(SAddU32(sgpr(offsetIdx), sgpr(offsetIdx), ldsConstOffset, "ldsOffset = woffset + ldsConstOffset"))
+      return mod
     # footprintPacked: writeStrideBytes is the post-pad footprint fA+fB; A/B tiles are packed
     # exactly, so the component jump must NOT be re-padded (tile-internal pad is set below).
-    if ldsBlockSizePerPad != 0 and ldsPadSize != 0 and not _segFootprint and not mxSegmentSplit(kernel, tc):
-      if ldsBlockSizePerPad & (ldsBlockSizePerPad - 1) == 0:
-        mod.add(SLShiftRightB32(sgpr(tmpIdx), int(log2(ldsBlockSizePerPad)), sgpr(offsetIdx), \
-              f"numPadBlocks = woffset >> log2({ldsBlockSizePerPad=})"))
-      else:
-        # Padding intervals can be non-powers of two (e.g. six rows).
-        with self.allocTmpSgpr(2, tag="tdmPaddingDivide") as divideTmp:
-          mod.add(scalarStaticDivideAndRemainder(
-              tmpIdx, -1, offsetIdx, ldsBlockSizePerPad, divideTmp, 0))
-      mod.add(SMulI32(sgpr(tmpIdx), sgpr(tmpIdx), ldsPadSize, \
-              f"padBytes = numPadBlocks * ({ldsPadSize=})"))
-      mod.add(SAddU32(sgpr(offsetIdx), sgpr(offsetIdx), sgpr(tmpIdx), \
-              "woffset += padBytes"))
-    if kernel.get("LDSSegmentInterleave") in (1, 2) and _segOffAB.get("ldsBase" + tc) is not None:
-        # A/B interleaved-or-shared base (e.g. ldsBaseB for [2,2]/[4,1], ldsBaseA for [1,4]),
-        # or relocated MX scale base.
-        ldsConstOffset = _segOffAB["ldsBase" + tc]
-    mod.add(SAddU32(sgpr(offsetIdx), sgpr(offsetIdx), ldsConstOffset, "ldsOffset = woffset + ldsConstOffset"))
+    padded = not _segFootprint and not mxSegmentSplit(kernel, tc)
+    padBlock, padSize = (ldsBlockSizePerPad, ldsPadSize) if padded else (0, 0)
+    # Padding intervals can be non-powers of two (e.g. six rows).
+    with _tdmPadDivideTmp(self, padBlock, padSize) as divideTmp:
+      mod.appendModule(scalarStaticPaddedOffset(sgpr(offsetIdx), sgpr(offsetIdx), dataBytes, padBlock, padSize,
+                                                ldsConstOffset, sgpr(tmpIdx), woffsetComment, divideTmp))
     return mod
 
   def initTDMDescriptorWaveSeparatedImpl(self, kernel, tP, waveIdxSgpr: int | str = "WaveIdx") -> Module:
