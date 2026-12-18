@@ -981,6 +981,22 @@ class TestExpressionEvaluator:
         ExpressionEvaluator().evaluate(ast.parse("out = False or section", mode='exec'), sec_ctx)
         assert sec_ctx["out"] is sub
 
+    @pytest.mark.parametrize(
+        "expr", ["param", "out = param"], ids=["expression", "assignment"]
+    )
+    def test_evaluate_propagates_callable_parameter_attribute_error(self, expr):
+        error = AttributeError("callback failed")
+
+        def read_param(_obj):
+            raise error
+
+        context = {"param": CallableParameter("param", read_param)}
+        with pytest.raises(AttributeError) as raised:
+            ExpressionEvaluator().evaluate(ast.parse(expr, mode="exec"), context)
+
+        assert raised.value is error
+        assert "out" not in context
+
     def test_evaluate_unary_operation(self):
         """Test evaluating unary operation"""
         context = {'a': 10}
