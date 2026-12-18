@@ -1302,7 +1302,7 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                                          // 30-WGP parts instead of failing on a missing file.
                                          std::make_pair("gfx1101", 27),
                                          std::make_pair("gfx1102", 0),
-                                         // gfx1103_4 uses HIP's WGP count (8 physical CUs).
+                                         // gfx11038 is tuned for 8 CUs (4 WGPs) on Radeon 760M.
                                          std::make_pair("gfx1103", 4),
                                          // Only one gfx1150 configuration ships a system DB
                                          // (gfx115010). 8 makes StaticFDBSync skip the other

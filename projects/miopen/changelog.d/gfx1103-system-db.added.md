@@ -1,1 +1,1 @@
-* [Conv] Added grouped convolution tuning records for Radeon 760M (`gfx1103_4`).
+* [Conv] Added grouped convolution tuning records for `gfx1103` tuned on Radeon 760M (`gfx11038`).
