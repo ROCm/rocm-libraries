@@ -56,10 +56,10 @@ namespace TensileLite
                     iot::setError(io, "Read ContractionSolution through its shared_ptr mapping.");
                     return;
                 }
-                mapFields(io, s, true);
+                mapFields(io, s);
             }
 
-            static void mapFields(IO& io, ContractionSolution& s, bool writing)
+            static void mapFields(IO& io, ContractionSolution& s)
             {
                 iot::mapRequired(io, "name", s.solutionName);
                 iot::mapRequired(io, "kernelName", s.kernelName);
@@ -76,7 +76,7 @@ namespace TensileLite
                 iot::mapOptional(io, "linearModel", s.linearModel);
 
                 iot::mapRequired(io, "sizeMapping", s.sizeMapping);
-                if(writing)
+                if(iot::outputting(io))
                 {
                     // Reads take these two first, for Create(). The mapping traits take a
                     // mutable value, so the descriptor is copied rather than cast.
@@ -112,7 +112,7 @@ namespace TensileLite
                 auto solution = ContractionSolution::Create(
                     std::move(descriptor), internalArgsSupport.persistentLoopArgsVersion);
                 solution->internalArgsSupport = internalArgsSupport.support;
-                MappingTraits<ContractionSolution, IO>::mapFields(io, *solution, false);
+                MappingTraits<ContractionSolution, IO>::mapFields(io, *solution);
                 // mapFields has read the problem type, which the checks need.
                 solution->validateKernelArgumentDescriptor();
                 p = std::move(solution);
