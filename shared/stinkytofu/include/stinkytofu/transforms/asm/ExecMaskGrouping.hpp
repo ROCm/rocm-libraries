@@ -33,7 +33,8 @@ class AsmIRBuilder;
 struct StinkyInstruction;
 struct StinkyRegister;
 
-/// True if \p inst writes \p execReg or a register aliasing it.
+/// True if \p inst writes \p execReg or a register aliasing it, as a destination
+/// or implicitly (v_cmpx, the saveexec family).
 STINKYTOFU_EXPORT bool writesExecReg(const StinkyInstruction& inst, const StinkyRegister& execReg);
 
 /// Collapse each narrow-exec-write..full-mask-reset span into a single opaque
