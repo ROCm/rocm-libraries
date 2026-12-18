@@ -403,6 +403,52 @@ def _wildcard_pointwise(empty_arch_fixture, destination):
     kdp_path.write_text(json.dumps(kdp), encoding="utf-8")
 
 
+@pytest.mark.parametrize("enable_tests", ["ON", "OFF"])
+def test_default_build_packs_integration_descriptors_only_with_tests(
+    consumer, empty_arch_fixture, enable_tests
+):
+    # Embedded-source fixtures let the real packer run without device compilation.
+    import rocm_kpack.kpack
+
+    _wildcard_pointwise(empty_arch_fixture, consumer.source / "product")
+    _wildcard_pointwise(
+        empty_arch_fixture, consumer.source / "authored" / "integration"
+    )
+    for name in ("unit", "shared", "archive_fixture", "multi_launch", "slotted"):
+        (consumer.source / "authored" / name).mkdir()
+    consumer._write(
+        """enable_language(CXX)
+enable_testing()
+set(GPU_TARGETS gfx942)
+set(HIPKERNELPROVIDER_ENABLE_ROCKE OFF)
+set(HIPKERNELPROVIDER_ENABLE_FLYDSL OFF)
+set(HIPKERNELPROVIDER_PRODUCTION_DESCRIPTOR_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/product")
+set(HIPKERNELPROVIDER_DESCRIPTOR_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/product")
+set(HIPKERNELPROVIDER_TEST_DESCRIPTOR_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/authored")
+set(HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
+set(HIPKERNELPROVIDER_UNIT_BUILD_DIR "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/unit")
+set(HIPKERNELPROVIDER_INTEGRATION_BUILD_DIR "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/integration")
+set(HIPKERNELPROVIDER_UNIT_ARCHIVE_FIXTURE_BUILD_DIR "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/unit_archive_fixture")
+set(HKP_FIXTURES "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_SOURCE_ROOT}")
+foreach(_set unit integration shared archive_fixture multi_launch slotted slotted_hsaco)
+    string(TOUPPER "${_set}" _key)
+    set(HIPKERNELPROVIDER_TEST_SET_${_key} "${_set}")
+endforeach()
+hkp_add_packaging()
+"""
+    )
+    consumer.configure(
+        f"-DHIPKERNELPROVIDER_ENABLE_TESTS={enable_tests}",
+        f"-DHIPKERNELPROVIDER_KPACK_PYTHON_DIR={Path(rocm_kpack.kpack.__file__).parents[1]}",
+        python=sys.executable,
+    )
+    consumer.run(consumer.cmake, "--build", consumer.build_dir)
+
+    assert list((consumer.build_dir / "product").rglob("solo.kdp.json"))
+    integration = consumer.build_dir / "fixtures" / "integration"
+    assert bool(list(integration.rglob("solo.kdp.json"))) == (enable_tests == "ON")
+
+
 def _wire_root(
     name="off", *, arches="gfx942", enable_rocke="OFF", keywords="", exclude=""
 ):

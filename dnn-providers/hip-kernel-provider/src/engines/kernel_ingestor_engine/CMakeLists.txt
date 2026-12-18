@@ -28,7 +28,6 @@ target_sources(hip_kernel_provider_impl PRIVATE
     # two dgrad engines ConvDgradAotNative.cpp.
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/PointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseNative.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/packs/HipGfx1250SdpaNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/BatchnormInferencePointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/ConvNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/AttentionDenseNative.cpp

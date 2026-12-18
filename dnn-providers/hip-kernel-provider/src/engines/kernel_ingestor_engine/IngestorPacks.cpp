@@ -19,6 +19,7 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:StandalonePointwise",
          &registerStandalonePointwiseSymbols,
          &resetStandalonePointwiseModuleCache},
+#ifdef HIPDNN_ENGINE_GFX1250_SDPA
         {GFX1250_SDPA_SPLIT_KV_ENGINE_NAME,
          &registerGfx1250SdpaSplitKvSymbols,
          &resetGfx1250SdpaSplitKvModuleCache},
@@ -28,6 +29,7 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:gfx1250_bwd_pitch_copy",
          &registerGfx1250BwdPitchCopySymbols,
          &resetGfx1250BwdPitchCopyModuleCache},
+#endif
         {"hipkernel:BatchnormInferencePointwise",
          &registerBatchnormInferencePointwiseSymbols,
          nullptr},

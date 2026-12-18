@@ -2274,6 +2274,19 @@ function(hkp_add_packaging)
         STAGE_FILES ${HIPKERNELPROVIDER_PRODUCT_STAGE_FILES}
         ${_root_args} ${HKP_PRODUCT_EXCLUDED_BUNDLES})
 
+    if(HIPKERNELPROVIDER_ENABLE_PACKAGING_PROBES)
+        include("${HKP_PKG_DIR}/cmake/HkpPackagingProbes.cmake")
+        # Probes read the production root, so they skip its excluded bundles too.
+        hkp_load_packaging_probes(
+            "${_rocm_kpack_dir}" "${HKP_HIP_COMPILER}" "${HKP_HIP_PATH}"
+            "${HKP_DEVICE_LIB_PATH}" "${_rocke_comgr_lib}" ${_root_args}
+            ${HKP_PRODUCT_EXCLUDED_BUNDLES})
+    endif()
+
+    if(NOT HIPKERNELPROVIDER_ENABLE_TESTS)
+        return()
+    endif()
+
     # Test descriptors, one pack per authored set. The shared root is packed into both
     # test roots, so both test binaries see the same authored descriptors; the two need
     # distinct NAMEs. The archive_fixture set is also packed twice, once for each binary.
@@ -2422,14 +2435,6 @@ function(hkp_add_packaging)
     hkp_register_tests("${_rocm_kpack_dir}" "${HKP_HIP_COMPILER}"
                        "${HKP_HIP_PATH}" "${HKP_DEVICE_LIB_PATH}"
                        "${_rocke_comgr_lib}")
-    if(HIPKERNELPROVIDER_ENABLE_PACKAGING_PROBES)
-        include("${HKP_PKG_DIR}/cmake/HkpPackagingProbes.cmake")
-        # Probes read the production root, so they skip its excluded bundles too.
-        hkp_load_packaging_probes(
-            "${_rocm_kpack_dir}" "${HKP_HIP_COMPILER}" "${HKP_HIP_PATH}"
-            "${HKP_DEVICE_LIB_PATH}" "${_rocke_comgr_lib}" ${_root_args}
-            ${HKP_PRODUCT_EXCLUDED_BUNDLES})
-    endif()
 endfunction()
 
 # ---------------------------------------------------------------------------

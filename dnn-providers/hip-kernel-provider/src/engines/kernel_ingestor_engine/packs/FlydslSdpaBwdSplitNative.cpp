@@ -45,7 +45,7 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
-#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+#ifdef HIPDNN_ENGINE_GFX1250_SDPA
 #include "device/ScopedDevice.hpp"
 #endif
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
@@ -58,7 +58,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdLaunchValues.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNativeShared.hpp"
-#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+#ifdef HIPDNN_ENGINE_GFX1250_SDPA
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdPitchCopy.hpp"
 #endif
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaDropout.hpp"
@@ -543,7 +543,7 @@ struct PitchRepack
     std::array<PitchRegion, 8> regions;
 };
 
-#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+#ifdef HIPDNN_ENGINE_GFX1250_SDPA
 // The fallback sees only fully packed BHSD/BSHD rows. Preserve each operand's
 // physical order independently; length tensors and Stats use their original views.
 std::optional<PitchRepack> oddPitchLayout(bwd::SdpaBwdProblem& problem)
@@ -737,7 +737,7 @@ std::variant<bwd::SdpaBwdProblem, bwd::Decline> matchSplitProblem(
         auto tight = bwd::matchSdpaBackward(context, options);
         if(auto* problem = std::get_if<bwd::SdpaBwdProblem>(&tight))
         {
-#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+#ifdef HIPDNN_ENGINE_GFX1250_SDPA
             repack = oddPitchLayout(*problem);
             if(repack.has_value())
             {
@@ -2450,7 +2450,7 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
     {
         return false;
     }
-#ifdef HIPDNN_FLYDSL_GFX1250_BWD_PITCH
+#ifdef HIPDNN_ENGINE_GFX1250_SDPA
     if constexpr(SLOT == Slot::PREP || SLOT == Slot::DQ)
     {
         const auto repackWidth = tryGetBoundInt(bound, "bwd.repack_width_words").value_or(0);
@@ -5732,7 +5732,7 @@ private:
             }
         }
         std::optional<IngestorKernelCode> pitchCopy;
-#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+#ifdef HIPDNN_ENGINE_GFX1250_SDPA
         if constexpr(SLOT == Slot::PREP || SLOT == Slot::DQ)
         {
             if(plan.repack)
@@ -5832,7 +5832,7 @@ public:
         const auto arguments
             = launchArguments(preparedSplit.plan(), deviceBuffers, numDeviceBuffers, workspace);
         const auto stream = handle.getStream();
-#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+#ifdef HIPDNN_ENGINE_GFX1250_SDPA
         if constexpr(SLOT == Slot::PREP)
         {
             const auto& plan = preparedSplit.plan();
@@ -6006,7 +6006,7 @@ public:
                 },
                 arguments.tailzeroHv->tie());
         }
-#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+#ifdef HIPDNN_ENGINE_GFX1250_SDPA
         if constexpr(SLOT == Slot::DQ)
         {
             const auto& plan = preparedSplit.plan();

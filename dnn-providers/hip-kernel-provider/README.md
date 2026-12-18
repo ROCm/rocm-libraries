@@ -241,6 +241,10 @@ Packaging probes pack descriptors with the real packer for one explicit architec
 
 With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, the shipped rocKE descriptor bundles keep their large files (the KDPs, kernel objects, and heuristic model files) in DVC, not git. Each trained model is its own output: `heuristics/<ued-id>/<role>/<arch>/<metric>/model.bin` with a `model.bin.dvc` pointer beside its `heuristic.uhd.json`. FlyDSL's prebuilt kernels (one folder per op and target, under `descriptors/FlyDSL/`) do the same when `HIPKERNELPROVIDER_ENABLE_FLYDSL` is ON with the kernel ingestor, and are checked the same way. Run `dvc pull -r ingestor <pointer>.dvc`, or let TheRock's `fetch_sources` do it, to get them. Without the pull, configure warns and the shipped bundle is not packed; builds and tests still run. A model that was not pulled is left out of an otherwise complete bundle: the pack warns, does not ship that model's UHD, and the engine runs with that role off. Release builds should set `-DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON` to make a missing file, a missing model included, an error. To skip the shipped bundles, set `-DHIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT` to another tree, such as `descriptor-packaging/examples/descriptors`. See [Large rocKE files live in DVC](src/engines/kernel_ingestor_engine/descriptors/README.md#large-rocke-files-live-in-dvc).
 
+With `HIPKERNELPROVIDER_ENABLE_TESTS=OFF`, the packer skips test descriptor roots,
+including the `integration` root. The product root still supplies the installed
+plugin. Explicitly enabled packaging probes remain available.
+
 ### Pure-HIP gfx1250 SDPA algorithms (`.kpack`)
 
 When `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` and `gfx1250` is in `GPU_TARGETS`, the
@@ -249,6 +253,13 @@ provider packages six pure-HIP SDPA helper kernels (`HipGfx1250Sdpa`) via
 archive and registers two native gfx1250 SDPA engines. These engines have no
 `rocBLAS`, `hipBLASLt`, or embedded `.hip_fatbin` dependency and do not require
 DVC artifacts.
+
+Outside TheRock, a tests-off build omits the native gfx1250 SDPA plans and
+registrations when the configured target list excludes `gfx1250`. The build uses
+`GPU_TARGETS`, falling back to `AMDGPU_TARGETS`. Test builds retain the host plans
+and registry coverage on other GPUs. TheRock retains them because it pairs one
+host plugin with multiple GPU-specific descriptor sets.
+
 - `hipkernel:gfx1250_sdpa_split_kv` serves dense BF16/FP16 D64/D128/D256
   short queries with optional Stats and diagonal windows. Its paged path is
   limited to equal Q/K/V widths of 64, 128, or 256 and at most 64 queries.

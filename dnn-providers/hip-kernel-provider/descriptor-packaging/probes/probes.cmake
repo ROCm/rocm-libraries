@@ -29,15 +29,16 @@
 # Automatic probes are named by their bare arch, so a NAME equal to an automatically
 # probed arch is declared twice and fails configure.
 
-# Fixed-arch slotted fixtures (_hkp_wire_fixed_arch_root in HkpPackaging.cmake): a build
-# that does not select the arch packs the root here instead, uninstalled, so packaging
-# signal does not depend on the lane's arches. multi_launch is all rocKE and needs it ON.
+# Pack these fixtures here when the test roots do not cover them: the probes are
+# uninstalled and can run even with provider tests disabled.
+# multi_launch is all rocKE and needs it ON.
 hkp_selected_arches(_hkp_probe_selected _hkp_probe_selected_source)
-if(NOT "gfx950" IN_LIST _hkp_probe_selected)
+if(NOT HIPKERNELPROVIDER_ENABLE_TESTS OR NOT "gfx950" IN_LIST _hkp_probe_selected)
     hkp_add_packaging_probe(ARCH gfx950 NAME slotted-hsaco-gfx950
         ROOT ../tests/fixtures/slotted_hsaco)
 endif()
-if(HIPKERNELPROVIDER_ENABLE_ROCKE AND NOT "gfx1151" IN_LIST _hkp_probe_selected)
+if(HIPKERNELPROVIDER_ENABLE_ROCKE
+   AND (NOT HIPKERNELPROVIDER_ENABLE_TESTS OR NOT "gfx1151" IN_LIST _hkp_probe_selected))
     hkp_add_packaging_probe(ARCH gfx1151 NAME slotted-multi-launch-gfx1151
         ROOT ../tests/fixtures/slotted_multi_launch)
 endif()

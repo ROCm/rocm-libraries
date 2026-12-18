@@ -147,16 +147,27 @@ if(KPACK_NEEDED)
     endif()
 endif()
 
-if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+# TheRock reuses the host plugin across GPU shards. Test builds also exercise
+# the gfx1250 host plans and registry without a gfx1250 device.
+set(_hkp_build_gfx1250_sdpa ${HIPDNN_ENABLE_KERNEL_INGESTOR})
+if(_hkp_build_gfx1250_sdpa AND NOT HIPKERNELPROVIDER_ENABLE_TESTS
+   AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+    hkp_selected_arches(_hkp_target_arches _hkp_arch_source)
+    if(_hkp_target_arches AND NOT "gfx1250" IN_LIST _hkp_target_arches)
+        set(_hkp_build_gfx1250_sdpa OFF)
+    endif()
+endif()
+
+if(_hkp_build_gfx1250_sdpa)
     set(_hkp_sdpa_dir "${CMAKE_CURRENT_SOURCE_DIR}/engines/gfx1250_sdpa_engine")
     target_sources(hip_kernel_provider_impl PRIVATE
+        engines/kernel_ingestor_engine/packs/HipGfx1250SdpaNative.cpp
         "${_hkp_sdpa_dir}/Gfx1250SplitKvPlan.cpp"
         "${_hkp_sdpa_dir}/Gfx1250SingleVisibleBackwardPlan.cpp"
         "${_hkp_sdpa_dir}/Gfx1250ShortMhaBackwardPlan.cpp"
         "${_hkp_sdpa_dir}/Gfx1250Fp32BackwardPlan.cpp"
         "${_hkp_sdpa_dir}/Gfx1250SdpaLaunchers.cpp")
-    target_compile_definitions(hip_kernel_provider_impl PRIVATE HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
-    target_compile_definitions(hip_kernel_provider_private PUBLIC HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+    target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENGINE_GFX1250_SDPA)
 endif()
 
 if(NOT WIN32)

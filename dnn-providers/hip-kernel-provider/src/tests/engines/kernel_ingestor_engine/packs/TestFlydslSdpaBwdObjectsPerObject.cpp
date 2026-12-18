@@ -577,7 +577,7 @@ std::vector<BwdCase>
         }
         if(d203)
         {
-#if !defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+#ifndef HIPDNN_ENGINE_GFX1250_SDPA
             continue;
 #else
             c.batch = 1;
