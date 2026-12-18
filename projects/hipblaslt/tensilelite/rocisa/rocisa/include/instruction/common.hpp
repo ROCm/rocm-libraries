@@ -293,10 +293,14 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
-            std::vector<std::shared_ptr<Instruction>> instructions;
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             if(capOrDefault(getAsmCaps(), "s_add_u64"))
             {
-                instructions = {std::make_shared<_SAddU64>(dst, srcs, comment)};
+                out.push(std::make_shared<_SAddU64>(dst, srcs, comment));
             }
             else
             {
@@ -306,11 +310,9 @@ namespace rocisa
                 std::vector<InstructionInput> srcs2;
                 splitSrcs64(srcs, srcs1, srcs2);
                 // s_add_u32 sets SCC, s_addc_u32 consumes it (carry is implicit).
-                instructions
-                    = {std::make_shared<SAddU32>(dst1, srcs1[0], srcs1[1], comment),
-                       std::make_shared<SAddCU32>(dst2, srcs2[0], srcs2[1], comment)};
+                out.push(std::make_shared<SAddU32>(dst1, srcs1[0], srcs1[1], comment));
+                out.push(std::make_shared<SAddCU32>(dst2, srcs2[0], srcs2[1], comment));
             }
-            return std::move(instructions);
         }
 
         SAddU64(const SAddU64& other)
@@ -2874,6 +2876,11 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             int         vlcnt   = this->vlcnt;
             int         vscnt   = this->vscnt;
             int         dscnt   = this->dscnt;
@@ -2892,8 +2899,6 @@ namespace rocisa
                 comment = "(Wait all)";
             }
 
-            std::vector<std::shared_ptr<Instruction>> instructions;
-
             if(capOrDefault(getAsmCaps(), "SeparateVscnt"))
             {
                 int lgkmcnt = (dscnt != -1 || kmcnt != -1)
@@ -2902,30 +2907,30 @@ namespace rocisa
                 int vmcnt   = vlcnt; // With SeparateVscnt, vmcnt only counts load instructions
                 if(vlcnt != -1 || lgkmcnt != -1)
                 {
-                    instructions.push_back(std::make_shared<_SWaitCnt>(lgkmcnt, vmcnt, comment));
+                    out.push(std::make_shared<_SWaitCnt>(lgkmcnt, vmcnt, comment));
                 }
                 if(vscnt != -1)
                 {
-                    instructions.push_back(std::make_shared<_SWaitCntVscnt>(vscnt, comment));
+                    out.push(std::make_shared<_SWaitCntVscnt>(vscnt, comment));
                 }
             }
             else if(capOrDefault(getAsmCaps(), "SeparateVMcnt") && capOrDefault(getAsmCaps(), "SeparateLGKMcnt"))
             {
                 if(dscnt != -1)
                 {
-                    instructions.push_back(std::make_shared<_SWaitDscnt>(dscnt, comment));
+                    out.push(std::make_shared<_SWaitDscnt>(dscnt, comment));
                 }
                 if(kmcnt != -1)
                 {
-                    instructions.push_back(std::make_shared<_SWaitKMcnt>(kmcnt, comment));
+                    out.push(std::make_shared<_SWaitKMcnt>(kmcnt, comment));
                 }
                 if(vlcnt != -1)
                 {
-                    instructions.push_back(std::make_shared<_SWaitLoadcnt>(vlcnt, comment));
+                    out.push(std::make_shared<_SWaitLoadcnt>(vlcnt, comment));
                 }
                 if(vscnt != -1)
                 {
-                    instructions.push_back(std::make_shared<_SWaitStorecnt>(vscnt, comment));
+                    out.push(std::make_shared<_SWaitStorecnt>(vscnt, comment));
                 }
             }
             else
@@ -2938,10 +2943,9 @@ namespace rocisa
                                   : -1;
                 if(vmcnt != -1 || lgkmcnt != -1)
                 {
-                    instructions.push_back(std::make_shared<_SWaitCnt>(lgkmcnt, vmcnt, comment));
+                    out.push(std::make_shared<_SWaitCnt>(lgkmcnt, vmcnt, comment));
                 }
             }
-            return std::move(instructions);
         }
 
     private:
@@ -3588,10 +3592,14 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
-            std::vector<std::shared_ptr<Instruction>> instructions;
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             if(capOrDefault(getAsmCaps(), "v_add_nc_u64"))
             {
-                instructions = {std::make_shared<_VAddNCU64>(dst, srcs, comment)};
+                out.push(std::make_shared<_VAddNCU64>(dst, srcs, comment));
             }
             else
             {
@@ -3617,17 +3625,15 @@ namespace rocisa
                             + " is not an inline constant (-16 to 64); v_addc_co_u32 cannot "
                               "encode it next to its carry");
                 auto vcc = std::make_shared<VCC>();
-                instructions
-                    = {std::make_shared<VAddCOU32>(dst1, vcc, srcs1[0], srcs1[1], comment),
-                       std::make_shared<VAddCCOU32>(
-                           dst2,
-                           vcc,
-                           srcs2[0],
-                           srcs2[1],
-                           InstructionInput(std::static_pointer_cast<Container>(vcc)),
-                           comment)};
+                out.push(std::make_shared<VAddCOU32>(dst1, vcc, srcs1[0], srcs1[1], comment));
+                out.push(std::make_shared<VAddCCOU32>(
+                    dst2,
+                    vcc,
+                    srcs2[0],
+                    srcs2[1],
+                    InstructionInput(std::static_pointer_cast<Container>(vcc)),
+                    comment));
             }
-            return std::move(instructions);
         }
 
         VAddNCU64(const VAddNCU64& other)
@@ -3714,10 +3720,14 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
-            std::vector<std::shared_ptr<Instruction>> instructions;
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             if(capOrDefault(getAsmCaps(), "v_pk_add_f32"))
             {
-                instructions = {std::make_shared<_VAddPKF32>(dst, srcs, vop3, comment)};
+                out.push(std::make_shared<_VAddPKF32>(dst, srcs, vop3, comment));
             }
             else
             {
@@ -3728,9 +3738,10 @@ namespace rocisa
                 splitSrcs(srcs, srcs1, srcs2);
                 if(!vop3)
                 {
-                    instructions = {
-                        std::make_shared<VAddF32>(dst1, srcs1, std::nullopt, std::nullopt, comment),
-                        std::make_shared<VAddF32>(dst2, srcs2, std::nullopt, std::nullopt, comment)};
+                    out.push(std::make_shared<VAddF32>(
+                        dst1, srcs1, std::nullopt, std::nullopt, comment));
+                    out.push(std::make_shared<VAddF32>(
+                        dst2, srcs2, std::nullopt, std::nullopt, comment));
                 }
                 else
                 {
@@ -3759,12 +3770,12 @@ namespace rocisa
                         = !vop3->op_sel_hi.empty() && vop3->op_sel_hi[1] == 0 ? srcs1[1] : srcs2[1];
                     std::vector<InstructionInput> lowSrcs  = {lowSrc1, lowSrc2};
                     std::vector<InstructionInput> highSrcs = {highSrc1, highSrc2};
-                    instructions
-                        = {std::make_shared<VAddF32>(lowDst, lowSrcs, std::nullopt, std::nullopt, comment),
-                           std::make_shared<VAddF32>(highDst, highSrcs, std::nullopt, std::nullopt, comment)};
+                    out.push(std::make_shared<VAddF32>(
+                        lowDst, lowSrcs, std::nullopt, std::nullopt, comment));
+                    out.push(std::make_shared<VAddF32>(
+                        highDst, highSrcs, std::nullopt, std::nullopt, comment));
                 }
             }
-            return std::move(instructions);
         }
 
         VAddPKF32(const VAddPKF32& other)
@@ -3994,11 +4005,14 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
-            std::vector<std::shared_ptr<Instruction>> instructions;
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             if(capOrDefault(getAsmCaps(), "v_pk_mul_f32"))
             {
-                instructions
-                    = {std::make_shared<_VMulPKF32>(dst, srcs, std::nullopt, vop3, comment)};
+                out.push(std::make_shared<_VMulPKF32>(dst, srcs, std::nullopt, vop3, comment));
             }
             else
             {
@@ -4009,8 +4023,8 @@ namespace rocisa
                 splitSrcs(srcs, srcs1, srcs2);
                 if(!vop3)
                 {
-                    instructions = {std::make_shared<VMulF32>(dst1, srcs1, std::nullopt, comment),
-                                    std::make_shared<VMulF32>(dst2, srcs2, std::nullopt, comment)};
+                    out.push(std::make_shared<VMulF32>(dst1, srcs1, std::nullopt, comment));
+                    out.push(std::make_shared<VMulF32>(dst2, srcs2, std::nullopt, comment));
                 }
                 else
                 {
@@ -4039,12 +4053,10 @@ namespace rocisa
                         = !vop3->op_sel_hi.empty() && vop3->op_sel_hi[1] == 0 ? srcs1[1] : srcs2[1];
                     std::vector<InstructionInput> lowSrcs  = {lowSrc1, lowSrc2};
                     std::vector<InstructionInput> highSrcs = {highSrc1, highSrc2};
-                    instructions
-                        = {std::make_shared<VMulF32>(lowDst, lowSrcs, std::nullopt, comment),
-                           std::make_shared<VMulF32>(highDst, highSrcs, std::nullopt, comment)};
+                    out.push(std::make_shared<VMulF32>(lowDst, lowSrcs, std::nullopt, comment));
+                    out.push(std::make_shared<VMulF32>(highDst, highSrcs, std::nullopt, comment));
                 }
             }
-            return std::move(instructions);
         }
 
         VMulPKF32(const VMulPKF32& other)
@@ -4723,10 +4735,14 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
-            std::vector<std::shared_ptr<Instruction>> instructions;
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             if(capOrDefault(getAsmCaps(), "v_pk_fma_f32"))
             {
-                instructions = {std::make_shared<_VFmaPKF32>(dst, srcs, std::nullopt, comment)};
+                out.push(std::make_shared<_VFmaPKF32>(dst, srcs, std::nullopt, comment));
             }
             else
             {
@@ -4735,12 +4751,11 @@ namespace rocisa
                 std::vector<InstructionInput> srcs1;
                 std::vector<InstructionInput> srcs2;
                 splitSrcs(srcs, srcs1, srcs2);
-                instructions = {std::make_shared<VFmaF32>(
-                                    dst1, srcs1[0], srcs1[1], srcs1[2], std::nullopt, comment),
-                                std::make_shared<VFmaF32>(
-                                    dst2, srcs2[0], srcs2[1], srcs2[2], std::nullopt, comment)};
+                out.push(std::make_shared<VFmaF32>(
+                    dst1, srcs1[0], srcs1[1], srcs1[2], std::nullopt, comment));
+                out.push(std::make_shared<VFmaF32>(
+                    dst2, srcs2[0], srcs2[1], srcs2[2], std::nullopt, comment));
             }
-            return std::move(instructions);
         }
 
         VFmaPKF32(const VFmaPKF32& other)
@@ -5887,20 +5902,23 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
-            std::vector<std::shared_ptr<Instruction>> instructions;
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             if(capOrDefault(getAsmCaps(), "HasLshlOr"))
             {
-                std::vector<InstructionInput> srcs1 = {srcs[1], srcs[0], srcs[2]};
-                instructions = {std::make_shared<_VLShiftLeftOrB32>(dst, srcs1, comment)};
+                out.push(std::make_shared<_VLShiftLeftOrB32>(
+                    dst, srcs[0], srcs[1], srcs[2], comment));
             }
             else
             {
                 std::vector<InstructionInput> srcs1 = {srcs[0], srcs[1]};
                 std::vector<InstructionInput> srcs2 = {dst, srcs[2]};
-                instructions = {std::make_shared<VLShiftLeftB32>(dst, srcs1, comment),
-                                std::make_shared<VOrB32>(dst, srcs2, std::nullopt, comment)};
+                out.push(std::make_shared<VLShiftLeftB32>(dst, srcs1, comment));
+                out.push(std::make_shared<VOrB32>(dst, srcs2, std::nullopt, comment));
             }
-            return std::move(instructions);
         }
 
         VLShiftLeftOrB32(const VLShiftLeftOrB32& other)
@@ -5966,10 +5984,14 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
-            std::vector<std::shared_ptr<Instruction>> instructions;
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             if(capOrDefault(getAsmCaps(), "HasAddLshl"))
             {
-                instructions = {std::make_shared<_VAddLShiftLeftU32>(dst, srcs, comment)};
+                out.push(std::make_shared<_VAddLShiftLeftU32>(dst, srcs, comment));
             }
             else
             {
@@ -5977,17 +5999,15 @@ namespace rocisa
                 std::vector<InstructionInput> srcs2 = {srcs[2], dst};
                 if(getAsmBugs()["ExplicitCO"])
                 {
-                    instructions = {
-                        std::make_shared<VAddCCOU32>(dst, std::make_shared<VCC>(), srcs1, comment),
-                        std::make_shared<VLShiftLeftB32>(dst, srcs2, comment)};
+                    out.push(std::make_shared<VAddCCOU32>(
+                        dst, std::make_shared<VCC>(), srcs1, comment));
                 }
                 else
                 {
-                    instructions = {std::make_shared<VAddU32>(dst, srcs1, comment),
-                                    std::make_shared<VLShiftLeftB32>(dst, srcs2, comment)};
+                    out.push(std::make_shared<VAddU32>(dst, srcs1, comment));
                 }
+                out.push(std::make_shared<VLShiftLeftB32>(dst, srcs2, comment));
             }
-            return std::move(instructions);
         }
 
         VAddLShiftLeftU32(const VAddLShiftLeftU32& other)
@@ -6054,12 +6074,15 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
-            std::vector<std::shared_ptr<Instruction>> instructions;
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             if(capOrDefault(getAsmCaps(), "HasAddLshl"))
             {
-                std::vector<InstructionInput> srcs1 = {srcs[0], srcs[2], srcs[1]};
-                instructions
-                    = {std::make_shared<_VLShiftLeftAddU32>(dst, srcs1, std::nullopt, comment)};
+                out.push(std::make_shared<_VLShiftLeftAddU32>(
+                    dst, srcs[2], srcs[0], srcs[1], std::nullopt, comment));
             }
             else
             {
@@ -6067,17 +6090,14 @@ namespace rocisa
                 std::vector<InstructionInput> srcs2 = {srcs[2], dst};
                 if(getAsmBugs()["ExplicitCO"])
                 {
-                    instructions
-                        = {std::make_shared<VAddCOU32>(dst, std::make_shared<VCC>(), srcs1),
-                           std::make_shared<VLShiftLeftB32>(dst, srcs2, comment)};
+                    out.push(std::make_shared<VAddCOU32>(dst, std::make_shared<VCC>(), srcs1));
                 }
                 else
                 {
-                    instructions = {std::make_shared<VAddU32>(dst, srcs1),
-                                    std::make_shared<VLShiftLeftB32>(dst, srcs2, comment)};
+                    out.push(std::make_shared<VAddU32>(dst, srcs1));
                 }
+                out.push(std::make_shared<VLShiftLeftB32>(dst, srcs2, comment));
             }
-            return std::move(instructions);
         }
 
         VLShiftLeftAddU32(const VLShiftLeftAddU32& other)
@@ -6184,30 +6204,32 @@ namespace rocisa
 
         std::vector<std::shared_ptr<Instruction>> setupInstructions() const override
         {
-            std::vector<std::shared_ptr<Instruction>> instructions;
+            return lowerToVector();
+        }
+
+        void lowerInstructions(LoweredInstructions& out) const override
+        {
             if(capOrDefault(getAsmCaps(), "v_mov_b64"))
             {
-                instructions = {std::make_shared<_VMovB64>(dst, srcs, comment)};
+                out.push(std::make_shared<_VMovB64>(dst, srcs, comment));
             }
             else
             {
                 auto [dst1, dst2]
                     = std::dynamic_pointer_cast<RegisterContainer>(dst)->splitRegContainer();
                 std::visit(
-                    [&instructions, &dst1, &dst2, this](auto&& arg) -> void {
+                    [&out, &dst1, &dst2, this](auto&& arg) -> void {
                         using T = std::decay_t<decltype(arg)>;
                         if constexpr(std::is_same_v<T, std::shared_ptr<Container>>)
                         {
                             auto [src1, src2] = std::dynamic_pointer_cast<RegisterContainer>(arg)
                                                     ->splitRegContainer();
-                            instructions
-                                = {std::make_shared<VMovB32>(dst1, src1, std::nullopt, comment),
-                                   std::make_shared<VMovB32>(dst2, src2, std::nullopt, comment)};
+                            out.push(std::make_shared<VMovB32>(dst1, src1, std::nullopt, comment));
+                            out.push(std::make_shared<VMovB32>(dst2, src2, std::nullopt, comment));
                         }
                     },
                     srcs[0]);
             }
-            return std::move(instructions);
         }
 
         VMovB64(const VMovB64& other)

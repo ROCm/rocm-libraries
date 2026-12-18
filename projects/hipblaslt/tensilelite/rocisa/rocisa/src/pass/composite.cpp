@@ -24,41 +24,81 @@
 #include "instruction/common.hpp"
 #include "pass.hpp"
 
+#include <algorithm>
+#include <iterator>
+#include <optional>
+
 namespace rocisa
 {
     template <typename T>
-    inline void compositeToInstructionTemplate(std::shared_ptr<T>& module)
+    static void compositeToInstructionTemplate(T& container)
     {
-        std::vector<std::shared_ptr<Item>> itemList;
-        for(auto& item : module->itemList)
+        auto& items = container.itemList;
+        std::vector<std::shared_ptr<Item>> rebuilt;
+        std::optional<size_t> rebuildStart;
+        try
         {
-            if(auto compositeInstruction = dynamic_cast<CompositeInstruction*>(item.get()))
+            for(size_t i = 0; i < items.size(); ++i)
             {
-                auto items = compositeInstruction->getInstructions();
-                for(auto& inst : items)
+                auto& item = items[i];
+                if(auto compositeInstruction = dynamic_cast<CompositeInstruction*>(item.get()))
                 {
-                    inst->parent = module.get();
+                    LoweredInstructions lowered;
+                    compositeInstruction->lowerInstructions(lowered);
+                    if(lowered.count == 1)
+                    {
+                        lowered.single->parent = &container;
+                        if(rebuildStart)
+                            rebuilt.push_back(std::move(lowered.single));
+                        else
+                            item = std::move(lowered.single);
+                        continue;
+                    }
+
+                    if(!rebuildStart)
+                    {
+                        rebuilt.reserve(items.size() + lowered.count);
+                        rebuildStart = i;
+                        std::move(items.begin(), items.begin() + i, std::back_inserter(rebuilt));
+                    }
+                    if(lowered.count >= 2)
+                    {
+                        for(auto& inst : lowered.many)
+                            inst->parent = &container;
+                        rebuilt.insert(rebuilt.end(),
+                                       std::make_move_iterator(lowered.many.begin()),
+                                       std::make_move_iterator(lowered.many.end()));
+                    }
+                    continue;
                 }
-                itemList.insert(itemList.end(),
-                                std::make_move_iterator(items.begin()),
-                                std::make_move_iterator(items.end()));
-                continue; // Skip appending composite instruction back to list
+                if(auto subModule = dynamic_cast<Module*>(item.get()))
+                {
+                    compositeToInstructionTemplate(*subModule);
+                }
+                else if(auto macro = dynamic_cast<Macro*>(item.get()))
+                {
+                    compositeToInstructionTemplate(*macro);
+                }
+
+                // Keep the original suffix intact until the rebuild succeeds.
+                if(rebuildStart)
+                    rebuilt.push_back(item);
             }
-            else if(auto subModule = std::dynamic_pointer_cast<Module>(item))
-            {
-                compositeToInstructionTemplate<Module>(subModule);
-            }
-            else if(auto macro = std::dynamic_pointer_cast<Macro>(item))
-            {
-                compositeToInstructionTemplate<Macro>(macro);
-            }
-            itemList.push_back(std::move(item));
         }
-        module->itemList = std::move(itemList);
+        catch(...)
+        {
+            // Restore the moved prefix, including any completed in-place replacements.
+            if(rebuildStart)
+                std::move(rebuilt.begin(), rebuilt.begin() + *rebuildStart, items.begin());
+            throw;
+        }
+
+        if(rebuildStart)
+            items = std::move(rebuilt);
     }
 
     void compositeToInstruction(std::shared_ptr<Module>& module)
     {
-        compositeToInstructionTemplate<Module>(module);
+        compositeToInstructionTemplate(*module);
     }
 } // namespace rocisa

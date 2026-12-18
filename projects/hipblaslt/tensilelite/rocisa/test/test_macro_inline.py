@@ -28,11 +28,21 @@ from rocisa.asmpass import rocIsaPass, rocIsaPassOption
 from rocisa.code import KernelBody, Macro, Module, TextBlock, ValueElseIf, ValueEndif, ValueIf
 from rocisa.container import sgpr
 from rocisa.enum import InstType
-from rocisa.instruction import Instruction, MacroInstruction, SAddU64, SMovB32, SWaitCnt
+from rocisa.instruction import (
+    Instruction,
+    MacroInstruction,
+    SAddCU32,
+    SAddU32,
+    SAddU64,
+    SMovB32,
+    SWaitCnt,
+    _SWaitCnt,
+    _SWaitCntVscnt,
+)
 from rocisa.macro import MacroVMagicDiv, PseudoRandomGenerator
 
 
-def _run_pass(body):
+def _run_pass(body, *, render=True):
     kb = KernelBody("test")
     kb.addBody(body)
     kb.totalVgprs = 0
@@ -42,7 +52,8 @@ def _run_pass(body):
     opt.removeDupAssign = False
     opt.getCycles = False
     rocIsaPass(kb, opt)
-    return str(kb)
+    if render:
+        return str(kb)
 
 
 def _run_dup_assign(body):
@@ -496,18 +507,112 @@ def test_expanded_nested_macro_module_dup_assign_with_live_macro():
     assert all(item.parent is body for item in body.items())
 
 
-def test_lowered_composite_instructions_set_enclosing_module_parent(use_isa):
+def test_composite_lowering_preserves_item_order_and_parent(use_isa):
     body = Module("body")
+    first = body.add(SMovB32(dst=sgpr(6), src=7))
+    body.add(SWaitCnt(vlcnt=0))
+    body.add(SWaitCnt(-1, -1, -1, -1))
     body.add(SAddU64(dst=sgpr(0, 2), src0=sgpr(2, 2), src1=sgpr(4, 2)))
     sub = body.add(Module("sub"))
     sub.add(SWaitCnt(vlcnt=0))
+    sub.add(SWaitCnt(dscnt=1))
+    body.add(SWaitCnt(dscnt=0))
+    body.add(sub)
+    last = body.add(SMovB32(dst=sgpr(7), src=9))
 
     _run_pass(body)
-    body_insts = [item for item in body.items() if item is not sub]
-    assert len(body_insts) == 2
-    assert all(item.parent is body for item in body_insts)
-    assert len(sub.items()) == 1
-    assert sub.items()[0].parent is sub
+
+    items = body.items()
+    assert [type(item) for item in items] == [
+        SMovB32,
+        _SWaitCnt,
+        SAddU32,
+        SAddCU32,
+        Module,
+        _SWaitCnt,
+        Module,
+        SMovB32,
+    ]
+    assert items[0] is first
+    assert items[4] is items[6] is sub
+    assert items[-1] is last
+    assert all(item.parent is body for item in items)
+    sub_waits = sub.items()
+    assert [type(item) for item in sub_waits] == [_SWaitCnt, _SWaitCnt]
+    assert all(item.parent is sub for item in sub_waits)
+    assert str(body).splitlines() == [
+        "s_mov_b32 s6, 7",
+        "s_waitcnt vmcnt(0)",
+        "s_add_u32 s0, s2, s4",
+        "s_addc_u32 s1, s3, s5",
+        "s_waitcnt vmcnt(0)",
+        "s_waitcnt lgkmcnt(1)",
+        "s_waitcnt lgkmcnt(0)",
+        "s_waitcnt vmcnt(0)",
+        "s_waitcnt lgkmcnt(1)",
+        "s_mov_b32 s7, 9",
+    ]
+
+
+def test_composite_direct_rendering_preserves_formatting(use_isa):
+    assert str(SWaitCnt(-1, -1, -1, -1)) == ""
+    assert str(SWaitCnt(vlcnt=0)) == "s_waitcnt vmcnt(0)\n"
+    add = SAddU64(dst=sgpr(0, 2), src0=sgpr(2, 2), src1=sgpr(4, 2))
+    assert str(add) == "s_add_u32 s0, s2, s4\n\ns_addc_u32 s1, s3, s5\n"
+
+
+def test_composite_lowering_with_separate_store_wait(use_isa):
+    use_isa((11, 0, 0), wave=32)
+    body = Module("body")
+    first = body.add(SMovB32(dst=sgpr(6), src=7))
+    body.add(SWaitCnt(vlcnt=1, vscnt=2, dscnt=3))
+    last = body.add(SMovB32(dst=sgpr(7), src=9))
+
+    _run_pass(body)
+
+    head, wait, store_wait, tail = body.items()
+    assert head is first
+    assert tail is last
+    assert isinstance(wait, _SWaitCnt)
+    assert isinstance(store_wait, _SWaitCntVscnt)
+    assert all(item.parent is body for item in (head, wait, store_wait, tail))
+    assert str(body).splitlines() == [
+        "s_mov_b32 s6, 7",
+        "s_waitcnt lgkmcnt(3), vmcnt(1)",
+        "s_waitcnt_vscnt null 2",
+        "s_mov_b32 s7, 9",
+    ]
+
+
+@pytest.mark.parametrize("rebuild_started", [False, True])
+def test_failed_composite_lowering_preserves_items(use_isa, rebuild_started):
+    body = Module("body")
+    body.add(SMovB32(dst=sgpr(6), src=7))
+    body.add(SWaitCnt(vlcnt=0))
+    body.add(SWaitCnt(dscnt=0))
+    if rebuild_started:
+        body.add(SWaitCnt(-1, -1, -1, -1))
+        body.add(SAddU64(dst=sgpr(0, 2), src0=sgpr(2, 2), src1=sgpr(4, 2)))
+        body.add(SMovB32(dst=sgpr(7), src=9))
+    body.add(SAddU64(dst=sgpr(0, 2), src0=sgpr(2, 2), src1="SomeSymbol"))
+    body.add(SMovB32(dst=sgpr(8), src=11))
+    original = body.items()
+
+    with pytest.raises(
+        ValueError, match="^64-bit add: cannot split immediate 'SomeSymbol' into 32-bit halves$"
+    ):
+        _run_pass(body, render=False)
+
+    items = body.items()
+    assert len(items) == len(original)
+    assert items[0] is original[0]
+    assert [type(item) for item in items[1:3]] == [_SWaitCnt, _SWaitCnt]
+    assert [str(item) for item in items[1:3]] == [
+        "s_waitcnt vmcnt(0)\n",
+        "s_waitcnt lgkmcnt(0)\n",
+    ]
+    assert all(item is previous for item, previous in zip(items[3:], original[3:]))
+    assert all(item.parent is body for item in items)
 
 
 def test_macro_expanding_composite_instruction_sets_enclosing_module_parent(use_isa):

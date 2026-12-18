@@ -389,6 +389,31 @@ namespace rocisa
         }
     };
 
+    struct LoweredInstructions
+    {
+        std::shared_ptr<Instruction>              single;
+        std::vector<std::shared_ptr<Instruction>> many;
+        size_t                                    count = 0;
+
+        void push(std::shared_ptr<Instruction> inst)
+        {
+            if(count == 0)
+            {
+                single = std::move(inst);
+            }
+            else
+            {
+                if(count == 1)
+                {
+                    many.reserve(4);
+                    many.push_back(std::move(single));
+                }
+                many.push_back(std::move(inst));
+            }
+            ++count;
+        }
+    };
+
     struct CompositeInstruction : public Instruction
     {
         std::shared_ptr<Container>    dst;
@@ -469,9 +494,13 @@ namespace rocisa
 
         std::string toString() const override
         {
-            auto        trueInsts = setupInstructions();
+            LoweredInstructions lowered;
+            lowerInstructions(lowered);
+            if(lowered.count == 1)
+                return lowered.single->toString();
+
             std::string result;
-            for(const auto& inst : trueInsts)
+            for(const auto& inst : lowered.many)
             {
                 if(!result.empty())
                 {
@@ -480,6 +509,26 @@ namespace rocisa
                 result += inst->toString();
             }
             return result;
+        }
+
+        virtual void lowerInstructions(LoweredInstructions& out) const
+        {
+            for(auto& inst : setupInstructions())
+                out.push(std::move(inst));
+        }
+
+    protected:
+        std::vector<std::shared_ptr<Instruction>> lowerToVector() const
+        {
+            LoweredInstructions out;
+            lowerInstructions(out);
+            if(out.count >= 2)
+                return std::move(out.many);
+
+            std::vector<std::shared_ptr<Instruction>> instructions;
+            if(out.count == 1)
+                instructions.push_back(std::move(out.single));
+            return instructions;
         }
     };
 
