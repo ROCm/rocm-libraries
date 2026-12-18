@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -14,6 +15,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 
 #include "engines/plans/MiopenUnaryActivationChecks.hpp"
 
@@ -458,4 +460,128 @@ TEST(TestMiopenUnaryActivationChecks, FlatElementCountIsCheckedProductOfDims)
     const std::vector<int64_t> limit = {1, INT32_MAX_COUNT};
     EXPECT_EQ(countOf(&limit), std::numeric_limits<int32_t>::max());
     EXPECT_THROW(countOf(nullptr), hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+// ============================================================================
+// Ragged tensors and byte alignment
+// ============================================================================
+
+namespace
+{
+
+constexpr int64_t UNREFERENCED_UID = 99;
+
+constexpr std::array<PointwiseMode, 2> ALIGNMENT_MODES
+    = {PointwiseMode::RELU_FWD, PointwiseMode::ABS};
+constexpr std::array<DataType, 2> ALIGNMENT_DATA_TYPES = {DataType::FLOAT, DataType::HALF};
+
+flatbuffers::FlatBufferBuilder validUnaryGraph(PointwiseMode mode, DataType dataType)
+{
+    const Strides strides = {48, 16, 4, 1};
+    return unaryGraph(mode, {1, 3, 4, 4}, strides, strides, dataType);
+}
+
+flatbuffers::FlatBufferBuilder
+    withAlignment(const flatbuffers::FlatBufferBuilder& source, int64_t uid, int64_t alignment)
+{
+    return mutateGraph(source, [&](fb::GraphT& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->alignment = alignment;
+            }
+        }
+    });
+}
+
+// Marks the tensor `uid` ragged; a uid that is not in the graph adds an unreferenced tensor.
+flatbuffers::FlatBufferBuilder withRaggedTensor(const flatbuffers::FlatBufferBuilder& source,
+                                                int64_t uid)
+{
+    return mutateGraph(source, [&](fb::GraphT& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->ragged_offset_tensor_uid = INPUT_UID;
+                return;
+            }
+        }
+        auto extra = std::make_unique<fb::TensorAttributesT>();
+        extra->uid = uid;
+        extra->name = "unreferenced";
+        extra->data_type = DataType::FLOAT;
+        extra->dims = {1};
+        extra->strides = {1};
+        extra->ragged_offset_tensor_uid = INPUT_UID;
+        graph.tensors.push_back(std::move(extra));
+    });
+}
+
+// Every mode, data type and operand gives `expected` for each alignment.
+void expectAlignments(bool expected, const std::vector<int64_t>& alignments)
+{
+    for(const auto mode : ALIGNMENT_MODES)
+    {
+        for(const auto dataType : ALIGNMENT_DATA_TYPES)
+        {
+            for(const auto uid : {INPUT_UID, OUTPUT_UID})
+            {
+                for(const auto alignment : alignments)
+                {
+                    EXPECT_EQ(
+                        isSupported(withAlignment(validUnaryGraph(mode, dataType), uid, alignment)),
+                        expected)
+                        << EnumNamePointwiseMode(mode) << " uid " << uid << " alignment "
+                        << alignment;
+                }
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST(TestMiopenUnaryActivationChecks, DeclinesRaggedTensor)
+{
+    for(const auto mode : ALIGNMENT_MODES)
+    {
+        for(const auto uid : {INPUT_UID, OUTPUT_UID, UNREFERENCED_UID})
+        {
+            EXPECT_FALSE(isSupported(withRaggedTensor(validUnaryGraph(mode, DataType::FLOAT), uid)))
+                << EnumNamePointwiseMode(mode) << " uid " << uid;
+        }
+    }
+}
+
+TEST(TestMiopenUnaryActivationChecks, AcceptsAlignmentSixteenAndThirtyTwo)
+{
+    expectAlignments(true, {16, 32});
+}
+
+TEST(TestMiopenUnaryActivationChecks, DeclinesAlignmentBelowSixteen)
+{
+    expectAlignments(false, {8, 1});
+}
+
+TEST(TestMiopenUnaryActivationChecks, DeclinesNonMultipleAndNonPositiveAlignment)
+{
+    expectAlignments(false, {24, 0, -4});
+}
+
+TEST(TestMiopenUnaryActivationChecks, LogsDeclineReasonForMisalignedTensor)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+
+    EXPECT_FALSE(isSupported(
+        withAlignment(validUnaryGraph(PointwiseMode::RELU_FWD, DataType::FLOAT), OUTPUT_UID, 8)));
+
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Tensor uid 2"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "byte alignment 8"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "required 16 bytes"))
+        << recorder.getRecordedLogsAsString();
 }

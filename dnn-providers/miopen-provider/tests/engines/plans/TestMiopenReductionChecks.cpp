@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 
 #include "engines/plans/MiopenReductionChecks.hpp"
@@ -591,4 +593,118 @@ TEST(TestMiopenReductionChecks, ToMiopenReduceTensorOpMapsEveryReductionMode)
     // A value outside the schema takes the default branch.
     EXPECT_EQ(reduction_applicability::toMiopenReduceTensorOp(static_cast<ReductionMode>(42)),
               std::nullopt);
+}
+
+// ============================================================================
+// Ragged tensors and byte alignment
+// ============================================================================
+
+namespace
+{
+
+namespace fb = hipdnn_flatbuffers_sdk::data_objects;
+
+constexpr int64_t UNREFERENCED_UID = 99;
+
+ReductionGraphSpec specOf(DataType dataType)
+{
+    ReductionGraphSpec spec;
+    spec.dataType = dataType;
+    return spec;
+}
+
+flatbuffers::FlatBufferBuilder
+    withAlignment(const flatbuffers::FlatBufferBuilder& source, int64_t uid, int64_t alignment)
+{
+    return hipdnn_test_sdk::utilities::mutateGraph(source, [&](fb::GraphT& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->alignment = alignment;
+            }
+        }
+    });
+}
+
+// Succeeds only if every operand of a graph of `dataType` is accepted (or, for !expected,
+// declined with the alignment reason) at each alignment.
+void expectAlignments(DataType dataType, bool expected, const std::vector<int64_t>& alignments)
+{
+    for(const auto uid : {ReductionGraphSpec::X_UID, ReductionGraphSpec::Y_UID})
+    {
+        for(const auto alignment : alignments)
+        {
+            const auto builder
+                = withAlignment(createReductionGraph(specOf(dataType)), uid, alignment);
+            const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+            if(expected)
+            {
+                EXPECT_FALSE(declineReason(graph).has_value())
+                    << "uid " << uid << " alignment " << alignment;
+            }
+            else
+            {
+                EXPECT_TRUE(isDeclinedWith(graph, "byte alignment " + std::to_string(alignment)))
+                    << "uid " << uid;
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST(TestMiopenReductionChecks, DeclinesUnreferencedRaggedTensor)
+{
+    const auto builder = hipdnn_test_sdk::utilities::mutateGraph(
+        createReductionGraph(ReductionGraphSpec{}), [](fb::GraphT& graph) {
+            auto extra = std::make_unique<fb::TensorAttributesT>();
+            extra->uid = UNREFERENCED_UID;
+            extra->name = "unreferenced";
+            extra->data_type = DataType::FLOAT;
+            extra->dims = {1};
+            extra->strides = {1};
+            extra->ragged_offset_tensor_uid = ReductionGraphSpec::X_UID;
+            graph.tensors.push_back(std::move(extra));
+        });
+
+    EXPECT_TRUE(isDeclinedWith(builder, "Ragged tensors are not supported"));
+    EXPECT_TRUE(isDeclinedWith(builder, std::to_string(UNREFERENCED_UID)));
+}
+
+TEST(TestMiopenReductionChecks, AcceptsElementSizeAlignment)
+{
+    expectAlignments(DataType::FLOAT, true, {4, 8, 16});
+    expectAlignments(DataType::HALF, true, {2, 4, 8, 16});
+}
+
+TEST(TestMiopenReductionChecks, DeclinesAlignmentBelowElementSize)
+{
+    expectAlignments(DataType::FLOAT, false, {2, 1});
+    expectAlignments(DataType::HALF, false, {1});
+}
+
+TEST(TestMiopenReductionChecks, DeclinesNonMultipleAndNonPositiveAlignment)
+{
+    expectAlignments(DataType::FLOAT, false, {6, 0, -4});
+    expectAlignments(DataType::HALF, false, {3, 0, -4});
+}
+
+TEST(TestMiopenReductionChecks, LogsDeclineReasonForMisalignedTensor)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const auto builder
+        = withAlignment(createReductionGraph(ReductionGraphSpec{}), ReductionGraphSpec::Y_UID, 2);
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_TRUE(isDeclinedWith(graph, "byte alignment 2"));
+    EXPECT_FALSE(reduction_applicability::isSupported(graph));
+
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Tensor uid 2"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "byte alignment 2"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "required 4 bytes"))
+        << recorder.getRecordedLogsAsString();
 }

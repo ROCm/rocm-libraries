@@ -10,6 +10,7 @@
 #include <hipdnn_frontend/attributes/ConvolutionFpropAttributes.hpp>
 #include <hipdnn_frontend/attributes/PointwiseAttributes.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 #include <hipdnn_test_sdk/utilities/SdkFrontendTypeConversions.hpp>
@@ -19,13 +20,16 @@
 #include "engines/plans/MiopenConvFwdBiasActivPlanBuilder.hpp"
 #include "tests/common/ActivationCommon.hpp"
 #include "tests/common/ConvolutionCommon.hpp"
+#include "tests/common/MiopenTensorAlignmentTestUtils.hpp"
 #include "tests/common/TestWorkarounds.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 using namespace miopen_plugin;
 using namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities;
@@ -1264,4 +1268,144 @@ TEST_F(TestMiopenConvFwdBiasActivPlanBuilder, BuildPlanThrowsForGraphWithDecline
                         ::testing::HasSubstr(declined.reason)));
         EXPECT_FALSE(ctx.hasValidPlan());
     }
+}
+
+// Tensor ragged and byte-alignment applicability of the fused builder, runnable without a device.
+namespace
+{
+
+using TensorAttributesT = hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+
+using test_tensor_alignment_common::withDeviceTensorAlignment;
+using test_tensor_alignment_common::withExemptTensorAlignment;
+using test_tensor_alignment_common::withUnreferencedRaggedTensor;
+
+struct NamedCbaGraph
+{
+    std::string name;
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<std::string> deviceTensorNames;
+};
+
+// 3-node (Conv + Bias + Activ) and 2-node (Conv + Activ) graphs with the names of their device
+// tensors.
+std::vector<NamedCbaGraph> allCbaGraphs()
+{
+    std::vector<NamedCbaGraph> graphs;
+    graphs.push_back(
+        {"convBiasActiv", createValidConvFwdBiasActivGraph(), {"x", "w", "bias", "y"}});
+    graphs.push_back({"convActiv", createValidConvFwdActivGraph(), {"x", "w", "y"}});
+    return graphs;
+}
+
+} // namespace
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, DeclinesRaggedTensor)
+{
+    for(const auto& graph : allCbaGraphs())
+    {
+        ASSERT_TRUE(isCbaGraphApplicable(graph.builder)) << graph.name;
+        EXPECT_FALSE(
+            isCbaGraphApplicable(makeGraphWithRaggedTensor(graph.builder.GetBufferPointer())))
+            << graph.name;
+        EXPECT_FALSE(isCbaGraphApplicable(withUnreferencedRaggedTensor(graph.builder)))
+            << graph.name;
+    }
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, AcceptsAlignmentFourAndEight)
+{
+    for(const auto& graph : allCbaGraphs())
+    {
+        for(const int64_t alignment : {int64_t{4}, int64_t{8}})
+        {
+            EXPECT_TRUE(isCbaGraphApplicable(withDeviceTensorAlignment(graph.builder, alignment)))
+                << graph.name << " all tensors alignment " << alignment;
+            for(const auto& tensorName : graph.deviceTensorNames)
+            {
+                const auto builder
+                    = editCbaTensor(graph.builder, tensorName, [alignment](TensorAttributesT& t) {
+                          t.alignment = alignment;
+                      });
+                EXPECT_TRUE(isCbaGraphApplicable(builder))
+                    << graph.name << " " << tensorName << " alignment " << alignment;
+            }
+        }
+    }
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, DeclinesAlignmentBelowFour)
+{
+    for(const auto& graph : allCbaGraphs())
+    {
+        for(const int64_t alignment : {int64_t{2}, int64_t{1}})
+        {
+            EXPECT_FALSE(isCbaGraphApplicable(withDeviceTensorAlignment(graph.builder, alignment)))
+                << graph.name << " all tensors alignment " << alignment;
+            for(const auto& tensorName : graph.deviceTensorNames)
+            {
+                const auto builder
+                    = editCbaTensor(graph.builder, tensorName, [alignment](TensorAttributesT& t) {
+                          t.alignment = alignment;
+                      });
+                EXPECT_FALSE(isCbaGraphApplicable(builder))
+                    << graph.name << " " << tensorName << " alignment " << alignment;
+            }
+        }
+    }
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability,
+     DeclinesNonMultipleAndNonPositiveAlignment)
+{
+    for(const auto& graph : allCbaGraphs())
+    {
+        for(const int64_t alignment : {int64_t{6}, int64_t{0}, int64_t{-4}})
+        {
+            EXPECT_FALSE(isCbaGraphApplicable(withDeviceTensorAlignment(graph.builder, alignment)))
+                << graph.name << " all tensors alignment " << alignment;
+            for(const auto& tensorName : graph.deviceTensorNames)
+            {
+                const auto builder
+                    = editCbaTensor(graph.builder, tensorName, [alignment](TensorAttributesT& t) {
+                          t.alignment = alignment;
+                      });
+                EXPECT_FALSE(isCbaGraphApplicable(builder))
+                    << graph.name << " " << tensorName << " alignment " << alignment;
+            }
+        }
+    }
+}
+
+// The virtual convolution (and bias) intermediates have no device pointer.
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, ExemptsVirtualIntermediateAlignments)
+{
+    for(const auto& graph : allCbaGraphs())
+    {
+        size_t exemptCount = 0;
+        const auto builder = withExemptTensorAlignment(graph.builder, 1, exemptCount);
+        EXPECT_GT(exemptCount, 0U) << graph.name;
+        EXPECT_TRUE(isCbaGraphApplicable(builder)) << graph.name;
+    }
+
+    size_t biasGraphExempt = 0;
+    EXPECT_TRUE(isCbaGraphApplicable(
+        withExemptTensorAlignment(createValidConvFwdBiasActivGraph(), 1, biasGraphExempt)));
+    EXPECT_EQ(biasGraphExempt, 2U) << "virtual conv and bias intermediates";
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, LogsDeclineReasonForMisalignedTensor)
+{
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+
+    const auto misaligned = editCbaTensor(
+        createValidConvFwdBiasActivGraph(), "x", [](TensorAttributesT& t) { t.alignment = 2; });
+    EXPECT_FALSE(isCbaGraphApplicable(misaligned));
+
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "ConvFwdBiasActiv plan builder: "))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Tensor uid 1 byte alignment 2"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "required 4 bytes"))
+        << recorder.getRecordedLogsAsString();
 }

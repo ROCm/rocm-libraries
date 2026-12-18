@@ -12,6 +12,7 @@
 #include "MiopenUtils.hpp"
 #include "engines/plans/MiopenBatchnormApplicabilityChecks.hpp"
 #include "engines/plans/MiopenBatchnormFwdTrainingPlan.hpp"
+#include "engines/plans/MiopenTensorApplicabilityChecks.hpp"
 
 namespace miopen_plugin
 {
@@ -311,6 +312,9 @@ bool MiopenBatchnormFwdTrainingPlanBuilder::isGraphApplicable(
             // checks manually.
             checkBatchnormFwdTrainingTensorConfigSupported(bnAttr, opGraph.getTensorMap());
 
+            tensor_applicability::validateNoRaggedTensors(opGraph.getTensorMap());
+            tensor_applicability::validateTensorAlignments(opGraph.getTensorMap(), 16);
+
             HIPDNN_PLUGIN_LOG_INFO("BatchnormFwdTraining plan builder applicable for single node "
                                    "batchnorm training");
             return true;
@@ -323,6 +327,9 @@ bool MiopenBatchnormFwdTrainingPlanBuilder::isGraphApplicable(
         checkBatchnormFwdTrainingActivationTensorConfigSupported(
             bnAttr, activAttr, opGraph.getTensorMap());
         checkBatchnormFwdActivationModeSupported(activAttr);
+
+        tensor_applicability::validateNoRaggedTensors(opGraph.getTensorMap());
+        tensor_applicability::validateTensorAlignments(opGraph.getTensorMap(), 16);
 
         HIPDNN_PLUGIN_LOG_INFO(
             "BatchnormFwdTraining plan builder applicable for training + activation fusion");

@@ -16,6 +16,7 @@
 #include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
@@ -23,6 +24,7 @@
 
 #include "HipdnnMiopenHandle.hpp"
 #include "common/ConvolutionCommon.hpp"
+#include "common/MiopenTensorAlignmentTestUtils.hpp"
 #include "engines/plans/MiopenConvBwdPlan.hpp"
 #include "engines/plans/MiopenConvFwdPlan.hpp"
 #include "engines/plans/MiopenConvPlanBuilder.hpp"
@@ -1582,4 +1584,132 @@ TEST_F(TestMiopenConvPlanBuilder, IsApplicableDeclinesPassByValueTensor)
         const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
         EXPECT_FALSE(_planBuilder.isApplicable(*_dummyHandle, graph)) << name;
     }
+}
+
+// Tensor ragged and byte-alignment applicability of the convolution builder, runnable without a
+// device.
+namespace
+{
+
+using GraphT = hipdnn_flatbuffers_sdk::data_objects::GraphT;
+
+using test_tensor_alignment_common::withDeviceTensorAlignment;
+using test_tensor_alignment_common::withUnreferencedRaggedTensor;
+
+flatbuffers::FlatBufferBuilder withHalfTensors(const flatbuffers::FlatBufferBuilder& source)
+{
+    return mutateGraph(source, [](GraphT& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            tensor->data_type = hipdnn_flatbuffers_sdk::data_objects::DataType::HALF;
+        }
+    });
+}
+
+struct NamedConvGraph
+{
+    std::string name;
+    flatbuffers::FlatBufferBuilder builder;
+};
+
+// Fwd, Bwd and Wrw graphs on FLOAT and HALF tensors (the node compute type stays FLOAT).
+std::vector<NamedConvGraph> allConvGraphs()
+{
+    std::vector<NamedConvGraph> graphs;
+    graphs.push_back({"fwdFloat", createValidConvFwdGraph()});
+    graphs.push_back({"bwdFloat", createValidConvBwdGraph()});
+    graphs.push_back({"wrwFloat", createValidConvWrwGraph()});
+    graphs.push_back({"fwdHalf", withHalfTensors(createValidConvFwdGraph())});
+    graphs.push_back({"bwdHalf", withHalfTensors(createValidConvBwdGraph())});
+    graphs.push_back({"wrwHalf", withHalfTensors(createValidConvWrwGraph())});
+    return graphs;
+}
+
+} // namespace
+
+TEST(TestMiopenConvPlanBuilderGraphApplicability, DeclinesRaggedTensor)
+{
+    for(const auto& graph : allConvGraphs())
+    {
+        ASSERT_TRUE(isConvGraphApplicable(graph.builder)) << graph.name;
+        EXPECT_FALSE(
+            isConvGraphApplicable(makeGraphWithRaggedTensor(graph.builder.GetBufferPointer())))
+            << graph.name;
+        EXPECT_FALSE(isConvGraphApplicable(withUnreferencedRaggedTensor(graph.builder)))
+            << graph.name;
+    }
+}
+
+TEST(TestMiopenConvPlanBuilderGraphApplicability, AcceptsAlignmentFourAndEight)
+{
+    for(const auto& graph : allConvGraphs())
+    {
+        for(const int64_t alignment : {int64_t{4}, int64_t{8}, int64_t{16}})
+        {
+            EXPECT_TRUE(isConvGraphApplicable(
+                makeGraphWithTensorAlignment(graph.builder.GetBufferPointer(), alignment)))
+                << graph.name << " alignment " << alignment;
+            EXPECT_TRUE(isConvGraphApplicable(withDeviceTensorAlignment(graph.builder, alignment)))
+                << graph.name << " all tensors alignment " << alignment;
+        }
+    }
+}
+
+TEST(TestMiopenConvPlanBuilderGraphApplicability, DeclinesAlignmentBelowFour)
+{
+    for(const auto& graph : allConvGraphs())
+    {
+        for(const int64_t alignment : {int64_t{2}, int64_t{1}})
+        {
+            EXPECT_FALSE(isConvGraphApplicable(
+                makeGraphWithTensorAlignment(graph.builder.GetBufferPointer(), alignment)))
+                << graph.name << " alignment " << alignment;
+            EXPECT_FALSE(isConvGraphApplicable(withDeviceTensorAlignment(graph.builder, alignment)))
+                << graph.name << " all tensors alignment " << alignment;
+        }
+    }
+}
+
+TEST(TestMiopenConvPlanBuilderGraphApplicability, DeclinesNonMultipleAndNonPositiveAlignment)
+{
+    for(const auto& graph : allConvGraphs())
+    {
+        for(const int64_t alignment : {int64_t{6}, int64_t{0}, int64_t{-4}})
+        {
+            EXPECT_FALSE(isConvGraphApplicable(
+                makeGraphWithTensorAlignment(graph.builder.GetBufferPointer(), alignment)))
+                << graph.name << " alignment " << alignment;
+            EXPECT_FALSE(isConvGraphApplicable(withDeviceTensorAlignment(graph.builder, alignment)))
+                << graph.name << " all tensors alignment " << alignment;
+        }
+    }
+}
+
+TEST(TestMiopenConvPlanBuilderGraphApplicability, LogsDeclineReasonForMisalignedTensor)
+{
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+
+    const auto misaligned = makeGraphWithTensorAlignment(createValidConvFwdGraph(), 2);
+    EXPECT_FALSE(isConvGraphApplicable(misaligned));
+
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Convolution plan builder: "))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Tensor uid 1 byte alignment 2"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "required 4 bytes"))
+        << recorder.getRecordedLogsAsString();
+}
+
+// A non-convolution node is declined by the node attribute guard before any tensor check runs.
+TEST(TestMiopenConvPlanBuilderGraphApplicability, NonConvGraphDeclinesWithoutLoggingAlignmentError)
+{
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+
+    const auto batchnorm = makeGraphWithTensorAlignment(createValidBatchnormInferenceGraph(), 1);
+    EXPECT_FALSE(isConvGraphApplicable(batchnorm));
+
+    EXPECT_TRUE(recorder.hasLogContaining(
+        HIPDNN_SEV_INFO, "Convolution plan builder is not applicable for this node attribute type"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining("byte alignment")) << recorder.getRecordedLogsAsString();
 }

@@ -231,6 +231,7 @@ add_library(
     engines/plans/MiopenResampleFwdChecks.cpp
     engines/plans/MiopenResampleFwdPlan.cpp
     engines/plans/MiopenResampleFwdPlanBuilder.cpp
+    engines/plans/MiopenTensorApplicabilityChecks.cpp
     engines/plans/MiopenUnaryActivationChecks.cpp
     engines/plans/MiopenUnaryActivationPlan.cpp
     engines/plans/MiopenUnaryActivationPlanBuilder.cpp

@@ -4,17 +4,21 @@
 #include <gtest/gtest.h>
 #include <memory>
 #include <numeric>
+#include <string>
 #include <unordered_set>
+#include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_plugin_sdk/EnginePluginApi.h>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 #include <hipdnn_test_sdk/utilities/MockNode.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "HipdnnMiopenHandle.hpp"
+#include "common/MiopenTensorAlignmentTestUtils.hpp"
 #include "engines/plans/MiopenBatchnormFwdTrainingPlanBuilder.hpp"
 #include "engines/plans/MiopenBatchnormPlanBuilder.hpp"
 
@@ -2715,4 +2719,143 @@ TEST_F(TestMiopenBatchnormSavedPairVirtual, TrainingBuilderDeclinesBothVirtualWi
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
     EXPECT_FALSE(MiopenBatchnormFwdTrainingPlanBuilder::isGraphApplicable(graph));
+}
+
+// Tensor ragged and byte-alignment applicability of the batchnorm builder, runnable without a
+// device.
+namespace
+{
+
+using test_tensor_alignment_common::withDeviceTensorAlignment;
+using test_tensor_alignment_common::withExemptTensorAlignment;
+using test_tensor_alignment_common::withUnreferencedRaggedTensor;
+
+bool isBnApplicable(const flatbuffers::FlatBufferBuilder& builder)
+{
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    return MiopenBatchnormPlanBuilder::isGraphApplicable(graph);
+}
+
+struct NamedBnGraph
+{
+    std::string name;
+    flatbuffers::FlatBufferBuilder builder;
+};
+
+// 1-node (inference, inference with variance, training, backward), 2-node (inference +
+// activation) and 3-node (inference + activation + backward) graphs.
+std::vector<NamedBnGraph> allBnGraphs()
+{
+    namespace utils = hipdnn_test_sdk::utilities;
+    std::vector<NamedBnGraph> graphs;
+    graphs.push_back({"inference", utils::createValidBatchnormInferenceGraph()});
+    graphs.push_back(
+        {"inferenceWithVariance", utils::createValidBatchnormWithVarianceInferenceGraph()});
+    graphs.push_back({"training", utils::createValidBatchnormFwdTrainingGraph()});
+    graphs.push_back({"backward", utils::createValidBatchnormBwdGraph()});
+    graphs.push_back({"inferenceActivation", utils::createValidBatchnormFwdInferActGraph()});
+    graphs.push_back(
+        {"inferenceActivationBackward", utils::createValidBatchnormInferActBwdGraph()});
+    return graphs;
+}
+
+} // namespace
+
+TEST(TestMiopenBatchnormPlanBuilderGraphApplicability, DeclinesRaggedTensor)
+{
+    for(const auto& graph : allBnGraphs())
+    {
+        ASSERT_TRUE(isBnApplicable(graph.builder)) << graph.name;
+        EXPECT_FALSE(isBnApplicable(makeGraphWithRaggedTensor(graph.builder.GetBufferPointer())))
+            << graph.name;
+        EXPECT_FALSE(isBnApplicable(withUnreferencedRaggedTensor(graph.builder))) << graph.name;
+    }
+}
+
+TEST(TestMiopenBatchnormPlanBuilderGraphApplicability, DeclinesAlignmentBelowSixteen)
+{
+    for(const auto& graph : allBnGraphs())
+    {
+        for(const int64_t alignment : {int64_t{8}, int64_t{1}})
+        {
+            EXPECT_FALSE(isBnApplicable(
+                makeGraphWithTensorAlignment(graph.builder.GetBufferPointer(), alignment)))
+                << graph.name << " alignment " << alignment;
+            EXPECT_FALSE(isBnApplicable(withDeviceTensorAlignment(graph.builder, alignment)))
+                << graph.name << " all tensors alignment " << alignment;
+        }
+    }
+}
+
+TEST(TestMiopenBatchnormPlanBuilderGraphApplicability, DeclinesNonMultipleAndNonPositiveAlignment)
+{
+    for(const auto& graph : allBnGraphs())
+    {
+        for(const int64_t alignment : {int64_t{24}, int64_t{0}, int64_t{-4}})
+        {
+            EXPECT_FALSE(isBnApplicable(
+                makeGraphWithTensorAlignment(graph.builder.GetBufferPointer(), alignment)))
+                << graph.name << " alignment " << alignment;
+            EXPECT_FALSE(isBnApplicable(withDeviceTensorAlignment(graph.builder, alignment)))
+                << graph.name << " all tensors alignment " << alignment;
+        }
+    }
+}
+
+TEST(TestMiopenBatchnormPlanBuilderGraphApplicability, AcceptsAlignmentSixteenAndThirtyTwo)
+{
+    for(const auto& graph : allBnGraphs())
+    {
+        for(const int64_t alignment : {int64_t{16}, int64_t{32}})
+        {
+            EXPECT_TRUE(isBnApplicable(
+                makeGraphWithTensorAlignment(graph.builder.GetBufferPointer(), alignment)))
+                << graph.name << " alignment " << alignment;
+            EXPECT_TRUE(isBnApplicable(withDeviceTensorAlignment(graph.builder, alignment)))
+                << graph.name << " all tensors alignment " << alignment;
+        }
+    }
+}
+
+// Virtual tensors (the activation intermediates), pass-by-value / baked constants (epsilon) and
+// an unrequested virtual saved mean / inv_variance pair carry no device pointer.
+TEST(TestMiopenBatchnormPlanBuilderGraphApplicability, ExemptsVirtualAndPassByValueAlignments)
+{
+    for(const auto& graph : allBnGraphs())
+    {
+        size_t exemptCount = 0;
+        const auto builder = withExemptTensorAlignment(graph.builder, 1, exemptCount);
+        EXPECT_TRUE(isBnApplicable(builder)) << graph.name;
+    }
+
+    size_t trainingExempt = 0;
+    EXPECT_TRUE(isBnApplicable(withExemptTensorAlignment(
+        hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph(), 1, trainingExempt)));
+    EXPECT_GT(trainingExempt, 0U) << "training graph has a baked epsilon constant";
+
+    size_t activationExempt = 0;
+    EXPECT_TRUE(isBnApplicable(withExemptTensorAlignment(
+        hipdnn_test_sdk::utilities::createValidBatchnormFwdInferActGraph(), 1, activationExempt)));
+    EXPECT_GT(activationExempt, 0U) << "inference + activation graph has a virtual intermediate";
+
+    size_t savedPairExempt = 0;
+    EXPECT_TRUE(isBnApplicable(
+        withExemptTensorAlignment(createSavedPairGraph(0U, true, true), 1, savedPairExempt)));
+    EXPECT_GT(savedPairExempt, 1U) << "virtual saved mean / inv_variance and baked epsilon";
+}
+
+TEST(TestMiopenBatchnormPlanBuilderGraphApplicability, LogsDeclineReasonForMisalignedTensor)
+{
+    const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+
+    const auto misaligned = makeGraphWithTensorAlignment(
+        hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph(), 8);
+    EXPECT_FALSE(isBnApplicable(misaligned));
+
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Batchnorm plan builder: "))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Tensor uid 1 byte alignment 8"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "required 16 bytes"))
+        << recorder.getRecordedLogsAsString();
 }

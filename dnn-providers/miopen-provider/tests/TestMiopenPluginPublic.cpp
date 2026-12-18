@@ -3,13 +3,16 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "MiopenPluginDefines.hpp"
 #include <hipdnn_data_sdk/logging/LogLevel.hpp>
+#include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
 #include <hipdnn_plugin_sdk/EnginePluginApi.h>
+#include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 
 using namespace miopen_plugin;
 
@@ -35,6 +38,23 @@ TEST(TestMiopenPluginPublic, HipdnnPluginGetApiVersionSuccess)
 
     ASSERT_EQ(status, hipdnnPluginStatus_t::HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_STREQ(version, HIPDNN_PLUGIN_API_VERSION);
+}
+
+TEST(TestMiopenPluginPublic, HipdnnPluginGetApiVersionSupportsSub16AlignmentAndRagged)
+{
+    const char* version = nullptr;
+    const auto status = hipdnnPluginGetApiVersion(&version);
+
+    ASSERT_EQ(status, hipdnnPluginStatus_t::HIPDNN_PLUGIN_STATUS_SUCCESS);
+    ASSERT_NE(version, nullptr);
+    const hipdnn_data_sdk::utilities::Version parsed{std::string_view{version}};
+    EXPECT_EQ(parsed, hipdnn_data_sdk::utilities::Version(1, 3, 0));
+    EXPECT_GE(parsed,
+              hipdnn_data_sdk::utilities::Version{
+                  hipdnn_plugin_sdk::K_TENSOR_ATTRIBUTE_ALIGNMENT_MIN_VERSION});
+    EXPECT_GE(
+        parsed,
+        hipdnn_data_sdk::utilities::Version{hipdnn_plugin_sdk::K_RAGGED_TENSOR_MIN_API_VERSION});
 }
 
 TEST(TestMiopenPluginPublic, HipdnnPluginGetApiVersionNullPtr)

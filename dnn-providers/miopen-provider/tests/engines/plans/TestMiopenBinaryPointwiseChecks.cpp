@@ -1,14 +1,18 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <array>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <string>
 #include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 
+#include "common/MiopenTensorAlignmentTestUtils.hpp"
 #include "common/PointwiseCommon.hpp"
 #include "engines/plans/MiopenBinaryPointwiseChecks.hpp"
 
@@ -665,4 +669,107 @@ TEST(TestMiopenBinaryPointwiseChecks, IsSupportedFalseForElementCountOverflowing
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
     EXPECT_FALSE(binary_pointwise_applicability::isSupported(graph));
+}
+
+// ============================================================================
+// Ragged tensors and byte alignment
+// ============================================================================
+
+namespace
+{
+
+namespace fb = hipdnn_flatbuffers_sdk::data_objects;
+
+constexpr int64_t IN0_UID = 1;
+constexpr int64_t OUT_UID = 2;
+constexpr int64_t IN1_UID = 3;
+
+constexpr std::array<DataType, 2> ALIGNMENT_DATA_TYPES = {DataType::FLOAT, DataType::HALF};
+
+flatbuffers::FlatBufferBuilder validBinaryGraph(DataType dataType)
+{
+    return createPointwiseGraph(PointwiseGraphSpec::binary(PointwiseMode::ADD,
+                                                           {1, 3, 4, 4},
+                                                           std::vector<int64_t>{48, 16, 4, 1},
+                                                           {1, 3, 4, 4},
+                                                           std::vector<int64_t>{48, 16, 4, 1},
+                                                           {1, 3, 1, 1},
+                                                           std::vector<int64_t>{3, 1, 1, 1},
+                                                           dataType));
+}
+
+bool isSupportedBuilder(const flatbuffers::FlatBufferBuilder& builder)
+{
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    return binary_pointwise_applicability::isSupported(graph);
+}
+
+flatbuffers::FlatBufferBuilder
+    withAlignment(const flatbuffers::FlatBufferBuilder& source, int64_t uid, int64_t alignment)
+{
+    return mutateGraph(source, [&](fb::GraphT& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->alignment = alignment;
+            }
+        }
+    });
+}
+
+// Every data type and operand gives `expected` for each alignment.
+void expectAlignments(bool expected, const std::vector<int64_t>& alignments)
+{
+    for(const auto dataType : ALIGNMENT_DATA_TYPES)
+    {
+        for(const auto uid : {IN0_UID, OUT_UID, IN1_UID})
+        {
+            for(const auto alignment : alignments)
+            {
+                EXPECT_EQ(
+                    isSupportedBuilder(withAlignment(validBinaryGraph(dataType), uid, alignment)),
+                    expected)
+                    << "uid " << uid << " alignment " << alignment;
+            }
+        }
+    }
+}
+
+} // namespace
+
+TEST(TestMiopenBinaryPointwiseChecks, IsSupportedFalseForUnreferencedRaggedTensor)
+{
+    EXPECT_FALSE(isSupportedBuilder(test_tensor_alignment_common::withUnreferencedRaggedTensor(
+        validBinaryGraph(DataType::FLOAT))));
+}
+
+TEST(TestMiopenBinaryPointwiseChecks, IsSupportedTrueForAlignmentSixteenAndThirtyTwo)
+{
+    expectAlignments(true, {16, 32});
+}
+
+TEST(TestMiopenBinaryPointwiseChecks, IsSupportedFalseForAlignmentBelowSixteen)
+{
+    expectAlignments(false, {8, 1});
+}
+
+TEST(TestMiopenBinaryPointwiseChecks, IsSupportedFalseForNonMultipleAndNonPositiveAlignment)
+{
+    expectAlignments(false, {24, 0, -4});
+}
+
+TEST(TestMiopenBinaryPointwiseChecks, LogsDeclineReasonForMisalignedTensor)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+
+    EXPECT_FALSE(isSupportedBuilder(withAlignment(validBinaryGraph(DataType::FLOAT), IN1_UID, 8)));
+
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Tensor uid 3"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "byte alignment 8"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "required 16 bytes"))
+        << recorder.getRecordedLogsAsString();
 }
