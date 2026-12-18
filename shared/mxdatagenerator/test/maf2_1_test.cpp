@@ -266,6 +266,28 @@ namespace
                      std::invalid_argument);
     }
 
+    // Strides that are not nested: the buffer is the largest stride times its size (18 * 2 = 36),
+    // but the last element is at 5 + 2 * 12 + 1 * 18 = 47, beyond it.
+    TEST(Maf2_1Mode, NonNestedStridesThrow)
+    {
+        EXPECT_THROW(
+            DataGenerator<ocp_e4m3_mxfp8>().generate({6, 3, 2}, {1, 12, 18}, maf2_1Options(2)),
+            std::invalid_argument);
+    }
+
+    // Sizes whose buffer or last offset overflows index_t are rejected before anything is
+    // allocated (2^62 * 4 would wrap to an empty buffer).
+    TEST(Maf2_1Mode, OverflowingLayoutThrows)
+    {
+        const index_t big = index_t(1) << 62;
+        EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({1, 4}, {1, big}, maf2_1Options(2)),
+                     std::invalid_argument);
+        // Sorted by stride; the offset of the last element, 2 * 2^63, overflows.
+        EXPECT_THROW(maf2_1CheckLayout({1, 3, 1}, {1, index_t(1) << 63, index_t(1) << 63}),
+                     std::invalid_argument);
+        EXPECT_NO_THROW(maf2_1CheckLayout({6, 6}, {1, 12}));
+    }
+
     // Padded leading dimensions that are a multiple of the contiguous dimension keep every row
     // on a run boundary, so they are accepted.
     TEST(Maf2_1Mode, PaddedLeadingDimensionMultipleIsAccepted)

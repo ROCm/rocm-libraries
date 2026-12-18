@@ -606,9 +606,7 @@ namespace DGen
                                   const std::vector<index_t>& size,
                                   const std::vector<index_t>& stride);
         void generate_data_maf2_0(Maf2_0 const& mode);
-        void generate_data_maf2_1(Maf2_1 const&               mode,
-                                  const std::vector<index_t>& size,
-                                  const std::vector<index_t>& stride);
+        void generate_data_maf2_1(Maf2_1 const& mode);
 
         uint32_t scale_block_mean(const std::vector<uint32_t>& scales,
                                   std::vector<uint64_t>&       data,
@@ -776,6 +774,50 @@ namespace DGen
         }
     }
 
+    // Checks a Maf2_1 layout before generate() allocates the buffers; size and stride are sorted
+    // by stride (dimension 0 is the contiguous one, stride 1). Maf2_1 draws each scale block's
+    // elements in memory order, with the blocks tiling memory in runs of the contiguous
+    // dimension, and generate() sizes the data buffer as the largest stride times its size.
+    // Throws std::invalid_argument when
+    // - that buffer size, or the last element's offset (sum of (size - 1) * stride), overflows;
+    // - the buffer does not reach the last element (strides that are not nested, e.g. sizes
+    //   {6, 3, 2}, strides {1, 12, 18}: offset 47 in a 36-element buffer);
+    // - the buffer is not a whole number of runs (sizes {6, 5}, strides {1, 7}: the tail would
+    //   stay unwritten);
+    // - a row starts partway through a run (sizes {6, 6}, strides {1, 7}, block 2: offsets 7 and
+    //   8, one logical block, would get different scales), so every other stride of a dimension
+    //   larger than one must be a multiple of the contiguous dimension.
+    inline void maf2_1CheckLayout(const std::vector<index_t>& size,
+                                  const std::vector<index_t>& stride)
+    {
+        auto fail = [](const char* what) {
+            throw std::invalid_argument(std::string("Maf2_1 layout: ") + what);
+        };
+        index_t last = 0;
+        for(size_t d = 0; d < size.size(); d++)
+        {
+            index_t step = 0;
+            if(__builtin_mul_overflow(size[d] - 1, stride[d], &step)
+               || __builtin_add_overflow(last, step, &last))
+                fail("the offset of the last element overflows");
+        }
+        index_t buffer = 0;
+        if(__builtin_mul_overflow(stride.back(), size.back(), &buffer))
+            fail("the buffer size overflows");
+        if(last >= buffer)
+            fail("the strides are not nested: the buffer (largest stride times its size) does not "
+                 "reach the last element");
+        const index_t run = size[0];
+        if(buffer % run != 0)
+            fail("the buffer size must be a multiple of the contiguous dimension");
+        for(size_t d = 1; d < size.size(); d++)
+        {
+            if(size[d] > 1 && stride[d] % run != 0)
+                fail("each stride other than the contiguous one must be a multiple of the "
+                     "contiguous dimension");
+        }
+    }
+
     // x rounded to the nearest integer, ties to even, whatever the caller's rounding mode
     // (std::nearbyint follows it: under FE_UPWARD it moved the Maf2_1 scale range by one).
     // x - floor(x) is exact except for x in (-0.5, 0), where it is at least 0.5 in every mode
@@ -878,7 +920,7 @@ namespace DGen
                             [&](const RandInt& r) { generate_data_rand_int(r.lo, r.hi); },
                             [&](const Maf1_0& m) { generate_data_maf1_0(m, size, stride); },
                             [&](const Maf2_0& m) { generate_data_maf2_0(m); },
-                            [&](const Maf2_1& m) { generate_data_maf2_1(m, size, stride); }},
+                            [&](const Maf2_1& m) { generate_data_maf2_1(m); }},
                    m_options.initMode);
     }
 
@@ -946,6 +988,9 @@ namespace DGen
                 throw std::invalid_argument("Invalid block scaling: block size must be greater "
                                             "than 0 for this data type.");
             }
+            // Before anything is allocated.
+            if(std::holds_alternative<Maf2_1>(options.initMode))
+                maf2_1CheckLayout(sorted_size, sorted_stride);
             m_scaleDesc.array_size = numScaleBlocks(options.blockScaling);
             m_scaleDesc.bit_size   = getScaleSignBits<DTYPE>() + getScaleExponentBits<DTYPE>()
                                    + getScaleMantissaBits<DTYPE>();
@@ -2275,9 +2320,7 @@ namespace DGen
     }
 
     template <typename DTYPE>
-    inline void DataGenerator<DTYPE>::generate_data_maf2_1(Maf2_1 const&               mode,
-                                                           const std::vector<index_t>& size,
-                                                           const std::vector<index_t>& stride)
+    inline void DataGenerator<DTYPE>::generate_data_maf2_1(Maf2_1 const& mode)
     {
         if constexpr(!isScaled<DTYPE>())
         {
@@ -2297,22 +2340,7 @@ namespace DGen
                 throw std::invalid_argument("DataGenerator::generate_data_maf2_1: scaleMin and "
                                             "scaleMax must be finite with 0 <= scaleMin < "
                                             "scaleMax");
-            // The scale blocks tile memory in runs of the contiguous dimension.
-            if(m_contiguousDim > 0 && m_dataDesc.array_size % m_contiguousDim != 0)
-                throw std::invalid_argument(
-                    "DataGenerator::generate_data_maf2_1: the buffer size must be a multiple of "
-                    "the contiguous dimension");
-            // A row that starts mid-run would split its blocks across two scales: sizes {6, 6},
-            // strides {1, 7}, block 2 gives offsets 7 and 8 (row 1, columns 0 and 1) different
-            // scales. So every other stride must be a multiple of the contiguous dimension
-            // (size and stride are sorted by stride; dimension 0 is the contiguous one).
-            for(size_t d = 1; d < size.size(); d++)
-            {
-                if(size[d] > 1 && stride[d] % m_contiguousDim != 0)
-                    throw std::invalid_argument(
-                        "DataGenerator::generate_data_maf2_1: each stride other than the "
-                        "contiguous one must be a multiple of the contiguous dimension");
-            }
+            // generate() already ran maf2_1CheckLayout on the layout.
 
             constexpr bool powerOfTwoScale = scale_info_t<DTYPE>::mantissaBits == 0;
             const auto     scales          = sortedFiniteScales<DTYPE>();
