@@ -423,6 +423,55 @@ class TestStickyHomeGate:
 
 
 # ===========================================================================
+# 3c'. One queue: the home bound and the steal compute the same values for
+#      any queue index, so they need no queue index register; with one queue
+#      fetchAndBroadcast on StinkyTofu targets does not set it.
+# ===========================================================================
+class TestOneQueueReadsNoQueueIndex:
+    @pytest.mark.parametrize("numXCD", [1, 8])
+    def test_values_depend_on_the_queue_index_only_with_more_queues(self, numXCD):
+        import random
+        from asm_interpreter import Program
+        from rocisa.instruction import SWaitCnt
+
+        sk = _stream_k_instance(4)
+        writer = _FakeWriter(numXCD=numXCD)
+        sBound, sQueueIdx, sWorkItemIdx = (writer.sgprPool.checkOut(1) for _ in range(3))
+        home = Module("home")
+        sk.foldHomeBound(writer, home, _WS_KERNEL, sBound, sQueueIdx, "skGrid")
+        steal = Module("steal")
+        sk.stealFromNeighbor(writer, steal, _WS_KERNEL, sQueueIdx, sWorkItemIdx, "skGrid", _mk_label)
+        # The steal before and after its atomic, which writes the fetched count; the branch,
+        # label and wait compute nothing.
+        before, after = Module("before"), Module("after")
+        part = before
+        for inst in steal.flatitems():
+            if isinstance(inst, SAtomicInc):
+                part = after
+            elif not isinstance(inst, (SCBranchSCC1, Label, SWaitCnt)):
+                part.add(inst)
+        home, before, after = Program(home), Program(before), Program(after)
+        rng = random.Random(5)
+        q, w = "s%d" % sQueueIdx, "s%d" % sWorkItemIdx
+        distinct = 0
+        for _ in range(500):
+            regs = {"s%d" % sBound: rng.getrandbits(32), w: rng.getrandbits(32),
+                    "sskGrid": rng.getrandbits(32), "sTotalItems": rng.getrandbits(32),
+                    "s[sgprAddressFlags+0]": rng.getrandbits(32),
+                    "s[sgprAddressFlags+1]": rng.getrandbits(32)}
+            fetched, results = rng.getrandbits(32), set()
+            for queue in (0, 1, 7, 0x80000000, 0xFFFFFFFF, rng.getrandbits(32)):
+                bound = home.run({**regs, q: queue})
+                del bound[q]  # foldHomeBound leaves the queue index as it is
+                stolen = before.run({**regs, q: queue})
+                stolen[w] = fetched
+                stolen = after.run(stolen)  # with one queue the steal sets the index to 0
+                results.add((tuple(sorted(bound.items())), tuple(sorted(stolen.items()))))
+            distinct += len(results) > 1
+        assert distinct == (500 if numXCD > 1 else 0)
+
+
+# ===========================================================================
 # 3d. kernelEnd emits no work-stealing reset and no completion counter.
 # ===========================================================================
 class TestNoExplicitReset:

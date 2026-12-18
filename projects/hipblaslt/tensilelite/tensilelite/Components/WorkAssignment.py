@@ -15,7 +15,7 @@ from ..Common import log2, clusterEnabled, persistentSpatialCluster
 from ..Common.DebugInstrMask import keepInstrComment
 from rocisa.enum import CacheScope
 from rocisa.functions import scalarUInt32DivideAndRemainder, scalarStaticDivideAndRemainder
-from rocisa.functions import scalarStaticEvenSplitCount, scalarStaticRemainderUInt32
+from rocisa.functions import scalarStaticEvenSplitCount, scalarStaticQueueSelect, scalarStaticRemainderUInt32
 from ..ExecutionPolicy import hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, isStreamKSpatialCluster
 
 @dataclass(frozen=True)
@@ -355,8 +355,9 @@ class WorkAssignment(Component):
         mod.add(processing.finishStaticTile(writer, kernel, tPA, tPB, sTmp))
         return mod
 
-    def fetchNextWorkItem(self, writer, kernel, sWorkItemIdx, sAddress) -> Module:
-        """Atomic fetch-and-increment for the dynamic work-queue counter.
+    def fetchNextWorkItem(self, writer, kernel, sWorkItemIdx, address) -> Module:
+        """Atomic fetch-and-increment for the dynamic work-queue counter at the
+        SGPR pair ``address``.
 
         Targets with scalar memory atomics use ``s_atomic_inc`` directly; targets
         without them (e.g. gfx12/gfx1250, where ``HasSAtomic`` is false) issue a
@@ -365,7 +366,7 @@ class WorkAssignment(Component):
         module = Module("fetchNextWorkItem")
 
         if writer.states.asmCaps["HasSAtomic"]:
-            module.add(SAtomicInc(dst=sgpr(sWorkItemIdx), base=sgpr(sAddress, 2), soffset=0,
+            module.add(SAtomicInc(dst=sgpr(sWorkItemIdx), base=address, soffset=0,
                                   smem=SMEMModifiers(glc=True), comment="Fetch next work item index"))
             module.add(SWaitCnt(kmcnt=0, comment="Wait for scalar memory op"))
             return module
@@ -395,7 +396,7 @@ class WorkAssignment(Component):
         module.add(GlobalAtomicIncU32Saddr(dst=vgpr(vFetchedIdx),
                                       vaddr=vgpr(vZeroOffset),
                                       data=vgpr(vWrapValue),
-                                      saddr=sgpr(sAddress, 2),
+                                      saddr=address,
                                       modifier=GLOBALModifiers(scope=CacheScope.SCOPE_DEV),
                                       comment="Fetch next work item index"))
         module.add(SWaitCnt(vlcnt=0, comment="Wait for VMEM atomic return (loadcnt; global needs no dscnt)"))
@@ -690,34 +691,48 @@ class WorkAssignment(Component):
 
         # Default queue index
         sQueueIdx = writer.sgprPool.checkOut(1, "QueueIdx", preventOverflow=preventOverflow)
-        module.add(self.emitQueueIndex(writer, kernel, sQueueIdx, wsLog2Queues))
+        select = Module("StreamK queue select")
+        select.add(self.emitQueueIndex(writer, kernel, sQueueIdx, wsLog2Queues))
 
         # Queue address
         sAddress = writer.sgprPool.checkOutAligned(2, 2, "Address", preventOverflow=preventOverflow)
-        module.add(SLShiftLeftB32(dst=sgpr(sAddress), src=sgpr(sQueueIdx), shiftHex=wsCacheLineLog2, comment="Stride queues to different cache lines"))
-        module.add(SAddU32(dst=sgpr(sAddress+0), src0=sgpr(sAddress+0), src1=sgpr(partition.address + "+0")))
-        module.add(SAddCU32(dst=sgpr(sAddress+1), src0=0, src1=sgpr(partition.address + "+1")))
+        select.add(SLShiftLeftB32(dst=sgpr(sAddress), src=sgpr(sQueueIdx), shiftHex=wsCacheLineLog2, comment="Stride queues to different cache lines"))
+        select.add(SAddU32(dst=sgpr(sAddress+0), src0=sgpr(sAddress+0), src1=sgpr(partition.address + "+0")))
+        select.add(SAddCU32(dst=sgpr(sAddress+1), src0=0, src1=sgpr(partition.address + "+1")))
 
         # Tiles in queue: TotalItems split over the queues, round robin
         sTilesInQueue = writer.sgprPool.checkOut(1, "tilesInQueue", preventOverflow=preventOverflow)
         sRemainder = writer.sgprPool.checkOut(1, "remainder tiles", preventOverflow=preventOverflow)
-        module.appendModule(scalarStaticEvenSplitCount(sgpr(sTilesInQueue), sgpr(partition.total_items), sgpr(sQueueIdx),
+        select.appendModule(scalarStaticEvenSplitCount(sgpr(sTilesInQueue), sgpr(partition.total_items), sgpr(sQueueIdx),
                                                        1 << wsLog2Queues, sgpr(sRemainder), "Remainder tiles"))
         writer.sgprPool.checkIn(sRemainder)
 
         # Workgroups in queue
         sWorkgroupsInQueue = writer.sgprPool.checkOut(1, "workgroupsInQueue", preventOverflow=preventOverflow)
         sRemainder = writer.sgprPool.checkOut(1, "remainder workgroups", preventOverflow=preventOverflow)
-        module.appendModule(scalarStaticEvenSplitCount(sgpr(sWorkgroupsInQueue), sgpr(partition.grid), sgpr(sQueueIdx),
+        select.appendModule(scalarStaticEvenSplitCount(sgpr(sWorkgroupsInQueue), sgpr(partition.grid), sgpr(sQueueIdx),
                                                        1 << wsLog2Queues, sgpr(sRemainder), "Remainder workgroups"))
         writer.sgprPool.checkIn(sRemainder)
 
         # Fetch next work item index
         sWorkItemIdx = writer.sgprPool.checkOut(1, "nextWorkItemIdx", preventOverflow=preventOverflow)
-        module.add(SAddU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sTilesInQueue), src1=sgpr(sWorkgroupsInQueue), comment="Queue reset"))
-        module.add(SSubU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sWorkItemIdx), src1=1))
+        select.add(SAddU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sTilesInQueue), src1=sgpr(sWorkgroupsInQueue), comment="Queue reset"))
+        select.add(SSubU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sWorkItemIdx), src1=1))
         writer.sgprPool.checkIn(sTilesInQueue)
         writer.sgprPool.checkIn(sWorkgroupsInQueue)
+
+        # Convert to global work item index (after the fetch)
+        item = Module("StreamK queue item")
+        item.add(SLShiftLeftB32(dst=sgpr(sWorkItemIdx), src=sgpr(sWorkItemIdx), shiftHex=wsLog2Queues))
+        item.add(SAddU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sWorkItemIdx), src1=sgpr(sQueueIdx)))
+
+        # With one queue on StinkyTofu targets only the wrap bound remains: the atomic reads the
+        # queue base, the fetched count is the item, and sQueueIdx is not set (with one queue
+        # the work-stealing code does not depend on its value).
+        select, address, item = scalarStaticQueueSelect(select, sgpr(sAddress, 2), item, sgpr(partition.address, 2),
+                                                        sgpr(sWorkItemIdx), sgpr(partition.total_items),
+                                                        sgpr(partition.grid), 1 << wsLog2Queues)
+        module.appendModule(select)
 
         # Work stealing: fold the predecessor's workgroup count into the home
         # auto-reset bound so the counter still self-resets under next-neighbor stealing.
@@ -734,12 +749,10 @@ class WorkAssignment(Component):
             module.add(SCBranchSCC0(labelName=skStealOnly.getLabelName(), comment="Sticky: skip home fetch, steal only"))
 
         # Fetch next work item
-        module.add(self.fetchNextWorkItem(writer, kernel, sWorkItemIdx, sAddress))
+        module.add(self.fetchNextWorkItem(writer, kernel, sWorkItemIdx, address))
         writer.sgprPool.checkIn(sAddress)
 
-        # Convert to global work item index
-        module.add(SLShiftLeftB32(dst=sgpr(sWorkItemIdx), src=sgpr(sWorkItemIdx), shiftHex=wsLog2Queues))
-        module.add(SAddU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sWorkItemIdx), src1=sgpr(sQueueIdx)))
+        module.appendModule(item)
 
         # Work stealing: latch the sticky-empty flag on the first empty home
         # fetch, then fall through to the steal (or, when already sticky, jump

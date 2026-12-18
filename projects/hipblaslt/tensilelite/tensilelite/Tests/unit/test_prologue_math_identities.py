@@ -39,8 +39,8 @@ from rocisa.functions import (isStinkyTofuTarget, scalarEvenSplitCount, scalarEv
                               scalarStaticRemainderUInt32, scalarUInt32DivideAndRemainder,
                               vectorStaticAlignDown, vectorStaticDivide)
 from rocisa.instruction import (SAddCU32, SAddU32, SAndB32, SCMovB32, SCSelectB32, SCmpGtU32,
-                                SCmpLtU32, SLShiftLeftB32, SLShiftRightB32, SMovB32, SMulI32,
-                                SSubU32, VAddU32, VLShiftRightB32, VMovB32, VMulLOU32)
+                                SCmpLtU32, SLShiftLeftB32, SLShiftRightB32, SMovB32, SMovB64,
+                                SMulI32, SSubU32, VAddU32, VLShiftRightB32, VMovB32, VMulLOU32)
 from rocisa.register import RegisterPool
 from tensilelite.Common import log2
 from tensilelite.Common.MxScaleLayout import mxSegmentSplit
@@ -2320,9 +2320,42 @@ def test_a6_queue_both_targets(isa):
 
 # A6b: the queue select of fetchAndBroadcast around its atomic, with the SGPRs the pool hands out
 # (queue s12, address s[14:15], tiles s13 and its remainder s16, workgroups s16 and its remainder
-# s17, the bound and the item s17).
+# s17, the bound and the item s17). A move of the address stands for the atomic.
 _ADDR = "AddressFlags"
 _BASE = ("s[sgprAddressFlags+0]", "s[sgprAddressFlags+1]")
+_SELECT_FRAME = ([("s", _RANK), ("s", _TOTAL), ("s", _GRID), ("s", _ADDR)],
+                 lambda: [SMovB32(dst=sgpr(_RANK), src=5)],
+                 lambda: [SAddU32(dst=sgpr(42), src0=sgpr(17), src1=1)])
+
+
+def _fetch(address):
+    fetch = Module("fetchNextWorkItem")
+    fetch.add(SMovB64(dst=sgpr(40, 2), src=address, comment="the atomic"))
+    return fetch
+
+
+def _select_today(module, log2q):
+    """fetchAndBroadcast before scalarStaticQueueSelect, verbatim."""
+    sQueueIdx, wsLog2Queues, wsCacheLineLog2, sAddress = 12, log2q, 7, 14
+    qi = Module("StreamK queue index")
+    qi.appendModule(scalarStaticRemainderUInt32(sgpr(sQueueIdx), sgpr(_RANK),
+                                                1 << wsLog2Queues, "Default queue index"))
+    module.add(qi)
+    module.add(SLShiftLeftB32(dst=sgpr(sAddress), src=sgpr(sQueueIdx), shiftHex=wsCacheLineLog2, comment="Stride queues to different cache lines"))
+    module.add(SAddU32(dst=sgpr(sAddress+0), src0=sgpr(sAddress+0), src1=sgpr(_ADDR + "+0")))
+    module.add(SAddCU32(dst=sgpr(sAddress+1), src0=0, src1=sgpr(_ADDR + "+1")))
+    sTilesInQueue, sRemainder = 13, 16
+    module.appendModule(scalarStaticEvenSplitCount(sgpr(sTilesInQueue), sgpr(_TOTAL), sgpr(sQueueIdx),
+                                                   1 << wsLog2Queues, sgpr(sRemainder), "Remainder tiles"))
+    sWorkgroupsInQueue, sRemainder = 16, 17
+    module.appendModule(scalarStaticEvenSplitCount(sgpr(sWorkgroupsInQueue), sgpr(_GRID), sgpr(sQueueIdx),
+                                                   1 << wsLog2Queues, sgpr(sRemainder), "Remainder workgroups"))
+    sWorkItemIdx = 17
+    module.add(SAddU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sTilesInQueue), src1=sgpr(sWorkgroupsInQueue), comment="Queue reset"))
+    module.add(SSubU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sWorkItemIdx), src1=1))
+    module.add(_fetch(sgpr(sAddress, 2)))
+    module.add(SLShiftLeftB32(dst=sgpr(sWorkItemIdx), src=sgpr(sWorkItemIdx), shiftHex=wsLog2Queues))
+    module.add(SAddU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sWorkItemIdx), src1=sgpr(sQueueIdx)))
 
 
 def _select_parts(log2q):
@@ -2350,6 +2383,27 @@ def _select_parts(log2q):
     item.add(SAddU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sWorkItemIdx), src1=sgpr(sQueueIdx)))
     return scalarStaticQueueSelect(select, sgpr(sAddress, 2), item, sgpr(_ADDR, 2), sgpr(sWorkItemIdx),
                                    sgpr(_TOTAL), sgpr(_GRID), 1 << wsLog2Queues)
+
+
+def _select_now(module, log2q):
+    select, address, item = _select_parts(log2q)
+    module.appendModule(select)
+    module.add(_fetch(address))
+    module.appendModule(item)
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_a6b_queue_select_text_unchanged_on_old_targets(isa):
+    _check_old_targets(isa, _select_today, _select_now, [0, 1, 3])
+
+
+@pytest.mark.parametrize("isa", _DELAY_ISAS)
+def test_a6b_queue_select_delay_alu_unchanged(isa):
+    _check_delay_alu(isa, _SELECT_FRAME, _select_today, _select_now, [0, 3])
+
+
+def test_a6b_queue_select_unchanged_on_gfx1250_with_more_queues():
+    _check_old_targets(NEW, _select_today, _select_now, [1, 3])
 
 
 @pytest.mark.parametrize("isa", TARGETS)
@@ -2398,6 +2452,58 @@ def test_a6b_queue_select_rejects_queue_counts():
             with pytest.raises(RuntimeError, match="power of two"):
                 scalarStaticQueueSelect(Module("s"), sgpr(14, 2), Module("i"), sgpr(_ADDR, 2), sgpr(17),
                                         sgpr(_TOTAL), sgpr(_GRID), queues)
+
+
+class _Pool:
+    """Hands out SGPRs in order, as the writer's pool does with free registers above."""
+    def __init__(self, start):
+        self.next = start
+
+    def checkOut(self, n, *args, **kwargs):
+        self.next += n
+        return self.next - n
+
+    def checkOutAligned(self, n, align, *args, **kwargs):
+        self.next += -self.next % align
+        return self.checkOut(n)
+
+    def checkIn(self, *args, **kwargs):
+        pass
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+@pytest.mark.parametrize("numXCD", [1, 8])
+@pytest.mark.parametrize("hasSAtomic", [False, True])
+def test_a6b_fetch_site_reads_the_selected_address(isa, numXCD, hasSAtomic):
+    """DynamicWorkQueue.fetchAndBroadcast: the atomic reads the address scalarStaticQueueSelect
+    returns, and with one queue on gfx1250 no instruction selects a queue."""
+    from rocisa.label import LabelManager
+    from tensilelite.Components.WorkAssignment import DynamicWorkQueue
+    _target(isa)
+    kernel = {"TileProcessingStrategy": "StreamK", "WorkAssignment": "DynamicWorkQueue", "ISA": isa,
+              "WorkQueueStealing": 0, "WorkGroupMappingXCC": 1, "PersistentXCCMapping": 0,
+              "WavefrontSize": 32}
+    caps = {"NumXCD": numXCD, "CacheLineBytes": 128, "WorkGroupIdFromTTM": isa[0] == 12,
+            "RequiresXCntForVolatileVMEM": False, "EnableXnackReplay": False}
+    writer = types.SimpleNamespace(
+        sgprPool=_Pool(12), vgprPool=_Pool(0), labels=LabelManager(),
+        states=types.SimpleNamespace(kernel=kernel, archCaps=caps, asmCaps={"HasSAtomic": hasSAtomic},
+                                     laneSGPRCount=1, memTokenLdsBuffer0=0))
+    module, item = DynamicWorkQueue().fetchAndBroadcast(writer, kernel)
+    # The pool hands out the mailbox s12, s13, the queue s14, the address s[16:17], tiles and
+    # workgroups with their remainders s18..s21, and the item s22.
+    assert item == 22
+    text = str(module)
+    atomic = [line for line in text.splitlines() if line.split(" ")[0].endswith("atomic_inc_u32")
+              or line.startswith("s_atomic_inc ")]
+    assert len(atomic) == 1
+    if isa == NEW and numXCD == 1:
+        assert "s[sgprAddressFlags:sgprAddressFlags+1]" in atomic[0]
+        assert "s_add_u32 s22, s[sgprTotalItems], s[sgprskGrid]" in text
+        for gone in ("Stride queues", "n % 1", "count = n", "s_lshl_b32 s22, s22, 0", "s14", "s16"):
+            assert gone not in text, gone
+    else:
+        assert "s[16:17]" in atomic[0] and "Stride queues to different cache lines" in text
 
 
 # A13: KernelWriterAssembly.shiftSrd with just the writer state it reads.
