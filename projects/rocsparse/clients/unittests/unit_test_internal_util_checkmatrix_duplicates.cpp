@@ -1652,8 +1652,9 @@ TEST_F(CheckMatrixDefects, EllWidthLimitStages)
     device_vector<int32_t> col32(std::vector<int32_t>{-2, -2});
     device_vector<int64_t> col64(std::vector<int64_t>{-2, -2});
     device_vector<float>   val(std::vector<float>{1.0f, 1.0f});
-    device_vector<char>    buffer(256);
-    const auto             check = [&](rocsparse_indextype         itype,
+    // A rejected compute call must not write the buffer, so it has no bytes before the canary.
+    guarded_buffer buffer(0);
+    const auto     check = [&](rocsparse_indextype         itype,
                            int64_t                     m,
                            int64_t                     n,
                            int64_t                     width,
@@ -1678,7 +1679,7 @@ TEST_F(CheckMatrixDefects, EllWidthLimitStages)
         rocsparse_data_status data = k_fill;
         if(stage == rocsparse_check_spmat_stage_buffer_size)
             return rocsparse_check_spmat(handle, descr, &data, stage, bytes, nullptr);
-        return rocsparse_check_spmat(handle, descr, &data, stage, nullptr, buffer.ptr);
+        return rocsparse_check_spmat(handle, descr, &data, stage, nullptr, buffer.ptr());
     };
     const auto query   = rocsparse_check_spmat_stage_buffer_size;
     const auto compute = rocsparse_check_spmat_stage_compute;
@@ -1720,6 +1721,7 @@ TEST_F(CheckMatrixDefects, EllWidthLimitStages)
         EXPECT_EQ(bytes, sentinel);
         EXPECT_EQ(check(item.itype, item.m, item.n, item.width, item.storage, compute, nullptr),
                   rocsparse_status_not_implemented);
+        buffer.expect_canary();
     }
 
     bytes = sentinel;
@@ -1748,7 +1750,7 @@ TEST_F(CheckMatrixDefects, CheckSpmatBuffersByStage)
 
     device_vector<rocsparse_int> col(std::vector<rocsparse_int>{0});
     device_vector<float>         val(std::vector<float>{1.0f});
-    device_vector<char>          buffer(256);
+    guarded_buffer               buffer(0);
     for(int64_t m : {1, 0})
     {
         SCOPED_TRACE("ELL rows " + std::to_string(m));
@@ -1767,19 +1769,20 @@ TEST_F(CheckMatrixDefects, CheckSpmatBuffersByStage)
         size_t                bytes = 0;
         EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, compute, &bytes, nullptr),
                   rocsparse_status_invalid_pointer);
-        EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, query, nullptr, buffer.ptr),
+        EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, query, nullptr, buffer.ptr()),
                   rocsparse_status_invalid_pointer);
         if(m == 0)
         {
             bytes = 12345;
-            EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, query, &bytes, buffer.ptr),
+            EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, query, &bytes, buffer.ptr()),
                       rocsparse_status_success);
             EXPECT_EQ(bytes, size_t(0));
             data = k_fill;
-            EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, compute, nullptr, buffer.ptr),
+            EXPECT_EQ(rocsparse_check_spmat(handle, ell, &data, compute, nullptr, buffer.ptr()),
                       rocsparse_status_success);
             EXPECT_EQ(data, k_ok);
         }
+        buffer.expect_canary();
     }
 
     Spmat coo;
