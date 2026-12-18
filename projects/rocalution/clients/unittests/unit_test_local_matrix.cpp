@@ -4757,6 +4757,33 @@ TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_missing_diagonal_in_csr)
     EXPECT_LOGGED_EXIT(B->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
 }
 
+TEST(local_matrix_DeathTest, ilu0_checks_the_diagonal_after_hip_unit_lower_analysis)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    auto A = make_local_matrix(Backend::Accelerator, from_dense<double>(2, 2, {1, 1, 1, 0}));
+    // A unit lower solve needs no stored diagonal, but ILU(0) does.
+    A->LAnalyse(true);
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+    A->LAnalyseClear();
+}
+
+TYPED_TEST(local_matrix_ilu0_DeathTest, reports_the_local_row_on_a_nonzero_rank)
+{
+    using T = typename TypeParam::value_type;
+
+    DescriptorGuard guard;
+    rocalution::_get_backend_descriptor()->rank = 1;
+    auto A = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 1, 1, 1}));
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(),
+                       "\\[rank:1\\] *ILU\\(0\\) breakdown: zero pivot in row 1");
+}
+
+TEST(local_matrix_DeathTest, ilu0_reports_a_missing_diagonal_in_the_csr_fallback)
+{
+    auto A = make_local_matrix(Backend::Host, from_dense<double>(2, 2, {1, 1, 1, 0}), {COO, 1});
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+}
+
 TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_zero_pivot_in_csr)
 {
     using T = typename TypeParam::value_type;

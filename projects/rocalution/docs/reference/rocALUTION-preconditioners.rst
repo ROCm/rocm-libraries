@@ -69,10 +69,14 @@ ILU
 
 The Incomplete LU Factorization based on levels computes a sparse lower and sparse upper triangular matrix such that :math:`A = LU - R`.
 
-ILU(0) preserves the sparsity pattern. For a CSR matrix with stored entries, each row
-must have a diagonal entry to hold the pivot. A stored zero can become a nonzero pivot
-during elimination. If a diagonal entry is missing or a computed pivot is zero,
-factorization stops with a fatal error identifying the row.
+ILU(0) preserves the sparsity pattern. When factorization runs in CSR, each row
+must have a stored diagonal entry. A stored zero can become a nonzero pivot during
+elimination. A missing diagonal or an exact zero pivot after elimination stops
+factorization with a fatal error identifying the rank and the zero-based local row.
+
+These checks also apply when another format falls back to CSR, including host BCSR.
+Native HIP BCSR and host MCSR do not perform these checks. ``ILU0Factorize()``
+leaves matrices without stored entries unchanged.
 
 :cpp:class:`rocalution::ILU`
 

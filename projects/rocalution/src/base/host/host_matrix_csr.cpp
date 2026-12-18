@@ -2204,8 +2204,9 @@ namespace rocalution
             {
                 free_host(&diag_offset);
                 free_host(&nnz_entries);
-                LOG_INFO("ILU(0) breakdown: " << (missing ? "missing diagonal" : "zero pivot")
-                                              << " in row " << ai);
+                LOG_INFO_ALL_RANKS("ILU(0) breakdown: "
+                                   << (missing ? "missing diagonal" : "zero pivot") << " in row "
+                                   << ai);
                 FATAL_ERROR(__FILE__, __LINE__);
             }
 
