@@ -620,11 +620,11 @@ namespace rocsparse
 
         // Scaling skips the copy for shared columns. Multiply-add may read
         // them again as D after writing them in C's base.
-        ROCSPARSE_CHECKARG(26,
-                           csr_col_ind_C,
-                           (add && nnz_D != 0 && csr_col_ind_C == csr_col_ind_D
-                            && descr_C->base != descr_D->base),
-                           rocsparse_status_invalid_value);
+        ROCSPARSE_CHECKARG(
+            26,
+            csr_col_ind_C,
+            (add && nnz_D != 0 && csr_col_ind_C == csr_col_ind_D && descr_C->base != descr_D->base),
+            rocsparse_status_invalid_value);
         return rocsparse_status_continue;
     }
 }

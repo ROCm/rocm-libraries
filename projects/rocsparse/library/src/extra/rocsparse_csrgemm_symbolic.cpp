@@ -265,11 +265,11 @@ namespace rocsparse
         }
 
         // The legacy API first receives C's column array at this stage.
-        ROCSPARSE_CHECKARG(21,
-                           csr_col_ind_C,
-                           (add && nnz_D != 0 && csr_col_ind_C == csr_col_ind_D
-                            && descr_C->base != descr_D->base),
-                           rocsparse_status_invalid_value);
+        ROCSPARSE_CHECKARG(
+            21,
+            csr_col_ind_C,
+            (add && nnz_D != 0 && csr_col_ind_C == csr_col_ind_D && descr_C->base != descr_D->base),
+            rocsparse_status_invalid_value);
 
         return rocsparse_status_continue;
     }

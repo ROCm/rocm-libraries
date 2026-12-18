@@ -656,9 +656,8 @@ TEST_F(ExtraGemmGeam, csrgemm_symbolic_shared_columns)
                           {nullptr, true, O, rocsparse_status_invalid_value}};
     for(const auto& c : cases)
     {
-        SCOPED_TRACE(testing::Message() << (c.alpha ? "multiply-add" : "add only")
-                                        << " unsorted_D=" << c.unsorted_D
-                                        << " base_C=" << c.base_C);
+        SCOPED_TRACE(testing::Message() << (c.alpha ? "multiply-add" : "add only") << " unsorted_D="
+                                        << c.unsorted_D << " base_C=" << c.base_C);
         const std::vector<rocsparse_int> columns_D
             = c.unsorted_D ? std::vector<rocsparse_int>{1, 0} : std::vector<rocsparse_int>{0, 1};
         device_vector<rocsparse_int> col_D{columns_D};
@@ -700,29 +699,29 @@ TEST_F(ExtraGemmGeam, csrgemm_symbolic_shared_columns)
         ASSERT_TRUE(tmp.ptr && rows_C.ptr && col_C.ptr);
         auto symbolic = [&](rocsparse_int* columns) {
             return rocsparse_csrgemm_symbolic(handle,
-                                               op,
-                                               op,
-                                               1,
-                                               2,
-                                               1,
-                                               descr.d,
-                                               1,
-                                               rows,
-                                               col,
-                                               descr.d,
-                                               1,
-                                               rows,
-                                               col,
-                                               descr_D.d,
-                                               2,
-                                               rows_D,
-                                               col_D,
-                                               descr_C.d,
-                                               2,
-                                               rows_C,
-                                               columns,
-                                               info.i,
-                                               tmp.ptr);
+                                              op,
+                                              op,
+                                              1,
+                                              2,
+                                              1,
+                                              descr.d,
+                                              1,
+                                              rows,
+                                              col,
+                                              descr.d,
+                                              1,
+                                              rows,
+                                              col,
+                                              descr_D.d,
+                                              2,
+                                              rows_D,
+                                              col_D,
+                                              descr_C.d,
+                                              2,
+                                              rows_C,
+                                              columns,
+                                              info.i,
+                                              tmp.ptr);
         };
         ASSERT_EQ(symbolic(col_D.ptr), c.shared_status);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);

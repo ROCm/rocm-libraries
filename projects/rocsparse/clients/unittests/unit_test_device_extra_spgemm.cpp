@@ -786,9 +786,9 @@ namespace
 // allocate the workspace returned by the query.
 TEST_F(ExtraSpgemm, buffer_size_max_i32_rows)
 {
-    const auto  base = rocsparse_index_base_zero;
-    const auto  dir  = rocsparse_direction_row;
-    const float one  = 1.0f;
+    const auto                       base = rocsparse_index_base_zero;
+    const auto                       dir  = rocsparse_direction_row;
+    const float                      one  = 1.0f;
     Operand<float, int32_t, int32_t> oB;
     ASSERT_NO_FATAL_FAILURE(oB.create(bsr_of(1, 1, 1, {0, 1}, {0}, {1}), false, dir, base));
     for(bool add : {false, true})
@@ -798,7 +798,7 @@ TEST_F(ExtraSpgemm, buffer_size_max_i32_rows)
         for(int32_t m : {INT32_MAX - 1, INT32_MAX})
         {
             SCOPED_TRACE(testing::Message() << "m=" << m);
-            const Bsr tall = bsr_of(m, 1, 1, {0, 1}, {0}, {1});
+            const Bsr                        tall = bsr_of(m, 1, 1, {0, 1}, {0}, {1});
             Operand<float, int32_t, int32_t> oA, oCD;
             ASSERT_NO_FATAL_FAILURE(oA.create(tall, false, dir, base));
             ASSERT_NO_FATAL_FAILURE(oCD.create(tall, false, dir, base));
@@ -997,7 +997,7 @@ TEST_F(ExtraSpgemm, alias_c_d_bsr_multipass_unsorted)
         int64_t first_blocks = 1;
     };
     // Check the hash cutoffs and both sides of each reachable chunk boundary.
-    const RowCase cases[] = {{2, 512, 513, false},
+    const RowCase cases[]  = {{2, 512, 513, false},
                              {2, 513, 513, true},
                              {3, 16, 33, false},
                              {3, 17, 32, false},
@@ -1018,15 +1018,15 @@ TEST_F(ExtraSpgemm, alias_c_d_bsr_multipass_unsorted)
                              {9, 2, 9, true},
                              {17, 2, 2, false},
                              {17, 2, 3, true}};
-    const auto  dir      = rocsparse_direction_row;
-    const auto  base     = rocsparse_index_base_zero;
-    const auto  unsorted = rocsparse_storage_mode_unsorted;
+    const auto    dir      = rocsparse_direction_row;
+    const auto    base     = rocsparse_index_base_zero;
+    const auto    unsorted = rocsparse_storage_mode_unsorted;
     // Writing the first row would change its value even for a product only.
     const float alpha = 2.0f, beta = 3.0f;
     for(const auto& tc : cases)
     {
-        const int64_t bd = tc.bd, nnzb = tc.first_blocks + tc.blocks;
-        const Bsr     A  = bsr_of(2, 2, bd, {0, 1, 2}, {0, 1}, identity_blocks(2, bd));
+        const int64_t        bd = tc.bd, nnzb = tc.first_blocks + tc.blocks;
+        const Bsr            A = bsr_of(2, 2, bd, {0, 1, 2}, {0, 1}, identity_blocks(2, bd));
         std::vector<int64_t> col;
         for(int64_t j = 0; j < tc.first_blocks; ++j)
             col.push_back(j);
@@ -1038,10 +1038,10 @@ TEST_F(ExtraSpgemm, alias_c_d_bsr_multipass_unsorted)
         for(bool add : {true, false})
             for(bool unsorted_B : {true, false})
             {
-                SCOPED_TRACE(testing::Message() << "bd=" << bd << " nb=" << tc.nb
-                                                << " blocks=" << tc.first_blocks << "," << tc.blocks
-                                                << " add=" << add << " unsorted_B=" << unsorted_B);
-                Bsr  B      = sorted, D = sorted;
+                SCOPED_TRACE(testing::Message()
+                             << "bd=" << bd << " nb=" << tc.nb << " blocks=" << tc.first_blocks
+                             << "," << tc.blocks << " add=" << add << " unsorted_B=" << unsorted_B);
+                Bsr  B = sorted, D = sorted;
                 Bsr& target = unsorted_B ? B : D;
                 std::swap(target.col[static_cast<size_t>(tc.first_blocks)], target.col.back());
                 target.val[static_cast<size_t>(tc.first_blocks * bd * bd)] = cplx(3.0, 0.0);
@@ -1085,8 +1085,8 @@ TEST_F(ExtraSpgemm, alias_c_d_bsr_multipass_unsorted)
                 }
                 else
                 {
-                    const Bsr want = bsr_gemm(
-                        true, cplx(alpha, 0.0), A, B, add, cplx(beta, 0.0), D, 2, tc.nb);
+                    const Bsr want
+                        = bsr_gemm(true, cplx(alpha, 0.0), A, B, add, cplx(beta, 0.0), D, 2, tc.nb);
                     expect_bsr_equal<float, int32_t, int32_t>(
                         oCD.p.host(), oCD.c.host(), oCD.v.host(), want, dir, 0);
                 }
@@ -1116,13 +1116,11 @@ TEST_F(ExtraSpgemm, alias_c_d_missing_scalar)
             const float* a   = mode == Mode::add ? nullptr : &alpha;
             const float* b   = mode == Mode::mult ? nullptr : &beta;
             size_t       bsz = 0;
-            auto call = [&](rocsparse_spgemm_stage stage,
-                            const float*           x,
-                            const float*           y,
-                            void*                  tmp) {
-                return spgemm_call<float>(
-                    handle, x, oA.d.p, oB.d.p, y, oCD.d.p, oCD.d.p, stage, &bsz, tmp);
-            };
+            auto         call
+                = [&](rocsparse_spgemm_stage stage, const float* x, const float* y, void* tmp) {
+                      return spgemm_call<float>(
+                          handle, x, oA.d.p, oB.d.p, y, oCD.d.p, oCD.d.p, stage, &bsz, tmp);
+                  };
             ASSERT_EQ(call(rocsparse_spgemm_stage_buffer_size, a, b, nullptr),
                       rocsparse_status_success);
             DevBuf<char> buffer(bsz);
@@ -1366,7 +1364,7 @@ TEST_F(ExtraSpgemm, alias_c_d_numeric_unsorted)
 
         // The pattern is known. The nnz stage can itself require sorted B or D.
         const float alpha = 1.0f, beta = 1.0f;
-        size_t      bsz = 0;
+        size_t      bsz  = 0;
         auto        call = [&](rocsparse_spgemm_stage stage, void* tmp) {
             return spgemm_call<float>(
                 handle, &alpha, oA.d.p, oB.d.p, &beta, oD.d.p, C, stage, &bsz, tmp);
@@ -1551,8 +1549,8 @@ TEST_F(ExtraSpgemm, alias_c_d_without_d)
         const Bsr     B    = bsr_of(3, 4, bd, {0, 2, 3, 3}, {0, 2, 0}, valB);
 
         // Without beta, the pattern of D is one that A * B does not fit in.
-        const Bsr D = tc.sizing_beta ? empty_bsr(2, 4, bd)
-                                     : bsr_of(2, 4, bd, {0, 1, 1}, {3}, identity_blocks(1, bd));
+        const Bsr D    = tc.sizing_beta ? empty_bsr(2, 4, bd)
+                                        : bsr_of(2, 4, bd, {0, 1, 1}, {3}, identity_blocks(1, bd));
         const Bsr want = bsr_gemm(true, cplx(alpha, 0.0), A, B, false, cplx(0.0, 0.0), D, 2, 4);
         Operand<float, int32_t, int32_t> oA, oB, oCD;
         ASSERT_NO_FATAL_FAILURE(oA.create(A, bsr, dir, base));
@@ -1595,8 +1593,7 @@ TEST_F(ExtraSpgemm, alias_c_d_without_d)
                       rocsparse_status_success);
         }
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        expect_bsr_equal<float, int32_t, int32_t>(
-            oCD.p.host(), cC.host(), vC.host(), want, dir, 0);
+        expect_bsr_equal<float, int32_t, int32_t>(oCD.p.host(), cC.host(), vC.host(), want, dir, 0);
     }
 }
 
@@ -1631,13 +1628,11 @@ TEST_F(ExtraSpgemm, alias_c_d_base_mismatch)
 
             const float alpha = 1.0f, beta = 2.0f;
             size_t      bsz = 0;
-            auto        call = [&](const void*            a,
-                            const void*            be,
-                            rocsparse_spgemm_stage stage,
-                            void*                  tmp) {
-                return spgemm_call<float>(
-                    handle, a, oA.d.p, oB.d.p, be, oD.d.p, oC.d.p, stage, &bsz, tmp);
-            };
+            auto        call
+                = [&](const void* a, const void* be, rocsparse_spgemm_stage stage, void* tmp) {
+                      return spgemm_call<float>(
+                          handle, a, oA.d.p, oB.d.p, be, oD.d.p, oC.d.p, stage, &bsz, tmp);
+                  };
 
             // D is active and only its values are shared. C must get its own
             // indices in its own base, leaving both index arrays of D intact.

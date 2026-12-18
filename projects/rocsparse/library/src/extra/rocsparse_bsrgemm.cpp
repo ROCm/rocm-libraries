@@ -702,8 +702,7 @@ namespace rocsparse
         ROCSPARSE_CHECKARG(28,
                            bsr_col_ind_C,
                            (info_C->csrgemm_info->add && nnzb_D != 0
-                            && bsr_col_ind_C == bsr_col_ind_D
-                            && descr_C->base != descr_D->base),
+                            && bsr_col_ind_C == bsr_col_ind_D && descr_C->base != descr_D->base),
                            rocsparse_status_invalid_value);
         return rocsparse_status_continue;
     }

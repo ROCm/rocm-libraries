@@ -806,11 +806,11 @@ namespace
                              rocsparse_index_base base_C,
                              rocsparse_index_base base_D)
     {
-        SCOPED_TRACE(testing::Message() << "bsr=" << bsr << " mode=" << int(mode)
-                                        << " C=" << base_C << " D=" << base_D);
+        SCOPED_TRACE(testing::Message() << "bsr=" << bsr << " mode=" << int(mode) << " C=" << base_C
+                                        << " D=" << base_D);
         const float           alpha = 1.0f, beta = 2.0f;
-        const rocsparse_int   bd    = bsr ? 2 : 1;
-        const rocsparse_int   c     = base_C, d = base_D;
+        const rocsparse_int   bd = bsr ? 2 : 1;
+        const rocsparse_int   c = base_C, d = base_D;
         const size_t          count = bd * bd;
         MatDescrH             dAB, dC(base_C), dD(base_D);
         MatInfoH              info;
@@ -833,8 +833,8 @@ namespace
         g.bd     = bd;
         g.mb = g.nb = g.kb = 1;
         g.nA = g.nB = g.nD = 1;
-        g.alpha = mode == Mode::add ? nullptr : &alpha;
-        g.beta  = mode == Mode::mult ? nullptr : &beta;
+        g.alpha            = mode == Mode::add ? nullptr : &alpha;
+        g.beta             = mode == Mode::mult ? nullptr : &beta;
         g.dA = g.dB = dAB.d;
         g.pA = g.pB = pAB.ptr;
         g.iA = g.iB = iAB.ptr;
