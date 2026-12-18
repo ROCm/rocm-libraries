@@ -425,7 +425,9 @@ def divergentPairUnsupportedReason(ks):
     loopIters = ks["DepthU"] // ks["LocalSplitU"] // ks["InnerUnroll"]
     if ks.get("EnableMatrixInstruction", True):
         loopIters //= ks["MatrixInstK"]
-    if ks["PrefetchLocalRead"] % loopIters == 0:
+    # LoopIters 0 (a LocalSplitU slice of DepthU shorter than one MatrixInstK) is rejected
+    # for every kernel later in the derivation ("LoopIters need to greater than 0").
+    if loopIters >= 1 and ks["PrefetchLocalRead"] % loopIters == 0:
         return ("PrefetchLocalRead=%u is a multiple of LoopIters=%u; no late-fill slot "
                 "remains" % (ks["PrefetchLocalRead"], loopIters))
     if ks["NumWaves"] <= 1:
