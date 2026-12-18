@@ -37,7 +37,9 @@
 #include "unit_test_grid_clamp.hpp"
 
 #include "rocsparse_bsrsv.hpp"
+#include "rocsparse_csrsv.hpp"
 #include "rocsparse_mat_info.hpp"
+#include "rocsparse_spmat_descr.hpp"
 
 #include <limits>
 #include <memory>
@@ -405,6 +407,76 @@ namespace
         ASSERT_EQ(rocsparse_bsrsv_clear(handle, info.d), rocsparse_status_success);
     }
 
+    // The transposed solve stores the transposed values after its done array,
+    // and the analysis, which runs before it, does not use them. The buffer
+    // size is the larger of the two stages, whichever it is.
+    template <typename T, typename I, typename J>
+    void expect_transpose_buffer_size(rocsparse_handle handle, int32_t bd, bool analysis_larger)
+    {
+        SCOPED_TRACE(::testing::Message() << "bsrsv buffer size I=" << sizeof(I) * 8
+                                          << " J=" << sizeof(J) * 8 << " bd=" << bd);
+        constexpr int32_t     mb = 8;
+        const bsrsv_matrix<T> A
+            = make_bsrsv<T>(mb, bd, rocsparse_fill_mode_lower, rocsparse_direction_row, 0);
+
+        device_vector<I> dptr(convert_vector<I>(A.ptr));
+        device_vector<J> dind(convert_vector<J>(A.ind));
+        device_vector<T> dval(A.val);
+        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr);
+        mat_descr descr;
+        mat_info  info;
+        ASSERT_TRUE(descr.d && info.d);
+
+        size_t bytes = 0;
+        ASSERT_EQ((rocsparse::bsrsv_buffer_size_template<T, I, J>(handle,
+                                                                  rocsparse_direction_row,
+                                                                  rocsparse_operation_transpose,
+                                                                  static_cast<J>(mb),
+                                                                  static_cast<I>(A.nnzb()),
+                                                                  descr.d,
+                                                                  dval.ptr,
+                                                                  dptr.ptr,
+                                                                  dind.ptr,
+                                                                  bd,
+                                                                  info.d,
+                                                                  &bytes)),
+                  rocsparse_status_success);
+
+        _rocsparse_spmat_descr csr(rocsparse_format_csr,
+                                   static_cast<int64_t>(1),
+                                   static_cast<int64_t>(mb),
+                                   static_cast<int64_t>(mb),
+                                   static_cast<int64_t>(A.nnzb()),
+                                   rocsparse::get_datatype<T>(),
+                                   dval.ptr,
+                                   nullptr,
+                                   static_cast<int64_t>(0),
+                                   rocsparse::get_indextype<I>(),
+                                   dptr.ptr,
+                                   nullptr,
+                                   static_cast<int64_t>(0),
+                                   rocsparse::get_indextype<J>(),
+                                   dind.ptr,
+                                   nullptr,
+                                   static_cast<int64_t>(0),
+                                   rocsparse_index_base_zero,
+                                   descr.d,
+                                   info.d);
+        size_t                 analysis = 0;
+        ASSERT_EQ(rocsparse::csrsv_analysis_buffer_size(
+                      handle, rocsparse_operation_transpose, &csr, &analysis),
+                  rocsparse_status_success);
+
+        // The layout bsrsv_solve_core carves: 256 bytes, the done array of mb
+        // ints, then the nnzb * bd * bd transposed values.
+        const auto   round256 = [](size_t b) { return ((b - 1) / 256 + 1) * 256; };
+        const size_t solve    = 256 + round256(sizeof(int) * mb)
+                             + round256(sizeof(T) * static_cast<size_t>(A.nnzb()) * bd * bd);
+
+        EXPECT_EQ(analysis > solve, analysis_larger);
+        EXPECT_EQ(bytes, std::max(analysis, solve));
+    }
+
     class L2DeviceBsrsv : public rocsparse_ut::HandleTest
     {
     protected:
@@ -448,6 +520,17 @@ namespace
         sweep_dims<double>({3, 9, 20}, 8);
         sweep_dims<rocsparse_float_complex>({4, 17}, 8);
         sweep_dims<rocsparse_double_complex>({2, 33}, 6);
+    }
+
+    // With 2-by-2 float blocks the analysis needs more than the solve, and with
+    // 40-by-40 blocks the solve needs more.
+    TEST_F(L2DeviceBsrsv, transpose_buffer_size_is_larger_stage)
+    {
+        expect_transpose_buffer_size<float, int32_t, int32_t>(handle, 2, true);
+        expect_transpose_buffer_size<float, int64_t, int32_t>(handle, 2, true);
+        expect_transpose_buffer_size<float, int64_t, int64_t>(handle, 2, true);
+        expect_transpose_buffer_size<double, int32_t, int32_t>(handle, 40, false);
+        expect_transpose_buffer_size<rocsparse_double_complex, int64_t, int64_t>(handle, 40, false);
     }
 
     TEST_F(L2DeviceBsrsv, missing_diagonal_block_is_a_zero_pivot)

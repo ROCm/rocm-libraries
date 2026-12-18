@@ -112,17 +112,18 @@ namespace rocsparse
         RETURN_IF_ROCSPARSE_ERROR(
             rocsparse::csrsv_solve_buffer_size(handle, trans, &csr, &buffer_size_solve));
 
-        buffer_size[0] = std::max(buffer_size[0], buffer_size_solve);
-
         if(trans == rocsparse_operation_transpose)
         {
-            // The transposed values take the BSR value count
-            // nnzb * block_dim * block_dim, not the nnzb the CSR query sized.
+            // The solve gathers the transposed values after its done array, and
+            // they take the BSR value count nnzb * block_dim * block_dim, not the
+            // nnzb the CSR query sized. The analysis does not use them.
             const size_t nnz_blocks = static_cast<size_t>(nnzb);
             const size_t bdim       = static_cast<size_t>(block_dim);
-            *buffer_size -= ((sizeof(T) * nnz_blocks - 1) / 256 + 1) * 256;
-            *buffer_size += ((sizeof(T) * nnz_blocks * bdim * bdim - 1) / 256 + 1) * 256;
+            buffer_size_solve -= ((sizeof(T) * nnz_blocks - 1) / 256 + 1) * 256;
+            buffer_size_solve += ((sizeof(T) * nnz_blocks * bdim * bdim - 1) / 256 + 1) * 256;
         }
+
+        buffer_size[0] = std::max(buffer_size[0], buffer_size_solve);
 
         return rocsparse_status_success;
     }
