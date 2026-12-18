@@ -168,3 +168,31 @@ def test_auto_matches_explicit_kernel(build):
     auto = build(MI_1X4, 4, 1, -1, -1)
     explicit = build(MI_1X4, 4, 1, 1, 1)
     assert getKernelNameMin(auto, {}) == getKernelNameMin(explicit, {})
+
+
+def test_rotate_auto_candidate_order():
+    order = Solution._rotateAutoCandidates
+    base = {"MIWaveGroup": [1, 4], "LocalSplitU": 1}
+    assert order({**base, "LDSSegmentARotate": -1, "LDSSegmentBRotate": -1}) == [(1, 1), (1, 0), (0, 1), (0, 0)]
+    assert order({**base, "LDSSegmentARotate": 0, "LDSSegmentBRotate": -1}) == [(0, 1), (0, 0)]
+    assert order({**base, "LDSSegmentARotate": 1, "LDSSegmentBRotate": -1}) == [(1, 1), (1, 0)]
+    assert order({**base, "LDSSegmentARotate": 1, "LDSSegmentBRotate": 0}) is None
+    lsu2 = {"MIWaveGroup": [1, 2], "LocalSplitU": 2, "LDSSegmentARotate": -1, "LDSSegmentBRotate": -1}
+    assert order(lsu2) == [(1, 0), (1, 1), (0, 1), (0, 0)]
+
+
+def test_cap_rotate_vector_width_only_touches_auto_widths():
+    def cand(**ovr):
+        c = {"MIWaveTile": [8, 2], "VectorWidthA": 8, "VectorWidthB": 2, "_inputVWA_was_auto": True,
+             "_inputVWB_was_auto": True, "ProblemType": {"MXBlockA": 32}, "DirectToVgprA": False}
+        c.update(ovr)
+        return c
+    c = cand()
+    Solution._capRotateVectorWidth(c, 1, 1)
+    assert (c["VectorWidthA"], c["VectorWidthB"], c["VectorWidthMXSA"]) == (4, 1, 4)
+    c = cand(_inputVWA_was_auto=False)
+    Solution._capRotateVectorWidth(c, 1, 0)
+    assert (c["VectorWidthA"], c["VectorWidthB"]) == (8, 2)
+    c = cand(MIWaveTile=[6, 2], VectorWidthA=2)
+    Solution._capRotateVectorWidth(c, 1, 0)
+    assert c["VectorWidthA"] == 2

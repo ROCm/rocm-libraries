@@ -585,8 +585,6 @@ def _evaluate_rotate_ab_1x4_odd(state):
     baseA = SEG - (h + 1) * G
     if baseA < fB:
         return _no("[1,4] %s rotate: odd nA: B component + A groups up to the middle one >= 64K" % tag)
-    if h * G + fB > SEG:
-        return _no("[1,4] %s rotate: odd nA: A groups after the middle one + B component > 64K" % tag)
     o = {"ldsBaseB": 0, "ldsBaseA": baseA, "writeStrideBytes": SEG + h * G, "readStrideBytesB": SEG,
          "footprintPacked": True, "aBaseline": True, "activeTC": "B", "rotateAB": True,
          "aMidGroup": h, "aGroupBytes": G}

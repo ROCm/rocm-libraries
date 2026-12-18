@@ -1853,3 +1853,91 @@ def test_brotate_14_odd_nv_mx_gate():
     r = evaluate(s)
     assert r["applicable"] and r["reason"] == "rotate-ab-1x4-aligned", r["reason"]
     assert a_rotate_reason(s) is None and b_rotate_reason(s) is None
+
+
+from tensilelite.SolutionStructs import segment_interleave as _si
+from tensilelite.SolutionStructs.segment_interleave import a_rotate_mid_group
+
+
+def test_a_rotate_mid_group_needs_whole_vidx_groups():
+    assert a_rotate_mid_group(_abrot14_odd_state(6, 4)) == 0
+    assert a_rotate_mid_group(_abrot14_odd_state(6, 0)) == 0
+    assert a_rotate_mid_group(_abrot14_odd_state(6, 2)) == 1
+
+
+def test_arotate_odd_layout_rejects(monkeypatch):
+    s = _abrot14_odd_state(6, 2, DepthU=128)
+    monkeypatch.setattr(_si, "_b_readable", lambda state: False)
+    assert "B cannot be split across segments" in evaluate(s)["reason"]
+    monkeypatch.undo()
+    monkeypatch.setattr(_si, "_tensor_footprint", lambda state, tc: 3 * 4352 + 1)
+    assert "A groups do not divide the padded A span" in evaluate(s)["reason"]
+    monkeypatch.undo()
+    monkeypatch.setattr(_si, "_tensor_footprint", lambda state, tc: 3 * 4000)
+    assert "A group bytes do not match the padded span" in evaluate(s)["reason"]
+    monkeypatch.undo()
+    monkeypatch.setattr(_si, "_tensor_footprint", lambda state, tc: 3 * 4352)
+    s2 = _abrot14_odd_state(6, 2, DepthU=128, LdsBlockSizePerPadA=96, LdsPadA=16)
+    assert "A group is not a whole number of padding blocks" in evaluate(s2)["reason"]
+    monkeypatch.undo()
+    real = _si._footprint
+    monkeypatch.setattr(_si, "_footprint", lambda state, tc: 60000 if tc == "B" else real(state, tc))
+    assert "A groups up to the middle one >= 64K" in evaluate(s)["reason"]
+
+
+def test_arotate_reason_rejects_layout_and_isa():
+    s = _with_mx(_abrot14_state(), MXBlockA=32)
+    s["ISA"] = (9, 5, 0)
+    _arot_rejects(s, "MX: needs ISA (12, 5, 0)")
+    s = _abrot14_odd_state(6, 2, wt1=3, vwb=1)
+    s["LDSSegInterleaveOffsets"] = {"rotateAB": True, "aMidGroup": 1}
+    _arot_rejects(s, "odd MIWaveTile[0]/VectorWidthA with odd MIWaveTile[1]/VectorWidthB")
+    s = _abrot14_state(VectorWidthA=8)
+    s["LDSSegInterleaveOffsets"] = {"rotateAB": True, "writeStrideBytes": SEG}
+    _arot_rejects(s, "MIWaveTile[0]/VectorWidthA must be even")
+    s = _abrot14_state(DepthU=1024)
+    s["LDSSegInterleaveOffsets"] = {"rotateAB": True, "writeStrideBytes": SEG, "ldsBaseA": 0}
+    _arot_rejects(s, "A component reach exceeds")
+    s = _abrot14_state()
+    s["LDSSegInterleaveOffsets"] = {"rotateAB": True, "writeStrideBytes": SEG, "ldsBaseA": 60000}
+    _arot_rejects(s, "A components must lie in different 64K segments")
+
+
+def test_brotate_21_rejects_lsu1_after_layout():
+    s = _brot21_lsu2_state()
+    s["LocalSplitU"] = 1
+    _brot_rejects(s, "MIWaveGroup [2,1] needs LocalSplitU=2")
+
+
+def test_mx_rotate_helpers_return_zero_when_not_applicable():
+    from tensilelite.Common.MxScaleLayout import (mxsRotateGroups, mxsaRotateMidGroup,
+                                                 mxsaRotateSplit, mxsbRotateMidGroup)
+    k = {"LDSSegmentARotate": 1, "LDSSegmentBRotate": 1, "ProblemType": {"MXBlockA": 32, "MXBlockB": 32},
+         "MatrixInstM": 32, "MatrixInstN": 16, "WavefrontSize": 32, "MIWaveGroup": [1, 4],
+         "MIWaveTile": [6, 4], "VectorWidthA": 2, "VectorWidthB": 1}
+    assert mxsRotateGroups(k, "MXSA") == 0
+    assert mxsaRotateMidGroup(k) == 1 and mxsaRotateSplit(k)
+    assert mxsaRotateMidGroup({**k, "MIWaveGroup": [2, 2]}) == 0
+    assert mxsaRotateMidGroup({**k, "VectorWidthA": 0}) == 0
+    assert mxsbRotateMidGroup({**k, "MIWaveGroup": [4, 1], "MIWaveTile": [6, 3]}) == 0
+    assert mxsaRotateSplit({**k, "MIWaveTile": [8, 4], "VectorWidthA": 4})
+    assert not mxsaRotateSplit({**k, "MatrixInstM": 16, "MIWaveTile": [8, 4], "VectorWidthA": 4})
+
+
+def test_mx_rotate_dispatch_helpers():
+    from tensilelite.Common.MxScaleLayout import (mxsRotateGroups, mxsRotateMidGroup, mxsRotateSplit,
+                                                 mxsRotated, mxsaRotateMidGroup)
+    k = {"LDSSegmentARotate": 1, "LDSSegmentBRotate": 1, "ProblemType": {"MXBlockA": 32, "MXBlockB": 32},
+         "MatrixInstM": 16, "MatrixInstN": 16, "WavefrontSize": 32, "MIWaveGroup": [1, 4],
+         "MIWaveTile": [8, 4], "VectorWidthA": 2, "VectorWidthB": 1}
+    assert mxsRotateGroups(k, "MXSA") == 2
+    assert mxsRotateGroups({**k, "VectorWidthA": 8}, "MXSA") == 0
+    assert mxsRotateGroups(k, "MXSB") == 2
+    assert mxsRotateGroups(k, "A") == 0
+    assert mxsRotateGroups({**k, "LDSSegmentARotate": 0}, "MXSA") == 0
+    assert mxsRotated(k, "MXSA") and mxsRotated(k, "MXSB") and not mxsRotated(k, "A")
+    assert mxsaRotateMidGroup({**k, "LDSSegmentARotate": 0}) == 0
+    odd = {**k, "MIWaveTile": [6, 3]}
+    assert mxsRotateMidGroup(odd, "MXSA") == 1 and mxsRotateMidGroup(odd, "MXSB") == 1
+    assert mxsRotateMidGroup(odd, "A") == 0
+    assert mxsRotateSplit(odd, "MXSA") and mxsRotateSplit(odd, "MXSB") and not mxsRotateSplit(odd, "A")
