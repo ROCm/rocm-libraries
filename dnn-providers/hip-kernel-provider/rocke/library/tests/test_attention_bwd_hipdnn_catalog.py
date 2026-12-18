@@ -27,6 +27,7 @@ from dispatch.attention_bwd.hipdnn import (
     DENSE_SHAPE_WILDCARD,
     ENGINE_ARCHS,
     GENERAL_FAMILY,
+    dense_band_fields,
     engine_dense_verdict,
     engine_verdict,
     from_hipdnn_graph,
@@ -271,7 +272,7 @@ def test_an_admissible_entry_becomes_a_dense_row(admissible_dense_table):
     assert len(rows) == 1
     (row,) = rows
     _arch, key = _DENSE_KEY
-    s_q, s_kv, h_q, h_k, d, dtype, layout, _mask, _band = key
+    s_q, s_kv, h_q, h_k, d, dtype, layout, _mask, band = key
     assert row.family == DENSE_FAMILY
     assert row.pack == "dense_gfx950"
     assert row.shape == {
@@ -280,11 +281,58 @@ def test_an_admissible_entry_becomes_a_dense_row(admissible_dense_table):
         "num_query_heads": h_q,
         "num_kv_heads": h_k,
         "layout": layout,
+        # the band is compile-time too, so it is part of the pinned shape
+        **dense_band_fields(band),
     }
     assert row.dtype == dtype and row.head_size == d
     # the shape is in the kernel's own name: one code object per shape
     assert f"sq{s_q}_sk{s_kv}_hq{h_q}_hk{h_k}" in row.kernels["main"]
     assert row.main_kmd["family"] == DENSE_FAMILY
+
+
+def test_two_bands_of_one_shape_are_two_rows(monkeypatch):
+    """A band is compile-time in the dense family, so two bands over one shape
+    are two code objects and must be two rows the matcher can tell apart.
+
+    They agree on every class field (`mask_class` says `band` for both) and on
+    every pinned length and head count, so the band fields are the only thing
+    separating them. Without those fields both keys claim one row identity and
+    the catalog cannot say which kernel serves a request.
+    """
+    from dispatch.attention_bwd import gfx950_tuning
+
+    knobs = {
+        k: v for k, v in gfx950_tuning.DENSE_TUNED[_DENSE_KEY].items() if k != "g_split"
+    }
+    arch, key = _DENSE_KEY
+    tl_band, br_band = (-1, 0, False), (-1, 0, True)
+    assert key[7:] == ("causal_tl", tl_band)
+    br_key = (arch, key[:7] + ("causal_br", br_band))
+    table = {_DENSE_KEY: knobs, br_key: dict(knobs)}
+    for mod in (_hipdnn, _catalog_mod):
+        monkeypatch.setattr(mod, "engine_dense_table", lambda: table, raising=True)
+    monkeypatch.setattr(
+        _hipdnn, "_engine_dense_policy", _hipdnn._engine_dense_policy.__wrapped__
+    )
+    _catalog_mod._catalog.cache_clear()
+    try:
+        rows = dense_rows(arch)
+        assert dense_declines(arch) == {}
+        assert len(rows) == 2, "a band collapsed two dense kernels into one row"
+        by_band = {r.shape["dense_band_br"]: r for r in rows}
+        assert set(by_band) == {1, 2}, "the two bands are not distinguishable"
+        tl, br = by_band[1], by_band[2]
+        assert tl.shape_key != br.shape_key
+        # distinct code objects, and the band is in each name
+        assert tl.kernels["main"] != br.kernels["main"]
+        assert "causaltl" in tl.kernels["main"] and "causalbr" in br.kernels["main"]
+        # they agree on everything else, so only the band separates them
+        assert tl.class_key == br.class_key
+        for f in ("seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads", "layout"):
+            assert tl.shape[f] == br.shape[f]
+        assert tl.shape["dense_band_left"] == br.shape["dense_band_left"]
+    finally:
+        _catalog_mod._catalog.cache_clear()
 
 
 def test_a_dense_row_shares_the_general_pick_s_prep_and_workspace(

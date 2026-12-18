@@ -579,17 +579,22 @@ _ROW_FIELDS = [
     ("std::string_view", "prepKernel"),
     ("std::string_view", "convertKernel"),
     ("std::string_view", "dqKernel"),
-    # Which family's main kernel this row runs, and the shape a dense one was
-    # compiled for. A general row carries the wildcard (0 / Layout::NONE): its
-    # lengths and head counts are kernargs, so it serves any shape of its
-    # class. The kernel matcher reads these as "this shape only" against
-    # "any shape".
+    # Which family's main kernel this row runs, and the shape and band a dense one
+    # was compiled for. A general row carries the wildcard (0 / Layout::NONE): its
+    # lengths, head counts and band are kernargs, so it serves any shape and any
+    # band of its class. The kernel matcher reads these as "this shape only"
+    # against "any shape". The band fields are the adapter's encoding
+    # (``hipdnn.DENSE_BAND_FIELDS``), not raw bounds, so that 0 is free to be the
+    # wildcard where -1 is a real bound.
     ("Family", "family"),
     ("int64_t", "seqlenQ"),
     ("int64_t", "seqlenKv"),
     ("int64_t", "numQueryHeads"),
     ("int64_t", "numKvHeads"),
     ("Layout", "layout"),
+    ("int64_t", "denseBandLeft"),
+    ("int64_t", "denseBandRight"),
+    ("int64_t", "denseBandBr"),
 ]
 
 
@@ -645,6 +650,7 @@ def _row_init(row) -> str:
         _int(row.shape["num_query_heads"]),
         _int(row.shape["num_kv_heads"]),
         _enc("Layout", "layout", row.shape["layout"]),
+        *(_int(row.shape[f]) for f in H.DENSE_BAND_FIELDS),
     ]
     if len(vals) != len(_ROW_FIELDS):
         raise AssertionError("row initialiser out of sync with CatalogRow")

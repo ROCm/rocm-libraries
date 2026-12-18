@@ -1,6 +1,6 @@
 outs:
-- md5: 32c49a867b22b94dc8b724f27a89847c.dir
-  size: 1347647
+- md5: 74e2c5426deea2657ed5084892dba7da.dir
+  size: 1385125
   nfiles: 5
   hash: md5
   path: artifacts
