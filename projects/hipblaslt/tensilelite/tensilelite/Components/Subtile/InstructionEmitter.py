@@ -17,7 +17,7 @@ from .SubtileGREmit import (
 from .SubtileLREmit import (
     emitSingleDsRead, localReadLDSBufferSwap,
 )
-from .SubtileDTVEmit import dtvLoadsPerAtom, dtvLoadsPerDepthU, emitDtvLoads
+from .SubtileDTVEmit import dtvDepthUBytes, dtvLoadsPerAtom, dtvLoadsPerDepthU, emitDtvLoads
 from .SubtileScaleEmit import (
     emitScaleDsRead, globalReadDoScaleSubtile, globalReadScalePtrUpdates, scaleLdsReadBytes, scaleOpSel,
     scalePhaseShiftBits, SCALE_SUBTILES_PER_GROUP, OddScaleSchemeError, scaleFixIsIdentity,
@@ -504,9 +504,12 @@ class InstructionEmitter:
                 for k in range(placement.tiles.subIterK_start, placement.tiles.subIterK_end, grGran.k):
                     if tensor in self.config.dtvTensors:
                         # Each K window lands in the registers its MFMAs read.
+                        # A late ring's load of the next DepthU reads it through the SRD of this one.
+                        extraBytes = (placement.mtIteration * dtvDepthUBytes(ti, self.config.numSubIterK)
+                                      if self.config.dtvRing else 0)
                         request = emitDtvLoads(
                             self.kernel, ti, ti.dtvOffsets, tileId, k,
-                            self.vgprTilesA[placement.vgpr_tile_map[unroll_iter][tileId]])
+                            self.vgprTilesA[placement.vgpr_tile_map[unroll_iter][tileId]], extraBytes)
                     else:
                         subtileK = (k - uid_k_base) // subtileShapeK
                         request = emitSingleBufferLoad(

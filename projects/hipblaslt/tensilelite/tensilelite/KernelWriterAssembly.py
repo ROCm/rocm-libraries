@@ -20078,6 +20078,9 @@ class KernelWriterAssembly(KernelWriter):
                   "SrdC"]
     assert not (set(_lendNames) & set(_neverLend)), \
         "lending an SGPR the store cannot have: %s" % sorted(set(_lendNames) & set(_neverLend))
+    if self.states.subtileFusedKeepSrdA:
+      # The late A ring keeps loads of the current DepthU in the NLL; they read SrdA after the store init starts.
+      _lendNames.remove("SrdA")
     for _name in _lendNames:
       if _name in self.sgprs and _name not in self.states.freeSgprVarPool:
         self.addSgprVarToPool(_name)

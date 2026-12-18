@@ -32,7 +32,7 @@ from typing import Dict, List, Tuple
 
 from rocisa.container import MUBUFModifiers, vgpr, sgpr
 from rocisa.code import Module
-from rocisa.instruction import (BufferLoadB128, SMovB32, SMulI32, VAndB32,
+from rocisa.instruction import (BufferLoadB128, SAddU32, SMovB32, SMulI32, SSubU32, VAndB32,
                                 VLShiftLeftB32, VLShiftRightB32, VMulLOU32, VAddU32)
 from .SubtileScaleEmit import modTileDim
 
@@ -70,18 +70,29 @@ def dtvLoadsPerDepthU(kernel, tileInfo, numSubIterK: int) -> int:
   return int(tileInfo.localMMATileGrid[0]) * numSubIterK * dtvLoadsPerAtom(kernel, tileInfo)
 
 
-def dtvLoadOffsets(subIterK: int, mmaTileBytes: int, wavefrontSize: int) -> List[Tuple[int, int]]:
-  """(soffset bytes, offset12) of each load of one A tile at K window subIterK, in register order."""
-  base = subIterK * mmaTileBytes
+def dtvLoadOffsets(subIterK: int, mmaTileBytes: int, wavefrontSize: int,
+                   extraBytes: int = 0) -> List[Tuple[int, int]]:
+  """(soffset bytes, offset12) of each load of one A tile at K window subIterK, in register order.
+
+  extraBytes moves the load that many bytes further along K, for a load of a later DepthU than the SRD's.
+  """
+  base = subIterK * mmaTileBytes + extraBytes
   step = wavefrontSize * LOAD_WIDTH_BYTES
   offsets = [base + i * step for i in range(dtvLoadsPerTile(mmaTileBytes, wavefrontSize))]
   return [(offset & ~BUFFER_OFFSET12_MASK, offset & BUFFER_OFFSET12_MASK) for offset in offsets]
 
 
-def dtvSoffsetBytes(numWindows: int, mmaTileBytes: int, wavefrontSize: int) -> List[int]:
-  """The distinct nonzero soffset values the K windows of one DepthU need."""
-  return sorted({soffset for window in range(numWindows)
-                 for soffset, _ in dtvLoadOffsets(window, mmaTileBytes, wavefrontSize) if soffset})
+def dtvDepthUBytes(tileInfo, numWindows: int) -> int:
+  """Bytes of the A tensor one DepthU spans along K."""
+  return numWindows * _mmaTileBytes(tileInfo)
+
+
+def dtvSoffsetBytes(numWindows: int, mmaTileBytes: int, wavefrontSize: int,
+                    withNextDepthU: bool = False) -> List[int]:
+  """The distinct nonzero soffset values the K windows of one DepthU need, and of the next one's if asked."""
+  extras = (0, numWindows * mmaTileBytes) if withNextDepthU else (0,)
+  return sorted({soffset for extra in extras for window in range(numWindows)
+                 for soffset, _ in dtvLoadOffsets(window, mmaTileBytes, wavefrontSize, extra) if soffset})
 
 
 def _checkOutSoffsetSgpr(writer, soffsetBytes: int) -> int:
@@ -106,6 +117,39 @@ def allocDtvOffsetRegs(writer, kernel, tileInfo) -> DtvAOffsets:
   for soffsetBytes in dtvSoffsetBytes(numWindows, _mmaTileBytes(tileInfo), kernel["WavefrontSize"]):
     regs.soffsets[soffsetBytes] = _checkOutSoffsetSgpr(writer, soffsetBytes)
   return regs
+
+
+def allocDtvRingSoffsets(writer, kernel, tileInfo) -> Module:
+  """The soffset SGPRs the late ring's loads of the next DepthU need beyond those of allocDtvOffsetRegs.
+
+  The ring is chosen after the offset registers are allocated, so these are taken once it is, and set before
+  the preloop.  A value that already has an SGPR keeps it.
+  """
+  regs = tileInfo.dtvOffsets
+  numWindows = kernel["DepthU"] // kernel["MatrixInstK"]
+  module = Module("DTV A ring offsets")
+  for soffsetBytes in dtvSoffsetBytes(numWindows, _mmaTileBytes(tileInfo), kernel["WavefrontSize"], True):
+    if soffsetBytes in regs.soffsets:
+      continue
+    regs.soffsets[soffsetBytes] = _checkOutSoffsetSgpr(writer, soffsetBytes)
+    module.add(SMovB32(dst=sgpr(regs.soffsets[soffsetBytes]), src=hex(soffsetBytes),
+                       comment="A DTV: K offset %u of the next DepthU beyond the 12-bit immediate" % soffsetBytes))
+  return module
+
+
+def shiftDtvRingSrdLimit(kernel, tileInfo, extend: bool) -> Module:
+  """Grow or shrink the A buffer limit by one DepthU.
+
+  The limit ends at the last tile row's current DepthU, as the loads of that DepthU need.  The ring's loads of the
+  next DepthU lie one DepthU further, so the main loop gets the limit grown by that.  The tail loop tightens the
+  limit to the remaining K from the original, so it is given the original back first.
+  """
+  numWindows = kernel["DepthU"] // kernel["MatrixInstK"]
+  module = Module("DTV A ring SRD limit")
+  op = SAddU32 if extend else SSubU32
+  module.add(op(dst=sgpr("SrdA+2"), src0=sgpr("SrdA+2"), src1=dtvDepthUBytes(tileInfo, numWindows),
+                comment="A DTV: %s the buffer limit by the next DepthU the ring loads" % ("grow" if extend else "restore")))
+  return module
 
 
 def deallocDtvOffsetRegs(writer, regs: DtvAOffsets):
@@ -194,8 +238,8 @@ def initDtvOffsets(writer, kernel, tileInfo, regs: DtvAOffsets) -> Module:
 
 
 def emitDtvLoads(kernel, tileInfo, regs: DtvAOffsets, tileId: int,
-                 subIterK: int, dstTile) -> Module:
-  """Load one A tile straight into its operand VGPRs."""
+                 subIterK: int, dstTile, extraBytes: int = 0) -> Module:
+  """Load one A tile straight into its operand VGPRs, extraBytes further along K than the SRD."""
   module = Module("DTV A load")
   wavefrontSize = kernel["WavefrontSize"]
   mmaTileBytes = _mmaTileBytes(tileInfo)
@@ -205,7 +249,7 @@ def emitDtvLoads(kernel, tileInfo, regs: DtvAOffsets, tileId: int,
   assert len(dstTile.regList.indices) == regsPerLoad * dtvLoadsPerTile(mmaTileBytes, wavefrontSize), \
       "operand tile does not match the dtv load count"
   assert dstVgpr % 2 == 0, "a 128-bit load destination needs an even VGPR"
-  for half, (soffsetBytes, offset12) in enumerate(dtvLoadOffsets(subIterK, mmaTileBytes, wavefrontSize)):
+  for half, (soffsetBytes, offset12) in enumerate(dtvLoadOffsets(subIterK, mmaTileBytes, wavefrontSize, extraBytes)):
     mubuf = MUBUFModifiers(offen=True, offset12=offset12, glc=bool(nonTemporal & 0x1),
                            slc=bool(nonTemporal & 0x2), nt=bool(nonTemporal & 0x4))
     soffset = sgpr(regs.soffsets[soffsetBytes]) if soffsetBytes else 0

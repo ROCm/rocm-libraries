@@ -117,7 +117,8 @@ from .SubtileGREmit import (
     tdmGlobalOffsetSubtile, initTDMDescriptorSubtile, tdmApplyTileKOffsetSubtile,
 )
 from .SubtileLsu import emitLsuTailSrdClamp
-from .SubtileDTVEmit import allocDtvOffsetRegs, deallocDtvOffsetRegs
+from .SubtileDTVEmit import (allocDtvOffsetRegs, allocDtvRingSoffsets, deallocDtvOffsetRegs,
+                             shiftDtvRingSrdLimit)
 from .SubtileLREmit import (
     _emitLocalReadOffset, _emitLocalRead,
     _allocLROffsetRegisters, _deallocLROffsetRegisters,
@@ -1542,6 +1543,27 @@ def buildWithSpareSetOnReuseGap(build):
     return build(True)
 
 
+def buildWithRingOnOverflow(build, fits, ringSizes):
+  """Call build(dtvSpareSet, dtvRing): the plain or spare-set schedule, and the late A ring when that one does not fit.
+
+  The rotation of a DepthU's worth of A sets per prefetched DepthU can ask for more registers than the kernel has.
+  The late ring then keeps a few sets, one per window in flight, and a ring size is tried from the smallest up until
+  one keeps DTV_MIN_MFMA_GAP between the last read of a set and its next load.  A larger ring only needs more
+  registers, so the first that builds is the one returned, whether or not it fits: the caller reports the overflow.
+  A failure of the plain or spare-set build, a second reuse gap included, propagates, and so does any failure of a
+  ring other than its reuse gap.  Without a ring that builds, the plain schedule is returned.
+  """
+  scheduler = buildWithSpareSetOnReuseGap(lambda dtvSpareSet: build(dtvSpareSet, 0))
+  if not ringSizes or fits(scheduler):
+    return scheduler
+  for ring in ringSizes:
+    try:
+      return build(False, ring)
+    except DtvReuseGapError:
+      continue
+  return scheduler
+
+
 def mainLoop(writer, kernel):
   module = Module()
   tensorParametersA = writer.tPA
@@ -1739,7 +1761,7 @@ def mainLoop(writer, kernel):
         sizes_ = [full_] + [s_ for s_ in range(1, full_) if s_ % SCALE_SUBTILES_PER_GROUP == 0 and 2 * s_ >= full_]
         candidates = [((s_, other_) if idx_ == 0 else (other_, s_)) for s_ in sizes_]
 
-  def buildScheduleWith(partSizeM, partSizeN, dtvSpareSet):
+  def buildScheduleWith(partSizeM, partSizeN, dtvSpareSet, dtvRing):
     hasTDM = bool(kernel.get("enableTDMA")) and bool(kernel.get("enableTDMB"))
     grPlacement = (GRPlacementStrategy.BUNCHED if hasTDM
                    else GRPlacementStrategy.SPREAD)
@@ -1762,6 +1784,7 @@ def mainLoop(writer, kernel):
         doubleBufferTensors=schedulerDoubleBuffer,
         dtvTensors=('A',) if tiA.isDirectToVgpr else (),
         dtvSpareSet=dtvSpareSet,
+        dtvRing=dtvRing,
         hasTailLoop=not kernel["NoTailLoop"],
         prefetchNextPartition=schedulerPartitionPrefetch,
         uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
@@ -1785,8 +1808,13 @@ def mainLoop(writer, kernel):
     scheduler.build()
     return scheduler
 
+  # A late ring holds at most one DepthU of windows plus the one being read.
+  ringSizes = range(2, tiA.localMMATileGrid[1] + 2) if tiA.isDirectToVgpr else ()
+
   def buildSchedule(partSizeM, partSizeN):
-    return buildWithSpareSetOnReuseGap(lambda dtvSpareSet: buildScheduleWith(partSizeM, partSizeN, dtvSpareSet))
+    return buildWithRingOnOverflow(
+        lambda dtvSpareSet, dtvRing: buildScheduleWith(partSizeM, partSizeN, dtvSpareSet, dtvRing),
+        fitsBudget, ringSizes)
 
   # What a partition has to fit: the loop's tiles and, for a kernel with an
   # odd scale dimension, what the kernel takes on top of them while the loop
@@ -1864,6 +1892,9 @@ def mainLoop(writer, kernel):
       if dim not in writer.states.modTileGlobalReadDims:
         raise OddScaleSchemeError("%s: \"modtile\" on dimension %d, but its global read does not follow the ownership"
                                   % (writer.states.kernelName, dim))
+  if scheduler.config.dtvRing:
+    module.add(allocDtvRingSoffsets(writer, kernel, tiA))
+    module.add(shiftDtvRingSrdLimit(kernel, tiA, True))
   scheduler.allocVgprTiles(writer, tiA, tiB,
                            scaleTileInfoA=scaleTiA, scaleTileInfoB=scaleTiB)
   dtileInfo = writer.states.d.tileInfo
@@ -1936,6 +1967,8 @@ def mainLoop(writer, kernel):
       # (no-op outside UseSubtileImpl A/B). Needed for bf16 (boundary DTL
       # load) and fp4 (regular tail-loop dwordx4 must see the actual K_rem
       # to avoid pulling stale OOB-zeroed dwords into LDS).
+      if scheduler.config.dtvRing:
+        module.add(shiftDtvRingSrdLimit(kernel, tiA, False))
       module.add(writer.computeTailLoopSrdLimit(
           kernel, [tensorParametersA, tensorParametersB]))
       # MX scale operands: SrdMXS{A,B}+2 tightened with K_pad=256 (host scale

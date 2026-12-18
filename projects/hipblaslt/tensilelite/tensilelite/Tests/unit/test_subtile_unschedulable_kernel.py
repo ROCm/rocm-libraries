@@ -194,11 +194,13 @@ def _deepDepthUKwargs(mi, workGroup, depthU, pgr):
 
 _MT64X32 = ([16, 16, 128, 1, 1, 2, 2, 2, 1], [32, 4, 1])
 _MT16X32 = ([16, 16, 128, 1, 1, 1, 2, 1, 1], [16, 4, 1])
+# Seven A tiles per wave overflow the registers at any late A ring size at these depths.
+_MT112X32 = ([16, 16, 128, 1, 1, 7, 1, 1, 2], [32, 2, 1])
 
 
 @pytest.mark.parametrize("tile, depthU, pgr, reason", [
-    pytest.param(_MT64X32, 1024, 1, r"direct-to-vgpr A needs \d+ vgprs, \d+ available", id="du1024-registers"),
-    pytest.param(_MT64X32, 512, 3, r"direct-to-vgpr A needs \d+ vgprs, \d+ available", id="du512-pgr3-registers"),
+    pytest.param(_MT112X32, 512, 1, r"direct-to-vgpr A needs \d+ vgprs, \d+ available", id="du512-registers"),
+    pytest.param(_MT112X32, 512, 3, r"direct-to-vgpr A needs \d+ vgprs, \d+ available", id="du512-pgr3-registers"),
     pytest.param(_MT16X32, 512, 3, r"MAINLOOP_C0\[\d+\]: a direct-to-vgpr A wait must leave \d+ loads in flight, "
                  r"above the vmcnt limit of 63", id="vmcnt-limit"),
 ])
@@ -209,7 +211,7 @@ def test_direct_to_vgpr_a_combination_that_does_not_fit_is_dropped_with_its_reas
     assert re.search(r"Failed to generate assembly source code for .*: " + reason, capsys.readouterr().out)
 
 
-@pytest.mark.parametrize("depthU, pgr", [(512, 1), (512, 2)])
+@pytest.mark.parametrize("depthU, pgr", [(512, 1), (512, 2), (512, 3), (1024, 1)])
 def test_direct_to_vgpr_a_deeper_depthu_that_fits_is_generated(restoreGlobals, depthU, pgr):
     assert _codegenResult(**_deepDepthUKwargs(*_MT64X32, depthU, pgr)).err == 0
 
@@ -218,3 +220,20 @@ def test_direct_to_vgpr_a_deeper_depthu_that_fits_is_generated(restoreGlobals, d
 def test_direct_to_vgpr_a_small_tile_tail_takes_tiles_of_its_own_instead_of_being_dropped(restoreGlobals, pgr):
     # MIWT 1x2 has 2 MFMAs per window, so the tail's late windows would reload main tiles read too recently.
     assert _codegenResult(**_deepDepthUKwargs(*_MT16X32, 512, pgr)).err == 0
+
+
+_MT48X32 = ([16, 16, 128, 1, 1, 3, 1, 1, 2], [32, 2, 1])
+
+
+def test_direct_to_vgpr_a_ring_fused_store_keeps_srda_for_the_loads_left_in_the_nll(restoreGlobals):
+    # The late A ring keeps loads of the current DepthU in the NLL; a fused store that took SrdA for its SrdD
+    # overwrote it before the last of them read it, which zeroed rows of D under StreamK.
+    kwargs = _deepDepthUKwargs(*_MT48X32, 512, 2)
+    kwargs["paramsExtra"].update({"StreamK": 3, "GlobalSplitUAlgorithm": "MultipleBuffer",
+                                  "PostLoopStoreInNll": True})
+    result = _codegenResult(**kwargs)
+    assert result.err == 0
+    srdA = re.search(r"\.set sgprSrdA, (\d+)", result.src).group(1)
+    # The last definition is the post-loop store's, after SrdA is dead.
+    srdD = re.findall(r"\.set sgprSrdD, (\d+)", result.src)[:-1]
+    assert srdD and srdA not in srdD

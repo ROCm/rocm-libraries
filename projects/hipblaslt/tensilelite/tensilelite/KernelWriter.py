@@ -642,6 +642,7 @@ class StateValues:
   subtileKeepHoistedWriteIndices: bool   = False   # planning emit of the fused store: leave the hoisted indices for the real emit
   subtileHoistedCleanupDeferred: bool    = False   # that emit skipped cleanupGlobalWrite; whoever keeps its module must run it
   subtileFusedLendVgprs: Optional[list]  = None    # [(base,size)] VGPRs lent to the fused store
+  subtileFusedKeepSrdA: bool             = False   # the NLL still issues A loads, so the fused store must not lend SrdA
   subtileStoreStages: int                = 0       # PLSIN staged store: compute partitions to stage across
   subtileStoreStagesM: int               = 1       # of those, how many split M (1 = N-only split)
   subtileStoreTt1PerStage: int           = 0       # element-space N groups per stage (0 = not staging)
