@@ -8349,6 +8349,31 @@ TEST(TestDescriptorLoader, DirectoryLinksAreNotFollowed)
               (std::vector<std::string>{levelFilename(0), levelFilename(1), levelFilename(2)}));
 }
 
+// File links are not followed: a symlink inside the walked tree pointing to a descriptor
+// outside (or inside) the tree is ignored.
+TEST(TestDescriptorLoader, FileLinksAreNotFollowed)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory outside(uniqueDirectory("outside_file_link"));
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("file_links"));
+    const auto realFile = dir.path() / levelFilename(0);
+    const auto externalFile = outside.path() / levelFilename(1);
+    std::ofstream(realFile).close();
+    std::ofstream(externalFile).close();
+    std::filesystem::create_symlink(externalFile, dir.path() / levelFilename(1));
+    std::filesystem::create_symlink(realFile, dir.path() / levelFilename(2));
+
+    std::vector<std::pair<std::filesystem::path, const detail::FileType*>> files;
+    detail::collectDescriptorFiles(dir.path(), files);
+
+    std::vector<std::string> names;
+    names.reserve(files.size());
+    for(const auto& file : files)
+    {
+        names.push_back(file.first.filename().string());
+    }
+    EXPECT_EQ(names, (std::vector<std::string>{levelFilename(0)}));
+}
+
 #endif // __linux__
 
 #ifdef _WIN32
@@ -8374,6 +8399,33 @@ std::string levelFilename(int level)
 }
 
 } // namespace
+
+TEST(TestDescriptorLoader, FileLinksAreNotFollowedOnWindows)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory outside(uniqueDirectory("outside_file_link"));
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("file_links"));
+    const auto realFile = dir.path() / levelFilename(0);
+    const auto externalFile = outside.path() / levelFilename(1);
+    std::ofstream(realFile).close();
+    std::ofstream(externalFile).close();
+    std::error_code ec;
+    std::filesystem::create_symlink(externalFile, dir.path() / levelFilename(1), ec);
+    if(ec)
+    {
+        GTEST_SKIP() << "cannot create file symlink on Windows: " << ec.message();
+    }
+
+    std::vector<std::pair<std::filesystem::path, const detail::FileType*>> files;
+    detail::collectDescriptorFiles(dir.path(), files);
+
+    std::vector<std::string> names;
+    names.reserve(files.size());
+    for(const auto& file : files)
+    {
+        names.push_back(file.first.filename().string());
+    }
+    EXPECT_EQ(names, (std::vector<std::string>{levelFilename(0)}));
+}
 
 // The test executable gets its manifest from the build's long-path manifest post-pass.
 TEST(TestDescriptorLoader, ExecutableIsLongPathAware)

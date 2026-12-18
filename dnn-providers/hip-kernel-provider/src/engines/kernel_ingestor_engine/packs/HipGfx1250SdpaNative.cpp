@@ -25,6 +25,7 @@
 #include "core/Handle.hpp"
 #include "device/ScopedDevice.hpp"
 #include "engines/gfx1250_sdpa_engine/AlgorithmPlans.hpp"
+#include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 
 /**
@@ -85,7 +86,17 @@ std::shared_ptr<const compilation::KpackProgram> loadKpackProgram(const MatchCon
             HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
             "HipGfx1250Sdpa: expected packed kpack kernel source for '" + kernel.name + "'");
     }
-    const auto archive = (kernel.originDirectory / kernel.source.library).lexically_normal();
+    const std::string label
+        = hipdnn_plugin_sdk::ingestor::describeDescriptor("kernel", kernel.name, kernel.kernelId);
+    const auto archive = resolveVerifiedKpackArchive(
+        kernel.originDirectory, kernel.treeRoot, kernel.source.library, label);
+    const device::ScopedDevice bind(context.deviceId);
+    if(!bind.bound())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "HipGfx1250Sdpa: cannot bind preparation device for '" + kernel.name + "'");
+    }
     const compilation::KpackKernelLoader loader(hipGfx1250SdpaModuleCache());
     auto compiled = loader.load(archive,
                                 kernel.source.tocKey,
@@ -93,7 +104,7 @@ std::shared_ptr<const compilation::KpackProgram> loadKpackProgram(const MatchCon
                                 context.deviceId,
                                 kernel.source.symbol,
                                 kernel.source.sha256,
-                                kernel.name);
+                                label);
     const std::shared_ptr<const compilation::ICompiledProgram> owner(std::move(compiled));
     const auto* kpackPtr = dynamic_cast<const compilation::KpackProgram*>(owner.get());
     if(kpackPtr == nullptr)
@@ -213,13 +224,6 @@ public:
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
                 "gfx1250_sdpa_split_kv: unrecognized kernel candidate");
-        }
-        const device::ScopedDevice bind(context.deviceId);
-        if(!bind.bound())
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "gfx1250_sdpa_split_kv: cannot bind preparation device");
         }
         auto program = loadKpackProgram(context, kernel);
         auto plan = gfx1250_sdpa_engine::makeForwardPlanForCandidate(
@@ -401,13 +405,6 @@ public:
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
                 "gfx1250_sdpa_grouped_bwd: graph or workspace limit not admitted");
-        }
-        const device::ScopedDevice bind(context.deviceId);
-        if(!bind.bound())
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "gfx1250_sdpa_grouped_bwd: cannot bind preparation device");
         }
         auto program = loadKpackProgram(context, kernel);
         std::unique_ptr<gfx1250_sdpa_engine::Plan> plan;

@@ -2291,15 +2291,17 @@ inline void
             {
                 // Valid until the increment below, which runs after the last use.
                 const std::filesystem::directory_entry& entry = *it;
-                std::error_code dirError;
-                // Links (symlinks and Windows junctions) are not followed, so a link cycle
-                // cannot repeat descriptors, matching recursive_directory_iterator's default.
-                if(entry.symlink_status(dirError).type() == std::filesystem::file_type::directory)
+                std::error_code statusError;
+                // Links (symlinks and Windows junctions) are not followed for either directories
+                // or files: directory links cannot create cycles, and file links cannot smuggle
+                // descriptors from outside the walked tree.
+                const std::filesystem::file_type entryType
+                    = entry.symlink_status(statusError).type();
+                if(entryType == std::filesystem::file_type::directory)
                 {
                     pending.push_back(entry.path());
                 }
-                std::error_code entryError;
-                if(entry.is_regular_file(entryError))
+                else if(entryType == std::filesystem::file_type::regular)
                 {
                     // filename()/extension() can throw std::system_error on a name not
                     // representable in the native encoding (e.g. an unpaired UTF-16
@@ -2337,10 +2339,10 @@ inline void
                         }
                     }
                 }
-                else if(entryError)
+                else if(statusError)
                 {
-                    HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: skipping " << entry.path() << ": "
-                                                                           << entryError.message());
+                    HIPDNN_PLUGIN_LOG_ERROR("descriptor loader: skipping "
+                                            << entry.path() << ": " << statusError.message());
                 }
             }
             catch(const std::exception& filenameError)
