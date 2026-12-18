@@ -16,6 +16,8 @@
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
+inline constexpr std::string_view SDPA_BWD_DECODE_SLOT = "decode";
+
 /// Provider-side extension for a slot that may own more than one device launch.
 /// Restore uses saved code, not descriptor discovery or kernel ranking.
 class ISlottedDispatchSerialization
