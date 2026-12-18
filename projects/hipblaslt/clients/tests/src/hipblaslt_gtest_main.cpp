@@ -24,7 +24,7 @@
  *
  *******************************************************************************/
 
-#ifdef __linux__
+#ifdef ROCM_GTEST_SUPERVISOR
 #include "gtest_supervisor.hpp"
 #endif
 
@@ -260,12 +260,12 @@ static void hipblaslt_set_test_device()
  *****************/
 int main(int argc, char** argv)
 {
-#ifdef __linux__
+#ifdef ROCM_GTEST_SUPERVISOR
     rocm::gtest_supervisor::initialize_child(argc, argv);
 #endif
     hipblaslt_gtest_run_child(argc, argv);
 
-#ifdef __linux__
+#ifdef ROCM_GTEST_SUPERVISOR
     rocm::gtest_supervisor::supervise(argc, argv, "HIPBLASLT_TEST_TIMEOUT", 1200);
 #endif
 
@@ -296,7 +296,7 @@ int main(int argc, char** argv)
     test_cleanup::cleanup();
 
     // Set Google Test listener
-#ifdef __linux__
+#ifdef ROCM_GTEST_SUPERVISOR
     rocm::gtest_supervisor::add_listener();
 #endif
     hipblaslt_set_listener();
