@@ -66,6 +66,7 @@ class Installation:
 class ClientCandidate:
     path: Path
     source: str
+    build_rocm: str | None = None  # Populated when discovery has already validated the client.
 
 
 # ---------------------------------------------------------------------------
@@ -184,11 +185,11 @@ def default_client_candidate(
         if not candidate.is_file():
             continue
         try:
-            validate_client(candidate, installation)
+            build_rocm = validate_client(candidate, installation)
         except ClientBindingError as exc:
             rejected.append(f"  {candidate}: {exc}")
             continue
-        return ClientCandidate(candidate, source)
+        return ClientCandidate(candidate, source, build_rocm=build_rocm)
     if rejected:
         raise ClientBindingError(
             "No tensilelite-client built from this package's commit was found in the "

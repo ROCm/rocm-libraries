@@ -497,13 +497,13 @@ def test_default_client_candidate_uses_first_existing_executable_path(tmp_path, 
     client.parent.mkdir()
     client.write_text("client", encoding="utf-8")
     client.chmod(0o755)
-    monkeypatch.setattr(binding, "validate_client", lambda path, installation: None)
+    monkeypatch.setattr(binding, "validate_client", lambda path, installation: "7.2.4 base")
 
     def default_client():
         return binding.default_client_candidate(installation, (primary, fallback), "test prefix")
 
     selected = binding.selected_client(default_client, installation)
-    assert selected == binding.ClientCandidate(client, "test prefix")
+    assert selected == binding.ClientCandidate(client, "test prefix", build_rocm="7.2.4 base")
 
 
 def _fake_query_client(path, revision):
@@ -531,7 +531,7 @@ def test_default_client_candidate_skips_a_client_from_another_commit(tmp_path):
         installation, (primary.parent, fallback.parent), "Python SDK"
     )
 
-    assert candidate == binding.ClientCandidate(fallback, "Python SDK")
+    assert candidate == binding.ClientCandidate(fallback, "Python SDK", build_rocm="7.2.4 base")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="uses a POSIX test executable")

@@ -64,7 +64,9 @@ def client_executable(*, fallback: Path | None = None) -> Path:
         return default_client_candidate(package, rocm.executable_search_paths, rocm.source)
 
     def check(candidate: ClientCandidate) -> Path:
-        build_rocm = validate_client(candidate.path, package)
+        build_rocm = candidate.build_rocm
+        if build_rocm is None:
+            build_rocm = validate_client(candidate.path, package)
         # A release-labelled package requires an exact ROCm identity match.
         strict = _expected_rocm_version("tensilelite", package.version) is not None
         check_client_build_rocm(build_rocm, rocm, candidate.path, strict=strict)
