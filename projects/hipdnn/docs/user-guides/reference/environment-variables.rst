@@ -163,12 +163,12 @@ Sets the root directory of the hipDNN on-disk cache (unified code-object cache, 
 ``HIPDNN_DISABLE_CACHE``
 ------------------------
 
-Set to ``1``, ``true``, ``on``, ``yes``, ``enable``, or ``enabled`` to disable persistent ``L1`` caching across hipDNN (taking precedence over ``HIPDNN_CACHE_DIR``, ``HIPDNN_CACHE_STORE_URL``, and programmatic ``hipdnnSetCacheConfig_ext()``). In-process ``L0`` memoization stays active.
+Set to ``1``, ``true``, ``on``, ``yes``, ``enable``, or ``enabled`` to disable persistent ``L1`` caching across hipDNN (taking precedence over ``HIPDNN_CACHE_DIR``, ``HIPDNN_CACHE_STORE_URL``, and programmatic ``hipdnnBackendSetCacheConfig_ext()``). Honored even in a secure execution environment. In-process ``L0`` memoization stays active.
 
 ``HIPDNN_CACHE_STORE_URL``
 --------------------------
 
-Selects the unified cache's persistent ``L1`` backing store by URL (``file://<path>`` or ``<scheme>://...`` served by a loaded cache-store plugin), overriding ``HIPDNN_CACHE_DIR`` and ``hipdnnSetCacheConfig_ext()``. Userinfo and secret query parameters are redacted in logs and in ``hipdnnGetCacheConfig_ext()``. Ignored in a secure execution environment.
+Selects the unified cache's persistent ``L1`` backing store by URL (``file://<path>`` or ``<scheme>://...`` served by a loaded cache-store plugin), overriding ``HIPDNN_CACHE_DIR`` and ``hipdnnBackendSetCacheConfig_ext()``. Percent-encode reserved RFC 3986 delimiters (``/`` as ``%2F``, ``?`` as ``%3F``, ``#`` as ``%23``, ``@`` as ``%40``) in ``user:password@`` credentials. Userinfo and secret query parameters are redacted in logs and in ``hipdnnBackendGetCacheConfig_ext()``. Ignored in a secure execution environment.
 
 ``HIPDNN_CACHE_SHARED_L1``
 --------------------------
@@ -180,7 +180,7 @@ Unified-cache size limits
 
 Every unified-cache memory and disk limit can be set from the environment, and each value is read on every cache lookup. Sizes are bytes and accept ``K``/``KiB``, ``M``/``MiB``, ``G``/``GiB``, ``T``/``TiB`` suffixes. Zero (except for the ``L0`` caps), negative, or malformed values are ignored and the default applies.
 
-* ``HIPDNN_CACHE_MAX_SIZE`` and ``HIPDNN_CACHE_MAX_ENTRIES``: the persistent ``L1`` byte cap (default ``10GiB`` on any filesystem) and entry cap (default ``1000000``). They override ``hipdnnSetCacheConfig_ext()``. On a RAM-backed filesystem such as ``tmpfs``, cached entries occupy memory charged to the job; lower ``HIPDNN_CACHE_MAX_SIZE`` there if memory is tight.
+* ``HIPDNN_CACHE_MAX_SIZE`` and ``HIPDNN_CACHE_MAX_ENTRIES``: the persistent ``L1`` byte cap (default ``10GiB`` on any filesystem) and entry cap (default ``1000000``). They override ``hipdnnBackendSetCacheConfig_ext()``. On a RAM-backed filesystem such as ``tmpfs``, cached entries occupy memory charged to the job; lower ``HIPDNN_CACHE_MAX_SIZE`` there if memory is tight.
 * ``HIPDNN_CACHE_MAX_PINNED_SIZE`` and ``HIPDNN_CACHE_MAX_PINNED_ENTRIES``: the part of the ``L1`` caps kept for pinned entries (default 25% of each cap, at most ``128MiB``; never more than the cap).
 * ``HIPDNN_CACHE_L0_MAX_SIZE`` and ``HIPDNN_CACHE_L0_MAX_ENTRIES``: the in-process ``L0`` caps (default ``1GiB`` and ``1000000`` per process). ``0`` keeps nothing in ``L0``.
 * ``HIPDNN_CACHE_MAX_CODE_ENTRY_SIZE`` and ``HIPDNN_CACHE_MAX_RECORD_ENTRY_SIZE``: the largest code object (default ``16MiB``) and record (default ``1MiB``) cached. The built-in file store refuses entry files over ``64MiB``.
@@ -330,5 +330,5 @@ Secure execution
 
 On Linux, in a secure execution environment -- a set-user-ID or set-group-ID process, or one that gained capabilities across ``execve`` -- hipDNN ignores every environment variable that steers what code or GPU cache state it loads: ``HIPDNN_BACKEND_LIBRARY_PATH``, ``HIPDNN_PLUGIN_DIR``, ``HIPDNN_HEURISTIC_PLUGIN_DIR``, ``HIPDNN_CACHE_PLUGIN_DIR``, ``HIPDNN_CACHE_DIR`` (along with the default ``~``-expanded per-user cache root), ``HIPDNN_CACHE_STORE_URL``, ``HIPDNN_CACHE_SALT``, and the kernel ingestor descriptor roots ``HIPDNN_DESCRIPTOR_DIR``, ``HIPDNN_DESCRIPTOR_RUNTIME_DIR``, and ``HIPDNN_DESCRIPTOR_PATH`` (a descriptor can name a shared library for the provider to load).
 Backend resolution skips module-relative and HIP-runtime locations, but still honors an explicit ``setBackendLibraryPath_ext()`` override before the system loader's hardened search.
-Variables that do not select code, such as the logging variables above, are unaffected.
+Variables that do not select code, such as ``HIPDNN_DISABLE_CACHE`` and the logging variables above, are unaffected.
 Windows has no equivalent execution mode, so these variables are always honored there.

@@ -9,7 +9,7 @@
 #include <hipdnn_plugin_sdk/PluginCacheApi.h>
 
 #include <atomic>
-#include <deque>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -105,8 +105,9 @@ public:
     /// Turns every later get into a miss and every later put into a dropped write. The table
     /// stays callable.
     void markDead();
-    /// Revives an unreferenced dead slot with a fresh scope epoch, for create().
-    void reviveWithFreshScope();
+    /// Revives an unreferenced dead slot, rotating its memory-only instance ID and clearing
+    /// cached identity/log state.
+    void markAlive();
 
     bool alive() const
     {
@@ -162,7 +163,6 @@ private:
     /// back to a memory-only per-context key when the code identity cannot be computed, §7.1).
     std::vector<uint8_t> cacheKeyFor(NamespaceSpec& spec, const void* key, size_t keySize);
     std::optional<CodeIdentity> codeIdentity();
-    bool isRetiredScope(const void* scope);
     void logBadArgumentsOnce(const char* what);
 
     UnifiedCache& _cache;
@@ -171,10 +171,7 @@ private:
     PluginCodeIdentitySources _identitySources;
     std::function<bool()> _shuttingDown;
     std::atomic<bool> _alive{true};
-    std::atomic<const void*> _activeScope{nullptr};
-
-    std::mutex _scopeMutex;
-    std::deque<uint8_t> _scopeEpochs;
+    std::atomic<uint64_t> _instanceId{0};
 
     std::mutex _identityMutex;
     std::optional<CodeIdentity> _identity;

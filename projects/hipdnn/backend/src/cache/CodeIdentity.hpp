@@ -41,14 +41,20 @@ struct FileStamp
         return device == other.device && inode == other.inode && size == other.size
                && modifiedNanoseconds == other.modifiedNanoseconds;
     }
+
+    bool operator!=(const FileStamp& other) const
+    {
+        return !(*this == other);
+    }
 };
 
 /// The stamp of @p file, following symlinks; nothing if it cannot be read.
 std::optional<FileStamp> stampOf(const std::filesystem::path& file);
 
-/// The memo of file digests, `identity/files`, keyed by a file's path and stamp. Pinned: a
-/// digest of comgr costs about half a second. Local-only: a path, inode and mtime mean nothing
-/// on another node, so its entries never reach a shared tier (RFC 0026 §8.5).
+/// The memo of file digests, `identity/files`, keyed by a file's path and stamp. Rotating
+/// (unpinned) so digests of superseded files age out under LRU without consuming the pinned
+/// budget. Local-only: a path, inode and mtime mean nothing on another node, so its entries
+/// never reach a shared tier (RFC 0026 §8.5).
 NamespaceSpec fileDigestSpec();
 
 /// SHA-256 of @p file's bytes. Remembered in @p cache by the file's path and stamp
@@ -82,6 +88,13 @@ std::optional<std::vector<uint8_t>> peCodeViewId(const std::filesystem::path& fi
 /// of its bytes ("sha256:<hex>"). Nothing if none can be computed.
 std::optional<std::string> libraryRevisionFallback(UnifiedCache& cache,
                                                    const std::filesystem::path& library);
+
+/// Like libraryRevisionFallback(cache, library), but returns std::nullopt when @p library's
+/// FileStamp differs from @p expectedStamp before or after reading it, preventing a binary
+/// replaced on disk after load from being attributed to the in-memory image.
+std::optional<std::string> libraryRevisionFallback(UnifiedCache& cache,
+                                                   const std::filesystem::path& library,
+                                                   const FileStamp& expectedStamp);
 /// A compiler library under the name it is hashed as: a fixed logical stem ("amd_comgr",
 /// "hiprtc", "hiprtc-builtins"), so "libhiprtc.so.7" and "libhiprtc.so.7.1.70100" holding the
 /// same bytes give the same fingerprint.
@@ -115,6 +128,12 @@ struct CompilerInputs
 /// then "<libdir>/../amdgcn/bitcode", or "none" when neither exists. Returns std::nullopt if a
 /// directory cannot be inspected or listed.
 std::optional<DeviceBitcode> findDeviceBitcode(const std::filesystem::path& libraryDirectory);
+/// Resolves the comgr and hipRTC libraries (and hipRTC's builtin headers), any dynamically
+/// linked LLVM/clang-cpp DSOs they declare, and the device-library bitcode beside them against
+/// @p loadedLibraries.
+std::optional<CompilerInputs>
+    compilerFiles(const std::vector<std::filesystem::path>& loadedLibraries);
+
 /// The comgr and hipRTC libraries (and hipRTC's builtin headers) that the loaded HIP runtime
 /// uses, and the device-library bitcode beside them (findDeviceBitcode). A library already
 /// loaded is used as loaded; one not yet loaded is the file the HIP runtime will load from its

@@ -28,20 +28,6 @@
 namespace
 {
 
-/// The embedded_source keys the HipMlops descriptors name; the headers they include are
-/// every entry of the include table, which holds only HipMlops headers in this binary.
-constexpr std::array<const char*, 9> HIP_MLOPS_KERNEL_KEYS = {
-    "kernels/ResampleFwd.cpp",
-    "kernels/ResampleBwd.cpp",
-    "kernels/LayernormFwd.cpp",
-    "kernels/LayernormBwd.cpp",
-    "kernels/RMSNormFwd.cpp",
-    "kernels/RMSNormBwd.cpp",
-    "kernels/BatchNormFwdInferSpatial.cpp",
-    "kernels/BatchNormFwdTrainSpatial.cpp",
-    "kernels/BatchNormBwdSpatial.cpp",
-};
-
 /// The embedded headers that give kernels their fixed-width types and type traits.
 constexpr std::array<const char*, 2> TYPE_HEADERS = {"FixedWidthTypes.hpp", "TypeTraits.hpp"};
 
@@ -227,17 +213,20 @@ std::vector<IncludeDirective> includeDirectives(std::string_view text)
 
 std::vector<EmbeddedText> embeddedHipMlopsTexts()
 {
-    std::vector<EmbeddedText> texts;
-    texts.reserve(HIP_MLOPS_KERNEL_KEYS.size());
-    for(const char* key : HIP_MLOPS_KERNEL_KEYS)
-    {
-        texts.push_back(EmbeddedText{key, hip_plugin::getKernelSrc(key)});
-    }
+    std::vector<std::string_view> sourceTexts;
+    std::vector<const char*> sourceNames;
+    hip_plugin::getKernelSrcList(sourceTexts, sourceNames);
 
     std::vector<std::string_view> includeTexts;
     std::vector<const char*> includeNames;
     hip_plugin::getKernelIncList(includeTexts, includeNames);
-    texts.reserve(texts.size() + includeNames.size());
+
+    std::vector<EmbeddedText> texts;
+    texts.reserve(sourceNames.size() + includeNames.size());
+    for(size_t i = 0; i < sourceNames.size(); ++i)
+    {
+        texts.push_back(EmbeddedText{sourceNames[i], sourceTexts[i]});
+    }
     for(size_t i = 0; i < includeNames.size(); ++i)
     {
         texts.push_back(EmbeddedText{includeNames[i], includeTexts[i]});
@@ -313,6 +302,21 @@ TEST(TestHipMlopsKernelHermeticity, IncludeScanSeesWhichIncludesHiprtcNeverReads
     EXPECT_FALSE(directives[7].hiddenFromHiprtc);
     EXPECT_EQ(directives[8].target, "stdint.h");
     EXPECT_FALSE(directives[8].hiddenFromHiprtc);
+}
+
+TEST(TestHipMlopsKernelHermeticity, EmbeddedSourceListCoversRegisteredKernelsIncludingPrelu)
+{
+    std::vector<std::string_view> sourceTexts;
+    std::vector<const char*> sourceNames;
+    hip_plugin::getKernelSrcList(sourceTexts, sourceNames);
+
+    ASSERT_FALSE(sourceNames.empty());
+    ASSERT_EQ(sourceTexts.size(), sourceNames.size());
+    EXPECT_NE(std::find_if(
+                  sourceNames.begin(),
+                  sourceNames.end(),
+                  [](const char* name) { return std::string_view(name) == "kernels/Prelu.cpp"; }),
+              sourceNames.end());
 }
 
 TEST(TestHipMlopsKernelHermeticity, TypeHeadersAreEmbeddedAndIncludeNothingHiprtcReads)

@@ -169,19 +169,10 @@ public:
                  char* apiVersion,
                  size_t* apiVersionLen),
                 (override));
-    MOCK_METHOD(hipdnnStatus_t, getCacheBackendCountExt, (size_t * numBackends), (override));
+    MOCK_METHOD(hipdnnStatus_t, getCacheBackendCountExt, (size_t * count), (override));
     MOCK_METHOD(hipdnnStatus_t,
                 getCacheBackendInfoExt,
-                (size_t backendIndex,
-                 char* schemes,
-                 size_t* schemesLen,
-                 char* pluginName,
-                 size_t* pluginNameLen,
-                 char* pluginVersion,
-                 size_t* pluginVersionLen,
-                 char* apiVersion,
-                 size_t* apiVersionLen,
-                 int* isBuiltIn),
+                (size_t backendIndex, hipdnnCacheBackendInfo_ext_t* info),
                 (override));
     MOCK_METHOD(hipdnnStatus_t,
                 setCacheConfigExt,
@@ -189,12 +180,7 @@ public:
                 (override));
     MOCK_METHOD(hipdnnStatus_t,
                 getCacheConfigExt,
-                (hipdnnCacheConfig_ext_t * config,
-                 char* activeScheme,
-                 size_t* activeSchemeLen,
-                 char* effectiveStoreUrl,
-                 size_t* effectiveStoreUrlLen,
-                 int* overriddenByEnv),
+                (hipdnnEffectiveCacheConfig_ext_t * config),
                 (override));
     MOCK_METHOD(hipdnnStatus_t,
                 setUserLogCallbackExt,

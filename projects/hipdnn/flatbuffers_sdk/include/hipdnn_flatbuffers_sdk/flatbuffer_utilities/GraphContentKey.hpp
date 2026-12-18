@@ -97,6 +97,9 @@ public:
     /// length-prefixed or tagged, `(cache_ignore)` fields skipped, tensor references folded
     /// to their ordinal. Two keys have equal bytes exactly when `operator==` holds, in any
     /// process. Empty for an unusable key.
+    ///
+    /// Introduced in hipdnn_flatbuffers_sdk 0.4.0.
+    /// @since 0.4.0
     std::vector<uint8_t> canonicalBytes() const
     {
         std::vector<uint8_t> bytes;

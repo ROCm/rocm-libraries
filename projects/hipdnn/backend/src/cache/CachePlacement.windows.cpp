@@ -208,11 +208,20 @@ DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
         ::CloseHandle(handle);
         return DirectoryState::FAILED;
     }
-    if((fileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0
-       || (fileInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    if((fileInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
     {
         ::CloseHandle(handle);
         return DirectoryState::NOT_A_DIRECTORY;
+    }
+    if((fileInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    {
+        FILE_ATTRIBUTE_TAG_INFO tagInfo{};
+        if(!::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tagInfo, sizeof(tagInfo))
+           || IsReparseTagNameSurrogate(tagInfo.ReparseTag) != FALSE)
+        {
+            ::CloseHandle(handle);
+            return DirectoryState::NOT_A_DIRECTORY;
+        }
     }
 
     const auto processSids = queryProcessSids();

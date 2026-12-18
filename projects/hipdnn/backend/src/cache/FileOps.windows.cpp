@@ -158,6 +158,19 @@ FileError classifyTargetError(DWORD error) noexcept
     return classifyError(error);
 }
 
+/// True if @p handle carries a name-surrogate reparse tag (symlink, NTFS junction, mount point)
+/// or if its reparse tag cannot be inspected (fail closed). Non-surrogate filter tags such as
+/// WCI, Data Deduplication, Cloud Files, and WOF return false.
+bool isNameSurrogateHandle(HANDLE handle) noexcept
+{
+    FILE_ATTRIBUTE_TAG_INFO tagInfo{};
+    if(!::GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &tagInfo, sizeof(tagInfo)))
+    {
+        return true;
+    }
+    return IsReparseTagNameSurrogate(tagInfo.ReparseTag) != FALSE;
+}
+
 /// What a name looks like to a create that was denied access through it.
 enum class NameState
 {
@@ -463,11 +476,24 @@ bool isReparseOrSymlink(const std::filesystem::path& path) noexcept
         return false;
     }
     const DWORD attrs = ::GetFileAttributesW(target.c_str());
-    if(attrs == INVALID_FILE_ATTRIBUTES)
+    if(attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
     {
         return false;
     }
-    return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    HANDLE handle = ::CreateFileW(target.c_str(),
+                                  FILE_READ_ATTRIBUTES,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr,
+                                  OPEN_EXISTING,
+                                  FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                                  nullptr);
+    if(handle == INVALID_HANDLE_VALUE)
+    {
+        return true;
+    }
+    const bool surrogate = isNameSurrogateHandle(handle);
+    ::CloseHandle(handle);
+    return surrogate;
 }
 
 FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexcept
@@ -501,9 +527,40 @@ FileError openForRead(const std::filesystem::path& file, FileHandle& out) noexce
     }
     BY_HANDLE_FILE_INFORMATION info{};
     if(!GetFileInformationByHandle(handle, &info)
-       || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0)
+       || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
     {
         return FileError::OTHER;
+    }
+    if((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+    {
+        if(isNameSurrogateHandle(handle))
+        {
+            return FileError::OTHER;
+        }
+        // Non-surrogate filter reparse point (dedup.sys, cldflt.sys, wcifs.sys, wof.sys):
+        // re-open without FILE_FLAG_OPEN_REPARSE_POINT so the filter driver hydrates content.
+        owned.close();
+        HANDLE reopened = CreateFileW(target.c_str(),
+                                      GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr,
+                                      OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+                                      nullptr);
+        if(reopened == INVALID_HANDLE_VALUE)
+        {
+            return lastError();
+        }
+        owned = FileHandle(reopened);
+        BY_HANDLE_FILE_INFORMATION reopenedInfo{};
+        if(GetFileType(reopened) != FILE_TYPE_DISK
+           || !GetFileInformationByHandle(reopened, &reopenedInfo)
+           || (reopenedInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+           || ((reopenedInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+               && isNameSurrogateHandle(reopened)))
+        {
+            return FileError::OTHER;
+        }
     }
     out = std::move(owned);
     return FileError::OK;

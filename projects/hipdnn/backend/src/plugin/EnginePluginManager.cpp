@@ -27,32 +27,42 @@ std::shared_ptr<cache::PluginCacheContext>
 
 EngineRevisions EnginePluginManager::engineRevisions(int64_t engineId) const
 {
-    if(const auto reported = _engineRevisions.find(engineId); reported != _engineRevisions.end())
-    {
-        return reported->second;
-    }
-
     const auto* owner = engineOwner(engineId);
     if(owner == nullptr)
     {
         return {};
     }
 
-    // Held while computing, so concurrent first lookups hash the library once.
-    const std::lock_guard<std::mutex> lock(_libraryRevisionsMutex);
+    // Held while querying the plugin or hashing its library so each live engine (including
+    // declining ones) and each plugin library is resolved once.
+    const std::lock_guard<std::mutex> lock(_revisionsMutex);
+    if(const auto cached = _engineRevisions.find(engineId); cached != _engineRevisions.end())
+    {
+        return cached->second;
+    }
+
+    if(owner->hasEngineRevisions())
+    {
+        if(auto reported = owner->getEngineRevisions(engineId))
+        {
+            return _engineRevisions.emplace(engineId, std::move(*reported)).first->second;
+        }
+    }
+
     auto memo = _libraryRevisions.find(owner);
     if(memo == _libraryRevisions.end())
     {
         memo = _libraryRevisions.emplace(owner, libraryRevision(*owner)).first;
     }
-    if(!memo->second.has_value())
-    {
-        return {};
-    }
 
-    // The prefix keeps a library identity from ever equalling a string a plugin reports.
-    auto revision = "plugin:" + *memo->second;
-    return EngineRevisions{revision, std::move(revision), false};
+    EngineRevisions resolved{};
+    if(memo->second.has_value())
+    {
+        // The prefix keeps a library identity from ever equalling a string a plugin reports.
+        auto revision = "plugin:" + *memo->second;
+        resolved = EngineRevisions{revision, std::move(revision), false};
+    }
+    return _engineRevisions.emplace(engineId, std::move(resolved)).first->second;
 }
 
 std::optional<std::string> EnginePluginManager::libraryRevision(const EnginePlugin& plugin) const
@@ -62,9 +72,15 @@ std::optional<std::string> EnginePluginManager::libraryRevision(const EnginePlug
     {
         return std::nullopt;
     }
+    const auto stamp = _libraryStamps.find(&plugin);
+    if(stamp == _libraryStamps.end())
+    {
+        return std::nullopt;
+    }
     try
     {
-        return cache::libraryRevisionFallback(cache::UnifiedCache::instance(), library);
+        return cache::libraryRevisionFallback(
+            cache::UnifiedCache::instance(), library, stamp->second);
     }
     catch(const std::exception& e)
     {

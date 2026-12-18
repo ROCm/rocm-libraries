@@ -1,6 +1,8 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include "cache/CodeIdentity.hpp"
+#include "cache/FileCacheStore.hpp"
 #include "cache/MemoryCacheStore.hpp"
 #include "cache/PluginCacheBridge.hpp"
 #include "cache/UnifiedCache.hpp"
@@ -8,6 +10,7 @@
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/utilities/cache/CacheEntryFraming.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
 #include <array>
 #include <atomic>
@@ -15,9 +18,11 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 /// @file TestPluginCacheBridge.cpp
@@ -493,7 +498,46 @@ TEST_F(TestPluginCacheBridge, CodeRunsMemoryOnlyWhenItsIdentityIsUnknown)
         EXPECT_EQ(get(*otherContext, "code", "kernel").status, HIPDNN_PLUGIN_CACHE_MISS);
         EXPECT_EQ(put(*context, "records", "key", "value"), HIPDNN_PLUGIN_CACHE_HIT);
     }
+
+    // Placement-new at the exact same address still gets a fresh memory-only instance ID,
+    // and markDead() -> markAlive() rotates it as well.
+    alignas(PluginCacheContext) std::array<uint8_t, sizeof(PluginCacheContext)> storage{};
+    {
+        auto* firstAtAddr = new(storage.data()) PluginCacheContext(
+            *_cache, "SameAddr.Plugin", "1.0.0", noBuildId.sources(), [] { return false; });
+        struct DestroyGuard
+        {
+            PluginCacheContext* ptr;
+            ~DestroyGuard()
+            {
+                ptr->~PluginCacheContext();
+            }
+        } const guard{firstAtAddr};
+        EXPECT_EQ(put(*firstAtAddr, "code", "kernel", "first code"), HIPDNN_PLUGIN_CACHE_HIT);
+        EXPECT_EQ(get(*firstAtAddr, "code", "kernel").value, "first code");
+    }
+    {
+        auto* secondAtAddr = new(storage.data()) PluginCacheContext(
+            *_cache, "SameAddr.Plugin", "1.0.0", noBuildId.sources(), [] { return false; });
+        struct DestroyGuard
+        {
+            PluginCacheContext* ptr;
+            ~DestroyGuard()
+            {
+                ptr->~PluginCacheContext();
+            }
+        } const guard{secondAtAddr};
+        EXPECT_EQ(get(*secondAtAddr, "code", "kernel").status, HIPDNN_PLUGIN_CACHE_MISS);
+
+        EXPECT_EQ(put(*secondAtAddr, "code", "kernel2", "before unload"), HIPDNN_PLUGIN_CACHE_HIT);
+        EXPECT_EQ(get(*secondAtAddr, "code", "kernel2").value, "before unload");
+        secondAtAddr->markDead();
+        secondAtAddr->markAlive();
+        EXPECT_EQ(get(*secondAtAddr, "code", "kernel2").status, HIPDNN_PLUGIN_CACHE_MISS);
+    }
+
     EXPECT_EQ(_harness.entriesIn("plugins/test_plugin/code"), 0U);
+    EXPECT_EQ(_harness.entriesIn("plugins/sameaddr_plugin/code"), 0U);
     EXPECT_EQ(_cache->counters("plugins/test_plugin/code").writes, 0U);
 }
 
@@ -610,29 +654,69 @@ TEST(TestPluginCacheBridgeRegistry, AReloadOfTheSamePluginRevivesItsContext)
 {
     // Plugins are loaded and unloaded repeatedly under eager unloading; contexts are never
     // freed, so a reload must reuse one instead of leaving a new one behind each time.
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter noPersistence(
+        "HIPDNN_DISABLE_CACHE", "1");
     const auto never = [] { return false; };
+
     auto first = PluginCacheContext::create("registry_test_plugin", "1.0", "/a/lib.so", never);
     const auto* firstAddr = first.get();
     const auto staleTable = first->callbacks();
+    ASSERT_EQ(staleTable.put(
+                  staleTable.user_data, staleTable.process_scope, "records", 1U, "k", 1, "v", 1, 0),
+              HIPDNN_PLUGIN_CACHE_HIT);
+    ASSERT_EQ(staleTable.put(
+                  staleTable.user_data, staleTable.process_scope, "code", 1U, "ck", 2, "cv", 2, 0),
+              HIPDNN_PLUGIN_CACHE_HIT);
+
     first->markDead();
     first.reset();
+
+    hipdnnPluginCacheValue_t deadOut{};
+    EXPECT_EQ(staleTable.get(
+                  staleTable.user_data, staleTable.process_scope, "records", 1U, "k", 1, &deadOut),
+              HIPDNN_PLUGIN_CACHE_MISS);
 
     const auto again
         = PluginCacheContext::create("registry_test_plugin", "1.0", "/a/lib.so", never);
     EXPECT_EQ(again.get(), firstAddr);
     EXPECT_TRUE(again->alive());
 
-    // A by-value callback table saved before unload carries the retired scope epoch and misses.
-    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter noPersistence(
-        "HIPDNN_DISABLE_CACHE", "1");
     const auto& liveTable = again->callbacks();
-    EXPECT_EQ(liveTable.put(
-                  liveTable.user_data, liveTable.process_scope, "records", 1U, "k", 1, "v", 1, 0),
+    hipdnnPluginCacheValue_t liveOut{};
+    ASSERT_EQ(liveTable.get(
+                  liveTable.user_data, liveTable.process_scope, "records", 1U, "k", 1, &liveOut),
               HIPDNN_PLUGIN_CACHE_HIT);
-    hipdnnPluginCacheValue_t staleOut{};
-    EXPECT_EQ(staleTable.get(
-                  staleTable.user_data, staleTable.process_scope, "records", 1U, "k", 1, &staleOut),
+    liveTable.release(liveTable.user_data, liveOut.release_context);
+
+    // For an unreadable library ("/a/lib.so"), code ran memory-only before unload; markAlive()
+    // rotated _instanceId so pre-unload code entries miss after reload.
+    hipdnnPluginCacheValue_t codeOut{};
+    EXPECT_EQ(
+        liveTable.get(liveTable.user_data, liveTable.process_scope, "code", 1U, "ck", 2, &codeOut),
+        HIPDNN_PLUGIN_CACHE_MISS);
+
+    // Same isolation holds for "nolibrary" ("").
+    auto noLib = PluginCacheContext::create("registry_nolib_plugin", "1.0", "", never);
+    const auto* noLibAddr = noLib.get();
+    const auto& noLibTable = noLib->callbacks();
+    ASSERT_EQ(noLibTable.put(
+                  noLibTable.user_data, noLibTable.process_scope, "code", 1U, "ck", 2, "cv", 2, 0),
+              HIPDNN_PLUGIN_CACHE_HIT);
+    noLib->markDead();
+    noLib.reset();
+
+    const auto noLibAgain = PluginCacheContext::create("registry_nolib_plugin", "1.0", "", never);
+    EXPECT_EQ(noLibAgain.get(), noLibAddr);
+    hipdnnPluginCacheValue_t noLibCodeOut{};
+    EXPECT_EQ(noLibAgain->callbacks().get(noLibAgain->callbacks().user_data,
+                                          noLibAgain->callbacks().process_scope,
+                                          "code",
+                                          1U,
+                                          "ck",
+                                          2,
+                                          &noLibCodeOut),
               HIPDNN_PLUGIN_CACHE_MISS);
+
     // Another build of the plugin is another identity, so it gets its own context.
     const auto otherVersion
         = PluginCacheContext::create("registry_test_plugin", "2.0", "/a/lib.so", never);
@@ -721,8 +805,10 @@ TEST(TestPluginCacheBridgeRegistry, RewrittenLibraryAtSamePathAndVersionGetsFres
     first.reset();
 
     // Unchanged file on disk revives the same context once unreferenced.
-    const auto sameBuild = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
+    auto sameBuild = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
     EXPECT_EQ(sameBuild.get(), firstAddr);
+    sameBuild->markDead();
+    sameBuild.reset();
 
     // Rewriting the binary at the same path changes its FileStamp (size), producing a new context.
     {
@@ -731,6 +817,141 @@ TEST(TestPluginCacheBridgeRegistry, RewrittenLibraryAtSamePathAndVersionGetsFres
     }
     const auto rebuilt = PluginCacheContext::create("rebuilt_plugin", "1.0.0", tempFile, never);
     EXPECT_NE(rebuilt.get(), firstAddr);
+}
+
+TEST(TestPluginCacheBridgeRegistry, ConcurrentCallbacksAndSlotRevivalNeverErrorOrRace)
+{
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter noPersistence(
+        "HIPDNN_DISABLE_CACHE", "1");
+    const auto never = [] { return false; };
+    auto initial
+        = PluginCacheContext::create("concurrent_revive_plugin", "1.0", "/race/lib.so", never);
+    const auto* slotAddr = initial.get();
+    const auto table = initial->callbacks();
+    initial->markDead();
+    initial.reset();
+
+    std::atomic<bool> stop{false};
+    std::thread caller([&] {
+        while(!stop.load(std::memory_order_acquire))
+        {
+            const auto putRecord = table.put(
+                table.user_data, table.process_scope, "records", 1U, "rk", 2, "rv", 2, 0);
+            EXPECT_TRUE(putRecord == HIPDNN_PLUGIN_CACHE_HIT
+                        || putRecord == HIPDNN_PLUGIN_CACHE_MISS);
+
+            hipdnnPluginCacheValue_t out{};
+            const auto getRecord
+                = table.get(table.user_data, table.process_scope, "records", 1U, "rk", 2, &out);
+            EXPECT_TRUE(getRecord == HIPDNN_PLUGIN_CACHE_HIT
+                        || getRecord == HIPDNN_PLUGIN_CACHE_MISS);
+            if(getRecord == HIPDNN_PLUGIN_CACHE_HIT)
+            {
+                table.release(table.user_data, out.release_context);
+            }
+
+            const auto putCode
+                = table.put(table.user_data, table.process_scope, "code", 1U, "ck", 2, "cv", 2, 0);
+            EXPECT_TRUE(putCode == HIPDNN_PLUGIN_CACHE_HIT || putCode == HIPDNN_PLUGIN_CACHE_MISS);
+
+            hipdnnPluginCacheValue_t codeOut{};
+            const auto getCode
+                = table.get(table.user_data, table.process_scope, "code", 1U, "ck", 2, &codeOut);
+            EXPECT_TRUE(getCode == HIPDNN_PLUGIN_CACHE_HIT || getCode == HIPDNN_PLUGIN_CACHE_MISS);
+            if(getCode == HIPDNN_PLUGIN_CACHE_HIT)
+            {
+                table.release(table.user_data, codeOut.release_context);
+            }
+        }
+    });
+
+    std::thread lifecycle([&] {
+        for(int i = 0; i < 500; ++i)
+        {
+            auto slot = PluginCacheContext::create(
+                "concurrent_revive_plugin", "1.0", "/race/lib.so", never);
+            EXPECT_EQ(slot.get(), slotAddr);
+            slot->markDead();
+            slot.reset();
+        }
+        stop.store(true, std::memory_order_release);
+    });
+
+    lifecycle.join();
+    caller.join();
+}
+
+TEST(TestPluginCacheBridgeRegistry, ReplacedPluginFileBetweenCreateAndFirstCodeUseStaysMemoryOnly)
+{
+    const auto scratch
+        = hipdnn_test_sdk::utilities::claimScratchDirectory("bridge_replaced_plugin");
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter cacheDir(
+        "HIPDNN_CACHE_DIR", (scratch.path() / "l1").string());
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter enableCache(
+        "HIPDNN_DISABLE_CACHE", "");
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter clearStoreUrl(
+        "HIPDNN_CACHE_STORE_URL", "");
+
+    const auto pluginFile = scratch.path() / "mutable_plugin.so";
+    {
+        std::ofstream out(pluginFile, std::ios::binary | std::ios::trunc);
+        out << "loaded_plugin_v1";
+    }
+
+    const auto never = [] { return false; };
+    const auto created
+        = PluginCacheContext::create("replaced_after_load_plugin", "1.0.0", pluginFile, never);
+
+    // Replace the file on disk before the plugin's first "code" put/get.
+    {
+        std::ofstream out(pluginFile, std::ios::binary | std::ios::trunc);
+        out << "replaced_plugin_v2_with_different_size";
+    }
+
+    const auto& table = created->callbacks();
+    EXPECT_EQ(table.put(table.user_data, table.process_scope, "code", 1U, "kern", 4, "hsaco", 5, 0),
+              HIPDNN_PLUGIN_CACHE_HIT);
+    hipdnnPluginCacheValue_t out{};
+    ASSERT_EQ(table.get(table.user_data, table.process_scope, "code", 1U, "kern", 4, &out),
+              HIPDNN_PLUGIN_CACHE_HIT);
+    table.release(table.user_data, out.release_context);
+
+    FileStoreOptions storeOpts;
+    storeOpts.root = scratch.path() / "l1";
+    FileCacheStore l1Inspect(storeOpts);
+    std::vector<Sha256Digest> digests;
+    (void)l1Inspect.enumerate("plugins/replaced_after_load_plugin/code", digests);
+    EXPECT_EQ(digests.size(), 0U);
+    EXPECT_EQ(UnifiedCache::instance().counters("plugins/replaced_after_load_plugin/code").writes,
+              0U);
+    created->markDead();
+
+    // Also verify against the deterministic in-memory L1 harness independent of host comgr.
+    Harness harness;
+    const auto cache = harness.makeCache();
+    const auto harnessFile = scratch.path() / "harness_plugin.so";
+    {
+        std::ofstream fileOut(harnessFile, std::ios::binary | std::ios::trunc);
+        fileOut << "harness_plugin_v1";
+    }
+    const auto loadStamp = stampOf(harnessFile);
+    ASSERT_TRUE(loadStamp.has_value());
+    PluginCodeIdentitySources stampedSources;
+    stampedSources.compilerFingerprint = [] { return digestOf(7); };
+    stampedSources.libraryBuildId = [cachePtr = cache.get(), harnessFile, loadStamp] {
+        return libraryRevisionFallback(*cachePtr, harnessFile, *loadStamp);
+    };
+    const PluginCacheContext stampedCtx(
+        *cache, "stamped_harness_plugin", "1.0.0", stampedSources, never);
+    {
+        std::ofstream fileOut(harnessFile, std::ios::binary | std::ios::trunc);
+        fileOut << "harness_plugin_v2_replaced_bytes";
+    }
+    const auto& hTable = stampedCtx.callbacks();
+    EXPECT_EQ(
+        hTable.put(hTable.user_data, hTable.process_scope, "code", 1U, "kern", 4, "hsaco", 5, 0),
+        HIPDNN_PLUGIN_CACHE_HIT);
+    EXPECT_EQ(harness.entriesIn("plugins/stamped_harness_plugin/code"), 0U);
 }
 
 } // namespace

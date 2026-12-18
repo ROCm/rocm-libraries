@@ -17,17 +17,11 @@ test_categories:
     # Past the quick tier's per-case budget (seconds per case); in standard instead.
     exclude_tests:
       - "hipdnn_corpus_gen_standard_tests"
-      - "hipdnn_backend_tests"
-      - "hipdnn_public_frontend_tests"
-      - "hipdnn_public_frontend_dynamic_load_tests"
 
   standard:
     description: "Standard hipDNN validation tier"
     test_patterns:
       - "hipdnn_corpus_gen_standard_tests"
-      - "hipdnn_backend_tests"
-      - "hipdnn_public_frontend_tests"
-      - "hipdnn_public_frontend_dynamic_load_tests"
 
   comprehensive:
     description: "Comprehensive hipDNN validation tier"
@@ -47,7 +41,6 @@ test_categories:
     exclude_tests:
       - "hipdnn_backend_tests"
       - "hipdnn_public_frontend_tests"
-      - "hipdnn_public_frontend_dynamic_load_tests"
       # Not in quick, which this tier mirrors.
       - "hipdnn_corpus_gen_standard_tests"
     labels:

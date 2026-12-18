@@ -1,11 +1,17 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -30,7 +36,7 @@
 /// @file TestEngineRevisions.cpp
 /// @brief Engine revisions (RFC 0026 §7.1, §7.4): the generated
 /// hipdnnEnginePluginGetEngineRevisions entry point, EnginePlugin's reading of it, and the
-/// per-engine revisions EnginePluginManager records at admission or falls back to.
+/// per-engine revisions EnginePluginManager resolves lazily on first lookup or falls back to.
 
 using namespace hipdnn_backend;
 using namespace hipdnn_backend::plugin;
@@ -280,17 +286,22 @@ TEST(TestEngineRevisions, ManagerFallsBackToThePluginLibraryIdentity)
 TEST(TestEngineRevisions, ManagerStoresReportedRevisionsWithoutTheFallback)
 {
     const auto plugin = makeRevisionsPlugin({0x5150}, {{0x5150, {"sel-1", "gen-1", true}}});
+    std::atomic<int> revisionQueries{0};
     // Supersedes the helper's repeatable answer, so a second read would fail the test.
-    EXPECT_CALL(*plugin, getEngineRevisions(0x5150))
-        .WillOnce(::testing::Return(
-            std::optional<EngineRevisions>(EngineRevisions{"sel-1", "gen-1", true})));
+    EXPECT_CALL(*plugin, getEngineRevisions(0x5150)).WillOnce([&revisionQueries](int64_t) {
+        ++revisionQueries;
+        return std::optional<EngineRevisions>(EngineRevisions{"sel-1", "gen-1", true});
+    });
 
     RevisionsEnginePluginManager pluginManager;
     pluginManager.actionAfterAdding(*plugin);
 
-    // Read once at admission and served from there after.
+    // Deferred at admission; queried once on first lookup and memoized after.
+    EXPECT_EQ(revisionQueries.load(), 0);
     expectRevisions(pluginManager.engineRevisions(0x5150), "sel-1", "gen-1", true);
+    EXPECT_EQ(revisionQueries.load(), 1);
     expectRevisions(pluginManager.engineRevisions(0x5150), "sel-1", "gen-1", true);
+    EXPECT_EQ(revisionQueries.load(), 1);
     EXPECT_EQ(pluginManager.fallbackCalls, 0);
 }
 
@@ -299,11 +310,25 @@ TEST(TestEngineRevisions, ManagerComputesTheFallbackOncePerPluginOnFirstUse)
     // One engine reports, two decline (as NULL or empty answers arrive from EnginePlugin).
     const auto plugin
         = makeRevisionsPlugin({0x5150, 0x5151, 0x5152}, {{0x5150, {"sel-1", "gen-1", true}}});
+    std::atomic<int> queryCount{0};
+    EXPECT_CALL(*plugin, getEngineRevisions(0x5150)).WillOnce([&queryCount](int64_t) {
+        ++queryCount;
+        return std::optional<EngineRevisions>(EngineRevisions{"sel-1", "gen-1", true});
+    });
+    EXPECT_CALL(*plugin, getEngineRevisions(0x5151)).WillOnce([&queryCount](int64_t) {
+        ++queryCount;
+        return std::optional<EngineRevisions>();
+    });
+    EXPECT_CALL(*plugin, getEngineRevisions(0x5152)).WillOnce([&queryCount](int64_t) {
+        ++queryCount;
+        return std::optional<EngineRevisions>();
+    });
 
     RevisionsEnginePluginManager pluginManager;
     pluginManager.actionAfterAdding(*plugin);
 
-    // Lazily: loading hashes nothing.
+    // Lazily: loading neither queries getEngineRevisions nor hashes the plugin library.
+    EXPECT_EQ(queryCount.load(), 0);
     EXPECT_EQ(pluginManager.fallbackCalls, 0);
 
     for(int pass = 0; pass < 2; ++pass)
@@ -318,6 +343,7 @@ TEST(TestEngineRevisions, ManagerComputesTheFallbackOncePerPluginOnFirstUse)
                         false);
     }
     expectRevisions(pluginManager.engineRevisions(0x5150), "sel-1", "gen-1", true);
+    EXPECT_EQ(queryCount.load(), 3);
     EXPECT_EQ(pluginManager.fallbackCalls, 1);
 }
 
@@ -404,4 +430,87 @@ TEST(TestEngineRevisions, ManagerForgetsRevisionsWhenCleared)
                     "plugin:build-id:feed",
                     false);
     EXPECT_EQ(pluginManager.fallbackCalls, 2);
+}
+
+TEST(TestEngineRevisions, ManagerConcurrentLookupQueriesPluginOnce)
+{
+    const auto plugin = makeRevisionsPlugin({0x5150, 0x5151}, {{0x5150, {"sel-c", "gen-c", true}}});
+    std::atomic<int> reportedCalls{0};
+    std::atomic<int> decliningCalls{0};
+    EXPECT_CALL(*plugin, getEngineRevisions(0x5150)).WillOnce([&reportedCalls](int64_t) {
+        ++reportedCalls;
+        return std::optional<EngineRevisions>(EngineRevisions{"sel-c", "gen-c", true});
+    });
+    EXPECT_CALL(*plugin, getEngineRevisions(0x5151)).WillOnce([&decliningCalls](int64_t) {
+        ++decliningCalls;
+        return std::optional<EngineRevisions>();
+    });
+
+    RevisionsEnginePluginManager pluginManager;
+    pluginManager.actionAfterAdding(*plugin);
+
+    std::mutex startMutex;
+    std::condition_variable startCv;
+    bool start = false;
+    std::vector<std::thread> threads;
+    threads.reserve(8);
+    for(int i = 0; i < 8; ++i)
+    {
+        threads.emplace_back([&] {
+            std::unique_lock<std::mutex> lock(startMutex);
+            startCv.wait(lock, [&start] { return start; });
+            lock.unlock();
+
+            expectRevisions(pluginManager.engineRevisions(0x5150), "sel-c", "gen-c", true);
+            expectRevisions(pluginManager.engineRevisions(0x5151),
+                            "plugin:build-id:0123abcd",
+                            "plugin:build-id:0123abcd",
+                            false);
+        });
+    }
+    {
+        const std::lock_guard<std::mutex> lock(startMutex);
+        start = true;
+    }
+    startCv.notify_all();
+    for(auto& t : threads)
+    {
+        t.join();
+    }
+
+    EXPECT_EQ(reportedCalls.load(), 1);
+    EXPECT_EQ(decliningCalls.load(), 1);
+    EXPECT_EQ(pluginManager.fallbackCalls, 1);
+}
+
+TEST(TestEngineRevisions, ManagerReturnsEmptyRevisionsWhenPluginBinaryReplacedAfterLoad)
+{
+    const auto scratch
+        = hipdnn_test_sdk::utilities::claimScratchDirectory("engine_revisions_replaced");
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter cacheDir(
+        "HIPDNN_CACHE_DIR", (scratch.path() / "cache").string());
+
+    const auto libName = hipdnn_data_sdk::utilities::getLibraryName(TEST_ENGINE_PLUGIN1_NAME);
+    const auto copiedPlugin = scratch.path() / libName;
+    const auto movedAside = scratch.path() / (libName + ".old");
+    std::filesystem::copy_file(CODEGEN_FIXTURE_PATH, copiedPlugin);
+
+    {
+        EnginePluginManager pluginManager;
+        pluginManager.loadPlugins({copiedPlugin}, HIPDNN_PLUGIN_LOADING_ABSOLUTE);
+        ASSERT_EQ(pluginManager.getPlugins().size(), 1U);
+
+        // Move the loaded binary aside (supported even while mapped on Windows and POSIX) and
+        // write a different file at the original path before the first engineRevisions() call.
+        std::error_code ec;
+        std::filesystem::rename(copiedPlugin, movedAside, ec);
+        ASSERT_FALSE(ec) << ec.message();
+        {
+            std::ofstream out(copiedPlugin, std::ios::binary | std::ios::trunc);
+            out << "replaced_plugin_binary_after_dlopen";
+        }
+
+        expectRevisions(
+            pluginManager.engineRevisions(codegen_fixture::K_FIXTURE_ENGINE_ID), "", "", false);
+    }
 }

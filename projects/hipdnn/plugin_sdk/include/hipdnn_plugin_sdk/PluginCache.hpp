@@ -26,7 +26,8 @@
  * }
  * @endcode
  *
- * @since 1.2.0
+ * Introduced in hipdnn_plugin_sdk 1.3.0.
+ * @since 1.3.0
  */
 
 #include <hipdnn_data_sdk/Visibility.hpp>

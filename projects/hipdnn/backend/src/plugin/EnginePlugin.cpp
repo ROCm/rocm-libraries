@@ -279,9 +279,9 @@ std::optional<EngineRevisions> EnginePlugin::getEngineRevisions(int64_t engineId
     // costs the engine nothing beyond one log line per plugin.
     if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
     {
-        if(status != HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE && !_engineRevisionsFailureLogged)
+        if(status != HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE
+           && !_engineRevisionsFailureLogged.exchange(true, std::memory_order_relaxed))
         {
-            _engineRevisionsFailureLogged = true;
             HIPDNN_BACKEND_LOG_WARN("Plugin '{}' failed to report revisions for engine {} "
                                     "(status {}): {}. Its cached results are keyed on the plugin "
                                     "library instead; later failures from this plugin are not "

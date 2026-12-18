@@ -9,8 +9,11 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -41,6 +44,137 @@ namespace
 {
 constexpr const char* RMSNORM_SERVING_ENGINE_NAME = "hipkernel:RmsNormFwd";
 constexpr const char* LAYERNORM_SERVING_ENGINE_NAME = "hipkernel:LayernormFwd";
+
+struct StreamDeleter
+{
+    void operator()(hipStream_t stream) const noexcept
+    {
+        (void)hipStreamDestroy(stream);
+    }
+};
+using ScopedStream = std::unique_ptr<std::remove_pointer_t<hipStream_t>, StreamDeleter>;
+
+struct HandleDeleter
+{
+    void operator()(hipdnnHandle_t handle) const noexcept
+    {
+        (void)hipdnnDestroy(handle);
+    }
+};
+using ScopedHandle = std::unique_ptr<std::remove_pointer_t<hipdnnHandle_t>, HandleDeleter>;
+
+struct GraphDeleter
+{
+    void operator()(hipGraph_t graph) const noexcept
+    {
+        (void)hipGraphDestroy(graph);
+    }
+};
+using ScopedGraph = std::unique_ptr<std::remove_pointer_t<hipGraph_t>, GraphDeleter>;
+
+struct GraphExecDeleter
+{
+    void operator()(hipGraphExec_t exec) const noexcept
+    {
+        (void)hipGraphExecDestroy(exec);
+    }
+};
+using ScopedGraphExec = std::unique_ptr<std::remove_pointer_t<hipGraphExec_t>, GraphExecDeleter>;
+
+class ActiveCaptureGuard
+{
+public:
+    explicit ActiveCaptureGuard(hipStream_t stream) noexcept
+        : _stream(stream)
+    {
+    }
+
+    ~ActiveCaptureGuard()
+    {
+        if(_stream != nullptr)
+        {
+            hipGraph_t abortedGraph = nullptr;
+            (void)hipStreamEndCapture(_stream, &abortedGraph);
+            if(abortedGraph != nullptr)
+            {
+                (void)hipGraphDestroy(abortedGraph);
+            }
+        }
+    }
+
+    hipError_t end(hipGraph_t* outGraph) noexcept
+    {
+        hipStream_t stream = _stream;
+        _stream = nullptr;
+        return hipStreamEndCapture(stream, outGraph);
+    }
+
+    ActiveCaptureGuard(const ActiveCaptureGuard&) = delete;
+    ActiveCaptureGuard& operator=(const ActiveCaptureGuard&) = delete;
+    ActiveCaptureGuard(ActiveCaptureGuard&&) = delete;
+    ActiveCaptureGuard& operator=(ActiveCaptureGuard&&) = delete;
+
+private:
+    hipStream_t _stream = nullptr;
+};
+
+/// Truly removes @p varName from both the OS and C-runtime environment blocks for the scope's
+/// lifetime, restoring any prior value on exit. Never sets an empty value (GTest aborts when
+/// GTEST_TOTAL_SHARDS is set to "").
+class ScopedEnvUnsetter
+{
+public:
+    explicit ScopedEnvUnsetter(std::string varName)
+        : _varName(std::move(varName))
+    {
+        if(const char* raw = std::getenv(_varName.c_str()); raw != nullptr)
+        {
+            _hadOriginalValue = true;
+            _originalValue = raw;
+        }
+#ifdef _WIN32
+        else if(const std::string winVal = getEnv(_varName.c_str()); !winVal.empty())
+        {
+            _hadOriginalValue = true;
+            _originalValue = winVal;
+        }
+#endif
+        unsetVar(_varName);
+    }
+
+    ~ScopedEnvUnsetter()
+    {
+        if(_hadOriginalValue)
+        {
+            setEnv(_varName.c_str(), _originalValue.c_str());
+#ifdef _WIN32
+            (void)_putenv_s(_varName.c_str(), _originalValue.c_str());
+#endif
+        }
+        else
+        {
+            unsetVar(_varName);
+        }
+    }
+
+    ScopedEnvUnsetter(const ScopedEnvUnsetter&) = delete;
+    ScopedEnvUnsetter& operator=(const ScopedEnvUnsetter&) = delete;
+    ScopedEnvUnsetter(ScopedEnvUnsetter&&) = delete;
+    ScopedEnvUnsetter& operator=(ScopedEnvUnsetter&&) = delete;
+
+private:
+    static void unsetVar(const std::string& name)
+    {
+#ifdef _WIN32
+        (void)_putenv_s(name.c_str(), "");
+#endif
+        unsetEnv(name.c_str());
+    }
+
+    std::string _varName;
+    std::string _originalValue;
+    bool _hadOriginalValue = false;
+};
 
 struct BuiltRmsnormPlan
 {
@@ -157,9 +291,11 @@ size_t countRegularFiles(const std::filesystem::path& dir)
         return 0;
     }
     size_t count = 0;
-    for(const auto& entry : std::filesystem::recursive_directory_iterator(dir, ec))
+    for(std::filesystem::recursive_directory_iterator it(dir, ec), end; !ec && it != end;
+        it.increment(ec))
     {
-        if(!ec && entry.is_regular_file(ec))
+        std::error_code entryEc;
+        if(it->is_regular_file(entryEc) && !entryEc)
         {
             ++count;
         }
@@ -200,133 +336,176 @@ protected:
         }
     }
 
+    void runColdAndWarmBackendL1Test(const char* testCaseName, bool verifyWarm) const
+    {
+        const std::string childPhase = getEnv("HIPDNN_TEST_MLOPS_CHILD_PHASE");
+        const std::string childCacheDir = getEnv("HIPDNN_TEST_MLOPS_CHILD_DIR");
+        const std::string childOutPath = getEnv("HIPDNN_TEST_MLOPS_CHILD_OUT");
+        if(!childPhase.empty() && !childCacheDir.empty() && !childOutPath.empty())
+        {
+            const bool isWarm = (childPhase == "warm");
+            const ScopedEnvironmentVariableSetter setCacheDir("HIPDNN_CACHE_DIR", childCacheDir);
+            const ScopedEnvironmentVariableSetter setSharedL1("HIPDNN_CACHE_SHARED_L1", "1");
+            const ScopedEnvironmentVariableSetter clearDisable("HIPDNN_DISABLE_CACHE", "");
+            const ScopedEnvironmentVariableSetter clearUrl("HIPDNN_CACHE_STORE_URL", "");
+            const ScopedEnvironmentVariableSetter clearNamespaces("HIPDNN_CACHE_NAMESPACES", "");
+            const ScopedEnvironmentVariableSetter setTrace("HIPDNN_CACHE_TRACE", "1");
+            const ScopedEnvironmentVariableSetter setVerify("HIPDNN_CACHE_VERIFY",
+                                                            (isWarm && verifyWarm) ? "1" : "0");
+
+            int token = 0;
+            hipdnnSeverity_t origLevel = HIPDNN_SEV_OFF;
+            ASSERT_EQ(hipdnnBackendGetGlobalLogLevel_ext(&origLevel), HIPDNN_STATUS_SUCCESS);
+            const auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+            const auto cb = IsolatedLogRecorder::getIsolatedUserRecordingCallback();
+            ASSERT_EQ(
+                hipdnnSetUserLogCallback_ext(cb, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &token),
+                HIPDNN_STATUS_SUCCESS);
+            ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+            const struct RestoreLog
+            {
+                hipdnnUserLogCallback_t callback;
+                void* userToken;
+                hipdnnSeverity_t saved;
+                ~RestoreLog()
+                {
+                    (void)hipdnnSetUserLogCallback_ext(
+                        callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_SYNC, userToken);
+                    (void)hipdnnBackendSetGlobalLogLevel_ext(saved);
+                }
+            } restore{cb, &token, origLevel};
+
+            hipStream_t rawStream = nullptr;
+            ASSERT_EQ(hipStreamCreate(&rawStream), hipSuccess);
+            ScopedStream stream(rawStream);
+
+            hipdnnHandle_t rawHandle = nullptr;
+            ASSERT_EQ(hipdnnCreate(&rawHandle), HIPDNN_STATUS_SUCCESS);
+            ScopedHandle handle(rawHandle);
+            ASSERT_EQ(hipdnnSetStream(handle.get(), stream.get()), HIPDNN_STATUS_SUCCESS);
+
+            std::vector<float> outVec;
+            {
+                BuiltRmsnormPlan plan;
+                std::string err;
+                ASSERT_TRUE(buildRmsnormPlan(handle.get(), 101U, 0.0f, plan, err)) << err;
+                auto pack = plan.bundle.toDeviceVariantPack();
+                const auto exec = plan.graph.execute(handle.get(), pack, plan.workspace->get());
+                ASSERT_EQ(exec.code, ErrorCode::OK) << exec.err_msg;
+                ASSERT_EQ(hipStreamSynchronize(stream.get()), hipSuccess);
+                outVec = readOutput(plan);
+            }
+            handle.reset();
+            stream.reset();
+
+            if(isWarm)
+            {
+                EXPECT_TRUE(
+                    recorder.hasLogContaining(HIPDNN_SEV_INFO, "unified cache: hit L1 plugins/"))
+                    << recorder.getRecordedLogsAsString();
+                if(verifyWarm)
+                {
+                    EXPECT_TRUE(recorder.hasLogContaining(
+                        HIPDNN_SEV_INFO, "Code object cache miss for kernels/RMSNormFwd.cpp"))
+                        << recorder.getRecordedLogsAsString();
+                    EXPECT_FALSE(recorder.hasLogContaining("differs from a recomputed one"))
+                        << recorder.getRecordedLogsAsString();
+                }
+                else
+                {
+                    EXPECT_TRUE(recorder.hasLogContaining(
+                        HIPDNN_SEV_INFO, "Code object cache hit for kernels/RMSNormFwd.cpp"))
+                        << recorder.getRecordedLogsAsString();
+                    EXPECT_FALSE(recorder.hasLogContaining("Code object cache miss for "))
+                        << recorder.getRecordedLogsAsString();
+                    EXPECT_FALSE(recorder.hasLogContaining("failed to load, compiling"))
+                        << recorder.getRecordedLogsAsString();
+                }
+            }
+            else
+            {
+                EXPECT_TRUE(
+                    recorder.hasLogContaining(HIPDNN_SEV_INFO, "unified cache: miss plugins/"))
+                    << recorder.getRecordedLogsAsString();
+            }
+
+            std::ofstream out(std::filesystem::path(childOutPath), std::ios::binary);
+            ASSERT_TRUE(out.good());
+            out.write(reinterpret_cast<const char*>(outVec.data()),
+                      static_cast<std::streamsize>(outVec.size() * sizeof(float)));
+            ASSERT_TRUE(out.good());
+            return;
+        }
+
+#if defined(_WIN32)
+        const auto exe
+            = getCurrentExecutableDirectory() / "hip_kernel_provider_integration_tests.exe";
+#else
+        const auto exe = getCurrentExecutableDirectory() / "hip_kernel_provider_integration_tests";
+#endif
+        std::string cmd = "\"";
+        cmd += exe.u8string();
+        cmd += "\" --gtest_filter=IntegrationGpuHipMlopsCodeCacheAndCapture.";
+        cmd += testCaseName;
+
+        const auto coldFile = _cacheDir / "cold_out.bin";
+        const auto warmFile = _cacheDir / "warm_out.bin";
+        const ScopedEnvUnsetter unsetShardIndex("GTEST_SHARD_INDEX");
+        const ScopedEnvUnsetter unsetTotalShards("GTEST_TOTAL_SHARDS");
+        const ScopedEnvironmentVariableSetter setChildDir("HIPDNN_TEST_MLOPS_CHILD_DIR",
+                                                          _cacheDir.u8string());
+
+        {
+            const ScopedEnvironmentVariableSetter setPhase("HIPDNN_TEST_MLOPS_CHILD_PHASE", "cold");
+            const ScopedEnvironmentVariableSetter setOut("HIPDNN_TEST_MLOPS_CHILD_OUT",
+                                                         coldFile.u8string());
+            ASSERT_EQ(std::system(cmd.c_str()), 0);
+        }
+
+        // Cold process must persist at least one framed code object under
+        // <cacheDir>/rotating/plugins/.
+        ASSERT_GE(countRegularFiles(_cacheDir / "rotating" / "plugins"), 1U);
+
+        {
+            const ScopedEnvironmentVariableSetter setPhase("HIPDNN_TEST_MLOPS_CHILD_PHASE", "warm");
+            const ScopedEnvironmentVariableSetter setOut("HIPDNN_TEST_MLOPS_CHILD_OUT",
+                                                         warmFile.u8string());
+            ASSERT_EQ(std::system(cmd.c_str()), 0);
+        }
+
+        const auto readFloats = [](const std::filesystem::path& p) {
+            std::ifstream in(p, std::ios::binary | std::ios::ate);
+            const auto bytes = static_cast<size_t>(in.tellg());
+            in.seekg(0);
+            std::vector<float> vals(bytes / sizeof(float), 0.0f);
+            in.read(reinterpret_cast<char*>(vals.data()), static_cast<std::streamsize>(bytes));
+            return vals;
+        };
+        const auto coldOut = readFloats(coldFile);
+        const auto warmOut = readFloats(warmFile);
+        ASSERT_FALSE(coldOut.empty());
+        EXPECT_EQ(warmOut, coldOut);
+    }
+
     int _deviceId = 0;
     std::string _pluginPathStr;
     std::filesystem::path _cacheDir;
+    ScopedEnvironmentVariableSetter _sharedL1{"HIPDNN_CACHE_SHARED_L1", "1"};
 };
 
 } // namespace
 
+TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture, ColdAndWarmProcessesPersistAndLoadFromBackendL1)
+{
+    runColdAndWarmBackendL1Test("ColdAndWarmProcessesPersistAndLoadFromBackendL1",
+                                /*verifyWarm=*/false);
+}
+
 TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
        ColdAndWarmProcessesPersistAndHitBackendL1WithVerifyMode)
 {
-    const std::string childPhase = getEnv("HIPDNN_TEST_MLOPS_CHILD_PHASE");
-    const std::string childCacheDir = getEnv("HIPDNN_TEST_MLOPS_CHILD_DIR");
-    const std::string childOutPath = getEnv("HIPDNN_TEST_MLOPS_CHILD_OUT");
-    if(!childPhase.empty() && !childCacheDir.empty() && !childOutPath.empty())
-    {
-        const bool isWarm = (childPhase == "warm");
-        const ScopedEnvironmentVariableSetter setCacheDir("HIPDNN_CACHE_DIR", childCacheDir);
-        const ScopedEnvironmentVariableSetter clearDisable("HIPDNN_DISABLE_CACHE", "");
-        const ScopedEnvironmentVariableSetter clearUrl("HIPDNN_CACHE_STORE_URL", "");
-        const ScopedEnvironmentVariableSetter setTrace("HIPDNN_CACHE_TRACE", "1");
-        const ScopedEnvironmentVariableSetter setVerify("HIPDNN_CACHE_VERIFY", isWarm ? "1" : "0");
-
-        int token = 0;
-        hipdnnSeverity_t origLevel = HIPDNN_SEV_OFF;
-        ASSERT_EQ(hipdnnBackendGetGlobalLogLevel_ext(&origLevel), HIPDNN_STATUS_SUCCESS);
-        const auto recorder = IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-        const auto cb = IsolatedLogRecorder::getIsolatedUserRecordingCallback();
-        ASSERT_EQ(
-            hipdnnSetUserLogCallback_ext(cb, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &token),
-            HIPDNN_STATUS_SUCCESS);
-        ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
-        const struct RestoreLog
-        {
-            hipdnnUserLogCallback_t callback;
-            void* userToken;
-            hipdnnSeverity_t saved;
-            ~RestoreLog()
-            {
-                (void)hipdnnSetUserLogCallback_ext(
-                    callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_SYNC, userToken);
-                (void)hipdnnBackendSetGlobalLogLevel_ext(saved);
-            }
-        } restore{cb, &token, origLevel};
-
-        hipdnnHandle_t handle = nullptr;
-        hipStream_t stream = nullptr;
-        ASSERT_EQ(hipdnnCreate(&handle), HIPDNN_STATUS_SUCCESS);
-        ASSERT_EQ(hipStreamCreate(&stream), hipSuccess);
-        ASSERT_EQ(hipdnnSetStream(handle, stream), HIPDNN_STATUS_SUCCESS);
-
-        BuiltRmsnormPlan plan;
-        std::string err;
-        ASSERT_TRUE(buildRmsnormPlan(handle, 101U, 0.0f, plan, err)) << err;
-        auto pack = plan.bundle.toDeviceVariantPack();
-        const auto exec = plan.graph.execute(handle, pack, plan.workspace->get());
-        ASSERT_EQ(exec.code, ErrorCode::OK) << exec.err_msg;
-        ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
-        const auto outVec = readOutput(plan);
-
-        ASSERT_EQ(hipStreamDestroy(stream), hipSuccess);
-        ASSERT_EQ(hipdnnDestroy(handle), HIPDNN_STATUS_SUCCESS);
-
-        if(isWarm)
-        {
-            EXPECT_FALSE(
-                recorder.hasLogContaining(HIPDNN_SEV_WARN, "differs from a recomputed one"))
-                << recorder.getRecordedLogsAsString();
-            EXPECT_TRUE(
-                recorder.hasLogContaining(HIPDNN_SEV_INFO, "unified cache: hit L1 plugins/"))
-                << recorder.getRecordedLogsAsString();
-        }
-        else
-        {
-            EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "unified cache: miss plugins/"))
-                << recorder.getRecordedLogsAsString();
-        }
-
-        std::ofstream out(std::filesystem::path(childOutPath), std::ios::binary);
-        ASSERT_TRUE(out.good());
-        out.write(reinterpret_cast<const char*>(outVec.data()),
-                  static_cast<std::streamsize>(outVec.size() * sizeof(float)));
-        ASSERT_TRUE(out.good());
-        return;
-    }
-
-#if defined(_WIN32)
-    const auto exe = getCurrentExecutableDirectory() / "hip_kernel_provider_integration_tests.exe";
-#else
-    const auto exe = getCurrentExecutableDirectory() / "hip_kernel_provider_integration_tests";
-#endif
-    const std::string cmd = "\"" + exe.u8string()
-                            + "\" --gtest_filter=IntegrationGpuHipMlopsCodeCacheAndCapture."
-                              "ColdAndWarmProcessesPersistAndHitBackendL1WithVerifyMode";
-
-    const auto coldFile = _cacheDir / "cold_out.bin";
-    const auto warmFile = _cacheDir / "warm_out.bin";
-    const ScopedEnvironmentVariableSetter setChildDir("HIPDNN_TEST_MLOPS_CHILD_DIR",
-                                                      _cacheDir.u8string());
-    {
-        const ScopedEnvironmentVariableSetter setPhase("HIPDNN_TEST_MLOPS_CHILD_PHASE", "cold");
-        const ScopedEnvironmentVariableSetter setOut("HIPDNN_TEST_MLOPS_CHILD_OUT",
-                                                     coldFile.u8string());
-        ASSERT_EQ(std::system(cmd.c_str()), 0);
-    }
-
-    // Cold process must persist at least one framed code object under <cacheDir>/rotating/plugins/.
-    ASSERT_GE(countRegularFiles(_cacheDir / "rotating" / "plugins"), 1U);
-
-    {
-        const ScopedEnvironmentVariableSetter setPhase("HIPDNN_TEST_MLOPS_CHILD_PHASE", "warm");
-        const ScopedEnvironmentVariableSetter setOut("HIPDNN_TEST_MLOPS_CHILD_OUT",
-                                                     warmFile.u8string());
-        ASSERT_EQ(std::system(cmd.c_str()), 0);
-    }
-
-    const auto readFloats = [](const std::filesystem::path& p) {
-        std::ifstream in(p, std::ios::binary | std::ios::ate);
-        const auto bytes = static_cast<size_t>(in.tellg());
-        in.seekg(0);
-        std::vector<float> vals(bytes / sizeof(float), 0.0f);
-        in.read(reinterpret_cast<char*>(vals.data()), static_cast<std::streamsize>(bytes));
-        return vals;
-    };
-    const auto coldOut = readFloats(coldFile);
-    const auto warmOut = readFloats(warmFile);
-    ASSERT_FALSE(coldOut.empty());
-    EXPECT_EQ(warmOut, coldOut);
+    runColdAndWarmBackendL1Test("ColdAndWarmProcessesPersistAndHitBackendL1WithVerifyMode",
+                                /*verifyWarm=*/true);
 }
 
 TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
@@ -334,12 +513,16 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
 {
     const ScopedEnvironmentVariableSetter setCacheDir("HIPDNN_CACHE_DIR", _cacheDir.u8string());
 
-    hipdnnHandle_t workerHandle = nullptr;
-    ASSERT_EQ(hipdnnCreate(&workerHandle), HIPDNN_STATUS_SUCCESS);
+    hipStream_t rawCapturedStream = nullptr;
+    ASSERT_EQ(hipStreamCreateWithFlags(&rawCapturedStream, hipStreamNonBlocking), hipSuccess);
+    ScopedStream capturedStream(rawCapturedStream);
 
-    hipStream_t capturedStream = nullptr;
-    ASSERT_EQ(hipStreamCreateWithFlags(&capturedStream, hipStreamNonBlocking), hipSuccess);
-    ASSERT_EQ(hipStreamBeginCapture(capturedStream, hipStreamCaptureModeGlobal), hipSuccess);
+    hipdnnHandle_t rawWorkerHandle = nullptr;
+    ASSERT_EQ(hipdnnCreate(&rawWorkerHandle), HIPDNN_STATUS_SUCCESS);
+    ScopedHandle workerHandle(rawWorkerHandle);
+
+    ASSERT_EQ(hipStreamBeginCapture(capturedStream.get(), hipStreamCaptureModeGlobal), hipSuccess);
+    ActiveCaptureGuard captureGuard(capturedStream.get());
 
     std::string workerError;
     std::thread builder([&] {
@@ -348,7 +531,8 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
             workerError = "hipSetDevice failed on worker thread";
             return;
         }
-        // Build and destroy two distinct LayernormFwd plans (cold compile + warm hit) during capture.
+        // Build and destroy two distinct LayernormFwd plans (cold compile + warm hit) during
+        // capture.
         for(const int64_t channels : {int64_t{4}, int64_t{8}})
         {
             const std::vector<int64_t> dims = {2, 4, 2, channels};
@@ -378,7 +562,7 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
             outs[0]->set_output(true).set_data_type(hipdnn_frontend::DataType::FLOAT);
             outs[1]->set_output(true).set_data_type(hipdnn_frontend::DataType::FLOAT);
             outs[2]->set_output(true).set_data_type(hipdnn_frontend::DataType::FLOAT);
-            const auto built = g.build(workerHandle);
+            const auto built = g.build(workerHandle.get());
             if(built.code != ErrorCode::OK)
             {
                 workerError = built.err_msg;
@@ -397,14 +581,13 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
     });
     builder.join();
 
-    hipGraph_t capturedGraph = nullptr;
-    const auto endStatus = hipStreamEndCapture(capturedStream, &capturedGraph);
-    if(capturedGraph != nullptr)
-    {
-        EXPECT_EQ(hipGraphDestroy(capturedGraph), hipSuccess);
-    }
-    EXPECT_EQ(hipStreamDestroy(capturedStream), hipSuccess);
-    EXPECT_EQ(hipdnnDestroy(workerHandle), HIPDNN_STATUS_SUCCESS);
+    hipGraph_t rawCapturedGraph = nullptr;
+    const auto endStatus = captureGuard.end(&rawCapturedGraph);
+    ScopedGraph capturedGraph(rawCapturedGraph);
+
+    capturedGraph.reset();
+    workerHandle.reset();
+    capturedStream.reset();
 
     EXPECT_TRUE(workerError.empty()) << workerError;
     EXPECT_EQ(endStatus, hipSuccess) << hipGetErrorString(endStatus);
@@ -415,27 +598,34 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
 {
     const ScopedEnvironmentVariableSetter setCacheDir("HIPDNN_CACHE_DIR", _cacheDir.u8string());
 
+    // Member declaration order ensures reverse destruction order:
+    // exec -> graph -> plan -> handle -> stream.
     struct Lane
     {
-        hipdnnHandle_t handle = nullptr;
-        hipStream_t stream = nullptr;
+        ScopedStream stream;
+        ScopedHandle handle;
         BuiltRmsnormPlan plan;
         std::unordered_map<int64_t, void*> pack;
         std::vector<float> expected;
-        hipGraph_t graph = nullptr;
-        hipGraphExec_t exec = nullptr;
+        ScopedGraph graph;
+        ScopedGraphExec exec;
     };
 
     std::array<Lane, 2> lanes;
     for(size_t i = 0; i < lanes.size(); ++i)
     {
         auto& lane = lanes[i];
-        ASSERT_EQ(hipdnnCreate(&lane.handle), HIPDNN_STATUS_SUCCESS);
-        ASSERT_EQ(hipStreamCreateWithFlags(&lane.stream, hipStreamNonBlocking), hipSuccess);
-        ASSERT_EQ(hipdnnSetStream(lane.handle, lane.stream), HIPDNN_STATUS_SUCCESS);
+        hipStream_t rawStream = nullptr;
+        ASSERT_EQ(hipStreamCreateWithFlags(&rawStream, hipStreamNonBlocking), hipSuccess);
+        lane.stream.reset(rawStream);
+
+        hipdnnHandle_t rawHandle = nullptr;
+        ASSERT_EQ(hipdnnCreate(&rawHandle), HIPDNN_STATUS_SUCCESS);
+        lane.handle.reset(rawHandle);
+        ASSERT_EQ(hipdnnSetStream(lane.handle.get(), lane.stream.get()), HIPDNN_STATUS_SUCCESS);
 
         std::string err;
-        ASSERT_TRUE(buildRmsnormPlan(lane.handle,
+        ASSERT_TRUE(buildRmsnormPlan(lane.handle.get(),
                                      static_cast<unsigned int>(200 + i * 37),
                                      static_cast<float>(i) * 0.5f,
                                      lane.plan,
@@ -444,17 +634,26 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
         lane.pack = lane.plan.bundle.toDeviceVariantPack();
 
         // Compute eager reference output first.
-        ASSERT_EQ(lane.plan.graph.execute(lane.handle, lane.pack, lane.plan.workspace->get()).code,
-                  ErrorCode::OK);
-        ASSERT_EQ(hipStreamSynchronize(lane.stream), hipSuccess);
+        ASSERT_EQ(
+            lane.plan.graph.execute(lane.handle.get(), lane.pack, lane.plan.workspace->get()).code,
+            ErrorCode::OK);
+        ASSERT_EQ(hipStreamSynchronize(lane.stream.get()), hipSuccess);
         lane.expected = readOutput(lane.plan);
 
         // Capture into an independent hipGraphExec_t.
-        ASSERT_EQ(hipStreamBeginCapture(lane.stream, hipStreamCaptureModeThreadLocal), hipSuccess);
-        ASSERT_EQ(lane.plan.graph.execute(lane.handle, lane.pack, lane.plan.workspace->get()).code,
-                  ErrorCode::OK);
-        ASSERT_EQ(hipStreamEndCapture(lane.stream, &lane.graph), hipSuccess);
-        ASSERT_EQ(hipGraphInstantiate(&lane.exec, lane.graph, nullptr, nullptr, 0), hipSuccess);
+        ASSERT_EQ(hipStreamBeginCapture(lane.stream.get(), hipStreamCaptureModeThreadLocal),
+                  hipSuccess);
+        ActiveCaptureGuard captureGuard(lane.stream.get());
+        ASSERT_EQ(
+            lane.plan.graph.execute(lane.handle.get(), lane.pack, lane.plan.workspace->get()).code,
+            ErrorCode::OK);
+        hipGraph_t rawGraph = nullptr;
+        ASSERT_EQ(captureGuard.end(&rawGraph), hipSuccess);
+        lane.graph.reset(rawGraph);
+
+        hipGraphExec_t rawExec = nullptr;
+        ASSERT_EQ(hipGraphInstantiate(&rawExec, lane.graph.get(), nullptr, nullptr, 0), hipSuccess);
+        lane.exec.reset(rawExec);
     }
 
     ASSERT_NE(lanes[0].expected, lanes[1].expected);
@@ -466,9 +665,9 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
         ASSERT_EQ(hipMemsetAsync(lane.pack.at(lane.plan.yAttr->get_uid()),
                                  0,
                                  outTensor->elementCount() * sizeof(float),
-                                 lane.stream),
+                                 lane.stream.get()),
                   hipSuccess);
-        ASSERT_EQ(hipStreamSynchronize(lane.stream), hipSuccess);
+        ASSERT_EQ(hipStreamSynchronize(lane.stream.get()), hipSuccess);
     }
 
     std::array<hipError_t, 2> replayErrors{hipSuccess, hipSuccess};
@@ -484,14 +683,15 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
             }
             for(int iter = 0; iter < 8; ++iter)
             {
-                if(const auto launchErr = hipGraphLaunch(lanes[i].exec, lanes[i].stream);
+                if(const auto launchErr
+                   = hipGraphLaunch(lanes[i].exec.get(), lanes[i].stream.get());
                    launchErr != hipSuccess)
                 {
                     replayErrors[i] = launchErr;
                     return;
                 }
             }
-            replayErrors[i] = hipStreamSynchronize(lanes[i].stream);
+            replayErrors[i] = hipStreamSynchronize(lanes[i].stream.get());
         });
     }
     for(auto& w : workers)
@@ -508,23 +708,6 @@ TEST_F(IntegrationGpuHipMlopsCodeCacheAndCapture,
         {
             EXPECT_NEAR(actual[idx], lanes[i].expected[idx], 1e-5f)
                 << "lane=" << i << " idx=" << idx;
-        }
-
-        if(lanes[i].exec != nullptr)
-        {
-            EXPECT_EQ(hipGraphExecDestroy(lanes[i].exec), hipSuccess);
-        }
-        if(lanes[i].graph != nullptr)
-        {
-            EXPECT_EQ(hipGraphDestroy(lanes[i].graph), hipSuccess);
-        }
-        if(lanes[i].stream != nullptr)
-        {
-            EXPECT_EQ(hipStreamDestroy(lanes[i].stream), hipSuccess);
-        }
-        if(lanes[i].handle != nullptr)
-        {
-            EXPECT_EQ(hipdnnDestroy(lanes[i].handle), HIPDNN_STATUS_SUCCESS);
         }
     }
 }

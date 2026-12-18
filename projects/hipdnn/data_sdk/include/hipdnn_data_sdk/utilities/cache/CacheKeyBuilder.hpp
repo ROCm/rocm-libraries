@@ -6,11 +6,8 @@
 #include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_data_sdk/utilities/cache/CacheBytes.hpp>
 
-#include <algorithm>
 #include <cstdint>
-#include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -22,6 +19,9 @@
 /// same bytes, and changing what a namespace puts in its key is a new tag, not a silent clash.
 /// The core compares these bytes in full on every read, so a key holds the field content itself,
 /// or a SHA-256 of content too large to carry; never a 64-bit hash.
+///
+/// Introduced in hipdnn_data_sdk 0.3.0.
+/// @since 0.3.0
 namespace hipdnn_data_sdk::utilities::cache
 {
 
@@ -77,30 +77,5 @@ public:
 private:
     std::vector<uint8_t> _bytes;
 };
-
-/// The identity of one loaded engine, as it enters a library revision.
-struct EngineRevision
-{
-    std::string engineId;
-    std::string revision;
-};
-
-/// The library revision: a digest of every loaded engine's identity (RFC 0026 §7.1).
-///
-/// It changes when any engine's revision changes, or when an engine is added or removed, and it
-/// does not depend on the order the engines were loaded in.
-inline Sha256Digest libraryRevision(std::vector<EngineRevision> engines)
-{
-    std::sort(engines.begin(), engines.end(), [](const auto& a, const auto& b) {
-        return std::tie(a.engineId, a.revision) < std::tie(b.engineId, b.revision);
-    });
-    CacheKeyBuilder builder("hipdnn.library_revision.v1");
-    builder.addUnsigned(engines.size());
-    for(const auto& engine : engines)
-    {
-        builder.addString(engine.engineId).addString(engine.revision);
-    }
-    return sha256(builder.bytes().data(), builder.bytes().size());
-}
 
 } // namespace hipdnn_data_sdk::utilities::cache

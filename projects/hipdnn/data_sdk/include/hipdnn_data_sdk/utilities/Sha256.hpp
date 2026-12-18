@@ -16,6 +16,9 @@
 /// One implementation for every hipDNN use: UHD fingerprints (RFC 0019 §6.3), and the cache's
 /// entry digest, checksum and content hashes (RFC 0026 §8.2). It is in-tree so a digest cannot
 /// drift with a third-party library version, and it is not behind any build option.
+///
+/// Introduced in hipdnn_data_sdk 0.3.0.
+/// @since 0.3.0
 namespace hipdnn_data_sdk::utilities
 {
 

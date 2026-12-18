@@ -30,6 +30,29 @@ void writeBuffer(char* dst, size_t* dstLen, const std::string& text)
     }
 }
 
+void writePackedSchemes(char* dst,
+                        size_t* dstLen,
+                        size_t* schemeCount,
+                        const std::vector<std::string>& schemes)
+{
+    std::string packed;
+    for(const auto& s : schemes)
+    {
+        packed.append(s);
+        packed.push_back('\0');
+    }
+    if(packed.empty())
+    {
+        packed.push_back('\0');
+    }
+    *schemeCount = schemes.size();
+    *dstLen = packed.size();
+    if(dst != nullptr)
+    {
+        std::copy_n(packed.data(), packed.size(), dst);
+    }
+}
+
 class TestCacheApi : public ::testing::Test
 {
 protected:
@@ -90,43 +113,28 @@ TEST_F(TestCacheApi, GetAvailableCacheBackendsSplitsSchemesAndPopulatesMetadata)
         return HIPDNN_STATUS_SUCCESS;
     });
 
-    EXPECT_CALL(*_mockBackend, getCacheBackendInfoExt(0, _, _, _, _, _, _, _, _, _))
+    EXPECT_CALL(*_mockBackend, getCacheBackendInfoExt(0, NotNull()))
         .Times(2)
-        .WillRepeatedly([](size_t,
-                           char* schemes,
-                           size_t* schemesLen,
-                           char* pluginName,
-                           size_t* pluginNameLen,
-                           char* pluginVersion,
-                           size_t* pluginVersionLen,
-                           char* apiVersion,
-                           size_t* apiVersionLen,
-                           int* isBuiltIn) {
-            writeBuffer(schemes, schemesLen, "file");
-            writeBuffer(pluginName, pluginNameLen, "hipdnn_backend");
-            writeBuffer(pluginVersion, pluginVersionLen, "0.6.0");
-            writeBuffer(apiVersion, apiVersionLen, "1.0.0");
-            *isBuiltIn = 1;
+        .WillRepeatedly([](size_t, hipdnnCacheBackendInfo_ext_t* info) {
+            EXPECT_EQ(info->structSize, sizeof(hipdnnCacheBackendInfo_ext_t));
+            writePackedSchemes(info->schemes, &info->schemesBufLen, &info->schemeCount, {"file"});
+            writeBuffer(info->pluginName, &info->pluginNameLen, "hipdnn_backend");
+            writeBuffer(info->pluginVersion, &info->pluginVersionLen, "0.7.0");
+            writeBuffer(info->apiVersion, &info->apiVersionLen, "1.0.0");
+            info->isBuiltIn = 1;
             return HIPDNN_STATUS_SUCCESS;
         });
 
-    EXPECT_CALL(*_mockBackend, getCacheBackendInfoExt(1, _, _, _, _, _, _, _, _, _))
+    EXPECT_CALL(*_mockBackend, getCacheBackendInfoExt(1, NotNull()))
         .Times(2)
-        .WillRepeatedly([](size_t,
-                           char* schemes,
-                           size_t* schemesLen,
-                           char* pluginName,
-                           size_t* pluginNameLen,
-                           char* pluginVersion,
-                           size_t* pluginVersionLen,
-                           char* apiVersion,
-                           size_t* apiVersionLen,
-                           int* isBuiltIn) {
-            writeBuffer(schemes, schemesLen, "redis;rediss");
-            writeBuffer(pluginName, pluginNameLen, "custom_redis_cache");
-            writeBuffer(pluginVersion, pluginVersionLen, "1.0.0");
-            writeBuffer(apiVersion, apiVersionLen, "1.0.0");
-            *isBuiltIn = 0;
+        .WillRepeatedly([](size_t, hipdnnCacheBackendInfo_ext_t* info) {
+            EXPECT_EQ(info->structSize, sizeof(hipdnnCacheBackendInfo_ext_t));
+            writePackedSchemes(
+                info->schemes, &info->schemesBufLen, &info->schemeCount, {"redis", "rediss"});
+            writeBuffer(info->pluginName, &info->pluginNameLen, "custom_redis_cache");
+            writeBuffer(info->pluginVersion, &info->pluginVersionLen, "1.0.0");
+            writeBuffer(info->apiVersion, &info->apiVersionLen, "1.0.0");
+            info->isBuiltIn = 0;
             return HIPDNN_STATUS_SUCCESS;
         });
 
@@ -137,7 +145,7 @@ TEST_F(TestCacheApi, GetAvailableCacheBackendsSplitsSchemesAndPopulatesMetadata)
     EXPECT_TRUE(backends[0].isBuiltIn);
     EXPECT_EQ(backends[0].schemes, std::vector<std::string>({"file"}));
     EXPECT_EQ(backends[0].pluginName, "hipdnn_backend");
-    EXPECT_EQ(backends[0].pluginVersion, "0.6.0");
+    EXPECT_EQ(backends[0].pluginVersion, "0.7.0");
     EXPECT_EQ(backends[0].apiVersion, "1.0.0");
 
     EXPECT_FALSE(backends[1].isBuiltIn);
@@ -158,7 +166,9 @@ TEST_F(TestCacheApi, SetAndGetCacheConfigRoundTripThroughBackend)
     EXPECT_CALL(*_mockBackend, setCacheConfigExt(NotNull()))
         .WillOnce([&](const hipdnnCacheConfig_ext_t* cfg) {
             EXPECT_EQ(cfg->structSize, sizeof(hipdnnCacheConfig_ext_t));
+            EXPECT_EQ(cfg->flags, HIPDNN_CACHE_CONFIG_V1_KNOWN_FLAGS);
             EXPECT_EQ(cfg->persistenceDisabled, 0);
+            EXPECT_EQ(cfg->reserved, 0);
             EXPECT_STREQ(cfg->storeUrl, desired.storeUrl.c_str());
             EXPECT_EQ(cfg->maxSizeBytes, desired.maxSizeBytes);
             EXPECT_EQ(cfg->maxEntries, desired.maxEntries);
@@ -166,21 +176,19 @@ TEST_F(TestCacheApi, SetAndGetCacheConfigRoundTripThroughBackend)
         });
     EXPECT_TRUE(setCacheConfig(desired).is_good());
 
-    EXPECT_CALL(*_mockBackend, getCacheConfigExt(_, _, _, _, _, _))
+    EXPECT_CALL(*_mockBackend, getCacheConfigExt(NotNull()))
         .Times(2)
-        .WillRepeatedly([&](hipdnnCacheConfig_ext_t* cfg,
-                            char* scheme,
-                            size_t* schemeLen,
-                            char* url,
-                            size_t* urlLen,
-                            int* overriddenByEnv) {
+        .WillRepeatedly([&](hipdnnEffectiveCacheConfig_ext_t* cfg) {
+            EXPECT_EQ(cfg->structSize, sizeof(hipdnnEffectiveCacheConfig_ext_t));
+            cfg->flags = HIPDNN_CACHE_CONFIG_V1_KNOWN_FLAGS;
             cfg->persistenceDisabled = 0;
-            cfg->storeUrl = nullptr;
+            cfg->overriddenByEnv = 1;
             cfg->maxSizeBytes = desired.maxSizeBytes;
             cfg->maxEntries = desired.maxEntries;
-            writeBuffer(scheme, schemeLen, "redis");
-            writeBuffer(url, urlLen, "redis://user:***@localhost:6379/0");
-            *overriddenByEnv = 1;
+            writeBuffer(cfg->activeScheme, &cfg->activeSchemeLen, "redis");
+            writeBuffer(cfg->effectiveStoreUrl,
+                        &cfg->effectiveStoreUrlLen,
+                        "redis://user:***@localhost:6379/0");
             return HIPDNN_STATUS_SUCCESS;
         });
 
@@ -198,7 +206,10 @@ TEST_F(TestCacheApi, ResetSnakeCaseAliasesAndBackendFailurePathsPropagateLastErr
 {
     EXPECT_CALL(*_mockBackend, setCacheConfigExt(NotNull()))
         .WillOnce([](const hipdnnCacheConfig_ext_t* cfg) {
+            EXPECT_EQ(cfg->structSize, sizeof(hipdnnCacheConfig_ext_t));
+            EXPECT_EQ(cfg->flags, 0U);
             EXPECT_EQ(cfg->persistenceDisabled, 0);
+            EXPECT_EQ(cfg->reserved, 0);
             EXPECT_EQ(cfg->storeUrl, nullptr);
             EXPECT_EQ(cfg->maxSizeBytes, 0U);
             EXPECT_EQ(cfg->maxEntries, 0U);
@@ -219,8 +230,7 @@ TEST_F(TestCacheApi, ResetSnakeCaseAliasesAndBackendFailurePathsPropagateLastErr
     EXPECT_NE(backendsErr.get_message().find("backend count detail"), std::string::npos)
         << backendsErr.get_message();
 
-    EXPECT_CALL(*_mockBackend,
-                getCacheConfigExt(NotNull(), nullptr, NotNull(), nullptr, NotNull(), NotNull()))
+    EXPECT_CALL(*_mockBackend, getCacheConfigExt(NotNull()))
         .WillOnce(testing::Return(HIPDNN_STATUS_BAD_PARAM));
     EXPECT_CALL(*_mockBackend, getLastErrorString(NotNull(), _))
         .WillOnce([](char* buf, size_t maxLen) {

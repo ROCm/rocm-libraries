@@ -17,7 +17,8 @@
  * - Minor version differences: Backward compatible (additive growth guarded by `struct_size`)
  * - Patch version differences: Always compatible
  *
- * @since 1.2.0
+ * Introduced in hipdnn_plugin_sdk 1.3.0.
+ * @since 1.3.0
  */
 
 /**

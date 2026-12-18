@@ -238,37 +238,6 @@ const char* frameCheckName(FrameCheck check)
     }
 }
 
-Placement defaultPlacement(const CacheConfig& config)
-{
-    if(config.persistenceDisabled)
-    {
-        Placement none;
-        none.summary = "persistence disabled by HIPDNN_DISABLE_CACHE";
-        return none;
-    }
-    if(!config.storeUrl.empty())
-    {
-        // A networked store has no directory to place, relocate or create.
-        Placement networked;
-        networked.storeUrl = config.storeUrl;
-        networked.l1Kind = FilesystemKind::SHARED;
-        networked.summary = "L1 is the networked store " + redactStoreUrl(config.storeUrl);
-        if(hipdnn_data_sdk::utilities::isSecureExecution())
-        {
-            networked.codeAllowed = false;
-            networked.summary += "; code namespaces memory-only under secure execution";
-        }
-        return networked;
-    }
-    if(config.root.empty())
-    {
-        Placement none;
-        none.summary = "no cache root could be resolved";
-        return none;
-    }
-    return resolvePlacement(placementInputsFromEnvironment(config.root, config.explicitRoot));
-}
-
 std::unique_ptr<ICacheStore> networkedStore(const std::string& url)
 {
     if(auto store = CacheStorePluginManager::defaultInstance().open(url, true))
@@ -313,12 +282,53 @@ std::optional<std::filesystem::space_info> filesystemSpace(const std::filesystem
     return space;
 }
 
+Placement defaultPlacement(const CacheConfig& config, bool secureExecution)
+{
+    if(config.persistenceDisabled)
+    {
+        Placement none;
+        none.summary = "persistence disabled by HIPDNN_DISABLE_CACHE";
+        return none;
+    }
+    if(!config.storeUrl.empty())
+    {
+        // A networked store has no directory to place, relocate or create.
+        Placement networked;
+        networked.storeUrl = config.storeUrl;
+        networked.l1Kind = FilesystemKind::SHARED;
+        networked.summary = "L1 is the networked store " + redactStoreUrl(config.storeUrl);
+        if(secureExecution)
+        {
+            networked.codeAllowed = false;
+            networked.summary += "; code namespaces memory-only under secure execution";
+        }
+        return networked;
+    }
+    if(config.root.empty())
+    {
+        Placement none;
+        none.summary = "no cache root could be resolved";
+        return none;
+    }
+    auto inputs = placementInputsFromEnvironment(config.root, config.explicitRoot);
+    inputs.secureExecution = secureExecution;
+    return resolvePlacement(inputs);
+}
+
+Placement defaultPlacement(const CacheConfig& config)
+{
+    return defaultPlacement(config, hipdnn_data_sdk::utilities::isSecureExecution());
+}
+
 UnifiedCache& UnifiedCache::instance()
 {
     // Intentionally leaked: a static destructor would run at exit before plugins and other
     // static destructors that may still use the cache are torn down.
-    static auto* s_cache
-        = new UnifiedCache(resolveCacheConfig, defaultPlacement, defaultStore, defaultPrepareRoot);
+    static auto* s_cache = new UnifiedCache(
+        resolveCacheConfig,
+        [](const CacheConfig& config) { return defaultPlacement(config); },
+        defaultStore,
+        defaultPrepareRoot);
     return *s_cache;
 }
 
@@ -1291,26 +1301,6 @@ CacheWrite UnifiedCache::merge(const NamespaceSpec& spec,
     }
 }
 
-void UnifiedCache::remove(const NamespaceSpec& spec, ConstBytes key)
-{
-    try
-    {
-        const auto context = resolve(spec, key);
-        l0Erase(context.l0Key);
-        if(l1Usable(context, spec) && inspectStore(*context.store) == RelocatedState::READY
-           && context.store->store->capabilities().writable)
-        {
-            context.store->store->remove(
-                addressFor(spec, effectiveKey(context.saltedKey, context.key)));
-        }
-    }
-    catch(...)
-    {
-        // Every failure is a miss later; nothing to report (§12).
-        return;
-    }
-}
-
 std::shared_ptr<const std::vector<uint8_t>> UnifiedCache::getOrCreate(const NamespaceSpec& spec,
                                                                       ConstBytes key,
                                                                       const ValueProducer& producer)
@@ -1443,7 +1433,7 @@ std::shared_ptr<const std::vector<uint8_t>> UnifiedCache::getOrCreate(const Name
     }
 }
 
-CacheInfo UnifiedCache::info(bool includeUsage)
+CacheInfo UnifiedCache::info()
 {
     CacheInfo info;
     try
@@ -1466,23 +1456,6 @@ CacheInfo UnifiedCache::info(bool includeUsage)
             info.storeOpened = (state->store != nullptr && !state->unusable
                                 && relState != RelocatedState::UNUSABLE);
         }
-        if(includeUsage)
-        {
-            if(relState == RelocatedState::READY)
-            {
-                StoreUsage usage;
-                if(state->store->usage(usage) == StoreStatus::OK)
-                {
-                    info.usage = usage;
-                }
-            }
-            else if(relState == RelocatedState::MISSING)
-            {
-                info.usage = StoreUsage{};
-            }
-            const std::lock_guard<std::mutex> lock(_mutex);
-            info.counters = _counters;
-        }
     }
     catch(...)
     {
@@ -1490,43 +1463,6 @@ CacheInfo UnifiedCache::info(bool includeUsage)
         return info;
     }
     return info;
-}
-
-bool UnifiedCache::clear()
-{
-    try
-    {
-        {
-            const std::lock_guard<std::mutex> lock(_mutex);
-            _l0.clear();
-            _l0Order.clear();
-            _l0Bytes = 0;
-        }
-        const auto state = storeFor(_configSource());
-        if(state->store == nullptr)
-        {
-            return true;
-        }
-        const auto relState = inspectStore(*state);
-        if(relState == RelocatedState::UNUSABLE)
-        {
-            return false;
-        }
-        if(relState == RelocatedState::MISSING)
-        {
-            return true;
-        }
-        const auto status = state->store->clear();
-        const std::lock_guard<std::mutex> lock(state->mutex);
-        state->usageKnown = false;
-        state->bytes = 0;
-        state->entries = 0;
-        return status == StoreStatus::OK || status == StoreStatus::MISS;
-    }
-    catch(...)
-    {
-        return false;
-    }
 }
 
 CacheCounters UnifiedCache::counters(std::string_view nameSpace)

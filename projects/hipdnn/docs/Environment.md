@@ -394,7 +394,7 @@ export HIPDNN_APPLICABILITY_MIN_OFFLOAD_VARIANTS=0
 
 #### HIPDNN_CACHE_DIR
 
-The root directory hipDNN writes its file-backed caches to. Three features share it: the backend-owned unified cache (JIT-compiled GPU code objects under `rotating/plugins/<plugin>/code/` and local file-digest records under `pinned/identity/files/`), the kernel ingestor's winner cache (`ingestor-winners/`), and the autotune exact-match ranking cache (`autotune-rankings/`, see below).
+The root directory hipDNN writes its file-backed caches to. Three features share it: the backend-owned unified cache (JIT-compiled GPU code objects under `rotating/plugins/<plugin>/code/` and local file-digest records under `rotating/identity/files/`), the kernel ingestor's winner cache (`ingestor-winners/`), and the autotune exact-match ranking cache (`autotune-rankings/`, see below).
 
 | Value      | Description                                            |
 |------------|--------------------------------------------------------|
@@ -454,12 +454,13 @@ export HIPDNN_DISABLE_CACHE=1
 
 **Notes:**
 - Takes precedence over `HIPDNN_CACHE_DIR`: both set is not an error, but the disable wins.
+- Honored even in a secure execution environment (`AT_SECURE` on Linux), so an operator or wrapper can still disable caching on a privileged process.
 - Read each time hipDNN resolves the cache root, not once per process, so it can be toggled between runs without restarting anything long-lived.
-- Takes precedence over `HIPDNN_CACHE_STORE_URL` and programmatic `hipdnnSetCacheConfig_ext()` / `hipdnn_frontend::setCacheConfig()`; in-process `L0` memoization stays active.
+- Takes precedence over `HIPDNN_CACHE_STORE_URL` and programmatic `hipdnnBackendSetCacheConfig_ext()` / `hipdnn_frontend::setCacheConfig()`; in-process `L0` memoization stays active.
 
 #### HIPDNN_CACHE_STORE_URL
 
-Selects the persistent `L1` backing store for the unified cache by URL, overriding `HIPDNN_CACHE_DIR` and `hipdnnSetCacheConfig_ext()`.
+Selects the persistent `L1` backing store for the unified cache by URL, overriding `HIPDNN_CACHE_DIR` and `hipdnnBackendSetCacheConfig_ext()`.
 
 | Value            | Description                                            |
 |------------------|--------------------------------------------------------|
@@ -467,7 +468,7 @@ Selects the persistent `L1` backing store for the unified cache by URL, overridi
 | `file://<path>`  | Use the built-in per-entry file store at `<path>` (`~` expanded as for `HIPDNN_CACHE_DIR`) |
 | `<scheme>://...` | Open the store through the loaded cache-store plugin serving `<scheme>` (e.g. `postgresql://host:5432/db`) |
 
-Credentials in userinfo (`user:password@`) and secret query parameters (`password`, `passwd`, `token`, `access_token`, `api_key`, `secret`, `signature`, `x-amz-signature`) are redacted in logs and in `hipdnnGetCacheConfig_ext()`. Node-local metadata namespaces (`identity/files`) stay in process memory when `L1` is a non-`file://` store. Ignored under secure execution (`AT_SECURE`).
+Credentials in userinfo (`user:password@`) must percent-encode reserved RFC 3986 delimiters (`/` as `%2F`, `?` as `%3F`, `#` as `%23`, and `@` as `%40`) so URL parsing does not split the authority early. Userinfo credentials and secret query parameters (`password`, `passwd`, `token`, `access_token`, `api_key`, `secret`, `signature`, `x-amz-signature`) are redacted in logs and in `hipdnnBackendGetCacheConfig_ext()`. Node-local metadata namespaces (`identity/files`) stay in process memory when `L1` is a non-`file://` store. Ignored under secure execution (`AT_SECURE`).
 
 #### HIPDNN_CACHE_SHARED_L1
 
@@ -491,13 +492,13 @@ Every limit the unified cache places on memory and disk use can be set from the 
 
 - The defaults are sized not to limit a normal workload. Lower them where memory or disk is short.
 - A size is a positive number of bytes, optionally with a binary suffix: `K`/`KB`/`KiB`, `M`/`MB`/`MiB`, `G`/`GB`/`GiB`, `T`/`TB`/`TiB`. A count uses the same parser. Zero (except for the `L0` caps), negative, overflowing and malformed values are ignored, and the default applies.
-- `HIPDNN_CACHE_MAX_SIZE` and `HIPDNN_CACHE_MAX_ENTRIES` override `maxSizeBytes` and `maxEntries` in `hipdnnSetCacheConfig_ext()`. The other limits have no API setting.
+- `HIPDNN_CACHE_MAX_SIZE` and `HIPDNN_CACHE_MAX_ENTRIES` override `maxSizeBytes` and `maxEntries` in `hipdnnBackendSetCacheConfig_ext()`. The other limits have no API setting.
 - On a RAM-backed filesystem (`tmpfs`, `ramfs`; for example a RAM-backed `/tmp` that `L1` was relocated to), cached entries occupy memory charged to the job, and on APUs such as MI300A that memory is the GPU's. Lower `HIPDNN_CACHE_MAX_SIZE` there if memory is tight.
 - When usage passes either `L1` cap on a node-local store, pruning removes rotating entries, least recently used first, down to 90% of the cap. Pinned entries are removed only when they exceed their own reserve.
 - A lowered `L1` cap applies at the next write; a lowered `L0` cap applies at the next insertion into process memory.
 - A value larger than its entry limit is returned to the caller but not cached. The built-in file store also refuses any entry file over `64MiB`, so a larger entry limit only affects process memory and cache-store plugins.
 - While less than `HIPDNN_CACHE_MIN_FREE_PERCENT` of the filesystem under `L1` is free, new entries stay in process memory. Free space is checked at most every 30 seconds.
-- Like the other cache variables, these are ignored in a secure execution environment (`AT_SECURE`).
+- Ignored in a secure execution environment (`AT_SECURE` on Linux); only `HIPDNN_DISABLE_CACHE` is still honored there.
 
 #### HIPDNN_CACHE_NAMESPACES
 

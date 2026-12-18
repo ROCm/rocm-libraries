@@ -176,21 +176,14 @@ public:
         return HIPDNN_STATUS_NOT_SUPPORTED;
     }
 
-    virtual hipdnnStatus_t getCacheBackendCountExt([[maybe_unused]] size_t* numBackends)
+    virtual hipdnnStatus_t getCacheBackendCountExt([[maybe_unused]] size_t* count)
     {
         return HIPDNN_STATUS_NOT_SUPPORTED;
     }
 
-    virtual hipdnnStatus_t getCacheBackendInfoExt([[maybe_unused]] size_t backendIndex,
-                                                  [[maybe_unused]] char* schemes,
-                                                  [[maybe_unused]] size_t* schemesLen,
-                                                  [[maybe_unused]] char* pluginName,
-                                                  [[maybe_unused]] size_t* pluginNameLen,
-                                                  [[maybe_unused]] char* pluginVersion,
-                                                  [[maybe_unused]] size_t* pluginVersionLen,
-                                                  [[maybe_unused]] char* apiVersion,
-                                                  [[maybe_unused]] size_t* apiVersionLen,
-                                                  [[maybe_unused]] int* isBuiltIn)
+    virtual hipdnnStatus_t
+        getCacheBackendInfoExt([[maybe_unused]] size_t backendIndex,
+                               [[maybe_unused]] hipdnnCacheBackendInfo_ext_t* info)
     {
         return HIPDNN_STATUS_NOT_SUPPORTED;
     }
@@ -200,12 +193,8 @@ public:
         return HIPDNN_STATUS_NOT_SUPPORTED;
     }
 
-    virtual hipdnnStatus_t getCacheConfigExt([[maybe_unused]] hipdnnCacheConfig_ext_t* config,
-                                             [[maybe_unused]] char* activeScheme,
-                                             [[maybe_unused]] size_t* activeSchemeLen,
-                                             [[maybe_unused]] char* effectiveStoreUrl,
-                                             [[maybe_unused]] size_t* effectiveStoreUrlLen,
-                                             [[maybe_unused]] int* overriddenByEnv)
+    virtual hipdnnStatus_t
+        getCacheConfigExt([[maybe_unused]] hipdnnEffectiveCacheConfig_ext_t* config)
     {
         return HIPDNN_STATUS_NOT_SUPPORTED;
     }

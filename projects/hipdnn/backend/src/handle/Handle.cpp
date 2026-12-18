@@ -2,19 +2,65 @@
 // SPDX-License-Identifier: MIT
 
 #include "Handle.hpp"
+#include <atomic>
 #include <hipdnn_plugin_sdk/DeviceQuery.hpp>
 #include <spdlog/fmt/fmt.h>
+#include <utility>
 
 using namespace hipdnn_backend::plugin;
 
 namespace
 {
-size_t& activeHandleCount() noexcept
+std::atomic<size_t>& activeHandleCount() noexcept
 {
-    static size_t s_count = 0;
+    static std::atomic<size_t> s_count{0};
     return s_count;
 }
 } // namespace
+
+hipdnnHandle::ActiveHandleReservation::ActiveHandleReservation()
+    : _engaged(true)
+{
+    const std::lock_guard<std::mutex> lock(hipdnnHandle::lifecycleMutex());
+    activeHandleCount().fetch_add(1, std::memory_order_acq_rel);
+}
+
+hipdnnHandle::ActiveHandleReservation::~ActiveHandleReservation()
+{
+    release();
+}
+
+hipdnnHandle::ActiveHandleReservation::ActiveHandleReservation(
+    ActiveHandleReservation&& other) noexcept
+    : _engaged(std::exchange(other._engaged, false))
+{
+}
+
+hipdnnHandle::ActiveHandleReservation&
+    hipdnnHandle::ActiveHandleReservation::operator=(ActiveHandleReservation&& other) noexcept
+{
+    if(this != &other)
+    {
+        release();
+        _engaged = std::exchange(other._engaged, false);
+    }
+    return *this;
+}
+
+bool hipdnnHandle::ActiveHandleReservation::isEngaged() const noexcept
+{
+    return _engaged;
+}
+
+void hipdnnHandle::ActiveHandleReservation::release() noexcept
+{
+    if(_engaged)
+    {
+        _engaged = false;
+        const std::lock_guard<std::mutex> lock(hipdnnHandle::lifecycleMutex());
+        activeHandleCount().fetch_sub(1, std::memory_order_acq_rel);
+    }
+}
 
 hipdnnHandle::hipdnnHandle()
     : _pluginResourceManager(EnginePluginResourceManager::create())
@@ -24,10 +70,12 @@ hipdnnHandle::hipdnnHandle()
 
 hipdnnHandle::~hipdnnHandle()
 {
+    _heuristicPluginResourceManager.reset();
+    _pluginResourceManager.reset();
     if(_countedAsActive)
     {
         const std::lock_guard<std::mutex> lock(lifecycleMutex());
-        --activeHandleCount();
+        activeHandleCount().fetch_sub(1, std::memory_order_acq_rel);
     }
 }
 
@@ -39,16 +87,22 @@ std::mutex& hipdnnHandle::lifecycleMutex()
 
 bool hipdnnHandle::hasActiveHandles() noexcept
 {
-    return activeHandleCount() > 0;
+    return activeHandleCount().load(std::memory_order_acquire) > 0;
 }
 
-void hipdnnHandle::markCountedAsActive() noexcept
+void hipdnnHandle::adoptActiveReservation(ActiveHandleReservation&& reservation) noexcept
 {
-    if(!_countedAsActive)
+    if(!reservation._engaged)
     {
-        _countedAsActive = true;
-        ++activeHandleCount();
+        return;
     }
+    if(_countedAsActive)
+    {
+        reservation.release();
+        return;
+    }
+    reservation._engaged = false;
+    _countedAsActive = true;
 }
 
 void hipdnnHandle::setStream(hipStream_t stream)

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #if defined(__linux__)
+#include <cerrno>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <unistd.h>
@@ -242,8 +244,10 @@ TEST_F(TestCachePlacement, CheckDirectoryStates)
 TEST_F(TestCachePlacement, CreateCacheDirectoryCreatesMissingParents)
 {
     const auto leaf = _dir / "x" / "y" / "z";
-    EXPECT_EQ(createCacheDirectory(leaf), DirectoryState::DIRECTORY);
+    EXPECT_EQ(detail::leafOf(leaf / "."), leaf);
+    EXPECT_EQ(createCacheDirectory(leaf / "."), DirectoryState::DIRECTORY);
     EXPECT_TRUE(std::filesystem::is_directory(leaf));
+    EXPECT_EQ(checkDirectory(leaf / ".", false), DirectoryState::DIRECTORY);
     // Idempotent on an existing directory.
     EXPECT_EQ(createCacheDirectory(leaf), DirectoryState::DIRECTORY);
 }
@@ -274,8 +278,13 @@ TEST_F(TestCachePlacement, CreateCacheDirectoryRejectsSymlinkUnlessAllowed)
     {
         GTEST_SKIP() << "cannot create a directory symlink";
     }
+    EXPECT_EQ(detail::leafOf(link / "."), link);
     EXPECT_EQ(checkDirectory(link, false), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(checkDirectory(link / ".", false), DirectoryState::NOT_A_DIRECTORY);
     EXPECT_EQ(createCacheDirectory(link, false), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(createCacheDirectory(link / ".", false), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(checkRelocatedDirectory(link / "."), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(createRelocatedDirectory(link / "."), DirectoryState::NOT_A_DIRECTORY);
     EXPECT_EQ(createCacheDirectory(link, true), DirectoryState::DIRECTORY);
 }
 
@@ -608,6 +617,142 @@ TEST_F(TestCachePlacement, WorldWritableNonStickyTempDirectoryDisablesRelocation
 #endif
 
 #if defined(__linux__)
+
+namespace
+{
+
+struct stat fakeDirStat(uid_t uid, gid_t gid, mode_t mode)
+{
+    struct stat info
+    {
+    };
+    info.st_uid = uid;
+    info.st_gid = gid;
+    info.st_mode = S_IFDIR | mode;
+    return info;
+}
+
+detail::LstatFn lstatFromMap(const std::map<std::filesystem::path, struct stat>& entries)
+{
+    return [&entries](const std::filesystem::path& path, struct stat& out) -> int {
+        const auto found = entries.find(path);
+        if(found == entries.end())
+        {
+            return ENOENT;
+        }
+        out = found->second;
+        return 0;
+    };
+}
+
+} // namespace
+
+TEST_F(TestCachePlacement, ParseUnmappedOverflowUidDistinguishesNamespaceMappings)
+{
+    // init_user_ns maps [0, 4294967295), including overflowuid 65534 -> std::nullopt.
+    EXPECT_FALSE(
+        detail::parseUnmappedOverflowUid("         0          0 4294967295\n", "65534\n", 1000)
+            .has_value());
+
+    // 65536-subuid container maps [0, 1) and [1, 65537), which covers 65534 -> std::nullopt.
+    EXPECT_FALSE(
+        detail::parseUnmappedOverflowUid(
+            "         0       1000          1\n         1     100000      65536\n", "65534\n", 0)
+            .has_value());
+
+    // Empty or malformed inputs fail closed to std::nullopt.
+    EXPECT_FALSE(detail::parseUnmappedOverflowUid("", "65534\n", 1000).has_value());
+    EXPECT_FALSE(detail::parseUnmappedOverflowUid("   \n", "65534\n", 1000).has_value());
+    EXPECT_FALSE(detail::parseUnmappedOverflowUid("0 1000 1\n", "", 0).has_value());
+    EXPECT_FALSE(detail::parseUnmappedOverflowUid("0 1000\n", "65534\n", 0).has_value());
+    EXPECT_FALSE(detail::parseUnmappedOverflowUid("0 1000 0\n", "65534\n", 0).has_value());
+
+    // Single-UID rootless userns (euid 1000 mapped, 65534 unmapped) -> 65534.
+    EXPECT_EQ(
+        detail::parseUnmappedOverflowUid("      1000       1000          1\n", "65534\n", 1000),
+        static_cast<uid_t>(65534));
+
+    // unshare --user --map-root-user (euid 0 mapped to host 1000, 65534 unmapped) -> 65534.
+    EXPECT_EQ(detail::parseUnmappedOverflowUid("         0       1000          1\n", "65534\n", 0),
+              static_cast<uid_t>(65534));
+}
+
+TEST_F(TestCachePlacement, IsSafeAncestorChainHonorsUpgAndRootlessOverflowUidRules)
+{
+    constexpr uid_t EUID = 1000;
+    constexpr uid_t OVERFLOW_UID = 65534;
+
+    // (a) UPG 0775 (st_uid == euid, st_gid == euid) is allowed; shared-group 0775 and root 0775
+    // are rejected; sticky 1775 is allowed.
+    {
+        const std::map<std::filesystem::path, struct stat> upgTree = {
+            {"/", fakeDirStat(0, 0, 0755)},
+            {"/home", fakeDirStat(0, 0, 0755)},
+            {"/home/user", fakeDirStat(EUID, static_cast<gid_t>(EUID), 0775)},
+        };
+        EXPECT_TRUE(
+            detail::isSafeAncestorChain("/home/user", EUID, std::nullopt, lstatFromMap(upgTree)));
+        // Missing leaf parents walk up to /home/user cleanly.
+        EXPECT_TRUE(detail::isSafeAncestorChain(
+            "/home/user/missing/sub", EUID, std::nullopt, lstatFromMap(upgTree)));
+    }
+    {
+        const std::map<std::filesystem::path, struct stat> sharedGroupTree = {
+            {"/", fakeDirStat(0, 0, 0755)},
+            {"/home", fakeDirStat(0, 0, 0755)},
+            {"/home/user", fakeDirStat(EUID, 2000, 0775)},
+        };
+        EXPECT_FALSE(detail::isSafeAncestorChain(
+            "/home/user", EUID, std::nullopt, lstatFromMap(sharedGroupTree)));
+    }
+    {
+        const std::map<std::filesystem::path, struct stat> rootGroupWritableTree = {
+            {"/", fakeDirStat(0, 0, 0755)},
+            {"/var", fakeDirStat(0, 0, 0775)},
+        };
+        EXPECT_FALSE(detail::isSafeAncestorChain(
+            "/var", EUID, std::nullopt, lstatFromMap(rootGroupWritableTree)));
+    }
+    {
+        const std::map<std::filesystem::path, struct stat> stickyGroupTree = {
+            {"/", fakeDirStat(0, 0, 0755)},
+            {"/shared_tmp", fakeDirStat(0, 2000, 01775)},
+        };
+        EXPECT_TRUE(detail::isSafeAncestorChain(
+            "/shared_tmp", EUID, std::nullopt, lstatFromMap(stickyGroupTree)));
+    }
+
+    // (b) Rootless userns: / (0755, uid 65534) -> /tmp (01777, uid 65534) succeeds when
+    // unmappedOverflowUid = 65534 and fails when std::nullopt.
+    {
+        const std::map<std::filesystem::path, struct stat> rootlessTmp = {
+            {"/", fakeDirStat(OVERFLOW_UID, OVERFLOW_UID, 0755)},
+            {"/tmp", fakeDirStat(OVERFLOW_UID, OVERFLOW_UID, 01777)},
+        };
+        EXPECT_TRUE(
+            detail::isSafeAncestorChain("/tmp", EUID, OVERFLOW_UID, lstatFromMap(rootlessTmp)));
+        EXPECT_FALSE(
+            detail::isSafeAncestorChain("/tmp", EUID, std::nullopt, lstatFromMap(rootlessTmp)));
+    }
+
+    // (c) Peer-squatted /tmp/squatted (01777 or 0755, uid 65534) inside writable /tmp (01777,
+    // uid 65534) is rejected via childWasOverflow.
+    for(const mode_t squattedMode : {static_cast<mode_t>(01777), static_cast<mode_t>(0755)})
+    {
+        const std::map<std::filesystem::path, struct stat> squattedTree = {
+            {"/", fakeDirStat(OVERFLOW_UID, OVERFLOW_UID, 0755)},
+            {"/tmp", fakeDirStat(OVERFLOW_UID, OVERFLOW_UID, 01777)},
+            {"/tmp/squatted", fakeDirStat(OVERFLOW_UID, OVERFLOW_UID, squattedMode)},
+        };
+        EXPECT_FALSE(detail::isSafeAncestorChain(
+            "/tmp/squatted", EUID, OVERFLOW_UID, lstatFromMap(squattedTree)))
+            << std::oct << squattedMode;
+    }
+}
+
+#endif
+
+#if defined(__linux__)
 TEST_F(TestCachePlacement, MissingTmpDirParentIsCreatedOwnerOnlyAndUnsafeGrandparentIsRejected)
 {
     const auto missingParent = _dir / "nested_tmp" / "sub";
@@ -734,9 +879,12 @@ TEST_F(TestCachePlacement, JunctionsCountAsSymlinks)
     const auto junction = _dir / "junction";
     ASSERT_TRUE(makeJunction(target, junction));
 
+    EXPECT_EQ(detail::leafOf(junction / "."), junction);
     EXPECT_EQ(checkDirectory(junction, false), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(checkDirectory(junction / ".", false), DirectoryState::NOT_A_DIRECTORY);
     EXPECT_EQ(checkDirectory(junction, true), DirectoryState::DIRECTORY);
     EXPECT_EQ(createCacheDirectory(junction, false), DirectoryState::NOT_A_DIRECTORY);
+    EXPECT_EQ(checkRelocatedDirectory(junction / "."), DirectoryState::NOT_A_DIRECTORY);
 
     auto inputs = inputsFor(junction);
     const auto explicitPlacement = resolvePlacement(inputs, alwaysLocal);

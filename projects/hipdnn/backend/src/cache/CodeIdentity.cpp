@@ -22,7 +22,7 @@ NamespaceSpec fileDigestSpec()
 {
     NamespaceSpec spec;
     spec.name = "identity/files";
-    spec.pinned = true;
+    spec.pinned = false;
     spec.localOnly = true;
     return spec;
 }
@@ -639,6 +639,22 @@ std::optional<std::string> libraryRevisionFallback(UnifiedCache& cache,
         return "sha256:" + hexOf(digest->data(), digest->size());
     }
     return std::nullopt;
+}
+
+std::optional<std::string> libraryRevisionFallback(UnifiedCache& cache,
+                                                   const std::filesystem::path& library,
+                                                   const FileStamp& expectedStamp)
+{
+    if(!(stampOf(library) == expectedStamp))
+    {
+        return std::nullopt;
+    }
+    auto revision = libraryRevisionFallback(cache, library);
+    if(!revision || !(stampOf(library) == expectedStamp))
+    {
+        return std::nullopt;
+    }
+    return revision;
 }
 
 std::optional<DeviceBitcode> findDeviceBitcode(const std::filesystem::path& libraryDirectory)

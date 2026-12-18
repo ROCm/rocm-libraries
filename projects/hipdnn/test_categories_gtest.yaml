@@ -14,21 +14,9 @@
 #
 # A target that opts in carries the labels of the categories below on these suites
 # only, so test_categories.yaml must list it under `exclude_tests` for the same
-# categories. Today that is quick and ffm-quick.
+# categories. Today that is ffm-quick.
 
 test_categories:
-  quick:
-    description: "Quick tier for GTEST_CATEGORIES targets - excludes standard-tier gtests"
-    test_patterns:
-      - "*"
-    exclude:
-      - "*DISABLED*"
-      # Calls hipdnnCreate() with default production engine plugins loaded, which is a
-      # device-initializing path outside quick's host-only budget; runs in standard.
-      - "IntegrationCacheControlApi.ActiveHandleBlocksMutatingPluginPathsOrCacheConfigUntilDestroyed"
-    labels:
-      - "quick"
-
   ffm-quick:
     description: "Fast-feedback mechanism (FFM) quick tier - mirrors the quick tier minus tests that cannot pass on the simulator"
     test_patterns:
@@ -43,8 +31,6 @@ test_categories:
       # On FFM it does not finish within the ffm-quick lane's time limit
       # (ROCM-33200).
       - "IntegrationAutotuneStallRecovery.RunUntilStableDiscardsMixedTimingSweep"
-      # Same quick-tier exclusion as above.
-      - "IntegrationCacheControlApi.ActiveHandleBlocksMutatingPluginPathsOrCacheConfigUntilDestroyed"
     labels:
       - "ffm-quick"
       - "ffm-full"

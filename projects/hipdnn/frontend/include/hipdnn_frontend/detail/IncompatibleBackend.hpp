@@ -239,21 +239,13 @@ public:
         return hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED;
     }
 
-    hipdnnStatus_t getCacheBackendCountExt(size_t* /*numBackends*/) override
+    hipdnnStatus_t getCacheBackendCountExt(size_t* /*count*/) override
     {
         return hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED;
     }
 
     hipdnnStatus_t getCacheBackendInfoExt(size_t /*backendIndex*/,
-                                          char* /*schemes*/,
-                                          size_t* /*schemesLen*/,
-                                          char* /*pluginName*/,
-                                          size_t* /*pluginNameLen*/,
-                                          char* /*pluginVersion*/,
-                                          size_t* /*pluginVersionLen*/,
-                                          char* /*apiVersion*/,
-                                          size_t* /*apiVersionLen*/,
-                                          int* /*isBuiltIn*/) override
+                                          hipdnnCacheBackendInfo_ext_t* /*info*/) override
     {
         return hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED;
     }
@@ -263,12 +255,7 @@ public:
         return hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED;
     }
 
-    hipdnnStatus_t getCacheConfigExt(hipdnnCacheConfig_ext_t* /*config*/,
-                                     char* /*activeScheme*/,
-                                     size_t* /*activeSchemeLen*/,
-                                     char* /*effectiveStoreUrl*/,
-                                     size_t* /*effectiveStoreUrlLen*/,
-                                     int* /*overriddenByEnv*/) override
+    hipdnnStatus_t getCacheConfigExt(hipdnnEffectiveCacheConfig_ext_t* /*config*/) override
     {
         return hipdnnStatus_t::HIPDNN_STATUS_NOT_INITIALIZED;
     }

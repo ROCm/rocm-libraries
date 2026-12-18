@@ -12,6 +12,9 @@
 /// @brief Byte views and fixed-width little-endian encoding shared by the cache's key builder and
 /// entry framing (RFC 0026 §7.1, §8.2). Every multi-byte integer the cache writes goes through
 /// these helpers, so a key or a framed entry has the same bytes on every host.
+///
+/// Introduced in hipdnn_data_sdk 0.3.0.
+/// @since 0.3.0
 namespace hipdnn_data_sdk::utilities::cache
 {
 

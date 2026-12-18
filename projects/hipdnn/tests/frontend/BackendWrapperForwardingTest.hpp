@@ -153,25 +153,15 @@ void expectPluginAndHeuristicApiForwardsToBackend(Backend& backend)
     EXPECT_EQ(backend.getLoadedCachePluginPathsExt(nullptr, nullptr, &byteSize),
               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
     EXPECT_EQ(backend.getCacheBackendCountExt(nullptr), HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
-    EXPECT_EQ(
-        backend.getCacheBackendInfoExt(
-            0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr),
-        HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
-    size_t schemeLen = 0;
-    EXPECT_EQ(backend.getCacheBackendInfoExt(0,
-                                             nullptr,
-                                             &schemeLen,
-                                             nullptr,
-                                             &pluginNameLen,
-                                             nullptr,
-                                             &pluginVersionLen,
-                                             nullptr,
-                                             &apiVersionLen,
-                                             nullptr),
-              HIPDNN_STATUS_SUCCESS);
+    EXPECT_EQ(backend.getCacheBackendInfoExt(0, nullptr), HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
+    hipdnnCacheBackendInfo_ext_t backendInfo{};
+    backendInfo.structSize = sizeof(backendInfo);
+    EXPECT_EQ(backend.getCacheBackendInfoExt(0, &backendInfo), HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(backend.setCacheConfigExt(nullptr), HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
-    EXPECT_EQ(backend.getCacheConfigExt(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr),
-              HIPDNN_STATUS_SUCCESS);
+    EXPECT_EQ(backend.getCacheConfigExt(nullptr), HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
+    hipdnnEffectiveCacheConfig_ext_t effectiveCfg{};
+    effectiveCfg.structSize = sizeof(effectiveCfg);
+    EXPECT_EQ(backend.getCacheConfigExt(&effectiveCfg), HIPDNN_STATUS_SUCCESS);
 }
 
 template <typename Backend>

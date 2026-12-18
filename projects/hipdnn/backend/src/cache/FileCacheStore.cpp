@@ -207,6 +207,12 @@ private:
     const FileHandle& _file;
 };
 
+#if !defined(_WIN32) || defined(_CPPLIB_VER)
+constexpr bool CHILD_CHECKED_BY_SYM_STATUS = true;
+#else
+constexpr bool CHILD_CHECKED_BY_SYM_STATUS = false;
+#endif
+
 /// Calls @p visit for every regular file below @p directory, without following symbolic links.
 /// Entries and directories that vanish during the walk are skipped. Returns false if any other
 /// error stopped part of the walk.
@@ -229,12 +235,13 @@ bool walkFiles(const fs::path& directory, int depth, Visit& visit, bool allowRoo
         {
             complete = complete && isVanished(statusError);
         }
-        else if(fs::is_directory(status) && !file_ops::isReparseOrSymlink(entry.path()))
+        else if(fs::is_directory(status))
         {
             // At the depth limit a directory is skipped, not reported as an error.
             if(depth > 0)
             {
-                complete = walkFiles(entry.path(), depth - 1, visit) && complete;
+                complete = walkFiles(entry.path(), depth - 1, visit, CHILD_CHECKED_BY_SYM_STATUS)
+                           && complete;
             }
         }
         else if(fs::is_regular_file(status))

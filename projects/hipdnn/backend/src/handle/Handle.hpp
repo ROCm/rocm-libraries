@@ -34,9 +34,28 @@ public:
     virtual std::optional<int64_t> findEngineIdByName(std::string_view engineName) const;
     virtual std::optional<std::string> findEngineNameById(int64_t engineId) const;
     virtual std::string toString() const;
+
+    class ActiveHandleReservation
+    {
+    public:
+        ActiveHandleReservation();
+        ~ActiveHandleReservation();
+        ActiveHandleReservation(const ActiveHandleReservation&) = delete;
+        ActiveHandleReservation& operator=(const ActiveHandleReservation&) = delete;
+        ActiveHandleReservation(ActiveHandleReservation&& other) noexcept;
+        ActiveHandleReservation& operator=(ActiveHandleReservation&& other) noexcept;
+
+        bool isEngaged() const noexcept;
+        void release() noexcept;
+
+    private:
+        friend struct hipdnnHandle;
+        bool _engaged = false;
+    };
+
     static std::mutex& lifecycleMutex();
     static bool hasActiveHandles() noexcept;
-    void markCountedAsActive() noexcept;
+    void adoptActiveReservation(ActiveHandleReservation&& reservation) noexcept;
 
 private:
     hipStream_t _stream = nullptr;

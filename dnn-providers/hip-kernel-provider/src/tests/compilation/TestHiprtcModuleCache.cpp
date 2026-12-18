@@ -146,12 +146,74 @@ TEST(TestHiprtcModuleCache, RoutesLoadThroughPluginCodeObjectCacheCallbacks)
     ASSERT_EQ(hipdnn_plugin_sdk::plugin_cache::detail::setCacheCallbacks(&table),
               HIPDNN_PLUGIN_STATUS_SUCCESS);
 
+    const std::vector<std::string> options{"--offload-arch=gfx942",
+                                           "--definitely-invalid-hiprtc-flag"};
     HiprtcModuleCache cache;
-    EXPECT_EQ(cache.getOrLoad("vector_add.cpp",
-                              {"--offload-arch=gfx942", "--definitely-invalid-hiprtc-flag"},
-                              0),
-              nullptr);
+    EXPECT_EQ(cache.getOrLoad("vector_add.cpp", options, 0), nullptr);
     EXPECT_EQ(state.gets, 1);
+    EXPECT_FALSE(HiprtcModuleCache::binaryCache().contains("vector_add.cpp", options));
+}
+
+TEST(TestHiprtcModuleCache, CallbackModeDoesNotPopulateStandaloneBinaryCache)
+{
+    SKIP_IF_NO_DEVICES();
+
+    struct ScopedFakeCallbacks
+    {
+        int gets = 0;
+        int puts = 0;
+        ~ScopedFakeCallbacks()
+        {
+            hipdnn_plugin_sdk::plugin_cache::detail::clearCacheCallbacksForTesting();
+        }
+    } state;
+
+    hipdnnPluginCacheCallbacks_t table{};
+    table.struct_size = sizeof(table);
+    table.version = HIPDNN_PLUGIN_CACHE_CALLBACKS_VERSION;
+    table.user_data = &state;
+    table.process_scope = &state;
+    table.get = [](void* userData,
+                   void* /*scope*/,
+                   const char* /*suffix*/,
+                   uint32_t /*schema*/,
+                   const void* /*key*/,
+                   size_t /*keySize*/,
+                   hipdnnPluginCacheValue_t* /*out*/) -> hipdnnPluginCacheStatus_t {
+        ++static_cast<ScopedFakeCallbacks*>(userData)->gets;
+        return HIPDNN_PLUGIN_CACHE_MISS;
+    };
+    table.release = [](void* /*userData*/, void* /*ctx*/) {};
+    table.put = [](void* userData,
+                   void* /*scope*/,
+                   const char* /*suffix*/,
+                   uint32_t /*schema*/,
+                   const void* /*key*/,
+                   size_t /*keySize*/,
+                   const void* /*value*/,
+                   size_t /*valueSize*/,
+                   uint32_t /*flags*/) -> hipdnnPluginCacheStatus_t {
+        ++static_cast<ScopedFakeCallbacks*>(userData)->puts;
+        return HIPDNN_PLUGIN_CACHE_HIT;
+    };
+    ASSERT_EQ(hipdnn_plugin_sdk::plugin_cache::detail::setCacheCallbacks(&table),
+              HIPDNN_PLUGIN_STATUS_SUCCESS);
+
+    hipDeviceProp_t properties{};
+    ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&properties, 0));
+    const std::vector<std::string> options{"-O3",
+                                           "-DFLOAT=float",
+                                           "-DHKP_CALLBACK_MODE_ONLY=1",
+                                           "--offload-arch=" + std::string(properties.gcnArchName)};
+    ASSERT_FALSE(HiprtcModuleCache::binaryCache().contains("vector_add.cpp", options));
+
+    HiprtcModuleCache cache;
+    const auto program = cache.getOrLoad("vector_add.cpp", options, 0);
+    ASSERT_NE(program, nullptr);
+    EXPECT_TRUE(cache.contains("vector_add.cpp", options, 0));
+    EXPECT_EQ(state.gets, 1);
+    EXPECT_EQ(state.puts, 1);
+    EXPECT_FALSE(HiprtcModuleCache::binaryCache().contains("vector_add.cpp", options));
 }
 
 // Positive cache-hit tests (module loads successfully and is returned from

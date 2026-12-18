@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -310,9 +311,9 @@ private:
     hipdnnPluginStatus_t (*_funcGetEngineRevisions)(int64_t, const char**, const char**)
         = nullptr; ///< Default nullptr is load-bearing: tryAssignSymbol leaves this untouched when the symbol is absent.
 
-    // Whether a failing getEngineRevisions answer has been logged. Read and written at load
-    // only, like _allEngineIds.
-    mutable bool _engineRevisionsFailureLogged = false;
+    // Whether a failing getEngineRevisions answer has been logged. Atomic because
+    // EnginePluginManager queries getEngineRevisions lazily on first cache lookup.
+    mutable std::atomic<bool> _engineRevisionsFailureLogged{false};
 
     friend class PluginManagerBase<EnginePlugin>;
 };

@@ -179,9 +179,17 @@ public:
     }
 
     hipdnnPluginStatus_t
-        openStore(const char* url, int writable, hipdnnCacheStoreTable_t* table) const
+        openStore(const char* url, bool writable, hipdnnCacheStoreTable_t* table) const
     {
-        const auto status = _openStore(url, writable, table);
+        static_assert(sizeof(hipdnnCachePluginOpenOptions_t)
+                          == HIPDNN_CACHE_PLUGIN_OPEN_OPTIONS_V1_SIZE,
+                      "hipdnnCachePluginOpenOptions_t grew: update initialization");
+        hipdnnCachePluginOpenOptions_t options{};
+        options.struct_size = sizeof(options);
+        options.url = url;
+        options.flags = writable ? HIPDNN_CACHE_PLUGIN_OPEN_FLAG_WRITABLE : 0U;
+        options.reserved = 0U;
+        const auto status = _openStore(&options, table);
         std::call_once(_postOpenExitRegistered, &registerProcessExitFlag);
         return status;
     }
@@ -196,7 +204,9 @@ private:
     std::string _apiVersion;
     std::vector<std::string> _schemes;
     hipdnnPluginStatus_t (*_getSchemes)(const char**) = nullptr;
-    hipdnnPluginStatus_t (*_openStore)(const char*, int, hipdnnCacheStoreTable_t*) = nullptr;
+    hipdnnPluginStatus_t (*_openStore)(const hipdnnCachePluginOpenOptions_t*,
+                                       hipdnnCacheStoreTable_t*)
+        = nullptr;
     mutable std::once_flag _postOpenExitRegistered;
 };
 
@@ -269,13 +279,26 @@ bool isSharedLibraryCandidate(const std::filesystem::path& path)
     return path.extension() == hipdnn_data_sdk::utilities::SHARED_LIB_EXT;
 }
 
+static_assert(sizeof(hipdnnCacheStoreAddress_t) == HIPDNN_CACHE_STORE_ADDRESS_V1_SIZE,
+              "hipdnnCacheStoreAddress_t grew: update initialization");
+static_assert(sizeof(hipdnnCacheStoreValue_t) == HIPDNN_CACHE_STORE_VALUE_V1_SIZE,
+              "hipdnnCacheStoreValue_t grew: update initialization and validation");
+static_assert(sizeof(hipdnnCacheStoreUsage_t) == HIPDNN_CACHE_STORE_USAGE_V1_SIZE,
+              "hipdnnCacheStoreUsage_t grew: update initialization and validation");
+static_assert(sizeof(hipdnnCacheStorePruneTarget_t) == HIPDNN_CACHE_STORE_PRUNE_TARGET_V1_SIZE,
+              "hipdnnCacheStorePruneTarget_t grew: update initialization");
+static_assert(sizeof(hipdnnCacheStorePruneResult_t) == HIPDNN_CACHE_STORE_PRUNE_RESULT_V1_SIZE,
+              "hipdnnCacheStorePruneResult_t grew: update initialization and validation");
+
 hipdnnCacheStoreAddress_t makeAddress(const CacheAddress& address)
 {
     hipdnnCacheStoreAddress_t out{};
+    out.struct_size = sizeof(out);
     out.name_space = address.nameSpace.data();
     out.name_space_size = address.nameSpace.size();
-    std::memcpy(out.digest, address.digest.data(), HIPDNN_CACHE_PLUGIN_DIGEST_BYTES);
+    std::memcpy(out.digest, address.digest.data(), HIPDNN_CACHE_STORE_DIGEST_SIZE);
     out.pinned = address.pinned ? 1U : 0U;
+    out.reserved = 0U;
     return out;
 }
 
@@ -347,7 +370,7 @@ int enumerateSinkTrampoline(void* contextPtr, const uint8_t* digest) noexcept
     try
     {
         Sha256Digest copy{};
-        std::memcpy(copy.data(), digest, HIPDNN_CACHE_PLUGIN_DIGEST_BYTES);
+        std::memcpy(copy.data(), digest, HIPDNN_CACHE_STORE_DIGEST_SIZE);
         ctx.out->push_back(copy);
         return 1;
     }
@@ -439,6 +462,7 @@ public:
         {
             const auto cAddr = makeAddress(address);
             hipdnnCacheStoreValue_t value{};
+            value.struct_size = sizeof(value);
             const auto raw = _table.get(_table.user_data, &cAddr, &value);
             if(raw != HIPDNN_CACHE_STORE_OK)
             {
@@ -454,6 +478,10 @@ public:
                 }
             } releaser{_table, value.release_context};
 
+            if(value.struct_size < HIPDNN_CACHE_STORE_VALUE_V1_SIZE)
+            {
+                return StoreStatus::FAILED;
+            }
             if(value.size == 0)
             {
                 out.clear();
@@ -604,12 +632,18 @@ public:
         try
         {
             hipdnnCacheStoreUsage_t cUsage{};
+            cUsage.struct_size = sizeof(cUsage);
             const auto status = mapStatus(_table.usage(_table.user_data, &cUsage));
-            if(status == StoreStatus::OK)
+            if(status != StoreStatus::OK)
             {
-                out = fromPluginUsage(cUsage);
+                return status;
             }
-            return status;
+            if(cUsage.struct_size < HIPDNN_CACHE_STORE_USAGE_V1_SIZE)
+            {
+                return StoreStatus::FAILED;
+            }
+            out = fromPluginUsage(cUsage);
+            return StoreStatus::OK;
         }
         catch(...)
         {
@@ -634,23 +668,35 @@ public:
         try
         {
             hipdnnCacheStorePruneTarget_t cTarget{};
+            cTarget.struct_size = sizeof(cTarget);
             cTarget.max_bytes = target.maxBytes;
             cTarget.max_entries = target.maxEntries;
             cTarget.pinned_max_bytes = target.pinnedMaxBytes;
             cTarget.pinned_max_entries = target.pinnedMaxEntries;
             hipdnnCacheStorePruneResult_t cResult{};
-            const auto status = mapStatus(_table.prune(_table.user_data, &cTarget, &cResult));
-            if(status == StoreStatus::OK)
+            cResult.struct_size = sizeof(cResult);
+            hipdnnCacheStoreUsage_t cRemaining{};
+            cRemaining.struct_size = sizeof(cRemaining);
+            const auto status
+                = mapStatus(_table.prune(_table.user_data, &cTarget, &cResult, &cRemaining));
+            if(status != StoreStatus::OK)
             {
-                result.removedEntries = cResult.removed_entries;
-                result.removedBytes = cResult.removed_bytes;
-                result.remainingKnown = cResult.remaining_known != 0;
-                if(result.remainingKnown)
-                {
-                    result.remaining = fromPluginUsage(cResult.remaining);
-                }
+                return status;
             }
-            return status;
+            if(cResult.struct_size < HIPDNN_CACHE_STORE_PRUNE_RESULT_V1_SIZE
+               || (cResult.remaining_known != 0
+                   && cRemaining.struct_size < HIPDNN_CACHE_STORE_USAGE_V1_SIZE))
+            {
+                return StoreStatus::FAILED;
+            }
+            result.removedEntries = cResult.removed_entries;
+            result.removedBytes = cResult.removed_bytes;
+            result.remainingKnown = cResult.remaining_known != 0;
+            if(result.remainingKnown)
+            {
+                result.remaining = fromPluginUsage(cRemaining);
+            }
+            return StoreStatus::OK;
         }
         catch(...)
         {
@@ -904,15 +950,13 @@ CacheStorePluginManager::PathSetRegistry&
         if(std::filesystem::is_directory(resolved, ec) && !ec)
         {
             std::set<std::filesystem::path> dirEntries;
-            for(const auto& entry : std::filesystem::directory_iterator(resolved, ec))
+            for(std::filesystem::directory_iterator it(resolved, ec), end; !ec && it != end;
+                it.increment(ec))
             {
-                if(ec)
+                std::error_code entryEc;
+                if(isSharedLibraryCandidate(it->path()) && it->is_regular_file(entryEc) && !entryEc)
                 {
-                    break;
-                }
-                if(entry.is_regular_file(ec) && !ec && isSharedLibraryCandidate(entry.path()))
-                {
-                    dirEntries.insert(entry.path());
+                    dirEntries.insert(it->path());
                 }
             }
             for(const auto& file : dirEntries)
@@ -1114,7 +1158,7 @@ std::unique_ptr<ICacheStore> CacheStorePluginManager::open(const std::string& ur
                   "hipdnnCacheStoreTable_t grew: update prefix copy and validation");
     hipdnnCacheStoreTable_t rawTable{};
     rawTable.struct_size = sizeof(rawTable);
-    const auto status = plugin->openStore(url.c_str(), writable ? 1 : 0, &rawTable);
+    const auto status = plugin->openStore(url.c_str(), writable, &rawTable);
     if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
     {
         HIPDNN_BACKEND_LOG_WARN("unified cache: plugin '{}' could not open {}: {} ({})",

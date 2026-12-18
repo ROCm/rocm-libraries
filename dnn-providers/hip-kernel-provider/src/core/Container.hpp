@@ -62,6 +62,12 @@ public:
     ApplicabilityManager& getEngineManager();
 
 private:
+    struct Revisions
+    {
+        std::string selector;
+        std::string codegen;
+    };
+
     struct EngineDefinition
     {
         int64_t id;
@@ -73,10 +79,10 @@ private:
         /// (GraphSchema.hpp): the provider baseline unless the engine opts in. An
         /// ingestor engine's is its UED's `sdk_version`.
         hipdnn_data_sdk::utilities::Version maxGraphSchema = providerBaselineGraphSchema();
-        /// What getEngineRevisions reports: the selector and codegen revisions, or both
-        /// empty when the engine has none of its own.
-        std::string selectorRevision;
-        std::string codegenRevision;
+        /// Computes what getEngineRevisions reports on first query for this engine, or null
+        /// when the engine has no revisions of its own (hipDNN then falls back to the
+        /// plugin's build ID). Memoized once per engine for the library's lifetime.
+        std::function<Revisions()> computeRevisions;
     };
 
     static const std::vector<EngineDefinition>& getEngineDefinitions();

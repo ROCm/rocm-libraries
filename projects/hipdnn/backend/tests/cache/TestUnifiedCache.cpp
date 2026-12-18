@@ -587,7 +587,7 @@ TEST(TestUnifiedCache, AThrowingProducerReleasesWaitersAndIsNotCached)
     ASSERT_NE(followerResult, nullptr);
     EXPECT_EQ(*followerResult, bytesOf("follower"));
     // The failed production left no slot behind: the same key is produced again.
-    cache->remove(codeSpec(), KEY);
+    harness.config.verify = true;
     const auto again = cache->getOrCreate(
         codeSpec(), KEY, [] { return std::optional<std::vector<uint8_t>>(bytesOf("again")); });
     ASSERT_NE(again, nullptr);
@@ -887,17 +887,7 @@ TEST(TestUnifiedCache, VerificationModeReportsAStaleCachedValue)
     EXPECT_EQ(cache->counters("plugins/test/code").verifyMismatches, 1U);
 }
 
-TEST(TestUnifiedCache, ClearEmptiesBothTiers)
-{
-    Harness harness;
-    auto cache = harness.makeCache();
-    cache->put(codeSpec(), KEY, bytesOf("v"));
-    EXPECT_TRUE(cache->clear());
-    EXPECT_FALSE(cache->get(codeSpec(), KEY).has_value());
-    EXPECT_FALSE(harness.makeCache()->get(codeSpec(), KEY).has_value());
-}
-
-TEST(TestUnifiedCache, InfoReportsPlacementAndUsage)
+TEST(TestUnifiedCache, InfoReportsPlacementAndLimits)
 {
     Harness harness;
     harness.placement.warnings = {"moved the cache"};
@@ -906,11 +896,13 @@ TEST(TestUnifiedCache, InfoReportsPlacementAndUsage)
     const auto info = cache->info();
     EXPECT_EQ(info.configuredRoot, std::filesystem::path("/test/root"));
     ASSERT_TRUE(info.l1Root.has_value());
+    EXPECT_TRUE(info.storeOpened);
+    EXPECT_TRUE(info.codeAllowed);
     EXPECT_EQ(info.placementSummary, "test placement");
     EXPECT_EQ(info.placementWarnings.size(), 1U);
-    ASSERT_TRUE(info.usage.has_value());
-    EXPECT_EQ(info.usage->rotatingEntries, 1U);
-    EXPECT_EQ(info.counters.at("plugins/test/code").writes, 1U);
+    EXPECT_EQ(info.maxBytes, CacheLimitDefaults::MAX_BYTES);
+    EXPECT_EQ(info.maxEntries, CacheLimitDefaults::MAX_ENTRIES);
+    EXPECT_EQ(cache->counters("plugins/test/code").writes, 1U);
 }
 
 TEST(TestUnifiedCache, EmptyNegativeEntriesAreBoundedByTheL0EntryCap)
@@ -1322,7 +1314,7 @@ TEST(TestUnifiedCache, LargeWritesTriggerUsageResyncBeforeWriteCountThreshold)
     EXPECT_LE(usage.rotatingBytes, 800U);
 }
 
-TEST(TestUnifiedCache, ClearInfoAndRemoveEnforceRelocatedRootAndMemoryModeGuards)
+TEST(TestUnifiedCache, InfoEnforcesRelocatedRootGuardWithoutScanningUsage)
 {
     Harness harness;
     harness.placement.relocated = true;
@@ -1337,30 +1329,66 @@ TEST(TestUnifiedCache, ClearInfoAndRemoveEnforceRelocatedRootAndMemoryModeGuards
     const auto beforeInfo = tainted->info();
     EXPECT_FALSE(beforeInfo.storeOpened);
     EXPECT_FALSE(beforeInfo.codeAllowed);
-    EXPECT_FALSE(beforeInfo.usage.has_value());
-    EXPECT_FALSE(tainted->clear());
+    EXPECT_EQ(harness.lastStore->usages.load(), 0);
 
-    StoreUsage usage;
-    ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
-    EXPECT_EQ(usage.rotatingEntries, 1U);
-
-    // Configuration-only info(false) does not invoke store->usage().
+    // Metadata-only info() does not invoke store->usage() on a healthy store either.
     Harness healthy;
     auto healthyCache = healthy.makeCache();
     ASSERT_EQ(healthyCache->put(codeSpec(), bytesOf("k1"), bytesOf("v1")), CacheWrite::STORED);
     const auto usagesBefore = healthy.lastStore->usages.load();
-    const auto cfgInfo = healthyCache->info(false);
+    const auto cfgInfo = healthyCache->info();
     EXPECT_TRUE(cfgInfo.storeOpened);
-    EXPECT_FALSE(cfgInfo.usage.has_value());
     EXPECT_EQ(healthy.lastStore->usages.load(), usagesBefore);
+}
 
-    // remove() under NamespaceMode::MEMORY erases L0 without unlinking L1.
-    healthy.config.namespaceModes = {{"plugins/*/code", NamespaceMode::MEMORY}};
-    healthyCache->remove(codeSpec(), bytesOf("k1"));
-    healthy.config.namespaceModes.clear();
-    const auto stillInL1 = healthyCache->get(codeSpec(), bytesOf("k1"));
-    ASSERT_TRUE(stillInL1.has_value());
-    EXPECT_EQ(*stillInL1->bytes, bytesOf("v1"));
+TEST(TestUnifiedCache, NetworkedStoreDisallowsCodeUnderSecureExecution)
+{
+    CacheConfig cfg;
+    cfg.storeUrl = "testmem://alice:s3cr3t@host/bucket";
+
+    const auto normalPlacement = defaultPlacement(cfg, /*secureExecution=*/false);
+    EXPECT_FALSE(normalPlacement.l1Root.has_value());
+    EXPECT_EQ(normalPlacement.storeUrl, cfg.storeUrl);
+    EXPECT_EQ(normalPlacement.l1Kind, FilesystemKind::SHARED);
+    EXPECT_TRUE(normalPlacement.codeAllowed);
+    EXPECT_NE(normalPlacement.summary.find("alice:***@host/bucket"), std::string::npos);
+    EXPECT_EQ(normalPlacement.summary.find("s3cr3t"), std::string::npos);
+
+    const auto securePlacement = defaultPlacement(cfg, /*secureExecution=*/true);
+    EXPECT_FALSE(securePlacement.l1Root.has_value());
+    EXPECT_EQ(securePlacement.storeUrl, cfg.storeUrl);
+    EXPECT_EQ(securePlacement.l1Kind, FilesystemKind::SHARED);
+    EXPECT_FALSE(securePlacement.codeAllowed);
+    EXPECT_NE(securePlacement.summary.find("alice:***@host/bucket"), std::string::npos);
+    EXPECT_EQ(securePlacement.summary.find("s3cr3t"), std::string::npos);
+    EXPECT_NE(securePlacement.summary.find("secure execution"), std::string::npos);
+
+    const auto backing = std::make_shared<MemoryCacheStore>();
+    SharedStore* lastStore = nullptr;
+    UnifiedCache secureCache(
+        [cfg] { return cfg; },
+        [](const CacheConfig& c) { return defaultPlacement(c, /*secureExecution=*/true); },
+        [&backing, &lastStore](const Placement&) {
+            auto store = std::make_unique<SharedStore>(backing, StoreFaults{});
+            lastStore = store.get();
+            return std::unique_ptr<ICacheStore>(std::move(store));
+        },
+        [](const std::filesystem::path&, bool, bool) { return DirectoryState::DIRECTORY; });
+
+    EXPECT_EQ(secureCache.put(codeSpec(), KEY, bytesOf("hsaco")), CacheWrite::MEMORY_ONLY);
+    ASSERT_NE(lastStore, nullptr);
+    EXPECT_EQ(lastStore->puts.load(), 0);
+    EXPECT_EQ(textOf(secureCache.get(codeSpec(), KEY)), "hsaco");
+
+    EXPECT_EQ(secureCache.put(recordSpec(), KEY, bytesOf("winner")), CacheWrite::STORED);
+    EXPECT_EQ(lastStore->puts.load(), 1);
+
+    const auto info = secureCache.info();
+    EXPECT_FALSE(info.codeAllowed);
+    EXPECT_TRUE(info.storeOpened);
+    EXPECT_EQ(info.storeUrl, cfg.storeUrl);
+    EXPECT_NE(info.placementSummary.find("alice:***@host/bucket"), std::string::npos);
+    EXPECT_EQ(info.placementSummary.find("s3cr3t"), std::string::npos);
 }
 
 TEST(TestUnifiedCache, PruneNeverSelfEvictsNewlyWrittenEntryWithinConfiguredCap)

@@ -34,6 +34,9 @@
 /// | Key length, key | 4 + k |
 /// | Value length, value | 4 + v |
 /// | SHA-256 of every byte above | 32 |
+///
+/// Introduced in hipdnn_data_sdk 0.3.0.
+/// @since 0.3.0
 namespace hipdnn_data_sdk::utilities::cache
 {
 

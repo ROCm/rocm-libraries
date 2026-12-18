@@ -6,8 +6,10 @@
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 
+#include <array>
 #include <cerrno>
 #include <fcntl.h>
+#include <limits>
 #include <string>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -24,32 +26,164 @@ namespace
 
 constexpr auto GROUP_OR_OTHER_WRITE = static_cast<mode_t>(S_IWGRP | S_IWOTH);
 constexpr auto OWNER_ONLY = static_cast<mode_t>(S_IRWXU);
+constexpr size_t MAX_PROC_FILE_BYTES = 65536;
 
-bool isSafeAncestorChain(const std::filesystem::path& start, uid_t euid, int symlinkDepth)
+bool isAsciiSpace(char c) noexcept
 {
-    if(symlinkDepth > 16)
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+std::string_view trimAscii(std::string_view text) noexcept
+{
+    while(!text.empty() && isAsciiSpace(text.front()))
+    {
+        text.remove_prefix(1);
+    }
+    while(!text.empty() && isAsciiSpace(text.back()))
+    {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+std::optional<uint64_t> parseUnsigned(std::string_view token) noexcept
+{
+    if(token.empty())
+    {
+        return std::nullopt;
+    }
+    uint64_t value = 0;
+    for(const char c : token)
+    {
+        if(c < '0' || c > '9')
+        {
+            return std::nullopt;
+        }
+        const auto digit = static_cast<uint64_t>(c - '0');
+        if(value > (std::numeric_limits<uint64_t>::max() - digit) / 10)
+        {
+            return std::nullopt;
+        }
+        value = value * 10 + digit;
+    }
+    return value;
+}
+
+std::optional<std::string> readSmallProcFile(const char* path)
+{
+    int fd = -1;
+    do
+    {
+        fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    } while(fd < 0 && errno == EINTR);
+    if(fd < 0)
+    {
+        return std::nullopt;
+    }
+    const file_ops::FileHandle handle(fd);
+
+    std::string contents;
+    std::array<char, 1024> chunk{};
+    while(true)
+    {
+        const auto n = ::read(handle.get(), chunk.data(), chunk.size());
+        if(n < 0)
+        {
+            if(errno == EINTR)
+            {
+                continue;
+            }
+            return std::nullopt;
+        }
+        if(n == 0)
+        {
+            return contents;
+        }
+        if(contents.size() + static_cast<size_t>(n) > MAX_PROC_FILE_BYTES)
+        {
+            return std::nullopt;
+        }
+        contents.append(chunk.data(), static_cast<size_t>(n));
+    }
+}
+
+std::optional<uid_t> detectUnmappedOverflowUid(uid_t euid)
+{
+    const auto uidMap = readSmallProcFile("/proc/self/uid_map");
+    const auto overflowUid = readSmallProcFile("/proc/sys/kernel/overflowuid");
+    if(!uidMap || !overflowUid)
+    {
+        return std::nullopt;
+    }
+    return detail::parseUnmappedOverflowUid(*uidMap, *overflowUid, euid);
+}
+
+int realLstat(const std::filesystem::path& path, struct stat& info)
+{
+    if(::lstat(path.c_str(), &info) == 0)
+    {
+        return 0;
+    }
+    return errno != 0 ? errno : EIO;
+}
+
+bool isSafeAncestorChainImpl(const std::filesystem::path& start,
+                             uid_t euid,
+                             std::optional<uid_t> unmappedOverflowUid,
+                             const detail::LstatFn& lstatFn,
+                             int symlinkDepth)
+{
+    if(symlinkDepth > 16 || !lstatFn)
     {
         return false;
     }
-    auto current = detail::nearestExistingAncestor(start);
+    std::error_code absEc;
+    auto current = start.is_absolute() ? detail::leafOf(start)
+                                       : detail::leafOf(std::filesystem::absolute(start, absEc));
+    if(absEc || current.empty())
+    {
+        return false;
+    }
+
+    bool seenExisting = false;
+    bool childWasOverflow = false;
     while(!current.empty())
     {
         struct stat info
         {
         };
-        if(::lstat(current.c_str(), &info) != 0)
+        const int lstatErr = lstatFn(current, info);
+        if(lstatErr == ENOENT && !seenExisting)
+        {
+            auto parent = current.parent_path();
+            if(parent.empty() || parent == current)
+            {
+                return false;
+            }
+            current = std::move(parent);
+            continue;
+        }
+        if(lstatErr != 0)
         {
             return false;
         }
-        if(info.st_uid != 0 && info.st_uid != euid)
+        seenExisting = true;
+
+        const bool isOverflow = unmappedOverflowUid.has_value()
+                                && info.st_uid == *unmappedOverflowUid && info.st_uid != 0
+                                && info.st_uid != euid;
+        if(info.st_uid != 0 && info.st_uid != euid && !isOverflow)
         {
             return false;
         }
+
         if(S_ISLNK(info.st_mode))
         {
             std::error_code ec;
             const auto resolved = std::filesystem::canonical(current, ec);
-            if(ec || !isSafeAncestorChain(resolved, euid, symlinkDepth + 1))
+            if(ec
+               || !isSafeAncestorChainImpl(
+                   resolved, euid, unmappedOverflowUid, lstatFn, symlinkDepth + 1))
             {
                 return false;
             }
@@ -61,7 +195,12 @@ bool isSafeAncestorChain(const std::filesystem::path& start, uid_t euid, int sym
             {
                 return false;
             }
-            if(info.st_uid == 0 && (info.st_mode & S_IWGRP) != 0 && !sticky)
+            if((info.st_uid == 0 || isOverflow || info.st_gid != static_cast<gid_t>(euid))
+               && (info.st_mode & S_IWGRP) != 0 && !sticky)
+            {
+                return false;
+            }
+            if((info.st_mode & GROUP_OR_OTHER_WRITE) != 0 && childWasOverflow)
             {
                 return false;
             }
@@ -71,6 +210,7 @@ bool isSafeAncestorChain(const std::filesystem::path& start, uid_t euid, int sym
             return false;
         }
 
+        childWasOverflow = isOverflow;
         auto parent = current.parent_path();
         if(parent.empty() || parent == current)
         {
@@ -78,13 +218,11 @@ bool isSafeAncestorChain(const std::filesystem::path& start, uid_t euid, int sym
         }
         current = std::move(parent);
     }
-    return true;
+    return seenExisting;
 }
 
 /// Checks that every existing ancestor of @p leaf's parent directory cannot have children renamed
-/// or replaced by an unprivileged third party: owned by root or the effective user, never
-/// world-writable without the sticky bit, and if root-owned, never group-writable without the
-/// sticky bit (§9.2).
+/// or replaced by an unprivileged third party (§9.2).
 bool isSafeRelocatedParent(const std::filesystem::path& leaf)
 {
     const auto parent = leaf.parent_path();
@@ -92,7 +230,8 @@ bool isSafeRelocatedParent(const std::filesystem::path& leaf)
     {
         return true;
     }
-    return isSafeAncestorChain(parent, ::geteuid(), 0);
+    const uid_t euid = ::geteuid();
+    return detail::isSafeAncestorChain(parent, euid, detectUnmappedOverflowUid(euid), realLstat);
 }
 
 void createMissingParentsOwnerOnly(const std::filesystem::path& parent)
@@ -247,6 +386,105 @@ PlacementInputs placementInputsFromEnvironment(std::filesystem::path configuredR
 
 namespace detail
 {
+
+std::optional<uid_t> parseUnmappedOverflowUid(std::string_view uidMapText,
+                                              std::string_view overflowUidText,
+                                              uid_t euid)
+{
+    constexpr auto INVALID_UID = static_cast<uint64_t>(static_cast<uid_t>(-1));
+    const auto parsedOverflow = parseUnsigned(trimAscii(overflowUidText));
+    if(!parsedOverflow || *parsedOverflow >= INVALID_UID)
+    {
+        return std::nullopt;
+    }
+    const auto overflowUid = static_cast<uid_t>(*parsedOverflow);
+
+    bool hasExtent = false;
+    bool euidMapped = false;
+    bool overflowMapped = false;
+
+    size_t pos = 0;
+    while(pos < uidMapText.size())
+    {
+        const auto lineEnd = uidMapText.find('\n', pos);
+        const auto line = trimAscii(uidMapText.substr(
+            pos, lineEnd == std::string_view::npos ? std::string_view::npos : lineEnd - pos));
+        pos = lineEnd == std::string_view::npos ? uidMapText.size() : lineEnd + 1;
+        if(line.empty())
+        {
+            continue;
+        }
+
+        std::array<uint64_t, 3> fields{};
+        size_t fieldIdx = 0;
+        size_t cursor = 0;
+        while(cursor < line.size())
+        {
+            while(cursor < line.size() && isAsciiSpace(line[cursor]))
+            {
+                ++cursor;
+            }
+            if(cursor >= line.size())
+            {
+                break;
+            }
+            size_t tokenEnd = cursor;
+            while(tokenEnd < line.size() && !isAsciiSpace(line[tokenEnd]))
+            {
+                ++tokenEnd;
+            }
+            if(fieldIdx >= fields.size())
+            {
+                return std::nullopt;
+            }
+            const auto parsed = parseUnsigned(line.substr(cursor, tokenEnd - cursor));
+            if(!parsed)
+            {
+                return std::nullopt;
+            }
+            fields[fieldIdx++] = *parsed;
+            cursor = tokenEnd;
+        }
+        if(fieldIdx != 3)
+        {
+            return std::nullopt;
+        }
+
+        const uint64_t first = fields[0];
+        const uint64_t lower = fields[1];
+        const uint64_t count = fields[2];
+        if(count == 0 || first >= INVALID_UID || lower >= INVALID_UID || count > INVALID_UID - first
+           || count > INVALID_UID - lower)
+        {
+            return std::nullopt;
+        }
+
+        hasExtent = true;
+        const auto euidVal = static_cast<uint64_t>(euid);
+        if(euidVal >= first && euidVal - first < count)
+        {
+            euidMapped = true;
+        }
+        if(*parsedOverflow >= first && *parsedOverflow - first < count)
+        {
+            overflowMapped = true;
+        }
+    }
+
+    if(!hasExtent || !euidMapped || overflowMapped)
+    {
+        return std::nullopt;
+    }
+    return overflowUid;
+}
+
+bool isSafeAncestorChain(const std::filesystem::path& start,
+                         uid_t euid,
+                         std::optional<uid_t> unmappedOverflowUid,
+                         const LstatFn& lstatFn)
+{
+    return isSafeAncestorChainImpl(start, euid, unmappedOverflowUid, lstatFn, 0);
+}
 
 std::filesystem::path relocatedDirectoryName()
 {

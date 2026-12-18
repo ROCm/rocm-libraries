@@ -237,6 +237,122 @@ const std::vector<uint8_t> BUILD_ID = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x23, 0x45,
 constexpr uint32_t ELF_NT_GNU_BUILD_ID = 3;
 constexpr uint32_t ELF_NT_GNU_PROPERTY_TYPE_0 = 5;
 
+/// Minimal little-endian ELF32/ELF64 image holding a PT_LOAD + PT_DYNAMIC segment with
+/// DT_NEEDED, DT_RUNPATH and DT_RPATH entries.
+std::vector<uint8_t> elfWithDynamic(bool is64,
+                                    const std::vector<std::string>& needed,
+                                    const std::optional<std::string>& runpath = std::nullopt,
+                                    const std::optional<std::string>& rpath = std::nullopt)
+{
+    const size_t headerSize = is64 ? 64U : 52U;
+    const size_t entrySize = is64 ? 56U : 32U;
+    const size_t dynEntrySize = is64 ? 16U : 8U;
+    const size_t fieldSize = is64 ? 8U : 4U;
+
+    std::vector<uint8_t> strtab(1, 0);
+    const auto addString = [&strtab](const std::string& text) {
+        const uint64_t offset = strtab.size();
+        strtab.insert(strtab.end(), text.begin(), text.end());
+        strtab.push_back(0);
+        return offset;
+    };
+
+    std::vector<std::pair<uint64_t, uint64_t>> dynEntries;
+    dynEntries.reserve(needed.size() + (rpath.has_value() ? 1U : 0U)
+                       + (runpath.has_value() ? 1U : 0U));
+    for(const auto& soname : needed)
+    {
+        dynEntries.emplace_back(1U, addString(soname)); // DT_NEEDED
+    }
+    if(rpath.has_value())
+    {
+        dynEntries.emplace_back(15U, addString(*rpath)); // DT_RPATH
+    }
+    if(runpath.has_value())
+    {
+        dynEntries.emplace_back(29U, addString(*runpath)); // DT_RUNPATH
+    }
+
+    const uint64_t strtabSize = strtab.size();
+    while((strtab.size() % 8U) != 0U)
+    {
+        strtab.push_back(0);
+    }
+
+    constexpr uint64_t BASE_VADDR = 0x10000U;
+    const size_t payloadOffset = headerSize + 2U * entrySize;
+    const uint64_t strtabVaddr = BASE_VADDR;
+
+    dynEntries.insert(dynEntries.begin(), {10U, strtabSize}); // DT_STRSZ
+    dynEntries.insert(dynEntries.begin(), {5U, strtabVaddr}); // DT_STRTAB
+    dynEntries.emplace_back(0U, 0U); // DT_NULL
+
+    std::vector<uint8_t> dynBytes(dynEntries.size() * dynEntrySize, 0);
+    for(size_t i = 0; i < dynEntries.size(); ++i)
+    {
+        putLittleEndian(dynBytes, i * dynEntrySize, dynEntries[i].first, fieldSize);
+        putLittleEndian(dynBytes, i * dynEntrySize + fieldSize, dynEntries[i].second, fieldSize);
+    }
+
+    const size_t dynOffset = payloadOffset + strtab.size();
+    const uint64_t dynVaddr = BASE_VADDR + strtab.size();
+    const size_t totalLoadBytes = strtab.size() + dynBytes.size();
+
+    std::vector<uint8_t> out(payloadOffset, 0);
+    out[0] = 0x7F;
+    out[1] = 'E';
+    out[2] = 'L';
+    out[3] = 'F';
+    out[4] = is64 ? 2 : 1;
+    out[5] = 1;
+    out[6] = 1;
+    putLittleEndian(out, 16, 3, 2); // ET_DYN
+
+    const auto writePhdr
+        = [&](size_t index, uint32_t pType, uint64_t offset, uint64_t vaddr, uint64_t filesz) {
+              const size_t ph = headerSize + index * entrySize;
+              putLittleEndian(out, ph, pType, 4);
+              if(is64)
+              {
+                  putLittleEndian(out, ph + 8, offset, 8);
+                  putLittleEndian(out, ph + 16, vaddr, 8);
+                  putLittleEndian(out, ph + 32, filesz, 8);
+                  putLittleEndian(out, ph + 40, filesz, 8);
+                  putLittleEndian(out, ph + 48, 8, 8);
+              }
+              else
+              {
+                  putLittleEndian(out, ph + 4, offset, 4);
+                  putLittleEndian(out, ph + 8, vaddr, 4);
+                  putLittleEndian(out, ph + 16, filesz, 4);
+                  putLittleEndian(out, ph + 20, filesz, 4);
+                  putLittleEndian(out, ph + 28, 4, 4);
+              }
+          };
+
+    if(is64)
+    {
+        putLittleEndian(out, 32, headerSize, 8);
+        putLittleEndian(out, 52, headerSize, 2);
+        putLittleEndian(out, 54, entrySize, 2);
+        putLittleEndian(out, 56, 2, 2);
+    }
+    else
+    {
+        putLittleEndian(out, 28, headerSize, 4);
+        putLittleEndian(out, 40, headerSize, 2);
+        putLittleEndian(out, 42, entrySize, 2);
+        putLittleEndian(out, 44, 2, 2);
+    }
+
+    writePhdr(0, 1U, payloadOffset, BASE_VADDR, totalLoadBytes); // PT_LOAD
+    writePhdr(1, 2U, dynOffset, dynVaddr, dynBytes.size()); // PT_DYNAMIC
+
+    out.insert(out.end(), strtab.begin(), strtab.end());
+    out.insert(out.end(), dynBytes.begin(), dynBytes.end());
+    return out;
+}
+
 /// Minimal PE32 / PE32+ image carrying one `.rdata` section with an RSDS CodeView record.
 std::vector<uint8_t> peWithCodeView(bool isPe64, const std::array<uint8_t, 16>& guid, uint32_t age)
 {
@@ -286,6 +402,14 @@ std::vector<uint8_t> peWithCodeView(bool isPe64, const std::array<uint8_t, 16>& 
     out[cv + 24U] = 'a';
     return out;
 }
+TEST_F(TestCodeIdentity, FileDigestSpecIsRotatingAndLocalOnly)
+{
+    const auto spec = fileDigestSpec();
+    EXPECT_EQ(spec.name, "identity/files");
+    EXPECT_FALSE(spec.pinned);
+    EXPECT_TRUE(spec.localOnly);
+}
+
 TEST_F(TestCodeIdentity, FileDigestIsTheSha256OfTheBytes)
 {
     const auto file = writeFile("lib.so", "library bytes");
@@ -373,6 +497,64 @@ TEST_F(TestCodeIdentity, TheRevisionFallbackPrefersTheBuildIdOverTheBytes)
               "sha256:" + hipdnn_data_sdk::utilities::sha256Hex("a library without a build ID"));
 
     EXPECT_FALSE(libraryRevisionFallback(*cache, _dir / "missing.so").has_value());
+}
+
+TEST_F(TestCodeIdentity, StampedRevisionFallbackRejectsModifiedReplacedOrRemovedLibrary)
+{
+    auto cache = makeCache();
+    const auto elfBytes = elfWithNotes(true, {{note("GNU", ELF_NT_GNU_BUILD_ID, BUILD_ID, 4), 4}});
+    const auto library = writeFile("stamped_plugin.so", elfBytes);
+    const auto initialStamp = stampOf(library);
+    ASSERT_TRUE(initialStamp.has_value());
+    EXPECT_EQ(libraryRevisionFallback(*cache, library, *initialStamp), "build-id:deadbeef01234567");
+
+    // Rewriting the file on disk changes its FileStamp (size / mtime), invalidating initialStamp.
+    writeFile("stamped_plugin.so", "replaced_plugin_bytes_with_different_length");
+    EXPECT_FALSE(libraryRevisionFallback(*cache, library, *initialStamp).has_value());
+
+    const auto secondStamp = stampOf(library);
+    ASSERT_TRUE(secondStamp.has_value());
+    EXPECT_NE(*secondStamp, *initialStamp);
+    EXPECT_TRUE(libraryRevisionFallback(*cache, library, *secondStamp).has_value());
+
+    // Removing the file after stampOf also fails closed.
+    fs::remove(library);
+    EXPECT_FALSE(libraryRevisionFallback(*cache, library, *secondStamp).has_value());
+}
+
+TEST_F(TestCodeIdentity, ElfDynamicInfoReadsNeededAndPrefersRunpathOverRpath)
+{
+    for(const bool is64 : {true, false})
+    {
+        const auto withBoth = writeFile(is64 ? "dyn64.so" : "dyn32.so",
+                                        elfWithDynamic(is64,
+                                                       {"libLLVM-20.so", "libclang-cpp.so.20"},
+                                                       "$ORIGIN/../llvm/lib:/opt/rocm/llvm/lib",
+                                                       "/legacy/rpath"));
+        const auto info = elfDynamicInfo(withBoth);
+        ASSERT_TRUE(info.has_value()) << (is64 ? "ELF64" : "ELF32");
+        const std::vector<std::string> expectedNeeded = {"libLLVM-20.so", "libclang-cpp.so.20"};
+        const std::vector<std::string> expectedRunpaths
+            = {"$ORIGIN/../llvm/lib", "/opt/rocm/llvm/lib"};
+        EXPECT_EQ(info->needed, expectedNeeded);
+        EXPECT_EQ(info->runpaths, expectedRunpaths);
+
+        const auto rpathOnly
+            = writeFile(is64 ? "rpath64.so" : "rpath32.so",
+                        elfWithDynamic(is64, {"libLLVM-20.so"}, std::nullopt, "$ORIGIN/rpath"));
+        const auto rpathInfo = elfDynamicInfo(rpathOnly);
+        ASSERT_TRUE(rpathInfo.has_value());
+        EXPECT_EQ(rpathInfo->runpaths, std::vector<std::string>{"$ORIGIN/rpath"});
+    }
+
+    const auto noDynamic = writeFile("static.so", elfWithNotes(true, {}));
+    const auto emptyInfo = elfDynamicInfo(noDynamic);
+    ASSERT_TRUE(emptyInfo.has_value());
+    EXPECT_TRUE(emptyInfo->needed.empty());
+    EXPECT_TRUE(emptyInfo->runpaths.empty());
+
+    const auto notElf = writeFile("plain.txt", "not an elf");
+    EXPECT_FALSE(elfDynamicInfo(notElf).has_value());
 }
 
 TEST_F(TestCodeIdentity, PeCodeViewIdSurvivesAuthenticodeAppendedBytes)
@@ -626,6 +808,52 @@ TEST_F(TestCodeIdentity, CompilerFilesAreTheOnesBesideTheLoadedHipRuntime)
         EXPECT_TRUE(fs::is_regular_file(file)) << file;
     }
     EXPECT_EQ(found[0].path.parent_path(), found[1].path.parent_path());
+}
+
+TEST_F(TestCodeIdentity, CompilerFilesResolvesDynamicLlvmAndSplitToolchainDirectories)
+{
+    const ScopedEnvironmentVariableSetter noOverride("HIP_DEVICE_LIB_PATH", "");
+    const ScopedEnvironmentVariableSetter noLdPath("LD_LIBRARY_PATH", "");
+
+    const auto hipPath = writeFile("hip/lib/libamdhip64.so.7", elfWithDynamic(true, {}));
+    const auto hiprtcPath
+        = writeFile("hiprtc/lib/libhiprtc.so.7",
+                    elfWithDynamic(true, {"libclang-cpp.so.20"}, "$ORIGIN/../../comgr/llvm/lib"));
+    const auto builtinsPath
+        = writeFile("hiprtc/lib/libhiprtc-builtins.so.7", elfWithDynamic(true, {}));
+    const auto comgrPath = writeFile(
+        "comgr/lib/libamd_comgr.so.3",
+        elfWithDynamic(true, {"libLLVM-20.so", "libclang-cpp.so.20"}, "$ORIGIN/../llvm/lib"));
+    const auto llvmPath = writeFile("comgr/llvm/lib/libLLVM-20.so", elfWithDynamic(true, {}));
+    const auto clangCppPath
+        = writeFile("comgr/llvm/lib/libclang-cpp.so.20", elfWithDynamic(true, {}));
+    const auto unrelatedLlvm = writeFile("unrelated/libLLVM-18.so", elfWithDynamic(true, {}));
+    const auto bitcodePath = writeFile("comgr/amdgcn/bitcode/ocml.bc", "synthetic ocml");
+
+    const auto inputs = compilerFiles({hipPath, hiprtcPath, comgrPath, unrelatedLlvm});
+    ASSERT_TRUE(inputs.has_value());
+    ASSERT_EQ(inputs->libraries.size(), 5U);
+    EXPECT_EQ(inputs->libraries[0].logicalName, "amd_comgr");
+    EXPECT_EQ(inputs->libraries[0].path, fs::canonical(comgrPath));
+    EXPECT_EQ(inputs->libraries[1].logicalName, "hiprtc");
+    EXPECT_EQ(inputs->libraries[1].path, fs::canonical(hiprtcPath));
+    EXPECT_EQ(inputs->libraries[2].logicalName, "hiprtc-builtins");
+    EXPECT_EQ(inputs->libraries[2].path, fs::canonical(builtinsPath));
+    EXPECT_EQ(inputs->libraries[3].logicalName, "clang-cpp");
+    EXPECT_EQ(inputs->libraries[3].path, fs::canonical(clangCppPath));
+    EXPECT_EQ(inputs->libraries[4].logicalName, "llvm");
+    EXPECT_EQ(inputs->libraries[4].path, fs::canonical(llvmPath));
+    EXPECT_EQ(inputs->bitcode.source, "amdgcn/bitcode");
+    EXPECT_EQ(
+        inputs->bitcode.files,
+        std::vector<fs::path>{comgrPath.parent_path().parent_path() / "amdgcn/bitcode/ocml.bc"});
+    (void)bitcodePath;
+
+    // An unresolvable DT_NEEDED LLVM DSO fails closed instead of omitting it.
+    const auto brokenComgr = writeFile(
+        "broken_comgr/lib/libamd_comgr.so.3",
+        elfWithDynamic(true, {"libLLVM-99999-missing-hipdnn-test.so"}, "$ORIGIN/../llvm/lib"));
+    EXPECT_FALSE(compilerFiles({hipPath, hiprtcPath, brokenComgr}).has_value());
 }
 #endif
 

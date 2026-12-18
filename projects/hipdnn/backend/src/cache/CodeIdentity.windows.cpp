@@ -154,12 +154,12 @@ std::optional<FileStamp> stampOf(const fs::path& file)
     return stamp;
 }
 
-std::optional<CompilerInputs> compilerFiles()
+std::optional<CompilerInputs>
+    compilerFiles(const std::vector<std::filesystem::path>& loadedLibraries)
 {
     try
     {
-        const auto modules = loadedModules();
-        const auto hip = findLoaded(modules, L"amdhip64");
+        const auto hip = findLoaded(loadedLibraries, L"amdhip64");
         if(!hip)
         {
             return std::nullopt;
@@ -172,11 +172,11 @@ std::optional<CompilerInputs> compilerFiles()
                 candidateDirs.push_back(dir);
             }
         };
-        if(const auto loadedHiprtc = findLoaded(modules, L"hiprtc"))
+        if(const auto loadedHiprtc = findLoaded(loadedLibraries, L"hiprtc"))
         {
             addCandidateDir(loadedHiprtc->parent_path());
         }
-        if(const auto loadedComgr = findLoaded(modules, L"amd_comgr"))
+        if(const auto loadedComgr = findLoaded(loadedLibraries, L"amd_comgr"))
         {
             addCandidateDir(loadedComgr->parent_path());
         }
@@ -193,7 +193,7 @@ std::optional<CompilerInputs> compilerFiles()
         CompilerInputs inputs;
         for(const std::wstring_view stem : {L"amd_comgr", L"hiprtc", L"hiprtc-builtins"})
         {
-            auto library = findLoaded(modules, stem);
+            auto library = findLoaded(loadedLibraries, stem);
             for(const auto& dir : candidateDirs)
             {
                 if(library)
@@ -249,6 +249,18 @@ std::optional<CompilerInputs> compilerFiles()
         }
         inputs.bitcode = chosenBitcode ? std::move(*chosenBitcode) : DeviceBitcode{};
         return inputs;
+    }
+    catch(...)
+    {
+        return std::nullopt;
+    }
+}
+
+std::optional<CompilerInputs> compilerFiles()
+{
+    try
+    {
+        return compilerFiles(loadedModules());
     }
     catch(...)
     {

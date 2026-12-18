@@ -650,6 +650,38 @@ TEST_P(TestGpuCodeObjectCache, RealProgramRoundTripsThroughTheCache)
     EXPECT_EQ(d.compiles, 1U);
 }
 
+TEST_P(TestGpuCodeObjectCache, CorruptCachedCodeObjectRepairsWithoutLeavingStickyHipError)
+{
+    SKIP_IF_NO_DEVICES();
+
+    hipDeviceProp_t props{};
+    ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
+    const std::vector<std::string> options
+        = {"-O3", "-DFLOAT=float", std::string("--offload-arch=") + props.gcnArchName};
+    const Bytes key = codeObjectKey(
+        props.gcnArchName, options, "vector_add.cpp", loadProgramSources("vector_add.cpp"));
+
+    backend.install();
+    // >= 64 non-ELF bytes so hipModuleLoadData enters the ELF header check and sets HIP's
+    // sticky per-thread last-error state before throwing.
+    backend.store(key, Bytes(256, 0xAB));
+
+    (void)hipGetLastError();
+    (void)hipExtGetLastError();
+
+    const auto repaired = loadProgram("vector_add.cpp", options);
+    ASSERT_NE(repaired, nullptr);
+    EXPECT_EQ(hipGetLastError(), hipSuccess);
+    EXPECT_EQ(hipExtGetLastError(), hipSuccess);
+    EXPECT_NE(repaired->getKernel("vector_add"), nullptr);
+    ASSERT_EQ(backend.puts.size(), 1U);
+    EXPECT_EQ(backend.puts.front().flags, HIPDNN_PLUGIN_CACHE_FLAG_REPLACE);
+    const auto d = delta();
+    EXPECT_EQ(d.hits, 1U);
+    EXPECT_EQ(d.loadFailures, 1U);
+    EXPECT_EQ(d.compiles, 1U);
+}
+
 INSTANTIATE_TEST_SUITE_P(Standard, TestGpuCodeObjectCache, ::testing::Values(0));
 } // namespace
 } // namespace hip_kernel_provider::compilation

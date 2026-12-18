@@ -18,6 +18,7 @@
 #include "EngineRevisions.hpp"
 #include "HipdnnException.hpp"
 #include "PluginCore.hpp"
+#include "cache/CodeIdentity.hpp"
 #include "cache/PluginCacheBridge.hpp"
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_plugin_sdk/engine_api_version.h>
@@ -73,12 +74,12 @@ public:
     /// @brief The code revisions the unified cache keys @p engineId's results on (RFC 0026
     /// §7.1, §7.4).
     ///
-    /// What the engine's plugin reported through `hipdnnEnginePluginGetEngineRevisions` at
-    /// admission (`reported` set), else the plugin library's identity as both strings,
-    /// `"plugin:"` + libraryRevisionFallback() of its path, computed on first use and once per
-    /// plugin (`reported` clear). Both strings are empty when the engine is not live or that
-    /// identity cannot be computed; callers must then treat the engine's results as
-    /// uncacheable, since no key can tell a rebuilt engine from this one (RFC 0026 §7.1).
+    /// Queried lazily on first lookup per live engine and memoized: what the engine's plugin
+    /// reports through `hipdnnEnginePluginGetEngineRevisions` (`reported` set), else the plugin
+    /// library's identity against its load-time FileStamp as both strings (`"plugin:"` +
+    /// libraryRevisionFallback(), `reported` clear). Both strings are empty when the engine is
+    /// not live or that identity cannot be computed; callers must then treat the engine's results
+    /// as uncacheable, since no key can tell a rebuilt engine from this one (RFC 0026 §7.1).
     [[nodiscard]] EngineRevisions engineRevisions(int64_t engineId) const;
 
     /// @brief The live engine IDs a single plugin contributes, ascending.
@@ -175,8 +176,14 @@ protected:
 
         const auto engineIds = plugin.getAllEngineIds();
 
-        // Read for admitted engines only, and only when the symbol is exported.
-        const bool pluginReportsRevisions = plugin.hasEngineRevisions();
+        const auto& library = plugin.libraryPath();
+        if(!library.empty())
+        {
+            if(const auto stamp = cache::stampOf(library))
+            {
+                _libraryStamps.emplace(&plugin, *stamp);
+            }
+        }
 
         // A plugin with no entry point cannot answer for any engine.
         const bool pluginNamesEngines = plugin.hasEngineName();
@@ -261,14 +268,6 @@ protected:
             {
                 _engineNames.emplace(id, std::move(*engineName));
             }
-
-            if(pluginReportsRevisions)
-            {
-                if(auto revisions = plugin.getEngineRevisions(id))
-                {
-                    _engineRevisions.emplace(id, std::move(*revisions));
-                }
-            }
         }
 
         // Still supported, but such a plugin's engines can only be addressed by ID.
@@ -300,10 +299,11 @@ protected:
     {
         _engineOwner.clear();
         _engineNames.clear();
-        _engineRevisions.clear();
+        _libraryStamps.clear();
         {
-            // Keyed by plugin address, which a later load may reuse.
-            const std::lock_guard<std::mutex> lock(_libraryRevisionsMutex);
+            // Keyed by engine ID and plugin address, which a later load may reuse.
+            const std::lock_guard<std::mutex> lock(_revisionsMutex);
+            _engineRevisions.clear();
             _libraryRevisions.clear();
         }
         markCacheContextsDead();
@@ -378,12 +378,14 @@ protected:
     // Only engines in _engineOwner, and only those their plugin named.
     std::unordered_map<int64_t, std::string> _engineNames;
 
-    // Only engines in _engineOwner, and only those their plugin reported revisions for.
-    std::unordered_map<int64_t, EngineRevisions> _engineRevisions;
+    // Load-time FileStamp of each plugin library, checked before and after reading its bytes on
+    // fallback so a binary replaced on disk after dlopen is never attributed to the loaded image.
+    std::unordered_map<const EnginePlugin*, cache::FileStamp> _libraryStamps;
 
-    // libraryRevision() of each plugin asked for one by engineRevisions(), memoized because
-    // hashing a library without a build ID reads all of it.
-    mutable std::mutex _libraryRevisionsMutex;
+    // Lazily resolved per-engine revisions (reported, library fallback, or empty) and per-plugin
+    // libraryRevision() memo, guarded by _revisionsMutex.
+    mutable std::mutex _revisionsMutex;
+    mutable std::unordered_map<int64_t, EngineRevisions> _engineRevisions;
     mutable std::unordered_map<const EnginePlugin*, std::optional<std::string>> _libraryRevisions;
 
     // The live cache context of each plugin given callbacks, by sanitized plugin name. Contexts

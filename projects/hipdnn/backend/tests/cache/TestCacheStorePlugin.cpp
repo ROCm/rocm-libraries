@@ -8,16 +8,19 @@
 #include "cache/CodeIdentity.hpp"
 #include "cache/UnifiedCache.hpp"
 #include "logging/Logging.hpp"
+#include "plugin/SharedLibrary.hpp"
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_plugin_sdk/CachePluginApi.h>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
-
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <filesystem>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -260,6 +263,11 @@ TEST(TestCacheStorePlugin, GlobalLogLevelUpdatesPropagateToLoadedCachePlugins)
     ASSERT_NE(store, nullptr);
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "opening fixture cache store"))
         << recorder.getRecordedLogsAsString();
+
+    StoreUsage usage{};
+    ASSERT_EQ(store->usage(usage), StoreStatus::OK);
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "querying fixture cache store usage"))
+        << recorder.getRecordedLogsAsString();
 }
 
 TEST(TestCacheStorePlugin, ConcurrentDefaultInstanceAccessAndPathUpdatesAreRaceFree)
@@ -288,6 +296,158 @@ TEST(TestCacheStorePlugin, ConcurrentDefaultInstanceAccessAndPathUpdatesAreRaceF
     for(auto& w : workers)
     {
         w.join();
+    }
+}
+
+TEST(TestCacheStorePlugin, DirectoryDiscoverySkipsCyclicSymlinksAndLoadsValidPlugins)
+{
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("cache_plugin_loops");
+    const auto& tempDir = scratch.path();
+
+    std::error_code ec;
+    std::filesystem::create_symlink("000_loop_b.txt", tempDir / "000_loop.txt", ec);
+    if(ec)
+    {
+        GTEST_SKIP() << "Symbolic link creation unavailable: " << ec.message();
+    }
+    std::filesystem::create_symlink("000_loop.txt", tempDir / "000_loop_b.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+
+    for(int i = 0; i < 32; ++i)
+    {
+        const auto name = std::string("loop_") + (i < 10 ? "0" : "") + std::to_string(i) + ".txt";
+        std::filesystem::create_symlink(name, tempDir / name, ec);
+        ASSERT_FALSE(ec) << ec.message();
+    }
+    std::filesystem::create_symlink("zzz_loop.txt", tempDir / "zzz_loop.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+
+    const auto sharedLoopName
+        = std::string("000_loop") + std::string(hipdnn_data_sdk::utilities::SHARED_LIB_EXT);
+    std::filesystem::create_symlink(sharedLoopName, tempDir / sharedLoopName, ec);
+    ASSERT_FALSE(ec) << ec.message();
+
+    // Symlink fixture plugins into tempDir so Windows never LoadLibraryW-locks a copied DLL inside
+    // tempDir while still exercising directory_iterator over tempDir.
+    size_t linkedPlugins = 0;
+    for(const auto& entry : std::filesystem::directory_iterator(fixturePluginDir()))
+    {
+        if(entry.is_regular_file()
+           && entry.path().extension() == hipdnn_data_sdk::utilities::SHARED_LIB_EXT)
+        {
+            std::filesystem::create_symlink(entry.path(), tempDir / entry.path().filename(), ec);
+            ASSERT_FALSE(ec) << ec.message();
+            ++linkedPlugins;
+        }
+    }
+    ASSERT_GT(linkedPlugins, 0U);
+
+    CacheStorePluginManager manager({tempDir});
+    EXPECT_TRUE(manager.hasSchemeForUrl("testmem://bucket/a"));
+    EXPECT_TRUE(manager.hasSchemeForUrl("testunique://bucket/a"));
+    EXPECT_NE(manager.open("testmem-alias://cyclic-ok", true), nullptr);
+}
+
+TEST(TestCacheStorePlugin, StructSizeValidationRejectsShortOutputsAndInvalidOpenOptions)
+{
+    CacheStorePluginManager manager({fixturePluginDir()});
+
+    auto writer = manager.open("testmem-alias://struct-size-bucket", true);
+    ASSERT_NE(writer, nullptr);
+    const auto addr = makeAddr("plugins/test/code", 0x55);
+    ASSERT_EQ(writer->put(addr, bytesOf("framed-entry"), PutMode::REPLACE), StoreStatus::OK);
+
+    StoreUsage okUsage{};
+    ASSERT_EQ(writer->usage(okUsage), StoreStatus::OK);
+    EXPECT_EQ(okUsage.rotatingEntries, 1U);
+
+    PruneTarget pruneTarget{};
+    pruneTarget.maxBytes = 0;
+    pruneTarget.maxEntries = 10;
+    PruneResult pruneResult{};
+    ASSERT_EQ(writer->prune(pruneTarget, pruneResult), StoreStatus::OK);
+    EXPECT_TRUE(pruneResult.remainingKnown);
+
+    // Undersized value struct_size returned by plugin fails get() cleanly.
+    ASSERT_EQ(writer->put(addr, bytesOf("framed-entry"), PutMode::REPLACE), StoreStatus::OK);
+    auto shortValStore = manager.open("testmem-alias://struct-size-bucket?bad_value=short", false);
+    ASSERT_NE(shortValStore, nullptr);
+    std::vector<uint8_t> out;
+    EXPECT_EQ(shortValStore->get(addr, out), StoreStatus::FAILED);
+
+    // Undersized usage struct_size returned by plugin fails usage() cleanly.
+    auto shortUsageStore
+        = manager.open("testmem-alias://struct-size-bucket?bad_usage=short", false);
+    ASSERT_NE(shortUsageStore, nullptr);
+    StoreUsage badUsage{};
+    EXPECT_EQ(shortUsageStore->usage(badUsage), StoreStatus::FAILED);
+
+    // Undersized prune result / remaining struct_size fails prune() cleanly.
+    auto shortPruneResStore
+        = manager.open("testmem-alias://struct-size-bucket?bad_prune_result=short", true);
+    ASSERT_NE(shortPruneResStore, nullptr);
+    EXPECT_EQ(shortPruneResStore->prune(pruneTarget, pruneResult), StoreStatus::FAILED);
+
+    auto shortPruneRemStore
+        = manager.open("testmem-alias://struct-size-bucket?bad_prune_remaining=short", true);
+    ASSERT_NE(shortPruneRemStore, nullptr);
+    EXPECT_EQ(shortPruneRemStore->prune(pruneTarget, pruneResult), StoreStatus::FAILED);
+
+    // Direct C ABI checks on hipdnnCachePluginOpen options and struct_size validation.
+    std::filesystem::path pluginFile;
+    for(const auto& entry : std::filesystem::directory_iterator(fixturePluginDir()))
+    {
+        if(entry.is_regular_file()
+           && entry.path().extension() == hipdnn_data_sdk::utilities::SHARED_LIB_EXT)
+        {
+            pluginFile = entry.path();
+            break;
+        }
+    }
+    ASSERT_FALSE(pluginFile.empty());
+
+    const plugin::SharedLibrary lib(pluginFile);
+    auto* openFn = lib.getSymbol<decltype(&hipdnnCachePluginOpen)>("hipdnnCachePluginOpen");
+    ASSERT_NE(openFn, nullptr);
+
+    hipdnnCacheStoreTable_t table{};
+    table.struct_size = sizeof(table);
+
+    EXPECT_EQ(openFn(nullptr, &table), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+
+    hipdnnCachePluginOpenOptions_t shortOpts{};
+    shortOpts.struct_size = HIPDNN_CACHE_PLUGIN_OPEN_OPTIONS_V1_SIZE - 1;
+    shortOpts.url = "testmem://direct";
+    EXPECT_EQ(openFn(&shortOpts, &table), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+
+    hipdnnCachePluginOpenOptions_t reservedOpts{};
+    reservedOpts.struct_size = sizeof(reservedOpts);
+    reservedOpts.url = "testmem://direct";
+    reservedOpts.reserved = 1U;
+    EXPECT_EQ(openFn(&reservedOpts, &table), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+
+    hipdnnCachePluginOpenOptions_t unknownFlagOpts{};
+    unknownFlagOpts.struct_size = sizeof(unknownFlagOpts);
+    unknownFlagOpts.url = "testmem://direct";
+    unknownFlagOpts.flags = HIPDNN_CACHE_PLUGIN_OPEN_FLAG_WRITABLE | (1U << 7);
+    EXPECT_EQ(openFn(&unknownFlagOpts, &table), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+
+    hipdnnCachePluginOpenOptions_t validOpts{};
+    validOpts.struct_size = sizeof(validOpts);
+    validOpts.url = "testmem://direct";
+    validOpts.flags = HIPDNN_CACHE_PLUGIN_OPEN_FLAG_WRITABLE;
+    ASSERT_EQ(openFn(&validOpts, &table), HIPDNN_PLUGIN_STATUS_SUCCESS);
+    ASSERT_NE(table.prune, nullptr);
+
+    hipdnnCacheStorePruneTarget_t cTarget{};
+    cTarget.struct_size = sizeof(cTarget);
+    hipdnnCacheStorePruneResult_t cResult{};
+    cResult.struct_size = sizeof(cResult);
+    EXPECT_EQ(table.prune(table.user_data, &cTarget, &cResult, nullptr), HIPDNN_CACHE_STORE_OK);
+    EXPECT_EQ(cResult.remaining_known, 0U);
+    if(table.destroy != nullptr)
+    {
+        table.destroy(table.user_data);
     }
 }
 } // namespace

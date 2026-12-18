@@ -88,7 +88,7 @@ struct CacheCounters
     uint64_t produced = 0;
 };
 
-/// Where the cache is and how full it is, for the info call (§11.2).
+/// Current cache configuration and placement metadata (§11.2).
 struct CacheInfo
 {
     bool persistenceDisabled = false;
@@ -102,8 +102,6 @@ struct CacheInfo
     std::vector<std::string> placementWarnings;
     uint64_t maxBytes = 0;
     uint64_t maxEntries = 0;
-    std::optional<StoreUsage> usage;
-    std::map<std::string, CacheCounters> counters;
 };
 
 /// The outcome of a write. Every non-OK outcome leaves the value uncached, never wrong.
@@ -131,6 +129,12 @@ using ValueProducer = std::function<std::optional<std::vector<uint8_t>>()>;
 
 /// The space of the filesystem that holds @p root, or nothing if it cannot be read.
 std::optional<std::filesystem::space_info> filesystemSpace(const std::filesystem::path& root);
+
+/// Resolves L1 placement for @p config under @p secureExecution (§8.3, §9.2, §9.3).
+Placement defaultPlacement(const CacheConfig& config, bool secureExecution);
+
+/// Resolves L1 placement for @p config using the current process's secure-execution state.
+Placement defaultPlacement(const CacheConfig& config);
 
 /// The core's default process-memory limits and its L1 bookkeeping intervals. The defaults are
 /// the limits of §8.7; `HIPDNN_CACHE_L0_MAX_SIZE` and `HIPDNN_CACHE_L0_MAX_ENTRIES` override the
@@ -203,9 +207,6 @@ public:
                      hipdnn_data_sdk::utilities::cache::ConstBytes value,
                      const RecordMergeRule& rule);
 
-    /// Removes the entry from L0 and L1.
-    void remove(const NamespaceSpec& spec, hipdnn_data_sdk::utilities::cache::ConstBytes key);
-
     /// Returns the cached value, or runs @p producer once per key in this process, caches its
     /// value and returns it (§8.5). Concurrent callers for the same key wait for the first. In
     /// verification mode the producer always runs and a differing cached value is counted and
@@ -215,12 +216,8 @@ public:
                     hipdnn_data_sdk::utilities::cache::ConstBytes key,
                     const ValueProducer& producer);
 
-    /// Where the cache is and what it holds. Pass `includeUsage = false` when only configuration
-    /// metadata is needed so store contents are not scanned.
-    CacheInfo info(bool includeUsage = true);
-
-    /// Empties L0 and the current L1. Never touches a shared tier (§11.2).
-    bool clear();
+    /// Current cache configuration and placement metadata. Never scans store contents.
+    CacheInfo info();
 
     /// The counters for @p nameSpace.
     CacheCounters counters(std::string_view nameSpace);

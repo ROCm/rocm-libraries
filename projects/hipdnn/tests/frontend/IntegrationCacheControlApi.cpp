@@ -10,14 +10,19 @@
 #include <hipdnn_frontend/PluginPaths.hpp>
 #include <hipdnn_plugin_sdk/cache_api_version.h>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
-#include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <random>
 #include <string>
 #include <vector>
+
+#if defined(__linux__)
+#include <cerrno>
+#include <sys/statfs.h>
+#endif
 
 namespace
 {
@@ -43,6 +48,64 @@ std::filesystem::path cacheFixturePluginDir()
     }
     return libPath;
 #endif
+}
+
+#if defined(__linux__)
+bool isNodeLocalFilesystem(const std::filesystem::path& dir)
+{
+    std::error_code ec;
+    if(!std::filesystem::is_directory(dir, ec) || ec)
+    {
+        return false;
+    }
+    struct statfs info
+    {
+    };
+    int rc = -1;
+    do
+    {
+        rc = ::statfs(dir.c_str(), &info);
+    } while(rc != 0 && errno == EINTR);
+    if(rc != 0)
+    {
+        return false;
+    }
+    switch(static_cast<uint32_t>(info.f_type))
+    {
+    case 0xEF53U: // ext2, ext3, ext4
+    case 0x58465342U: // XFS
+    case 0x9123683EU: // Btrfs
+    case 0xF2F52010U: // F2FS
+    case 0x2FC12FC1U: // ZFS
+    case 0xCA451A4EU: // bcachefs
+    case 0x794C7630U: // overlayfs
+    case 0x01021994U: // tmpfs
+    case 0x858458F6U: // ramfs
+        return true;
+    default:
+        return false;
+    }
+}
+#endif
+
+std::filesystem::path selectScratchBase()
+{
+    auto defaultTmp = std::filesystem::temp_directory_path();
+#if defined(__linux__)
+    if(isNodeLocalFilesystem(defaultTmp))
+    {
+        return defaultTmp;
+    }
+    for(const char* candidate : {"/tmp", "/dev/shm"})
+    {
+        const std::filesystem::path candidatePath(candidate);
+        if(isNodeLocalFilesystem(candidatePath))
+        {
+            return candidatePath;
+        }
+    }
+#endif
+    return defaultTmp;
 }
 
 class IntegrationCacheControlApi : public ::testing::Test
@@ -71,15 +134,28 @@ protected:
         (void)hipdnn_frontend::setCachePluginPaths(
             std::vector<std::filesystem::path>{},
             hipdnn_frontend::PluginLoadingMode::MODE_ADDITIVE);
+        (void)hipdnn_frontend::setEnginePluginPaths(
+            std::vector<std::filesystem::path>{},
+            hipdnn_frontend::PluginLoadingMode::MODE_ABSOLUTE);
+        (void)hipdnn_frontend::setEnginePluginPaths(
+            std::vector<std::filesystem::path>{},
+            hipdnn_frontend::PluginLoadingMode::MODE_ADDITIVE);
         (void)hipdnn_frontend::resetCacheConfig();
     }
 
     std::filesystem::path makeTempDir()
     {
         std::random_device rd;
-        _tempDir = std::filesystem::temp_directory_path()
-                   / ("hipdnn_cache_api_test_" + std::to_string(rd()) + "_" + std::to_string(rd()));
-        std::filesystem::create_directories(_tempDir);
+        const auto suffix
+            = "hipdnn_cache_api_test_" + std::to_string(rd()) + "_" + std::to_string(rd());
+        std::error_code ec;
+        _tempDir = selectScratchBase() / suffix;
+        std::filesystem::create_directories(_tempDir, ec);
+        if(ec)
+        {
+            _tempDir = std::filesystem::temp_directory_path() / suffix;
+            std::filesystem::create_directories(_tempDir);
+        }
         return _tempDir;
     }
 
@@ -208,6 +284,7 @@ TEST_F(IntegrationCacheControlApi, EnvironmentVariablesOverrideProgrammaticConfi
 
     const ScopedEnvironmentVariableSetter clearDisable("HIPDNN_DISABLE_CACHE", "");
     const ScopedEnvironmentVariableSetter clearStoreUrl("HIPDNN_CACHE_STORE_URL", "");
+    const ScopedEnvironmentVariableSetter allowSharedL1("HIPDNN_CACHE_SHARED_L1", "1");
     const ScopedEnvironmentVariableSetter setEnvDir("HIPDNN_CACHE_DIR", envDir.u8string());
 
     const auto [effective, err] = hipdnn_frontend::getCacheConfig();
@@ -269,7 +346,7 @@ TEST_F(IntegrationCacheControlApi, TildeExpansionTrimmedStoreUrlAndDisabledUnloa
     EXPECT_TRUE(pureDisEff.activeScheme.empty());
     EXPECT_TRUE(pureDisEff.storeUrl.empty());
     EXPECT_FALSE(pureDisEff.overriddenByEnv);
-    // DESIGN-3: HIPDNN_CACHE_DIR and HIPDNN_CACHE_STORE_URL (incl. RFC 8089 file://localhost/)
+    // HIPDNN_CACHE_DIR and HIPDNN_CACHE_STORE_URL (incl. RFC 8089 file://localhost/)
     // override programmatic persistenceDisabled = true unless HIPDNN_DISABLE_CACHE=1 is set.
     {
         const ScopedEnvironmentVariableSetter envDir("HIPDNN_CACHE_DIR", paddedEnvDir.u8string());
@@ -321,7 +398,12 @@ TEST_F(IntegrationCacheControlApi, TildeExpansionTrimmedStoreUrlAndDisabledUnloa
 
 TEST_F(IntegrationCacheControlApi, ActiveHandleBlocksMutatingPluginPathsOrCacheConfigUntilDestroyed)
 {
-    SKIP_IF_NO_DEVICES();
+    // Isolate engine plugins so handle creation stays host-only on GPU-less hosts
+    // (main.cpp already configures the CPU-only test heuristic plugin).
+    ASSERT_TRUE(
+        hipdnn_frontend::setEnginePluginPaths(std::vector<std::filesystem::path>{},
+                                              hipdnn_frontend::PluginLoadingMode::MODE_ABSOLUTE)
+            .is_good());
 
     const auto dirA = makeTempDir() / "a";
     const auto dirB = _tempDir / "b";
@@ -333,9 +415,9 @@ TEST_F(IntegrationCacheControlApi, ActiveHandleBlocksMutatingPluginPathsOrCacheC
     ASSERT_TRUE(hipdnn_frontend::setCacheConfig(cfgA).is_good());
 
     const auto backend = hipdnn_frontend::detail::hipdnnBackend();
-    hipdnnHandle_t rawHandle = nullptr;
-    ASSERT_EQ(backend->create(&rawHandle), HIPDNN_STATUS_SUCCESS);
-    ASSERT_NE(rawHandle, nullptr);
+    auto [handle, handleErr] = hipdnn_frontend::createHipdnnHandle();
+    ASSERT_TRUE(handleErr.is_good()) << handleErr.get_message();
+    ASSERT_NE(handle, nullptr);
 
     // Re-applying the exact same config or plugin paths while a handle is alive is a valid no-op.
     EXPECT_TRUE(hipdnn_frontend::setCacheConfig(cfgA).is_good());
@@ -347,13 +429,14 @@ TEST_F(IntegrationCacheControlApi, ActiveHandleBlocksMutatingPluginPathsOrCacheC
     cfgB.storeUrl = dirB.u8string();
     hipdnnCacheConfig_ext_t cCfgB{};
     cCfgB.structSize = sizeof(cCfgB);
+    cCfgB.flags = HIPDNN_CACHE_CONFIG_HAS_STORE_URL;
     cCfgB.storeUrl = cfgB.storeUrl.c_str();
     EXPECT_EQ(backend->setCacheConfigExt(&cCfgB), HIPDNN_STATUS_NOT_SUPPORTED);
     EXPECT_EQ(backend->setCachePluginPathsExt(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE),
               HIPDNN_STATUS_NOT_SUPPORTED);
 
     // Once the handle is destroyed, swapping backends succeeds.
-    ASSERT_EQ(backend->destroy(rawHandle), HIPDNN_STATUS_SUCCESS);
+    handle.reset();
     EXPECT_EQ(backend->setCacheConfigExt(&cCfgB), HIPDNN_STATUS_SUCCESS);
     EXPECT_EQ(backend->setCachePluginPathsExt(0, nullptr, HIPDNN_PLUGIN_LOADING_ABSOLUTE),
               HIPDNN_STATUS_SUCCESS);

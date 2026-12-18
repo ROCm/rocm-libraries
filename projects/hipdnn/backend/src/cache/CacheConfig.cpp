@@ -19,6 +19,7 @@ namespace hipdnn_backend::cache
 namespace
 {
 
+using hipdnn_data_sdk::utilities::getEnv;
 using hipdnn_data_sdk::utilities::getSecureEnv;
 using hipdnn_data_sdk::utilities::toLower;
 using hipdnn_data_sdk::utilities::trim;
@@ -30,11 +31,30 @@ bool isTruthy(const std::string& raw)
            || value == "enabled";
 }
 
-bool isExplicitFalsy(const std::string& raw)
+bool isUriSchemeChar(char c, bool first) noexcept
 {
-    const auto value = toLower(trim(raw));
-    return value == "0" || value == "false" || value == "off" || value == "no" || value == "disable"
-           || value == "disabled";
+    const bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    if(first)
+    {
+        return alpha;
+    }
+    return alpha || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
+}
+
+bool hasValidUriScheme(std::string_view scheme) noexcept
+{
+    if(scheme.empty() || !isUriSchemeChar(scheme.front(), true))
+    {
+        return false;
+    }
+    for(size_t i = 1; i < scheme.size(); ++i)
+    {
+        if(!isUriSchemeChar(scheme[i], false))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 #if defined(_WIN32)
@@ -356,8 +376,7 @@ void setProgrammaticCacheConfig(const ProgrammaticCacheConfig& next, bool hasAct
 
 bool isCacheConfigOverriddenByEnv()
 {
-    const auto rawDisable = getSecureEnv("HIPDNN_DISABLE_CACHE");
-    if(hipdnn_data_sdk::utilities::cacheDisabledByEnv() || isExplicitFalsy(rawDisable))
+    if(hipdnn_data_sdk::utilities::cacheDisabledByEnv())
     {
         return true;
     }
@@ -392,7 +411,7 @@ bool isCacheConfigOverriddenByEnv()
     {
         return true;
     }
-    if(isTruthy(getSecureEnv("HIPDNN_DISABLE_EXACT_ENGINE_CACHE"))
+    if(isTruthy(getEnv("HIPDNN_DISABLE_EXACT_ENGINE_CACHE"))
        || isTruthy(getSecureEnv("HIPDNN_CACHE_SHARED_L1"))
        || !getSecureEnv("HIPDNN_CACHE_SALT").empty())
     {
@@ -406,15 +425,13 @@ CacheConfig resolveCacheConfig()
     const auto prog = snapshotProgrammaticConfig();
     CacheConfig config;
 
-    const auto rawDisable = getSecureEnv("HIPDNN_DISABLE_CACHE");
     const bool envDisabled = hipdnn_data_sdk::utilities::cacheDisabledByEnv();
-    const bool envExplicitlyEnabled = isExplicitFalsy(rawDisable);
     const auto envStoreUrl = trim(getSecureEnv("HIPDNN_CACHE_STORE_URL"));
     auto resolved = hipdnn_data_sdk::utilities::resolveCacheRoot();
 
-    // RFC 0026 §11.2: HIPDNN_DISABLE_CACHE ranks above everything, and explicit environment
-    // variables (HIPDNN_CACHE_STORE_URL, HIPDNN_CACHE_DIR, HIPDNN_DISABLE_CACHE=0) rank above
-    // programmatic hipdnnSetCacheConfig_ext() settings, including persistenceDisabled = 1.
+    // RFC 0026 §11.2: HIPDNN_DISABLE_CACHE ranks above everything, and explicit location
+    // variables (HIPDNN_CACHE_STORE_URL, HIPDNN_CACHE_DIR) rank above programmatic
+    // hipdnnBackendSetCacheConfig_ext() settings, including persistenceDisabled = 1.
     if(envDisabled)
     {
         config.persistenceDisabled = true;
@@ -473,7 +490,7 @@ CacheConfig resolveCacheConfig()
     }
     else
     {
-        config.persistenceDisabled = envExplicitlyEnabled ? false : prog.persistenceDisabled;
+        config.persistenceDisabled = prog.persistenceDisabled;
         if(!config.persistenceDisabled)
         {
             if(!prog.storeUrl.empty())
@@ -532,7 +549,7 @@ CacheConfig resolveCacheConfig()
                            rawNamespaces,
                            "ignoring malformed HIPDNN_CACHE_NAMESPACES item(s): " + joined);
     }
-    config.selectionDisabled = isTruthy(getSecureEnv("HIPDNN_DISABLE_EXACT_ENGINE_CACHE"));
+    config.selectionDisabled = isTruthy(getEnv("HIPDNN_DISABLE_EXACT_ENGINE_CACHE"));
     config.trace = isTruthy(getSecureEnv("HIPDNN_CACHE_TRACE"));
     config.verify = isTruthy(getSecureEnv("HIPDNN_CACHE_VERIFY"));
     config.salt = getSecureEnv("HIPDNN_CACHE_SALT");
@@ -543,11 +560,34 @@ std::string redactStoreUrl(const std::string& url)
 {
     try
     {
-        static const std::regex s_uriPassword(R"(^([A-Za-z][A-Za-z0-9+.-]*://[^/?#:@]*):[^/?#]*@)");
+        std::string redacted = url;
+        // RFC 3986 §3.2: the authority component begins after "scheme://" and is terminated by
+        // the next '/', '?', or '#', or the end of the URI. Stopping at '?' and '#' even when
+        // '/path' is absent prevents '@' in query/fragment parameters (e.g.
+        // "host:5432?user=a@b" or "u:p@host?user=a@b") from being mistaken for userinfo, while
+        // percent-encoded delimiters inside userinfo (e.g. "%3F%23%2F") stay inside authority.
+        const auto schemeEnd = redacted.find("://");
+        if(schemeEnd != std::string::npos
+           && hasValidUriScheme(std::string_view(redacted).substr(0, schemeEnd)))
+        {
+            const size_t authStart = schemeEnd + 3;
+            const size_t authEnd = redacted.find_first_of("/?#", authStart);
+            const auto authority = std::string_view(redacted).substr(
+                authStart,
+                authEnd == std::string::npos ? std::string_view::npos : authEnd - authStart);
+            const auto atPos = authority.rfind('@');
+            if(atPos != std::string_view::npos)
+            {
+                const auto colonPos = authority.substr(0, atPos).find(':');
+                if(colonPos != std::string_view::npos)
+                {
+                    redacted.replace(authStart + colonPos + 1, atPos - colonPos - 1, "***");
+                }
+            }
+        }
         static const std::regex s_secretParam(
             R"(((?:^|[?&;\s])(?:password|passwd|token|access_token|api_key|secret|signature|x-amz-signature))\s*=\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^&;\s]+))",
             std::regex::icase);
-        const auto redacted = std::regex_replace(url, s_uriPassword, "$1:***@");
         return std::regex_replace(redacted, s_secretParam, "$1=***");
     }
     catch(...)

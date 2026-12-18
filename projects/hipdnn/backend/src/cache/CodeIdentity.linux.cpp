@@ -225,12 +225,12 @@ std::optional<FileStamp> stampOf(const fs::path& file)
     return stamp;
 }
 
-std::optional<CompilerInputs> compilerFiles()
+std::optional<CompilerInputs>
+    compilerFiles(const std::vector<std::filesystem::path>& loadedLibraries)
 {
     try
     {
-        const auto objects = loadedObjects();
-        const auto hip = findLoaded(objects, "libamdhip64");
+        const auto hip = findLoaded(loadedLibraries, "libamdhip64");
         if(!hip)
         {
             return std::nullopt;
@@ -243,11 +243,11 @@ std::optional<CompilerInputs> compilerFiles()
                 candidateDirs.push_back(dir);
             }
         };
-        if(const auto loadedHiprtc = findLoaded(objects, "libhiprtc"))
+        if(const auto loadedHiprtc = findLoaded(loadedLibraries, "libhiprtc"))
         {
             addCandidateDir(loadedHiprtc->parent_path());
         }
-        if(const auto loadedComgr = findLoaded(objects, "libamd_comgr"))
+        if(const auto loadedComgr = findLoaded(loadedLibraries, "libamd_comgr"))
         {
             addCandidateDir(loadedComgr->parent_path());
         }
@@ -260,7 +260,7 @@ std::optional<CompilerInputs> compilerFiles()
                 {"libhiprtc-builtins", "hiprtc-builtins"}}};
         for(const auto& [stem, logicalName] : LIBRARIES)
         {
-            auto library = findLoaded(objects, stem);
+            auto library = findLoaded(loadedLibraries, stem);
             for(const auto& dir : candidateDirs)
             {
                 if(library)
@@ -296,7 +296,7 @@ std::optional<CompilerInputs> compilerFiles()
                     continue;
                 }
                 auto resolved = resolveNeededLibrary(
-                    soname, ownerPath, dynInfo->runpaths, objects, candidateDirs);
+                    soname, ownerPath, dynInfo->runpaths, loadedLibraries, candidateDirs);
                 if(!resolved)
                 {
                     return std::nullopt;
@@ -363,6 +363,18 @@ std::optional<CompilerInputs> compilerFiles()
         }
         inputs.bitcode = chosenBitcode ? std::move(*chosenBitcode) : DeviceBitcode{};
         return inputs;
+    }
+    catch(...)
+    {
+        return std::nullopt;
+    }
+}
+
+std::optional<CompilerInputs> compilerFiles()
+{
+    try
+    {
+        return compilerFiles(loadedObjects());
     }
     catch(...)
     {

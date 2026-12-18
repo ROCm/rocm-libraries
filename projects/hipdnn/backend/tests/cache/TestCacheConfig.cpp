@@ -236,9 +236,9 @@ TEST(TestCacheConfig, ProgrammaticTildeStoreUrlWhitespaceAndEnvOverridePrecedenc
         EXPECT_TRUE(isCacheConfigOverriddenByEnv());
     }
 
-    // DESIGN-3 (RFC 0026 §11.2): HIPDNN_CACHE_DIR, HIPDNN_CACHE_STORE_URL, and
-    // HIPDNN_DISABLE_CACHE=0 override programmatic persistenceDisabled = true, whereas
-    // HIPDNN_DISABLE_CACHE=1 ranks above everything.
+    // RFC 0026 §11.2: HIPDNN_CACHE_DIR and HIPDNN_CACHE_STORE_URL override programmatic
+    // persistenceDisabled = true, falsy HIPDNN_DISABLE_CACHE values ("0", "disabled") leave it
+    // untouched, and HIPDNN_DISABLE_CACHE=1 ranks above everything.
     ProgrammaticCacheConfig disabledProg;
     disabledProg.persistenceDisabled = true;
     disabledProg.storeUrl = progFallback.u8string();
@@ -262,12 +262,13 @@ TEST(TestCacheConfig, ProgrammaticTildeStoreUrlWhitespaceAndEnvOverridePrecedenc
         EXPECT_EQ(cfg.root, wsDir);
         EXPECT_TRUE(isCacheConfigOverriddenByEnv());
     }
+    for(const char* falsy : {"0", "disabled"})
     {
-        const ScopedEnvironmentVariableSetter envForceOn("HIPDNN_DISABLE_CACHE", "0");
+        const ScopedEnvironmentVariableSetter envFalsy("HIPDNN_DISABLE_CACHE", falsy);
         const auto cfg = resolveCacheConfig();
-        EXPECT_FALSE(cfg.persistenceDisabled);
-        EXPECT_EQ(cfg.root, progFallback);
-        EXPECT_TRUE(isCacheConfigOverriddenByEnv());
+        EXPECT_TRUE(cfg.persistenceDisabled) << falsy;
+        EXPECT_TRUE(cfg.root.empty()) << falsy;
+        EXPECT_FALSE(isCacheConfigOverriddenByEnv()) << falsy;
     }
     {
         const ScopedEnvironmentVariableSetter envDir("HIPDNN_CACHE_DIR", wsDir.u8string());
@@ -278,7 +279,7 @@ TEST(TestCacheConfig, ProgrammaticTildeStoreUrlWhitespaceAndEnvOverridePrecedenc
     }
 
 #if !defined(_WIN32)
-    // Q-15: non-localhost authority in file:// URL is rejected rather than treated as relative.
+    // Non-localhost authority in file:// URL is rejected rather than treated as relative.
     bool badAuthority = false;
     const auto remoteFile = parseFileStoreUrl("file://remotehost/tmp/cache", &badAuthority);
     ASSERT_TRUE(remoteFile.has_value());
@@ -292,7 +293,15 @@ TEST(TestCacheConfig, RedactStoreUrlPreservesQueryAtSignsAndRedactsComplexSecret
 {
     EXPECT_EQ(redactStoreUrl("postgresql://db.example.com:5432/hipdnn?user=svc@corp.local"),
               "postgresql://db.example.com:5432/hipdnn?user=svc@corp.local");
+    EXPECT_EQ(redactStoreUrl("postgresql://db.example.com:5432?user=svc@corp.local"),
+              "postgresql://db.example.com:5432?user=svc@corp.local");
+    EXPECT_EQ(redactStoreUrl("postgresql://[::1]:5432?user=svc@corp.local"),
+              "postgresql://[::1]:5432?user=svc@corp.local");
+    EXPECT_EQ(redactStoreUrl("postgresql://alice:secret@db.example.com?user=svc@corp.local"),
+              "postgresql://alice:***@db.example.com?user=svc@corp.local");
     EXPECT_EQ(redactStoreUrl("postgresql://alice:p@ssword@db.example.com:5432/hipdnn"),
+              "postgresql://alice:***@db.example.com:5432/hipdnn");
+    EXPECT_EQ(redactStoreUrl("postgresql://alice:top%3F%23%2Fsecret@db.example.com:5432/hipdnn"),
               "postgresql://alice:***@db.example.com:5432/hipdnn");
     EXPECT_EQ(
         redactStoreUrl("postgresql://db.example.com/hipdnn?password=\"ab\\\"cd\"&sslmode=require"),

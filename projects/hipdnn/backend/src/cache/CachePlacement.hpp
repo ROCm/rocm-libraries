@@ -8,7 +8,13 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#if defined(__linux__)
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
 
 /// @file CachePlacement.hpp
 /// @brief Where the persistent L1 tier lives and whether it may hold code (RFC 0026 §9.2, §9.3).
@@ -132,6 +138,27 @@ std::filesystem::path relocatedDirectoryName();
 
 /// The leaf a directory operation acts on: "a/b/" names "a/b".
 std::filesystem::path leafOf(const std::filesystem::path& path);
+
+#if defined(__linux__)
+/// Returns 0 and populates `stat` on success, or an `errno` value (`ENOENT`, `EACCES`, ...) on
+/// failure.
+using LstatFn = std::function<int(const std::filesystem::path&, struct stat&)>;
+
+/// Parses `/proc/self/uid_map` (`<first> <lower> <count>` lines) and
+/// `/proc/sys/kernel/overflowuid`, returning `overflowUid` iff @p euid is mapped in the current
+/// user namespace and `overflowUid` is NOT mapped. Fails closed to `std::nullopt` on empty or
+/// malformed inputs.
+std::optional<uid_t> parseUnmappedOverflowUid(std::string_view uidMapText,
+                                              std::string_view overflowUidText,
+                                              uid_t euid);
+
+/// Verifies that every existing ancestor from @p start up to `/` cannot have children replaced by
+/// an unprivileged third party.
+bool isSafeAncestorChain(const std::filesystem::path& start,
+                         uid_t euid,
+                         std::optional<uid_t> unmappedOverflowUid,
+                         const LstatFn& lstatFn);
+#endif
 
 } // namespace detail
 

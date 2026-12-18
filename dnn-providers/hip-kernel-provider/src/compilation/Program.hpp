@@ -81,12 +81,6 @@ public:
         return *_binary;
     }
 
-    /// Shared handle to the loaded code object bytes.
-    const Binary& sharedBinary() const noexcept
-    {
-        return _binary;
-    }
-
     /// The device the module was loaded on.
     int deviceOrdinal() const
     {

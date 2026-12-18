@@ -80,6 +80,9 @@ struct HasGetEngineName<
  * @brief Check for static getEngineRevisions method.
  *
  * Optional; see hipdnnEnginePluginGetEngineRevisions.
+ *
+ * Introduced in hipdnn_plugin_sdk 1.3.0.
+ * @since 1.3.0
  */
 template <typename T, typename = void>
 struct HasGetEngineRevisions : std::false_type

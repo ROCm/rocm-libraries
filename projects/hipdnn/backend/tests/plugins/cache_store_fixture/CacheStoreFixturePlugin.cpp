@@ -7,7 +7,9 @@
 #include <hipdnn_plugin_sdk/CachePluginApi.h>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -110,11 +112,18 @@ bool hasQueryFlag(std::string_view url, std::string_view flag)
     return query.find(flag) != std::string_view::npos;
 }
 
+bool validAddress(const hipdnnCacheStoreAddress_t* address)
+{
+    return address != nullptr && address->struct_size >= HIPDNN_CACHE_STORE_ADDRESS_V1_SIZE
+           && address->reserved == 0U
+           && (address->name_space != nullptr || address->name_space_size == 0U);
+}
+
 hipdnn_backend::cache::CacheAddress toAddress(const hipdnnCacheStoreAddress_t& addr)
 {
     hipdnn_backend::cache::CacheAddress out;
     out.nameSpace = std::string_view(addr.name_space, addr.name_space_size);
-    std::memcpy(out.digest.data(), addr.digest, HIPDNN_CACHE_PLUGIN_DIGEST_BYTES);
+    std::memcpy(out.digest.data(), addr.digest, HIPDNN_CACHE_STORE_DIGEST_SIZE);
     out.pinned = (addr.pinned != 0);
     return out;
 }
@@ -148,11 +157,21 @@ struct StoreInstance
     bool flipReadOnlyOnWrite = false;
     bool forceTimeout = false;
     bool abortOnDestroy = false;
+    bool badUsageShort = false;
+    bool badValueShort = false;
+    bool badPruneResultShort = false;
+    bool badPruneRemainingShort = false;
 };
 
 hipdnnCacheStoreStatus_t
     storeGet(void* userData, const hipdnnCacheStoreAddress_t* address, hipdnnCacheStoreValue_t* out)
 {
+    if(!validAddress(address) || out == nullptr
+       || out->struct_size < HIPDNN_CACHE_STORE_VALUE_V1_SIZE)
+    {
+        return HIPDNN_CACHE_STORE_FAILED;
+    }
+    const size_t callerSize = out->struct_size;
     const auto& inst = *static_cast<StoreInstance*>(userData);
     ++inst.bucket->calls;
     if(inst.forceTimeout)
@@ -166,6 +185,8 @@ hipdnnCacheStoreStatus_t
         return toPluginStatus(status);
     }
     auto* copy = new std::vector<uint8_t>(std::move(bytes));
+    out->struct_size = inst.badValueShort ? (HIPDNN_CACHE_STORE_VALUE_V1_SIZE - 1)
+                                          : std::min(callerSize, sizeof(*out));
     out->data = copy->empty() ? nullptr : copy->data();
     out->size = copy->size();
     out->release_context = copy;
@@ -183,6 +204,10 @@ hipdnnCacheStoreStatus_t storePut(void* userData,
                                   size_t size,
                                   hipdnnCacheStorePutMode_t mode)
 {
+    if(!validAddress(address))
+    {
+        return HIPDNN_CACHE_STORE_FAILED;
+    }
     auto& inst = *static_cast<StoreInstance*>(userData);
     ++inst.bucket->calls;
     if(inst.forceTimeout)
@@ -205,6 +230,10 @@ hipdnnCacheStoreStatus_t storePut(void* userData,
 
 hipdnnCacheStoreStatus_t storeRemove(void* userData, const hipdnnCacheStoreAddress_t* address)
 {
+    if(!validAddress(address))
+    {
+        return HIPDNN_CACHE_STORE_FAILED;
+    }
     auto& inst = *static_cast<StoreInstance*>(userData);
     ++inst.bucket->calls;
     if(inst.forceTimeout)
@@ -238,6 +267,10 @@ hipdnnCacheStoreStatus_t storeMerge(void* userData,
                                     hipdnnCacheStoreMergeResolveFn_t resolve,
                                     void* resolveContext)
 {
+    if(!validAddress(address) || resolve == nullptr)
+    {
+        return HIPDNN_CACHE_STORE_FAILED;
+    }
     auto& inst = *static_cast<StoreInstance*>(userData);
     ++inst.bucket->calls;
     if(inst.forceTimeout)
@@ -288,6 +321,10 @@ hipdnnCacheStoreStatus_t storeMerge(void* userData,
 
 void storeTouch(void* userData, const hipdnnCacheStoreAddress_t* address)
 {
+    if(!validAddress(address))
+    {
+        return;
+    }
     const auto& inst = *static_cast<StoreInstance*>(userData);
     if(inst.readOnly)
     {
@@ -302,6 +339,10 @@ hipdnnCacheStoreStatus_t storeEnumerate(void* userData,
                                         hipdnnCacheStoreEnumerateFn_t sink,
                                         void* enumerateContext)
 {
+    if((nameSpace == nullptr && nameSpaceSize != 0U) || sink == nullptr)
+    {
+        return HIPDNN_CACHE_STORE_FAILED;
+    }
     const auto& inst = *static_cast<StoreInstance*>(userData);
     std::vector<hipdnn_data_sdk::utilities::Sha256Digest> digests;
     const auto status
@@ -322,7 +363,13 @@ hipdnnCacheStoreStatus_t storeEnumerate(void* userData,
 
 hipdnnCacheStoreStatus_t storeUsage(void* userData, hipdnnCacheStoreUsage_t* out)
 {
+    if(out == nullptr || out->struct_size < HIPDNN_CACHE_STORE_USAGE_V1_SIZE)
+    {
+        return HIPDNN_CACHE_STORE_FAILED;
+    }
+    const size_t callerSize = out->struct_size;
     const auto& inst = *static_cast<StoreInstance*>(userData);
+    HIPDNN_PLUGIN_LOG_INFO("querying fixture cache store usage: " << inst.description);
     if(inst.forceTimeout)
     {
         return HIPDNN_CACHE_STORE_TIMEOUT;
@@ -333,6 +380,8 @@ hipdnnCacheStoreStatus_t storeUsage(void* userData, hipdnnCacheStoreUsage_t* out
     {
         return toPluginStatus(status);
     }
+    out->struct_size = inst.badUsageShort ? (HIPDNN_CACHE_STORE_USAGE_V1_SIZE - 1)
+                                          : std::min(callerSize, sizeof(*out));
     out->rotating_bytes = usage.rotatingBytes;
     out->rotating_entries = usage.rotatingEntries;
     out->pinned_bytes = usage.pinnedBytes;
@@ -342,8 +391,17 @@ hipdnnCacheStoreStatus_t storeUsage(void* userData, hipdnnCacheStoreUsage_t* out
 
 hipdnnCacheStoreStatus_t storePrune(void* userData,
                                     const hipdnnCacheStorePruneTarget_t* target,
-                                    hipdnnCacheStorePruneResult_t* result)
+                                    hipdnnCacheStorePruneResult_t* result,
+                                    hipdnnCacheStoreUsage_t* remaining)
 {
+    if(target == nullptr || target->struct_size < HIPDNN_CACHE_STORE_PRUNE_TARGET_V1_SIZE
+       || result == nullptr || result->struct_size < HIPDNN_CACHE_STORE_PRUNE_RESULT_V1_SIZE
+       || (remaining != nullptr && remaining->struct_size < HIPDNN_CACHE_STORE_USAGE_V1_SIZE))
+    {
+        return HIPDNN_CACHE_STORE_FAILED;
+    }
+    const size_t callerResultSize = result->struct_size;
+    const size_t callerRemainingSize = remaining != nullptr ? remaining->struct_size : 0U;
     auto& inst = *static_cast<StoreInstance*>(userData);
     if(inst.readOnly || inst.flipReadOnlyOnWrite)
     {
@@ -361,13 +419,22 @@ hipdnnCacheStoreStatus_t storePrune(void* userData,
     {
         return toPluginStatus(status);
     }
+    result->struct_size = inst.badPruneResultShort ? (HIPDNN_CACHE_STORE_PRUNE_RESULT_V1_SIZE - 1)
+                                                   : std::min(callerResultSize, sizeof(*result));
     result->removed_entries = coreResult.removedEntries;
     result->removed_bytes = coreResult.removedBytes;
-    result->remaining.rotating_bytes = coreResult.remaining.rotatingBytes;
-    result->remaining.rotating_entries = coreResult.remaining.rotatingEntries;
-    result->remaining.pinned_bytes = coreResult.remaining.pinnedBytes;
-    result->remaining.pinned_entries = coreResult.remaining.pinnedEntries;
-    result->remaining_known = coreResult.remainingKnown ? 1U : 0U;
+    result->remaining_known = (remaining != nullptr && coreResult.remainingKnown) ? 1U : 0U;
+    result->reserved = 0U;
+    if(remaining != nullptr && coreResult.remainingKnown)
+    {
+        remaining->struct_size = inst.badPruneRemainingShort
+                                     ? (HIPDNN_CACHE_STORE_USAGE_V1_SIZE - 1)
+                                     : std::min(callerRemainingSize, sizeof(*remaining));
+        remaining->rotating_bytes = coreResult.remaining.rotatingBytes;
+        remaining->rotating_entries = coreResult.remaining.rotatingEntries;
+        remaining->pinned_bytes = coreResult.remaining.pinnedBytes;
+        remaining->pinned_entries = coreResult.remaining.pinnedEntries;
+    }
     return HIPDNN_CACHE_STORE_OK;
 }
 
@@ -392,6 +459,12 @@ const char* storeDescribe(void* userData)
 hipdnnCacheStoreStatus_t
     roGet(void* userData, const hipdnnCacheStoreAddress_t* address, hipdnnCacheStoreValue_t* out)
 {
+    if(!validAddress(address) || out == nullptr
+       || out->struct_size < HIPDNN_CACHE_STORE_VALUE_V1_SIZE)
+    {
+        return HIPDNN_CACHE_STORE_FAILED;
+    }
+    const size_t callerSize = out->struct_size;
     auto& bucket = *static_cast<Bucket*>(userData);
     std::vector<uint8_t> bytes;
     const auto status = bucket.store.get(toAddress(*address), bytes);
@@ -400,6 +473,7 @@ hipdnnCacheStoreStatus_t
         return toPluginStatus(status);
     }
     auto* copy = new std::vector<uint8_t>(std::move(bytes));
+    out->struct_size = std::min(callerSize, sizeof(*out));
     out->data = copy->empty() ? nullptr : copy->data();
     out->size = copy->size();
     out->release_context = copy;
@@ -491,16 +565,23 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginGetSchemes(const char
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(const char* url,
-                                                                int writable,
-                                                                hipdnnCacheStoreTable_t* table)
+HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(
+    const hipdnnCachePluginOpenOptions_t* options, hipdnnCacheStoreTable_t* table)
 {
-    if(url == nullptr || table == nullptr || table->struct_size < HIPDNN_CACHE_STORE_TABLE_V1_SIZE)
+    if(options == nullptr || options->struct_size < HIPDNN_CACHE_PLUGIN_OPEN_OPTIONS_V1_SIZE
+       || options->url == nullptr || options->reserved != 0U || table == nullptr
+       || table->struct_size < HIPDNN_CACHE_STORE_TABLE_V1_SIZE)
     {
-        tLastError = "invalid url or undersized table";
+        tLastError = "invalid open options or undersized table";
         return HIPDNN_PLUGIN_STATUS_BAD_PARAM;
     }
-    const std::string_view urlView(url);
+    if((options->flags & ~HIPDNN_CACHE_PLUGIN_OPEN_V1_KNOWN_FLAGS) != 0U)
+    {
+        tLastError = "unknown cache plugin open flags";
+        return HIPDNN_PLUGIN_STATUS_BAD_PARAM;
+    }
+    const bool writable = (options->flags & HIPDNN_CACHE_PLUGIN_OPEN_FLAG_WRITABLE) != 0U;
+    const std::string_view urlView(options->url);
     HIPDNN_PLUGIN_LOG_INFO("opening fixture cache store: " << urlView);
     if(hasQueryFlag(urlView, "open_fail=1"))
     {
@@ -512,8 +593,9 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(const char* url,
     const auto bucketKey = parseBucketKey(urlView);
     auto bucket = BucketRegistry::get(bucketKey);
 
+    const size_t callerTableSize = table->struct_size;
     std::memset(table, 0, HIPDNN_CACHE_STORE_TABLE_V1_SIZE);
-    table->struct_size = HIPDNN_CACHE_STORE_TABLE_V1_SIZE;
+    table->struct_size = std::min(callerTableSize, sizeof(*table));
     table->version = HIPDNN_CACHE_STORE_TABLE_VERSION;
 
     if(scheme == "testro")
@@ -528,10 +610,14 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(const char* url,
 
     auto instance = std::make_unique<StoreInstance>();
     instance->bucket = std::move(bucket);
-    instance->readOnly = (writable == 0);
+    instance->readOnly = !writable;
     instance->flipReadOnlyOnWrite = hasQueryFlag(urlView, "flip_readonly=1");
     instance->forceTimeout = hasQueryFlag(urlView, "timeout=1");
     instance->abortOnDestroy = hasQueryFlag(urlView, "crash_on_destroy=1");
+    instance->badUsageShort = hasQueryFlag(urlView, "bad_usage=short");
+    instance->badValueShort = hasQueryFlag(urlView, "bad_value=short");
+    instance->badPruneResultShort = hasQueryFlag(urlView, "bad_prune_result=short");
+    instance->badPruneRemainingShort = hasQueryFlag(urlView, "bad_prune_remaining=short");
 #if defined(CACHE_STORE_FIXTURE_DUPLICATE)
     instance->description = "duplicate fixture store " + bucketKey;
 #else
@@ -541,7 +627,7 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(const char* url,
     uint32_t caps = HIPDNN_CACHE_STORE_CAP_PERSISTENT | HIPDNN_CACHE_STORE_CAP_SHARED_READ_SAFE
                     | HIPDNN_CACHE_STORE_CAP_SHARED_WRITE_SAFE | HIPDNN_CACHE_STORE_CAP_ENUMERABLE
                     | HIPDNN_CACHE_STORE_CAP_ATOMIC_MERGE;
-    if(writable != 0)
+    if(writable)
     {
         caps |= HIPDNN_CACHE_STORE_CAP_WRITABLE;
     }
@@ -563,7 +649,7 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(const char* url,
     if(hasQueryFlag(urlView, "bad_table=version0"))
     {
         table->version = 0U;
-        // On version 0, the backend must NOT invoke destroy (CORR-49); untrack here so LSAN is clean.
+        // On version 0, the backend must NOT invoke destroy; untrack here so LSAN is clean.
         BucketRegistry::untrack(static_cast<StoreInstance*>(table->user_data));
         table->user_data = nullptr;
     }

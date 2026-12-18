@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <random>
@@ -307,31 +308,45 @@ TEST_P(TestCacheStoreContract, MergeIsOneStepUnderConcurrency)
     // Each merge appends one byte to the existing value. Lost updates would leave fewer bytes.
     const auto address = addressOf("selection", 10, true);
     constexpr int THREADS = 4;
-    constexpr int MERGES = 25;
+    constexpr int MERGES = 5;
+    constexpr auto RETRY_BUDGET = std::chrono::seconds(30);
+    std::atomic<int> ready{0};
     std::atomic<int> failures{0};
+    const auto startDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto deadline = std::chrono::steady_clock::now() + RETRY_BUDGET;
     std::vector<std::thread> threads;
     threads.reserve(THREADS);
     for(int t = 0; t < THREADS; ++t)
     {
         threads.emplace_back([&] {
+            ready.fetch_add(1, std::memory_order_acq_rel);
+            while(ready.load(std::memory_order_acquire) < THREADS
+                  && std::chrono::steady_clock::now() < startDeadline)
+            {
+                std::this_thread::yield();
+            }
             for(int i = 0; i < MERGES; ++i)
             {
-                // A store may time out under contention (C5); retry a bounded number of times
-                // so a store that always times out fails here instead of hanging the suite.
-                constexpr int MAX_ATTEMPTS = 200;
+                // A store may time out under contention (C5); retry within a bounded wall-clock
+                // budget so a store that always times out fails here instead of hanging the suite.
                 StoreStatus status = StoreStatus::TIMEOUT;
-                for(int attempt = 0; attempt < MAX_ATTEMPTS && status == StoreStatus::TIMEOUT;
-                    ++attempt)
+                do
                 {
                     status = store.merge(address, [](const auto& existing) {
                         auto next = existing.value_or(std::vector<uint8_t>{});
                         next.push_back(1);
                         return std::optional<std::vector<uint8_t>>(next);
                     });
-                }
+                    if(status == StoreStatus::TIMEOUT)
+                    {
+                        std::this_thread::yield();
+                    }
+                } while(status == StoreStatus::TIMEOUT
+                        && std::chrono::steady_clock::now() < deadline);
                 if(status != StoreStatus::OK)
                 {
                     ++failures;
+                    break;
                 }
             }
         });

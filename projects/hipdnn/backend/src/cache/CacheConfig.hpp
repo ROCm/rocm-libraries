@@ -89,7 +89,7 @@ std::string redactStoreUrl(const std::string& url);
 /// Reads the configuration from the environment. Never throws.
 CacheConfig resolveCacheConfig();
 
-/// Process-wide programmatic cache settings applied via `hipdnnSetCacheConfig_ext()`.
+/// Process-wide programmatic cache settings applied via `hipdnnBackendSetCacheConfig_ext()`.
 struct ProgrammaticCacheConfig
 {
     bool persistenceDisabled = false;

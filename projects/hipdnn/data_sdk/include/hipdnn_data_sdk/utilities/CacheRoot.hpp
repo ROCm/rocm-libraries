@@ -27,10 +27,11 @@ namespace hipdnn_data_sdk::utilities
 /// True if `HIPDNN_DISABLE_CACHE` is set to a recognized truthy value, matching the token
 /// set `HIPDNN_FORCE_BENCHMARKING` accepts (case-insensitive, whitespace-trimmed). Unset,
 /// empty, or any other value is treated as not-disabled, so a typo fails open rather than
-/// silently disabling the cache.
+/// silently disabling the cache. Uses `getEnv()` rather than `getSecureEnv()` so the disable
+/// switch is still honored under secure execution (`AT_SECURE`).
 inline bool cacheDisabledByEnv()
 {
-    const std::string normalized = toLower(trim(getSecureEnv("HIPDNN_DISABLE_CACHE")));
+    const std::string normalized = toLower(trim(getEnv("HIPDNN_DISABLE_CACHE")));
     return normalized == "1" || normalized == "true" || normalized == "on" || normalized == "yes"
            || normalized == "enable" || normalized == "enabled";
 }
@@ -98,6 +99,9 @@ inline bool startsWithUserProfileToken(const std::wstring& path)
 #endif
 
 /// The cache root as configured, before anything is created.
+///
+/// Introduced in hipdnn_data_sdk 0.3.0.
+/// @since 0.3.0
 struct ResolvedCacheRoot
 {
     /// The root, or empty if caching is disabled or the root cannot be resolved.
@@ -210,6 +214,9 @@ inline ResolvedCacheRoot resolveCacheRootImpl(bool secureExecution)
 /// token under secure execution (`AT_SECURE`), or still starts with an unexpanded home token
 /// (`~user`, or unset `HOME`/`USERPROFILE`), so callers never create a literal `~` directory or
 /// trust an invoker's `HOME` under elevated privileges. Never throws.
+///
+/// Introduced in hipdnn_data_sdk 0.3.0.
+/// @since 0.3.0
 inline std::filesystem::path expandCacheRootPath(std::string_view utf8Path)
 {
     return detail::expandCacheRootPathImpl(utf8Path, isSecureExecution());
@@ -226,6 +233,9 @@ inline std::filesystem::path expandCacheRootPath(std::string_view utf8Path)
 ///
 /// Never throws. Reading a cache must create nothing (RFC 0026 contract rule C3), so readers
 /// use this and create the root only when they first write.
+///
+/// Introduced in hipdnn_data_sdk 0.3.0.
+/// @since 0.3.0
 inline ResolvedCacheRoot resolveCacheRoot()
 {
     return detail::resolveCacheRootImpl(isSecureExecution());

@@ -260,52 +260,25 @@ public:
                                                 apiVersionLen);
     }
 
-    hipdnnStatus_t getCacheBackendCountExt(size_t* numBackends) override
+    hipdnnStatus_t getCacheBackendCountExt(size_t* count) override
     {
-        return hipdnnGetCacheBackendCount_ext(numBackends);
+        return hipdnnBackendGetCacheBackendCount_ext(count);
     }
 
     hipdnnStatus_t getCacheBackendInfoExt(size_t backendIndex,
-                                          char* schemes,
-                                          size_t* schemesLen,
-                                          char* pluginName,
-                                          size_t* pluginNameLen,
-                                          char* pluginVersion,
-                                          size_t* pluginVersionLen,
-                                          char* apiVersion,
-                                          size_t* apiVersionLen,
-                                          int* isBuiltIn) override
+                                          hipdnnCacheBackendInfo_ext_t* info) override
     {
-        return hipdnnGetCacheBackendInfo_ext(backendIndex,
-                                             schemes,
-                                             schemesLen,
-                                             pluginName,
-                                             pluginNameLen,
-                                             pluginVersion,
-                                             pluginVersionLen,
-                                             apiVersion,
-                                             apiVersionLen,
-                                             isBuiltIn);
+        return hipdnnBackendGetCacheBackendInfo_ext(backendIndex, info);
     }
 
     hipdnnStatus_t setCacheConfigExt(const hipdnnCacheConfig_ext_t* config) override
     {
-        return hipdnnSetCacheConfig_ext(config);
+        return hipdnnBackendSetCacheConfig_ext(config);
     }
 
-    hipdnnStatus_t getCacheConfigExt(hipdnnCacheConfig_ext_t* config,
-                                     char* activeScheme,
-                                     size_t* activeSchemeLen,
-                                     char* effectiveStoreUrl,
-                                     size_t* effectiveStoreUrlLen,
-                                     int* overriddenByEnv) override
+    hipdnnStatus_t getCacheConfigExt(hipdnnEffectiveCacheConfig_ext_t* config) override
     {
-        return hipdnnGetCacheConfig_ext(config,
-                                        activeScheme,
-                                        activeSchemeLen,
-                                        effectiveStoreUrl,
-                                        effectiveStoreUrlLen,
-                                        overriddenByEnv);
+        return hipdnnBackendGetCacheConfig_ext(config);
     }
 
     hipdnnStatus_t setUserLogCallbackExt(hipdnnUserLogCallback_t callback,

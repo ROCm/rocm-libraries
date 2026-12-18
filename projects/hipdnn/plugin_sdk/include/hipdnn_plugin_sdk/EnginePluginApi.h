@@ -505,6 +505,8 @@ HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
 /**
  * @brief Reports the revisions of one engine's code (optional, engine plugin API 1.8.0).
  *
+ * Introduced in engine plugin API 1.8.0 (hipdnn_plugin_sdk 1.3.0).
+ *
  * hipDNN keys cached results on these (RFC 0026 §7.1, §7.4): a selection record or tuning
  * result for an engine is not reused once its revisions change. Two strings, because they
  * invalidate different results:
@@ -521,10 +523,13 @@ HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
  * hipBLASLt) must fold that library's runtime identity (its build ID or version) into both
  * strings, since upgrading the library under an unchanged plugin can change both.
  *
- * The host reads these once per engine when the plugin loads, after
- * hipdnnEnginePluginGetEngineName. A plugin without this export, or one that declines an
- * engine, has that engine's revisions taken from the plugin library's ELF build ID, else its
- * SHA-256: safe, but every rebuild of the plugin then invalidates all of its results.
+ * The host queries this lazily, at most once per admitted engine when first needed to key
+ * cached results, from any thread while the plugin is loaded. The implementation must be
+ * thread-safe and perform host-only work (no GPU context initialization, device queries, or
+ * stream synchronization). A plugin without this export, or one that declines an engine, has
+ * that engine's revisions taken from the plugin library's build ID (or PE TimeDateStamp/age on
+ * Windows), else its SHA-256: safe, but every rebuild of the plugin then invalidates all of its
+ * results.
  *
  * @param[in] engine_id Engine ID (must come from hipdnnEnginePluginGetAllEngineIds).
  * @param[out] selector_revision Receives a non-empty NUL-terminated string owned by the
@@ -536,6 +541,7 @@ HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
  *         getEngineRevisions); HIPDNN_PLUGIN_STATUS_BAD_PARAM if an output pointer is NULL.
  *         On any status other than SUCCESS the outputs are unspecified and the host must not
  *         read them; SUCCESS with a NULL or empty string is treated as NOT_APPLICABLE.
+ * @since 1.3.0
  */
 HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnEnginePluginGetEngineRevisions(int64_t engine_id,

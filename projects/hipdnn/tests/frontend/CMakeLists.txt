@@ -219,4 +219,4 @@ target_compile_definitions(
 )
 
 clang_tidy_check(hipdnn_public_frontend_dynamic_load_tests)
-add_hipdnn_test(hipdnn_public_frontend_dynamic_load_tests ${CMAKE_CURRENT_BINARY_DIR} GTEST_CATEGORIES)
+add_hipdnn_test(hipdnn_public_frontend_dynamic_load_tests ${CMAKE_CURRENT_BINARY_DIR})
