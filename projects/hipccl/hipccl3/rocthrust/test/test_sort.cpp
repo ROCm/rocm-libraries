@@ -24,11 +24,11 @@
 #include <thrust/transform.h>
 
 #include <cstdint>
-#include <new>
 
 #include "test_param_fixtures.hpp"
 #include "test_real_assertions.hpp"
 #include "test_utils.hpp"
+#include "test_utils_memory_check.hpp"
 
 template <class Key, class Item, class CompareFunction = _THRUST_STD::less<Key>>
 struct ParamsSort
@@ -516,63 +516,57 @@ void TestSortLargeInput(CompareOp compare_op, bool descending)
 
   // Input arrays, plus approximately the same amount again for the sort's temporary storage.
   const std::size_t num_arrays     = SortByKey ? 2 : 1;
-  const std::size_t required_bytes = 2 * num_arrays * n * sizeof(key_type) + (std::size_t{256} << 20);
-  if (!test::device_has_free_bytes(required_bytes))
+  const std::size_t required_bytes = 2 * num_arrays * n * sizeof(key_type);
+  test_utils::MemCheck mem_check;
+  if (!mem_check.alloc_device_bytes(required_bytes))
   {
     GTEST_SKIP() << "Not enough free device memory for large size test (requires ~" << (required_bytes >> 20)
                  << " MiB).";
   }
 
-  try
-  {
-    const auto keys_in = thrust::make_transform_iterator(thrust::make_counting_iterator<std::size_t>(0), mod_256_op{});
-    thrust::device_vector<key_type> d_keys(keys_in, keys_in + n);
-    thrust::device_vector<value_type> d_values;
+  const auto keys_in = thrust::make_transform_iterator(thrust::make_counting_iterator<std::size_t>(0), mod_256_op{});
+  thrust::device_vector<key_type> d_keys(keys_in, keys_in + n);
+  thrust::device_vector<value_type> d_values;
 
-    if (SortByKey)
+  if (SortByKey)
+  {
+    d_values.resize(n);
+    thrust::transform(d_keys.begin(), d_keys.end(), d_values.begin(), complement_op{});
+    if (Stable)
     {
-      d_values.resize(n);
-      thrust::transform(d_keys.begin(), d_keys.end(), d_values.begin(), complement_op{});
-      if (Stable)
-      {
-        thrust::stable_sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), compare_op);
-      }
-      else
-      {
-        thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), compare_op);
-      }
+      thrust::stable_sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), compare_op);
     }
     else
     {
-      if (Stable)
-      {
-        thrust::stable_sort(d_keys.begin(), d_keys.end(), compare_op);
-      }
-      else
-      {
-        thrust::sort(d_keys.begin(), d_keys.end(), compare_op);
-      }
-    }
-
-    const auto expected_keys = thrust::make_transform_iterator(
-      thrust::make_counting_iterator<std::size_t>(0), sorted_mod_256_op{n, descending});
-
-    const auto keys_mismatch = thrust::mismatch(d_keys.begin(), d_keys.end(), expected_keys);
-    const std::size_t first_bad_key = static_cast<std::size_t>(keys_mismatch.first - d_keys.begin());
-    ASSERT_EQ(first_bad_key, n) << "first incorrect key at index " << first_bad_key;
-
-    if (SortByKey)
-    {
-      const auto expected_values = thrust::make_transform_iterator(expected_keys, complement_op{});
-
-      const auto values_mismatch = thrust::mismatch(d_values.begin(), d_values.end(), expected_values);
-      const std::size_t first_bad_value = static_cast<std::size_t>(values_mismatch.first - d_values.begin());
-      ASSERT_EQ(first_bad_value, n) << "first incorrect value at index " << first_bad_value;
+      thrust::sort_by_key(d_keys.begin(), d_keys.end(), d_values.begin(), compare_op);
     }
   }
-  catch (const std::bad_alloc&)
+  else
   {
-    GTEST_SKIP() << "Device memory allocation failed for large size test.";
+    if (Stable)
+    {
+      thrust::stable_sort(d_keys.begin(), d_keys.end(), compare_op);
+    }
+    else
+    {
+      thrust::sort(d_keys.begin(), d_keys.end(), compare_op);
+    }
+  }
+
+  const auto expected_keys = thrust::make_transform_iterator(
+    thrust::make_counting_iterator<std::size_t>(0), sorted_mod_256_op{n, descending});
+
+  const auto keys_mismatch       = thrust::mismatch(d_keys.begin(), d_keys.end(), expected_keys);
+  const std::size_t first_bad_key = static_cast<std::size_t>(keys_mismatch.first - d_keys.begin());
+  ASSERT_EQ(first_bad_key, n) << "first incorrect key at index " << first_bad_key;
+
+  if (SortByKey)
+  {
+    const auto expected_values = thrust::make_transform_iterator(expected_keys, complement_op{});
+
+    const auto values_mismatch        = thrust::mismatch(d_values.begin(), d_values.end(), expected_values);
+    const std::size_t first_bad_value = static_cast<std::size_t>(values_mismatch.first - d_values.begin());
+    ASSERT_EQ(first_bad_value, n) << "first incorrect value at index " << first_bad_value;
   }
 }
 } // namespace

@@ -23,11 +23,11 @@
 #include <thrust/unique.h>
 
 #include <cstdint>
-#include <new>
 
 #include "test_param_fixtures.hpp"
 #include "test_real_assertions.hpp"
 #include "test_utils.hpp"
+#include "test_utils_memory_check.hpp"
 
 #if _THRUST_HAS_DEVICE_SYSTEM_STD
 #  include _THRUST_STD_INCLUDE(array)
@@ -436,30 +436,24 @@ TEST(UniqueLargeInputTests, TestUniqueLargeInput)
   constexpr std::size_t num_items = (std::size_t{1} << 32) + 104;
   const thrust::host_vector<std::uint8_t> reference{0, 1, 2, 3, 4, 5, 6, 7, 8};
 
-  // The input array, plus a small amount of temporary storage.
-  const std::size_t required_bytes = num_items * sizeof(std::uint8_t) + (std::size_t{256} << 20);
-  if (!test::device_has_free_bytes(required_bytes))
+  // The input array (temporary storage is small and is covered by MemCheck's padding).
+  const std::size_t required_bytes = num_items * sizeof(std::uint8_t);
+  test_utils::MemCheck mem_check;
+  if (!mem_check.alloc_device_bytes(required_bytes))
   {
     GTEST_SKIP() << "Not enough free device memory for large size test (requires ~" << (required_bytes >> 20)
                  << " MiB).";
   }
 
-  try
-  {
-    const auto keys_in =
-      thrust::make_transform_iterator(thrust::make_counting_iterator<std::uint64_t>(0), shift_right_op<29>{});
-    thrust::device_vector<std::uint8_t> d_data(keys_in, keys_in + num_items);
+  const auto keys_in =
+    thrust::make_transform_iterator(thrust::make_counting_iterator<std::uint64_t>(0), shift_right_op<29>{});
+  thrust::device_vector<std::uint8_t> d_data(keys_in, keys_in + num_items);
 
-    const auto d_new_last = thrust::unique(d_data.begin(), d_data.end());
+  const auto d_new_last = thrust::unique(d_data.begin(), d_data.end());
 
-    ASSERT_EQ(static_cast<std::size_t>(d_new_last - d_data.begin()), reference.size());
-    d_data.resize(reference.size());
-    ASSERT_EQ(reference, d_data);
-  }
-  catch (const std::bad_alloc&)
-  {
-    GTEST_SKIP() << "Device memory allocation failed for large size test.";
-  }
+  ASSERT_EQ(static_cast<std::size_t>(d_new_last - d_data.begin()), reference.size());
+  d_data.resize(reference.size());
+  ASSERT_EQ(reference, d_data);
 }
 
 #endif // THRUST_FORCE_32_BIT_OFFSET_TYPE

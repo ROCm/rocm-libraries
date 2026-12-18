@@ -171,16 +171,6 @@ inline int set_device_from_ctest()
   clean_env(env);
   return device;
 }
-
-// Returns true if the current device reports at least `bytes` bytes of free memory.
-// Intended for skipping tests that need very large inputs (e.g. more than 2^32 elements).
-inline bool device_has_free_bytes(std::size_t bytes)
-{
-  std::size_t free_bytes  = 0;
-  std::size_t total_bytes = 0;
-  HIP_CHECK(hipMemGetInfo(&free_bytes, &total_bytes));
-  return free_bytes >= bytes;
-}
 } // namespace test
 
 // If enabled, set up the database for inter-run bitwise reproducibility testing.
