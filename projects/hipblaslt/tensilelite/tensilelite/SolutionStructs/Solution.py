@@ -2072,7 +2072,7 @@ class Solution(collections.abc.Mapping):
         return
 
     # SwInstructionPrefetch (single-integer bitmask): explicit Absolute(2) is only supported on
-    # gfx1250 non-Stream-K. Auto(-1) already resolves to Relative on Stream-K / non-gfx1250, so it
+    # gfx1250 non-persistent. Auto(-1) already resolves to Relative on persistent / non-gfx1250, so it
     # is never rejected; legacy bool aliases (True->Relative, False->Off) never request Absolute.
     # Only an explicit Absolute request on an unsupported target is rejected here (users should
     # pick Auto(-1) or Relative(1) instead).
@@ -2080,9 +2080,13 @@ class Solution(collections.abc.Mapping):
         state.get("SwInstructionPrefetch", SW_INSTRUCTION_PREFETCH_AUTO))
     if swpMode == SW_INSTRUCTION_PREFETCH_ABSOLUTE:
       if isPersistent(state):
+        # The absolute prefetch runs once, at kernel entry, on a base SGPR triple that is
+        # only reserved for non-persistent kernels. A persistent kernel re-enters its body
+        # for every tile, where the relative prefetch fires again.
         reject(state, printRejectionReason,
-               "SwInstructionPrefetch=2 (Absolute) is not supported on Stream-K kernels; "
-               "use Auto(-1) or Relative(1)")
+               "SwInstructionPrefetch=2 (Absolute) is not supported on persistent kernels "
+               "(TileProcessingStrategy=%s); use Auto(-1) or Relative(1)"
+               % state["TileProcessingStrategy"])
         return
       if tuple(state["ISA"]) != (12, 5, 0):
         reject(state, printRejectionReason,
