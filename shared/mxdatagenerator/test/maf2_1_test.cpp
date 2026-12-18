@@ -96,6 +96,42 @@ namespace
         return n;
     }
 
+    // The calls run under `mode` in a function the compiler cannot inline, so it cannot move
+    // the arithmetic across fesetround; volatile keeps the inputs from being folded.
+    [[gnu::noinline]] std::vector<uint8_t>
+        pow2BytesNoInline(double lo, double hi, std::vector<std::pair<double, uint8_t>> const& t)
+    {
+        volatile double vlo = lo, vhi = hi;
+        return maf2_1PowerOfTwoScaleBytes(vlo, vhi, t);
+    }
+
+    [[gnu::noinline]] std::vector<int> roundHalfEvenNoInline(std::vector<double> const& xs)
+    {
+        std::vector<int> r;
+        for(volatile double x : xs)
+            r.push_back(maf2_1RoundHalfEven(x));
+        return r;
+    }
+
+    std::vector<uint8_t> pow2ScaleBytesUnder(int                                            mode,
+                                             double                                         lo,
+                                             double                                         hi,
+                                             std::vector<std::pair<double, uint8_t>> const& t)
+    {
+        std::fesetround(mode);
+        auto r = pow2BytesNoInline(lo, hi, t);
+        std::fesetround(FE_TONEAREST);
+        return r;
+    }
+
+    std::vector<int> roundHalfEvenUnder(int mode, std::vector<double> const& xs)
+    {
+        std::fesetround(mode);
+        auto r = roundHalfEvenNoInline(xs);
+        std::fesetround(FE_TONEAREST);
+        return r;
+    }
+
     // Length of [lo, hi) ∩ [a, b).
     double overlap(double lo, double hi, double a, double b)
     {
@@ -119,6 +155,20 @@ namespace
         EXPECT_FALSE(isRandomLikeDataInitMode(Maf2_1{}));
     }
 
+    // Exponents round to nearest with ties to even, in every rounding mode.
+    TEST(Maf2_1Mode, RoundHalfEvenIgnoresRoundingMode)
+    {
+        // In (-0.5, 0) x - floor(x) is inexact; it must still round up to 0.
+        const double              nearTie = -0.5 + std::ldexp(1.0, -60);
+        const std::vector<double> x{-2.5, -1.74, -1.5, -0.5, nearTie, -0.3, 0.5, 1.5, 2.32, 2.5};
+        const std::vector<int>    expected{-2, -2, -2, 0, 0, 0, 0, 2, 2, 2};
+        for(int mode : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO})
+        {
+            EXPECT_EQ(roundHalfEvenUnder(mode, x), expected) << "mode=" << mode;
+            EXPECT_EQ(roundHalfEvenUnder(mode, {100.5, 101.5}), (std::vector<int>{100, 102}));
+        }
+    }
+
     // E8M0 scales are drawn over the exponents round(log2(lo)) .. round(log2(hi)), with lo raised
     // to the smallest scale (2^-127) and both ends clamped to the format.
     TEST(Maf2_1Mode, PowerOfTwoScaleBytes)
@@ -133,13 +183,10 @@ namespace
         EXPECT_EQ(maf2_1PowerOfTwoScaleBytes(0.3, 5.0, scales),
                   (std::vector<uint8_t>{125, 126, 127, 128, 129}));
         // The caller's rounding mode does not change the set (FE_UPWARD gave 126 .. 130 under
-        // std::nearbyint). volatile keeps the compiler from folding the calls at compile time.
-        volatile double lo = 0.3, hi = 5.0;
+        // std::nearbyint).
         for(int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO})
         {
-            ASSERT_EQ(std::fesetround(mode), 0);
-            const auto bytes = maf2_1PowerOfTwoScaleBytes(lo, hi, scales);
-            std::fesetround(FE_TONEAREST);
+            const auto bytes = pow2ScaleBytesUnder(mode, 0.3, 5.0, scales);
             EXPECT_EQ(bytes, (std::vector<uint8_t>{125, 126, 127, 128, 129})) << "mode=" << mode;
         }
         // Saturates at 2^127 (byte 254).

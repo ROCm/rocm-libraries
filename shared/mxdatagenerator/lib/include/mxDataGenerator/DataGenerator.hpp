@@ -774,6 +774,19 @@ namespace DGen
         }
     }
 
+    // x rounded to the nearest integer, ties to even, whatever the caller's rounding mode
+    // (std::nearbyint follows it: under FE_UPWARD it moved the Maf2_1 scale range by one).
+    // x - floor(x) is exact except for x in (-0.5, 0), where it is at least 0.5 in every mode
+    // and rounds up either way. |x| < 2^31. The log2 that feeds it may still differ by an ulp
+    // between modes, which matters only within an ulp of a tie.
+    inline int maf2_1RoundHalfEven(double x)
+    {
+        const double e  = std::floor(x);
+        const double r  = x - e;
+        const bool   up = r > 0.5 || (r == 0.5 && std::fmod(e, 2.0) != 0.0);
+        return static_cast<int>(up ? e + 1.0 : e);
+    }
+
     // Scale bytes a Maf2_1 power-of-two (E8M0) scale is drawn from, uniformly: 2^e for every
     // integer e from round(log2(max(lo, smallest scale))) to round(log2(hi)), clamped to the
     // format's exponents ([0, 1] gives 2^-127 .. 2^0 for E8M0). `scales` is
@@ -787,11 +800,8 @@ namespace DGen
                                         "table with no zero scale");
         const int formatMin = static_cast<int>(std::log2(scales.front().first));
         const int formatMax = static_cast<int>(std::log2(scales.back().first));
-        // std::round, not std::nearbyint: the result must not depend on the caller's rounding
-        // mode. Ties go away from zero.
-        auto exponent = [&](double v) {
-            const int e = static_cast<int>(std::round(std::log2(v)));
-            return std::clamp(e, formatMin, formatMax);
+        auto      exponent  = [&](double v) {
+            return std::clamp(maf2_1RoundHalfEven(std::log2(v)), formatMin, formatMax);
         };
         const int            eMin = exponent(std::max(lo, scales.front().first));
         const int            eMax = std::max(eMin, exponent(hi));
