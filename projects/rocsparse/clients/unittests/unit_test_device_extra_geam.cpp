@@ -94,9 +94,8 @@ namespace
         if(m > 0)
         {
             // The compute call places the entries of C with these row pointers.
-            const bool failed_before = ::testing::Test::HasFailure();
             expect_idx_equal<rocsparse_int>(ptrC.host(), want.ptr, base_C, "C row_ptr");
-            if(::testing::Test::HasFailure() && !failed_before)
+            if(::testing::Test::HasFailure())
                 return;
         }
 
