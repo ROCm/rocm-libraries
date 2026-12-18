@@ -148,6 +148,10 @@ set_tests_properties(contraction_runnable_selection_test_row_major_tables PROPER
     SKIP_REGULAR_EXPRESSION "HIPTENSOR_STATUS_ARCH_MISMATCH;unsupported host device"
     FAIL_REGULAR_EXPRESSION "Needs the row-major actor-critic tables"
     WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+add_hiptensor_unit_test(api_exception_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/api_exception_test.cpp
+    )
 add_hiptensor_unit_test(backend_seam_test DEVICE_SKIP_ONLY
     ${HIPTENSOR_COMMON_TEST_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/backend_seam_test.cpp
