@@ -42,6 +42,7 @@
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
@@ -2897,13 +2898,39 @@ const WinoDgradDispatchHandler<E>& winoPsDispatchHandler()
     return s_handler;
 }
 
+/// The candidate filter: only the cold-dominance refusal (conv_cold_refusal), for the gfx950
+/// engine on NHWC 3x3 stride-1 dilation-1 problems; every other serving instance is a
+/// candidate and the ranker chooses.
+template <const Engine& E>
+std::vector<bool> aotCandidateFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
+                                     const std::vector<const KernelDefinition*>& candidates)
+{
+    std::vector<bool> keep(candidates.size(), true);
+    if(&E == &GFX950_ENGINE)
+    {
+        const auto matched = matchedFromBound(E, context, bound);
+        if(matched)
+        {
+            const auto& p = matched->problem;
+            const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
+                              && matched->layouts[1] == conv_aot::Layout::NHWC
+                              && matched->layouts[2] == conv_aot::Layout::NHWC;
+            conv_cold_refusal::apply(nhwc && p.y == 3 && p.x == 3 && p.strideH == 1
+                                         && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1,
+                                     candidates,
+                                     keep);
+        }
+    }
+    return keep;
+}
+
 template <const Engine& E>
 void registerSymbols(SymbolScope<Handle>& scope)
 {
-    // No CandidateFilterFn: the catalog is small, so every serving instance is a
-    // candidate and the ranker chooses.
     scope.add(std::string(E.graphMatcherSymbol), &graphMatches<E>);
     scope.add(std::string(E.kernelMatcherSymbol), &aotKernelMatches<E>);
+    scope.add(std::string(E.kernelMatcherSymbol), &aotCandidateFilter<E>);
     scope.add(std::string(E.kernelMatcherSymbol), &aotPrepare<E>);
     scope.add(std::string(E.scoreSymbol), &aotScore<E>);
     scope.add(std::string(E.dispatchSymbol), &dispatchHandler<E>());

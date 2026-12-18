@@ -38,6 +38,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
@@ -1938,8 +1939,7 @@ double
 /// (conv_fwd_aot_runtime_candidates in convolution_forward.py is the same policy, for both
 /// targets.)
 template <const Engine& E>
-std::vector<bool> aotCandidateFilter(const MatchContext& context,
-                                     const BoundTokens& /*bound*/,
+std::vector<bool> widestVectorFilter(const MatchContext& context,
                                      const std::vector<const KernelDefinition*>& candidates)
 {
     std::vector<bool> keep(candidates.size(), true);
@@ -1997,6 +1997,32 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     for(size_t j = 0; j < implicitGemm.size(); ++j)
     {
         keep[implicitGemm[j]] = selected[j];
+    }
+    return keep;
+}
+
+/// The candidate filter: the widest-vector policy above, then the cold-dominance refusal
+/// (conv_cold_refusal) for gfx950 NHWC 3x3 stride-1 dilation-1 problems.
+template <const Engine& E>
+std::vector<bool> aotCandidateFilter(const MatchContext& context,
+                                     const BoundTokens& /*bound*/,
+                                     const std::vector<const KernelDefinition*>& candidates)
+{
+    auto keep = widestVectorFilter<E>(context, candidates);
+    if constexpr(!isGfx1250(E))
+    {
+        const auto matched = matchProblem<E>(context);
+        if(matched)
+        {
+            const auto& p = matched->problem;
+            const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
+                              && matched->layouts[1] == conv_aot::Layout::NHWC
+                              && matched->layouts[2] == conv_aot::Layout::NHWC;
+            conv_cold_refusal::apply(nhwc && p.y == 3 && p.x == 3 && p.strideH == 1
+                                         && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1,
+                                     candidates,
+                                     keep);
+        }
     }
     return keep;
 }
