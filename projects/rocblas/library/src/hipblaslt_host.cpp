@@ -36,6 +36,17 @@
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
 
+#if defined(HIPBLASLT_VERSION_MAJOR) && defined(HIPBLASLT_VERSION_MINOR) \
+    && defined(HIPBLASLT_VERSION_PATCH)                                  \
+    && (HIPBLASLT_VERSION_MAJOR > 1                                      \
+        || (HIPBLASLT_VERSION_MAJOR == 1                                 \
+            && (HIPBLASLT_VERSION_MINOR > 4                              \
+                || (HIPBLASLT_VERSION_MINOR == 4 && HIPBLASLT_VERSION_PATCH >= 1))))
+#define ROCBLAS_HAS_HIPBLASLT_PLAN_FACTORY 1
+#else
+#define ROCBLAS_HAS_HIPBLASLT_PLAN_FACTORY 0
+#endif
+
 namespace
 {
     /********************************************************************
@@ -572,45 +583,119 @@ namespace
 
 } // namespace
 
-/******************************************************************************
- * runContractionProblemHipBlasLT calls Hipblaslt to run a contraction problem described *
- * by RocblasContractionProblem                                               *
- ******************************************************************************/
-template <typename Ti, typename To, typename Tc>
-rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti, To, Tc>& prob,
-                                              rocblas_gemm_algo                            algo,
-                                              int32_t solution_index)
+#if ROCBLAS_HAS_HIPBLASLT_PLAN_FACTORY
+namespace
 {
-    bool solution_query = algo == rocblas_gemm_algo_solution_index
-                          && prob.flags & rocblas_gemm_flags_check_solution_index;
-
-#if defined(HIPBLASLT_VERSION_MAJOR) && defined(HIPBLASLT_VERSION_MINOR) \
-    && defined(HIPBLASLT_VERSION_PATCH)                                  \
-    && (HIPBLASLT_VERSION_MAJOR > 1                                      \
-        || (HIPBLASLT_VERSION_MAJOR == 1                                 \
-            && (HIPBLASLT_VERSION_MINOR > 4                              \
-                || (HIPBLASLT_VERSION_MINOR == 4 && HIPBLASLT_VERSION_PATCH >= 1))))
-    hipblasLtHandle_t&          handle     = *(prob.handle->getHipblasLtHandle());
-    int                         batchMode  = prob.strided_batch ? 0 : 1;
-    int                         batchCount = prob.batch_count > 0 ? prob.batch_count
-                                                                  : 1; // Default to batch count of 1 if not specified
-    hipblasLtMatrixLayout_t     matA{}, matB{}, matC{}, matD{};
-    const int                   requestedAlgoCount = 1;
-    int                         returnedAlgoCount  = 0;
-    size_t                      max_workspace_size = prob.handle->get_available_workspace();
-    void*                       workspace          = nullptr;
-    int                         row_dim, col_dim;
-    hipblasOperation_t          transA = (hipblasOperation_t)prob.trans_a;
-    hipblasOperation_t          transB = (hipblasOperation_t)prob.trans_b;
-    hipblasLtMatmulDesc_t       matmulDesc{};
-    hipblasLtMatmulPreference_t pref{};
-    size_t                      workspaceSize = 0;
-    rocblas_status              status        = rocblas_status_success;
-    const bool explicit_solution = explicit_hipblaslt_solution_index(algo, solution_index);
-    try
+    // The hipBLASLt objects runContractionProblemHipBlasLT creates for one GEMM problem. A plan
+    // owns them, so it is moved and never copied: a call creates one and, at its end, hands it to
+    // the plan cache or destroys it.
+    struct hipblaslt_plan
     {
+        hipblasLtMatrixLayout_t          matA{}, matB{}, matC{}, matD{};
+        hipblasLtMatmulDesc_t            matmulDesc{};
+        hipblasLtMatmulPreference_t      pref{};
+        hipblasLtMatmulHeuristicResult_t heuristicResult{};
+        uint64_t                         last_use = 0; // set by the plan cache at each use
 
-        if(prob.trans_a == rocblas_operation_none)
+        hipblaslt_plan() = default;
+
+        // The objects go to the new plan; other is left without any.
+        hipblaslt_plan(hipblaslt_plan&& other) noexcept
+        {
+            std::swap(matA, other.matA);
+            std::swap(matB, other.matB);
+            std::swap(matC, other.matC);
+            std::swap(matD, other.matD);
+            std::swap(matmulDesc, other.matmulDesc);
+            std::swap(pref, other.pref);
+            heuristicResult = other.heuristicResult;
+            last_use        = other.last_use;
+        }
+
+        hipblaslt_plan(const hipblaslt_plan&)            = delete;
+        hipblaslt_plan& operator=(const hipblaslt_plan&) = delete;
+        hipblaslt_plan& operator=(hipblaslt_plan&&)      = delete;
+
+        // Destroys the objects and leaves the plan without any. An error goes to status.
+        void reset(rocblas_status& status)
+        {
+            if(pref)
+            {
+                HANDLE_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceDestroy(pref), status);
+            }
+            if(matmulDesc)
+            {
+                HANDLE_HIPBLASLT_ERROR(hipblasLtMatmulDescDestroy(matmulDesc), status);
+            }
+            for(auto mat : {matD, matC, matB, matA})
+            {
+                if(mat)
+                {
+                    HANDLE_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(mat), status);
+                }
+            }
+            pref       = nullptr;
+            matmulDesc = nullptr;
+            matA = matB = matC = matD = nullptr;
+        }
+
+        ~hipblaslt_plan()
+        {
+            rocblas_status status = rocblas_status_success; // nobody to return an error to
+            reset(status);
+        }
+    };
+
+    // Derive these values once so the cache key and the plan use the same settings.
+    struct hipblaslt_plan_params
+    {
+        int                  batchCount;
+        int                  batchMode;
+        hipblasOperation_t   transA;
+        hipblasOperation_t   transB;
+        hipblasComputeType_t computeType;
+        size_t               max_workspace_size;
+
+        // Strided layouts use a batch stride; pointer arrays use a per-matrix buffer offset.
+        size_t layoutOffsetA;
+        size_t layoutOffsetB;
+        size_t layoutOffsetC;
+        size_t layoutOffsetD;
+
+        template <typename Ti, typename To, typename Tc>
+        explicit hipblaslt_plan_params(const RocblasContractionProblem<Ti, To, Tc>& prob)
+            : batchCount(static_cast<int>(prob.batch_count > 0 ? prob.batch_count : 1))
+            , batchMode(prob.strided_batch ? HIPBLASLT_BATCH_MODE_STRIDED
+                                           : HIPBLASLT_BATCH_MODE_POINTER_ARRAY)
+            , transA(static_cast<hipblasOperation_t>(prob.trans_a))
+            , transB(static_cast<hipblasOperation_t>(prob.trans_b))
+            , computeType(hipblaslt_compute_type_for<Ti, Tc>(prob.handle))
+            , max_workspace_size(prob.handle->get_available_workspace())
+            , layoutOffsetA(prob.strided_batch ? prob.batch_stride_a : prob.buffer_offset_a)
+            , layoutOffsetB(prob.strided_batch ? prob.batch_stride_b : prob.buffer_offset_b)
+            , layoutOffsetC(prob.strided_batch ? prob.batch_stride_c : prob.buffer_offset_c)
+            , layoutOffsetD(prob.strided_batch ? prob.batch_stride_d : prob.buffer_offset_d)
+        {
+        }
+    };
+
+    // Build in the caller's empty plan so it owns the objects even if a later step throws.
+    template <typename Ti, typename To, typename Tc>
+    void ConstructHipBlasLTPlan(const RocblasContractionProblem<Ti, To, Tc>& prob,
+                                hipblasLtHandle_t                            handle,
+                                const hipblaslt_plan_params&                 params,
+                                bool                                         explicit_solution,
+                                int32_t                                      solution_index,
+                                hipblaslt_plan&                              plan)
+    {
+        auto &matA = plan.matA, &matB = plan.matB, &matC = plan.matC, &matD = plan.matD;
+        auto& matmulDesc      = plan.matmulDesc;
+        auto& pref            = plan.pref;
+        auto& heuristicResult = plan.heuristicResult;
+        auto& workspaceSize   = heuristicResult.workspaceSize;
+        int   row_dim, col_dim;
+
+        if(params.transA == HIPBLAS_OP_N)
         {
             row_dim = prob.m;
             col_dim = prob.k;
@@ -623,10 +708,10 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(
             &matA, hipblaslt_datatype<Ti>, row_dim, col_dim, prob.col_stride_a));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-            matA, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batchCount, sizeof(int)));
+            matA, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &params.batchCount, sizeof(int)));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-            matA, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, &batchMode, sizeof(int)));
-        if(prob.trans_b == rocblas_operation_none)
+            matA, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, &params.batchMode, sizeof(int)));
+        if(params.transB == HIPBLAS_OP_N)
         {
             row_dim = prob.k;
             col_dim = prob.n;
@@ -639,107 +724,57 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(
             &matB, hipblaslt_datatype<Ti>, row_dim, col_dim, prob.col_stride_b));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-            matB, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batchCount, sizeof(int)));
+            matB, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &params.batchCount, sizeof(int)));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-            matB, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, &batchMode, sizeof(int)));
+            matB, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, &params.batchMode, sizeof(int)));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(
             &matC, hipblaslt_datatype<To>, prob.m, prob.n, prob.col_stride_c));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-            matC, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batchCount, sizeof(int)));
+            matC, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &params.batchCount, sizeof(int)));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-            matC, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, &batchMode, sizeof(int)));
+            matC, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, &params.batchMode, sizeof(int)));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutCreate(
             &matD, hipblaslt_datatype<To>, prob.m, prob.n, prob.col_stride_d));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-            matD, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &batchCount, sizeof(int)));
+            matD, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &params.batchCount, sizeof(int)));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-            matD, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, &batchMode, sizeof(int)));
+            matD, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE, &params.batchMode, sizeof(int)));
 
-        if(prob.strided_batch)
-        {
-            if(prob.batch_stride_a != 0)
-            {
-                const int64_t stride_a = static_cast<int64_t>(prob.batch_stride_a);
-                THROW_IF_HIPBLASLT_ERROR(
-                    hipblasLtMatrixLayoutSetAttribute(matA,
-                                                      HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET,
-                                                      &stride_a,
-                                                      sizeof(stride_a)));
-            }
-            if(prob.batch_stride_b != 0)
-            {
-                const int64_t stride_b = static_cast<int64_t>(prob.batch_stride_b);
-                THROW_IF_HIPBLASLT_ERROR(
-                    hipblasLtMatrixLayoutSetAttribute(matB,
-                                                      HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET,
-                                                      &stride_b,
-                                                      sizeof(stride_b)));
-            }
-            if(prob.batch_stride_c != 0)
-            {
-                const int64_t stride_c = static_cast<int64_t>(prob.batch_stride_c);
-                THROW_IF_HIPBLASLT_ERROR(
-                    hipblasLtMatrixLayoutSetAttribute(matC,
-                                                      HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET,
-                                                      &stride_c,
-                                                      sizeof(stride_c)));
-            }
-            if(prob.batch_stride_d != 0)
-            {
-                const int64_t stride_d = static_cast<int64_t>(prob.batch_stride_d);
-                THROW_IF_HIPBLASLT_ERROR(
-                    hipblasLtMatrixLayoutSetAttribute(matD,
-                                                      HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET,
-                                                      &stride_d,
-                                                      sizeof(stride_d)));
-            }
-        }
-        else
-        {
-            if(prob.buffer_offset_a != 0)
-            {
-                const int64_t offset_a = static_cast<int64_t>(prob.buffer_offset_a);
-                THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-                    matA, HIPBLASLT_MATRIX_LAYOUT_OFFSET, &offset_a, sizeof(offset_a)));
-            }
-            if(prob.buffer_offset_b != 0)
-            {
-                const int64_t offset_b = static_cast<int64_t>(prob.buffer_offset_b);
-                THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-                    matB, HIPBLASLT_MATRIX_LAYOUT_OFFSET, &offset_b, sizeof(offset_b)));
-            }
-            if(prob.buffer_offset_c != 0)
-            {
-                const int64_t offset_c = static_cast<int64_t>(prob.buffer_offset_c);
-                THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-                    matC, HIPBLASLT_MATRIX_LAYOUT_OFFSET, &offset_c, sizeof(offset_c)));
-            }
-            if(prob.buffer_offset_d != 0)
-            {
-                const int64_t offset_d = static_cast<int64_t>(prob.buffer_offset_d);
-                THROW_IF_HIPBLASLT_ERROR(hipblasLtMatrixLayoutSetAttribute(
-                    matD, HIPBLASLT_MATRIX_LAYOUT_OFFSET, &offset_d, sizeof(offset_d)));
-            }
-        }
-        THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescCreate(
-            &matmulDesc, hipblaslt_compute_type_for<Ti, Tc>(prob.handle), hipblaslt_scaletype<Ti>));
+        const auto offset_attr       = params.batchMode == HIPBLASLT_BATCH_MODE_STRIDED
+                                           ? HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET
+                                           : HIPBLASLT_MATRIX_LAYOUT_OFFSET;
+        const auto set_layout_offset = [offset_attr](hipblasLtMatrixLayout_t layout, size_t value) {
+            if(value == 0)
+                return;
+            const int64_t offset = static_cast<int64_t>(value);
+            THROW_IF_HIPBLASLT_ERROR(
+                hipblasLtMatrixLayoutSetAttribute(layout, offset_attr, &offset, sizeof(offset)));
+        };
+        set_layout_offset(matA, params.layoutOffsetA);
+        set_layout_offset(matB, params.layoutOffsetB);
+        set_layout_offset(matC, params.layoutOffsetC);
+        set_layout_offset(matD, params.layoutOffsetD);
+
+        THROW_IF_HIPBLASLT_ERROR(
+            hipblasLtMatmulDescCreate(&matmulDesc, params.computeType, hipblaslt_scaletype<Ti>));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
-            matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &transA, sizeof(int32_t)));
+            matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &params.transA, sizeof(int32_t)));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
-            matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSB, &transB, sizeof(int32_t)));
+            matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSB, &params.transB, sizeof(int32_t)));
 
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceCreate(&pref));
         THROW_IF_HIPBLASLT_ERROR(
             hipblasLtMatmulPreferenceSetAttribute(pref,
                                                   HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
-                                                  &max_workspace_size,
-                                                  sizeof(max_workspace_size)));
+                                                  &params.max_workspace_size,
+                                                  sizeof(params.max_workspace_size)));
 
-        hipblasLtMatmulHeuristicResult_t              heuristicResult{};
-        std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResults;
+        const int requestedAlgoCount = 1;
+        int       returnedAlgoCount  = 0;
         if(explicit_solution)
         {
-            std::vector<int> solution_index_vec(1, solution_index - 1);
+            std::vector<hipblasLtMatmulHeuristicResult_t> heuristicResults;
+            std::vector<int>                              solution_index_vec(1, solution_index - 1);
             if(hipblaslt_ext::getAlgosFromIndex(handle, solution_index_vec, heuristicResults)
                    != HIPBLAS_STATUS_SUCCESS
                || heuristicResults.empty())
@@ -777,20 +812,181 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
                                                                      requestedAlgoCount,
                                                                      &heuristicResult,
                                                                      &returnedAlgoCount));
-            workspaceSize = heuristicResult.workspaceSize;
         }
 
         CHECK_SOLUTION_FOUND(returnedAlgoCount);
-        CHECK_RETURNED_WORKSPACE_SIZE(workspaceSize, max_workspace_size);
+        CHECK_RETURNED_WORKSPACE_SIZE(workspaceSize, params.max_workspace_size);
+    }
+} // namespace
+
+/******************************************************************************
+ * The hipBLASLt objects runContractionProblemHipBlasLT builds for a GEMM     *
+ * problem, kept on the rocBLAS handle for repeat calls. They do not depend   *
+ * on the data pointers, alpha or beta.                                       *
+ * No lock: a handle is used by one thread at a time,                         *
+ * as for its gsu_workspace.                                                  *
+ ******************************************************************************/
+struct rocblas_hipblaslt_plan_cache
+{
+    // Cache size per handle = 64 x (4 x layout + matmul desc + pref + map node)
+    //   = 64 x (4 x 112 + 5912 + 119 + 312) B = 64 x 6.8 KB = 0.43 MB
+    static constexpr size_t max_plans = 64;
+
+    // make_plan_key deduces the array length, so a mismatch with plan_key_size fails to compile.
+    static constexpr size_t plan_key_size = 20;
+    using key_type                        = std::array<size_t, plan_key_size>;
+    std::map<key_type, hipblaslt_plan> plans;
+
+    // Advances each time a plan is found or added; stamps hipblaslt_plan::last_use.
+    uint64_t use_clock = 0;
+
+    // The layout, descriptor and heuristic calls do not take data pointers, alpha, beta
+    // or the stream, so those are not part of the key.
+    template <typename Ti, typename To, typename Tc>
+    static auto make_plan_key(const RocblasContractionProblem<Ti, To, Tc>& prob,
+                              const hipblaslt_plan_params&                 params)
+    {
+        return std::array{prob.m,
+                          prob.n,
+                          prob.k,
+                          prob.col_stride_a,
+                          prob.col_stride_b,
+                          prob.col_stride_c,
+                          prob.col_stride_d,
+                          params.layoutOffsetA,
+                          params.layoutOffsetB,
+                          params.layoutOffsetC,
+                          params.layoutOffsetD,
+                          static_cast<size_t>(params.batchCount),
+                          static_cast<size_t>(params.batchMode),
+                          static_cast<size_t>(params.transA),
+                          static_cast<size_t>(params.transB),
+                          static_cast<size_t>(hipblaslt_datatype<Ti>),
+                          static_cast<size_t>(hipblaslt_datatype<To>),
+                          static_cast<size_t>(params.computeType),
+                          static_cast<size_t>(hipblaslt_scaletype<Ti>),
+                          params.max_workspace_size};
+    }
+
+    // The cache of this handle, created on first use. nullptr when the cache is off:
+    // ROCBLAS_HIPBLASLT_PLAN_CACHE=0, or hipBLASLt runtime tuning, where the heuristic's answer
+    // can change between calls; or when there is no memory to create it.
+    static rocblas_hipblaslt_plan_cache* get_plan_cache(rocblas_handle handle)
+    {
+        static const bool enabled = [] {
+            const char* cache     = getenv("ROCBLAS_HIPBLASLT_PLAN_CACHE");
+            const char* tuning    = getenv("HIPBLASLT_TUNING_MODE");
+            const bool  cache_off = cache && cache[0] == '0';
+            const bool  tuning_on = tuning && tuning[0] && strcmp(tuning, "off") != 0;
+            return !cache_off && !tuning_on;
+        }();
+        if(!enabled)
+        {
+            return nullptr;
+        }
+        if(!handle->hipblaslt_plan_cache)
+        {
+            try
+            {
+                handle->hipblaslt_plan_cache = std::make_shared<rocblas_hipblaslt_plan_cache>();
+            }
+            catch(const std::bad_alloc&)
+            {
+                // No memory for the cache. It is optional: this GEMM runs without it, and
+                // an exception here would leave runContractionProblemHipBlasLT before its try
+                // block, so the caller would give up on hipBLASLt.
+                return nullptr;
+            }
+        }
+        return handle->hipblaslt_plan_cache.get();
+    }
+
+    // The plan kept for key, or nullptr. It becomes the most recently used plan.
+    hipblaslt_plan* find_plan(const key_type& key)
+    {
+        auto it = plans.find(key);
+        if(it == plans.end())
+        {
+            return nullptr;
+        }
+        it->second.last_use = ++use_clock;
+        return &it->second;
+    }
+
+    // Keeps plan for key. In a full cache it replaces the least recently used plan: erase runs
+    // that plan's destructor.
+    void add_plan(const key_type& key, hipblaslt_plan&& plan)
+    {
+        if(plans.size() >= max_plans)
+        {
+            plans.erase(
+                std::min_element(plans.begin(), plans.end(), [](const auto& a, const auto& b) {
+                    return a.second.last_use < b.second.last_use;
+                }));
+        }
+        plan.last_use = ++use_clock;
+        try
+        {
+            plans.emplace(key, std::move(plan));
+        }
+        catch(const std::bad_alloc&)
+        {
+            // No memory for the map node. The plan is not kept and still owns its objects; the
+            // GEMM it was created for already ran, so this must not become an error.
+        }
+    }
+};
+#endif // ROCBLAS_HAS_HIPBLASLT_PLAN_FACTORY
+
+/******************************************************************************
+ * runContractionProblemHipBlasLT calls Hipblaslt to run a contraction problem described *
+ * by RocblasContractionProblem                                               *
+ ******************************************************************************/
+template <typename Ti, typename To, typename Tc>
+rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti, To, Tc>& prob,
+                                              rocblas_gemm_algo                            algo,
+                                              int32_t solution_index)
+{
+    bool solution_query = algo == rocblas_gemm_algo_solution_index
+                          && prob.flags & rocblas_gemm_flags_check_solution_index;
+
+#if ROCBLAS_HAS_HIPBLASLT_PLAN_FACTORY
+    hipblasLtHandle_t           handle = *prob.handle->getHipblasLtHandle();
+    const hipblaslt_plan_params params(prob);
+    rocblas_status              status = rocblas_status_success;
+
+    // A cached plan holds the default heuristic's pick, so an explicit index bypasses the cache.
+    const bool explicit_solution = explicit_hipblaslt_solution_index(algo, solution_index);
+    rocblas_hipblaslt_plan_cache* const plan_cache
+        = explicit_solution ? nullptr : rocblas_hipblaslt_plan_cache::get_plan_cache(prob.handle);
+
+    // Both lookup and insertion use the key only when plan_cache is non-null.
+    rocblas_hipblaslt_plan_cache::key_type plan_key;
+    const hipblaslt_plan*                  cached_plan = nullptr;
+    if(plan_cache)
+    {
+        plan_key    = rocblas_hipblaslt_plan_cache::make_plan_key(prob, params);
+        cached_plan = plan_cache->find_plan(plan_key);
+    }
+
+    hipblaslt_plan new_plan;
+    try
+    {
+        if(!cached_plan)
+            ConstructHipBlasLTPlan(
+                prob, handle, params, explicit_solution, solution_index, new_plan);
+
         if(solution_query)
             return rocblas_status_success;
 
-        auto gsu_malloc = prob.handle->gsu_malloc_by_size(workspaceSize);
+        const hipblaslt_plan& plan          = cached_plan ? *cached_plan : new_plan;
+        const auto&           workspaceSize = plan.heuristicResult.workspaceSize;
+        auto                  gsu_malloc    = prob.handle->gsu_malloc_by_size(workspaceSize);
         if(!gsu_malloc)
         {
             throw rocblas_status_memory_error;
         }
-        workspace = prob.handle->gsu_workspace;
+        void*                         workspace = prob.handle->gsu_workspace;
         hipblaslt_alpha_beta_type<Tc> alpha, beta;
         if(prob.alpha != nullptr)
         {
@@ -809,18 +1005,18 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
         if(!prob.strided_batch)
         {
             THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmul(handle,
-                                                     matmulDesc,
+                                                     plan.matmulDesc,
                                                      &alpha,
                                                      (void*)prob.batch_A,
-                                                     matA,
+                                                     plan.matA,
                                                      (void*)prob.batch_B,
-                                                     matB,
+                                                     plan.matB,
                                                      &beta,
                                                      (void*)prob.batch_C,
-                                                     matC,
+                                                     plan.matC,
                                                      (void*)prob.batch_D,
-                                                     matD,
-                                                     &heuristicResult.algo,
+                                                     plan.matD,
+                                                     &plan.heuristicResult.algo,
                                                      workspace,
                                                      workspaceSize,
                                                      prob.handle->get_stream()));
@@ -828,18 +1024,18 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
         else
         {
             THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmul(handle,
-                                                     matmulDesc,
+                                                     plan.matmulDesc,
                                                      &alpha,
                                                      prob.A + prob.buffer_offset_a,
-                                                     matA,
+                                                     plan.matA,
                                                      prob.B + prob.buffer_offset_b,
-                                                     matB,
+                                                     plan.matB,
                                                      &beta,
                                                      prob.C + prob.buffer_offset_c,
-                                                     matC,
+                                                     plan.matC,
                                                      prob.D + prob.buffer_offset_d,
-                                                     matD,
-                                                     &heuristicResult.algo,
+                                                     plan.matD,
+                                                     &plan.heuristicResult.algo,
                                                      workspace,
                                                      workspaceSize,
                                                      prob.handle->get_stream()));
@@ -859,18 +1055,17 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
                              << e.what());
         status = explicit_solution ? rocblas_status_invalid_value : rocblas_status_internal_error;
     }
-    if(pref)
-        HANDLE_HIPBLASLT_ERROR(hipblasLtMatmulPreferenceDestroy(pref), status);
-    if(matmulDesc)
-        HANDLE_HIPBLASLT_ERROR(hipblasLtMatmulDescDestroy(matmulDesc), status);
-    if(matD)
-        HANDLE_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(matD), status);
-    if(matC)
-        HANDLE_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(matC), status);
-    if(matB)
-        HANDLE_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(matB), status);
-    if(matA)
-        HANDLE_HIPBLASLT_ERROR(hipblasLtMatrixLayoutDestroy(matA), status);
+    if(!cached_plan)
+    {
+        if(plan_cache && status == rocblas_status_success)
+        {
+            plan_cache->add_plan(plan_key, std::move(new_plan));
+        }
+        else
+        {
+            new_plan.reset(status); // an error from a destroy call goes to status
+        }
+    }
     return map_explicit_solution_index_status(status, algo, solution_index);
 #else
 
