@@ -27,7 +27,7 @@ from tensilelite.Components.GirFrame.FrameDiff import compare_directory
 pytestmark = pytest.mark.unit
 
 _ENTRIES = [entry for entry in MANIFEST
-            if any(family == Families.TDM3 for family, _ in entry.expect)]
+            if any(family == Families.TDM2_PGR2 for family, _ in entry.expect)]
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 
 
@@ -69,9 +69,7 @@ def test_tensilelite_and_stinkytofu_agree_on_every_recorded_frame(entry, tmp_pat
 # mutation emits in a child process and the parent compares the dumps that child left behind. A
 # fault the recorder's own checks would refuse first has that check switched off.
 
-# The first entry that records a tdm3 kernel: the probe the mutations below emit.
-_PROBE = next(entry for entry in MANIFEST
-              if any(family == Families.TDM3 for family, _ in entry.expect))
+_BF16 = MANIFEST[0]
 
 
 def _skip_stamp():
@@ -88,7 +86,7 @@ def _skip_stamp():
 
     Recorder._attachTokens = attach
     Finalize.checkCoverage = lambda *args, **kwargs: None
-    return _PROBE.config, _PROBE.problem
+    return _BF16.config, _BF16.problem
 
 
 def _extra_branch():
@@ -115,7 +113,7 @@ def _extra_branch():
         return original(body, *args, **kwargs)
 
     rocisa.toStinkyTofuModule = convert
-    return _PROBE.config, _PROBE.problem
+    return _BF16.config, _BF16.problem
 
 
 def _unmarked_swap(problem):
@@ -139,6 +137,7 @@ def _unmarked_swap(problem):
 
 
 _MUTATIONS = {"skip_stamp": _skip_stamp, "extra_branch": _extra_branch,
+              "unmarked_swap": lambda: _unmarked_swap(0),
               "unmarked_swap_three_buffers": lambda: _unmarked_swap(2)}
 
 
@@ -187,6 +186,7 @@ def _mutated_reports(mutation, directory):
 @pytest.mark.parametrize("mutation,check,evidence", [
     ("skip_stamp", "A", "carries no GirActionData"),
     ("extra_branch", "S", "is not a GIR edge"),
+    ("unmarked_swap", "Z'", "share none"),
     ("unmarked_swap_three_buffers", "Z'", "share none"),
 ])
 def test_the_comparator_names_each_injected_fault(mutation, check, evidence, tmp_path):
