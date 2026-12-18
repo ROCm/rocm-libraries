@@ -236,8 +236,6 @@ int main(int argc, char** argv)
 {
 #ifdef __linux__
     rocm::gtest_supervisor::initialize_child(argc, argv);
-#endif
-#ifdef __linux__
     rocm::gtest_supervisor::supervise(argc, argv, "HIPSPARSELT_TEST_TIMEOUT", 600);
 #endif
 

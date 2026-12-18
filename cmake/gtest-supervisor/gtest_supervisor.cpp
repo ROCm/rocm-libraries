@@ -72,8 +72,8 @@ class Pipe {
     Pipe& operator=(const Pipe&) = delete;
 
     ~Pipe() {
-        close(fds[0]);
         close_writer();
+        close(fds[0]);
     }
 
     int reader() const {
@@ -379,7 +379,7 @@ ChildResult run_child(const std::vector<char*>& args, unsigned seconds, int inte
             if (fds[2].revents || (pidfd < 0 && child_exited(pid))) {
                 while (read_progress(pipe.reader(), pending, progress, advanced)) {
                 }
-                if (fds[1].revents && result.stop == Stop::Exited) result.stop = Stop::Interrupted;
+                if (fds[1].revents) result.stop = Stop::Interrupted;
                 break;
             }
             if (fds[0].revents) {
@@ -390,10 +390,10 @@ ChildResult run_child(const std::vector<char*>& args, unsigned seconds, int inte
             }
             if (fds[1].revents) {
                 if (result.stop == Stop::Exited) {
-                    result.stop = Stop::Interrupted;
                     kill(-pid, SIGKILL);
                     deadline = Clock::now() + 60s;
                 }
+                result.stop = Stop::Interrupted;
                 fds[1].fd = -1;
             }
             if (Clock::now() >= deadline) {
@@ -666,7 +666,8 @@ void initialize_child(int& argc, char** argv) {
         char trailing;
         if (std::sscanf(arg + sizeof(child_option) - 1, "%d,%d%c", &fd, &parent, &trailing) != 2 ||
             fd < 0 || parent <= 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
-            prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() != parent) {
+            prctl(PR_SET_PDEATHSIG, static_cast<unsigned long>(SIGKILL), 0UL, 0UL, 0UL) < 0 ||
+            getppid() != parent) {
             std::fprintf(stderr, "GTest supervisor: invalid child setup\n");
             finish(1);
         }

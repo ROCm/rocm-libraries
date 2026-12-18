@@ -116,9 +116,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertIn("requires a nonzero test timeout", output)
 
     def test_timeout_without_retry(self):
-        output = self.run_fixture(
-            "Work.Gate:Work.After", gates=("stop",), status=1
-        )
+        output = self.run_fixture("Work.Gate:Work.After", gates=("stop",), status=1)
         self.assertIn("[ TIMEOUT  ] Work.Gate", output)
         self.assertIn("[ NOT RUN  ] 1 tests", output)
         self.assertNotIn("[ RUN      ] Work.After", output)
@@ -221,9 +219,7 @@ class SupervisorTests(unittest.TestCase):
                     GATE_PHASE=phase,
                 )
                 self.assertIn(f"[ TIMEOUT  ] {expected}", output)
-                self.assertEqual(
-                    "[  RESUME  ]" in output, phase == "between", output
-                )
+                self.assertEqual("[  RESUME  ]" in output, phase == "between", output)
 
     def test_exits_after_final_test(self):
         output = self.run_fixture(
