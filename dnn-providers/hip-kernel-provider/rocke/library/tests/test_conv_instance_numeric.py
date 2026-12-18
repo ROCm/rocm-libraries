@@ -1,0 +1,132 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Every shipped conv kernel, launched and checked on its own.
+
+One test item per record of the grouped-convolution instance catalogs
+(``dispatch/grouped_convolution_instances/<arch>_<direction>.json``), so a
+record added to a catalog is a test here with no other change, and sharding
+(``ROCKE_TEST_SHARD``) splits the catalogs item by item. Each item takes its
+instance through :mod:`builders.common.conv_instances`: the small shapes the
+dispatcher admits it on (the smallest, then one spanning two workgroups on
+every grid axis), the pinned dispatch and its launch plan, every kernel of the
+plan compiled, run on the GPU, and the output compared with the float64 CPU
+reference within the ``--verify`` bound of the conv drivers
+(:func:`benchmarks.common.benchmark_implicit_gemm_conv.verify_tol`,
+:func:`benchmarks.common.direct_kernel_sweep.direct_verify_tol`).
+
+An output the plan writes whole starts as NaN bytes, so an element it never
+writes fails; one it accumulates into starts at zero, as the plan requires,
+and an all-zero output fails, as does an all-zero reference.
+
+An instance of another arch than the GPU present skips, naming the lane of its
+GPU. Select instances with ``-k <id or hash>``, or with
+``ROCKE_CONV_INSTANCE_IDS=<file>``, a file of instance ids or labels (one per
+line, ``#`` comments), which keeps only those (an id the catalogs do not hold
+is a collection error).
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+from builders.common import conv_instances as ci
+
+#: A file of instance ids (or labels) to run, one per line.
+IDS_ENV = "ROCKE_CONV_INSTANCE_IDS"
+
+
+def _selected_instances() -> list[ci.ConvInstance]:
+    every = ci.instances()
+    path = os.environ.get(IDS_ENV, "").strip()
+    if not path:
+        return every
+    wanted = ci.read_instance_ids(Path(path))
+    known = {inst.id for inst in every} | {inst.label for inst in every}
+    unknown = sorted(wanted - known)
+    if unknown:
+        raise pytest.UsageError(
+            f"{IDS_ENV}={path} names instances no catalog holds: {unknown[:5]}"
+        )
+    return [inst for inst in every if inst.id in wanted or inst.label in wanted]
+
+
+INSTANCES = _selected_instances()
+
+
+def _tolerance(instance: ci.ConvInstance) -> float:
+    """The ``--verify`` bound of the instance's family and dtype."""
+    if instance.identity.is_direct:
+        from benchmarks.common.direct_kernel_sweep import direct_verify_tol
+
+        return direct_verify_tol(instance.dtype, instance.arch)
+    from benchmarks.common.benchmark_implicit_gemm_conv import verify_tol
+
+    return verify_tol(instance.dtype, instance.arch)
+
+
+def _reproduce(instance: ci.ConvInstance) -> str:
+    return (
+        f"python -m pytest tests/{Path(__file__).name} "
+        f"-k {instance.identity.stable_hash()[:10]}"
+    )
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("instance", INSTANCES, ids=lambda inst: inst.id)
+def test_instance_matches_reference(instance):
+    from rocke.tests.gpu import current_device_arch_in
+
+    current_device_arch_in((instance.arch,), subject=instance.id)
+    shapes = ci.smallest_shapes(instance)
+    tol = _tolerance(instance)
+    failures = []
+    for shape in shapes:
+        verdict = ci.check(instance, shape, tol=tol)
+        if not verdict.passed:
+            failures.append(f"{shape.short()}: {verdict.why}")
+    assert not failures, (
+        f"{instance.label} on {len(failures)} of {len(shapes)} shapes:\n"
+        + "\n".join(failures)
+        + f"\nreproduce: {_reproduce(instance)}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The harness itself (host only)
+# ---------------------------------------------------------------------------
+
+
+def test_instance_ids_are_unique():
+    every = ci.instances()
+    assert every, "no catalog instances found"
+    ids = [inst.id for inst in every]
+    assert len(set(ids)) == len(ids)
+    hashes = [inst.identity.stable_hash()[:10] for inst in every]
+    assert len(set(hashes)) == len(hashes), "the -k hash no longer names one item"
+
+
+def test_compare_refuses_unwritten_and_zero_outputs():
+    rng = np.random.default_rng(0)
+    ref = rng.uniform(-1.0, 1.0, (2, 3, 3, 4))
+    assert ci.compare(ref.copy(), ref, tol=5e-2).passed
+    unwritten = ref.copy()
+    unwritten[1, 2, 2, 3] = np.nan
+    assert not ci.compare(unwritten, ref, tol=5e-2).passed
+    assert not ci.compare(np.zeros_like(ref), ref, tol=5e-2).passed
+    # A reference of zeros matches an untouched zeroed output: refused.
+    assert not ci.compare(np.zeros_like(ref), np.zeros_like(ref), tol=5e-2).passed
+    off = ref.copy()
+    off[0, 0, 0, 0] += 1.0
+    assert not ci.compare(off, ref, tol=5e-2).passed
+
+
+def test_id_file_selects_by_id_or_label(tmp_path):
+    first, second = ci.instances()[:2]
+    path = tmp_path / "ids.txt"
+    path.write_text(f"# touched\n{first.id}\n\n{second.label}  # by label\n")
+    assert ci.read_instance_ids(path) == {first.id, second.label}
+    assert ci.instance_by_id(first.id) == first
+    assert ci.instance_by_id(second.label) == second
