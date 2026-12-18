@@ -257,8 +257,9 @@ namespace
     {
         EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({6, 6}, {1, 7}, maf2_1Options(2)),
                      std::invalid_argument);
+        // A middle dimension: the buffer (32) is a whole number of runs of 4, but stride 5 is not.
         EXPECT_THROW(
-            DataGenerator<ocp_e4m3_mxfp8>().generate({4, 3, 2}, {1, 4, 13}, maf2_1Options(2)),
+            DataGenerator<ocp_e4m3_mxfp8>().generate({4, 3, 2}, {1, 5, 16}, maf2_1Options(2)),
             std::invalid_argument);
         // Contiguous dimension listed last.
         EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({6, 6}, {7, 1}, maf2_1Options(2)),
@@ -275,7 +276,7 @@ namespace
             DataGenerator<ocp_e4m3_mxfp8>().generate({4, 3, 2}, {1, 8, 32}, maf2_1Options(2)));
         EXPECT_NO_THROW(
             DataGenerator<ocp_e4m3_mxfp8>().generate({6, 6}, {12, 1}, maf2_1Options(2)));
-        // A size-1 dimension's stride is never used.
+        // A size-1 dimension below the largest stride may have any stride.
         EXPECT_NO_THROW(
             DataGenerator<ocp_e4m3_mxfp8>().generate({6, 1, 2}, {1, 5, 6}, maf2_1Options(2)));
     }
