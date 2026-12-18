@@ -91,6 +91,7 @@ If the YAML omits them, these are filled from `HARDWARE_MAP[ARCH]` in [`load_inp
 | `ONE_SIZE_PER_CONFIG` | One size per output config file |
 | `CMS` / `CMS_PRIORITY` | CMS optimization / tile priority (defaults **on** for `gfx950`, **off** for gfx942 family) |
 | `MI_FILTER` | MI filtering: `0` none, `1` moderate, `2` aggressive |
+| `BUILDABLE_MIS` | `False` (default): every MI geko's tiling rules allow. `True`: MI Designer takes its candidate MIs from the buildable-MI list for this ARCH and GEMM type when one exists (see [Buildable-MI lists](#buildable-mi-lists)); not applied to subtile kernels |
 | `EPILOGUES` | Include epilogues |
 | `GSU_PER_MI` | `True` gives each MI group the `GlobalSplitU` MIDesign picks for it (the smallest GSU that fills the CUs), with or without `StreamK`. `False` (default) leaves the gfx1250 generic space on one `GlobalSplitU: [-1]`, which Tensile resolves at run time |
 | `DATA_INIT` | Map of Tensile `DataInitType*` / `DataInitSeed` overrides for the emitted `GlobalParameters`, e.g. `{DataInitTypeC: 3, DataInitTypeD: 2, DataInitSeed: 0}` to initialise buffers like a hand-written Tensile config. Default: none (A/B/C/D TrigSin/TrigCos, seed 1) |
@@ -115,6 +116,7 @@ Current keys (from `ENV_UPDATABLE_KEYS`):
 - `StreamK`
 - `MI_FILTER`
 - `DUCTILE_VALIDATION_PROFILE`
+- `BUILDABLE_MIS`
 
 Example (force `MI_FILTER` to `0` for one run):
 
@@ -128,6 +130,33 @@ MI_FILTER=0 python3 scripts/config_generator.py --hipblaslt /path/to/hipBLASLt -
 - **`load_prepared_config`** / **`_prepare_config`** ([`load_input_config.py`](load_input_config.py)): if `MACROTILE_OPT` is false, `MT_DU` is cleared to `None`. `MACROTILE_OPT` with a non-Ductile backend is supported for `SIZE_OPTION: 0` only (explicit `Sizes:` list); attempting it with `SIZE_OPTION: 1` raises `NotImplementedError`. The post-processor's `_apply_mt_du` runs regardless of backend.
 - **`get_sizes`** ([`sizes.py`](sizes.py)): `SIZE_OPTION=1` (grid) with `MACROTILE_OPT` and the Ductile backend raises `NotImplementedError`.
 - **`BUILD_DIR`:** Optional; passed to `geko.utils.build_tensilelite_client` from [`scripts/config_generator.py`](../../scripts/config_generator.py) when generating shell scripts.
+
+### Buildable-MI lists
+
+MI Designer's candidate MatrixInstructions come from geko's tiling rules
+([`mi_candidates.enumerate_candidate_mis`](mi_candidates.py)), which do not know whether TensileLite can
+build a kernel for an MI: large tiles often overflow registers or LDS for every parameter setting.
+With `BUILDABLE_MIS: True`, for GEMM types with a list in [`mi_lists/`](mi_lists/)`<arch>/<GEMM name>.yaml`,
+MI Designer loads its candidate MIs from the list instead of enumerating all tiling-rule MIs. DepthU remains
+a normal fork axis; only unbuildable MIs are filtered out. Subtile kernels are not covered and keep every
+candidate. Lists are generated with StreamK off (observed superset of StreamK-on) and are opt-in by default
+(`BUILDABLE_MIS: False`). With the option on and no list present, MI Designer falls back to full enumeration
+and logs the exact `generate_buildable_mis.py` command.
+
+```bash
+BUILDABLE_MIS=1 geko --tune --inline 4096 4096 1 4096 B B S T N --arch gfx950 --devices 0
+```
+
+Generate or refresh lists (CPU only) with [`scripts/generate_buildable_mis.py`](../../scripts/generate_buildable_mis.py):
+
+```bash
+python3 scripts/generate_buildable_mis.py --hipblaslt /path/to/hipblaslt --arch gfx950 \
+  --types B:B:S H:H:S F8:B:S --layouts TN NN NT TT --workers 64
+```
+
+An MI for which TensileLite refused every setting before code generation was never measured, so the list keeps
+it (`Verdict.unmeasured`) rather than risking a false exclusion. MI Designer warns when a list is older than
+7 days (`BUILDABLE_LIST_MAX_AGE_DAYS`) and ignores a list whose `Architecture`/`GemmType` headers do not match.
 
 ---
 
@@ -163,6 +192,8 @@ flowchart LR
 | [`load_input_config.py`](load_input_config.py) | Single place for loaded + normalized config dict |
 | [`sizes.py`](sizes.py) | Size list vs grid sources |
 | [`mi_designer.py`](mi_designer.py) | MI / macro-tile exploration for each size |
+| [`mi_candidates.py`](mi_candidates.py) | Candidate MIs: geko's tiling rules, and the buildable-MI lists MI Designer reads |
+| [`buildability/`](buildability/__init__.py) | TensileLite code-generation check behind the buildable-MI lists (used by `scripts/generate_buildable_mis.py`) |
 | [`fork_params/`](fork_params/) | Per-`ARCH` (and generic vs heuristic) parameter and post-process implementations |
 | [`fork_param_generator.py`](fork_param_generator.py) | Combines MI design, optimization params, post-processor |
 | [`cluster_sizes.py`](cluster_sizes.py), [`config_merger.py`](config_merger.py) | Clustering and merging fork params under kernel limits |
