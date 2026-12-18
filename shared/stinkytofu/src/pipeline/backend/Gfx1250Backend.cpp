@@ -76,6 +76,7 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelDynamicPass.hpp"
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
+#include "stinkytofu/transforms/asm/VRegPlacementPass.hpp"
 #include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/dag/SchedulingKnobHeuristics.hpp"
 
@@ -161,6 +162,12 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     auto debugStreams = createDebugOutputStreams(moduleOptions);
 
     configureModuleInstrumentations(mpm, moduleOptions, "module", debugStreams, &module);
+
+    // First, so that the passes below see the virtual registers of a VRegTable replaced by
+    // physical ones (entry only: the producer attaches the VRegTable to the entry function). A
+    // function without a VRegTable is left unchanged. A virtual operand in a callable function
+    // of a module whose entry function has a VRegTable is refused.
+    mpm.addPass(createVRegOutsideEntryCheck(createMainOnlyAdaptor(createVRegPlacementPass())));
 
     if (runScheduler || moduleOptions.EnableESM2) {
         // strip delay_alu before scheduling (whole-kernel: entry + callable
