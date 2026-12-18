@@ -3049,6 +3049,53 @@ inline MetadataValues mergedRowValues()
             {"block_m", int64_t{64}}};
 }
 
+/// A dkdv split_q v2 contract's launch: fp32, padded varlen, dBias, no dropout, 4 splits.
+inline FlydslSdpaBwdDkdvLaunchInputs dkdvSplitQV2Inputs()
+{
+    auto launch = dkdvInputs();
+    launch.problem.elementBytes = 4;
+    launch.problem.paddingMask = true;
+    launch.problem.seqLenQUid = 501;
+    launch.problem.seqLenKvUid = 502;
+    launch.problem.dbiasUid = 504;
+    launch.problem.dropoutP = 0.0F;
+    launch.problem.seedWidth = flydsl_sdpa_bwd::SeedWidth::NONE;
+    launch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
+    launch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
+    launch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
+    launch.scalars.seed.reset();
+    launch.scalars.offset.reset();
+    launch.numSplits = 4;
+    return launch;
+}
+
+/// A dq split_kv v2 contract's launch: D=16, fp32, padded varlen, no bias/dropout, 8 splits.
+inline FlydslSdpaBwdDqLaunchInputs dqSplitKvV2Inputs()
+{
+    auto launch = dqInputs();
+    launch.problem.headDimQk = 16;
+    launch.problem.headDimV = 16;
+    launch.headDim = 16;
+    launch.problem.elementBytes = 4;
+    launch.problem.paddingMask = true;
+    launch.problem.seqLenQUid = 501;
+    launch.problem.seqLenKvUid = 502;
+    launch.problem.masked = false;
+    launch.problem.biasUid = flydsl_sdpa_bwd::NO_UID;
+    launch.problem.dbiasUid = flydsl_sdpa_bwd::NO_UID;
+    launch.problem.biasBroadcastBatch = false;
+    launch.problem.biasBroadcastHead = false;
+    launch.problem.dropoutP = 0.0F;
+    launch.problem.seedWidth = flydsl_sdpa_bwd::SeedWidth::NONE;
+    launch.problem.seedForm = flydsl_sdpa_bwd::SeedForm::NONE;
+    launch.problem.seedUid = flydsl_sdpa_bwd::NO_UID;
+    launch.problem.offsetUid = flydsl_sdpa_bwd::NO_UID;
+    launch.scalars.seed.reset();
+    launch.scalars.offset.reset();
+    launch.numSplits = 8;
+    return launch;
+}
+
 /// The dkdv u2 contract's launch: the dkdv inputs over u2Problem().
 inline FlydslSdpaBwdDkdvLaunchInputs dkdvU2Inputs()
 {

@@ -517,21 +517,8 @@ double flydslSdpaBwdMergedScore(const MatchContext& context,
     }
     const auto windowLeft = tryGetBoundInt(bound, WINDOW_LEFT_TOKEN);
     const auto windowRight = tryGetBoundInt(bound, WINDOW_RIGHT_TOKEN);
-    int64_t effSeqKv = *seqKv;
-    const bool hasWindow = (windowLeft && *windowLeft != bwd::NO_WINDOW)
-                           || (windowRight && *windowRight != bwd::NO_WINDOW && *windowRight != 0);
-    if(hasWindow)
-    {
-        const int64_t leftSpan = (windowLeft && *windowLeft != bwd::NO_WINDOW)
-                                     ? std::min(*seqKv, std::max<int64_t>(0, *windowLeft))
-                                     : *seqKv;
-        const int64_t rightSpan = (windowRight && *windowRight != bwd::NO_WINDOW)
-                                      ? std::min(*seqKv, std::max<int64_t>(0, *windowRight))
-                                      : *seqKv;
-        const int64_t windowSum
-            = (leftSpan >= *seqKv - rightSpan) ? *seqKv : (leftSpan + rightSpan);
-        effSeqKv = std::max<int64_t>(1, std::min(*seqKv, windowSum));
-    }
+    const int64_t effSeqKv = flydsl_sdpa_bwd_native::effectiveWindowSpan(
+        *seqKv, windowLeft.value_or(bwd::NO_WINDOW), windowRight.value_or(bwd::NO_WINDOW));
     const int64_t minSeq = std::min(*seqQ, effSeqKv);
     const int64_t maxSeq = std::max(*seqQ, effSeqKv);
     const int64_t mfmaRows = flydsl_sdpa::integerMetadata(kernel, "mfma_rows").value_or(-1);

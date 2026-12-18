@@ -2299,6 +2299,151 @@ inline CdnaDropoutArgs cdnaDropoutArgs(const FlydslSdpaCdnaBinding& binding,
     return args;
 }
 
+/// Host-constructible arguments of a `sdpa_cdna_dualwave` launch, in `dualwaveSignature()` order.
+struct DualwaveLaunchArgs
+{
+    void* q = nullptr;
+    FlydslLayout4 qLayout{};
+    void* k = nullptr;
+    FlydslLayout4 kvLayout{};
+    void* v = nullptr;
+    void* o = nullptr;
+    void* lse = nullptr;
+    void* seqLensQ = nullptr;
+    void* seqLensKv = nullptr;
+    void* bias = nullptr;
+    void* sink = nullptr;
+    int32_t seqLenQ = 0;
+    int32_t seqLenKv = 0;
+    int32_t strideQSeq = 0;
+    int32_t strideKvSeq = 0;
+    int32_t headDim = 0;
+    int32_t strideBiasQ = 0;
+    float scale = 0.0F;
+    int32_t numHeads = 0;
+    int32_t numKvHeads = 0;
+    int32_t lseFlag = 0;
+    int32_t diagOffset = 0;
+    int32_t strideQBatch = 0;
+    int32_t strideQHead = 0;
+    int32_t strideOBatch = 0;
+    int32_t strideOSeq = 0;
+    int32_t strideOHead = 0;
+    int32_t strideKvBatch = 0;
+    int32_t strideKvHead = 0;
+    int32_t strideBiasBatch = 0;
+    int32_t strideBiasHead = 0;
+    int32_t windowLo = 0;
+    int32_t strideVSeq = 0;
+    int32_t strideVBatch = 0;
+    int32_t strideVHead = 0;
+    int32_t sinkStride = 0;
+    int32_t sinkOn = 0;
+    int32_t strideLseBatch = 0;
+    int32_t strideLseHead = 0;
+    int32_t strideLseSeq = 0;
+    int32_t varlenFlags = 0;
+};
+
+inline DualwaveLaunchArgs buildDualwaveLaunchArgs(const FlydslSdpaCdnaBinding& binding,
+                                                  const SdpaProblem& problem,
+                                                  const ViewStrides& strides,
+                                                  const BiasStrides& biasStrides,
+                                                  float scale,
+                                                  const hipdnnPluginDeviceBuffer_t* deviceBuffers,
+                                                  uint32_t numDeviceBuffers,
+                                                  void* biasOverride = nullptr)
+{
+    const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
+    DualwaveLaunchArgs args;
+    args.q = hipdnn_plugin_sdk::findDeviceBuffer(binding.q, deviceBuffers, numDeviceBuffers).ptr;
+    args.k = hipdnn_plugin_sdk::findDeviceBuffer(binding.k, deviceBuffers, numDeviceBuffers).ptr;
+    args.v = hipdnn_plugin_sdk::findDeviceBuffer(binding.v, deviceBuffers, numDeviceBuffers).ptr;
+    args.o = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, deviceBuffers, numDeviceBuffers).ptr;
+    const bool lseOn = binding.stats != NO_STATS;
+    args.lse
+        = lseOn
+              ? hipdnn_plugin_sdk::findDeviceBuffer(binding.stats, deviceBuffers, numDeviceBuffers)
+                    .ptr
+              : args.o;
+    args.lseFlag = lseOn ? 1 : 0;
+    if(biasOverride != nullptr)
+    {
+        args.bias = biasOverride;
+    }
+    else if(binding.bias != NO_BIAS)
+    {
+        args.bias
+            = hipdnn_plugin_sdk::findDeviceBuffer(binding.bias, deviceBuffers, numDeviceBuffers)
+                  .ptr;
+    }
+    else
+    {
+        args.bias = args.o;
+    }
+    const bool hasSink = binding.sink != NO_SINK;
+    args.sink
+        = hasSink
+              ? hipdnn_plugin_sdk::findDeviceBuffer(binding.sink, deviceBuffers, numDeviceBuffers)
+                    .ptr
+              : args.o;
+    args.seqLensQ = binding.padded()
+                        ? queryLengthsArgument(hipdnn_plugin_sdk::findDeviceBuffer(
+                                                   binding.seqLenQ, deviceBuffers, numDeviceBuffers)
+                                                   .ptr,
+                                               binding.seqLenQ,
+                                               binding.raggedOffsetQ,
+                                               binding.queryCumulative)
+                        : args.o;
+    args.seqLensKv = binding.padded() ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                            binding.seqLenKv, deviceBuffers, numDeviceBuffers)
+                                            .ptr
+                                      : args.o;
+    const bool perSequence = binding.padded() || binding.packed();
+    args.varlenFlags
+        = (binding.padded() ? VARLEN_PADDED : 0) | (binding.packed() ? VARLEN_PACKED : 0)
+          | (perSequence && binding.bottomRight != 0 ? VARLEN_BOTTOM_RIGHT : 0)
+          | (binding.packed()
+                     && queryLengthsFromOffsets(
+                         binding.seqLenQ, binding.raggedOffsetQ, binding.queryCumulative)
+                 ? VARLEN_QUERY_FROM_TABLE
+                 : 0)
+          | (binding.queryCumulative ? VARLEN_CU_SEQ_Q : 0)
+          | (binding.keyCumulative ? VARLEN_CU_SEQ_KV : 0);
+    args.qLayout = bshdLayout(problem.batch, problem.seqLenQ, problem.numHeads, problem.headDim);
+    args.kvLayout
+        = bshdLayout(problem.batch, problem.seqLenKv, problem.numKvHeads, problem.headDim);
+    args.seqLenQ = i32(problem.seqLenQ);
+    args.seqLenKv = i32(problem.seqLenKv);
+    args.strideQSeq = i32(strides.q.sequence);
+    args.strideKvSeq = i32(strides.kv.sequence);
+    args.headDim = i32(problem.headDim);
+    args.strideBiasQ = i32(biasStrides.query);
+    args.scale = scale;
+    args.numHeads = i32(problem.numHeads);
+    args.numKvHeads = i32(problem.numKvHeads);
+    args.diagOffset = i32(binding.diagOffset);
+    args.strideQBatch = i32(strides.q.batch);
+    args.strideQHead = i32(strides.q.head);
+    args.strideOBatch = i32(strides.o.batch);
+    args.strideOSeq = i32(strides.o.sequence);
+    args.strideOHead = i32(strides.o.head);
+    args.strideKvBatch = i32(strides.kv.batch);
+    args.strideKvHead = i32(strides.kv.head);
+    args.strideBiasBatch = i32(biasStrides.batch);
+    args.strideBiasHead = i32(biasStrides.head);
+    args.windowLo = i32(binding.windowLo);
+    args.strideVSeq = i32(strides.v.sequence);
+    args.strideVBatch = i32(strides.v.batch);
+    args.strideVHead = i32(strides.v.head);
+    args.sinkStride = i32(binding.sinkStride);
+    args.sinkOn = binding.sinkOn();
+    args.strideLseBatch = i32(strides.lse.batch);
+    args.strideLseHead = i32(strides.lse.head);
+    args.strideLseSeq = i32(strides.lse.sequence);
+    return args;
+}
+
 /// The compiled kernel plus everything launch() needs.
 class PreparedFlydslSdpaCdna : public PreparedDispatch
 {
@@ -2828,64 +2973,71 @@ public:
         // dualwaveSignature() / genericSignature() with them.
         if(preparedSdpa.dualwave())
         {
-            const auto headDim = static_cast<int32_t>(problem.headDim);
+            const auto dw = buildDualwaveLaunchArgs(binding,
+                                                    problem,
+                                                    strides,
+                                                    biasStrides,
+                                                    scale,
+                                                    deviceBuffers,
+                                                    numDeviceBuffers,
+                                                    bias);
             kernel.launch(handle.getStream(),
-                          q,
-                          qLayout,
-                          k,
-                          kvLayout,
-                          v,
-                          kvLayout,
-                          o,
-                          qLayout,
-                          lse,
-                          qLayout, // read for its pointer only
-                          o, // DebugCounts
-                          qLayout,
-                          seqLensQ,
-                          qLayout, // read for its pointer only
-                          seqLensKv,
-                          qLayout, // read for its pointer only
-                          o, // BlockTable
-                          qLayout,
-                          bias,
-                          qLayout, // read for its pointer only
-                          o, // AlibiSlopes
-                          qLayout,
-                          sink,
-                          qLayout,
-                          seqLenQ,
-                          seqLenKv,
-                          i32(strides.q.sequence),
-                          i32(strides.kv.sequence),
-                          headDim,
+                          dw.q,
+                          dw.qLayout,
+                          dw.k,
+                          dw.kvLayout,
+                          dw.v,
+                          dw.kvLayout,
+                          dw.o,
+                          dw.qLayout,
+                          dw.lse,
+                          dw.qLayout, // read for its pointer only
+                          dw.o, // DebugCounts
+                          dw.qLayout,
+                          dw.seqLensQ,
+                          dw.qLayout, // read for its pointer only
+                          dw.seqLensKv,
+                          dw.qLayout, // read for its pointer only
+                          dw.o, // BlockTable
+                          dw.qLayout,
+                          dw.bias,
+                          dw.qLayout, // read for its pointer only
+                          dw.o, // AlibiSlopes
+                          dw.qLayout,
+                          dw.sink,
+                          dw.qLayout,
+                          dw.seqLenQ,
+                          dw.seqLenKv,
+                          dw.strideQSeq,
+                          dw.strideKvSeq,
+                          dw.headDim,
                           zero,
-                          i32(biasStrides.query),
+                          dw.strideBiasQ,
                           zero,
-                          scale,
-                          numHeads,
-                          numKvHeads,
-                          lseFlag,
-                          diagOffset,
-                          i32(strides.q.batch),
-                          i32(strides.q.head),
-                          i32(strides.o.batch),
-                          i32(strides.o.sequence),
-                          i32(strides.o.head),
-                          i32(strides.kv.batch),
-                          i32(strides.kv.head),
-                          i32(biasStrides.batch),
-                          i32(biasStrides.head),
-                          static_cast<int32_t>(binding.windowLo),
-                          i32(strides.v.sequence),
-                          i32(strides.v.batch),
-                          i32(strides.v.head),
-                          sinkStride,
-                          sinkOn,
-                          i32(strides.lse.batch),
-                          i32(strides.lse.head),
-                          i32(strides.lse.sequence),
-                          varlenFlags);
+                          dw.scale,
+                          dw.numHeads,
+                          dw.numKvHeads,
+                          dw.lseFlag,
+                          dw.diagOffset,
+                          dw.strideQBatch,
+                          dw.strideQHead,
+                          dw.strideOBatch,
+                          dw.strideOSeq,
+                          dw.strideOHead,
+                          dw.strideKvBatch,
+                          dw.strideKvHead,
+                          dw.strideBiasBatch,
+                          dw.strideBiasHead,
+                          dw.windowLo,
+                          dw.strideVSeq,
+                          dw.strideVBatch,
+                          dw.strideVHead,
+                          dw.sinkStride,
+                          dw.sinkOn,
+                          dw.strideLseBatch,
+                          dw.strideLseHead,
+                          dw.strideLseSeq,
+                          dw.varlenFlags);
             return;
         }
         kernel.launch(handle.getStream(),

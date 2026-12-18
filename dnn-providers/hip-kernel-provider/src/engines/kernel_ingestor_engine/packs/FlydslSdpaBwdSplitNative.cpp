@@ -2250,6 +2250,51 @@ struct LaunchArguments
     std::optional<SplitReduceArgs> splitReduceDv;
 };
 
+LaunchArguments::SplitReduceArgs makeSplitReduceArgs(bool legacy,
+                                                     void* ws,
+                                                     void* out,
+                                                     int32_t numSplits,
+                                                     int32_t numBatch,
+                                                     int32_t numHead,
+                                                     int32_t seqlen,
+                                                     int32_t hdim,
+                                                     int64_t strideWsSplit,
+                                                     const bwd::Strides& wsStrides,
+                                                     const bwd::Strides& strideOut,
+                                                     void* seqinfo0,
+                                                     void* seqinfo1,
+                                                     int32_t varlenBits,
+                                                     native::OffsetArgs offOut)
+{
+    const auto fillCommon = [&](auto& r) {
+        r.ws = ws;
+        r.out = out;
+        r.numSplits = numSplits;
+        r.numBatch = numBatch;
+        r.numHead = numHead;
+        r.seqlen = seqlen;
+        r.hdim = hdim;
+        r.strideWsSplit = strideWsSplit;
+        r.strideWsBatch = wsStrides.batch;
+        r.strideWsHead = wsStrides.head;
+        r.strideWsSeq = wsStrides.seq;
+        r.strideOut = strideOut;
+    };
+    if(legacy)
+    {
+        native::LegacySplitReduceKernargs r;
+        fillCommon(r);
+        return r;
+    }
+    native::SplitReduceKernargs r;
+    fillCommon(r);
+    r.seqinfo0 = seqinfo0;
+    r.seqinfo1 = seqinfo1;
+    r.varlenBits = varlenBits;
+    r.offOut = offOut;
+    return r;
+}
+
 /// Every argument of the launch, from the plan and the execute-time buffers; touches no
 /// device. @p workspace is the caller's unshifted base: every region is at the offset
 /// plan.workspace says.
@@ -2436,83 +2481,57 @@ LaunchArguments launchArguments(const SplitPlan& plan,
                     = DkdvSplitQKernargs{d, plan.numSplits, strideDkSplit, strideDvSplit};
             }
 
-            if(plan.useLegacySplitReduce)
-            {
-                native::LegacySplitReduceKernargs redDk;
-                redDk.ws = dkWs;
-                redDk.out = buffer(plan.uids.dK);
-                redDk.numSplits = plan.numSplits;
-                redDk.numBatch = toInt32(problem.batch, "batch");
-                redDk.numHead = toInt32(problem.numKvHeads, "num_head_k");
-                redDk.seqlen = toInt32(problem.seqLenKv, "seqlen_k");
-                redDk.hdim = toInt32(problem.headDimQk, "hdim_qk");
-                redDk.strideWsSplit = strideDkSplit;
-                redDk.strideWsBatch = wsDkStrides.batch;
-                redDk.strideWsHead = wsDkStrides.head;
-                redDk.strideWsSeq = wsDkStrides.seq;
-                redDk.strideOut = pitch(problem.dK, problem.seqLenKv, problem.headDimQk);
-                arguments.splitReduce = redDk;
+            void* const seqinfoK0 = (!plan.useLegacySplitReduce && problem.paddingMask)
+                                        ? buffer(problem.seqLenKvUid)
+                                        : unused;
+            void* const seqinfoK1 = plan.useLegacySplitReduce
+                                        ? unused
+                                        : native::offsetArgsOf(problem.ragged.k, buffer).offset;
+            const int32_t kVarlenBits
+                = plan.useLegacySplitReduce ? 0 : ((plan.varlenBits >> 8) & 0xFF);
+            const int32_t numBatch = toInt32(problem.batch, "batch");
+            const int32_t numHeadK = toInt32(problem.numKvHeads, "num_head_k");
+            const int32_t numHeadV = plan.u2 ? toInt32(problem.numVHeads, "num_head_v") : numHeadK;
+            const int32_t seqlenK = toInt32(problem.seqLenKv, "seqlen_k");
+            const native::OffsetArgs offDK = plan.useLegacySplitReduce
+                                                 ? native::OffsetArgs{}
+                                                 : native::offsetArgsOf(problem.ragged.dK, buffer);
+            const native::OffsetArgs offDV = plan.useLegacySplitReduce
+                                                 ? native::OffsetArgs{}
+                                                 : native::offsetArgsOf(problem.ragged.dV, buffer);
 
-                native::LegacySplitReduceKernargs redDv;
-                redDv.ws = dvWs;
-                redDv.out = buffer(plan.uids.dV);
-                redDv.numSplits = plan.numSplits;
-                redDv.numBatch = toInt32(problem.batch, "batch");
-                redDv.numHead = toInt32(problem.numKvHeads, "num_head_k");
-                redDv.seqlen = toInt32(problem.seqLenKv, "seqlen_k");
-                redDv.hdim = toInt32(problem.headDimV, "hdim_vo");
-                redDv.strideWsSplit = strideDvSplit;
-                redDv.strideWsBatch = wsDvStrides.batch;
-                redDv.strideWsHead = wsDvStrides.head;
-                redDv.strideWsSeq = wsDvStrides.seq;
-                redDv.strideOut = pitch(problem.dV, problem.seqLenKv, problem.headDimV);
-                arguments.splitReduceDv = redDv;
-            }
-            else
-            {
-                void* const seqinfoK0 = problem.paddingMask ? buffer(problem.seqLenKvUid) : unused;
-                void* const seqinfoK1 = native::offsetArgsOf(problem.ragged.k, buffer).offset;
-                const int32_t kVarlenBits = (plan.varlenBits >> 8) & 0xFF;
-
-                native::SplitReduceKernargs redDk;
-                redDk.ws = dkWs;
-                redDk.out = buffer(plan.uids.dK);
-                redDk.numSplits = plan.numSplits;
-                redDk.numBatch = toInt32(problem.batch, "batch");
-                redDk.numHead = toInt32(problem.numKvHeads, "num_head_k");
-                redDk.seqlen = toInt32(problem.seqLenKv, "seqlen_k");
-                redDk.hdim = toInt32(problem.headDimQk, "hdim_qk");
-                redDk.strideWsSplit = strideDkSplit;
-                redDk.strideWsBatch = wsDkStrides.batch;
-                redDk.strideWsHead = wsDkStrides.head;
-                redDk.strideWsSeq = wsDkStrides.seq;
-                redDk.strideOut = pitch(problem.dK, problem.seqLenKv, problem.headDimQk);
-                redDk.seqinfo0 = seqinfoK0;
-                redDk.seqinfo1 = seqinfoK1;
-                redDk.varlenBits = kVarlenBits;
-                redDk.offOut = native::offsetArgsOf(problem.ragged.dK, buffer);
-                arguments.splitReduce = redDk;
-
-                native::SplitReduceKernargs redDv;
-                redDv.ws = dvWs;
-                redDv.out = buffer(plan.uids.dV);
-                redDv.numSplits = plan.numSplits;
-                redDv.numBatch = toInt32(problem.batch, "batch");
-                redDv.numHead = plan.u2 ? toInt32(problem.numVHeads, "num_head_v")
-                                        : toInt32(problem.numKvHeads, "num_head_k");
-                redDv.seqlen = toInt32(problem.seqLenKv, "seqlen_k");
-                redDv.hdim = toInt32(problem.headDimV, "hdim_vo");
-                redDv.strideWsSplit = strideDvSplit;
-                redDv.strideWsBatch = wsDvStrides.batch;
-                redDv.strideWsHead = wsDvStrides.head;
-                redDv.strideWsSeq = wsDvStrides.seq;
-                redDv.strideOut = pitch(problem.dV, problem.seqLenKv, problem.headDimV);
-                redDv.seqinfo0 = seqinfoK0;
-                redDv.seqinfo1 = seqinfoK1;
-                redDv.varlenBits = kVarlenBits;
-                redDv.offOut = native::offsetArgsOf(problem.ragged.dV, buffer);
-                arguments.splitReduceDv = redDv;
-            }
+            arguments.splitReduce
+                = makeSplitReduceArgs(plan.useLegacySplitReduce,
+                                      dkWs,
+                                      buffer(plan.uids.dK),
+                                      plan.numSplits,
+                                      numBatch,
+                                      numHeadK,
+                                      seqlenK,
+                                      toInt32(problem.headDimQk, "hdim_qk"),
+                                      strideDkSplit,
+                                      wsDkStrides,
+                                      pitch(problem.dK, problem.seqLenKv, problem.headDimQk),
+                                      seqinfoK0,
+                                      seqinfoK1,
+                                      kVarlenBits,
+                                      offDK);
+            arguments.splitReduceDv
+                = makeSplitReduceArgs(plan.useLegacySplitReduce,
+                                      dvWs,
+                                      buffer(plan.uids.dV),
+                                      plan.numSplits,
+                                      numBatch,
+                                      numHeadV,
+                                      seqlenK,
+                                      toInt32(problem.headDimV, "hdim_vo"),
+                                      strideDvSplit,
+                                      wsDvStrides,
+                                      pitch(problem.dV, problem.seqLenKv, problem.headDimV),
+                                      seqinfoK0,
+                                      seqinfoK1,
+                                      kVarlenBits,
+                                      offDV);
         }
         else if(plan.u2)
         {
@@ -2635,44 +2654,32 @@ LaunchArguments launchArguments(const SplitPlan& plan,
         const int64_t strideDqSplit = plan.strideDqSplit;
         arguments.kernel = DqSplitKvKernargs{d, plan.numSplits, strideDqSplit};
 
-        if(plan.useLegacySplitReduce)
-        {
-            native::LegacySplitReduceKernargs redDq;
-            redDq.ws = dqWs;
-            redDq.out = buffer(plan.uids.dQ);
-            redDq.numSplits = plan.numSplits;
-            redDq.numBatch = toInt32(problem.batch, "batch");
-            redDq.numHead = toInt32(problem.numHeads, "num_head_q");
-            redDq.seqlen = toInt32(problem.seqLenQ, "seqlen_q");
-            redDq.hdim = toInt32(problem.headDimQk, "hdim_qk");
-            redDq.strideWsSplit = strideDqSplit;
-            redDq.strideWsBatch = d.strideDQ.batch;
-            redDq.strideWsHead = d.strideDQ.head;
-            redDq.strideWsSeq = d.strideDQ.seq;
-            redDq.strideOut = pitch(problem.dQ, problem.seqLenQ, problem.headDimQk);
-            arguments.splitReduce = redDq;
-        }
-        else
-        {
-            native::SplitReduceKernargs redDq;
-            redDq.ws = dqWs;
-            redDq.out = buffer(plan.uids.dQ);
-            redDq.numSplits = plan.numSplits;
-            redDq.numBatch = toInt32(problem.batch, "batch");
-            redDq.numHead = toInt32(problem.numHeads, "num_head_q");
-            redDq.seqlen = toInt32(problem.seqLenQ, "seqlen_q");
-            redDq.hdim = toInt32(problem.headDimQk, "hdim_qk");
-            redDq.strideWsSplit = strideDqSplit;
-            redDq.strideWsBatch = d.strideDQ.batch;
-            redDq.strideWsHead = d.strideDQ.head;
-            redDq.strideWsSeq = d.strideDQ.seq;
-            redDq.strideOut = pitch(problem.dQ, problem.seqLenQ, problem.headDimQk);
-            redDq.seqinfo0 = problem.paddingMask ? buffer(problem.seqLenQUid) : unused;
-            redDq.seqinfo1 = native::offsetArgsOf(problem.ragged.q, buffer).offset;
-            redDq.varlenBits = plan.varlenBits & 0xFF;
-            redDq.offOut = native::offsetArgsOf(problem.ragged.dQ, buffer);
-            arguments.splitReduce = redDq;
-        }
+        void* const seqinfoQ0 = (!plan.useLegacySplitReduce && problem.paddingMask)
+                                    ? buffer(problem.seqLenQUid)
+                                    : unused;
+        void* const seqinfoQ1 = plan.useLegacySplitReduce
+                                    ? unused
+                                    : native::offsetArgsOf(problem.ragged.q, buffer).offset;
+        const int32_t qVarlenBits = plan.useLegacySplitReduce ? 0 : (plan.varlenBits & 0xFF);
+        const native::OffsetArgs offDQ = plan.useLegacySplitReduce
+                                             ? native::OffsetArgs{}
+                                             : native::offsetArgsOf(problem.ragged.dQ, buffer);
+        arguments.splitReduce
+            = makeSplitReduceArgs(plan.useLegacySplitReduce,
+                                  dqWs,
+                                  buffer(plan.uids.dQ),
+                                  plan.numSplits,
+                                  toInt32(problem.batch, "batch"),
+                                  toInt32(problem.numHeads, "num_head_q"),
+                                  toInt32(problem.seqLenQ, "seqlen_q"),
+                                  toInt32(problem.headDimQk, "hdim_qk"),
+                                  strideDqSplit,
+                                  d.strideDQ,
+                                  pitch(problem.dQ, problem.seqLenQ, problem.headDimQk),
+                                  seqinfoQ0,
+                                  seqinfoQ1,
+                                  qVarlenBits,
+                                  offDQ);
     }
     else
     {
@@ -3749,6 +3756,225 @@ FlydslSdpaBwdSplitLaunchDump describeFlydslSdpaBwdSplitLaunchForTesting(
     }
     return dump;
 }
+
+namespace flydsl_sdpa_bwd_native
+{
+
+namespace
+{
+
+template <Slot SLOT, bool SOURCES, bool DQ_U2, bool SPLIT_REDUCE>
+FlydslSdpaBwdSplitRestoreDump
+    restoreDumpFor(const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+                   const std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes)
+{
+    constexpr bool IS_U2 = (SLOT == Slot::DKDV && SOURCES) || DQ_U2;
+    constexpr bool IS_SINK_TWIN = (SLOT == Slot::PREP && SOURCES);
+    const std::string primaryName = []() -> std::string {
+        if constexpr(SLOT == Slot::PREP)
+        {
+            return "prep";
+        }
+        else if constexpr(SLOT == Slot::DKDV)
+        {
+            return "dkdv";
+        }
+        else
+        {
+            return "dq";
+        }
+    }();
+    const native::LaunchNames names{primaryName,
+                                    DVONLY_LAUNCH,
+                                    REDUCE_LAUNCH,
+                                    TAILZERO_LAUNCH,
+                                    DSINK_REDUCE_LAUNCH,
+                                    native::SPLIT_REDUCE_LAUNCH};
+    const bool isLegacySplitReduce
+        = inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1
+          || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1;
+    const std::vector<KernelArgument>* splitReduceSig = nullptr;
+    if constexpr(SPLIT_REDUCE)
+    {
+        splitReduceSig = isLegacySplitReduce ? &native::legacySplitReduceSignature()
+                                             : &native::splitReduceSignature();
+    }
+    native::requireSavedSignatures(inputs,
+                                   codes,
+                                   names,
+                                   signatureOfSlot(SLOT, IS_U2, IS_SINK_TWIN, SPLIT_REDUCE),
+                                   DQ_U2 ? native::tailzeroHvSignature()
+                                         : native::tailzeroSignature(),
+                                   IS_SINK_TWIN ? &dsinkReduceSignature() : nullptr,
+                                   splitReduceSig);
+
+    auto plan = restoredPlan<SLOT, SOURCES, DQ_U2, SPLIT_REDUCE>(inputs);
+    const bool dvonly = SLOT == Slot::DKDV && plan.u2;
+    const bool reduces = SLOT == Slot::DQ && plan.workspace.reduces;
+    const bool zeroesTails = plan.tailzeroMask != 0;
+    const bool dsinkReduces = plan.sink;
+    const bool splitReduces = plan.splitQ || plan.splitKv;
+    auto mutableCodes = codes;
+    const auto selected = native::selectSavedLaunches(
+        inputs, mutableCodes, dvonly, reduces, zeroesTails, names, dsinkReduces, splitReduces);
+    if(reduces)
+    {
+        plan.reduceSymbol = selected.reduce->symbol;
+    }
+
+    // Build synthetic non-null buffers backed by valid storage so host-scalar reads
+    // (seed/offset/scale) during launch-argument assembly stay in bounds.
+    alignas(16) std::array<uint8_t, 64> dummyStorage{};
+    void* const dummyPtr = dummyStorage.data();
+    std::vector<hipdnnPluginDeviceBuffer_t> buffers;
+    const auto addUid = [&](int64_t uid) {
+        if(uid != bwd::NO_UID)
+        {
+            buffers.push_back({uid, dummyPtr});
+        }
+    };
+    for(const int64_t uid : {plan.uids.q,
+                             plan.uids.k,
+                             plan.uids.v,
+                             plan.uids.o,
+                             plan.uids.dO,
+                             plan.uids.dQ,
+                             plan.uids.dK,
+                             plan.uids.dV,
+                             plan.uids.stats,
+                             plan.problem.sinkUid,
+                             plan.problem.dsinkUid,
+                             plan.problem.scaleUid,
+                             plan.problem.biasUid,
+                             plan.problem.dbiasUid,
+                             plan.problem.seqLenQUid,
+                             plan.problem.seqLenKvUid,
+                             plan.problem.seedUid,
+                             plan.problem.offsetUid,
+                             plan.problem.ragged.q.uid,
+                             plan.problem.ragged.k.uid,
+                             plan.problem.ragged.v.uid,
+                             plan.problem.ragged.o.uid,
+                             plan.problem.ragged.dO.uid,
+                             plan.problem.ragged.dQ.uid,
+                             plan.problem.ragged.dK.uid,
+                             plan.problem.ragged.dV.uid,
+                             plan.problem.ragged.stats.uid})
+    {
+        addUid(uid);
+    }
+    alignas(16) std::array<uint8_t, 16> dummyWorkspaceStorage{};
+    void* const dummyWorkspace = dummyWorkspaceStorage.data();
+    const auto arguments = launchArguments(
+        plan, buffers.data(), static_cast<uint32_t>(buffers.size()), dummyWorkspace);
+
+    FlydslSdpaBwdSplitRestoreDump dump;
+    dump.dsinkBlockThreads = plan.dsinkBlockThreads;
+    dump.useLegacySplitReduce = plan.useLegacySplitReduce;
+    dump.u2 = plan.u2;
+    dump.splitQ = plan.splitQ;
+    dump.splitKv = plan.splitKv;
+    dump.numSplits = plan.numSplits;
+    dump.dvonlyGrid = {plan.dvonlyGrid.x, plan.dvonlyGrid.y, plan.dvonlyGrid.z};
+    const auto copySplitReduce = [](const std::optional<LaunchArguments::SplitReduceArgs>& src,
+                                    std::optional<SplitReduceKernargs>& modern,
+                                    std::optional<LegacySplitReduceKernargs>& legacy) {
+        if(!src.has_value())
+        {
+            return;
+        }
+        if(const auto* m = std::get_if<SplitReduceKernargs>(&*src))
+        {
+            modern = *m;
+        }
+        else if(const auto* l = std::get_if<LegacySplitReduceKernargs>(&*src))
+        {
+            legacy = *l;
+        }
+    };
+    copySplitReduce(arguments.splitReduce, dump.splitReduce, dump.legacySplitReduce);
+    copySplitReduce(arguments.splitReduceDv, dump.splitReduceDv, dump.legacySplitReduceDv);
+    return dump;
+}
+
+} // namespace
+
+FlydslSdpaBwdSplitReduceDump describeFlydslSdpaBwdSplitReduceForTesting(
+    bool isDkdv,
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+    const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+    const std::vector<hipdnnPluginDeviceBuffer_t>& buffers,
+    void* workspace)
+{
+    const auto plan = planFor(isDkdv ? Slot::DKDV : Slot::DQ, context, bound, kernel);
+    const auto arguments
+        = launchArguments(plan, buffers.data(), static_cast<uint32_t>(buffers.size()), workspace);
+
+    FlydslSdpaBwdSplitReduceDump dump;
+    dump.splitQ = plan.splitQ;
+    dump.splitKv = plan.splitKv;
+    dump.numSplits = plan.numSplits;
+    dump.dvonlyGrid = {plan.dvonlyGrid.x, plan.dvonlyGrid.y, plan.dvonlyGrid.z};
+    if(plan.splitQ)
+    {
+        dump.scratchBytes = native::alignedUp(plan.dkWsBytes) + plan.dvWsBytes;
+    }
+    else if(plan.splitKv)
+    {
+        dump.scratchBytes = plan.dqWsBytes;
+    }
+    const auto copySplitReduce = [](const std::optional<LaunchArguments::SplitReduceArgs>& src,
+                                    std::optional<SplitReduceKernargs>& modern,
+                                    std::optional<LegacySplitReduceKernargs>& legacy) {
+        if(!src.has_value())
+        {
+            return;
+        }
+        if(const auto* m = std::get_if<SplitReduceKernargs>(&*src))
+        {
+            modern = *m;
+        }
+        else if(const auto* l = std::get_if<LegacySplitReduceKernargs>(&*src))
+        {
+            legacy = *l;
+        }
+    };
+    copySplitReduce(arguments.splitReduce, dump.splitReduce, dump.legacySplitReduce);
+    copySplitReduce(arguments.splitReduceDv, dump.splitReduceDv, dump.legacySplitReduceDv);
+    return dump;
+}
+
+FlydslSdpaBwdSplitRestoreDump describeFlydslSdpaBwdSplitRestoreForTesting(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+    const std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes)
+{
+    if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1
+       || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2
+       || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3)
+    {
+        return restoreDumpFor<Slot::PREP, true, false, false>(inputs, codes);
+    }
+    if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1
+       || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2)
+    {
+        return restoreDumpFor<Slot::DKDV, false, false, true>(inputs, codes);
+    }
+    if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1)
+    {
+        return restoreDumpFor<Slot::DKDV, true, false, true>(inputs, codes);
+    }
+    if(inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1
+       || inputs.dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2)
+    {
+        return restoreDumpFor<Slot::DQ, false, false, true>(inputs, codes);
+    }
+    throw std::runtime_error(
+        "unsupported dispatchSymbol in describeFlydslSdpaBwdSplitRestoreForTesting: "
+        + inputs.dispatchSymbol);
+}
+
+} // namespace flydsl_sdpa_bwd_native
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 

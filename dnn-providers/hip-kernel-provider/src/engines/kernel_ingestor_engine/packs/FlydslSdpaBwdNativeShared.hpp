@@ -1305,6 +1305,25 @@ inline std::optional<size_t> checkedAlignedUp(size_t value)
     return alignedUp(value);
 }
 
+/// Effective sequence length clamped to `[1, seqLen]` when a sliding window is active.
+inline int64_t effectiveWindowSpan(int64_t seqLen, int64_t windowLeft, int64_t windowRight)
+{
+    const bool hasWindow
+        = windowLeft != bwd::NO_WINDOW || (windowRight != bwd::NO_WINDOW && windowRight != 0);
+    if(!hasWindow)
+    {
+        return seqLen;
+    }
+    const int64_t leftSpan = (windowLeft != bwd::NO_WINDOW)
+                                 ? std::min(seqLen, std::max<int64_t>(0, windowLeft))
+                                 : seqLen;
+    const int64_t rightSpan = (windowRight != bwd::NO_WINDOW)
+                                  ? std::min(seqLen, std::max<int64_t>(0, windowRight))
+                                  : seqLen;
+    const int64_t windowSum = (leftSpan >= seqLen - rightSpan) ? seqLen : (leftSpan + rightSpan);
+    return std::max<int64_t>(1, std::min(seqLen, windowSum));
+}
+
 /// Deterministic split-Q count for `dkdv` (`1` means decline split_q and fall back to non-split).
 inline int32_t computeSplitQ(int64_t batch,
                              int64_t numHeads,
@@ -1390,15 +1409,7 @@ inline int32_t computeSplitQ(int64_t batch,
         = windowLeft != bwd::NO_WINDOW || (windowRight != bwd::NO_WINDOW && windowRight != 0);
     if(hasWindow)
     {
-        const int64_t leftSpan = (windowLeft != bwd::NO_WINDOW)
-                                     ? std::min(seqLenQ, std::max<int64_t>(0, windowLeft))
-                                     : seqLenQ;
-        const int64_t rightSpan = (windowRight != bwd::NO_WINDOW)
-                                      ? std::min(seqLenQ, std::max<int64_t>(0, windowRight))
-                                      : seqLenQ;
-        const int64_t windowSum
-            = (leftSpan >= seqLenQ - rightSpan) ? seqLenQ : (leftSpan + rightSpan);
-        const int64_t qSpan = std::min(seqLenQ, std::max<int64_t>(1, windowSum));
+        const int64_t qSpan = effectiveWindowSpan(seqLenQ, windowLeft, windowRight);
         const int64_t effQBlocks = (qSpan - 1) / blockQ + 1;
         totalQEff = std::max<int64_t>(1, g * effQBlocks);
     }
@@ -1905,6 +1916,48 @@ inline std::vector<int64_t> userSuppliedUidsOf(const ScalarOperands& scalars, bo
     uids.erase(std::unique(uids.begin(), uids.end()), uids.end());
     return uids;
 }
+
+/// Split-reduce plan and kernarg snapshot for host unit tests (no device touch).
+struct FlydslSdpaBwdSplitReduceDump
+{
+    bool splitQ = false;
+    bool splitKv = false;
+    int32_t numSplits = 1;
+    std::array<unsigned int, 3> dvonlyGrid{};
+    size_t scratchBytes = 0;
+    std::optional<SplitReduceKernargs> splitReduce;
+    std::optional<SplitReduceKernargs> splitReduceDv;
+    std::optional<LegacySplitReduceKernargs> legacySplitReduce;
+    std::optional<LegacySplitReduceKernargs> legacySplitReduceDv;
+};
+
+FlydslSdpaBwdSplitReduceDump describeFlydslSdpaBwdSplitReduceForTesting(
+    bool isDkdv,
+    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+    const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+    const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+    const std::vector<hipdnnPluginDeviceBuffer_t>& buffers,
+    void* workspace);
+
+/// Host restore-plan snapshot for `restoreLaunches` validation without loading code objects.
+struct FlydslSdpaBwdSplitRestoreDump
+{
+    unsigned int dsinkBlockThreads = 0;
+    bool useLegacySplitReduce = false;
+    bool u2 = false;
+    bool splitQ = false;
+    bool splitKv = false;
+    int32_t numSplits = 1;
+    std::array<unsigned int, 3> dvonlyGrid{};
+    std::optional<SplitReduceKernargs> splitReduce;
+    std::optional<SplitReduceKernargs> splitReduceDv;
+    std::optional<LegacySplitReduceKernargs> legacySplitReduce;
+    std::optional<LegacySplitReduceKernargs> legacySplitReduceDv;
+};
+
+FlydslSdpaBwdSplitRestoreDump describeFlydslSdpaBwdSplitRestoreForTesting(
+    const hipdnn_plugin_sdk::ingestor::SavedLaunchInputs& inputs,
+    const std::vector<hipdnn_plugin_sdk::ingestor::SavedKernelCode>& codes);
 
 } // namespace flydsl_sdpa_bwd_native
 

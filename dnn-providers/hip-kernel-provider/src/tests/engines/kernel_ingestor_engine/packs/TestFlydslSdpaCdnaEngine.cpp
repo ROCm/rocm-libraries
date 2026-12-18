@@ -2767,6 +2767,79 @@ TEST(TestFlydslSdpaCdnaKernelMatch, RanksExactAndNarrowerBucketsAboveWiderPrefer
     EXPECT_GT(scoreFor(80, 16, d96PrefBm32), scoreFor(80, 16, d128PrefBm32));
 }
 
+TEST(TestFlydslSdpaCdnaBinding, DualwaveLaunchArgsWiresVarlenLseStridesAndMla)
+{
+    flydsl_sdpa_cdna::FlydslSdpaCdnaBinding binding;
+    binding.q = 1;
+    binding.k = 2;
+    binding.v = 3;
+    binding.o = 4;
+    binding.stats = 5;
+    binding.seqLenQ = 6;
+    binding.seqLenKv = 7;
+
+    flydsl_sdpa_cdna::SdpaProblem problem;
+    problem.batch = 2;
+    problem.numHeads = 8;
+    problem.numKvHeads = 2;
+    problem.numVHeads = 2;
+    problem.seqLenQ = 200;
+    problem.seqLenKv = 333;
+    problem.headDim = 192;
+    problem.headDimV = 128;
+
+    flydsl_sdpa_cdna::ViewStrides strides;
+    strides.q = {307200, 1536, 192};
+    strides.o = {204800, 1024, 128};
+    strides.kv = {127872, 384, 192};
+    strides.v = {85248, 256, 128};
+    strides.lse = {1600, 8, 1};
+
+    const flydsl_sdpa_cdna::BiasStrides biasStrides;
+
+    int qDummy = 0;
+    int kDummy = 0;
+    int vDummy = 0;
+    int oDummy = 0;
+    int lseDummy = 0;
+    int seqQDummy = 0;
+    int seqKvDummy = 0;
+    void* const qPtr = &qDummy;
+    void* const kPtr = &kDummy;
+    void* const vPtr = &vDummy;
+    void* const oPtr = &oDummy;
+    void* const lsePtr = &lseDummy;
+    void* const seqQPtr = &seqQDummy;
+    void* const seqKvPtr = &seqKvDummy;
+    const std::array<hipdnnPluginDeviceBuffer_t, 7> buffers{{
+        {1, qPtr},
+        {2, kPtr},
+        {3, vPtr},
+        {4, oPtr},
+        {5, lsePtr},
+        {6, seqQPtr},
+        {7, seqKvPtr},
+    }};
+
+    const auto dw
+        = flydsl_sdpa_cdna::buildDualwaveLaunchArgs(binding,
+                                                    problem,
+                                                    strides,
+                                                    biasStrides,
+                                                    0.125F,
+                                                    buffers.data(),
+                                                    static_cast<uint32_t>(buffers.size()));
+    EXPECT_EQ(dw.seqLensQ, seqQPtr);
+    EXPECT_EQ(dw.seqLensKv, seqKvPtr);
+    EXPECT_EQ(dw.lse, lsePtr);
+    EXPECT_EQ(dw.lseFlag, 1);
+    EXPECT_EQ(dw.strideLseBatch, 1600);
+    EXPECT_EQ(dw.strideLseHead, 1);
+    EXPECT_EQ(dw.strideLseSeq, 8);
+    EXPECT_EQ(dw.varlenFlags, flydsl_sdpa_cdna::VARLEN_PADDED);
+    EXPECT_EQ(dw.headDim, 192);
+}
+
 TEST(TestFlydslSdpaCdnaBinding, BindsThePerBatchLengthsAndTheDiagonalsAlignment)
 {
     const auto lengths = [](const BoundTokens& bound) {
@@ -6899,6 +6972,48 @@ TEST(TestGpuFlydslSdpaCdnaDispatch, WritesTheLseThroughItsOwnStrides)
     spec.seqLenQ = 1;
     spec.seqLenKv = 4096;
     expectCdnaMatchesReference(spec, BF16_TOLERANCE);
+}
+
+TEST(TestGpuFlydslSdpaCdnaDispatch, DualwaveWritesStridedLseThroughItsOwnStrides)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx950", 0) != 0)
+    {
+        GTEST_SKIP() << "sdpa_cdna_dualwave ships on gfx950 only";
+    }
+    auto spec = cdnaStandardSpec();
+    spec.batch = 2;
+    spec.seqLenQ = 200;
+    spec.seqLenKv = 333;
+    spec.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
+    spec.stats = SdpaStats::LSE;
+    spec.statsSequenceMajor = true;
+    expectCdnaMatchesReference(spec, BF16_TOLERANCE, FLYDSL_SDPA_CDNA_DUALWAVE);
+}
+
+TEST(TestGpuFlydslSdpaCdnaDispatch, DualwaveMatchesReferenceWithPaddedVarlen)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx950", 0) != 0)
+    {
+        GTEST_SKIP() << "sdpa_cdna_dualwave ships on gfx950 only";
+    }
+    auto spec = cdnaPaddedSpec();
+    spec.heads = 8;
+    spec.kvHeads = 2;
+    spec.stats = SdpaStats::LSE;
+    expectCdnaMatchesReference(spec, BF16_TOLERANCE, FLYDSL_SDPA_CDNA_DUALWAVE);
+}
+
+TEST(TestGpuFlydslSdpaCdnaDispatch, DualwaveMatchesReferenceForAsymmetricMla192x128)
+{
+    if(packedArchDeviceProperties().gcnArchName.rfind("gfx950", 0) != 0)
+    {
+        GTEST_SKIP() << "sdpa_cdna_dualwave ships on gfx950 only";
+    }
+    auto spec = cdnaStandardSpec();
+    spec.headDim = 192;
+    spec.valueHeadDim = 128;
+    spec.stats = SdpaStats::LSE;
+    expectCdnaMatchesReference(spec, BF16_TOLERANCE, FLYDSL_SDPA_CDNA_DUALWAVE);
 }
 
 // A bias in a sliding window at head dims where gfx950's default is the dual-wave kernel,

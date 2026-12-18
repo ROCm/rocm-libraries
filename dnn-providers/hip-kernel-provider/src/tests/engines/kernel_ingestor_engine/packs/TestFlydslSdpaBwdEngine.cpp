@@ -1368,6 +1368,44 @@ TEST(TestFlydslSdpaBwdMergedKernel, PrefersMfma16WaveCountBySeqLen)
     EXPECT_EQ(scoreAt(8, 8, 1, "gfx950"), scoreAt(8, 8, 2, "gfx950"));
 }
 
+TEST(TestFlydslSdpaBwdMergedKernel, SlidingWindowClampsEffectiveSeqKvForWaveCount)
+{
+    auto mfma16Row = [](int64_t nw) {
+        RowSpec r = plainRow();
+        r.blockThreads = 64 * nw;
+        r.blockKv = 16 * nw;
+        r.blockM = 16 * nw;
+        return makeRow(r);
+    };
+    const auto scoreWindow = [&](int64_t sq,
+                                 int64_t skv,
+                                 int64_t nw,
+                                 std::optional<int64_t> leftBound,
+                                 std::optional<int64_t> rightBound) {
+        auto spec = baseSpec();
+        spec.seqQ = sq;
+        spec.seqKv = skv;
+        spec = spec.withEdit([&](SdpaBwdGraph& g) {
+            g.attributes.leftBound = leftBound;
+            g.attributes.rightBound = rightBound;
+        });
+        auto props = testDeviceProperties();
+        props.gcnArchName = "gfx942";
+        const GraphFixture fixture(buildSdpaBwdGraph(spec), std::move(props));
+        const auto bound = matchesGraph(MERGED, fixture.context());
+        EXPECT_TRUE(bound.has_value());
+        return scoreKernel(MERGED, fixture.context(), mfma16Row(nw), *bound);
+    };
+
+    // Unwindowed seqQ=64, seqKv=4096 picks 256 threads (nw=4).
+    EXPECT_GT(scoreWindow(64, 4096, 4, std::nullopt, std::nullopt),
+              scoreWindow(64, 4096, 1, std::nullopt, std::nullopt));
+    // A small window clamps effSeqKv to 8 (minSeq <= 16), preferring 64 threads (nw=1).
+    EXPECT_GT(scoreWindow(64, 4096, 1, 8, 0), scoreWindow(64, 4096, 4, 8, 0));
+    // A window of 64 clamps maxSeq to 64 (<= 77), preferring 128 threads (nw=2).
+    EXPECT_GT(scoreWindow(64, 4096, 2, 64, 0), scoreWindow(64, 4096, 4, 64, 0));
+}
+
 TEST(TestFlydslSdpaBwdMergedKernel, PrefersGfx950SmallTileAndD80ForTinySeq)
 {
     auto nw2Mr16 = [](int64_t tile, int64_t padded) {

@@ -465,8 +465,10 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, FreshPlanOutputIsBitReproducibleWithR
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithExactOutput)
 {
+    auto c = plainCase();
+    c.seqQ = 48;
     std::vector<uint8_t> bytes;
-    ASSERT_NO_FATAL_FAILURE(expectRoundTrip(SPLIT_ENGINE, plainCase(), bytes));
+    ASSERT_NO_FATAL_FAILURE(expectRoundTrip(SPLIT_ENGINE, c, bytes));
 
     // Three slots, one kernel each, none of them named.
     IngestorMultiKernelPayload payload;
@@ -588,8 +590,14 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithValueHeadsDiffere
         const auto* dq = stageOf(payload, "dq");
         ASSERT_NE(dkdv, nullptr);
         ASSERT_NE(dq, nullptr);
-        EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_V1);
-        EXPECT_EQ(launchNamesOfStage(*dkdv), (std::vector<std::string>{"dkdv", "dvonly"}));
+        const bool dkdvSplit
+            = dkdv->dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1;
+        EXPECT_EQ(dkdv->dispatchSymbol,
+                  dkdvSplit ? FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1
+                            : FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_V1);
+        EXPECT_EQ(launchNamesOfStage(*dkdv),
+                  dkdvSplit ? (std::vector<std::string>{"dkdv", "dvonly", "split_reduce"})
+                            : (std::vector<std::string>{"dkdv", "dvonly"}));
         EXPECT_EQ(dq->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DQ_U2_DISPATCH_SYMBOL_V1);
         EXPECT_EQ(launchNamesOfStage(*dq), c.dqLaunches);
         for(const auto* stage : {dkdv, dq})
@@ -1398,7 +1406,13 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkThroughTheSin
     {
         const auto* stage = stageOf(payload, slot);
         ASSERT_NE(stage, nullptr) << slot;
-        EXPECT_EQ(launchNamesOfStage(*stage), std::vector<std::string>{""}) << slot;
+        const bool isDkdvSplitQ
+            = std::string_view(slot) == "dkdv"
+              && stage->dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2;
+        EXPECT_EQ(launchNamesOfStage(*stage),
+                  isDkdvSplitQ ? (std::vector<std::string>{"dkdv", "split_reduce"})
+                               : std::vector<std::string>{""})
+            << slot;
         EXPECT_EQ(std::get<int64_t>(stage->launchValues.at("dsink.uid")), uid::DSINK) << slot;
     }
 
@@ -1450,8 +1464,14 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkAndABroadcast
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink_element_bytes")), 2);
     const auto* dkdv = stageOf(payload, "dkdv");
     ASSERT_NE(dkdv, nullptr);
-    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1);
-    EXPECT_EQ(launchNamesOfStage(*dkdv), std::vector<std::string>{""});
+    const bool dkdvSplit
+        = dkdv->dispatchSymbol == FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2;
+    EXPECT_EQ(dkdv->dispatchSymbol,
+              dkdvSplit ? FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2
+                        : FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*dkdv),
+              dkdvSplit ? (std::vector<std::string>{"dkdv", "split_reduce"})
+                        : std::vector<std::string>{""});
     const auto* dq = stageOf(payload, "dq");
     ASSERT_NE(dq, nullptr);
     EXPECT_EQ(dq->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DQ_REDUCE_DISPATCH_SYMBOL_V1);
@@ -1610,6 +1630,41 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQUnequal
                                                        c.seqKv,
                                                        c.headDim,
                                                        c.headDimV);
+    ASSERT_TRUE(expectedSplitWs.has_value());
+    EXPECT_GE(payload.workspaceBytes, *expectedSplitWs);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvU2SplitQ)
+{
+    auto c = plainCase();
+    c.batch = 1;
+    c.heads = 8;
+    c.kvHeads = 1;
+    c.valueHeads = 2;
+    c.seqQ = 256;
+    c.seqKv = 128;
+    c.headDim = 64;
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(expectRoundTrip(SPLIT_ENGINE, c, bytes));
+
+    IngestorMultiKernelPayload payload;
+    ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
+    const auto* dkdv = stageOf(payload, "dkdv");
+    ASSERT_NE(dkdv, nullptr);
+    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*dkdv),
+              (std::vector<std::string>{"dkdv", "dvonly", "split_reduce"}));
+    const auto numSplits = std::get<int64_t>(dkdv->launchValues.at("num_splits"));
+    EXPECT_GT(numSplits, 1);
+    EXPECT_EQ(std::get<int64_t>(dkdv->launchValues.at("num_v_heads")), c.valueHeads);
+    const auto expectedSplitWs
+        = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(static_cast<int32_t>(numSplits),
+                                                       c.batch,
+                                                       c.kvHeads,
+                                                       c.valueHeads,
+                                                       c.seqKv,
+                                                       c.headDim,
+                                                       c.headDim);
     ASSERT_TRUE(expectedSplitWs.has_value());
     EXPECT_GE(payload.workspaceBytes, *expectedSplitWs);
 }
