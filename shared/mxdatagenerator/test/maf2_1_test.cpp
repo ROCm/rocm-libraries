@@ -243,12 +243,32 @@ namespace
         EXPECT_THROW(run(Maf2_1{-1.0, 1.0, 1.0, 1.0}), std::invalid_argument);
     }
 
-    // Leading dimension 7 is not a multiple of rows 6, so the 35-element buffer is not a whole
-    // number of scale-block runs; the tail would stay unwritten, so the layout is rejected.
-    TEST(Maf2_1Mode, PartialRowLayoutThrows)
+    // A buffer that ends partway through a run is padded to whole runs, so every element has a
+    // scale: sizes {32, 3}, strides {1, 48}, block 16 is 144 elements, 4.5 runs of 32, and gets
+    // 160 elements and 10 scales. Each logical block keeps one scale of its own.
+    TEST(Maf2_1Mode, PartialLastRunIsPadded)
     {
-        EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({6, 5}, {1, 7}, maf2_1Options(2)),
-                     std::invalid_argument);
+        DataGenerator<ocp_e4m3_mxfp8> dgen;
+        ASSERT_NO_THROW(dgen.generate({32, 3}, {1, 48}, maf2_1Options(16)));
+        EXPECT_EQ(dgen.getDataBytes().size(), 160u);
+        EXPECT_EQ(dgen.getScaleBytes().size(), 10u);
+        EXPECT_EQ(dgen.getReferenceFloat().size(), 160u);
+        std::set<index_t> seen;
+        for(index_t r = 0; r < 3; r++)
+            for(index_t b = 0; b < 2; b++)
+            {
+                const index_t first = dgen.scaleIndexForData(r * 48 + b * 16);
+                for(index_t i = 1; i < 16; i++)
+                    ASSERT_EQ(dgen.scaleIndexForData(r * 48 + b * 16 + i), first);
+                EXPECT_LT(first, 10u);
+                EXPECT_TRUE(seen.insert(first).second) << "row " << r << " block " << b;
+            }
+        // Rows that are not whole blocks: a trailing size-1 dimension with stride 10 pads the
+        // 10-element buffer to two runs of 6.
+        DataGenerator<ocp_e4m3_mxfp8> one;
+        ASSERT_NO_THROW(one.generate({6, 1}, {1, 10}, maf2_1Options(4)));
+        EXPECT_EQ(one.getDataBytes().size(), 12u);
+        EXPECT_EQ(one.getScaleBytes().size(), 4u);
     }
 
     // The buffer of sizes {6, 6}, strides {1, 7} is 42 = 7 runs of 6, but row 1 starts at offset

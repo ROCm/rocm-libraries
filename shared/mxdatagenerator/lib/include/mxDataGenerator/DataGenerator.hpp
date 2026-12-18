@@ -777,15 +777,15 @@ namespace DGen
     // Checks a Maf2_1 layout before generate() allocates the buffers; size and stride are sorted
     // by stride (dimension 0 is the contiguous one, stride 1). Maf2_1 draws each scale block's
     // elements in memory order, with the blocks tiling memory in runs of the contiguous
-    // dimension, and generate() sizes the data buffer as the largest stride times its size.
-    // Throws std::invalid_argument when
+    // dimension. Returns the data buffer size in elements: the largest stride times its size,
+    // rounded up to a whole number of runs, so that every element has a scale (sizes {32, 3},
+    // strides {1, 48}, block 16: 144 elements are 4.5 runs, so the buffer gets 160 and the scales
+    // 10). Throws std::invalid_argument when
     // - that buffer size, or the last element's offset (sum of (size - 1) * stride), overflows;
     // - the strides are not nested: a dimension larger than one has a stride no larger than the
     //   last offset of the dimensions below it, so two elements would share an offset (sizes
     //   {32, 4, 2}, strides {1, 16, 128}) or the buffer would miss the last element (sizes
     //   {6, 3, 2}, strides {1, 12, 18}: offset 47 in a 36-element buffer);
-    // - the buffer is not a whole number of runs (sizes {6, 5}, strides {1, 7}: the tail would
-    //   stay unwritten, and getReferenceFloat would read a scale past the end for it);
     // - a row would start partway through a scale block (sizes {6, 6}, strides {1, 7}, block 2:
     //   offsets 7 and 8, one logical block, would get different scales). When the contiguous
     //   dimension is a multiple of the block size, the blocks lie at multiples of the block size
@@ -793,9 +793,9 @@ namespace DGen
     //   the block size (sizes {32, 32}, strides {1, 48}, block 16 is accepted); otherwise each
     //   run ends in a partial block and the strides must be multiples of the contiguous
     //   dimension.
-    inline void maf2_1CheckLayout(const std::vector<index_t>& size,
-                                  const std::vector<index_t>& stride,
-                                  index_t                     blockSize)
+    inline index_t maf2_1CheckLayout(const std::vector<index_t>& size,
+                                     const std::vector<index_t>& stride,
+                                     index_t                     blockSize)
     {
         auto fail = [](const char* what) {
             throw std::invalid_argument(std::string("Maf2_1 layout: ") + what);
@@ -817,9 +817,11 @@ namespace DGen
         // strides {1, 32, 64}: offset 127 in a 64-element buffer) is caught only here.
         if(last >= buffer)
             fail("the buffer (largest stride times its size) does not reach the last element");
-        const index_t run = size[0];
-        if(buffer % run != 0)
-            fail("the buffer size must be a multiple of the contiguous dimension");
+        const index_t run    = size[0];
+        const index_t rem    = buffer % run;
+        index_t       padded = buffer;
+        if(rem != 0 && __builtin_add_overflow(buffer, run - rem, &padded))
+            fail("the buffer size overflows");
         const bool    wholeBlocks = run % blockSize == 0;
         const index_t align       = wholeBlocks ? blockSize : run;
         for(size_t d = 1; d < size.size(); d++)
@@ -831,6 +833,7 @@ namespace DGen
                                    "of the contiguous dimension (which is not a multiple of the "
                                    "block size)");
         }
+        return padded;
     }
 
     // x rounded to the nearest integer, ties to even, whatever the caller's rounding mode
@@ -1005,7 +1008,11 @@ namespace DGen
             }
             // Before anything is allocated.
             if(std::holds_alternative<Maf2_1>(options.initMode))
-                maf2_1CheckLayout(sorted_size, sorted_stride, options.blockScaling);
+            {
+                m_dataDesc.array_size
+                    = maf2_1CheckLayout(sorted_size, sorted_stride, options.blockScaling);
+                m_dataDesc.buffer_size = m_dataDesc.byte_size * m_dataDesc.array_size;
+            }
             m_scaleDesc.array_size = numScaleBlocks(options.blockScaling);
             m_scaleDesc.bit_size   = getScaleSignBits<DTYPE>() + getScaleExponentBits<DTYPE>()
                                    + getScaleMantissaBits<DTYPE>();
