@@ -209,6 +209,10 @@ def canonical(obj) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"))
 
 
+SCALE_EDGE_VALUES = (16.0, -16.0, 24.0, -32.0, 1e5)
+SCALE_EDGE_SHARE = 0.3
+
+
 def shape_of(g: dict) -> dict:
     q, k, v = (tensor_of(g, r)["dims"] for r in ("q", "k", "v"))
     return {
@@ -796,11 +800,13 @@ def m_features(g, rng):
     elif choice == "scale_novalue":
         inputs["scale_tensor_uid"] = add_tensor(g, "attn_scale", "float", *scalar)
     elif choice == "scale_attr":
-        p["attn_scale_value"] = f32(
-            rng.choice(
-                (0.125, 0.3, 2.0, 16.0, 24.0, -32.0, 1.0 / math.sqrt(s["d_qk"] or 1))
-            )
-        )
+        value = rng.choice((0.125, 0.3, 2.0, 1.0 / math.sqrt(s["d_qk"] or 1)))
+        # edge values come from a generator of their own: drawing them from rng would
+        # move every later draw and with it the rest of the corpus
+        side = random.Random(canonical(g))
+        if side.random() < SCALE_EDGE_SHARE:
+            value = side.choice(SCALE_EDGE_VALUES)
+        p["attn_scale_value"] = f32(value)
     else:
         if choice != "seq_len_only":
             p["padding_mask"] = True

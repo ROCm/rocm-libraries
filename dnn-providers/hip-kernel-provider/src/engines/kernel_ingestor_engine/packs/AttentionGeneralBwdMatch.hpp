@@ -365,7 +365,8 @@ std::string listOf(const T& values)
     return out.str();
 }
 
-/// A double as Python's repr prints it (shortest round trip, ".0" on a whole number).
+/// A double as Python's repr prints it: the shortest round-trip digits, in scientific
+/// notation only for a decimal exponent below -4 or at least 16, ".0" on a whole number.
 inline std::string pyRepr(double value)
 {
     if(std::isnan(value))
@@ -376,12 +377,18 @@ inline std::string pyRepr(double value)
     {
         return value < 0 ? "-inf" : "inf";
     }
-    std::array<char, 32> buffer{};
-    const auto end = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value).ptr;
-    std::string text(buffer.data(), end);
-    if(text.find_first_of(".e") == std::string::npos)
+    std::array<char, 64> buffer{};
+    char* const first = buffer.data();
+    char* const last = first + buffer.size();
+    std::string text(first, std::to_chars(first, last, value, std::chars_format::scientific).ptr);
+    const int exponent = std::stoi(text.substr(text.find('e') + 1));
+    if(exponent >= -4 && exponent < 16)
     {
-        text += ".0";
+        text.assign(first, std::to_chars(first, last, value, std::chars_format::fixed).ptr);
+        if(text.find('.') == std::string::npos)
+        {
+            text += ".0";
+        }
     }
     return text;
 }

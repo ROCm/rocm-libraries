@@ -502,12 +502,27 @@ TEST(TestAttentionGeneralBwdMatch, ScaleRangeBoundaryIsSixteenInclusiveAndZeroIs
         spec.scale = scale;
         EXPECT_TRUE(graphMatch(graphWith(spec)).has_value()) << scale;
     }
+}
 
-    GraphSpec above;
-    above.scale = 16.5;
-    const auto decline = loggedDecline(graphWith(above));
-    EXPECT_EQ(decline.code, "SCALE_RANGE");
-    EXPECT_EQ(decline.detail, "|scale| 16.5 exceeds 16.0");
+TEST(TestAttentionGeneralBwdMatch, ScaleRangeDetailReadsLikeRockesRepr)
+{
+    // rocKE prints the scale with Python's repr: plain notation from 1e-4 up to 1e16
+    const std::vector<std::pair<double, std::string>> rows = {
+        {16.5, "|scale| 16.5 exceeds 16.0"},
+        {-1024.0, "|scale| 1024.0 exceeds 16.0"},
+        {1e5, "|scale| 100000.0 exceeds 16.0"},
+        {1e15, "|scale| 999999986991104.0 exceeds 16.0"},
+        {18014398509481984.0, "|scale| 1.8014398509481984e+16 exceeds 16.0"},
+        {1152921504606846976.0, "|scale| 1.152921504606847e+18 exceeds 16.0"},
+    };
+    for(const auto& [scale, detail] : rows)
+    {
+        GraphSpec spec;
+        spec.scale = scale;
+        const auto decline = loggedDecline(graphWith(spec));
+        EXPECT_EQ(decline.code, "SCALE_RANGE") << scale;
+        EXPECT_EQ(decline.detail, detail) << scale;
+    }
 }
 
 TEST(TestAttentionGeneralBwdMatch, DeclinesAnUnshippedArchitectureFirst)
