@@ -4126,6 +4126,49 @@ TEST(DataInitializationFastPath, RotationMode1SingleSlotFastPathWithValidationNo
     EXPECT_EQ(dRestored, dInitial);
 }
 
+// Multi-slot pool capped to one active launch still uses fast path with validation.
+// prepareRotatingGPUOutput may cap the slot count to 1 when maxRotatingBufferNum == 1,
+// even if the pool was allocated for multiple slots.  With m_activeRotatingSlots == 1
+// the rotation guard should NOT force the slow path.
+TEST(DataInitializationFastPath, RotationMode1MultiSlotPoolCappedToOneActiveLaunchNonMX)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    // Large rotating buffer so the pool allocates multiple slots for this problem size.
+    auto args = makeMinimalClientArgs(0);
+    for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
+                            "compute-input-type-A", "compute-input-type-B"})
+        setOption(args, name, rocisa::DataType::Float);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{64, 64, 1, 64}});
+    // 1 MB rotating buffer; with ~49 KB per slot the pool allocates ~20 slots for this problem.
+    setOption(args, "rotating-buffer-size", 1);
+    setOption(args, "rotating-buffer-mode", 1);
+    setOption(args, "num-elements-to-validate", -1);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    UploadCacheProbe                          init(args, factory);
+    auto const& problem = dynamic_cast<ContractionProblemGemm const&>(*factory.problems()[0]);
+
+    TimingCapture capture(true);
+
+    // First call: slow path.
+    init.prepareCPUInputs(problem);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs = init.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath());
+
+    // Cap to 1 active launch even though pool has many slots.
+    auto rotated = init.prepareRotatingGPUOutput(1, &problem, inputs, nullptr);
+    // rotated should have exactly 1 entry (the original).
+    ASSERT_EQ(rotated.size(), 1u);
+
+    // Second call: fast path expected because m_activeRotatingSlots == 1.
+    TensileLite::Client::g_timingBuffer.clear();
+    init.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "Active slot count is 1; rotation guard must not force slow path";
+}
+
 // SwizzleTensorA/B: three-pass coverage (slow/fast/slow).
 TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndBNonMX)
 {

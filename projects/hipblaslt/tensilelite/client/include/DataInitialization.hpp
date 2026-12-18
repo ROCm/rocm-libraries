@@ -504,13 +504,14 @@ namespace TensileLite
 
                 // With output validation enabled, use the slow path for rotation
                 // mode 1 when extra output slots exist, so D is reset in those
-                // slots as well as slot 0. A positive budget that produces only
-                // slot 0 does not need the slow path (resetOutput handles slot 0).
+                // slots as well as slot 0. m_activeRotatingSlots is set by
+                // prepareRotatingGPUOutput() after the first eval; until then
+                // it defaults to 0 (conservative: no extra slots assumed).
+                // A launch capped to 1 slot does not need the slow path.
                 // Timing-only runs don't need this reset and can still reuse
                 // unchanged inputs.
                 bool const hasExtraRotatingSlots = m_rotatingMode == 1
-                                                   && m_rm
-                                                   && m_rm->getRotatingMemory().size() > 1;
+                                                   && m_activeRotatingSlots > 1;
                 bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
                                               && inputsUnchanged
                                               && !(m_verifyUploadSkip && swizzled)
@@ -1341,6 +1342,7 @@ namespace TensileLite
                 m_gpuSwizzledReadyForProblem = false;
                 m_gpuMxScaleFormat           = -1;
                 m_gpuSwizzlePadTo64          = true;
+                m_activeRotatingSlots        = 0;
                 m_swizzleCache.clear();
             }
             virtual void postProblem() override {}
@@ -1758,6 +1760,12 @@ namespace TensileLite
             // the fast path must be skipped so copySwizzledToGPUBuffer
             // can restage with the correct layout.
             bool                          m_gpuSwizzlePadTo64          = true;
+
+            // Number of active rotating output slots for the current problem,
+            // set by prepareRotatingGPUOutput(). 0 or 1 means only slot 0
+            // exists; the fast path's resetOutput handles that. >1 means extra
+            // slots that the slow path must reset when validation is on.
+            size_t                        m_activeRotatingSlots        = 0;
 
             // Per-instance tensor-swizzle staging cache. Keys include the input
             // epoch so a geometry revisit with regenerated source data is a miss.

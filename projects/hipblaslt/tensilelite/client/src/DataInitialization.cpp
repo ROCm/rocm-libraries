@@ -3928,7 +3928,10 @@ namespace TensileLite
             std::vector<std::shared_ptr<ProblemInputs>> inputArr;
             inputArr.push_back(inputs);
             if(m_rotatingBuffer == 0)
+            {
+                m_activeRotatingSlots = inputArr.size();
                 return inputArr;
+            }
 
             if(auto gemmProblem = dynamic_cast<ContractionProblemGemm const*>(problem))
             {
@@ -4073,6 +4076,7 @@ namespace TensileLite
                         std::make_shared<ContractionGroupedInputs>(newInputs)));
                 }
             }
+            m_activeRotatingSlots = inputArr.size();
             return inputArr;
         }
 
