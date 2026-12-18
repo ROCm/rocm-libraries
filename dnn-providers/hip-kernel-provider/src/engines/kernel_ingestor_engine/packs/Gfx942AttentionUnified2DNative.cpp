@@ -34,9 +34,9 @@
  * `build_unified_attention_2d_tiled`, packaged (kind: rocke -> kpack) for gfx942 only: the
  * paged, ragged-Q unified attention that vLLM serves. A hipDNN SDPA graph is dense, so this
  * engine serves a graph's contiguous BSHD K/V as a paged cache whose block table is the
- * identity, and stages the three metadata arrays that implies in the plan's workspace (see
- * Gfx942AttentionUnified2DGeometry.hpp). Its applicability rules live only in the Python;
- * this file is where they become enforceable.
+ * identity, and has the fill kernel write the three metadata arrays that implies in the plan's
+ * workspace (see Gfx942AttentionUnified2DGeometry.hpp). Its applicability rules live only in
+ * the Python; this file is where they become enforceable.
  *
  * The kernel reads the head counts, the window and the batch at run time and bakes only the
  * GQA ratio, so a catalog variant is keyed by the ratio and serves every head pair of it.

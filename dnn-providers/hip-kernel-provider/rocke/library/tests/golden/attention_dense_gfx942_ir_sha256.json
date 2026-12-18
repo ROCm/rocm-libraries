@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "6a2fe6636e0db79ddf86662154bc036379bf5b95e8434480d39f189dad39570e",
+  "fingerprint": "0f8c239a8810c346a428e7250fe1f2887b3908c2c0773891c38cb113425c5ce2",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -295,6 +295,22 @@
         "attention_dense_gfx942/persist_vpf_d128_bf16_qbmaj": {
           "bytes": 241576,
           "sha256": "afcfe08e140e3403f929679c29125e6dda5e125d9f53076d0ecd4a47a7071db9"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
+          "bytes": 138749,
+          "sha256": "bc018d221c0d703276aa6aa55c180a5ef3e54d5e7ebdf8645ce9da83c5808df1"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
+          "bytes": 515063,
+          "sha256": "eeece1f8e7da200c8b699d779481fa83d371ffd454ff2d3d95920ff7834b5c80"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor": {
+          "bytes": 515686,
+          "sha256": "58194f6058f19d5bbadbc8fede639aa1f7cf028cbec11c3bd6b1baea46a2d948"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
+          "bytes": 514386,
+          "sha256": "269ac16db28de9759573e178a93bc59044e3b32d902d14e7b2b1eabb64fe4091"
         },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "bytes": 135703,
@@ -620,6 +636,22 @@
           "bytes": 241672,
           "sha256": "f50c1018e52b56ca922ee4fbf8678c3019bbf987c6b1603b5e70f7f6952f5f79"
         },
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
+          "bytes": 138845,
+          "sha256": "528b786011e2dfefae3d9c32aed0d8465204599b3ede4c688215f0818d7c180d"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
+          "bytes": 515163,
+          "sha256": "89e795762bc4ad3191aefb29f4cb343309872278756ce99289adc7e0b0d1b9d1"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor": {
+          "bytes": 515786,
+          "sha256": "34a521ff9ba8badb662cb26cf91b2891bdf9664b6c2bd1def19cd66f76b9a481"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
+          "bytes": 514486,
+          "sha256": "6937ada47fff39f64149a5495cf5b54b6b539bccd404c0f15d5d7a90eb1607e2"
+        },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "bytes": 135799,
           "sha256": "f7349a8f313cc9f2ec49d6192d88afe861c90d6b4c7e857b487d22145166f4f9"
@@ -944,6 +976,22 @@
           "bytes": 241736,
           "sha256": "a22d72fcc90e9b3588a79859a34d8418146d9f158106fa984795b5008ee62f4f"
         },
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
+          "bytes": 138909,
+          "sha256": "1903b184d33b0ed33a56a54afafb6f228a8a1ae0675f85665895d7267a87d3d2"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
+          "bytes": 515227,
+          "sha256": "7a8e1fc8fcc0e6adcefcf32975ec5fd2782f95897c7fa9b694db7b5298eb7450"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor": {
+          "bytes": 515850,
+          "sha256": "37bbea2b9ccfc42cc3dce54b185b61e015ff926cb371518a3615fcd9156f698e"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
+          "bytes": 514550,
+          "sha256": "f04eb7fd9389cebea3390f912a6c5a337ce86d93d03fa779c98c91aa9f9414d1"
+        },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "bytes": 135863,
           "sha256": "9275bd82a31380111107d8a7aabb2bbf86fd6f3867ebba5e2e02b478833b205c"
@@ -1267,6 +1315,22 @@
         "attention_dense_gfx942/persist_vpf_d128_bf16_qbmaj": {
           "bytes": 241726,
           "sha256": "1c35840d1333320e4750b333c09cbca71cd7670435cfda52a149457d205ebb64"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
+          "bytes": 138899,
+          "sha256": "29c7b305bc0c214d5c6d0e2b88194fdbd2e3fdc1a657e81869bb255f8a35b926"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
+          "bytes": 515217,
+          "sha256": "7f50b1a8c5bd995038e449e2e8ae98262a29452653dbc84a78393fc49dc43212"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor": {
+          "bytes": 515840,
+          "sha256": "09ad2f9497711391e52ffe3ad691f8b7a8ced6b7b5f1ce001d2cd6b9c2c2ff9e"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
+          "bytes": 514540,
+          "sha256": "158fa44aa5dcf6200155a4a1acf3eb8cd64950c48a3aef0f175f25fa5ca7bd14"
         },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "bytes": 135853,
