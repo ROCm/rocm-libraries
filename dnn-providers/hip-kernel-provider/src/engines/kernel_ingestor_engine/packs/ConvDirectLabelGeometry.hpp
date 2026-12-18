@@ -793,13 +793,13 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         plan.kernargs = detail::dgradKernargs(*p);
         return plan;
     }
-    if(s.family != Family::PP_DGRAD && s.family != Family::RR)
+    if(s.family != Family::PP_DGRAD && s.family != Family::RR && s.family != Family::TAP1D)
     {
         return std::nullopt;
     }
     const auto p = detail::directProblem(problem);
     if(!p || !detail::dimsServe(*p)
-       || (s.family != Family::RR && !detail::capsServe(s.label.caps, *p)))
+       || (s.family == Family::PP_DGRAD && !detail::capsServe(s.label.caps, *p)))
     {
         return std::nullopt;
     }
@@ -823,6 +823,19 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         if(p->stride != 1 || p->groups != 1 || t.padH < 0 || t.padW < 0 || t.ho() < 1
            || t.wo() < 1 || !detail::capsServe(s.label.caps, t) || !detail::dimsServe(t)
            || !detail::chunkServes(s, t, 4096))
+        {
+            return std::nullopt;
+        }
+        return detail::forwardOn(s, t);
+    }
+    if(s.family == Family::TAP1D)
+    {
+        // tap1d: the forward plan of the transposed problem (its caps are the transposed
+        // problem's) over dY, reading the filter the engine's NCHW prep launch flips (taps
+        // reversed, C and K swapped): 1-D, stride 1, ungrouped, dX's own extent.
+        if(p->stride != 1 || p->groups != 1 || p->kh != 1 || p->h != 1 || t.padH != 0
+           || t.padW < 0 || t.ho() != p->h || t.wo() != p->w
+           || !detail::capsServe(s.label.caps, t))
         {
             return std::nullopt;
         }

@@ -780,7 +780,8 @@ std::optional<direct_label::Instance> directLabelInstance(const KernelDefinition
        || (instance->family != direct_label::Family::PP_DGRAD
            && instance->family != direct_label::Family::WIN_DGRAD
            && instance->family != direct_label::Family::SMALLC_DGRAD
-           && instance->family != direct_label::Family::RR)
+           && instance->family != direct_label::Family::RR
+           && instance->family != direct_label::Family::TAP1D)
        || instance->label.dtype != *dtype
        || (instance->family == direct_label::Family::RR) == kernel.sources.empty())
     {
@@ -1149,8 +1150,12 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     }
     // A forward flex kernel without wt in a single-launch pack (no transpose launch of its
     // own) reads the filter the merged prep launch flips for it: NCHW dY and W, groups 1.
-    const bool prepFlip = prepared.flex && !prepared.flex->ds && !prepared.flex->wt
-                          && kernel.sources.empty();
+    // A forward tap1d label kernel (the 1-D stride-1 dgrad as the forward over dY) reads
+    // the same prep-flipped filter.
+    const bool prepFlip = (prepared.flex && !prepared.flex->ds && !prepared.flex->wt
+                           && kernel.sources.empty())
+                          || (prepared.label
+                              && prepared.label->family == direct_label::Family::TAP1D);
     if(prepFlip
        && (matched.layouts[0] != conv_aot::Layout::NCHW
            || matched.layouts[1] != conv_aot::Layout::NCHW || matched.problem.groups != 1

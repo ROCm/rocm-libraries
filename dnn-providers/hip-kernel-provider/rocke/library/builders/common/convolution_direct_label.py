@@ -73,6 +73,9 @@ LABEL_ALGORITHMS = {
         # the stride-1 dgrad as the rr forward over dY: its weight format reads the
         # dgrad's own filter (``dg``), no transpose
         "direct_fwd_rr_mfma",
+        # the 1-D stride-1 dgrad as the tap1d forward over dY: the engine's NCHW prep launch
+        # flips the filter (taps reversed, C and K swapped), so NCHW graphs only
+        "direct_fwd_tap1d_mfma",
     ),
 }
 
