@@ -1014,6 +1014,70 @@ std::optional<dgrad::Plan> flexPlan(const MatchedProblem& matched,
 /// contract that computes it: the dtype pinned, then the instance's plan, every helper
 /// the plan launches present in its pack, and a transpose in its engine for every NCHW
 /// operand.
+/// An rr label kernel on a batch whose dY or dX passes its i32 tensor bound
+/// (direct_label::MAX_TENSOR_BYTES): the weight format once, then one conv launch per
+/// batch slice, each over its images as a problem of its own through views of dY and dX
+/// (the images are independent, so the slices compute exactly what one launch would).
+std::optional<dgrad::Plan> rrBatchSplitPlan(const MatchedProblem& matched,
+                                            const direct_label::Instance& instance,
+                                            const native::Problem& problem)
+{
+    const auto& g = matched.geometry;
+    const auto perImage = std::max(g.dyImageBytes, g.dxImageBytes);
+    if(problem.n < 2 || perImage <= 0 || perImage > direct_label::MAX_TENSOR_BYTES
+       || perImage * problem.n <= direct_label::MAX_TENSOR_BYTES)
+    {
+        return std::nullopt;
+    }
+    const auto slices = (problem.n + direct_label::MAX_TENSOR_BYTES / perImage - 1)
+                        / (direct_label::MAX_TENSOR_BYTES / perImage);
+    const auto perSlice = (problem.n + slices - 1) / slices;
+    dgrad::Plan plan;
+    plan.launched = matched.problem;
+    plan.geometry = g;
+    std::optional<direct_label::Plan> first;
+    for(int64_t n0 = 0; n0 < problem.n; n0 += perSlice)
+    {
+        auto sub = problem;
+        sub.n = std::min(perSlice, problem.n - n0);
+        const auto launch = direct_label::dgradPlan(instance, sub);
+        if(!launch || !launch->wfmtGrid
+           || (first
+               && (*first->wfmtGrid != *launch->wfmtGrid || first->wfmtArgs != launch->wfmtArgs
+                   || first->workspaceBytes != launch->workspaceBytes)))
+        {
+            return std::nullopt;
+        }
+        if(!first)
+        {
+            first = launch;
+            plan.workspaces.push_back({dgrad::Buffer::WS_T, 0, launch->workspaceBytes});
+            plan.steps.push_back(dgrad::makeStep(dgrad::PlanKernel::TRANSPOSE_RTC,
+                                                 dgrad::Abi::TRANSFORM_RTC,
+                                                 *launch->wfmtGrid,
+                                                 launch->wfmtBlock,
+                                                 {dgrad::Buffer::W,
+                                                  dgrad::Buffer::NONE,
+                                                  dgrad::Buffer::WS_T},
+                                                 {launch->wfmtArgs[0], launch->wfmtArgs[1]}));
+        }
+        const auto abi = launch->abi == direct_label::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD
+                                                                 : dgrad::Abi::DIRECT_FWD;
+        auto step = dgrad::makeStep(
+            dgrad::PlanKernel::SELF,
+            abi,
+            launch->grid,
+            launch->block,
+            {dgrad::Buffer::DY, dgrad::Buffer::WS_T, dgrad::Buffer::DX},
+            std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end()));
+        step.views = {dgrad::View{n0 * g.dyImageBytes, sub.n * g.dyImageBytes},
+                      std::nullopt,
+                      dgrad::View{n0 * g.dxImageBytes, sub.n * g.dxImageBytes}};
+        plan.steps.push_back(std::move(step));
+    }
+    return plan;
+}
+
 /// The plan of generic label @p instance on @p matched (direct_label::dgradPlan): one
 /// launch (pp: forward ABI over the transposed problem; windowed: the dgrad ABI), dY in,
 /// the dgrad's own filter, dX out, all
@@ -1040,7 +1104,9 @@ std::optional<dgrad::Plan> directLabelPlan(const MatchedProblem& matched,
     const auto launch = direct_label::dgradPlan(instance, problem);
     if(!launch)
     {
-        return std::nullopt;
+        return instance.family == direct_label::Family::RR
+                   ? rrBatchSplitPlan(matched, instance, problem)
+                   : std::nullopt;
     }
     dgrad::Plan plan;
     plan.launched = p;

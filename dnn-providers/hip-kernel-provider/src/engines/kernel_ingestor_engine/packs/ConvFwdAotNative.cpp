@@ -1494,9 +1494,16 @@ std::optional<ConvLaunch> winoLaunch(const MatchedProblem& matched, const wino::
 /// kernel of the direct-conv ABI, so the engine's NCHW transposes stage an NCHW graph's
 /// operands as for its own NHWC direct kernels (aotKernelFits); the whole problem in one
 /// launch.
+std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
+                                             const direct_label::Instance& instance);
+
 std::optional<ConvLaunch> directLabelLaunch(const MatchedProblem& matched,
                                             const direct_label::Instance& instance)
 {
+    if(instance.family == direct_label::Family::RR && !matched.batchChunks.empty())
+    {
+        return rrBatchSplitLaunch(matched, instance);
+    }
     if(!matched.wholeGeometry || !matched.batchChunks.empty())
     {
         return std::nullopt;
@@ -1539,6 +1546,88 @@ std::optional<ConvLaunch> directLabelLaunch(const MatchedProblem& matched,
         // The formatted weights take the workspace's first bytes; the NCHW copies follow.
         launch.workspaceBytes = (plan->workspaceBytes + 255) / 256 * 256;
     }
+    return launch;
+}
+
+/// An rr label kernel on a batch whose activation or output passes the i32 launch ABI
+/// (matched.batchChunks): the weight format once, then one conv launch per batch chunk,
+/// each over its images as a problem of its own (the images are independent, so the
+/// chunks compute exactly what one launch would). NHWC operands only: the engine's NCHW
+/// transposes take whole tensors in the i32 ABI.
+std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
+                                             const direct_label::Instance& instance)
+{
+    for(const auto layout : matched.layouts)
+    {
+        if(layout != conv_aot::Layout::NHWC)
+        {
+            return std::nullopt;
+        }
+    }
+    const auto& p = matched.problem;
+    std::vector<BatchChunkLaunch> chunks;
+    chunks.reserve(matched.batchChunks.size());
+    std::optional<direct_label::Plan> first;
+    for(const auto images : matched.batchChunks)
+    {
+        auto sub = p;
+        sub.n = images;
+        const auto geometry = conv::deriveGeometry(sub);
+        if(!geometry)
+        {
+            return std::nullopt;
+        }
+        const native::Problem problem{sub.n,
+                                      sub.c,
+                                      sub.k,
+                                      sub.hi,
+                                      sub.wi,
+                                      sub.y,
+                                      sub.x,
+                                      sub.strideH,
+                                      sub.strideW,
+                                      sub.padH,
+                                      sub.padW,
+                                      sub.dilationH,
+                                      sub.dilationW,
+                                      sub.groups};
+        const auto plan = direct_label::fwdPlan(instance, problem);
+        if(!plan || !plan->wfmtGrid
+           || (first
+               && (*first->wfmtGrid != *plan->wfmtGrid || first->wfmtArgs != plan->wfmtArgs
+                   || first->workspaceBytes != plan->workspaceBytes)))
+        {
+            return std::nullopt;
+        }
+        if(!first)
+        {
+            first = plan;
+        }
+        conv::DirectKernargs kernargs{};
+        std::copy(plan->kernargs.begin(), plan->kernargs.end(), kernargs.begin());
+        auto bytes = geometry->tensorBytes;
+        bytes[1] = static_cast<int32_t>(plan->workspaceBytes);
+        chunks.push_back({images,
+                          conv::LaunchGeometry{static_cast<unsigned int>(plan->grid[0]),
+                                               static_cast<unsigned int>(plan->grid[1]),
+                                               static_cast<unsigned int>(plan->grid[2]),
+                                               static_cast<unsigned int>(plan->block)},
+                          kernargs,
+                          bytes});
+    }
+    if(!first)
+    {
+        return std::nullopt;
+    }
+    ConvLaunch launch{chunks.front().geometry, chunks.front().kernargs};
+    launch.wfmt = conv::LaunchGeometry{static_cast<unsigned int>((*first->wfmtGrid)[0]),
+                                       static_cast<unsigned int>((*first->wfmtGrid)[1]),
+                                       static_cast<unsigned int>((*first->wfmtGrid)[2]),
+                                       static_cast<unsigned int>(first->wfmtBlock)};
+    launch.wfmtArgs = first->wfmtArgs;
+    launch.wfmtBytes = static_cast<int32_t>(first->workspaceBytes);
+    launch.workspaceBytes = (first->workspaceBytes + 255) / 256 * 256;
+    launch.batchChunks = std::move(chunks);
     return launch;
 }
 
@@ -2481,6 +2570,32 @@ public:
             wfmt.setGridSize(launch->wfmt->gridX, launch->wfmt->gridY, launch->wfmt->gridZ);
             wfmt.setSharedMemBytes(0);
             prepared->setWfmt(std::move(wfmt), launch->wfmtArgs, launch->wfmtBytes);
+            if(!launch->batchChunks.empty())
+            {
+                // A batch-split rr: one conv code object per chunk, over consecutive
+                // windows of X and Y; all of them read the formatted weights.
+                const auto& problem = matched->problem;
+                const int64_t activationImage = 2 * problem.hi * problem.wi * problem.c;
+                const int64_t outputImage
+                    = 2 * matched->geometry.ho * matched->geometry.wo * problem.k;
+                std::vector<PreparedBatchChunk> chunks;
+                chunks.reserve(launch->batchChunks.size());
+                int64_t done = 0;
+                for(const auto& chunk : launch->batchChunks)
+                {
+                    chunks.push_back(
+                        {load(launchKernelDefinition(kernel, LABEL_RR_CONV_LAUNCH), chunk.geometry),
+                         done * activationImage,
+                         done * outputImage,
+                         chunk.tensorBytes,
+                         chunk.kernargs});
+                    done += chunk.images;
+                }
+                prepared->setBatchChunks(std::move(chunks),
+                                         {done * activationImage,
+                                          int64_t{matched->geometry.tensorBytes[1]},
+                                          done * outputImage});
+            }
         }
         else
         {
@@ -2650,11 +2765,28 @@ public:
             const auto& args = convPrepared.wfmtArgs();
             wfmt->launch(
                 stream, operands[1], workspace, bytes[1], convPrepared.wfmtBytes(), args[0], args[1]);
-            launchConvKernel(convPrepared.kernelForStream(stream),
-                             stream,
-                             {operands[0], workspace, operands[2]},
-                             {bytes[0], convPrepared.wfmtBytes(), bytes[2]},
-                             convPrepared.kernargs());
+            if(!convPrepared.batchChunks().empty())
+            {
+                // A batch-split rr: each chunk on its windows of X and Y.
+                for(const auto& chunk : convPrepared.batchChunks())
+                {
+                    launchConvKernel(chunk.code.kernelForStream(stream),
+                                     stream,
+                                     {static_cast<char*>(operands[0]) + chunk.activationOffset,
+                                      workspace,
+                                      static_cast<char*>(operands[2]) + chunk.outputOffset},
+                                     chunk.bytes,
+                                     chunk.kernargs);
+                }
+            }
+            else
+            {
+                launchConvKernel(convPrepared.kernelForStream(stream),
+                                 stream,
+                                 {operands[0], workspace, operands[2]},
+                                 {bytes[0], convPrepared.wfmtBytes(), bytes[2]},
+                                 convPrepared.kernargs());
+            }
         }
         else
         {
