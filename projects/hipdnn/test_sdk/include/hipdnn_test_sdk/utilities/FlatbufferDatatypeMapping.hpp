@@ -27,6 +27,8 @@ using hipdnn_data_sdk::types::half;
 namespace hipdnn_test_sdk::utilities
 {
 
+/// Maps a FlatBuffers DataType enum value to a default-initialized native C++ value.
+/// `DataType::INT64` support introduced in hipdnn_test_sdk 0.6.0.
 template <hipdnn_flatbuffers_sdk::data_objects::DataType DT>
 constexpr auto datatypeToNative()
 {
@@ -99,6 +101,8 @@ constexpr auto datatypeToNative()
     }
 }
 
+/// Variant of all supported native C++ data types.
+/// `int64_t` alternative introduced in hipdnn_test_sdk 0.6.0.
 using NativeDataTypeVariant = std::variant<float,
                                            half,
                                            double,
@@ -115,6 +119,8 @@ using NativeDataTypeVariant = std::variant<float,
                                            fp8_e4m3_fnuz,
                                            fp8_e5m2_fnuz>;
 
+/// Converts a FlatBuffers DataType enum value to a NativeDataTypeVariant.
+/// `DataType::INT64` support introduced in hipdnn_test_sdk 0.6.0.
 inline NativeDataTypeVariant
     datatypeToNativeVariant(hipdnn_flatbuffers_sdk::data_objects::DataType type)
 {
@@ -157,6 +163,8 @@ inline NativeDataTypeVariant
     }
 }
 
+/// Maps a native C++ type to its FlatBuffers DataType enum value.
+/// `int64_t` support introduced in hipdnn_test_sdk 0.6.0.
 template <typename T>
 constexpr hipdnn_flatbuffers_sdk::data_objects::DataType nativeTypeToDataType()
 {

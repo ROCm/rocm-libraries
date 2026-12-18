@@ -988,7 +988,7 @@ TEST(TestPointwiseOperationsCpuGraphExecutor, LogicalNotTrue)
 // GEN_INDEX (INT32 output)
 // =============================================================================
 
-TYPED_TEST(PointwiseOperationsCpuGraphExecutor, GenIndexChannelAxis)
+TEST(TestPointwiseOperationsCpuGraphExecutor, GenIndexChannelAxis)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::GEN_INDEX;
@@ -998,7 +998,7 @@ TYPED_TEST(PointwiseOperationsCpuGraphExecutor, GenIndexChannelAxis)
     PointwiseTestHelper::runGenIndexTest<int>(params);
 }
 
-TYPED_TEST(PointwiseOperationsCpuGraphExecutor, GenIndexLastAxis)
+TEST(TestPointwiseOperationsCpuGraphExecutor, GenIndexLastAxis)
 {
     PointwiseTestParams params;
     params.mode = hipdnn_frontend::PointwiseMode::GEN_INDEX;

@@ -170,7 +170,8 @@ inline bool acceptsNarrowCompute(hipdnn_flatbuffers_sdk::data_objects::Pointwise
 ///  - LOGICAL: BOOLEAN in, BOOLEAN out. The values are not converted, but the node still needs
 ///    one of the four reference compute types.
 ///  - GEN_INDEX: an INT32 output and an input that is floating-point or INT32 (only its shape is
-///    read), with a reference compute type or INT32 (not used by the computation).
+///    read), with a reference compute type or INT32 (not used by the computation). Accepting INT32
+///    input and compute types introduced in hipdnn_test_sdk 0.6.0.
 ///  - SELECT: in0, in1 and out one type (floating-point storage, INT32 or BOOLEAN), a BOOLEAN
 ///    mask, with one of the four reference compute types (not used by the computation).
 ///

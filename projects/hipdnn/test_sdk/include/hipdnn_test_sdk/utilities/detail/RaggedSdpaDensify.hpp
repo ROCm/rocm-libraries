@@ -81,11 +81,6 @@ namespace ragged_densify_detail
 // UNSET, ...).
 inline std::optional<size_t> elementSizeOf(hipdnn_flatbuffers_sdk::data_objects::DataType type)
 {
-    // datatypeToNativeVariant has no INT64 case; offset tables may be INT64.
-    if(type == hipdnn_flatbuffers_sdk::data_objects::DataType::INT64)
-    {
-        return sizeof(int64_t);
-    }
     try
     {
         return std::visit([](auto value) { return sizeof(value); },

@@ -22,6 +22,8 @@ namespace batchnorm
 // Note: All tolerance functions return float since tolerances are comparison thresholds
 // and don't need to match the data type being tested.
 
+/// Returns the batchnorm inference comparison tolerance for type T.
+/// `fp8_e4m3` and `fp8_e5m2` support introduced in hipdnn_test_sdk 0.6.0.
 template <typename T>
 constexpr float getToleranceInference()
 {
@@ -359,6 +361,8 @@ constexpr float getTolerance()
 namespace pointwise
 {
 
+/// Returns the pointwise comparison tolerance for type T.
+/// `fp8_e4m3`, `fp8_e5m2`, and `int` support introduced in hipdnn_test_sdk 0.6.0.
 template <typename T>
 constexpr float getTolerance()
 {

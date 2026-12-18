@@ -218,7 +218,11 @@ struct GraphAndTensorMap
                             .allClose(*referenceTensorPtr, *tensorMap.at(uid));
                     }
                 },
-                [&](int) {
+                [&](int32_t) {
+                    throw std::runtime_error("validateTensors: Cannot validate integer tensors");
+                    return false;
+                },
+                [&](int64_t) {
                     throw std::runtime_error("validateTensors: Cannot validate integer tensors");
                     return false;
                 }};

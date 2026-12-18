@@ -14,6 +14,8 @@ static_assert(std::is_same_v<DataTypeToNative<DataType::FLOAT>, float>);
 static_assert(std::is_same_v<DataTypeToNative<DataType::HALF>, half>);
 static_assert(std::is_same_v<DataTypeToNative<DataType::DOUBLE>, double>);
 static_assert(std::is_same_v<DataTypeToNative<DataType::INT32>, int32_t>);
+static_assert(std::is_same_v<DataTypeToNative<DataType::INT64>, int64_t>);
+static_assert(std::is_same_v<decltype(datatypeToNative<DataType::INT64>()), int64_t>);
 static_assert(std::is_same_v<DataTypeToNative<DataType::BFLOAT16>, bfloat16>);
 static_assert(std::is_same_v<DataTypeToNative<DataType::BOOLEAN>, bool>);
 
@@ -23,6 +25,7 @@ static_assert(nativeTypeToDataType<float>() == DataType::FLOAT);
 static_assert(nativeTypeToDataType<half>() == DataType::HALF);
 static_assert(nativeTypeToDataType<double>() == DataType::DOUBLE);
 static_assert(nativeTypeToDataType<int32_t>() == DataType::INT32);
+static_assert(nativeTypeToDataType<int64_t>() == DataType::INT64);
 static_assert(nativeTypeToDataType<bfloat16>() == DataType::BFLOAT16);
 static_assert(nativeTypeToDataType<bool>() == DataType::BOOLEAN);
 
@@ -32,6 +35,7 @@ TEST(TestFlatbufferDatatypeMapping, DataTypeToNativeRuntimeSizeChecks)
     EXPECT_EQ(sizeof(DataTypeToNative<DataType::HALF>), sizeof(half));
     EXPECT_EQ(sizeof(DataTypeToNative<DataType::DOUBLE>), sizeof(double));
     EXPECT_EQ(sizeof(DataTypeToNative<DataType::INT32>), sizeof(int32_t));
+    EXPECT_EQ(sizeof(DataTypeToNative<DataType::INT64>), sizeof(int64_t));
     EXPECT_EQ(sizeof(DataTypeToNative<DataType::BFLOAT16>), sizeof(bfloat16));
     EXPECT_EQ(sizeof(DataTypeToNative<DataType::BOOLEAN>), sizeof(bool));
 }
@@ -43,6 +47,7 @@ TEST(TestFlatbufferDatatypeMapping, NativeToDataTypeConversion)
     constexpr auto HALF_TYPE = nativeTypeToDataType<half>();
     constexpr auto DOUBLE_TYPE = nativeTypeToDataType<double>();
     constexpr auto INT_TYPE = nativeTypeToDataType<int32_t>();
+    constexpr auto INT64_TYPE = nativeTypeToDataType<int64_t>();
     constexpr auto BFLOAT16_TYPE = nativeTypeToDataType<bfloat16>();
     constexpr auto BOOLEAN_TYPE = nativeTypeToDataType<bool>();
 
@@ -51,6 +56,7 @@ TEST(TestFlatbufferDatatypeMapping, NativeToDataTypeConversion)
     EXPECT_EQ(HALF_TYPE, DataType::HALF);
     EXPECT_EQ(DOUBLE_TYPE, DataType::DOUBLE);
     EXPECT_EQ(INT_TYPE, DataType::INT32);
+    EXPECT_EQ(INT64_TYPE, DataType::INT64);
     EXPECT_EQ(BFLOAT16_TYPE, DataType::BFLOAT16);
     EXPECT_EQ(BOOLEAN_TYPE, DataType::BOOLEAN);
 
@@ -59,6 +65,7 @@ TEST(TestFlatbufferDatatypeMapping, NativeToDataTypeConversion)
     static_assert(std::is_same_v<NativeToDataType<half>, DataType>);
     static_assert(std::is_same_v<NativeToDataType<double>, DataType>);
     static_assert(std::is_same_v<NativeToDataType<int32_t>, DataType>);
+    static_assert(std::is_same_v<NativeToDataType<int64_t>, DataType>);
     static_assert(std::is_same_v<NativeToDataType<bfloat16>, DataType>);
     static_assert(std::is_same_v<NativeToDataType<bool>, DataType>);
 }
@@ -82,6 +89,10 @@ TEST(TestFlatbufferDatatypeMapping, BidirectionalConsistency)
     static_assert(INT32_TYPE == DataType::INT32);
     EXPECT_EQ(INT32_TYPE, DataType::INT32);
 
+    constexpr auto INT64_TYPE = nativeTypeToDataType<DataTypeToNative<DataType::INT64>>();
+    static_assert(INT64_TYPE == DataType::INT64);
+    EXPECT_EQ(INT64_TYPE, DataType::INT64);
+
     constexpr auto BFLOAT16_TYPE = nativeTypeToDataType<DataTypeToNative<DataType::BFLOAT16>>();
     static_assert(BFLOAT16_TYPE == DataType::BFLOAT16);
     EXPECT_EQ(BFLOAT16_TYPE, DataType::BFLOAT16);
@@ -95,6 +106,15 @@ TEST(TestFlatbufferDatatypeMapping, BooleanRuntimeVariant)
     const auto value = datatypeToNativeVariant(DataType::BOOLEAN);
     ASSERT_TRUE(std::holds_alternative<bool>(value));
     EXPECT_FALSE(std::get<bool>(value));
+}
+
+TEST(TestFlatbufferDatatypeMapping, SignedLongRuntimeVariant)
+{
+    EXPECT_EQ(datatypeToNative<DataType::INT64>(), int64_t{0});
+
+    const auto value = datatypeToNativeVariant(DataType::INT64);
+    ASSERT_TRUE(std::holds_alternative<int64_t>(value));
+    EXPECT_EQ(std::get<int64_t>(value), int64_t{0});
 }
 
 TEST(TestFlatbufferDatatypeMapping, QualifierPropagation)
@@ -117,6 +137,7 @@ TEST(TestFlatbufferDatatypeMapping, TypeIdentity)
     using HalfResult = DataTypeToNative<DataType::HALF>;
     using DoubleResult = DataTypeToNative<DataType::DOUBLE>;
     using Int32Result = DataTypeToNative<DataType::INT32>;
+    using Int64Result = DataTypeToNative<DataType::INT64>;
     using Bfloat16Result = DataTypeToNative<DataType::BFLOAT16>;
 
     // Runtime type checks using typeid
@@ -124,5 +145,6 @@ TEST(TestFlatbufferDatatypeMapping, TypeIdentity)
     EXPECT_EQ(typeid(HalfResult), typeid(half));
     EXPECT_EQ(typeid(DoubleResult), typeid(double));
     EXPECT_EQ(typeid(Int32Result), typeid(int32_t));
+    EXPECT_EQ(typeid(Int64Result), typeid(int64_t));
     EXPECT_EQ(typeid(Bfloat16Result), typeid(bfloat16));
 }

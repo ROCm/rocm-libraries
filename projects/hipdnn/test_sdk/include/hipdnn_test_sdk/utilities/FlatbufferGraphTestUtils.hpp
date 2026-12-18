@@ -1460,7 +1460,9 @@ struct PointwiseGraphSpec
         return spec;
     }
 
-    // Binary pointwise graph: a second input is always present (in_1 uid 3), no third operand.
+    /// Binary pointwise graph: a second input is always present (in_1 uid 3), no third operand.
+    /// Optional scalar parameter arguments (reluLowerClip .. softplusBeta) introduced in
+    /// hipdnn_test_sdk 0.6.0.
     static PointwiseGraphSpec binary(
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
         = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD,
@@ -1511,7 +1513,8 @@ struct PointwiseGraphSpec
         return spec;
     }
 
-    // Ternary pointwise graph: a second and third input is always present (in_1 uid 3, in_2 uid 4).
+    /// Ternary pointwise graph: a second and third input is always present (in_1 uid 3, in_2 uid 4).
+    /// Introduced in hipdnn_test_sdk 0.6.0.
     static PointwiseGraphSpec ternary(
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
         = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::BINARY_SELECT,
@@ -1559,7 +1562,8 @@ struct PointwiseGraphSpec
         return spec;
     }
 
-    // GEN_INDEX pointwise graph: single input (shape only, not read) and INT32 output, with axis.
+    /// GEN_INDEX pointwise graph: single input (shape only, not read) and INT32 output, with axis.
+    /// Introduced in hipdnn_test_sdk 0.6.0.
     static PointwiseGraphSpec
         genIndex(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode
                  = hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GEN_INDEX,
