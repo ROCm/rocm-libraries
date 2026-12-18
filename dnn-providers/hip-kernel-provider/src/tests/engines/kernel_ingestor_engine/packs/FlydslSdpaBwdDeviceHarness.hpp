@@ -2648,6 +2648,20 @@ inline bool flydslMergedShipsBias()
     return flydslMergedShipsFeature("has_bias");
 }
 
+/// Whether this device's staged merged catalog contains a bias kernel with `head_dim == tile`.
+inline bool flydslMergedShipsBiasTile(int64_t tile)
+{
+    const auto kernels = stagedKernels(MERGED_ENGINE);
+    return std::any_of(kernels.begin(), kernels.end(), [tile](const auto& kernel) {
+        const auto biasIt = kernel.metadata.find("has_bias");
+        const auto dimIt = kernel.metadata.find("head_dim");
+        return biasIt != kernel.metadata.end() && std::holds_alternative<int64_t>(biasIt->second)
+               && std::get<int64_t>(biasIt->second) == 1 && dimIt != kernel.metadata.end()
+               && std::holds_alternative<int64_t>(dimIt->second)
+               && std::get<int64_t>(dimIt->second) == tile;
+    });
+}
+
 inline bool flydslMergedShipsDropout()
 {
     return flydslMergedShipsFeature("has_dropout");

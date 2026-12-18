@@ -1353,6 +1353,11 @@ protected:
 template <class Body>
 void withStagedMergedObject(const std::string& name, Body&& body)
 {
+    if(name == NO_MERGED_OBJECTS)
+    {
+        reportUnstaged("sdpa_bwd_merged", "this build staged no merged objects");
+        return;
+    }
     const auto* kernel = stagedMergedObject(name);
     if(kernel == nullptr)
     {

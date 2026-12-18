@@ -1087,8 +1087,9 @@ TEST(TestFlydslSdpaBwdMergedKernel,
             g.tensor("stats").strides = {HEADS * headStride, headStride, 1, 1};
         });
     };
-    // Dense strided stats route to sdpa_bwd_split; compact dense stats serve merged.
-    EXPECT_FALSE(graphMatch(stats(PAD)).has_value());
+    ASSERT_TRUE(graphMatch(stats(PAD)).has_value());
+    EXPECT_FALSE(serves(stats(PAD), packed));
+    EXPECT_TRUE(serves(stats(PAD), plainRow()));
     EXPECT_TRUE(serves(stats(SEQ), packed));
 }
 

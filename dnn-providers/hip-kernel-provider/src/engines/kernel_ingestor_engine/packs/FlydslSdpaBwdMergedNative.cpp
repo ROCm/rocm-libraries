@@ -332,21 +332,6 @@ std::optional<BoundTokens> flydslSdpaBwdMergedGraphMatches(const MatchContext& c
             "whole 16-byte chunk)");
         return std::nullopt;
     }
-    if(!problem.ragged.stats.ragged())
-    {
-        const bool batchStrided
-            = problem.batch > 1 && problem.stats.batch != problem.numHeads * problem.seqLenQ;
-        const bool headStrided = problem.numHeads > 1 && problem.stats.head != problem.seqLenQ;
-        const bool seqStrided = problem.seqLenQ > 1 && problem.stats.seq != 1;
-        if(batchStrided || headStrided || seqStrided)
-        {
-            native::logDecline(
-                ENGINE_NAME,
-                "layout",
-                "dense stats must be packed [B, H, Sq]; strided stats route to sdpa_bwd_split");
-            return std::nullopt;
-        }
-    }
     if(native::tailzeroMaskOf(problem) != 0 && !native::tailzeroGridOf(problem))
     {
         native::logDecline(ENGINE_NAME, "SP-TZ", "the tail-zero launch grid exceeds its limits");
