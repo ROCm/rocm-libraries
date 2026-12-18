@@ -2559,6 +2559,18 @@
             "windows"
           ]
         }
+      },
+      {
+        "cases": [
+          "bf16_03b7ffd99765ab79",
+          "bf16_81bf51854d5b408c",
+          "bf16_ad3c1293f4406948"
+        ],
+        "support": {
+          "gfx1151": [
+            "linux"
+          ]
+        }
       }
     ],
     "hipkernel:flydsl_sdpa_rdna_decode": [
@@ -2804,6 +2816,18 @@
             "windows"
           ],
           "gfx1250": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "bf16_03b7ffd99765ab79",
+          "bf16_81bf51854d5b408c",
+          "bf16_ad3c1293f4406948"
+        ],
+        "support": {
+          "gfx1151": [
             "linux"
           ]
         }

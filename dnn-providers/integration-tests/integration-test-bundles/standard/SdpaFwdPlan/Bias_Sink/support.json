@@ -4810,6 +4810,24 @@
             "windows"
           ]
         }
+      },
+      {
+        "cases": [
+          "bf16_0a851447867ccb66",
+          "bf16_1178039ae15f0a2e",
+          "bf16_29c17cb9eaa07820",
+          "bf16_370fa3851b17f2ce",
+          "bf16_589e93f7368148be",
+          "bf16_5ed7ba4c341d4795",
+          "bf16_998791ac80ceae42",
+          "bf16_ee3d1ea3071cddaf",
+          "bf16_f342adaefd4db0db"
+        ],
+        "support": {
+          "gfx1151": [
+            "linux"
+          ]
+        }
       }
     ],
     "hipkernel:flydsl_sdpa_rdna_decode": [
@@ -5333,6 +5351,24 @@
             "windows"
           ],
           "gfx1250": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "bf16_0a851447867ccb66",
+          "bf16_1178039ae15f0a2e",
+          "bf16_29c17cb9eaa07820",
+          "bf16_370fa3851b17f2ce",
+          "bf16_589e93f7368148be",
+          "bf16_5ed7ba4c341d4795",
+          "bf16_998791ac80ceae42",
+          "bf16_ee3d1ea3071cddaf",
+          "bf16_f342adaefd4db0db"
+        ],
+        "support": {
+          "gfx1151": [
             "linux"
           ]
         }

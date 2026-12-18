@@ -1948,6 +1948,686 @@
         "seed": 42,
         "generator": "import_graph.py"
       }
+    },
+    {
+      "id": "8_2_16_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmenttop_left_right_bound0",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              2,
+              16,
+              128
+            ],
+            "strides": [
+              0,
+              0,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              8,
+              2,
+              64,
+              128
+            ],
+            "strides": [
+              0,
+              0,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              8,
+              2,
+              64,
+              64
+            ],
+            "strides": [
+              4096,
+              32768,
+              64,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              8,
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              0,
+              0,
+              64,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "attributes__attn_scale_value": 0.08838834764831843,
+          "attributes__diagonal_alignment": "TOP_LEFT",
+          "attributes__right_bound": 0
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "seed": 42,
+        "operation": "Quick/SdpaFwdZeroStrideBroadcast",
+        "notes": "ALMIOPEN-3868 PyTorch test_cudnn_attention_broadcast_stride_zero (bf16)",
+        "reference_source": "ALMIOPEN-3868: almiopen_3868_bf16",
+        "generator": "import_graph.py"
+      }
+    },
+    {
+      "id": "8_2_16_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmenttop_left_right_bound0",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              2,
+              16,
+              128
+            ],
+            "strides": [
+              0,
+              0,
+              128,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              8,
+              2,
+              64,
+              128
+            ],
+            "strides": [
+              0,
+              0,
+              128,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              8,
+              2,
+              64,
+              64
+            ],
+            "strides": [
+              4096,
+              32768,
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              8,
+              2,
+              16,
+              64
+            ],
+            "strides": [
+              0,
+              0,
+              64,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "attributes__attn_scale_value": 0.08838834764831843,
+          "attributes__diagonal_alignment": "TOP_LEFT",
+          "attributes__right_bound": 0
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "seed": 42,
+        "operation": "Quick/SdpaFwdZeroStrideBroadcast",
+        "notes": "ALMIOPEN-3868 PyTorch test_cudnn_attention_broadcast_stride_zero (fp16)",
+        "reference_source": "ALMIOPEN-3868: almiopen_3868_fp16",
+        "generator": "import_graph.py"
+      }
+    },
+    {
+      "id": "2_4_32_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmenttop_left_noright_bound",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              4,
+              32,
+              128
+            ],
+            "strides": [
+              0,
+              0,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              4,
+              32,
+              128
+            ],
+            "strides": [
+              0,
+              0,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              4,
+              32,
+              65
+            ],
+            "strides": [
+              8320,
+              2080,
+              65,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              2,
+              4,
+              32,
+              65
+            ],
+            "strides": [
+              0,
+              0,
+              65,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "attributes__attn_scale_value": 0.08838834764831843,
+          "attributes__diagonal_alignment": "TOP_LEFT",
+          "attributes__right_bound": null
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "seed": 42,
+        "operation": "Quick/SdpaFwdZeroStrideBroadcast",
+        "notes": "ALMIOPEN-3868 FlydslSdpaHeadPad 128x65 Q/K/V zero-stride broadcast (bf16)",
+        "reference_source": "ALMIOPEN-3868: headpad_128x65_qkv_broadcast_bf16",
+        "generator": "import_graph.py"
+      }
+    },
+    {
+      "id": "2_4_64_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmenttop_left_noright_bound",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              8192,
+              0,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              32768,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              32768,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              2,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              32768,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "attributes__attn_scale_value": 0.08838834764831843,
+          "attributes__diagonal_alignment": "TOP_LEFT",
+          "attributes__right_bound": null
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "seed": 42,
+        "operation": "Quick/SdpaFwdZeroStrideBroadcast",
+        "notes": "ALMIOPEN-3868 asymmetric K-only head zero-stride broadcast (bf16)",
+        "reference_source": "ALMIOPEN-3868: k_only_head_broadcast_bf16",
+        "generator": "import_graph.py"
+      }
+    },
+    {
+      "id": "4_4_64_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmenttop_left_noright_bound",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              4,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              0,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              4,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              32768,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              4,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              32768,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              4,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              0,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "attributes__attn_scale_value": 0.08838834764831843,
+          "attributes__diagonal_alignment": "TOP_LEFT",
+          "attributes__right_bound": null
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "seed": 42,
+        "operation": "Quick/SdpaFwdZeroStrideBroadcast",
+        "notes": "ALMIOPEN-3868 shared K/V batch zero-stride broadcast (bf16)",
+        "reference_source": "ALMIOPEN-3868: kv_batch_broadcast_bf16",
+        "generator": "import_graph.py"
+      }
+    },
+    {
+      "id": "2_8_64_128_bfp16_nhwc_attn_scale_value0p08839_diagonal_alignmenttop_left_noright_bound",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              8,
+              64,
+              128
+            ],
+            "strides": [
+              8192,
+              0,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              64,
+              128
+            ],
+            "strides": [
+              65536,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              64,
+              128
+            ],
+            "strides": [
+              65536,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              2,
+              8,
+              64,
+              128
+            ],
+            "strides": [
+              8192,
+              0,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "attributes__attn_scale_value": 0.08838834764831843,
+          "attributes__diagonal_alignment": "TOP_LEFT",
+          "attributes__right_bound": null
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "seed": 42,
+        "operation": "Quick/SdpaFwdZeroStrideBroadcast",
+        "notes": "ALMIOPEN-3868 K/V head zero-stride broadcast (MQA/GQA expand, bf16)",
+        "reference_source": "ALMIOPEN-3868: kv_head_broadcast_bf16",
+        "generator": "import_graph.py"
+      }
+    },
+    {
+      "id": "2_8_64_128_fp16_nhwc_attn_scale_value0p08839_diagonal_alignmenttop_left_right_bound0",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              8,
+              64,
+              128
+            ],
+            "strides": [
+              8192,
+              0,
+              128,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              64,
+              128
+            ],
+            "strides": [
+              65536,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              64,
+              128
+            ],
+            "strides": [
+              65536,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              2,
+              8,
+              64,
+              128
+            ],
+            "strides": [
+              8192,
+              0,
+              128,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "attributes__attn_scale_value": 0.08838834764831843,
+          "attributes__diagonal_alignment": "TOP_LEFT",
+          "attributes__right_bound": 0
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "seed": 42,
+        "operation": "Quick/SdpaFwdZeroStrideBroadcast",
+        "notes": "ALMIOPEN-3868 K/V head zero-stride broadcast causal (fp16)",
+        "reference_source": "ALMIOPEN-3868: kv_head_broadcast_fp16_causal",
+        "generator": "import_graph.py"
+      }
+    },
+    {
+      "id": "4_4_64_128_bfp16_nchw_attn_scale_value0p08839_diagonal_alignmenttop_left_right_bound0",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              4,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              32768,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              4,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              0,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              4,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              32768,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              4,
+              4,
+              64,
+              128
+            ],
+            "strides": [
+              32768,
+              8192,
+              128,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "attributes__attn_scale_value": 0.08838834764831843,
+          "attributes__diagonal_alignment": "TOP_LEFT",
+          "attributes__right_bound": 0
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "seed": 42,
+        "operation": "Quick/SdpaFwdZeroStrideBroadcast",
+        "notes": "ALMIOPEN-3868 shared Q batch zero-stride broadcast causal (bf16)",
+        "reference_source": "ALMIOPEN-3868: q_batch_broadcast_bf16_causal",
+        "generator": "import_graph.py"
+      }
     }
   ]
 }
