@@ -6561,6 +6561,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   # named "loopBody", so an extra level of nesting would hide it.
   ##############################################################################
   def _persistentComputeSection(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM):
+    recorderOf(self).beginRegion()
     module.add(self.setupNewTile(kernel, tensorParametersA, tensorParametersB, isOptNLL=False))
 
     if self.do["executeToPrefetchEnd"]:
@@ -7329,6 +7330,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
               deepCopyPackPre = deepcopy(packPre)
             module.add(self.noLoadLoop(kernel, tensorParametersA, tensorParametersB, isOptNLL=False, isNGLL=False, pack=deepCopyPack, packPre=deepCopyPackPre, NLLindex=NLLindex, NLLnum=NLLnum))
             self.restoreLocalPointers(kernel, tensorParametersA, tensorParametersB)
+    recorderOf(self).endRegion()
     return pack
 
   ##############################################################################
@@ -9594,8 +9596,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self.states.localReadSideOrder = self._dcpThickThinIssueOrder(kernel)
     # set memory token by LDS buffer setting
     LdsStorageMap.install(self.states, kernel)
-    self.states.useGirFrame = girFrameApplies(kernel, self.states.numLDSBlk,
-                                              self.states.dcpTokenGate)
+    # A kernel the GIR frame recorder records takes its contract from the recorder, not GirContract.py.
+    self.states.useGirFrame = not self.states.girRecording \
+      and girFrameApplies(kernel, self.states.numLDSBlk, self.states.dcpTokenGate)
     # Kept off self.states, which is restored between body copies and would drop earlier copies' edges.
     self.girEdges = []
 
