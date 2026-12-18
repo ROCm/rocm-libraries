@@ -6,6 +6,7 @@ Documentation for rocSPARSE is available at
 ## (Unreleased) rocSPARSE 5.4.0
 
 ### Changed
+* The compute stage of `rocsparse_spsm` now reads `buffer_size` when it is not null, and returns `rocsparse_status_invalid_size` if the size it points to is smaller than the size that the buffer-size stage reports for the same arguments. Before, the compute stage ignored `buffer_size`. Pass the size of the allocated buffer, or null to skip the check.
 * The `rocsparse_error* p_error` arguments are now documented as reserved for future use. No routine writes an error descriptor so far, but the previous documentation said that one was created when the returned status was not `rocsparse_status_success`, and that is now corrected.
 
 ### Resolved issues
