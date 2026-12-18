@@ -30,38 +30,46 @@
 
 ROCSOLVER_BEGIN_NAMESPACE
 
-template <typename T, typename S, typename U>
+template <typename T, typename I, typename S, typename U>
 rocblas_status rocsolver_sytd2_hetd2_strided_batched_impl(rocblas_handle handle,
                                                           const rocblas_fill uplo,
-                                                          const rocblas_int n,
-                                                          U A,
-                                                          const rocblas_int lda,
+                                                          const I n,
+                                                          U A_arg,
+                                                          const I lda,
                                                           const rocblas_stride strideA,
-                                                          S* D,
+                                                          S* D_arg,
                                                           const rocblas_stride strideD,
-                                                          S* E,
+                                                          S* E_arg,
                                                           const rocblas_stride strideE,
-                                                          T* tau,
+                                                          T* tau_arg,
                                                           const rocblas_stride strideP,
-                                                          const rocblas_int batch_count)
+                                                          const I batch_count_arg)
 try
 {
     const char* name = (!rocblas_is_complex<T> ? "sytd2_strided_batched" : "hetd2_strided_batched");
     ROCSOLVER_ENTER_TOP(name, "--uplo", uplo, "-n", n, "--lda", lda, "--strideA", strideA,
                         "--strideD", strideD, "--strideE", strideE, "--strideP", strideP,
-                        "--batch_count", batch_count);
+                        "--batch_count", batch_count_arg);
 
     if(!handle)
         return rocblas_status_invalid_handle;
 
-    // argument checking
-    rocblas_status st
-        = rocsolver_sytd2_hetd2_argCheck(handle, uplo, n, lda, A, D, E, tau, batch_count);
-    if(st != rocblas_status_continue)
-        return st;
+    {
+        auto const A = A_arg;
+        auto const D = D_arg;
+        auto const E = E_arg;
+        auto const tau = tau_arg;
+        auto const batch_count = batch_count_arg;
+
+        // argument checking
+        rocblas_status st
+            = rocsolver_sytd2_hetd2_argCheck(handle, uplo, n, lda, A, D, E, tau, batch_count);
+        if(st != rocblas_status_continue)
+            return st;
+    }
 
     // working with unshifted arrays
-    rocblas_int shiftA = 0;
+    rocblas_stride shiftA = 0;
 
     // memory workspace sizes:
     // size for constants in rocblas calls
@@ -72,8 +80,15 @@ try
     size_t size_tmptau;
     // size of array of pointers to workspace (batched case)
     size_t size_workArr;
-    rocsolver_sytd2_hetd2_getMemorySize<false, T>(n, batch_count, &size_scalars, &size_work,
-                                                  &size_norms, &size_tmptau, &size_workArr);
+
+    I const nsweep = ceildiv(batch_count_arg, MAX_BATCH_COUNT);
+    I const bid_inc = (nsweep == 0) ? 0 : ceildiv(batch_count_arg, nsweep);
+
+    {
+        auto const batch_count = bid_inc;
+        rocsolver_sytd2_hetd2_getMemorySize<false, T>(n, batch_count, &size_scalars, &size_work,
+                                                      &size_norms, &size_tmptau, &size_workArr);
+    }
 
     if(rocblas_is_device_memory_size_query(handle))
         return rocblas_set_optimal_device_memory_size(handle, size_scalars, size_work, size_norms,
@@ -94,10 +109,21 @@ try
     if(size_scalars > 0)
         init_scalars(handle, (T*)scalars);
 
-    // execution
-    return rocsolver_sytd2_hetd2_template<T>(handle, uplo, n, A, shiftA, lda, strideA, D, strideD,
-                                             E, strideE, tau, strideP, batch_count, (T*)scalars,
-                                             (T*)work, (T*)norms, (T*)tmptau, (T**)workArr);
+    for(I isweep = 0; isweep < nsweep; isweep++)
+    {
+        I const bid = isweep * bid_inc;
+        I const batch_count = std::min(batch_count_arg - bid, bid_inc);
+
+        auto const A = (A_arg == nullptr) ? nullptr : A_arg + bid * strideA;
+        auto const D = (D_arg == nullptr) ? nullptr : D_arg + bid * strideD;
+        auto const E = (E_arg == nullptr) ? nullptr : E_arg + bid * strideE;
+        auto const tau = (tau_arg == nullptr) ? nullptr : tau_arg + bid * strideP;
+        // execution
+        ROCBLAS_CHECK(rocsolver_sytd2_hetd2_template<T>(
+            handle, uplo, n, A, shiftA, lda, strideA, D, strideD, E, strideE, tau, strideP,
+            batch_count, (T*)scalars, (T*)work, (T*)norms, (T*)tmptau, (T**)workArr));
+    } // end for isweep
+    return (rocblas_status_success);
 }
 catch(...)
 {
