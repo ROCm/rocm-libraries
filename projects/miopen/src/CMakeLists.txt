@@ -161,6 +161,7 @@ set( MIOpen_Source
     execution_context.cpp
     expanduser.cpp
     filesystem_checker.cpp
+    secure_fs.cpp
     fin/fin_interface.cpp
     find_controls.cpp
     find_db.cpp

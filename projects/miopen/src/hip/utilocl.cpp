@@ -86,7 +86,9 @@ float Im2d2ColGPU(const Handle& handle,
                stride_w,
                dilation_h,
                dilation_w,
-               col);
+               col,
+               static_cast<int>(c),
+               num_groups);
     }
     else
     {
@@ -249,10 +251,6 @@ float Im2d2ColGPU(const Handle& handle,
             const bool use_aligned       = num_groups == 1;
             const bool use_channel_based = !use_aligned;
 
-            add_params(" -DWEI_H=" + std::to_string(wei_h));
-            add_params(" -DWEI_W=" + std::to_string(wei_w));
-            add_params(" -DCHANNELS=" + std::to_string(c));
-            add_params(" -DGROUPS=" + std::to_string(num_groups));
 
             std::vector<size_t> vgd;
 
@@ -374,7 +372,6 @@ float Im2d2ColGPU(const Handle& handle,
                     add_params(" -DMANY_CHANNELS");
 
                     add_params(" -DITEMS_PER_THREAD=" + std::to_string(items_per_thread));
-                    add_params(" -DTHREADS_PER_CH=" + std::to_string(threads_per_ch));
 
                     if(flatten_k_h)
                     {
@@ -416,7 +413,9 @@ float Im2d2ColGPU(const Handle& handle,
                 stride_w,
                 dilation_h,
                 dilation_w,
-                col);
+                col,
+                static_cast<int>(c),
+                num_groups);
         }
         //}
 
@@ -652,22 +651,45 @@ float Col2Im2dGPU(const Handle& handle,
     if(!kernels.empty())
     {
         auto kernel = kernels.front();
-        kernel(col,
-               out_h,
-               out_w,
-               wei_h,
-               wei_w,
-               pad_h,
-               pad_w,
-               stride_h,
-               stride_w,
-               dilation_h,
-               dilation_w,
-               in_c,
-               in_h,
-               in_w,
-               im,
-               im_offset);
+        if(layoutNHWC)
+        {
+            kernel(col,
+                   out_h,
+                   out_w,
+                   wei_h,
+                   wei_w,
+                   pad_h,
+                   pad_w,
+                   stride_h,
+                   stride_w,
+                   dilation_h,
+                   dilation_w,
+                   in_c,
+                   in_h,
+                   in_w,
+                   im,
+                   im_offset,
+                   static_cast<uint32_t>(num_groups));
+        }
+        else
+        {
+            kernel(col,
+                   out_h,
+                   out_w,
+                   wei_h,
+                   wei_w,
+                   pad_h,
+                   pad_w,
+                   stride_h,
+                   stride_w,
+                   dilation_h,
+                   dilation_w,
+                   in_c,
+                   in_h,
+                   in_w,
+                   im,
+                   im_offset);
+        }
     }
     else
     {
@@ -693,26 +715,48 @@ float Col2Im2dGPU(const Handle& handle,
 
         params += " -DMIOPEN_USE_64BIT_INDEX=" + std::to_string(Is64BitIndexRequired());
         params += " -DLAYOUT_NHWC=" + std::to_string(static_cast<int>(layoutNHWC));
-        params += " -DGROUPS=" + std::to_string(num_groups);
 
-        handle.AddKernel(
-            "miopenCol2Im2d", network_config, program_name, kernel_name, vld, vgd, params)(
-            col,
-            out_h,
-            out_w,
-            wei_h,
-            wei_w,
-            pad_h,
-            pad_w,
-            stride_h,
-            stride_w,
-            dilation_h,
-            dilation_w,
-            in_c,
-            in_h,
-            in_w,
-            im,
-            im_offset);
+        auto kernel = handle.AddKernel(
+            "miopenCol2Im2d", network_config, program_name, kernel_name, vld, vgd, params);
+        if(layoutNHWC)
+        {
+            kernel(col,
+                   out_h,
+                   out_w,
+                   wei_h,
+                   wei_w,
+                   pad_h,
+                   pad_w,
+                   stride_h,
+                   stride_w,
+                   dilation_h,
+                   dilation_w,
+                   in_c,
+                   in_h,
+                   in_w,
+                   im,
+                   im_offset,
+                   static_cast<uint32_t>(num_groups));
+        }
+        else
+        {
+            kernel(col,
+                   out_h,
+                   out_w,
+                   wei_h,
+                   wei_w,
+                   pad_h,
+                   pad_w,
+                   stride_h,
+                   stride_w,
+                   dilation_h,
+                   dilation_w,
+                   in_c,
+                   in_h,
+                   in_w,
+                   im,
+                   im_offset);
+        }
     }
     return handle.GetKernelTime();
 }

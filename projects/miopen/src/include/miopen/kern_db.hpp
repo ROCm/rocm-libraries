@@ -141,6 +141,12 @@ public:
 
         // Decompression and MD5 verification run outside the lock.
         std::vector<char>& decompressed_blob = compressed_blob;
+        if(uncompressed_size < 0 ||
+           uncompressed_size > static_cast<int64_t>(kMaxBz2DecompressedSize))
+        {
+            MIOPEN_THROW(miopenStatusInternalError,
+                         "Invalid uncompressed_size in kernel database");
+        }
         if(uncompressed_size != 0)
         {
             decompressed_blob = decompress_fn(compressed_blob, uncompressed_size);

@@ -64,16 +64,16 @@ extern "C" __global__ void Col2Im2dU(FLOAT* col,
                                      const uint32_t height,
                                      const uint32_t width,
                                      FLOAT* im,
-                                     const uint32_t im_offset)
+                                     const uint32_t im_offset,
+                                     const uint32_t num_groups)
 {
     FLOAT* im_off            = im + im_offset;
     const size_t gid         = blockIdx.x * blockDim.x + threadIdx.x;
     const size_t global_size = blockDim.x * gridDim.x;
 
     uint32_t c = gid % channels; // coordinates of the image's pixel handled by this thread
-    const int num_groups = GROUPS;
 
-    const int channels_per_group = channels / GROUPS;
+    const int channels_per_group = channels / num_groups;
     const int current_group      = c / channels_per_group;
     const int channel_in_group   = c % channels_per_group;
 

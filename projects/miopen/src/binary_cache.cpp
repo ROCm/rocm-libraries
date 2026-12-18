@@ -26,6 +26,7 @@
 
 #include <miopen/binary_cache.hpp>
 #include <miopen/handle.hpp>
+#include <miopen/secure_fs.hpp>
 #include <miopen/md5.hpp>
 #include <miopen/errors.hpp>
 #include <miopen/env.hpp>
@@ -80,7 +81,8 @@ static fs::path ComputeUserCachePath()
 #if !MIOPEN_BUILD_DEV
         if(custom.empty())
         {
-            const auto fallback = fs::temp_directory_path() / ".cache" / "miopen" / version;
+            const auto fallback =
+                GetUserScopedTempDir("miopen") / ".cache" / "miopen" / version;
             MIOPEN_LOG_NQ_(miopen::LoggingLevel::Warning,
                            "Kernel cache path '"
                                << p.string() << "' is on a network filesystem. "
@@ -100,8 +102,8 @@ static fs::path ComputeUserCachePath()
         }
     }
 
-    if(!fs::exists(p) && !MIOPEN_DISABLE_USERDB)
-        fs::create_directories(p);
+    if(!MIOPEN_DISABLE_USERDB && !EnsureSecureDirectory(p))
+        return {};
     return p;
 #else
     return {};
@@ -212,8 +214,11 @@ KDb GetDb(const TargetProperties& target, size_t num_cu)
 
 fs::path GetCacheFile(const std::string& device, const fs::path& name, const std::string& args)
 {
+    const auto cache_path = GetCachePath(false);
+    if(cache_path.empty())
+        return {};
     const auto filename = make_object_file_name(name);
-    return GetCachePath(false) / miopen::md5(device + ":" + args) / filename;
+    return cache_path / miopen::md5(device + ":" + args) / filename;
 }
 
 #if MIOPEN_ENABLE_SQLITE_KERN_CACHE
@@ -272,7 +277,7 @@ fs::path LoadBinary(const TargetProperties& target,
 
     (void)num_cu;
     auto f = GetCacheFile(target.DbId(), name, args);
-    if(fs::exists(f))
+    if(!f.empty() && fs::exists(f))
     {
         return f;
     }
@@ -295,10 +300,13 @@ fs::path SaveBinary(const fs::path& binary_path,
     else
     {
         auto p = GetCacheFile(target.DbId(), name, args);
-        fs::create_directories(p.parent_path());
+        if(p.empty() || !EnsureSecureDirectory(p.parent_path()))
+        {
+            MIOPEN_LOG_W("Unable to ensure secure cache directory: " << p.parent_path());
+            return {};
+        }
         fs::rename(binary_path, p);
         return p;
-    }
 }
 #endif
 } // namespace miopen

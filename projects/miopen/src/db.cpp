@@ -7,6 +7,8 @@
 #include <miopen/lock_file.hpp>
 #include <miopen/logger.hpp>
 #include <miopen/filesystem.hpp>
+#include <miopen/secure_fs.hpp>
+#include <miopen/unique_path.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -19,6 +21,12 @@
 #include <shared_mutex>
 #include <string>
 #include <vector>
+#include <sstream>
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace miopen {
 
@@ -38,12 +46,10 @@ PlainTextDb::PlainTextDb(DbKinds db_kind_, const fs::path& filename_, bool is_sy
     if(!disable_file_io)
     {
         fs::path directory = filename.has_parent_path() ? filename.parent_path() : "";
-        if(!fs::exists(directory))
+        if(!directory.empty() && !EnsureSecureDirectory(directory))
         {
-            if(!fs::create_directories(directory))
-                MIOPEN_LOG_W("Unable to create a directory: " << directory);
-            else
-                fs::permissions(directory, miopen::fs::perms::all);
+            MIOPEN_LOG_W("Unable to create a secure directory: " << directory);
+            disable_file_io = true;
         }
     }
 }
@@ -120,6 +126,9 @@ std::optional<DbRecord> PlainTextDb::FindRecordUnsafe(const std::string& key, Re
     }
 
     MIOPEN_LOG_I2("Looking for key " << key << " in file " << filename);
+    if(!VerifySecureFile(filename))
+        return {};
+
 
     std::ifstream file(filename, std::ios::binary);
 
@@ -213,23 +222,47 @@ bool PlainTextDb::FlushUnsafe(const DbRecord& record, const RecordPositions* pos
 
     if(pos->begin < 0 || pos->end < 0)
     {
+#ifndef _WIN32
+        std::ostringstream oss(std::ios::binary);
+        record.WriteContents(oss);
+        const std::string data = oss.str();
+        const int fd = OpenSecureFile(filename, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if(fd == -1)
         {
-            std::ofstream file(filename, std::ios::app | std::ios::binary);
-
-            if(!file)
+            MIOPEN_LOG_E("File is unwritable: " << filename);
+            return false;
+        }
+        std::size_t written = 0;
+        while(written < data.size())
+        {
+            const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+            if(n < 0)
             {
-                MIOPEN_LOG_E("File is unwritable: " << filename);
+                if(errno == EINTR)
+                    continue;
+                MIOPEN_LOG_E("Error writing to file: " << filename);
+                ::close(fd);
                 return false;
             }
-
-            (void)file.tellp();
-            record.WriteContents(file);
+            written += static_cast<std::size_t>(n);
         }
-
-        fs::permissions(filename, miopen::fs::perms::all);
+        ::close(fd);
+#else
+        std::ofstream file(filename, std::ios::app | std::ios::binary);
+        if(!file)
+        {
+            MIOPEN_LOG_E("File is unwritable: " << filename);
+            return false;
+        }
+        (void)file.tellp();
+        record.WriteContents(file);
+#endif
     }
     else
     {
+        if(!VerifySecureFile(filename))
+            return false;
+
         std::ifstream from(filename, std::ios::ate | std::ios::binary);
 
         if(!from)
@@ -238,7 +271,46 @@ bool PlainTextDb::FlushUnsafe(const DbRecord& record, const RecordPositions* pos
             return false;
         }
 
-        const auto temp_name = filename + ".temp";
+        const auto temp_name =
+            filename.parent_path() /
+            (filename.filename().string() + ".temp." + miopen::unique_path().string());
+
+        const auto from_size = from.tellg();
+        from.seekg(std::ios::beg);
+
+#ifndef _WIN32
+        std::ostringstream oss(std::ios::binary);
+        Copy(from, oss, pos->begin);
+        record.WriteContents(oss);
+        from.seekg(pos->end);
+        Copy(from, oss, from_size - pos->end);
+        from.close();
+
+        const std::string data = oss.str();
+        const int fd = OpenSecureFile(temp_name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if(fd == -1)
+        {
+            MIOPEN_LOG_E("Temp file is unwritable: " << temp_name);
+            return false;
+        }
+        std::size_t written = 0;
+        while(written < data.size())
+        {
+            const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+            if(n < 0)
+            {
+                if(errno == EINTR)
+                    continue;
+                MIOPEN_LOG_E("Error writing to temp file: " << temp_name);
+                ::close(fd);
+                std::error_code rm_ec;
+                fs::remove(temp_name, rm_ec);
+                return false;
+            }
+            written += static_cast<std::size_t>(n);
+        }
+        ::close(fd);
+#else
         std::ofstream to(temp_name, std::ios::binary);
 
         if(!to)
@@ -247,9 +319,6 @@ bool PlainTextDb::FlushUnsafe(const DbRecord& record, const RecordPositions* pos
             return false;
         }
 
-        const auto from_size = from.tellg();
-        from.seekg(std::ios::beg);
-
         Copy(from, to, pos->begin);
         record.WriteContents(to);
         from.seekg(pos->end);
@@ -257,11 +326,25 @@ bool PlainTextDb::FlushUnsafe(const DbRecord& record, const RecordPositions* pos
 
         from.close();
         to.close();
+        if(!to)
+        {
+            MIOPEN_LOG_E("Error writing to temp file: " << temp_name);
+            std::error_code rm_ec;
+            fs::remove(temp_name, rm_ec);
+            return false;
+        }
+#endif
 
-        fs::remove(filename);
-        fs::rename(temp_name, filename);
-        /// \todo What if rename fails? Thou shalt not loose the original file.
-        fs::permissions(filename, miopen::fs::perms::all);
+        std::error_code ec;
+        fs::rename(temp_name, filename, ec);
+        if(ec)
+        {
+            MIOPEN_LOG_E("Failed to rename temp file '" << temp_name << "' to '" << filename
+                                                        << "': " << ec.message());
+            std::error_code rm_ec;
+            fs::remove(temp_name, rm_ec);
+            return false;
+        }
     }
     return true;
 }

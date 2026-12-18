@@ -16,6 +16,8 @@
 
 #include <miopen/errors.hpp>
 #include <miopen/solution.hpp>
+#include <miopen/miopen.h>
+#include <nlohmann/json.hpp>
 
 #include <gtest/gtest.h>
 
@@ -59,6 +61,49 @@ TEST_P(CPU_SolutionLoadWorkDims_NONE, AcceptsValidWorkDims)
     EXPECT_NO_THROW(miopen::ValidateSerializedWorkDims(std::vector<size_t>{256}, "local"));
     EXPECT_NO_THROW(miopen::ValidateSerializedWorkDims(std::vector<size_t>{256, 1}, "local"));
     EXPECT_NO_THROW(miopen::ValidateSerializedWorkDims(std::vector<size_t>{256, 1, 1}, "global"));
+}
+
+TEST_P(CPU_SolutionLoadWorkDims_NONE, RejectsOutOfRangeProgramIndex)
+{
+    for(const int bad_program_idx : {0, -1})
+    {
+        const nlohmann::json j = {
+            {"header",
+             nlohmann::json{
+                 {"validation", miopen::Solution::SerializationMetadata::Current().validation_number},
+                 {"version", miopen::Solution::SerializationMetadata::Current().version},
+             }},
+            {"time", 0.0f},
+            {"workspace", 0},
+            {"solver", "ConvDirectNaiveConvFwd"},
+            {"problem",
+             nlohmann::json{
+                 {"problem_type", 0},
+                 {"value",
+                  {
+                      {"direction", miopenProblemDirectionForward},
+                      {"tensors", nlohmann::json::array()},
+                      {"primitive", 2},
+                      {"operator", nlohmann::json::object()},
+                  }},
+             }},
+            {"binaries", nlohmann::json::array()},
+            {"kernels",
+             nlohmann::json::array({{
+                 {"program", bad_program_idx},
+                 {"local_work_dims", {1, 1, 1}},
+                 {"global_work_dims", {1, 1, 1}},
+                 {"name", "k"},
+                 {"file", "p"},
+             }})},
+        };
+        const auto msgpack   = nlohmann::json::to_msgpack(j);
+        miopenSolution_t sol = nullptr;
+        EXPECT_EQ(miopenLoadSolution(
+                      &sol, reinterpret_cast<const char*>(msgpack.data()), msgpack.size()),
+                  miopenStatusInvalidValue);
+        EXPECT_EQ(sol, nullptr);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_SolutionLoadWorkDims_NONE, testing::Values(0));
