@@ -1,19 +1,25 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-# std.epilogue self-test: one wave. The accumulator is one 16x16 C tile of a matrix atom built from small exact
+# std.epilogue self-test: one wave. Each tested atom's accumulator is one m x n C tile built from small exact
 # integers, as in mma.jitkc,
 #   a(row, k) = (3 row + k) % 7 - 3,   b(col, k) = (5 col + 2 k) % 5 - 2,   C(row, col) = sum_k a(row, k) b(col, k),
 # and every C element read back from where an epilogue put it is checked against that integer dot product
 # (|got - want| <= 2^-18 max(1, |want|): the matrix instructions are not exact on small integers, see mma.jitkc).
 # The fusion hook "c" is declared and no fusion is requested, so every hook call is the identity.
-#   slots 0..          store_acc: the tile stored element by element as f32 into scratch (row-major, ld 16), with the
-#                      hook; each lane reads back elements lane, lane + WS, ...      [every std.mma atom but "dot"]
-#   next 256 / WS      store_acc_staged: the same tile through an LDS strip as f16 row pieces of 8 into scratch dword
-#                      1024 on, with the hook                                         [wave32 16x16 WMMA atoms]
-#   next 8             gather8 "perm": the lane's column, rows 8 half .. 8 half + 7, as f16    [16x16 WMMA atoms]
-#   next 8             gather8 "select": the same through the FlyDSL exchange         [16x16 WMMA atoms]
-#   last 4             hook_each: four values of x through the hook keep their order and bits   [every target]
+# Tested atoms: the 16x16 WMMA f16 atom (wave32 WMMA targets); the 16x16x16 and 32x32x8 f16 MFMA atoms (wave64).
+# Per atom (index t, tile m x n, mn = m n):
+#   mn / WS slots      store_acc: the tile stored element by element as f32 into scratch dword 1024 t on (row-major,
+#                      ld n), with the hook; each lane reads back elements lane, lane + WS, ...
+#   mn / WS slots      store_acc_staged: the same tile through an LDS strip as f16 row pieces of 8 into scratch dword
+#                      2048 + 512 t on, with the hook (on wave64 a 16x16 slab is 32 pieces: lanes 32..63 sit out)
+#   8 + 8 slots        16x16 WMMA only: gather8 "perm", then "select" (FlyDSL exchange): the lane's column, rows
+#                      8 half .. 8 half + 7, as f16
+# Then 4 slots         hook_each: four values of x through the hook keep their order and bits   [every target]
+# At generation (host, no device code), staged_layout is checked lane by lane for every atom store_acc_staged takes on
+# the target (every MFMA shape and K the target has; the WMMA atom), wn 1, 2, 4 and vec 4, 8: every accumulator slot
+# lands in the strip at its own (row, col), once; the reads cover the slab's rows exactly once, inside the strip, and
+# only the last round of a partial slab has idle lanes. A wrong map fails the compile on that target (check_std).
 kernel: std_test_epilogue
 language: jkl
 code:
@@ -31,17 +37,78 @@ code:
     slot = slot + 1
   end
   local function coords(row, col) return {m = row, n = col} end
-  local sf = scratch:bitcast("ptr<f32,global>")
-  local sh = scratch:at(1024):bitcast("ptr<f16,global>")
 
-  local A = nil
+  local function check_layout(W, wn, vec)
+    local L = ep.staged_layout(W, {wn = wn, vec = vec})
+    local what = "std.epilogue staged_layout, " .. W.kind .. " " .. W.m .. "x" .. W.n .. "x" .. W.k .. " " .. W.ab
+                 .. ", wn " .. wn .. ", vec " .. vec .. ": "
+    local held = {}
+    for lane = 0, W.wave - 1 do
+      local ln = W:lanes_static(lane)
+      for j = 0, wn - 1 do
+        for r = 0, W.acc_slots - 1 do
+          local row, col, off = L.write(ln, j, r)
+          local wr, wc = W:c_coord(ln, r)
+          if row ~= wr or col ~= j * W.n + wc then
+            error(what .. "lane " .. lane .. " slot " .. r .. " is C(" .. wr .. ", " .. wc .. "), written at ("
+                  .. row .. ", " .. col .. ")")
+          end
+          if row < 0 or row >= L.rows or col < 0 or col >= L.width or off ~= row * L.ld + col or held[off] then
+            error(what .. "lane " .. lane .. " slot " .. r .. " writes (" .. row .. ", " .. col .. ") off " .. off
+                  .. ": outside the " .. L.rows .. "x" .. L.width .. " strip or written twice")
+          end
+          held[off] = row * L.width + col
+        end
+      end
+    end
+    local seen, n = {}, 0
+    for lane = 0, W.wave - 1 do
+      for s = 0, L.rounds - 1 do
+        local row, col, off, v = L.read(lane, s)
+        if v < L.per then
+          for e = 0, L.vec - 1 do
+            local el = row * L.width + col + e
+            if row >= L.rows or col + e >= L.width or held[off + e] ~= el or seen[el] then
+              error(what .. "lane " .. lane .. " round " .. s .. " reads (" .. row .. ", " .. (col + e)
+                    .. "): outside the " .. L.rows .. "-row strip, not written there, or read twice")
+            end
+            seen[el] = true
+            n = n + 1
+          end
+        elseif not (L.partial and s == L.rounds - 1) then
+          error(what .. "lane " .. lane .. " is idle in round " .. s .. " of " .. L.rounds)
+        end
+      end
+    end
+    if n ~= L.rows * L.width then error(what .. n .. " of " .. L.rows * L.width .. " elements read") end
+  end
+  local function check_layouts(W)
+    for _, wn in ipairs({1, 2, 4}) do
+      for _, vec in ipairs({4, 8}) do check_layout(W, wn, vec) end
+    end
+  end
+
+  local atoms = {}
   if F.mma == "mfma" then
     local mfma = jitkc.import("std.mfma")
-    if mfma.has("f16", "16x16x16") then A = mfma.atom{ab = "f16", shape = "16x16x16"} end
+    for _, sh in ipairs({"32x32x8", "16x16x16", "32x32x4", "16x16x8", "32x32x16", "16x16x32", "32x32x2", "16x16x4",
+                         "32x32x32", "16x16x64"}) do
+      for _, ab in ipairs({"f16", "bf16", "xf32", "f32", "i8", "fp8"}) do
+        if mfma.has(ab, sh) then check_layouts(mfma.atom{ab = ab, shape = sh}) end
+      end
+    end
+    for _, sh in ipairs({"16x16x16", "32x32x8"}) do
+      if mfma.has("f16", sh) then atoms[#atoms + 1] = mfma.atom{ab = "f16", shape = sh} end
+    end
   elseif F.mma ~= "dot" then
-    A = mma.atom{ab = "f16"}
+    atoms[1] = mma.atom{ab = "f16"}
+    check_layouts(atoms[1])
   end
-  if A then
+
+  for t, A in ipairs(atoms) do
+    local sf = scratch:at(1024 * (t - 1)):bitcast("ptr<f32,global>")
+    local sh = scratch:at(2048 + 512 * (t - 1)):bitcast("ptr<f16,global>")
+    local M, N = A.m, A.n
     local ln = A:lanes(F.mma == "mfma" and (tid % 64) or tid)
     local ea, eb = {}, {}
     for e = 0, A.k_per_lane - 1 do
@@ -57,25 +124,25 @@ code:
       return s:cast("f32")
     end
 
-    ep.store_acc(A, ln, acc, {ptr = sf, ld = 16, row0 = 0, col0 = 0, dtype = "f32", hook = "c", coords = coords})
+    ep.store_acc(A, ln, acc, {ptr = sf, ld = N, row0 = 0, col0 = 0, dtype = "f32", hook = "c", coords = coords})
     jitkc.barrier()
-    for e = 0, 256 // WS - 1 do
+    for e = 0, M * N // WS - 1 do
       local i = tid + e * WS
-      put_near(sf[i], want_at(i / 16, i % 16))
+      put_near(sf[i], want_at(i / N, i % N))
     end
 
-    local wmma16 = A.kind ~= "mfma" and A.m == 16 and A.n == 16 and WS == 32
-    if wmma16 then
-      local L = jitkc.lds("f16", 16 * 24)
-      ep.store_acc_staged(A, ln, function() return acc end, {lds = L, strip = 0, wm = 1, wn = 1, dtype = "f16",
-        row0 = 0, col0 = 0, hook = "c", coords = coords,
-        put = function(row, col, v) sh:store(row * 16 + col, v, 16) end})
-      jitkc.barrier()
-      for e = 0, 256 // WS - 1 do
-        local i = tid + e * WS
-        put_near(sh[i]:cast("f32"), want_at(i / 16, i % 16))
-      end
+    local SL = ep.staged_layout(A, {wn = 1})
+    local L = jitkc.lds("f16", SL.rows * SL.ld)
+    ep.store_acc_staged(A, ln, function() return acc end, {lds = L, strip = 0, wm = 1, wn = 1, dtype = "f16",
+      row0 = 0, col0 = 0, hook = "c", coords = coords,
+      put = function(row, col, v) sh:store(row * N + col, v, 16) end})
+    jitkc.barrier()
+    for e = 0, M * N // WS - 1 do
+      local i = tid + e * WS
+      put_near(sh[i]:cast("f32"), want_at(i / N, i % N))
+    end
 
+    if A.kind ~= "mfma" and M == 16 and N == 16 and WS == 32 then
       local vals = {}
       for i = 0, A.acc_slots - 1 do vals[i + 1] = acc:extract(i) end
       local col = A:c_col(ln)

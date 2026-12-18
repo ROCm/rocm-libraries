@@ -5,6 +5,15 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] epilogue (3): `store_acc_staged` is correct on wave64 MFMA atoms. It read the strip in rounds of 32 lanes
+  and assumed a 16x16 atom: on a 16x16 MFMA atom lanes 32-63 read rows 16-31 of the 16-row strip (outside it) and
+  stored them past the slab, and a 32x32 atom wrote rows 16-31 past the strip. Slabs are now the atom's m rows and
+  column blocks its n columns, reads go in rounds of the atom's wave, and lanes past a partial slab (16x16 MFMA,
+  wn = 1) skip the last round's store. New `staged_layout(W, p)`: the strip's shape and its write / read maps, on
+  device or jkl-integer lanes. Atoms without one dense C tile a wave ("dot", MFMA 4x4x4) are declined
+  (jitkc.require) by `store_acc_staged` and, for 4x4x4, `store_acc`. tests: the epilogue self-test runs both stores
+  on the 16x16 and 32x32 MFMA atoms and checks the strip map lane by lane at generation for every MFMA shape the
+  target has (check_std), negative/epilogue_blocks. WMMA code objects are unchanged (gfx11 / gfx12 / gfx1250).
 - [minor] block.gemm (11): `replicate = "xchg" | "xchg_k"` (gfx11 WMMA): each half-wave reads half of every replicated
   fragment (one 16-byte LDS read a lane in place of two) and takes the other half from lane ^ 16 (v_permlanex16);
   "xchg" places the halves in K order (v_cndmask: 12 VALU a fragment), "xchg_k" leaves the upper half-wave in its own
