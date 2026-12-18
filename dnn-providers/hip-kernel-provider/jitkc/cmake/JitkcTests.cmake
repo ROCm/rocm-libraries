@@ -35,7 +35,10 @@ if(Python3_FOUND)
   set(_fuzz_why "fuzz.py's harness: RLIMIT_AS memory cap and select() on pipes")
   jitkc_linux_only_test(jitkc_robust_regressions "${_fuzz_why}" ${_py} ${_B}/tests/robust/fuzz.py ${CMAKE_BINARY_DIR} --regressions)
   set_tests_properties(jitkc_robust_regressions PROPERTIES LABELS "nogpu;slow" TIMEOUT 1800)
-  jitkc_linux_only_test(jitkc_intrinsic_matrix "${_fuzz_why}" ${_py} ${_B}/tests/robust/fuzz.py ${CMAKE_BINARY_DIR} --intrinsic-matrix)
+  # Against the recorded classes (intrinsic_matrix.baseline.json): a snippet that compiled and now gets a
+  # diagnostic fails, as does a crash, hang or fatal error.
+  jitkc_linux_only_test(jitkc_intrinsic_matrix "${_fuzz_why}" ${_py} ${_B}/tests/robust/fuzz.py ${CMAKE_BINARY_DIR} --intrinsic-matrix
+                        --matrix-baseline ${_B}/tests/robust/intrinsic_matrix.baseline.json)
   set_tests_properties(jitkc_intrinsic_matrix PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # LLVM options never outlive the compile that set them; comgr's environment is pinned in the worker.
   add_test(NAME jitkc_llvm_option_isolation COMMAND ${_py} ${_B}/tests/robust/llvm_options.py ${CMAKE_BINARY_DIR})

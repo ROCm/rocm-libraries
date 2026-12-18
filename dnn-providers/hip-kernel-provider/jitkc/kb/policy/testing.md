@@ -204,7 +204,9 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
 - `tests/robust/determinism.py`: byte-identical code objects across processes, plus key sensitivity.
 - `tests/diagnostics/check_diagnostics.py`: diagnostics.
 - `tests/robust/fuzz.py --regressions / --intrinsic-matrix`: every crash input found so far is now diagnosed; intrinsic
-  table rows.
+  table rows. A worker crash, timeout or start failure is a crash or hang in every mode, never "diagnosed"; a
+  regressions run with no input fails; the matrix is compared with `tests/robust/intrinsic_matrix.baseline.json`
+  (a cell that compiled and no longer does fails; regenerate it with `--write-baseline` for an intended change).
 - `tests/cmake_aot/run.py`: the AOT CMake flow is incremental and byte-identical.
 - `kb/tools/jitkc_lds.py --self-test`: the LDS models reproduce their corpora and probe data, and std.lds's cost
   agrees with the tool (`tests/std/selftest/lds_model.jitkc`, compile time, every target).
