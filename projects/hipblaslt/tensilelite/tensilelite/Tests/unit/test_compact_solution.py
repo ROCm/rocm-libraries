@@ -4,7 +4,10 @@
 
 import copy
 import pickle
+import weakref
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -12,8 +15,9 @@ from tensilelite import LibraryIO
 from tensilelite.Common.Capabilities import makeIsaInfoMap
 from tensilelite.Common.GlobalParameters import assignGlobalParameters
 from tensilelite.KernelHelperNaming import kernelObjectNameCallables
-from tensilelite.SolutionLibrary import MasterSolutionLibrary
+from tensilelite.SolutionLibrary import MasterSolutionLibrary, ProblemMapLibrary
 from tensilelite.SolutionStructs import CompactSolution as CS
+from tensilelite.SolutionStructs import Naming
 from tensilelite.SolutionStructs.CompactSolution import (
     CompactSolution,
     compactLibrarySolutions,
@@ -201,6 +205,8 @@ def test_pickle_round_trip_keeps_summary_absence_and_overlay(parsed):
     compact["codeObjectFile"] = "lib_y"
     clone = pickle.loads(pickle.dumps(compact, pickle.HIGHEST_PROTOCOL))
     assert clone == compact and hash(clone) == hash(compact)
+    assert clone.solutionNameMin == compact.solutionNameMin
+    assert clone.__getstate__()[-2:] == (clone.assembler, clone.isaInfoMap)
     assert clone["codeObjectFile"] == "lib_y"
     for key in CS.SUMMARY_KEYS:
         assert (key in clone) == (key in compact)
@@ -221,7 +227,7 @@ def test_compact_library_solutions_replaces_every_original(parsed):
     compactLibrarySolutions(library, False, kernelObjectNameCallables())
     sols = _solutions(library)
     assert sols and all(isinstance(s.originalSolution, CompactSolution) for s in sols)
-    # Naming, which hydrates, still produces what the real solutions produce.
+    # The cached runtime names match the real solutions' names.
     library.applyNaming(False)
     for lazy in library.lazyLibraries.values():
         lazy.applyNaming(False)
@@ -232,3 +238,320 @@ def test_compact_library_solutions_replaces_every_original(parsed):
     assert [(s.name, s.kernelName) for s in _solutions(library)] == [
         (s.name, s.kernelName) for s in _solutions(ref)
     ]
+
+
+def _applyNamingToOriginal(original, splitGSU):
+    record = SimpleNamespace(originalSolution=original)
+    library = MasterSolutionLibrary({0: record}, None)
+    library.applyNaming(splitGSU)
+    return record.name, record.kernelName
+
+
+@pytest.mark.parametrize("splitGSU", [False, True])
+@pytest.mark.parametrize("gsu", [1, 2])
+def test_apply_naming_reuses_compacted_names(parsed, splitGSU, gsu):
+    real = copy.deepcopy(_solutions(parsed[0].library)[0].originalSolution)
+    real["GlobalSplitU"] = gsu
+    compact = CompactSolution.fromSolution(copy.deepcopy(real), splitGSU)
+    expected = _applyNamingToOriginal(real, splitGSU)
+    before = CS.fallbackReads
+
+    with (
+        patch.object(CompactSolution, "hydrate", side_effect=AssertionError) as hydrate,
+        patch.object(CompactSolution, "_build", side_effect=AssertionError) as build,
+    ):
+        assert _applyNamingToOriginal(compact, splitGSU) == expected
+        real["codeObjectFile"] = compact["codeObjectFile"] = "lib_z"
+        assert compact.getKernels() == [compact]
+        # Kernel grouping writes BaseName to each compile-group representative.
+        (group,) = run.groupKernelRecords([compact], splitGSU)
+        assert compact["BaseName"] == group.baseName
+        assert _applyNamingToOriginal(compact, splitGSU) == _applyNamingToOriginal(
+            real, splitGSU
+        )
+    hydrate.assert_not_called()
+    build.assert_not_called()
+    assert CS.fallbackReads == before
+
+
+@pytest.mark.parametrize("generated", [False, True])
+@pytest.mark.parametrize("replace_generated", [False, True])
+def test_apply_naming_uses_custom_kernel_overlay_without_hydrating(
+    parsed, generated, replace_generated
+):
+    real = copy.deepcopy(_solutions(parsed[0].library)[0].originalSolution)
+    real["GlobalSplitU"] = 2
+    if replace_generated:
+        real["CustomKernel"] = {"name": "original_assembly_name", "generated": True}
+    compact = CompactSolution.fromSolution(copy.deepcopy(real), splitGSU=True)
+    dispatchName, _ = _applyNamingToOriginal(real, True)
+    real["CustomKernel"] = compact["CustomKernel"] = {
+        "name": "custom_assembly_name",
+        "generated": generated,
+    }
+    before = CS.fallbackReads
+
+    with (
+        patch.object(CompactSolution, "hydrate", side_effect=AssertionError) as hydrate,
+        patch.object(CompactSolution, "_build", side_effect=AssertionError) as build,
+    ):
+        names = _applyNamingToOriginal(compact, True)
+        assert names == _applyNamingToOriginal(real, True)
+        assert names == (
+            dispatchName if generated else "custom_assembly_name",
+            "custom_assembly_name",
+        )
+    hydrate.assert_not_called()
+    build.assert_not_called()
+    assert CS.fallbackReads == before
+
+
+@pytest.mark.parametrize("roundTrip", [False, True])
+def test_apply_naming_uses_original_custom_name_state_after_overlay_edit(parsed, roundTrip):
+    real = copy.deepcopy(_solutions(parsed[0].library)[0].originalSolution)
+    real["CustomKernel"] = {"name": "original_handwritten"}
+    compact = CompactSolution.fromSolution(real)
+
+    customKernel = compact["CustomKernel"]
+    customKernel["generated"] = True
+    overlay = dict(customKernel, name="new_assembly")
+    real["CustomKernel"] = compact["CustomKernel"] = overlay
+    if roundTrip:
+        compact = pickle.loads(pickle.dumps(compact, pickle.HIGHEST_PROTOCOL))
+
+    expected = _applyNamingToOriginal(real, False)
+    assert expected[0] != compact.solutionNameMin
+    with patch.object(
+        CompactSolution, "hydrate", autospec=True, side_effect=CompactSolution.hydrate
+    ) as hydrate:
+        assert _applyNamingToOriginal(compact, False) == expected
+    hydrate.assert_called_once_with(compact)
+
+
+@pytest.mark.parametrize(
+    "initial, overlay, splitGSU",
+    [
+        ({}, {"GlobalSplitU": 4}, False),
+        ({}, {}, True),
+        ({}, {"CustomKernelName": "new_legacy_name"}, False),
+        ({"CustomKernel": {"name": "old_assembly_name"}}, {"CustomKernel": None}, False),
+        ({}, {"CustomKernel": {"name": "", "generated": True}}, False),
+        ({}, {"CustomKernel": {"generated": True}}, False),
+        (
+            {"CustomKernel": {"name": "old_assembly_name"}},
+            {"CustomKernel": {"name": "new_assembly_name", "generated": True}},
+            False,
+        ),
+        (
+            {"CustomKernelName": "legacy_name"},
+            {"CustomKernel": {"name": "new_assembly_name", "generated": True}},
+            False,
+        ),
+    ],
+    ids=[
+        "changed-gsu",
+        "different-split-mode",
+        "changed-legacy-name",
+        "cleared-custom-kernel",
+        "empty-custom-name",
+        "missing-custom-name",
+        "replaced-handwritten-kernel",
+        "original-legacy-name",
+    ],
+)
+def test_apply_naming_hydrates_when_cached_names_are_inapplicable(
+    parsed, initial, overlay, splitGSU
+):
+    real = copy.deepcopy(_solutions(parsed[0].library)[0].originalSolution)
+    real["GlobalSplitU"] = 2
+    for key, value in initial.items():
+        real[key] = value
+    compact = CompactSolution.fromSolution(copy.deepcopy(real))
+    for key, value in overlay.items():
+        real[key] = compact[key] = value
+
+    with patch.object(
+        CompactSolution, "hydrate", autospec=True, side_effect=CompactSolution.hydrate
+    ) as hydrate:
+        assert _applyNamingToOriginal(compact, splitGSU) == _applyNamingToOriginal(
+            real, splitGSU
+        )
+    hydrate.assert_called_once_with(compact)
+
+
+def test_apply_naming_uses_promoted_solution_state(parsed):
+    _, compact = _realAndCompact(parsed)
+    for _ in range(CS.PROMOTE_AFTER):
+        len(compact)
+    hydrated = compact.hydrate()
+    hydrated["GlobalSplitU"] = 4
+    expected = _applyNamingToOriginal(hydrated, False)
+    assert compact.solutionNameMin != expected[0]
+    assert _applyNamingToOriginal(compact, False) == expected
+
+
+def test_compaction_reuses_kernel_name_for_file_base(parsed):
+    real = copy.deepcopy(_solutions(parsed[0].library)[0].originalSolution)
+    with (
+        patch.object(CS, "getKernelNameMin", wraps=CS.getKernelNameMin) as compactName,
+        patch.object(Naming, "getKernelNameMin", wraps=Naming.getKernelNameMin) as fileName,
+    ):
+        compact = CompactSolution.fromSolution(real)
+    compactName.assert_called_once()
+    fileName.assert_not_called()
+    assert compact.baseName == getKernelFileBase(False, real)
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["compaction", "fallback"])
+def test_naming_cache_handles_reused_problem_type_identity(parsed, monkeypatch, fallback):
+    original = _solutions(parsed[0].library)[0].originalSolution
+    first = copy.deepcopy(original)
+    second = copy.deepcopy(original)
+    second["ProblemType"]["ComplexConjugateA"] = not first["ProblemType"][
+        "ComplexConjugateA"
+    ]
+    if fallback:
+        secondCompact = CompactSolution.fromSolution(copy.deepcopy(second))
+        first["GlobalSplitU"] = 4
+        secondCompact["GlobalSplitU"] = second["GlobalSplitU"] = 4
+    expected = _applyNamingToOriginal(second, False)
+
+    # Model Python reusing an identity after the first problem type is freed.
+    monkeypatch.setattr(Naming, "id", lambda _: 1, raising=False)
+    monkeypatch.setattr(CS, "id", lambda _: 1, raising=False)
+    cache = {}
+    firstType = weakref.ref(first["ProblemType"])
+    firstKernel = first.getKernels()[0]
+    before = (
+        Naming.getSolutionNameMin(firstKernel, False, _ptStrCache=cache),
+        Naming.getKernelNameMin(firstKernel, False, _ptStrCache=cache),
+    )
+    del firstKernel
+    del first
+    assert firstType() is None
+    assert before != expected
+    if not fallback:
+        secondCompact = CompactSolution.fromSolution(second, _ptStrCache=cache)
+    assert secondCompact.resolveMinNames(False, _ptStrCache=cache) == expected
+
+
+def test_fallback_naming_uses_mutated_problem_type_with_shared_cache(parsed):
+    real = copy.deepcopy(_solutions(parsed[0].library)[0].originalSolution)
+    cache = {}
+    compact = CompactSolution.fromSolution(real)
+    Naming.getSolutionNameMin(real, False, _ptStrCache=cache)
+    problemType = real["ProblemType"]
+    problemType["ComplexConjugateA"] = not problemType["ComplexConjugateA"]
+    compact["ProblemType"] = problemType
+
+    assert compact.resolveMinNames(False, _ptStrCache=cache) == _applyNamingToOriginal(
+        real, False
+    )
+    assert not cache
+
+
+def test_compaction_refreshes_names_for_mutated_problem_type(parsed):
+    real = copy.deepcopy(_solutions(parsed[0].library)[0].originalSolution)
+    cache = {}
+    before = CompactSolution.fromSolution(real, _ptStrCache=cache).resolveMinNames(False)
+    problemType = real["ProblemType"]
+    problemType["ComplexConjugateA"] = not problemType["ComplexConjugateA"]
+
+    expected = _applyNamingToOriginal(real, False)
+    assert before != expected
+    compact = CompactSolution.fromSolution(real, _ptStrCache=cache)
+    assert compact.resolveMinNames(False) == expected
+    assert compact.baseName == getKernelFileBase(False, real)
+
+
+def test_old_compact_pickle_state_resolves_names_by_hydrating(parsed):
+    real, compact = _realAndCompact(parsed)
+    state = compact.__getstate__()
+    restored = CompactSolution.__new__(CompactSolution)
+    restored.__setstate__((*state[:-4], *state[-2:]))
+
+    assert restored.solutionNameMin is None
+    with patch.object(
+        CompactSolution, "hydrate", autospec=True, side_effect=CompactSolution.hydrate
+    ) as hydrate:
+        assert _applyNamingToOriginal(restored, False) == _applyNamingToOriginal(real, False)
+    hydrate.assert_called_once_with(restored)
+
+
+@pytest.mark.parametrize(
+    "libraryFormat, extension",
+    [
+        ("msgpack", ".dat.zlib"),
+        ("msgpack-indexed", ".dat.zlib"),
+        ("yaml", ".yaml"),
+        ("json", ".json"),
+    ],
+)
+@pytest.mark.parametrize("lazy", [False, True], ids=["eager", "lazy"])
+def test_prepare_library_for_write_strips_payload_and_preserves_bytes(
+    parsed, tmp_path, libraryFormat, extension, lazy
+):
+    logic, assembler, isaInfoMap = parsed
+    if lazy:
+        library = copy.deepcopy(next(iter(logic.library.lazyLibraries.values())))
+    else:
+        library = LibraryIO.parseLibraryLogicFile(
+            str(_LOGIC_YAML), assembler, False, True, False, isaInfoMap, False
+        ).library
+    library.applyNaming(False)
+    names = [(s.name, s.kernelName) for s in library.solutions.values()]
+    LibraryIO.write(str(tmp_path / "reference"), library.state(), libraryFormat)
+
+    compactLibrarySolutions(library, False, kernelObjectNameCallables())
+    for record in library.solutions.values():
+        record.name = record.kernelName = None
+    before = len(pickle.dumps(library, pickle.HIGHEST_PROTOCOL))
+
+    run._prepareLibraryForWrite(library, False)
+    assert all(not hasattr(s, "originalSolution") for s in library.solutions.values())
+    assert [(s.name, s.kernelName) for s in library.solutions.values()] == names
+
+    payload = pickle.dumps(library, pickle.HIGHEST_PROTOCOL)
+    assert len(payload) < before / 2
+    writerLibrary = pickle.loads(payload)
+    for splitGSU in (False, True):
+        writerLibrary.applyNaming(splitGSU)
+        assert [(s.name, s.kernelName) for s in writerLibrary.solutions.values()] == names
+    LibraryIO.write(str(tmp_path / "prepared"), writerLibrary.state(), libraryFormat)
+    assert (tmp_path / f"prepared{extension}").read_bytes() == (
+        tmp_path / f"reference{extension}"
+    ).read_bytes()
+
+
+def test_prepare_library_for_write_accepts_mock_without_generator_state():
+    record = SimpleNamespace(name="solution", kernelName="kernel")
+    library = SimpleNamespace(solutions={0: record}, applyNaming=lambda _: None)
+    run._prepareLibraryForWrite(library, False)
+    assert vars(record) == {"name": "solution", "kernelName": "kernel"}
+
+
+def test_apply_naming_checks_records_added_after_writer_preparation(parsed):
+    real = copy.deepcopy(_solutions(parsed[0].library)[0].originalSolution)
+    prepared = SimpleNamespace(index=0, originalSolution=CompactSolution.fromSolution(real))
+    library = MasterSolutionLibrary({0: prepared}, ProblemMapLibrary(mapping={}))
+    run._prepareLibraryForWrite(library, False)
+    new = SimpleNamespace(index=0, originalSolution=CompactSolution.fromSolution(real))
+    added = MasterSolutionLibrary({0: new}, ProblemMapLibrary(mapping={}))
+
+    library.merge(added)
+    library.applyNaming(False)
+    assert (new.name, new.kernelName) == (prepared.name, prepared.kernelName)
+
+    prepared.kernelName = None
+    with pytest.raises(RuntimeError, match="originalSolution"):
+        library.applyNaming(False)
+
+
+@pytest.mark.parametrize("original", [{}, {"originalSolution": None}])
+@pytest.mark.parametrize(
+    "names", [{}, {"name": "solution"}, {"kernelName": "kernel"}, {"name": "s", "kernelName": None}]
+)
+def test_apply_naming_rejects_unnamed_records_without_original_solution(names, original):
+    record = SimpleNamespace(**original, **names)
+    with pytest.raises(RuntimeError, match="originalSolution"):
+        MasterSolutionLibrary.ApplySolutionNaming([record], False)

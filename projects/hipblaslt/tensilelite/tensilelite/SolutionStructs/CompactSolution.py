@@ -6,18 +6,17 @@ TensileCreateLibrary parses every logic file in worker processes and ships the
 resulting solutions back to one parent, which keeps all of them until the
 library files are written. A fully built ``Solution`` contains hundreds of
 state entries and a private ``ProblemType``. The parent needs only a small
-subset while organizing kernel jobs. Kernel generation, helper construction
-and library naming expand the full state when they need it.
+subset while organizing kernel jobs. The summary and cached names also let
+the parent resolve runtime names before handing libraries to writers.
 
 ``CompactSolution`` holds the pickled ``Solution`` as a zlib-compressed blob
 (a few KB) and a tuple of the values for ``SUMMARY_KEYS``. It implements the
 ``Mapping`` protocol over that summary plus an overlay for the keys the parent
-writes (``codeObjectFile``, ``BaseName``, ``Kernel``); ``hydrate()`` rebuilds
-the real ``Solution`` with the overlay applied. Reads of any other key fall
-back to a transient hydration and are counted (``fallbackReads``) so that an
-unexpected hot path shows up as a number rather than as a silent slowdown;
-an object read that way repeatedly is promoted to a cached hydrated copy so
-the cost stays bounded.
+writes (such as ``codeObjectFile``, ``BaseName``, and ``Kernel``). The
+``hydrate()`` method rebuilds the real ``Solution`` with the overlay applied.
+Other reads fall back to a transient hydration and increment
+``fallbackReads``. Repeated fallback reads promote the object to a cached
+hydrated copy.
 
 Hashing and equality between compact records follow ``Solution`` semantics
 so the parent's deduplication through ``dict.fromkeys`` is unchanged. Full
@@ -27,8 +26,15 @@ and compact representations compare unequal in both directions.
 import pickle
 import zlib
 from collections.abc import Mapping
+from contextlib import contextmanager
 
-from .Naming import getKernelFileBase, getKernelNameMin, getKeyNoInternalArgs
+from .Naming import (
+    getKernelFileBase,
+    getKernelNameMin,
+    getKeyNoInternalArgs,
+    getSolutionNameMin,
+)
+from .Problem import ProblemType
 from .Solution import Solution
 
 # Keys TensileCreateLibrary's parent process reads from a kernel/solution
@@ -73,6 +79,26 @@ PROMOTE_AFTER = 4
 fallbackReads = 0
 
 
+@contextmanager
+def _cacheProblemTypeNames(kernel, cache):
+    problemType = kernel._state.get("ProblemType")
+    if cache is None or not isinstance(problemType, ProblemType):
+        yield
+        return
+
+    # Naming keys both GroupedGemm variants by identity. Limit their lifetime
+    # to this pair of name lookups because a ProblemType can change or be freed.
+    ptId = id(problemType)
+    keys = ((ptId, False), (ptId, True))
+    for key in keys:
+        cache.pop(key, None)
+    try:
+        yield
+    finally:
+        for key in keys:
+            cache.pop(key, None)
+
+
 class CompactSolution(Mapping):
     __slots__ = (
         "_blob",
@@ -85,6 +111,8 @@ class CompactSolution(Mapping):
         "_nameFull",
         "baseName",
         "kernelNameMin",
+        "solutionNameMin",
+        "_hadCustomSolutionName",
         "_baseDedupeKey",
         "helperNames",
         "assembler",
@@ -105,6 +133,7 @@ class CompactSolution(Mapping):
         helperNames,
         assembler,
         isaInfoMap,
+        solutionNameMin=None,
     ):
         self._blob = blob
         self._summary = summary
@@ -116,6 +145,20 @@ class CompactSolution(Mapping):
         self._nameFull = nameFull
         self.baseName = baseName
         self.kernelNameMin = kernelNameMin
+        self.solutionNameMin = solutionNameMin
+        self._hadCustomSolutionName = False
+        if solutionNameMin is not None:
+            # The summary exposes a mutable CustomKernel dict. Record how the
+            # solution name was derived before callers can edit that dict.
+            ck = summary[_SUMMARY_INDEX["CustomKernel"]]
+            self._hadCustomSolutionName = bool(
+                summary[_SUMMARY_INDEX["CustomKernelName"]]
+                or (
+                    isinstance(ck, dict)
+                    and ck.get("name")
+                    and not ck.get("generated", False)
+                )
+            )
         self._baseDedupeKey = baseDedupeKey
         self.helperNames = helperNames
         self.assembler = assembler
@@ -124,11 +167,16 @@ class CompactSolution(Mapping):
     # ------------------------------------------------------------------ build
     @classmethod
     def fromSolution(
-        cls, solution: Solution, splitGSU: bool = False, helperNameCallables=None
+        cls,
+        solution: Solution,
+        splitGSU: bool = False,
+        helperNameCallables=None,
+        *,
+        _ptStrCache=None,
     ):
         """Compact ``solution``.
 
-        Cached names use ``splitGSU``; later naming requests must use that mode.
+        Cached names use ``splitGSU``.
 
         ``helperNameCallables`` is ``KernelHelperNaming.kernelObjectNameCallables()``
         (passed in to avoid an import cycle); when given, the helper-kernel
@@ -141,8 +189,10 @@ class CompactSolution(Mapping):
         # Same object the kernel list will hold; getKernels() marks it a kernel.
         kernel = solution.getKernels()[0]
         nameFull = str(solution)
-        baseName = getKernelFileBase(splitGSU, kernel)
-        kernelNameMin = getKernelNameMin(kernel, splitGSU)
+        with _cacheProblemTypeNames(kernel, _ptStrCache):
+            kernelNameMin = getKernelNameMin(kernel, splitGSU, _ptStrCache=_ptStrCache)
+            solutionNameMin = getSolutionNameMin(kernel, splitGSU, _ptStrCache=_ptStrCache)
+        baseName = getKernelFileBase(splitGSU, kernel, kernelName=kernelNameMin)
         # getKeyNoInternalArgs ends with codeObjectFile + str(DeviceNames); the
         # parent assigns codeObjectFile later, so keep the part before them and
         # let dedupeKey() append the live values.
@@ -183,7 +233,8 @@ class CompactSolution(Mapping):
             kernelNameMin,
             baseDedupeKey,
             helperNames,
-            *shared
+            *shared,
+            solutionNameMin=solutionNameMin,
         )
 
     # ---------------------------------------------------------------- hydrate
@@ -261,6 +312,41 @@ class CompactSolution(Mapping):
                 f"splitGSU={splitGSU} differs from compaction mode {self._splitGSU}"
             )
 
+    def resolveMinNames(self, splitGSU: bool, *, _ptStrCache=None) -> tuple[str, str]:
+        """Return the runtime solution name and kernel name for the current state."""
+        overlay = self._overlay
+        if (
+            splitGSU == self._splitGSU
+            and self._hydrated is None
+            and self.solutionNameMin is not None
+            and all(
+                key in ("codeObjectFile", "BaseName", "Kernel", "CustomKernel")
+                for key in overlay
+            )
+        ):
+            if "CustomKernel" not in overlay:
+                return self.solutionNameMin, self.kernelNameMin
+
+            ck = overlay["CustomKernel"]
+            if (
+                not self._hadCustomSolutionName
+                and isinstance(ck, dict)
+                and ck.get("name")
+            ):
+                # Generated kernels keep their parameter-encoded dispatch name.
+                kernelName = ck["name"]
+                solutionName = (
+                    self.solutionNameMin if ck.get("generated", False) else kernelName
+                )
+                return solutionName, kernelName
+
+        kernel = self.hydrate().getKernels()[0]
+        with _cacheProblemTypeNames(kernel, _ptStrCache):
+            return (
+                getSolutionNameMin(kernel, splitGSU, _ptStrCache=_ptStrCache),
+                getKernelNameMin(kernel, splitGSU, _ptStrCache=_ptStrCache),
+            )
+
     def dedupeKey(self) -> str:
         """getKeyNoInternalArgs(self): masked name + codeObjectFile + DeviceNames, with current values."""
         if self._baseDedupeKey is None:
@@ -308,11 +394,16 @@ class CompactSolution(Mapping):
             self.kernelNameMin,
             self._baseDedupeKey,
             self.helperNames,
+            self.solutionNameMin,
+            self._hadCustomSolutionName,
             self.assembler,
             self.isaInfoMap,
         )
 
     def __setstate__(self, state):
+        if len(state) == 12:
+            # Older pickles have no cached solution name.
+            state = (*state[:-2], None, False, *state[-2:])
         (
             self._blob,
             self._summary,
@@ -324,6 +415,8 @@ class CompactSolution(Mapping):
             self.kernelNameMin,
             self._baseDedupeKey,
             self.helperNames,
+            self.solutionNameMin,
+            self._hadCustomSolutionName,
             self.assembler,
             self.isaInfoMap,
         ) = state
@@ -338,11 +431,16 @@ def hydrateSolution(solution):
     return solution
 
 
-def compactLibrarySolutions(library, splitGSU: bool, helperNameCallables) -> None:
+def compactLibrarySolutions(
+    library, splitGSU: bool, helperNameCallables, *, _ptStrCache=None
+) -> None:
     """Replace every originalSolution under a MasterSolutionLibrary with a CompactSolution."""
+    ptStrCache = {} if _ptStrCache is None else _ptStrCache
     for sol in library.solutions.values():
         sol.originalSolution = CompactSolution.fromSolution(
-            sol.originalSolution, splitGSU, helperNameCallables
+            sol.originalSolution, splitGSU, helperNameCallables, _ptStrCache=ptStrCache
         )
     for lazy in library.lazyLibraries.values():
-        compactLibrarySolutions(lazy, splitGSU, helperNameCallables)
+        compactLibrarySolutions(
+            lazy, splitGSU, helperNameCallables, _ptStrCache=ptStrCache
+        )

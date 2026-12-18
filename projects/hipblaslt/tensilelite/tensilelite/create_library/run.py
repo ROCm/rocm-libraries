@@ -1953,6 +1953,16 @@ def buildSolutionUidMappings(
     return uidMappingPerArch
 
 
+def _prepareLibraryForWrite(library, splitGSU: bool) -> None:
+    """Resolve runtime names before dropping the generator state from writer payloads."""
+    library.applyNaming(splitGSU)
+    solutions = getattr(library, "solutions", None)
+    if isinstance(solutions, dict):
+        for sol in solutions.values():
+            if hasattr(sol, "originalSolution"):
+                del sol.originalSolution
+
+
 def main(argv: Optional[List[str]] = None) -> Optional[int]:
     """Run TensileCreateLibrary.
 
@@ -2148,6 +2158,7 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
 
     start_pki = timer()
     passPostKernelInfoToLibrary(kernelInfo, uniqueKernels, masterLibraries, splitGSU)
+    solutions = kernels = uniqueKernels = kernelInfo = None
     stop_pki = timer()
     print(f"Time to pass kernel info to library (s): {(stop_pki-start_pki):3.2f}")
 
@@ -2200,9 +2211,11 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
                 masterFile = os.path.join(archDir, "TensileLibrary_lazy_" + archName)
             else:
                 masterFile = os.path.join(archDir, "TensileLibrary_" + archName)
-            newMasterLibrary.applyNaming(splitGSU)
+            _prepareLibraryForWrite(newMasterLibrary, splitGSU)
             LibraryIO.write(masterFile, state(newMasterLibrary), arguments["LibraryFormat"])
 
+            for lazyLib in newMasterLibrary.lazyLibraries.values():
+                _prepareLibraryForWrite(lazyLib, splitGSU)
             ParallelMap2(writeMsl,
                          newMasterLibrary.lazyLibraries.items(),
                          "Writing master solution libraries",

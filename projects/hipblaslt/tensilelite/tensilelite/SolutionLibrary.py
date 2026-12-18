@@ -31,7 +31,7 @@ from . import Contractions
 from .Common import state, IsaInfo
 from .Common.Architectures import gfxToIsa, supportsChipIdPredicate
 from .SolutionStructs.Naming import getSolutionNameMin, getKernelNameMin
-from .SolutionStructs.CompactSolution import hydrateSolution
+from .SolutionStructs.CompactSolution import CompactSolution, hydrateSolution
 from .MatchingTable import MatchingTable, NotExactlyRepresentable
 from .Common.Utilities import printWarning
 from .SolutionStructs.Problem import isFusedA2A, splitFusedA2ARow
@@ -743,15 +743,26 @@ class MasterSolutionLibrary:
         return rv
 
     def applyNaming(self, splitGSU: bool):
-        self.ApplySolutionNaming(list(self.solutions.values()), splitGSU)
+        self.ApplySolutionNaming(self.solutions.values(), splitGSU)
 
     @staticmethod
     def ApplySolutionNaming(solutions, splitGSU: bool):
         ptStrCache = {}
         for s in solutions:
-            # Hydrated once per solution: naming reads hundreds of state keys,
-            # which on a CompactSolution would otherwise each be a fallback.
-            kernel = hydrateSolution(s.originalSolution).getKernels()[0]
+            orig = getattr(s, "originalSolution", None)
+            if orig is None:
+                if (
+                    getattr(s, "name", None) is None
+                    or getattr(s, "kernelName", None) is None
+                ):
+                    raise RuntimeError(
+                        "originalSolution is missing before solution and kernel names were populated"
+                    )
+                continue
+            if isinstance(orig, CompactSolution):
+                s.name, s.kernelName = orig.resolveMinNames(splitGSU, _ptStrCache=ptStrCache)
+                continue
+            kernel = hydrateSolution(orig).getKernels()[0]
             s.name = getSolutionNameMin(kernel, splitGSU, _ptStrCache=ptStrCache)
             s.kernelName = getKernelNameMin(kernel, splitGSU, _ptStrCache=ptStrCache)
 
