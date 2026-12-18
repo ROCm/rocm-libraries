@@ -37,7 +37,10 @@
 # TestGpuMiopenConvPlanBuilder.*AboveSizeLimit (GPU MIOpen
 # handle/GetSolutionCount checks for >2^31-element tensors), and
 # TestGpuMiopenConvFwdBiasResAddActiv* (GPU MIOpen fused residual conv smoke
-# and applicability checks). The other TestMiopenHipdnnMiopenHandle cases stay
+# and applicability checks), and
+# TestGpuConvFwdBiasActivPlan.ExecutesAndMatchesCpuRefFor* (build, execute and
+# compare a fused convolution against the CPU reference on a GPU). The other
+# TestMiopenHipdnnMiopenHandle cases stay
 # in quick.
 # Both tiers use the _quick_excludes list.
 #
@@ -52,6 +55,7 @@ _quick_excludes: &quick_excludes
   - "TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers"
   - "TestGpuMiopenConvPlanBuilder.*AboveSizeLimit"
   - "TestGpuMiopenConvFwdBiasResAddActiv*"
+  - "TestGpuConvFwdBiasActivPlan.ExecutesAndMatchesCpuRefFor*"
 
 test_categories:
   quick:
