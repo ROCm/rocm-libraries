@@ -108,7 +108,8 @@ def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
   if tileInfo.isCachelineImages:
     image = tileInfo.numCachelines * tileInfo.cachelineImageBytes
   elif tileInfo.fp6Paired:
-    image = (tileInfo.kRingSlots or int(tileInfo.globalSubtileGrid[1])) * tileInfo.fp6PairedSlotBytes
+    image = (tileInfo.kRingSlots or int(tileInfo.globalSubtileGrid[1]) // tileInfo.fp6PairKSteps) \
+        * tileInfo.fp6PairedSlotBytes
   else:
     image = numStrips * tileInfo.ldsSubtileSize
   payload = (int(image)
