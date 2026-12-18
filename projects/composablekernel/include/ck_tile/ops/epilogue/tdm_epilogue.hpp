@@ -599,7 +599,6 @@ struct TdmEpilogueStaged
     }
     // SCRATCH: as store_deferred, slab buffer 0 at p_buf0 (written and stored first) and buffers
     // 1, 2, ... from p_smem on
-    static constexpr index_t kParkSlabs = kNumStages / 2; // slabs per stage-1 half (park)
     static constexpr index_t kSlabBytes =
         kStageRows * kLdsRow * static_cast<index_t>(sizeof(ODataType));
     template <typename ODramWindow, typename OAccTile>
@@ -620,16 +619,16 @@ struct TdmEpilogueStaged
             },
             p_buf0);
     }
-    // SCRATCH (kExpPersistParkC): as store_deferred, an even number of slabs, the first half's
-    // buffers from p_lo on, the second half's from p_hi on (a 2-stage pipeline's A and B stage 1)
-    template <typename ODramWindow, typename OAccTile>
+    // SCRATCH (kExpPersistParkC): as store_deferred, the first kLo slabs' buffers from p_lo on,
+    // the rest from p_hi on (a 2-stage pipeline's A and B stage 1)
+    template <index_t kLo = kNumStages / 2, typename ODramWindow, typename OAccTile>
     CK_TILE_DEVICE void store_deferred_park(ODramWindow& out_dram_window,
                                             const OAccTile& o_acc_tile,
                                             void* p_lo,
                                             void* p_hi)
     {
-        static_assert(kStaged && kNumStageBuffers == kNumStages && kNumStages % 2 == 0,
-                      "store_deferred_park: the staged mode, even slabs, a buffer per slab");
+        static_assert(kStaged && kNumStageBuffers == kNumStages && kLo >= 0 && kLo <= kNumStages,
+                      "store_deferred_park: the staged mode, a buffer per slab");
         static_assert(NumDTensor == 0, "store_deferred_park: no D tensors");
         run_staged<true>(
             out_dram_window,
@@ -641,8 +640,8 @@ struct TdmEpilogueStaged
             nullptr,
             [&](auto b) -> void* {
                 constexpr index_t kB = decltype(b)::value;
-                constexpr index_t kH = kNumStages / 2;
-                return static_cast<char*>(kB < kH ? p_lo : p_hi) + (kB % kH) * kSlabBytes;
+                return kB < kLo ? static_cast<char*>(p_lo) + kB * kSlabBytes
+                                : static_cast<char*>(p_hi) + (kB - kLo) * kSlabBytes;
             });
     }
 };

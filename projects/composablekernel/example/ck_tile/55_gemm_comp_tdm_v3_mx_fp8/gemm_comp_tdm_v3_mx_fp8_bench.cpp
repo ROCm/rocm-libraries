@@ -1025,6 +1025,12 @@ int dispatch_policy(const ck_tile::ArgParser& arg)
         "readahead_persist_bb_il", ReadAheadPersistBlockBIlPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
     // (parked: four 64-row slabs, two in A stage 1 and two in B stage 1)
     EX55_TUNED("readahead_persist_park", ReadAheadPersistParkPolicy, 256, 256, 256, 2, 4, 2, 4, 8)
+    // (96-CU parts: 1024 tiles of 256x128 or 128x256 fill the CUs better than 512 of 256x256;
+    // parked slabs: as many as fit in A stage 1, the rest in B stage 1)
+    EX55_TUNED("readahead_staged_il", ReadAheadStagedIlPolicy, 256, 128, 256, 2, 4, 2, 4, 8)
+    EX55_TUNED("readahead_staged_il", ReadAheadStagedIlPolicy, 128, 256, 256, 2, 4, 1, 4, 8)
+    EX55_TUNED("readahead_persist_park", ReadAheadPersistParkPolicy, 256, 128, 256, 2, 4, 2, 4, 8)
+    EX55_TUNED("readahead_persist_park", ReadAheadPersistParkPolicy, 128, 256, 256, 2, 4, 1, 4, 8)
 #endif
 #undef EX55_TUNED
     std::printf("unsupported -policy=%s -tile=%s -cluster=%s (see the header)\n",

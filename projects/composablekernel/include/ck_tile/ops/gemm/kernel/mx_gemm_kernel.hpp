@@ -1607,14 +1607,16 @@ struct MxGemmKernel
                 // (the kernel's LDS is a static array: this address is a constant)
                 if constexpr(sizeof...(p_buf0) == 2)
                 {
-                    // (kExpPersistParkC: the first half of the slabs in A stage 1, the rest in
+                    // (kExpPersistParkC: as many slabs as fit in A stage 1, the rest in
                     // B stage 1)
-                    constexpr index_t kHalfBytes =
-                        EpiloguePipeline::kParkSlabs * EpiloguePipeline::kSlabBytes;
-                    static_assert(kHalfBytes <= MxGemmPipeline::GetALdsStageBytes() &&
-                                      kHalfBytes <= MxGemmPipeline::GetBLdsStageBytes(),
-                                  "kExpPersistParkC: half the C slabs fit an A and a B LDS stage");
-                    EpiloguePipeline{}.store_deferred_park(c_window, c_tile, p_buf0...);
+                    constexpr index_t kSlabs = EpiloguePipeline::kNumStages;
+                    constexpr index_t kSlabB = EpiloguePipeline::kSlabBytes;
+                    constexpr index_t kLo =
+                        min(kSlabs, MxGemmPipeline::GetALdsStageBytes() / kSlabB);
+                    static_assert((kSlabs - kLo) * kSlabB <= MxGemmPipeline::GetBLdsStageBytes(),
+                                  "kExpPersistParkC: the C slabs fit an A and a B LDS stage");
+                    EpiloguePipeline{}.template store_deferred_park<kLo>(
+                        c_window, c_tile, p_buf0...);
                 }
                 else if constexpr(sizeof...(p_buf0) == 1)
                 {
