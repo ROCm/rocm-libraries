@@ -240,16 +240,16 @@ int main(int argc, char** argv)
                 ctx,
                 kern,
                 [&](jitkcKnobs_t* kn) {
-                    jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
+                    KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
                     if(dw)
                     {
-                        jitkcKnobsSetInt(kn, "R", s.r, nullptr);
-                        jitkcKnobsSetInt(kn, "S", s.s, nullptr);
-                        jitkcKnobsSetInt(kn, "stride", s.sh, nullptr);
+                        KNOB_OK(jitkcKnobsSetInt(kn, "R", s.r, nullptr));
+                        KNOB_OK(jitkcKnobsSetInt(kn, "S", s.s, nullptr));
+                        KNOB_OK(jitkcKnobsSetInt(kn, "stride", s.sh, nullptr));
                     }
                     for(auto& [k, v] : knobs)
                     {
-                        jitkcKnobsSetInt(kn, k.c_str(), v, nullptr);
+                        KNOB_OK(jitkcKnobsSetInt(kn, k.c_str(), v, nullptr));
                     }
                 },
                 nullptr,

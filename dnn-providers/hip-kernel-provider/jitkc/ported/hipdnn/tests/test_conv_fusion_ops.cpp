@@ -163,6 +163,11 @@ int runTest(int argc, char** argv)
     const std::string target = argc > 2 ? argv[2] : "gfx1151";
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
+    requireJit(ctx, "test_conv_fusion_ops");
+    // conv_fwd_igemm_wmma is a gfx11-WMMA kernel (target.wmma_layout gfx11, from the target facts its constraints
+    // read). Its cases run there; elsewhere it must decline (UNSUPPORTED) and its cases are n/a.
+    const nlohmann::json facts = targetFacts(target);
+    const bool igemmApplies = facts.value("wmma_layout", "") == "gfx11";
     jitkcDiag_t* d = nullptr;
     jitkcKernel_t* igemm;
     jitkcKernel_t* dw;
@@ -176,19 +181,37 @@ int runTest(int argc, char** argv)
         std::fprintf(stderr, "load: %s\n", jitkcDiagMessage(d));
         return 1;
     }
-    // conv_fwd_igemm_wmma is a gfx11-WMMA kernel; on other targets its constraints decline it (checked
-    // here with an unfused default compile), so its cases are reported n/a instead of failing.
-    bool igemmApplies;
+    // An unfused default compile: SUCCESS where igemm applies, UNSUPPORTED elsewhere; anything else (a compile
+    // error, no JIT) fails, and so does a compile on a target it must decline.
+    int failures = 0;
     {
         jitkcKnobs_t* kn;
         jitkcKnobsCreate(igemm, &kn);
         jitkcArtifact_t* art = nullptr;
         jitkcDiag_t* dg = nullptr;
-        igemmApplies = jitkcCompile(ctx, igemm, kn, target.c_str(), nullptr, &art, &dg)
-                       == JITKC_STATUS_SUCCESS;
-        if(!igemmApplies)
+        const jitkcStatus_t st = jitkcCompile(ctx, igemm, kn, target.c_str(), nullptr, &art, &dg);
+        const char* msg = (dg != nullptr) ? jitkcDiagMessage(dg) : "";
+        if(igemmApplies && st != JITKC_STATUS_SUCCESS)
         {
-            std::printf("igemm: n/a on %s (%s)\n", target.c_str(), jitkcDiagMessage(dg));
+            std::printf("igemm: FAIL, the default compile on %s: %s\n", target.c_str(), msg);
+            ++failures;
+        }
+        else if(!igemmApplies && st == JITKC_STATUS_SUCCESS)
+        {
+            std::printf("igemm: FAIL, compiled on %s, which it must decline (not gfx11 WMMA)\n",
+                        target.c_str());
+            ++failures;
+        }
+        else if(!igemmApplies && st != JITKC_STATUS_UNSUPPORTED)
+        {
+            std::printf("igemm: FAIL, the default compile on %s did not decline: %s\n",
+                        target.c_str(),
+                        msg);
+            ++failures;
+        }
+        else if(!igemmApplies)
+        {
+            std::printf("igemm: n/a on %s, declined as expected (%s)\n", target.c_str(), msg);
         }
         if(art != nullptr)
         {
@@ -198,7 +221,6 @@ int runTest(int argc, char** argv)
     }
     std::mt19937 rng(23);
     std::uniform_real_distribution<float> u(-1.f, 1.f);
-    int failures = 0;
     int runs = 0;
     // igemm: M = N*P*Q = 2*9*11 = 198 (M tail), K = 40 (N tail with bn 64); dw: Q = 13 (tw 8 tail), P = 15 (th 4 tail).
     const ConvShape gs{.n = 2,
@@ -304,7 +326,7 @@ int runTest(int argc, char** argv)
                         ctx,
                         dw,
                         [&](jitkcKnobs_t* kn) {
-                            jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
+                            KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
                             for(auto [n, v] : {std::pair{"R", 3},
                                                {"S", 3},
                                                {"stride", 1},
@@ -312,7 +334,7 @@ int runTest(int argc, char** argv)
                                                {"tw", 8},
                                                {"vec", 2}})
                             {
-                                jitkcKnobsSetInt(kn, n, v, nullptr);
+                                KNOB_OK(jitkcKnobsSetInt(kn, n, v, nullptr));
                             }
                         },
                         req.c_str(),
@@ -342,7 +364,7 @@ int runTest(int argc, char** argv)
                         ctx,
                         igemm,
                         [&](jitkcKnobs_t* kn) {
-                            jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
+                            KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
                             for(auto [n, v] : {std::pair{"bm", 64},
                                                {"bn", 64},
                                                {"bk", 32},
@@ -353,7 +375,7 @@ int runTest(int argc, char** argv)
                                                {"epi", 1},
                                                {"wpe", 0}})
                             {
-                                jitkcKnobsSetInt(kn, n, v, nullptr);
+                                KNOB_OK(jitkcKnobsSetInt(kn, n, v, nullptr));
                             }
                         },
                         req.c_str(),

@@ -354,40 +354,40 @@ int runTest(int argc, char** argv)
                     bias.up();
                     HIP_OK(hipMemset(y.dev, 0x7f, y.host.size()));
                     ConvRun run;
-                    const bool built
-                        = run.build(ctx,
-                                    kern,
-                                    [&](jitkcKnobs_t* kn) {
-                                        jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
-                                        for(auto [n, v] : {std::pair{"bm", t.bm},
-                                                           {"bn", t.bn},
-                                                           {"bk", t.bk},
-                                                           {"waves_m", t.wm},
-                                                           {"waves_n", t.wn},
-                                                           {"vec", t.vec},
-                                                           {"swz", t.swz},
-                                                           {"epi", t.epi},
-                                                           {"wpe", t.wpe},
-                                                           {"stages", st}})
-                                        {
-                                            jitkcKnobsSetInt(kn, n, v, nullptr);
-                                        }
-                                    },
-                                    convFuseJson(fz),
-                                    target,
-                                    {{"x", x.dev},
-                                     {"w", w.dev},
-                                     {"y", y.dev},
-                                     {"scale", scale.dev},
-                                     {"bias", bias.dev}},
-                                    {{"N", s.n},         {"C", s.c},         {"D", s.d},
-                                     {"H", s.h},         {"W", s.w},         {"K", s.k},
-                                     {"G", s.g},         {"Z", z},           {"P", p},
-                                     {"Q", q},           {"T", s.t},         {"R", s.r},
-                                     {"S", s.s},         {"pad_d", s.pd},    {"pad_h", s.ph},
-                                     {"pad_w", s.pw},    {"stride_d", s.sd}, {"stride_h", s.sh},
-                                     {"stride_w", s.sw}, {"dil_d", s.dd},    {"dil_h", s.dh},
-                                     {"dil_w", s.dw}});
+                    const bool built = run.build(
+                        ctx,
+                        kern,
+                        [&](jitkcKnobs_t* kn) {
+                            KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
+                            for(auto [n, v] : {std::pair{"bm", t.bm},
+                                               {"bn", t.bn},
+                                               {"bk", t.bk},
+                                               {"waves_m", t.wm},
+                                               {"waves_n", t.wn},
+                                               {"vec", t.vec},
+                                               {"swz", t.swz},
+                                               {"epi", t.epi},
+                                               {"wpe", t.wpe},
+                                               {"stages", st}})
+                            {
+                                KNOB_OK(jitkcKnobsSetInt(kn, n, v, nullptr));
+                            }
+                        },
+                        convFuseJson(fz),
+                        target,
+                        {{"x", x.dev},
+                         {"w", w.dev},
+                         {"y", y.dev},
+                         {"scale", scale.dev},
+                         {"bias", bias.dev}},
+                        {{"N", s.n},         {"C", s.c},         {"D", s.d},
+                         {"H", s.h},         {"W", s.w},         {"K", s.k},
+                         {"G", s.g},         {"Z", z},           {"P", p},
+                         {"Q", q},           {"T", s.t},         {"R", s.r},
+                         {"S", s.s},         {"pad_d", s.pd},    {"pad_h", s.ph},
+                         {"pad_w", s.pw},    {"stride_d", s.sd}, {"stride_h", s.sh},
+                         {"stride_w", s.sw}, {"dil_d", s.dd},    {"dil_h", s.dh},
+                         {"dil_w", s.dw}});
                     ++runs;
                     if(!built)
                     {

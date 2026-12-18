@@ -150,13 +150,13 @@ int runTest(int argc, char** argv)
             {
                 jitkcKnobs_t* kn;
                 jitkcKnobsCreate(kern, &kn);
-                jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
-                jitkcKnobsSetInt(kn, "R", sh.r, nullptr);
-                jitkcKnobsSetInt(kn, "S", sh.s, nullptr);
-                jitkcKnobsSetInt(kn, "stride", sh.stride, nullptr);
-                jitkcKnobsSetInt(kn, "pad", sh.pad, nullptr);
-                jitkcKnobsSetInt(kn, "dil", sh.dil, nullptr);
-                jitkcKnobsSetInt(kn, "vec", sh.c % 8 == 0 ? 8 : 4, nullptr);
+                KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
+                KNOB_OK(jitkcKnobsSetInt(kn, "R", sh.r, nullptr));
+                KNOB_OK(jitkcKnobsSetInt(kn, "S", sh.s, nullptr));
+                KNOB_OK(jitkcKnobsSetInt(kn, "stride", sh.stride, nullptr));
+                KNOB_OK(jitkcKnobsSetInt(kn, "pad", sh.pad, nullptr));
+                KNOB_OK(jitkcKnobsSetInt(kn, "dil", sh.dil, nullptr));
+                KNOB_OK(jitkcKnobsSetInt(kn, "vec", sh.c % 8 == 0 ? 8 : 4, nullptr));
                 const jitkcCompileOptions_t opts{.structSize = sizeof(jitkcCompileOptions_t),
                                                  .emit = 0,
                                                  .fusionJson = fusionJson(fz)};

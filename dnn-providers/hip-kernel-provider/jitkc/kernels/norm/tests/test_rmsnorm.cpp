@@ -66,9 +66,9 @@ int runTest(int argc, char** argv)
     {
         jitkcKnobs_t* kn;
         jitkcKnobsCreate(k, &kn);
-        jitkcKnobsSetEnum(kn, "dtype", c.dt.c_str(), nullptr);
-        jitkcKnobsSetInt(kn, "block", c.block, nullptr);
-        jitkcKnobsSetInt(kn, "vec", c.vec, nullptr);
+        KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", c.dt.c_str(), nullptr));
+        KNOB_OK(jitkcKnobsSetInt(kn, "block", c.block, nullptr));
+        KNOB_OK(jitkcKnobsSetInt(kn, "vec", c.vec, nullptr));
         jitkcArtifact_t* art = nullptr;
         const auto t0 = std::chrono::steady_clock::now();
         const jitkcCompileOptions_t opts{.structSize = sizeof(jitkcCompileOptions_t),
@@ -198,7 +198,7 @@ int runTest(int argc, char** argv)
     {
         jitkcKnobs_t* kn;
         jitkcKnobsCreate(k, &kn);
-        jitkcKnobsSetInt(kn, "vec", 8, nullptr);
+        KNOB_OK(jitkcKnobsSetInt(kn, "vec", 8, nullptr));
         jitkcArtifact_t* art;
         jitkcCompile(ctx, k, kn, target.c_str(), nullptr, &art, nullptr);
         jitkcArgs_t* a;
@@ -220,8 +220,8 @@ int runTest(int argc, char** argv)
     {
         jitkcKnobs_t* kn;
         jitkcKnobsCreate(k, &kn);
-        jitkcKnobsSetEnum(kn, "dtype", "f32", nullptr);
-        jitkcKnobsSetInt(kn, "vec", 8, nullptr);
+        KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", "f32", nullptr));
+        KNOB_OK(jitkcKnobsSetInt(kn, "vec", 8, nullptr));
         const jitkcStatus_t s = jitkcCheck(k, kn, target.c_str(), &d);
         std::printf("constraint dtype=f32 vec=8: %s (%s)\n",
                     s == JITKC_STATUS_UNSUPPORTED ? "refused as expected" : "NOT refused",

@@ -217,7 +217,7 @@ int runTest(int argc, char** argv)
                     ctx,
                     kern,
                     [&](jitkcKnobs_t* kn) {
-                        jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
+                        KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
                         for(auto [n, v] : {std::pair{"cg", s.c / s.g},
                                            {"bm", t.bm},
                                            {"bn", t.bn},
@@ -225,7 +225,7 @@ int runTest(int argc, char** argv)
                                            {"waves_n", t.wn},
                                            {"epi", t.epi}})
                         {
-                            jitkcKnobsSetInt(kn, n, v, nullptr);
+                            KNOB_OK(jitkcKnobsSetInt(kn, n, v, nullptr));
                         }
                     },
                     convFuseJson(fz),

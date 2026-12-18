@@ -238,13 +238,13 @@ int runTest(int argc, char** argv)
                     = run.build(ctx,
                                 kern,
                                 [&](jitkcKnobs_t* kn) {
-                                    jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
-                                    jitkcKnobsSetInt(kn, "R", s.r, nullptr);
-                                    jitkcKnobsSetInt(kn, "S", s.s, nullptr);
-                                    jitkcKnobsSetInt(kn, "stride", s.sh, nullptr);
-                                    jitkcKnobsSetInt(kn, "th", cs.th, nullptr);
-                                    jitkcKnobsSetInt(kn, "tw", cs.tw, nullptr);
-                                    jitkcKnobsSetInt(kn, "vec", cs.vec, nullptr);
+                                    KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
+                                    KNOB_OK(jitkcKnobsSetInt(kn, "R", s.r, nullptr));
+                                    KNOB_OK(jitkcKnobsSetInt(kn, "S", s.s, nullptr));
+                                    KNOB_OK(jitkcKnobsSetInt(kn, "stride", s.sh, nullptr));
+                                    KNOB_OK(jitkcKnobsSetInt(kn, "th", cs.th, nullptr));
+                                    KNOB_OK(jitkcKnobsSetInt(kn, "tw", cs.tw, nullptr));
+                                    KNOB_OK(jitkcKnobsSetInt(kn, "vec", cs.vec, nullptr));
                                 },
                                 convFuseJson(fz),
                                 target,

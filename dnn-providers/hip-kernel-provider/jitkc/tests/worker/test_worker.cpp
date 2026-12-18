@@ -203,7 +203,11 @@ Res compileDesc(jitkcContext_t* ctx,
     jitkcKnobsCreate(k, &kn);
     if(!knobsJson.empty())
     {
-        jitkcKnobsSetJson(kn, knobsJson.c_str(), nullptr);
+        if(jitkcKnobsSetJson(kn, knobsJson.c_str(), nullptr) != JITKC_STATUS_SUCCESS)
+        {
+            std::fprintf(stderr, "FAIL: knobs %s rejected\n", knobsJson.c_str());
+            std::exit(1);
+        }
     }
     const jitkcCompileOptions_t opts{
         .structSize = sizeof(opts), .emit = emit, .fusionJson = nullptr};
@@ -2199,6 +2203,30 @@ int run(int argc, char** argv)
         return hostDeathChild(argc > 3 ? argv[3] : "hang");
     }
     const bool all = cmd == "all";
+    // A mode name that matches no test runs nothing; it must not report "0 failure(s)".
+    static const std::array<const char*, 13> MODES = {"faults",
+                                                      "gating",
+                                                      "unavailable",
+                                                      "fds",
+                                                      "junk",
+                                                      "env",
+                                                      "cache",
+                                                      "shared",
+                                                      "dll_dirs",
+                                                      "hostdeath",
+                                                      "equivalence",
+                                                      "concurrency",
+                                                      "overhead"};
+    if(!all && std::ranges::find(MODES, cmd) == MODES.end())
+    {
+        std::fprintf(stderr, "FAIL: unknown mode '%s'; modes: all", cmd.c_str());
+        for(const char* m : MODES)
+        {
+            std::fprintf(stderr, " %s", m);
+        }
+        std::fprintf(stderr, "\n");
+        return 2;
+    }
     if(all || cmd == "faults")
     {
         testFaults();
