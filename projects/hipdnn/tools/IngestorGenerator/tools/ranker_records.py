@@ -373,10 +373,8 @@ def _mark(args) -> int:
             print(f"  {path.relative_to(_REPO)}")
     if not todo:
         print("no moved codegen fingerprint")
-        if not forced and unchecked:
-            print(
-                f"{unchecked} record(s) not checked: dvc pull their KDPs to check them"
-            )
+    if not forced and unchecked:
+        print(f"{unchecked} record(s) not checked: dvc pull their KDPs to check them")
     return 0
 
 

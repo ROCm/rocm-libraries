@@ -226,6 +226,16 @@ def test_marking_names_the_records_it_could_not_check(monkeypatch, capsys):
     )
     assert ranker_records.main(["mark-stale", "--since", _SINCE]) == 0
     assert "1 record(s) not checked" in capsys.readouterr().out
+    # the count is printed even when a moved record is found
+    monkeypatch.setattr(
+        ranker_records,
+        "shipped_fingerprint",
+        lambda r: _OTHER if r is checked else None,
+    )
+    assert ranker_records.main(["mark-stale", "--since", _SINCE, "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "would mark stale" in out
+    assert "1 record(s) not checked" in out
 
 
 @pytest.mark.parametrize(
