@@ -1,0 +1,11 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Depthwise convolution backward weights, the fold of conv_depthwise_valu_wrw (an auxiliary kernel of its engine):
+# the partition sums added in partition order and rounded once into dw. The kernel lives in the shared module
+# dw.wrw (src/engines/jitkc/conv/depthwise/kernels/conv_depthwise_common/dw/wrw.lua).
+kernel: conv_depthwise_valu_wrw_fold
+language: jkl
+code:
+  local wrw = jitkc.import("dw.wrw")
+  wrw.fold({w = w, partial = partial, K = K, T = T, R = R, S = S, partitions = partitions, flip = flip}, knob)

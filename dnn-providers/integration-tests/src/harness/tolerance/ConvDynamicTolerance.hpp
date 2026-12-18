@@ -23,6 +23,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_frontend/Types.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesConv.hpp>
 
 #include "harness/input-init/FillRecipe.hpp"
@@ -1052,6 +1053,527 @@ inline bool hasDynamicToleranceFor(hipdnn_flatbuffers_sdk::data_objects::DataTyp
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
     return outputType == DataType::HALF || outputType == DataType::BFLOAT16
            || outputType == DataType::FLOAT;
+}
+
+/// The relative error of each product of a TF32-class float convolution, against the float
+/// product. A TF32 multiply (xf32) rounds each float operand to 10 explicit mantissa bits (unit
+/// roundoff 2^-11), so its product is off by up to about 2 * 2^-11 = 2^-10 of its magnitude; the
+/// three-bf16 split (THREE_BF16_PRODUCT_ERROR, 3 * 2^-16 at most) stays well inside that. One bound
+/// grades both, as cuDNN's one TENSOR_CORE note covers both. With REDUCED_PRECISION_PRODUCT_MARGIN
+/// (4) the term's atol is 4 * 2^-10 * sigma; the gfx942 xf32 forward engine's worst elements need at
+/// most 0.43 of the whole tolerance (tolerances.md).
+inline constexpr double TF32_PRODUCT_ERROR = 0x1p-10;
+
+/// The relative error of each product the engine forms beyond the float product, from the
+/// numerical notes it states (ConvToleranceCoefficients::productRelativeError), with cuDNN's meaning:
+/// on a float output, TENSOR_CORE says the engine multiplies on matrix units in reduced precision
+/// (TF32 class: xf32 or the three-bf16 split), and DOWN_CONVERT_INPUTS that it converts its inputs
+/// to a narrower type. Either gives TF32_PRODUCT_ERROR (DOWN_CONVERT_INPUTS shares the constant
+/// until an engine with a single-part 16-bit conversion needs its own). No note gives 0: the engine
+/// is graded as a float multiplier. A half or bfloat16 output's own rounding is coarser than the
+/// products' error relative to it, so its tolerance does not change.
+inline double productRelativeErrorFor(const std::vector<hipdnn_frontend::NumericalNote>& notes,
+                                      hipdnn_flatbuffers_sdk::data_objects::DataType outputType)
+{
+    if(outputType != hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
+    {
+        return 0.0;
+    }
+    const auto states = [&](hipdnn_frontend::NumericalNote note) {
+        return std::find(notes.begin(), notes.end(), note) != notes.end();
+    };
+    return states(hipdnn_frontend::NumericalNote::TENSOR_CORE)
+                   || states(hipdnn_frontend::NumericalNote::DOWN_CONVERT_INPUTS)
+               ? TF32_PRODUCT_ERROR
+               : 0.0;
+}
+
+/// The growth of a Winograd form's error: the root mean square output error, over u * sigma, of
+/// one rounding (relative, uniform within u) of every transformed filter and input value, for
+/// independent zero-mean operands. With U = G g G^T, V = B^T d B and y = A^T (sum over the C
+/// channels of U V) A, those roundings give an output error of variance
+/// (2/3) u^2 C E[g^2] E[d^2] S_i S_j, S_i = sum_a A_ai^2 (sum_p G_ap^2) (sum_p B_pa^2), against
+/// sigma^2 = C r^2 E[g^2] E[d^2]: sqrt(2/3) * max_i S_i / r. The transform matrices are the hip
+/// kernel provider's Winograd engines' (tolerances.md).
+inline double winogradGrowth(double maxS, double filterTaps)
+{
+    return std::sqrt(2.0 / 3.0) * maxS / filterTaps;
+}
+
+/// F(2,3): S = 5, r = 3. F(3,2), the stride-2 form on the 2x2 phase sub-filters: S = 4, r = 2.
+/// F(4,3): S = 94 1/3, r = 3.
+inline const double WINOGRAD_F23_GROWTH = winogradGrowth(5.0, 3.0);
+inline const double WINOGRAD_F32_GROWTH = winogradGrowth(4.0, 2.0);
+inline const double WINOGRAD_F43_GROWTH = winogradGrowth(283.0 / 3.0, 3.0);
+
+/// The rounding inside the transforms: every float operation of the filter, input and output
+/// transforms (the HIP original's and the port's operation order, contracted: a product by a constant
+/// that feeds an add fuses into an FMA; scalings by powers of two are exact) rounds its value with
+/// a relative error uniform within u32, and the error goes through the rest of the linear program to
+/// the output. To first order that is exact: per output position, the variance is
+/// sum over operations of (u32^2 / 3) E[value^2] gain^2, against sigma^2 = C r^2 E[g^2] E[d^2]; C cancels
+/// (each channel's transforms round on their own, and the output transform's values are sums over the
+/// C channels). These are the root-mean-square errors in u32 * sigma at the worst output position of
+/// the tile (tolerances.md has the computation): F(2,3) 2.18, F(3,2) 2.24, F(4,3) 43.32 (where both
+/// operands of an add are such products, the larger of fusing either; 44.84 uncontracted). F(4,3)'s
+/// output transform takes coefficients up to 8 and cancels them back, so its rounding dominates the
+/// Winograd error when a group has few channels (depthwise: one).
+inline constexpr double WINOGRAD_TILE4_INTERNAL = 2.24;
+inline constexpr double WINOGRAD_F43_INTERNAL = 43.32;
+
+/// The multiple of the internal-rounding rms the term grants. The rounding errors scale with each
+/// operation's value, not with sigma, so their tail is heavier than a Gaussian's: an emulation of the
+/// contracted F(4,3) transforms over 1.6 million outputs (C = 1 and 4, uniform fill, two seeds) gives a
+/// largest error of 8.8 times the rms, and the HIP original on the device 10.6 times (its worst element
+/// at C = 1 on gfx90a, 458 u32 * sigma). 14 leaves a headroom of 1.3 over the device.
+inline constexpr double WINOGRAD_INTERNAL_MARGIN = 14.0;
+/// The transform growth (winogradGrowth) of the Winograd form an engine states: WINOGRAD with
+/// WINOGRAD_TILE_4x4 (an input tile of 4: F(2,3) or F(3,2), the larger growth, F(3,2)'s) or with
+/// WINOGRAD_TILE_6x6 (F(4,3)); WINOGRAD alone takes F(4,3)'s, the largest modeled. nullopt
+/// without WINOGRAD, or with WINOGRAD_TILE_13x13, a form not modeled.
+inline std::optional<double>
+    winogradGrowthFor(const std::vector<hipdnn_frontend::NumericalNote>& notes)
+{
+    using hipdnn_frontend::NumericalNote;
+    const auto states = [&](NumericalNote note) {
+        return std::find(notes.begin(), notes.end(), note) != notes.end();
+    };
+    if(!states(NumericalNote::WINOGRAD) || states(NumericalNote::WINOGRAD_TILE_13x13))
+    {
+        return std::nullopt;
+    }
+    if(states(NumericalNote::WINOGRAD_TILE_4x4) && !states(NumericalNote::WINOGRAD_TILE_6x6))
+    {
+        return std::max(WINOGRAD_F23_GROWTH, WINOGRAD_F32_GROWTH);
+    }
+    return WINOGRAD_F43_GROWTH;
+}
+
+/// The output error over sigma, root mean square, of the transforms of an engine that states
+/// WINOGRAD (ConvToleranceCoefficients::winogradError; the backward-data term): growth * (u_io +
+/// sqrt(channels) * u32) + (WINOGRAD_INTERNAL_MARGIN / WINOGRAD_MARGIN) * internal * u32. The
+/// transformed operands are rounded once to the I/O type (u_io its unit roundoff, u32 for float), the
+/// transform-domain products are summed in float over the channels of a group (times the stride
+/// phases: a stride-2 form sums 4 phase sub-filters), and every operation inside the transforms rounds
+/// in float (internal: WINOGRAD_TILE4_INTERNAL or WINOGRAD_F43_INTERNAL by the tile, independent of
+/// the channels; scaled so that WINOGRAD_MARGIN * w grants it WINOGRAD_INTERNAL_MARGIN).
+/// 0 for an engine that does not state WINOGRAD, a form not modeled, an output type other than
+/// half, bfloat16 or float, or no channel count.
+inline double winogradErrorFor(const std::vector<hipdnn_frontend::NumericalNote>& notes,
+                               hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                               std::optional<int64_t> channels)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    const auto growth = winogradGrowthFor(notes);
+    const auto eps = detail::epsilonOf(outputType);
+    if(!growth.has_value() || !eps.has_value() || outputType == DataType::DOUBLE
+       || !channels.has_value() || *channels <= 0)
+    {
+        return 0.0;
+    }
+    const double floatUnitRoundoff = std::ldexp(1.0, -24);
+    const double ioUnitRoundoff = *eps / 2.0;
+    const auto states = [&](hipdnn_frontend::NumericalNote note) {
+        return std::find(notes.begin(), notes.end(), note) != notes.end();
+    };
+    // The form winogradGrowthFor took: a 4x4 tile alone, else F(4,3).
+    const double internal = states(hipdnn_frontend::NumericalNote::WINOGRAD_TILE_4x4)
+                                    && !states(hipdnn_frontend::NumericalNote::WINOGRAD_TILE_6x6)
+                                ? WINOGRAD_TILE4_INTERNAL
+                                : WINOGRAD_F43_INTERNAL;
+    return *growth
+               * (ioUnitRoundoff + std::sqrt(static_cast<double>(*channels)) * floatUnitRoundoff)
+           + WINOGRAD_INTERNAL_MARGIN / hipdnn_test_sdk::utilities::conv::WINOGRAD_MARGIN * internal
+                 * floatUnitRoundoff;
+}
+
+/// The channels a Winograd engine sums over in the transform domain for @p outputUid, times the
+/// stride phases: for the y of the graph's convolution-forward node, its filter's input channels
+/// (C/G); for the dx of a backward-data node, its filter's output channels over the groups (K/G);
+/// each times the product of the strides. nullopt for any other output or a malformed filter.
+inline std::optional<int64_t>
+    winogradChannels(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
+                     int64_t outputUid)
+{
+    namespace data = hipdnn_flatbuffers_sdk::data_objects;
+    const auto dimsOf = [&](int64_t uid) -> std::vector<int64_t> {
+        const auto& tensors = wrapper.getTensorMap();
+        const auto it = tensors.find(uid);
+        if(it == tensors.end() || it->second->dims() == nullptr)
+        {
+            return {};
+        }
+        return {it->second->dims()->begin(), it->second->dims()->end()};
+    };
+    const auto phases = [](const flatbuffers::Vector<int64_t>* stride) -> int64_t {
+        int64_t product = 1;
+        if(stride != nullptr)
+        {
+            for(const auto s : *stride)
+            {
+                product *= std::max<int64_t>(s, 1);
+            }
+        }
+        return product;
+    };
+    for(uint32_t i = 0; i < wrapper.nodeCount(); ++i)
+    {
+        const auto& node = wrapper.getNode(i);
+        if(node.attributes_type() == data::NodeAttributes::ConvolutionFwdAttributes)
+        {
+            // A forward graph's output is its convolution's y or a pointwise chain after it.
+            const auto* conv = node.attributes_as_ConvolutionFwdAttributes();
+            const auto w = dimsOf(conv->w_tensor_uid());
+            if(w.size() < 3 || w[1] <= 0)
+            {
+                return std::nullopt;
+            }
+            return w[1] * phases(conv->stride());
+        }
+        if(node.attributes_type() == data::NodeAttributes::ConvolutionBwdAttributes)
+        {
+            const auto* conv = node.attributes_as_ConvolutionBwdAttributes();
+            const auto w = dimsOf(conv->w_tensor_uid());
+            const auto dx = dimsOf(conv->dx_tensor_uid());
+            if(conv->dx_tensor_uid() != outputUid || w.size() < 3 || dx.size() != w.size()
+               || w[1] <= 0 || dx[1] % w[1] != 0 || dx[1] == 0)
+            {
+                return std::nullopt;
+            }
+            return w[0] / (dx[1] / w[1]) * phases(conv->stride());
+        }
+    }
+    return std::nullopt;
+}
+
+/// A backward-weights Winograd form F(3,r): dW = G^T [sum over the tiles of (A dy A^T) (B^T x B),
+/// elementwise] G, with F(r,3)'s matrices (the transposition duality), an r x r dy tile and an
+/// (r + 2) x (r + 2) transform tile. The growth is winogradGrowth's with the filter and output
+/// transforms' roles swapped: S_i = sum_a G_ai^2 (sum_p A_ap^2) (sum_p B_pa^2) over the dW taps i,
+/// against sigma^2 = tiles r^2 E[dy^2] E[x^2], over r dy taps. internal is the rounding inside the
+/// x, dy and dW transforms and of the float GEMM result, root mean square at the worst tap in
+/// u32 * sigma (an f32 emulation, every operation rounded; tolerances.md).
+struct WinogradWrwForm
+{
+    int64_t dyTile;
+    double growth;
+    double internal;
+};
+
+/// The hip kernel provider's backward-weights matrices: F(3,2) S = 4 (growth 1.63, F(3,2)'s forward
+/// growth), F(3,4) S = 307/9 (6.96), F(3,6) S = 7493/48 (21.2).
+inline const WinogradWrwForm WINOGRAD_WRW_F32{2, winogradGrowth(4.0, 2.0), 2.01};
+inline const WinogradWrwForm WINOGRAD_WRW_F34{4, winogradGrowth(307.0 / 9.0, 4.0), 10.75};
+inline const WinogradWrwForm WINOGRAD_WRW_F36{6, winogradGrowth(7493.0 / 48.0, 6.0), 36.32};
+
+/// The smallest and the largest backward-weights form of an engine that states WINOGRAD, by its
+/// tile notes: WINOGRAD_TILE_4x4 F(3,2), WINOGRAD_TILE_6x6 F(3,4); WINOGRAD alone F(3,6), the
+/// largest modeled (its 8x8 tile has no note). nullopt without WINOGRAD, or with
+/// WINOGRAD_TILE_13x13, a form not modeled.
+inline std::optional<std::pair<WinogradWrwForm, WinogradWrwForm>>
+    winogradWrwFormsFor(const std::vector<hipdnn_frontend::NumericalNote>& notes)
+{
+    using hipdnn_frontend::NumericalNote;
+    const auto states = [&](NumericalNote note) {
+        return std::find(notes.begin(), notes.end(), note) != notes.end();
+    };
+    if(!states(NumericalNote::WINOGRAD) || states(NumericalNote::WINOGRAD_TILE_13x13))
+    {
+        return std::nullopt;
+    }
+    const bool tile4 = states(NumericalNote::WINOGRAD_TILE_4x4);
+    const bool tile6 = states(NumericalNote::WINOGRAD_TILE_6x6);
+    if(!tile4 && !tile6)
+    {
+        return std::make_pair(WINOGRAD_WRW_F36, WINOGRAD_WRW_F36);
+    }
+    return std::make_pair(tile4 ? WINOGRAD_WRW_F32 : WINOGRAD_WRW_F34,
+                          tile6 ? WINOGRAD_WRW_F34 : WINOGRAD_WRW_F32);
+}
+
+/// The dy dims of the backward-weights node whose dw is @p outputUid; nullopt for any other output.
+inline std::optional<std::vector<int64_t>>
+    winogradWrwDy(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
+                  int64_t outputUid)
+{
+    namespace data = hipdnn_flatbuffers_sdk::data_objects;
+    for(uint32_t i = 0; i < wrapper.nodeCount(); ++i)
+    {
+        const auto& node = wrapper.getNode(i);
+        if(node.attributes_type() != data::NodeAttributes::ConvolutionWrwAttributes)
+        {
+            continue;
+        }
+        const auto* conv = node.attributes_as_ConvolutionWrwAttributes();
+        const auto& tensors = wrapper.getTensorMap();
+        const auto it = tensors.find(conv->dy_tensor_uid());
+        if(conv->dw_tensor_uid() != outputUid || it == tensors.end()
+           || it->second->dims() == nullptr || it->second->dims()->size() < 3)
+        {
+            return std::nullopt;
+        }
+        return std::vector<int64_t>(it->second->dims()->begin(), it->second->dims()->end());
+    }
+    return std::nullopt;
+}
+
+/// The output error over sigma, root mean square, of a Winograd engine's backward weights
+/// (ConvToleranceCoefficients::winogradError on a dw output). The transform-domain products are
+/// summed in float over the tiles (N times the dy tiles of the spatial extents), so a form's term
+/// is growth * (u_op + sqrt(tiles) * u32) + (WINOGRAD_INTERNAL_MARGIN / WINOGRAD_MARGIN) * internal
+/// * u32, u_op the unit roundoff of its transformed operands. The term is the larger of the
+/// smallest stated form on operands rounded to the I/O type and the largest on float operands: a
+/// larger tile's growth (7.0 and 21.2) puts 16-bit operands outside every 16-bit band, so a
+/// 16-bit graph runs the larger tiles on float operands. 0 for an engine that does not state
+/// WINOGRAD, a form not modeled, an output type other than half, bfloat16 or float, or no dy.
+inline double winogradWrwErrorFor(const std::vector<hipdnn_frontend::NumericalNote>& notes,
+                                  hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                                  const std::optional<std::vector<int64_t>>& dy)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    const auto forms = winogradWrwFormsFor(notes);
+    const auto eps = detail::epsilonOf(outputType);
+    if(!forms.has_value() || !eps.has_value() || outputType == DataType::DOUBLE || !dy.has_value()
+       || (*dy)[0] <= 0)
+    {
+        return 0.0;
+    }
+    const double floatUnitRoundoff = std::ldexp(1.0, -24);
+    const auto term = [&](const WinogradWrwForm& form, double operandUnitRoundoff) {
+        auto tiles = static_cast<double>((*dy)[0]);
+        for(size_t d = 2; d < dy->size(); ++d)
+        {
+            // Tiles along this axis: a whole-number ceiling division, then scaled in double.
+            const auto axisTiles = ((*dy)[d] + form.dyTile - 1) / form.dyTile;
+            tiles *= static_cast<double>(axisTiles);
+        }
+        return form.growth * (operandUnitRoundoff + std::sqrt(tiles) * floatUnitRoundoff)
+               + WINOGRAD_INTERNAL_MARGIN / hipdnn_test_sdk::utilities::conv::WINOGRAD_MARGIN
+                     * form.internal * floatUnitRoundoff;
+    };
+    return std::max(term(forms->first, *eps / 2.0), term(forms->second, floatUnitRoundoff));
+}
+
+/// The FFT error model of the FFT convolution engines (the HIP original's, which their tree and
+/// provider tests grade with): an output of an FFT convolution is off by up to
+/// FFT_ERROR_COEFFICIENT * log2(N) * u32 * max|ref|, N the points of one transform, u32 the unit
+/// roundoff of float (the transforms are in float). The error is absolute: it scales with the
+/// transform's magnitude, so an output that cancels to about 0 carries it whole.
+inline constexpr double FFT_ERROR_COEFFICIENT = 8.0;
+
+/// The most points a transform of the FFT engines takes along one axis (larger planes are tiled).
+inline constexpr int64_t FFT_MAX_AXIS_POINTS = 64;
+
+/// The FFT term over max|ref| of an engine that states NumericalNote::FFT:
+/// FFT_ERROR_COEFFICIENT * log2(N) * u32, N the product over the spatial axes of
+/// FFT_MAX_AXIS_POINTS, or 1 along an axis whose padded extent is 1 (a 1-D transform), at least 2.
+/// The axes are those of the tensor the transform reads: x for forward and backward weights, dy
+/// for backward data. 0 for an engine that does not state FFT or a graph with no convolution.
+inline double fftErrorFor(const std::vector<hipdnn_frontend::NumericalNote>& notes,
+                          const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper)
+{
+    namespace data = hipdnn_flatbuffers_sdk::data_objects;
+    if(std::find(notes.begin(), notes.end(), hipdnn_frontend::NumericalNote::FFT) == notes.end())
+    {
+        return 0.0;
+    }
+    const auto dimsOf = [&](int64_t uid) -> std::vector<int64_t> {
+        const auto& tensors = wrapper.getTensorMap();
+        const auto it = tensors.find(uid);
+        if(it == tensors.end() || it->second->dims() == nullptr)
+        {
+            return {};
+        }
+        return {it->second->dims()->begin(), it->second->dims()->end()};
+    };
+    const auto points = [&](int64_t uid,
+                            const flatbuffers::Vector<int64_t>* pre,
+                            const flatbuffers::Vector<int64_t>* post) -> std::optional<double> {
+        const auto dims = dimsOf(uid);
+        if(dims.size() < 3)
+        {
+            return std::nullopt;
+        }
+        double n = 1.0;
+        for(size_t axis = 2; axis < dims.size(); ++axis)
+        {
+            const size_t i = axis - 2;
+            int64_t extent = dims[axis];
+            extent += pre != nullptr && i < pre->size() ? pre->Get(static_cast<uint32_t>(i)) : 0;
+            extent += post != nullptr && i < post->size() ? post->Get(static_cast<uint32_t>(i)) : 0;
+            n *= extent > 1 ? static_cast<double>(FFT_MAX_AXIS_POINTS) : 1.0;
+        }
+        return std::max(n, 2.0);
+    };
+    std::optional<double> n;
+    for(uint32_t i = 0; i < wrapper.nodeCount() && !n.has_value(); ++i)
+    {
+        const auto& node = wrapper.getNode(i);
+        switch(node.attributes_type())
+        {
+        case data::NodeAttributes::ConvolutionFwdAttributes:
+        {
+            const auto* conv = node.attributes_as_ConvolutionFwdAttributes();
+            n = points(conv->x_tensor_uid(), conv->pre_padding(), conv->post_padding());
+            break;
+        }
+        case data::NodeAttributes::ConvolutionBwdAttributes:
+        {
+            const auto* conv = node.attributes_as_ConvolutionBwdAttributes();
+            n = points(conv->dy_tensor_uid(), nullptr, nullptr);
+            break;
+        }
+        case data::NodeAttributes::ConvolutionWrwAttributes:
+        {
+            const auto* conv = node.attributes_as_ConvolutionWrwAttributes();
+            n = points(conv->x_tensor_uid(), conv->pre_padding(), conv->post_padding());
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    if(!n.has_value())
+    {
+        return 0.0;
+    }
+    return FFT_ERROR_COEFFICIENT * std::log2(*n) * std::ldexp(1.0, -24);
+}
+
+/// The terms an engine's numerical notes add to the tolerance of one output: each note whose
+/// algorithm errs beyond a direct float convolution is a class with its own term. Every term is 0
+/// for an engine that states none of them, so its tolerance is unchanged bit for bit.
+struct NoteTerms
+{
+    /// TENSOR_CORE or DOWN_CONVERT_INPUTS on a float output (productRelativeErrorFor): per
+    /// product, on sigma.
+    double productRelativeError = 0.0;
+    /// WINOGRAD on a forward or backward-data output (winogradErrorFor) or a backward-weights
+    /// output (winogradWrwErrorFor): on sigma.
+    double winogradError = 0.0;
+    /// FFT (fftErrorFor): on the largest reference magnitude of the output.
+    double fftError = 0.0;
+
+    /// The terms on sigma (the dynamic forward model's coefficients; the backward term).
+    bool onSigma() const
+    {
+        return productRelativeError > 0.0 || winogradError > 0.0;
+    }
+};
+
+/// Every note class's term for output @p outputUid (nullopt: not known) of @p outputType.
+inline NoteTerms
+    noteTermsFor(const std::vector<hipdnn_frontend::NumericalNote>& notes,
+                 hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                 const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
+                 std::optional<int64_t> outputUid)
+{
+    NoteTerms terms;
+    if(notes.empty())
+    {
+        return terms;
+    }
+    terms.productRelativeError = productRelativeErrorFor(notes, outputType);
+    if(outputUid.has_value())
+    {
+        const auto channels = winogradChannels(wrapper, *outputUid);
+        terms.winogradError
+            = channels.has_value()
+                  ? winogradErrorFor(notes, outputType, channels)
+                  : winogradWrwErrorFor(notes, outputType, winogradWrwDy(wrapper, *outputUid));
+    }
+    terms.fftError = fftErrorFor(notes, wrapper);
+    return terms;
+}
+
+/// The typical magnitude of the output of a graph that is a single backward-data or
+/// backward-weights convolution, for the reduced-precision product term (productRelativeErrorFor)
+/// on the per-op default of those outputs: sigma = sqrt(L * mean(a^2) * mean(b^2)) over the two
+/// tensors its reduction multiplies (dy and w for dx; x and dy for dw), with L the reduction length:
+/// K/G times the filter volume for dx (an upper bound: a strided dx element takes fewer taps), and
+/// N times the output volume for dw. nullopt for any other graph, a node that does not accumulate in
+/// float, an @p outputUid it does not write, or an operand whose moments are not available.
+inline std::optional<double>
+    convBwdProductSigma(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
+                        const InputMomentsLookup& momentsFor,
+                        int64_t outputUid)
+{
+    namespace data = hipdnn_flatbuffers_sdk::data_objects;
+    if(wrapper.nodeCount() != 1)
+    {
+        return std::nullopt;
+    }
+    const auto& node = wrapper.getNode(0);
+    if(node.compute_data_type() != data::DataType::FLOAT)
+    {
+        return std::nullopt;
+    }
+    const auto dimsOf = [&](int64_t uid) -> std::vector<int64_t> {
+        const auto& tensors = wrapper.getTensorMap();
+        const auto it = tensors.find(uid);
+        if(it == tensors.end() || it->second->dims() == nullptr)
+        {
+            return {};
+        }
+        return {it->second->dims()->begin(), it->second->dims()->end()};
+    };
+    int64_t a = 0;
+    int64_t b = 0;
+    uint64_t length = 0;
+    if(node.attributes_type() == data::NodeAttributes::ConvolutionBwdAttributes)
+    {
+        const auto* conv = node.attributes_as_ConvolutionBwdAttributes();
+        if(conv->dx_tensor_uid() != outputUid)
+        {
+            return std::nullopt;
+        }
+        const auto w = dimsOf(conv->w_tensor_uid());
+        const auto dx = dimsOf(conv->dx_tensor_uid());
+        if(w.size() < 3 || dx.size() != w.size() || w[1] <= 0 || dx[1] % w[1] != 0)
+        {
+            return std::nullopt;
+        }
+        const int64_t groups = dx[1] / w[1];
+        length = static_cast<uint64_t>(w[0] / groups);
+        for(size_t axis = 2; axis < w.size(); ++axis)
+        {
+            length *= static_cast<uint64_t>(w[axis]);
+        }
+        a = conv->dy_tensor_uid();
+        b = conv->w_tensor_uid();
+    }
+    else if(node.attributes_type() == data::NodeAttributes::ConvolutionWrwAttributes)
+    {
+        const auto* conv = node.attributes_as_ConvolutionWrwAttributes();
+        if(conv->dw_tensor_uid() != outputUid)
+        {
+            return std::nullopt;
+        }
+        const auto dy = dimsOf(conv->dy_tensor_uid());
+        if(dy.size() < 3)
+        {
+            return std::nullopt;
+        }
+        length = static_cast<uint64_t>(dy[0]);
+        for(size_t axis = 2; axis < dy.size(); ++axis)
+        {
+            length *= static_cast<uint64_t>(dy[axis]);
+        }
+        a = conv->x_tensor_uid();
+        b = conv->dy_tensor_uid();
+    }
+    else
+    {
+        return std::nullopt;
+    }
+    const auto ma = momentsFor(a);
+    const auto mb = momentsFor(b);
+    if(length == 0 || !ma.has_value() || !mb.has_value())
+    {
+        return std::nullopt;
+    }
+    const double sigma = std::sqrt(static_cast<double>(length) * ma->meanSquare * mb->meanSquare);
+    return std::isfinite(sigma) ? std::optional<double>(sigma) : std::nullopt;
 }
 
 namespace detail

@@ -1,0 +1,502 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Stem backward data (dx for at most 4 input channels), port of the hip kernel provider's
+# CONV_STEM_BWD (ConvStemBwdCore.h sbStemBwd). dx as one GEMM per tile of super-pixels (i, j), each
+# the PH x PW dx pixels (PH i + p, PW j + q) of one stride-phase group (PH, PW the strides, or 2 x 2
+# on a space-to-depth view of dy at stride 1):
+#   D[(i, j)][(c, p, q)] = sum over (u, v, k) of dy[k][i + oh - u][j + ow - v] B[(u, v, k)][(c, p, q)]
+# B is conv_stem_bwd_transform's output (the first launch). The N axis, channels x phases, fills
+# the MMA columns C <= 4 alone would leave idle; the reduction (window offsets x output channels,
+# 3-D: x depth taps) runs in one block, chunk by chunk of KC output channels: no split, no
+# atomics, every dx element written once.
+#
+# Block: TH super-rows (one wave each on a matrix atom; 16 threads each on FMA) x FM fragments of
+# 16 super-columns, all NB columns. Per chunk the block stages the dy window [row][col][k] (WR x WC
+# positions, KC channels padded by 16 bytes) and B's chunk [n][uv][k] in LDS; the next chunk's
+# global loads travel in registers during this chunk's multiplies. dy loads by layout:
+#   channels-last (layout 1): 16-byte channel vectors (vec 8 / 4) or single channels (vec 1);
+#   channels-first (layout 0): 16-byte vectors of aligned columns (vec > 1) or single elements;
+#   space-to-depth (sd 2) reads dy rows 2 y + sdh + eh (columns alike): column vectors hold both
+#   sub-columns (sdv), scalars one element.
+# 3-D (ft taps, depth stride 1): the dx planes in the grid's z, the taps in the reduction.
+# FMA (atom "fma"): exact fp32 on the VALU (and 16-bit where no matrix atom takes the type);
+# thread (row, lane) computes super-pixels (i0 + row, j0 + lane + 16 m) over all NB columns; the
+# window loops stay rolled (unrolled, the compiler hoists every offset's LDS reads and spills).
+# f32 accumulation, one rounding at the store; deterministic.
+kernel: conv_stem_bwd
+language: jkl
+code:
+  local buffer = jitkc.import("std.buffer")
+  local sched = jitkc.import("std.sched")
+  local DT = knob.dtype
+  local EB = DT == "f32" and 4 or 2
+  local EV = 16 // EB                      -- elements per 16-byte unit
+  local CL = knob.layout == 1
+  local CFV = knob.vec
+  local CLS = CL and CFV == 1
+  -- The geometry knob: {H/W stride, window extent, depth taps (0: 2-D), space-to-depth edge (0: off)};
+  -- the descriptor's lets s, u, ft, sd state the same table.
+  local GEOMS = {
+    s2u4 = {2, 4, 0, 0}, s2u2 = {2, 2, 0, 0}, s2u3 = {2, 3, 0, 0}, s2u1 = {2, 1, 0, 0},
+    s1u3 = {1, 3, 0, 0}, s1u5 = {1, 5, 0, 0}, s1u7 = {1, 7, 0, 0}, s1u1 = {1, 1, 0, 0},
+    s4u1 = {4, 1, 0, 0}, s4u4 = {4, 4, 0, 0},
+    s2u4t1 = {2, 4, 1, 0}, s2u4t3 = {2, 4, 3, 0}, s1u3t3 = {1, 3, 3, 0},
+    sd2u2 = {1, 2, 0, 2}, sd2u3 = {1, 3, 0, 2}, sd2u4 = {1, 4, 0, 2},
+  }
+  local geo = GEOMS[knob.geom]
+  local SH, U, FT, SD = geo[1], geo[2], geo[3], geo[4]
+  local V = U
+  local NB, KC, TH, FM = knob.nb, knob.kc, knob.th, knob.fm
+  local PH = SD ~= 0 and SD or SH
+  local PW = PH
+  local FMA = knob.atom == "fma"
+  local A = nil
+  local WAVE, DIM, KA = 16, 16, 4
+  if not FMA then
+    if knob.atom == "wmma" or knob.atom == "wmma125" then
+      -- wmma: gfx11 / gfx12 16x16x16; wmma125: gfx1250 16x16x32 (f32: exact 16x16x4), a contiguous run a lane
+      A = jitkc.import("std.wmma").atom(DT)
+    else
+      local shape = DT == "f32" and "16x16x4" or "16x16x16"
+      if knob.atom == "mfma_x32" then shape = "16x16x32"
+      elseif DT == "bf16" and target.name == "gfx908" then shape = "16x16x8" end   -- no .1k bf16 on gfx908
+      A = jitkc.import("std.mfma").atom{ab = DT, shape = shape}
+    end
+    WAVE, DIM, KA = A.wave, A.m, A.k
+  end
+  local TW = FM * DIM
+  local WR, WC = TH + U - 1, TW + V - 1
+  local KCP = KC + EV                      -- padded k run per (row, col)
+  local UV = U * V
+  local THREADS = TH * WAVE
+  local SDV = SD ~= 0 and not CL and CFV > 1
+  local KH = SDV and KC // SD or KC
+  jitkc.require(FMA or NB % DIM == 0, "stem bwd: whole column fragments")
+  jitkc.require(KC % KA == 0 and KC % EV == 0, "stem bwd: chunk of whole steps and 16-byte units")
+  jitkc.require(not SDV or KC % SD == 0, "stem bwd: space-to-depth vectors")
+  local OOB = buffer.OOB
+
+  local As = jitkc.lds(DT, WR * WC * KCP, {name = "as"})
+  local Bs = jitkc.lds(DT, NB * UV * KCP, {name = "bs"})
+
+  local tid = jitkc.thread_id(0)
+  local lane = tid % WAVE
+  local wave = tid / WAVE
+  local j0 = jitkc.block_id(0) * TW
+  local i0 = jitkc.block_id(1) * TH
+  local bz = jitkc.block_id(2)
+  local n = FT ~= 0 and jitkc.uniform(bz / D) or bz
+  local od = FT ~= 0 and jitkc.uniform(bz % D) or 0
+
+  -- The window: offsets oh / ow of the stride phases, or of the 2 x 2 space-to-depth view with its
+  -- row and column shifts sdh / sdw.
+  local function fdiv2(v) return v >> 1 end            -- floor(v / 2)
+  local oh, ow, sdh, sdw
+  if SD ~= 0 then
+    local loh, low = pad_h - R + 1, pad_w - S + 1
+    sdh, sdw = loh - fdiv2(loh) * 2, low - fdiv2(low) * 2
+    oh, ow = fdiv2(pad_h + 1 - sdh), fdiv2(pad_w + 1 - sdw)
+  else
+    oh, ow = (SH - 1 + pad_h) / SH, (SH - 1 + pad_w) / SH
+    sdh, sdw = 0, 0
+  end
+  -- Reduction length: K padded per chunk; 3-D: per tap; space-to-depth: per sub-pixel (vectors:
+  -- sub-rows x chunks of KC / SD channels x KC).
+  local CHUNK = SDV and KC // SD or KC
+  local kpr = (K + (CHUNK - 1)) / CHUNK * CHUNK
+  local kp
+  if SDV then kp = (K + (CHUNK - 1)) / CHUNK * (SD * KC)
+  elseif FT ~= 0 then kp = kpr * FT
+  elseif SD ~= 0 then kp = kpr * (SD * SD)
+  else kp = kpr end
+
+  local r0 = i0 + oh - (U - 1)
+  local c0 = j0 + ow - (V - 1)
+  local dyImage = K * Z * P * Q
+  local dyR = buffer.resource(dy:at(n:cast("i64") * y_sn), dyImage * EB)
+  local bR = buffer.resource(b, NB * UV * kp * EB)
+
+  -- Load units of a chunk. A: CL EV channels at one (row, col); CLS one channel; channels-first
+  -- vectors EV aligned columns of one (row, k) row; scalars one element. B: EV k of one (n, uv).
+  local NCU = ((SDV and SD * WC or WC) + 2 * EV - 2) // EV
+  local UA
+  if CL then UA = WR * WC * (KC // (CLS and 1 or EV))
+  elseif CFV > 1 then UA = WR * KH * NCU
+  else UA = WR * WC * KC end
+  local UB = NB * UV * (KC // EV)
+  local PA, PB = (UA + THREADS - 1) // THREADS, (UB + THREADS - 1) // THREADS
+  local VA = ((CL and not CLS) or CFV > 1) and ("vec<" .. DT .. "," .. EV .. ">") or DT
+  local VB = "vec<" .. DT .. "," .. EV .. ">"
+  -- The window's first dy column (SDV: of its super-columns) and the aligned vector before it.
+  local cs = SDV and SD * c0 + sdw or c0
+  local LOGEV = EV == 8 and 3 or 2
+  local c0a = (cs >> LOGEV) << LOGEV
+
+  local function issue(k0)
+    if type(k0) == "number" then k0 = jitkc.const("i32", k0) end
+    local kb0 = k0
+    local planeOk = nil
+    local planeOff = 0
+    local sy, sx = 0, 0
+    if SDV then
+      local ci = k0 / KC
+      kb0 = ci / SD * KH
+      sy = sdh + ci % SD
+    elseif SD ~= 0 then
+      local ci = k0 / KC
+      local sub = ci % (SD * SD)
+      kb0 = ci / (SD * SD) * KC
+      sy = sdh + sub / SD
+      sx = sdw + sub % SD
+    end
+    if FT ~= 0 then
+      local tap = k0 / kpr
+      kb0 = k0 - tap * kpr
+      local plane = od + pad_d - tap
+      planeOk = jitkc.and_(plane:ge(0), plane:lt(Z))
+      planeOff = plane * y_sz
+    end
+    local ra, rb = {}, {}
+    for p = 0, PA - 1 do
+      local e = tid + p * THREADS
+      local y, x, k
+      if CLS then
+        local kk, rc = e % KC, e / KC
+        y, x, k = r0 + rc / WC, c0 + rc % WC, kb0 + kk
+      elseif CL then
+        local kv, rc = e % (KC // EV), e / (KC // EV)
+        y, x, k = r0 + rc / WC, c0 + rc % WC, kb0 + kv * EV
+      elseif CFV > 1 then
+        local cu, rk = e % NCU, e / NCU
+        y, k, x = r0 + rk % WR, kb0 + rk / WR, c0a + cu * EV
+      else
+        local col, rk = e % WC, e / WC
+        y, k, x = r0 + rk % WR, kb0 + rk / WR, c0 + col
+      end
+      if SDV then
+        y = y * SD + sy
+      elseif SD ~= 0 then
+        y, x = y * SD + sy, x * SD + sx
+      end
+      local ok = jitkc.and_(jitkc.and_(y:ge(0), y:lt(P)), jitkc.and_(jitkc.and_(x:ge(0), x:lt(Q)), k:lt(K)))
+      if planeOk then ok = jitkc.and_(ok, planeOk) end
+      if (p + 1) * THREADS > UA then ok = jitkc.and_(ok, e:lt(UA)) end
+      ra[p] = dyR:load(buffer.masked((k * y_sk + y * y_sp + x * y_sq + planeOff) * EB, ok), VA)
+    end
+    for p = 0, PB - 1 do
+      local e = tid + p * THREADS
+      local kv, nuv = e % (KC // EV), e / (KC // EV)
+      local off = (nuv * kp + k0 + kv * EV) * EB
+      if (p + 1) * THREADS > UB then off = buffer.masked(off, e:lt(UB)) end
+      rb[p] = bR:load(off, VB)
+    end
+    return ra, rb
+  end
+
+  local function store(ra, rb)
+    for p = 0, PA - 1 do
+      local e = tid + p * THREADS
+      local function body()
+        if CLS then
+          As[(e / KC) * KCP + e % KC] = ra[p]
+        elseif CL then
+          local kv, rc = e % (KC // EV), e / (KC // EV)
+          As:store(rc * KCP + kv * EV, ra[p], 16)
+        elseif CFV > 1 then
+          -- Column vectors: element i is window column col0 + i (SDV: super-column col / SD,
+          -- sub-column col % SD of the KH-channel chunk).
+          local cu, rk = e % NCU, e / NCU
+          local row, kk = rk % WR, rk / WR
+          local col0 = c0a + cu * EV - cs
+          for i = 0, EV - 1 do
+            local col = col0 + i
+            local lim = SDV and SD * WC or WC
+            jitkc.if_(jitkc.and_(col:ge(0), col:lt(lim)), function()
+              if SDV then
+                As[(row * WC + col / SD) * KCP + (col % SD) * KH + kk] = ra[p]:extract(i)
+              else
+                As[(row * WC + col) * KCP + kk] = ra[p]:extract(i)
+              end
+            end)
+          end
+        else
+          local col, rk = e % WC, e / WC
+          As[((rk % WR) * WC + col) * KCP + rk / WR] = ra[p]
+        end
+      end
+      if (p + 1) * THREADS > UA then jitkc.if_(e:lt(UA), body) else body() end
+    end
+    for p = 0, PB - 1 do
+      local e = tid + p * THREADS
+      local function body()
+        local kv, nuv = e % (KC // EV), e / (KC // EV)
+        Bs:store(nuv * KCP + kv * EV, rb[p], 16)
+      end
+      if (p + 1) * THREADS > UB then jitkc.if_(e:lt(UB), body) else body() end
+    end
+  end
+
+  -- Placeholders for the registers of a chunk that is not loaded (the last one has no next): poison
+  -- (shuffle lanes -1), never stored, so the loop carries no zeroing moves.
+  local function zeros()
+    local za, zb = {}, {}
+    local z = jitkc.splat(jitkc.const(DT, 0.0), EV)
+    local lanes = {}
+    for l = 1, EV do lanes[l] = -1 end
+    local pv = jitkc.shuffle(z, z, lanes)
+    local zA = VA == DT and pv:extract(0) or pv
+    for p = 0, PA - 1 do za[p] = zA end
+    for p = 0, PB - 1 do zb[p] = pv end
+    return za, zb
+  end
+  local function flat(ra, rb)
+    local t = {}
+    for p = 0, PA - 1 do t[#t + 1] = ra[p] end
+    for p = 0, PB - 1 do t[#t + 1] = rb[p] end
+    return table.unpack(t)
+  end
+  local function unflat(t)
+    local ra, rb = {}, {}
+    for p = 0, PA - 1 do ra[p] = t[p + 1] end
+    for p = 0, PB - 1 do rb[p] = t[PA + p + 1] end
+    return ra, rb
+  end
+
+  -- The chunk loop: stage chunk 0, then per chunk issue the next one's loads, multiply, and store
+  -- the next one after a barrier. `step(k0, accs)` multiplies the staged chunk into the
+  -- accumulators (a flat list) and returns them.
+  local function chunks(init, step)
+    -- Chunk 0: every global load issued before the first LDS store, so their latencies overlap
+    -- (the scheduler otherwise sinks the filter load below the dy stores; blocks of a few chunks feel it).
+    local ra0, rb0 = issue(0)
+    sched.fence(0)
+    store(ra0, rb0)
+    jitkc.barrier("lds")
+    return {jitkc.for_(0, kp, KC, init, function(k0, ...)
+      local accs = {...}
+      local more = (k0 + KC):lt(kp)
+      local nx = {jitkc.if_(more, function() return flat(issue(k0 + KC)) end,
+                                  function() return flat(zeros()) end)}
+      accs = step(k0, accs)
+      jitkc.barrier("lds")
+      jitkc.if_(more, function()
+        store(unflat(nx))
+        jitkc.barrier("lds")
+      end)
+      return table.unpack(accs)
+    end)}
+  end
+
+  local function i64(v) return type(v) == "number" and v or v:cast("i64") end
+  local dxp = dx:at(i64(n) * x_sn + (FT ~= 0 and i64(od) * i64(x_sd) or 0))
+  local function storeDx(c, y, x, v)
+    dxp[i64(c) * i64(x_sc) + i64(y) * i64(x_sh) + i64(x) * i64(x_sw)] = DT == "f32" and v or v:cast(DT)
+  end
+
+  -- Non-finite values follow PyTorch's backward data (CPU f64 grad.conv*d_input): dx sums the
+  -- products of the dy that exist with the filter's taps, nothing else. The GEMM also multiplies
+  -- the zeros of dy's padding (outside the image, past K) with real taps and the transform's zero
+  -- taps (window offsets past the filter, phases with fewer taps) with real dy. Those products can
+  -- only turn an output non-finite (0 x inf = NaN), and a non-finite dy or tap in a real product
+  -- makes its output non-finite too, so the f32 accumulators are the check: when any of the block's
+  -- is inf or NaN, the block computes its outputs exactly on the VALU instead (one fma a real
+  -- product, f32, in (t, r, s, k) order). A finite block pays the check: the accumulators' exponent
+  -- test, a ballot, two barriers and an LDS word (As, free after the chunk loop).
+  local function i32(v) return jitkc.const("i32", v) end
+  local function nfOf(fin)
+    -- The exponent field plus one exponent ulp carries into the sign bit exactly when it is all ones. That
+    -- carry is a signed overflow by design, so the adds wrap (jitkc.ir_flags("wrap")): under the default nsw
+    -- LLVM may treat the sum as non-negative and fold the sign test to 0.
+    return jitkc.ir_flags("wrap", function()
+      local e = nil
+      for _, v in ipairs(fin) do
+        local nv = FMA and 1 or A.acc_slots
+        local t
+        if nv == 1 then
+          t = (v:bitcast("i32") & 0x7f800000) + 0x00800000
+          e = e and (e | t) or t
+        else
+          local tv = (v:bitcast("vec<i32," .. nv .. ">") & 0x7f800000) + 0x00800000
+          for l = 0, nv - 1 do
+            t = tv:extract(l)
+            e = e and (e | t) or t
+          end
+        end
+      end
+      return e & -2147483648
+    end)
+  end
+  local wp = w:at(0)
+  local function exactDx(ch, y, x)
+    local Tr = FT ~= 0 and T or i32(1)
+    return jitkc.for_(0, Tr, 1, {jitkc.const("f32", 0.0)}, function(t, a0)
+      local z = od + pad_d - t
+      local zok = FT ~= 0 and jitkc.and_(z:ge(0), z:lt(Z)) or nil
+      local tt = jitkc.select(flip:ne(0), (Tr - 1) - t, t)
+      return jitkc.for_(0, R, 1, {a0}, function(r, a1)
+        local hy = y + pad_h - r
+        local py = hy / SH
+        local rok = jitkc.and_(hy:ge(0), py:lt(P))
+        if SH > 1 then rok = jitkc.and_(rok, (hy % SH):eq(0)) end
+        if zok then rok = jitkc.and_(rok, zok) end
+        local rr = jitkc.select(flip:ne(0), (R - 1) - r, r)
+        return jitkc.for_(0, S, 1, {a1}, function(s, a2)
+          local wx = x + pad_w - s
+          local qx = wx / SH
+          local ok = jitkc.and_(rok, jitkc.and_(wx:ge(0), qx:lt(Q)))
+          if SH > 1 then ok = jitkc.and_(ok, (wx % SH):eq(0)) end
+          local ss = jitkc.select(flip:ne(0), (S - 1) - s, s)
+          local wb = i64(ch) * w_sc + i64(tt) * w_sd + i64(rr) * w_sh + i64(ss) * w_sw
+          local yb = py * y_sp + qx * y_sq + (FT ~= 0 and z * y_sz or 0)
+          return jitkc.for_(0, K, 1, {a2}, function(k, acc)
+            local dv = dyR:load(buffer.masked((k * y_sk + yb) * EB, ok), DT)
+            local wv = wp[i64(k) * w_sk + wb]
+            if EB ~= 4 then dv, wv = dv:cast("f32"), wv:cast("f32") end
+            return jitkc.select(ok, jitkc.fma(wv, dv, acc), acc)
+          end)
+        end)
+      end)
+    end)
+  end
+  -- Stores the block's outputs: `fast` (the GEMM's accumulators) when they are all finite, else
+  -- every output exactly.
+  local function stores(fin, fast)
+    local bad = nfOf(fin)
+    local flagL = As:bitcast("ptr<i32,lds>")
+    jitkc.if_(tid:eq(0), function() flagL:store(0, i32(0)) end)
+    jitkc.barrier("lds")
+    local wt = "i" .. target.wave_size
+    local b = jitkc.intrinsic("llvm.amdgcn.ballot." .. wt, wt, bad:ne(0))
+    jitkc.if_(b:ne(0), function() flagL:store(0, i32(1)) end)
+    jitkc.barrier("lds")
+    local any = jitkc.uniform(flagL:load(0, "i32"))
+    jitkc.if_(any:eq(0), fast, function()
+      local NOUT = TH * TW * PH * PW * 4
+      jitkc.for_(tid, i32(NOUT), THREADS, function(idx)
+        local ch = idx % 4
+        local rest = idx / 4
+        local q = rest % PW
+        rest = rest / PW
+        local p = rest % PH
+        rest = rest / PH
+        local y = (i0 + rest / TW) * PH + p
+        local x = (j0 + rest % TW) * PW + q
+        jitkc.if_(jitkc.and_(ch:lt(C), jitkc.and_(y:lt(H), x:lt(W))), function()
+          storeDx(ch, y, x, exactDx(ch, y, x))
+        end)
+      end)
+    end)
+  end
+
+  if FMA then
+    -- Thread (row wave, column lane): FM super-pixels, all NB columns, in fp32.
+    local function load4(off)
+      if EB == 4 then return As:load(off, "vec<f32,4>", 16) end
+      return As:load(off, "vec<" .. DT .. ",4>", 8):cast("vec<f32,4>")
+    end
+    local function load4b(off)
+      if EB == 4 then return Bs:load(off, "vec<f32,4>", 16) end
+      return Bs:load(off, "vec<" .. DT .. ",4>", 8):cast("vec<f32,4>")
+    end
+    local init = {}
+    for q = 1, FM * NB do init[q] = jitkc.const("f32", 0.0) end
+    local fin = chunks(init, function(k0, accs)
+      -- Rolled over the window offsets: opaque trip counts keep LLVM from unrolling the loops
+      -- (unrolled, every offset's LDS reads are hoisted and spill). Not {unroll = 1} with the counts known: where
+      -- U or V is 1 the loop then becomes straight code, and a gfx1151 / gfx1201 fma tile spilled 121 VGPRs to
+      -- 488 bytes of scratch, where the opaque form spills none (NOTES 2026-12-05).
+      -- The trip counts are uniform (SGPRs), so the loops branch on scc, not the exec mask.
+      local Uo = jitkc.opaque(jitkc.const("i32", U), "s")
+      local Vo = jitkc.opaque(jitkc.const("i32", V), "s")
+      -- The thread's window corner, less a uniform offset per (u, v): one add per offset.
+      local corner = ((wave + (U - 1)) * WC + lane + (V - 1)) * KCP
+      return {jitkc.for_(0, Uo, 1, accs, function(u, ...)
+        return jitkc.for_(0, Vo, 1, {...}, function(v, ...)
+          local a = {...}
+          local av = {}
+          local at = corner - (u * WC + v) * KCP
+          for m = 0, FM - 1 do
+            av[m] = {}
+            local base = at + m * DIM * KCP
+            for kk = 0, KC - 1, 4 do
+              local t4 = load4(base + kk)
+              for e = 0, 3 do av[m][kk + e] = t4:extract(e) end
+            end
+          end
+          for c = 0, NB - 1 do
+            local bb = (c * UV + u * V + v) * KCP
+            for kk = 0, KC - 1, 4 do
+              local bv = load4b(bb + kk)
+              for m = 0, FM - 1 do
+                local q = m * NB + c + 1
+                for e = 0, 3 do a[q] = jitkc.fma(av[m][kk + e], bv:extract(e), a[q]) end
+              end
+            end
+          end
+          return table.unpack(a)
+        end)
+      end)}
+    end)
+    stores(fin, function()
+      local i = i0 + wave
+      for c = 0, NB - 1 do
+        local q, p, ch = c % PW, (c // PW) % PH, c // (PW * PH)
+        local y = i * PH + p
+        jitkc.if_(jitkc.and_(y:lt(H), C:gt(ch)), function()
+          for m = 0, FM - 1 do
+            local x = (j0 + m * DIM + lane) * PW + q
+            jitkc.if_(x:lt(W), function() storeDx(ch, y, x, fin[m * NB + c + 1]) end)
+          end
+        end)
+      end
+    end)
+  else
+    local FN = NB // DIM
+    local ln = A:lanes(lane)
+    local kb = A:k0(ln)
+    local l16 = lane % DIM
+    local FRA = math.min(16, A.k_per_lane * EB)
+    local init = {}
+    for q = 1, FM * FN do init[q] = A:zero_acc() end
+    local fin = chunks(init, function(k0, accs)
+      for u = 0, U - 1 do
+        for v = 0, V - 1 do
+          for kk = 0, KC // KA - 1 do
+            local bf = {}
+            for f = 0, FN - 1 do
+              bf[f] = A:operand(Bs:load(((f * DIM + l16) * UV + u * V + v) * KCP + kk * KA + kb, A.frag_type, FRA))
+            end
+            for m = 0, FM - 1 do
+              -- Super-pixel (i0 + wave, j0 + m DIM + l16): window row wave + U - 1 - u, column
+              -- m DIM + l16 + V - 1 - v.
+              local af = A:operand(As:load(((wave + (U - 1 - u)) * WC + m * DIM + l16 + (V - 1 - v)) * KCP
+                                           + kk * KA + kb, A.frag_type, FRA))
+              for f = 0, FN - 1 do
+                local q = m * FN + f + 1
+                accs[q] = A:mma(af, bf[f], accs[q])
+              end
+            end
+          end
+        end
+      end
+      return accs
+    end)
+    -- D[pixel][n]: pixel j0 + m DIM + c_row, column f DIM + l16 = (c, p, q).
+    stores(fin, function()
+      local i = i0 + wave
+      for f = 0, FN - 1 do
+        local nn = l16 + f * DIM
+        local q, p, ch = nn % PW, (nn / PW) % PH, nn / (PW * PH)
+        local y = i * PH + p
+        jitkc.if_(jitkc.and_(ch:lt(C), y:lt(H)), function()
+          for m = 0, FM - 1 do
+            for e = 0, A.acc_slots - 1 do
+              local x = (j0 + m * DIM + A:c_row(ln, e)) * PW + q
+              jitkc.if_(x:lt(W), function() storeDx(ch, y, x, fin[m * FN + f + 1]:extract(e)) end)
+            end
+          end
+        end)
+      end
+    end)
+  end

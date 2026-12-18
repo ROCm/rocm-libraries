@@ -23,6 +23,7 @@
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_frontend/Types.hpp>
 #include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
@@ -732,6 +733,8 @@ private:
     // comparison; _oracleOutputs backs it for a reference oracle.
     std::function<VerificationOutcome(OutputTensors&)> _replayVerifier;
     OutputTensors _oracleOutputs;
+    /// The numerical notes of the engine the last run executed (empty before one ran).
+    std::vector<hipdnn_frontend::NumericalNote> _engineNotes;
     std::vector<ReferenceBenchmarkResult> _referenceBenchmarks;
 };
 

@@ -1,0 +1,202 @@
+{
+ "kernel": "conv_direct_format",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 48,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 55,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 27,
+    "global.load.b128": 9,
+    "global.load.b16": 1,
+    "global.store.b128": 9,
+    "global.store.b16": 1,
+    "instructions": 1807,
+    "s_waitcnt": 12,
+    "salu": 180,
+    "scalar_load": 5,
+    "valu": 1246,
+    "vopd_pairs": 25
+   }
+  },
+  "gfx1151": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 54,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 50,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 27,
+    "global.load.b128": 9,
+    "global.load.b16": 1,
+    "global.store.b128": 9,
+    "global.store.b16": 1,
+    "instructions": 1810,
+    "s_waitcnt": 9,
+    "salu": 267,
+    "scalar_load": 5,
+    "valu": 1172,
+    "vopd_pairs": 22
+   }
+  },
+  "gfx1201": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 54,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 49,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 27,
+    "global.load.b128": 9,
+    "global.load.b16": 1,
+    "global.store.b128": 9,
+    "global.store.b16": 1,
+    "instructions": 1933,
+    "salu": 460,
+    "scalar_load": 5,
+    "valu": 1151,
+    "vopd_pairs": 22
+   }
+  },
+  "gfx1250": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 68,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 52,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 27,
+    "global.load.b128": 9,
+    "global.load.b16": 1,
+    "global.store.b128": 9,
+    "global.store.b16": 1,
+    "instructions": 1498,
+    "salu": 293,
+    "scalar_load": 5,
+    "valu": 999,
+    "vopd_pairs": 154
+   }
+  },
+  "gfx90a": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 57,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 48,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 27,
+    "global.load.b128": 9,
+    "global.load.b16": 1,
+    "global.store.b128": 9,
+    "global.store.b16": 1,
+    "instructions": 1476,
+    "s_waitcnt": 4,
+    "salu": 173,
+    "scalar_load": 5,
+    "valu": 1247
+   }
+  },
+  "gfx942": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 59,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 50,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 27,
+    "global.load.b128": 9,
+    "global.load.b16": 1,
+    "global.store.b128": 9,
+    "global.store.b16": 1,
+    "instructions": 1375,
+    "s_waitcnt": 4,
+    "salu": 202,
+    "scalar_load": 5,
+    "valu": 1117
+   }
+  },
+  "gfx950": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 59,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 50,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 27,
+    "global.load.b128": 9,
+    "global.load.b16": 1,
+    "global.store.b128": 9,
+    "global.store.b16": 1,
+    "instructions": 1375,
+    "s_waitcnt": 4,
+    "salu": 202,
+    "scalar_load": 5,
+    "valu": 1117
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

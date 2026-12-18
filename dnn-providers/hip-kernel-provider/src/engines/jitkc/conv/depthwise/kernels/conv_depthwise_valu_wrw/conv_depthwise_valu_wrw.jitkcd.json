@@ -1,0 +1,1992 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_depthwise_valu_wrw",
+  "std": "1",
+  "kernel": "conv_depthwise_valu_wrw.jitkc",
+  "module_paths": [
+    "../conv_depthwise_common"
+  ],
+  "doc": "Depthwise convolution backward weights (groups == C, K = mult C), the VALU partial + fold: the reduction over images and output rows cut into partitions, a partial kernel summing one partition per channel and tap in fp32 into a workspace, a fold kernel adding the partitions in a fixed order and rounding once into dw (one partition: the partial kernel writes dw). Variants floor (any geometry, 1-D to 3-D), tile (compile-time filter, every tap's sum in registers), vtile (channels-last vectors of channels). Deterministic, no atomics. Port of the VALU configs of the hip kernel provider's CONV_DEPTHWISE_VALU_WRW.",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "x [N, C, (D,) H, W], packed NHWC / NDHWC or NCHW / NCDHW (knob layout)",
+      "tensor": {
+        "dims": [
+          "N",
+          "C",
+          "D",
+          "H",
+          "W"
+        ],
+        "strides": [
+          "layout == \"NHWC\" ? D * H * W * C : C * D * H * W",
+          "layout == \"NHWC\" ? 1 : D * H * W",
+          "layout == \"NHWC\" ? H * W * C : H * W",
+          "layout == \"NHWC\" ? W * C : W",
+          "layout == \"NHWC\" ? C : 1"
+        ]
+      },
+      "readonly": true
+    },
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "dw [K, 1, (T,) R, S] (written), packed",
+      "tensor": {
+        "dims": [
+          "K",
+          "1",
+          "T",
+          "R",
+          "S"
+        ],
+        "strides": [
+          "T * R * S",
+          "T * R * S",
+          "R * S",
+          "S",
+          "1"
+        ]
+      },
+      "writeonly": true
+    },
+    {
+      "name": "y",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "dy [N, K = mult C, (Z,) P, Q], packed in x's layout",
+      "readonly": true,
+      "tensor": {
+        "dims": [
+          "N",
+          "K",
+          "Z",
+          "P",
+          "Q"
+        ],
+        "strides": [
+          "layout == \"NHWC\" ? Z * P * Q * K : K * Z * P * Q",
+          "layout == \"NHWC\" ? 1 : Z * P * Q",
+          "layout == \"NHWC\" ? P * Q * K : P * Q",
+          "layout == \"NHWC\" ? Q * K : Q",
+          "layout == \"NHWC\" ? K : 1"
+        ]
+      }
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ]
+    },
+    {
+      "name": "D",
+      "type": "i32",
+      "facts": [
+        "D >= 1"
+      ],
+      "doc": "input depth (1 for 1-D and 2-D)"
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "facts": [
+        "H >= 1"
+      ]
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "facts": [
+        "W >= 1"
+      ]
+    },
+    {
+      "name": "Z",
+      "type": "i32",
+      "facts": [
+        "Z >= 1"
+      ],
+      "doc": "output depth (pre and post padding shape it)"
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "facts": [
+        "P >= 1"
+      ]
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "facts": [
+        "Q >= 1"
+      ]
+    },
+    {
+      "name": "T",
+      "type": "i32",
+      "facts": [
+        "T >= 1"
+      ]
+    },
+    {
+      "name": "R",
+      "type": "i32",
+      "facts": [
+        "R >= 1"
+      ]
+    },
+    {
+      "name": "S",
+      "type": "i32",
+      "facts": [
+        "S >= 1"
+      ]
+    },
+    {
+      "name": "pad_d",
+      "type": "i32",
+      "facts": [
+        "pad_d >= 0"
+      ],
+      "doc": "pre-padding"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "facts": [
+        "pad_h >= 0"
+      ]
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "facts": [
+        "pad_w >= 0"
+      ]
+    },
+    {
+      "name": "stride_d",
+      "type": "i32",
+      "facts": [
+        "stride_d >= 1"
+      ]
+    },
+    {
+      "name": "stride_h",
+      "type": "i32",
+      "facts": [
+        "stride_h >= 1"
+      ]
+    },
+    {
+      "name": "stride_w",
+      "type": "i32",
+      "facts": [
+        "stride_w >= 1"
+      ]
+    },
+    {
+      "name": "dil_d",
+      "type": "i32",
+      "facts": [
+        "dil_d >= 1"
+      ]
+    },
+    {
+      "name": "dil_h",
+      "type": "i32",
+      "facts": [
+        "dil_h >= 1"
+      ]
+    },
+    {
+      "name": "dil_w",
+      "type": "i32",
+      "facts": [
+        "dil_w >= 1"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ],
+      "doc": "1: convolution (reflected filter), 0: cross-correlation"
+    },
+    {
+      "name": "partial",
+      "type": "ptr<f32,global>",
+      "noalias": true,
+      "doc": "the fp32 sums, [partitions][K][taps] (workspace), which the fold (conv_depthwise_valu_wrw_fold) adds. Unused when direct"
+    },
+    {
+      "name": "partitions",
+      "type": "i32",
+      "facts": [
+        "partitions >= 1"
+      ],
+      "doc": "the reduction rows' partitions (the plan's, from the device's dispatch units, bpc and fill)"
+    },
+    {
+      "name": "rows_per_partition",
+      "type": "i32",
+      "facts": [
+        "rows_per_partition >= 1"
+      ]
+    },
+    {
+      "name": "direct",
+      "type": "i32",
+      "facts": [
+        "direct == 0 || direct == 1"
+      ],
+      "doc": "1 (one partition): this kernel writes dw itself, with the fold's rounding; no fold runs"
+    },
+    {
+      "name": "x_align",
+      "type": "i64",
+      "host_only": true,
+      "doc": "the byte alignment the graph declares for x (vtile: a vector of cv elements, at most 16 bytes)"
+    },
+    {
+      "name": "y_align",
+      "type": "i64",
+      "host_only": true,
+      "doc": "the same for dy"
+    },
+    {
+      "name": "K",
+      "type": "i64",
+      "host_only": true,
+      "doc": "output channels (depthwise: K == C)"
+    },
+    {
+      "name": "G",
+      "type": "i64",
+      "host_only": true,
+      "doc": "groups (depthwise: G == C)"
+    },
+    {
+      "name": "x_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of x (n c d h w), for the layout check"
+    },
+    {
+      "name": "x_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sk",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of w (k c d h w), for the layout check"
+    },
+    {
+      "name": "w_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of y (n k z p q), for the layout check"
+    },
+    {
+      "name": "y_sk",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sz",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sp",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sq",
+      "type": "i64",
+      "host_only": true
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of x, dy and dw"
+    },
+    {
+      "name": "layout",
+      "type": "enum",
+      "values": [
+        "NHWC",
+        "NCHW"
+      ],
+      "default": "NHWC",
+      "role": "semantic",
+      "doc": "channels-last or channels-first, every tensor packed"
+    },
+    {
+      "name": "variant",
+      "type": "enum",
+      "values": [
+        "floor",
+        "tile",
+        "vtile",
+        "hankel"
+      ],
+      "default": "floor",
+      "role": "tuning",
+      "doc": "the partial kernel's core (dw.wrw module header); hankel: the 4x4x4 MFMA Hankel partial (dw.hankel)"
+    },
+    {
+      "name": "mult",
+      "type": "int",
+      "values": [
+        1,
+        2
+      ],
+      "default": 1,
+      "role": "bucket",
+      "doc": "depth multiplier: K = mult C output channels, k reading input channel k / mult"
+    },
+    {
+      "name": "filter",
+      "type": "enum",
+      "values": [
+        "none",
+        "k3x3",
+        "k5x5",
+        "k7x7",
+        "k1x4",
+        "k1x31",
+        "k3x3x3"
+      ],
+      "default": "none",
+      "role": "bucket",
+      "doc": "the tile's compile-time filter, (kd x) kh x kw; none: runtime"
+    },
+    {
+      "name": "vtile",
+      "type": "enum",
+      "values": [
+        "none",
+        "v1s2",
+        "v1s4",
+        "v1s8",
+        "v2s2",
+        "v2s4",
+        "v2s8",
+        "v4s2",
+        "v4s4",
+        "v4s8",
+        "v8s2",
+        "v8s4",
+        "v8s8"
+      ],
+      "default": "none",
+      "role": "tuning",
+      "doc": "vtile: v<cv channels a thread>s<strip columns>"
+    },
+    {
+      "name": "bpc",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4,
+        8
+      ],
+      "default": 0,
+      "role": "tuning",
+      "doc": "the partitions' target: blocks a dispatch unit (0: 4); the plan's"
+    },
+    {
+      "name": "fill",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "role": "tuning",
+      "doc": "1: the plan trades partitions for whole rounds of blocks; 0: the target"
+    },
+    {
+      "name": "hankel",
+      "type": "enum",
+      "values": [
+        "none",
+        "q32g1w1",
+        "q32g2w1",
+        "q32g1w2",
+        "q16g2w1",
+        "q16g2w2",
+        "q16g1w2",
+        "q16g4w1",
+        "q32g4w1",
+        "q8g4w2",
+        "q8g4w1",
+        "q24g4w1",
+        "q28g2w1",
+        "q28g4w1"
+      ],
+      "default": "none",
+      "role": "tuning",
+      "doc": "the hankel variant's schedule q<output columns a tile>g<input rows a step>w<16-channel groups a wave>"
+    },
+    {
+      "name": "hstride",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2
+      ],
+      "default": 0,
+      "role": "bucket",
+      "doc": "the hankel variant's stride on both axes (0 for the others)"
+    },
+    {
+      "name": "form",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "role": "tuning",
+      "doc": "the hankel variant's body: 0 any thread stages any unit, 1 each wave stages whole rows"
+    }
+  ],
+  "constraints": [
+    "variant != \"floor\" || (filter == \"none\" && vtile == \"none\" && fill == 0)",
+    "variant != \"tile\" || (filter != \"none\" && vtile == \"none\")",
+    "variant != \"vtile\" || (layout == \"NHWC\" && mult == 1 && vtile != \"none\" && (filter == \"k3x3\" || filter == \"k5x5\" || filter == \"k7x7\"))",
+    "variant != \"vtile\" || cv * (kh * kw + 2 * strip + kw - 1) <= 160",
+    "!(variant == \"vtile\" && dtype == \"f32\" && filter == \"k7x7\" && vtile == \"v1s8\")",
+    "variant == \"hankel\" || (hankel == \"none\" && hstride == 0 && form == 0 && bpc != 4)",
+    "variant != \"hankel\" || (hankel != \"none\" && (hstride == 1 || hstride == 2) && layout == \"NHWC\" && mult == 1 && vtile == \"none\" && (filter == \"k3x3\" || filter == \"k5x5\" || filter == \"k7x7\") && bpc != 0 && (dtype == \"f16\" || dtype == \"bf16\"))",
+    "variant != \"hankel\" || (target.name == \"gfx90a\" || target.name == \"gfx942\" || target.name == \"gfx950\" || (target.name == \"gfx908\" && dtype == \"f16\"))",
+    "variant != \"hankel\" || h_lds <= (target.name == \"gfx950\" ? 163840 : 65536)"
+  ],
+  "let": {
+    "x_packed": "layout == \"NHWC\" ? (C == 1 || x_sc == 1) && (W == 1 || x_sw == C) && (H == 1 || x_sh == W * C) && (D == 1 || x_sd == H * W * C) && (N == 1 || x_sn == D * H * W * C) : (W == 1 || x_sw == 1) && (H == 1 || x_sh == W) && (D == 1 || x_sd == H * W) && (C == 1 || x_sc == D * H * W) && (N == 1 || x_sn == C * D * H * W)",
+    "y_packed": "layout == \"NHWC\" ? (K == 1 || y_sk == 1) && (Q == 1 || y_sq == K) && (P == 1 || y_sp == Q * K) && (Z == 1 || y_sz == P * Q * K) && (N == 1 || y_sn == Z * P * Q * K) : (Q == 1 || y_sq == 1) && (P == 1 || y_sp == Q) && (Z == 1 || y_sz == P * Q) && (K == 1 || y_sk == Z * P * Q) && (N == 1 || y_sn == K * Z * P * Q)",
+    "w_packed": "(S == 1 || w_sw == 1) && (R == 1 || w_sh == S) && (T == 1 || w_sd == R * S) && (K == 1 || w_sk == T * R * S)",
+    "kd": "filter == \"k3x3\" ? 1 : filter == \"k5x5\" ? 1 : filter == \"k7x7\" ? 1 : filter == \"k1x4\" ? 1 : filter == \"k1x31\" ? 1 : filter == \"k3x3x3\" ? 3 : 0",
+    "kh": "filter == \"k3x3\" ? 3 : filter == \"k5x5\" ? 5 : filter == \"k7x7\" ? 7 : filter == \"k1x4\" ? 1 : filter == \"k1x31\" ? 1 : filter == \"k3x3x3\" ? 3 : 0",
+    "kw": "filter == \"k3x3\" ? 3 : filter == \"k5x5\" ? 5 : filter == \"k7x7\" ? 7 : filter == \"k1x4\" ? 4 : filter == \"k1x31\" ? 31 : filter == \"k3x3x3\" ? 3 : 0",
+    "cv": "vtile == \"v1s2\" ? 1 : vtile == \"v1s4\" ? 1 : vtile == \"v1s8\" ? 1 : vtile == \"v2s2\" ? 2 : vtile == \"v2s4\" ? 2 : vtile == \"v2s8\" ? 2 : vtile == \"v4s2\" ? 4 : vtile == \"v4s4\" ? 4 : vtile == \"v4s8\" ? 4 : vtile == \"v8s2\" ? 8 : vtile == \"v8s4\" ? 8 : vtile == \"v8s8\" ? 8 : 0",
+    "strip": "vtile == \"v1s2\" ? 2 : vtile == \"v1s4\" ? 4 : vtile == \"v1s8\" ? 8 : vtile == \"v2s2\" ? 2 : vtile == \"v2s4\" ? 4 : vtile == \"v2s8\" ? 8 : vtile == \"v4s2\" ? 2 : vtile == \"v4s4\" ? 4 : vtile == \"v4s8\" ? 8 : vtile == \"v8s2\" ? 2 : vtile == \"v8s4\" ? 4 : vtile == \"v8s8\" ? 8 : 0",
+    "taps": "T * R * S",
+    "eb": "(dtype == \"f32\" ? 4 : 2)",
+    "vneed": "ceil_div(C, max(cv, 1))",
+    "blocks_per_partition": "variant == \"hankel\" ? ceil_div(C, 64 * max(hw, 1)) : variant == \"vtile\" ? (vneed > 64 ? ceil_div(C, 64 * max(cv, 1)) : 1) : layout == \"NHWC\" ? ceil_div(mult * C, 64) : mult * C",
+    "grid_x": "partitions * blocks_per_partition",
+    "hq": "hankel == \"q32g1w1\" ? 32 : hankel == \"q32g2w1\" ? 32 : hankel == \"q32g1w2\" ? 32 : hankel == \"q16g2w1\" ? 16 : hankel == \"q16g2w2\" ? 16 : hankel == \"q16g1w2\" ? 16 : hankel == \"q16g4w1\" ? 16 : hankel == \"q32g4w1\" ? 32 : hankel == \"q8g4w2\" ? 8 : hankel == \"q8g4w1\" ? 8 : hankel == \"q24g4w1\" ? 24 : hankel == \"q28g2w1\" ? 28 : hankel == \"q28g4w1\" ? 28 : 0",
+    "hg": "hankel == \"q32g1w1\" ? 1 : hankel == \"q32g2w1\" ? 2 : hankel == \"q32g1w2\" ? 1 : hankel == \"q16g2w1\" ? 2 : hankel == \"q16g2w2\" ? 2 : hankel == \"q16g1w2\" ? 1 : hankel == \"q16g4w1\" ? 4 : hankel == \"q32g4w1\" ? 4 : hankel == \"q8g4w2\" ? 4 : hankel == \"q8g4w1\" ? 4 : hankel == \"q24g4w1\" ? 4 : hankel == \"q28g2w1\" ? 2 : hankel == \"q28g4w1\" ? 4 : 0",
+    "hw": "hankel == \"q32g1w1\" ? 1 : hankel == \"q32g2w1\" ? 1 : hankel == \"q32g1w2\" ? 2 : hankel == \"q16g2w1\" ? 1 : hankel == \"q16g2w2\" ? 2 : hankel == \"q16g1w2\" ? 2 : hankel == \"q16g4w1\" ? 1 : hankel == \"q32g4w1\" ? 1 : hankel == \"q8g4w2\" ? 2 : hankel == \"q8g4w1\" ? 1 : hankel == \"q24g4w1\" ? 1 : hankel == \"q28g2w1\" ? 1 : hankel == \"q28g4w1\" ? 1 : 0",
+    "h_sg": "(kw + 3) / 4",
+    "h_xg": "hstride == 2 ? hq / 4 + (h_sg - 1) / 2 + 1 : hq / 4 + h_sg",
+    "h_pitch_x": "2 * (((2 * h_xg + 2) / 2) % 2 == 1 ? 2 * h_xg + 2 : 2 * h_xg + 4)",
+    "h_pitch_d": "2 * (((2 * (hq / 4) + 2) / 2) % 2 == 1 ? 2 * (hq / 4) + 2 : 2 * (hq / 4) + 4)",
+    "h_slot": "(64 * hw * h_pitch_d + 32 * hw + 63) / 64 * 64 + 16",
+    "h_lds": "(hg * max(hstride, 1) * (64 * hw * h_pitch_x + 32 * hw) + (kh + hg) * h_slot) * 2"
+  },
+  "applicability": [
+    "K == mult * C",
+    "G == C",
+    "x_packed",
+    "y_packed",
+    "w_packed",
+    "grid_x < 2147483647",
+    "N * Z * P < 2147483647 && taps * K < 2147483647",
+    "variant != \"tile\" || (T == kd && R == kh && S == kw)",
+    "variant != \"vtile\" || (D == 1 && T == 1 && Z == 1 && R == kh && S == kw && stride_w == 1 && dil_w == 1 && C % cv == 0 && x_align % min(cv * eb, 16) == 0 && y_align % min(cv * eb, 16) == 0)",
+    "partitions * rows_per_partition >= N * Z * P",
+    "variant != \"hankel\" || (D == 1 && T == 1 && Z == 1 && R == kh && S == kw && stride_h == hstride && stride_w == hstride && dil_h == 1 && dil_w == 1 && C % 8 == 0 && x_align % 16 == 0 && y_align % 16 == 0 && H * W * C * 2 < 2147483647 && P * Q * C * 2 < 2147483647)"
+  ],
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "grid_x"
+    ]
+  },
+  "hipdnn": {
+    "auxiliaries": [
+      "../conv_depthwise_valu_wrw_fold/conv_depthwise_valu_wrw_fold.jitkcd.json"
+    ],
+    "engine": "jitkc:conv_depthwise_valu_wrw",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionWrw node, depthwise (groups == C, K = C or 2 C), x/dy/dw one of f32/f16/bf16, packed NHWC or NCHW, 1-D to 3-D, any padding, stride, dilation and conv mode. Two launches (partial, fold) and a workspace, planned by the engine. The catalog is every legal VALU vector (policy A for floor, tile and vtile; the vtile register budget provisional).",
+    "symbols": {
+      "graph_match": "jitkc.conv_depthwise_valu_wrw.graph_match",
+      "kernel_match": "jitkc.conv_depthwise_valu_wrw.kernel_match",
+      "score": "jitkc.conv_depthwise_valu_wrw.score",
+      "dispatch": "jitkc.conv_depthwise_valu_wrw.dispatch"
+    },
+    "catalog": [
+      {
+        "mult": [
+          1,
+          2
+        ],
+        "filter": "none",
+        "vtile": "none",
+        "bpc": [
+          0,
+          1,
+          2,
+          8
+        ],
+        "fill": 0,
+        "variant": "floor",
+        "layout": [
+          "NHWC",
+          "NCHW"
+        ],
+        "hankel": "none",
+        "hstride": 0,
+        "form": 0
+      },
+      {
+        "mult": [
+          1,
+          2
+        ],
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7",
+          "k1x4",
+          "k1x31",
+          "k3x3x3"
+        ],
+        "vtile": "none",
+        "bpc": [
+          0,
+          1,
+          2,
+          8
+        ],
+        "fill": [
+          0,
+          1
+        ],
+        "variant": "tile",
+        "layout": [
+          "NHWC",
+          "NCHW"
+        ],
+        "hankel": "none",
+        "hstride": 0,
+        "form": 0
+      },
+      {
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": [
+          "v1s2",
+          "v1s4",
+          "v1s8",
+          "v2s2",
+          "v2s4",
+          "v2s8",
+          "v4s2",
+          "v4s4",
+          "v4s8",
+          "v8s2",
+          "v8s4",
+          "v8s8"
+        ],
+        "bpc": [
+          0,
+          1,
+          2,
+          8
+        ],
+        "fill": [
+          0,
+          1
+        ],
+        "variant": "vtile",
+        "layout": "NHWC",
+        "hankel": "none",
+        "hstride": 0,
+        "form": 0
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g1w1",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g1w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g2w1",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g2w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g1w1",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g1w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g2w1",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g2w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g1w2",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g1w2",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g2w1",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g2w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g2w2",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g2w2",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g1w2",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g1w2",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g4w1",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g4w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g4w1",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g4w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g4w1",
+        "hstride": 1,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g4w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q8g4w2",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0
+        ],
+        "hankel": "q8g4w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q8g4w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g2w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q24g4w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q28g2w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q28g4w1",
+        "hstride": 1,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g1w1",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g1w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g2w1",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g2w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g1w1",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g1w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g2w1",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g2w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g1w2",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g1w2",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g2w1",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g2w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g2w2",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g2w2",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g1w2",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g1w2",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g4w1",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g4w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g4w1",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q16g4w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q32g4w1",
+        "hstride": 2,
+        "form": 0,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q32g4w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q8g4w2",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0
+        ],
+        "hankel": "q8g4w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q8g4w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 4,
+        "fill": [
+          0,
+          1
+        ],
+        "hankel": "q16g2w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 2,
+        "fill": [
+          0
+        ],
+        "hankel": "q24g4w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q28g2w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      },
+      {
+        "variant": "hankel",
+        "layout": "NHWC",
+        "mult": 1,
+        "filter": [
+          "k3x3",
+          "k5x5",
+          "k7x7"
+        ],
+        "vtile": "none",
+        "bpc": 1,
+        "fill": [
+          0
+        ],
+        "hankel": "q28g4w1",
+        "hstride": 2,
+        "form": 1,
+        "dtype": [
+          "f16",
+          "bf16"
+        ]
+      }
+    ]
+  }
+}

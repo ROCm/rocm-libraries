@@ -1,0 +1,125 @@
+{
+ "kernel": "conv_direct_bwd_tf32",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "unsupported": "compile/unsupported: constraint violated: atom == \"fma\" || (atom == \"wmma\" && (target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\")) || (atom == \"wmma125\" && target.wmma_layout == \"gfx1250\") || ((atom == \"mfma16\" || atom == \"mfma32\") && ((target.name == \"gfx908\" && xt != \"bf16\") || target"
+  },
+  "gfx1151": {
+   "unsupported": "compile/unsupported: constraint violated: atom == \"fma\" || (atom == \"wmma\" && (target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\")) || (atom == \"wmma125\" && target.wmma_layout == \"gfx1250\") || ((atom == \"mfma16\" || atom == \"mfma32\") && ((target.name == \"gfx908\" && xt != \"bf16\") || target"
+  },
+  "gfx1201": {
+   "unsupported": "compile/unsupported: constraint violated: atom == \"fma\" || (atom == \"wmma\" && (target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\")) || (atom == \"wmma125\" && target.wmma_layout == \"gfx1250\") || ((atom == \"mfma16\" || atom == \"mfma32\") && ((target.name == \"gfx908\" && xt != \"bf16\") || target"
+  },
+  "gfx1250": {
+   "unsupported": "compile/unsupported: constraint violated: atom == \"fma\" || (atom == \"wmma\" && (target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\")) || (atom == \"wmma125\" && target.wmma_layout == \"gfx1250\") || ((atom == \"mfma16\" || atom == \"mfma32\") && ((target.name == \"gfx908\" && xt != \"bf16\") || target"
+  },
+  "gfx90a": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 28800,
+    "occupancy": 2,
+    "scratch_bytes": 0,
+    "sgpr": 71,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 218,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 2,
+    "branch": 88,
+    "buffer.load.b128": 6,
+    "global.load.b64": 36,
+    "global.store.b128": 4,
+    "global.store.b16": 32,
+    "instructions": 1644,
+    "lds.load.b128": 4,
+    "lds.load.b16": 32,
+    "lds.load.b64": 36,
+    "lds.store.b128": 6,
+    "lds.store.b16": 32,
+    "matrix": 144,
+    "s_waitcnt": 82,
+    "salu": 500,
+    "scalar_load": 6,
+    "valu": 634
+   }
+  },
+  "gfx942": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 28800,
+    "occupancy": 2,
+    "scratch_bytes": 0,
+    "sgpr": 73,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 114,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 2,
+    "branch": 88,
+    "buffer.load.b128": 6,
+    "global.load.b64": 36,
+    "global.store.b128": 4,
+    "global.store.b16": 32,
+    "instructions": 1699,
+    "lds.load.b128": 4,
+    "lds.load.b16": 32,
+    "lds.load.b64": 72,
+    "lds.store.b128": 6,
+    "lds.store.b16": 32,
+    "matrix": 144,
+    "s_waitcnt": 131,
+    "salu": 504,
+    "scalar_load": 6,
+    "valu": 600
+   }
+  },
+  "gfx950": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 28800,
+    "occupancy": 4,
+    "scratch_bytes": 0,
+    "sgpr": 78,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 112,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 2,
+    "branch": 88,
+    "buffer.load.b128": 6,
+    "buffer.load.b64": 36,
+    "global.store.b128": 4,
+    "global.store.b16": 32,
+    "instructions": 1711,
+    "lds.load.b128": 4,
+    "lds.load.b16": 32,
+    "lds.load.b64": 72,
+    "lds.store.b128": 6,
+    "lds.store.b16": 32,
+    "matrix": 144,
+    "s_waitcnt": 132,
+    "salu": 533,
+    "scalar_load": 6,
+    "valu": 582
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

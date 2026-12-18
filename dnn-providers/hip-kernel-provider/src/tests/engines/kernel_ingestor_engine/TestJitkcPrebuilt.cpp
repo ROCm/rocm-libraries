@@ -374,6 +374,35 @@ TEST(TestJitkcPrebuilt, KeysSeparateFusionAndTarget)
     EXPECT_EQ(unfused.substr(unfused.size() - 5), "|none");
 }
 
+TEST(TestJitkcPrebuilt, TargetKeepsTheDevicesSrameccAndXnack)
+{
+    EXPECT_EQ(jitkcTargetOf("gfx942:sramecc+:xnack-"), "gfx942:sramecc+:xnack-");
+    EXPECT_EQ(jitkcTargetOf("gfx90a:xnack+:sramecc-"), "gfx90a:sramecc-:xnack+");
+    EXPECT_EQ(jitkcTargetOf("gfx950:sramecc+:xnack-:other"), "gfx950:sramecc+:xnack-");
+    EXPECT_EQ(jitkcTargetOf("gfx908:xnack-"), "gfx908:xnack-");
+    EXPECT_EQ(jitkcTargetOf("gfx1201"), "gfx1201");
+    EXPECT_EQ(deviceJitkcTarget(Context("gfx942:sramecc+:xnack-").get()), "gfx942:sramecc+:xnack-");
+
+    // A kpack entry built for the processor still runs prebuilt on a device reporting features,
+    // and the descriptor's checks read the processor's facts.
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const Context context("gfx942:sramecc+:xnack-");
+    EXPECT_EQ(checkJitkcMatch(context.get(),
+                              aotDefinition(directory, 0x0a, "gfx942", defaultKnobs()),
+                              *rmsnormProblem()),
+              "");
+    auto badKnobs = defaultKnobs();
+    badKnobs["block"] = 96;
+    EXPECT_NE(checkJitkcMatch(context.get(),
+                              aotDefinition(directory, 0x0b, "gfx942", badKnobs),
+                              *rmsnormProblem()),
+              "");
+    const auto jit = jitDefinition(directory, 0x0c);
+    EXPECT_NE(computeJitkcCompileKey(jit, "gfx942", nullptr),
+              computeJitkcCompileKey(jit, "gfx942:sramecc+:xnack-", nullptr));
+}
+
 TEST(TestJitkcPrebuilt, ArtifactKnobsAreTheKnobVector)
 {
     const auto directory = rmsnormSourceDirectory();

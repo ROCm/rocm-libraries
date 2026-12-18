@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -539,17 +542,24 @@ public:
         std::vector<typename BenchmarkPlan<THandle>::Candidate> candidates;
         candidates.reserve(filtered.size());
         const auto problem = problemFeaturesJson(context, catalog.bound);
-        for(const KernelDefinition* kernel : filtered)
+        // Every candidate is prepared up front (concurrently when the handlers allow it), then
+        // walked in ranked order, so the candidate order, the failure policy and the log order
+        // do not depend on how many were prepared at once.
+        auto prepared = prepareCandidates(filtered, context, catalog.bound);
+        for(size_t index = 0; index < filtered.size(); ++index)
         {
+            const KernelDefinition* kernel = filtered[index];
             try
             {
-                candidates.push_back(
-                    {kernel->kernelId,
-                     std::make_unique<GenericPlan<THandle>>(
-                         _stateManager.getDispatchDetails(*kernel), context, catalog.bound),
-                     kernel->packId,
-                     kernel->dispatchId,
-                     candidateFeatures(problem, *kernel)});
+                if(prepared[index].error)
+                {
+                    std::rethrow_exception(prepared[index].error);
+                }
+                candidates.push_back({kernel->kernelId,
+                                      std::move(prepared[index].plan),
+                                      kernel->packId,
+                                      kernel->dispatchId,
+                                      candidateFeatures(problem, *kernel)});
                 continue;
             }
             catch(const HipdnnPluginException& error)
@@ -1926,6 +1936,101 @@ private:
     /// facts distinguish boards of one arch. Keys drop the leading '$'.
     /// @param reserveWorkspace Leave `ws.*` tokens out, as a slotted engine's problem features
     ///        do (RFC 0021 §6).
+    /// One benchmarking candidate's plan, or why prepare() failed.
+    struct PreparedCandidate
+    {
+        std::unique_ptr<GenericPlan<THandle>> plan;
+        std::exception_ptr error;
+    };
+
+    /// Builds a GenericPlan (its handler's prepare()) for every kernel of @p kernels, in
+    /// order. When every kernel's handler allows more than one prepare() at a time
+    /// (IKernelDispatchHandler::prepareConcurrency), that many run at once, each on its own
+    /// thread (a JIT engine compiles in a pool of worker processes, so its candidates
+    /// compile in parallel); otherwise one after another on this thread. Exceptions are
+    /// kept per kernel for the caller's ordered walk.
+    std::vector<PreparedCandidate>
+        prepareCandidates(const std::vector<const KernelDefinition*>& kernels,
+                          const MatchContext& context,
+                          const BoundTokens& bound) const
+    {
+        std::vector<PreparedCandidate> prepared(kernels.size());
+        std::vector<std::optional<KernelDispatcher<THandle>>> dispatchers(kernels.size());
+        size_t concurrency = kernels.size();
+        for(size_t index = 0; index < kernels.size(); ++index)
+        {
+            try
+            {
+                dispatchers[index] = _stateManager.getDispatchDetails(*kernels[index]);
+            }
+            catch(...)
+            {
+                prepared[index].error = std::current_exception();
+                continue;
+            }
+            const auto* handler = dispatchers[index]->handler;
+            concurrency = std::min(concurrency,
+                                   handler != nullptr ? handler->prepareConcurrency() : size_t{1});
+        }
+        const auto prepareOne = [&](size_t index) {
+            if(!dispatchers[index].has_value())
+            {
+                return;
+            }
+            try
+            {
+                prepared[index].plan = std::make_unique<GenericPlan<THandle>>(
+                    std::move(*dispatchers[index]), context, bound);
+            }
+            catch(...)
+            {
+                prepared[index].error = std::current_exception();
+            }
+        };
+        if(concurrency <= 1)
+        {
+            for(size_t index = 0; index < kernels.size(); ++index)
+            {
+                prepareOne(index);
+            }
+            return prepared;
+        }
+        HIPDNN_PLUGIN_LOG_INFO("ingestor: engine '" << _engine.name << "' prepares "
+                                                    << kernels.size() << " candidate(s), "
+                                                    << concurrency << " at a time");
+        // Every prepare() reads the graph. The plugin API wraps it afresh for each call, and a
+        // catalog served from the cache leaves its lazily built views (tensor map, node
+        // wrappers) unbuilt, so the first reads would build them on several threads at once.
+        // Build them here, so the threads only read.
+        prewarmGraph(context.graph);
+        std::atomic<size_t> next{0};
+        const auto work = [&]() {
+            for(size_t index = next++; index < kernels.size(); index = next++)
+            {
+                prepareOne(index);
+            }
+        };
+        std::vector<std::thread> threads;
+        threads.reserve(concurrency - 1);
+        try
+        {
+            for(size_t t = 1; t < concurrency; ++t)
+            {
+                threads.emplace_back(work);
+            }
+        }
+        catch(const std::system_error&)
+        {
+            // No more threads: the ones started and this one share the rest.
+        }
+        work();
+        for(auto& thread : threads)
+        {
+            thread.join();
+        }
+        return prepared;
+    }
+
     static nlohmann::json problemFeaturesJson(const MatchContext& context,
                                               const BoundTokens& bound,
                                               bool reserveWorkspace = false)

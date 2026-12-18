@@ -57,7 +57,7 @@ code:
   `jitkc.vec(table.unpack(t))`; then `jitkc.splat(c, V) + lanes`. Vector compares give `vec<i1,V>` for `jitkc.select`.
 - Bool knobs in descriptor expressions: `causal || !skip_masked` (forbid a knob that only means something with another).
 
-See `ported/hipdnn/conv_fwd_igemm_wmma/conv_fwd_igemm_wmma.jitkc` (LDS-tiled WMMA implicit GEMM, one or two LDS
-stages, prologue and epilogue hooks), `kernels/norm/rmsnorm/rmsnorm.jitkc` (vector loads, LDS tree reduction, vector
+See `ported/hipdnn/conv_igemm/conv_igemm.jitkc` (LDS-tiled implicit GEMM on MFMA, WMMA or FMA atoms, one forward
+and one backward-data descriptor over one kernel file, epilogue hook), `kernels/norm/rmsnorm/rmsnorm.jitkc` (vector loads, LDS tree reduction, vector
 epilogue hook) and `kernels/conv/direct/conv2d_fwd_nhwc.jitkc` (baked filter loops, prologue hook with a validity
 predicate).

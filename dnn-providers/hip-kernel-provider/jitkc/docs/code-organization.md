@@ -187,8 +187,9 @@ original's host code can launch it, and it is compared with the original's outpu
 hipDNN engines. The tree is temporary: each kernel moves to its family under `kernels/` with clean tests and an
 independent reference, or is removed.
 
-- `ported/hipdnn/`: `conv_fwd_igemm_wmma/` and `conv_fwd_dw_rowtile/`, ports of the hip kernel provider's HIP
-  implicit-GEMM and depthwise convolution kernels, with their tests and the benchmark against the HIP originals.
+- `ported/hipdnn/`: `conv_igemm/`, `conv_naive_*/` and `conv_depthwise_*/` (with their shared module in
+  `conv_depthwise_common/`), ports of the hip kernel provider's HIP convolution kernels, with their tests and the
+  benchmark against the HIP originals.
 
 Like `kernels/`, it is its own CMake project on the package interface; its tests carry the label `ported`.
 `kb/tools/jitkc_reuse.py` reports, per kernel set, how much of each set is built from the standard library.

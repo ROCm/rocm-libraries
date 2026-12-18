@@ -1,0 +1,129 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# The tile reduce of conv_wrw (port of the hip kernel provider's k3ReduceTile): dw K C T R S from the f32
+# partials [split][G][taps][K/G][C/G].
+#   block   (g, k tile, c tile): tileK output channels by tileC input channels of group g, every tap; c tile
+#           fastest, then k tile, then g
+#   item    a quad: 4 input channels of one tap and output channel (c fastest, then k, then tap: the partials'
+#           order); a thread takes items tid, tid + 256, ... two at a time while two remain, so both items'
+#           loads are in flight together
+#   sum     a quad's 4 split groups as 4 running sums, group j adding splits j, j + 4, ... to +0 in order, then
+#           ((g0 + g1) + g2) + g3: conv_split_reduce's association at groups 4, so the two reduces write the
+#           same bits
+#   store   the sums go to LDS in dw's order (per output channel, channel by tap; the partials already hold the
+#           reflected taps of true convolution: conv_wrw's main kernel writes them so), and the block writes each output channel's run of cn x taps elements contiguously,
+#           rounded once to dtype (the quad reduce writes K C T R S a channel apart, taps elements between
+#           neighbours: scattered 16-bit stores)
+# Partial loads are 16-byte vectors when C/G and the slab are multiples of 4 and partial is 16-byte aligned,
+# else 4 elements (zeros past the tile's channels).
+kernel: conv_wrw_reduce_tile
+language: jkl
+code:
+  local OT = knob.dtype
+  local I64 = "i64"
+  local F4 = "vec<f32,4>"
+  local function i32(v) return jitkc.const("i32", v) end
+  local tid = jitkc.thread_id(0)
+  local bid = jitkc.block_id(0)
+  local ct = bid % tilesC
+  local kt = (bid / tilesC) % tilesK
+  local g = bid / (tilesC * tilesK)
+  local k0, c0 = kt * tileK, ct * tileC
+  local kn = jitkc.min(kg - k0, tileK)
+  local cn = jitkc.min(cg - c0, tileC)
+  local cq = (cn + 3) / 4
+  local items = taps * kn * cq
+  local tile = jitkc.lds("f32", 4096, {name = "tile"})
+  local vec = jitkc.and_(jitkc.and_((cg % 4):eq(0), (slab % 4):eq(0)), (partial:bitcast(I64) & 15):eq(0))
+  local zero4 = jitkc.splat(jitkc.const("f32", 0.0), 4)
+  local kg64, cg64 = kg:cast(I64), cg:cast(I64)
+
+  -- Item it: its quad q, output channel kl and tap within the tile, and its partial offset in a slab.
+  local function item(it)
+    local q = it % cq
+    local kl = (it / cq) % kn
+    local tap = it / (cq * kn)
+    local off = ((g * taps + tap):cast(I64) * kg64 + (k0 + kl):cast(I64)) * cg64 + (c0 + q * 4):cast(I64)
+    return {q = q, kl = kl, tap = tap, off = off}
+  end
+  local function load(it, sp)
+    local o = it.off + sp:cast(I64) * slab
+    return jitkc.if_(vec, function() return partial:load(o, F4, 16) end, function()
+      local e = {}
+      for j = 0, 3 do
+        local ok = (it.q * 4 + j):lt(cn)
+        local v = partial[o + jitkc.select(ok, jitkc.const(I64, j), jitkc.const(I64, 0))]
+        e[j + 1] = jitkc.select(ok, v, jitkc.const("f32", 0.0))
+      end
+      return jitkc.vec(table.unpack(e))
+    end)
+  end
+  -- The items' quad sums: 4 running sums an item (split groups), 4 slabs' loads of every item before the adds.
+  local function sums(list)
+    local n = #list
+    local whole = splits - splits % 4
+    local init = {}
+    for i = 1, 4 * n do init[i] = zero4 end
+    -- The split loop is built in a wrap scope (perf, not range: sp < splits never overflows): with the default
+    -- nsw LLVM widens sp and gives each of the loop's 4 n partial loads its own 64-bit pointer induction
+    -- variable, 102 -> 158 VGPRs on gfx942 (occupancy 4 -> 3) and 96 -> 152 on gfx1201.
+    local acc = {jitkc.ir_flags("wrap", function() return jitkc.for_(i32(0), whole, 4, init, function(sp, ...)
+      local a = {...}
+      local v = {}
+      for i = 1, n do
+        for j = 0, 3 do v[(i - 1) * 4 + j + 1] = load(list[i], sp + j) end
+      end
+      for i = 1, 4 * n do a[i] = a[i] + v[i] end
+      return table.unpack(a)
+    end) end)}
+    -- The last splits % 4 slabs, into groups 0, 1, 2.
+    for t = 0, 2 do
+      local more = (whole + t):lt(splits)
+      for i = 1, n do
+        local at = (i - 1) * 4 + t + 1
+        local cur = acc[at]
+        acc[at] = jitkc.if_(more, function() return cur + load(list[i], whole + t) end, function() return cur end)
+      end
+    end
+    local out = {}
+    for i = 1, n do
+      local b = (i - 1) * 4
+      out[i] = ((acc[b + 1] + acc[b + 2]) + acc[b + 3]) + acc[b + 4]
+    end
+    return out
+  end
+  -- An item's 4 sums into the tile, in dw's order (per output channel, channel by tap).
+  local function put(it, r)
+    local wt = it.tap
+    for j = 0, 3 do
+      jitkc.if_((it.q * 4 + j):lt(cn), function()
+        tile[(it.kl * cn + it.q * 4 + j) * taps + wt] = r:extract(j)
+      end)
+    end
+  end
+
+  -- Items tid + 512 p and tid + 512 p + 256 while both exist, then the rest one at a time.
+  local pairs = jitkc.max((items - 256 - tid + 511) / 512, i32(0))
+  jitkc.for_(i32(0), pairs, 1, function(p)
+    local a, b = item(tid + p * 512), item(tid + p * 512 + 256)
+    local r = sums({a, b})
+    put(a, r[1])
+    put(b, r[2])
+  end)
+  jitkc.for_(tid + pairs * 512, items, 256, function(it)
+    local a = item(it)
+    put(a, sums({a})[1])
+  end)
+  jitkc.barrier("lds")
+
+  -- Each output channel's run: cn x taps elements from channel c0, contiguous in dw.
+  local run = cn * taps
+  -- Also in a wrap scope (perf): under the default nsw LLVM runtime-unrolls this loop by 2 and forms the 64-bit
+  -- offsets per element, 36 -> 58 instructions an element on gfx942.
+  jitkc.ir_flags("wrap", function() jitkc.for_(tid, kn * run, 256, function(e)
+    local kl = e / run
+    local at = (g * kg + k0 + kl):cast(I64) * w_k + (c0 * taps):cast(I64) + (e - kl * run):cast(I64)
+    local v = tile[e]
+    grad_w[at] = OT == "f32" and v or v:cast(OT)
+  end) end)

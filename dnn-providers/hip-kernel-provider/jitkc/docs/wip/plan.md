@@ -33,10 +33,9 @@ is under [Before default on](#before-default-on).
 | 11 | Pending: the deep review of the landing branch |
 | 12 | Pending: the landing PR |
 
-1. **Trial engines with AOT and JIT fallback.** `jitkc:rmsnorm`, `jitkc:conv_fwd_igemm_wmma` and
-   `jitkc:conv_fwd_dw_rowtile`, built by `HkpJitkcAot.cmake` under
-   `HIPKERNELPROVIDER_ENABLE_JITKC`. Unfused graphs run the shipped object; fused graphs and knob vectors
-   outside the catalog compile JIT. Ports of the FlyDSL attention kernels are a separate, later effort.
+1. **Trial engines with AOT and JIT fallback.** `jitkc:rmsnorm` and the convolution engines (one
+   `hkp_engine.cmake` each), built by `HkpJitkcAot.cmake` under `HIPKERNELPROVIDER_ENABLE_JITKC`. Unfused
+   graphs run the shipped object; fused graphs and knob vectors outside the catalog compile JIT.
    - **Gate:** the provider builds with the option on and off; every `jitkc_aot_verify_<engine>` check passes.
 2. **Nothing changes with jitkc off.** The provider's build, packed content and packages match `develop`, and
    the existing engines, convolutions included, behave as before.

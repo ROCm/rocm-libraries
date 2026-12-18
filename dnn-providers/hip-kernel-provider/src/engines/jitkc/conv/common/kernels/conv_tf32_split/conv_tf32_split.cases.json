@@ -1,0 +1,4 @@
+[
+ {"what": "bf16x3_split pair, whole-vector blocks", "args": []},
+ {"what": "bf16x3_split pair, element-form blocks", "args": ["--problem", "{\"Oa\": 3, \"Ga\": 3, \"Ca\": 3, \"Ia\": 5, \"pattern_a\": 24, \"Ob\": 5, \"Gb\": 1, \"Cb\": 7, \"Ib\": 1, \"pattern_b\": 36}"]}
+]

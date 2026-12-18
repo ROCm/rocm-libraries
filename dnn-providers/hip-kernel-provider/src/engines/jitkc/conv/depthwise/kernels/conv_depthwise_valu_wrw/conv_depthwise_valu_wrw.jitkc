@@ -1,0 +1,15 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Depthwise convolution backward weights, the VALU partial and fold stages (port of the VALU configs of the hip
+# kernel provider's CONV_DEPTHWISE_VALU_WRW). The kernels live in the shared module dw.wrw
+# (src/engines/jitkc/conv/depthwise/kernels/conv_depthwise_common/dw/wrw.lua); this file hands it the params and knobs. See the module
+# header for the stages, the variants and the numerics.
+kernel: conv_depthwise_valu_wrw
+language: jkl
+code:
+  local wrw = jitkc.import("dw.wrw")
+  wrw.build({x = x, w = w, y = y, partial = partial, N = N, C = C, D = D, H = H, W = W, Z = Z, P = P, Q = Q,
+             T = T, R = R, S = S, pad_d = pad_d, pad_h = pad_h, pad_w = pad_w, stride_d = stride_d,
+             stride_h = stride_h, stride_w = stride_w, dil_d = dil_d, dil_h = dil_h, dil_w = dil_w, flip = flip,
+             partitions = partitions, rows_per_partition = rows_per_partition, direct = direct}, knob)

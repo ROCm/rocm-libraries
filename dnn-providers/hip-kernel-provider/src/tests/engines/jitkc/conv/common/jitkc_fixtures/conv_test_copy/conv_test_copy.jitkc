@@ -1,0 +1,15 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Test fixture of the hip kernel provider: y[i] = x[i] over N * K * Z * P * Q packed elements,
+# grid-strided with 64-bit indices.
+kernel: conv_test_copy
+language: jkl
+code:
+  local BLOCK = jitkc.block_size(0)
+  local total = N * K * Z * P * Q
+  local first = jitkc.block_id(0):cast("i64") * BLOCK + jitkc.thread_id(0):cast("i64")
+  local step = jitkc.num_groups(0):cast("i64") * BLOCK
+  jitkc.for_(first, total, step, function(i)
+    y[i] = x[i]
+  end)

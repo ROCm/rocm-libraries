@@ -1,0 +1,412 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_winograd_nd_fwd",
+  "std": "1",
+  "kernel": "conv_winograd_nd_fwd.jitkc",
+  "module_paths": [
+    "../../../winograd/kernels/conv_winograd/modules"
+  ],
+  "doc": "Dilated Winograd F(2,3) convolution forward on gfx1250: FLOAT 2-D 3x3, stride 1, dilation above 1 on at least one axis, groups, any padding, both conv modes, any positive element strides. Each output axis splits into its dilation residue classes; F(2,3) runs inside each class's subgrid, so the filter keeps its 3x3 taps (no inserted zeros) and no space-to-batch copy is made. Four launches: filter (w -> U), then per chunk of tiles input (x -> V), main (the batched GEMM M = U V, 16 Winograd positions a group, on gfx1250's exact-fp32 16x16x4 WMMA) and output (M -> y). Transforms and accumulation in f32; deterministic. Port of the hip kernel provider's CONV_WINOGRAD_ND_FWD (ConvWinogradNd.cpp); the filter and main stages are k5.multipass's, the transforms k5.wino's (the winograd family's modules). Sizes i32, tensor strides i64, offsets 64-bit.",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "readonly": true,
+      "doc": "input [N][C][H][W] through the element strides x_s*, any positive view"
+    },
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "readonly": true,
+      "doc": "filter [K][C/G][3][3] through the element strides w_s*; read by the filter stage"
+    },
+    {
+      "name": "y",
+      "type": "ptr<${dtype},global>",
+      "doc": "output [N][K][P][Q] through the element strides y_s*; written by the output stage (only the outputs of the launch's tiles)"
+    },
+    {
+      "name": "u",
+      "type": "ptr<f32,global>",
+      "doc": "workspace: the transformed filter U[G][16][K/G][C/G] (filter stage writes, main reads)"
+    },
+    {
+      "name": "v",
+      "type": "ptr<f32,global>",
+      "doc": "workspace: the transformed input V[G][16][C/G][tiles] of the launch's tiles (input stage writes, main reads)"
+    },
+    {
+      "name": "mw",
+      "type": "ptr<f32,global>",
+      "doc": "workspace: the Winograd-domain products M[G][16][K/G][tiles] (main writes, output stage reads)"
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "doc": "input channels, all groups",
+      "facts": [
+        "C >= 1"
+      ]
+    },
+    {
+      "name": "K",
+      "type": "i32",
+      "doc": "output channels, all groups",
+      "facts": [
+        "K >= 1"
+      ]
+    },
+    {
+      "name": "G",
+      "type": "i32",
+      "doc": "groups",
+      "facts": [
+        "G >= 1",
+        "C % G == 0",
+        "K % G == 0"
+      ]
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "doc": "input height",
+      "facts": [
+        "H >= 1"
+      ]
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "doc": "input width",
+      "facts": [
+        "W >= 1"
+      ]
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "doc": "output height (pre and post padding shape it)",
+      "facts": [
+        "P >= 1"
+      ]
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "doc": "output width",
+      "facts": [
+        "Q >= 1"
+      ]
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "doc": "top padding",
+      "facts": [
+        "pad_h >= 0"
+      ]
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "doc": "left padding",
+      "facts": [
+        "pad_w >= 0"
+      ]
+    },
+    {
+      "name": "dil_h",
+      "type": "i32",
+      "doc": "dilation along H",
+      "facts": [
+        "dil_h >= 1"
+      ]
+    },
+    {
+      "name": "dil_w",
+      "type": "i32",
+      "doc": "dilation along W",
+      "facts": [
+        "dil_w >= 1"
+      ]
+    },
+    {
+      "name": "n0",
+      "type": "i32",
+      "doc": "the launch's first tile is tile r0 of image n0 (a chunk of the problem's tiles)",
+      "facts": [
+        "n0 >= 0",
+        "n0 < N"
+      ]
+    },
+    {
+      "name": "r0",
+      "type": "i32",
+      "doc": "the first tile's index within its image",
+      "facts": [
+        "r0 >= 0"
+      ]
+    },
+    {
+      "name": "tiles",
+      "type": "i32",
+      "doc": "tiles of the launch (a chunk; the columns of V and M)",
+      "facts": [
+        "tiles >= 1"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "doc": "1: convolution (reflected filter), 0: cross-correlation",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ]
+    },
+    {
+      "name": "x_sn",
+      "type": "i64",
+      "facts": [
+        "x_sn >= 0"
+      ],
+      "doc": "element strides of x, (n, c, h, w)"
+    },
+    {
+      "name": "x_sc",
+      "type": "i64",
+      "facts": [
+        "x_sc >= 0"
+      ]
+    },
+    {
+      "name": "x_sh",
+      "type": "i64",
+      "facts": [
+        "x_sh >= 0"
+      ]
+    },
+    {
+      "name": "x_sw",
+      "type": "i64",
+      "facts": [
+        "x_sw >= 0"
+      ]
+    },
+    {
+      "name": "w_sk",
+      "type": "i64",
+      "facts": [
+        "w_sk >= 0"
+      ],
+      "doc": "element strides of w, (k, c, r, s)"
+    },
+    {
+      "name": "w_sc",
+      "type": "i64",
+      "facts": [
+        "w_sc >= 0"
+      ]
+    },
+    {
+      "name": "w_sh",
+      "type": "i64",
+      "facts": [
+        "w_sh >= 0"
+      ]
+    },
+    {
+      "name": "w_sw",
+      "type": "i64",
+      "facts": [
+        "w_sw >= 0"
+      ]
+    },
+    {
+      "name": "y_sn",
+      "type": "i64",
+      "facts": [
+        "y_sn >= 0"
+      ],
+      "doc": "element strides of y, (n, k, p, q)"
+    },
+    {
+      "name": "y_sk",
+      "type": "i64",
+      "facts": [
+        "y_sk >= 0"
+      ]
+    },
+    {
+      "name": "y_sp",
+      "type": "i64",
+      "facts": [
+        "y_sp >= 0"
+      ]
+    },
+    {
+      "name": "y_sq",
+      "type": "i64",
+      "facts": [
+        "y_sq >= 0"
+      ]
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of x, w and y (the original serves FLOAT only)"
+    },
+    {
+      "name": "stage",
+      "type": "enum",
+      "values": [
+        "main",
+        "filter",
+        "input",
+        "output"
+      ],
+      "default": "main",
+      "role": "semantic",
+      "doc": "the launch: main (the batched GEMM, the UKD's own kernel), filter (w -> U), input (x -> V for the launch's tiles) or output (M -> y for the launch's tiles)"
+    },
+    {
+      "name": "gemm_bm",
+      "type": "int",
+      "values": [
+        64,
+        128
+      ],
+      "default": 64,
+      "doc": "GEMM rows (output channels) a workgroup; columns 64 tiles, depth 16 channels (the original's fixed gemm_bn and gemm_bk)"
+    },
+    {
+      "name": "chunk",
+      "type": "int",
+      "values": [
+        256,
+        4096
+      ],
+      "default": 4096,
+      "doc": "a plan choice, read by the engine only: the most tiles a launch of the input, main and output stages covers (the original's chunk_tiles); V and M hold one chunk"
+    }
+  ],
+  "constraints": [
+    "target.wmma_layout == \"gfx1250\""
+  ],
+  "applicability": [
+    "dil_h > 1 || dil_w > 1",
+    "C < 2147483644 && K < 2147483644",
+    "G * 16 <= 65535",
+    "ceil_div(K / G, gemm_bm) <= 65535",
+    "K * (C / G) <= 1879048191",
+    "(K / G) * (C / G) <= 2147483647 && (C / G) * tiles <= 2147483647 && (K / G) * tiles <= 2147483647",
+    "H + pad_h + P + 6 * dil_h < 2147483647",
+    "W + pad_w + Q + 6 * dil_w < 2147483647",
+    "ath <= 2147483647 && atw <= 2147483647",
+    "ath * atw + tiles <= 2147483647",
+    "r0 < per"
+  ],
+  "let": {
+    "rh": {
+      "expr": "min(dil_h, P)",
+      "kernel": "i32",
+      "doc": "residue classes of the output rows"
+    },
+    "rw": {
+      "expr": "min(dil_w, Q)",
+      "kernel": "i32",
+      "doc": "residue classes of the output columns"
+    },
+    "ath": {
+      "expr": "rh * ceil_div(ceil_div(P, dil_h), 2)",
+      "doc": "F(2,3) tiles along H over every residue class"
+    },
+    "atw": {
+      "expr": "rw * ceil_div(ceil_div(Q, dil_w), 2)",
+      "kernel": "i32",
+      "doc": "F(2,3) tiles along W over every residue class"
+    },
+    "per": {
+      "expr": "ath * atw",
+      "kernel": "i32",
+      "doc": "tiles an image"
+    }
+  },
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "stage == \"filter\" ? max(1, min(ceil_div(K * (C / G), 256), 1048576)) : ceil_div(tiles, 64)",
+      "stage == \"filter\" ? 1 : (stage == \"main\" ? ceil_div(K / G, gemm_bm) : min(ceil_div(stage == \"input\" ? C : K, 4), 65535))",
+      "stage == \"main\" ? G * 16 : 1"
+    ]
+  },
+  "fusion": {
+    "epilogues": [
+      {
+        "name": "y",
+        "param": "y",
+        "coords": [
+          "n",
+          "k",
+          "z",
+          "p",
+          "q"
+        ],
+        "compute": "f32",
+        "doc": "the output element (n, k, z, p, q), i64 (the shared conv epilogue hook); called by the output stage only"
+      }
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_winograd_nd_fwd",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [
+      "winograd",
+      "winograd_tile_4x4"
+    ],
+    "metadata_knobs": [
+      "dtype",
+      "gemm_bm",
+      "chunk"
+    ],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionFwd node, FLOAT, 2-D 3x3, stride 1, dilation above 1 on at least one axis, groups, any padding and conv mode, any positive strides; gfx1250 only. The engine runs the filter stage, then the input, main and output stages per chunk of tiles through the stage knob overlay. Catalog: the original's four configs (gemm_bm 64 / 128 x chunk 256 / 4096).",
+    "symbols": {
+      "graph_match": "jitkc.conv_winograd_nd_fwd.graph_match",
+      "kernel_match": "jitkc.conv_winograd_nd_fwd.kernel_match",
+      "score": "jitkc.conv_winograd_nd_fwd.score",
+      "dispatch": "jitkc.conv_winograd_nd_fwd.dispatch"
+    },
+    "catalog": [
+      {
+        "dtype": "f32",
+        "stage": "main",
+        "gemm_bm": [
+          64,
+          128
+        ],
+        "chunk": [
+          256,
+          4096
+        ]
+      }
+    ]
+  }
+}

@@ -47,6 +47,9 @@ struct PointwiseTestParams
     std::optional<float> eluAlpha;
     std::optional<float> softplusBeta;
     std::optional<int64_t> axis; // GEN_INDEX
+    // The node's compute type (binary tests)
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 
     // Expected value of every element of a BOOLEAN output (comparison and logical modes)
     bool expectedBoolean = false;
@@ -107,7 +110,7 @@ public:
                                         params.outputDims,
                                         nativeTypeToDataType<Input0Type>(),
                                         nativeTypeToDataType<Input1Type>(),
-                                        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+                                        params.computeType,
                                         nativeTypeToDataType<OutputType>(),
                                         params.mode,
                                         1,
@@ -824,6 +827,30 @@ TEST(TestPointwiseOperationsCpuGraphExecutor, DivideMixedTypeFloatInputHalfDivis
     params.in1TensorValue = 4.0f;
 
     PointwiseTestHelper::runBinaryTest<float, half>(params);
+}
+
+// A 16-bit operand first and the f32 value second, at the operand's compute type: the swapped
+// form of the mixed pairs (a bias added to a convolution's f32 result as in_0).
+TEST(TestPointwiseOperationsCpuGraphExecutor, AddMixedTypeHalfOperandFirstHalfCompute)
+{
+    PointwiseTestParams params;
+    params.mode = hipdnn_frontend::PointwiseMode::ADD;
+    params.in0TensorValue = 1.5f;
+    params.in1TensorValue = 2.25f;
+    params.computeType = hipdnn_flatbuffers_sdk::data_objects::DataType::HALF;
+
+    PointwiseTestHelper::runBinaryTest<half, float, float>(params);
+}
+
+TEST(TestPointwiseOperationsCpuGraphExecutor, AddMixedTypeBfloat16OperandFirstBfloat16Compute)
+{
+    PointwiseTestParams params;
+    params.mode = hipdnn_frontend::PointwiseMode::ADD;
+    params.in0TensorValue = 1.5f;
+    params.in1TensorValue = 2.25f;
+    params.computeType = hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16;
+
+    PointwiseTestHelper::runBinaryTest<bfloat16, float, float>(params);
 }
 
 // The matmul + bias shape of a half-precision fused graph: FLOAT matmul output, narrow bias,

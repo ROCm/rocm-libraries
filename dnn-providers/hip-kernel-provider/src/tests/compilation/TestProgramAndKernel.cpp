@@ -318,6 +318,64 @@ TEST(TestKernelLaunchLimit, RefusesAGridPastOneAxisBeforeAnyHipCall)
     }
 }
 
+TEST(TestKernelLaunchLimit, APerLaunchGridIsCheckedAndLeavesTheKernelsOwn)
+{
+    // The kernel's own grid fits; the grid of one launch does not: that launch is refused on
+    // its own grid. A later plain launch still uses the kernel's grid, which the per-launch
+    // grid did not change (refused here by making the kernel's own grid the oversized one).
+    constexpr unsigned int GRID = 1U << 22;
+    constexpr unsigned int BLOCK = 1024;
+    Kernel kernel(nullptr, "k", Kernel::NO_DEVICE);
+    kernel.setBlockSize(BLOCK, 1, 1);
+    kernel.setGridSize(1, 1, 1);
+    try
+    {
+        kernel.launchWithParamsOnGrid(nullptr, nullptr, GRID, 1, 1);
+        FAIL() << "expected the per-launch grid to be refused";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        const std::string what = error.what();
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM) << what;
+        EXPECT_NE(what.find("grid 4194304 x block 1024"), std::string::npos) << what;
+    }
+    kernel.setGridSize(GRID, 1, 1);
+    EXPECT_THROW(kernel.launchWithParamsOnGrid(nullptr, nullptr, GRID, 1, 1),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+    try
+    {
+        kernel.launch(nullptr);
+        FAIL() << "expected the kernel's own grid to be refused";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("grid 4194304"), std::string::npos);
+    }
+}
+
+namespace
+{
+/// An IRunnableKernel that only implements the fixed-grid launch.
+class FixedGridKernel : public IRunnableKernel
+{
+public:
+    void setBlockSize(unsigned int, unsigned int, unsigned int) override {}
+    void setGridSize(unsigned int, unsigned int, unsigned int) override {}
+    void setSharedMemBytes(unsigned int) override {}
+
+protected:
+    void launchImpl(hipStream_t, void**) const override {}
+};
+} // namespace
+
+TEST(TestKernelLaunchLimit, AKernelWithoutPerLaunchGridsRefusesOne)
+{
+    const FixedGridKernel kernel;
+    EXPECT_NO_THROW(kernel.launchWithParams(nullptr, nullptr));
+    EXPECT_THROW(kernel.launchWithParamsOnGrid(nullptr, nullptr, 1, 1, 1),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
 TEST(TestLaunchLimits, LaunchAxisFitsPinsTheBoundary)
 {
     EXPECT_TRUE(launchAxisFits((1 << 22) - 1, 1024));

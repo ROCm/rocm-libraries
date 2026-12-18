@@ -1,0 +1,10 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {"sgpr_spill": {"max": 64}},
+      "why": "the element form tests each of its V x unroll pieces for a row reaching it with a wave-uniform 64-bit compare (so a short row issues only the loads it uses); LLVM keeps those offsets and the twelve 64-bit strides in SGPRs and spills some to VGPR lanes (v_writelane), never to scratch: 0 at the defaults (f32, unroll 2), 14 for f16 at unroll 2, at most 46 (f16, unroll 4) on gfx942 with LLVM 24. scratch and VGPR spills stay at 0; occupancy is set by VGPRs."
+    }
+  ]
+}

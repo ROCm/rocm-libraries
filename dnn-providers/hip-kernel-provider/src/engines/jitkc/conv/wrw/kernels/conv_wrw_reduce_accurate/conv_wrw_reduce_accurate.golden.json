@@ -1,0 +1,221 @@
+{
+ "kernel": "conv_wrw_reduce_accurate",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b64": 8,
+     "instructions": 51,
+     "s_waitcnt": 8,
+     "salu": 2,
+     "valu": 24
+    },
+    {
+     "branch": 1,
+     "global.load.b64": 1,
+     "instructions": 9,
+     "s_waitcnt": 1,
+     "salu": 2,
+     "valu": 3
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 47,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 23,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 11,
+    "global.load.b64": 9,
+    "global.store.b32": 1,
+    "instructions": 809,
+    "s_waitcnt": 18,
+    "salu": 235,
+    "scalar_load": 4,
+    "valu": 417,
+    "vopd_pairs": 7
+   }
+  },
+  "gfx1151": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b64": 8,
+     "instructions": 51,
+     "s_waitcnt": 8,
+     "salu": 2,
+     "valu": 24
+    },
+    {
+     "branch": 1,
+     "global.load.b64": 1,
+     "instructions": 9,
+     "s_waitcnt": 1,
+     "salu": 2,
+     "valu": 3
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 47,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 23,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 11,
+    "global.load.b64": 9,
+    "global.store.b32": 1,
+    "instructions": 797,
+    "s_waitcnt": 10,
+    "salu": 279,
+    "scalar_load": 4,
+    "valu": 372,
+    "vopd_pairs": 7
+   }
+  },
+  "gfx1250": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b64": 8,
+     "instructions": 41,
+     "salu": 12,
+     "valu": 16
+    },
+    {
+     "branch": 1,
+     "global.load.b64": 1,
+     "instructions": 9,
+     "salu": 4,
+     "valu": 2
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 68,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 24,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 11,
+    "global.load.b64": 9,
+    "global.store.b32": 1,
+    "instructions": 698,
+    "salu": 240,
+    "scalar_load": 4,
+    "valu": 331,
+    "vopd_pairs": 26
+   }
+  },
+  "gfx942": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b64": 8,
+     "instructions": 35,
+     "s_waitcnt": 8,
+     "salu": 2,
+     "valu": 16
+    },
+    {
+     "branch": 1,
+     "global.load.b64": 1,
+     "instructions": 7,
+     "s_waitcnt": 1,
+     "salu": 2,
+     "valu": 2
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 51,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 38,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 11,
+    "global.load.b64": 9,
+    "global.store.b32": 1,
+    "instructions": 708,
+    "s_waitcnt": 10,
+    "salu": 286,
+    "scalar_load": 4,
+    "valu": 387
+   }
+  },
+  "gfx950": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b64": 8,
+     "instructions": 35,
+     "s_waitcnt": 8,
+     "salu": 2,
+     "valu": 16
+    },
+    {
+     "branch": 1,
+     "global.load.b64": 1,
+     "instructions": 7,
+     "s_waitcnt": 1,
+     "salu": 2,
+     "valu": 2
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 51,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 38,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 11,
+    "global.load.b64": 9,
+    "global.store.b32": 1,
+    "instructions": 708,
+    "s_waitcnt": 10,
+    "salu": 286,
+    "scalar_load": 4,
+    "valu": 387
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

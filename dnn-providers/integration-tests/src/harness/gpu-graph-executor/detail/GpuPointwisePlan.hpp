@@ -301,8 +301,9 @@ public:
             return false;
         }
 
-        // Reject if any operand is runtime pass-by-value; the plan cannot resolve a PBV host scalar.
-        return !anyOperandIsRuntimePassByValue(tensorMap, operandUids);
+        // Reject if any operand is pass-by-value, baked or runtime: the plan reads every operand
+        // from a device buffer, and the harness allocates none holding a baked value.
+        return !anyOperandIsPassByValue(tensorMap, operandUids);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

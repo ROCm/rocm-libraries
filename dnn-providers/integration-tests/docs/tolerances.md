@@ -1127,6 +1127,187 @@ missing input channel and a shifted input are caught in every non-Winograd outpu
 at `c` of 3 and above against either oracle (with `K` above 4,608: 97 of 98
 missing taps), and one element off by 4 ULP in none at any `c` of 1 and above.
 
+### Engines that multiply in reduced precision (TF32 class)
+
+Some float engines do not form float products. A TF32 multiply (xf32, on
+gfx942) rounds each float operand to 10 explicit mantissa bits; the
+three-bf16 form splits each operand into bf16 parts and multiplies those on
+bf16 matrix instructions. As in cuDNN, such an engine declares the numerical
+note `TENSOR_CORE` (`tensor_core` in a descriptor's `numerical_notes`): on a
+float graph that note means reduced-precision matrix products, the TF32
+permission a caller grants or withholds. `DOWN_CONVERT_INPUTS` is cuDNN's
+note for converting inputs to a narrower type (fp32 data on fp16 or bf16
+matrix units); no engine states it today, and it shares the term below until
+one does. The harness grades a float output of an engine that states either
+note with one more term. An engine that states neither is graded as a float
+multiplier, and the float tolerance is unchanged bit for bit for every other
+engine. A 16-bit output's own rounding dominates, so its tolerance does not
+change.
+
+**The product error.** TF32 keeps 11 significant bits, a unit roundoff of
+2^-11, so a product of two rounded operands is off the float product by up to
+about 2 * 2^-11 = 2^-10 of its magnitude. The three-bf16 product
+a_hi b_hi + a_hi b_lo + a_lo b_hi (hi = bf16(v), lo = bf16(v - hi)) leaves out
+a_lo b_lo and two residuals, each at most 2^-16 |a b|: at most 3 * 2^-16, well
+inside the TF32 bound. One unit grades both: p = 2^-10
+(`TF32_PRODUCT_ERROR`).
+
+**The term.** The product errors are independent with a zero mean, so their
+sum over the K products of one output grows like
+p * sqrt(K * mean(x^2) * mean(w^2)) = p * sigma, with sqrt(K) like the
+summation term. The term is
+
+    atol += m * p * sigma,    m = 4 (REDUCED_PRECISION_PRODUCT_MARGIN)
+
+rtol does not change: the error is relative to the products, whose size sigma
+already describes, not to the output.
+
+**Check against measurements.** The gfx942 xf32 forward plans
+(`jitkc:conv_igemm_fwd_tf32`) printed 3,413 worst elements on default-fill
+float graphs. With the term the worst needs 0.43 of the whole tolerance (a
+headroom of 2.3), and every one fails the float tolerance a plan without the
+note keeps; the five worst on plain convolutions fail again moved three times
+as far off. The three-bf16 grouped engine's misses (`jitkc:conv_group_fwd_tf32`:
+five wide-group graphs, K = 576 and 288, up to 2.0e-4 on outputs near 20, on
+gfx1201 and gfx90a) and the three-bf16 direct engine's backward-data misses
+pass with large headroom.
+
+### Winograd engines
+
+A Winograd engine computes y = A^T (sum over the channels of U V) A with
+U = G g G^T (filter) and V = B^T d B (input), and declares the numerical note
+`WINOGRAD` with its input tile (`WINOGRAD_TILE_4x4`: F(2,3), or F(3,2) on the
+2x2 phase sub-filters of a stride-2 3x3 filter; `WINOGRAD_TILE_6x6`: F(4,3)).
+Its error is not that of a direct sum: the transformed operands are larger than
+the originals, and the output transform cancels them back down. The harness
+adds one term for an engine that states `WINOGRAD`, on a forward, backward-data or
+backward-weights output; every other engine is graded as before, bit for bit.
+
+**The growth.** Round every element of U and V once, with a relative error
+uniform within u. For independent zero-mean operands the output error has a
+variance of (2/3) u^2 C E[g^2] E[d^2] S_i S_j, where
+S_i = sum_a A_ai^2 (sum_p G_ap^2) (sum_p B_pa^2) over the 1-D matrices, against
+sigma^2 = C r^2 E[g^2] E[d^2]. The root mean square error is
+growth * u * sigma, growth = sqrt(2/3) * max_i S_i / r. For the hip kernel
+provider's matrices: F(2,3) S = 5, growth 1.36; F(3,2) S = 4, growth 1.63;
+F(4,3) S = 94 1/3, growth 25.7 (its B has entries 4 and 5, its A 4 and 8). A
+4x4 tile takes the larger of its two forms, `WINOGRAD` without a tile note
+F(4,3)'s, and a 13x13 tile is not modeled.
+
+**The error.** The engines round U and V once to the I/O type (unit roundoff
+u_io; 2^-24 for float) and sum the transform-domain products in float over the
+C channels of a group (four times C at stride 2, the phases), which adds about
+sqrt(C) * u32 on the same growth:
+
+    w = growth * (u_io + sqrt(C) * u32)
+    atol += mw * w * sigma,    mw = 8 (WINOGRAD_MARGIN)
+
+with sigma the forward model's, or for backward data the per-op default plus
+the term on sigma = sqrt(K/G * R * S * mean(dy^2) * mean(w^2)). rtol does not
+change. Backward weights has its own forms (below).
+
+**Check against an emulation.** The transforms were emulated in the port's f32
+operation order (every operation rounded to float, operands rounded to the I/O
+type, float channel sums; uniform fill on [-1, 1], 3,200 to 12,800 outputs a
+case, C from 8 to 128). The largest error is at most 3.6 w * sigma for half and
+bfloat16 and 2.5 w * sigma for float; scaled by 1.29 to a few million outputs
+(the Gaussian tail), mw = 8 leaves a headroom of at least 1.7. For float F(2,3)
+the term widens the float atol by at least half again at any C, which covers
+the engine's observed float miss (1.18 times the float atol).
+
+**Rounding inside the transforms.** Every float operation of the filter, input and output transforms
+rounds its value (relative error uniform within u32; scalings by powers of two are exact). For these
+linear programs the first-order error is exact: per output position, the variance is the sum over
+operations of (u32^2 / 3) E[value^2] gain^2, the gain being the operation's coefficient in the rest of the
+program. Against sigma^2 = C r^2 E[g^2] E[d^2] the channel count cancels. Computed in the operation order of
+the HIP original and the port, contracted as both compile (a product by a constant that feeds an add fuses
+into an FMA, one rounding; where both operands of an add are such products, the larger of fusing either),
+the root-mean-square error at the worst output position of the tile is, in u32 * sigma:
+
+| form | internal rounding (rms, worst position) |
+|---|---|
+| F(2,3) | 2.18 |
+| F(3,2) | 2.24 |
+| F(4,3) | 43.32 (44.84 uncontracted) |
+
+F(4,3)'s output transform takes coefficients up to 8 and cancels them, so this rounding dominates the
+Winograd error when a group has few channels (depthwise: one).
+
+These errors scale with each operation's value, not with sigma, so their tail is heavier than a Gaussian's.
+An emulation of the contracted F(4,3) transforms over 1.6 million outputs (C = 1 and 4, uniform fill, two
+seeds) reaches 8.8 times the rms. On the device, the HIP original's worst F(4,3) depthwise element (gfx90a,
+the same inputs as the port's) reached 10.6 times it: 458 u32 * sigma. The term grants
+WINOGRAD_INTERNAL_MARGIN = 14 times the internal rms (headroom 1.3 over the device), folded into w as
+(14 / 8) * internal * u32:
+
+    w = growth * (u_io + sqrt(C) * u32) + 1.75 * internal * u32
+
+The four worst F(4,3) f32 depthwise elements of the HIP original and of an uncontracted build of the port
+(553 u32 * sigma) failed the term without the internal rounding; each passes with it and fails when moved
+three times as far off.
+
+**Backward weights.** A Winograd backward-weights engine computes F(3,r) by the
+transposition duality with F(r,3): dW = G^T [sum over the tiles of (A dy A^T) (B^T x B),
+elementwise] G, with r x r dy tiles and (r + 2) x (r + 2) transform tiles. The tile notes name
+the forms: `WINOGRAD_TILE_4x4` F(3,2), `WINOGRAD_TILE_6x6` F(3,4); `WINOGRAD` without a tile
+note takes F(3,6) (8x8, which no note names), the largest modeled. The growth is the forward
+one with the filter and output transforms' roles swapped,
+S_i = sum_a G_ai^2 (sum_p A_ap^2) (sum_p B_pa^2) over the dW taps against
+sigma^2 = tiles r^2 E[dy^2] E[x^2]: for the hip kernel provider's matrices F(3,2) S = 4
+(growth 1.63, the forward F(3,2)'s), F(3,4) S = 307/9 (6.96), F(3,6) S = 7493/48 (21.2).
+The transform-domain products are summed in float over the tiles (N times the dy tiles
+of the spatial extents, an upper bound for a GEMM split over them). The rounding inside
+the transforms and of the float GEMM result, from an f32 emulation with every operation
+rounded (uncontracted; uniform fill, 20,000 samples), is 2.01, 10.75 and 36.32 u32 · sigma
+root mean square at the worst tap; the largest of the samples sits 5.0 to 5.6 times the
+root mean square, inside the 14 the term grants. A form's term:
+
+    w_f = growth_f * (u_op + sqrt(tiles_f) * u32) + 1.75 * internal_f * u32
+
+and the engine's is the larger of its smallest stated form on operands rounded to the I/O
+type and its largest stated form on float operands. A larger tile's growth (7.0, 21.2) puts
+16-bit operands outside every 16-bit band, so a 16-bit graph runs the larger tiles on
+float operands; a float graph's operands are float in every form. The 13 half cases of
+`jitkc:conv_winograd_wrw` that failed on gfx1201 without the term (F(3,2) on fp16
+operands, WMMA) need at most 1.67 eps · sigma0; the term grants 6.54, a headroom of 3.9.
+An emulation of the engine's F(3,6) on float operands, bfloat16 output, on the
+`edge_grp_wide24` grouped edge graph (N 2, 96 channels in 4 groups, 11x13) reproduces the
+device's 0 to 4 elements a seed over the direct-convolution bound, at outputs that cancel
+to about 1e-4 (the device: 2 elements, 2.3e-5 off, 68 u32 · sigma); the term covers them.
+
+### FFT engines
+
+An FFT convolution engine declares the numerical note `FFT`. Its error is
+absolute: the transforms (in float) round values the size of the transform's
+magnitude, so an output that cancels to about 0 carries the error whole. The
+harness grades such an output with the FFT engines' own error model, the one
+their tree and provider tests use:
+
+    atol += 8 * log2(N) * u32 * max|ref|    (FFT_ERROR_COEFFICIENT = 8)
+
+N is the points of the largest transform: 64 along each spatial axis whose
+padded extent is above 1 (FFT_MAX_AXIS_POINTS; larger planes are tiled), 1
+along the others (a 1-D transform), so 4096 for a 2-D convolution. The axes
+are those of the tensor the transform reads: x for forward and backward
+weights, dy for backward data. max|ref| is the largest magnitude of the
+reference output. The float misses of the FFT engine with its admission floor
+off (up to 1e-6 against an atol of 7.2e-7, outputs up to 0.98) pass with it.
+
+### The note classes
+
+`TENSOR_CORE` (with `DOWN_CONVERT_INPUTS`) on a float output, `WINOGRAD` and
+`FFT` are numerical-note tolerance classes: `tolerance::noteTermsFor` reads the notes of the engine that ran and
+returns one term per class (`NoteTerms`), each 0 unless its note is stated.
+The terms on sigma (reduced-precision products, Winograd transforms) enter the
+model's coefficients (`ConvToleranceCoefficients::productRelativeError` and
+`winogradError`) for every direction the dynamic tolerance grades, on sigma0,
+and add to the engine's `lambda` from its TOML rather than replace it; an
+output the dynamic model does not cover keeps its per-op default plus the same
+terms on the backward sigma. The FFT term goes on the output's largest
+reference magnitude. An engine that states none of them
+is graded exactly as before. A new class is a new field there, its note, and
+its derivation in this file.
+
 ### Backward data and backward weights
 
 Backward data (`ConvolutionBwd`, dgrad) and backward weights (`ConvolutionWrw`,
@@ -1673,3 +1854,30 @@ documented instead. A
 errs more than the model describes, or that is wrong. Find the solver and the
 element that failed before you add one, and name the ticket that tracks the
 accuracy in its comment, as for any override.
+
+A hardware property is such a design. gfx90a and gfx908 fp16 MFMA flush subnormal
+operands (|v| < 2^-14) to zero, while the references keep them. A flushed tap moves
+an output by at most 2^-14 times the largest magnitude of the other operand. The
+atol's `minNormal` covers one such tap. An output near zero has almost no rtol, so
+a second tap there fails the SDK's half allowance of 0. Example: a 3x3x3 forward case
+with C = 32 (K = 864). On gfx90a one output near -7.06e-3 missed by about 1.0e-4
+against an atol of 7.8e-5, in two jitkc engines. The same inputs passed on gfx942.
+The jitkc convolution lanes set `lambda = 1` in arch tables for gfx90a and gfx908
+(half; forward, backward data and backward weights). That covers two more taps for
+unit-range operands at any `K`, and other targets keep the SDK's allowance.
+
+One more jitkc lane allowance, measured on gfx1201 at 1f090f4b954, and a Winograd case
+the note term covers:
+
+- **gfx11 and gfx12 WMMA, forward half: `lambda = 1`** (arch tables `gfx11`, `gfx12`).
+  The WMMA accumulation is not an IEEE round-to-nearest f32 sum: gfx12 rounds toward
+  minus infinity at about fp32 precision.
+  - Two engines missed on the long-K case `x4_2d_i14x14_n1c2048k64_f3x3_fp16` (K = 18,432,
+    sigma0 45.3, atol 4.27e-4), and every missed element leans negative, by up to
+    1.46e-3. They need lambda 0.012.
+  - A fused 3D case with K = 65,536 needs 0.001; gfx1151 measured about 0.04.
+  - 1 is the value jitkc gives its own WMMA lanes.
+- **Winograd backward weights, half:** no allowance. `jitkc:conv_winograd_wrw` states
+  its tiles, and the harness adds the backward-weights Winograd term (see "Winograd
+  engines"). The 13 half cases that failed on gfx1201 (WMMA, F(3,2) on fp16 operands)
+  need at most 1.67 eps · sigma0 against the term's 6.54, a headroom of 3.9.

@@ -1,0 +1,933 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_gemm_fwd_xf32",
+  "std": "1",
+  "kernel": "conv_gemm.jitkc",
+  "module_paths": [
+    "../../../common/kernels/modules"
+  ],
+  "doc": "TF32-class sibling of conv_gemm_fwd on f32 data, xf32 form (gfx942): the f32 tile on the 16x16x8 xf32 MFMA, each operand element rounded to nearest-even TF32 once at its LDS store. Same layouts, tiles, split-K and Stream-K tail as the exact engine; the bf16x3 form is conv_gemm_fwd_tf32.",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "tensor": {
+        "dims": [
+          "N",
+          "C",
+          "D",
+          "H",
+          "W"
+        ],
+        "strides": [
+          "layout == \"cl\" ? D * H * W * C : C * D * H * W",
+          "layout == \"cl\" ? 1 : D * H * W",
+          "layout == \"cl\" ? H * W * C : H * W",
+          "layout == \"cl\" ? W * C : W",
+          "layout == \"cl\" ? C : 1"
+        ]
+      },
+      "noalias": true,
+      "readonly": true,
+      "doc": "input activation, packed NDHWC (layout cl) or NCDHW (layout cf)"
+    },
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "tensor": {
+        "dims": [
+          "K",
+          "C",
+          "T",
+          "R",
+          "S"
+        ],
+        "strides": [
+          "C",
+          "1",
+          "C",
+          "C",
+          "C"
+        ]
+      },
+      "noalias": true,
+      "readonly": true,
+      "doc": "the 1x1 filter, K x C packed (KCRS and KRSC are the same layout at 1x1)"
+    },
+    {
+      "name": "y",
+      "type": "ptr<${dtype},global>",
+      "tensor": {
+        "dims": [
+          "N",
+          "K",
+          "Z",
+          "P",
+          "Q"
+        ],
+        "strides": [
+          "layout == \"cl\" ? D * H * W * K : K * D * H * W",
+          "layout == \"cl\" ? 1 : D * H * W",
+          "layout == \"cl\" ? H * W * K : H * W",
+          "layout == \"cl\" ? W * K : W",
+          "layout == \"cl\" ? K : 1"
+        ]
+      },
+      "noalias": true,
+      "writeonly": true,
+      "doc": "output, written: every element; packed like x; with split 1, this split's f32 partials (workspace: split ks at ks * N * D * H * W * K, laid out like y)"
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ],
+      "doc": "sizes are i32; D, H, W the spatial extents (2-D: D = 1; 1-D: D = H = 1)"
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ]
+    },
+    {
+      "name": "K",
+      "type": "i32",
+      "facts": [
+        "K >= 1"
+      ]
+    },
+    {
+      "name": "D",
+      "type": "i32",
+      "facts": [
+        "D >= 1"
+      ]
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "facts": [
+        "H >= 1"
+      ]
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "facts": [
+        "W >= 1"
+      ]
+    },
+    {
+      "name": "G",
+      "type": "i32",
+      "host_only": true,
+      "doc": "groups: 1 only (host-only: gated by applicability, not a kernel argument)"
+    },
+    {
+      "name": "Z",
+      "type": "i32",
+      "host_only": true,
+      "doc": "output extents: equal to D, H, W (1x1, stride 1, unpadded) (host-only: gated by applicability, not a kernel argument)"
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "host_only": true
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "host_only": true
+    },
+    {
+      "name": "T",
+      "type": "i32",
+      "host_only": true,
+      "doc": "filter extents: 1 (host-only: gated by applicability, not a kernel argument)"
+    },
+    {
+      "name": "R",
+      "type": "i32",
+      "host_only": true
+    },
+    {
+      "name": "S",
+      "type": "i32",
+      "host_only": true
+    },
+    {
+      "name": "pad_d",
+      "type": "i32",
+      "host_only": true,
+      "doc": "pre-padding: 0 (host-only: gated by applicability, not a kernel argument)"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "host_only": true
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "host_only": true
+    },
+    {
+      "name": "stride_d",
+      "type": "i32",
+      "host_only": true,
+      "doc": "stride: 1 (host-only: gated by applicability, not a kernel argument)"
+    },
+    {
+      "name": "stride_h",
+      "type": "i32",
+      "host_only": true
+    },
+    {
+      "name": "stride_w",
+      "type": "i32",
+      "host_only": true
+    },
+    {
+      "name": "splits",
+      "type": "i32",
+      "host_only": true,
+      "facts": [
+        "splits >= 1"
+      ],
+      "doc": "split-K (split 1): the reduction's splits, grid y (a launch value; the kernel reads kper and slabs)"
+    },
+    {
+      "name": "xcds",
+      "type": "i32",
+      "facts": [
+        "xcds >= 1"
+      ],
+      "doc": "the main stage's tile order: XCDs the device deals a dispatch's workgroups across round-robin (each with its own L2); each gets a contiguous run of the raster. Read on targets with several XCDs (gfx942, gfx950); the planner passes 1 for split plans"
+    },
+    {
+      "name": "group",
+      "type": "i32",
+      "facts": [
+        "group >= 1"
+      ],
+      "doc": "row tiles a raster group walks column by column (the planner's L2 block: about sqrt(CUs an L2 x bn / bm), at most the row tiles)"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dir",
+      "type": "enum",
+      "values": [
+        "fwd"
+      ],
+      "default": "fwd",
+      "role": "semantic",
+      "doc": "the direction this descriptor's kernel computes (the kernel file serves both)"
+    },
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32"
+      ],
+      "default": "f32",
+      "role": "semantic"
+    },
+    {
+      "name": "math",
+      "type": "enum",
+      "values": [
+        "xf32"
+      ],
+      "default": "xf32",
+      "role": "semantic",
+      "doc": "xf32: the f32 tile on the xf32 MFMA, operands rounded to TF32 at the LDS store"
+    },
+    {
+      "name": "layout",
+      "type": "enum",
+      "values": [
+        "cl",
+        "cf"
+      ],
+      "default": "cl",
+      "role": "semantic",
+      "doc": "cl: packed channels-last activations (GEMM rows = positions); cf: packed channels-first (rows = channels, columns = positions across images). The engine sets it from the graph"
+    },
+    {
+      "name": "split",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "doc": "1: split-K, f32 partials per split (grid y) for the fixed-order reduce (conv_split_reduce); the engine plans the count and serves a split variant only where the grid under-fills the device"
+    },
+    {
+      "name": "atom",
+      "type": "enum",
+      "values": [
+        "mma"
+      ],
+      "default": "mma",
+      "doc": "mma: the 16x16x8 xf32 MFMA through std.block.gemm (gfx942)"
+    },
+    {
+      "name": "bm",
+      "type": "int",
+      "values": [
+        32,
+        64,
+        128,
+        256
+      ],
+      "default": 128,
+      "doc": "tile rows"
+    },
+    {
+      "name": "bn",
+      "type": "int",
+      "values": [
+        32,
+        64,
+        128,
+        256
+      ],
+      "default": 64,
+      "doc": "tile columns"
+    },
+    {
+      "name": "bk",
+      "type": "int",
+      "values": [
+        16,
+        32,
+        64
+      ],
+      "default": 32,
+      "doc": "reduction channels a k-step"
+    },
+    {
+      "name": "wm",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        4
+      ],
+      "default": 2,
+      "doc": "waves along rows (mma; 1 for fma)"
+    },
+    {
+      "name": "wn",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        4
+      ],
+      "default": 2,
+      "doc": "waves along columns (mma; 1 for fma)"
+    },
+    {
+      "name": "stages",
+      "type": "int",
+      "values": [
+        1,
+        2
+      ],
+      "default": 2,
+      "doc": "LDS buffers: 2 double-buffers the tiles; 1 halves the LDS (occupancy) and prefetches two tiles in registers"
+    },
+    {
+      "name": "va",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "default": 4,
+      "role": "semantic",
+      "doc": "elements a load of operand A (along its contiguous axis); the engine sets the widest the problem's extents divide"
+    },
+    {
+      "name": "vb",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "default": 4,
+      "role": "semantic",
+      "doc": "the same for operand B"
+    },
+    {
+      "name": "xb",
+      "type": "enum",
+      "values": [
+        "auto",
+        "red",
+        "row"
+      ],
+      "default": "auto",
+      "doc": "chunk order of operand B where it is read transposed (NCHW forward: the activation): red, 8-byte chunks with consecutive threads along the reduction (no LDS bank conflicts, half-line global reads); row, up to 16-byte chunks with consecutive threads along the rows (whole-line global reads, bank-conflicted LDS stores); auto (the catalog's value): on MFMA tiles a k-major LDS tile (16-byte loads along the rows, no transpose, fragments gathered), on fma and WMMA tiles row where the row chunks hold at least 2 reductions on a 256-thread tile, red elsewhere"
+    },
+    {
+      "name": "stage",
+      "type": "enum",
+      "values": [
+        "main",
+        "unit",
+        "reduce"
+      ],
+      "default": "main",
+      "role": "semantic",
+      "doc": "main: whole tiles; unit: one chunk of one tail tile into the workspace (f32 partials); reduce: the tail tiles' chunk partials added in chunk order, rounded, stored (Stream-K tail; chunked f32 MMA tiles only). The tail is the last grid-x workgroups of the grouped raster: unit launches tail x nchunks workgroups, reduce tail. The engine launches unit and reduce after main when the device's last round is poorly filled"
+    },
+    {
+      "name": "chunk",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "role": "semantic",
+      "doc": "1: the tile sums its reduction in fixed chunks (two accumulator sets; split-independent bits: the Stream-K tail splits it); 0: one accumulator set. Twins of the f32 two-stage MMA tiles; autotune picks"
+    }
+  ],
+  "let": {
+    "red": "C",
+    "outc": "K",
+    "eb": "4",
+    "oeb": "split == 1 ? 4 : eb",
+    "pad": {
+      "expr": "2",
+      "doc": "elements a row-major LDS row is padded by (the kernel's PAD: f32 matrix-core tiles, xf32 16x16x8 included)"
+    },
+    "depth": "stages == 1 || (atom == \"mma\" && target.has_mfma) ? 2 : 1",
+    "dim": "target.has_mfma ? 32 : 16",
+    "threads": "atom == \"fma\" ? 256 : wm * wn * target.wave_size",
+    "rows": "layout == \"cl\" ? N * D * H * W : outc",
+    "cols": "layout == \"cl\" ? outc : N * D * H * W",
+    "adiv": "C",
+    "bdiv": "layout == \"cl\" ? C : D * H * W",
+    "spatial": {
+      "expr": "D * H * W",
+      "kernel": "i32",
+      "doc": "positions an image"
+    },
+    "positions": {
+      "expr": "N * D * H * W",
+      "kernel": "i32",
+      "doc": "positions over the batch (GEMM rows for cl, columns for cf)"
+    },
+    "s_m": {
+      "expr": "udiv_magic32(D * H * W)",
+      "kernel": "i32",
+      "doc": "magic divisor of the positions an image (std.index.divisor_from)"
+    },
+    "s_l": {
+      "expr": "udiv_shift(D * H * W)",
+      "kernel": "i32"
+    },
+    "kper": {
+      "expr": "align_up(ceil_div(ceil_div(red, bk), split == 1 ? splits : 1), depth)",
+      "kernel": "i32",
+      "doc": "k-steps a workgroup runs (a split's share), a multiple of the prefetch depth; steps past the reduction read 0"
+    },
+    "slabs": {
+      "expr": "split == 1 ? splits : 1",
+      "kernel": "i32",
+      "doc": "output slabs the written pointer spans (the partials' splits)"
+    }
+  },
+  "constraints": [
+    "target.name == \"gfx942\"",
+    "atom != \"mma\" || (bm % (dim * wm) == 0 && bn % (dim * wn) == 0 && bm * bn / threads <= (target.wmma_layout == \"gfx1250\" ? 448 / ceil_div(threads, 128) : (target.wave_size == 32 ? 64 : 128)))",
+    "va * eb <= 16 && vb * eb <= 16",
+    "stages * eb * (max(bm * (bk + pad), bk * (bm + 16)) + max(bn * (bk + pad), bk * (bn + 16))) <= target.lds_bytes",
+    "chunk == 0 || (dtype == \"f32\" && atom == \"mma\" && target.has_mfma && stages == 2 && split == 0)",
+    "stage == \"main\" || (chunk == 1 && split == 0)"
+  ],
+  "applicability": [
+    "G == 1",
+    "chunk == 0 || kper >= 64",
+    "T == 1 && R == 1 && S == 1",
+    "stride_d == 1 && stride_h == 1 && stride_w == 1",
+    "pad_d == 0 && pad_h == 0 && pad_w == 0",
+    "Z == D && P == H && Q == W",
+    "N * D * H * W < 2147483647 - 512",
+    "K * C * eb < 2147483647",
+    "adiv % va == 0",
+    "bdiv % vb == 0",
+    "layout == \"cf\" || (bm * red * eb < 2147483647 && bm * outc * oeb < 2147483647)",
+    "layout == \"cl\" || ((ceil_div(bn, D * H * W) + 1) * red * D * H * W * eb < 2147483647 && (ceil_div(bn, D * H * W) + 1) * outc * D * H * W * oeb < 2147483647)",
+    "split == 0 || (splits >= 2 && splits <= 65535)",
+    "split == 1 || splits == 1",
+    "ceil_div(rows, bm) * ceil_div(cols, bn) < 2147483647"
+  ],
+  "launch": {
+    "workgroup": [
+      "threads"
+    ],
+    "grid": [
+      "ceil_div(rows, bm) * ceil_div(cols, bn)",
+      "split == 1 ? splits : 1"
+    ]
+  },
+  "fusion": {
+    "epilogues": [
+      {
+        "name": "y",
+        "param": "y",
+        "coords": [
+          "n",
+          "k",
+          "z",
+          "p",
+          "q"
+        ],
+        "compute": "f32",
+        "doc": "the output element (n, k, z, p, q), i64 (the shared conv epilogue hook); split configs leave it to the reduce"
+      }
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_gemm_fwd_xf32",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [
+      "tensor_core"
+    ],
+    "auxiliaries": [
+      "../../../common/kernels/conv_split_reduce/conv_split_reduce.jitkcd.json"
+    ],
+    "doc": "Escape-hatch symbols until declarative matching lands. TF32-class (numerical note tensor_core, as cuDNN states its TF32 plans): f32 graphs only, the exact engine's gates and planner; gfx942 only. Catalog: the exact engine's f32 matrix-core tiles.",
+    "symbols": {
+      "graph_match": "jitkc.conv_gemm_fwd_xf32.graph_match",
+      "kernel_match": "jitkc.conv_gemm_fwd_xf32.kernel_match",
+      "score": "jitkc.conv_gemm_fwd_xf32.score",
+      "dispatch": "jitkc.conv_gemm_fwd_xf32.dispatch"
+    },
+    "catalog": [
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 128,
+        "bn": 128,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": [
+          0,
+          1
+        ]
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 128,
+        "bn": 128,
+        "bk": 32,
+        "wm": 2,
+        "wn": 2,
+        "stages": 1,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 128,
+        "bn": 64,
+        "bk": 32,
+        "wm": 2,
+        "wn": 2,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": [
+          0,
+          1
+        ]
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 256,
+        "bn": 64,
+        "bk": 16,
+        "wm": 4,
+        "wn": 2,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 64,
+        "bn": 64,
+        "bk": 32,
+        "wm": 2,
+        "wn": 2,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": [
+          0,
+          1
+        ]
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 32,
+        "bn": 32,
+        "bk": 32,
+        "wm": 1,
+        "wn": 1,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": [
+          0,
+          1
+        ]
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 64,
+        "bn": 128,
+        "bk": 32,
+        "wm": 2,
+        "wn": 2,
+        "stages": 1,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 128,
+        "bn": 64,
+        "bk": 32,
+        "wm": 2,
+        "wn": 2,
+        "stages": 1,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 256,
+        "bn": 128,
+        "bk": 16,
+        "wm": 4,
+        "wn": 2,
+        "stages": 1,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 128,
+        "bn": 256,
+        "bk": 16,
+        "wm": 2,
+        "wn": 4,
+        "stages": 1,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 128,
+        "bn": 64,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 1,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 64,
+        "bn": 128,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 1,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 128,
+        "bn": 128,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 1,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 64,
+        "bn": 64,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 1,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": 0
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 128,
+        "bn": 64,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": [
+          0,
+          1
+        ]
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 64,
+        "bn": 128,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": [
+          0,
+          1
+        ]
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 64,
+        "bn": 64,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": [
+          0,
+          1
+        ]
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 256,
+        "bn": 128,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": [
+          0,
+          1
+        ]
+      },
+      {
+        "dtype": "f32",
+        "layout": "cl",
+        "split": [
+          0,
+          1
+        ],
+        "atom": "mma",
+        "bm": 128,
+        "bn": 256,
+        "bk": 16,
+        "wm": 2,
+        "wn": 2,
+        "stages": 2,
+        "va": 4,
+        "vb": 4,
+        "xb": "auto",
+        "stage": "main",
+        "chunk": [
+          0,
+          1
+        ]
+      }
+    ]
+  }
+}

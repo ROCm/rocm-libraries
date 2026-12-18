@@ -1,0 +1,41 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [],
+  "isa": [
+    {
+      "target": "gfx94*",
+      "where": "loop[0]",
+      "count": "lds.store.b128",
+      "max": 0,
+      "why": "16-bit MFMA tile rows are an odd multiple of 8 bytes apart (pad 4), so the fragment reads are conflict-free; a 16-byte-aligned row (b128 stores) means the 2-way pad 8 is back (static LDS audit, NOTES 2026-12-13)"
+    },
+    {
+      "target": "gfx94*",
+      "where": "loop[0]",
+      "count": "lds.load.b64",
+      "min": 16,
+      "why": "each 32x32x8 fragment stays one 8-byte LDS read"
+    },
+    {
+      "target": "gfx94*",
+      "where": "loop[0]",
+      "count": "matrix",
+      "min": 16,
+      "why": "the default 128x64x32 tile on 2x2 waves keeps 16 MFMAs a k-step"
+    },
+    {
+      "target": "gfx950",
+      "where": "loop[0]",
+      "count": "lds.load.b128",
+      "min": 12,
+      "why": "gfx950 16-bit tiles run std.block.gemm's double-K atom (32x32x16): each fragment is one 16-byte LDS read (rows padded by 8 elements, 16-byte aligned)"
+    },
+    {
+      "target": "gfx950",
+      "where": "loop[0]",
+      "count": "matrix",
+      "min": 8,
+      "why": "the default 128x64x32 tile on 2x2 waves keeps 8 double-K MFMAs a k-step (half the 32x32x8 count, the same work)"
+    }
+  ]
+}

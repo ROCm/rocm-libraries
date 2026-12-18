@@ -1,0 +1,14 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {
+        "sgpr_spill": {
+          "max": 56
+        }
+      },
+      "why": "as conv_igemm_fwd / conv_igemm_bwd (the same kernel file): wave-uniform problem values and, backward data, the stride-phase gather and the NaN fix-up's parked offsets stay live across the k-loop; LLVM moves some to VGPR lanes (v_writelane), never to scratch. Measured on the K1b sample (gfx90a/942/950/1100/1201): at most 25 (backward data bf16x3 split on gfx950); scratch and VGPR spills 0. The compile sweep (68764118) measured 56 on gfx950 for the bf16x3 mfma32x16 128 x 128 tile with the flat reduction and the channels-first output (pack 2, cf 1): the three-bf16 planes' offsets and the fix-up's parked values beside the flat cursor, still to VGPR lanes, no scratch; the budget is the exact backward-data descriptor's."
+    }
+  ]
+}

@@ -19,11 +19,12 @@ Agreement is not correctness: only the reference and oracle-free rows establish 
 
 ```bash
 export JITKC_BUILD=<build dir>
-B/tools/jitkc-tools run B/ported/hipdnn/conv_fwd_igemm_wmma/conv_fwd_igemm_wmma.jitkcd.json --target gfx1151 \
+B/tools/jitkc-tools run B/ported/hipdnn/conv_igemm/conv_igemm_fwd.jitkcd.json --target gfx1151 \
+    --knobs '{"atom": "wmma", "bm": 64, "bn": 64, "wm": 2, "wn": 2}' \
     --problem '{"N": 2, "C": 64, "H": 14, "W": 14, "K": 96}'                                    # check vs CPU reference
 B/tools/jitkc-tools run …/rmsnorm.jitkcd.json --fusion @req.json                                 # fused: the reference applies the chain
 B/tools/jitkc-tools run …/rmsnorm.jitkcd.json --check 'variant:{"vec":2}' --time                # differential + interleaved timing
-B/tools/jitkc-tools run …/conv_fwd_igemm_wmma.jitkcd.json --dry-run                             # validate + compile only, no GPU
+B/tools/jitkc-tools run …/conv_igemm_fwd.jitkcd.json --dry-run                                  # validate + compile only, no GPU
 ```
 
 - **Before the GPU lock.** In this order, every failure is caught before the lock is taken:

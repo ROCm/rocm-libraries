@@ -209,6 +209,76 @@ TEST_F(TestConvolutionBwdPlan, ExecutePlanFollowsNodeComputeType)
     EXPECT_EQ(static_cast<float>(directDx.getHostValue(firstIndex)), 2048.0f);
 }
 
+// Convolution mode is cross-correlation with the filter reflected along both spatial axes: the
+// plan's dx must be the cross-correlation dgrad of a hand-reflected 3x3 filter.
+TEST_F(TestConvolutionBwdPlan, ExecutePlanConvolutionModeReflectsTheFilter)
+{
+    const std::vector<int64_t> dxDims = {1, 2, 5, 4};
+    const std::vector<int64_t> wDims = {3, 2, 3, 3};
+    const std::vector<int64_t> dyDims = {1, 3, 5, 4};
+
+    const std::vector<int64_t> strides = {1, 1};
+    const std::vector<int64_t> dilation = {1, 1};
+    const std::vector<int64_t> padding = {1, 1};
+
+    const unsigned int seed = getGlobalTestSeed();
+    ConvolutionBwdTensorBundle<float> planTensorBundle(
+        dxDims, wDims, dyDims, seed, TensorLayout::NCHW);
+    ConvolutionBwdTensorBundle<float> directTensorBundle(
+        dxDims, wDims, dyDims, seed, TensorLayout::NCHW);
+
+    Tensor<float> reflected(wDims, directTensorBundle.wTensor.strides());
+    for(int64_t k = 0; k < wDims[0]; ++k)
+    {
+        for(int64_t c = 0; c < wDims[1]; ++c)
+        {
+            for(int64_t r = 0; r < wDims[2]; ++r)
+            {
+                for(int64_t s = 0; s < wDims[3]; ++s)
+                {
+                    reflected.setHostValue(directTensorBundle.wTensor.getHostValue(k, c, r, s),
+                                           k,
+                                           c,
+                                           wDims[2] - 1 - r,
+                                           wDims[3] - 1 - s);
+                }
+            }
+        }
+    }
+
+    ConvolutionBwdParams params;
+    initTensorValues(params.dxTensor, DataType::FLOAT, planTensorBundle.dxTensor, 1);
+    initTensorValues(params.wTensor, DataType::FLOAT, planTensorBundle.wTensor, 2);
+    initTensorValues(params.dyTensor, DataType::FLOAT, planTensorBundle.dyTensor, 3);
+    params.stride = strides;
+    params.dilation = dilation;
+    params.prePadding = padding;
+    params.postPadding = padding;
+    params.convMode = ConvMode::CONVOLUTION;
+
+    ConvolutionBwdPlan patient(std::move(params));
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[1] = planTensorBundle.dxTensor.memory().hostData();
+    variantPack[2] = planTensorBundle.wTensor.memory().hostData();
+    variantPack[3] = planTensorBundle.dyTensor.memory().hostData();
+
+    CpuFpReferenceConvolution::dgrad<float, float, float, float>(directTensorBundle.dxTensor,
+                                                                 reflected,
+                                                                 directTensorBundle.dyTensor,
+                                                                 strides,
+                                                                 dilation,
+                                                                 padding);
+
+    patient.execute(variantPack);
+
+    const CpuFpReferenceValidation<float> cpuRefOutputValidation(conv::getToleranceBwd<float>(),
+                                                                 conv::getToleranceBwd<float>());
+
+    EXPECT_TRUE(
+        cpuRefOutputValidation.allClose(directTensorBundle.dxTensor, planTensorBundle.dxTensor));
+}
+
 TEST(TestConvolutionBwdPlanBuilder, PlanConstruction)
 {
     const std::vector<int64_t> dxDims = {1, 1, 2, 2};

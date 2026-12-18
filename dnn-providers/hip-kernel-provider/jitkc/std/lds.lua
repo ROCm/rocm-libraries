@@ -22,8 +22,8 @@
 --            without the padding's LDS cost.
 --
 --   rows_per_key = q (with swizzle = "xor"): the key is (r / q) % chunks, so it changes every q rows
---            (q rows of 16-bit cols elements = 128 B per key step on a 32-bank LDS: conv_fwd_igemm_wmma's
---            layout). Default q = 1.
+--            (q rows of 16-bit cols elements = 128 B per key step on a 32-bank LDS: an implicit-GEMM
+--            tile of 16-byte rows). Default q = 1.
 --   swizzle = "auto": the target's LDS bank-conflict model (std.target lds(), the rows kb/tools/jitkc_lds.py
 --            gates) picks the layout for the accesses the kernel makes; nothing else to choose:
 --              local acc = {lds.frag_access(W), lds.copy_access{rows = BM, cols = BK, vec = 8, threads = NT}}

@@ -1,0 +1,5 @@
+[
+ {"what": "transpose f32 NCHW -> NHWC class (whole vectors)", "args": []},
+ {"what": "transpose f16 tile 32, ragged edges (element form)", "args": ["--knobs", "{\"dtype\": \"f16\", \"tile\": 32}", "--problem", "{\"B\": 2, \"R\": 37, \"C\": 51}"]},
+ {"what": "transpose bf16", "args": ["--knobs", "{\"dtype\": \"bf16\"}"]}
+]

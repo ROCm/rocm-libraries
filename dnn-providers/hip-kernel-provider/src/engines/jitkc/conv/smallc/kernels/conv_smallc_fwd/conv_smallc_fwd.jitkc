@@ -1,0 +1,22 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Forward convolution for few input channels (stems), port of the hip kernel provider's
+# CONV_SMALLC_FWD (ConvSmallcCore.h): the kernel is smallc.core (../smallc/core.lua), here given
+# the forward roles: x (C channels, D H W) in, y (K channels, Z P Q) out, the descriptor's
+# padding. Epilogue hook "y" on the f32 accumulator at every store.
+kernel: conv_smallc_fwd
+language: jkl
+code:
+  local core = jitkc.import("smallc.core")
+  core.conv{
+    dtype = knob.dtype, atom = knob.atom, cmax = knob.cmax, kd = knob.kd, r = knob.r,
+    sd = knob.sd, sh = knob.sh,
+    fm = knob.fm, fn = knob.fn, wm = knob.wm, wq = knob.wq, wn = knob.wn, ep = knob.ep,
+    x = x, wf = wf, y = y,
+    n = N, cin = C, cout = K, di = D, hi = H, wi = W, dout = Z, ho = P, wo = Q,
+    pd = pad_d, ph = pad_h, pw = pad_w,
+    xs = {sn = x_sn, sc = x_sc, sd = x_sd, sh = x_sh, sw = x_sw},
+    ys = {sn = y_sn, sc = y_sk, sd = y_sz, sh = y_sp, sw = y_sq},
+    hook = "y",
+  }

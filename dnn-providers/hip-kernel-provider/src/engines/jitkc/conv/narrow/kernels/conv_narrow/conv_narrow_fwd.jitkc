@@ -1,0 +1,15 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# conv_narrow_fwd: the narrow-output convolution forward (output layers, K <= 8): the kernel in
+# conv_narrow_main.lua, in its roles: in = x (C wide channels), out = y (K narrow channels).
+kernel: conv_narrow_fwd
+language: jkl
+code:
+  jitkc.import("conv_narrow_main").build{
+    knob = knob, inp = x, out = y, wp = wp,
+    ci = C, ko = K, di = D, hi = H, wi = W, dout = Z, ho = P, wo = Q,
+    pd = pad_d, ph = pad_h, pw = pad_w, sd = stride_d, sh = stride_h, dd = dil_d, dh = dil_h, dw = dil_w,
+    is = {x_sn, x_sc, x_sd, x_sh, x_sw}, os = {y_sn, y_sk, y_sz, y_sp, y_sq},
+    in_bytes = in_bytes, cpad = cpad, tw = tw, strips = strips, rs = rs, bands = bands, dseg = dseg, segs = segs,
+  }

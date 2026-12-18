@@ -1880,7 +1880,7 @@ TEST_F(TestApplicabilityManager, TheGuardKeepsTheThreadedPathForTheEnginesItAdmi
 // ---------------------------------------------------------------------------
 // Engine order rules
 //
-// The two engines of each ENGINE_ORDER_RULES pair serve the same graphs, and hipDNN keeps a
+// The two engines of each engineOrderRules() pair serve the same graphs, and hipDNN keeps a
 // provider's order between engines it has no rule for, so the provider states which comes
 // first.
 // ---------------------------------------------------------------------------
@@ -1888,8 +1888,8 @@ TEST_F(TestApplicabilityManager, TheGuardKeepsTheThreadedPathForTheEnginesItAdmi
 namespace
 {
 
-using hip_kernel_provider::kernel_ingestor_engine::ENGINE_ORDER_RULES;
 using hip_kernel_provider::kernel_ingestor_engine::EngineOrderRule;
+using hip_kernel_provider::kernel_ingestor_engine::engineOrderRules;
 
 int64_t preferredId(const EngineOrderRule& rule)
 {
@@ -1915,8 +1915,12 @@ std::ptrdiff_t position(const std::vector<int64_t>& ids, int64_t id)
 
 TEST(TestEngineOrderRules, PreferredEngineComesBeforeTheOtherInEveryArrangement)
 {
-    for(const auto& rule : ENGINE_ORDER_RULES)
+    for(const auto& rule : engineOrderRules())
     {
+        if(rule.appliesTo != nullptr)
+        {
+            continue; // a graph-conditioned rule: TestEngineOrderRulesByGraph
+        }
         SCOPED_TRACE(describe(rule));
         constexpr int64_t BEFORE = 0x41;
         constexpr int64_t BETWEEN = 0x42;
@@ -1946,7 +1950,7 @@ TEST(TestEngineOrderRules, PreferredEngineComesBeforeTheOtherInEveryArrangement)
 
 TEST(TestEngineOrderRules, LeavesAnOrderThatNeedsNoChangeAlone)
 {
-    for(const auto& rule : ENGINE_ORDER_RULES)
+    for(const auto& rule : engineOrderRules())
     {
         SCOPED_TRACE(describe(rule));
         for(const std::vector<int64_t>& original :
@@ -2027,14 +2031,6 @@ TEST(TestEngineOrderRules, JitkcRmsNormComesAfterHandWrittenAndFlydsl)
     } while(std::next_permutation(arrangement.begin(), arrangement.end()));
 }
 
-TEST(TestEngineOrderRules, JitkcConvDwComesAfterGfx950ConvFwdAot)
-{
-    const auto jitkc = hipdnn_data_sdk::utilities::engineNameToId("jitkc:conv_fwd_dw_rowtile");
-    const auto aot = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:Gfx950ConvFwdAot");
-    std::vector<int64_t> ids{0x41, jitkc, 0x42, aot};
-    applyEngineOrderRules(ids);
-    EXPECT_LT(position(ids, aot), position(ids, jitkc));
-}
 #endif
 
 TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)
@@ -2048,15 +2044,23 @@ TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)
             ids.push_back(id);
         }
     };
-    for(const auto& rule : ENGINE_ORDER_RULES)
+    for(const auto& rule : engineOrderRules())
     {
+        if(rule.appliesTo != nullptr)
+        {
+            continue; // a graph-conditioned rule: TestEngineOrderRulesByGraph
+        }
         add(otherId(rule));
         add(preferredId(rule));
     }
     ids.push_back(0x41);
     applyEngineOrderRules(ids);
-    for(const auto& rule : ENGINE_ORDER_RULES)
+    for(const auto& rule : engineOrderRules())
     {
+        if(rule.appliesTo != nullptr)
+        {
+            continue; // a graph-conditioned rule: TestEngineOrderRulesByGraph
+        }
         EXPECT_LT(position(ids, preferredId(rule)), position(ids, otherId(rule))) << describe(rule);
     }
 }
@@ -2067,8 +2071,12 @@ TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)
 TEST_F(TestApplicabilityManager, ListsThePreferredEngineAheadOfTheOtherOnEveryPath)
 {
     using hipdnn_data_sdk::utilities::Version;
-    for(const auto& rule : ENGINE_ORDER_RULES)
+    for(const auto& rule : engineOrderRules())
     {
+        if(rule.appliesTo != nullptr)
+        {
+            continue; // a graph-conditioned rule: TestEngineOrderRulesByGraph
+        }
         for(const bool preferredRegisteredFirst : {true, false})
         {
             for(const bool staged : {false, true})

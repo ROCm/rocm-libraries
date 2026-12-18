@@ -1,0 +1,44 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {
+        "sgpr_spill": {
+          "max": 32
+        }
+      },
+      "why": "wave-uniform problem values (extents, padding, strides, dilations, the per-block 64-bit bases and, backward data, each axis's stride-phase first tap, tap step and gather offset) stay live across the k-loop; on the halo and backward-data tiles LLVM moves some to VGPR lanes (v_writelane), not to scratch. Measured on every catalog vector for gfx90a/942/950/1100/1201: at most 3 (forward) / 22 (backward data); scratch and VGPR spills 0 everywhere."
+    }
+  ],
+  "isa": [
+    {
+      "target": "gfx94*",
+      "where": "loop[0]",
+      "count": "lds.store.b128",
+      "max": 0,
+      "why": "padded mfma32 rows are 8 bytes past the channels (odd multiple of 8 bytes), the fragment reads conflict-free; 16-byte stores mean the 2-way 16-byte pad is back (static LDS audit, NOTES 2026-12-13)"
+    },
+    {
+      "target": "gfx94*",
+      "where": "loop[0]",
+      "count": "matrix",
+      "min": 16,
+      "why": "the default 128x128x32 tile on 2x2 waves keeps 16 MFMAs a k-step"
+    },
+    {
+      "target": "gfx950",
+      "where": "loop[0]",
+      "count": "lds.store.b128",
+      "max": 0,
+      "why": "padded mfma32 rows are 8 bytes past the channels (odd multiple of 8 bytes), the fragment reads conflict-free; 16-byte stores mean the 2-way 16-byte pad is back (static LDS audit, NOTES 2026-12-13)"
+    },
+    {
+      "target": "gfx950",
+      "where": "loop[0]",
+      "count": "matrix",
+      "min": 16,
+      "why": "the default 128x128x32 tile on 2x2 waves keeps 16 MFMAs a k-step"
+    }
+  ]
+}

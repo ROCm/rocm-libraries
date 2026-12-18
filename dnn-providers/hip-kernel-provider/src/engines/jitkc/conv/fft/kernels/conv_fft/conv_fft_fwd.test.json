@@ -1,0 +1,14 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {
+        "sgpr_spill": {
+          "max": 64
+        }
+      },
+      "why": "the depthwise backward-weights stage of the 64 x 64, 64-thread configs holds 33 complex per-bin sums a thread beside its loop bounds and the two sources' strides; LLVM spills SGPRs to VGPR lanes there (gfx942: 40; the HIP original on the same config: 71 SGPR spills, 352 VGPRs). Every other stage and config compiles with no SGPR spill. Scratch and VGPR spills stay at 0. Register tier T1 for the 8 x 8 to 32 x 32 transforms; the 64 x 64 transforms are register-bound (2 waves on CDNA), as the original's."
+    }
+  ]
+}

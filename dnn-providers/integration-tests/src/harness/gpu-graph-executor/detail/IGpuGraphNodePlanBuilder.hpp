@@ -40,6 +40,30 @@ inline bool anyOperandIsRuntimePassByValue(
     return false;
 }
 
+// Returns true if any of the given operand uids resolves to a pass-by-value tensor, baked
+// (a compile-time constant in the graph) or runtime. A builder whose plan reads every operand
+// from a device buffer uses this: the harness allocates no buffer holding a baked value, so such
+// a plan would read whatever the buffer it is given holds. Reporting not-applicable makes the
+// harness fall back to the CPU reference, which reads the baked value.
+inline bool anyOperandIsPassByValue(
+    const std::unordered_map<int64_t,
+                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+        tensorMap,
+    const std::vector<int64_t>& operandUids)
+{
+    for(const int64_t uid : operandUids)
+    {
+        const auto it = tensorMap.find(uid);
+        if(it != tensorMap.end()
+           && (hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(it->second)
+               || hipdnn_flatbuffers_sdk::utilities::isTensorRuntimePassByValue(it->second)))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 class IGpuGraphNodePlanBuilder
 {
 public:

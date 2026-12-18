@@ -47,6 +47,9 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#ifdef HIPDNN_ENGINE_JITKC_CONV
+#include "engines/jitkc/conv/common/JitkcConvRegistry.hpp"
+#endif
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdTestGraphs.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
@@ -758,8 +761,12 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
 #ifdef HIPDNN_ENGINE_JITKC
         // jitkc's packs, compiled in whenever the build enables the jitkc engine.
         "jitkc.rmsnorm.dispatch",
-        "jitkc.conv_fwd_igemm_wmma.dispatch",
-        "jitkc.conv_fwd_dw_rowtile.dispatch",
+#endif
+#ifdef HIPDNN_ENGINE_JITKC_CONV
+        // The jitkc:conv row registers every jitkc convolution engine, each under its own
+        // handler: the naive forward engine (every arch) stands for the row, and every
+        // engine's handler is probed beside it (convDispatchSymbols below).
+        "jitkc.conv_naive_fwd.dispatch",
 #endif
 #ifdef HIPDNN_ENGINE_FLYDSL
         // FlyDSL's packs, compiled in whenever the production root has FlyDSL content.
@@ -805,6 +812,22 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
 #else
     const std::vector<std::string_view> slotDispatchSymbols;
 #endif
+#ifdef HIPDNN_ENGINE_JITKC_CONV
+    // Every jitkc convolution engine's handler: `<engine name, ':' as '.'>.dispatch`
+    // (registerEngine, JitkcConvEngine.hpp), read from the registry so a new engine is probed
+    // without an edit here.
+    std::vector<std::string> convDispatchNames;
+    for(const auto& entry : jitkc_conv::engines())
+    {
+        std::string symbol(entry.engine);
+        std::replace(symbol.begin(), symbol.end(), ':', '.');
+        convDispatchNames.push_back(symbol + ".dispatch");
+    }
+    const std::vector<std::string_view> convDispatchSymbols(convDispatchNames.begin(),
+                                                            convDispatchNames.end());
+#else
+    const std::vector<std::string_view> convDispatchSymbols;
+#endif
 
     // Each handler once, with the first symbol that resolved to it.
     std::map<const IKernelDispatchHandler<Handle>*, std::string> handlers;
@@ -831,7 +854,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         }
     }
     registerNativeIngestorSymbols();
-    for(const auto& symbols : {packDispatchSymbols, slotDispatchSymbols})
+    for(const auto& symbols : {packDispatchSymbols, slotDispatchSymbols, convDispatchSymbols})
     {
         for(const auto symbol : symbols)
         {

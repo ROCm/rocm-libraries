@@ -1,0 +1,14 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {
+        "sgpr_spill_lanes": {
+          "max": 16
+        }
+      },
+      "why": "23 i32 sizes, 15 i64 tensor strides, the host magic divisors and the per-tap offset steps (i64, uniform) are wave-uniform and live across the unit-filter channel loop and the generic tap loops; LLVM spills the excess to VGPR lanes (v_writelane) and reloads them only in the per-output prologues, never in the 11-instruction unit-filter channel loop or the 21-instruction innermost tap loop; memory SGPR spills, scratch and VGPR spills keep the default 0. Measured with LLVM 23 (TheRock 10.3.0a20261121): 10 on gfx942/gfx950, 14 on gfx90a, 0 on gfx1151/gfx1201."
+    }
+  ]
+}

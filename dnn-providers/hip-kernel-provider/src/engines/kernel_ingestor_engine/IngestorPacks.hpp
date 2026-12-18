@@ -40,7 +40,8 @@ struct IngestorPack
     void (*resetModuleCache)();
 };
 
-/// Every pack this provider ships. **Adding an engine edits this table.**
+/// Every pack this provider ships. **Adding an engine edits this table**, except a jitkc
+/// convolution engine: those join the `jitkc:conv` pack (src/engines/jitkc/conv/common/JitkcConvRegistry.hpp).
 const std::vector<IngestorPack>& ingestorPacks();
 
 /// One function per pack, one per file: each pack's matchers, scorer, and dispatch handler
@@ -99,11 +100,6 @@ inline constexpr std::string_view FLYDSL_RMSNORM_BWD_ENGINE_NAME = "hipkernel:fl
 /// @see packs/JitkcRmsNormNative.cpp
 void registerJitkcRmsNormSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetJitkcRmsNormModuleCache();
-
-/// @see packs/JitkcConvNative.cpp (both jitkc conv forward engines)
-void registerJitkcConvIgemmSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
-void registerJitkcConvDwSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
-void resetJitkcConvModuleCache();
 
 /// @see packs/FlydslRmsNormNative.cpp
 void registerFlydslRmsNormSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
@@ -312,12 +308,21 @@ struct EngineOrderRule
 {
     std::string_view preferred;
     std::string_view other;
+    /// Set: the preference holds only for the graphs it accepts (two engines whose order depends
+    /// on the problem class, e.g. its layout); applied only when the call's graph is known. Unset:
+    /// every graph.
+    bool (*appliesTo)(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph) = nullptr;
 };
 
 /// The preferences the provider states, applied by the ApplicabilityManager to every list it
 /// returns. hipDNN ranks an engine that has no rule of its own (sortEngineIds) in the order a
 /// provider lists it, which for this provider is its engine map's hash order, so the order of
 /// two engines serving the same graph would otherwise depend on the hash.
+///
+/// These rules are a default for when no heuristic ranks the engines, so that the first choice
+/// is a reasonable one. They are not a selection system: a heuristic's scores replace this
+/// order, and the rules only break its ties and order the engines it leaves unscored. Nothing
+/// may depend on them for correctness or for a shipped performance result.
 ///
 /// Each pair is two engines that accept some of the same graphs; the preferred engine comes
 /// first. A pair of shipped engines is listed only once its order is measured.
@@ -327,13 +332,14 @@ struct EngineOrderRule
 /// seqlen_q equals seqlen_kv (a top-left and a bottom-right causal mask coincide there), and
 /// the dense engine was measured faster on every shared shape of the ground truth.
 ///
-/// In a build with jitkc (HIPDNN_ENGINE_JITKC), the next three place each jitkc engine after every
+/// In a build with jitkc (HIPDNN_ENGINE_JITKC), the next two place each jitkc engine after every
 /// shipped engine it overlaps: a jitkc engine ranks after them until measurements justify
 /// otherwise. Rules sharing an `other` compose, since a rule only reorders the engines from its
 /// `other`'s slot onward. A build without jitkc compiles none of them, so its table is
 /// develop's. They come before the FlyDSL RMSNorm pair: a rule moves only its preferred engine, so the jitkc
 /// rules, which can move the hand-written engine ahead of the FlyDSL one, must run before the
-/// rule that settles those two.
+/// rule that settles those two. The jitkc convolution engines state their order on their own
+/// specs instead (src/engines/jitkc/conv/common/JitkcConvRegistry.hpp); engineOrderRules() appends those rules to these.
 ///
 /// The last two are the FlyDSL RMSNorm engines, preferred over the hand-written HIP ones
 /// (forward, then backward). Both of a pair accept one unfused RMSNorm node (forward:
@@ -361,11 +367,14 @@ inline constexpr std::array ENGINE_ORDER_RULES{
 #ifdef HIPDNN_ENGINE_JITKC
     EngineOrderRule{RMS_NORM_FWD_ENGINE_NAME, "jitkc:rmsnorm"},
     EngineOrderRule{FLYDSL_RMSNORM_ENGINE_NAME, "jitkc:rmsnorm"},
-    EngineOrderRule{"hipkernel:Gfx950ConvFwdAot", "jitkc:conv_fwd_dw_rowtile"},
 #endif
     EngineOrderRule{FLYDSL_RMSNORM_ENGINE_NAME, RMS_NORM_FWD_ENGINE_NAME},
     EngineOrderRule{FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME},
 };
+
+/// Every order rule the provider applies, in order: ENGINE_ORDER_RULES, then (in a build with
+/// jitkc) the rules of the jitkc convolution engines' specs.
+const std::vector<EngineOrderRule>& engineOrderRules();
 
 /// @see packs/Gfx1151WmmaAttentionNative.cpp, which serves both engines
 void registerGfx1151WmmaAttentionSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

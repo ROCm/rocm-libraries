@@ -1,0 +1,179 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Dilated Winograd F(2,3) convolution forward on gfx1250 (port of the hip kernel provider's CONV_WINOGRAD_ND_FWD:
+# ConvWinogradNd.cpp, ConvWinogradNdArgs.h). FLOAT 2-D 3x3, stride 1, dilation dil_h x dil_w (above 1 on at least one
+# axis), groups G, top / left padding pad_h / pad_w, both conv modes (flip).
+#
+# Residue classes. Output rows oh with the same oh % dil_h form a subgrid on which the dilated 3x3 filter is an
+# undilated one: row oh reads input rows oh - pad_h + r dil_h, r = 0..2, and its neighbour in the subgrid is
+# oh + dil_h. F(2,3) therefore runs on 2x2 output tiles whose outputs are dil_h rows and dil_w columns apart, with a 4x4
+# input patch whose taps are dil_h / dil_w apart; the filter keeps its 3x3 taps. Along H a tile index q splits into
+# its residue q % rh (rh = min(dil_h, P), the classes that exist) and its tile within the class q / rh; the tile's
+# first output row is q % rh + 2 dil_h (q / rh). Tiles are numbered (image, row tile, column tile); per = ath atw tiles
+# an image (descriptor lets).
+#
+# Four launches, the `stage` knob (the engine runs them in this order):
+#   filter  w -> U[G][16][K/G][C/G]: G f G^T of each (out, in) channel pair, reflected for true convolution
+#           (k5.multipass's filter stage, whose U layout is the original's).
+#   input   x -> V[G][16][C/G][tiles]: B^T d B of each tile's 4x4 dilated patch (taps in the padding read 0), for the
+#           launch's chunk of tiles: tile r0 + t of image n0 onwards.
+#   main    M[G][16][K/G][tiles] = U V per group and Winograd position: k5.multipass's GEMM on gfx1250's exact-fp32
+#           16x16x4 WMMA (gemm_bm x 64 x 16 tiles, f32 accumulation).
+#   output  M -> y: A^T m A of each tile, each output inside y; an output whose window lies wholly in the padding (along
+#           either axis) is exactly 0, as a direct convolution gives it. A fused epilogue (hook y) applies here.
+# The transform blocks run 64 tiles by 4 channels (tile fastest: the V / M rows and, for channels-first layouts, the
+# outputs of neighbouring residue classes are contiguous), striding over channel blocks along grid y.
+# Float ops are built with LLVM's contract flag (the original's HIP default -ffp-contract=fast-honor-pragmas).
+language: jkl
+code:
+  local Wino = jitkc.import("k5.wino")
+  local MP = jitkc.import("k5.multipass")
+  local I32, I64, F32 = "i32", "i64", "f32"
+  local TB, CB = 64, 4
+
+  -- k5.multipass's view of this launch: forward F(2,3) on f32 operands, its GEMM on the gfx1250 WMMA atom.
+  local E = {
+    knob = {dtype = "f32", direction = "fwd", stage = knob.stage, m = 2, catom = "wmma125",
+            gemm_bm = knob.gemm_bm, gemm_bn = 64, gemm_bk = 16},
+    dtype = "f32",
+    wt = w, u = u, v = v, mw = mw,
+    G = G, ci = C, co = K, tiles = tiles, flip = flip,
+    f_k = w_sk, f_c = w_sc, f_r = w_sh, f_s = w_sw,
+  }
+
+  -- Tile t of the launch -> (image, first output row, first output column).
+  local function tile_origin(t)
+    local per, atw = jitkc.let("per"), jitkc.let("atw")
+    local rh, rw = jitkc.let("rh"), jitkc.let("rw")
+    local q = r0 + t
+    local img = q / per
+    local rem = q - img * per
+    local qh = rem / atw
+    local qw = rem - qh * atw
+    local oh = qh % rh + (qh / rh) * (dil_h * 2)
+    local ow = qw % rw + (qw / rw) * (dil_w * 2)
+    return n0 + img, oh, ow
+  end
+
+  -- The lane's tile and channel slot in a 64 x 4 transform block.
+  local function lane_tile()
+    jitkc.require(jitkc.block_size(0) == 256, "conv_winograd_nd transforms: 256 lanes")
+    local tid = jitkc.thread_id(0)
+    local tl, cl = tid % TB, tid / TB
+    local t = jitkc.block_id(0) * TB + tl
+    local tv = t:lt(tiles)
+    return jitkc.select(tv, t, jitkc.const(I32, 0)), tv, cl
+  end
+
+  local function input_stage()
+    local t, tv, cl = lane_tile()
+    local img, oh, ow = tile_origin(t)
+    local rowOk, rowOff, colOk, colOff = {}, {}, {}, {}
+    for i = 0, 3 do
+      local yy = oh - pad_h + dil_h * i
+      rowOk[i] = jitkc.and_(yy:ge(0), yy:lt(H))
+      rowOff[i] = yy:cast(I64) * x_sh
+      local xx = ow - pad_w + dil_w * i
+      colOk[i] = jitkc.and_(xx:ge(0), xx:lt(W))
+      colOff[i] = xx:cast(I64) * x_sw
+    end
+    local base = img:cast(I64) * x_sn
+    local cgi = C / G
+    local tiles64 = tiles:cast(I64)
+    local ps = cgi:cast(I64) * tiles64
+    local zero = jitkc.const(F32, 0.0)
+    jitkc.for_(jitkc.block_id(1), (C + (CB - 1)) / CB, jitkc.num_groups(1), function(cb)
+      local ch = cb * CB + cl
+      local ok = jitkc.and_(tv, ch:lt(C))
+      local chc = jitkc.select(ok, ch, jitkc.const(I32, 0))
+      local cbase = base + chc:cast(I64) * x_sc
+      local d = {}
+      for i = 0, 3 do
+        for j = 0, 3 do
+          local live = jitkc.and_(jitkc.and_(rowOk[i], colOk[j]), ok)
+          local off = jitkc.select(live, cbase + rowOff[i] + colOff[j], jitkc.const(I64, 0))
+          d[i * 4 + j] = jitkc.select(live, x[off], zero)
+        end
+      end
+      local vt = Wino.input_tile(2, d)
+      jitkc.if_(ok, function()
+        local g = chc / cgi
+        local c = chc - g * cgi
+        local at = g:cast(I64) * (ps * 16) + c:cast(I64) * tiles64 + t:cast(I64)
+        for p = 0, 15 do
+          v[at + ps * p] = vt[p]
+        end
+      end)
+    end)
+  end
+
+  local function output_stage()
+    local t, tv, cl = lane_tile()
+    local img, oh, ow = tile_origin(t)
+    -- Per output row / column of the tile: inside y, its offset, and whether its window reaches the input.
+    local function axis(o0, dil, pad, extent, outExtent, stride)
+      local inside, live, off = {}, {}, {}
+      for i = 0, 1 do
+        local o = o0 + dil * i
+        inside[i] = o:lt(outExtent)
+        local any = nil
+        for r = 0, 2 do
+          local s = o - pad + dil * r
+          local hit = jitkc.and_(s:ge(0), s:lt(extent))
+          if any == nil then any = hit else any = jitkc.or_(any, hit) end
+        end
+        live[i] = any
+        off[i] = o:cast(I64) * stride
+      end
+      return inside, live, off
+    end
+    local rowIn, rowLive, rowOff = axis(oh, dil_h, pad_h, H, P, y_sp)
+    local colIn, colLive, colOff = axis(ow, dil_w, pad_w, W, Q, y_sq)
+    local base = img:cast(I64) * y_sn
+    local cgo = K / G
+    local tiles64 = tiles:cast(I64)
+    local ps = cgo:cast(I64) * tiles64
+    local zero = jitkc.const(F32, 0.0)
+    jitkc.for_(jitkc.block_id(1), (K + (CB - 1)) / CB, jitkc.num_groups(1), function(cb)
+      local ch = cb * CB + cl
+      local ok = jitkc.and_(tv, ch:lt(K))
+      local chc = jitkc.select(ok, ch, jitkc.const(I32, 0))
+      local g = chc / cgo
+      local k = chc - g * cgo
+      local at = g:cast(I64) * (ps * 16) + k:cast(I64) * tiles64 + t:cast(I64)
+      local m = {}
+      for p = 0, 15 do
+        m[p] = mw[at + ps * p]
+      end
+      local out = Wino.output_tile(2, m)
+      jitkc.if_(ok, function()
+        local cbase = base + chc:cast(I64) * y_sk
+        for i = 0, 1 do
+          for j = 0, 1 do
+            jitkc.if_(jitkc.and_(rowIn[i], colIn[j]), function()
+              local live = jitkc.and_(rowLive[i], colLive[j])
+              -- The fused epilogue hook "y" on the f32 output (0 for a window wholly in the padding), at
+              -- (n, k, z, p, q) in i64 (the shared conv epilogue hook); inside y, so no valid predicate.
+              local v = jitkc.epilogue("y", jitkc.select(live, out[i * 2 + j], zero),
+                                       {n = img:cast(I64), k = chc:cast(I64), z = jitkc.const(I64, 0),
+                                        p = (oh + dil_h * i):cast(I64), q = (ow + dil_w * j):cast(I64)})
+              y[cbase + rowOff[i] + colOff[j]] = v
+            end)
+          end
+        end
+      end)
+    end)
+  end
+
+  jitkc.fast_math("contract", function()
+    if knob.stage == "filter" or knob.stage == "main" then
+      MP.run(E)
+    elseif knob.stage == "input" then
+      input_stage()
+    elseif knob.stage == "output" then
+      output_stage()
+    else
+      jitkc.require(false, "conv_winograd_nd: no stage " .. tostring(knob.stage))
+    end
+  end)

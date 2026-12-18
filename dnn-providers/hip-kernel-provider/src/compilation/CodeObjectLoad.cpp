@@ -15,10 +15,9 @@
 namespace hip_kernel_provider::compilation
 {
 
-LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
-                                        const std::string& symbol,
-                                        int deviceOrdinal,
-                                        const std::string& label)
+std::shared_ptr<const KpackModule> loadModuleOnDevice(const std::vector<uint8_t>& bytes,
+                                                      int deviceOrdinal,
+                                                      const std::string& label)
 {
     // A module belongs to the device that is current at hipModuleLoadData. Make the
     // target device current first.
@@ -41,7 +40,7 @@ LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
     }
 
     hipModule_t module = nullptr;
-    hipError_t status = hipModuleLoadData(&module, bytes.data());
+    const hipError_t status = hipModuleLoadData(&module, bytes.data());
     if(status != hipSuccess)
     {
         throw CodeObjectLoadFailure(CodeObjectLoadStage::MODULE_LOAD,
@@ -50,12 +49,24 @@ LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
                                         + " on device " + std::to_string(deviceOrdinal) + ": "
                                         + hipGetErrorString(status));
     }
+    return std::make_shared<const KpackModule>(module, deviceOrdinal);
+}
 
-    // Owned before the symbol lookup, so a failed lookup unloads the module on its device.
-    auto owner = std::make_shared<const KpackModule>(module, deviceOrdinal);
-
+LoadedCodeObject kernelFromModule(std::shared_ptr<const KpackModule> module,
+                                  const std::string& symbol,
+                                  const std::string& label)
+{
+    const int deviceOrdinal = module->deviceOrdinal();
+    const device::ScopedDevice binding(deviceOrdinal);
+    if(!binding.bound())
+    {
+        throw CodeObjectLoadFailure(CodeObjectLoadStage::BIND_DEVICE,
+                                    hipErrorInvalidDevice,
+                                    "cannot make device " + std::to_string(deviceOrdinal)
+                                        + " current to resolve '" + symbol + "' in " + label);
+    }
     hipFunction_t function = nullptr;
-    status = hipModuleGetFunction(&function, module, symbol.c_str());
+    const hipError_t status = hipModuleGetFunction(&function, module->module(), symbol.c_str());
     if(status != hipSuccess)
     {
         throw CodeObjectLoadFailure(CodeObjectLoadStage::SYMBOL_LOOKUP,
@@ -66,9 +77,18 @@ LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
     }
 
     LoadedCodeObject loaded;
-    loaded.program = std::make_unique<KpackProgram>(std::move(owner), label);
+    loaded.program = std::make_unique<KpackProgram>(std::move(module), label);
     loaded.kernel = std::make_unique<Kernel>(function, symbol, deviceOrdinal);
     return loaded;
+}
+
+LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
+                                        const std::string& symbol,
+                                        int deviceOrdinal,
+                                        const std::string& label)
+{
+    // Owned before the symbol lookup, so a failed lookup unloads the module on its device.
+    return kernelFromModule(loadModuleOnDevice(bytes, deviceOrdinal, label), symbol, label);
 }
 
 } // namespace hip_kernel_provider::compilation

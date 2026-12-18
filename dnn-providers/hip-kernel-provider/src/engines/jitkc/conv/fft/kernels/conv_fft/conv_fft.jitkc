@@ -1,0 +1,976 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Overlap-save tiled FFT convolution, forward, backward data and backward weights (port of the hip kernel
+# provider's CONV_FFT_FWD / _BWD / _WRW: ConvFft.cpp, ConvFftCore.h). One kernel file for the three descriptors
+# (conv_fft_fwd / _bwd / _wrw, no `kernel:` header); the `stage` knob is the original's entry point.
+#
+# An output tile of oh x ow points is the circular cross-correlation of a th x tw input window with the
+# zero-padded, dilated filter, valid on its first oh x ow points (oh = th - spanH + 1, span = (r - 1) dil + 1).
+# A real tile is th x (tw / 2 + 1) bins: rows go two at a time through one complex register FFT (fully unrolled,
+# compile-time length, radix 2), split by Hermitian symmetry; then complex register FFTs down the columns through
+# LDS. A 1-D transform (th = 1) pairs two tiles instead of two rows. Every transform and product is fp32 whatever
+# the tensors' type; inputs convert once on load, outputs round once on store. No atomics: each sum has one owner
+# and a fixed order (deterministic).
+#
+# Stages (one launch each; the engine's plan runs them in order and fills the per-launch params):
+#   filter     pb filters (g, a, b0 ..) -> conjugated spectra ws_out[g][F][ca][cb]
+#   data       pb tiles of one (g, channel) of src -> spectra ws_out[g][F][chans][pc]
+#   product    Y[g][f][b][p] = sum_a A[g][f][a][p] B[g][f][a][b]; 256 threads, gn x (256 / (gn / 4)) tm tile
+#   output     inverse of pb tiles of one (g, output channel) of ws_y -> dst (fused epilogue `y`, forward)
+#   wgrad      W[g][f][k][c] (+)= sum_p conj(D[g][f][k][p]) A[g][f][c][p] (A = ws_a: x spectra, D = ws_b: dy)
+#   wgrad_out  inverse of pb x channels of one (g, dy channel k) of ws_y -> dw taps at the dilated lags
+#   dw         depthwise forward / backward data: forward transform, x filter spectrum ws_b[g][F], inverse
+#   dw_wgrad   depthwise backward weights: per-partition register sums of conj(DY) X per bin -> ws_out[part][g][F]
+#   dw_fold    depthwise backward weights: the partitions summed in order -> ws_y[g][F]
+#
+# Twiddles: exp(-+2 pi i j / len) with j and len compile-time, computed here in double (2 pi k / 1024, k =
+# j 1024 / len, the expression the original's 512-entry table was generated with) and emitted as f32 immediates,
+# rounded once (jitkc.const). No table in memory.
+#
+# Sizes are i32 params; element offsets into the tensors are 64-bit products of them (correct past 2 GiB); the
+# frequency-domain workspace (at most 1 GiB a region) is indexed in 32 bits through buffer resources.
+#
+# Non-finite inputs (knob nanfix, forward and backward data; default off). A non-finite input enters every bin of
+# its window's transform, so the plain engine makes every output of every tile that reads it non-finite, where a
+# direct convolution (PyTorch) poisons only the outputs whose windows touch it. With nanfix the data transform
+# marks each tile whose window held a non-finite value (flags[g][tile] = p0 + 1, written by any channel's block:
+# every writer stores the same value), and the output stage recomputes a marked tile's outputs by direct
+# correlation in f32 (forward: padding multiplies as zeros; backward data: out-of-range dy contributes nothing).
+# The depthwise stage marks its own tiles in LDS. The filter stage clears the flags once a plan.
+# Backward weights: the data stages (x windows, dy tiles) and the depthwise partial-sum stage mark tiles the same way
+# (and flags[G pc_grid], "some tile of this chunk"); the products leave marked tiles out (both spectra read as 0); the
+# wfix stage adds the marked tiles' direct sums, dy x zero-padded x (padding multiplies as zeros), to an f32 dw
+# accumulator (ws_out, [g][kg][cg][R][S], chunk by chunk in order); wgrad_out adds it before the one rounding. The
+# nf_clear stage clears the marks and the accumulator at the start of a plan.
+language: jkl
+code:
+  local convert = jitkc.import("std.convert")
+
+  local DT = knob.dtype
+  local DIR = knob.direction
+  local STAGE = knob.stage
+  -- nanfix: PyTorch's non-finite semantics for forward and backward data (see the header).
+  local NANFIX = knob.nanfix
+  local TH, TW, PB, TB = knob.th, knob.tw, knob.pb, knob.tb
+  local HWB = TW // 2 + 1           -- bins a row
+  local F = TH * HWB                -- bins a tile
+  local PAIRS = TH == 1 and PB // 2 or PB * TH // 2
+  local RS = TW + 1                 -- real row stride in LDS (floats)
+  local F32, I32, I64 = "f32", "i32", "i64"
+  local zero = jitkc.const(F32, 0.0)
+  local izero = jitkc.const(I32, 0)
+  local OOB = jitkc.const(I32, -0x80000000)
+  local tid = jitkc.thread_id(0)
+  local bid = jitkc.block_id(0)
+
+  local function udiv(a, b) return jitkc.udiv(a, b) end
+  local function nonfinite(v) return (v:bitcast(I32) & 0x7f800000):eq(0x7f800000) end
+  local function urem(a, b) return jitkc.urem(a, b) end
+
+  -- ---- complex values: {r, i} of f32 device values -------------------------------------------------------
+  local function cx(r, i) return {r = r, i = i} end
+  local function cadd(a, b) return cx(a.r + b.r, a.i + b.i) end
+  local function csub(a, b) return cx(a.r - b.r, a.i - b.i) end
+  local function cconj(a) return cx(a.r, -a.i) end
+  local function cmul(a, b) return cx(a.r * b.r - a.i * b.i, a.r * b.i + a.i * b.r) end
+  -- acc + a b, in the original's order (cfxMac).
+  local function cmac(acc, a, b)
+    local re = jitkc.fma(a.r, b.r, acc.r)
+    local im = jitkc.fma(a.r, b.i, acc.i)
+    re = jitkc.fma(-a.i, b.i, re)
+    im = jitkc.fma(a.i, b.r, im)
+    return cx(re, im)
+  end
+  local czero = cx(zero, zero)
+
+  -- ---- workspace (f32 pairs) through buffer resources: 32-bit byte offsets, out of range reads 0 ------------
+  local function wsbuf(p) return jitkc.buffer(p, jitkc.const(I32, 0x7fffffff)) end
+  local function wsload(r, idx, ok)
+    local off = idx * 8
+    if ok ~= nil then off = jitkc.select(ok, off, OOB) end
+    local v = r:load(off, "vec<f32,2>")
+    return cx(v:extract(0), v:extract(1))
+  end
+  local function wsstore(r, idx, v, ok)
+    local off = idx * 8
+    if ok ~= nil then off = jitkc.select(ok, off, OOB) end
+    r:store(off, jitkc.vec(v.r, v.i))
+  end
+
+  -- ---- element types ---------------------------------------------------------------------------------------
+  local function widen(v)
+    if DT == "f32" then return v end
+    return v:cast(F32)
+  end
+  local function narrow(v)
+    if DT == "f32" then return v end
+    if DT == "f16" then return v:cast("f16") end
+    local b = convert.bf16_round_bits(v:bitcast(I32), "rne_nan")
+    return jitkc.ushr(b, 16):trunc("i16"):bitcast("bf16")
+  end
+  local function off64(...)
+    local t = {...}
+    local acc = nil
+    for k = 1, #t, 2 do
+      local term = t[k]:cast(I64) * t[k + 1]:cast(I64)
+      acc = acc and acc + term or term
+    end
+    return acc
+  end
+
+  -- ---- register FFT of compile-time length L (a power of two), unnormalized ---------------------------------
+  -- forward exp(-2 pi i jk / L), inverse exp(+2 pi i jk / L); v is 0-based, every index compile-time.
+  local TWN = 1024
+  -- sin / cos of 2 pi k / TWN with exact operations only (the C library's sin / cos differ between platforms in
+  -- the last bit): reduce k to an angle in [0, pi/4] by quadrant and octant symmetry, then sum the Taylor series in
+  -- double. The double result is within 3e-16 of the true value, and every f32 rounding is correct (checked for
+  -- all TWN angles against a 60-digit reference).
+  local function sincos_series(t)
+    local x = math.pi * t / (TWN // 2)
+    local x2 = x * x
+    local s, c, ts, tc = x, 1.0, x, 1.0
+    for n = 1, 12 do
+      ts = -ts * x2 / ((2 * n) * (2 * n + 1))
+      tc = -tc * x2 / ((2 * n - 1) * (2 * n))
+      s = s + ts
+      c = c + tc
+    end
+    return s, c
+  end
+  local function sincos_turn(k)
+    local q, r = k // (TWN // 4), k % (TWN // 4)
+    local s, c
+    if r <= TWN // 8 then
+      s, c = sincos_series(r)
+    else
+      c, s = sincos_series(TWN // 4 - r)
+    end
+    if q == 0 then return s, c end
+    if q == 1 then return c, 0.0 - s end
+    if q == 2 then return 0.0 - s, 0.0 - c end
+    return 0.0 - c, s
+  end
+  local function twiddle(k, inv)
+    local s, c = sincos_turn(k)
+    return jitkc.const(F32, c), jitkc.const(F32, inv and s or 0.0 - s)
+  end
+  local function fft_reg(v, L, inv)
+    local bits = 0
+    while (1 << bits) < L do bits = bits + 1 end
+    local w = {}
+    for i = 0, L - 1 do
+      local r, x = 0, i
+      for _ = 1, bits do
+        r = (r << 1) | (x & 1)
+        x = x >> 1
+      end
+      w[i] = v[r]
+    end
+    local len = 2
+    while len <= L do
+      local half = len // 2
+      for i = 0, L - 1, len do
+        for j = 0, half - 1 do
+          local u, o = w[i + j], w[i + j + half]
+          local x
+          if j == 0 then
+            x = o
+          elseif 4 * j == len then
+            x = inv and cx(-o.i, o.r) or cx(o.i, -o.r)
+          else
+            local c, s = twiddle(j * (TWN // len), inv)
+            x = cmul(cx(c, s), o)
+          end
+          w[i + j] = cadd(u, x)
+          w[i + j + half] = csub(u, x)
+        end
+      end
+      len = len * 2
+    end
+    return w
+  end
+
+  -- ---- block-level 2-D real FFT of PB tiles through LDS ------------------------------------------------------
+  -- spec: PB tiles of F bins (complex t * F + f, f = row * HWB + column) as f32 pairs; the real tiles pass through
+  -- the same LDS (row stride RS floats).
+  local function lds_c(lds, idx)
+    local v = lds:load(idx * 2, "vec<f32,2>")
+    return cx(v:extract(0), v:extract(1))
+  end
+  local function lds_cs(lds, idx, v) lds:store(idx * 2, jitkc.vec(v.r, v.i)) end
+
+  local function fft_columns(spec, inv)
+    jitkc.for_(tid, PB * HWB, TB, function(q)
+      local base = udiv(q, HWB) * F + urem(q, HWB)
+      local v = {}
+      for r = 0, TH - 1 do v[r] = lds_c(spec, base + r * HWB) end
+      local w = fft_reg(v, TH, inv)
+      for r = 0, TH - 1 do lds_cs(spec, base + r * HWB, w[r]) end
+    end)
+  end
+
+  -- loader: {fill = function(real), live_rows = device i32}
+  local function fft2d_forward(spec, loader)
+    loader.fill(spec)
+    jitkc.barrier("lds")
+    local live_pairs = TH == 1 and 1 or udiv(loader.live_rows + 1, 2)
+    local active_pairs = TH == 1 and jitkc.const(I32, PAIRS) or live_pairs * PB
+    local active = tid:lt(active_pairs)
+    local ia, ra, ib, rb
+    if TH == 1 then
+      ia, ib, ra, rb = tid * 2, tid * 2 + 1, izero, izero
+    else
+      ia = udiv(tid, live_pairs)
+      ra = (tid - ia * live_pairs) * 2
+      ib, rb = ia, ra + 1
+    end
+    local abase = (ia * TH + ra) * RS
+    local bbase = (ib * TH + rb) * RS
+    local zs = {jitkc.if_(active, function()
+      local out = {}
+      for i = 0, TW - 1 do
+        out[#out + 1] = spec[abase + i]
+        out[#out + 1] = spec[bbase + i]
+      end
+      return table.unpack(out)
+    end, function()
+      local out = {}
+      for _ = 0, TW - 1 do
+        out[#out + 1] = zero
+        out[#out + 1] = zero
+      end
+      return table.unpack(out)
+    end)}
+    jitkc.barrier("lds")
+    jitkc.if_(active, function()
+      local z = {}
+      for i = 0, TW - 1 do z[i] = cx(zs[2 * i + 1], zs[2 * i + 2]) end
+      z = fft_reg(z, TW, false)
+      local sa = ia * F + ra * HWB
+      local sb = ib * F + rb * HWB
+      local half = jitkc.const(F32, 0.5)
+      for k = 0, HWB - 1 do
+        local zk = z[k]
+        local zm = cconj(z[(TW - k) % TW])
+        local s = cadd(zk, zm)
+        local d = csub(zk, zm)
+        lds_cs(spec, sa + k, cx(half * s.r, half * s.i))
+        lds_cs(spec, sb + k, cx(half * d.i, -(half * d.r)))
+      end
+    end)
+    if TH > 1 then
+      local dead = -(live_pairs * 2) + TH
+      local per = dead * HWB
+      jitkc.for_(tid, per * PB, TB, function(idx)
+        local t = udiv(idx, per)
+        local row = live_pairs * 2 + urem(udiv(idx, HWB), dead)
+        lds_cs(spec, t * F + row * HWB + urem(idx, HWB), czero)
+      end)
+      jitkc.barrier("lds")
+      fft_columns(spec, false)
+    end
+    jitkc.barrier("lds")
+  end
+
+  -- storer: function(real) storing the block's PB real tiles (unscaled values in LDS)
+  local function fft2d_inverse(spec, storer)
+    if TH > 1 then
+      fft_columns(spec, true)
+      jitkc.barrier("lds")
+    end
+    local active = tid:lt(PAIRS)
+    local ia, ra, ib, rb
+    if TH == 1 then
+      ia, ib, ra, rb = tid * 2, tid * 2 + 1, izero, izero
+    else
+      ia = udiv(tid, TH // 2)
+      ra = urem(tid, TH // 2) * 2
+      ib, rb = ia, ra + 1
+    end
+    local zs = {jitkc.if_(active, function()
+      local sa = ia * F + ra * HWB
+      local sb = ib * F + rb * HWB
+      local z = {}
+      local a0, b0 = lds_c(spec, sa), lds_c(spec, sb)
+      z[0] = cx(a0.r, b0.r)
+      local an, bn = lds_c(spec, sa + TW // 2), lds_c(spec, sb + TW // 2)
+      z[TW // 2] = cx(an.r, bn.r)
+      for k = 1, TW // 2 - 1 do
+        local a, b = lds_c(spec, sa + k), lds_c(spec, sb + k)
+        z[k] = cx(a.r - b.i, a.i + b.r)
+        z[TW - k] = cx(a.r + b.i, b.r - a.i)
+      end
+      local out = {}
+      for i = 0, TW - 1 do
+        out[#out + 1] = z[i].r
+        out[#out + 1] = z[i].i
+      end
+      return table.unpack(out)
+    end, function()
+      local out = {}
+      for _ = 0, TW - 1 do
+        out[#out + 1] = zero
+        out[#out + 1] = zero
+      end
+      return table.unpack(out)
+    end)}
+    jitkc.barrier("lds")
+    jitkc.if_(active, function()
+      local z = {}
+      for i = 0, TW - 1 do z[i] = cx(zs[2 * i + 1], zs[2 * i + 2]) end
+      z = fft_reg(z, TW, true)
+      local abase = (ia * TH + ra) * RS
+      local bbase = (ib * TH + rb) * RS
+      for i = 0, TW - 1 do
+        spec[abase + i] = z[i].r
+        spec[bbase + i] = z[i].i
+      end
+    end)
+    jitkc.barrier("lds")
+    storer(spec)
+  end
+
+  -- ---- tiles: {image, h0, w0, live} a tile of the block, in LDS ---------------------------------------------
+  local function tile_of(lp)
+    local p = p0 + lp
+    local live = lp:lt(pc)
+    local per = tiles_h * tiles_w
+    local image = jitkc.select(live, udiv(p, per), izero)
+    local rem = jitkc.select(live, urem(p, per), izero)
+    local row = udiv(rem, tiles_w)
+    return image, row * oh, (rem - row * tiles_w) * ow, live:ucast(I32)
+  end
+  local function load_tiles(tl, pblock, tflag)
+    jitkc.for_(tid, PB, TB, function(t)
+      local image, h0, w0, live = tile_of(pblock + t)
+      tl:store(t * 4, jitkc.vec(image, h0, w0, live))
+      if tflag then tflag[t] = izero end
+    end)
+    jitkc.barrier("lds")
+  end
+
+  -- ---- loaders ---------------------------------------------------------------------------------------------
+  -- Data windows: point (row, i) of tile t is s.ptr(image, channel, h0 - pad_t + row, w0 - pad_l + i), read when
+  -- row < valid_h and i < valid_w, zero elsewhere. s = {ptr, sn, sc, sh, sw, h, w, pt, pl, vh, vw}.
+  local function data_loader(tl, s, channel, tflag)
+    local chan_off = off64(channel, s.sc)
+    local count = PB * TH * TW
+    return {
+      live_rows = s.vh,
+      fill = function(real)
+        jitkc.for_(tid, count, TB, function(idx)
+          local t = udiv(idx, TH * TW)
+          local r = urem(udiv(idx, TW), TH)
+          local i = urem(idx, TW)
+          local tv = tl:load(t * 4, "vec<i32,4>")
+          local h = tv:extract(1) - s.pt + r
+          local w = tv:extract(2) - s.pl + i
+          local ok = jitkc.and_(tv:extract(3):ne(0), jitkc.and_(r:lt(s.vh), i:lt(s.vw)))
+          ok = jitkc.and_(ok, jitkc.and_(h:ult(s.h), w:ult(s.w)))
+          local v = jitkc.if_(ok, function()
+            return widen(s.ptr[chan_off + off64(tv:extract(0), s.sn, h, s.sh, w, s.sw)])
+          end, function() return zero end)
+          real[(t * TH + r) * RS + i] = v
+          if tflag then
+            jitkc.if_(nonfinite(v), function()
+              tflag[t] = jitkc.const(I32, 1)
+              -- A 1-D transform pairs tiles 2q and 2q + 1 in one complex FFT, forward and inverse: the
+              -- partner's spectrum is poisoned too, so it is marked as well.
+              if TH == 1 then tflag[t ~ 1] = jitkc.const(I32, 1) end
+            end)
+          end
+        end)
+      end,
+    }
+  end
+
+  -- Filter taps: instance t is (a, b0 + t); the tile holds tap (r, s) at (r dil_h, s dil_w), reflected when
+  -- `reflect`. Zeros first, then the taps scattered (R S of them, not th tw). Backward data (filt_mode 1) reads
+  -- the filter with its channel roles swapped (a = output channel k, b = input channel c).
+  local function filter_loader(g, ia, b0)
+    local BWDF = DIR == "bwd"
+    return {
+      live_rows = (R - 1) * dil_h + 1,
+      fill = function(real)
+        jitkc.for_(tid, PB * TH * RS, TB, function(idx) real[idx] = zero end)
+        jitkc.barrier("lds")
+        local taps = R * S
+        jitkc.for_(tid, taps * PB, TB, function(idx)
+          local t = udiv(idx, taps)
+          local tap = idx - t * taps
+          local r = udiv(tap, S)
+          local s = tap - r * S
+          local b = b0 + t
+          jitkc.if_(b:lt(cb), function()
+            local k = BWDF and g * ca + ia or g * cb + b
+            local c = BWDF and b or ia
+            local sr = jitkc.select(reflect:ne(0), R - 1 - r, r)
+            local ss = jitkc.select(reflect:ne(0), S - 1 - s, s)
+            real[(t * TH + r * dil_h) * RS + s * dil_w] =
+              widen(filt[off64(k, flt_sk, c, flt_sc, sr, flt_sr, ss, flt_ss)])
+          end)
+        end)
+      end,
+    }
+  end
+
+  -- ---- non-finite fallback: direct correlation of one output point (f32, fixed order a, r, s) ------------
+  -- The data stage's view of src (pad_t / pad_l window offsets) and the filter as the filter stage reads it.
+  -- Forward multiplies padding as zeros (0 x inf = NaN, PyTorch); backward data skips out-of-range dy.
+  local function direct_point(g, b, n, h, w)
+    local BWDF = DIR == "bwd"
+    local nbase = off64(n, src_sn)
+    local acc = jitkc.for_(0, ca, 1, {zero}, function(a, acc0)
+      local cbase = nbase + off64(g * ca + a, src_sc)
+      local k = BWDF and g * ca + a or g * cb + b
+      local c = BWDF and b or a
+      local wbase = off64(k, flt_sk, c, flt_sc)
+      return jitkc.for_(0, R, 1, {acc0}, function(r, acc1)
+        local sh = h - pad_t + r * dil_h
+        local rin = sh:ult(src_h)
+        local sr = jitkc.select(reflect:ne(0), R - 1 - r, r)
+        return jitkc.for_(0, S, 1, {acc1}, function(sx, acc2)
+          local sw = w - pad_l + sx * dil_w
+          local inr = jitkc.and_(rin, sw:ult(src_w))
+          local ss = jitkc.select(reflect:ne(0), S - 1 - sx, sx)
+          local wv = widen(filt[wbase + off64(sr, flt_sr, ss, flt_ss)])
+          local xv = jitkc.if_(inr, function() return widen(src[cbase + off64(sh, src_sh, sw, src_sw)]) end,
+                               function() return zero end)
+          if BWDF then return jitkc.select(inr, jitkc.fma(xv, wv, acc2), acc2) end
+          return jitkc.fma(xv, wv, acc2)
+        end)
+      end)
+    end)
+    return acc
+  end
+
+  -- ---- storers ---------------------------------------------------------------------------------------------
+  local SCALE = jitkc.const(F32, 1.0 / (TH * TW))
+  -- Output tiles: point (row, i) of tile t is dst(image, channel, h0 + row, w0 + i), kept when row < oh,
+  -- i < ow and inside dst. The forward output takes the fused epilogue `y` (n, k, z, p, q).
+  local function out_storer(tl, channel, fix)
+    local chan_off = off64(channel, dst_sc)
+    local FUSED = DIR == "fwd"
+    return function(real)
+      jitkc.for_(tid, PB * TH * TW, TB, function(idx)
+        local t = udiv(idx, TH * TW)
+        local r = urem(udiv(idx, TW), TH)
+        local i = urem(idx, TW)
+        local tv = tl:load(t * 4, "vec<i32,4>")
+        local h = tv:extract(1) + r
+        local w = tv:extract(2) + i
+        local ok = jitkc.and_(tv:extract(3):ne(0), jitkc.and_(r:lt(oh), i:lt(ow)))
+        ok = jitkc.and_(ok, jitkc.and_(h:lt(dst_h), w:lt(dst_w)))
+        local v = real[(t * TH + r) * RS + i] * SCALE
+        if fix then
+          local fv = v
+          v = jitkc.if_(jitkc.and_(ok, fix.flag(t)), function() return fix.direct(tv:extract(0), h, w) end,
+                        function() return fv end)
+        end
+        if FUSED then
+          v = jitkc.epilogue("y", v, {n = tv:extract(0), k = channel, z = izero, p = h, q = w}, ok)
+        end
+        jitkc.if_(ok, function()
+          dst[chan_off + off64(tv:extract(0), dst_sn, h, dst_sh, w, dst_sw)] = narrow(v)
+        end)
+      end)
+    end
+  end
+
+  -- Weight gradient: tap (r, s) of instance t (x channel c0 + t) is lag (r dil_h, s dil_w), written reflected
+  -- when `reflect`. Gathered tap by tap.
+  local function wgrad_storer(k, c0)
+    return function(real)
+      local taps = R * S
+      jitkc.for_(tid, taps * PB, TB, function(idx)
+        local t = udiv(idx, taps)
+        local tap = idx - t * taps
+        local r = udiv(tap, S)
+        local s = tap - r * S
+        local c = c0 + t
+        jitkc.if_(c:lt(ca), function()
+          local dr = jitkc.select(reflect:ne(0), R - 1 - r, r)
+          local ds = jitkc.select(reflect:ne(0), S - 1 - s, s)
+          local v = real[(t * TH + r * dil_h) * RS + s * dil_w] * SCALE
+          if NANFIX then
+            -- The marked tiles' direct sums ([g][kg][cg][R][S] f32; k is the global dy channel g kg + k).
+            local fv = ws_out[(k * ca + c) * (R * S) + r * S + s]
+            v = jitkc.select(fv:ne(0.0), v + fv, v)
+          end
+          dst[off64(k, dst_sn, c, dst_sc, dr, dst_sh, ds, dst_sw)] = narrow(v)
+        end)
+      end)
+    end
+  end
+
+  local function src_view()
+    return {ptr = src, sn = src_sn, sc = src_sc, sh = src_sh, sw = src_sw, h = src_h, w = src_w,
+            pt = pad_t, pl = pad_l, vh = valid_h, vw = valid_w}
+  end
+
+  -- ---- stages ------------------------------------------------------------------------------------------------
+  -- The original compiles with -ffp-contract=fast-honor-pragmas (HIPRTC's default for HIP): every stage is built
+  -- with LLVM's contract flag, so the backend fuses multiply-adds (twiddle products, the half-spectrum split,
+  -- scaling) as the original's compile does.
+  local function stages()
+    if STAGE == "data" then
+      local spec = jitkc.lds(F32, 2 * PB * F)
+      local tl = jitkc.lds(I32, 4 * PB)
+      local blocks_p = udiv(pc_grid + (PB - 1), PB)
+      local gc = udiv(bid, blocks_p)
+      local pblock = (bid - gc * blocks_p) * PB
+      local g = udiv(gc, chans)
+      local ch = gc - g * chans
+      local tflag = NANFIX and jitkc.lds(I32, PB, {name = "tflag"}) or nil
+      load_tiles(tl, pblock, tflag)
+      fft2d_forward(spec, data_loader(tl, src_view(), gc, tflag))
+      if NANFIX then
+        -- Every block of the group that saw a non-finite value marks the tile with this chunk's mark.
+        jitkc.for_(tid, PB, TB, function(t)
+          jitkc.if_(jitkc.and_((pblock + t):lt(pc), tflag[t]:ne(0)), function()
+            flags[g * pc + pblock + t] = p0 + 1
+            flags[G * pc_grid] = p0 + 1
+          end)
+        end)
+      end
+      local out = wsbuf(ws_out)
+      jitkc.for_(tid, F * PB, TB, function(q)
+        local f = udiv(q, PB)
+        local t = urem(q, PB)
+        wsstore(out, ((g * F + f) * chans + ch) * pc + pblock + t, lds_c(spec, t * F + f), (pblock + t):lt(pc))
+      end)
+      return
+    end
+
+    if STAGE == "filter" then
+      local spec = jitkc.lds(F32, 2 * PB * F)
+      local blocks_b = udiv(cb + (PB - 1), PB)
+      local ga = udiv(bid, blocks_b)
+      local b0 = (bid - ga * blocks_b) * PB
+      local g = udiv(ga, ca)
+      local ia = ga - g * ca
+      if NANFIX then
+        -- Clear the tile marks once a plan (G x a full chunk), grid-strided over the filter launch.
+        local stride = jitkc.num_groups(0) * TB
+        jitkc.for_(bid * TB + tid, G * pc_grid + 1, stride, function(i) flags[i] = izero end)
+      end
+      fft2d_forward(spec, filter_loader(g, ia, b0))
+      local out = wsbuf(ws_out)
+      jitkc.for_(tid, F * PB, TB, function(q)
+        local f = udiv(q, PB)
+        local t = urem(q, PB)
+        wsstore(out, ((g * F + f) * ca + ia) * cb + b0 + t, cconj(lds_c(spec, t * F + f)), (b0 + t):lt(cb))
+      end)
+      return
+    end
+
+    if STAGE == "output" then
+      local spec = jitkc.lds(F32, 2 * PB * F)
+      local tl = jitkc.lds(I32, 4 * PB)
+      local blocks_p = udiv(pc_grid + (PB - 1), PB)
+      local gb = udiv(bid, blocks_p)
+      local pblock = (bid - gb * blocks_p) * PB
+      local g = udiv(gb, cb)
+      local b = gb - g * cb
+      local tflag = NANFIX and jitkc.lds(I32, PB, {name = "tflag"}) or nil
+      jitkc.for_(tid, PB, TB, function(t)
+        local image, h0, w0, live = tile_of(pblock + t)
+        tl:store(t * 4, jitkc.vec(image, h0, w0, live))
+        if NANFIX then
+          local marked = jitkc.if_((pblock + t):lt(pc), function()
+            return flags[g * pc + pblock + t]:eq(p0 + 1):ucast(I32)
+          end, function() return izero end)
+          tflag[t] = marked
+        end
+      end)
+      local yb = wsbuf(ws_y)
+      jitkc.for_(tid, F * PB, TB, function(q)
+        local f = udiv(q, PB)
+        local t = urem(q, PB)
+        lds_cs(spec, t * F + f, wsload(yb, ((g * F + f) * cb + b) * pc + pblock + t, (pblock + t):lt(pc)))
+      end)
+      jitkc.barrier("lds")
+      local fix = NANFIX and {flag = function(t) return tflag[t]:ne(0) end,
+                              direct = function(n, h, w) return direct_point(g, b, n, h, w) end} or nil
+      fft2d_inverse(spec, out_storer(tl, gb, fix))
+      return
+    end
+
+    if STAGE == "wgrad_out" then
+      local spec = jitkc.lds(F32, 2 * PB * F)
+      local blocks_c = udiv(ca + (PB - 1), PB)
+      local gk = udiv(bid, blocks_c)
+      local c0 = (bid - gk * blocks_c) * PB
+      local g = udiv(gk, cb)
+      local k = gk - g * cb
+      local yb = wsbuf(ws_y)
+      jitkc.for_(tid, F * PB, TB, function(q)
+        local f = udiv(q, PB)
+        local t = urem(q, PB)
+        lds_cs(spec, t * F + f, wsload(yb, ((g * F + f) * cb + k) * ca + c0 + t, (c0 + t):lt(ca)))
+      end)
+      jitkc.barrier("lds")
+      fft2d_inverse(spec, wgrad_storer(gk, c0))
+      return
+    end
+
+    if STAGE == "dw" then
+      local spec = jitkc.lds(F32, 2 * PB * F)
+      local tl = jitkc.lds(I32, 4 * PB)
+      local blocks_p = udiv(pc_grid + (PB - 1), PB)
+      local g = udiv(bid, blocks_p)
+      local pblock = (bid - g * blocks_p) * PB
+      local tflag = NANFIX and jitkc.lds(I32, PB, {name = "tflag"}) or nil
+      load_tiles(tl, pblock, tflag)
+      fft2d_forward(spec, data_loader(tl, src_view(), g, tflag))
+      local fb = wsbuf(ws_b)
+      jitkc.for_(tid, F * PB, TB, function(q)
+        local f = udiv(q, PB)
+        local t = urem(q, PB)
+        lds_cs(spec, t * F + f, cmul(lds_c(spec, t * F + f), wsload(fb, g * F + f)))
+      end)
+      jitkc.barrier("lds")
+      local fix = NANFIX and {flag = function(t) return tflag[t]:ne(0) end,
+                              direct = function(n, h, w) return direct_point(g, izero, n, h, w) end} or nil
+      fft2d_inverse(spec, out_storer(tl, g, fix))
+      return
+    end
+
+    if STAGE == "dw_wgrad" then
+      local PER = (F + TB - 1) // TB
+      local spec_x = jitkc.lds(F32, 2 * PB * F)
+      local spec_d = jitkc.lds(F32, 2 * PB * F)
+      local tl = jitkc.lds(I32, 4 * PB)
+      local g = udiv(bid, parts)
+      local part = bid - g * parts
+      local first = part * tiles_per_part
+      local last = jitkc.min(first + tiles_per_part, pc)
+      local x_view = src_view()
+      local d_view = {ptr = src2, sn = src2_sn, sc = src2_sc, sh = src2_sh, sw = src2_sw, h = src2_h, w = src2_w,
+                      pt = izero, pl = izero, vh = valid2_h, vw = valid2_w}
+      local init = {}
+      for _ = 1, 2 * PER do init[#init + 1] = zero end
+      local tflag = NANFIX and jitkc.lds(I32, PB, {name = "tflag"}) or nil
+      local acc = {jitkc.for_(first, last, PB, init, function(pblock, ...)
+        local a = {...}
+        load_tiles(tl, pblock, tflag)
+        fft2d_forward(spec_x, data_loader(tl, x_view, g, tflag))
+        fft2d_forward(spec_d, data_loader(tl, d_view, g, tflag))
+        local nt = jitkc.min(last - pblock, jitkc.const(I32, PB))
+        if NANFIX then
+          -- Marked tiles go to the wfix stage; their spectra stay out of the sums.
+          jitkc.for_(tid, PB, TB, function(t)
+            jitkc.if_(jitkc.and_((pblock + t):lt(last), tflag[t]:ne(0)), function()
+              flags[g * pc + pblock + t] = p0 + 1
+              flags[G * pc_grid] = p0 + 1
+            end)
+          end)
+        end
+        local out = {}
+        for i = 0, PER - 1 do
+          local f = tid + i * TB
+          local fok = f:lt(F)
+          local sr, si = jitkc.for_(0, jitkc.select(fok, nt, izero), 1, {a[2 * i + 1], a[2 * i + 2]},
+            function(t, re, im)
+              local m = cmac(cx(re, im), cconj(lds_c(spec_d, t * F + f)), lds_c(spec_x, t * F + f))
+              if NANFIX then
+                local skip = tflag[t]:ne(0)
+                return jitkc.select(skip, re, m.r), jitkc.select(skip, im, m.i)
+              end
+              return m.r, m.i
+            end)
+          out[#out + 1] = sr
+          out[#out + 1] = si
+        end
+        jitkc.barrier("lds")
+        return table.unpack(out)
+      end)}
+      local ob = wsbuf(ws_out)
+      for i = 0, PER - 1 do
+        local f = tid + i * TB
+        wsstore(ob, (part * G + g) * F + f, cx(acc[2 * i + 1], acc[2 * i + 2]), f:lt(F))
+      end
+      return
+    end
+
+    if STAGE == "dw_fold" then
+      local i = bid * 256 + tid
+      local total = G * F
+      local ab = wsbuf(ws_a)
+      local yb = wsbuf(ws_y)
+      jitkc.if_(i:lt(total), function()
+        local sr, si = jitkc.for_(0, parts, 1, {zero, zero}, function(p, re, im)
+          local v = wsload(ab, p * total + i)
+          return re + v.r, im + v.i
+        end)
+        wsstore(yb, i, cx(sr, si))
+      end)
+      return
+    end
+
+    if STAGE == "product" then
+      -- ConvFftProduct: block tile BM tiles x BN output channels, TM x 4 a thread; the next BK channels fetched into
+      -- registers while the current ones are multiplied.
+      local BN, TM, TN = knob.gn, knob.tm, 4
+      local TXM = 256 // (BN // TN)
+      local BM = TXM * TM
+      local BK = BN == 16 and 8 or 16
+      local LA = BK * BM // 256
+      local LB = (BK * BN + 255) // 256
+      local sa = jitkc.lds(F32, 2 * BK * BM)
+      local sb = jitkc.lds(F32, 2 * BK * BN)
+      local tiles_m = udiv(pc_grid + (BM - 1), BM)
+      local tiles_n = udiv(cb + (BN - 1), BN)
+      local tmi = urem(bid, tiles_m)
+      local rest = udiv(bid, tiles_m)
+      local tni = urem(rest, tiles_n)
+      local gf = udiv(rest, tiles_n)
+      local m0 = tmi * BM
+      local n0 = tni * BN
+      local abase = gf * ca * pc
+      local bbase = gf * ca * cb
+      local ybase = gf * cb * pc
+      local ab, bb, yb = wsbuf(ws_a), wsbuf(ws_b), wsbuf(ws_y)
+      local tx = urem(tid, TXM)
+      local ty = udiv(tid, TXM)
+      -- Element tid + 256 j of a [BK][BM] (or [BK][BN]) step is (row tid / BM + j 256 / BM, column tid % BM): the
+      -- column and its bound are loop-invariant, the rows step by a uniform multiple of the row stride.
+      local a_m = urem(tid, BM)
+      local a_k = udiv(tid, BM)
+      local a_col = abase + m0 + a_m
+      local a_ok = (m0 + a_m):lt(pc)
+      local b_n = urem(tid, BN)
+      local b_k = udiv(tid, BN)
+      local b_col = bbase + n0 + b_n
+      local b_ok = (n0 + b_n):lt(cb)
+      -- sa rows hold BM complex values as BM / 2 16-byte chunks; chunk c of a row sits at c ^ key(c), key(c) =
+      -- ((c >> 3) ^ (c >> 4)) & 3 (a permutation inside each 64-byte group). A thread's TM values are TM / 2 chunks
+      -- (16-byte reads); unswizzled, the lanes of a read pass hit chunks TM / 2 apart (2-way at tm 4, 4-way at tm 8);
+      -- swizzled, every pass covers distinct banks on the CDNA, gfx950 and RDNA LDS models. The stores (8 bytes, lane
+      -- contiguous) stay conflict-free (a permutation inside 64-byte groups).
+      local function sachunk(c) return c ~ (((c >> 3) ~ (c >> 4)) & 3) end
+      local saRd = {}
+      for p = 0, TM // 2 - 1 do saRd[p] = sachunk(tx * (TM // 2) + p) * 2 end
+      -- Store j of a thread is element tid + 256 j; 256 complex values are a multiple of 128 (64 chunks), a shift the
+      -- key does not see, so every store is the thread's swizzled first element + 256 j (one base, constant offsets).
+      local saM = tid % BM
+      local saSt = (tid - saM) + sachunk(saM / 2) * 2 + saM % 2
+      local function fetch(k0)
+        local out = {}
+        local ka = k0 + a_k
+        local arow = a_col + ka * pc
+        for j = 0, LA - 1 do
+          local dk = j * (256 // BM)
+          local v = wsload(ab, arow + pc * dk, jitkc.and_(a_ok, (ka + dk):lt(ca)))
+          out[#out + 1] = v.r
+          out[#out + 1] = v.i
+        end
+        local kb = k0 + b_k
+        local brow = b_col + kb * cb
+        for j = 0, LB - 1 do
+          local dk = j * (256 // BN)
+          local ok = jitkc.and_(b_ok, (kb + dk):lt(ca))
+          if BK * BN < 256 * (j + 1) then ok = jitkc.and_(ok, (tid + 256 * j):lt(BK * BN)) end
+          local v = wsload(bb, brow + cb * dk, ok)
+          out[#out + 1] = v.r
+          out[#out + 1] = v.i
+        end
+        return out
+      end
+      local NA = 2 * TM * TN
+      local init = {}
+      for _ = 1, NA do init[#init + 1] = zero end
+      for _, v in ipairs(fetch(izero)) do init[#init + 1] = v end
+      local fin = {jitkc.for_(izero, ca, BK, init, function(k0, ...)
+        local st = {...}
+        local acc = {}
+        for q = 1, NA do acc[q] = st[q] end
+        local pre = NA
+        for j = 0, LA - 1 do
+          lds_cs(sa, saSt + 256 * j, cx(st[pre + 2 * j + 1], st[pre + 2 * j + 2]))
+        end
+        pre = pre + 2 * LA
+        for j = 0, LB - 1 do
+          local idx = tid + 256 * j
+          local v = cx(st[pre + 2 * j + 1], st[pre + 2 * j + 2])
+          if BK * BN < 256 * (j + 1) then
+            jitkc.if_(idx:lt(BK * BN), function() lds_cs(sb, idx, v) end)
+          else
+            lds_cs(sb, idx, v)
+          end
+        end
+        jitkc.barrier("lds")
+        local nxt = fetch(k0 + BK)
+        for kk = 0, BK - 1 do
+          local va, vb = {}, {}
+          for i = 0, TM - 1 do va[i] = lds_c(sa, kk * BM + saRd[i // 2] + i % 2) end
+          for j = 0, TN - 1 do vb[j] = lds_c(sb, ty * TN + kk * BN + j) end
+          for i = 0, TM - 1 do
+            for j = 0, TN - 1 do
+              local q = 2 * (i * TN + j)
+              local m = cmac(cx(acc[q + 1], acc[q + 2]), va[i], vb[j])
+              acc[q + 1], acc[q + 2] = m.r, m.i
+            end
+          end
+        end
+        jitkc.barrier("lds")
+        for _, v in ipairs(nxt) do acc[#acc + 1] = v end
+        return table.unpack(acc)
+      end)}
+      for j = 0, TN - 1 do
+        local nn = n0 + ty * TN + j
+        for i = 0, TM - 1 do
+          local m = m0 + tx * TM + i
+          local q = 2 * (i * TN + j)
+          wsstore(yb, ybase + nn * pc + m, cx(fin[q + 1], fin[q + 2]), jitkc.and_(nn:lt(cb), m:lt(pc)))
+        end
+      end
+      return
+    end
+
+    if STAGE == "wgrad" then
+      -- ConvFftWgrad: block tile BM x channels by BN dy channels, 4 x 4 a thread, contracting over the chunk's tiles.
+      local BN = knob.gn
+      local BM = 4096 // BN
+      local BK = 16
+      local TXM = BM // 4
+      local sa = jitkc.lds(F32, 2 * BK * (BM + 1))
+      local sd = jitkc.lds(F32, 2 * BK * (BN + 1))
+      local tiles_m = udiv(ca + (BM - 1), BM)
+      local tiles_n = udiv(cb + (BN - 1), BN)
+      local tmi = urem(bid, tiles_m)
+      local rest = udiv(bid, tiles_m)
+      local tni = urem(rest, tiles_n)
+      local gf = udiv(rest, tiles_n)
+      local m0 = tmi * BM
+      local n0 = tni * BN
+      local abase = gf * ca * pc
+      local dbase = gf * cb * pc
+      local ybase = gf * cb * ca
+      local ab, db, yb = wsbuf(ws_a), wsbuf(ws_b), wsbuf(ws_y)
+      local tx = urem(tid, TXM)
+      local ty = udiv(tid, TXM)
+      local gw = NANFIX and udiv(gf, bins) or nil
+      -- nanfix: a marked tile reads as 0 in both spectra (its sum comes from the wfix stage).
+      local function live_tile(p)
+        if not NANFIX then return jitkc.const("i1", 1) end
+        return flags[gw * pc + p]:ne(p0 + 1)
+      end
+      local init = {}
+      for _ = 1, 32 do init[#init + 1] = zero end
+      -- The staging loops run as device loops from the thread's own element, as the original's (not unrolled: a
+      -- thread holds one loaded element at a time).
+      local fin = {jitkc.for_(izero, pc, BK, init, function(k0, ...)
+        local acc = {...}
+        jitkc.for_(tid, BK * BM, 256, function(idx)
+          local m = udiv(idx, BK)
+          local kk = urem(idx, BK)
+          local okt = jitkc.and_((k0 + kk):lt(pc), (m0 + m):lt(ca))
+          if NANFIX then okt = jitkc.and_(okt, jitkc.if_((k0 + kk):lt(pc), function() return live_tile(k0 + kk) end,
+                                                          function() return jitkc.const("i1", 0) end)) end
+          local v = wsload(ab, abase + (m0 + m) * pc + k0 + kk, okt)
+          lds_cs(sa, kk * (BM + 1) + m, v)
+        end)
+        jitkc.for_(tid, BK * BN, 256, function(idx)
+          local nn = udiv(idx, BK)
+          local kk = urem(idx, BK)
+          local ok = jitkc.and_((k0 + kk):lt(pc), (n0 + nn):lt(cb))
+          if NANFIX then ok = jitkc.and_(ok, jitkc.if_((k0 + kk):lt(pc), function() return live_tile(k0 + kk) end,
+                                                        function() return jitkc.const("i1", 0) end)) end
+          lds_cs(sd, kk * (BN + 1) + nn, cconj(wsload(db, dbase + (n0 + nn) * pc + k0 + kk, ok)))
+        end)
+        jitkc.barrier("lds")
+        for kk = 0, BK - 1 do
+          local va, vd = {}, {}
+          for i = 0, 3 do
+            va[i] = lds_c(sa, kk * (BM + 1) + tx * 4 + i)
+            vd[i] = lds_c(sd, kk * (BN + 1) + ty * 4 + i)
+          end
+          for i = 0, 3 do
+            for j = 0, 3 do
+              local q = 2 * (i * 4 + j)
+              local m = cmac(cx(acc[q + 1], acc[q + 2]), vd[j], va[i])
+              acc[q + 1], acc[q + 2] = m.r, m.i
+            end
+          end
+        end
+        jitkc.barrier("lds")
+        return table.unpack(acc)
+      end)}
+      local add = accumulate:ne(0)
+      for j = 0, 3 do
+        local nn = n0 + ty * 4 + j
+        for i = 0, 3 do
+          local m = m0 + tx * 4 + i
+          local q = 2 * (i * 4 + j)
+          local ok = jitkc.and_(nn:lt(cb), m:lt(ca))
+          local idx = ybase + nn * ca + m
+          local v = cx(fin[q + 1], fin[q + 2])
+          local old = wsload(yb, idx, jitkc.and_(ok, add))
+          wsstore(yb, idx, cx(jitkc.select(add, old.r + v.r, v.r), jitkc.select(add, old.i + v.i, v.i)), ok)
+        end
+      end
+      return
+    end
+
+    if STAGE == "nf_clear" then
+      -- nanfix, backward weights: clear the tile marks (G x a full chunk, and the chunk word) and the direct-sum
+      -- accumulator (ws_out: G kg cg R S f32), grid-strided.
+      local stride = jitkc.num_groups(0) * 256
+      local first = bid * 256 + tid
+      jitkc.for_(first, G * pc_grid + 1, stride, function(i) flags[i] = izero end)
+      jitkc.for_(first, G * cb * ca * R * S, stride, function(i) ws_out[i] = zero end)
+      return
+    end
+
+    if STAGE == "wfix" then
+      -- nanfix, backward weights: one thread a dw element (g, k, c, r, s), [g][kg][cg][R][S]; for each tile of the chunk
+      -- marked non-finite, the direct sum over the tile's outputs of dy x the zero-padded x (padding multiplies as
+      -- zeros, PyTorch), added to the accumulator in chunk order. A chunk with no marked tile returns at once.
+      jitkc.if_(flags[G * pc_grid]:eq(p0 + 1), function()
+        local i = bid * 256 + tid
+        local total = G * cb * ca * R * S
+        jitkc.if_(i:lt(total), function()
+          local s = urem(i, S)
+          local rest = udiv(i, S)
+          local r = urem(rest, R)
+          rest = udiv(rest, R)
+          local c = urem(rest, ca)
+          rest = udiv(rest, ca)
+          local k = urem(rest, cb)
+          local g = udiv(rest, cb)
+          local xc = off64(g * ca + c, src_sc)
+          local dc = off64(g * cb + k, src2_sc)
+          local sum = jitkc.for_(0, pc, 1, {zero}, function(p, acc0)
+            return jitkc.if_(flags[g * pc + p]:eq(p0 + 1), function()
+              local image, h0, w0 = tile_of(p)
+              local xn = xc + off64(image, src_sn)
+              local dn = dc + off64(image, src2_sn)
+              return jitkc.for_(0, oh, 1, {acc0}, function(ih, acc1)
+                local ph = h0 + ih
+                return jitkc.for_(0, ow, 1, {acc1}, function(iw, acc2)
+                  local pw = w0 + iw
+                  local valid = jitkc.and_(ph:lt(dst_h), pw:lt(dst_w))
+                  return jitkc.if_(valid, function()
+                    local dv = widen(src2[dn + off64(ph, src2_sh, pw, src2_sw)])
+                    local xh = ph - pad_t + r * dil_h
+                    local xw = pw - pad_l + s * dil_w
+                    local inr = jitkc.and_(xh:ult(src_h), xw:ult(src_w))
+                    local xv = jitkc.if_(inr, function() return widen(src[xn + off64(xh, src_sh, xw, src_sw)]) end,
+                                         function() return zero end)
+                    return jitkc.fma(dv, xv, acc2)
+                  end, function() return acc2 end)
+                end)
+              end)
+            end, function() return acc0 end)
+          end)
+          ws_out[i] = ws_out[i] + sum
+        end)
+      end)
+      return
+    end
+
+    jitkc.require(false, "conv_fft: stage " .. STAGE .. " is not a stage of " .. DIR)
+  end
+  jitkc.fast_math("contract", stages)

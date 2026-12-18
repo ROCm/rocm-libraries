@@ -1,0 +1,27 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_wrw_fold_x",
+  "std": "1",
+  "kernel": "conv_wrw_fold_x.jitkc",
+  "doc": "Convolution backward weights, the width fold's staging of channels-first x (port of the hip kernel provider's ConvWrwFoldX): xf[n][j C + c][d][h][u] = x[n][c][d][h][u s + j - shift], zero outside the row, for u < U and j < s; x and xf packed channels-first, a bitwise copy. conv_wrw then runs the unit-width-stride problem over xf's s C channels. An auxiliary kernel of the conv_wrw engine.",
+  "params": [
+    {"name": "x", "type": "ptr<${dtype},global>", "noalias": true, "readonly": true,
+     "doc": "x, packed channels-first: rows (n, c, d, h) of W elements"},
+    {"name": "xf", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true, "align": 16,
+     "doc": "the folded x, packed channels-first: N x (s C) x D x H rows of U elements"},
+    {"name": "rows", "type": "i64", "facts": ["rows >= 1"], "doc": "rows of x: N C D H"},
+    {"name": "planes_c", "type": "i64", "facts": ["planes_c >= 1"], "doc": "rows of one image of x: C D H"},
+    {"name": "W", "type": "i32", "facts": ["W >= 1"], "doc": "x's width"},
+    {"name": "U", "type": "i32", "facts": ["U >= 1"], "doc": "the folded width, a multiple of 16 bytes of elements"},
+    {"name": "s", "type": "i32", "facts": ["s >= 2"], "doc": "the fold: the graph's width stride"},
+    {"name": "shift", "type": "i32", "facts": ["shift >= 0", "shift < s"], "doc": "the width padding's phase (the padding mod s)"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f32", "role": "semantic",
+     "doc": "element type of x"}
+  ],
+  "constraints": [],
+  "let": {"v": "dtype == \"f32\" ? 4 : 8", "threads": "256", "blocks": "ceil_div(rows * s * (U / v), 256)"},
+  "applicability": ["U % v == 0", "blocks <= 2147483647"],
+  "launch": {"workgroup": ["threads"], "grid": ["blocks"]}
+}

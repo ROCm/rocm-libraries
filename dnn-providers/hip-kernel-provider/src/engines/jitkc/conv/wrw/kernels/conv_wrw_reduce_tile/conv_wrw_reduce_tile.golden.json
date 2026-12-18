@@ -1,0 +1,210 @@
+{
+ "kernel": "conv_wrw_reduce_tile",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.store.b32": 1,
+     "instructions": 50,
+     "lds.load.b32": 1,
+     "s_waitcnt": 1,
+     "salu": 2,
+     "valu": 34,
+     "vopd_pairs": 1
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 16384,
+    "occupancy": 9,
+    "scratch_bytes": 0,
+    "sgpr": 65,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 99,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 1,
+    "branch": 84,
+    "global.load.b128": 21,
+    "global.load.b32": 84,
+    "global.store.b32": 1,
+    "instructions": 1857,
+    "lds.load.b32": 1,
+    "lds.store.b32": 12,
+    "s_waitcnt": 115,
+    "salu": 354,
+    "scalar_load": 5,
+    "valu": 1020,
+    "vopd_pairs": 115
+   }
+  },
+  "gfx1151": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.store.b32": 1,
+     "instructions": 50,
+     "lds.load.b32": 1,
+     "s_waitcnt": 1,
+     "salu": 2,
+     "valu": 34,
+     "vopd_pairs": 1
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 16384,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 66,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 96,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 1,
+    "branch": 84,
+    "global.load.b128": 21,
+    "global.load.b32": 84,
+    "global.store.b32": 1,
+    "instructions": 1853,
+    "lds.load.b32": 1,
+    "lds.store.b32": 12,
+    "s_waitcnt": 109,
+    "salu": 382,
+    "scalar_load": 5,
+    "valu": 992,
+    "vopd_pairs": 113
+   }
+  },
+  "gfx1250": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.store.b32": 1,
+     "instructions": 42,
+     "lds.load.b32": 1,
+     "salu": 4,
+     "valu": 29,
+     "vopd_pairs": 3
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 16384,
+    "occupancy": 10,
+    "scratch_bytes": 0,
+    "sgpr": 68,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 96,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 2,
+    "branch": 86,
+    "global.load.b128": 21,
+    "global.load.b32": 84,
+    "global.store.b32": 1,
+    "instructions": 1468,
+    "lds.load.b32": 1,
+    "lds.store.b32": 12,
+    "salu": 429,
+    "scalar_load": 5,
+    "valu": 755,
+    "vopd_pairs": 109
+   }
+  },
+  "gfx942": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.store.b32": 1,
+     "instructions": 36,
+     "lds.load.b32": 1,
+     "s_waitcnt": 1,
+     "salu": 2,
+     "valu": 30
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 16384,
+    "occupancy": 4,
+    "scratch_bytes": 0,
+    "sgpr": 84,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 102,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 1,
+    "branch": 97,
+    "global.load.b128": 21,
+    "global.load.b32": 84,
+    "global.store.b32": 1,
+    "instructions": 1531,
+    "lds.load.b32": 1,
+    "lds.store.b32": 12,
+    "s_waitcnt": 100,
+    "salu": 395,
+    "scalar_load": 5,
+    "valu": 814
+   }
+  },
+  "gfx950": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.store.b32": 1,
+     "instructions": 36,
+     "lds.load.b32": 1,
+     "s_waitcnt": 1,
+     "salu": 2,
+     "valu": 30
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 16384,
+    "occupancy": 4,
+    "scratch_bytes": 0,
+    "sgpr": 84,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 102,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 1,
+    "branch": 97,
+    "global.load.b128": 21,
+    "global.load.b32": 84,
+    "global.store.b32": 1,
+    "instructions": 1529,
+    "lds.load.b32": 1,
+    "lds.store.b32": 12,
+    "s_waitcnt": 100,
+    "salu": 392,
+    "scalar_load": 5,
+    "valu": 815
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

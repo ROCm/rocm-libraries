@@ -1,0 +1,41 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_igemm_col2im",
+  "std": "1",
+  "doc": "Col2im of conv_igemm_bwd's col2im form (patch 3): dx(n, c, d, h, w) = the sum, over the filter taps whose dy position exists, of the fp32 columns cols[(n, z, p, q)][(t, r, s, c)] the GEMM over dy's positions wrote; one rounding; dx through its own strides. Port of the hip kernel provider's ConvIgemmCol2im (k1Col2im).",
+  "params": [
+    {"name": "cols", "type": "ptr<f32,global>", "noalias": true, "readonly": true, "doc": "N Z P Q rows of T R S C fp32 columns (workspace)"},
+    {"name": "x", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true, "doc": "dx, element (n, c, d, h, w) at n x_sn + c x_sc + d x_sd + h x_sh + w x_sw"},
+    {"name": "N", "type": "i32", "facts": ["N >= 1"]},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "D", "type": "i32", "facts": ["D >= 1"]},
+    {"name": "H", "type": "i32", "facts": ["H >= 1"]},
+    {"name": "W", "type": "i32", "facts": ["W >= 1"]},
+    {"name": "Z", "type": "i32", "facts": ["Z >= 1"]},
+    {"name": "P", "type": "i32", "facts": ["P >= 1"]},
+    {"name": "Q", "type": "i32", "facts": ["Q >= 1"]},
+    {"name": "T", "type": "i32", "facts": ["T >= 1"]},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"]},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"]},
+    {"name": "pad_d", "type": "i32"},
+    {"name": "pad_h", "type": "i32"},
+    {"name": "pad_w", "type": "i32"},
+    {"name": "stride_d", "type": "i32", "facts": ["stride_d >= 1"]},
+    {"name": "stride_h", "type": "i32", "facts": ["stride_h >= 1"]},
+    {"name": "stride_w", "type": "i32", "facts": ["stride_w >= 1"]},
+    {"name": "dil_d", "type": "i32", "facts": ["dil_d >= 1"]},
+    {"name": "dil_h", "type": "i32", "facts": ["dil_h >= 1"]},
+    {"name": "dil_w", "type": "i32", "facts": ["dil_w >= 1"]},
+    {"name": "x_sn", "type": "i64"},
+    {"name": "x_sc", "type": "i64"},
+    {"name": "x_sd", "type": "i64"},
+    {"name": "x_sh", "type": "i64"},
+    {"name": "x_sw", "type": "i64"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f16", "role": "semantic"}
+  ],
+  "let": {"total": "N * D * H * W * C"},
+  "applicability": ["T * R * S * C < 2147483647"],
+  "launch": {"workgroup": ["256"], "grid": ["max(1, min(ceil_div(total, 256), 1048576))"]}
+}

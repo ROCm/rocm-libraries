@@ -1,0 +1,14 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {
+        "sgpr_spill_lanes": {
+          "max": 36
+        }
+      },
+      "why": "23 i32 sizes plus 15 i64 tensor strides, the magic divisors of the flat-index decode and the pointers are wave-uniform and live across the tap loops; LLVM spills the excess to VGPR lanes (v_writelane); memory SGPR spills, scratch and VGPR spills keep the default 0. Measured with LLVM 23 (TheRock 10.3.0a20261121): 30 on gfx942/gfx950, 32 on gfx90a, 11 on gfx1151."
+    }
+  ]
+}

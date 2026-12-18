@@ -1,0 +1,47 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# The width fold's staging of channels-first x for conv_wrw (port of the hip kernel provider's ConvWrwFoldX,
+# k3FoldX). A width stride s that divides the filter width turns backward weights into a unit-width-stride problem
+# over s C input channels: position u s + j of channel c is folded channel j C + c at position u. This kernel writes
+#   xf[n][j C + c][d][h][u] = x[n][c][d][h][u s + j - shift]     (0 outside 0 <= u s + j - shift < W)
+# for u < U (the folded width, a whole number of 16-byte vectors; positions past the row's reach are zeros that no
+# dy position reads) and every phase j < s. shift is the width padding's phase (the padding mod s), so the folded
+# filter has exactly S / s taps. x and xf are packed channels-first; a bitwise copy (no conversion).
+#   thread  one run of V = 16 bytes of folded positions of one phase j of one row (n, c, d, h): V element loads of x
+#           s elements apart, one 16-byte store; phases fastest across the threads, so a wave's loads share x's
+#           cache lines and its stores are s runs of contiguous vectors
+# 64-bit offsets throughout (x and xf may pass 2^31 elements).
+kernel: conv_wrw_fold_x
+language: jkl
+code:
+  local types = jitkc.import("std.types")
+  local DT = knob.dtype
+  local EB = DT == "f32" and 4 or 2
+  local V = 16 // EB
+  local I64 = "i64"
+  local zero = types.const(DT, 0)
+
+  local s64 = s:cast(I64)
+  local runs = (U / V):cast(I64)
+  local t = jitkc.block_id(0):cast(I64) * jitkc.block_size(0) + jitkc.thread_id(0):cast(I64)
+  local total = rows * s64 * runs
+  jitkc.if_(t:lt(total), function()
+    local j = t % s64
+    local rest = t / s64
+    local run = rest % runs
+    local row = rest / runs
+    local w64 = W:cast(I64)
+    local first = run * V * s64 + j - shift:cast(I64)
+    local e = {}
+    for k = 0, V - 1 do
+      local p = first + k * s64
+      local ok = jitkc.and_(p:ge(jitkc.const(I64, 0)), p:lt(w64))
+      local v = x[row * w64 + jitkc.select(ok, p, jitkc.const(I64, 0))]
+      e[k + 1] = jitkc.select(ok, v, zero)
+    end
+    local n = row / planes_c
+    local within = row - n * planes_c
+    local dst = ((n * s64 + j) * planes_c + within) * U:cast(I64) + run * V
+    xf:store(dst, jitkc.vec(table.unpack(e)), 16)
+  end)

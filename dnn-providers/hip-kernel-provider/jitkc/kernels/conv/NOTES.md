@@ -10,13 +10,22 @@ shape classes only.
   are runtime arguments.
 - Member kernels:
   - `kernels/conv/direct`: direct, one thread per output; correctness and fusion baseline.
-  - `ported/hipdnn/conv_fwd_igemm_wmma`: implicit GEMM on gfx11 WMMA, a port of the hip kernel provider's HIP k1ConvMma.
-    hipDNN engine `jitkc:conv_fwd_igemm_wmma`.
+  - conv_igemm (hip kernel provider): implicit GEMM forward and backward data on MFMA, WMMA or FMA atoms, a port of the hip
+    kernel provider's HIP CONV_IGEMM_FWD / CONV_IGEMM_BWD unsplit core. hipDNN engines `jitkc:conv_igemm_fwd`,
+    `jitkc:conv_igemm_bwd`.
   - `kernels/conv/grouped`: block-diagonal grouped convolution for small C/G.
   - `kernels/conv/zring`: 3-D forward with a depth ring in the accumulators (conv3d_fwd_zring) and its filter
     pre-pack (conv3d_wpack).
-  - `ported/hipdnn/conv_fwd_dw_rowtile`: depthwise, row tiles, a port of the hip kernel provider's HIP v7_rowtile_core_nhwc.
-    hipDNN engine `jitkc:conv_fwd_dw_rowtile`.
+  - conv_depthwise_valu_fwd, conv_depthwise_valu_bwd (hip kernel provider): depthwise, the VALU cores (floor,
+    microtile, fused, lds, rowtile; backward data also gather and phase), a port of the hip kernel provider's
+    CONV_DEPTHWISE_VALU. hipDNN engines `jitkc:conv_depthwise_valu_fwd` / `_bwd`. Notes: the depthwise engines'
+    NOTES.md in the hip kernel provider.
+  - conv_naive_fwd (hip kernel provider): the naive direct convolution, the coverage floor (any layout, rank, groups, padding,
+    stride, dilation and conv mode; nothing baked, 64-bit indices), a port of the hip kernel provider's HIP ConvNaiveFwd.
+    hipDNN engine `jitkc:conv_naive_fwd` (JIT only).
+  - conv_naive_bwd, conv_naive_wrw (hip kernel provider): its backward data (a gather, one thread per dx
+    element) and backward weights (one 256-lane workgroup per dw element, fixed-order LDS tree), ports of
+    ConvNaiveBwd and ConvNaiveWrw. hipDNN engines `jitkc:conv_naive_bwd`, `jitkc:conv_naive_wrw` (JIT only).
 - Targets: gfx11 and gfx12 (WMMA), gfx942 and gfx950 (MFMA), per kernel descriptor.
 - KB pages relied on: `kb/playbooks/conv.md` (algorithm catalogue, ground rules, gfx1151 evidence),
   `kb/playbooks/gemm-wmma.md`, `kb/gpu/gfx1151.md`, `kb/gpu/gfx942.md`, `kb/gpu/cdna-profiling.md`.
@@ -64,7 +73,7 @@ Generic profiles (arithmetic, input reads, workspace, applicability, references)
 | Technique | Data movement and compute | Applies when | Implemented in | Status | Sources |
 |---|---|---|---|---|---|
 | Direct | catalogue row "Direct" | tiny C·F or K, large dilation | `kernels/conv/direct` | shipped (baseline) | catalogue |
-| Implicit GEMM | catalogue row "Implicit GEMM" | large C·F and K | `ported/hipdnn/conv_fwd_igemm_wmma` | shipped | catalogue |
+| Implicit GEMM | catalogue row "Implicit GEMM" | large C·F and K | `jitkc:conv_igemm_fwd`, `jitkc:conv_igemm_bwd` (hip kernel provider) | shipped | catalogue |
 | Implicit GEMM, x-halo staging | input row reads per input row: T·R; LDS: one widened row segment per tap pair | 2-D and 3-D, any filter | not in this tree | baseline for comparison | `kb/playbooks/conv.md` "Implicit GEMM variants" |
 | Implicit GEMM, y-ring | reads: T per input row; LDS: R rows x segment x channel chunk | consecutive output rows per block | not implemented | not started | as above |
 | Implicit GEMM, z-ring | reads: approaching 1 per input row plus the strip's (R-1)-row halo; LDS or registers: T planes of the block's strip | 3-D, large spatial extent, 3x3x3 filter | `kernels/conv/zring` (conv3d_fwd_zring, conv3d_wpack) | experimental: fwd 1.09-1.10x (gfx942 MI300A, MI325X), 1.18-1.20x (gfx950); dgrad via conv3d_wpack flip 1: 0.85-0.89x gfx942, 1.14-1.21x gfx950 (journal 2026-11-22) | as above; Micikevicius, GPGPU-2 2009, doi:10.1145/1513895.1513905 |
@@ -72,7 +81,7 @@ Generic profiles (arithmetic, input reads, workspace, applicability, references)
 | Tap-outer shifted 1x1 GEMMs | catalogue "Implicit GEMM variants" | large dilation | not implemented | not started | catalogue |
 | Winograd | catalogue row "Winograd" | 3x3 stride 1, compute-bound | not implemented | not started | catalogue; Lavin and Gray, CVPR 2016 |
 | FFT | catalogue row "FFT" | large filters | not implemented | not started | catalogue; Mathieu et al. 2014; Vasilache et al. 2015 |
-| Channel-blocked depthwise | catalogue row "Channel-blocked depthwise" | C = G | `ported/hipdnn/conv_fwd_dw_rowtile` | shipped | catalogue |
+| Channel-blocked depthwise | catalogue row "Channel-blocked depthwise" | C = G | `jitkc:conv_depthwise_valu_fwd` (rowtile; hip kernel provider) | shipped | catalogue |
 | Block-diagonal grouped | catalogue row "Block-diagonal grouped" | C/G = K/G ≤ 16 | `kernels/conv/grouped` | shipped | `kb/playbooks/conv.md` "Small groups" |
 
 ## Decision journal
@@ -169,3 +178,61 @@ over to others, so the evidence stays together.
   uniform if/else doubles live accumulators; LLVM 23 vs 24 tied/untied MFMA forms; the gfx950 conflict rule for
   multi-chunk 128-bit reads; MI325X power facts; the fraction of cycle savings that becomes time at the cap; a
   half-used 128-byte line is fetched twice when its other half is reused beyond the L1.
+
+### 2026-12-02  Naive direct convolution forward ported (coverage floor)  [keep]
+- Hypothesis: jitkc can host the hip kernel provider's naive convolution unchanged in behaviour: every shape, layout,
+  group count, padding, stride, dilation and conv mode a runtime value, one code object per dtype, f32 accumulation in
+  the original's order, 64-bit offsets.
+- Source: the provider's `ConvNaive.cpp` (ConvNaiveFwd) and its engine's gates; `kb/playbooks/conv.md` (ground rules).
+- Bound: not a performance change; correctness and coverage.
+- Scope: forward, fp32/fp16/bf16, 1-D/2-D/3-D (padded to 3-D), any strides; every jitkc target.
+- Before: no jitkc conv kernel served NCHW, convolution mode, asymmetric padding or arbitrary strides.
+- Change: `conv_naive_fwd`: forty runtime `i64` params (extents, padding, strides, tensor strides) plus `flip`; a
+  grid-strided i64 index; nested `jitkc.for_` with iter_args over c, t, r, s and `jitkc.if_` results to skip padding
+  taps; `jitkc.fma` per tap (HIPRTC contracts `acc += x * w` the same way); the epilogue hook `y` declared.
+  Filter geometry stays runtime although the ground rules allow baking it: a bucket knob's domain is enumerated into
+  the hipDNN catalog, and the coverage floor must take any filter.
+- After: compiles for gfx90a, gfx942, gfx950, gfx1151 with no scratch and no VGPR spills; 7-48 SGPRs spill to VGPR
+  lanes (the uniform i64 arguments), budgeted in `conv_naive_fwd.test.json`. GPU validation: pending.
+- Decision: keep.
+- Follow-ups: dgrad and wgrad; the fused epilogue in the provider engine; performance against the HIP naive engine and
+  MIOpen (i64 division in the index decode dominates the instruction count: ~1.5k instructions).
+- KB used: `kb/language/*`, `kb/playbooks/conv.md`, `kb/policy/testing.md`, `kb/policy/notes.md`. Gaps: no
+  open-domain specialization knob; i64 params undocumented (now documented); no JIT-only build path for provider
+  descriptors (now `AOT_SELECT none`).
+
+### 2026-12-02  Naive backward data and backward weights ported  [keep]
+- Hypothesis: the forward port's shape (runtime i64 geometry and strides, one code object per dtype) carries to
+  the other two directions with the HIP originals' numerics.
+- Source: the provider's `ConvNaive.cpp` (ConvNaiveBwd, ConvNaiveWrw); `ops/conv3d_bwd_data.json`,
+  `ops/conv3d_bwd_weights.json` (new, with adjoint-checked f64 references).
+- Bound: not a performance change.
+- Scope: fp32/fp16/bf16, 1-D/2-D/3-D, any strides, groups, padding, stride, dilation, conv mode.
+- Change: bwd gathers per dx element (k in the group, then t, r, s; a tap counts when i + pad - tap * dil is
+  >= 0, a multiple of the stride and inside the output), so every dx element is written once, no atomics. wrw:
+  one 256-lane workgroup per dw element, grid-strided; lane j fma-accumulates positions j, j + 256, ...; then a
+  fixed binary tree in a 1 KiB `jitkc.lds` array (plain adds, `jitkc.barrier("lds")` per level), lane 0 stores.
+  The tree is unrolled by the generator (8 levels).
+- After: both compile for gfx90a, gfx942, gfx950, gfx1151 with no scratch or VGPR spills (bwd 53 VGPRs, wrw 33);
+  31-96 SGPRs spill to VGPR lanes (uniform i64 arguments), budgeted per kernel. GPU validation: pending.
+- Decision: keep.
+- Follow-ups: performance against the HIP naive engines and MIOpen.
+- KB used: `kb/language/reference.md` (lds, barrier, for_ iter_args, if_ results), `kb/policy/testing.md`.
+
+### 2026-12-02  Naive kernels bound to the full-domain conv operations  [keep]
+- Hypothesis: binding the naive kernels to `conv_fprop`, `conv_dgrad` and `conv_wgrad` lets `jitkc-tools run` check
+  every option they serve, not only channels-last cross-correlation with symmetric padding.
+- Source: the operations in `ops/conv_fprop.json`, `ops/conv_dgrad.json`, `ops/conv_wgrad.json`.
+- Bound: no kernel change; coverage of the checks only.
+- Scope: the three naive kernels, fp32/fp16/bf16, every jitkc target.
+- Before: the run cases covered NHWC, symmetric padding and cross-correlation; the other layouts, views, asymmetric
+  padding, convolution mode and 1-D were checked only by the C++ kernel test.
+- Change: the kernels read the operations' stride roles by name (dgrad and wgrad map `dx`/`dy`/`dw` onto their
+  `x`/`y`/`w` params), bind `pad_*` to `pre_pad_*` and `flip` to `conv_mode`, and require FLOAT compute, or HALF on
+  f16. Each kernel's `.cases.json` runs 9 cases: NHWC; NCHW/KCRS grouped strided dilated; asymmetric padding with
+  convolution mode and mixed layouts; 1-D NWC with HALF compute; 1-D NCW/KCS; 3-D NDHWC with asymmetric depth
+  padding; 3-D NCDHW/KCTRS convolution mode; depthwise with a channel multiplier; explicit padded strides.
+- After: every case validates, compiles and binds on gfx942 and gfx90a. GPU runs: pending (GPU cluster).
+- Decision: keep.
+- Follow-ups: narrow the size params to `i32` (SGPR budget).
+- KB used: `kb/language/descriptor.md` (op), the operation format in `tools/jitkc_run/ops.py`.

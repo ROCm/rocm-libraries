@@ -320,6 +320,72 @@ TEST(TestGpuPointwisePlanBuilder, BinarySelectRequiresABooleanMask)
     EXPECT_FALSE(isApplicable(patient, createTernaryGraph(DataType::FLOAT)));
 }
 
+// A baked scalar operand (a compile-time constant in the graph) has no device buffer holding its
+// value, so the plan, which reads every operand from a device buffer, declines it and the harness
+// falls back to the CPU reference.
+TEST(TestGpuPointwisePlanBuilder, IsNotApplicableForABakedScalarOperand)
+{
+    const std::vector<int64_t> scalarDims = {1, 1, 1, 1};
+    const auto strides = generateStrides(DIMS);
+    const auto scalarStrides = generateStrides(scalarDims);
+    const GpuPointwisePlanBuilder patient;
+    for(const bool baked : {false, true})
+    {
+        flatbuffers::FlatBufferBuilder builder;
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        for(const auto& [uid, name] : {std::tuple{IN_0_UID, "in_0"}, std::tuple{OUT_UID, "out_0"}})
+        {
+            tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                           uid,
+                                                           name,
+                                                           DataType::FLOAT,
+                                                           &strides,
+                                                           &DIMS,
+                                                           /*virtual_=*/false,
+                                                           TensorValue::NONE,
+                                                           /*value=*/0,
+                                                           false));
+        }
+        const Float32Value half(0.5F);
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder,
+                                         IN_1_UID,
+                                         "scale",
+                                         DataType::FLOAT,
+                                         &scalarStrides,
+                                         &scalarDims,
+                                         /*virtual_=*/false,
+                                         baked ? TensorValue::Float32Value : TensorValue::NONE,
+                                         baked ? builder.CreateStruct(half).Union() : 0,
+                                         false));
+        const auto pointwiseAttrs = CreatePointwiseAttributes(builder,
+                                                              PointwiseMode::MUL,
+                                                              flatbuffers::nullopt,
+                                                              flatbuffers::nullopt,
+                                                              flatbuffers::nullopt,
+                                                              flatbuffers::nullopt,
+                                                              IN_0_UID,
+                                                              IN_1_UID,
+                                                              flatbuffers::nullopt,
+                                                              OUT_UID);
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        nodes.push_back(CreateNodeDirect(builder,
+                                         "pointwise_node",
+                                         DataType::FLOAT,
+                                         NodeAttributes::PointwiseAttributes,
+                                         pointwiseAttrs.Union()));
+        builder.Finish(CreateGraphDirect(builder,
+                                         "TestGraph",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes));
+        EXPECT_EQ(isApplicable(patient, builder), !baked)
+            << (baked ? "baked" : "device") << " scalar operand";
+    }
+}
+
 // =============================================================
 // Test executing the plans
 // =============================================================

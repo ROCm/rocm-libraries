@@ -1,0 +1,10 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {"sgpr_spill": {"max": 128}},
+      "why": "about 40 i32 kernel arguments and the tile decode stay wave-uniform across the row loop; LLVM may spill SGPRs to VGPR lanes (v_writelane), not to scratch. scratch and VGPR spills stay at 0."
+    }
+  ]
+}

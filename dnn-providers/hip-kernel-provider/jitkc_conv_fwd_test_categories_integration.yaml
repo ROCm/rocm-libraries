@@ -1,13 +1,17 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 #
-# hip-kernel-provider jitkc external integration test categories: ConvolutionFwd and fused
-# ConvolutionFwd+pointwise bundles for jitkc:conv_fwd_dw_rowtile and jitkc:conv_fwd_igemm_wmma.
+# hip-kernel-provider jitkc external integration test categories: ConvolutionFwd, fused
+# ConvolutionFwd+pointwise, ConvolutionBwd and ConvolutionWrw bundles for the jitkc convolution
+# engines.
 #
-# Each lane is pinned to one jitkc convolution engine via --test-engine. Engine pinning and
-# support claims do the rest: a claimed case the engine declines fails its lane, an unclaimed
-# one it declines skips, and an unclaimed one it accepts runs and is reported as unclaimed
-# support.
+# Each lane is pinned to one jitkc convolution engine (each engine an hkp_engine.cmake declares,
+# such as jitkc:conv_naive_{fwd,bwd,wrw}, jitkc:conv_igemm_fwd and jitkc:conv_depthwise_valu_fwd)
+# via --test-engine, and its GTEST_FILTER selects only that engine's bundles; src/CMakeLists.txt
+# gives each lane a copy of this file keeping only its engine's bundles, so the patterns below
+# are the union. Engine pinning and support claims do the rest: a claimed case the engine
+# declines fails its lane, an unclaimed one it declines skips, and an unclaimed one it accepts
+# runs and is reported as unclaimed support.
 # No jitkc device test runs in quick or ffm-quick, so the lanes register standard,
 # comprehensive and full only. Tiers cascade: standard runs the quick_* and standard_*
 # bundles, comprehensive adds the comprehensive_* ones; only "full" runs the full-tier bundles.
@@ -23,7 +27,11 @@ test_categories:
       - "quick_ConvolutionFwd_*.*"
       - "standard_ConvolutionFwd_*.*"
       - "quick_ConvolutionFwdPointwise_*.*"
+      - "quick_ConvolutionBwd_*.*"
+      - "quick_ConvolutionWrw_*.*"
       - "standard_ConvolutionFwdPointwise_*.*"
+      - "standard_ConvolutionBwd_*.*"
+      - "standard_ConvolutionWrw_*.*"
     exclude: *common_excludes
     labels:
       - "standard"
@@ -38,8 +46,14 @@ test_categories:
       - "standard_ConvolutionFwd_*.*"
       - "comprehensive_ConvolutionFwd_*.*"
       - "quick_ConvolutionFwdPointwise_*.*"
+      - "quick_ConvolutionBwd_*.*"
+      - "quick_ConvolutionWrw_*.*"
       - "standard_ConvolutionFwdPointwise_*.*"
+      - "standard_ConvolutionBwd_*.*"
+      - "standard_ConvolutionWrw_*.*"
       - "comprehensive_ConvolutionFwdPointwise_*.*"
+      - "comprehensive_ConvolutionBwd_*.*"
+      - "comprehensive_ConvolutionWrw_*.*"
     exclude: *common_excludes
     labels:
       - "comprehensive"
@@ -52,6 +66,8 @@ test_categories:
     test_patterns:
       - "*_ConvolutionFwd_*.*"
       - "*_ConvolutionFwdPointwise_*.*"
+      - "*_ConvolutionBwd_*.*"
+      - "*_ConvolutionWrw_*.*"
     exclude: *common_excludes
     labels:
       - "full"

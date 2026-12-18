@@ -1,0 +1,82 @@
+{
+ "kernel": "conv_wrw_tf32",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "unsupported": "compile/unsupported: constraint violated: atom != \"mfma32\" || (target.has_mfma && (target.name != \"gfx908\" || false)) (knobs: {\"align\":0,\"atom\":\"mfma32\",\"dtype\":\"f32\",\"dw\":1,\"flat\":0,\"layout\":0,\"loop\":1,\"math\":\"bf16x3\",\"ns\":0,\"pb\":0,\"s\":3,\"sw\":1,\"taps\":3,\"tile\":64064220032,\"vec\":0,\"win\":0,\"wq\":0,\"xc"
+  },
+  "gfx1151": {
+   "unsupported": "compile/unsupported: constraint violated: atom != \"mfma32\" || (target.has_mfma && (target.name != \"gfx908\" || false)) (knobs: {\"align\":0,\"atom\":\"mfma32\",\"dtype\":\"f32\",\"dw\":1,\"flat\":0,\"layout\":0,\"loop\":1,\"math\":\"bf16x3\",\"ns\":0,\"pb\":0,\"s\":3,\"sw\":1,\"taps\":3,\"tile\":64064220032,\"vec\":0,\"win\":0,\"wq\":0,\"xc"
+  },
+  "gfx1250": {
+   "unsupported": "compile/unsupported: constraint violated: atom != \"mfma32\" || (target.has_mfma && (target.name != \"gfx908\" || false)) (knobs: {\"align\":0,\"atom\":\"mfma32\",\"dtype\":\"f32\",\"dw\":1,\"flat\":0,\"layout\":0,\"loop\":1,\"math\":\"bf16x3\",\"ns\":0,\"pb\":0,\"s\":3,\"sw\":1,\"taps\":3,\"tile\":64064220032,\"vec\":0,\"win\":0,\"wq\":0,\"xc"
+  },
+  "gfx942": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 24576,
+    "occupancy": 2,
+    "scratch_bytes": 0,
+    "sgpr": 106,
+    "sgpr_spill": 13,
+    "sgpr_spill_lanes": 13,
+    "sgpr_spill_memory": 0,
+    "vgpr": 213,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 2,
+    "branch": 521,
+    "buffer.load.b128": 6,
+    "buffer.store.b32": 144,
+    "global.store.b32": 144,
+    "instructions": 5409,
+    "lds.load.b32": 16,
+    "lds.load.b64": 18,
+    "lds.store.b128": 12,
+    "matrix": 70,
+    "s_waitcnt": 68,
+    "salu": 2133,
+    "scalar_load": 18,
+    "valu": 2257
+   }
+  },
+  "gfx950": {
+   "loops": [],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 24576,
+    "occupancy": 2,
+    "scratch_bytes": 0,
+    "sgpr": 106,
+    "sgpr_spill": 13,
+    "sgpr_spill_lanes": 13,
+    "sgpr_spill_memory": 0,
+    "vgpr": 213,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 2,
+    "branch": 521,
+    "buffer.load.b128": 6,
+    "buffer.store.b32": 144,
+    "global.store.b32": 144,
+    "instructions": 5431,
+    "lds.load.b32": 16,
+    "lds.load.b64": 18,
+    "lds.store.b128": 12,
+    "matrix": 70,
+    "s_waitcnt": 68,
+    "salu": 2132,
+    "scalar_load": 18,
+    "valu": 2280
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

@@ -75,7 +75,10 @@ that ships no prebuilt object still gets its descriptor files from the build, ne
 2. **Prepare.** It compiles the knob vector, plus a fusion request if the engine fused pointwise operations, for
    the device's processor. The compile runs in `jitkc-worker`, a supervised process beside the provider library,
    so a compiler crash or hang cannot take down the application. Compiled artifacts are kept in memory by
-   descriptor, knobs, target and fusion request.
+   descriptor, knobs, target and fusion request. When hipDNN benchmarks an engine's candidates
+   (`global.benchmarking`), the conv engines prepare them as many at a time as the worker pool has workers
+   (half the hardware threads, 2 to 8; `JITKC_WORKER_POOL` overrides), so a cold-cache autotune compiles in
+   parallel. A key that several candidates share is compiled once.
 3. **Launch.** It packs the kernel arguments from the artifact's layout, evaluates the grid and workgroup size,
    and launches with `hipModuleLaunchKernel` on the plan's stream.
 
@@ -132,8 +135,8 @@ The provider serves these jitkc engines when jitkc is enabled:
 | Engine | Kernel | Fusion |
 |---|---|---|
 | RMSNorm (`jitkc:rmsnorm`) | `rmsnorm` | One pointwise operation applied to the output |
-| Convolution forward, implicit GEMM (`jitkc:conv_fwd_igemm_wmma`) | `conv_fwd_igemm_wmma` | Pointwise epilogue chains: the arithmetic, min/max and activation modes, with scalar, per-channel or full-tensor operands |
-| Convolution forward, depthwise (`jitkc:conv_fwd_dw_rowtile`) | `conv_fwd_dw_rowtile` | Pointwise epilogue chains, as above |
+| Convolution forward and backward data, implicit GEMM (`jitkc:conv_igemm_fwd`, `jitkc:conv_igemm_bwd`) | `conv_igemm_fwd`, `conv_igemm_bwd` (MFMA, WMMA or FMA atoms) | Forward: pointwise epilogue chains, the arithmetic, min/max and activation modes, with scalar, per-channel or full-tensor operands |
+| Convolution forward and backward data, depthwise (`jitkc:conv_depthwise_valu_fwd`, `jitkc:conv_depthwise_valu_bwd`) | `conv_depthwise_valu_fwd`, `conv_depthwise_valu_bwd` (module `dw.valu`) | None yet (the forward kernel declares the `y` epilogue hook) |
 
 Each engine declines graphs outside its kernel's scope (for example, a data type or layout it does not serve)
 and logs the reason.

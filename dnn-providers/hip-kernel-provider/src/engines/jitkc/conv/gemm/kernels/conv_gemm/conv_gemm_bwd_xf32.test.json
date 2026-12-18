@@ -1,0 +1,14 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [],
+  "tolerances": [
+    {
+      "class": "dot",
+      "dtype": "f32",
+      "acc": "f32",
+      "tol": 0.04,
+      "n_ref": 4608,
+      "why": "TF32-class (numerical note tensor_core), one row for both forms, set by the worse (xf32), against the f64 reference of the f32 inputs. xf32 rounds each operand to TF32 half up (10 mantissa bits, <= 2^-11 relative, as nearest-even: only ties differ, 1.3e-4 of the values): a product of uniform [-1, 1] operands errs by 8.7e-5 root mean square (mean 5e-8; a CPU replay of 4e6 pairs, the same as nearest-even's), so a sum of n products by sigma = 8.7e-5 sqrt(n): 5.9e-3 at n_ref = 4608, and tol = 0.04 (6.8 sigma, past the largest of a run's outputs) with the exact row's 1e-4 of f32 accumulation inside it. bf16x3 (hi hi + hi lo + lo hi of round-to-nearest-even bf16 parts; lo lo dropped) errs by 1.26e-6 a product (about 2^-16 relative), 8.6e-5 sigma at n_ref, well inside the row. Below n_ref the n_ref value holds; above it the row scales by sqrt(n / n_ref), as every dot row."
+    }
+  ]
+}

@@ -11,6 +11,7 @@
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceConvolution.hpp>
 #include <hipdnn_test_sdk/utilities/ReferenceDataTypeRules.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ConvolutionModeUtils.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
@@ -51,7 +52,8 @@ struct ConvolutionWrwParams
     std::vector<int64_t> postPadding;
     std::vector<int64_t> stride;
     std::vector<int64_t> dilation;
-    hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode;
+    hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+        = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION;
     hipdnn_flatbuffers_sdk::data_objects::DataType computeType
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
@@ -84,14 +86,29 @@ public:
             auto dw = ComputeTypeTensor<ComputeType>::output(_params.dwTensor,
                                                              variantPack.at(_params.dwTensor.uid));
 
-            utilities::CpuFpReferenceConvolution::
-                wgrad<ComputeType, ComputeType, ComputeType, ComputeType>(x.tensor(),
-                                                                          dw.tensor(),
-                                                                          dy.tensor(),
-                                                                          _params.stride,
-                                                                          _params.dilation,
-                                                                          _params.prePadding,
-                                                                          _params.postPadding);
+            const auto run = [&](hipdnn_data_sdk::utilities::TensorBase<ComputeType>& gradW) {
+                utilities::CpuFpReferenceConvolution::
+                    wgrad<ComputeType, ComputeType, ComputeType, ComputeType>(x.tensor(),
+                                                                              gradW,
+                                                                              dy.tensor(),
+                                                                              _params.stride,
+                                                                              _params.dilation,
+                                                                              _params.prePadding,
+                                                                              _params.postPadding);
+            };
+            // The reference computes cross-correlation: in convolution mode, the gradient of the
+            // reflected filter, reflected back into dw.
+            if(_params.convMode == hipdnn_flatbuffers_sdk::data_objects::ConvMode::CONVOLUTION)
+            {
+                hipdnn_data_sdk::utilities::Tensor<ComputeType> reflected(dw.tensor().dims(),
+                                                                          dw.tensor().strides());
+                run(reflected);
+                reflectSpatialInto(reflected, dw.tensor());
+            }
+            else
+            {
+                run(dw.tensor());
+            }
 
             dw.store(_params.dwTensor, variantPack.at(_params.dwTensor.uid));
         });

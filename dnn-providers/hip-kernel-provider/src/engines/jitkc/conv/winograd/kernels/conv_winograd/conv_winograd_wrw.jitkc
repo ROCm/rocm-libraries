@@ -1,0 +1,23 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Winograd backward weights, F(3,r) with r = 2, 4 or 6, 3x3 stride 1 (port of the hip kernel provider's
+# CONV_WINOGRAD_WRW, K5: ConvWinogradWrw.h):
+#   dw[g kg + k][c][u][v] = sum over n, h, w of dy[n][g kg + k][h][w] * x[n][g cg + c][h + u - pad_h][w + v - pad_w]
+# The `stage` knob is the launch: x and dy (transforms into the workspace operands V and U), main (the GEMM per
+# Winograd position into f32 partials, split over tiles) and out (the dW transform, reflected for true
+# convolution). Batch slices run x, dy and main per slice, the later slices adding onto the partials; one out
+# pass ends the plan. See modules/k5/wrw.lua.
+language: jkl
+code:
+  local E = {
+    knob = knob,
+    x = x, dy = dy, dw = dw, u = u, v = v, part = part,
+    ni = ni, C = C, K = K, G = G, H = H, W = W, P = P, Q = Q, pad_h = pad_h, pad_w = pad_w,
+    th = th, tw = tw, tiles = tiles, ldt = ldt, flip = flip, splits = splits, split_tiles = split_tiles,
+    accumulate = accumulate,
+    x_sn = x_sn, x_sc = x_sc, x_sh = x_sh, x_sw = x_sw, y_sn = y_sn, y_sc = y_sk, y_sp = y_sp, y_sq = y_sq,
+    w_sk = w_sk, w_sc = w_sc, w_sh = w_sh, w_sw = w_sw,
+  }
+  -- Float multiply-adds may fuse, as in the original (HIP's default -ffp-contract=fast-honor-pragmas).
+  jitkc.fast_math("contract", function() jitkc.import("k5.wrw").run(E) end)

@@ -102,15 +102,21 @@ std::size_t ApplicabilityManager::stagedEngineCount() const noexcept
 }
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-void applyEngineOrderRules(std::vector<int64_t>& engineIds)
+void applyEngineOrderRules(std::vector<int64_t>& engineIds,
+                           const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph* graph)
 {
-    for(const auto& rule : kernel_ingestor_engine::ENGINE_ORDER_RULES)
+    for(const auto& rule : kernel_ingestor_engine::engineOrderRules())
     {
         const auto preferredId = hipdnn_data_sdk::utilities::engineNameToId(rule.preferred);
         const auto otherId = hipdnn_data_sdk::utilities::engineNameToId(rule.other);
         const auto preferred = std::find(engineIds.begin(), engineIds.end(), preferredId);
         const auto other = std::find(engineIds.begin(), engineIds.end(), otherId);
         if(preferred == engineIds.end() || other == engineIds.end() || preferred < other)
+        {
+            continue;
+        }
+        // A graph condition is read only when the rule would move something.
+        if(rule.appliesTo != nullptr && (graph == nullptr || !rule.appliesTo(*graph)))
         {
             continue;
         }
@@ -153,7 +159,7 @@ std::vector<int64_t> ApplicabilityManager::getApplicableEngineIds(Handle& handle
 {
     auto ids = collectApplicableEngineIds(handle, opGraph);
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-    applyEngineOrderRules(ids);
+    applyEngineOrderRules(ids, &opGraph);
 #endif
     return ids;
 }

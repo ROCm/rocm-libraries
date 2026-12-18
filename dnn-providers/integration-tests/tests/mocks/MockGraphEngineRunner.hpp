@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 #include <gmock/gmock.h>
 
@@ -36,6 +37,11 @@ public:
                 (GraphSession & session,
                  const std::optional<LoadedEngine>& engineUnderTest,
                  VariantPack& variantPack),
+                (override));
+
+    MOCK_METHOD(std::vector<hipdnn_frontend::NumericalNote>,
+                numericalNotes,
+                (GraphSession & session),
                 (override));
 
     MOCK_METHOD(hipdnn_frontend::AutotuneResult,

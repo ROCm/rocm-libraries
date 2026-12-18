@@ -1,0 +1,194 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_group_expand",
+  "std": "1",
+  "kernel": "conv_group_expand.jitkc",
+  "doc": "The conv_group filter expansion (an auxiliary of the conv_group engines): one element per lane, grid-strided, of a stride phase's expanded filter from the graph's filter (any strides, reflected for true convolution, K/C roles swapped for backward data). Port of the hip kernel provider's ConvGroupExpand (k4Expand, k4ExpandWide).",
+  "params": [
+    {
+      "name": "wsrc",
+      "type": "ptr<${dtype},global>",
+      "doc": "the graph's filter, element (k, c, t, r, s) at k sK + c sC + t sT + r sR + s sS (c within the group)",
+      "readonly": true
+    },
+    {
+      "name": "wdst",
+      "type": "ptr<${dtype},global>",
+      "doc": "the expanded filter: small groups [C/16][taps][16 n][16 k] block-diagonal; wide (nbi > 0) [C/cg][nbi][taps][nbi][16][16], zero past cg",
+      "writeonly": true
+    },
+    {
+      "name": "sK",
+      "type": "i64",
+      "doc": "filter element strides"
+    },
+    {
+      "name": "sC",
+      "type": "i64",
+      "doc": "filter element strides"
+    },
+    {
+      "name": "sT",
+      "type": "i64",
+      "doc": "filter element strides"
+    },
+    {
+      "name": "sR",
+      "type": "i64",
+      "doc": "filter element strides"
+    },
+    {
+      "name": "sS",
+      "type": "i64",
+      "doc": "filter element strides"
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ],
+      "doc": "channels (all groups)"
+    },
+    {
+      "name": "CG",
+      "type": "i32",
+      "facts": [
+        "CG >= 1",
+        "C % CG == 0"
+      ],
+      "doc": "channels a group"
+    },
+    {
+      "name": "FT",
+      "type": "i32",
+      "facts": [
+        "FT >= 1"
+      ],
+      "doc": "the graph's filter extent"
+    },
+    {
+      "name": "FR",
+      "type": "i32",
+      "facts": [
+        "FR >= 1"
+      ],
+      "doc": "the graph's filter extent"
+    },
+    {
+      "name": "FS",
+      "type": "i32",
+      "facts": [
+        "FS >= 1"
+      ],
+      "doc": "the graph's filter extent"
+    },
+    {
+      "name": "TC",
+      "type": "i32",
+      "facts": [
+        "TC >= 1"
+      ],
+      "doc": "expanded taps per axis"
+    },
+    {
+      "name": "RC",
+      "type": "i32",
+      "facts": [
+        "RC >= 1"
+      ],
+      "doc": "expanded taps per axis"
+    },
+    {
+      "name": "SC",
+      "type": "i32",
+      "facts": [
+        "SC >= 1"
+      ],
+      "doc": "expanded taps per axis"
+    },
+    {
+      "name": "TB",
+      "type": "i32",
+      "doc": "tap (v, q, u) reads filter tap (TB + TSTEP v, RB + RSTEP q, SB + SSTEP u); zero outside the filter"
+    },
+    {
+      "name": "TSTEP",
+      "type": "i32",
+      "doc": "tap (v, q, u) reads filter tap (TB + TSTEP v, RB + RSTEP q, SB + SSTEP u); zero outside the filter"
+    },
+    {
+      "name": "RB",
+      "type": "i32",
+      "doc": "tap (v, q, u) reads filter tap (TB + TSTEP v, RB + RSTEP q, SB + SSTEP u); zero outside the filter"
+    },
+    {
+      "name": "RSTEP",
+      "type": "i32",
+      "doc": "tap (v, q, u) reads filter tap (TB + TSTEP v, RB + RSTEP q, SB + SSTEP u); zero outside the filter"
+    },
+    {
+      "name": "SB",
+      "type": "i32",
+      "doc": "tap (v, q, u) reads filter tap (TB + TSTEP v, RB + RSTEP q, SB + SSTEP u); zero outside the filter"
+    },
+    {
+      "name": "SSTEP",
+      "type": "i32",
+      "doc": "tap (v, q, u) reads filter tap (TB + TSTEP v, RB + RSTEP q, SB + SSTEP u); zero outside the filter"
+    },
+    {
+      "name": "SWAP",
+      "type": "i32",
+      "facts": [
+        "SWAP == 0 || SWAP == 1"
+      ],
+      "doc": "1: n is the input channel and k the output channel (backward data)"
+    },
+    {
+      "name": "REFLECT",
+      "type": "i32",
+      "facts": [
+        "REFLECT == 0 || REFLECT == 1"
+      ],
+      "doc": "1: true convolution, the filter tap reflected"
+    },
+    {
+      "name": "NBI",
+      "type": "i32",
+      "facts": [
+        "NBI >= 0"
+      ],
+      "doc": "wide groups: blocks a group (padded); 0: block-diagonal small groups"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of the filter"
+    }
+  ],
+  "let": {
+    "total": "NBI > 0 ? C / CG * NBI * TC * RC * SC * NBI * 256 : C / 16 * TC * RC * SC * 256"
+  },
+  "applicability": [
+    "total < 2147483647",
+    "NBI > 0 || C % 16 == 0"
+  ],
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "max(1, min(ceil_div(total, 256), 1048576))"
+    ]
+  }
+}

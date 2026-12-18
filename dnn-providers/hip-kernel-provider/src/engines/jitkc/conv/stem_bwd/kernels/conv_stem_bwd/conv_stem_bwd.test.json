@@ -1,0 +1,10 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "gfx9*",
+      "limits": {"sgpr": {"max": 94}},
+      "why": "BUDGETS.md 1a: on CDNA more than 94 SGPRs costs the 8th wave; the batch strides are the only i64 arguments, so the kernel stays well below. Scratch and spills stay at the default 0."
+    }
+  ]
+}

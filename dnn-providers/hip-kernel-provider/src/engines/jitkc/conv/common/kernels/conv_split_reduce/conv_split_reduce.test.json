@@ -1,0 +1,15 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "gfx9*",
+      "limits": {"sgpr_spill": {"max": 32}},
+      "why": "the output view's six 64-bit strides, the slab stride, the walk's four magic divisors and 64-bit unit counts are wave-uniform and live across the split loop; on CDNA LLVM spills a few SGPRs to VGPR lanes (v_writelane), not to scratch: 6 at the defaults, at most 20 over every knob vector (LLVM 24, gfx90a/gfx942/gfx950). scratch and VGPR spills stay at 0; occupancy is set by VGPRs (81 at the defaults: 5 waves), not by the 106 SGPRs."
+    },
+    {
+      "target": "gfx1250",
+      "limits": {"sgpr_spill": {"max": 32}},
+      "why": "as on gfx9: the same wave-uniform strides, divisors and counts live across the split loop, and gfx1250's 106-SGPR budget (LLVM also reserves s[64:65] in its gfx1250 prologue) leaves 9 of them spilled to VGPR lanes at the defaults (gfx11 / gfx12: 0); scratch and VGPR spills stay at 0 (LLVM 24, COMPILED)."
+    }
+  ]
+}

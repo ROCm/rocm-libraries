@@ -1,0 +1,221 @@
+{
+ "kernel": "conv_depthwise_valu_wrw_fold",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b32": 16,
+     "instructions": 103,
+     "s_waitcnt": 16,
+     "salu": 7,
+     "valu": 48
+    },
+    {
+     "branch": 1,
+     "global.load.b32": 1,
+     "instructions": 14,
+     "s_waitcnt": 1,
+     "salu": 7,
+     "valu": 3
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 44,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 25,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 7,
+    "global.load.b32": 17,
+    "global.store.b32": 1,
+    "instructions": 355,
+    "s_waitcnt": 20,
+    "salu": 134,
+    "scalar_load": 2,
+    "valu": 134,
+    "vopd_pairs": 4
+   }
+  },
+  "gfx1151": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b32": 16,
+     "instructions": 103,
+     "s_waitcnt": 16,
+     "salu": 7,
+     "valu": 48
+    },
+    {
+     "branch": 1,
+     "global.load.b32": 1,
+     "instructions": 14,
+     "s_waitcnt": 1,
+     "salu": 7,
+     "valu": 3
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 44,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 25,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 7,
+    "global.load.b32": 17,
+    "global.store.b32": 1,
+    "instructions": 352,
+    "s_waitcnt": 18,
+    "salu": 141,
+    "scalar_load": 2,
+    "valu": 125,
+    "vopd_pairs": 4
+   }
+  },
+  "gfx1250": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b32": 16,
+     "instructions": 77,
+     "salu": 20,
+     "valu": 32
+    },
+    {
+     "branch": 1,
+     "global.load.b32": 1,
+     "instructions": 9,
+     "salu": 4,
+     "valu": 2
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 16,
+    "scratch_bytes": 0,
+    "sgpr": 68,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 40,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 7,
+    "global.load.b32": 17,
+    "global.store.b32": 1,
+    "instructions": 283,
+    "salu": 118,
+    "scalar_load": 2,
+    "valu": 102,
+    "vopd_pairs": 5
+   }
+  },
+  "gfx942": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b32": 16,
+     "instructions": 67,
+     "s_waitcnt": 16,
+     "salu": 2,
+     "valu": 32
+    },
+    {
+     "branch": 1,
+     "global.load.b32": 1,
+     "instructions": 11,
+     "s_waitcnt": 1,
+     "salu": 6,
+     "valu": 2
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 48,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 53,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 7,
+    "global.load.b32": 17,
+    "global.store.b32": 1,
+    "instructions": 298,
+    "s_waitcnt": 18,
+    "salu": 141,
+    "scalar_load": 2,
+    "valu": 112
+   }
+  },
+  "gfx950": {
+   "loops": [
+    {
+     "branch": 1,
+     "global.load.b32": 16,
+     "instructions": 67,
+     "s_waitcnt": 16,
+     "salu": 2,
+     "valu": 32
+    },
+    {
+     "branch": 1,
+     "global.load.b32": 1,
+     "instructions": 11,
+     "s_waitcnt": 1,
+     "salu": 6,
+     "valu": 2
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 0,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 48,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 53,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "branch": 7,
+    "global.load.b32": 17,
+    "global.store.b32": 1,
+    "instructions": 298,
+    "s_waitcnt": 18,
+    "salu": 141,
+    "scalar_load": 2,
+    "valu": 112
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

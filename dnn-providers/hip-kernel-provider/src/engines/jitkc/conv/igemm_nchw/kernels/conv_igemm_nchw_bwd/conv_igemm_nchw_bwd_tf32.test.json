@@ -1,0 +1,24 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {
+        "sgpr_spill": {
+          "max": 64
+        }
+      },
+      "why": "as conv_igemm_nchw_bwd (the same kernel file, its bf16 matrix-core kernel on the tripled problem): the shape parameters, two buffer resources and the block's wave-uniform geometry stay live across the k loop and LLVM spills some SGPRs to VGPR lanes (v_writelane), not to scratch. Measured at the descriptor defaults (stride 2, taps 2, 128 x 32 on 4 x 1 x 2 waves): 20 on gfx1250, 23 on gfx1201, 50 on gfx942. Over the catalog (2026-12-08, every vector on gfx1250, gfx942 and gfx1201): no VGPR spills or scratch; SGPR lane spills up to 194 (gfx1250, stride 1 with 11 taps), as the exact kernel's 16-bit configs."
+    }
+  ],
+  "tolerances": [
+    {
+      "class": "dot",
+      "dtype": "f32",
+      "acc": "f32",
+      "tol": 0.0006,
+      "n_ref": 4608,
+      "why": "three-bf16 products (math bf16x3) against the f64 reference of the f32 inputs: each f32 operand splits by round-to-nearest-even into bf16 hi and lo, and the kernel sums hi hi + hi lo + lo hi in f32. A product loses the dropped lo lo (<= 2^-16 |a b|) and the rounding of each operand's lo (<= 2^-16 of the operand): about 2^-16 |a b| (1.73 x 2^-16 at most over 2e6 uniform [-1, 1] pairs), root mean square 1.26e-6 (0.083 x 2^-16) and mean 0. Independent over the reduction, the sum's error grows like sqrt(n): sigma = 1.26e-6 sqrt(n), 8.6e-5 at n_ref = 4608. tol = 5e-4 (5.8 sigma, past the largest of a run's ~1e6 outputs) plus the exact row's 1e-4 for the f32 accumulation; below n_ref the n_ref value holds, as every dot row. A CPU replay of the test's cases (round-to-nearest-even splits, f32 sums, three seeds) peaks at 1.2e-4 (3-D 3x3x3 stride 2 wide, n = 1296; stride 1 with 11 taps, n = 704: 1.1e-4, 1.4e-4 with 32-wide k blocks, 1.31e-4 measured on gfx1250 under the emulator): err / tol <= 0.23. The exact dot row (1e-4) does not model the dropped terms"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+[
+ {"what": "copy_nd f32, y with axes 1 and 2 swapped (vector form)", "args": []},
+ {"what": "copy_nd bf16 unroll 4, odd innermost (element form)", "args": ["--knobs", "{\"dtype\": \"bf16\", \"unroll\": 4}", "--problem", "{\"e0\": 1, \"e1\": 1, \"e2\": 7, \"e3\": 3, \"e4\": 5, \"e5\": 13}"]},
+ {"what": "copy_nd f16", "args": ["--knobs", "{\"dtype\": \"f16\"}"]}
+]

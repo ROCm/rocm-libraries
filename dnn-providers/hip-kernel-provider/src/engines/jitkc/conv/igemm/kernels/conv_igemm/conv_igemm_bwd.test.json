@@ -1,0 +1,14 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {
+        "sgpr_spill": {
+          "max": 56
+        }
+      },
+      "why": "wave-uniform problem values (extents, padding, strides, dilations, the per-block 64-bit bases and, backward data, each axis's stride-phase first tap, tap step and gather offset) stay live across the k-loop; on the halo and backward-data tiles LLVM moves some to VGPR lanes (v_writelane), not to scratch. Backward data also keeps the NaN fix-up's values (taps, filter strides, buffers) to the epilogue. Measured on every catalog vector for gfx90a/942/950/1100/1201: at most 3 (forward) / 31 (backward data); scratch and VGPR spills 0 everywhere. The gfx950 LDS-DMA flex tile's split backward data (k1flex.dma, the fix-up over its split range) measured 42 (to VGPR lanes, no scratch); the 256-wide one spilled to scratch and is declined (constraint). The gfx942 register-staged flex tile's 256-wide backward data (k1flex.reg + the fix-up) measured 43-52 (catalog sweep: 52), to VGPR lanes outside the k-loop."
+    }
+  ]
+}

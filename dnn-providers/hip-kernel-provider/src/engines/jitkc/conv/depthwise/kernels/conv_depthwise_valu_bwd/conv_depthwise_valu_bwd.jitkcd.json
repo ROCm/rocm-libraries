@@ -1,0 +1,730 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_depthwise_valu_bwd",
+  "std": "1",
+  "kernel": "conv_depthwise_valu_bwd.jitkc",
+  "module_paths": [
+    "../conv_depthwise_common"
+  ],
+  "doc": "Depthwise convolution backward data (groups == C == K), the VALU cores: floor (any geometry, 64-bit body past 2^31), microtile, fused, lds, rowtile, gather (strided), phase (strided 2-D). fp32 accumulation, one fma a tap, one rounding at the store, deterministic. NHWC / NDHWC or NCHW / NCDHW, every tensor packed; 1-D, 2-D and 3-D; both convolution modes. Port of the hip kernel provider's CONV_DEPTHWISE_VALU_BWD.",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "dx [N, C, (D,) H, W] (written), packed NHWC / NDHWC or NCHW / NCDHW (knob layout)",
+      "writeonly": true,
+      "tensor": {
+        "dims": [
+          "N",
+          "C",
+          "D",
+          "H",
+          "W"
+        ],
+        "strides": [
+          "layout == \"NHWC\" ? D * H * W * C : C * D * H * W",
+          "layout == \"NHWC\" ? 1 : D * H * W",
+          "layout == \"NHWC\" ? H * W * C : H * W",
+          "layout == \"NHWC\" ? W * C : W",
+          "layout == \"NHWC\" ? C : 1"
+        ]
+      }
+    },
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "filter [C, 1, (T,) R, S], packed (one filter per channel)",
+      "readonly": true,
+      "tensor": {
+        "dims": [
+          "K",
+          "1",
+          "T",
+          "R",
+          "S"
+        ],
+        "strides": [
+          "T * R * S",
+          "T * R * S",
+          "R * S",
+          "S",
+          "1"
+        ]
+      }
+    },
+    {
+      "name": "y",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "dy [N, K = C, (Z,) P, Q], packed in dx's layout",
+      "readonly": true,
+      "tensor": {
+        "dims": [
+          "N",
+          "K",
+          "Z",
+          "P",
+          "Q"
+        ],
+        "strides": [
+          "layout == \"NHWC\" ? Z * P * Q * K : K * Z * P * Q",
+          "layout == \"NHWC\" ? 1 : Z * P * Q",
+          "layout == \"NHWC\" ? P * Q * K : P * Q",
+          "layout == \"NHWC\" ? Q * K : Q",
+          "layout == \"NHWC\" ? K : 1"
+        ]
+      }
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ]
+    },
+    {
+      "name": "D",
+      "type": "i32",
+      "facts": [
+        "D >= 1"
+      ],
+      "doc": "input depth (1 for 1-D and 2-D)"
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "facts": [
+        "H >= 1"
+      ]
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "facts": [
+        "W >= 1"
+      ]
+    },
+    {
+      "name": "Z",
+      "type": "i32",
+      "facts": [
+        "Z >= 1"
+      ],
+      "doc": "output depth (pre and post padding shape it)"
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "facts": [
+        "P >= 1"
+      ]
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "facts": [
+        "Q >= 1"
+      ]
+    },
+    {
+      "name": "T",
+      "type": "i32",
+      "facts": [
+        "T >= 1"
+      ]
+    },
+    {
+      "name": "R",
+      "type": "i32",
+      "facts": [
+        "R >= 1"
+      ]
+    },
+    {
+      "name": "S",
+      "type": "i32",
+      "facts": [
+        "S >= 1"
+      ]
+    },
+    {
+      "name": "pad_d",
+      "type": "i32",
+      "facts": [
+        "pad_d >= 0"
+      ],
+      "doc": "pre-padding"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "facts": [
+        "pad_h >= 0"
+      ]
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "facts": [
+        "pad_w >= 0"
+      ]
+    },
+    {
+      "name": "stride_d",
+      "type": "i32",
+      "facts": [
+        "stride_d >= 1"
+      ]
+    },
+    {
+      "name": "stride_h",
+      "type": "i32",
+      "facts": [
+        "stride_h >= 1"
+      ]
+    },
+    {
+      "name": "stride_w",
+      "type": "i32",
+      "facts": [
+        "stride_w >= 1"
+      ]
+    },
+    {
+      "name": "dil_d",
+      "type": "i32",
+      "facts": [
+        "dil_d >= 1"
+      ]
+    },
+    {
+      "name": "dil_h",
+      "type": "i32",
+      "facts": [
+        "dil_h >= 1"
+      ]
+    },
+    {
+      "name": "dil_w",
+      "type": "i32",
+      "facts": [
+        "dil_w >= 1"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ],
+      "doc": "1: convolution (reflected filter), 0: cross-correlation"
+    },
+    {
+      "name": "K",
+      "type": "i64",
+      "host_only": true,
+      "doc": "output channels (depthwise: K == C)"
+    },
+    {
+      "name": "G",
+      "type": "i64",
+      "host_only": true,
+      "doc": "groups (depthwise: G == C)"
+    },
+    {
+      "name": "x_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of x (n c d h w), for the layout check"
+    },
+    {
+      "name": "x_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sk",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of w (k c d h w), for the layout check"
+    },
+    {
+      "name": "w_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of y (n k z p q), for the layout check"
+    },
+    {
+      "name": "y_sk",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sz",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sp",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sq",
+      "type": "i64",
+      "host_only": true
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of x, w and y"
+    },
+    {
+      "name": "layout",
+      "type": "enum",
+      "values": [
+        "NHWC",
+        "NCHW"
+      ],
+      "default": "NHWC",
+      "role": "semantic",
+      "doc": "channels-last (NHWC / NDHWC) or channels-first (NCHW / NCDHW), every tensor packed"
+    },
+    {
+      "name": "ndims",
+      "type": "int",
+      "values": [
+        2,
+        3
+      ],
+      "default": 2,
+      "role": "semantic",
+      "doc": "2: 1-D and 2-D problems (D = T = Z = 1); 3: 3-D"
+    },
+    {
+      "name": "variant",
+      "type": "enum",
+      "values": [
+        "floor",
+        "microtile",
+        "fused",
+        "lds",
+        "rowtile",
+        "gather",
+        "phase"
+      ],
+      "default": "floor",
+      "role": "tuning",
+      "doc": "the core (dw.valu module header)"
+    },
+    {
+      "name": "k",
+      "type": "int",
+      "values": [
+        0,
+        3,
+        5,
+        7,
+        9
+      ],
+      "default": 0,
+      "role": "bucket",
+      "doc": "the filter extent the variant bakes on every axis it tiles; 0: runtime (floor, gather)"
+    },
+    {
+      "name": "stride",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2
+      ],
+      "default": 0,
+      "role": "bucket",
+      "doc": "the stride the variant bakes (height and width); 0: any"
+    },
+    {
+      "name": "tile",
+      "type": "enum",
+      "values": [
+        "none",
+        "w4",
+        "t2x4",
+        "t2x8",
+        "t4x4",
+        "t4x8",
+        "t7x7",
+        "t2x14",
+        "b16x16x32r4x4",
+        "b8x8x32r2x2",
+        "b8x8x16r2x2",
+        "b4x8x8x8r2x2x2",
+        "b16x64x1r2x4",
+        "b16x32x2r2x4",
+        "b8x16x8r2x2",
+        "b16x16x8r2x4",
+        "b8x8x8r2x2",
+        "b16x16x4r4x4",
+        "c8",
+        "c16",
+        "c32"
+      ],
+      "default": "w4",
+      "role": "tuning",
+      "doc": "the variant's tile shape: none, w<cols>, t<rows>x<cols>, b<block>r<thread> (fused / lds), c<channel vectors> (phase)"
+    },
+    {
+      "name": "vec",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4,
+        8
+      ],
+      "default": 0,
+      "role": "tuning",
+      "doc": "rowtile: channels a lane; phase (channels-last): channels a thread (16 bytes)"
+    }
+  ],
+  "constraints": [
+    "layout == \"NHWC\" || variant == \"floor\" || variant == \"lds\" || variant == \"gather\" || variant == \"phase\"",
+    "layout == \"NHWC\" || variant != \"lds\" || ndims == 2",
+    "ndims == 2 || variant == \"floor\" || variant == \"lds\" || variant == \"gather\"",
+    "variant != \"floor\" || (k == 0 && stride == 0 && vec == 0 && tile == (layout == \"NHWC\" ? \"w4\" : \"none\"))",
+    "variant != \"microtile\" || (k > 0 && stride == 1 && vec == 0 && (tile == \"t2x4\" || tile == \"t2x8\" || tile == \"t4x4\"))",
+    "variant != \"fused\" || (k > 0 && stride == 1 && vec == 0 && (tile == \"b16x16x32r4x4\" || tile == \"b8x8x32r2x2\"))",
+    "variant != \"lds\" || (k > 0 && stride == 1 && vec == 0 && (layout == \"NCHW\" ? (tile == \"b16x64x1r2x4\" || tile == \"b16x32x2r2x4\" || tile == \"b8x16x8r2x2\" || tile == \"b16x16x8r2x4\" || tile == \"b8x8x8r2x2\" || tile == \"b16x16x4r4x4\") : ndims == 3 ? (tile == \"b4x8x8x8r2x2x2\") : (tile == \"b8x8x16r2x2\")))",
+    "variant != \"rowtile\" || (k > 0 && stride > 0 && vec > 0 && th * tw * vec <= 98 && (tile == \"t2x8\" || tile == \"t4x4\" || tile == \"t4x8\" || tile == \"t7x7\" || tile == \"t2x14\"))",
+    "(variant != \"fused\" && variant != \"lds\") || (bh % rh == 0 && bw % rw == 0 && max(bd, 1) % max(rd, 1) == 0)",
+    "(variant != \"fused\" && variant != \"lds\") || block <= 1024",
+    "(variant != \"fused\" && variant != \"lds\") || (layout == \"NCHW\" ? bk * (bh + k - 1) * (bw + k) * 4 : (ndims == 3 ? bd + k - 1 : 1) * (bh + k - 1) * (bw + k - 1) * bk * (dtype == \"f32\" ? 4 : 2)) <= 65536",
+    "variant != \"gather\" || (k == 0 && stride == 0 && vec == 0 && tile == \"none\")",
+    "variant != \"phase\" || (ndims == 2 && k > 0 && stride == 2 && (layout == \"NHWC\" ? (tile == \"c8\" || tile == \"c16\" || tile == \"c32\") && vec * (dtype == \"f32\" ? 4 : 2) == 16 : tile == \"none\" && vec == 0))"
+  ],
+  "let": {
+    "wstrip": "tile == \"w4\" ? 4 : 0",
+    "th": "tile == \"t2x4\" ? 2 : tile == \"t2x8\" ? 2 : tile == \"t4x4\" ? 4 : tile == \"t4x8\" ? 4 : tile == \"t7x7\" ? 7 : tile == \"t2x14\" ? 2 : 0",
+    "tw": "tile == \"t2x4\" ? 4 : tile == \"t2x8\" ? 8 : tile == \"t4x4\" ? 4 : tile == \"t4x8\" ? 8 : tile == \"t7x7\" ? 7 : tile == \"t2x14\" ? 14 : 0",
+    "bd": "tile == \"b4x8x8x8r2x2x2\" ? 4 : 0",
+    "bh": "tile == \"b16x16x32r4x4\" ? 16 : tile == \"b8x8x32r2x2\" ? 8 : tile == \"b8x8x16r2x2\" ? 8 : tile == \"b4x8x8x8r2x2x2\" ? 8 : tile == \"b16x64x1r2x4\" ? 16 : tile == \"b16x32x2r2x4\" ? 16 : tile == \"b8x16x8r2x2\" ? 8 : tile == \"b16x16x8r2x4\" ? 16 : tile == \"b8x8x8r2x2\" ? 8 : tile == \"b16x16x4r4x4\" ? 16 : 0",
+    "bw": "tile == \"b16x16x32r4x4\" ? 16 : tile == \"b8x8x32r2x2\" ? 8 : tile == \"b8x8x16r2x2\" ? 8 : tile == \"b4x8x8x8r2x2x2\" ? 8 : tile == \"b16x64x1r2x4\" ? 64 : tile == \"b16x32x2r2x4\" ? 32 : tile == \"b8x16x8r2x2\" ? 16 : tile == \"b16x16x8r2x4\" ? 16 : tile == \"b8x8x8r2x2\" ? 8 : tile == \"b16x16x4r4x4\" ? 16 : 0",
+    "bk": "tile == \"b16x16x32r4x4\" ? 32 : tile == \"b8x8x32r2x2\" ? 32 : tile == \"b8x8x16r2x2\" ? 16 : tile == \"b4x8x8x8r2x2x2\" ? 8 : tile == \"b16x64x1r2x4\" ? 1 : tile == \"b16x32x2r2x4\" ? 2 : tile == \"b8x16x8r2x2\" ? 8 : tile == \"b16x16x8r2x4\" ? 8 : tile == \"b8x8x8r2x2\" ? 8 : tile == \"b16x16x4r4x4\" ? 4 : tile == \"c8\" ? 8 : tile == \"c16\" ? 16 : tile == \"c32\" ? 32 : 0",
+    "rd": "tile == \"b4x8x8x8r2x2x2\" ? 2 : 0",
+    "rh": "tile == \"b16x16x32r4x4\" ? 4 : tile == \"b8x8x32r2x2\" ? 2 : tile == \"b8x8x16r2x2\" ? 2 : tile == \"b4x8x8x8r2x2x2\" ? 2 : tile == \"b16x64x1r2x4\" ? 2 : tile == \"b16x32x2r2x4\" ? 2 : tile == \"b8x16x8r2x2\" ? 2 : tile == \"b16x16x8r2x4\" ? 2 : tile == \"b8x8x8r2x2\" ? 2 : tile == \"b16x16x4r4x4\" ? 4 : 0",
+    "rw": "tile == \"b16x16x32r4x4\" ? 4 : tile == \"b8x8x32r2x2\" ? 2 : tile == \"b8x8x16r2x2\" ? 2 : tile == \"b4x8x8x8r2x2x2\" ? 2 : tile == \"b16x64x1r2x4\" ? 4 : tile == \"b16x32x2r2x4\" ? 4 : tile == \"b8x16x8r2x2\" ? 2 : tile == \"b16x16x8r2x4\" ? 4 : tile == \"b8x8x8r2x2\" ? 2 : tile == \"b16x16x4r4x4\" ? 4 : 0",
+    "block": "variant == \"rowtile\" ? 64 : (variant == \"fused\" || variant == \"lds\") ? (max(bd, 1) / max(rd, 1)) * (bh / max(rh, 1)) * (bw / max(rw, 1)) * bk : 256",
+    "x_packed": "layout == \"NHWC\" ? (C == 1 || x_sc == 1) && (W == 1 || x_sw == C) && (H == 1 || x_sh == W * C) && (D == 1 || x_sd == H * W * C) && (N == 1 || x_sn == D * H * W * C) : (W == 1 || x_sw == 1) && (H == 1 || x_sh == W) && (D == 1 || x_sd == H * W) && (C == 1 || x_sc == D * H * W) && (N == 1 || x_sn == C * D * H * W)",
+    "y_packed": "layout == \"NHWC\" ? (K == 1 || y_sk == 1) && (Q == 1 || y_sq == K) && (P == 1 || y_sp == Q * K) && (Z == 1 || y_sz == P * Q * K) && (N == 1 || y_sn == Z * P * Q * K) : (Q == 1 || y_sq == 1) && (P == 1 || y_sp == Q) && (Z == 1 || y_sz == P * Q) && (K == 1 || y_sk == Z * P * Q) && (N == 1 || y_sn == K * Z * P * Q)",
+    "w_packed": "(S == 1 || w_sw == 1) && (R == 1 || w_sh == S) && (T == 1 || w_sd == R * S) && (K == 1 || w_sk == T * R * S)",
+    "rank_ok": "ndims == 3 ? D > 1 || T > 1 || Z > 1 : D == 1 && T == 1 && Z == 1",
+    "unit": "stride_d == 1 && stride_h == 1 && stride_w == 1 && dil_d == 1 && dil_h == 1 && dil_w == 1",
+    "eb": "(dtype == \"f32\" ? 4 : 2)",
+    "tensors32": "N * C * D * H * W * (dtype == \"f32\" ? 4 : 2) < 2147483647 && N * C * Z * P * Q * (dtype == \"f32\" ? 4 : 2) < 2147483647",
+    "phase_qh": "(H - 1 + pad_h) / max(stride, 1) + 1",
+    "phase_qw": "(W - 1 + pad_w) / max(stride, 1) + 1",
+    "grid_x": "variant == \"floor\" ? (layout == \"NHWC\" ? ceil_div(N * D * H * ceil_div(W, max(wstrip, 1)) * C, 256) : ceil_div(N * C * D * H * W, 256)) : variant == \"microtile\" ? ceil_div(N * ceil_div(H, max(th, 1)) * ceil_div(W, max(tw, 1)) * C, 256) : variant == \"rowtile\" ? ceil_div(W, max(tw, 1)) : variant == \"gather\" ? ceil_div(N * C * D * H * W, 256) : variant == \"phase\" ? (layout == \"NHWC\" ? ceil_div(N * phase_qh * phase_qw, 256 / max(bk, 1)) * ceil_div(C, max(bk * vec, 1)) : ceil_div(N * C * phase_qh * phase_qw, 256)) : N * ceil_div(D, max(bd, 1)) * ceil_div(H, max(bh, 1)) * ceil_div(W, max(bw, 1)) * ceil_div(C, max(bk, 1))",
+    "grid_y": "variant == \"rowtile\" ? ceil_div(C / max(vec, 1), 64) : 1",
+    "grid_z": "variant == \"rowtile\" ? N * ceil_div(H, max(th, 1)) : 1"
+  },
+  "applicability": [
+    "K == C",
+    "G == C",
+    "x_packed",
+    "y_packed",
+    "w_packed",
+    "rank_ok",
+    "grid_x < 2147483647",
+    "(variant != \"microtile\" && variant != \"fused\" && variant != \"lds\") || (unit && R == k && S == k && (ndims == 2 || T == k) && tensors32 && grid_x * block < 2147483647)",
+    "(variant != \"rowtile\") || (stride_h == stride && stride_w == stride && dil_h == 1 && dil_w == 1 && R == k && S == k && C % vec == 0 && Q * C * eb < 2147483647 && W * C * eb < 2147483647 && grid_y <= 65535 && grid_z <= 65535)",
+    "(variant == \"gather\" || variant == \"phase\") || (stride_d == 1 && stride_h == 1 && stride_w == 1)",
+    "(variant != \"phase\") || (stride_h == stride && stride_w == stride && dil_h == 1 && dil_w == 1 && R == k && S == k && N * phase_qh * phase_qw * C <= 2147483647)"
+  ],
+  "launch": {
+    "workgroup": [
+      "block"
+    ],
+    "grid": [
+      "grid_x",
+      "grid_y",
+      "grid_z"
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_depthwise_valu_bwd",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionBwd node, depthwise (groups == C == K), x/w/y one of f32/f16/bf16, packed NHWC or NCHW (1-D to 3-D), any padding, stride, dilation and conv mode. The catalog is the conv branch's shipped set (CATALOG-SIZES.md, policy B: reproduce, closure pending a user decision).",
+    "symbols": {
+      "graph_match": "jitkc.conv_depthwise_valu_bwd.graph_match",
+      "kernel_match": "jitkc.conv_depthwise_valu_bwd.kernel_match",
+      "score": "jitkc.conv_depthwise_valu_bwd.score",
+      "dispatch": "jitkc.conv_depthwise_valu_bwd.dispatch"
+    },
+    "catalog": [
+      {
+        "variant": "floor",
+        "layout": "NHWC",
+        "ndims": [
+          2,
+          3
+        ],
+        "k": 0,
+        "stride": 0,
+        "tile": "w4",
+        "vec": 0
+      },
+      {
+        "variant": "floor",
+        "layout": "NCHW",
+        "ndims": [
+          2,
+          3
+        ],
+        "k": 0,
+        "stride": 0,
+        "tile": "none",
+        "vec": 0
+      },
+      {
+        "variant": "microtile",
+        "layout": "NHWC",
+        "ndims": 2,
+        "k": 3,
+        "stride": 1,
+        "tile": [
+          "t2x4",
+          "t2x8",
+          "t4x4"
+        ],
+        "vec": 0
+      },
+      {
+        "variant": "fused",
+        "layout": "NHWC",
+        "ndims": 2,
+        "k": [
+          5,
+          7
+        ],
+        "stride": 1,
+        "tile": [
+          "b16x16x32r4x4",
+          "b8x8x32r2x2"
+        ],
+        "vec": 0
+      },
+      {
+        "variant": "lds",
+        "layout": "NHWC",
+        "ndims": 2,
+        "k": 9,
+        "stride": 1,
+        "tile": "b8x8x16r2x2",
+        "vec": 0
+      },
+      {
+        "variant": "lds",
+        "layout": "NHWC",
+        "ndims": 3,
+        "k": 3,
+        "stride": 1,
+        "tile": "b4x8x8x8r2x2x2",
+        "vec": 0
+      },
+      {
+        "variant": "lds",
+        "layout": "NCHW",
+        "ndims": 2,
+        "k": 3,
+        "stride": 1,
+        "tile": [
+          "b16x64x1r2x4",
+          "b16x32x2r2x4",
+          "b8x16x8r2x2",
+          "b16x16x8r2x4"
+        ],
+        "vec": 0
+      },
+      {
+        "variant": "lds",
+        "layout": "NCHW",
+        "ndims": 2,
+        "k": [
+          5,
+          7
+        ],
+        "stride": 1,
+        "tile": [
+          "b16x32x2r2x4",
+          "b8x8x8r2x2"
+        ],
+        "vec": 0
+      },
+      {
+        "variant": "lds",
+        "layout": "NCHW",
+        "ndims": 2,
+        "k": 7,
+        "stride": 1,
+        "tile": "b16x16x4r4x4",
+        "vec": 0
+      },
+      {
+        "variant": "rowtile",
+        "layout": "NHWC",
+        "ndims": 2,
+        "k": 3,
+        "stride": 1,
+        "tile": [
+          "t2x8",
+          "t4x4",
+          "t4x8",
+          "t7x7"
+        ],
+        "vec": [
+          1,
+          2
+        ]
+      },
+      {
+        "variant": "rowtile",
+        "layout": "NHWC",
+        "ndims": 2,
+        "k": 5,
+        "stride": 1,
+        "tile": [
+          "t4x4",
+          "t4x8",
+          "t7x7"
+        ],
+        "vec": [
+          1,
+          2
+        ]
+      },
+      {
+        "variant": "rowtile",
+        "layout": "NHWC",
+        "ndims": 2,
+        "k": 7,
+        "stride": 1,
+        "tile": [
+          "t2x14",
+          "t4x4",
+          "t4x8",
+          "t7x7"
+        ],
+        "vec": [
+          1,
+          2
+        ]
+      },
+      {
+        "variant": "gather",
+        "layout": [
+          "NHWC",
+          "NCHW"
+        ],
+        "ndims": [
+          2,
+          3
+        ],
+        "k": 0,
+        "stride": 0,
+        "tile": "none",
+        "vec": 0
+      },
+      {
+        "variant": "phase",
+        "layout": "NHWC",
+        "ndims": 2,
+        "k": [
+          3,
+          5,
+          7
+        ],
+        "stride": 2,
+        "tile": [
+          "c8",
+          "c16",
+          "c32"
+        ],
+        "vec": [
+          4,
+          8
+        ]
+      },
+      {
+        "variant": "phase",
+        "layout": "NCHW",
+        "ndims": 2,
+        "k": [
+          3,
+          5,
+          7
+        ],
+        "stride": 2,
+        "tile": "none",
+        "vec": 0
+      }
+    ]
+  }
+}

@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1816,6 +1817,75 @@ TEST(TestIngestorBenchmarkPlan, HasNoSaveablePlanWhenTheChosenCandidateHasNone)
 
     EXPECT_EQ(plan.chosenPlan(), winnerRaw);
     EXPECT_EQ(plan.saveablePlan(), nullptr);
+}
+
+/// The selection line a perf harness reads for the autotune winner: kernel id, time, candidate
+/// count, then the winning config's descriptor name.
+TEST(TestIngestorBenchmarkPlan, TheSelectionLineNamesTheWinnersConfig)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const StubBenchmarkDispatchHandler handler;
+    auto definition = makeDefinition(testId(0x22), 64);
+    definition.name = "conv_igemm_fwd.bm=128.bn=64";
+    const TestGraph graph;
+    const auto properties = testDeviceProperties();
+    const MatchContext context{graph, 0, properties};
+    const BoundTokens bound;
+    const GenericPlan<BenchmarkTestHandle> winnersSaveable(
+        KernelDispatcher<BenchmarkTestHandle>{definition, &handler}, context, bound);
+
+    auto loser = std::make_unique<FakePlan>(64);
+    auto winner = std::make_unique<SaveableFakePlan>(winnersSaveable);
+    const auto* loserRaw = loser.get();
+    const auto* winnerRaw = winner.get();
+    std::vector<TestBenchmarkPlan::Candidate> candidates;
+    candidates.push_back({testId(0x01), std::move(loser)});
+    candidates.push_back({testId(0x02), std::move(winner)});
+    const BenchmarkTestHandle handle;
+    const TestBenchmarkPlan plan(
+        std::move(candidates), handle, fixedTimer({{loserRaw, 5.0}, {winnerRaw, 1.0}}));
+
+    plan.execute(handle, nullptr, 0U, nullptr);
+
+    // The harness's pattern (perf tools, parse_selection_log).
+    const std::regex selection(
+        R"(selected kernel (\S+) in ([0-9.e+-]+) ms among (\d+).*config '([^']+)')");
+    int matches = 0;
+    for(const auto& log : recorder.getRecordedLogs())
+    {
+        std::smatch m;
+        if(std::regex_search(log.message, m, selection))
+        {
+            ++matches;
+            EXPECT_EQ(m[3].str(), "2");
+            EXPECT_EQ(m[4].str(), "conv_igemm_fwd.bm=128.bn=64");
+        }
+    }
+    EXPECT_EQ(matches, 1) << recorder.getRecordedLogsAsString();
+}
+
+/// A winner with no saveable plan (or an unnamed kernel) keeps the line without a config.
+TEST(TestIngestorBenchmarkPlan, TheSelectionLineHasNoConfigWhenTheWinnerHasNoName)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    auto slow = std::make_unique<FakePlan>(64);
+    auto fast = std::make_unique<FakePlan>(64);
+    const auto* slowRaw = slow.get();
+    const auto* fastRaw = fast.get();
+    std::vector<TestBenchmarkPlan::Candidate> candidates;
+    candidates.push_back({testId(0x01), std::move(slow)});
+    candidates.push_back({testId(0x02), std::move(fast)});
+    const BenchmarkTestHandle handle;
+    const TestBenchmarkPlan plan(
+        std::move(candidates), handle, fixedTimer({{slowRaw, 5.0}, {fastRaw, 2.0}}));
+
+    plan.execute(handle, nullptr, 0U, nullptr);
+
+    EXPECT_TRUE(recorder.hasLogContaining("benchmarking selected kernel"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining("config '")) << recorder.getRecordedLogsAsString();
 }
 
 } // namespace

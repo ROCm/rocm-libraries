@@ -1,0 +1,761 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Grouped convolution backward weights on vector ALU (port of the hip kernel provider's CONV_GROUP_VALU_WRW,
+# ConvGroupValuWrw.cpp: the schedule of MIOpen's ConvAsmBwdWrW3x3, generalized).
+#
+# dw (K, C/G, T, R, S) = sum over n, output depth, rows and columns of x (n, c, ...) * dy (n, k, ...).
+# Grid (tiles, splits), nw waves a workgroup. A tile is cb input by kb output channels of one group at one depth tap
+# (tiles = T x G x (C/G / cb) x (K/G / kb)); a wave keeps every tap of the tile's cb x kb filters in registers, f32
+# (cb kb fr fs <= 160). Its lanes lie along the output row: a lane owns p consecutive output columns and the p sw input
+# columns under them, read with one vector load a row (NCHW) or one channel vector a column (NHWC); the window the
+# filter's columns reach past them comes from the neighbouring lanes (DPP wave_shr / wave_shl on wave64 gfx9,
+# ds_bpermute elsewhere). Narrow rows put several rows side by side in a wave. The waves of a workgroup take turns
+# along the reduction rows (images x output depth x output rows) of the workgroup's split. At the end each wave
+# reduces its lanes' sums (a halving butterfly through ds_bpermute), the workgroup adds its waves' sums in LDS in
+# wave order, and either writes dw (one split) or the split's f32 sums in dw's packed logical order (the filter
+# already reflected in convolution mode) to `part`, which a fixed-order reduce adds over the splits. No atomics: the
+# result is the same on every run.
+#
+# Forms (knobs): pass (default): a lane group's row of a pass reads every filter row's input row (any height stride,
+#   dilation, padding; either layout). dot2 (f16, NCHW, width stride 1, p even, whole-dword loads): pairs of
+#   adjacent output columns multiply on v_dot2_f32_f16, the window kept as dwords, odd taps from one half-dword
+#   shifted copy (alignbyte). ring (NCHW, 2-D, unit height stride and dilation): a lane group walks `chunk` rows of
+#   one image with the filter's input rows in a register ring (below).
+# 3-D: the depth tap is a grid axis (`d3`); a row whose depth slice is padding adds nothing.
+# Offsets are 32-bit within the images one pass spans (the engine declines a pass reach past 2^31 bytes), added to a
+# 64-bit image base.
+#
+# Planner-derived knobs (role bucket): vbx / vby (bytes a load of x / dy; 0: one element), ragged (NCHW: a lane's
+# window can pass the row's end; element loads, elements past the row zeroed), colmask (output columns past the row
+# contribute nothing: their x operand is selected to 0, so an inf / NaN in x never meets a column the convolution
+# does not have), d3 (a 3-D problem), split (several splits: write `part`, not dw), onerow (a pass is one output
+# row: the f32 two-row load lookahead of the pass form).
+language: jkl
+code:
+  local buffer = jitkc.import("std.buffer")
+  local shuffle = jitkc.import("std.shuffle")
+  local convert = jitkc.import("std.convert")
+
+  local DT = knob.dtype
+  local ES = DT == "f32" and 4 or 2
+  local CB, KB, PC, NW = knob.cb, knob.kb, knob.p, knob.nw
+  local FR, FS, SW, DWD, PW = knob.fr, knob.fs, knob.sw, knob.dw, knob.pw
+  local WAVE = target.wave_size
+  local NCHW = knob.layout == "nchw"
+  local DOT2 = knob.dot2
+  local D3 = knob.d3
+  local SPLIT = knob.split
+  local VBX = knob.vbx == 0 and ES or knob.vbx
+  local VBY = knob.vby == 0 and ES or knob.vby
+  -- dot2 loads dwords (the planner gives it whole-dword accesses; a catalog UKD's pinned 0 compiles as 4).
+  if DOT2 then VBX, VBY = math.max(VBX, 4), math.max(VBY, 4) end
+  local RAGGED = NCHW and knob.ragged
+  local COLMASK = knob.colmask
+  local I64, F32 = "i64", "f32"
+  local zero = jitkc.const(F32, 0.0)
+  local OOB = jitkc.const("i32", buffer.OOB)
+  -- Buffer resource flags: on gfx9 the original's raw word (DATA_FORMAT 32, NUM_FORMAT 0); the
+  -- target's default word also sets NUM_FORMAT float. Elsewhere the target's word.
+  local RSRC = {pointee = "i8", flags = target.gfx_major == 9 and 0x00020000 or nil}
+
+  -- A lane's window: PW columns from the lane before, its own OWN = p sw, RH from the lane after.
+  local OWN = PC * SW
+  local RH = math.max((PC - 1) * SW + (FS - 1) * DWD + 1 - PW - OWN, 0)
+  local SPAN = PW + OWN + RH
+  -- Filter elements of a tile: (c, k, r, s), s fastest; padded to whole lanes for the butterfly.
+  local NA = CB * KB * FR * FS
+  local NAP = (NA + WAVE - 1) // WAVE * WAVE
+  local QL = NAP // WAVE   -- values a lane holds after the butterfly (not Q: a param)
+  -- The dot2 window as dwords: storage element t = u + O (window element u), so the own elements start on a dword.
+  local O = PW & 1
+  local OWNW = OWN // 2
+  local LW = (PW + O) // 2
+  local RW = (RH + 1) // 2
+  local NWD = LW + OWNW + RW
+
+  local cpg = C / G
+  local kpg = K / G
+  local c_blocks = cpg / CB
+  local k_blocks = kpg / KB
+  local tiles_plane = G * c_blocks * k_blocks
+
+  -- Bytes from a tensor's first element to one past its last (the records of its resources).
+  local function extent_bytes(dims, strides)
+    local last = jitkc.const(I64, 0)
+    for a = 1, 5 do last = last + (dims[a] - 1):cast(I64) * strides[a]:cast(I64) end
+    return (last + 1) * ES
+  end
+  local x_bytes = extent_bytes({N, C, D, H, W}, {x_sn, x_sc, x_sd, x_sh, x_sw})
+  local y_bytes = extent_bytes({N, K, Z, P, Q}, {y_sn, y_sk, y_sz, y_sp, y_sq})
+
+  local tile = jitkc.block_id(0)
+  local split = jitkc.block_id(1)
+  local tap = D3 and tile / tiles_plane or jitkc.const("i32", 0)
+  local plane_tile = tile - tap * tiles_plane
+  local g = plane_tile / (c_blocks * k_blocks)
+  local rem = plane_tile - g * (c_blocks * k_blocks)
+  local cbi = rem / k_blocks
+  local kbi = rem - cbi * k_blocks
+  local c0 = g * cpg + cbi * CB
+  local k0 = g * kpg + kbi * KB
+
+  -- Lanes a row: the smallest power of two covering the input row (own columns) and the output row.
+  local need = jitkc.max((W + (OWN - 1)) / OWN, (Q + (PC - 1)) / PC)
+  local lg = jitkc.const("i32", 0)
+  for e = 1, 6 do lg = jitkc.select(need:gt(1 << (e - 1)), jitkc.const("i32", e), lg) end
+  local lanes = jitkc.const("i32", 1) << lg
+
+  local tid = jitkc.thread_id(0)
+  local wave = jitkc.uniform(tid / WAVE)
+  local lane = tid % WAVE
+  local slot = jitkc.ushr(lane, lg)
+  local col = lane - (slot << lg)
+  local rpw = jitkc.ushr(jitkc.const("i32", WAVE), lg)
+  local ox0 = col * PC
+  local first_col = col:eq(0)
+  local last_col = col:eq(lanes - 1)
+  local col_x = (ox0 * SW):lt(W)
+  local col_y = ox0:lt(Q)
+  local in_col = ox0 * SW
+
+  local rows_an_image = Z * P
+  local rows = N * rows_an_image
+  local row_begin = split * rows_per_split
+  local row_end = jitkc.min(rows, row_begin + rows_per_split)
+
+  -- NHWC: each own column's byte offset within a row and whether it is inside the row; dy's likewise.
+  local xcol_part, xcol_ok, ycol_part, ycol_ok = {}, {}, {}, {}
+  if not NCHW then
+    for u = 0, OWN - 1 do
+      xcol_part[u] = (in_col + u) * (x_sw * ES)
+      xcol_ok[u] = (in_col + u):lt(W)
+    end
+    for j = 0, PC - 1 do
+      ycol_part[j] = (ox0 + j) * (y_sq * ES)
+      ycol_ok[j] = (ox0 + j):lt(Q)
+    end
+  end
+
+  -- The halo: v from lane - 1 / lane + 1 of the wave (32-bit).
+  -- TODO(S1): std.shuffle has no wave_shr / wave_shl DPP names (0x138 / 0x130, gfx9 wave64).
+  local WAVE_DPP = WAVE == 64 and target.gfx_major == 9
+  local function shift(v, ctrl, delta)
+    local t = v:type()
+    local vi = t == "i32" and v or v:bitcast("i32")
+    local r
+    if WAVE_DPP then
+      r = jitkc.intrinsic("llvm.amdgcn.update.dpp.i32", "i32", jitkc.const("i32", 0), vi, ctrl, 0xf, 0xf, false)
+    else
+      r = shuffle.from_lane(vi, lane + delta)
+    end
+    return t == "i32" and r or r:bitcast(t)
+  end
+  local function from_prev(v) return shift(v, 0x138, -1) end
+  local function from_next(v) return shift(v, 0x130, 1) end
+
+  -- Element values (f32) of loaded registers (an i32: one f32 or two 16-bit elements; an i16: one).
+  local function widen16(h)
+    if DT == "bf16" then return (h:ucast("i32") << 16):bitcast(F32) end
+    return h:bitcast("f16"):cast(F32)
+  end
+  local function dword_elems(d, out)
+    if ES == 4 then
+      out[#out + 1] = d:bitcast(F32)
+    else
+      out[#out + 1] = widen16(d:trunc("i16"))
+      out[#out + 1] = widen16(jitkc.ushr(d, 16):trunc("i16"))
+    end
+  end
+  -- The dwords (i32) of loads of VB bytes covering NB bytes from byte offset `off` (out of range: 0).
+  local function load_dwords(r, off, nb, vb)
+    local out = {}
+    for l = 0, nb // vb - 1 do
+      local o = off + l * vb
+      if vb == 16 or vb == 8 then
+        local v = r:load(o, "vec<i32," .. vb // 4 .. ">")
+        for d = 0, vb // 4 - 1 do out[#out + 1] = v:extract(d) end
+      else
+        out[#out + 1] = r:load(o, "i32")
+      end
+    end
+    return out
+  end
+  -- NE elements from byte offset `off` in loads of VB bytes, as loaded (i16 elements below 4 bytes, else dwords):
+  -- the loads alone, so a scheduling fence after them does not wait for them (elems converts at the first use).
+  local function load_raw(r, off, ne, vb)
+    if vb < 4 then
+      local out = {}
+      for l = 0, ne - 1 do out[#out + 1] = r:load(off + l * 2, "i16") end
+      return {half = true, v = out}
+    end
+    return {half = false, v = load_dwords(r, off, ne * ES, vb)}
+  end
+  -- The f32 elements of a load_raw result.
+  local function elems(raw)
+    local out = {}
+    for _, d in ipairs(raw.v) do
+      if raw.half then out[#out + 1] = widen16(d) else dword_elems(d, out) end
+    end
+    return out
+  end
+  -- NE elements (f32) from byte offset `off` in loads of VB bytes, each converted as it is loaded.
+  local function load_elems(r, off, ne, vb)
+    if vb < 4 then
+      local out = {}
+      for l = 0, ne - 1 do out[#out + 1] = widen16(r:load(off + l * 2, "i16")) end
+      return out
+    end
+    return elems(load_raw(r, off, ne, vb))
+  end
+  -- f32 -> the element type's bits (i32 or i16).
+  local function narrow(v)
+    if DT == "f32" then return v:bitcast("i32") end
+    if DT == "f16" then return v:cast("f16"):bitcast("i16") end
+    return jitkc.ushr(convert.bf16_round_bits(v:bitcast("i32"), "rne_nan"), 16):trunc("i16")
+  end
+
+  -- v_dot2_f32_f16, or (gfx1250, which has no dot2: the original's k1Dot2) two fp32 FMAs in element order.
+  local HAS_DOT2 = jitkc.import("std.target").facts().has_fdot2
+  local function fdot2(a, b, c)
+    local x, y = a:bitcast("vec<f16,2>"), b:bitcast("vec<f16,2>")
+    if HAS_DOT2 then return jitkc.intrinsic("llvm.amdgcn.fdot2", F32, x, y, c, false) end
+    c = jitkc.fma(x:extract(0):cast(F32), y:extract(0):cast(F32), c)
+    return jitkc.fma(x:extract(1):cast(F32), y:extract(1):cast(F32), c)
+  end
+
+  -- acc[((c * KB + k) * FR + r) * FS + s + 1].
+  -- a[(c, k, r, s)] += xv * dy_of(k) for every k, the k accumulators sharing xv. On targets with packed f32
+  -- (target.has_packed_fp32: v_pk_fma_f32) neighbouring k go as one vec<f32,2> FMA, so the packing does not depend
+  -- on LLVM's SLP vectorizer, which pairs only some of them (gfx90a pass form: 1010 FMA instructions a loop
+  -- iteration for 1152 FMAs, 576 paired). Each accumulator still gets the same FMA in the same order: the same
+  -- bits. keep (optional): the sum is kept only where it is true (colmask on the sum).
+  local PK_F32 = target.has_packed_fp32
+  local function fma_k(a, c, r, s, xv, dy_of, keep)
+    local k = 0
+    while k < KB do
+      local ix = ((c * KB + k) * FR + r) * FS + s + 1
+      if PK_F32 and k + 1 < KB then
+        local iy = ix + FR * FS
+        local old = jitkc.vec(a[ix], a[iy])
+        local f = jitkc.fma(jitkc.splat(xv, 2), jitkc.vec(dy_of(k), dy_of(k + 1)), old)
+        if keep then f = jitkc.select(keep, f, old) end
+        a[ix], a[iy] = f:extract(0), f:extract(1)
+        k = k + 2
+      else
+        local f = jitkc.fma(xv, dy_of(k), a[ix])
+        if keep then f = jitkc.select(keep, f, a[ix]) end
+        a[ix] = f
+        k = k + 1
+      end
+    end
+  end
+
+  local acc0 = {}
+  for e = 1, NA do acc0[e] = zero end
+
+  -- On gfx942 and gfx950 the pass form of the channels-last 3x3 unit-stride tiles with 64 or more accumulators a
+  -- lane issues a row's loads ahead of its multiplies, as the original does: dy and the first AHEAD filter rows' x
+  -- together, then filter row r + AHEAD - 1's x before row r's multiplies. Left to itself the machine scheduler
+  -- sinks each filter row's loads to their first use, so a pass waits on one memory round trip a filter row: f32
+  -- c4k4p8, 1 or 2 loads in flight at each wait; f16 c1k8p4, two round trips a pass where the original has one,
+  -- which is the time of a one-pass wave. The fence after the loads keeps them ahead; the loaded values are
+  -- converted after it (`load_raw` / `elems`), so the fence never waits on a load. AHEAD is every filter row where
+  -- the accumulators and a pass's loads fit 192 VGPRs (c1k8, c2k8p4: no register change), or two rows for the f32
+  -- tiles of 4 or more input channels past that (c4k4p8, already one wave a SIMD by registers) where a pass is one
+  -- output row (the planner's `onerow`): with several rows a pass, neighbouring rows' filter rows read the same
+  -- lines, and issued together they miss the L1 side by side (gfx950 40^2, 8 rows a pass: TCP->TCC reads +29 %, L2
+  -- misses 3.4x, loads stalled at issue). A knob, not a run-time branch, so those passes keep the scheduler's code
+  -- object exactly (with both forms in one object the scheduler's form ran 0.90x). Everything else keeps the
+  -- scheduler's order and its code: on the other classes the fence cost a wave (compile sweep of every shipped
+  -- vector with 64 or more accumulators, NOTES: 16 of 83 on gfx950, e.g. f32 channels-first 1x1 c8k16p4 2 -> 1, f16
+  -- 5x5 c2k2p8 3 -> 2), and gfx90a lost one on c1k8p4 (126 -> 129 VGPRs). The 16-bit tiles of 4 or more input
+  -- channels past 192 (c4k4p8) take AHEAD 1: each filter row's x issued at that row, fenced, as the original's
+  -- order. The scheduler hoisted all three rows' x and dy (32 loads) to the pass's top and waited on them all at
+  -- once; with several rows a pass, neighbouring rows' filter rows (the same lines) then miss the L1 side by side,
+  -- and at one wave a SIMD nothing hides the wait (gfx942 bf16 c512 3x3 channels-last layers 0.53-0.77x of the
+  -- original). 245 -> 253-255 VGPRs, two waves a SIMD by registers as before.
+  local XDW = VBX < 4 and 1 or VBX // 4          -- registers a load of x
+  local YDW = VBY < 4 and 1 or VBY // 4
+  local x_regs, y_regs
+  if DOT2 then
+    x_regs, y_regs = CB * (OWN * 2 // 4), KB * (PC * 2 // 4)
+  elseif NCHW then
+    x_regs = CB * (OWN * ES // (VBX < 4 and ES or VBX)) * XDW
+    y_regs = KB * (PC * ES // (VBY < 4 and ES or VBY)) * YDW
+  else
+    x_regs = OWN * (CB * ES // (VBX < 4 and ES or VBX)) * XDW
+    y_regs = PC * (KB * ES // (VBY < 4 and ES or VBY)) * YDW
+  end
+  local AHEAD = 0
+  if (target.name == "gfx942" or target.name == "gfx950") and not NCHW and FR == 3 and SW == 1 and NA >= 64 then
+    if NA + y_regs + FR * x_regs <= 192 then
+      AHEAD = FR
+    elseif ES == 4 and CB >= 4 and knob.onerow then
+      AHEAD = 2
+    elseif ES == 2 and CB >= 4 then
+      AHEAD = 1
+    end
+  end
+  local INFLIGHT = math.max(AHEAD, 1)   -- filter rows loaded when a row multiplies
+  local function fence()
+    if AHEAD > 0 then jitkc.intrinsic("llvm.amdgcn.sched.barrier", "void", 0) end
+  end
+
+  local function pass_form()
+  return {jitkc.for_(row_begin + wave * rpw, row_end, rpw * NW, acc0, function(pr, ...)
+    local acc = {...}
+    -- The pass's first image: a 64-bit base the lanes' 32-bit offsets start from.
+    local n0 = pr / rows_an_image
+    local x_base = n0:cast(I64) * x_sn:cast(I64) + c0:cast(I64) * x_sc:cast(I64)
+    local y_base = n0:cast(I64) * y_sn:cast(I64) + k0:cast(I64) * y_sk:cast(I64)
+    local function records(total, base)
+      return jitkc.min(total - base * ES, jitkc.const(I64, 0x7fffffff)):trunc("i32")
+    end
+    local xr = buffer.resource(x:at(x_base), records(x_bytes, x_base), RSRC)
+    local yr = buffer.resource(y:at(y_base), records(y_bytes, y_base), RSRC)
+
+    local row = pr + slot
+    local n = row / rows_an_image
+    local plane = row - n * rows_an_image
+    local od = plane / P
+    local oy = plane - od * P
+    local dn = n - n0
+    -- The x depth slice this row's tap reads; outside x (depth padding) the row adds nothing.
+    local id = od * stride_d - pad_d + tap * dil_d
+    local row_ok = row:lt(row_end)
+    if D3 then row_ok = jitkc.and_(row_ok, id:ult(D)) end
+    local x_img = dn * x_sn + id * x_sd
+    local y_img = dn * y_sn + od * y_sz
+
+    -- Lanes whose row or columns lie outside dy add nothing (their x may hold an inf a product would turn to NaN).
+    return jitkc.if_(jitkc.and_(row_ok, col_y), function()
+      local a = {table.unpack(acc)}
+      if DOT2 then
+        -- dy: KB rows of P / 2 dwords.
+        local dyd = {}
+        for k = 0, KB - 1 do
+          dyd[k] = load_dwords(yr, (y_img + k * y_sk + oy * y_sp + ox0) * ES, PC * 2, VBY)
+        end
+        -- x of filter row r, channel c, as dwords.
+        local function load_x(r, c)
+          local iy = oy * stride_h - pad_h + r * dil_h
+          local ok = jitkc.and_(col_x, iy:ult(H))
+          local e = x_img + c * x_sc + iy * x_sh + in_col
+          return load_dwords(xr, jitkc.select(ok, e * ES, OOB), OWN * 2, VBX)
+        end
+        -- The window of filter row r, channel c and its multiplies.
+        local function multiply(r, c, own)
+          local wd = {}
+          for i = 0, LW - 1 do
+            wd[i] = jitkc.select(first_col, jitkc.const("i32", 0), from_prev(own[OWNW - LW + i + 1]))
+          end
+          for i = 0, OWNW - 1 do wd[LW + i] = own[i + 1] end
+          for i = 0, RW - 1 do
+            wd[LW + OWNW + i] = jitkc.select(last_col, jitkc.const("i32", 0), from_next(own[i + 1]))
+          end
+          -- Storage pairs (2i + 1, 2i + 2): the high half of dword i and the low half of dword i + 1.
+          -- (alignbyte by 2 bytes is HIP's alignbit by 16, a row the intrinsic table lacks.)
+          local sh = {}
+          for i = 0, NWD - 2 do sh[i] = jitkc.intrinsic("llvm.amdgcn.alignbyte", "i32", wd[i + 1], wd[i], 2) end
+          for s = 0, FS - 1 do
+            for jp = 0, PC // 2 - 1 do
+              -- Columns 2 jp and 2 jp + 1 read window elements u and u + 1.
+              local t = 2 * jp + s * DWD + O
+              local pair = (t % 2 == 0) and wd[t // 2] or sh[(t - 1) // 2]
+              for k = 0, KB - 1 do
+                local ix = ((c * KB + k) * FR + r) * FS + s + 1
+                a[ix] = fdot2(pair, dyd[k][jp + 1], a[ix])
+              end
+            end
+          end
+        end
+        if AHEAD == 0 then
+          for r = 0, FR - 1 do
+            for c = 0, CB - 1 do multiply(r, c, load_x(r, c)) end
+          end
+        else
+          local owns = {}
+          local function load_row(r)
+            owns[r] = {}
+            for c = 0, CB - 1 do owns[r][c] = load_x(r, c) end
+          end
+          for r = 0, INFLIGHT - 2 do load_row(r) end
+          for r = 0, FR - 1 do
+            if r + INFLIGHT - 1 < FR then load_row(r + INFLIGHT - 1) end
+            fence()
+            for c = 0, CB - 1 do multiply(r, c, owns[r][c]) end
+          end
+        end
+        return table.unpack(a)
+      end
+
+      -- The multiplies of one pass with `ahead` filter rows in flight (0: the scheduler's order).
+      local function plain(ahead)
+        local a = {table.unpack(a)}
+        local inflight = math.max(ahead, 1)
+        -- dy: KB output channels x P columns (f32); past the row: 0. With ahead the loads go out here and their
+        -- values are converted at the first multiply, after the fence.
+        -- (ahead 0: converted as loaded.)
+        local load_y = ahead == 0 and load_elems or load_raw
+        local conv_y = ahead == 0 and function(v) return v end or elems
+        local dyraw = {}
+        if NCHW then
+          for k = 0, KB - 1 do dyraw[k] = load_y(yr, (y_img + k * y_sk + oy * y_sp + ox0) * ES, PC, VBY) end
+        else
+          local yrow = (y_img + oy * y_sp) * ES
+          for j = 0, PC - 1 do
+            dyraw[j] = load_y(yr, jitkc.select(ycol_ok[j], yrow + ycol_part[j], OOB), KB, VBY)
+          end
+        end
+        -- dyf[k][j + 1]: output channel k0 + k, column j (f32).
+        local dyf
+        local function convert_dy()
+          dyf = {}
+          if NCHW then
+            for k = 0, KB - 1 do
+              dyf[k] = conv_y(dyraw[k])
+              if RAGGED then
+                for j = 0, PC - 1 do dyf[k][j + 1] = jitkc.select((ox0 + j):lt(Q), dyf[k][j + 1], zero) end
+              end
+            end
+          else
+            for k = 0, KB - 1 do dyf[k] = {} end
+            for j = 0, PC - 1 do
+              local v = conv_y(dyraw[j])
+              for k = 0, KB - 1 do dyf[k][j + 1] = v[k + 1] end
+            end
+          end
+        end
+        if ahead == 0 then convert_dy() end
+        -- Output column j counts only inside the row (colmask): its x operands are selected to 0.
+        local jok = {}
+        if COLMASK then
+          for j = 0, PC - 1 do jok[j] = (ox0 + j):lt(Q) end
+        end
+
+        -- x of filter row r as loaded (NCHW one load a channel, NHWC one a column), and its f32 elements.
+        local function load_row(r)
+          local iy = oy * stride_h - pad_h + r * dil_h
+          local row_in = iy:ult(H)
+          local raw = {}
+          if NCHW then
+            local ok = jitkc.and_(row_in, col_x)
+            for c = 0, CB - 1 do
+              local e = x_img + c * x_sc + iy * x_sh + in_col
+              raw[c] = load_raw(xr, jitkc.select(ok, e * ES, OOB), OWN, VBX)
+            end
+          else
+            local rb = jitkc.select(row_in, (x_img + iy * x_sh) * ES, OOB)
+            for u = 0, OWN - 1 do raw[u] = load_raw(xr, rb + xcol_part[u], CB, VBX) end
+          end
+          return raw
+        end
+        -- own[c][u + 1]: the lane's own input columns of channel c0 + c (f32).
+        local function own_of(raw)
+          local own = {}
+          if NCHW then
+            for c = 0, CB - 1 do
+              own[c] = elems(raw[c])
+              if RAGGED then
+                for u = 0, OWN - 1 do own[c][u + 1] = jitkc.select((in_col + u):lt(W), own[c][u + 1], zero) end
+              end
+            end
+          else
+            for c = 0, CB - 1 do own[c] = {} end
+            for u = 0, OWN - 1 do
+              local v = elems(raw[u])
+              for c = 0, CB - 1 do own[c][u + 1] = jitkc.select(xcol_ok[u], v[c + 1], zero) end
+            end
+          end
+          return own
+        end
+        local function multiply(r, own)
+          for c = 0, CB - 1 do
+            local xw = {}
+            for t = 0, PW - 1 do xw[t] = jitkc.select(first_col, zero, from_prev(own[c][OWN - PW + t + 1])) end
+            for u = 0, OWN - 1 do xw[PW + u] = own[c][u + 1] end
+            for t = 0, RH - 1 do xw[PW + OWN + t] = jitkc.select(last_col, zero, from_next(own[c][t + 1])) end
+            for s = 0, FS - 1 do
+              for j = 0, PC - 1 do
+                -- Output column ox0 + j reads input column (ox0 + j) sw - pw + s dw: window element j sw + s dw.
+                local xv = xw[j * SW + s * DWD]
+                if COLMASK then xv = jitkc.select(jok[j], xv, zero) end
+                fma_k(a, c, r, s, xv, function(k) return dyf[k][j + 1] end)
+              end
+            end
+          end
+        end
+        if ahead == 0 then
+          for r = 0, FR - 1 do
+            -- Each load converted as it is loaded (the scheduler's order).
+            local iy = oy * stride_h - pad_h + r * dil_h
+            local row_in = iy:ult(H)
+            local own = {}
+            if NCHW then
+              local ok = jitkc.and_(row_in, col_x)
+              for c = 0, CB - 1 do
+                local e = x_img + c * x_sc + iy * x_sh + in_col
+                own[c] = load_elems(xr, jitkc.select(ok, e * ES, OOB), OWN, VBX)
+                if RAGGED then
+                  for u = 0, OWN - 1 do own[c][u + 1] = jitkc.select((in_col + u):lt(W), own[c][u + 1], zero) end
+                end
+              end
+            else
+              for c = 0, CB - 1 do own[c] = {} end
+              local rb = jitkc.select(row_in, (x_img + iy * x_sh) * ES, OOB)
+              for u = 0, OWN - 1 do
+                local v = load_elems(xr, rb + xcol_part[u], CB, VBX)
+                for c = 0, CB - 1 do own[c][u + 1] = jitkc.select(xcol_ok[u], v[c + 1], zero) end
+              end
+            end
+            multiply(r, own)
+          end
+        else
+          local xraw = {}
+          for r = 0, inflight - 2 do xraw[r] = load_row(r) end
+          for r = 0, FR - 1 do
+            if r + inflight - 1 < FR then xraw[r + inflight - 1] = load_row(r + inflight - 1) end
+            if ahead > 0 then jitkc.intrinsic("llvm.amdgcn.sched.barrier", "void", 0) end
+            if r == 0 then convert_dy() end
+            multiply(r, own_of(xraw[r]))
+          end
+        end
+        return table.unpack(a)
+      end
+      return plain(AHEAD)
+    end, function() return table.unpack(acc) end)
+  end)}
+  end
+
+  -- ---- the ring form (NCHW, 2-D, unit height stride and dilation) ----------------------------------------------
+  -- A lane group walks `chunk` consecutive output rows of one image (an item; items image-major, `items_per_split`
+  -- a split). The filter's input rows sit in a register ring unrolled by the filter height, so each input row is read
+  -- once, not once a filter row; the next row's loads are issued before the current row's multiplies. The planner
+  -- makes `chunk` a multiple of fr, so the unrolled steps need no bound check: a step past the item's last row loads
+  -- nothing (out of range) and multiplies nothing (masked).
+  local function ring_form()
+    local item_begin = split * items_per_split
+    local item_end = jitkc.min(N * items_per_image, item_begin + items_per_split)
+    -- One input row of CB channels, as loaded: f32 elements, or dwords for dot2.
+    local function load_x(xr, ok, base)
+      local out = {}
+      for c = 0, CB - 1 do
+        local off = jitkc.select(ok, (base + c * x_sc) * ES, OOB)
+        if DOT2 then
+          out[c] = load_dwords(xr, off, OWN * 2, VBX)
+        else
+          out[c] = load_elems(xr, off, OWN, VBX)
+          if RAGGED then
+            for u = 0, OWN - 1 do out[c][u + 1] = jitkc.select((in_col + u):lt(W), out[c][u + 1], zero) end
+          end
+        end
+      end
+      return out
+    end
+    local function load_dy(yr, ok, base)
+      local out = {}
+      for k = 0, KB - 1 do
+        local off = jitkc.select(ok, (base + k * y_sk) * ES, OOB)
+        if DOT2 then
+          out[k] = load_dwords(yr, off, PC * 2, VBY)
+        else
+          out[k] = load_elems(yr, off, PC, VBY)
+          if RAGGED then
+            for j = 0, PC - 1 do out[k][j + 1] = jitkc.select((ox0 + j):lt(Q), out[k][j + 1], zero) end
+          end
+        end
+      end
+      return out
+    end
+    -- The window of each channel of a loaded row: halos from the neighbouring lanes, zeros past the row's ends.
+    local function window(own)
+      local win = {}
+      for c = 0, CB - 1 do
+        local wv = {}
+        if DOT2 then
+          local z = jitkc.const("i32", 0)
+          for i = 0, LW - 1 do wv[i] = jitkc.select(first_col, z, from_prev(own[c][OWNW - LW + i + 1])) end
+          for i = 0, OWNW - 1 do wv[LW + i] = own[c][i + 1] end
+          for i = 0, RW - 1 do wv[LW + OWNW + i] = jitkc.select(last_col, z, from_next(own[c][i + 1])) end
+        else
+          for t = 0, PW - 1 do wv[t] = jitkc.select(first_col, zero, from_prev(own[c][OWN - PW + t + 1])) end
+          for u = 0, OWN - 1 do wv[PW + u] = own[c][u + 1] end
+          for t = 0, RH - 1 do wv[PW + OWN + t] = jitkc.select(last_col, zero, from_next(own[c][t + 1])) end
+        end
+        win[c] = wv
+      end
+      return win
+    end
+    -- The multiplies of one output row: filter row r reads ring slot (u + r) % FR.
+    local function ring_row(a, ring, dy, u)
+      local jok = {}
+      if COLMASK and not DOT2 then
+        for j = 0, PC - 1 do jok[j] = (ox0 + j):lt(Q) end
+      end
+      for r = 0, FR - 1 do
+        local slot_r = ring[(u + r) % FR]
+        for c = 0, CB - 1 do
+          local wd = slot_r[c]
+          if DOT2 then
+            local sh = {}
+            for i = 0, NWD - 2 do sh[i] = jitkc.intrinsic("llvm.amdgcn.alignbyte", "i32", wd[i + 1], wd[i], 2) end
+            for s = 0, FS - 1 do
+              for jp = 0, PC // 2 - 1 do
+                local t = 2 * jp + s * DWD + O
+                local pair = (t % 2 == 0) and wd[t // 2] or sh[(t - 1) // 2]
+                for k = 0, KB - 1 do
+                  local ix = ((c * KB + k) * FR + r) * FS + s + 1
+                  a[ix] = fdot2(pair, dy[k][jp + 1], a[ix])
+                end
+              end
+            end
+          else
+            for s = 0, FS - 1 do
+              for j = 0, PC - 1 do
+                local xv = wd[j * SW + s * DWD]
+                -- colmask on the sum, not the x operand: selected operands of every (r, s, j) of the unrolled
+                -- ring steps stayed live (F7 depthwise f32: 290 VGPRs, 163 this way; HIP 204).
+                fma_k(a, c, r, s, xv, function(k) return dy[k][j + 1] end, COLMASK and jok[j] or nil)
+              end
+            end
+          end
+        end
+      end
+      return a
+    end
+    -- Flatten / rebuild the loop state: acc, ring (FR slots x CB windows), the staged x row and dy row.
+    local NWIN = DOT2 and NWD or SPAN
+    local NSX = DOT2 and OWNW or OWN
+    local NSY = DOT2 and PC // 2 or PC
+    local function pack(a, ring, sx, sy)
+      local t = {table.unpack(a)}
+      for q = 0, FR - 1 do for c = 0, CB - 1 do for i = 0, NWIN - 1 do t[#t + 1] = ring[q][c][i] end end end
+      for c = 0, CB - 1 do for i = 1, NSX do t[#t + 1] = sx[c][i] end end
+      for k = 0, KB - 1 do for i = 1, NSY do t[#t + 1] = sy[k][i] end end
+      return t
+    end
+    local function unpack_state(t)
+      local a, ring, sx, sy, at = {}, {}, {}, {}, 1
+      for e = 1, NA do a[e] = t[at]; at = at + 1 end
+      for q = 0, FR - 1 do
+        ring[q] = {}
+        for c = 0, CB - 1 do
+          ring[q][c] = {}
+          for i = 0, NWIN - 1 do ring[q][c][i] = t[at]; at = at + 1 end
+        end
+      end
+      for c = 0, CB - 1 do sx[c] = {}; for i = 1, NSX do sx[c][i] = t[at]; at = at + 1 end end
+      for k = 0, KB - 1 do sy[k] = {}; for i = 1, NSY do sy[k][i] = t[at]; at = at + 1 end end
+      return a, ring, sx, sy
+    end
+
+    return {jitkc.for_(item_begin + wave * rpw, item_end, rpw * NW, acc0, function(ib, ...)
+      local acc = {...}
+      local n0 = ib / items_per_image
+      local x_base = n0:cast(I64) * x_sn:cast(I64) + c0:cast(I64) * x_sc:cast(I64)
+      local y_base = n0:cast(I64) * y_sn:cast(I64) + k0:cast(I64) * y_sk:cast(I64)
+      local function records(total, base)
+        return jitkc.min(total - base * ES, jitkc.const(I64, 0x7fffffff)):trunc("i32")
+      end
+      local xr = buffer.resource(x:at(x_base), records(x_bytes, x_base), RSRC)
+      local yr = buffer.resource(y:at(y_base), records(y_bytes, y_base), RSRC)
+      local item = ib + slot
+      local item_ok = item:lt(item_end)
+      local n = item / items_per_image
+      local oy_base = (item - n * items_per_image) * chunk
+      local oy_end = jitkc.min(P, oy_base + chunk)
+      local dn = n - n0
+      local x_row0 = dn * x_sn + in_col
+      local y_row0 = dn * y_sn + ox0
+      local xok = jitkc.and_(item_ok, col_x)
+      local yok = jitkc.and_(item_ok, col_y)
+      -- Prologue: the first FR - 1 input rows into slots 0 .. FR - 2; the next input row and dy row staged.
+      local zx = DOT2 and jitkc.const("i32", 0) or zero
+      local ring = {}
+      for r = 0, FR - 2 do
+        local iy = oy_base - pad_h + r
+        ring[r] = window(load_x(xr, jitkc.and_(xok, iy:ult(H)), x_row0 + iy * x_sh))
+      end
+      ring[FR - 1] = {}
+      for c = 0, CB - 1 do ring[FR - 1][c] = {}; for i = 0, NWIN - 1 do ring[FR - 1][c][i] = zx end end
+      local iy0 = oy_base - pad_h + FR - 1
+      local sx = load_x(xr, jitkc.and_(xok, iy0:ult(H)), x_row0 + iy0 * x_sh)
+      local sy = load_dy(yr, yok, y_row0 + oy_base * y_sp)
+      local state = pack(acc, ring, sx, sy)
+      local fin_state = {jitkc.for_(0, chunk, FR, state, function(i, ...)
+        local a, rg, sxv, syv = unpack_state({...})
+        for u = 0, FR - 1 do
+          local oy = oy_base + i + u
+          local dy = syv
+          rg[(u + FR - 1) % FR] = window(sxv)
+          -- The next row's input row (oy + 1 - ph + FR - 1) and dy row (oy + 1).
+          local more = (oy + 1):lt(oy_end)
+          local iy = oy + 1 - pad_h + FR - 1
+          sxv = load_x(xr, jitkc.and_(jitkc.and_(xok, more), iy:ult(H)), x_row0 + iy * x_sh)
+          syv = load_dy(yr, jitkc.and_(yok, more), y_row0 + (oy + 1) * y_sp)
+          local ring_now = rg
+          a = {jitkc.if_(jitkc.and_(yok, oy:lt(oy_end)), function()
+            return table.unpack(ring_row({table.unpack(a)}, ring_now, dy, u))
+          end, function() return table.unpack(a) end)}
+        end
+        return table.unpack(pack(a, rg, sxv, syv))
+      end)}
+      local a = unpack_state(fin_state)
+      return table.unpack(a)
+    end)}
+  end
+
+  local fin = knob.ring and ring_form() or pass_form()
+
+  -- Every lane holds sums of the same NA filter elements: halve them across the wave. Lanes M apart exchange half
+  -- of their values; the lower lane keeps the low half, the upper the high half, each adding its partner's. After
+  -- the last step lane l holds elements [l Q, l Q + Q).
+  local v = {}
+  for e = 0, NAP - 1 do v[e] = e < NA and fin[e + 1] or zero end
+  local cur = NAP
+  local m = WAVE // 2
+  while m >= 1 do
+    local h = cur // 2
+    local up = (lane & m):ne(0)
+    local partner = lane ~ m
+    local nv = {}
+    for i = 0, h - 1 do
+      local send = jitkc.select(up, v[i], v[i + h])
+      local keep = jitkc.select(up, v[i + h], v[i])
+      nv[i] = keep + shuffle.from_lane(send, partner)
+    end
+    v = nv
+    cur = h
+    m = m // 2
+  end
+
+  -- The workgroup's waves, added in wave order.
+  local red = jitkc.lds(F32, NW * NAP, {name = "red"})
+  for i = 0, QL - 1 do red[wave * NAP + lane * QL + i] = v[i] end
+  jitkc.barrier("lds")
+  local tid_all = jitkc.thread_id(0)
+  local kk_t = D3 and tap or jitkc.const("i32", 0)
+  jitkc.for_(tid_all, NA, NW * WAVE, function(e)
+    local sum = red[e]
+    for wv = 1, NW - 1 do sum = sum + red[e + wv * NAP] end
+    local s = e % FS
+    local r = (e / FS) % FR
+    local k = (e / (FS * FR)) % KB
+    local c = e / (FS * FR * KB)
+    local kk = k0 + k
+    local cc = cbi * CB + c
+    local flipped = flip:ne(0)
+    local rr = jitkc.select(flipped, FR - 1 - r, r)
+    local ss = jitkc.select(flipped, FS - 1 - s, s)
+    local tt = jitkc.select(flipped, T - 1 - kk_t, kk_t)
+    if SPLIT then
+      -- The split's sums in dw's packed logical order [K][C/G][T][R][S].
+      local idx = (((kk * cpg + cc) * T + tt) * FR + rr) * FS + ss
+      part[split * (K * cpg * T * FR * FS) + idx] = sum
+    else
+      local off = kk:cast(I64) * w_sk:cast(I64) + (cc * w_sc + tt * w_sd + rr * w_sh + ss * w_sw):cast(I64)
+      local bits = narrow(sum)
+      if DT == "f32" then w[off] = bits:bitcast(F32) else w[off] = bits:bitcast(DT) end
+    end
+  end)

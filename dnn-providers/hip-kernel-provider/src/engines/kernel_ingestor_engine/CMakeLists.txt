@@ -222,8 +222,9 @@ if(HIPKERNELPROVIDER_ENABLE_JITKC)
     # jitkc: kernels shipped prebuilt or compiled at plan build from descriptor + kernel files.
     target_sources(hip_kernel_provider_impl PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/JitkcKernelCode.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/packs/JitkcRmsNormNative.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/packs/JitkcConvNative.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/JitkcRmsNormNative.cpp)
+    # The jitkc convolution engines (HIPKERNELPROVIDER_ENABLE_JITKC_CONV) build into this library from
+    # src/engines/jitkc/conv/ (its CMakeLists.txt, added by src/engines/CMakeLists.txt).
     target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENGINE_JITKC=1)
     target_link_libraries(hip_kernel_provider_impl PUBLIC jitkc_client)
     # JIT compiles always run in jitkc-worker, found beside the plugin; without it a compile fails

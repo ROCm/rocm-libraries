@@ -69,6 +69,19 @@ public:
                                                       const KernelDefinition& kernel) const
         = 0;
 
+    /// How many prepare() calls for different kernels this handler can usefully run at once,
+    /// each on its own thread. A benchmarking plan build (`global.benchmarking`) prepares
+    /// its candidates that many at a time when every candidate's handler allows more than
+    /// one (the smallest value among them); otherwise, and by default (1), prepare() runs
+    /// on one thread at a time. A handler whose prepare() compiles in a pool of worker
+    /// processes returns the pool's size. Returning more than 1 promises that prepare() is
+    /// thread-safe for different kernels and for one @p context shared read-only.
+    // NOLINTNEXTLINE(portability-template-virtual-member-function)
+    virtual size_t prepareConcurrency() const
+    {
+        return 1;
+    }
+
     /// @note May run concurrently across threads; must not mutate @p prepared or the
     ///       handler.
     // NOLINTNEXTLINE(portability-template-virtual-member-function)

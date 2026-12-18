@@ -80,10 +80,15 @@ target_sources(hip_kernel_provider_tests PRIVATE
 
 # The jitkc adapter: its host cases read the rmsnorm descriptor from the jitkc source tree
 # (and skip when that tree is not beside the binary); its device cases read the AOT rmsnorm
-# objects the production pack staged for the local arch.
+# objects the production pack staged for the local arch. TestJitkcParamBounds also reads the
+# conv engines' descriptors when they are built (HKP_JITKC_CONV_DIR, from
+# src/tests/engines/jitkc/conv/CMakeLists.txt, which adds the conv engines' own tests).
 if(HIPKERNELPROVIDER_ENABLE_JITKC)
     target_sources(hip_kernel_provider_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/TestJitkcPrebuilt.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/TestJitkcKernargTemplate.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/TestJitkcParamBounds.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/TestGpuJitkcDiskCache.cpp
     )
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
         HKP_JITKC_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/kernels")

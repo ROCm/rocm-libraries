@@ -1,0 +1,10 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {"sgpr_spill": {"max": 320}},
+      "why": "about 40 wave-uniform i32 arguments (extents, strides, paddings, the plan's strips / bands / segments) plus the plane walk's uniform values outgrow the 106 SGPRs; LLVM spills them to VGPR lanes (v_writelane), never to scratch (the original spills 62-264 SGPRs on the same configs). scratch and VGPR spills stay at 0."
+    }
+  ]
+}
