@@ -76,15 +76,10 @@ rocsparse_status rocsparse::csrmv_select_algorithm(rocsparse_handle        handl
         return rocsparse_status_success;
     }
 
-    csrmv_partition<I, J>* built  = new csrmv_partition<I, J>();
-    const rocsparse_status status = built->compute(handle, m, nnz, csr_row_ptr);
-    if(status != rocsparse_status_success)
-    {
-        delete built;
-        return status;
-    }
+    auto built = std::make_unique<csrmv_partition<I, J>>();
+    RETURN_IF_ROCSPARSE_ERROR(built->compute(handle, m, nnz, csr_row_ptr));
     *alg = built->is_poor_fit() ? rocsparse::csrmv_alg_nnzsplit : rocsparse::csrmv_alg_adaptive;
-    p_partition[0] = built;
+    p_partition[0] = built.release();
     return rocsparse_status_success;
 }
 
@@ -171,11 +166,14 @@ rocsparse_status rocsparse::csrmv_analysis_template(rocsparse_handle          ha
         // The host partition already walked the row pointers. Record the longest
         // row on the descriptor nnz-split reads. Explicit nnz-split has no
         // partition and computes the longest row itself.
+        rocsparse::csrmv_info_ptr csrmv_info(nullptr,
+                                             rocsparse::csrmv_info_stream_deleter{handle->stream});
         if(partition[0] != nullptr)
         {
-            p_csrmv_info[0]                  = new _rocsparse_csrmv_info();
-            p_csrmv_info[0]->max_nnz_per_row = partition[0]->max_nnz_per_row();
+            csrmv_info.reset(new _rocsparse_csrmv_info());
+            csrmv_info->max_nnz_per_row = partition[0]->max_nnz_per_row();
         }
+        rocsparse_csrmv_info analysed_info = csrmv_info.get();
         RETURN_IF_ROCSPARSE_ERROR(
             rocsparse::csrmv_analysis_nnzsplit_template_dispatch(handle,
                                                                  trans,
@@ -186,8 +184,10 @@ rocsparse_status rocsparse::csrmv_analysis_template(rocsparse_handle          ha
                                                                  csr_val,
                                                                  csr_row_ptr,
                                                                  csr_col_ind,
-                                                                 p_csrmv_info,
+                                                                 &analysed_info,
                                                                  use_starting_block_ids));
+        csrmv_info.release();
+        p_csrmv_info[0] = analysed_info;
         break;
     }
 

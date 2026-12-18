@@ -31,6 +31,8 @@
 #include "rocsparse_lrb_info.hpp"
 #include "rocsparse_mat_descr.hpp"
 
+#include <memory>
+
 /********************************************************************************
  * \brief rocsparse_csrmv_info is a structure holding the rocsparse csrmv info
  * data gathered during csrmv_analysis.
@@ -94,6 +96,17 @@ typedef struct _rocsparse_csrmv_info
 
 namespace rocsparse
 {
+    // Deletes a csrmv info whose analysis failed. The buffers are freed on the stream that
+    // the analysis queued its work on, after that work, without waiting for the device.
+    struct csrmv_info_stream_deleter
+    {
+        hipStream_t stream{};
+        void        operator()(rocsparse_csrmv_info csrmv_info) const;
+    };
+
+    // Owns a csrmv info until a successful analysis hands it to the caller.
+    using csrmv_info_ptr = std::unique_ptr<_rocsparse_csrmv_info, csrmv_info_stream_deleter>;
+
     /********************************************************************************
    * \brief Copy csrmv info.
    *******************************************************************************/

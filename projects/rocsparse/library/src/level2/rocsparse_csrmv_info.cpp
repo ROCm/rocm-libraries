@@ -73,6 +73,15 @@ hipError_t _rocsparse_csrmv_info::free_memory(hipStream_t stream)
     return nnzsplit_status;
 }
 
+void rocsparse::csrmv_info_stream_deleter::operator()(rocsparse_csrmv_info csrmv_info) const
+{
+    if(csrmv_info != nullptr)
+    {
+        WARNING_IF_HIP_ERROR(csrmv_info->free_memory(this->stream));
+        delete csrmv_info;
+    }
+}
+
 rocsparse::csrmv_alg _rocsparse_csrmv_info::alg_for(rocsparse_operation operation) const
 {
     if(this->alg != rocsparse::csrmv_alg_default && this->trans == operation)
