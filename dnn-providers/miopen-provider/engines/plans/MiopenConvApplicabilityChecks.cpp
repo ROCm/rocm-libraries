@@ -154,8 +154,6 @@ void checkBiasDataTypeMatchesInput(const TensorAttributes& bias, const TensorAtt
     }
 }
 
-bool productFits(int64_t a, int64_t b);
-
 // Packed strides for `outputDims` laid out in the dimension order MIOpen derives for the input
 // tensor (see layoutOrder: dimensions sorted by stride, then length, descending, ties by index;
 // TensorDescriptor::find_permutation, which backs GetLayout / GetLayout_str in
@@ -177,11 +175,6 @@ std::vector<int64_t> packedStridesInLayoutOrder(const std::vector<int64_t>& inpu
     for(auto it = order.rbegin(); it != order.rend(); ++it)
     {
         strides[*it] = running;
-        if(!productFits(running, outputDims[*it]))
-        {
-            decline("Fused convolution output packed strides or element count overflow a 64-bit "
-                    "integer");
-        }
         running *= outputDims[*it];
     }
     return strides;

@@ -998,22 +998,10 @@ TEST(TestMiopenConvApplicabilityChecks, DeclinesOutputWithDifferentDimsThanConvo
     EXPECT_FALSE(layoutsSupported(builder));
 }
 
-TEST(TestMiopenConvApplicabilityChecks, DeclinesOverflowingOutputDims)
-{
-    // The element count 2 * 2^62 = 2^63 does not fit; the strides themselves do.
-    constexpr int64_t LARGE_W = 1LL << 60;
-    const auto builder = createValidConvFwdBiasActivGraph({4, 4, 4, 4},
-                                                          {64, 16, 4, 1},
-                                                          {4, 4, 1, 1},
-                                                          {4, 1, 1, 1},
-                                                          {2, 4, 1, LARGE_W},
-                                                          {4 * LARGE_W, LARGE_W, LARGE_W, 1});
-    EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("overflow"));
-}
-
 TEST(TestMiopenConvApplicabilityChecks, AcceptsOutputBelowOverflowLimit)
 {
-    // The element count 4 * 2^60 = 2^62 fits, and so does every packed stride.
+    // The element count 4 * 2^60 = 2^62 fits, and so does every packed stride; the element-count
+    // decline in checkOutputMatchesFusedDescriptor must not fire on such a graph.
     constexpr int64_t LARGE_W = 1LL << 60;
     const auto builder = createValidConvFwdBiasActivGraph({4, 4, 4, 4},
                                                           {64, 16, 4, 1},
@@ -1022,20 +1010,6 @@ TEST(TestMiopenConvApplicabilityChecks, AcceptsOutputBelowOverflowLimit)
                                                           {1, 4, 1, LARGE_W},
                                                           {4 * LARGE_W, LARGE_W, LARGE_W, 1});
     EXPECT_TRUE(layoutsSupported(builder));
-}
-
-TEST(TestMiopenConvApplicabilityChecks, DeclinesOutputOverflowingAtAnInnerDimension)
-{
-    // The first inner product, H * W = 2^32 * 2^32, already exceeds INT64_MAX, so the decline
-    // must come from an iteration other than the last one.
-    constexpr int64_t LARGE = 1LL << 32;
-    const auto builder = createValidConvFwdBiasActivGraph({4, 4, 4, 4},
-                                                          {64, 16, 4, 1},
-                                                          {4, 4, 1, 1},
-                                                          {4, 1, 1, 1},
-                                                          {2, 2, LARGE, LARGE},
-                                                          {1LL << 62, 1LL << 61, LARGE, 1});
-    EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("overflow"));
 }
 
 TEST(TestMiopenConvApplicabilityChecks, AcceptsPaddedOutputWithTiedUnitSpatialInputStrides)

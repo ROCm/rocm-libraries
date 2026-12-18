@@ -37,9 +37,6 @@ bool hasPassByValueTensor(const TensorMap& tensorMap);
 //    output ("The output descriptors dont match.", projects/miopen/src/fusion.cpp). No public API
 //    returns the fused output strides, so the check reproduces them; MIOpen's rejection of a
 //    layout it does not name is left to the device check.
-//  - the packed strides or the element count of the final activation output do not fit a 64-bit
-//    signed integer (the packed strides are the running products of its dims in layout order, so
-//    one bound covers both);
 // `biasAttr` is null for conv -> activation graphs.
 void checkConvFwdBiasActivLayouts(
     const hipdnn_flatbuffers_sdk::data_objects::ConvolutionFwdAttributes& convAttr,
