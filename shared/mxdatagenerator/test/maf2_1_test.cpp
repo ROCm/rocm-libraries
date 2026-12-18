@@ -85,6 +85,17 @@ namespace
         return chi2;
     }
 
+    // Size of the team OpenMP starts for a request of `requested` threads (fewer under
+    // OMP_THREAD_LIMIT).
+    int teamSize(int requested)
+    {
+        int n = 0;
+#pragma omp parallel num_threads(requested)
+#pragma omp single
+        n = omp_get_num_threads();
+        return n;
+    }
+
     // Length of [lo, hi) ∩ [a, b).
     double overlap(double lo, double hi, double a, double b)
     {
@@ -208,10 +219,10 @@ namespace
         EXPECT_NE(a.first, c.first);
     }
 
-    // The bytes follow the mxDataGenerator thread layout exactly: T = min(32, max threads),
-    // thread t uses mt19937(seed + t) over a static contiguous range of blocks, and each block
-    // draws its scale, then its elements in order. Covers tail blocks
-    // (40 = 2*16 + 8).
+    // The bytes follow the mxDataGenerator thread layout exactly: T threads (the team OpenMP
+    // gives a request for min(32, max threads), so fewer under OMP_THREAD_LIMIT), thread t
+    // uses mt19937(seed + t) over a static contiguous range of blocks, and each block draws its
+    // scale, then its elements in order. Covers tail blocks (40 = 2*16 + 8).
     TYPED_TEST(Maf2_1Test, MatchesSerialThreadLayout)
     {
         // Restore the thread count even when an ASSERT returns early.
@@ -232,7 +243,7 @@ namespace
             dgen.setSeed(seed);
             dgen.generate({40, 37}, {1, 40}, maf2_1Options(bs));
 
-            const int      T          = std::min(32, threads);
+            const int      T          = teamSize(std::min(32, threads));
             const auto     numBlocks  = dgen.numScaleBlocks();
             const uint8_t  one        = scaleOneByte<TypeParam>();
             const uint8_t  signBit    = signBitOf<TypeParam>();
