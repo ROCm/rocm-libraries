@@ -61,7 +61,8 @@ template <class TDb>
 fs::path FindDbRecord_t<TDb>::GetInstalledPathEmbed(const Handle& handle,
                                                     const std::string& path_suffix)
 {
-    static const auto embed_path = [&] {
+    const bool exact_only = handle.GetTargetProperties().SystemDbId() == "gfx1103";
+    const auto resolve    = [&] {
         const std::string ext = ".fdb.txt";
         const auto root_path  = GetSystemDbPath();
         const auto base_name  = handle.GetSystemDbBasename();
@@ -75,6 +76,8 @@ fs::path FindDbRecord_t<TDb>::GetInstalledPathEmbed(const Handle& handle,
         }
         else
         {
+            if(exact_only)
+                return fs::path{};
             MIOPEN_LOG_I2("inexact find database search");
             std::vector<fs::path> all_files;
             for(const auto& kinder : miopen_data())
@@ -119,7 +122,11 @@ fs::path FindDbRecord_t<TDb>::GetInstalledPathEmbed(const Handle& handle,
             }
             return best_path;
         }
-    }();
+    };
+    // Resolve gfx1103 per device, since different WGP counts can share a process.
+    if(exact_only)
+        return resolve();
+    static const auto embed_path = resolve();
     return embed_path;
 }
 
@@ -129,7 +136,8 @@ template <class TDb>
 fs::path FindDbRecord_t<TDb>::GetInstalledPathFile(const Handle& handle,
                                                    const std::string& path_suffix)
 {
-    static const fs::path installed_path = [&] {
+    const bool exact_only = handle.GetTargetProperties().SystemDbId() == "gfx1103";
+    const auto resolve    = [&] {
         const std::string ext = ".fdb.txt";
         const auto root_path  = GetSystemDbPath();
         const auto base_name  = handle.GetSystemDbBasename();
@@ -142,6 +150,8 @@ fs::path FindDbRecord_t<TDb>::GetInstalledPathFile(const Handle& handle,
             return std::move(file_path);
         }
 
+        if(exact_only)
+            return fs::path{};
         MIOPEN_LOG_I2("inexact find database search");
         if(!fs::is_directory(root_path))
         {
@@ -202,8 +212,11 @@ fs::path FindDbRecord_t<TDb>::GetInstalledPathFile(const Handle& handle,
             }
         }
         return std::move(file_path);
-    }();
-
+    };
+    // Resolve gfx1103 per device, since different WGP counts can share a process.
+    if(exact_only)
+        return resolve();
+    static const auto installed_path = resolve();
     return installed_path;
 }
 #endif

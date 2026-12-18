@@ -118,7 +118,8 @@ struct ExecutionContext
 #if MIOPEN_EMBED_DB
     fs::path GetPerfDbPathEmbed(std::string_view prefix = "") const
     {
-        static const auto result = [&] {
+        const bool exact_only = GetStream().GetTargetProperties().SystemDbId() == "gfx1103";
+        const auto resolve    = [&] {
             auto pdb_path(GetSystemDbPath());
             std::ostringstream filename;
             if(!prefix.empty())
@@ -139,6 +140,8 @@ struct ExecutionContext
             }
             else
             {
+                if(exact_only)
+                    return fs::path{};
                 MIOPEN_LOG_I2("inexact embedded perf database search");
                 const auto db_id        = GetStream().GetTargetProperties().SystemDbId();
                 const int real_cu_count = GetStream().GetMaxComputeUnits();
@@ -183,13 +186,18 @@ struct ExecutionContext
                 return best_path;
             }
             return fs::path();
-        }();
+        };
+        // Resolve gfx1103 per device, since different WGP counts can share a process.
+        if(exact_only)
+            return resolve();
+        static const auto result = resolve();
         return result;
     }
 #else
     fs::path GetPerfDbPathFile(std::string_view prefix = "") const
     {
-        static const auto result = [&] {
+        const bool exact_only = GetStream().GetTargetProperties().SystemDbId() == "gfx1103";
+        const auto resolve    = [&] {
             const auto pdb_path(GetSystemDbPath());
 #if MIOPEN_ENABLE_SQLITE && MIOPEN_USE_SQLITE_PERFDB
             constexpr std::string_view ext = ".db";
@@ -210,6 +218,8 @@ struct ExecutionContext
             }
             else
             {
+                if(exact_only)
+                    return fs::path{};
                 MIOPEN_LOG_I2("inexact perf database search");
                 const auto db_id        = GetStream().GetTargetProperties().SystemDbId();
                 const int real_cu_count = GetStream().GetMaxComputeUnits();
@@ -270,7 +280,11 @@ struct ExecutionContext
                 }
             }
             return fs::path{};
-        }();
+        };
+        // Resolve gfx1103 per device, since different WGP counts can share a process.
+        if(exact_only)
+            return resolve();
+        static const auto result = resolve();
         return result;
     }
 #endif
