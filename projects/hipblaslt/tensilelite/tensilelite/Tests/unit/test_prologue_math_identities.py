@@ -2200,3 +2200,41 @@ def test_a8_lra_lsu_offset_both_targets(isa):
         prog, d, stride = Program(now), case[0] * case[1], _lra_stride(case)
         for tid in tids:
             assert prog.run({"vSerial": tid})["v5"] == mul(tid // d, stride), (case, tid)
+
+
+# A11: the StaggerU restore; the packed arguments are in s41.
+_STAGGERU_FRAME = ([("s", "StaggerU")], lambda: [SMovB32(dst=sgpr(41), src=5)],
+                   lambda: [SAddU32(dst=sgpr(42), src0=sgpr("StaggerU"), src1=1)])
+
+
+def _staggeru_today(module, _=None):
+    sgprPackedArgs = 41
+    module.add(SAndB32(dst=sgpr("StaggerU"), src0=sgpr(sgprPackedArgs), src1=hex(0xFFFF0000), comment="Restore StaggerU related vars"))
+    module.add(SLShiftRightB32(dst=sgpr("StaggerU"), shiftHex=hex(16), src=sgpr("StaggerU")))
+
+
+def _staggeru_now(module, _=None):
+    sgprPackedArgs = 41
+    module.appendModule(scalarHigh16(sgpr("StaggerU"), sgpr(sgprPackedArgs), "Restore StaggerU related vars"))
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_a11_staggeru_text_unchanged_on_old_targets(isa):
+    _check_old_targets(isa, _staggeru_today, _staggeru_now, [None])
+
+
+@pytest.mark.parametrize("isa", _DELAY_ISAS)
+def test_a11_staggeru_delay_alu_unchanged(isa):
+    _check_delay_alu(isa, _STAGGERU_FRAME, _staggeru_today, _staggeru_now, [None])
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+def test_a11_staggeru_both_targets(isa):
+    """StaggerU = packed >> 16 on both targets; gfx1250 is one s_lshr_b32."""
+    _target(isa)
+    site = Module("s")
+    _staggeru_now(site)
+    prog = Program(site)
+    assert prog.opcodes() == (["s_lshr_b32"] if isa == NEW else ["s_and_b32", "s_lshr_b32"])
+    for x in [(h << 16) | lo for h in range(0, 1 << 16, 257) for lo in (0, 1, 0xFFFF)] + _U32:
+        assert prog.run({"s41": x})["sStaggerU"] == x >> 16, x
