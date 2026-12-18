@@ -33,7 +33,7 @@ from .Common import printExit, printWarning, print2, \
 from .Common.TimingInstrumentation import timing_context
 from .Common.Architectures import gfxToIsa
 from .SolutionStructs import Solution, ProblemSizes
-from .SolutionStructs.CompactSolution import compactLibrarySolutions
+from .SolutionStructs.CompactSolution import CompactSolution, compactLibrarySolutions
 from .SolutionStructs.Solution import getTypeMismatchCollector, resetTypeMismatchCollector
 from .SolutionStructs.Problem import ProblemType, problemTypeToEnum
 from .Utilities import BinaryLibraryIO
@@ -893,28 +893,48 @@ class _BuildSolution:
         )
 
 
-def parseLibraryLogicData(
-        data,
-        srcFile,
-        assembler,
-        splitGSU: bool,
-        printSolutionRejectionReason: bool,
-        printIndexAssignmentInfo: bool,
-        isaInfoMap: Dict[str, IsaInfo],
-        lazyLibraryLoading: bool,
-        *,
-        compactWith=None,
-    ):
-    """Parse one logic document, normally retaining its editable generators.
+LOGIC_SOLUTION_SHARD_THRESHOLD = 512
+LOGIC_SOLUTION_SHARD_SIZE = 256
 
-    Passing helper naming callables in compactWith requests a compact build
-    result. The library then owns its generators and the raw matching table
-    and editable generator list are omitted from the returned tuple.
-    """
-    # Reset the type mismatch collector at the start to capture all type
-    # mismatches from both ProblemType and Solution constructors
+
+class _LogicSolutionContext(NamedTuple):
+    archName: str
+    cuCount: Optional[int]
+    deviceNames: Optional[list]
+    problemType: ProblemType
+    libDefaults: dict
+    splitGSU: bool
+    printSolutionRejectionReason: bool
+    printIndexAssignmentInfo: bool
+    assembler: Any
+    isaInfoMap: Dict[str, IsaInfo]
+    srcFile: str
+    compactWith: Any
+    forceRebuild: bool
+
+
+class _PreparedLogicHeader(NamedTuple):
+    data: dict
+    context: _LogicSolutionContext
+    lazyLibraryLoading: bool
+
+
+class LogicSolutionBatches(NamedTuple):
+    header: _PreparedLogicHeader
+    slices: list
+
+
+def mergeTypeMismatchSnapshot(aggregate, snapshot):
+    """Add a parser's detached mismatch counts without touching its collector."""
+    for key, entry in snapshot.items():
+        target = aggregate.setdefault(key, {"count": 0, "values": set(), "files": set()})
+        target["count"] += entry["count"]
+        target["values"].update(entry["values"])
+        target["files"].update(entry["files"])
+
+
+def _prepareLibraryLogicData(data, srcFile, printIndexAssignmentInfo):
     resetTypeMismatchCollector()
-
     if isinstance(data, list):
         data = parseLibraryLogicList(data, srcFile)
     elif isinstance(data, dict):
@@ -937,7 +957,6 @@ def parseLibraryLogicData(
                     data["Library"]["table"], data.get("Solutions", []), companion
                 )
 
-
     if "CUCount" not in data:
         data["CUCount"] = None
     normalizeLogicProblemType(data["ProblemType"])
@@ -953,17 +972,17 @@ def parseLibraryLogicData(
         srcFile=srcFile,
         raiseOnTypeMismatch=False,
     )
-    # Per-file defaults: fill missing solution keys from this first, then defaultSolution.
-    libDefaults: dict[str, Any] = (
-        dict(data["DefaultSolution"])
-        if isinstance(data.get("DefaultSolution"), dict)
-        else {}
-    )
+    return data, problemType, getTypeMismatchCollector()
 
-    # unpack solution
-    def solutionStateToSolution(solutionState, assembler, isaInfoMap) -> Optional[Solution]:
+
+def _parseLogicSolutions(rawSolutions, context):
+    problemType = context.problemType
+    srcFile = context.srcFile
+    printIndexAssignmentInfo = context.printIndexAssignmentInfo
+
+    def solutionStateToSolution(solutionState) -> Optional[Solution]:
         declared = dict(solutionState)
-        solutionState = fillSolutionDefaults(solutionState, libDefaults)
+        solutionState = fillSolutionDefaults(solutionState, context.libDefaults)
 
         if "KernelLanguage" not in solutionState.keys():
             solutionState["KernelLanguage"] = defaultSolution["KernelLanguage"]
@@ -971,9 +990,9 @@ def parseLibraryLogicData(
             solutionState["CustomKernelName"] = defaultSolution.get("CustomKernelName", "")
 
         if solutionState["KernelLanguage"] == "Assembly":
-            solutionState["ISA"] = gfxToIsa(data["ArchitectureName"])
-        solutionState["CUCount"] = data["CUCount"]
-        solutionState["DeviceNames"] = data.get("DeviceNames", None)
+            solutionState["ISA"] = gfxToIsa(context.archName)
+        solutionState["CUCount"] = context.cuCount
+        solutionState["DeviceNames"] = context.deviceNames
         # force redo the deriving of parameters, make sure old version logic yamls can be validated
         solutionState["AssignedProblemIndependentDerivedParameters"] = False
         solutionState["AssignedDerivedParameters"] = False
@@ -1029,30 +1048,107 @@ def parseLibraryLogicData(
         else:
             solutionState["ProblemType"]['DataTypeB'] = getRealDataTypeB(solutionState["ProblemType"]['DataTypeB'])
 
-        solutionObject = Solution(
-                             solutionState,
-                             splitGSU,
-                             printSolutionRejectionReason,
-                             printIndexAssignmentInfo,
-                             assembler,
-                             isaInfoMap,
-                             srcFile,
-                             raiseProblemTypeOnTypeMismatch=False,
-                         )
-        return solutionObject
+        return Solution(
+            solutionState,
+            context.splitGSU,
+            context.printSolutionRejectionReason,
+            printIndexAssignmentInfo,
+            context.assembler,
+            context.isaInfoMap,
+            srcFile,
+            raiseProblemTypeOnTypeMismatch=False,
+        )
 
     resetTypeMismatchCollector()
-    allSolutions = [solutionStateToSolution(solutionState, assembler, isaInfoMap) for solutionState in data["Solutions"]]
-    skipped = sum(1 for s in allSolutions if s is None)
+    solutions = []
+    skipped = 0
+    for rawSolution in rawSolutions:
+        solution = solutionStateToSolution(rawSolution)
+        if solution is None:
+            skipped += 1
+        else:
+            solutions.append(solution)
+    return solutions, skipped, getTypeMismatchCollector()
+
+
+def _logicSolutionClass(context, mismatches):
+    if (context.compactWith is not None and not context.forceRebuild
+            and not mismatches and not context.printIndexAssignmentInfo
+            and not globalParameters["PrintLDSLayout"]):
+        return _BuildSolution
+    return Contractions.Solution
+
+
+def _warnSkippedSolutions(skipped):
     if skipped:
         printWarning(f"Skipped {skipped} solution(s) due to missing or invalid custom.config")
-    solutions = [s for s in allSolutions if s is not None]
-    typeMismatches = getTypeMismatchCollector()
 
-    # Preserve all constructor diagnostics when the caller requests tracing
-    # or a solution in this file reported a type mismatch.
-    transfer = (compactWith is not None and not typeMismatches
-                and not printIndexAssignmentInfo and not globalParameters["PrintLDSLayout"])
+
+def parseLibraryLogicData(
+        data,
+        srcFile,
+        assembler,
+        splitGSU: bool,
+        printSolutionRejectionReason: bool,
+        printIndexAssignmentInfo: bool,
+        isaInfoMap: Dict[str, IsaInfo],
+        lazyLibraryLoading: bool,
+        *,
+        compactWith=None,
+        shardThreshold=None,
+        shardSize=LOGIC_SOLUTION_SHARD_SIZE,
+    ):
+    """Parse a logic document, or prepare batches when compacting a large file.
+
+    Without compactWith, retain the editable generators and raw matching rows
+    in the LibraryLogic result. Compact callers can opt into batching by
+    supplying a shardThreshold.
+    """
+    data, problemType, headerTypeMismatches = _prepareLibraryLogicData(
+        data, srcFile, printIndexAssignmentInfo
+    )
+    # Per-file defaults: fill missing solution keys from this first, then defaultSolution.
+    libDefaults: dict[str, Any] = (
+        dict(data["DefaultSolution"])
+        if isinstance(data.get("DefaultSolution"), dict)
+        else {}
+    )
+
+    rawSolutions = data["Solutions"]
+    batchSolutions = (
+        compactWith is not None and shardThreshold is not None and len(rawSolutions) > shardThreshold
+    )
+    context = _LogicSolutionContext(
+        data["ArchitectureName"], data["CUCount"], data.get("DeviceNames"),
+        problemType, libDefaults, splitGSU, printSolutionRejectionReason,
+        printIndexAssignmentInfo, assembler, isaInfoMap, srcFile, compactWith,
+        batchSolutions and bool(headerTypeMismatches),
+    )
+    if batchSolutions:
+        # Keep only the fields needed to build the runtime hierarchy. In
+        # particular ExactLogic aliases Library["table"] in matching YAML.
+        headerData = {
+            key: data[key] for key in (
+                "ScheduleName", "ArchitectureName", "CUCount", "DeviceNames",
+                "ProblemType", "PerfMetric", "LibraryType", "Library",
+            ) if key in data
+        }
+        if data["LibraryType"] == "Matching":
+            headerData["Library"] = SolutionLibrary.MatchingLibrary.PackOriginalState(
+                data["Library"], data["ProblemType"]
+            )
+        header = _PreparedLogicHeader(headerData, context, lazyLibraryLoading)
+        slices = [
+            rawSolutions[i:i + shardSize] for i in range(0, len(rawSolutions), shardSize)
+        ]
+        return LogicSolutionBatches(header, slices)
+
+    # Historically the parser resets the collector after constructing the file
+    # ProblemType. Report the mismatches from the first pass over solutions.
+    # Each solution checks its own ProblemType, including any custom overrides.
+    solutions, skipped, typeMismatches = _parseLogicSolutions(rawSolutions, context)
+    _warnSkippedSolutions(skipped)
+    solutionClass = _logicSolutionClass(context, typeMismatches)
     newLibrary, _ = SolutionLibrary.MasterSolutionLibrary.FromOriginalState(
         data,
         solutions,
@@ -1063,7 +1159,7 @@ def parseLibraryLogicData(
         isaInfoMap,
         lazyLibraryLoading,
         logicFile=srcFile,
-        solutionClass=_BuildSolution if transfer else Contractions.Solution,
+        solutionClass=solutionClass,
     )
 
     exactLogic = data.get("ExactLogic")
@@ -1074,6 +1170,48 @@ def parseLibraryLogicData(
         solutions = exactLogic = None
     return LibraryLogic(data["ScheduleName"], data["ArchitectureName"], problemType,
                         solutions, exactLogic, newLibrary, typeMismatches)
+
+
+def parseLogicSolutionShard(shardIdx, rawSlice, context):
+    """Build and compact one ordered slice of a logic file's solutions."""
+    solutions, skipped, mismatches = _parseLogicSolutions(rawSlice, context)
+    solutionClass = _logicSolutionClass(context, mismatches)
+    ptStrCache = {}
+    records = []
+    for solution in solutions:
+        record = solutionClass.FromSolutionStruct(
+            solution, context.splitGSU, context.printSolutionRejectionReason,
+            context.printIndexAssignmentInfo, context.assembler, context.isaInfoMap,
+        )
+        record.originalSolution = CompactSolution.fromSolution(
+            record.originalSolution, context.splitGSU, context.compactWith,
+            _ptStrCache=ptStrCache,
+        )
+        records.append(record)
+    return shardIdx, records, skipped, mismatches
+
+
+def assembleLogicSolutionShards(header, shards):
+    """Bind a file's completed shards to its matching table in YAML order."""
+    records = []
+    skipped = 0
+    # The legacy parser resets its collector after building the file's
+    # ProblemType. Each shard reports its first pass over the solutions.
+    mismatches = {}
+    for shardIdx in range(len(shards)):
+        _, shardRecords, shardSkipped, shardMismatches = shards[shardIdx]
+        records.extend(shardRecords)
+        skipped += shardSkipped
+        mergeTypeMismatchSnapshot(mismatches, shardMismatches)
+    _warnSkippedSolutions(skipped)
+    data, context = header.data, header.context
+    library, _ = SolutionLibrary.MasterSolutionLibrary.FromSolutionRecords(
+        data, records, header.lazyLibraryLoading, logicFile=context.srcFile
+    )
+    return LibraryLogic(
+        data["ScheduleName"], context.archName, context.problemType,
+        None, None, library, mismatches,
+    )
 
 
 def parseLibraryLogicList(data, srcFile="?"):

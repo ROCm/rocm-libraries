@@ -22,6 +22,9 @@
 #
 ################################################################################
 
+from joblib._parallel_backends import LokyBackend
+from joblib.externals.loky import get_reusable_executor
+
 import rocisa
 
 import atexit
@@ -38,8 +41,8 @@ import sys
 import pickle
 import sys
 import zlib
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from timeit import default_timer as timer
@@ -71,6 +74,7 @@ from ..Common import (
 from ..Common.Architectures import archNamesByIsa, architectureMap, baseArchName, compilerTargetOf, gfxToIsa, isaCollisionFreeGroups, isaToGfx, splitArchsFromPredicates, filterLogicFilesByPredicates, expandAllArchitectures, steppingArchOf
 from ..Common.Capabilities import applyArchCapOverrides, makeIsaInfoMap
 from ..Common.GlobalParameters import assignGlobalParameters, globalParameters
+from ..Common.Parallel import pcallWithGlobalParamsMultiArg
 from ..Common.TimingInstrumentation import timing_context
 from ..SolutionStructs.Naming import RegisterAllocationMerges, getKernelCompileKey, \
     getKernelFileBase, getKeyNoInternalArgs, getKernelNameMin
@@ -160,6 +164,102 @@ def _parseAndValidateLogicFileForLibrary(
         compactWith=kernelObjectNameCallables(),
     )
     return logic, validation
+
+
+_DEFAULT_PARALLEL_MAP = ParallelMap2
+_DEFAULT_PARSE_LOGIC = _parseLogicFileForLibrary
+_DEFAULT_PARSE_AND_VALIDATE_LOGIC = _parseAndValidateLogicFileForLibrary
+
+
+def _prepareLogicFileForLibrary(fileArgs, shardThreshold, shardSize):
+    (filename, assembler, splitGSU, printRejection, printAssignments,
+     isaInfoMap, lazy, *validationArgs) = fileArgs
+    rawData = LibraryIO.read(filename, True)
+    validation = None
+    if validationArgs:
+        logicPath, knownBugs, rocIsaData = validationArgs
+        validation = validateLogicFileData(
+            Path(filename), logicPath, rawData, isaInfoMap, knownBugs, rocIsaData=rocIsaData
+        )
+        keep, total, _, chipIdFailures, _ = validation
+        if (total - keep) > 0 or chipIdFailures > 0:
+            return None, validation
+    logic = LibraryIO.parseLibraryLogicData(
+        rawData, filename, assembler, splitGSU, printRejection, printAssignments, isaInfoMap, lazy,
+        compactWith=kernelObjectNameCallables(), shardThreshold=shardThreshold, shardSize=shardSize,
+    )
+    return logic, validation
+
+
+def _logicFileSize(filename):
+    try:
+        return os.path.getsize(filename)
+    except OSError:
+        return 0
+
+
+def _loadLogicFilesInBatches(fileArgs, threadCount, validateLogic):
+    """Use one executor for file reads and solution batches, yielding files in input order."""
+    files = sorted(enumerate(fileArgs), key=lambda item: _logicFileSize(item[1][0]), reverse=True)
+    print(f"Loading Logics...: Launching {threadCount} threads for {len(files)} tasks...", flush=True)
+    started = timer()
+    # The raw executor bypasses joblib's native thread limits. NumPy's sort
+    # needs one CPU and importing NumPy can start a BLAS pool in every worker.
+    workerEnv = LokyBackend(inner_max_num_threads=1)._prepare_worker_env(threadCount)
+    executor = get_reusable_executor(max_workers=threadCount, env=workerEnv)
+
+    def submit(fn, *args):
+        return executor.submit(pcallWithGlobalParamsMultiArg, fn, args, globalParameters)
+
+    pending = {}
+    batches = {}
+    ready = {}
+    nextFile = 0
+    try:
+        for fileIndex, args in files:
+            pending[submit(
+                _prepareLogicFileForLibrary, args,
+                LibraryIO.LOGIC_SOLUTION_SHARD_THRESHOLD, LibraryIO.LOGIC_SOLUTION_SHARD_SIZE,
+            )] = fileIndex
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            while done:
+                future = done.pop()
+                fileIndex = pending.pop(future)
+                result = future.result()
+                del future
+                if fileIndex in batches:
+                    header, validation, shardCount, shards = batches[fileIndex]
+                    shards[result[0]] = result
+                    if len(shards) == shardCount:
+                        ready[fileIndex] = LibraryIO.assembleLogicSolutionShards(header, shards), validation
+                        del batches[fileIndex]
+                    del header, shards
+                else:
+                    logic, validation = result
+                    if isinstance(logic, LibraryIO.LogicSolutionBatches):
+                        batches[fileIndex] = logic.header, validation, len(logic.slices), {}
+                        for shardIndex, rawSlice in enumerate(logic.slices):
+                            pending[submit(
+                                LibraryIO.parseLogicSolutionShard, shardIndex, rawSlice, logic.header.context
+                            )] = fileIndex
+                        del rawSlice
+                    else:
+                        ready[fileIndex] = logic, validation
+                    del logic
+                del result
+            while nextFile in ready:
+                item = ready.pop(nextFile)
+                nextFile += 1
+                yield item if validateLogic else item[0]
+    except BaseException:
+        for future in pending:
+            future.cancel()
+        # loky marks queued calls running before workers receive them, so
+        # cancellation alone can leave the process waiting for those calls.
+        executor.shutdown(wait=True, kill_workers=True)
+        raise
+    print(f"Loading Logics...: Done. ({timer() - started:.1f} secs elapsed)", flush=True)
 
 
 def libraryRoot(outputPath: Union[str, Path]) -> Path:
@@ -1538,7 +1638,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
     else:
         archs = args["Architecture"].split("_")  # workaround for cmake list in list issue
 
-    solutions = []
     masterLibraries = {}
     nextSolIndex = 0
     splitGSU = False
@@ -1584,25 +1683,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
         )
         parseFn = _parseLogicFileForLibrary
 
-    def libraryIter(lib: MasterSolutionLibrary):
-        if len(lib.solutions):
-            for i, s in enumerate(lib.solutions.items()):
-                yield (i, *s)
-        else:
-            for _, lazyLib in lib.lazyLibraries.items():
-                yield from libraryIter(lazyLib)
-
-    def mergeTypeMismatchSnapshot(
-        aggregate: dict,
-        snapshot: dict,
-    ) -> None:
-        """Merge one parseLibraryLogicFile() mismatch snapshot into aggregate."""
-        for key, entry in snapshot.items():
-            target = aggregate.setdefault(key, {"count": 0, "values": set(), "files": set()})
-            target["count"] += entry["count"]
-            target["values"].update(entry["values"])
-            target["files"].update(entry["files"])
-
     # parseLibraryLogicData() uses Solution.py's module-level type mismatch
     # collector as a per-file scratch buffer: it resets the collector at parse
     # start, builds the ProblemType/Solution objects, and returns a snapshot in
@@ -1631,10 +1711,21 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
     # of the run, which makes the cyclic collector the dominant cost of this
     # phase (5x) if left running. See deferCyclicGC.
     valKeep = valTotal = valKnownBugSkips = valChipIdFailures = valStaleKnownBugs = 0
-    with deferCyclicGC():
-        parsedLibraries = ParallelMap2(
-            parseFn, fIter, "Loading Logics...", return_as="generator"
-        )
+    threadCount = CPUThreadCount()
+    useBatchedLoader = (
+        threadCount > 1 and bool(logicFiles) and ParallelMap2 is _DEFAULT_PARALLEL_MAP
+        and _parseLogicFileForLibrary is _DEFAULT_PARSE_LOGIC
+        and _parseAndValidateLogicFileForLibrary is _DEFAULT_PARSE_AND_VALIDATE_LOGIC
+    )
+    with deferCyclicGC(), ExitStack() as stack:
+        if useBatchedLoader:
+            parsedLibraries = stack.enter_context(
+                closing(_loadLogicFilesInBatches(fIter, threadCount, validateLogic))
+            )
+        else:
+            parsedLibraries = ParallelMap2(
+                parseFn, fIter, "Loading Logics...", return_as="generator"
+            )
         for item in parsedLibraries:
             if validateLogic:
                 library, validation = item
@@ -1649,7 +1740,7 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
             else:
                 library = item
             _, architectureName, _, _, _, newLibrary, typeMismatches = library
-            mergeTypeMismatchSnapshot(typeMismatchAggregate, typeMismatches)
+            LibraryIO.mergeTypeMismatchSnapshot(typeMismatchAggregate, typeMismatches)
 
             if architectureName == "":
                 continue
@@ -1660,28 +1751,44 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
                 masterLibraries[architectureName] = newLibrary
                 masterLibraries[architectureName].version = args["CodeObjectVersion"]
 
-    if validateLogic and logicFiles:
-        valRejects = valTotal - valKeep
-        print(f"Total  {valTotal} solutions")
-        print(f"Keep   {valKeep} solutions")
-        print(f"Reject {valRejects} solutions")
-        if valKnownBugSkips > 0:
-            print(f"Known-bugs skip  {valKnownBugSkips} solutions (see --known-bugs YAML)")
-        if valChipIdFailures > 0:
-            print(f"Chip-ID failures  {valChipIdFailures} files")
-        if valStaleKnownBugs > 0:
-            print(
-                f"Stale known-bugs  {valStaleKnownBugs} entries now pass validation "
-                "(remove them from the known-bugs YAML)"
-            )
-        if valRejects > 0 or valChipIdFailures > 0:
-            raise SystemExit(1)
+    try:
+        if validateLogic and logicFiles:
+            valRejects = valTotal - valKeep
+            print(f"Total  {valTotal} solutions")
+            print(f"Keep   {valKeep} solutions")
+            print(f"Reject {valRejects} solutions")
+            if valKnownBugSkips > 0:
+                print(f"Known-bugs skip  {valKnownBugSkips} solutions (see --known-bugs YAML)")
+            if valChipIdFailures > 0:
+                print(f"Chip-ID failures  {valChipIdFailures} files")
+            if valStaleKnownBugs > 0:
+                print(
+                    f"Stale known-bugs  {valStaleKnownBugs} entries now pass validation "
+                    "(remove them from the known-bugs YAML)"
+                )
+            if valRejects > 0 or valChipIdFailures > 0:
+                raise SystemExit(1)
 
-    # After all YAML files have been parsed and Solution objects created,
-    # fail on any type mismatches that were collected.
-    resetTypeMismatchCollector()
-    mergeTypeMismatchCollector(typeMismatchAggregate)
-    raiseIfTypeMismatches()
+        # The parser has consumed every file, so report the full set of mismatches.
+        resetTypeMismatchCollector()
+        mergeTypeMismatchCollector(typeMismatchAggregate)
+        raiseIfTypeMismatches()
+        return _finalizeLogicDataAndSolutions(masterLibraries, args["GenSolTable"])
+    except BaseException:
+        if useBatchedLoader:
+            # The exhausted loader has left its idle pool for the caller.
+            shutdownWorkerPool()
+        raise
+
+
+def _finalizeLogicDataAndSolutions(masterLibraries, genSolTable):
+    def libraryIter(lib: MasterSolutionLibrary):
+        if len(lib.solutions):
+            for i, s in enumerate(lib.solutions.items()):
+                yield (i, *s)
+        else:
+            for _, lazyLib in lib.lazyLibraries.items():
+                yield from libraryIter(lazyLib)
 
     # Sort masterLibraries to make global soln index values deterministic
     solnReIndex = 0
@@ -1702,7 +1809,7 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
                 sol.index = solnReIndex
                 solnReIndex += 1
 
-    if args["GenSolTable"]:
+    if genSolTable:
         matchTable = {}
         # Match yaml file solutions to solution index
         for _, masterLibrary in masterLibraries.items():
@@ -1721,6 +1828,7 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
         # entries) and BEFORE the codeObjectFile-assignment loop below (which
         # snapshots the dict key as the on-disk filename for each solution).
         renameFallbacksPerArch(masterLibraries)
+    solutions = []
     solIndex = []
     for _, masterLibrary in masterLibraries.items():
         for _, sol in masterLibrary.solutions.items():
@@ -2104,15 +2212,16 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
         print2("#   %s" % logicFile)
 
     start_glds = timer()
-    solutions, masterLibraries, libraryMapping = generateLogicDataAndSolutions(
-        logicFiles, arguments, asmToolchain.assembler, isaInfoMap
-    )
-    uidMappingPerArch = buildSolutionUidMappings(masterLibraries)
-    stop_glds = timer()
-    print(f"Time to load yaml files (s): {(stop_glds-start_glds):3.2f}")
-    # Codegen gets fresh workers rather than ones still holding the heap they
-    # grew parsing YAML.
-    shutdownWorkerPool()
+    try:
+        solutions, masterLibraries, libraryMapping = generateLogicDataAndSolutions(
+            logicFiles, arguments, asmToolchain.assembler, isaInfoMap
+        )
+        uidMappingPerArch = buildSolutionUidMappings(masterLibraries)
+        stop_glds = timer()
+        print(f"Time to load yaml files (s): {(stop_glds-start_glds):3.2f}")
+    finally:
+        # Release the logic workers' heaps before codegen or on load failure.
+        shutdownWorkerPool()
 
 
     kernels = generateKernelObjectsFromSolutions(solutions)

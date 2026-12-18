@@ -23,7 +23,7 @@
 ################################################################################
 
 import copy
-from typing import Dict
+from typing import Dict, NamedTuple
 
 from . import Properties
 from . import Hardware
@@ -32,7 +32,7 @@ from .Common import state, IsaInfo
 from .Common.Architectures import gfxToIsa, supportsChipIdPredicate
 from .SolutionStructs.Naming import getSolutionNameMin, getKernelNameMin
 from .SolutionStructs.CompactSolution import CompactSolution, hydrateSolution
-from .MatchingTable import MatchingTable, NotExactlyRepresentable
+from .MatchingTable import MatchingTable, NotExactlyRepresentable, _numpy
 from .Common.Utilities import printWarning
 from .SolutionStructs.Problem import isFusedA2A, splitFusedA2ARow
 
@@ -90,12 +90,22 @@ class PlaceholderLibrary:
             )
 
 
+class _MatchingColumns(NamedTuple):
+    properties: list
+    keys: object
+    solutionIndices: object
+    speeds: object
+    speedIsInt: object
+    distance: str
+    useKdTree: bool
+
+
 class MatchingLibrary:
     Tag = "Matching"
     StateKeys = [("type", "tag"), "properties", "table", "distance", "useKdTree"]
 
-    @classmethod
-    def FromOriginalState(cls, d, solutions, problemType=None):
+    @staticmethod
+    def _originalColumns(d, solutions, problemType):
         indices = d["indexOrder"]
         distance = d["distance"]
         origTable = d["table"]
@@ -142,7 +152,7 @@ class MatchingLibrary:
         for row in origTable:
             try:
                 index = row[1][0]
-                solution = solutions[index]
+                solution = index if solutions is None else solutions[index]
                 key = list([row[0][i] for i in keyOrder])
                 if fusedA2A:
                     key += splitFusedA2ARow(row[0], problemType)[2]
@@ -154,6 +164,74 @@ class MatchingLibrary:
             sols.append(solution)
             if hasSpeed:
                 speeds.append(speed)
+        return properties, keys, sols, speeds
+
+    @classmethod
+    def PackOriginalState(cls, d, problemType):
+        """Pack matching rows before sending a sharded file to the parent."""
+        np = _numpy()
+        if np is None:
+            return d
+        try:
+            properties, keys, indices, speeds = cls._originalColumns(d, None, problemType)
+            if any(type(index) is not int for index in indices):
+                return d
+            columns = MatchingTable.fromColumns(keys, indices, speeds)
+            if columns is None:
+                return d
+            solutionIndices = np.array(columns.solutions, dtype=np.int64)
+        except (OverflowError, ValueError, TypeError, LookupError, RuntimeError):
+            # The normal path skips rows for absent solutions before inspecting
+            # their keys and speeds, including validation of fused A2A keys.
+            # It also owns any row-storage warning.
+            return d
+
+        def narrowForTransport(column):
+            bounds = np.iinfo(np.int32)
+            if bounds.min <= column.min() and column.max() <= bounds.max:
+                return column.astype(np.int32)
+            return column
+
+        return _MatchingColumns(
+            properties,
+            narrowForTransport(columns.keys),
+            narrowForTransport(solutionIndices),
+            columns.speeds,
+            columns.speedIsInt,
+            d["distance"],
+            d.get("useKdTree", False),
+        )
+
+    @classmethod
+    def FromOriginalState(cls, d, solutions, problemType=None):
+        if isinstance(d, _MatchingColumns):
+            # Convert indices to Python ints in blocks to bound the temporary
+            # memory when matching tables contain millions of rows.
+            matched = []
+            blockSize = 65_536
+            for start in range(0, len(d.solutionIndices), blockSize):
+                indices = d.solutionIndices[start:start + blockSize].tolist()
+                matched.extend(map(solutions.get, indices))
+            table = []
+            if matched:
+                keys, speeds, speedIsInt = d.keys, d.speeds, d.speedIsInt
+                if None in matched:
+                    keep = [solution is not None for solution in matched]
+                    matched = [solution for solution in matched if solution is not None]
+                    keys = keys[keep]
+                    if speeds is not None:
+                        speeds = speeds[keep]
+                    if speedIsInt is not None:
+                        speedIsInt = speedIsInt[keep]
+                        if not speedIsInt.any():
+                            speedIsInt = None
+                if matched:
+                    table = MatchingTable(keys.astype("int64", copy=False), matched, speeds, speedIsInt)
+            return cls(d.properties, table, d.distance, d.useKdTree)
+
+        distance = d["distance"]
+        properties, keys, sols, speeds = cls._originalColumns(d, solutions, problemType)
+        hasSpeed = speeds is not None
         try:
             table = MatchingTable.fromColumns(keys, sols, speeds)
         except NotExactlyRepresentable as reason:
@@ -476,6 +554,28 @@ class MasterSolutionLibrary:
                           libraryOrder=None,
                           placeholderName='TensileLibrary'):
 
+        records = [
+            solutionClass.FromSolutionStruct(
+                solution, splitGSU, printSolutionRejectionReason,
+                printIndexAssignmentInfo, assembler, isaInfoMap,
+            )
+            for solution in origSolutions
+        ]
+        return cls.FromSolutionRecords(
+            origData, records, lazyLibraryLoading, logicFile, libraryOrder, placeholderName
+        )
+
+    @classmethod
+    def FromSolutionRecords(cls, origData, records, lazyLibraryLoading, logicFile=None,
+                            libraryOrder=None, placeholderName="TensileLibrary"):
+        cls.FixSolutionIndices(records)
+        return cls._fromSolutionRecords(
+            origData, records, lazyLibraryLoading, logicFile, libraryOrder, placeholderName
+        )
+
+    @classmethod
+    def _fromSolutionRecords(cls, origData, records, lazyLibraryLoading, logicFile,
+                             libraryOrder, placeholderName):
         # functions for creating each "level" of the library
         def hardware(d, problemType, solutions, library, placeholderName):
             return cls.hardware(d, library, placeholderName, lazyLibrary, logicFile=logicFile)
@@ -523,16 +623,19 @@ class MasterSolutionLibrary:
 
         def selection(d, problemType, solutions, library, placeholderName):
             if d["LibraryType"] == "Matching":
-                if d["Library"]["distance"] == "Equality":
+                solutionsMap = {s.index: s for s in solutions}
+                matchingLib = MatchingLibrary.FromOriginalState(
+                    d["Library"], solutionsMap, d["ProblemType"]
+                )
+                if matchingLib.distance == "Equality":
                     predicate = Properties.Predicate(tag="EqualityMatching")
-                elif d["Library"]["distance"] == "Range":
+                elif matchingLib.distance == "Range":
                     predicate = Properties.Predicate(tag="RangeMatching")
-                elif d["Library"]["distance"] == "MeshBased":
+                elif matchingLib.distance == "MeshBased":
                     predicate = Properties.Predicate(tag="MeshBasedMatching")
                 else:
                     predicate = Properties.Predicate(tag="GridBasedMatching") # to make different from TruePred
 
-                matchingLib = MatchingLibrary.FromOriginalState(d["Library"], solutions, d["ProblemType"])
                 library = PredicateLibrary(tag="Problem")
                 library.rows.append({"predicate": predicate, "library": matchingLib})
             elif d["LibraryType"] == "FreeSize":
@@ -638,48 +741,29 @@ class MasterSolutionLibrary:
                     hardware, operationIdentifier, performanceMetric, predicates,
                     selection
                 ]
-        #assert libraryOrder[-1] == selection
 
         lazyLibrary = None
         if placeholder in libraryOrder:
             placeholderIndex = libraryOrder.index(placeholder) + 1
-            lazyLibrary, placeholderName = \
-                MasterSolutionLibrary.FromOriginalState(origData,
-                                                        origSolutions,
-                                                        splitGSU,
-                                                        printSolutionRejectionReason,
-                                                        printIndexAssignmentInfo,
-                                                        assembler,
-                                                        isaInfoMap,
-                                                        lazyLibraryLoading,
-                                                        logicFile,
-                                                        solutionClass,
-                                                        libraryOrder[placeholderIndex:],
-                                                        placeholderName)
-            libraryOrder = libraryOrder[0:placeholderIndex]
-            origSolutions = []
+            lazyLibrary, placeholderName = cls._fromSolutionRecords(
+                origData, records, lazyLibraryLoading, logicFile,
+                libraryOrder[placeholderIndex:], placeholderName,
+            )
+            libraryOrder = libraryOrder[:placeholderIndex]
+            records = []
 
         problemType = Contractions.ProblemType.FromOriginalState(origData["ProblemType"])
-        allSolutions = [solutionClass.FromSolutionStruct(
-                            s,
-                            splitGSU,
-                            printSolutionRejectionReason,
-                            printIndexAssignmentInfo,
-                            assembler,
-                            isaInfoMap
-                        ) for s in origSolutions]
-        cls.FixSolutionIndices(allSolutions)
 
         # library is constructed in reverse order i.e. bottom-up
         library = None
         placeholderLibrary = None
         for libName in reversed(libraryOrder):
-            library, placeholderName = libName(origData, problemType, allSolutions, library,
+            library, placeholderName = libName(origData, problemType, records, library,
                                                placeholderName)
             if libName == placeholder:
                 placeholderLibrary = library
 
-        solutions = {s.index: s for s in allSolutions}
+        solutions = {s.index: s for s in records}
         rv = cls(solutions, library)
         if lazyLibrary and placeholderLibrary:
             rv.lazyLibraries[placeholderName] = lazyLibrary
