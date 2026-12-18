@@ -1738,6 +1738,100 @@ TEST_F(CheckMatrixDefects, EllWidthLimitStages)
     }
 }
 
+// rocsparse_check_spmat takes the dimensions of every format, the BSR block dimension, and
+// the number of stored entries of the compressed formats in the index types of the
+// descriptor. With 32-bit indices, a COO matrix with 2^32 + 2 rows or columns would be
+// checked as one with 2, so a valid index above 1 would be reported as invalid. Both stages
+// reject such descriptors before reading any array, so the arrays are small placeholders.
+TEST_F(CheckMatrixDefects, CheckSpmatSizesFitIndexType)
+{
+    const int64_t          two31   = int64_t(1) << 31;
+    const int64_t          two32   = int64_t(1) << 32;
+    const auto             i32     = rocsparse_indextype_i32;
+    const auto             i64     = rocsparse_indextype_i64;
+    const auto             query   = rocsparse_check_spmat_stage_buffer_size;
+    const auto             compute = rocsparse_check_spmat_stage_compute;
+    const auto             base    = rocsparse_index_base_zero;
+    const auto             f32     = rocsparse_datatype_f32_r;
+    device_vector<int32_t> ptr32(std::vector<int32_t>{0, 0, 0, 0});
+    device_vector<int32_t> ind32(std::vector<int32_t>{-2, -2, -2, -2});
+    device_vector<int64_t> ptr64(std::vector<int64_t>{0, 0, 0, 0});
+    device_vector<float>   val(std::vector<float>{1.0f, 1.0f, 1.0f, 1.0f});
+
+    struct rejected_case
+    {
+        const char*                             name;
+        std::function<rocsparse_status(Spmat&)> create;
+    };
+    const rejected_case rejected[] = {
+        {"coo rows",
+         [&](Spmat& d) {
+             return rocsparse_create_coo_descr(
+                 &d, two32 + 2, 8, 2, ind32.ptr, ind32.ptr, val.ptr, i32, base, f32);
+         }},
+        {"coo cols",
+         [&](Spmat& d) {
+             return rocsparse_create_coo_descr(
+                 &d, 8, two32 + 2, 2, ind32.ptr, ind32.ptr, val.ptr, i32, base, f32);
+         }},
+        {"csr cols",
+         [&](Spmat& d) {
+             return rocsparse_create_csr_descr(
+                 &d, 2, two32 + 2, 2, ptr32.ptr, ind32.ptr, val.ptr, i32, i32, base, f32);
+         }},
+        {"csr i32 nnz",
+         [&](Spmat& d) {
+             return rocsparse_create_csr_descr(
+                 &d, 3, two31 - 1, two32, ptr32.ptr, ind32.ptr, val.ptr, i32, i32, base, f32);
+         }},
+        {"csr i64 offsets i32 rows",
+         [&](Spmat& d) {
+             return rocsparse_create_csr_descr(
+                 &d, two32 + 2, 2, 2, ptr64.ptr, ind32.ptr, val.ptr, i64, i32, base, f32);
+         }},
+        {"csc rows",
+         [&](Spmat& d) {
+             return rocsparse_create_csc_descr(
+                 &d, two32 + 2, 2, 2, ptr32.ptr, ind32.ptr, val.ptr, i32, i32, base, f32);
+         }},
+        {"bsr block_dim",
+         [&](Spmat& d) {
+             return rocsparse_create_bsr_descr(&d,
+                                               1,
+                                               1,
+                                               1,
+                                               rocsparse_direction_row,
+                                               two32 + 1,
+                                               ptr32.ptr,
+                                               ind32.ptr,
+                                               val.ptr,
+                                               i32,
+                                               i32,
+                                               base,
+                                               f32);
+         }},
+    };
+
+    for(const auto& item : rejected)
+        for(auto storage : {rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted})
+        {
+            SCOPED_TRACE(std::string(item.name) + " storage " + std::to_string(storage));
+            Spmat descr;
+            ASSERT_EQ(item.create(descr), rocsparse_status_success);
+            set_spmat(descr, rocsparse_matrix_type_general, rocsparse_fill_mode_lower, storage);
+            rocsparse_data_status data  = k_fill;
+            size_t                bytes = 12345;
+            ASSERT_EQ(rocsparse_check_spmat(handle, descr, &data, query, &bytes, nullptr),
+                      rocsparse_status_not_implemented);
+            EXPECT_EQ(bytes, size_t(12345));
+            guarded_buffer work(0);
+            EXPECT_EQ(rocsparse_check_spmat(handle, descr, &data, compute, nullptr, work.ptr()),
+                      rocsparse_status_not_implemented);
+            EXPECT_EQ(data, k_fill);
+            work.expect_canary();
+        }
+}
+
 // rocsparse_check_spmat selects the stage by `stage` only. The buffer size stage needs
 // buffer_size, and an ELL compute call needs temp_buffer even for an empty matrix, while a
 // COO matrix without entries needs no buffer. The buffer size stage ignores temp_buffer and

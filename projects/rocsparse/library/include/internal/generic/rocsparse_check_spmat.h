@@ -118,10 +118,13 @@ extern "C" {
 *              \ref rocsparse_matrix_type_general.
 *  \retval     rocsparse_status_not_initialized \p mat is not initialized.
 *  \retval     rocsparse_status_not_implemented the format, index types, or data type of \p mat are not
-*              supported, \p mat is batched, \p mat is an ELL matrix whose number of rows, number
-*              of columns, or ELL width is above the largest value of its index type, or \p mat
-*              is an ELL matrix with \ref rocsparse_storage_mode_unsorted, at least one row, and
-*              an ELL width above 2^32 - 4096. Both stages return it.
+*              supported, \p mat is batched, or a size of \p mat does not fit the index type that
+*              holds it: the number of rows or columns (of blocks for BSR), the BSR block
+*              dimension, or the ELL width does not fit the column index type (the row index
+*              type for CSC), or the number of stored entries of a CSR, CSC or BSR matrix does
+*              not fit its offset type. It is also returned for an ELL matrix with
+*              \ref rocsparse_storage_mode_unsorted, at least one row, and an ELL width above
+*              2^32 - 4096. Both stages return it.
 *
 *  \par Example
 *  This example checks whether a matrix is upper triangular. The matrix passed to

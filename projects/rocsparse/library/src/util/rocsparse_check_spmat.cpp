@@ -104,6 +104,21 @@ namespace rocsparse
     {
         ROCSPARSE_ROUTINE_TRACE;
 
+        // The checks take the dimensions and the BSR block dimension as J, and the number of
+        // stored entries of the CSR, CSC and BSR formats as I. COO and ELL have I == J. Reject
+        // values that do not fit before they are converted, so that a wrapped value cannot
+        // check a different matrix.
+        const bool compressed = mat->format == rocsparse_format_csr
+                                || mat->format == rocsparse_format_csc
+                                || mat->format == rocsparse_format_bsr;
+        if(mat->rows > std::numeric_limits<J>::max() || mat->cols > std::numeric_limits<J>::max()
+           || (compressed && mat->nnz > std::numeric_limits<I>::max())
+           || (mat->format == rocsparse_format_bsr
+               && mat->block_dim > std::numeric_limits<J>::max()))
+        {
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
+        }
+
         switch(mat->format)
         {
         case rocsparse_format_coo:
@@ -234,13 +249,9 @@ namespace rocsparse
 
         case rocsparse_format_ell:
         {
-            // The ELL checks take the dimensions and the ELL width as I. Reject values that
-            // do not fit I before they are converted, in both storage modes, so that a
-            // wrapped value cannot skip part of the matrix or the width limit of the
-            // unsorted check.
-            if(mat->rows > std::numeric_limits<I>::max()
-               || mat->cols > std::numeric_limits<I>::max()
-               || mat->ell_width > std::numeric_limits<I>::max())
+            // The ELL checks also take the ELL width as I. A wrapped width could skip part of
+            // each row or the width limit of the unsorted check.
+            if(mat->ell_width > std::numeric_limits<I>::max())
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
