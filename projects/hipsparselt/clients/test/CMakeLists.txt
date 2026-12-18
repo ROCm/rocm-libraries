@@ -22,7 +22,7 @@ set(TEST_SOURCES
 add_executable(hipsparselt-test ${TEST_SOURCES})
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(gtest_supervisor_dir "${ROCM_LIBRARIES_ROOT}/shared/gtest-supervisor")
+    set(gtest_supervisor_dir "${ROCM_LIBRARIES_ROOT}/cmake/gtest-supervisor")
     target_sources(hipsparselt-test PRIVATE "${gtest_supervisor_dir}/gtest_supervisor.cpp")
     target_include_directories(hipsparselt-test PRIVATE "${gtest_supervisor_dir}")
 endif()

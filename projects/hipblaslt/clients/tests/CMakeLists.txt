@@ -2,7 +2,7 @@
 # SPDX-License-Identifier:  MIT
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(gtest_supervisor_dir "${ROCM_LIBRARIES_ROOT}/shared/gtest-supervisor")
+    set(gtest_supervisor_dir "${ROCM_LIBRARIES_ROOT}/cmake/gtest-supervisor")
     target_sources(hipblaslt-test PRIVATE "${gtest_supervisor_dir}/gtest_supervisor.cpp")
     target_include_directories(hipblaslt-test PRIVATE "${gtest_supervisor_dir}")
 endif()
