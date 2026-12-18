@@ -282,6 +282,10 @@ namespace
         EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate(
                          {2, 3, 2, 2}, {1, 2, 4, 100}, maf2_1Options(2)),
                      std::invalid_argument);
+        // A trailing size-1 dimension sizes the buffer at 64 elements; the last one is at 127.
+        EXPECT_THROW(
+            DataGenerator<ocp_e4m3_mxfp8>().generate({32, 4, 1}, {1, 32, 64}, maf2_1Options(16)),
+            std::invalid_argument);
     }
 
     // Sizes whose buffer or last offset overflows index_t are rejected before anything is

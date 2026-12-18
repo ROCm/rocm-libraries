@@ -813,6 +813,10 @@ namespace DGen
         index_t buffer = 0;
         if(__builtin_mul_overflow(stride.back(), size.back(), &buffer))
             fail("the buffer size overflows");
+        // The nesting check above skips size-1 dimensions, so a trailing one (sizes {32, 4, 1},
+        // strides {1, 32, 64}: offset 127 in a 64-element buffer) is caught only here.
+        if(last >= buffer)
+            fail("the buffer (largest stride times its size) does not reach the last element");
         const index_t run = size[0];
         if(buffer % run != 0)
             fail("the buffer size must be a multiple of the contiguous dimension");
