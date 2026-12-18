@@ -3380,6 +3380,45 @@ namespace
         quietly([&] { solver.Solve(*rhs_vector, x.get()); });
         return values_of(*x);
     }
+
+    template <typename P>
+    class solvers_lu_DeathTest : public TypedBackendTest<P>
+    {
+    };
+}
+
+TYPED_TEST_SUITE(solvers_lu_DeathTest, WithBackends<FloatingTypes>, TypedName);
+
+TYPED_TEST(solvers_lu_DeathTest, reports_zero_pivots_during_build)
+{
+    using T = typename TypeParam::value_type;
+
+    // Nonsingular, but the first step would require a row interchange.
+    auto A = make_local_matrix(
+        TypeParam::backend, from_dense<T>(2, 2, {0, 1, 1, 0}), {rocalution::DENSE, 1});
+    LU<T> solver;
+    solver.SetOperator(*A);
+    EXPECT_LOGGED_EXIT(solver.Build(), "zero pivot in column 0");
+
+    // Elimination produces a zero on the last diagonal entry.
+    auto B = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 2, 2, 4}));
+    solver.SetOperator(*B);
+    EXPECT_LOGGED_EXIT(solver.Build(), "zero pivot in column 1");
+
+    B->AllocateCSR("zero matrix", 0, 2, 2);
+    EXPECT_LOGGED_EXIT(solver.Build(), "zero pivot in column 0");
+}
+
+TYPED_TEST(solvers, lu_accepts_small_nonzero_pivots_on_a_scaled_identity)
+{
+    using T       = typename TypeParam::value_type;
+    const T scale = T(1e-20);
+    auto    A     = this->make(diagonal(Vec<T>(2, scale)));
+    LU<T>   solver;
+    solver.Verbose(0);
+    solver.SetOperator(*A);
+    solver.Build();
+    expect_near(direct_solve(solver, *A, {scale, -scale}), Vec<T>{1, -1});
 }
 
 TYPED_TEST(solvers, direct_solvers_solve_exactly)
