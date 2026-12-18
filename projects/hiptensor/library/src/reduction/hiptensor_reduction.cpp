@@ -388,13 +388,10 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
     {
         // When the output keeps every mode of A there is nothing to reduce, and when alpha is 0
         // A is not read; either way opReduce does not apply: D = alpha * opA(A) + beta * opC(C),
-        // element by element, along D's modes. A reduction that reduces modes writes D in C's
-        // layout, as its kernels do (C is copied into D), so D takes C's modes there.
-        std::vector<int32_t> const modesD
-            = keepsEveryMode ? std::vector<int32_t>(modeD, modeD + descD->mLengths.size())
-                             : std::vector<int32_t>(modeC, modeC + descC->mLengths.size());
-        std::vector<std::size_t> stridesA;
-        std::vector<std::size_t> stridesC;
+        // element by element, along D's modes.
+        std::vector<int32_t> const modesD(modeD, modeD + descD->mLengths.size());
+        std::vector<std::size_t>   stridesA;
+        std::vector<std::size_t>   stridesC;
         if((keepsEveryMode && !stridesAlongModes(*descA, modeA, modesD, descD->mLengths, stridesA))
            || !stridesAlongModes(*descC, modeC, modesD, descD->mLengths, stridesC))
         {
@@ -496,7 +493,7 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
         {
             snprintf(msg,
                      sizeof(msg),
-                     "The reduction's elementwise kernel failed (%s)",
+                     "The reduction epilogue failed (%s)",
                      hiptensorGetErrorString(errorCode));
             logger->logError("hiptensorReduce", msg);
             return errorCode;
