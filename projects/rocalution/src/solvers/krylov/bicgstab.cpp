@@ -367,6 +367,11 @@ namespace rocalution
 
             // beta = (rho / rho_old) * (alpha / omega)
             beta = (rho / rho_old) * (alpha / omega);
+            if(!rocalution_is_finite(beta))
+            {
+                LOG_INFO("BiCGStab breakdown: non-finite beta");
+                break;
+            }
 
             // p = beta * p - beta * omega * q + r
             p->ScaleAdd2(beta, *q, -beta * omega, *r, static_cast<ValueType>(1));
@@ -504,6 +509,11 @@ namespace rocalution
 
             // beta = (rho / rho_old) * (alpha / omega)
             beta = (rho / rho_old) * (alpha / omega);
+            if(!rocalution_is_finite(beta))
+            {
+                LOG_INFO("BiCGStab breakdown: non-finite beta");
+                break;
+            }
 
             // p = beta * p - beta * omega * q + r
             p->ScaleAdd2(beta, *q, -beta * omega, *r, static_cast<ValueType>(1));

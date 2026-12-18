@@ -3444,6 +3444,38 @@ TYPED_TEST(solvers, gmres_and_fgmres_retry_a_partial_backsolve_with_the_original
     }
 }
 
+TYPED_TEST(solvers, bicgstab_and_qmrcgstab_stop_before_updating_on_overflowing_dot_products)
+{
+    using T    = typename TypeParam::value_type;
+    auto check = [&](const Method<T>& m, T a, T b, const char* message, int calls) {
+        auto A = this->make(diagonal(Vec<T>{a}));
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(m.name);
+            SCOPED_TRACE(message);
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            auto          solver = m.make();
+            solver->Init(0, 1e-6, 1e8, 10);
+            solver->SetResidualNorm(1);
+            set_up(*solver, m, *A, precond ? &identity : nullptr);
+            const Outcome<T> out = solve_reporting(*solver, *A, {b}, message);
+            EXPECT_EQ(out.x, Vec<T>{0});
+            EXPECT_EQ(out.iterations, 0);
+            EXPECT_EQ(out.status, 0);
+            EXPECT_EQ(out.residual, b);
+            EXPECT_EQ(identity.calls, precond ? calls : 0);
+        }
+    };
+
+    // A b is finite, but (b, A b) overflows. QMRCGStab gets alpha = 4 / Inf.
+    const T large = std::numeric_limits<T>::max() / 2;
+    check(method<BiCGStab<T>>("BiCGStab"), large, 2, "(r0,q)", 1);
+    check(method<QMRCGStab<T>>("QMRCGStab"), large, 2, "alpha == 0", 1);
+    // The L1 norm stays finite when rho = (b,b) overflows before the first solve.
+    check(method<QMRCGStab<T>>("QMRCGStab"), 1, large, "rho == 0 or non-finite", 0);
+}
+
 TYPED_TEST(solvers, bicgstab_and_qmrcgstab_reject_an_overflowing_alpha)
 {
     using T = typename TypeParam::value_type;
@@ -3468,6 +3500,43 @@ TYPED_TEST(solvers, bicgstab_and_qmrcgstab_reject_an_overflowing_alpha)
             EXPECT_EQ(out.residual, 8);
         }
     }
+}
+
+TYPED_TEST(solvers, bicgstab_and_qmrcgstab_keep_the_first_step_when_beta_overflows)
+{
+    using T = typename TypeParam::value_type;
+    // After one step rho = 2, rho_old = 1, alpha = 1/(2d) and omega = 1/4.
+    // Both ratios are finite, but their product 4/d overflows.
+    const T      d = std::numeric_limits<T>::min();
+    const Vec<T> D = {2 * d, 2, 8 * d, 2};
+    const Vec<T> b = {1, 0};
+
+    CountingMatrix<T> A;
+    A.CloneFrom(*this->make(from_dense(2, 2, D)));
+
+    auto check = [&](const Method<T>& m, const Vec<T>& expected, int applications) {
+        for(bool precond : {false, true})
+        {
+            SCOPED_TRACE(m.name);
+            SCOPED_TRACE(precond);
+            CopySolver<T> identity;
+            auto          solver = m.make();
+            solver->Init(0, 1e-6, 1e8, 10);
+            set_up(*solver, m, A, precond ? &identity : nullptr);
+            A.applications       = 0;
+            const Outcome<T> out = solve(*solver, A, b, {0, 0});
+            expect_near(out.x, expected, tol<T>());
+            EXPECT_EQ(out.iterations, 1);
+            EXPECT_EQ(out.status, 0);
+            EXPECT_NEAR(out.residual, norm(residual(D, b, expected)), tol<T>());
+            EXPECT_EQ(A.applications, applications);
+            EXPECT_EQ(identity.calls, precond ? 2 : 0);
+        }
+    };
+
+    // Initial Ax, Ap and Ar. Only QMRCGStab recomputes b - Ax at breakdown.
+    check(method<BiCGStab<T>>("BiCGStab"), bicgstab_iterate(D, b, {0, 0}, 1, identity<T>), 3);
+    check(method<QMRCGStab<T>>("QMRCGStab"), qmrcgstab_iterate(D, b, {0, 0}, 1, identity<T>), 4);
 }
 
 TYPED_TEST(solver_breakdown, bicgstab_keeps_the_initial_guess_when_the_alpha_denominator_is_zero)
@@ -3621,6 +3690,30 @@ TYPED_TEST(solvers, qmrcgstab_keeps_the_half_step_when_the_direction_scale_overf
         EXPECT_NEAR(a * out.x[0], 0.5, tol<T>());
         EXPECT_EQ(out.x[1], 0);
         EXPECT_NEAR(out.residual, std::sqrt(0.5), tol<T>());
+    }
+}
+
+TYPED_TEST(solvers, qmrcgstab_keeps_the_first_step_when_the_next_direction_scale_overflows)
+{
+    using T = typename TypeParam::value_type;
+    // Step one gives omega = 32, r = (32d, -1/2, 1/2), theta2^2 = 1 and eta2 = 16.
+    // On step two (r0, A p) = 32, so alpha = d is normal but scale1 = 16/d overflows.
+    const T d = 2 * std::numeric_limits<T>::min();
+    const T h = T(1) / 64;
+    auto    A = this->make(from_dense(3, 3, Vec<T>{1, d, 64, 1, h, 0, 0, h, 0}));
+    for(bool precond : {false, true})
+    {
+        SCOPED_TRACE(precond);
+        CopySolver<T> identity;
+        QMRCGStab<T>  solver;
+        solver.Init(0, 1e-6, 1e8, 10);
+        set_up(solver, method<QMRCGStab<T>>("QMRCGStab"), *A, precond ? &identity : nullptr);
+        const Outcome<T> out = solve_reporting(solver, *A, {1, 0, 0}, "first direction update");
+        expect_near(out.x, Vec<T>{T(0.75), -16, 0}, tol<T>());
+        EXPECT_EQ(out.iterations, 1);
+        EXPECT_EQ(out.status, 0);
+        EXPECT_NEAR(out.residual, std::sqrt(3.0 / 8), tol<T>());
+        EXPECT_EQ(identity.calls, precond ? 3 : 0);
     }
 }
 
