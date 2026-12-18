@@ -3,7 +3,10 @@
 This is the sweep behind `_GFX942_2D_BOUNDARY_TILE_MASK_BODIES` in
 `library/kernels/common/attention_unified.py` and its native twin
 `k_gfx942_2d_boundary_tile_mask_bodies`. Ratios here are measured scope of the stated
-runs only; the knob reference is in `library/builders/common/README.md`.
+runs only; the knob reference is in `library/builders/common/README.md`. The sweep below
+was decided on LLVM 22; the section "Re-check at the pinned compiler (LLVM 24)" at the end
+re-measures every adopted cell and the not adopted bodies on the compiler CI pins, and
+where the two disagree the LLVM 24 section is the record.
 
 ## Provenance
 
@@ -71,9 +74,10 @@ queries); that block size is not adopted (see below), so the shipped D128 cells 
 the other nine shapes (block size 16).
 
 The default is on at these bodies' measured block sizes (16 and 32 at head size 64, 16 at
-head size 128 and 256) and group sizes (8 at head size 64; 1 and 4 at head size 128; 1 and
-8 at head size 256), and, for the windowed body, only at window widths of at most 256 or at
-least 512 keys. In every adopted body each shape is above 1.0 in every attempt
+head size 128 and 256) and group sizes (8 at head size 64; 1 and 4 at head size 128; 1 at
+head size 256, see the LLVM 24 section for why group size 8 left), and, for the windowed
+body, only at window widths of at most 256 or at least 512 keys. In every adopted body
+each shape is above 1.0 in every attempt
 (lowest per-attempt shape median 1.006); the per-attempt cohort medians are within a
 few tenths of a percent of each other. The D64 ring at block size 16 rests on three
 shapes per dtype, fewer than the four the per-body rule asks for at one block size; it is
@@ -99,9 +103,11 @@ keep the single-shape D128 block-size-64 variant off.
 
 - gfx942 fp16 D128 K ring at block size 64: the body name matches an adopted body, but
   one measured shape does not show the cell, so the table holds it off.
-- gfx942 D128 sliding window with sinks (both dtypes) meets the timing rule, but the knob-on
-  code object gains SGPR spill lanes and drops a wave per SIMD, so the pre-registered spill
-  gate disqualifies it. The two bodies are the first candidates if that gate is relaxed.
+- gfx942 D128 sliding window with sinks (both dtypes) met the timing rule at LLVM 22, but
+  the knob-on code object gains SGPR spill lanes and drops a wave per SIMD, so the
+  pre-registered spill gate disqualifies it. This is not a candidate list: at LLVM 24 the
+  bf16 body is slower with the knob at group size 4 and the fp16 body loses a wave (see
+  the LLVM 24 section), so both stay off.
 - gfx942 bf16 D128 causal: a shape wholly below 1.0 inside the cohort. fp16 D256 causal:
   gated out by the PMC counters (VALU count not lower). bf16 D64 and fp16 D64 sliding
   window, bf16 D256: cohort interval not above 1.0, or served by the 4-wave builders
@@ -112,11 +118,67 @@ keep the single-shape D128 block-size-64 variant off.
   fp16 cohort has a shape wholly below 1.0; D256 sliding window, causal D128 and D256
   and the varlen cohort are losses; D64 causal is neutral or a loss. The knob ships on
   gfx950 default off.
+- gfx942 fp16 D256 sliding window at group size 8: the cell was adopted at LLVM 22 and
+  removed after the LLVM 24 re-check, where its narrow-window shapes are slower with the
+  knob and its wide-window shapes are neutral.
 - Existing mask phase split (recorded, not flipped by this knob): on gfx942 bf16 D128 causal
   (single sequence and varlen) it is ahead of both the default and the knob, and on gfx942
-  bf16 D64 causal it is within about half a percent of the knob (ahead on the point
-  estimate). On gfx950 it is ahead of both for D64 bf16 causal, D64 fp16 varlen and
+  bf16 D64 causal it was within about half a percent of the knob at LLVM 22 (ahead on the
+  point estimate); at LLVM 24 it is ahead of the knob by a few percent on bf16 D64 and about
+  level on fp16 D64. On gfx950 it is ahead of both for D64 bf16 causal, D64 fp16 varlen and
   D128 causal. These are candidates for a split-default change, outside this knob.
+
+## Re-check at the pinned compiler (LLVM 24)
+
+compiler: AMD clang 24.0.0git, amd-staging snapshot, comgr libamd_comgr.so (LLVM 24.0.0).
+
+- Parts and method: the same harness and decision statistic as above (per paired half
+  `sqrt(tA * tA') / tB`, distribution-free 95% interval), one gfx942 part with 304 compute
+  units, code objects compiled torch-free at LLVM 24 and loaded on the measuring node,
+  an fp32-reference numeric gate before and after timing in every arm, knob-on output
+  bitwise equal to knob-off in every attempt. A is the knob explicitly off, B the knob on
+  (the production factory spec of every adopted cell). Every adopted cell was timed on
+  its measured shapes (36 paired values each, 6 fresh-process attempts) and the
+  highest-weight shape of each cell again with 8 attempts (48 values). Both exp2_fast
+  stacks are on in both arms.
+- Resources at LLVM 24 (static, all adopted bodies and the not adopted D128 sinks bodies):
+  no scratch and no VGPR spill in any arm. The adopted bodies keep their LDS and gain no
+  SGPR lane spills (the knob-off D128 and D256 bodies spill SGPRs to VGPR lanes; the
+  knob-on ones do not). Waves per SIMD never drop in an adopted body.
+- Ratio = t_default / t_knob, above 1.0 means the knob is faster. The paired median per
+  cell, over its measured shapes (range of the shapes' medians), next to the LLVM 22 value:
+
+| cell | shapes | LLVM 24 | LLVM 22 |
+|---|---|---|---|
+| bf16 D64 K ring, block 16 and 32, group 8 (causal, single sequence and ragged) | 10 | 1.020 to 1.039 | 1.013 to 1.035 |
+| fp16 D64 K ring, block 16 and 32, group 8 (causal, single sequence and ragged) | 10 | 1.022 to 1.051 | 1.029 to 1.053 |
+| fp16 D128 K ring, block 16, group 4 (single sequence and ragged) | 7 | 1.009 to 1.044 | 1.024 to 1.040 |
+| fp16 D128 K ring, block 16, group 1 | 2 | 1.002 and 1.020 | 1.023 and 1.029 |
+| fp16 D256 sliding window, group 1 (wide and narrow window) | 3 | 1.038 to 1.042 | 1.141 to 1.166 |
+| fp16 D256 sliding window, group 8, wide window | 2 | 1.0005 and 1.002 | 1.014 and 1.015 |
+| fp16 D256 sliding window, group 8, narrow window | 3 | 0.996 to 0.999, each interval below 1.0 | 1.007 to 1.011 |
+
+  Every adopted cell is ahead with its interval above 1.0 except the fp16 D256 group 8
+  cell, which is why it is no longer adopted: the default is off for it in both engines.
+  Two adopted cells rest on few shapes (fp16 D128 group 1 on two, fp16 D256 group 1 on
+  three), fewer than the four the per-cell rule asks for; both are ahead at LLVM 24, the
+  D128 group 1 cell only by a fraction of a percent on its smaller shape.
+- Not adopted, re-timed (the 16 D128 sliding-window-with-sinks shapes, 36 values each):
+  the bf16 body is slower with the knob at group size 4 on all eight shapes (about 8 to
+  11 percent) and ahead at group size 1 (two shapes, about 5 to 8 percent); the fp16 body
+  is ahead on all eight shapes (about 3 to 9 percent) but loses a wave per SIMD (3 to 2) and
+  gains SGPR lanes. The occupancy gate above keeps fp16 off, and shipping the bf16 body
+  would regress its group 4 shapes, so neither body is a candidate.
+- Spill rule: the exp2_fast sweep this branch sits on counts memory spills only (scratch
+  and VGPR spill); SGPR lanes spilled into VGPR lanes no longer disqualify a body there.
+  The D128 sinks bodies stay off at LLVM 24 under either wording of the rule (the occupancy
+  gate and the bf16 timing decide), so only the pre-registered text above differs.
+- Per-arm timings (milliseconds, arm A to arm B, as the harness reports them) for the
+  adopted cells' highest-weight shapes, to read the ratios against: bf16 D64 block 16
+  q8192 1.2536 to 1.2049, fp16 D64 block 32 q8192 2.2321 to 2.1444, fp16 D128 group 4
+  q8192 2.5025 to 2.4190, fp16 D128 group 1 q8192 3.5672 to 3.5008, fp16 D256 group 1
+  wide q8192 7.0437 to 6.7643, fp16 D256 group 1 narrow q4096 0.3459 to 0.3321. The
+  knob-off arm's spread over attempts is 0.1 to 3.5 percent on these shapes.
 
 ## Not covered
 
