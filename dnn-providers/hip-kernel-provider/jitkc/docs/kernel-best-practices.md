@@ -1,6 +1,6 @@
 # Kernel development best practices
 
-These practices describe what a well-designed jitkc kernel looks like. Use them when you write a new
+These practices describe what a well-designed jitKC kernel looks like. Use them when you write a new
 kernel, port an existing one, or review a change. The language and tooling details are in the knowledge
 base (`kb/`); this document is about design.
 
@@ -89,7 +89,7 @@ How an optimization is driven, recorded and turned into lasting knowledge of a k
 
 - **Compare like with like.** A comparison uses the same features, problem shapes, GPU and timing
   method on both sides. A kernel that omits features is not faster just because it does less.
-- **Report speedup as baseline time divided by jitkc time.**
+- **Report speedup as baseline time divided by jitKC time.**
 - **Measure carefully:**
   - warm up, interleave the runs being compared, and run on an otherwise idle GPU;
   - lead with problems that do enough work to time reliably, and report absolute times alongside

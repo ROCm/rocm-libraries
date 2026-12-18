@@ -336,7 +336,7 @@ Masks (causal, sliding window, padding), sequence tails not a multiple of the ti
 mapping, attention sinks, LSE output if requested, f16/bf16 inputs with f32 softmax state, tensors above the
 32-bit buffer range (`gpu/cdna-common.md`). Compare against an f32/f64 CPU reference.
 
-> **How to do it with jitkc.** Tolerances come from `kb/policy/tolerances.md` (classes `attention` for O,
+> **How to do it with jitKC.** Tolerances come from `kb/policy/tolerances.md` (classes `attention` for O,
 > `lse` for the LSE). An attention kernel needs an operation file under `B/ops/` (none ships yet); it goes
 > in a new `attention` family of the kernel tree, with its `NOTES.md`. Time a variant with `B/tools/jitkc-tools run`
 > under the GPU lock; compare engines through hipDNN autotune with a fresh cache.

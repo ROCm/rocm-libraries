@@ -1,6 +1,6 @@
 # Using the C API
 
-`libjitkc` lets a library or application compile jitkc kernels on demand and launch them on its
+`libjitkc` lets a library or application compile jitKC kernels on demand and launch them on its
 own HIP streams. This guide walks through the calls in the order a host makes them. The header,
 [`include/jitkc/jitkc.h`](../include/jitkc/jitkc.h), is the reference for every
 signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples/c_api_vecadd/main.c).
@@ -34,7 +34,7 @@ signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples
 - Option structs start with `structSize`. Set it to `sizeof` the struct and zero the rest; zero fields take the
   defaults. This lets the structs grow without breaking callers.
 - `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 9) and `jitkcBuildId()` the compiler
-  build: `jitkc-<version>+<commit>`, the last commit that touched the jitkc sources, with `-dirty` when they were
+  build: `jitkc-<version>+<commit>`, the last commit that touched the jitKC sources, with `-dirty` when they were
   modified (or an id the packager set). The build identity is part of every content key, so two compiler builds never share
   keys.
 
@@ -85,9 +85,9 @@ The library uses the first of these that exists (**finding the worker**):
    `JITKC_WORKER_PATH` is ignored in secure execution (a set-user-ID or set-group-ID process, or one that gained
    capabilities), so the invoker's environment cannot choose the program the library starts.
 2. The directory of the module that contains the library code: `libjitkc` itself, or the program or plugin that
-   links jitkc's client library statically (the hipDNN kernel provider plugin).
+   links jitKC's client library statically (the hipDNN kernel provider plugin).
 3. The directory of the running executable: a test binary built beside `jitkc-worker` finds it here.
-4. The directory jitkc installs the worker to (`<prefix>/<libdir>` on Linux, `<prefix>/<bindir>` on Windows),
+4. The directory jitKC installs the worker to (`<prefix>/<libdir>` on Linux, `<prefix>/<bindir>` on Windows),
    fixed when the library is built.
 
 | | Linux | Windows |
@@ -218,7 +218,7 @@ jitkcStatus_t s = jitkcCompile(ctx, k, kn, "gfx1151", &co, &art, &d);
 ```
 
 - **Target** is a processor (`gfx1151`, `gfx942`, `gfx950`) or a generic target (`gfx11-generic`,
-  `gfx12-generic`, `gfx9-4-generic`). `jitkcTargetFactsJson(target)` returns the facts jitkc uses for a
+  `gfx12-generic`, `gfx9-4-generic`). `jitkcTargetFactsJson(target)` returns the facts jitKC uses for a
   target, or `NULL` if it does not support it. A HIP device reports its processor in `gcnArchName`, followed by
   feature flags such as `:xnack-`; strip them.
 - **Emit** keeps intermediate text in the artifact: the BIR, the optimized LLVM IR, or the ISA (the code

@@ -1,6 +1,6 @@
 # Code organization
 
-This page is a tour of the jitkc source tree, directory by directory. It says what each part does,
+This page is a tour of the jitKC source tree, directory by directory. It says what each part does,
 how the parts depend on each other, and where to start reading. The reasons behind the structure are in
 the [design](design.md).
 
@@ -18,11 +18,11 @@ the [design](design.md).
 | [`examples/`](#examples) | Example kernels and small programs that use the C API |
 | [`cmake/`](#cmake) | The CMake package (`find_package(jitkc)`), its functions, test registration and the library's export list |
 
-That is all of jitkc: the compiler, the standard library, the knowledge base and the operation library, with their
-tools, tests and examples. jitkc ships no production kernel and no engine. Kernels live in kernel trees with the
-libraries that ship them, built against jitkc through its CMake package
+That is all of jitKC: the compiler, the standard library, the knowledge base and the operation library, with their
+tools, tests and examples. jitKC ships no production kernel and no engine. Kernels live in kernel trees with the
+libraries that ship them, built against jitKC through its CMake package
 ([design §3](design.md#3-separate-parts-and-kernels-outside-them)); `tests/kernel_tree/` is the one example of such a
-tree, built from the test kernels. Nothing in jitkc refers to a kernel tree.
+tree, built from the test kernels. Nothing in jitKC refers to a kernel tree.
 
 ## `include/`
 
@@ -44,7 +44,7 @@ kernel file (.jitkc) ──────────────┘    ▲
 | Subdirectory | What it does | Main files |
 |---|---|---|
 | `desc/` | Parses and validates descriptors; the one expression language used for constraints, applicability, parameter facts and launch formulas; the target table | `descriptor.{h,cpp}`, `expr.{h,cpp}` |
-| `ir/` | BIR, jitkc's kernel intermediate representation: typed SSA values in structured regions, one kernel per module, with a verifier, a printer for the readable text form, and the size limits that bound compile time | `ir.{h,cpp}` |
+| `ir/` | BIR, jitKC's kernel intermediate representation: typed SSA values in structured regions, one kernel per module, with a verifier, a printer for the readable text form, and the size limits that bound compile time | `ir.{h,cpp}` |
 | `front/` | The front end. It runs a kernel file's `code:` section in a sandboxed interpreter state that sees the descriptor's parameters, the knob values, the target facts and the `jitkc` builder, and builds BIR. Language control flow runs at compile time; device control flow is built with `jitkc.if_`, `jitkc.for_`, `jitkc.while_`, `jitkc.break_` and `jitkc.continue_` | `jkl_front.cpp` |
 | `jkl/` | jkl, the kernel language's interpreter ([kb/language/jkl.md](../kb/language/jkl.md)): lexer, parser, evaluator, the base / table / string / math libraries, and the embedding API the front end calls | `parse.cpp`, `interp.cpp`, `capi.cpp`, `api.h` |
 | `core/` | The compile pipeline: resolving knobs, the fusion request and imported modules; the content key; generation (front end to verified BIR); the fusion emitter that fills every hook; the per-target table of allowed intrinsics | `compiler.{h,cpp}`, `generate.cpp`, `fusion.{h,cpp}`, `modules.{h,cpp}`, `intrinsics.{h,cpp}` |
@@ -151,13 +151,13 @@ hipDNN conv reference serves them), and output padding (a dgrad problem gives dx
 
 ## `tests/`
 
-The compiler and standard-library tests. They use only jitkc's own kernels: the small test kernels in
+The compiler and standard-library tests. They use only jitKC's own kernels: the small test kernels in
 `tests/kernels/` (for example `vadd`, `rownorm`, `rowsoftmax`, `stencil2d`, `gemm_blocks`, `rows_bwd`, `rows_quant`,
 `unrolled` for long compiles and `llvm_opts` for LLVM backend options) and the kernels beside the tests that use
 them (`std/`, `lang/`, `mm/`, `diagnostics/`).
 
 `tests/kernel_tree/` is the kernel tree example: its own CMake project on the package interface alone
-(`find_package(jitkc)` when built on its own), with jitkc's test kernels as its kernels. Its GPU test
+(`find_package(jitkc)` when built on its own), with jitKC's test kernels as its kernels. Its GPU test
 (`tests/test_rownorm.cpp`, through `jitkc_add_kernel_tests` and `jitkc::test_support`), its layout check
 (`check_kernel_tree.py`) and its `jitkc-tools run` cases (`run_cases.py`, dry and on the GPU) are what any kernel tree
 registers. A kernel tree lays out its kernels by operation family and then by algorithm (design, "Kernel directory
@@ -202,7 +202,7 @@ same tools on its own kernels. `jitkc_check_boundaries` checks the boundary rule
 
 ## `examples/`
 
-Example kernels and programs that show jitkc in use, built with the tests (they need HIP) and registered as
+Example kernels and programs that show jitKC in use, built with the tests (they need HIP) and registered as
 `gpu` tests. [`vector_add`](../examples/vector_add/vector_add.jitkc) is the smallest complete kernel, with its run
 spec. [`c_api_vecadd`](../examples/c_api_vecadd/main.c) compiles it, with and without a fusion request, launches it
 with HIP, and saves and reloads an artifact. The [C API guide](c-api.md) walks through it.
@@ -214,12 +214,12 @@ with HIP, and saves and reloads an artifact. The [C API guide](c-api.md) walks t
 | `jitkcConfig.cmake.in` | The installed package configuration: imported targets `jitkc::jitkc`, `jitkc::jitkc-worker`, `jitkc::jitkc_cli` and `jitkc::test_support`, and the `JITKC_*` locations (std, tools, the SDK) |
 | `Jitkc.cmake` | `jitkc_add_aot_catalog`, which builds a prebuilt catalog at build time (see the [command line guide](cli.md#prebuilt-catalogs-in-cmake)) |
 | `JitkcTesting.cmake` | `jitkc_add_kernel_tests` (glob registration of a directory's `test_*.cpp`), `jitkc_gpu_test` and `jitkc_linux_only_test` |
-| `JitkcTests.cmake` | jitkc's own CTest registration and labels |
+| `JitkcTests.cmake` | jitKC's own CTest registration and labels |
 | `jitkc.map` | The version script that exports only the C API (`jitkc[A-Z]*`) from `libjitkc` |
 | `build_id.cmake` | Writes the compiler build id (`jitkcBuildId()`) at build time |
 | `embed_std.cmake` | Generates the table that compiles `std/` into the client library |
 
-The jitkc build defines the same targets (as aliases), variables and functions, so a kernel tree added with
+The jitKC build defines the same targets (as aliases), variables and functions, so a kernel tree added with
 `add_subdirectory` sees exactly what `find_package(jitkc)` gives it.
 
 ## Build outputs

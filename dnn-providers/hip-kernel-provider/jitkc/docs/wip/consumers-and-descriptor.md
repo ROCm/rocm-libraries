@@ -2,7 +2,7 @@
 
 # Consumers and the descriptor
 
-jitkc's first consumer is hipDNN. The design also serves libraries that call the C API directly, such as a
+jitKC's first consumer is hipDNN. The design also serves libraries that call the C API directly, such as a
 tensor-contraction library like hipTensor, and Python; both are future work in the [plan](plan.md). This page
 sets out what each entry point provides, where the C API's scope ends, how each consumer builds on it, and the
 options for the next descriptor format. The decided parts are in the [design](../design.md#8-entry-points-each-with-a-clear-scope);
@@ -38,7 +38,7 @@ built on. Items marked *planned* do not exist yet; see [status](status.md).
 ### hipDNN
 
 - **Provides:** the graph API, fusion discovery and partitioning, the engine and plugin model,
-  heuristics and autotuning, plans and their serialization, fallback across engines, and jitkc
+  heuristics and autotuning, plans and their serialization, fallback across engines, and jitKC
   engines alongside other providers, compiled on demand or prebuilt.
 - **Designed for:** frameworks and applications that describe work as graphs and want selection, fusion
   and caching handled for them.
@@ -78,7 +78,7 @@ built on. Items marked *planned* do not exist yet; see [status](status.md).
 
 ## The C API's scope
 
-**Guiding rule:** jitkc owns everything about one kernel: describing it, checking it, compiling it with
+**Guiding rule:** jitKC owns everything about one kernel: describing it, checking it, compiling it with
 a requested fusion, loading it and launching it. Consumers own choosing among kernels and composing them,
 and every resource that lives beyond one launch: memory, streams, persistent caches, and selection policy.
 
@@ -137,7 +137,7 @@ reduction, a Winograd filter transform before the main kernel. The C API has no 
   selection, plans, heuristics and caches stay its own.
 - **A tensor library that calls the C API** keeps its own selection, plan cache, autotuning and workspace
   handling. It maps its tensor descriptions (modes, extents, strides) onto a kernel's interface and
-  chooses knob vectors. jitkc replaces the kernel source, not those systems. It builds fusion
+  chooses knob vectors. jitKC replaces the kernel source, not those systems. It builds fusion
   requests directly from its operation description, for example `α·acc + β·opC(C)` for a contraction,
   without constructing any graph. Compiles happen at its plan creation, and a failed compile is a failed
   candidate. What it needs beyond today's C API:
@@ -146,12 +146,12 @@ reduction, a Winograd filter transform before the main kernel. The C API has no 
   - variant enumeration, three-state applicability and a fusion admission check, all without compiling;
   - the [β = 0 rule](open-decisions.md#fusion-details), so that C is not read when β is 0.
 - **Python** adds ergonomics over the same API: framework operators generated from the descriptor,
-  fusion from traced regions, and a tuning cache. Anything Python needs from jitkc must be
+  fusion from traced regions, and a tuning cache. Anything Python needs from jitKC must be
   expressible in the C API.
 
 ## Fusion layering
 
-| Layer | Core (jitkc) | hipDNN | Tensor library | Python |
+| Layer | Core (jitKC) | hipDNN | Tensor library | Python |
 |---|---|---|---|---|
 | Hook model | All of it: hooks declared in the descriptor and called in code, one emitter, zero-safety, compute precision | — | — | — |
 | Hook capabilities (planned) | Per hook: allowed operations, maximum size, operand forms, data types, side outputs and reductions allowed | translated into its own form | read through the C API | read through the bindings |
@@ -194,7 +194,7 @@ the operation library in `ops/`), all evaluated through the C API (`jitkcKernelR
 | Python | partial | **good** | good | weak |
 | hipDNN effort | lowest today, but with known gaps | low: its emitter grows | low | lowest |
 | Single source of truth | no: shapes and scope are restated | **yes** | yes, with code and descriptor together | for hipDNN only |
-| Migration | none | a mechanical converter | (b) plus a fence parser and extraction tool | low for jitkc, high for others |
+| Migration | none | a mechanical converter | (b) plus a fence parser and extraction tool | low for jitKC, high for others |
 
 **Recommendation:** adopt (b) now. Keep (c) as a possible later authoring form, only if the front matter is
 strict JSON between fixed fences, tools read only the extracted `.jitkcd.json`, and extraction reproduces it

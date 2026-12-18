@@ -1,6 +1,6 @@
 # Kernel optimization and how expertise is built
 
-This document explains how jitkc kernels are made fast, and how the team's knowledge of a kernel family
+This document explains how jitKC kernels are made fast, and how the team's knowledge of a kernel family
 grows from a first survey into a body of evidence that guides every later decision. It is written for
 engineers, whether or not they work with automated agents. The agents follow the same process; their
 step-by-step instructions are in the knowledge base ([`kb/AGENTS.md`](../kb/AGENTS.md), the
@@ -34,7 +34,7 @@ a speedup.
 
 The second prerequisite is an **oracle**: the best existing implementation of the same operation, such as a
 vendor library or a hand-written kernel. The oracle is timed on the same GPU, with the same shapes, data types and
-timing method as the jitkc kernel. Where its source or code object is available, its instruction mix is
+timing method as the jitKC kernel. Where its source or code object is available, its instruction mix is
 recorded too. The oracle answers two questions: how fast is fast enough, and how the faster implementation
 reuses its data. A published number for another GPU or another method does not replace this measurement.
 

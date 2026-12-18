@@ -1,8 +1,8 @@
 > **Interim document — work in progress.** This describes current plans and open questions. It will be revised or replaced as decisions are made.
 
-# Profiling jitkc kernels: tool or runbook
+# Profiling jitKC kernels: tool or runbook
 
-This page decides how kernel developers get hardware evidence (counters, power, clocks) for jitkc kernels
+This page decides how kernel developers get hardware evidence (counters, power, clocks) for jitKC kernels
 across platforms and GPU families, and whether that needs a `jitkc-tools profile` command or only documentation.
 
 **Recommendation in one paragraph.** Write the runbook first, then build a thin `jitkc-tools profile` that does only what
@@ -32,7 +32,7 @@ Timing stays the judge: counters and power explain a time, they never replace on
 
 ## 2. What exists per platform and GPU
 
-Probes for this page ran a jitkc GEMM probe kernel (MFMA on CDNA, LDS-staged WMMA on RDNA; default knobs;
+Probes for this page ran a jitKC GEMM probe kernel (MFMA on CDNA, LDS-staged WMMA on RDNA; default knobs;
 M = N = K = 4096, f16, random inputs) through the same loading path as `jitkc-tools run`: `hipModuleLoadData` from memory,
 `hipModuleGetFunction`, `hipModuleLaunchKernel` with a kernarg buffer. On one CDNA node `jitkc-tools run` itself was also
 run under the profiler (§2.3). "Verified" means observed in these probes; "earlier work" means observed in a previous
@@ -96,7 +96,7 @@ effective clock of 2.39 GHz from `GRBM_GUI_ACTIVE / time`, while the sustained r
 Counters and power must therefore come from separate runs: a short counter run for ratios, a sustained run for power
 and clock.
 
-### 2.3 How jitkc kernels appear in profilers
+### 2.3 How jitKC kernels appear in profilers
 
 - **Names.** A dispatch shows the kernel symbol from the code object, which is the descriptor's kernel name
   for every variant. Two variants in one process are indistinguishable by name in a kernel trace; only
@@ -313,7 +313,7 @@ analysis, a GUI.
 - **Value.** Deeper analysis (memory charts, per-instruction stall attribution) than the loop asks for routinely.
 - **Cost.** rocprof-compute needs a Python environment that is often missing and its output layout has changed
   between versions; thread-trace decoding depends on a separately shipped decoder library (missing in one install
-  probed). Each is a dependency that breaks independently of jitkc.
+  probed). Each is a dependency that breaks independently of jitKC.
 - **WSL and Windows.** Nothing extra works there.
 - **Design fit.** Poor: a second product inside a compiler project.
 
@@ -361,7 +361,7 @@ counter traps) go to `kb/gpu/<target>.md` with a `VERIFIED(jitkc-tools profile)`
 4. **Variant names.** Should the compiler give each variant a distinguishable symbol (for example a key suffix), or is
    one variant per profiled process enough? A suffix changes code-object bytes and the AOT flow, so it is a compiler
    decision; the tool does not need it.
-5. **Source column of the thread-trace decoder on other families.** It shows jitkc line tables on gfx950 (§2.5);
+5. **Source column of the thread-trace decoder on other families.** It shows jitKC line tables on gfx950 (§2.5);
    gfx90a and gfx12 decode thread traces too but were not traced with line tables.
 6. **gfx1250.** Counter definitions exist in the profiler library; nothing could be run.
 7. **Sharing the counter table.** The hipDNN benchmarking tool keeps its own per-family counter sets (CDNA only, with

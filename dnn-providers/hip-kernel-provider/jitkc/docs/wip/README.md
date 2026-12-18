@@ -2,7 +2,7 @@
 
 # Interim documents
 
-This folder holds working documents for early reviewers of jitkc. They describe where the project
+This folder holds working documents for early reviewers of jitKC. They describe where the project
 stands, what it is meant to do, and which decisions are still open, so that reviewers can comment on
 direction before the design settles.
 
@@ -21,10 +21,10 @@ direction before the design settles.
 
 | Document | Read it to |
 |---|---|
-| [Plan](plan.md) | **Start here.** See the goal, the MVP that lands jitkc in rocm-libraries, the new convolutions that follow it, and the longer-term phases, each with its gate |
+| [Plan](plan.md) | **Start here.** See the goal, the MVP that lands jitKC in rocm-libraries, the new convolutions that follow it, and the longer-term phases, each with its gate |
 | [Status](status.md) | See what works today, and what is not yet validated |
 | [Open decisions](open-decisions.md) | Find each open decision, with its options and the current recommendation |
-| [Requirements](requirements.md) | Review what jitkc must and should do as it grows: platform, targets, safety, interface, fusion, coverage and authoring |
+| [Requirements](requirements.md) | Review what jitKC must and should do as it grows: platform, targets, safety, interface, fusion, coverage and authoring |
 | [Testing strategy](testing-strategy.md) | Review how the compiler, standard library, kernels and integrations are tested, the smoke, wide and full tiers, and the testing work still needed |
 | [Standard library design](std-library-design.md) | Understand the purpose, structure and rules of the standard library (`std/`), and its plan |
 | [Fusion design](fusion-design.md) | Understand today's fusion model, its limits, and the proposed direction for fused kernels |

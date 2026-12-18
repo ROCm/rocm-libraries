@@ -1,19 +1,19 @@
 # Convolution
 
 The algorithm catalogue below is target-independent. The sections after it carry gfx1151 evidence unless marked;
-CDNA-only lessons are marked [CDNA]. jitkc ships no convolution kernel: the conv kernels, their notes and the
+CDNA-only lessons are marked [CDNA]. jitKC ships no convolution kernel: the conv kernels, their notes and the
 family's decision journal live with the library that ships them.
 
 Sources: internal optimization runbooks and empirical case studies, including a gfx1151 fused-convolution case
 study (internal prior art). External papers are cited in full; a citation marked
 "(not checked against the publication)" was written from memory and still needs a check.
 
-## Ground rules for jitkc conv kernels
+## Ground rules for jitKC conv kernels
 
 - Only filter geometry is baked (R, S, stride, pad, dilation as `bucket` knobs); N, H, W, C, K, P, Q are
   runtime params. Declare `P`/`Q` as param facts and the 2^31 element limits in applicability.
 - NCHW and NHWC both need native support; fp32, fp16 and bf16 are all required.
-- A direct (one thread per output) kernel is a correctness and fusion baseline, not a fast kernel; jitkc's test
+- A direct (one thread per output) kernel is a correctness and fusion baseline, not a fast kernel; jitKC's test
   kernel `tests/kernels/stencil2d` is one (prologue and epilogue hooks, baked filter loops).
 
 ## Algorithm catalogue

@@ -2,13 +2,13 @@
 
 # Low-precision types: design proposal
 
-This page proposes how jitkc supports low-precision data types end to end: the kernel language, BIR,
+This page proposes how jitKC supports low-precision data types end to end: the kernel language, BIR,
 code generation, the descriptor and C API, the standard library, tests and documentation. It answers the
 open decision [Low-precision formats](open-decisions.md#low-precision-formats) and the data-type
 requirements in [requirements §8](requirements.md#8-data-types).
 
 Each section separates **current state** (what the code does today, with file references relative to the
-jitkc root) from the **proposal**. Hardware behaviour quoted here was measured on the processors
+jitKC root) from the **proposal**. Hardware behaviour quoted here was measured on the processors
 named, with small probe kernels run on the GPU and compared with an independent CPU model of each format
 (see [Hardware facts](#2-hardware-facts-measured)). Nothing about a processor is assumed from
 documentation alone; where a processor could not be measured, the text says so.

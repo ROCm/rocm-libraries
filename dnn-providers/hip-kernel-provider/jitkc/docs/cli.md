@@ -1,6 +1,6 @@
 # The command line: `jitkc`
 
-`jitkc` is jitkc's compiler as a command. Build systems use it to compile kernels ahead of time and to
+`jitkc` is jitKC's compiler as a command. Build systems use it to compile kernels ahead of time and to
 write hipDNN descriptor files; kernel authors use it to check knobs, list variants and inspect what the compiler
 built. Every compile runs in `jitkc-worker`, exactly as it does for a [C API](c-api.md) host: the same limits and
 the same bytes.
@@ -18,7 +18,7 @@ Every command except a successful `bir` prints one JSON object on standard outpu
 gives the `stage` that failed, the `status` and the `diagnostic`, and exits with status 1. A usage error exits
 with status 2.
 
-The examples below run from the jitkc source directory, with the build in `build/`.
+The examples below run from the jitKC source directory, with the build in `build/`.
 
 ## Common options
 
@@ -127,7 +127,7 @@ build/jitkc compile tests/kernels/rownorm/rownorm.jitkcd.json --target gfx1151 -
     --emit bir,llvm,isa -o out/rownorm-gfx1151
 ```
 
-Adds `out/rownorm-gfx1151.bir` (jitkc's own IR, as the front end built it), `.ll` (the optimized LLVM IR)
+Adds `out/rownorm-gfx1151.bir` (jitKC's own IR, as the front end built it), `.ll` (the optimized LLVM IR)
 and `.s` (the code object's code). The `.s` is a side output, made after the code object is final: asking for it
 never changes the code object, its key or a cache entry, and it is never assembled. It is LLVM's annotated
 listing (block names, loop headers, `; Occupancy:`) from a second codegen run that starts from the same input as
@@ -214,12 +214,12 @@ is a defect to root-cause ([memory policy](../kb/policy/memory.md)).
 
 ## `hipdnn`: hipDNN descriptor files
 
-`jitkc hipdnn` turns a jitkc descriptor into the descriptor files hipDNN's kernel provider loads: the
+`jitkc hipdnn` turns a jitKC descriptor into the descriptor files hipDNN's kernel provider loads: the
 engine (UED), knob metadata (KMD), kernel matcher (UMD), heuristic (UHD), dispatch (UDD), and a kernel descriptor
 pack (KDP) listing one kernel descriptor (UKD) per variant. The [hipDNN integration](hipdnn-integration.md) guide
 explains how hipDNN uses them.
 
-The jitkc descriptor needs a `hipdnn` section. Its fields:
+The jitKC descriptor needs a `hipdnn` section. Its fields:
 
 | Field | Meaning |
 |---|---|
@@ -354,7 +354,7 @@ is a manifest an earlier run left in `-o`. Artifact metadata in the output names
 
 ## Prebuilt catalogs in CMake
 
-The jitkc CMake package provides `jitkc_add_aot_catalog` (`cmake/Jitkc.cmake`), which runs
+The jitKC CMake package provides `jitkc_add_aot_catalog` (`cmake/Jitkc.cmake`), which runs
 `jitkc hipdnn --aot` at build time:
 
 ```cmake
@@ -370,7 +370,7 @@ jitkc_add_aot_catalog(NAME rownorm_aot
 | Argument | Meaning |
 |---|---|
 | `NAME` | The custom target to create (built by `all`) |
-| `DESCRIPTOR` | The jitkc descriptor |
+| `DESCRIPTOR` | The jitKC descriptor |
 | `ARCHS` | Targets to compile for. `JITKC_TARGETS` lists every target `jitkc` knows |
 | `OUTPUT_DIR` | Where to write; relative paths are under the current binary directory |
 | `MANIFEST` | Optional: passed as `--manifest`; relative paths are under the current binary directory. Default: in `OUTPUT_DIR` |
@@ -379,7 +379,7 @@ jitkc_add_aot_catalog(NAME rownorm_aot
 | `VERIFY` | Optional: run `--verify` in the build step, and register a CTest (labels `nogpu;jitkc`) that runs `--verify-only` |
 | `TEST_NAME` | Optional: the name of that CTest. Default: `jitkc_aot_verify_<NAME>` |
 | `DEPENDS` | Optional: targets or files the build step runs after, such as generator checks |
-| `JITKC` | Optional: a `jitkc` path or target. Default: the `jitkc` target if this project builds jitkc, else the package's `jitkc::jitkc_cli`, else `jitkc` on the path |
+| `JITKC` | Optional: a `jitkc` path or target. Default: the `jitkc` target if this project builds jitKC, else the package's `jitkc::jitkc_cli`, else `jitkc` on the path |
 | `CACHE_DIR` | Optional: passed as `--cache` |
 
 - It sets `<NAME>_MANIFEST` and `<NAME>_DIR` in the caller's scope, and the target properties `JITKC_AOT_DIR` and
@@ -391,5 +391,5 @@ jitkc_add_aot_catalog(NAME rownorm_aot
   are byproducts, so deleting the output tree also reruns the rule. The `jitkc_cmake_aot` test checks all of
   this, the output shapes above, `--verify` and `--verify-only` against changed inputs, a changed object, a stray
   object, changed metadata and a missing module, and the option errors.
-- `jitkc`'s build id is the last commit that touched the jitkc directory, so commits elsewhere in the repository do
+- `jitkc`'s build id is the last commit that touched the jitKC directory, so commits elsewhere in the repository do
   not change any content key or rebuild any catalog. `-DJITKC_BUILD_ID=<id>` sets it.

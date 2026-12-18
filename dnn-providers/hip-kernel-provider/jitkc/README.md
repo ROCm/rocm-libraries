@@ -1,15 +1,17 @@
-# jitkc
+# jitKC
 
-> **Status: hipDNN's internal JIT kernel compiler.** jitkc compiles hipDNN's kernels at run time (JIT); its
+jitKC (JIT Kernel Compiler) is an internal name; code uses `jitkc`.
+
+> **Status: hipDNN's internal JIT kernel compiler.** jitKC compiles hipDNN's kernels at run time (JIT); its
 > ahead-of-time (AOT) mode is the same compile path run at build time. Its first and only consumer is hipDNN,
 > through the hip kernel provider. Reviewers: start with the [reviewer guide](docs/reviewer-guide.md).
 
-jitkc is a GPU kernel compiler for AMD GPUs. You describe a kernel with a descriptor and a kernel
-source file, choose knob values and a target GPU, and jitkc produces a code object (HSACO) together
+jitKC is a GPU kernel compiler for AMD GPUs. You describe a kernel with a descriptor and a kernel
+source file, choose knob values and a target GPU, and jitKC produces a code object (HSACO) together
 with the metadata needed to launch it. You can compile ahead of time as part of a build, or on demand
 at run time.
 
-jitkc is designed for agent-driven kernel development. Its formats, diagnostics and tools are built so
+jitKC is designed for agent-driven kernel development. Its formats, diagnostics and tools are built so
 that an automated agent can write, check, test and optimize kernels, and so that people can read the
 results.
 
@@ -28,9 +30,9 @@ Every compile takes the same inputs:
 It produces a code object and launch metadata: the symbol, the kernel-argument layout, the workgroup size,
 launch-grid formulas, resource usage, and a content key. The same inputs always produce the same bytes.
 
-jitkc is a core library: it provides the tools to create kernels and ships no production kernel and no engine.
+jitKC is a core library: it provides the tools to create kernels and ships no production kernel and no engine.
 Production kernels live with the library that ships them and land on their own (in this repository, the hip kernel
-provider's convolution and normalization engines arrive in separate pull requests). jitkc has three parts, kept
+provider's convolution and normalization engines arrive in separate pull requests). jitKC has three parts, kept
 separate so that each can change without the others:
 
 | Part | Directory | Role |
@@ -38,7 +40,7 @@ separate so that each can change without the others:
 | Compiler | `src/`, `include/`, `tools/` | Turns descriptor, source, knobs and target into a code object |
 | Standard library | `std/` | Reusable building blocks that kernels are built from |
 | Knowledge base | `kb/` | Language reference, playbooks, GPU facts and tools |
-| Test and example kernels | `tests/kernels/`, `tests/std/selftest/`, `examples/` | jitkc's own kernels, for its tests and documentation; `tests/kernel_tree/` is the kernel tree example, built through the package interface alone |
+| Test and example kernels | `tests/kernels/`, `tests/std/selftest/`, `examples/` | jitKC's own kernels, for its tests and documentation; `tests/kernel_tree/` is the kernel tree example, built through the package interface alone |
 
 ## Entry points
 
@@ -46,7 +48,7 @@ separate so that each can change without the others:
 |---|---|---|
 | `jitkc` (command line) | Compile kernels to files at build time, inspect intermediate forms, enumerate variants, and write hipDNN descriptor files | Launch kernels |
 | `libjitkc` (C API) | Compile kernels on demand from your own library and launch them on your stream (`jitkcLaunch`, HIP graph capture included), or pack their arguments and compute their launch geometry for your own HIP calls | Choose, rank, tune, persistently cache or chain kernels |
-| hipDNN | Use jitkc kernels inside hipDNN's graph API, with its engine selection, plans, caching and heuristics | |
+| hipDNN | Use jitKC kernels inside hipDNN's graph API, with its engine selection, plans, caching and heuristics | |
 
 Every compile, on demand through the C API or ahead of time through `jitkc`, runs in a separate worker process
 (`jitkc-worker`), so a failed compile never affects your application, and both paths produce the same bytes.
@@ -63,9 +65,9 @@ Every compile, on demand through the C API or ahead of time through `jitkc`, run
 
 Each kernel declares which of these it supports, and declines others with a diagnostic that says why.
 
-## Using jitkc
+## Using jitKC
 
-The examples run from this directory, with jitkc built in `build/` (see [Building](#building)). They use the
+The examples run from this directory, with jitKC built in `build/` (see [Building](#building)). They use the
 example kernel in [`examples/vector_add/`](examples/vector_add/): `c = a + b`, with knobs `dtype` (`f16`, `bf16`,
 `f32`) and `block` (64 to 512).
 
@@ -141,21 +143,21 @@ error handling, a fused variant, saving and reloading an artifact, and HIP graph
 [C API guide](docs/c-api.md) explains each step, and [`kb/language/c-api.md`](kb/language/c-api.md) is the
 call-sequence reference.
 
-### Use jitkc kernels in hipDNN
+### Use jitKC kernels in hipDNN
 
-jitkc is part of the hip kernel provider, and off by default. Configure the provider with
+jitKC is part of the hip kernel provider, and off by default. Configure the provider with
 `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (it needs the kernel ingestor, `HIPDNN_ENABLE_KERNEL_INGESTOR=ON`, the
 default). The provider build then:
 
-- builds jitkc and stages its compile worker, `jitkc-worker`, beside the provider plugin (and installs it there);
-- builds the generic adapter that matches, loads and launches jitkc kernels (JIT, AOT and prebuilt);
-- compiles the prebuilt (AOT) catalog of each jitkc engine registered with the provider for the selected GPU
+- builds jitKC and stages its compile worker, `jitkc-worker`, beside the provider plugin (and installs it there);
+- builds the generic adapter that matches, loads and launches jitKC kernels (JIT, AOT and prebuilt);
+- compiles the prebuilt (AOT) catalog of each jitKC engine registered with the provider for the selected GPU
   architectures, and packs it with the provider's other kernels. Graphs the catalog covers run the prebuilt
   object; fused graphs and other knob vectors compile at plan build.
 
-jitkc itself adds no engine: each engine lands in the provider with its kernels.
+jitKC itself adds no engine: each engine lands in the provider with its kernels.
 
-An engine's hipDNN descriptor files are generated from its jitkc descriptor, never written by hand:
+An engine's hipDNN descriptor files are generated from its jitKC descriptor, never written by hand:
 
 ```bash
 build/jitkc hipdnn tests/kernels/rownorm/rownorm.jitkcd.json -o out/hipdnn --arch gfx942

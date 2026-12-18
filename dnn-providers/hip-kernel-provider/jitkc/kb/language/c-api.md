@@ -40,7 +40,7 @@ Use it instead of re-writing the boilerplate (the compiler tests `tests/test_lau
 | `rw::maxRelErr(got, ref)` | max `|got-ref| / max(1,|ref|)`, NaN = infinite |
 
 A new `test_<name>.cpp` in a kernel family's `tests/` directory needs no registration: the kernel tree's
-`jitkc_add_kernel_tests` (`B/cmake/JitkcTesting.cmake`, from the jitkc CMake package) globs `test_*.cpp` into
+`jitkc_add_kernel_tests` (`B/cmake/JitkcTesting.cmake`, from the jitKC CMake package) globs `test_*.cpp` into
 `jitkc_test_<name>` (linked with `jitkc::jitkc`, `jitkc::test_support` (the `common/` helpers above) and
 `amdhip64`) and registers it as a `gpu` ctest, `jitkc_test_<name> <family dir> <target>`. An optional `// jitkc-ctest:`
 line in the source changes that: `labels=slow`, `dir=<path under the family>` (or `dir=none`), or `off (<why>)`.

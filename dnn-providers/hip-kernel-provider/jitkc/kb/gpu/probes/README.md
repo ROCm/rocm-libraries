@@ -3,7 +3,7 @@
 Small kernels that turn a hardware claim into a VERIFIED fact. Each is a descriptor + kernel file + a host
 program over the C API. Results recorded in `../gfx1151.md` were taken on gfx1151 on 2026-11-16.
 
-Build a host (from the probe directory; `BUILD` is the jitkc build dir, `B` the jitkc root):
+Build a host (from the probe directory; `BUILD` is the jitKC build dir, `B` the jitKC root):
 
 ```
 g++ -O1 -std=c++17 -w -D__HIP_PLATFORM_AMD__ -I$B/include -I$ROCM_PATH/include host.cpp \

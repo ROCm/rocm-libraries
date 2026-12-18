@@ -65,7 +65,7 @@ implication `variant != "floor" || (kd == 0 && ...)` fails once `variant` and `k
 constraint such as `target.has_mfma` empties the whole space for a target at once). The walk's cost is the points it
 cannot prune, not the product; it stops at a budget of visited nodes (2^25 by default; `--walk-budget N`,
 `JITKC_KNOB_WALK_BUDGET`) with a `"stage": "knob space"` diagnostic naming the descriptor, the targets, the visited
-nodes and the product. A budget hit is a descriptor (or jitkc) defect to root-cause, never a budget to raise
+nodes and the product. A budget hit is a descriptor (or jitKC) defect to root-cause, never a budget to raise
 (`kb/policy/memory.md`): write constraints so a few early knobs decide them, name every knob in a catalog entry, and
 keep TEMP/experiment knobs out of shipped descriptors.
 

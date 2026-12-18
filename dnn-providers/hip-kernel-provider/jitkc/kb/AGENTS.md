@@ -1,10 +1,10 @@
-# jitkc knowledge base: start here
+# jitKC knowledge base: start here
 
 Route, then read only the files listed for your task, in order. Facts live in one place; skills hold process
-and point to facts. Paths are relative to `kb/`; `B` is the jitkc root (the parent of `kb/`).
+and point to facts. Paths are relative to `kb/`; `B` is the jitKC root (the parent of `kb/`).
 
 **Any task that writes, ports or optimizes a kernel starts with the family's notes**: `<tree>/<family>/NOTES.md` in
-the kernel tree that holds the family. jitkc itself holds no kernel tree: production kernels and their notes live with
+the kernel tree that holds the family. jitKC itself holds no kernel tree: production kernels and their notes live with
 the library that ships them (`policy/notes.md`). One file per family covers every algorithm in it. It holds the findings, the technique catalogue and the decision journal; the session
 appends journal entries as it works and promotes findings at the end (`policy/notes.md`).
 
@@ -22,7 +22,7 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | Write a journal entry or finding, cite a source, promote a finding, start a family's notes | `policy/notes.md` → `templates/NOTES.md` |
 | Add or debug fusion (prologue/epilogue hooks, fusion requests) | `language/fusion.md` → `language/descriptor.md` (§fusion) |
 | Call a kernel from C++ (tests, hosts): compile, bind args, launch | `language/c-api.md` |
-| Emit hipDNN descriptors (`jitkc hipdnn`) | `language/descriptor.md` (§hipdnn, §jitkc) |
+| Emit hipDNN descriptors (`jitkc hipdnn`) | `language/descriptor.md` (§hipdnn, §jitKC) |
 | Use or write a module (`jitkc.import`, jitkc-std in `B/std/`) | `language/modules.md` → the module's file header |
 | A compile or a `jitkc` run hit a memory cap (`stage` `memory`, `JITKC_FAILURE_MEMORY`) | `policy/memory.md` (a defect: root-cause it) |
 | A jkl error you do not understand | `language/pitfalls.md` → `language/reference.md` |
@@ -34,7 +34,7 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | A hardware fact (lanes, LDS, occupancy, caches, WMMA/MFMA, power and clocks) | `gpu/gfx1151.md`, `gpu/rdna-common.md` (gfx11 and gfx12: VOPD dual issue and the VALU FMA order), `gpu/gfx908.md` (CDNA1: separate AGPRs, CDNA1 bf16 MFMAs), `gpu/gfx942.md`, `gpu/gfx950.md`, `gpu/cdna-common.md` (MFMA latency and hazards, buffer limits, LLC policy, LDS swizzle rules shared by gfx942 and gfx950), `gpu/matrix-instructions.md`, `gpu/cdna-profiling.md` |
 | Verify a hardware fact | `gpu/probes/README.md` |
 | Change the `jitkc` builder API | `B/src/front/jkl_front.cpp`, then update `language/reference.md` and run `python3 kb/tools/check_reference.py` |
-| Change jitkc's own code: C++, CMake, the interpreter, tools, tests, harnesses | `B/docs/code-organization.md` → `B/docs/building.md` (§Windows, §Writing code that also runs on Windows) |
+| Change jitKC's own code: C++, CMake, the interpreter, tools, tests, harnesses | `B/docs/code-organization.md` → `B/docs/building.md` (§Windows, §Writing code that also runs on Windows) |
 
 ## Tools (artifact-level; never in the compile path)
 
@@ -51,23 +51,23 @@ appends journal entries as it works and promotes findings at the end (`policy/no
 | `B/tools/check_determinism.py` | every kernel under the given trees compiles to the same bytes, key and metadata in four processes (another cwd, environment and job order in one); compile latency |
 | `B/tools/check_isa_listing.py` | every kernel under the given trees, default knobs, six targets: `--emit isa` leaves the code object, key and metadata as they are, its `.s` is LLVM's listing checked against the code object (not the disassembly fallback), and the fallback's occupancy equals the listing's |
 | `B/tools/run_cases.py` | `jitkc-tools run` over a kernel tree: GPU runs against their references (cases files, or every per-kernel `<kernel>.cases.json` under a directory), or `--dry-run` (validate, compile, bind) of every kernel that names an operation (or has a run file) on every target (a decline is n/a, any other failure fails) |
-| `B/tools/check_boundaries.py` | the boundary rules of `B/docs/design.md` §3: no kernel tree inside jitkc, the platform never refers to one, std imports only std, no descriptor's `module_paths` leave jitkc |
+| `B/tools/check_boundaries.py` | the boundary rules of `B/docs/design.md` §3: no kernel tree inside jitKC, the platform never refers to one, std imports only std, no descriptor's `module_paths` leave jitKC |
 | `tools/gen_tolerances.py` | regenerates the copies of the default tolerance table (`policy/tolerances.md`, `B/tests/common/tolerances.inc`) from `policy/tolerances.json`; `--check` |
 | `tools/kernel_policy.py` | per-kernel test policy: looks up a kernel's tolerance rows, resource budgets and ISA rules (its `<kernel>.test.json` beside the descriptor, over the defaults in `policy/`), and validates the defaults and every kernel test file |
 | `tools/jitkc_lds.py` | LDS bank-conflict model for every table target (rows in `B/std/target.lua`, ported from rocKE `analysis/lds`; each labelled VERIFIED / SOURCED / UNVERIFIED): one instruction's per-lane addresses → cycles, conflict-free cycles, depth; UNVERIFIED rows refused unless `--allow-unverified`; `--probe-bundle` / `--ingest` / `--fit` run and read the `lds_banks` probe (data in `tools/jitkc_lds_data.json`); `--self-test` gates every number (rocKE golden cases, gfx90a rocprof and gfx1151 probe corpora, probe data, std.lds's golden table) |
 | `tools/check_kb.py` | KB drift checks (reference coverage, tolerance copies, policy defaults, paths, tool table); `ninja jitkc_check_kb` |
-| `tools/jitkc_reuse.py` | reuse report per kernel set, one per kernel tree root given (default: jitkc's test kernels, `B/tests/kernels`): code lines, private-module lines, std use and fan-in, raw intrinsics, duplicated lines; `--users [std.<module>]` lists the kernels importing each std module; `--record F` appends a dated JSON line to track reuse over time |
+| `tools/jitkc_reuse.py` | reuse report per kernel set, one per kernel tree root given (default: jitKC's test kernels, `B/tests/kernels`): code lines, private-module lines, std use and fan-in, raw intrinsics, duplicated lines; `--users [std.<module>]` lists the kernels importing each std module; `--record F` appends a dated JSON line to track reuse over time |
 
 ## Rules that apply to every task
 
-- jitkc's own code runs on Linux and Windows (MSVC, `clang-cl`, the ROCm SDK's `clang++`). Before changing C++,
+- jitKC's own code runs on Linux and Windows (MSVC, `clang-cl`, the ROCm SDK's `clang++`). Before changing C++,
   CMake, the interpreter, a tool, a test or a harness, read `B/docs/building.md` §Writing code that also runs on
   Windows. Build and test on both, or state in the change which platform was not built or tested.
 - The descriptor is the single source of truth; the kernel file never redeclares params, knobs or launch.
 - Every claim is labeled by evidence: numerical (test), compiler (ISA/resources), physical (timed run). Hardware
   facts are VERIFIED / SOURCED(file) / UNVERIFIED; do not upgrade a label without a probe.
 - GPU timing only under `flock /tmp/jitkc-gpu.lock`, ≤ ~20 s GPU per run, no large sweeps.
-- Speedup = baseline time / jitkc time. Use gfx IDs, not product names; add the product where one gfx ID
+- Speedup = baseline time / jitKC time. Use gfx IDs, not product names; add the product where one gfx ID
   covers several with different CU counts or power limits (gfx942: MI300X, MI300A, MI325X).
 - Journal as you go: every hypothesis tested or decided gets an entry in the family's (or algorithm's)
   `NOTES.md`, written before the change and completed after it, dropped ideas included (`policy/notes.md`).

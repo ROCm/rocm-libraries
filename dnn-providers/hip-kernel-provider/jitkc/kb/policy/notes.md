@@ -8,7 +8,7 @@ The copyable skeleton is `templates/NOTES.md`. The process that produces the ent
 ## Where NOTES.md files live
 
 A kernel tree is organized by operation family, then algorithm (`B/docs/design.md`, "Kernel directory
-convention"). jitkc holds no kernel tree: production kernels live with the library that ships them, and their notes
+convention"). jitKC holds no kernel tree: production kernels live with the library that ships them, and their notes
 with them. Knowledge follows the tree:
 
 | Level | File | Holds |
@@ -44,7 +44,7 @@ Four sections, in this order (the template has them):
    when it applies, where it is implemented (kernel path and knob, or "not implemented"), status (shipped /
    experimental / under evaluation / rejected, with the journal entry), and its sources (papers included).
    Generic algorithm profiles that hold for any implementation live in the family playbook
-   (`playbooks/conv.md` etc.); the family row links there and adds what is specific to jitkc.
+   (`playbooks/conv.md` etc.); the family row links there and adds what is specific to jitKC.
 4. **Decision journal**: chronological, append-only, newest last. One entry per hypothesis tested or decided.
 
 ## Journal entry format
@@ -81,7 +81,7 @@ Every idea has a traceable origin. Use one or more of:
 
 | Source kind | Cite as |
 |---|---|
-| jitkc KB | the file and section, e.g. `playbooks/conv.md` "Algorithm catalogue" |
+| jitKC KB | the file and section, e.g. `playbooks/conv.md` "Algorithm catalogue" |
 | Another NOTES.md | the file and the journal entry's date and title |
 | Another kernel's source | repository, path, commit (and symbol) |
 | A report or study | its title, owner and date, and where the team can find it; never a machine-local path |

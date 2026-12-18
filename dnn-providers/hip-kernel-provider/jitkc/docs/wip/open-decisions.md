@@ -27,8 +27,8 @@ See [fusion design](fusion-design.md).
 
 | Question | Options | Recommendation |
 |---|---|---|
-| Container | hipDNN's normalized subgraph, or a neutral graph owned by jitkc | **A neutral graph** (`jitkc.fusion/v1`) with cuDNN and hipDNN operation semantics; hipDNN's subgraph is one producer. |
-| Operation spelling | hipDNN's names (`RELU_FWD`) or jitkc's own | hipDNN's names. |
+| Container | hipDNN's normalized subgraph, or a neutral graph owned by jitKC | **A neutral graph** (`jitkc.fusion/v1`) with cuDNN and hipDNN operation semantics; hipDNN's subgraph is one producer. |
+| Operation spelling | hipDNN's names (`RELU_FWD`) or jitKC's own | hipDNN's names. |
 | Canonical form | How equivalent graphs get one key | Topological order, sorted operands of commutative operations, names replaced by positions. |
 
 ## Recipe kernels
@@ -60,7 +60,7 @@ The proposal and its own questions are in the [low-precision design](low-precisi
 | Question | Recommendation |
 |---|---|
 | Tuning-record format | A neutral record (`jitkc.tune/v1`) and a static preference order in each kernel's catalog. hipDNN keeps its pipeline and can import the records. |
-| Selection in a library that calls the C API | The library keeps its own selector; jitkc supplies enumeration, applicability and the preference order. |
+| Selection in a library that calls the C API | The library keeps its own selector; jitKC supplies enumeration, applicability and the preference order. |
 | Prebuilt bundle format | A neutral, content-keyed bundle (code objects, metadata, an index) written by `jitkc`, consumed by hipDNN's packaging and later by Python wheels. |
 
 ## hipDNN boundary and coverage

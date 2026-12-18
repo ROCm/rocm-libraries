@@ -2,7 +2,7 @@
 
 # Status
 
-This page says what jitkc does today. The work ahead, with its gates, is in the [plan](plan.md); the decisions
+This page says what jitKC does today. The work ahead, with its gates, is in the [plan](plan.md); the decisions
 behind it are in the [design](../design.md).
 
 ## Compiler
@@ -10,8 +10,8 @@ behind it are in the [design](../design.md).
 - **Inputs and outputs** are as the [project README](../../README.md) describes: a descriptor, a kernel source,
   knob values, a target and an optional fusion request go in; a code object, launch metadata and a content key
   come out.
-- **Front end.** The `code:` section is jkl, a source-compatible subset of Lua 5.4, run by jitkc's own sandboxed
-  interpreter (`src/jkl`) with compile-time budgets and an operation cap. It builds BIR, jitkc's typed intermediate representation,
+- **Front end.** The `code:` section is jkl, a source-compatible subset of Lua 5.4, run by jitKC's own sandboxed
+  interpreter (`src/jkl`) with compile-time budgets and an operation cap. It builds BIR, jitKC's typed intermediate representation,
   which is verified before code generation.
 - **Code generation** uses the LLVM C API only, linked dynamically; the final link goes through comgr (cache off,
   environment pinned). Kernels contain no LLVM IR text. A compile that sets LLVM options ends its worker, so
@@ -85,7 +85,7 @@ behind it are in the [design](../design.md).
 
 ## Kernels
 
-jitkc ships no production kernel. Its own test kernels (`tests/kernels/`, `tests/std/selftest/`) stand in for
+jitKC ships no production kernel. Its own test kernels (`tests/kernels/`, `tests/std/selftest/`) stand in for
 them in every test; `tests/kernel_tree` is the kernel tree example, built through the package interface alone.
 The production kernels arrive in separate pull requests, with their engines in the hip kernel provider
 (convolution, normalization).
@@ -93,14 +93,14 @@ The production kernels arrive in separate pull requests, with their engines in t
 ## hipDNN integration
 
 - hipDNN's plugin SDK has a `jitkc` kernel-source kind, with an optional knob vector.
-- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitkc, `jitkc-worker` beside the plugin and the
+- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitKC, `jitkc-worker` beside the plugin and the
   generic adapter (`JitkcKernelCode`): matching, the JIT, AOT and prebuilt paths, and
   `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`. No engine ships with it.
 - **AOT with JIT fallback.** `HkpJitkcAot.cmake` compiles each registered engine's catalog for the selected
   architectures and the descriptor packer packs it. Unfused graphs run the shipped object after checking its
   symbol, target and argument layout; fused graphs and knob vectors outside the catalog compile at plan build.
   `jitkc_aot_verify_<engine>` checks the objects against their manifest.
-- The adapter is tested with the test kernel `rownorm`: host cases read its descriptor from jitkc's source tree;
+- The adapter is tested with the test kernel `rownorm`: host cases read its descriptor from jitKC's source tree;
   device cases run its AOT objects from the `jitkc_fixtures` test descriptor root
   (`-DHIPKERNELPROVIDER_JITKC_TESTS=ON`), which no engine list loads.
 - Each engine has its own C++ pack in the provider for graph matching and binding.
@@ -113,13 +113,13 @@ The production kernels arrive in separate pull requests, with their engines in t
   that each own a GPU on one node can use their own lock).
 - `JITKC_TEST_EMULATOR=<profile>` runs the `gpu` tests on TheRock's rocjitsu emulator through `tools/emu_run.py`,
   which proves each run is emulated and never reaches a real GPU; tests can select a smaller case set there.
-- **CI flag.** The hipDNN superbuild CI builds jitkc (`-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`) in its Linux and
+- **CI flag.** The hipDNN superbuild CI builds jitKC (`-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`) in its Linux and
   Windows jobs and runs its `nogpu` tests and any AOT verify checks, with slow tests nightly. Every TheRock build
-  has jitkc off: pull requests, pushes, the nightly, and a default dispatch of TheRock Multi-Arch CI, on Linux and
+  has jitKC off: pull requests, pushes, the nightly, and a default dispatch of TheRock Multi-Arch CI, on Linux and
   Windows. A dispatch of TheRock Multi-Arch CI with the `enable_jitkc` input set turns it on for that run, and the
-  run's hipkernelprovider GPU test jobs then run the jitkc integration lanes.
-- **Known gap:** no CI job runs jitkc's `gpu`-labelled tests (the C API and standard-library tests,
-  `jitkc_run_gpu`, the kernel tree example and the rest). The superbuild runners have no GPU, and TheRock does not install jitkc's
+  run's hipkernelprovider GPU test jobs then run the jitKC integration lanes.
+- **Known gap:** no CI job runs jitKC's `gpu`-labelled tests (the C API and standard-library tests,
+  `jitkc_run_gpu`, the kernel tree example and the rest). The superbuild runners have no GPU, and TheRock does not install jitKC's
   tests. They run on a local GPU (`JITKC_TEST_TARGET`) only.
 - **Not yet validated at the branch tip:** a scheduled GPU run of the test kernels on each supported family and
   the adapter's device cases (MVP gates in the [plan](plan.md)), and anything on native Windows.

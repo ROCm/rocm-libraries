@@ -1,11 +1,11 @@
 # Testing strategy: what proves what
 
-The oracle taxonomy is derived from rocKE `TESTING.md` §2, applied to jitkc's artifacts. Tolerances are in
+The oracle taxonomy is derived from rocKE `TESTING.md` §2, applied to jitKC's artifacts. Tolerances are in
 `kb/policy/tolerances.md`.
 
 ## Oracles, strongest first
 
-| Oracle | Proves | jitkc mechanism |
+| Oracle | Proves | jitKC mechanism |
 |---|---|---|
 | **Reference** | the math is right, on the inputs tried | GPU run compared with an independent f64 reference. The kernel tests (`B/tests/test_*.cpp`, and a kernel tree's `<family>/tests/test_*.cpp`) carry CPU references; `jitkc-tools run --check cpu` uses the operation's `reference`; `jitkc-tools run --check torch` uses its `torch_reference` (torch float64 on the CPU). Both come from the operation library (`B/ops/`, functions in `B/tools/jitkc_run/refs.py`) |
 | **Oracle-free (closed form)** | the math is right on constructed inputs, with no reference to share a bug | none yet |
@@ -68,7 +68,7 @@ B/tools/jitkc-tools run …/stencil2d.jitkcd.json --dry-run                     
 
 ## CTest labels (`B/cmake/JitkcTests.cmake`)
 
-Every `test_<name>.cpp` in jitkc's `B/tests/` and in a kernel family's `tests/` directory is built and registered by
+Every `test_<name>.cpp` in jitKC's `B/tests/` and in a kernel family's `tests/` directory is built and registered by
 glob (`jitkc_add_kernel_tests`, `B/cmake/JitkcTesting.cmake`) as the `gpu` test `jitkc_test_<name>`, run on the test
 kernels or on its family directory. A `// jitkc-ctest:` line in the test source adjusts it (`labels=slow`, `dir=<path>`,
 `link=compiler`, `linux-only(<why>)`, or `off (<why>)`); no shared list names the kernel tests. A kernel tree's tests
