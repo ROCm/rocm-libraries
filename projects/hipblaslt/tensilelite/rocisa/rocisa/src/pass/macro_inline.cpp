@@ -24,11 +24,18 @@
 #include "instruction/common.hpp"
 #include "pass.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <cctype>
+#include <iterator>
+#include <memory>
+#include <optional>
 #include <regex>
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace rocisa
@@ -36,35 +43,57 @@ namespace rocisa
     // param name -> param value
     using MacroParam  = std::tuple<std::string, std::string>;
     using MacroParams = std::vector<MacroParam>;
-    using MacroEntry  = std::tuple<std::shared_ptr<Macro>, std::shared_ptr<MacroParams>>;
+    using MacroEntry  = std::pair<std::shared_ptr<const Macro>, MacroParams>;
     using MacroTable  = std::unordered_map<std::string, MacroEntry>;
 
-    static void extractMacro(MacroTable& macros, std::shared_ptr<Macro> macro)
+    static void extractMacro(MacroTable& macros, std::shared_ptr<const Macro> macro)
     {
-        auto   params = std::make_shared<MacroParams>();
-        macros[macro->macro->name] = std::make_tuple(macro, params);
-
-        std::regex  argPattern("([^=:]+)(?::req)?=?(\\w+)?");
+        static const std::regex argPattern("([^=:]+)(?::req)?=?(\\w+)?");
+        MacroParams params;
+        params.reserve(macro->macro->args.size());
         std::smatch match;
-        for(auto& arg : macro->macro->args)
+        for(const auto& arg : macro->macro->args)
         {
-            auto argStr = std::get<std::string>(arg);
+            const auto& argStr = std::get<std::string>(arg);
             std::regex_match(argStr, match, argPattern);
-            params->push_back(std::make_tuple(
-                match[1].str(), match.size() > 2 ? match[2].str() : std::string()));
+            params.emplace_back(match[1].str(),
+                                match.size() > 2 ? match[2].str() : std::string());
         }
+        macros.try_emplace(macro->macro->name,
+                           std::move(macro),
+                           std::move(params));
     }
 
-    static void collectMacros(std::shared_ptr<Module> module, MacroTable& macros)
+    static bool collectMacros(const Module&                      module,
+                              MacroTable&                        macros,
+                              std::unordered_set<const Module*>& dirtyMods)
     {
-        for(auto& item : module->items())
+        // A dirty module is recorded only after its first depth-first scan completes.
+        if(!dirtyMods.empty() && dirtyMods.contains(&module))
+            return true;
+
+        bool dirty = false;
+        for(const auto& item : module.items())
         {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
-                collectMacros(subModule, macros);
-            else if(auto macro = std::dynamic_pointer_cast<Macro>(item))
+            if(auto subModule = dynamic_cast<const Module*>(item.get()))
+            {
+                if(collectMacros(*subModule, macros, dirtyMods))
+                    dirty = true;
+            }
+            else if(auto macro = dynamic_cast<const Macro*>(item.get()))
+            {
                 if(macros.find(macro->macro->name) == macros.end())
-                    extractMacro(macros, macro);
+                    extractMacro(macros, std::shared_ptr<const Macro>(item, macro));
+                dirty = true;
+            }
+            else if(dynamic_cast<const MacroInstruction*>(item.get()))
+            {
+                dirty = true;
+            }
         }
+        if(dirty)
+            dirtyMods.insert(&module);
+        return dirty;
     }
 
     // Replace whole-word occurrences of `needle` with `replacement` in `str`
@@ -76,8 +105,12 @@ namespace rocisa
         while((pos = str.find(needle, pos)) != std::string::npos)
         {
             size_t endPos = pos + needle.size();
-            bool boundaryBefore = (pos == 0) || !(std::isalnum(str[pos - 1]) || str[pos - 1] == '_');
-            bool boundaryAfter  = (endPos >= str.size()) || !(std::isalnum(str[endPos]) || str[endPos] == '_');
+            bool boundaryBefore = (pos == 0)
+                                  || !(std::isalnum(static_cast<unsigned char>(str[pos - 1]))
+                                       || str[pos - 1] == '_');
+            bool boundaryAfter = (endPos >= str.size())
+                                 || !(std::isalnum(static_cast<unsigned char>(str[endPos]))
+                                      || str[endPos] == '_');
             if(boundaryBefore && boundaryAfter)
             {
                 str.replace(pos, needle.size(), replacement);
@@ -93,7 +126,7 @@ namespace rocisa
     // Evaluate .if / .elseif conditions inside macro bodies
     static bool evalMacroCondition(const std::string& value, const MacroParams& params)
     {
-        std::regex           tokenPattern("\\\\([^=\\s]+)|\\w+|==|!=|&&");
+        static const std::regex tokenPattern("\\\\([^=\\s]+)|\\w+|==|!=|&&");
         std::sregex_iterator it(value.begin(), value.end(), tokenPattern);
         std::sregex_iterator end;
 
@@ -278,46 +311,46 @@ namespace rocisa
     }
 
     // Clone an instruction and substitute macro params in its operands
-    static std::shared_ptr<Item> cloneAndSubstitute(std::shared_ptr<Instruction> inst,
-                                                    const MacroParams&           params)
+    static std::shared_ptr<Item> cloneAndSubstitute(const Instruction& inst,
+                                                   const MacroParams& params)
     {
-        auto cloned = inst->clone();
-        if(auto common = std::dynamic_pointer_cast<CommonInstruction>(cloned))
+        auto cloned = inst.clone();
+        if(auto common = dynamic_cast<CommonInstruction*>(cloned.get()))
             substituteCommonInst(*common, params);
         return cloned;
     }
 
-    static void expandMacroBody(std::vector<std::shared_ptr<Item>>& output,
-                                std::vector<std::shared_ptr<Item>>& macroItems,
-                                const MacroParams&                  params,
-                                std::vector<bool>&                  branch)
+    static void expandMacroBody(std::vector<std::shared_ptr<Item>>&        output,
+                                const std::vector<std::shared_ptr<Item>>& macroItems,
+                                const MacroParams&                       params,
+                                std::vector<bool>&                       branch)
     {
-        for(auto& item : macroItems)
+        for(const auto& item : macroItems)
         {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            if(auto subModule = dynamic_cast<const Module*>(item.get()))
             {
-                expandMacroBody(output, subModule->itemList, params, branch);
+                expandMacroBody(output, subModule->items(), params, branch);
             }
-            else if(auto valueIf = std::dynamic_pointer_cast<ValueIf>(item))
+            else if(auto valueIf = dynamic_cast<const ValueIf*>(item.get()))
             {
                 branch.push_back(branch.back()
                                  && evalMacroCondition(valueIf->value, params));
             }
-            else if(auto valueElseIf = std::dynamic_pointer_cast<ValueElseIf>(item))
+            else if(auto valueElseIf = dynamic_cast<const ValueElseIf*>(item.get()))
             {
                 bool ifTaken = branch.back();
                 branch.pop_back();
                 branch.push_back(!ifTaken
                                  && evalMacroCondition(valueElseIf->value, params));
             }
-            else if(auto valueEndif = std::dynamic_pointer_cast<ValueEndif>(item))
+            else if(dynamic_cast<const ValueEndif*>(item.get()))
             {
                 branch.pop_back();
             }
-            else if(auto instruction = std::dynamic_pointer_cast<Instruction>(item))
+            else if(auto instruction = dynamic_cast<const Instruction*>(item.get()))
             {
                 if(branch.back())
-                    output.push_back(cloneAndSubstitute(instruction, params));
+                    output.push_back(cloneAndSubstitute(*instruction, params));
             }
             else
             {
@@ -326,54 +359,86 @@ namespace rocisa
         }
     }
 
-    template <typename T>
-    static void macroToInstructionImpl(std::shared_ptr<T>& container,
-                                       const MacroTable&   macros)
+    static void macroToInstructionImpl(Module&                            container,
+                                       const MacroTable&                  macros,
+                                       std::unordered_set<const Module*>& dirtyMods)
     {
+        auto& items = container.itemList;
         std::vector<std::shared_ptr<Item>> newItems;
-        for(auto& item : container->itemList)
+        std::optional<size_t> rebuildStart;
+        try
         {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            for(size_t i = 0; i < items.size(); i++)
             {
-                macroToInstructionImpl<Module>(subModule, macros);
-                newItems.push_back(std::move(item));
-            }
-            else if(std::dynamic_pointer_cast<Macro>(item))
-            {
-                continue;
-            }
-            else if(auto macroInst = std::dynamic_pointer_cast<MacroInstruction>(item))
-            {
-                auto it = macros.find(macroInst->name);
-                assert(it != macros.end()
-                       && "macroToInstruction: MacroInstruction references undefined macro");
-                auto& macro      = std::get<0>(it->second);
-                auto& defaults   = std::get<1>(it->second);
-                auto  params     = std::make_shared<MacroParams>(*defaults);
-                for(size_t i = 0; i < macroInst->args.size(); i++)
-                    std::get<1>(params->at(i)) = InstructionInputToString(macroInst->args[i]);
+                auto& item = items[i];
+                if(auto subModule = dynamic_cast<Module*>(item.get()))
+                {
+                    if(dirtyMods.find(subModule) != dirtyMods.end())
+                        macroToInstructionImpl(*subModule, macros, dirtyMods);
+                }
+                else if(auto macroInst = dynamic_cast<const MacroInstruction*>(item.get());
+                        macroInst || dynamic_cast<const Macro*>(item.get()))
+                {
+                    std::vector<std::shared_ptr<Item>> expanded;
+                    if(macroInst)
+                    {
+                        auto it = macros.find(macroInst->name);
+                        assert(it != macros.end()
+                               && "macroToInstruction: MacroInstruction references undefined macro");
+                        const auto& [macro, defaults] = it->second;
+                        MacroParams params = defaults;
+                        for(size_t arg = 0; arg < macroInst->args.size(); arg++)
+                            std::get<1>(params.at(arg))
+                                = InstructionInputToString(macroInst->args[arg]);
 
-                size_t            startIdx = newItems.size();
-                std::vector<bool> branch   = {true};
-                expandMacroBody(newItems, macro->itemList, *params, branch);
-                // Attach cloned instructions to the enclosing container.
-                for(size_t i = startIdx; i < newItems.size(); i++)
-                    newItems[i]->parent = container.get();
-            }
-            else
-            {
-                newItems.push_back(std::move(item));
+                        std::vector<bool> branch = {true};
+                        expandMacroBody(expanded, macro->items(), params, branch);
+                        for(auto& inst : expanded)
+                            inst->parent = &container;
+                    }
+
+                    if(!rebuildStart && expanded.size() == 1)
+                    {
+                        item = std::move(expanded[0]);
+                        continue;
+                    }
+
+                    if(!rebuildStart)
+                    {
+                        newItems.reserve(items.size() + expanded.size());
+                        rebuildStart = i;
+                        std::move(items.begin(), items.begin() + i, std::back_inserter(newItems));
+                    }
+                    newItems.insert(newItems.end(),
+                                    std::make_move_iterator(expanded.begin()),
+                                    std::make_move_iterator(expanded.end()));
+                    continue;
+                }
+
+                // Keep the original suffix intact until the rebuild succeeds.
+                if(rebuildStart)
+                    newItems.push_back(item);
             }
         }
-        container->itemList = std::move(newItems);
+        catch(...)
+        {
+            if(rebuildStart)
+                std::move(newItems.begin(), newItems.begin() + *rebuildStart, items.begin());
+            throw;
+        }
+
+        if(rebuildStart)
+            items = std::move(newItems);
+        dirtyMods.erase(&container);
     }
 
     void macroToInstruction(std::shared_ptr<Module>& module)
     {
         MacroTable macros;
-        collectMacros(module, macros);
+        std::unordered_set<const Module*> dirtyMods;
+        collectMacros(*module, macros, dirtyMods);
         if(macros.empty())
             return;
-        macroToInstructionImpl<Module>(module, macros);
+        macroToInstructionImpl(*module, macros, dirtyMods);
     }
 } // namespace rocisa
