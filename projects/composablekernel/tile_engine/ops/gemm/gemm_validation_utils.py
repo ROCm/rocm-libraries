@@ -130,6 +130,26 @@ def tdm_staged_layout_reject_reason(epilogue, layout):
     return ""
 
 
+# BatchedGemmKernel's persistent loop (tile x batch x K split) is generic, but it is
+# validated on hardware only with the TDM pipelines. Batched Stream-K builds with
+# its own prefix ("gemm_streamk") and is not affected. Mirrors
+# BATCHED_PERSISTENT_REJECT_REASON in dispatcher/codegen/codegen_common.py.
+BATCHED_PERSISTENT_REJECT_REASON = (
+    "the persistent batched GEMM kernel is enabled only for the TDM pipelines "
+    f"{', '.join(GEMM_TDM_PIPELINES)}"
+)
+
+
+def batched_persistent_reject_reason(pipeline, persistent):
+    """Reason string if a batched_gemm kernel is persistent with a non-TDM
+    pipeline, else "". ``pipeline`` may carry a ring suffix."""
+    if _is_true(persistent) and split_pipeline_ring(pipeline)[0] not in (
+        GEMM_TDM_PIPELINES
+    ):
+        return BATCHED_PERSISTENT_REJECT_REASON
+    return ""
+
+
 def gfx1250_tdm_v3_reject_reason(
     pipeline,
     a_datatype,
@@ -1059,6 +1079,13 @@ def is_trait_combination_valid(
                     f"got {_base_gfx_arch(gpu_target)!r}"
                 )
                 return False
+            if kernel_name_prefix == "batched_gemm" and (
+                batched_persistent_reject_reason(
+                    pipeline, persistent_or_preshuffle_quant
+                )
+            ):
+                logging.debug(f"{pipeline}: {BATCHED_PERSISTENT_REJECT_REASON}")
+                return False
             if pipeline in GEMM_TDM_PIPELINES:
                 # TDM: intrawave only, one of the pipeline's own epilogues (a TDM
                 # epilogue; CShuffle for comp_tdm_v3, see tdm_pipeline_epilogues) or
@@ -1089,8 +1116,10 @@ def is_trait_combination_valid(
                     # enabled, and validated on hardware, for gemm_universal and
                     # batched_gemm (whose kernel loops over tile x batch x K split;
                     # bridge mode only, the Old-TE batched build has no persistent
-                    # name field). grouped_gemm static_asserts it, and the others
-                    # (preshuffle, multi_d, multi_abd) run on UniversalGemmKernel but
+                    # name field; non-TDM pipelines are rejected above, see
+                    # batched_persistent_reject_reason). grouped_gemm static_asserts
+                    # it, and the others (preshuffle, multi_d, multi_abd) run on
+                    # UniversalGemmKernel but
                     # are not validated persistent with TDM. An empty prefix (op
                     # unknown) is not checked, like the other op rules.
                     and not (

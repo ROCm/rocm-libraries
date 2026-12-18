@@ -1461,6 +1461,27 @@ def gemm_pipeline_skips_launch_checks(pipeline: str) -> bool:
     return pipeline in TDM_PIPELINES
 
 
+# BatchedGemmKernel's persistent loop (tile x batch x K split) is generic, but it is
+# validated on hardware only with the TDM pipelines. Batched Stream-K is a separate
+# variant (StreamKKernel, its own persistent partitioner) and is not affected.
+BATCHED_PERSISTENT_REJECT_REASON = (
+    "the persistent batched GEMM kernel is enabled only for the TDM pipelines "
+    f"{', '.join(TDM_PIPELINES)}"
+)
+
+
+def batched_persistent_reject_reason(pipeline: str, persistent: bool) -> str:
+    """Reason string if a batched (non-Stream-K) GEMM kernel is persistent with a
+    non-TDM pipeline, else "". ``pipeline`` may carry a ring suffix.
+
+    Mirrors batched_persistent_reject_reason in
+    tile_engine/ops/gemm/gemm_validation_utils.py.
+    """
+    if persistent and split_pipeline_ring(pipeline)[0] not in TDM_PIPELINES:
+        return BATCHED_PERSISTENT_REJECT_REASON
+    return ""
+
+
 GFX1250_ONLY_PIPELINES = ("comp_async",) + TDM_PIPELINES
 TDM_PAD_REJECT_REASON = (
     "TDM clips every box to the pre-pad extent (tdm_real_lengths), so kPad is a "

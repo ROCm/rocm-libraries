@@ -372,6 +372,7 @@ def validate_kernel_config(config: "KernelConfig") -> ValidationResult:
     # the codegen: KernelConfig has no reduction strategy. For preshuffle, ArchFilter
     # already ran the gate, so its reason is not repeated.
     from codegen_common import (
+        batched_persistent_reject_reason,
         gfx1250_fp32_tile_reject_reason,
         gfx1250_pipeline_reject_reason,
     )
@@ -400,6 +401,12 @@ def validate_kernel_config(config: "KernelConfig") -> ValidationResult:
     )
     if reason and reason not in errors:
         errors.append(reason)
+    if variant == "batched":
+        reason = batched_persistent_reject_reason(
+            base_pipeline, bool(getattr(config, "persistent", False))
+        )
+        if reason:
+            errors.append(reason)
     reason = gfx1250_fp32_tile_reject_reason(
         arch, dtype, config.tile_m, config.tile_n, wave_m * wave_n * wave_k
     )

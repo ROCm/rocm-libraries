@@ -39,6 +39,7 @@ from codegen_common import (
     TDM_EPILOGUES,
     TDM_PAD_REJECT_REASON,  # noqa: F401 (re-exported)
     TDM_PIPELINES,
+    batched_persistent_reject_reason,
     COMP_TDM_V3,
     tdm_pipeline_epilogue,
     TDM_STAGED_EPILOGUE,
@@ -889,8 +890,9 @@ using CLayout = {ns_name}::CLayout;
         persistent off for batched_gemm), so persistent batched kernels come only
         from this path. ``UsePersistentKernel`` is passed through the traits and
         the kernel launches on ``MaxOccupancyGridSize(stream)``; its workgroups
-        loop over tile x batch x K split. TDM pipelines additionally go through
-        gfx1250_pipeline_reject_reason.
+        loop over tile x batch x K split. Persistent batched is enabled for the TDM
+        pipelines only (batched_persistent_reject_reason), which additionally go
+        through gfx1250_pipeline_reject_reason.
         """
         traits_tail = self._vector_size_tails(config, short_traits=True)[1]
         if config.trait.persistent and not traits_tail:
@@ -1960,6 +1962,12 @@ class UnifiedGemmCodegen:
                     trait.pipeline, variant == GemmVariant.PRESHUFFLE
                 )
                 or self._gfx1250_pipeline_reject_reason(tile, trait, variant)
+                or (
+                    variant == GemmVariant.BATCHED
+                    and batched_persistent_reject_reason(
+                        trait.pipeline, trait.persistent
+                    )
+                )
                 or gfx1250_fp32_tile_reject_reason(
                     self.gpu_target,
                     self.datatype,
