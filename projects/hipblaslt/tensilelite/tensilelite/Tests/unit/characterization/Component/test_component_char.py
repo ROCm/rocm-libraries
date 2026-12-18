@@ -165,24 +165,26 @@ def test_findall_recurses_into_abstract(snapshot):
 # ===========================================================================
 
 def test_localread_get_lds_read_mem_token():
+    from tensilelite.Components.GirFrame.Recorder import LdsTokenState
     writer = types.SimpleNamespace(
-        states=types.SimpleNamespace(ldsReadTokenIdx=3, dcpTokenGate=False))
+        states=types.SimpleNamespace(ldsTokens=LdsTokenState(readIdx=3, dcpTokenGate=False)))
     token, idx = LocalRead._getLdsReadMemToken(types.SimpleNamespace(), writer, {"TDMSplit": False}, None)
     assert idx == 3
 
 
-def _dcpWriter(dcpTokenGate=False, **stateKwargs):
+def _dcpWriter(dcpTokenGate=False, **tokenKwargs):
     """A writer carrying the per-side token state decoupled PGR installs."""
-    states = types.SimpleNamespace(ldsReadTokenIdx=3, dcpTokenGate=dcpTokenGate,
-                                   **stateKwargs)
+    from tensilelite.Components.GirFrame.Recorder import LdsTokenState
+    states = types.SimpleNamespace(
+        ldsTokens=LdsTokenState(readIdx=3, dcpTokenGate=dcpTokenGate, **tokenKwargs))
     return types.SimpleNamespace(states=states, _dcpTokenSide=dcpLdsSide)
 
 
 @pytest.mark.parametrize("tc,expected", [("A", 7), ("MXSA", 7), ("B", 9), ("MXSB", 9)])
 def test_localread_mem_token_divergent_pgr_reads_its_own_side(tc, expected):
     # Divergent PGR: each side has its own LDS token; a read waits on the filler.
-    writer = _dcpWriter(dcpTokenGate=True, memTokenLdsDcp={"A": [7, 8], "B": [9, 10]},
-                        ldsReadTokenIdxA=7, ldsReadTokenIdxB=9)
+    writer = _dcpWriter(dcpTokenGate=True, dcp={"A": [7, 8], "B": [9, 10]},
+                        sideIdx={"read": {"A": 7, "B": 9}, "tensor": {"A": 7, "B": 9}})
     _token, idx = LocalRead._getLdsReadMemToken(
         types.SimpleNamespace(), writer, {"TDMSplit": False}, {"tensorChar": tc})
     assert idx == expected
@@ -209,16 +211,23 @@ def test_localread_emit_lds_read():
 
     module = types.SimpleNamespace(add=added.append)
     fake_self = types.SimpleNamespace(
-        _getLdsReadMemToken=lambda w, k, t, u, v: ("TOKEN", 5)
+        _getLdsReadMemToken=lambda w, k, t, u, v: ([1, 6], 1)
     )
+    # A read of both TDMSplit halves carries two tokens, and the instruction gets both.
+    from tensilelite.Components.GirFrame.Recorder import LdsTokenState
+    writer = types.SimpleNamespace(states=types.SimpleNamespace(
+        kernel={"TDMSplitA": 1},
+        ldsTokens=LdsTokenState(readIdx=1, split=[[0, 2], [1, 6]], dcpTokenGate=False)))
+    tP = {"tensorChar": "A"}
     # comment set -> the "%s sync LDS%u" branch.
-    LocalRead._emitLdsRead(fake_self, None, None, None, _Inst, "dst", "src", "ds",
+    LocalRead._emitLdsRead(fake_self, writer, None, tP, _Inst, "dst", "src", "ds",
                            module, comment="cmt")
     # comment empty -> the "sync LDS%u" branch.
-    LocalRead._emitLdsRead(fake_self, None, None, None, _Inst, "dst", "src", "ds", module)
+    LocalRead._emitLdsRead(fake_self, writer, None, tP, _Inst, "dst", "src", "ds", module)
     assert len(added) == 2
-    assert added[0].tok == "TOKEN" and added[0].kw["comment"] == "cmt sync LDS5"
-    assert added[1].kw["comment"] == "sync LDS5"
+    assert list(added[0].tok.tokens) == [1, 6]
+    assert added[0].kw["comment"] == "cmt sync LDS1, sync LDS6"
+    assert added[1].kw["comment"] == "sync LDS1, sync LDS6"
 
 
 # ===========================================================================

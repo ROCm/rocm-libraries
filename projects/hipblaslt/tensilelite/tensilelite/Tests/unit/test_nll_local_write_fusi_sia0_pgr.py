@@ -98,7 +98,7 @@ def _call_nll_body(kernel):
     # states fields read before / during the loop
     self.states.numItersPLR = 1
     self.states.doPackPreSchedulingNextLoop = False
-    self.states.lockLdsReadTokenSwap = False
+    self.states.ldsTokens.lockReadSwap = False
     self.states.doFullPackCodePrefetch = False
     self.states.numVgprBuffer = 1
     self.states.numPackBuffer = 1

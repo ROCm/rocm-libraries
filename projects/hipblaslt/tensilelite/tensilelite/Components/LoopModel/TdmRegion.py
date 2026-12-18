@@ -17,6 +17,7 @@ from rocisa.instruction import SAddCU32, SAddU32, SAddU64, SAndB32, SCSelectB32,
 
 from .. import TDMSplit as _tdm_split
 from ...ExecutionPolicy import isPersistent, isStreamK
+from ..GirFrame.Recorder import operand, recorderOf
 from ..TensorDataMover import TensorDataMoverLoad
 from ..TDMFuse import TDM_SCALE_TENSORS, tdmKDimField, tdmSetIncsSgpr, tdmSetOwner, \
     tdmTailFoldKDimField, tdmTailFoldKDimInRows
@@ -295,7 +296,8 @@ def tdm_load_region_open(writer, kernel, tP, memToken, in_tail_loop):
         f"tile (PAP bank select), which GIR does not model, and both are rejected under "
         f"UseLoopModel (#236).  The ordinary tail rebinds both pointers itself.")
   comp: TensorDataMoverLoad = TensorDataMoverLoad.find(writer)
-  comp.setMemToken([int(t) for t in memToken])
+  recorderOf(writer).tdmIssue(comp, operand(tc), [writer.states.ldsTokens.tensorIdx],
+                              girTokens=memToken)
   is_iter = tdmGirIsIter(writer, kernel, tc)
   g2 = f"tdm{tc}Group2" if is_iter else None
   g3 = f"tdm{tc}Group3" if is_iter else None
@@ -315,8 +317,9 @@ def tdmLoadRegionGir(writer, kernel, tP, memToken, region: int = 0, split_tmp=No
 
   No region loop and no descriptor mutation: the caller has already placed the descriptor via
   `tdmRegionIncrementGir`, and `globalReadDo`'s internal load-advance-load would double-walk.
-  `memToken` is this region's buffer, so each region gets its own token. A multi-wave load of
-  region > 0 narrows dim1 with three SGPRs the caller allocated (`split_tmp`).
+  `memToken` is this region's buffer, so each region gets its own token; None leaves the load on
+  the tensor cursor's token. A multi-wave load of region > 0 narrows dim1 with three SGPRs the
+  caller allocated (`split_tmp`).
 
   When the dim1 spans differ and the wave index is dead, the writer method brackets the parity
   SGPR around the narrow and releases it before this issue. This function does not allocate.

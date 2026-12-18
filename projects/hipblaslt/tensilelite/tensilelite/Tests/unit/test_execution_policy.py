@@ -418,7 +418,8 @@ def test_handoff_barriers_lds_mirrors_split_persistent_tile_handoff(gfx1250_iim)
     from toolchain_test_helpers import use_isa
 
     use_isa((12, 5, 0), 32)
-    writer = SimpleNamespace(states=SimpleNamespace(memTokenEpilogue=0, asmCaps={"HasClusterBarrier": True}),
+    writer = SimpleNamespace(states=SimpleNamespace(ldsTokens=SimpleNamespace(epilogue=0),
+                                                    asmCaps={"HasClusterBarrier": True}),
                              labels=SimpleNamespace(getNameInc=lambda name: name + "_0"),
                              sgprPool=SimpleNamespace(checkOut=lambda num, tag=None, **kwargs: 100,
                                                       checkIn=lambda idx: None))

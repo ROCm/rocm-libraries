@@ -788,8 +788,9 @@ def test_last_iter_disable_without_wave_separated_sets(monkeypatch, over):
 
 def _tokenWriter():
     """A writer carrying the per-side tensor tokens decoupled PGR installs."""
-    return Stub(states=types.SimpleNamespace(ldsTensorTokenIdxA=7,
-                                             ldsTensorTokenIdxB=9))
+    from tensilelite.Components.GirFrame.Recorder import LdsTokenState
+    return Stub(states=types.SimpleNamespace(
+        ldsTokens=LdsTokenState(sideIdx={"read": {"A": 0, "B": 0}, "tensor": {"A": 7, "B": 9}})))
 
 
 def test_an_issue_declares_every_lds_side_its_set_fills():
