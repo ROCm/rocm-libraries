@@ -56,7 +56,7 @@ const JitkcEnginePack* findTestPack()
     return it == packs.end() ? nullptr : &*it;
 }
 
-TEST(TestJitkcEngineRegistration, TheTestEnginesPackIsInThePackTable)
+TEST(TestJitkcEngineRegistration, TheRownormPackIsInThePackTable)
 {
     const auto* pack = findTestPack();
     ASSERT_NE(pack, nullptr) << "no jitkc pack labelled " << ENGINE;
@@ -207,7 +207,7 @@ TEST(TestJitkcEngineRegistration, ItsSymbolsRegister)
 
 // The engine test definitions hkp_jitkc_engine_test_definitions() derives from the
 // registration: the directory of this engine's hkp_engine.cmake and the engine tree root.
-TEST(TestJitkcEngineRegistration, ItsEngineTestDefinitionsNameItsDirectory)
+TEST(TestJitkcEngineRegistration, ItsEngineDefinitionsNameItsDirectory)
 {
 #if !defined(HKP_JITKC_ENGINE_DIR_ROWNORM) || !defined(HKP_JITKC_ENGINES_DIR)
     GTEST_FAIL() << "HKP_JITKC_ENGINE_DIR_ROWNORM or HKP_JITKC_ENGINES_DIR is not defined";
