@@ -23,7 +23,7 @@ from rocisa.instruction import (
     DSLoadB128,
     DSLoadB64TrB4,
     SMovB32, SMovB64,
-    VAddU32, VAndB32, VMovB32, VOrB32, VXorB32,
+    VAddU32, VAndB32, VBfeU32, VMovB32, VOrB32, VXorB32,
     VLShiftLeftB32, VLShiftRightB32,
     VMulLOU32, VMulU32U24, VPermlane16SwapB32,
 )
@@ -33,6 +33,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
+from .SubtileFp6Cachelines import KSTEP_BYTES, LANE_BYTES, CACHELINE_BYTES, OPERAND_READS, READ_BYTES, UNIT_BYTES
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
@@ -140,13 +141,15 @@ def _allocLROffsetRegs_1x2(tag, tile, ti, writer, kernel):
 
   2. sharedVgprLROffsetSwap[]: same count, used for double-buffering.
      While one set is in use for the current iteration's LR, the other
-     holds pre-computed offsets for the next iteration.
+     holds pre-computed offsets for the next iteration.  None for a
+     single-buffered operand.
   """
   tile.sharedVgprLROffset = []
   tile.sharedVgprLROffsetSwap = []
   for i in range(ti.numLRPerSubtile):
     tile.sharedVgprLROffset.append(writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_1x2_sharedVgprLROffset"))
-    tile.sharedVgprLROffsetSwap.append(writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_1x2_sharedVgprLROffsetSwap"))
+    if not ti.singleLdsBuffer:
+      tile.sharedVgprLROffsetSwap.append(writer.vgprPool.checkOut(1, tag="_allocLROffsetRegs_1x2_sharedVgprLROffsetSwap"))
 
 
 @_deallocLROffsetRegisters.register(LRTag_1x1)
@@ -190,12 +193,11 @@ def _emitLRLDSSwap_1x2(tag, tile, ti, writer, kernel):
   """Toggle LR read offsets between double-buffer halves.
 
   XOR each sharedVgprLROffset with its swap mask to flip to the other buffer.
+  A single-buffered operand has no swap masks.
   """
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(tile.sharedVgprLROffset)):
-    vOff  = tile.sharedVgprLROffset[i]
-    vSwap = tile.sharedVgprLROffsetSwap[i]
+  for vOff, vSwap in zip(tile.sharedVgprLROffset, tile.sharedVgprLROffsetSwap):
     module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
   return module
 
@@ -485,9 +487,9 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
 def _lraTileAssignment_fp6(writer, kernel, module):
   """fp6 LR offsets for MFMA 16x16x128.
 
-  A tile's LDS image is 1536 B, packed (see _grComputeOffsetsFp6Rows and
-  _grComputeOffsetsPreShuffledFp6); lane l reads row r = l % 16 and K group g = l / 16
-  (24 B).
+  Outside cacheline images (_lraCachelines), a tile's LDS image is 1536 B, packed
+  (see _grComputeOffsetsFp6Rows and _grComputeOffsetsPreShuffledFp6Paired);
+  lane l reads row r = l % 16 and K group g = l / 16 (24 B).
 
   Canonical operand: rows are packed at 96 B, and rows 8-15 are rotated by
   two groups, so the operand is at
@@ -522,10 +524,13 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   module.add(VLShiftLeftB32(dst=vgpr(tmp), shiftHex=hex(2), src=vgpr(tmp), comment=f"row in block * {groups * groupBytes}"))
   module.add(VAddU32(dst=vgpr(rows), src0=vgpr(tmp), src1=vgpr(rows), comment="canonical fp6 operand"))
   for tileInfo in (tileInfoA, tileInfoB):
+    if tileInfo.isCachelineImages:
+      _lraCachelines(module, writer, tileInfo, lane16, group)
+      continue
     for off in tileInfo.sharedVgprLROffset:
       if tileInfo.isPreShuffledFp6:
-        module.add(VMulU32U24(dst=vgpr(off), src0=24, src1=vgpr(laneId),
-                   comment=f"{tileInfo.tc}: pre-shuffled operand = 24 * lane"))
+        module.add(VMulU32U24(dst=vgpr(off), src0=LANE_BYTES, src1=vgpr(laneId),
+                   comment=f"{tileInfo.tc}: pre-shuffled operand = {LANE_BYTES} * lane"))
       else:
         module.add(VMovB32(dst=vgpr(off), src=vgpr(rows), comment=f"{tileInfo.tc}: canonical operand"))
   writer.vgprPool.checkIn(tmpVgpr)
@@ -533,16 +538,60 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   for off in tileInfoB.sharedVgprLROffset:
     module.add(VAddU32(dst=vgpr(off), src0=writer.ldsStartOffsetB, src1=vgpr(off),
                comment="B matrix offset in LDS"))
+  if writer.ldsStartOffsetA:
+    for off in tileInfoA.sharedVgprLROffset:
+      module.add(VAddU32(dst=vgpr(off), src0=writer.ldsStartOffsetA, src1=vgpr(off),
+                 comment="A matrix offset in LDS"))
   return module
 
 
-def _emitFp6TileDsRead(tileInfo, addrVgprs, dstVgpr, offset, tag):
-  """Read one fp6 MFMA operand (6 VGPRs): its 24 B as three b64."""
+def _lraCachelines(module, writer, tileInfo, lane16, kGroup):
+  """Per-lane LDS addresses of a cacheline-image fp6 operand, one per (K step, b64)
+  read, before the wave and tensor offsets.
+
+  lane16 and kGroup hold the lane's MFMA row and K group.
+  """
+  tc = tileInfo.tc
+  v = writer.vgprPool.checkOut(6, tag="_lraCachelines_v")
+  swz, rowBytes, qBytes, o, x, y = range(v, v + 6)
+  module.addComment0("%s: cacheline-image LR addresses" % tc)
+  # rowBytes = r * 128; swz = r / 2; qBytes = 24q
+  module.add(VLShiftLeftB32(dst=vgpr(rowBytes), shiftHex=hex(CACHELINE_BYTES.bit_length() - 1), src=vgpr(lane16),
+                            comment="%s: row in image" % tc))
+  module.add(VLShiftRightB32(dst=vgpr(swz), shiftHex=hex(1), src=vgpr(lane16), comment="%s: unit swizzle" % tc))
+  module.add(VMulLOU32(dst=vgpr(qBytes), src0=LANE_BYTES, src1=vgpr(kGroup), comment="%s: K group bytes" % tc))
+  for reg, (k, c) in zip(tileInfo.sharedVgprLROffset, tileInfo.cachelineLRReps):
+    # o = 96k + 8c + 24q: the byte of the row's DepthU this read starts at
+    module.add(VAddU32(dst=vgpr(o), src0=KSTEP_BYTES * k + READ_BYTES * c, src1=vgpr(qBytes),
+                       comment="%s: K step %u read %u" % (tc, k, c)))
+    # reg = line * imageBytes + rowBytes + (unit ^ swz) * 16 + o % 16
+    module.add(VLShiftRightB32(dst=vgpr(x), shiftHex=hex(CACHELINE_BYTES.bit_length() - 1), src=vgpr(o), comment="cacheline"))
+    module.add(VMulU32U24(dst=vgpr(reg), src0=tileInfo.cachelineImageBytes, src1=vgpr(x), comment=""))
+    module.add(VAddU32(dst=vgpr(reg), src0=vgpr(reg), src1=vgpr(rowBytes), comment=""))
+    module.add(VBfeU32(dst=vgpr(x), src0=vgpr(o), src1=UNIT_BYTES.bit_length() - 1,
+                       src2=(CACHELINE_BYTES // UNIT_BYTES).bit_length() - 1, comment="unit"))
+    module.add(VXorB32(dst=vgpr(x), src0=vgpr(x), src1=vgpr(swz), comment="swizzled unit"))
+    module.add(VLShiftLeftB32(dst=vgpr(x), shiftHex=hex(UNIT_BYTES.bit_length() - 1), src=vgpr(x), comment=""))
+    module.add(VAndB32(dst=vgpr(y), src0=UNIT_BYTES - 1, src1=vgpr(o), comment="byte in unit"))
+    module.add(VAddU32(dst=vgpr(x), src0=vgpr(x), src1=vgpr(y), comment=""))
+    module.add(VAddU32(dst=vgpr(reg), src0=vgpr(reg), src1=vgpr(x), comment="%s: LR address" % tc))
+  writer.vgprPool.checkIn(v)
+
+
+def _emitFp6TileDsRead(tileInfo, dstVgpr, sId0, sId1, addrIdx, offset, tag):
+  """Read one fp6 MFMA operand (6 VGPRs) of subtile (sId0, sId1): its 24 B as
+  three b64, from cacheline images through K step sId1's address per read, else
+  through sharedVgprLROffset[addrIdx] at offset."""
+  lro = tileInfo.sharedVgprLROffset
+  if tileInfo.isCachelineImages:
+    tileOffset = sId0 * int(tileInfo.ldsSubtileSize)
+    reads = [(reg, tileOffset) for reg in lro[OPERAND_READS * sId1:OPERAND_READS * (sId1 + 1)]]
+  else:
+    reads = [(lro[addrIdx], offset + READ_BYTES * c) for c in range(OPERAND_READS)]
   module = Module()
-  slot0 = addrVgprs[0]
-  for dw in range(0, 6, 2):
-    module.add(DSLoadB64(dst=vgpr(dstVgpr + dw, 2), src=vgpr(slot0), ds=DSModifiers(offset=offset + 4 * dw),
-                         comment="%s dw%u-%u" % (tag, dw, dw + 1)))
+  for c, (reg, imm) in enumerate(reads):
+    module.add(DSLoadB64(dst=vgpr(dstVgpr + 2 * c, 2), src=vgpr(reg), ds=DSModifiers(offset=imm),
+                         comment="%s b64 %u" % (tag, c)))
   return module
 
 
@@ -989,8 +1038,7 @@ def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=
   dstVgpr = dstTile.regList.indices[0]
   numRegs = len(dstTile.regList.indices)
   if tileInfo.isFp6:
-    slots = tileInfo.sharedVgprLROffset[2 * mfmaId:2 * mfmaId + 2]
-    return _emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
+    return _emitFp6TileDsRead(tileInfo, dstVgpr, sId0, sId1, 2 * mfmaId, offset,
                               "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, subIterK))
   numReadsForTile = numRegs // REGS_PER_DS_READ
 
@@ -1024,8 +1072,8 @@ def emitSubtileDsRead(writer, kernel, tileInfo, subtileId):
     dstVgpr = dstTile.regList.indices[0]
     numRegs = len(dstTile.regList.indices)
     if tileInfo.isFp6:
-      slots = tileInfo.sharedVgprLROffset[lrOffsetIdx:lrOffsetIdx + 2]
-      module.add(_emitFp6TileDsRead(tileInfo, slots, dstVgpr, offset,
+      assert not tileInfo.isCachelineImages or tileInfo.subtileShape[1] == 1
+      module.add(_emitFp6TileDsRead(tileInfo, dstVgpr, sId0, sId1, lrOffsetIdx, offset,
                                     "Subtile%s[%u, %u] subIterK=%u" % (tileInfo.tc, sId0, sId1, du)))
       lrOffsetIdx += 2
       continue
@@ -1072,17 +1120,10 @@ def localReadDTLInitCommonSwapVgpr(writer, kernel):
   stmp = writer.sgprPool.checkOut(1, tag="_localReadDTLInitCommonSwapVgpr_stmp",
                                   preventOverflow=False)
   module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsTotalSize, comment="Store Total Lds Size for one buffer"))
-  for i in range(len(atile.sharedVgprLROffset)):
-    vgprId = atile.sharedVgprLROffset[i]
-    vgprSwapId = atile.sharedVgprLROffsetSwap[i]
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
-
-  for i in range(len(btile.sharedVgprLROffset)):
-    vgprId = btile.sharedVgprLROffset[i]
-    vgprSwapId = btile.sharedVgprLROffsetSwap[i]
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
+  for tile in (atile, btile):
+    for vgprId, vgprSwapId in zip(tile.sharedVgprLROffset, tile.sharedVgprLROffsetSwap):
+      module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
+      module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
 
   writer.sgprPool.checkIn(stmp)
   return module
