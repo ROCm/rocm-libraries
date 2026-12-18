@@ -41,6 +41,14 @@ from .TDMSplit import split_of
 from dataclasses import dataclass
 
 
+_CONTIGUOUS_KEY_BY_TENSOR = {
+    "A": "_WaveTileContiguousA",
+    "MXSA": "_WaveTileContiguousA",
+    "B": "_WaveTileContiguousB",
+    "MXSB": "_WaveTileContiguousB",
+}
+
+
 def waveIdDivisor(kernel, tile01, waveWidth):
     """Divide Serial by this value, then reduce modulo MIWaveGroup[tile01].
 
@@ -964,7 +972,8 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         else:
             dividedForBlkId  = (matrixInstTO * kernel["MatrixInstBN"]) if (tile01 == 0) else matrixInstTO
         dividedForWaveId = waveIdDivisor(kernel, tile01, waveWidth)
-        contiguous = bool(kernel.get("_WaveTileContiguous" + tc[-1], False))
+        contiguousKey = _CONTIGUOUS_KEY_BY_TENSOR.get(tc)
+        contiguous = bool(contiguousKey and kernel.get(contiguousKey, False))
         vectorWidth      = 1 if enableLDSTr else kernel["VectorWidth%s"%tc]
         if isDTVAB:
             if tP["tlu"]:
