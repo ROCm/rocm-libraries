@@ -78,6 +78,14 @@ code:
     local acc = M.fma2(a, w, jitkc.vec(out[tid], out[tid + 64]))
     out[tid] = acc:extract(0)
     out[tid + 64] = acc:extract(1)
+  elseif c == "autovec_on" or c == "autovec_off" then
+    -- two adjacent scalar multiply-adds by one scalar: the O3 pipeline's SLP vectorizer packs them where the target
+    -- has packed f32; jitkc.autovectorize(false) keeps them scalar
+    if c == "autovec_off" then jitkc.autovectorize(false) end
+    local s = idx[tid]:cast("f32")
+    local a0, a1 = out[2 * tid], out[2 * tid + 1]
+    out[2 * tid] = a0 * s + 1.0
+    out[2 * tid + 1] = a1 * s + 2.0
   elseif c == "lds_shift4" or c == "lds_shift8" then
     -- std.lds.read_shifted: a 2-dword 16-bit window at an odd element; the read width follows the alignment
     local lds = jitkc.import("std.lds")

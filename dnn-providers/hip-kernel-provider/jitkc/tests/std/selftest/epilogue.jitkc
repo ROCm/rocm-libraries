@@ -1,0 +1,97 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# std.epilogue self-test: one wave. The accumulator is one 16x16 C tile of a matrix atom built from small exact
+# integers, as in mma.jitkc,
+#   a(row, k) = (3 row + k) % 7 - 3,   b(col, k) = (5 col + 2 k) % 5 - 2,   C(row, col) = sum_k a(row, k) b(col, k),
+# and every C element read back from where an epilogue put it is checked against that integer dot product
+# (|got - want| <= 2^-18 max(1, |want|): the matrix instructions are not exact on small integers, see mma.jitkc).
+# The fusion hook "c" is declared and no fusion is requested, so every hook call is the identity.
+#   slots 0..          store_acc: the tile stored element by element as f32 into scratch (row-major, ld 16), with the
+#                      hook; each lane reads back elements lane, lane + WS, ...      [every std.mma atom but "dot"]
+#   next 256 / WS      store_acc_staged: the same tile through an LDS strip as f16 row pieces of 8 into scratch dword
+#                      1024 on, with the hook                                         [wave32 16x16 WMMA atoms]
+#   next 8             gather8 "perm": the lane's column, rows 8 half .. 8 half + 7, as f16    [16x16 WMMA atoms]
+#   next 8             gather8 "select": the same through the FlyDSL exchange         [16x16 WMMA atoms]
+#   last 4             hook_each: four values of x through the hook keep their order and bits   [every target]
+kernel: std_test_epilogue
+language: jkl
+code:
+  local mma = jitkc.import("std.mma")
+  local ep = jitkc.import("std.epilogue")
+  local F = jitkc.import("std.target").facts()
+  local WS = target.wave_size
+  local tid = jitkc.thread_id(0)
+  local U = jitkc.import("stest.util").new(got, want, WS, tid)
+  local function aval(row, k) return (row * 3 + k) % 7 - 3 end
+  local function bval(col, k) return (col * 5 + k * 2) % 5 - 2 end
+  local slot = 0
+  local function put_near(g, w)
+    U:put_near(slot, g, w, 2.0 ^ -18)
+    slot = slot + 1
+  end
+  local function coords(row, col) return {m = row, n = col} end
+  local sf = scratch:bitcast("ptr<f32,global>")
+  local sh = scratch:at(1024):bitcast("ptr<f16,global>")
+
+  local A = nil
+  if F.mma == "mfma" then
+    local mfma = jitkc.import("std.mfma")
+    if mfma.has("f16", "16x16x16") then A = mfma.atom{ab = "f16", shape = "16x16x16"} end
+  elseif F.mma ~= "dot" then
+    A = mma.atom{ab = "f16"}
+  end
+  if A then
+    local ln = A:lanes(F.mma == "mfma" and (tid % 64) or tid)
+    local ea, eb = {}, {}
+    for e = 0, A.k_per_lane - 1 do
+      local r, k = A:a_coord(ln, e)
+      local k2, c = A:b_coord(ln, e)
+      ea[e + 1] = (aval(r, k) + 0):cast(A.ab)
+      eb[e + 1] = (bval(c, k2) + 0):cast(A.ab)
+    end
+    local acc = A:mma(A:operand(jitkc.vec(table.unpack(ea))), A:operand(jitkc.vec(table.unpack(eb))), A:zero_acc())
+    local function want_at(row, col)
+      local s = jitkc.const("i32", 0)
+      for k = 0, A.k - 1 do s = s + aval(row, k) * bval(col, k) end
+      return s:cast("f32")
+    end
+
+    ep.store_acc(A, ln, acc, {ptr = sf, ld = 16, row0 = 0, col0 = 0, dtype = "f32", hook = "c", coords = coords})
+    jitkc.barrier()
+    for e = 0, 256 // WS - 1 do
+      local i = tid + e * WS
+      put_near(sf[i], want_at(i / 16, i % 16))
+    end
+
+    local wmma16 = A.kind ~= "mfma" and A.m == 16 and A.n == 16 and WS == 32
+    if wmma16 then
+      local L = jitkc.lds("f16", 16 * 24)
+      ep.store_acc_staged(A, ln, function() return acc end, {lds = L, strip = 0, wm = 1, wn = 1, dtype = "f16",
+        row0 = 0, col0 = 0, hook = "c", coords = coords,
+        put = function(row, col, v) sh:store(row * 16 + col, v, 16) end})
+      jitkc.barrier()
+      for e = 0, 256 // WS - 1 do
+        local i = tid + e * WS
+        put_near(sh[i]:cast("f32"), want_at(i / 16, i % 16))
+      end
+
+      local vals = {}
+      for i = 0, A.acc_slots - 1 do vals[i + 1] = acc:extract(i) end
+      local col = A:c_col(ln)
+      local half = (tid % 32) / 16
+      for _, how in ipairs({"perm", "select"}) do
+        local v = ep.gather8(A, ln, vals, "f16", how)
+        if v:type() ~= "vec<f16,8>" then v = v:bitcast("vec<f16,8>") end
+        for e = 0, 7 do put_near(v:extract(e):cast("f32"), want_at(half * 8 + e, col)) end
+      end
+    end
+  end
+
+  local xs = {}
+  for i = 0, 3 do xs[i + 1] = x[tid * 4 + i]:cast("f32") end
+  local ys = ep.hook_each("c", xs, function(i) return {m = tid, n = i} end)
+  for i = 1, 4 do
+    U:put(slot, ys[i], xs[i])
+    slot = slot + 1
+  end
