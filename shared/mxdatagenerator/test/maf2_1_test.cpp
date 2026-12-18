@@ -245,14 +245,14 @@ namespace
 
     // A buffer that ends partway through a run is padded to whole runs, so every element has a
     // scale: sizes {32, 3}, strides {1, 48}, block 16 is 144 elements, 4.5 runs of 32, and gets
-    // 160 elements internally and 10 scales; the data and reference getters still return the
-    // 144 elements of the layout. Each logical block keeps one scale of its own.
+    // 160 elements and 10 scales internally; the getters still return the 144 elements of the
+    // layout and the 9 scales they use. Each logical block keeps one scale of its own.
     TEST(Maf2_1Mode, PartialLastRunIsPadded)
     {
         DataGenerator<ocp_e4m3_mxfp8> dgen;
         ASSERT_NO_THROW(dgen.generate({32, 3}, {1, 48}, maf2_1Options(16)));
         EXPECT_EQ(dgen.getDataBytes().size(), 144u);
-        EXPECT_EQ(dgen.getScaleBytes().size(), 10u);
+        EXPECT_EQ(dgen.getScaleBytes().size(), 9u);
         EXPECT_EQ(dgen.getReferenceFloat().size(), 144u);
         EXPECT_EQ(dgen.getReferenceDouble().size(), 144u);
         for(float v : dgen.getReferenceFloat())
@@ -264,15 +264,15 @@ namespace
                 const index_t first = dgen.scaleIndexForData(r * 48 + b * 16);
                 for(index_t i = 1; i < 16; i++)
                     ASSERT_EQ(dgen.scaleIndexForData(r * 48 + b * 16 + i), first);
-                EXPECT_LT(first, 10u);
+                EXPECT_LT(first, 9u);
                 EXPECT_TRUE(seen.insert(first).second) << "row " << r << " block " << b;
             }
         // Rows that are not whole blocks: a trailing size-1 dimension with stride 10 pads the
-        // 10-element buffer to two runs of 6 internally.
+        // 10-element buffer to two runs of 6 internally; scale 3 covers only padding.
         DataGenerator<ocp_e4m3_mxfp8> one;
         ASSERT_NO_THROW(one.generate({6, 1}, {1, 10}, maf2_1Options(4)));
         EXPECT_EQ(one.getDataBytes().size(), 10u);
-        EXPECT_EQ(one.getScaleBytes().size(), 4u);
+        EXPECT_EQ(one.getScaleBytes().size(), 3u);
     }
 
     // The buffer of sizes {6, 6}, strides {1, 7} is 42 = 7 runs of 6, but row 1 starts at offset
