@@ -1117,24 +1117,29 @@ namespace rocisa
                                                  const std::shared_ptr<RegisterContainer>& tmpReg);
 
     // dst = q + (g < r): item count of group g. Exact mod 2^32. tmp must not be q, r or g.
-    // Clobbers SCC.
-    std::shared_ptr<Module> scalarEvenSplitCount(const std::shared_ptr<RegisterContainer>& dstReg,
-                                                 const std::shared_ptr<RegisterContainer>& qReg,
-                                                 const std::shared_ptr<RegisterContainer>& rReg,
-                                                 const std::shared_ptr<RegisterContainer>& gReg,
-                                                 const std::shared_ptr<RegisterContainer>& tmpReg);
-
-    // dst = w*stride + ((w*stride) >> log2(padBlock))*padSize + constOffset, for
-    // w*stride < 2^32; padBlock is a power of two when padSize != 0. tmp must not be dst.
-    // Clobbers SCC.
+    // comment: old targets' comment on tmp = q + 1. Clobbers SCC.
     std::shared_ptr<Module>
-        scalarStaticPaddedOffset(const std::shared_ptr<RegisterContainer>& dstReg,
-                                 const std::shared_ptr<RegisterContainer>& wReg,
-                                 int                                       stride,
-                                 int                                       padBlock,
-                                 int                                       padSize,
-                                 int                                       constOffset,
-                                 const std::shared_ptr<RegisterContainer>& tmpReg);
+        scalarEvenSplitCount(const std::shared_ptr<RegisterContainer>& dstReg,
+                             const std::shared_ptr<RegisterContainer>& qReg,
+                             const std::shared_ptr<RegisterContainer>& rReg,
+                             const std::shared_ptr<RegisterContainer>& gReg,
+                             const std::shared_ptr<RegisterContainer>& tmpReg,
+                             const std::string&                        comment = "tmp<-numIterMyWg+1");
+
+    // dst = w*stride + ((w*stride) / padBlock)*padSize + constOffset, for w*stride < 2^32; no
+    // padding when padBlock or padSize is 0. tmp must not be dst. A padBlock that is not a
+    // power of two needs divideTmpSgprRes (2 SGPRs, neither dst nor tmp); old targets keep
+    // today's magic divide there. comment: old targets' comment on w * stride. Clobbers SCC.
+    std::shared_ptr<Module> scalarStaticPaddedOffset(
+        const std::shared_ptr<RegisterContainer>& dstReg,
+        const std::shared_ptr<RegisterContainer>& wReg,
+        int                                       stride,
+        int                                       padBlock,
+        int                                       padSize,
+        int                                       constOffset,
+        const std::shared_ptr<RegisterContainer>& tmpReg,
+        const std::string&                        comment,
+        const std::optional<ContinuousRegister>&  divideTmpSgprRes = std::nullopt);
 
     // VGPR dst = src & ~(alignment - 1), alignment a power of two. tmpSgpr: 1 SGPR.
     std::shared_ptr<Module> vectorStaticAlignDown(const std::shared_ptr<RegisterContainer>& dstReg,

@@ -226,13 +226,12 @@ Expected<MathSequence> scalarEvenSplitCount(MathReg dst, MathReg q, MathReg r, M
 
 Expected<MathSequence> scalarStaticPaddedOffset(MathReg dst, MathReg w, uint32_t stride,
                                                 uint32_t padBlock, uint32_t padSize,
-                                                uint32_t constOffset, MathReg tmp) {
-    if (padSize != 0 && !std::has_single_bit(padBlock))
-        return error("scalarStaticPaddedOffset: padBlock must be a power of two, got " +
-                     std::to_string(padBlock));
+                                                uint32_t constOffset, MathReg tmp,
+                                                std::optional<MathReg> divideTmp) {
+    const bool pad = padBlock != 0 && padSize != 0;
     MathSequence seq;
-    if (padSize == 0 || stride % padBlock == 0) {
-        uint64_t padded = stride + (padSize ? uint64_t(stride / padBlock) * padSize : 0);
+    if (!pad || stride % padBlock == 0) {
+        uint64_t padded = stride + (pad ? uint64_t(stride / padBlock) * padSize : 0);
         if (padded > UINT32_MAX)
             return error("scalarStaticPaddedOffset: padded stride does not fit 32 bits");
         seq.push_back(step(logical::SMulI32, dst, {Op::Reg(w), Op::Imm(uint32_t(padded))},
@@ -240,8 +239,17 @@ Expected<MathSequence> scalarStaticPaddedOffset(MathReg dst, MathReg w, uint32_t
     } else {
         if (tmp == dst) return error("scalarStaticPaddedOffset: tmp must not be dst");
         seq.push_back(step(logical::SMulI32, dst, {Op::Reg(w), Op::Imm(stride)}, "w * stride"));
-        seq.push_back(step(logical::SLShiftRightB32, tmp, {Op::Reg(dst), Op::Imm(log2u(padBlock))},
-                           "pad blocks"));
+        if (std::has_single_bit(padBlock)) {
+            seq.push_back(step(logical::SLShiftRightB32, tmp,
+                               {Op::Reg(dst), Op::Imm(log2u(padBlock))}, "pad blocks"));
+        } else {
+            if (!divideTmp || *divideTmp == dst || *divideTmp == tmp)
+                return error("scalarStaticPaddedOffset: padBlock " + std::to_string(padBlock) +
+                             " needs divideTmp, neither dst nor tmp");
+            auto blocks = quotient(tmp, dst, padBlock, *divideTmp);
+            if (!blocks) return blocks;
+            seq.insert(seq.end(), blocks->begin(), blocks->end());
+        }
         seq.push_back(step(logical::SMulI32, tmp, {Op::Reg(tmp), Op::Imm(padSize)}, "pad bytes"));
         seq.push_back(step(logical::SAddU32, dst, {Op::Reg(dst), Op::Reg(tmp)}, "+= pad bytes"));
     }

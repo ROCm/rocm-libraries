@@ -647,8 +647,12 @@ namespace rocisa
         return module;
     }
 
-    std::shared_ptr<Module> scalarEvenSplitCount(
-        const RC& dstReg, const RC& qReg, const RC& rReg, const RC& gReg, const RC& tmpReg)
+    std::shared_ptr<Module> scalarEvenSplitCount(const RC&          dstReg,
+                                                 const RC&          qReg,
+                                                 const RC&          rReg,
+                                                 const RC&          gReg,
+                                                 const RC&          tmpReg,
+                                                 const std::string& comment)
     {
         const char* fn = "scalarEvenSplitCount";
         MathRegs    regs;
@@ -659,7 +663,7 @@ namespace rocisa
             return replay(fn, seq, regs);
         // Today: KernelWriterAssembly.calculateLoopNumIterGsu, which counts in place (dst is q).
         auto module = std::make_shared<Module>(fn);
-        module->addT<SAddU32>(tmpReg, 1, qReg, "tmp<-numIterMyWg+1");
+        module->addT<SAddU32>(tmpReg, 1, qReg, comment);
         module->addT<SCmpLtU32>(gReg, rReg, "gsuSumIdx < numIterPerWgRemainder");
         if(*dstReg == *qReg)
             module->addT<SCMovB32>(dstReg, tmpReg, "numIterMyWg++ if needed");
@@ -668,36 +672,67 @@ namespace rocisa
         return module;
     }
 
-    std::shared_ptr<Module> scalarStaticPaddedOffset(const RC& dstReg,
-                                                     const RC& wReg,
-                                                     int       stride,
-                                                     int       padBlock,
-                                                     int       padSize,
-                                                     int       constOffset,
-                                                     const RC& tmpReg)
+    std::shared_ptr<Module>
+        scalarStaticPaddedOffset(const RC&                                dstReg,
+                                 const RC&                                wReg,
+                                 int                                      stride,
+                                 int                                      padBlock,
+                                 int                                      padSize,
+                                 int                                      constOffset,
+                                 const RC&                                tmpReg,
+                                 const std::string&                       comment,
+                                 const std::optional<ContinuousRegister>& divideTmpSgprRes)
     {
-        const char* fn = "scalarStaticPaddedOffset";
-        MathRegs    regs;
-        auto        seq = checked(stm::scalarStaticPaddedOffset(regs(dstReg),
-                                                         regs(wReg),
+        const char* fn     = "scalarStaticPaddedOffset";
+        const bool  pad    = padBlock != 0 && padSize != 0;
+        const bool  divide = pad && (padBlock & (padBlock - 1)) != 0;
+        if(divide)
+        {
+            if(!divideTmpSgprRes || divideTmpSgprRes->size < 2)
+                throw std::runtime_error(std::string(fn)
+                                         + ": a padBlock that is not a power of two needs "
+                                           "divideTmpSgprRes, 2 SGPRs");
+            for(int i = 0; i < 2; ++i)
+                checkDistinct(fn,
+                              "divideTmpSgprRes must not hold dst or tmp",
+                              sgpr(divideTmpSgprRes->idx + i),
+                              {dstReg, tmpReg});
+        }
+        MathRegs regs;
+        auto     dst = regs(dstReg), w = regs(wReg), tmp = regs(tmpReg);
+        auto     divideTmp
+            = divide ? std::optional<stm::MathReg>(regs(sgpr(divideTmpSgprRes->idx))) : std::nullopt;
+        auto seq = checked(stm::scalarStaticPaddedOffset(dst,
+                                                         w,
                                                          nonNegative(fn, "stride", stride),
                                                          nonNegative(fn, "padBlock", padBlock),
                                                          nonNegative(fn, "padSize", padSize),
                                                          static_cast<uint32_t>(constOffset),
-                                                         regs(tmpReg)));
+                                                         tmp,
+                                                         divideTmp));
         checkDistinct(fn, "tmp must not be dst", tmpReg, {dstReg});
         if(isStinkyTofuTarget())
             return replay(fn, seq, regs);
-        // Today: KernelWriterAssembly's TDM LDS address with padding (power-of-two block).
+        // Today: KernelWriterAssembly's TDM LDS address (initTDMDescriptor, tdmWaveLdsAddr).
+        // The divide stays a nested module, as there.
         auto module = std::make_shared<Module>(fn);
-        module->addT<SMulI32>(dstReg, wReg, stride, "woffset = w * stride");
-        if(padBlock != 0 && padSize != 0)
+        module->addT<SMulI32>(dstReg, wReg, stride, comment);
+        if(pad)
         {
-            module->addT<SLShiftRightB32>(tmpReg,
-                                         static_cast<int>(std::log2(padBlock)),
-                                         dstReg,
-                                         "numPadBlocks = woffset >> log2(padBlock)");
-            module->addT<SMulI32>(tmpReg, tmpReg, padSize, "padBytes = numPadBlocks * padSize");
+            if(divide)
+                module->add(scalarStaticDivideAndRemainder(
+                    tmpReg, tmpReg, dstReg, padBlock, divideTmpSgprRes, 0));
+            else
+                module->addT<SLShiftRightB32>(tmpReg,
+                                             static_cast<int>(std::log2(padBlock)),
+                                             dstReg,
+                                             "numPadBlocks = woffset >> log2(ldsBlockSizePerPad="
+                                                 + std::to_string(padBlock) + ")");
+            module->addT<SMulI32>(tmpReg,
+                                  tmpReg,
+                                  padSize,
+                                  "padBytes = numPadBlocks * (ldsPadSize="
+                                      + std::to_string(padSize) + ")");
             module->addT<SAddU32>(dstReg, dstReg, tmpReg, "woffset += padBytes");
         }
         module->addT<SAddU32>(dstReg, dstReg, constOffset, "ldsOffset = woffset + ldsConstOffset");
@@ -1229,7 +1264,8 @@ void math_func(nb::module_ m)
           nb::arg("qReg"),
           nb::arg("rReg"),
           nb::arg("gReg"),
-          nb::arg("tmpReg"));
+          nb::arg("tmpReg"),
+          nb::arg("comment") = "tmp<-numIterMyWg+1");
     m.def("scalarStaticPaddedOffset",
           &rocisa::scalarStaticPaddedOffset,
           nb::arg("dstReg"),
@@ -1238,7 +1274,9 @@ void math_func(nb::module_ m)
           nb::arg("padBlock"),
           nb::arg("padSize"),
           nb::arg("constOffset"),
-          nb::arg("tmpReg"));
+          nb::arg("tmpReg"),
+          nb::arg("comment"),
+          nb::arg("divideTmpSgprRes") = std::nullopt);
     m.def("vectorStaticAlignDown",
           &rocisa::vectorStaticAlignDown,
           nb::arg("dstReg"),

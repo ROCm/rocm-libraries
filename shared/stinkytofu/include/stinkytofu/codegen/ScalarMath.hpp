@@ -99,12 +99,13 @@ STINKYTOFU_EXPORT Expected<MathSequence> scalarEvenSplitStart(MathReg dst, MathR
 STINKYTOFU_EXPORT Expected<MathSequence> scalarEvenSplitCount(MathReg dst, MathReg q, MathReg r,
                                                               MathReg g);
 
-/// dst = w*stride + ((w*stride) >> log2(padBlock))*padSize + constOffset, for w*stride < 2^32.
-/// One multiply by the padded stride when stride % padBlock == 0 (or padSize is 0), else the
-/// general sequence, which needs tmp != dst. padBlock is a power of two when padSize != 0.
+/// dst = w*stride + ((w*stride) / padBlock)*padSize + constOffset, for w*stride < 2^32; no
+/// padding when padBlock or padSize is 0. One multiply by the padded stride when stride is a
+/// multiple of padBlock, else the general sequence, which needs tmp != dst; when padBlock is
+/// not a power of two it divides exactly and also needs divideTmp, neither dst nor tmp.
 STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticPaddedOffset(
     MathReg dst, MathReg w, uint32_t stride, uint32_t padBlock, uint32_t padSize,
-    uint32_t constOffset, MathReg tmp);
+    uint32_t constOffset, MathReg tmp, std::optional<MathReg> divideTmp = std::nullopt);
 
 /// VGPR dst = src & ~(alignment - 1), one v_and_b32. alignment is a power of two.
 STINKYTOFU_EXPORT Expected<MathSequence> vectorStaticAlignDown(MathReg dst, MathReg src,

@@ -139,10 +139,22 @@ def _count_prog(isa, dst="Count"):
     return Program(scalarEvenSplitCount(S(dst), S("Q"), S("R"), S("G"), S("T")))
 
 
+_WOFFSET = "woffset = wId * (mt // numComp * du * bpe // dim1Divisor)"
+
+
 @_cached
 def _padded_prog(isa, s, log2b, p, c):
     _target(isa)
-    return Program(scalarStaticPaddedOffset(S("O"), S("W"), s, 1 << log2b, p, i32(c), S("T")))
+    return Program(scalarStaticPaddedOffset(S("O"), S("W"), s, 1 << log2b, p, i32(c), S("T"),
+                                            _WOFFSET))
+
+
+@_cached
+def _padded_any_prog(isa, s, b, p, c):
+    """Any pad block b; the divide pair is s40, s41."""
+    _target(isa)
+    return Program(scalarStaticPaddedOffset(S("O"), S("W"), s, b, p, i32(c), S("T"), _WOFFSET,
+                                            ContinuousRegister(TMP, 2)))
 
 
 @_cached
@@ -331,6 +343,12 @@ def test_sequences_of_both_targets():
         "padded general": (pad, pad + ["s_add_u32"]),
         "padded general + c": (pad + ["s_add_u32"], pad + ["s_add_u32"]),
         "no padding": (["s_mul_i32"], ["s_mul_i32", "s_add_u32"]),
+        "no pad block": (["s_mul_i32"], ["s_mul_i32", "s_add_u32"]),
+        "padded any fold": (["s_mul_i32"], ["s_mul_i32"] + magic[:4] + pad[2:] + ["s_add_u32"]),
+        "padded any": (["s_mul_i32", "s_lshr_b32", "s_mul_hi_u32"] + pad[2:],
+                       ["s_mul_i32"] + magic[:4] + pad[2:] + ["s_add_u32"]),
+        "padded any wide": (["s_mul_i32"] + wide + pad[2:],
+                            ["s_mul_i32"] + magic[:4] + pad[2:] + ["s_add_u32"]),
         "align down": (["v_and_b32"], ["v_lshrrev_b32", "s_mov_b32", "v_mul_lo_u32"]),
     }
     for isa, which in ((NEW, 0), (OLD, 1)):
@@ -353,6 +371,10 @@ def test_sequences_of_both_targets():
             "padded general": _padded_prog(isa, 384, 8, 16, 0),
             "padded general + c": _padded_prog(isa, 384, 8, 16, 4352),
             "no padding": _padded_prog(isa, 384, 8, 0, 0),
+            "no pad block": _padded_any_prog(isa, 384, 0, 16, 0),
+            "padded any fold": _padded_any_prog(isa, 24576, 1536, 16, 0),
+            "padded any": _padded_any_prog(isa, 1024, 1536, 16, 0),  # (o >> 9) / 3
+            "padded any wide": _padded_any_prog(isa, 1000, 7, 16, 0),
             "align down": _align_prog(isa, 128),
         }
         for name, prog in got.items():
@@ -377,9 +399,9 @@ def test_generation_time_checks(isa):
     for alignment in (0, -128, 3, 96):
         with pytest.raises(RuntimeError, match="power of two|negative"):
             vectorStaticAlignDown(V("Y"), V("X"), alignment, S("T"))
-    for pad_block in (0, 3, 96):
-        with pytest.raises(RuntimeError, match="power of two"):
-            scalarStaticPaddedOffset(S("O"), S("W"), 2048, pad_block, 16, 0, S("T"))
+    for pad_block in (3, 96, 1536):  # also where S % B == 0: old targets divide anyway
+        with pytest.raises(RuntimeError, match="divideTmpSgprRes"):
+            scalarStaticPaddedOffset(S("O"), S("W"), 3072, pad_block, 16, 0, S("T"), _WOFFSET)
     for mt in (0, -16):
         with pytest.raises(RuntimeError, match="macroTile"):
             scalarStaticIsEdgeTileUInt31(tmp4, S("WG"), S("NWG"), S("Size"), mt)
@@ -406,7 +428,10 @@ def test_generation_time_checks(isa):
         lambda: scalarStaticIsEdgeTileUInt31(tmp2, S("WG"), S("NWG"), S(TMP), 16),
         lambda: scalarStaticIsEdgeTileUInt31(tmp1, S("WG"), S("NWG"), S("Size"), 16),
         lambda: scalarStaticIsEdgeTileUInt31(tmp2, S("WG"), S("NWG"), S("Size"), 96),
-        lambda: scalarStaticPaddedOffset(S("O"), S("W"), 384, 256, 16, 0, S("O")),
+        lambda: scalarStaticPaddedOffset(S("O"), S("W"), 384, 256, 16, 0, S("O"), _WOFFSET),
+        lambda: scalarStaticPaddedOffset(S("O"), S("W"), 384, 96, 16, 0, S("T"), _WOFFSET, tmp1),
+        lambda: scalarStaticPaddedOffset(S(TMP + 1), S("W"), 384, 96, 16, 0, S("T"), _WOFFSET, tmp2),
+        lambda: scalarStaticPaddedOffset(S("O"), S("W"), 384, 96, 16, 0, S(TMP), _WOFFSET, tmp2),
     ]
     bad += [lambda d=d, t=t: scalarEvenSplitStart(S(d), S("Q"), S("R"), S("G"), S(t))
             for d, t in (("R", "T"), ("G", "T"), ("Start", "Start"), ("Start", "Q"))]
@@ -760,6 +785,32 @@ def test_a7_s_not_multiple_of_b_keeps_todays_sequence():
         for w in _U32:  # the general sequence on every target: exact for every u32 w
             assert padded_emitted(NEW, w, s, log2b, p, c) == padded_emitted(
                 OLD, w, s, log2b, p, c) == _lds_offset_today(w, s, log2b, p, c), (w, s)
+
+
+# Pad blocks that are not powers of two (iterate mode, e.g. six rows): today divides by the
+# block with its 2^33 magic, gfx1250 folds when S % B == 0 and divides exactly otherwise.
+_A7_ANY = [(24576, 1536, 16, 0), (49152, 3072, 16, 8448), (1024, 1536, 16, 0), (1000, 7, 16, 4352),
+           (2048, 96, 8, 0), (384, 6 * 256, 16, 2176), (4097, 19, 4, 0), (6, 3, 2, M32)]
+
+
+def test_a7_any_pad_block():
+    """A7 for any pad block: gfx1250 equals exact math while w*S < 2^32 (one multiply when
+    S % B == 0); gfx950 is today's sequence, exact where today's magic divide is proven."""
+    for s, b, p, c in _A7_ANY:
+        new, old = _padded_any_prog(NEW, s, b, p, c), _padded_any_prog(OLD, s, b, p, c)
+        if s % b == 0:
+            assert len(new) == 1 + (c != 0), (s, b)
+        proven = 0
+        for w in sorted(set(range(65)) | {M32 // s} | {w for w in _U32 if w * s <= M32}):
+            o = w * s
+            exact = (o + o // b * p + c) & M32
+            assert new.run({"sW": w})["sO"] == exact, (w, s, b)
+            today = add(add(o, mul(_divide_today(o, b)[0], p)), c)
+            assert old.run({"sW": w})["sO"] == today, (w, s, b)
+            if _today_proven(o, b):
+                proven += 1
+                assert today == exact, (w, s, b)
+        assert proven > 65, (s, b)
 
 
 # A8: local-read LSU offset (mab_bbs.s 499-502 and 509-512). vectorStaticAlignDown is the

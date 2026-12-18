@@ -385,6 +385,14 @@ TEST(ScalarMathTest, PaddedOffsetFoldsWhenStrideIsAMultipleOfTheBlock) {
     auto noPad = scalarStaticPaddedOffset(Q, W, 384, 0, 0, 0, T);
     ASSERT_TRUE(noPad);
     expectStep((*noPad)[0], logical::SMulI32, Q, {Op::Reg(W), Op::Imm(384)});
+    auto noBlock = scalarStaticPaddedOffset(Q, W, 384, 0, 16, 0, T);  // block 0: no padding
+    ASSERT_TRUE(noBlock);
+    ASSERT_EQ(noBlock->size(), 1u);
+    expectStep((*noBlock)[0], logical::SMulI32, Q, {Op::Reg(W), Op::Imm(384)});
+    auto anyBlock = scalarStaticPaddedOffset(Q, W, 24576, 1536, 16, 0, T);  // 1536 is not 2^k
+    ASSERT_TRUE(anyBlock);
+    ASSERT_EQ(anyBlock->size(), 1u);
+    expectStep((*anyBlock)[0], logical::SMulI32, Q, {Op::Reg(W), Op::Imm(24576 + 16 * 16)});
 }
 
 TEST(ScalarMathTest, PaddedOffsetGeneralSequence) {
@@ -397,9 +405,52 @@ TEST(ScalarMathTest, PaddedOffsetGeneralSequence) {
     expectStep((*seq)[3], logical::SAddU32, Q, {Op::Reg(Q), Op::Reg(T)});
     expectStep((*seq)[4], logical::SAddU32, Q, {Op::Reg(Q), Op::Imm(0xFFFFFFFF)});
     EXPECT_FALSE(scalarStaticPaddedOffset(Q, W, 384, 256, 16, 0, Q));  // tmp is dst
-    EXPECT_FALSE(scalarStaticPaddedOffset(Q, W, 2048, 96, 16, 0, T));  // block not 2^k
-    EXPECT_FALSE(scalarStaticPaddedOffset(Q, W, 2048, 0, 16, 0, T));
+    EXPECT_FALSE(scalarStaticPaddedOffset(Q, W, 2048, 96, 16, 0, T));  // no divideTmp
+    EXPECT_FALSE(scalarStaticPaddedOffset(Q, W, 2048, 96, 16, 0, T, Q));
+    EXPECT_FALSE(scalarStaticPaddedOffset(Q, W, 2048, 96, 16, 0, T, T));
+    EXPECT_TRUE(scalarStaticPaddedOffset(Q, W, 2048, 96, 16, 0, T, N));
     EXPECT_FALSE(scalarStaticPaddedOffset(Q, W, 0x80000000u, 2, 2, 0, T));  // does not fit
+}
+
+TEST(ScalarMathTest, PaddedOffsetAnyBlockIsExact) {
+    // Blocks that are not powers of two divide exactly: (n >> a) / odd, or the 33-bit magic
+    // (7, 19) with divideTmp. w*stride stays below 2^32.
+    uint64_t rng = 7;
+    for (uint32_t block : {3u, 6u, 7u, 19u, 96u, 640u, 1536u, 3072u, 6u * 1024u}) {
+        for (uint32_t stride : {1u, 384u, 1000u, 2048u, 4097u, 32768u, 1u << 20}) {
+            if (stride % block == 0) continue;
+            for (uint32_t pad : {8u, 16u}) {
+                for (uint32_t c : {0u, 4352u}) {
+                    auto seq = scalarStaticPaddedOffset(Q, W, stride, block, pad, c, T, N);
+                    ASSERT_TRUE(seq) << block << " " << stride;
+                    for (const auto& s : *seq)  // no s_add_u32 x, x, 0
+                        EXPECT_FALSE(s.opcode == logical::SAddU32 && s.srcs[1] == Op::Imm(0));
+                    std::vector<uint32_t> ws{0, 1, 2, 15, 16, uint32_t(M32 / stride)};
+                    for (int i = 0; i < 64; ++i) {
+                        rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+                        ws.push_back(uint32_t((rng >> 32) % (uint64_t(M32 / stride) + 1)));
+                    }
+                    for (uint32_t w : ws) {
+                        std::vector<uint32_t> regs(7, 0xDEADBEEF);
+                        regs[W] = w;
+                        const uint64_t o = uint64_t(w) * stride;
+                        EXPECT_EQ(run(*seq, regs), uint32_t(o + o / block * pad + c))
+                            << block << " " << stride << " " << w;
+                    }
+                }
+            }
+        }
+    }
+    // The 33-bit magic writes divideTmp; a power of two or a 32-bit magic does not.
+    auto wide = scalarStaticPaddedOffset(Q, W, 1000, 7, 16, 0, T, N);
+    ASSERT_TRUE(wide);
+    EXPECT_EQ((*wide)[1].opcode, logical::SMulHIU32);
+    EXPECT_EQ((*wide)[1].dst, std::optional<MathReg>(N));
+    auto pre = scalarStaticPaddedOffset(Q, W, 1024, 1536, 16, 0, T, N);
+    ASSERT_TRUE(pre);
+    EXPECT_EQ(opcodes(*pre), (std::vector<logical::Opcode>{
+                                 logical::SMulI32, logical::SLShiftRightB32, logical::SMulHIU32,
+                                 logical::SMulI32, logical::SAddU32}));
 }
 
 TEST(ScalarMathTest, AlignDown) {
