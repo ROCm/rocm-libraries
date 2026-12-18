@@ -3,8 +3,9 @@
 
 # ClusterAIDMapping -2 on persistent DataParallel spatial clusters: every tile's cluster
 # block is remapped onto the AIDs, for any cluster grid and any number of worker clusters;
-# padded peers stay phantom tiles. Split out of data_parallel_cluster_multicast_boundaries.yaml
-# so this path can carry its own marks. Loaded by unit/test_data_parallel_cluster_aid_mapping_codegen.py.
+# padded peers stay phantom tiles. The [3, 2] cluster divides by its extents. Split out of
+# data_parallel_cluster_multicast_boundaries.yaml so this path can carry its own marks.
+# Loaded by unit/test_data_parallel_cluster_aid_mapping_codegen.py.
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
 
@@ -50,14 +51,15 @@ BenchmarkProblems:
         - ExpandPointerSwap: [False]
         - StoreRemapVectorWidth: [0]
       ForkParameters:
-        - ClusterDim: [[4, 4], [2, 2]]
+        - ClusterDim: [[4, 4], [2, 2], [3, 2]]
         - ClusterAIDMapping: [-2]
         - PrefetchGlobalRead: [2]
         - PrefetchAcrossPersistent: [0, 1]
         - WorkGroupMapping: [1, 4, -4]
       BenchmarkFinalParameters:
         - ProblemSizes:
-          # MT32x32: a [4, 4] cluster covers 128 x 128, a [2, 2] cluster 64 x 64.
+          # MT32x32: a [4, 4] cluster covers 128 x 128, a [2, 2] cluster 64 x 64 and a
+          # [3, 2] cluster 96 x 64, so its cluster grid is padded along M for every size.
           # The default grid is 256 x CUOccupancy when that divides the tile count, so
           # each worker cluster remaps 4 to 6 blocks in turn: 9216 tiles at occupancy 9
           # (PAP1), 10240 tiles at occupancy 10 (PAP0). At occupancy 9 the 10240 tiles

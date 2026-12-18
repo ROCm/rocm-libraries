@@ -60,10 +60,10 @@ def _emit(config_path, expected):
 
 @pytest.fixture(scope="module")
 def kernels(tmp_path_factory):
-    return _emit(_aid_config(tmp_path_factory.mktemp("aid")), 4)
+    return _emit(_aid_config(tmp_path_factory.mktemp("aid")), 6)
 
 
-@pytest.mark.parametrize("cluster", [(4, 4), (2, 2)])
+@pytest.mark.parametrize("cluster", [(4, 4), (2, 2), (3, 2)])
 @pytest.mark.parametrize("pap", [0, 1])
 def test_start_xcc_is_read_once_and_every_tile_remaps(kernels, cluster, pap):
     name, source = kernels[cluster, pap]
@@ -97,7 +97,7 @@ def test_start_xcc_is_read_once_and_every_tile_remaps(kernels, cluster, pap):
 
 
 def test_mapping_disabled_emits_no_remap(tmp_path):
-    for name, source in _emit(_aid_config(tmp_path, mapping=-1), 4).values():
+    for name, source in _emit(_aid_config(tmp_path, mapping=-1), 6).values():
         assert "s_sendmsg_rtn_b32" not in source, name
         assert "sgprClusterAIDStart" not in source, name
         assert "label_ClusterAIDRemapEnd" not in source, name

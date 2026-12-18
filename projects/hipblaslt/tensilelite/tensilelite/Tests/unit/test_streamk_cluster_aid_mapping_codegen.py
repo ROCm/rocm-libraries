@@ -100,10 +100,24 @@ def _run(block, regs, xcc=None, vgprs=None):
     regs.update(vgprs or {})
     scc, exec_on = None, True
 
+    def pair(operand):
+        match = re.fullmatch(r"s\[(\d+):(\d+)\]", operand)
+        return ("s" + match.group(1), "s" + match.group(2)) if match else None
+
     def val(operand):
         if operand in regs:
             return regs[operand]
-        return int(operand, 0)
+        if pair(operand):
+            lo, hi = pair(operand)
+            return regs[lo] | (regs[hi] << 32)
+        return int(operand, 0) & _MASK
+
+    def put(operand, value):
+        if pair(operand):
+            lo, hi = pair(operand)
+            regs[lo], regs[hi] = value & _MASK, (value >> 32) & _MASK
+        else:
+            regs[operand] = value & _MASK
 
     pc = 0
     while pc < len(block):
@@ -153,12 +167,17 @@ def _run(block, regs, xcc=None, vgprs=None):
             result = val(args[1]) + val(args[2]) + int(bool(scc))
             scc = result > _MASK
             regs[args[0]] = result & _MASK
+        elif op in ("s_mul_hi_u32", "s_lshr_b64"):
+            # the constant divide of a cluster extent that is not a power of two
+            a, b = val(args[1]), val(args[2])
+            put(args[0], (a * b) >> 32 if op == "s_mul_hi_u32" else a >> b)
         else:
             a, b = val(args[1]), val(args[2])
-            result = {"s_and_b32": a & b, "s_lshr_b32": a >> b, "s_lshl_b32": a << b,
-                      "s_add_u32": a + b, "s_sub_u32": a - b, "s_mul_i32": a * b,
-                      "s_min_u32": min(a, b), "s_max_u32": max(a, b),
-                      "v_mul_lo_u32": a * b, "v_sub_nc_u32": a - b, "v_add_nc_u32": a + b}[op]
+            result = {"s_and_b32": lambda: a & b, "s_lshr_b32": lambda: a >> b, "s_lshl_b32": lambda: a << b,
+                      "s_add_u32": lambda: a + b, "s_sub_u32": lambda: a - b, "s_mul_i32": lambda: a * b,
+                      "s_min_u32": lambda: min(a, b), "s_max_u32": lambda: max(a, b),
+                      "v_mul_lo_u32": lambda: a * b, "v_sub_nc_u32": lambda: a - b,
+                      "v_add_nc_u32": lambda: a + b}[op]()
             if op == "s_add_u32":
                 scc = result > _MASK
             elif op == "s_sub_u32":
@@ -416,7 +435,7 @@ def test_which_streamk_kernels_renumber_their_workers(overrides, remapped):
 _GPU_CONFIG = Path(__file__).resolve().parents[1] / "common/streamk/gfx1250/static_streamk_cluster_aid_mapping.yaml"
 
 
-@pytest.mark.parametrize("group, kernels", [(0, 6), (1, 2)])
+@pytest.mark.parametrize("group, kernels", [(0, 8), (1, 3)])
 def test_gpu_config_kernels_number_their_workers(group, kernels):
     results = emit_kernels_from_config(str(_GPU_CONFIG), limit=None, arch="gfx1250", size_group_index=group)
     assert len(results) == kernels
