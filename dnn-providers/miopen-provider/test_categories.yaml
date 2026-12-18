@@ -33,9 +33,11 @@
 # graph), IntegrationGpuPluginEagerUnload (loads and unloads the real plugin in
 # a child process),
 # TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers (8
-# threads x 2000 store/remove pairs on one handle), and
+# threads x 2000 store/remove pairs on one handle),
 # TestGpuMiopenConvPlanBuilder.*AboveSizeLimit (GPU MIOpen
-# handle/GetSolutionCount checks for >2^31-element tensors). The other
+# handle/GetSolutionCount checks for >2^31-element tensors), and
+# TestGpuConvFwdBiasActivPlan.ExecutesAndMatchesCpuRefFor* (build, execute and
+# compare a fused convolution against the CPU reference on a GPU). The other
 # TestMiopenHipdnnMiopenHandle cases stay
 # in quick.
 # Both tiers use the _quick_excludes list.
@@ -50,6 +52,7 @@ _quick_excludes: &quick_excludes
   - "IntegrationGpuPluginEagerUnload*"
   - "TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers"
   - "TestGpuMiopenConvPlanBuilder.*AboveSizeLimit"
+  - "TestGpuConvFwdBiasActivPlan.ExecutesAndMatchesCpuRefFor*"
 
 test_categories:
   quick:
