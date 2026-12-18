@@ -234,11 +234,13 @@ namespace rocsparse
 
         case rocsparse_format_ell:
         {
-            // The ELL checks take the ELL width as I. Reject an unsorted width that does not
-            // fit I before it is converted, so that it cannot wrap past the width limit of the
+            // The ELL checks take the dimensions and the ELL width as I. Reject values that
+            // do not fit I before they are converted, in both storage modes, so that a
+            // wrapped value cannot skip part of the matrix or the width limit of the
             // unsorted check.
-            if(mat->rows > 0 && (mat->descr)->storage_mode == rocsparse_storage_mode_unsorted
-               && mat->ell_width > std::numeric_limits<I>::max())
+            if(mat->rows > std::numeric_limits<I>::max()
+               || mat->cols > std::numeric_limits<I>::max()
+               || mat->ell_width > std::numeric_limits<I>::max())
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }

@@ -1630,25 +1630,28 @@ TEST_F(CheckMatrixDefects, EllUnsortedLongRow)
 }
 
 // The public stages for ELL widths around the 2^32 - 4096 entries of one unsorted batch, and
-// for 32-bit indices, widths that do not fit them. The buffer size stage reads no matrix
-// data, so the arrays are one-element placeholders; only descriptors that both stages reject
-// reach the compute stage.
+// for 32-bit indices, dimensions and widths that do not fit them. The buffer size stage reads
+// no matrix data, so the arrays are two-element placeholders; only descriptors that both
+// stages reject reach the compute stage.
 TEST_F(CheckMatrixDefects, EllWidthLimitStages)
 {
-    // Each column array holds a single invalid entry (-2), so a compute that skips the
-    // width check stops at it.
+    // Each column array holds invalid entries (-2), so a compute that skips the size checks
+    // stops at the first one.
     const int64_t          limit    = int64_t(std::numeric_limits<uint32_t>::max()) - 4095;
+    const int64_t          two31    = int64_t(1) << 31;
+    const int64_t          two32    = int64_t(1) << 32;
     const auto             sorted   = rocsparse_storage_mode_sorted;
     const auto             unsorted = rocsparse_storage_mode_unsorted;
     const auto             i32      = rocsparse_indextype_i32;
     const auto             i64      = rocsparse_indextype_i64;
     const size_t           sentinel = 12345;
-    device_vector<int32_t> col32(std::vector<int32_t>{-2});
-    device_vector<int64_t> col64(std::vector<int64_t>{-2});
-    device_vector<float>   val(std::vector<float>{1.0f});
+    device_vector<int32_t> col32(std::vector<int32_t>{-2, -2});
+    device_vector<int64_t> col64(std::vector<int64_t>{-2, -2});
+    device_vector<float>   val(std::vector<float>{1.0f, 1.0f});
     device_vector<char>    buffer(256);
     const auto             check = [&](rocsparse_indextype         itype,
                            int64_t                     m,
+                           int64_t                     n,
                            int64_t                     width,
                            rocsparse_storage_mode      storage,
                            rocsparse_check_spmat_stage stage,
@@ -1657,7 +1660,7 @@ TEST_F(CheckMatrixDefects, EllWidthLimitStages)
         Spmat descr;
         const auto created = rocsparse_create_ell_descr(&descr,
                                                         m,
-                                                        width + 1,
+                                                        n,
                                                         col,
                                                         val.ptr,
                                                         width,
@@ -1678,40 +1681,52 @@ TEST_F(CheckMatrixDefects, EllWidthLimitStages)
 
     // One row of exactly the limit is supported.
     size_t bytes = sentinel;
-    EXPECT_EQ(check(i64, 1, limit, unsorted, query, &bytes), rocsparse_status_success);
+    EXPECT_EQ(check(i64, 1, limit + 1, limit, unsorted, query, &bytes), rocsparse_status_success);
     EXPECT_GT(bytes, size_t(limit) * sizeof(int64_t));
 
     struct rejected_case
     {
-        rocsparse_indextype itype;
-        int64_t             width;
+        rocsparse_indextype    itype;
+        int64_t                m;
+        int64_t                n;
+        int64_t                width;
+        rocsparse_storage_mode storage;
     };
-    // An i32 width of 2^32 converted to 32 bits is 0, and one of 2^31 is negative.
-    const rejected_case rejected[] = {{i64, limit + 1},
-                                      {i64, int64_t(1) << 32},
-                                      {i32, int64_t(1) << 31},
-                                      {i32, int64_t(1) << 32}};
+    // Converted to 32 bits, 2^32 is 0, 2^32 + 1 is 1, 2^32 + 2 is 2 and 2^31 is negative.
+    // A width of 2^32 would let a nonempty row pass unchecked, and a row of 2^32 + 2 columns
+    // would be checked against 2 columns.
+    std::vector<rejected_case> rejected
+        = {{i64, 1, limit + 2, limit + 1, unsorted}, {i64, 1, two32 + 1, two32, unsorted}};
+    for(auto storage : {sorted, unsorted})
+    {
+        rejected.push_back({i32, 1, two31 + 1, two31, storage});
+        rejected.push_back({i32, 1, two32 + 1, two32, storage});
+        rejected.push_back({i32, 0, two32 + 1, two32, storage});
+        rejected.push_back({i32, 1, two32 + 2, 2, storage});
+        rejected.push_back({i32, two32 + 1, 1, 1, storage});
+    }
     for(const auto& item : rejected)
     {
-        SCOPED_TRACE("index type " + std::to_string(item.itype) + " width "
-                     + std::to_string(item.width));
+        SCOPED_TRACE("index type " + std::to_string(item.itype) + " m " + std::to_string(item.m)
+                     + " n " + std::to_string(item.n) + " width " + std::to_string(item.width)
+                     + " storage " + std::to_string(item.storage));
         bytes = sentinel;
-        ASSERT_EQ(check(item.itype, 1, item.width, unsorted, query, &bytes),
+        ASSERT_EQ(check(item.itype, item.m, item.n, item.width, item.storage, query, &bytes),
                   rocsparse_status_not_implemented);
         EXPECT_EQ(bytes, sentinel);
-        EXPECT_EQ(check(item.itype, 1, item.width, unsorted, compute, nullptr),
+        EXPECT_EQ(check(item.itype, item.m, item.n, item.width, item.storage, compute, nullptr),
                   rocsparse_status_not_implemented);
     }
 
     bytes = sentinel;
-    EXPECT_EQ(check(i64, 1, int64_t(1) << 32, sorted, query, &bytes), rocsparse_status_success);
+    EXPECT_EQ(check(i64, 1, two32 + 1, two32, sorted, query, &bytes), rocsparse_status_success);
     EXPECT_EQ(bytes, size_t(256));
 
     for(auto storage : {sorted, unsorted})
     {
         SCOPED_TRACE("zero rows, storage " + std::to_string(storage));
         bytes = sentinel;
-        EXPECT_EQ(check(i64, 0, int64_t(1) << 32, storage, query, &bytes),
+        EXPECT_EQ(check(i64, 0, two32 + 1, two32, storage, query, &bytes),
                   rocsparse_status_success);
         EXPECT_EQ(bytes, size_t(0));
     }
