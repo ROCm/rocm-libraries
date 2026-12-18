@@ -837,6 +837,14 @@ def test_head_dim_slices_dq_ragged_in_a_backward_case():
     call_both()
     assert False, "10 rows of dQ differ along the head dim although K's columns are equal"
 
+def test_head_dim_slices_dq_nonfinite_in_a_backward_case():
+    call_both()
+    assert False, 'dQ has non-finite elements'
+
+def test_head_dim_slices_dk_nondet_in_a_backward_case():
+    call_both()
+    assert False, 'run 1: 4 elements of dK differ from run 0'
+
 def test_backward_assertion():
     call_both()
     assert False, 'dk_allclose=False dv_allclose=True dq_allclose=True db_allclose=True'
@@ -867,6 +875,8 @@ def test_forward_file_always_fails_forward():
         "test_head_dim_slices_o_nonfinite_in_a_backward_case": "fwd",
         "test_head_dim_slices_o_nondet_in_a_backward_case": "fwd",
         "test_head_dim_slices_dq_ragged_in_a_backward_case": "bwd",
+        "test_head_dim_slices_dq_nonfinite_in_a_backward_case": "bwd",
+        "test_head_dim_slices_dk_nondet_in_a_backward_case": "bwd",
         "test_backward_assertion": "bwd",
         "test_backward_never_ran": "fwd",
         "test_passing_has_no_side": "",

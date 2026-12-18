@@ -252,7 +252,32 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         target_sources(hip_kernel_provider_integration_tests PRIVATE
             kernel_ingestor_engine/IntegrationGpuFlydslSdpaFrontend.cpp
             kernel_ingestor_engine/IntegrationGpuFlydslSdpaFrontendFeatures.cpp
+            kernel_ingestor_engine/IntegrationGpuFlydslSdpaInvariance.cpp
         )
+        # Gate the bitwise-invariance case tables on pulled FlyDSL content (target-neutral
+        # across multi-arch build shards, matching determinism/CMakeLists.txt).
+        if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
+            set(_hkp_invariance_defines "")
+            if(HIPKERNELPROVIDER_FLYDSL_PULLED_ARCHS_sdpa_rdna)
+                list(APPEND _hkp_invariance_defines HKP_INVARIANCE_FLYDSL_SDPA_RDNA=1)
+            endif()
+            if(HIPKERNELPROVIDER_FLYDSL_PULLED_ARCHS_sdpa_cdna_dualwave)
+                list(APPEND _hkp_invariance_defines HKP_INVARIANCE_FLYDSL_SDPA_CDNA_DUALWAVE=1)
+            endif()
+            if(HIPKERNELPROVIDER_FLYDSL_PULLED_ARCHS_sdpa_aiw)
+                list(APPEND _hkp_invariance_defines HKP_INVARIANCE_FLYDSL_SDPA_AIW=1)
+            endif()
+            if(HIPKERNELPROVIDER_FLYDSL_PULLED_ARCHS_sdpa_bwd_prep
+               AND HIPKERNELPROVIDER_FLYDSL_PULLED_ARCHS_sdpa_bwd_dkdv
+               AND HIPKERNELPROVIDER_FLYDSL_PULLED_ARCHS_sdpa_bwd_dq)
+                list(APPEND _hkp_invariance_defines HKP_INVARIANCE_FLYDSL_BWD_SPLIT=1)
+            endif()
+            if(_hkp_invariance_defines)
+                target_compile_definitions(hip_kernel_provider_integration_tests
+                    PRIVATE ${_hkp_invariance_defines}
+                )
+            endif()
+        endif()
     endif()
     set(_flydsl_sdpa_archs "")
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)

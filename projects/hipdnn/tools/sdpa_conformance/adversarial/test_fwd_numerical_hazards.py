@@ -96,7 +96,7 @@ def test_fwd_lazy_rescale_skip_branch_drift(sdpa_device, d, dtype, with_stats):
     ), f"lazy_rescale skip branch max |err|={max_err:.6g} exceeds bound {bound:.6g}"
 
 
-@pytest.mark.parametrize("d", [64, 128])
+@pytest.mark.parametrize("d", [64, 128, 192, 256])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("with_stats", [True, False])
 def test_fwd_causal_wave_row_independence(sdpa_device, d, dtype, with_stats):
@@ -143,6 +143,11 @@ def test_fwd_causal_wave_row_independence(sdpa_device, d, dtype, with_stats):
         assert torch.equal(
             o1[:, :, :k_idx, :], o2[:, :, :k_idx, :]
         ), f"causal rows 0..{k_idx - 1} changed when only key {k_idx} was perturbed"
+        if with_stats:
+            assert torch.equal(stats1[:, :, :k_idx, :], stats2[:, :, :k_idx, :]), (
+                f"causal stats rows 0..{k_idx - 1} changed when only key {k_idx} "
+                "was perturbed"
+            )
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
