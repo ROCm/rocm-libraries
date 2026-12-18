@@ -4112,14 +4112,16 @@ inline void registerEngineName(const std::string& name)
  * manager, or returns null when the set is dropped.
  *
  * Checks every native symbol the set names, prunes the models whose pre-flight fails, checks the
- * engine id against foreign registrations, and builds the state manager. Each drop is logged at
- * ERROR; when @p dropReason is set it receives the first dropping diagnostic (without the log
- * prefix). Registers nothing. Shared by loadValidatedDescriptorSets and the lazy per-engine
- * completion (LazyDescriptorCatalog.hpp).
+ * engine id against foreign registrations unless @p checkEngineId is false, and builds the state
+ * manager. Each drop is logged at ERROR; when @p dropReason is set it receives the first dropping
+ * diagnostic (without the log prefix). Registers nothing. Shared by loadValidatedDescriptorSets
+ * and the lazy per-engine completion (LazyDescriptorCatalog.hpp). The lazy catalog passes false
+ * for @p checkEngineId: its UED stage already ran this check and registered the name, so
+ * completion takes no registry lock.
  */
 template <typename THandle>
-inline std::unique_ptr<KernelIngestorStateManager<THandle>>
-    validateDescriptorSet(DescriptorSet& set, std::string* dropReason = nullptr)
+inline std::unique_ptr<KernelIngestorStateManager<THandle>> validateDescriptorSet(
+    DescriptorSet& set, std::string* dropReason = nullptr, bool checkEngineId = true)
 {
     std::string cause;
     // Records a diagnostic already logged as the cause, keeping the first.
@@ -4205,10 +4207,13 @@ inline std::unique_ptr<KernelIngestorStateManager<THandle>>
     }
     refreshDefaultRanker(set);
 
-    if(const auto message = foreignEngineIdCollision(set.engine.name); !message.empty())
+    if(checkEngineId)
     {
-        note(message);
-        resolvable = false;
+        if(const auto message = foreignEngineIdCollision(set.engine.name); !message.empty())
+        {
+            note(message);
+            resolvable = false;
+        }
     }
 
     std::unique_ptr<KernelIngestorStateManager<THandle>> built;

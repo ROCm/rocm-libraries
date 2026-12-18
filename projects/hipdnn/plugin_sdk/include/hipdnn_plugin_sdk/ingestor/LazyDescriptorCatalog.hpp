@@ -1008,7 +1008,8 @@ private:
             if(!sets.empty())
             {
                 auto& set = sets.front();
-                auto manager = detail::validateDescriptorSet<THandle>(set, &cause);
+                auto manager
+                    = detail::validateDescriptorSet<THandle>(set, &cause, /*checkEngineId=*/false);
                 if(manager != nullptr)
                 {
                     auto completed = std::make_shared<CompletedEngine<THandle>>();
@@ -1169,9 +1170,12 @@ private:
      * Files every arch-deferred pack of @p id under its (id, arch) key, among that key's
      * candidates in walk order. The key comes from a full parse through the eager loader, with
      * the prefixAgreement check on `version`, `id` and `engine`; a pack that fails it is dropped,
-     * as the eager walk skips a file that fails to parse. The parse waits in @c _parsedPacks
-     * until its key resolves, so the file is parsed once unless that resolution throws, in
-     * which case a retry reparses it from disk. Caller holds @c _mutex.
+     * as the eager walk skips a file that fails to parse. Every candidate is parsed before any
+     * is filed, and @p id leaves DescriptorIndex::archDeferredPacks only once all are filed, so
+     * a throw leaves it deferred and a retry places it again, skipping a candidate already
+     * filed. The parse waits in @c _parsedPacks until its key resolves, so the file is parsed
+     * once unless that resolution throws, in which case a retry reparses it from disk. Caller
+     * holds @c _mutex.
      */
     void placeArchDeferredPacks(const DescriptorId& id)
     {
@@ -1180,36 +1184,54 @@ private:
         {
             return;
         }
-        auto deferred = std::move(found->second);
-        _index->archDeferredPacks.erase(found);
+        struct Placement
+        {
+            detail::IndexedPack candidate;
+            ArchKey key;
+            CatalogEntry<KernelDescriptorPack> entry;
+        };
+        std::vector<Placement> placements;
         const auto& fileType = detail::fileTypeForSuffix(detail::SUFFIX_KDP);
-        for(auto& candidate : deferred)
+        for(const auto& deferred : found->second)
         {
             DescriptorCatalog parsed;
             detail::loadDescriptorFile(
-                candidate.path,
+                deferred.path,
                 fileType,
                 parsed,
                 detail::prefixAgreement(
-                    candidate.path, candidate.version, id, candidate.engine, std::nullopt));
+                    deferred.path, deferred.version, id, deferred.engine, std::nullopt));
             if(parsed.packs.empty())
             {
                 continue;
             }
-            // The key stays in @c parsed, which outlives this iteration; only the entry moves.
             auto& [key, entry] = *parsed.packs.begin();
+            auto candidate = deferred;
             candidate.arch = entry.descriptor.arch;
             candidate.name = entry.descriptor.name;
-            _parsedPacks.emplace(candidate.path, std::move(entry));
-            _index->enginePacks[candidate.engine].insert(key);
-            auto& candidates = _index->packs[key];
+            placements.push_back(Placement{std::move(candidate), key, std::move(entry)});
+        }
+        for(auto& placement : placements)
+        {
+            auto& candidates = _index->packs[placement.key];
+            const auto filed = std::any_of(
+                candidates.begin(), candidates.end(), [&placement](const auto& other) {
+                    return other.path == placement.candidate.path;
+                });
+            if(filed)
+            {
+                continue;
+            }
+            _parsedPacks.emplace(placement.candidate.path, std::move(placement.entry));
+            _index->enginePacks[placement.candidate.engine].insert(placement.key);
             const auto at = std::upper_bound(
                 candidates.begin(),
                 candidates.end(),
-                candidate.order,
+                placement.candidate.order,
                 [](size_t order, const detail::IndexedPack& other) { return order < other.order; });
-            candidates.insert(at, std::move(candidate));
+            candidates.insert(at, std::move(placement.candidate));
         }
+        _index->archDeferredPacks.erase(found);
     }
 
     /// The prefixAgreement check for a candidate of @p key: its full parse must agree with the
@@ -1238,10 +1260,11 @@ private:
      * candidates in root order, through the eager parse and insertCatalogEntry, settling
      * between roots. A candidate that fails to parse inserts nothing, so the next one stands;
      * so does one whose full parse disagrees with a leading key the index filed it
-     * under. A placed arch-deferred pack enters from its kept parse. Each key is resolved once
-     * it resolves without throwing; a throw leaves it unresolved so a later completion retries
-     * it. The result lands in @c _resolved, or nowhere when no candidate stands. Caller holds
-     * @c _mutex.
+     * under. A placed arch-deferred pack enters from its kept parse, which leaves
+     * @c _parsedPacks before it is inserted, so a throw drops it and a retry reparses the file
+     * from disk. Each key is resolved once it resolves without throwing; a throw leaves it
+     * unresolved so a later completion retries it. The result lands in @c _resolved, or nowhere
+     * when no candidate stands. Caller holds @c _mutex.
      */
     template <typename Key, typename Candidate, typename Select>
     void resolveKey(const Key& key,
@@ -1276,17 +1299,17 @@ private:
                 const auto parsed = _parsedPacks.find(candidate.path);
                 if(parsed != _parsedPacks.end())
                 {
+                    const auto kept = _parsedPacks.extract(parsed);
                     // The parse already logged its load; only a collision is logged here.
                     if(map.find(key) == map.end())
                     {
-                        map.emplace(key, std::move(parsed->second));
+                        map.emplace(key, std::move(kept.mapped()));
                     }
                     else
                     {
                         detail::insertCatalogEntry(
-                            map, std::move(parsed->second.descriptor), candidate.path);
+                            map, std::move(kept.mapped().descriptor), candidate.path);
                     }
-                    _parsedPacks.erase(parsed);
                     continue;
                 }
             }
