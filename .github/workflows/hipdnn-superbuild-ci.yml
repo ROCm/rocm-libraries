@@ -35,7 +35,7 @@ jobs:
   # Docs cannot be excluded in layer 1: a workflow skipped by `paths:` never
   # reports a status at all.
   # jitkc's KB pages and kernel-tree NOTES.md files are Markdown, but nogpu
-  # ctests check them (jitkc_check_kb, jitkc_kernels_tree), so the
+  # ctests check them (jitkc_check_kb, jitkc_kernels_tree, jitkc_conv_tree), so the
   # `jitkc_checked_docs` filter counts them as code.
   changes:
     name: Detect hipDNN changes
@@ -70,6 +70,7 @@ jobs:
               - '!dnn-providers/**/docs/**'
             jitkc_checked_docs:
               - 'dnn-providers/hip-kernel-provider/jitkc/{kb/**/*.md,**/NOTES.md}'
+              - 'dnn-providers/hip-kernel-provider/src/engines/jitkc/**/NOTES.md'
 
   hipdnn-windows-superbuild:
     name: HipDNN Windows Superbuild

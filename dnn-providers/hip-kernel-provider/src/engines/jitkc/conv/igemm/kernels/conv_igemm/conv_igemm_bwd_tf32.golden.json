@@ -1,0 +1,198 @@
+{
+ "kernel": "conv_igemm_bwd_tf32",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "unsupported": "compile/unsupported: constraint violated: (atom != \"mfma16\" && atom != \"mfma32\") || (target.has_mfma && target.wave_size == 64 && target.name != \"gfx908\" && (math == \"bf16x3\" || target.name == \"gfx942\")) (knobs: {\"atom\":\"mfma32\",\"bk\":16,\"bm\":128,\"bn\":128,\"cf\":0,\"cfx\":0,\"dir\":\"bwd\",\"dma\":0,\"dtype\":\"f"
+  },
+  "gfx1151": {
+   "unsupported": "compile/unsupported: constraint violated: (atom != \"mfma16\" && atom != \"mfma32\") || (target.has_mfma && target.wave_size == 64 && target.name != \"gfx908\" && (math == \"bf16x3\" || target.name == \"gfx942\")) (knobs: {\"atom\":\"mfma32\",\"bk\":16,\"bm\":128,\"bn\":128,\"cf\":0,\"cfx\":0,\"dir\":\"bwd\",\"dma\":0,\"dtype\":\"f"
+  },
+  "gfx1250": {
+   "unsupported": "compile/unsupported: constraint violated: (atom != \"mfma16\" && atom != \"mfma32\") || (target.has_mfma && target.wave_size == 64 && target.name != \"gfx908\" && (math == \"bf16x3\" || target.name == \"gfx942\")) (knobs: {\"atom\":\"mfma32\",\"bk\":16,\"bm\":128,\"bn\":128,\"cf\":0,\"cfx\":0,\"dir\":\"bwd\",\"dma\":0,\"dtype\":\"f"
+  },
+  "gfx942": {
+   "loops": [
+    {
+     "branch": 1,
+     "instructions": 28,
+     "salu": 22,
+     "valu": 5
+    },
+    {
+     "branch": 1,
+     "instructions": 38,
+     "salu": 37
+    },
+    {
+     "branch": 1,
+     "instructions": 28,
+     "salu": 22,
+     "valu": 5
+    },
+    {
+     "branch": 1,
+     "instructions": 38,
+     "salu": 37
+    },
+    {
+     "branch": 1,
+     "instructions": 28,
+     "salu": 22,
+     "valu": 5
+    },
+    {
+     "branch": 1,
+     "instructions": 38,
+     "salu": 37
+    },
+    {
+     "barrier": 2,
+     "branch": 1,
+     "buffer.load.b128": 4,
+     "instructions": 631,
+     "lds.load.b64": 8,
+     "lds.store.b64": 4,
+     "matrix": 24,
+     "s_waitcnt": 6,
+     "salu": 70,
+     "valu": 512
+    },
+    {
+     "branch": 1,
+     "buffer.load.b32": 2,
+     "instructions": 13,
+     "s_waitcnt": 1,
+     "salu": 4,
+     "valu": 5
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 34828,
+    "occupancy": 1,
+    "scratch_bytes": 0,
+    "sgpr": 106,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 150,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 3,
+    "branch": 67,
+    "buffer.load.b128": 8,
+    "buffer.load.b32": 3,
+    "buffer.store.b128": 16,
+    "buffer.store.b32": 65,
+    "instructions": 4263,
+    "lds.load.b128": 32,
+    "lds.load.b64": 8,
+    "lds.load.b96": 1,
+    "lds.store.b32": 32,
+    "lds.store.b64": 4,
+    "lds.store.b96": 1,
+    "matrix": 24,
+    "s_waitcnt": 46,
+    "salu": 1337,
+    "scalar_load": 5,
+    "valu": 2611
+   }
+  },
+  "gfx950": {
+   "loops": [
+    {
+     "branch": 1,
+     "instructions": 28,
+     "salu": 22,
+     "valu": 5
+    },
+    {
+     "branch": 1,
+     "instructions": 38,
+     "salu": 37
+    },
+    {
+     "branch": 1,
+     "instructions": 28,
+     "salu": 22,
+     "valu": 5
+    },
+    {
+     "branch": 1,
+     "instructions": 38,
+     "salu": 37
+    },
+    {
+     "branch": 1,
+     "instructions": 28,
+     "salu": 22,
+     "valu": 5
+    },
+    {
+     "branch": 1,
+     "instructions": 38,
+     "salu": 37
+    },
+    {
+     "barrier": 2,
+     "branch": 1,
+     "buffer.load.b128": 4,
+     "instructions": 638,
+     "lds.load.b64": 8,
+     "lds.store.b64": 4,
+     "matrix": 24,
+     "s_waitcnt": 6,
+     "salu": 72,
+     "valu": 517
+    },
+    {
+     "branch": 1,
+     "buffer.load.b32": 2,
+     "instructions": 13,
+     "s_waitcnt": 1,
+     "salu": 4,
+     "valu": 5
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 34828,
+    "occupancy": 3,
+    "scratch_bytes": 0,
+    "sgpr": 106,
+    "sgpr_spill": 26,
+    "sgpr_spill_lanes": 26,
+    "sgpr_spill_memory": 0,
+    "vgpr": 168,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 3,
+    "branch": 67,
+    "buffer.load.b128": 8,
+    "buffer.load.b32": 3,
+    "buffer.store.b128": 16,
+    "buffer.store.b32": 65,
+    "instructions": 4329,
+    "lds.load.b128": 32,
+    "lds.load.b64": 8,
+    "lds.load.b96": 1,
+    "lds.store.b32": 32,
+    "lds.store.b64": 4,
+    "lds.store.b96": 1,
+    "matrix": 24,
+    "s_waitcnt": 46,
+    "salu": 1346,
+    "scalar_load": 5,
+    "valu": 2668
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

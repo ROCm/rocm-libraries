@@ -1,0 +1,10 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {"sgpr_spill": {"max": 64}},
+      "why": "the 21 shape parameters, two buffer resources and the block's wave-uniform geometry (pair bounds, filter-row offsets, phase residue) stay live across the k loop; LLVM spills some SGPRs to VGPR lanes (v_writelane), not to scratch. Scratch and VGPR spills stay at 0. The non-finite fixup's values are parked in VGPR lanes before the loop and read back after it, so they add no SGPR pressure inside it. Measured at the descriptor defaults (f32 FMA, stride 2, 64 x 32): 8 on gfx942 and gfx950."
+    }
+  ]
+}

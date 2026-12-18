@@ -1,0 +1,99 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# The width fold's reduce for conv_wrw (port of the hip kernel provider's ConvWrwReduceFold, k3ReduceFold): dw from
+# the f32 partials of the folded problem, [split][taps'][K][C'] (one group; C' = s C folded channels, taps' = T R fw
+# folded taps), in the wrw reduces' fixed order, each folded element written to its tap of the graph's filter.
+#   block   `quads` quads by 4 split groups (thread = group x quads + lane); quad i over [tap'][k][c' / 4], c' fastest
+#   sum     group j adds splits j, j + 4, ... to +0 in order, 4 slabs' loads in flight; groups 1-3 hand their sums to
+#           group 0 through LDS, which forms ((g0 + g1) + g2) + g3 (the association of every wrw reduce)
+#   store   folded channel c' = j C + c, folded tap (t, r, tau) is dw tap (t, r, (tau - pre) s + j + pad) of input
+#           channel c, rounded once; a tap outside the filter (0 <= it < S fails) is dropped, and every dw element is
+#           exactly one folded element. True convolution reflects the graph's taps here (the main kernel runs the
+#           folded problem as cross-correlation: its reflection would mix the phases).
+# Partial loads are 16-byte vectors when C' and the slab are multiples of 4 and partial is 16-byte aligned, else 4
+# elements (zeros past the channels, never stored).
+kernel: conv_wrw_reduce_fold
+language: jkl
+code:
+  local OT = knob.dtype
+  local QN = knob.quads
+  local DEPTH = 4
+  local I64 = "i64"
+  local F4 = "vec<f32,4>"
+  local function i32(v) return jitkc.const("i32", v) end
+  local tid = jitkc.thread_id(0)
+  local lane, grp = tid % QN, tid / QN
+  local taps = T * R * fw
+  local cq = (cf + 3) / 4
+  local cq64, cf64 = cq:cast(I64), cf:cast(I64)
+  local total = (taps * kg):cast(I64) * cq64
+  local i = jitkc.block_id(0):cast(I64) * QN + lane:cast(I64)
+  local live = i:lt(total)
+  local ic = jitkc.select(live, i, jitkc.const(I64, 0))
+  local c = (ic % cq64):trunc("i32") * 4
+  local r1 = ic / cq64
+  local src = r1 * cf64 + c:cast(I64)
+  local vec = jitkc.and_(jitkc.and_((cf % 4):eq(0), (slab % 4):eq(0)), (partial:bitcast(I64) & 15):eq(0))
+  local zero4 = jitkc.splat(jitkc.const("f32", 0.0), 4)
+  local part = jitkc.lds("f32", 3 * QN * 4, {name = "part"})
+
+  local function load(sp)
+    local o = src + sp:cast(I64) * slab
+    return jitkc.if_(vec, function() return partial:load(o, F4, 16) end, function()
+      local e = {}
+      for j = 0, 3 do
+        local ok = (c + j):lt(cf)
+        local v = partial[o + jitkc.select(ok, jitkc.const(I64, j), jitkc.const(I64, 0))]
+        e[j + 1] = jitkc.select(ok, v, jitkc.const("f32", 0.0))
+      end
+      return jitkc.vec(table.unpack(e))
+    end)
+  end
+
+  -- The group's splits grp, grp + 4, ...: whole runs of DEPTH loads, then their adds; then one at a time.
+  local sum = jitkc.if_(live, function()
+    local span = 4 * DEPTH
+    local runs = jitkc.max((splits - grp - 4 * (DEPTH - 1) + span - 1) / span, i32(0))
+    local s0 = jitkc.for_(i32(0), runs, 1, {zero4}, function(b, a)
+      local sp0 = grp + b * span
+      local v = {}
+      for j = 0, DEPTH - 1 do v[j] = load(sp0 + 4 * j) end
+      for j = 0, DEPTH - 1 do a = a + v[j] end
+      return a
+    end)
+    return jitkc.for_(grp + runs * span, splits, 4, {s0}, function(sp, a) return a + load(sp) end)
+  end, function() return zero4 end)
+
+  jitkc.if_(grp:gt(0), function()
+    local at = ((grp - 1) * QN + lane) * 4
+    for m = 0, 3 do part[at + m] = sum:extract(m) end
+  end)
+  jitkc.barrier("lds")
+  jitkc.if_(jitkc.and_(grp:eq(0), live), function()
+    local acc = sum
+    for gi = 0, 2 do
+      local at = (gi * QN + lane) * 4
+      acc = acc + jitkc.vec(part[at], part[at + 1], part[at + 2], part[at + 3])
+    end
+    local k = (r1 % kg:cast(I64)):trunc("i32")
+    local tap = (r1 / kg:cast(I64)):trunc("i32")
+    local tau = tap % fw
+    local outer = tap / fw
+    local graphTaps = T * R * S
+    for e = 0, 3 do
+      local cc = c + e
+      local j = cc / C
+      local it = (tau - pre) * fs + j + pad
+      jitkc.if_(jitkc.and_(cc:lt(cf), it:ult(S)), function()
+        local flat = outer * S + it
+        local wt = jitkc.select(flip:ne(0), graphTaps - 1 - flat, flat)
+        local ws, wr = wt % S, (wt / S) % R
+        local wd = wt / (S * R)
+        local o = k:cast(I64) * w_sk + (cc - j * C):cast(I64) * w_sc + wd:cast(I64) * w_sd
+                  + wr:cast(I64) * w_sh + ws:cast(I64) * w_sw
+        local v = acc:extract(e)
+        grad_w[o] = OT == "f32" and v or v:cast(OT)
+      end)
+    end
+  end)

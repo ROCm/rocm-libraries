@@ -48,12 +48,15 @@ std::size_t minOffloadVariantsFromEnv();
 std::size_t resolveTotalThreads(std::size_t pending, std::size_t cpus) noexcept;
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-/// Applies each of ENGINE_ORDER_RULES (IngestorPacks.hpp), in the table's order, to
+/// Applies each of engineOrderRules() (IngestorPacks.hpp), in order, to
 /// @p engineIds: when the rule's two engines are both in the list and the other one comes
 /// first, the preferred one is rotated into the other's place. Every other id keeps its
 /// position relative to the rest, and a list holding neither engine, or already in order, is
-/// untouched.
-void applyEngineOrderRules(std::vector<int64_t>& engineIds);
+/// untouched. A rule with a graph condition (EngineOrderRule::appliesTo) applies only when
+/// @p graph is given and the condition accepts it.
+void applyEngineOrderRules(std::vector<int64_t>& engineIds,
+                           const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph* graph
+                           = nullptr);
 #endif
 
 /// The provider's engine manager. Adds threaded applicability for staged (ingestor) engines:

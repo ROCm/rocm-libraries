@@ -1,0 +1,1704 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_winograd_fwd_f43",
+  "std": "1",
+  "kernel": "conv_winograd.jitkc",
+  "entry": "conv_winograd_fwd_f43",
+  "module_paths": [
+    "modules"
+  ],
+  "doc": "Winograd convolution, 3x3, stride 1 (F(2,3), F(4,3)) or stride 2 by phases (F(3,2)), dilation 1, groups, any padding and conv mode, in the forward form (backward data: src = dy, dst = dx, the filter pass rotates and swaps K/C). Port of the hip kernel provider's CONV_WINOGRAD (K5). The `stage` knob is one launch of the `variant`; the engine runs every stage of a UKD's variant through the own-kernel knob overlay.",
+  "params": [
+    {
+      "name": "src",
+      "type": "ptr<${dtype},global>",
+      "doc": "forward-form input: x (forward) or dy (backward data), strides s_*",
+      "readonly": true
+    },
+    {
+      "name": "wt",
+      "type": "ptr<${dtype},global>",
+      "doc": "the graph's filter [K][C/G][3][3], strides f_*",
+      "readonly": true
+    },
+    {
+      "name": "dst",
+      "type": "ptr<${dtype},global>",
+      "doc": "forward-form output: y or dx, strides d_*"
+    },
+    {
+      "name": "u",
+      "type": "ptr<${dtype},global>",
+      "doc": "workspace: the transformed filter (variant layout)"
+    },
+    {
+      "name": "v",
+      "type": "ptr<${dtype},global>",
+      "doc": "workspace: the transformed input (multipass)"
+    },
+    {
+      "name": "mw",
+      "type": "ptr<f32,global>",
+      "doc": "workspace: the Winograd-domain products (multipass, f32)"
+    },
+    {
+      "name": "ni",
+      "type": "i32",
+      "doc": "images in this launch (a batch slice)",
+      "facts": [
+        "ni >= 1"
+      ]
+    },
+    {
+      "name": "n0",
+      "type": "i32",
+      "doc": "the launch's first image (the fused epilogue's n coordinate)",
+      "facts": [
+        "n0 >= 0"
+      ]
+    },
+    {
+      "name": "G",
+      "type": "i32",
+      "doc": "groups",
+      "facts": [
+        "G >= 1",
+        "ci % G == 0",
+        "co % G == 0"
+      ]
+    },
+    {
+      "name": "ci",
+      "type": "i32",
+      "doc": "forward-form in channels, all groups (stride 2 forward: 4 C)",
+      "facts": [
+        "ci >= 1"
+      ]
+    },
+    {
+      "name": "co",
+      "type": "i32",
+      "doc": "forward-form out channels, all groups (stride 2 backward data: 4 C)",
+      "facts": [
+        "co >= 1"
+      ]
+    },
+    {
+      "name": "hi",
+      "type": "i32",
+      "doc": "forward-form input height"
+    },
+    {
+      "name": "wi",
+      "type": "i32",
+      "doc": "forward-form input width"
+    },
+    {
+      "name": "ho",
+      "type": "i32",
+      "doc": "forward-form output height",
+      "facts": [
+        "ho >= 1"
+      ]
+    },
+    {
+      "name": "wo",
+      "type": "i32",
+      "doc": "forward-form output width",
+      "facts": [
+        "wo >= 1"
+      ]
+    },
+    {
+      "name": "ph",
+      "type": "i32",
+      "doc": "forward-form top padding (may be negative)"
+    },
+    {
+      "name": "pw",
+      "type": "i32",
+      "doc": "forward-form left padding (may be negative)"
+    },
+    {
+      "name": "th",
+      "type": "i32",
+      "doc": "tiles along H: ceil(ho / m)",
+      "facts": [
+        "th >= 1"
+      ]
+    },
+    {
+      "name": "tw",
+      "type": "i32",
+      "doc": "tiles along W: ceil(wo / m)",
+      "facts": [
+        "tw >= 1"
+      ]
+    },
+    {
+      "name": "tiles",
+      "type": "i32",
+      "doc": "tiles of the launch: ni th tw",
+      "facts": [
+        "tiles >= 1"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "doc": "1: true convolution (reflected filter)",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ]
+    },
+    {
+      "name": "xh",
+      "type": "i32",
+      "doc": "stride 2: the original x (forward) or dx (backward data) height"
+    },
+    {
+      "name": "xw",
+      "type": "i32",
+      "doc": "stride 2: the original x / dx width"
+    },
+    {
+      "name": "xph",
+      "type": "i32",
+      "doc": "stride 2: the original top padding"
+    },
+    {
+      "name": "xpw",
+      "type": "i32",
+      "doc": "stride 2: the original left padding"
+    },
+    {
+      "name": "order",
+      "type": "i32",
+      "doc": "coop: item order, 0 K blocks fastest, 1 tile blocks fastest (a large U)",
+      "facts": [
+        "order == 0 || order == 1"
+      ]
+    },
+    {
+      "name": "pblocks",
+      "type": "i32",
+      "doc": "persistent variants: the grid (workgroups resident on the device, at most the items)",
+      "host_only": true,
+      "facts": [
+        "pblocks >= 1"
+      ]
+    },
+    {
+      "name": "s_n",
+      "type": "i64",
+      "doc": "src element strides (n, c, h, w)",
+      "facts": [
+        "s_n >= 0"
+      ]
+    },
+    {
+      "name": "s_c",
+      "type": "i64",
+      "facts": [
+        "s_c >= 0"
+      ]
+    },
+    {
+      "name": "s_h",
+      "type": "i64",
+      "facts": [
+        "s_h >= 0"
+      ]
+    },
+    {
+      "name": "s_w",
+      "type": "i64",
+      "facts": [
+        "s_w >= 0"
+      ]
+    },
+    {
+      "name": "d_n",
+      "type": "i64",
+      "doc": "dst element strides (n, c, h, w)",
+      "facts": [
+        "d_n >= 0"
+      ]
+    },
+    {
+      "name": "d_c",
+      "type": "i64",
+      "facts": [
+        "d_c >= 0"
+      ]
+    },
+    {
+      "name": "d_h",
+      "type": "i64",
+      "facts": [
+        "d_h >= 0"
+      ]
+    },
+    {
+      "name": "d_w",
+      "type": "i64",
+      "facts": [
+        "d_w >= 0"
+      ]
+    },
+    {
+      "name": "f_k",
+      "type": "i64",
+      "doc": "filter element strides (k, c, r, s)",
+      "facts": [
+        "f_k >= 0"
+      ]
+    },
+    {
+      "name": "f_c",
+      "type": "i64",
+      "facts": [
+        "f_c >= 0"
+      ]
+    },
+    {
+      "name": "f_r",
+      "type": "i64",
+      "facts": [
+        "f_r >= 0"
+      ]
+    },
+    {
+      "name": "f_s",
+      "type": "i64",
+      "facts": [
+        "f_s >= 0"
+      ]
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of src, wt and dst (and the operand type of U and V)"
+    },
+    {
+      "name": "direction",
+      "type": "enum",
+      "values": [
+        "fwd"
+      ],
+      "default": "fwd",
+      "role": "semantic",
+      "doc": "fwd or bwd (backward data): the filter pass's address walk and the stride-2 phase mode"
+    },
+    {
+      "name": "variant",
+      "type": "enum",
+      "values": [
+        "multipass",
+        "fused",
+        "coop",
+        "sreg",
+        "wmma",
+        "wreg"
+      ],
+      "default": "multipass",
+      "doc": "the original's CONV_WINO_VARIANT"
+    },
+    {
+      "name": "stage",
+      "type": "enum",
+      "values": [
+        "main",
+        "filter",
+        "input",
+        "output"
+      ],
+      "default": "main",
+      "role": "semantic",
+      "doc": "the launch of the variant: main (multipass: the batched GEMM), or a pass"
+    },
+    {
+      "name": "m",
+      "type": "int",
+      "values": [
+        4
+      ],
+      "default": 4,
+      "doc": "output tile: 2 F(2,3), 4 F(4,3), 3 F(3,2) on stride 2's phase sub-filters"
+    },
+    {
+      "name": "layout",
+      "type": "enum",
+      "values": [
+        "nchw",
+        "nhwc"
+      ],
+      "default": "nchw",
+      "doc": "multipass: the transforms' thread mapping, and the activation layout the config admits"
+    },
+    {
+      "name": "llc",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "doc": "multipass: 1 slices the batch to fit the RDNA last-level cache (a plan choice)"
+    },
+    {
+      "name": "gemm_bm",
+      "type": "int",
+      "values": [
+        0,
+        64,
+        128
+      ],
+      "default": 64,
+      "doc": "multipass GEMM rows (out channels)"
+    },
+    {
+      "name": "gemm_bn",
+      "type": "int",
+      "values": [
+        0,
+        64,
+        128
+      ],
+      "default": 64,
+      "doc": "multipass GEMM columns (tiles)"
+    },
+    {
+      "name": "gemm_bk",
+      "type": "int",
+      "values": [
+        0,
+        8,
+        16
+      ],
+      "default": 16,
+      "doc": "multipass GEMM depth (in channels)"
+    },
+    {
+      "name": "bk",
+      "type": "int",
+      "values": [
+        0,
+        16,
+        24,
+        32,
+        64
+      ],
+      "default": 0,
+      "doc": "fused / sreg / wmma / wreg: out channels an item"
+    },
+    {
+      "name": "bt",
+      "type": "int",
+      "values": [
+        0,
+        16,
+        32,
+        64
+      ],
+      "default": 0,
+      "doc": "fused / sreg / wmma / wreg: tiles an item (wmma: 32)"
+    },
+    {
+      "name": "ccv",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4,
+        8
+      ],
+      "default": 0,
+      "doc": "fused: dword-channels a chunk (f16: pairs)"
+    },
+    {
+      "name": "tm",
+      "type": "int",
+      "values": [
+        0,
+        4,
+        8,
+        12
+      ],
+      "default": 0,
+      "doc": "fused: micro-tile rows (out channels) a lane"
+    },
+    {
+      "name": "tn",
+      "type": "int",
+      "values": [
+        0,
+        4,
+        8,
+        16
+      ],
+      "default": 0,
+      "doc": "fused: micro-tile columns (tiles) a lane"
+    },
+    {
+      "name": "pf",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "doc": "fused: 1 loads input chunks two ahead; coop: 1 loads the next item's first chunk behind the epilogue"
+    },
+    {
+      "name": "catom",
+      "type": "enum",
+      "values": [
+        "none",
+        "mfma",
+        "wmma",
+        "wmma125"
+      ],
+      "default": "none",
+      "doc": "coop: the matrix atom, CDNA MFMA 16x16x16 (wave64) or RDNA WMMA 16x16x16 (wave32); multipass: wmma125, the main GEMM on gfx1250's exact-fp32 16x16x4 WMMA (the original's atom 5)"
+    },
+    {
+      "name": "mt",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4
+      ],
+      "default": 0,
+      "doc": "coop: 16-channel K tiles a wave"
+    },
+    {
+      "name": "nt",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4
+      ],
+      "default": 0,
+      "doc": "coop: 16-tile groups an item"
+    },
+    {
+      "name": "kw",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2,
+        4,
+        8
+      ],
+      "default": 0,
+      "doc": "coop: K wave groups (4 waves each)"
+    },
+    {
+      "name": "f16math",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "doc": "coop / sreg, f16: the input transform in packed f16"
+    },
+    {
+      "name": "sb",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "doc": "coop, CDNA: one transformed-input buffer"
+    },
+    {
+      "name": "waves",
+      "type": "int",
+      "values": [
+        0,
+        2,
+        4,
+        8,
+        16
+      ],
+      "default": 0,
+      "doc": "wmma / wreg / 16-bin coop: waves a workgroup (wmma: 16 / waves bins each; wreg: 4 (4 / bins) bt / 16; coop: kw K waves by waves / kw tile waves)"
+    },
+    {
+      "name": "bins",
+      "type": "int",
+      "values": [
+        0,
+        2,
+        4,
+        16
+      ],
+      "default": 0,
+      "doc": "wreg: bins of a transform row a wave (4: the whole row; 2: half, two waves a row); coop: 16, the 16-bin layout (a wave owns every bin, the output transform in registers)"
+    }
+  ],
+  "let": {
+    "npos": "m == 4 ? 36 : 16",
+    "cgi": "ci / G",
+    "cgo": "co / G",
+    "tb": "layout == \"nchw\" ? 64 : 16",
+    "cb": "256 / tb",
+    "fvw": "dtype == \"f16\" ? 2 : 1",
+    "flpb": "variant == \"fused\" ? (bk / tm) * (bt / tn) : 64",
+    "fthreads": "16 / (64 / flpb) * 64",
+    "fbuf": "16 * ccv * (bk + bt)",
+    "frpp": "variant == \"fused\" ? (tm / 4) * (bk / tm) : 0",
+    "fqs": "16 * frpp * (bt + 1) * 4 > 65536 && (tm / 4) % 2 == 0 ? 2 : 1",
+    "flds": "max(2 * fbuf, 16 * (frpp / fqs) * (bt + 1)) * 4",
+    "ctw": "bins == 16 ? waves / max(kw, 1) : 1",
+    "cwaves": "bins == 16 ? waves : 4 * kw",
+    "cvb": "16 * 16 * nt * ctw * wcc",
+    "cnvb": "sb == 1 ? 1 : 2",
+    "ckwp": "kw < 2 ? kw : (m == 2 ? 2 : 1)",
+    "czs": "target.wave_size == 64 && 4 * m * 16 * ckwp * (16 * nt + 4) * 4 <= cnvb * cvb * 2 ? 16 * nt + 4 : 16 * nt",
+    "clds": "bins == 16 ? cnvb * cvb * 2 : max(cnvb * cvb * 2, 4 * m * 16 * ckwp * czs * 4)",
+    "cthreads": "cwaves * target.wave_size",
+    "cjw": "16 * nt * ctw * (wcc / 2) / target.wave_size",
+    "wlds": "max(((target.wmma_layout == \"gfx1250\" ? 0 : 16 * bk * wcc) + 2 * 16 * 32 * wcc) * (dtype == \"f32\" ? 4 : 2), 65536)",
+    "wrlds": "8 * (4 / max(bins, 1)) * bk * bt * 4",
+    "wcc": "target.wmma_layout == \"gfx1250\" ? (dtype == \"f32\" ? 4 : 32) : 16"
+  },
+  "constraints": [
+    "variant != \"fused\" || (m != 4 && tm >= 4 && tn >= 4 && tm % 4 == 0 && tn % 4 == 0 && bk % tm == 0 && bt % tn == 0 && ccv >= 1)",
+    "variant != \"fused\" || (64 % flpb == 0 && 16 % (64 / flpb) == 0)",
+    "variant != \"fused\" || stage != \"main\" || flds <= target.lds_bytes",
+    "variant != \"fused\" || tm * tn <= 64 || (target.is_rdna && target.gfx_major >= 11)",
+    "variant != \"fused\" || m != 3 || direction != \"fwd\" || (ccv * fvw) % 4 == 0",
+    "variant != \"fused\" || pf == 0 || target.name != \"gfx906\"",
+    "variant == \"fused\" || variant == \"sreg\" || variant == \"wmma\" || variant == \"wreg\" || (bk == 0 && bt == 0)",
+    "variant == \"fused\" || (ccv == 0 && tm == 0 && tn == 0)",
+    "variant != \"sreg\" || (target.wave_size == 64 && target.gfx_major == 9 && dtype != \"bf16\" && m == 2 && bk == 16 && bt == 64)",
+    "variant != \"sreg\" || f16math == 0 || dtype == \"f16\"",
+    "variant == \"fused\" || variant == \"coop\" || pf == 0",
+    "variant == \"coop\" || ((catom == \"none\" || (variant == \"multipass\" && catom == \"wmma125\")) && mt == 0 && nt == 0 && kw == 0 && sb == 0)",
+    "catom != \"wmma125\" || (variant == \"multipass\" && dtype == \"f32\" && target.wmma_layout == \"gfx1250\" && (gemm_bm == 64 || gemm_bm == 128) && gemm_bn % ((256 / target.wave_size / (gemm_bm / 32)) * 16) == 0 && gemm_bk % 4 == 0)",
+    "variant == \"coop\" || variant == \"sreg\" || variant == \"wreg\" || f16math == 0",
+    "f16math == 0 || dtype == \"f16\"",
+    "variant == \"wmma\" || variant == \"wreg\" || variant == \"coop\" || (waves == 0 && bins == 0)",
+    "variant != \"wmma\" || (m == 2 && ((dtype != \"f32\" && (target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\")) || target.wmma_layout == \"gfx1250\") && bins == 0 && bt == 32 && bk >= 32 && bk % 16 == 0 && waves >= 1 && 16 % max(waves, 1) == 0 && (16 * waves) % bk == 0 && wlds <= target.lds_bytes)",
+    "variant != \"wreg\" || (dtype != \"f32\" && m == 2 && (target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\") && (bins == 2 || bins == 4) && bk >= 16 && bk % 16 == 0 && bt >= 16 && bt % 16 == 0 && waves == 4 * (4 / max(bins, 1)) * (bt / 16) && (bk * bt) % (32 * max(waves, 1)) == 0 && wrlds <= target.lds_bytes)",
+    "variant != \"coop\" || (dtype != \"f32\" && m != 4 && mt >= 1 && nt >= 1 && kw >= 1 && catom != \"none\")",
+    "variant != \"coop\" || catom != \"mfma\" || (target.has_mfma && (dtype != \"bf16\" || target.name != \"gfx908\") && kw <= 4)",
+    "variant != \"coop\" || catom != \"wmma\" || ((target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\") && mt * nt <= 4 && sb == 0 && !(mt == 4 && nt == 1) && (dtype != \"f16\" || f16math == 1)) || (target.wmma_layout == \"gfx1250\" && m == 2 && bins == 0 && pf == 0 && sb == 0 && ((mt == 1 && nt == 2 && (kw == 1 || kw == 2 || kw == 4)) || (mt == 2 && nt == 2 && kw == 2) || (mt == 4 && nt == 1 && kw == 1) || (dtype == \"f16\" && f16math == 1 && ((mt == 2 && nt == 2 && kw == 4) || (mt == 1 && nt == 2 && kw == 8)))) && (dtype != \"f16\" || f16math == 1 || (mt == 2 && nt == 2 && kw == 2)))",
+    "variant != \"coop\" || f16math == 0 || dtype == \"f16\"",
+    "variant != \"coop\" || (clds <= 65536 && clds <= target.lds_bytes && cthreads <= 1024 && (bins == 16 || cthreads % (16 * nt) == 0))",
+    "variant != \"coop\" || cjw % cwaves == 0 || cwaves % cjw == 0",
+    "variant != \"coop\" || bins == 0 || (bins == 16 && catom == \"wmma\" && m == 2 && mt == 1 && nt == 1 && pf == 0 && (kw == 2 || kw == 4 || kw == 8) && waves % kw == 0 && (ctw == 1 || ctw == 2))",
+    "variant != \"coop\" || bins == 16 || waves == 0",
+    "variant == \"multipass\" || (gemm_bm == 0 && gemm_bn == 0 && gemm_bk == 0 && llc == 0 && layout == \"nchw\")",
+    "m != 4 || dtype == \"f32\"",
+    "variant != \"multipass\" || (gemm_bm > 0 && gemm_bn > 0 && gemm_bk > 0 && (gemm_bm * gemm_bk) % 256 == 0 && (gemm_bn * gemm_bk) % 256 == 0)",
+    "variant != \"multipass\" || stage != \"main\" || (gemm_bk * (gemm_bm + 4) + gemm_bk * (gemm_bn + 4)) * 4 <= target.lds_bytes",
+    "variant != \"multipass\" || target.name != \"gfx906\" || gemm_bm * gemm_bn * gemm_bk < 128 * 128 * 16"
+  ],
+  "applicability": [
+    "variant != \"fused\" || stage != \"filter\" || G * ceil_div(cgi, fvw) * cgo <= 2147483647",
+    "variant != \"fused\" || stage != \"main\" || G * ceil_div(cgo, bk) * ceil_div(tiles, bt) <= 1073741823",
+    "variant != \"coop\" || stage != \"main\" || G * ceil_div(cgo, 16 * mt * kw) * ceil_div(tiles, 16 * nt * ctw) <= 1073741823",
+    "variant != \"coop\" || stage != \"main\" || s_w == 1",
+    "variant != \"sreg\" || stage != \"main\" || (s_w == 1 && G * ceil_div(cgo, bk) * ceil_div(tiles, bt) <= 1073741823)",
+    "variant != \"wmma\" || stage != \"main\" || G * ceil_div(cgo, bk) * ceil_div(tiles, 32) <= 1073741823",
+    "variant != \"wreg\" || stage != \"main\" || (s_w == 1 && G * ceil_div(cgo, bk) * ceil_div(tiles, bt) <= 1073741823)",
+    "(variant != \"wmma\" && variant != \"wreg\") || stage != \"filter\" || G * cgo * ceil_div(cgi, 16) * 16 <= 2147483647",
+    "variant != \"multipass\" || stage != \"main\" || (cgo * cgi <= 2147483647 && cgi * tiles <= 2147483647 && cgo * tiles <= 2147483647)",
+    "variant != \"multipass\" || stage != \"main\" || (ceil_div(cgo, gemm_bm) <= 65535 && G * npos <= 65535)",
+    "variant != \"multipass\" || (stage != \"input\" && stage != \"output\") || (ceil_div(cgi, cb) <= 65535 && ceil_div(cgo, cb) <= 65535 && G <= 65535)",
+    "variant != \"multipass\" || stage != \"filter\" || cgo * cgi * G <= 2147483647"
+  ],
+  "launch": {
+    "workgroup": [
+      "stage != \"main\" ? 256 : (variant == \"fused\" ? fthreads : (variant == \"coop\" ? cthreads : (variant == \"wmma\" || variant == \"wreg\" ? 32 * waves : 256)))"
+    ],
+    "grid": [
+      "variant == \"coop\" || variant == \"wmma\" || variant == \"wreg\" ? (stage == \"main\" ? pblocks : ceil_div(G * cgo * ceil_div(cgi, wcc) * wcc, 256)) : variant == \"fused\" || variant == \"sreg\" ? (stage == \"main\" ? pblocks : ceil_div(G * ceil_div(cgi, fvw) * cgo, 256)) : stage == \"filter\" ? max(1, min(ceil_div(cgo * cgi * G, 256), 1048576)) : (stage == \"main\" ? ceil_div(tiles, gemm_bn) : ceil_div(tiles, tb))",
+      "variant != \"multipass\" || stage == \"filter\" ? 1 : (stage == \"main\" ? ceil_div(cgo, gemm_bm) : (stage == \"input\" ? ceil_div(cgi, cb) : ceil_div(cgo, cb)))",
+      "variant != \"multipass\" || stage == \"filter\" ? 1 : (stage == \"main\" ? G * npos : G)"
+    ]
+  },
+  "fusion": {
+    "epilogues": [
+      {
+        "name": "y",
+        "param": "dst",
+        "coords": [
+          "n",
+          "k",
+          "z",
+          "p",
+          "q"
+        ],
+        "compute": "f32"
+      }
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_winograd_fwd_f43",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [
+      "winograd",
+      "winograd_tile_6x6"
+    ],
+    "metadata_knobs": [
+      "dtype",
+      "direction",
+      "variant",
+      "m",
+      "layout",
+      "llc",
+      "gemm_bm",
+      "gemm_bn",
+      "gemm_bk",
+      "bk",
+      "bt",
+      "ccv",
+      "tm",
+      "tn",
+      "pf",
+      "catom",
+      "mt",
+      "nt",
+      "kw",
+      "f16math",
+      "sb",
+      "waves",
+      "bins"
+    ],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionFwd node, optionally a pointwise chain fused at hook y, 2-D 3x3, dilation 1, stride 1 or 2 on both axes, groups, any padding, conv mode and layout. Catalog: policy B (k5/NOTES.md).",
+    "auxiliaries": [
+      "../../../common/kernels/conv_copy_strided/conv_copy_strided.jitkcd.json",
+      "../../../common/kernels/conv_transpose/conv_transpose.jitkcd.json"
+    ],
+    "symbols": {
+      "graph_match": "jitkc.conv_winograd_fwd_f43.graph_match",
+      "kernel_match": "jitkc.conv_winograd_fwd_f43.kernel_match",
+      "score": "jitkc.conv_winograd_fwd_f43.score",
+      "dispatch": "jitkc.conv_winograd_fwd_f43.dispatch"
+    },
+    "catalog": [
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 128,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "none",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "wmma125",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "wmma125",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "wmma125",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nchw",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "wmma125",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "wmma125",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 0,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "wmma125",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 128,
+        "gemm_bn": 64,
+        "gemm_bk": 8,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "wmma125",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      },
+      {
+        "dtype": "f32",
+        "variant": "multipass",
+        "stage": "main",
+        "m": 4,
+        "layout": "nhwc",
+        "llc": 1,
+        "gemm_bm": 64,
+        "gemm_bn": 64,
+        "gemm_bk": 16,
+        "bk": 0,
+        "bt": 0,
+        "ccv": 0,
+        "tm": 0,
+        "tn": 0,
+        "pf": 0,
+        "catom": "wmma125",
+        "mt": 0,
+        "nt": 0,
+        "kw": 0,
+        "f16math": 0,
+        "sb": 0,
+        "waves": 0,
+        "bins": 0
+      }
+    ]
+  }
+}

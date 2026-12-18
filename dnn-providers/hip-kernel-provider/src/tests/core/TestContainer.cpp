@@ -35,6 +35,9 @@
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#ifdef HIPDNN_ENGINE_JITKC_CONV
+#include "engines/jitkc/conv/common/JitkcConvRegistry.hpp"
+#endif
 #include "tests/engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
 #ifdef HIPDNN_ENGINE_FLYDSL
 #include "tests/engines/kernel_ingestor_engine/packs/FlydslNormDeviceTestSupport.hpp"
@@ -101,10 +104,27 @@ static std::vector<std::string> expectedEngineNames()
     return names;
 }
 
-/// Upper bound for the fixed-size buffers below. Raise it when a configuration exposes
-/// more engines than this. FlyDSL alone adds one engine per kernel family, and the HIP MLOps
-/// operations on the ingestor nine.
-constexpr uint32_t MAX_EXPECTED_ENGINES = 48;
+/// Upper bound on the engines a configuration exposes, without the jitkc engines: raise it when
+/// a configuration exposes more. FlyDSL alone adds one engine per kernel family, and the HIP
+/// MLOps operations on the ingestor nine.
+constexpr uint32_t BASE_EXPECTED_ENGINES = 48;
+
+/// Upper bound for the engine buffers below: BASE_EXPECTED_ENGINES, plus jitkc:rmsnorm in a build
+/// with jitkc and every registered jitkc convolution engine (jitkc_conv::engines(), one per
+/// direction and precision class of each family) in a build with them. The jitkc share follows
+/// the registry, so a new convolution engine needs no edit here.
+static uint32_t maxExpectedEngines()
+{
+    uint32_t bound = BASE_EXPECTED_ENGINES;
+#ifdef HIPDNN_ENGINE_JITKC
+    bound += 1;
+#endif
+#ifdef HIPDNN_ENGINE_JITKC_CONV
+    bound += static_cast<uint32_t>(
+        hip_kernel_provider::kernel_ingestor_engine::jitkc_conv::engines().size());
+#endif
+    return bound;
+}
 
 TEST(TestContainer, ConstructsSuccessfully)
 {
@@ -113,12 +133,12 @@ TEST(TestContainer, ConstructsSuccessfully)
 
 TEST(TestContainer, CopyEngineIdsAdvertisesEveryExpectedEngine)
 {
-    std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
+    std::vector<int64_t> engineIds(maxExpectedEngines());
     uint32_t numEngines = 0;
     const auto totalEngines
-        = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
+        = Container::copyEngineIds(engineIds.data(), maxExpectedEngines(), numEngines);
 
-    ASSERT_LE(totalEngines, MAX_EXPECTED_ENGINES) << "raise MAX_EXPECTED_ENGINES";
+    ASSERT_LE(totalEngines, maxExpectedEngines()) << "raise BASE_EXPECTED_ENGINES";
     EXPECT_EQ(numEngines, totalEngines);
 
     const auto expectedNames = expectedEngineNames();
@@ -138,25 +158,25 @@ TEST(TestContainer, CopyEngineIdsReportsTheSameCountWithAndWithoutABuffer)
     uint32_t countedEngines = 0;
     const auto totalFromCount = Container::copyEngineIds(nullptr, 0, countedEngines);
 
-    std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
+    std::vector<int64_t> engineIds(maxExpectedEngines());
     uint32_t copiedEngines = 0;
     const auto totalFromCopy
-        = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, copiedEngines);
+        = Container::copyEngineIds(engineIds.data(), maxExpectedEngines(), copiedEngines);
 
     EXPECT_EQ(countedEngines, totalFromCount);
     EXPECT_EQ(totalFromCopy, totalFromCount);
-    EXPECT_EQ(copiedEngines, std::min(totalFromCount, MAX_EXPECTED_ENGINES));
+    EXPECT_EQ(copiedEngines, std::min(totalFromCount, maxExpectedEngines()));
 }
 
 // HIP_MLOPS_ENGINE's name and id stay registered (EngineNames.hpp; ids are never reused), but
 // the hand-written engine was removed (ALMIOPEN-3078) and no engine is offered under its id.
 TEST(TestContainer, OffersNoEngineUnderTheRetiredHipMlopsEngineId)
 {
-    std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
+    std::vector<int64_t> engineIds(maxExpectedEngines());
     uint32_t numEngines = 0;
     const auto totalEngines
-        = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
-    ASSERT_LE(totalEngines, MAX_EXPECTED_ENGINES) << "raise MAX_EXPECTED_ENGINES";
+        = Container::copyEngineIds(engineIds.data(), maxExpectedEngines(), numEngines);
+    ASSERT_LE(totalEngines, maxExpectedEngines()) << "raise BASE_EXPECTED_ENGINES";
 
     const auto last = engineIds.begin() + static_cast<std::ptrdiff_t>(numEngines);
     EXPECT_EQ(std::find(engineIds.begin(), last, hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_ID),
@@ -177,11 +197,11 @@ TEST(TestContainer, OffersEachHipMlopsEngineUnderItsOwnId)
     GTEST_SKIP() << "this build's production descriptor root ships no HipMlops bundle, so no "
                     "HIP MLOps engine is offered";
 #else
-    std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
+    std::vector<int64_t> engineIds(maxExpectedEngines());
     uint32_t numEngines = 0;
     const auto totalEngines
-        = Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
-    ASSERT_LE(totalEngines, MAX_EXPECTED_ENGINES) << "raise MAX_EXPECTED_ENGINES";
+        = Container::copyEngineIds(engineIds.data(), maxExpectedEngines(), numEngines);
+    ASSERT_LE(totalEngines, maxExpectedEngines()) << "raise BASE_EXPECTED_ENGINES";
 
     const auto last = engineIds.begin() + static_cast<std::ptrdiff_t>(numEngines);
     for(const auto* name : HIP_MLOPS_INGESTOR_ENGINE_NAMES)
@@ -456,9 +476,9 @@ TEST(TestContainer, GetEngineNameNamesEveryAdvertisedEngine)
 {
     // Read from the same table copyEngineIds reports from, so no build configuration
     // leaves an advertised engine unasserted.
-    std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
+    std::vector<int64_t> engineIds(maxExpectedEngines());
     uint32_t numEngines = 0;
-    Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
+    Container::copyEngineIds(engineIds.data(), maxExpectedEngines(), numEngines);
     ASSERT_GT(numEngines, 0U);
 
     for(uint32_t i = 0; i < numEngines; ++i)

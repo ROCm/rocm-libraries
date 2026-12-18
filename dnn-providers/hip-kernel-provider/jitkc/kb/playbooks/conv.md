@@ -27,10 +27,10 @@ before cache hits; it is the main on-chip data-movement term, and on a power-cap
 |---|---|---|---|---|---|
 | Direct | dense; VALU, or matrix units per tap | 1 + halo overhead when a tile and its halo are staged once; up to F without staging | none | tiny C·F or K, depthwise, large dilation, no matrix units | `kernels/conv/direct` (correctness baseline) |
 | Explicit im2col + GEMM | dense, plus the lowering pass | the lowered matrix holds each input F times (written, then read) | (N·Z·P·Q) x (C·F) elements | the GEMM is much better than any conv kernel and memory is spare | not implemented |
-| Implicit GEMM | dense on matrix units; ~15-20 VGPRs of coordinate math | up to F per output-column tile (each input feeds F outputs and is gathered per tap); input-reuse variants below cut this | none (split-K: partial sums) | large C·F and K | `ported/hipdnn/conv_fwd_igemm_wmma` |
+| Implicit GEMM | dense on matrix units; ~15-20 VGPRs of coordinate math | up to F per output-column tile (each input feeds F outputs and is gathered per tap); input-reuse variants below cut this | none (split-K: partial sums) | large C·F and K | `ported/hipdnn/conv_igemm` |
 | Winograd F(m, r) | multiplies cut by m²r²/(m+r-1)² per 2-D tile (2.25x for F(2,3), 4x for F(4,3)), plus transform arithmetic | about 1 per transformed tile, with (m+r-1)² / m² overlap | none when fused; transformed input, filter and output when staged | 3x3 (small r), stride 1, compute-bound; accuracy falls as m grows | not implemented |
 | FFT | O(log) per element for the transforms, pointwise complex products summed over C; independent of filter size | about 1, plus padded transforms | transformed (padded) input, filter and output | large filters, large spatial extent, many channels reusing each transformed map | not implemented |
-| Channel-blocked depthwise | F multiply-adds per output: bandwidth-bound | 1 + halo when rows are reused in registers across taps | none | C = G (one filter per channel) | `ported/hipdnn/conv_fwd_dw_rowtile` |
+| Channel-blocked depthwise | F multiply-adds per output: bandwidth-bound | 1 + halo when rows are reused in registers across taps | none | C = G (one filter per channel) | `ported/hipdnn/conv_depthwise_valu_fwd` (variant `rowtile`) |
 | Block-diagonal grouped (small C/G) | packs several groups into one matrix atom; zeros in the off-diagonal blocks | 1 per group block | none | C/G = K/G in {2, 4, 8, 16} | `kernels/conv/grouped` |
 
 ### Implicit GEMM variants

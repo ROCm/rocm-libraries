@@ -42,6 +42,11 @@ public:
 
 protected:
     void launchImpl(hipStream_t stream, void** kernelParams) const override;
+    void launchOnGridImpl(hipStream_t stream,
+                          void** kernelParams,
+                          unsigned int gridX,
+                          unsigned int gridY,
+                          unsigned int gridZ) const override;
 
 private:
     std::string _kernelName;

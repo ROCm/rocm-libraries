@@ -1,0 +1,4 @@
+[
+ {"what": "conv: conv_igemm_fwd f16 wmma 64x64x32 3x3 pad 1", "desc": "../../../../../../engines/jitkc/conv/igemm/kernels/conv_igemm/conv_igemm_fwd.jitkcd.json", "wmma_layout": ["gfx11"],
+  "args": ["--knobs", "{\"dtype\": \"f16\", \"atom\": \"wmma\", \"bm\": 64, \"bn\": 64, \"bk\": 32, \"wm\": 2, \"wn\": 2, \"vec\": 8}", "--problem", "{\"N\": 2, \"C\": 64, \"H\": 14, \"W\": 14, \"K\": 96}"]}
+]

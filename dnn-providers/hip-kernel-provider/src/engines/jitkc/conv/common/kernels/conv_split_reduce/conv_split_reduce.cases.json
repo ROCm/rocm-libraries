@@ -1,0 +1,6 @@
+[
+ {"what": "split_reduce f32 5 splits", "args": []},
+ {"what": "split_reduce bf16 groups 4, 13 splits, alpha 0.75", "args": ["--knobs", "{\"otype\": \"bf16\", \"groups\": 4}", "--problem", "{\"S\": 13, \"M\": 9, \"N\": 30, \"alpha\": 0.75, \"beta\": 0.0}"]},
+ {"what": "split_reduce f16 groups 16 (the grouped wrw reduce's), 19 splits, rows of 3", "args": ["--knobs", "{\"otype\": \"f16\", \"groups\": 16}", "--problem", "{\"S\": 19, \"M\": 48, \"N\": 3, \"alpha\": 1.0, \"beta\": 0.0}"]},
+ {"what": "split_reduce f16 blend beta 0.5", "args": ["--knobs", "{\"otype\": \"f16\", \"blend\": true}", "--problem", "{\"S\": 4, \"M\": 16, \"N\": 64, \"alpha\": 1.0, \"beta\": 0.5}"]}
+]

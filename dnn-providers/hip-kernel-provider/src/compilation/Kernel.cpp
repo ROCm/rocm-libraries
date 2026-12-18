@@ -73,9 +73,18 @@ void Kernel::setSharedMemBytes(unsigned int bytes)
 
 void Kernel::launchImpl(hipStream_t stream, void** kernelParams) const
 {
-    requireAxisFits(_kernelName, 'x', _gridX, _blockX);
-    requireAxisFits(_kernelName, 'y', _gridY, _blockY);
-    requireAxisFits(_kernelName, 'z', _gridZ, _blockZ);
+    launchOnGridImpl(stream, kernelParams, _gridX, _gridY, _gridZ);
+}
+
+void Kernel::launchOnGridImpl(hipStream_t stream,
+                              void** kernelParams,
+                              unsigned int gridX,
+                              unsigned int gridY,
+                              unsigned int gridZ) const
+{
+    requireAxisFits(_kernelName, 'x', gridX, _blockX);
+    requireAxisFits(_kernelName, 'y', gridY, _blockY);
+    requireAxisFits(_kernelName, 'z', gridZ, _blockZ);
 
     // A module belongs to the device that was current at hipModuleLoadData, and the launch
     // has to be made from there. Measured on a two-GPU MI300X: with the module on device 0
@@ -121,9 +130,9 @@ void Kernel::launchImpl(hipStream_t stream, void** kernelParams) const
     }
 
     HIP_CHECK(hipModuleLaunchKernel(_kernel,
-                                    _gridX,
-                                    _gridY,
-                                    _gridZ,
+                                    gridX,
+                                    gridY,
+                                    gridZ,
                                     _blockX,
                                     _blockY,
                                     _blockZ,

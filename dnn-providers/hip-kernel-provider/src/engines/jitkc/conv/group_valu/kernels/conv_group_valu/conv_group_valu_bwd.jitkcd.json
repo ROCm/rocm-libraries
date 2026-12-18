@@ -1,0 +1,1220 @@
+{
+ "schema": "jitkc.descriptor/v0",
+ "name": "conv_group_valu_bwd",
+ "std": "1",
+ "kernel": "conv_group_valu.jitkc",
+ "doc": "Grouped convolution backward data on vector ALU, lanes along the output row, the filter-column halo from the neighbouring lanes (DPP / ds_bpermute), a prepared fp32 filter read as wave-uniform loads. Two stages of one kernel: prepare writes the filter into the workspace, main convolves. f32 sums in a fixed order, one rounding at the store: deterministic. Width geometry baked (filter class), every other extent and stride runtime. Port of the hip kernel provider's CONV_GROUP_VALU_BWD (ConvGroupValu.cpp).",
+ "params": [
+  {
+   "name": "x",
+   "type": "ptr<${dtype},global>",
+   "readonly": false,
+   "tensor": {
+    "dims": [
+     "N",
+     "C",
+     "D",
+     "H",
+     "W"
+    ],
+    "strides": [
+     "x_sn",
+     "x_sc",
+     "x_sd",
+     "x_sh",
+     "x_sw"
+    ]
+   },
+   "doc": "dx (backward data) or x: NCHW-family with the width packed, or channels-last with the channels packed"
+  },
+  {
+   "name": "w",
+   "type": "ptr<${dtype},global>",
+   "readonly": true,
+   "tensor": {
+    "dims": [
+     "K",
+     "C / G",
+     "T",
+     "R",
+     "S"
+    ],
+    "strides": [
+     "w_sk",
+     "w_sc",
+     "w_sd",
+     "w_sh",
+     "w_sw"
+    ]
+   },
+   "doc": "filter [K, C/G, T, R, S], any element strides; read only by the prepare stage"
+  },
+  {
+   "name": "y",
+   "type": "ptr<${dtype},global>",
+   "readonly": true,
+   "tensor": {
+    "dims": [
+     "N",
+     "K",
+     "Z",
+     "P",
+     "Q"
+    ],
+    "strides": [
+     "y_sn",
+     "y_sk",
+     "y_sz",
+     "y_sp",
+     "y_sq"
+    ]
+   },
+   "doc": "y, or dy (backward data), in x's layout"
+  },
+  {
+   "name": "wt",
+   "type": "ptr<f32,constant>",
+   "readonly": true,
+   "doc": "the prepared filter (workspace) the main stage reads: [G][ko / kb][ci][t][r][s][kb] fp32"
+  },
+  {
+   "name": "wt_out",
+   "type": "ptr<f32,global>",
+   "writeonly": true,
+   "doc": "the same workspace, written by the prepare stage"
+  },
+  {
+   "name": "N",
+   "type": "i32",
+   "facts": [
+    "N >= 1"
+   ]
+  },
+  {
+   "name": "C",
+   "type": "i32",
+   "facts": [
+    "C >= 1"
+   ]
+  },
+  {
+   "name": "K",
+   "type": "i32",
+   "facts": [
+    "K >= 1"
+   ]
+  },
+  {
+   "name": "G",
+   "type": "i32",
+   "facts": [
+    "G >= 1",
+    "C % G == 0",
+    "K % G == 0"
+   ],
+   "doc": "groups"
+  },
+  {
+   "name": "D",
+   "type": "i32",
+   "facts": [
+    "D >= 1"
+   ],
+   "doc": "input depth"
+  },
+  {
+   "name": "H",
+   "type": "i32",
+   "facts": [
+    "H >= 1"
+   ]
+  },
+  {
+   "name": "W",
+   "type": "i32",
+   "facts": [
+    "W >= 1"
+   ]
+  },
+  {
+   "name": "Z",
+   "type": "i32",
+   "facts": [
+    "Z >= 1"
+   ],
+   "doc": "output depth"
+  },
+  {
+   "name": "P",
+   "type": "i32",
+   "facts": [
+    "P >= 1"
+   ]
+  },
+  {
+   "name": "Q",
+   "type": "i32",
+   "facts": [
+    "Q >= 1"
+   ]
+  },
+  {
+   "name": "pad_d",
+   "type": "i32",
+   "facts": [
+    "pad_d >= 0"
+   ],
+   "doc": "pre-padding (depth, height); the width's is the filter class's"
+  },
+  {
+   "name": "pad_h",
+   "type": "i32",
+   "facts": [
+    "pad_h >= 0"
+   ]
+  },
+  {
+   "name": "stride_d",
+   "type": "i32",
+   "facts": [
+    "stride_d >= 1"
+   ]
+  },
+  {
+   "name": "stride_h",
+   "type": "i32",
+   "facts": [
+    "stride_h >= 1"
+   ]
+  },
+  {
+   "name": "dil_d",
+   "type": "i32",
+   "facts": [
+    "dil_d >= 1"
+   ]
+  },
+  {
+   "name": "dil_h",
+   "type": "i32",
+   "facts": [
+    "dil_h >= 1"
+   ]
+  },
+  {
+   "name": "x_sn",
+   "type": "i32",
+   "facts": [
+    "x_sn >= 0"
+   ],
+   "doc": "element strides of x, (n c d h w); 32-bit: the engine declines a pass reach past 2^31 bytes"
+  },
+  {
+   "name": "x_sc",
+   "type": "i32",
+   "facts": [
+    "x_sc >= 0"
+   ]
+  },
+  {
+   "name": "x_sd",
+   "type": "i32",
+   "facts": [
+    "x_sd >= 0"
+   ]
+  },
+  {
+   "name": "x_sh",
+   "type": "i32",
+   "facts": [
+    "x_sh >= 0"
+   ]
+  },
+  {
+   "name": "x_sw",
+   "type": "i32",
+   "facts": [
+    "x_sw >= 0"
+   ]
+  },
+  {
+   "name": "w_sk",
+   "type": "i32",
+   "facts": [
+    "w_sk >= 0"
+   ],
+   "doc": "element strides of w, (k c t r s); 32-bit: the engine declines a pass reach past 2^31 bytes"
+  },
+  {
+   "name": "w_sc",
+   "type": "i32",
+   "facts": [
+    "w_sc >= 0"
+   ]
+  },
+  {
+   "name": "w_sd",
+   "type": "i32",
+   "facts": [
+    "w_sd >= 0"
+   ]
+  },
+  {
+   "name": "w_sh",
+   "type": "i32",
+   "facts": [
+    "w_sh >= 0"
+   ]
+  },
+  {
+   "name": "w_sw",
+   "type": "i32",
+   "facts": [
+    "w_sw >= 0"
+   ]
+  },
+  {
+   "name": "y_sn",
+   "type": "i32",
+   "facts": [
+    "y_sn >= 0"
+   ],
+   "doc": "element strides of y, (n k z p q); 32-bit: the engine declines a pass reach past 2^31 bytes"
+  },
+  {
+   "name": "y_sk",
+   "type": "i32",
+   "facts": [
+    "y_sk >= 0"
+   ]
+  },
+  {
+   "name": "y_sz",
+   "type": "i32",
+   "facts": [
+    "y_sz >= 0"
+   ]
+  },
+  {
+   "name": "y_sp",
+   "type": "i32",
+   "facts": [
+    "y_sp >= 0"
+   ]
+  },
+  {
+   "name": "y_sq",
+   "type": "i32",
+   "facts": [
+    "y_sq >= 0"
+   ]
+  },
+  {
+   "name": "flip",
+   "type": "i32",
+   "facts": [
+    "flip == 0 || flip == 1"
+   ],
+   "doc": "1: convolution (reflected filter), 0: cross-correlation"
+  },
+  {
+   "name": "rows_per_block",
+   "type": "i32",
+   "facts": [
+    "rows_per_block >= 1"
+   ],
+   "doc": "output rows (n x depth x height) a workgroup walks; the planner's"
+  },
+  {
+   "name": "T",
+   "type": "i32",
+   "host_only": true,
+   "facts": [
+    "T >= 0"
+   ],
+   "doc": "filter depth (the class's fd)"
+  },
+  {
+   "name": "R",
+   "type": "i32",
+   "host_only": true,
+   "facts": [
+    "R >= 0"
+   ]
+  },
+  {
+   "name": "S",
+   "type": "i32",
+   "host_only": true,
+   "facts": [
+    "S >= 0"
+   ]
+  },
+  {
+   "name": "pad_w",
+   "type": "i32",
+   "host_only": true,
+   "facts": [
+    "pad_w >= 0"
+   ],
+   "doc": "width pre-padding (the class's pw)"
+  },
+  {
+   "name": "stride_w",
+   "type": "i32",
+   "host_only": true,
+   "facts": [
+    "stride_w >= 0"
+   ]
+  },
+  {
+   "name": "dil_w",
+   "type": "i32",
+   "host_only": true,
+   "facts": [
+    "dil_w >= 0"
+   ]
+  }
+ ],
+ "knobs": [
+  {
+   "name": "dtype",
+   "type": "enum",
+   "values": [
+    "f32",
+    "f16",
+    "bf16"
+   ],
+   "default": "f32",
+   "role": "semantic",
+   "doc": "element type of x, w and y"
+  },
+  {
+   "name": "layout",
+   "type": "enum",
+   "values": [
+    "nchw",
+    "nhwc"
+   ],
+   "default": "nchw",
+   "role": "semantic",
+   "doc": "nchw: the width packed in x and y (loads run along the row); nhwc: the channels packed (one channel vector a column)"
+  },
+  {
+   "name": "direction",
+   "type": "enum",
+   "values": [
+    "bwd"
+   ],
+   "default": "bwd",
+   "role": "semantic",
+   "doc": "forward or backward data (one descriptor each)"
+  },
+  {
+   "name": "stage",
+   "type": "enum",
+   "values": [
+    "main",
+    "prepare"
+   ],
+   "default": "main",
+   "role": "semantic",
+   "doc": "prepare: write the fp32 prepared filter into the workspace; main: the convolution. An engine launches both, in that order"
+  },
+  {
+   "name": "fd",
+   "type": "int",
+   "values": [
+    1,
+    3
+   ],
+   "default": 1,
+   "role": "bucket",
+   "doc": "filter depth (class)"
+  },
+  {
+   "name": "fr",
+   "type": "int",
+   "values": [
+    3
+   ],
+   "default": 3,
+   "role": "bucket",
+   "doc": "filter rows (class)"
+  },
+  {
+   "name": "fs",
+   "type": "int",
+   "values": [
+    3
+   ],
+   "default": 3,
+   "role": "bucket",
+   "doc": "filter columns (class), baked"
+  },
+  {
+   "name": "sw",
+   "type": "int",
+   "values": [
+    1,
+    2
+   ],
+   "default": 1,
+   "role": "bucket",
+   "doc": "width stride (class), baked"
+  },
+  {
+   "name": "dw",
+   "type": "int",
+   "values": [
+    1
+   ],
+   "default": 1,
+   "role": "bucket",
+   "doc": "width dilation (class), baked"
+  },
+  {
+   "name": "pw",
+   "type": "int",
+   "values": [
+    1
+   ],
+   "default": 1,
+   "role": "bucket",
+   "doc": "the graph's width pre-padding (class), baked"
+  },
+  {
+   "name": "kb",
+   "type": "int",
+   "values": [
+    1,
+    2,
+    4,
+    8,
+    16
+   ],
+   "default": 4,
+   "doc": "output channels a wave"
+  },
+  {
+   "name": "cb",
+   "type": "int",
+   "values": [
+    1,
+    2,
+    4
+   ],
+   "default": 2,
+   "doc": "input channels a step (unroll of the reduction)"
+  },
+  {
+   "name": "p",
+   "type": "int",
+   "values": [
+    2,
+    4,
+    8
+   ],
+   "default": 4,
+   "doc": "output columns a lane"
+  },
+  {
+   "name": "nw",
+   "type": "int",
+   "values": [
+    2,
+    4
+   ],
+   "default": 2,
+   "doc": "waves a workgroup"
+  },
+  {
+   "name": "vbx",
+   "type": "int",
+   "values": [
+    0,
+    4,
+    8,
+    16
+   ],
+   "default": 0,
+   "role": "bucket",
+   "doc": "planner: bytes a load of in (0: one element); the widest the run, the strides and the pointer alignment allow"
+  },
+  {
+   "name": "vby",
+   "type": "int",
+   "values": [
+    0,
+    4,
+    8,
+    16
+   ],
+   "default": 0,
+   "role": "bucket",
+   "doc": "planner: bytes a store of out (0: one element)"
+  },
+  {
+   "name": "ragged",
+   "type": "bool",
+   "default": false,
+   "role": "bucket",
+   "doc": "planner (nchw): a lane's window can pass the row's end; element loads, elements past the row zeroed"
+  },
+  {
+   "name": "colmask",
+   "type": "bool",
+   "default": false,
+   "role": "bucket",
+   "doc": "planner (nchw): output columns past the row are not stored"
+  }
+ ],
+ "let": {
+  "es": "dtype == \"f32\" ? 4 : 2",
+  "own": "p / sw",
+  "ci": "K / G",
+  "ko": "C / G",
+  "rows": "N * D * H",
+  "kin_w": "Q",
+  "kout_w": "W",
+  "in_sn": "y_sn",
+  "in_sc": "y_sk",
+  "in_sd": "y_sz",
+  "in_sh": "y_sp",
+  "in_sw": "y_sq",
+  "out_sn": "x_sn",
+  "out_sc": "x_sc",
+  "out_sd": "x_sd",
+  "out_sh": "x_sh",
+  "out_sw": "x_sw"
+ },
+ "constraints": [
+  "p % sw == 0",
+  "(fs - 1) * dw >= pw",
+  "((fs - 1) * dw - pw + sw - 1) / sw <= p / sw",
+  "(p - 1 + pw) / sw + 1 - p / sw <= p / sw",
+  "kb * p <= 64",
+  "layout == \"nchw\" ? (own * es) % (vbx == 0 ? es : vbx) == 0 : (cb * es) % (vbx == 0 ? es : vbx) == 0",
+  "layout == \"nchw\" ? (p * es) % (vby == 0 ? es : vby) == 0 : (kb * es) % (vby == 0 ? es : vby) == 0",
+  "!ragged || (layout == \"nchw\" && vbx == 0)",
+  "!colmask || (layout == \"nchw\" && ragged && vby == 0)"
+ ],
+ "applicability": [
+  "T == fd && R == fr && S == fs",
+  "G * ko * ci * fd * fr * fs <= 2147483647",
+  "ko % kb == 0",
+  "stage == \"prepare\" || (stride_w == sw && dil_w == dw && pad_w == pw)",
+  "stage == \"prepare\" || (layout == \"nchw\" ? x_sw == 1 && y_sq == 1 : x_sc == 1 && y_sk == 1)",
+  "stage == \"prepare\" || (ci % cb == 0)",
+  "stage == \"prepare\" || (max(ceil_div(kin_w, own), ceil_div(kout_w, p)) <= target.wave_size)",
+  "stage == \"prepare\" || (G * (ko / kb) <= 65535)",
+  "stage == \"prepare\" || (rows <= 2147483647)",
+  "stage == \"prepare\" || (layout == \"nhwc\" || ragged || (kin_w % own == 0 && kout_w % p == 0))",
+  "stage == \"prepare\" || (layout == \"nhwc\" || colmask || kout_w % p == 0)",
+  "stage == \"prepare\" || (vbx == 0 || (layout == \"nchw\" ? (in_sn * es) % vbx == 0 && (in_sc * es) % vbx == 0 && (in_sd * es) % vbx == 0 && (in_sh * es) % vbx == 0 : (in_sn * es) % vbx == 0 && (in_sd * es) % vbx == 0 && (in_sh * es) % vbx == 0 && (in_sw * es) % vbx == 0 && (ci * es) % vbx == 0))",
+  "stage == \"prepare\" || (vby == 0 || (layout == \"nchw\" ? (out_sn * es) % vby == 0 && (out_sc * es) % vby == 0 && (out_sd * es) % vby == 0 && (out_sh * es) % vby == 0 : (out_sn * es) % vby == 0 && (out_sd * es) % vby == 0 && (out_sh * es) % vby == 0 && (out_sw * es) % vby == 0 && (ko * es) % vby == 0))",
+  "stage == \"prepare\" || ((fd - 1) * dil_d >= pad_d && (fr - 1) * dil_h >= pad_h)"
+ ],
+ "launch": {
+  "workgroup": [
+   "stage == \"prepare\" ? 256 : nw * target.wave_size"
+  ],
+  "grid": [
+   "stage == \"prepare\" ? ceil_div(G * ko * ci * fd * fr * fs, 256) : ceil_div(rows, rows_per_block)",
+   "stage == \"prepare\" ? 1 : G * (ko / kb)"
+  ]
+ },
+ "hipdnn": {
+  "engine": "jitkc:conv_group_valu_bwd",
+  "sdk_version": "1.2.0",
+  "behavior_notes": [
+   "runtime_compilation"
+  ],
+  "numerical_notes": [],
+  "metadata_knobs": [
+   "direction",
+   "dtype",
+   "layout",
+   "fd",
+   "fr",
+   "fs",
+   "sw",
+   "dw",
+   "pw",
+   "kb",
+   "cb",
+   "p",
+   "nw"
+  ],
+  "doc": "Catalog: the hip kernel provider's shipped tiles (policy C): the valu tiles (gfx906/gfx908 pack) and the mma tiles (every other arch), each in every dtype and both layouts, the planner-derived knobs at their safe values. Which tiles a device takes is the engine's (the shipped arch split, pending a user decision).",
+  "symbols": {
+   "graph_match": "jitkc.conv_group_valu_bwd.graph_match",
+   "kernel_match": "jitkc.conv_group_valu_bwd.kernel_match",
+   "score": "jitkc.conv_group_valu_bwd.score",
+   "dispatch": "jitkc.conv_group_valu_bwd.dispatch"
+  },
+  "catalog": [
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 8,
+    "cb": 1,
+    "p": 8,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 1,
+    "p": 8,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 1,
+    "p": 2,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 2,
+    "cb": 4,
+    "p": 2,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 1,
+    "p": 8,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 16,
+    "cb": 1,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 8,
+    "cb": 1,
+    "p": 4,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 16,
+    "cb": 1,
+    "p": 2,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 4,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 2,
+    "cb": 1,
+    "p": 8,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 1,
+    "cb": 1,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 2,
+    "p": 8,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 8,
+    "cb": 2,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 4,
+    "p": 8,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 8,
+    "cb": 2,
+    "p": 2,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 16,
+    "cb": 1,
+    "p": 2,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 8,
+    "cb": 4,
+    "p": 2,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 1,
+    "cb": 1,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 1,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 2,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 8,
+    "cb": 1,
+    "p": 2,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 1,
+    "p": 4,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 1,
+    "p": 2,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 2,
+    "cb": 1,
+    "p": 2,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 8,
+    "cb": 1,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 2,
+    "p": 2,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 8,
+    "cb": 1,
+    "p": 2,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 1,
+    "cb": 1,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 1,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 2,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 8,
+    "cb": 4,
+    "p": 4,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 4,
+    "p": 4,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 4,
+    "p": 2,
+    "nw": 4,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 1,
+    "cb": 1,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   },
+   {
+    "fd": 3,
+    "fr": 3,
+    "fs": 3,
+    "sw": 2,
+    "dw": 1,
+    "pw": 1,
+    "kb": 4,
+    "cb": 2,
+    "p": 4,
+    "nw": 2,
+    "stage": "main",
+    "vbx": 0,
+    "vby": 0,
+    "ragged": false,
+    "colmask": false
+   }
+  ]
+ }
+}

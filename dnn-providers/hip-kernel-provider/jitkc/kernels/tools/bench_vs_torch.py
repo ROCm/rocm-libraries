@@ -365,6 +365,9 @@ def run_conv(a):
     for tag, kn, cdesc in cfgs:
         kn = dict(kn)
         kn["dtype"] = a.dtype
+        if a.kernel == "conv_igemm_fwd" and cdesc is None:
+            # the cfg's tiles are the HIP original's wmma11 tiles
+            kn.setdefault("atom", "wmma")
         kernels[tag] = Kernel(a.build, cdesc or desc, kn)
     ratios = []
     rows = []
@@ -441,6 +444,8 @@ def run_conv(a):
             dil_h=1,
             dil_w=1,
         )
+        if a.kernel == "conv_igemm_fwd":
+            args["xcds"] = 1
         M = N * Z * P * Q
         cands = []
         for tag, k in kernels.items():
@@ -454,7 +459,9 @@ def run_conv(a):
                 if (C // G) % kn["vec"] or (K // G) % kn["vec"]:
                     continue
                 grid = [math.ceil(M / kn["bm"]), math.ceil((K // G) / kn["bn"]), G]
-            launch = k.bind(args, grid, 32 * kn["waves_m"] * kn["waves_n"])
+            # conv_igemm_fwd names its wave grid wm x wn; the group kernel waves_m x waves_n.
+            waves = kn.get("wm", kn.get("waves_m")) * kn.get("wn", kn.get("waves_n"))
+            launch = k.bind(args, grid, 32 * waves)
             y.fill_(float("nan"))
             launch()
             torch.cuda.synchronize()
@@ -549,7 +556,7 @@ def main():
     p.add_argument(
         "--cfg",
         default=os.path.join(
-            ROOTS[1], "hipdnn", "tests", "bench", "conv_igemm_wmma.cfg"
+            ROOTS[1], "hipdnn", "tests", "bench", "conv_igemm_fwd_wmma.cfg"
         ),
     )
     p.add_argument("--cand", action="append", default=[])
@@ -569,7 +576,7 @@ def main():
     p.add_argument("--time-ms", type=int, default=40)
     a = p.parse_args()
     if not a.kernel:
-        a.kernel = "conv_fwd_igemm_wmma"
+        a.kernel = "conv_igemm_fwd"
     run_conv(a)
 
 

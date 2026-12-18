@@ -2588,6 +2588,4803 @@
         "operation": "ConvolutionWrw",
         "seed": 1
       }
+    },
+    {
+      "id": "depthwise_2d_n2c16_16x16_f3x3_s1p1_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_16x16_f3x3_s1p1_fp32_nhwc",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_16x16_f3x3_s1p1_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_16x16_f3x3_s1p1_fp16_nhwc",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_16x16_f3x3_s1p1_bfp16_nchw",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              256,
+              16,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_16x16_f3x3_s1p1_bfp16_nhwc",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              16,
+              16
+            ],
+            "strides": [
+              4096,
+              1,
+              256,
+              16
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_15x17_f5x5_s2p2_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              5,
+              5
+            ],
+            "strides": [
+              25,
+              25,
+              5,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              9
+            ],
+            "strides": [
+              1152,
+              72,
+              9,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              17
+            ],
+            "strides": [
+              4080,
+              255,
+              17,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_15x17_f5x5_s2p2_fp32_nhwc",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              5,
+              5
+            ],
+            "strides": [
+              25,
+              1,
+              5,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              9
+            ],
+            "strides": [
+              1152,
+              1,
+              144,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              17
+            ],
+            "strides": [
+              4080,
+              1,
+              272,
+              16
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_15x17_f5x5_s2p2_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              5,
+              5
+            ],
+            "strides": [
+              25,
+              25,
+              5,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              9
+            ],
+            "strides": [
+              1152,
+              72,
+              9,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              17
+            ],
+            "strides": [
+              4080,
+              255,
+              17,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_15x17_f5x5_s2p2_fp16_nhwc",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              5,
+              5
+            ],
+            "strides": [
+              25,
+              1,
+              5,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              9
+            ],
+            "strides": [
+              1152,
+              1,
+              144,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              17
+            ],
+            "strides": [
+              4080,
+              1,
+              272,
+              16
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_15x17_f5x5_s2p2_bfp16_nchw",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              5,
+              5
+            ],
+            "strides": [
+              25,
+              25,
+              5,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              9
+            ],
+            "strides": [
+              1152,
+              72,
+              9,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              17
+            ],
+            "strides": [
+              4080,
+              255,
+              17,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c16_15x17_f5x5_s2p2_bfp16_nhwc",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              5,
+              5
+            ],
+            "strides": [
+              25,
+              1,
+              5,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              9
+            ],
+            "strides": [
+              1152,
+              1,
+              144,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              17
+            ],
+            "strides": [
+              4080,
+              1,
+              272,
+              16
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8_14x14_f3x3_d2p2_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              196,
+              14,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              196,
+              14,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            2,
+            2
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8_14x14_f3x3_d2p2_fp32_nhwc",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              1,
+              112,
+              8
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              1,
+              112,
+              8
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            2,
+            2
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8_14x14_f3x3_d2p2_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              196,
+              14,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              196,
+              14,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            2,
+            2
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8_14x14_f3x3_d2p2_fp16_nhwc",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              1,
+              112,
+              8
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              1,
+              112,
+              8
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            2,
+            2
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8_14x14_f3x3_d2p2_bfp16_nchw",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              196,
+              14,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              196,
+              14,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            2,
+            2
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8_14x14_f3x3_d2p2_bfp16_nhwc",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              1,
+              112,
+              8
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              14,
+              14
+            ],
+            "strides": [
+              1568,
+              1,
+              112,
+              8
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            2,
+            2
+          ],
+          "parameters__post_padding": [
+            2,
+            2
+          ],
+          "parameters__pre_padding": [
+            2,
+            2
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_1d_n2c8_64_f7_s1p3_fp32_ncl",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              7
+            ],
+            "strides": [
+              7,
+              7,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              64,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              64,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1
+          ],
+          "parameters__post_padding": [
+            3
+          ],
+          "parameters__pre_padding": [
+            3
+          ],
+          "parameters__stride": [
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_1d_n2c8_64_f7_s1p3_fp32_nlc",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              7
+            ],
+            "strides": [
+              7,
+              1,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              1,
+              8
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              1,
+              8
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1
+          ],
+          "parameters__post_padding": [
+            3
+          ],
+          "parameters__pre_padding": [
+            3
+          ],
+          "parameters__stride": [
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_1d_n2c8_64_f7_s1p3_fp16_ncl",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              7
+            ],
+            "strides": [
+              7,
+              7,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              64,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1
+          ],
+          "parameters__post_padding": [
+            3
+          ],
+          "parameters__pre_padding": [
+            3
+          ],
+          "parameters__stride": [
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_1d_n2c8_64_f7_s1p3_fp16_nlc",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              7
+            ],
+            "strides": [
+              7,
+              1,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              1,
+              8
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              1,
+              8
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1
+          ],
+          "parameters__post_padding": [
+            3
+          ],
+          "parameters__pre_padding": [
+            3
+          ],
+          "parameters__stride": [
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_1d_n2c8_64_f7_s1p3_bfp16_ncl",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              7
+            ],
+            "strides": [
+              7,
+              7,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              64,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              64,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1
+          ],
+          "parameters__post_padding": [
+            3
+          ],
+          "parameters__pre_padding": [
+            3
+          ],
+          "parameters__stride": [
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_1d_n2c8_64_f7_s1p3_bfp16_nlc",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              7
+            ],
+            "strides": [
+              7,
+              1,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              1,
+              8
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              64
+            ],
+            "strides": [
+              512,
+              1,
+              8
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1
+          ],
+          "parameters__post_padding": [
+            3
+          ],
+          "parameters__pre_padding": [
+            3
+          ],
+          "parameters__stride": [
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_3d_n1c8_6x6x6_f3x3x3_s1p1_fp32_ncdhw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3,
+              3
+            ],
+            "strides": [
+              27,
+              27,
+              9,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              216,
+              36,
+              6,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              216,
+              36,
+              6,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_3d_n1c8_6x6x6_f3x3x3_s1p1_fp32_ndhwc",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3,
+              3
+            ],
+            "strides": [
+              27,
+              1,
+              9,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              1,
+              288,
+              48,
+              8
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              1,
+              288,
+              48,
+              8
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_3d_n1c8_6x6x6_f3x3x3_s1p1_fp16_ncdhw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3,
+              3
+            ],
+            "strides": [
+              27,
+              27,
+              9,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              216,
+              36,
+              6,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              216,
+              36,
+              6,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_3d_n1c8_6x6x6_f3x3x3_s1p1_fp16_ndhwc",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3,
+              3
+            ],
+            "strides": [
+              27,
+              1,
+              9,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              1,
+              288,
+              48,
+              8
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              1,
+              288,
+              48,
+              8
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_3d_n1c8_6x6x6_f3x3x3_s1p1_bfp16_ncdhw",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3,
+              3
+            ],
+            "strides": [
+              27,
+              27,
+              9,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              216,
+              36,
+              6,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              216,
+              36,
+              6,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_3d_n1c8_6x6x6_f3x3x3_s1p1_bfp16_ndhwc",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              1,
+              3,
+              3,
+              3
+            ],
+            "strides": [
+              27,
+              1,
+              9,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              1,
+              288,
+              48,
+              8
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              1,
+              8,
+              6,
+              6,
+              6
+            ],
+            "strides": [
+              1728,
+              1,
+              288,
+              48,
+              8
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 1 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8k16_12x12_f3x3_s1p1_fp32_nchw",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              12,
+              12
+            ],
+            "strides": [
+              2304,
+              144,
+              12,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              12,
+              12
+            ],
+            "strides": [
+              1152,
+              144,
+              12,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 2 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8k16_12x12_f3x3_s1p1_fp32_nhwc",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              12,
+              12
+            ],
+            "strides": [
+              2304,
+              1,
+              192,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              12,
+              12
+            ],
+            "strides": [
+              1152,
+              1,
+              96,
+              8
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 2 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8k16_12x12_f3x3_s1p1_fp16_nchw",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              12,
+              12
+            ],
+            "strides": [
+              2304,
+              144,
+              12,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              12,
+              12
+            ],
+            "strides": [
+              1152,
+              144,
+              12,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 2 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8k16_12x12_f3x3_s1p1_fp16_nhwc",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              12,
+              12
+            ],
+            "strides": [
+              2304,
+              1,
+              192,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              12,
+              12
+            ],
+            "strides": [
+              1152,
+              1,
+              96,
+              8
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 2 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8k16_12x12_f3x3_s1p1_bfp16_nchw",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              12,
+              12
+            ],
+            "strides": [
+              2304,
+              144,
+              12,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              12,
+              12
+            ],
+            "strides": [
+              1152,
+              144,
+              12,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 2 C), packed channels-first.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "depthwise_2d_n2c8k16_12x12_f3x3_s1p1_bfp16_nhwc",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              12,
+              12
+            ],
+            "strides": [
+              2304,
+              1,
+              192,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              12,
+              12
+            ],
+            "strides": [
+              1152,
+              1,
+              96,
+              8
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Depthwise convolution (groups = C, K = 2 C), packed channels-last.",
+        "operation": "ConvolutionWrw",
+        "seed": 1,
+        "reference_source": "hipDNN reference executors, auto verification (GPU reference, then CPU)"
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_14x14_fp32_nchw_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              9,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              196,
+              14,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              196,
+              14,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_15x15_fp32_nchw_pad1x1_stride2x2",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              9,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8
+            ],
+            "strides": [
+              1024,
+              64,
+              8,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              15
+            ],
+            "strides": [
+              3600,
+              225,
+              15,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_14x14_fp32_nhwc_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              1,
+              12,
+              4
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              1,
+              224,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              1,
+              224,
+              16
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_15x15_fp32_nhwc_pad1x1_stride2x2",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              1,
+              12,
+              4
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8
+            ],
+            "strides": [
+              1024,
+              1,
+              128,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              15
+            ],
+            "strides": [
+              3600,
+              1,
+              240,
+              16
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_8_8_g2_5x6x8_fp32_ncdhw_pad1x1x1_stride1x1x1",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              4,
+              3,
+              3,
+              3
+            ],
+            "strides": [
+              108,
+              27,
+              9,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              5,
+              6,
+              8
+            ],
+            "strides": [
+              1920,
+              240,
+              48,
+              8,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              5,
+              6,
+              8
+            ],
+            "strides": [
+              1920,
+              240,
+              48,
+              8,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "depthwise_2_16_16_g16_13x11_fp32_nchw_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              143,
+              11,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              143,
+              11,
+              1
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "depthwise_2_16_16_g16_13x11_fp32_nhwc_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "float",
+        "intermediate_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              1,
+              176,
+              16
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              1,
+              176,
+              16
+            ],
+            "data_type": "float"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_14x14_fp16_nchw_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              9,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              196,
+              14,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              196,
+              14,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_15x15_fp16_nchw_pad1x1_stride2x2",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              9,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8
+            ],
+            "strides": [
+              1024,
+              64,
+              8,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              15
+            ],
+            "strides": [
+              3600,
+              225,
+              15,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_14x14_fp16_nhwc_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              1,
+              12,
+              4
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              1,
+              224,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              1,
+              224,
+              16
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_15x15_fp16_nhwc_pad1x1_stride2x2",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              1,
+              12,
+              4
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8
+            ],
+            "strides": [
+              1024,
+              1,
+              128,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              15
+            ],
+            "strides": [
+              3600,
+              1,
+              240,
+              16
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_8_8_g2_5x6x8_fp16_ncdhw_pad1x1x1_stride1x1x1",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              4,
+              3,
+              3,
+              3
+            ],
+            "strides": [
+              108,
+              27,
+              9,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              5,
+              6,
+              8
+            ],
+            "strides": [
+              1920,
+              240,
+              48,
+              8,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              5,
+              6,
+              8
+            ],
+            "strides": [
+              1920,
+              240,
+              48,
+              8,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "depthwise_2_16_16_g16_13x11_fp16_nchw_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              143,
+              11,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              143,
+              11,
+              1
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "depthwise_2_16_16_g16_13x11_fp16_nhwc_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "half",
+        "intermediate_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              1,
+              176,
+              16
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              1,
+              176,
+              16
+            ],
+            "data_type": "half"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_14x14_bfp16_nchw_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              9,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              196,
+              14,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              196,
+              14,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_15x15_bfp16_nchw_pad1x1_stride2x2",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              9,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8
+            ],
+            "strides": [
+              1024,
+              64,
+              8,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              15
+            ],
+            "strides": [
+              3600,
+              225,
+              15,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_14x14_bfp16_nhwc_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              1,
+              12,
+              4
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              1,
+              224,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              14,
+              14
+            ],
+            "strides": [
+              3136,
+              1,
+              224,
+              16
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_16_16_g4_15x15_bfp16_nhwc_pad1x1_stride2x2",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              4,
+              3,
+              3
+            ],
+            "strides": [
+              36,
+              1,
+              12,
+              4
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              8,
+              8
+            ],
+            "strides": [
+              1024,
+              1,
+              128,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              15,
+              15
+            ],
+            "strides": [
+              3600,
+              1,
+              240,
+              16
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            2,
+            2
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "grouped4_2_8_8_g2_5x6x8_bfp16_ncdhw_pad1x1x1_stride1x1x1",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              8,
+              4,
+              3,
+              3,
+              3
+            ],
+            "strides": [
+              108,
+              27,
+              9,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              8,
+              5,
+              6,
+              8
+            ],
+            "strides": [
+              1920,
+              240,
+              48,
+              8,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              8,
+              5,
+              6,
+              8
+            ],
+            "strides": [
+              1920,
+              240,
+              48,
+              8,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "depthwise_2_16_16_g16_13x11_bfp16_nchw_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              9,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              143,
+              11,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              143,
+              11,
+              1
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
+    },
+    {
+      "id": "depthwise_2_16_16_g16_13x11_bfp16_nhwc_pad1x1_stride1x1",
+      "values": {
+        "io_data_type": "bfloat16",
+        "intermediate_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              16,
+              1,
+              3,
+              3
+            ],
+            "strides": [
+              9,
+              1,
+              3,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              1,
+              176,
+              16
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              16,
+              13,
+              11
+            ],
+            "strides": [
+              2288,
+              1,
+              176,
+              16
+            ],
+            "data_type": "bfloat16"
+          }
+        ],
+        "attributes": {
+          "parameters__dilation": [
+            1,
+            1
+          ],
+          "parameters__post_padding": [
+            1,
+            1
+          ],
+          "parameters__pre_padding": [
+            1,
+            1
+          ],
+          "parameters__stride": [
+            1,
+            1
+          ]
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "manual",
+        "generator_version": "1.0.0",
+        "notes": "Grouped convolution with narrow groups (4 channels a group) and depthwise: the class the jitkc GROUP_VALU engines serve.",
+        "operation": "ConvolutionWrw",
+        "seed": 1
+      }
     }
   ]
 }

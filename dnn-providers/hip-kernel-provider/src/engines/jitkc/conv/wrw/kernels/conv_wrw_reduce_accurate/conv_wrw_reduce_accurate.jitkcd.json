@@ -1,0 +1,29 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_wrw_reduce_accurate",
+  "std": "1",
+  "kernel": "conv_wrw_reduce_accurate.jitkc",
+  "doc": "Convolution backward weights, the f64 reduce of conv_wrw's accuracy floor (loop 10; port of the hip kernel provider's ConvWrwAccurateReduce): adds the f64 partials [split][G][taps][K/G][C/G] in split order, 0 + p0 + p1 + ..., in f64, and writes dw rounded once to f32 through its strides. A thread an element in the partials' order (c fastest: coalesced partial loads), 8 slabs' loads in flight before their adds. The partials already hold the reflected taps of true convolution (conv_wrw's main kernel writes them so). An auxiliary kernel of the conv_wrw engine.",
+  "params": [
+    {"name": "partial", "type": "ptr<f64,global>", "noalias": true, "readonly": true,
+     "doc": "the f64 partials, `splits` slabs of [G][taps][K/G][C/G], `slab` elements apart"},
+    {"name": "grad_w", "type": "ptr<f32,global>", "noalias": true, "writeonly": true,
+     "doc": "dw [K][C/G][T][R][S] through its strides (output channel g K/G + k)"},
+    {"name": "G", "type": "i32", "facts": ["G >= 1"], "doc": "groups"},
+    {"name": "kg", "type": "i32", "facts": ["kg >= 1"], "doc": "output channels a group"},
+    {"name": "cg", "type": "i32", "facts": ["cg >= 1"], "doc": "input channels a group"},
+    {"name": "T", "type": "i32", "facts": ["T >= 1"], "doc": "filter depth"},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"], "doc": "filter height"},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"], "doc": "filter width"},
+    {"name": "splits", "type": "i32", "facts": ["splits >= 1"], "doc": "partial slabs"},
+    {"name": "slab", "type": "i64", "facts": ["slab >= 1"], "doc": "elements from one slab to the next"},
+    {"name": "w_sk", "type": "i64", "facts": ["w_sk >= 0"], "doc": "dw's element stride per output channel"},
+    {"name": "w_sc", "type": "i64", "facts": ["w_sc >= 0"], "doc": "per input channel"},
+    {"name": "w_sd", "type": "i64", "facts": ["w_sd >= 0"], "doc": "per depth tap"},
+    {"name": "w_sh", "type": "i64", "facts": ["w_sh >= 0"], "doc": "per height tap"},
+    {"name": "w_sw", "type": "i64", "facts": ["w_sw >= 0"], "doc": "per width tap"}
+  ],
+  "let": {"total": "G * T * R * S * kg * cg", "blocks": "ceil_div(total, 256)"},
+  "applicability": ["total <= slab", "blocks <= 2147483647"],
+  "launch": {"workgroup": ["256"], "grid": ["blocks"]}
+}

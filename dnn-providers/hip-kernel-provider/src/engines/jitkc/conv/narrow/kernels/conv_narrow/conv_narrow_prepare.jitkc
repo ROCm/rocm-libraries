@@ -1,0 +1,52 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# conv_narrow_prepare (ConvNarrowPrepare): the filter as the narrow products' B operand. One thread an
+# element of wp; see the descriptor for the layout. Every geometry value is a runtime argument: this
+# kernel runs once a plan over a few thousand elements.
+kernel: conv_narrow_prepare
+language: jkl
+code:
+  local DT = knob.dtype
+  local VALU = knob.layout == "valu"
+  local i = jitkc.block_id(0) * 256 + jitkc.thread_id(0)
+  jitkc.if_(i:lt(prepared), function()
+    local col, c, group
+    if VALU then
+      col = i % ncp
+      local rest = i / ncp
+      c = rest % cpad
+      group = rest / cpad
+    else
+      c = i % cpad
+      local rest = i / cpad
+      col = rest % ncp
+      group = rest / ncp
+    end
+    local isBwd = bwd:ne(0)
+    local ci = jitkc.select(isBwd, K, C)
+    local ko = jitkc.select(isBwd, C, K)
+    local taps2 = R * S
+    local ncol = gt * kmax * taps2
+    local inside = jitkc.and_(col:lt(ncol), c:lt(ci))
+    local j = (col / taps2) % kmax
+    local v = jitkc.if_(jitkc.and_(inside, j:lt(ko)), function()
+      local t = jitkc.select(gt:gt(1), col / (kmax * taps2), group)
+      local r = (col % taps2) / S
+      local s = col % S
+      local reflect = flip:ne(0)
+      local tt = jitkc.select(reflect, T - 1 - t, t)
+      local rr = jitkc.select(reflect, R - 1 - r, r)
+      local ss = jitkc.select(reflect, S - 1 - s, s)
+      -- the graph filter's (output, input) channel: forward (j, c), backward data (c, j)
+      local gk = jitkc.select(isBwd, c, j)
+      local gc = jitkc.select(isBwd, j, c)
+      local e = w[gk * w_sk + gc * w_sc + tt * w_sd + rr * w_sh + ss * w_sw]
+      return DT == "f32" and e or e:cast("f32")
+    end, function() return jitkc.const("f32", 0.0) end)
+    if VALU then
+      wp:bitcast("ptr<f32,global>")[i] = v
+    else
+      wp:bitcast("ptr<" .. DT .. ",global>")[i] = DT == "f32" and v or v:cast(DT) -- exact: v came from a DT
+    end
+  end)

@@ -1,0 +1,16 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# conv_narrow_bwd: the narrow-output convolution backward data (stem input gradients, C <= 8): the
+# kernel in conv_narrow_main.lua, in its roles: in = dy (y, K wide channels), out = dx (x, C narrow
+# channels); dy's extents are Z P Q, dx's D H W.
+kernel: conv_narrow_bwd
+language: jkl
+code:
+  jitkc.import("conv_narrow_main").build{
+    knob = knob, inp = y, out = x, wp = wp,
+    ci = K, ko = C, di = Z, hi = P, wi = Q, dout = D, ho = H, wo = W,
+    pd = pad_d, ph = pad_h, pw = pad_w, sd = stride_d, sh = stride_h, dd = dil_d, dh = dil_h, dw = dil_w,
+    is = {y_sn, y_sk, y_sz, y_sp, y_sq}, os = {x_sn, x_sc, x_sd, x_sh, x_sw},
+    in_bytes = in_bytes, cpad = cpad, tw = tw, strips = strips, rs = rs, bands = bands, dseg = dseg, segs = segs,
+  }

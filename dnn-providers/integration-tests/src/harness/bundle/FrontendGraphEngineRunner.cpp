@@ -50,6 +50,24 @@ GraphSession
     return session;
 }
 
+std::vector<hipdnn_frontend::NumericalNote>
+    FrontendGraphEngineRunner::numericalNotes(GraphSession& session)
+{
+    std::vector<hipdnn_frontend::NumericalNote> notes;
+    if(session.graph == nullptr)
+    {
+        return notes;
+    }
+    int64_t engineId = 0;
+    if(!session.graph->get_execution_plan_engine_id(engineId).is_good()
+       || !session.graph->get_numerical_notes_for_engine(engineId, notes).is_good())
+    {
+        // An engine whose notes cannot be read is graded as one that states none.
+        notes.clear();
+    }
+    return notes;
+}
+
 EngineOpResult
     FrontendGraphEngineRunner::buildPlans(GraphSession& session,
                                           const std::optional<LoadedEngine>& engineUnderTest)

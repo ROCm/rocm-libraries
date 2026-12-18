@@ -1,0 +1,37 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_wrw_reduce_tile",
+  "std": "1",
+  "kernel": "conv_wrw_reduce_tile.jitkc",
+  "doc": "Convolution backward weights, the tile reduce of conv_wrw (port of the hip kernel provider's k3ReduceTile): adds the f32 partials [split][G][taps][K/G][C/G] in the wrw reduces' fixed order (four split groups, ((g0 + g1) + g2) + g3, bitwise the conv_split_reduce sum) and writes dw packed K C T R S, a block a tile of tileK output channels by tileC input channels of one group by every tap, staged in LDS in dw's order so each output channel's run is written contiguously, rounded once. The partials already hold the reflected taps of true convolution (conv_wrw's main kernel writes them so). An auxiliary kernel of the conv_wrw engine.",
+  "params": [
+    {"name": "partial", "type": "ptr<f32,global>", "noalias": true, "readonly": true,
+     "doc": "the partials, `splits` slabs of [G][taps][K/G][C/G], `slab` elements apart"},
+    {"name": "grad_w", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true,
+     "doc": "dw, K C T R S with the taps of an input channel contiguous and channels `taps` apart; output channel g K/G + k at (g K/G + k) w_k"},
+    {"name": "G", "type": "i32", "facts": ["G >= 1"], "doc": "groups"},
+    {"name": "kg", "type": "i32", "facts": ["kg >= 1"], "doc": "output channels a group"},
+    {"name": "cg", "type": "i32", "facts": ["cg >= 1"], "doc": "input channels a group"},
+    {"name": "taps", "type": "i32", "facts": ["taps >= 1"], "doc": "filter taps, T R S"},
+    {"name": "splits", "type": "i32", "facts": ["splits >= 1"], "doc": "partial slabs"},
+    {"name": "slab", "type": "i64", "facts": ["slab >= 1"], "doc": "elements from one slab to the next"},
+    {"name": "tileK", "type": "i32", "facts": ["tileK >= 1"], "doc": "output channels a tile"},
+    {"name": "tileC", "type": "i32", "facts": ["tileC >= 4"], "doc": "input channels a tile (a multiple of 4)"},
+    {"name": "tilesK", "type": "i32", "facts": ["tilesK >= 1"], "doc": "ceil_div(kg, tileK)"},
+    {"name": "tilesC", "type": "i32", "facts": ["tilesC >= 1"], "doc": "ceil_div(cg, tileC)"},
+    {"name": "w_k", "type": "i64", "facts": ["w_k >= 1"], "doc": "dw's element stride per output channel (over all groups)"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f32", "role": "semantic",
+     "doc": "element type of dw"}
+  ],
+  "constraints": [],
+  "let": {"blocks": "G * tilesK * tilesC"},
+  "applicability": [
+    "tileK * tileC * taps <= 4096",
+    "tileC % 4 == 0",
+    "tilesK * tileK >= kg && tilesC * tileC >= cg",
+    "blocks <= 2147483647"
+  ],
+  "launch": {"workgroup": ["256"], "grid": ["blocks"]}
+}

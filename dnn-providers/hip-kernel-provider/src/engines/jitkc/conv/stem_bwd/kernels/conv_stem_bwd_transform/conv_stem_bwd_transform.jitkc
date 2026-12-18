@@ -1,0 +1,61 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# The filter transform of the stem backward-data convolution (port of the hip kernel provider's
+# sbTransform), grid-strided over b[n][u][v][k'] (k' fastest): n = (c, p, q) with q fastest, and
+# k' decoded into (sub-pixel or depth tap td, output channel k) by the main kernel's chunk order:
+#   3-D (sb_ft > 0):   k' = td kpr + k
+#   sdv (sb_sdv = 1):  chunk ci = k' / kc holds sub-row ci % 2 of channel chunk ci / 2, both sub-columns:
+#                      td = (ci % 2) 2 + (k' % kc) / (kc / 2), k = (ci / 2) (kc / 2) + (k' % kc) % (kc / 2)
+#   sd (sb_sd = 2):    chunk ci holds sub-pixel ci % 4 of channel chunk ci / 4: td = ci % 4, k = (ci / 4) kc + k' % kc
+# The value is w[k][c][r][s] (r = phh (u - oh) + p + pad_h - (dh + td / 2), s likewise with td % 2 on the
+# space-to-depth view), reflected when flip is 1, zero outside the filter and past C and K: a copy.
+kernel: conv_stem_bwd_transform
+language: jkl
+code:
+  local DT = knob.dtype
+  local BLOCK = jitkc.block_size(0)
+  local total = sb_nb * sb_u * sb_u * sb_kp
+  local first = jitkc.block_id(0) * BLOCK + jitkc.thread_id(0)
+  local step = jitkc.num_groups(0) * BLOCK
+  local flipped = flip:ne(0)
+  local is3d = sb_ft:gt(0)
+  local isSdv = sb_sdv:ne(0)
+  local isSd = sb_sd:ne(0)
+  local half = sb_kc / 2
+  local zero = jitkc.const(DT, 0.0)
+
+  jitkc.for_(first, total, step, function(i)
+    local kk = i % sb_kp
+    local rest = i / sb_kp
+    local v = rest % sb_u
+    rest = rest / sb_u
+    local u = rest % sb_u
+    local n = rest / sb_u
+    -- (td, k) of k'.
+    local ci = kk / sb_kc
+    local within = kk % sb_kc
+    local td = jitkc.select(is3d, kk / sb_kpr,
+               jitkc.select(isSdv, (ci % 2) * 2 + within / half,
+               jitkc.select(isSd, ci % 4, 0)))
+    local k = jitkc.select(is3d, kk % sb_kpr,
+              jitkc.select(isSdv, (ci / 2) * half + within % half,
+              jitkc.select(isSd, (ci / 4) * sb_kc + within, kk)))
+    local q = n % sb_phw
+    local p = (n / sb_phw) % sb_phh
+    local c = n / (sb_phw * sb_phh)
+    local r = sb_phh * (u - sb_oh) + p + pad_h
+    local s = sb_phw * (v - sb_ow) + q + pad_w
+    local sdm = jitkc.and_(isSd, jitkc.not_(is3d))
+    r = r - jitkc.select(sdm, sb_dh + td / 2, 0)
+    s = s - jitkc.select(sdm, sb_dw + td % 2, 0)
+    local inside = jitkc.and_(jitkc.and_(c:lt(C), k:lt(K)),
+                   jitkc.and_(jitkc.and_(r:ge(0), r:lt(R)), jitkc.and_(s:ge(0), s:lt(S))))
+    local val = jitkc.if_(inside, function()
+      local rr = jitkc.select(flipped, R - 1 - r, r)
+      local ss = jitkc.select(flipped, S - 1 - s, s)
+      local dt = jitkc.select(is3d, jitkc.select(flipped, sb_ft - 1 - td, td), 0)
+      return w[k * w_sk + c * w_sc + rr * w_sh + ss * w_sw + dt * w_sd]
+    end, function() return zero end)
+    b[i] = val
+  end)

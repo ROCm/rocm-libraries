@@ -1,0 +1,44 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# The weight pre-pass of the small-input-channel convolutions (port of the hip kernel provider's
+# smallcFormatWeights): element i of wf, grid-strided, decoded as
+#   bn == 0:  i = n kpl + kp                       (wf[n][kp], the MMA kernels' rows)
+#   bn > 0 :  i = ((n / bn) kpl + kp) bn + n % bn  (wf[n / bn][kp][n % bn], the FMA kernel's)
+# with kp = (c kd + t) r sp + r sp + s (the main kernel's flattened reduction). The value is the
+# filter's (n, c, t, r, s) element through the f_s* strides, each tap reflected when flipf is 1,
+# or zero past fk rows, fc channels and S taps. A copy: no arithmetic on the values.
+kernel: conv_smallc_format
+language: jkl
+code:
+  local DT = knob.dtype
+  local BLOCK = jitkc.block_size(0)
+  local total = kpad * kpl
+  local first = jitkc.block_id(0) * BLOCK + jitkc.thread_id(0)
+  local step = jitkc.num_groups(0) * BLOCK
+  local flipped = flipf:ne(0)
+  local zero = jitkc.const(DT, 0.0)
+
+  local function tap(v, extent)
+    return jitkc.select(flipped, extent - 1 - v, v)
+  end
+
+  jitkc.for_(first, total, step, function(i)
+    local kp, n = jitkc.if_(bn:eq(0), function()
+      return i % kpl, i / kpl
+    end, function()
+      local rest = i / bn
+      return rest % kpl, (rest / kpl) * bn + i % bn
+    end)
+    local s = kp % sp
+    local rho = kp / sp
+    local r = rho % R
+    rho = rho / R
+    local t = rho % T
+    local c = rho / T
+    local inside = jitkc.and_(n:lt(fk), jitkc.and_(c:lt(fc), s:lt(S)))
+    local v = jitkc.if_(inside, function()
+      return w[n * f_sn + c * f_sc + tap(t, T) * f_st + tap(r, R) * f_sr + tap(s, S) * f_ss]
+    end, function() return zero end)
+    wf[i] = v
+  end)

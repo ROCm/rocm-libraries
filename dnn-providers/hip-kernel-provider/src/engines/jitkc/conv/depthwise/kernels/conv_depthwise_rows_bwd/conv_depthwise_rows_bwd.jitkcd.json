@@ -1,0 +1,895 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_depthwise_rows_bwd",
+  "std": "1",
+  "kernel": "conv_depthwise_rows_bwd.jitkc",
+  "module_paths": [
+    "../conv_depthwise_common"
+  ],
+  "doc": "Depthwise convolution backward data (groups == C == K), the channel-row cores: every block inside one channel plane or row, the filter uniform (scalar). tile (plane tiles) and band (whole-row bands), channels-first, any stride, dilation and padding (backward data at unit stride); phase and lanes: strided row-separable backward data (depthwise ConvTranspose1d), either layout. fp32 accumulation, one fma a tap, one rounding at the store, deterministic. 1-D and 2-D; both convolution modes. Port of the hip kernel provider's CONV_DEPTHWISE_ROWS_BWD.",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "dx [N, C, (D,) H, W] (written), packed NHWC / NDHWC or NCHW / NCDHW (knob layout)",
+      "writeonly": true,
+      "tensor": {
+        "dims": [
+          "N",
+          "C",
+          "D",
+          "H",
+          "W"
+        ],
+        "strides": [
+          "layout == \"NHWC\" ? D * H * W * C : C * D * H * W",
+          "layout == \"NHWC\" ? 1 : D * H * W",
+          "layout == \"NHWC\" ? H * W * C : H * W",
+          "layout == \"NHWC\" ? W * C : W",
+          "layout == \"NHWC\" ? C : 1"
+        ]
+      }
+    },
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "filter [C, 1, (T,) R, S], packed (one filter per channel)",
+      "readonly": true,
+      "tensor": {
+        "dims": [
+          "K",
+          "1",
+          "T",
+          "R",
+          "S"
+        ],
+        "strides": [
+          "T * R * S",
+          "T * R * S",
+          "R * S",
+          "S",
+          "1"
+        ]
+      }
+    },
+    {
+      "name": "y",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "dy [N, K = C, (Z,) P, Q], packed in dx's layout",
+      "readonly": true,
+      "tensor": {
+        "dims": [
+          "N",
+          "K",
+          "Z",
+          "P",
+          "Q"
+        ],
+        "strides": [
+          "layout == \"NHWC\" ? Z * P * Q * K : K * Z * P * Q",
+          "layout == \"NHWC\" ? 1 : Z * P * Q",
+          "layout == \"NHWC\" ? P * Q * K : P * Q",
+          "layout == \"NHWC\" ? Q * K : Q",
+          "layout == \"NHWC\" ? K : 1"
+        ]
+      }
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ]
+    },
+    {
+      "name": "D",
+      "type": "i32",
+      "facts": [
+        "D >= 1"
+      ],
+      "doc": "input depth (1 for 1-D and 2-D)"
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "facts": [
+        "H >= 1"
+      ]
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "facts": [
+        "W >= 1"
+      ]
+    },
+    {
+      "name": "Z",
+      "type": "i32",
+      "facts": [
+        "Z >= 1"
+      ],
+      "doc": "output depth (pre and post padding shape it)"
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "facts": [
+        "P >= 1"
+      ]
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "facts": [
+        "Q >= 1"
+      ]
+    },
+    {
+      "name": "T",
+      "type": "i32",
+      "facts": [
+        "T >= 1"
+      ]
+    },
+    {
+      "name": "R",
+      "type": "i32",
+      "facts": [
+        "R >= 1"
+      ]
+    },
+    {
+      "name": "S",
+      "type": "i32",
+      "facts": [
+        "S >= 1"
+      ]
+    },
+    {
+      "name": "pad_d",
+      "type": "i32",
+      "facts": [
+        "pad_d >= 0"
+      ],
+      "doc": "pre-padding"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "facts": [
+        "pad_h >= 0"
+      ]
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "facts": [
+        "pad_w >= 0"
+      ]
+    },
+    {
+      "name": "stride_d",
+      "type": "i32",
+      "facts": [
+        "stride_d >= 1"
+      ]
+    },
+    {
+      "name": "stride_h",
+      "type": "i32",
+      "facts": [
+        "stride_h >= 1"
+      ]
+    },
+    {
+      "name": "stride_w",
+      "type": "i32",
+      "facts": [
+        "stride_w >= 1"
+      ]
+    },
+    {
+      "name": "dil_d",
+      "type": "i32",
+      "facts": [
+        "dil_d >= 1"
+      ]
+    },
+    {
+      "name": "dil_h",
+      "type": "i32",
+      "facts": [
+        "dil_h >= 1"
+      ]
+    },
+    {
+      "name": "dil_w",
+      "type": "i32",
+      "facts": [
+        "dil_w >= 1"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ],
+      "doc": "1: convolution (reflected filter), 0: cross-correlation"
+    },
+    {
+      "name": "K",
+      "type": "i64",
+      "host_only": true,
+      "doc": "output channels (depthwise: K == C)"
+    },
+    {
+      "name": "G",
+      "type": "i64",
+      "host_only": true,
+      "doc": "groups (depthwise: G == C)"
+    },
+    {
+      "name": "x_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of x (n c d h w), for the layout check"
+    },
+    {
+      "name": "x_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sk",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of w (k c d h w), for the layout check"
+    },
+    {
+      "name": "w_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of y (n k z p q), for the layout check"
+    },
+    {
+      "name": "y_sk",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sz",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sp",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sq",
+      "type": "i64",
+      "host_only": true
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of x, w and y"
+    },
+    {
+      "name": "layout",
+      "type": "enum",
+      "values": [
+        "NCHW",
+        "NHWC"
+      ],
+      "default": "NCHW",
+      "role": "semantic",
+      "doc": "channels-first (the forward forms) or channels-last (the backward phases), every tensor packed"
+    },
+    {
+      "name": "variant",
+      "type": "enum",
+      "values": [
+        "tile",
+        "band",
+        "phase",
+        "lanes"
+      ],
+      "default": "tile",
+      "role": "tuning",
+      "doc": "the core (dw.rows module header)"
+    },
+    {
+      "name": "kh",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        3,
+        5,
+        9
+      ],
+      "default": 0,
+      "role": "bucket",
+      "doc": "filter height the variant bakes; 0: runtime"
+    },
+    {
+      "name": "kw",
+      "type": "int",
+      "values": [
+        0,
+        3,
+        5,
+        7,
+        9,
+        12,
+        29,
+        31,
+        43
+      ],
+      "default": 0,
+      "role": "bucket",
+      "doc": "filter width the variant bakes (the phases: taps); 0: runtime"
+    },
+    {
+      "name": "stride",
+      "type": "int",
+      "values": [
+        0,
+        2,
+        3,
+        4,
+        5,
+        8
+      ],
+      "default": 0,
+      "role": "bucket",
+      "doc": "phase / lanes: the width stride they bake; 0 for the forward forms"
+    },
+    {
+      "name": "tile",
+      "type": "enum",
+      "values": [
+        "tx256_ty1_rh1_rw2_lds4096",
+        "tx256_ty1_rh1_rw4_lds4096",
+        "tx32_ty8_rh4_rw2_lds8192",
+        "tx64_ty4_rh4_rw1_lds8192",
+        "tx16_ty16_rh2_rw5_lds8192",
+        "tx32_ty8_rh2_rw2_lds8192",
+        "bh72_rh8_t1024_lds8192",
+        "bh48_rh8_t1024_lds8192",
+        "bh32_rh8_t512_lds8192",
+        "bh32_rh4_t512_lds8192",
+        "bh24_rh8_t512_lds8192",
+        "bh36_rh4_t1024_lds8192",
+        "bh16_rh2_t512_lds8192",
+        "bh32_rh8_t1024_lds8192",
+        "bh16_rh4_t512_lds8192",
+        "bh16_rh8_t512_lds8192",
+        "bh8_rh2_t256_lds8192",
+        "q1_t256",
+        "q2_t256",
+        "t256"
+      ],
+      "default": "tx256_ty1_rh1_rw2_lds4096",
+      "role": "tuning",
+      "doc": "the variant's block: tx_ty_rh_rw_lds (tile), bh_rh_t_lds (band), q_t (phase), t (lanes)"
+    }
+  ],
+  "constraints": [
+    "variant != \"tile\" || (layout == \"NCHW\" && stride == 0 && (tile == \"tx256_ty1_rh1_rw2_lds4096\" || tile == \"tx256_ty1_rh1_rw4_lds4096\" || tile == \"tx32_ty8_rh4_rw2_lds8192\" || tile == \"tx64_ty4_rh4_rw1_lds8192\" || tile == \"tx16_ty16_rh2_rw5_lds8192\" || tile == \"tx32_ty8_rh2_rw2_lds8192\"))",
+    "variant != \"band\" || (layout == \"NCHW\" && stride == 0 && (tile == \"bh72_rh8_t1024_lds8192\" || tile == \"bh48_rh8_t1024_lds8192\" || tile == \"bh32_rh8_t512_lds8192\" || tile == \"bh32_rh4_t512_lds8192\" || tile == \"bh24_rh8_t512_lds8192\" || tile == \"bh36_rh4_t1024_lds8192\" || tile == \"bh16_rh2_t512_lds8192\" || tile == \"bh32_rh8_t1024_lds8192\" || tile == \"bh16_rh4_t512_lds8192\" || tile == \"bh16_rh8_t512_lds8192\" || tile == \"bh8_rh2_t256_lds8192\"))",
+    "(kh == 0) == (kw == 0) || variant == \"phase\" || variant == \"lanes\"",
+    "(variant != \"tile\" && variant != \"band\") || (block <= 1024 && lds <= 16384 && bh % max(rh, 1) == 0)",
+    "variant != \"phase\" || (kh == 0 && stride > 0 && (tile == \"q1_t256\" || tile == \"q2_t256\") && t * q + mmax - 1 <= 16384)",
+    "variant != \"lanes\" || (layout == \"NHWC\" && kh == 0 && stride > 0 && tile == \"t256\")"
+  ],
+  "let": {
+    "tx": "tile == \"tx256_ty1_rh1_rw2_lds4096\" ? 256 : tile == \"tx256_ty1_rh1_rw4_lds4096\" ? 256 : tile == \"tx32_ty8_rh4_rw2_lds8192\" ? 32 : tile == \"tx64_ty4_rh4_rw1_lds8192\" ? 64 : tile == \"tx16_ty16_rh2_rw5_lds8192\" ? 16 : tile == \"tx32_ty8_rh2_rw2_lds8192\" ? 32 : 0",
+    "ty": "tile == \"tx256_ty1_rh1_rw2_lds4096\" ? 1 : tile == \"tx256_ty1_rh1_rw4_lds4096\" ? 1 : tile == \"tx32_ty8_rh4_rw2_lds8192\" ? 8 : tile == \"tx64_ty4_rh4_rw1_lds8192\" ? 4 : tile == \"tx16_ty16_rh2_rw5_lds8192\" ? 16 : tile == \"tx32_ty8_rh2_rw2_lds8192\" ? 8 : 0",
+    "rh": "tile == \"tx256_ty1_rh1_rw2_lds4096\" ? 1 : tile == \"tx256_ty1_rh1_rw4_lds4096\" ? 1 : tile == \"tx32_ty8_rh4_rw2_lds8192\" ? 4 : tile == \"tx64_ty4_rh4_rw1_lds8192\" ? 4 : tile == \"tx16_ty16_rh2_rw5_lds8192\" ? 2 : tile == \"tx32_ty8_rh2_rw2_lds8192\" ? 2 : tile == \"bh72_rh8_t1024_lds8192\" ? 8 : tile == \"bh48_rh8_t1024_lds8192\" ? 8 : tile == \"bh32_rh8_t512_lds8192\" ? 8 : tile == \"bh32_rh4_t512_lds8192\" ? 4 : tile == \"bh24_rh8_t512_lds8192\" ? 8 : tile == \"bh36_rh4_t1024_lds8192\" ? 4 : tile == \"bh16_rh2_t512_lds8192\" ? 2 : tile == \"bh32_rh8_t1024_lds8192\" ? 8 : tile == \"bh16_rh4_t512_lds8192\" ? 4 : tile == \"bh16_rh8_t512_lds8192\" ? 8 : tile == \"bh8_rh2_t256_lds8192\" ? 2 : 0",
+    "rw": "tile == \"tx256_ty1_rh1_rw2_lds4096\" ? 2 : tile == \"tx256_ty1_rh1_rw4_lds4096\" ? 4 : tile == \"tx32_ty8_rh4_rw2_lds8192\" ? 2 : tile == \"tx64_ty4_rh4_rw1_lds8192\" ? 1 : tile == \"tx16_ty16_rh2_rw5_lds8192\" ? 5 : tile == \"tx32_ty8_rh2_rw2_lds8192\" ? 2 : 0",
+    "bh": "tile == \"bh72_rh8_t1024_lds8192\" ? 72 : tile == \"bh48_rh8_t1024_lds8192\" ? 48 : tile == \"bh32_rh8_t512_lds8192\" ? 32 : tile == \"bh32_rh4_t512_lds8192\" ? 32 : tile == \"bh24_rh8_t512_lds8192\" ? 24 : tile == \"bh36_rh4_t1024_lds8192\" ? 36 : tile == \"bh16_rh2_t512_lds8192\" ? 16 : tile == \"bh32_rh8_t1024_lds8192\" ? 32 : tile == \"bh16_rh4_t512_lds8192\" ? 16 : tile == \"bh16_rh8_t512_lds8192\" ? 16 : tile == \"bh8_rh2_t256_lds8192\" ? 8 : 0",
+    "t": "tile == \"bh72_rh8_t1024_lds8192\" ? 1024 : tile == \"bh48_rh8_t1024_lds8192\" ? 1024 : tile == \"bh32_rh8_t512_lds8192\" ? 512 : tile == \"bh32_rh4_t512_lds8192\" ? 512 : tile == \"bh24_rh8_t512_lds8192\" ? 512 : tile == \"bh36_rh4_t1024_lds8192\" ? 1024 : tile == \"bh16_rh2_t512_lds8192\" ? 512 : tile == \"bh32_rh8_t1024_lds8192\" ? 1024 : tile == \"bh16_rh4_t512_lds8192\" ? 512 : tile == \"bh16_rh8_t512_lds8192\" ? 512 : tile == \"bh8_rh2_t256_lds8192\" ? 256 : tile == \"q1_t256\" ? 256 : tile == \"q2_t256\" ? 256 : tile == \"t256\" ? 256 : 0",
+    "lds": "tile == \"tx256_ty1_rh1_rw2_lds4096\" ? 4096 : tile == \"tx256_ty1_rh1_rw4_lds4096\" ? 4096 : tile == \"tx32_ty8_rh4_rw2_lds8192\" ? 8192 : tile == \"tx64_ty4_rh4_rw1_lds8192\" ? 8192 : tile == \"tx16_ty16_rh2_rw5_lds8192\" ? 8192 : tile == \"tx32_ty8_rh2_rw2_lds8192\" ? 8192 : tile == \"bh72_rh8_t1024_lds8192\" ? 8192 : tile == \"bh48_rh8_t1024_lds8192\" ? 8192 : tile == \"bh32_rh8_t512_lds8192\" ? 8192 : tile == \"bh32_rh4_t512_lds8192\" ? 8192 : tile == \"bh24_rh8_t512_lds8192\" ? 8192 : tile == \"bh36_rh4_t1024_lds8192\" ? 8192 : tile == \"bh16_rh2_t512_lds8192\" ? 8192 : tile == \"bh32_rh8_t1024_lds8192\" ? 8192 : tile == \"bh16_rh4_t512_lds8192\" ? 8192 : tile == \"bh16_rh8_t512_lds8192\" ? 8192 : tile == \"bh8_rh2_t256_lds8192\" ? 8192 : 0",
+    "q": "tile == \"q1_t256\" ? 1 : tile == \"q2_t256\" ? 2 : 0",
+    "block": "variant == \"tile\" ? tx * ty : t",
+    "x_packed": "layout == \"NHWC\" ? (C == 1 || x_sc == 1) && (W == 1 || x_sw == C) && (H == 1 || x_sh == W * C) && (D == 1 || x_sd == H * W * C) && (N == 1 || x_sn == D * H * W * C) : (W == 1 || x_sw == 1) && (H == 1 || x_sh == W) && (D == 1 || x_sd == H * W) && (C == 1 || x_sc == D * H * W) && (N == 1 || x_sn == C * D * H * W)",
+    "y_packed": "layout == \"NHWC\" ? (K == 1 || y_sk == 1) && (Q == 1 || y_sq == K) && (P == 1 || y_sp == Q * K) && (Z == 1 || y_sz == P * Q * K) && (N == 1 || y_sn == Z * P * Q * K) : (Q == 1 || y_sq == 1) && (P == 1 || y_sp == Q) && (Z == 1 || y_sz == P * Q) && (K == 1 || y_sk == Z * P * Q) && (N == 1 || y_sn == K * Z * P * Q)",
+    "w_packed": "(S == 1 || w_sw == 1) && (R == 1 || w_sh == S) && (T == 1 || w_sd == R * S) && (K == 1 || w_sk == T * R * S)",
+    "fkh": "kh == 0 ? R : kh",
+    "fkw": "kw == 0 ? S : kw",
+    "lh": "((variant == \"tile\" ? ty * rh : bh) - 1) * stride_h + (R - 1) * dil_h + 1",
+    "lw": "(variant == \"tile\" ? tx * rw - 1 : W - 1) * stride_w + (S - 1) * dil_w + 1",
+    "mmax": "kw == 0 ? 32 : (kw + max(stride, 1) - 1) / max(stride, 1)",
+    "phase_qmin": "pad_w / max(stride, 1)",
+    "phase_numq": "(W - 1 + pad_w) / max(stride, 1) - pad_w / max(stride, 1) + 1",
+    "grid_x": "variant == \"tile\" ? N * C * ceil_div(H, max(ty * rh, 1)) * ceil_div(W, max(tx * rw, 1)) : variant == \"band\" ? N * C * ceil_div(H, max(bh, 1)) : variant == \"phase\" ? N * C * H * ceil_div(phase_numq, max(t * q, 1)) : ceil_div(N * H * phase_numq * C, max(t, 1))"
+  },
+  "applicability": [
+    "K == C",
+    "G == C",
+    "x_packed",
+    "y_packed",
+    "w_packed",
+    "D == 1 && T == 1 && Z == 1",
+    "grid_x < 2147483647",
+    "(variant != \"tile\" && variant != \"band\") || ((kh == 0 || kh == R) && (kw == 0 || kw == S) && lh * lw <= lds)",
+    "(variant != \"tile\" && variant != \"band\") || (stride_h == 1 && stride_w == 1)",
+    "(variant != \"phase\" && variant != \"lanes\") || (R == 1 && stride_h == 1 && pad_h == 0 && P == H && dil_w == 1 && stride_w == stride && (kw == 0 || kw == S) && (S + stride - 1) / stride <= mmax)"
+  ],
+  "launch": {
+    "workgroup": [
+      "block"
+    ],
+    "grid": [
+      "grid_x"
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_depthwise_rows_bwd",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionBwd node, depthwise (groups == C == K), x/w/y one of f32/f16/bf16, packed, 1-D or 2-D. The catalog is the conv branch's shipped set (CATALOG-SIZES.md: sweep winners; closure and the model-specific widths are a pending user decision).",
+    "symbols": {
+      "graph_match": "jitkc.conv_depthwise_rows_bwd.graph_match",
+      "kernel_match": "jitkc.conv_depthwise_rows_bwd.kernel_match",
+      "score": "jitkc.conv_depthwise_rows_bwd.score",
+      "dispatch": "jitkc.conv_depthwise_rows_bwd.dispatch"
+    },
+    "catalog": [
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 1,
+        "kw": 3,
+        "stride": 0,
+        "tile": "tx256_ty1_rh1_rw2_lds4096"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 1,
+        "kw": 3,
+        "stride": 0,
+        "tile": "tx256_ty1_rh1_rw4_lds4096"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 1,
+        "kw": 7,
+        "stride": 0,
+        "tile": "tx256_ty1_rh1_rw4_lds4096"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 1,
+        "kw": 9,
+        "stride": 0,
+        "tile": "tx256_ty1_rh1_rw4_lds4096"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 1,
+        "kw": 31,
+        "stride": 0,
+        "tile": "tx256_ty1_rh1_rw2_lds4096"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 1,
+        "kw": 31,
+        "stride": 0,
+        "tile": "tx256_ty1_rh1_rw4_lds4096"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 0,
+        "kw": 0,
+        "stride": 0,
+        "tile": "tx256_ty1_rh1_rw2_lds4096"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 0,
+        "kw": 0,
+        "stride": 0,
+        "tile": "tx256_ty1_rh1_rw4_lds4096"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 3,
+        "kw": 3,
+        "stride": 0,
+        "tile": "tx32_ty8_rh4_rw2_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 3,
+        "kw": 3,
+        "stride": 0,
+        "tile": "tx64_ty4_rh4_rw1_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 3,
+        "kw": 3,
+        "stride": 0,
+        "tile": "tx16_ty16_rh2_rw5_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "tile",
+        "kh": 0,
+        "kw": 0,
+        "stride": 0,
+        "tile": "tx32_ty8_rh2_rw2_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 3,
+        "kw": 3,
+        "stride": 0,
+        "tile": "bh72_rh8_t1024_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 3,
+        "kw": 3,
+        "stride": 0,
+        "tile": "bh48_rh8_t1024_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 3,
+        "kw": 3,
+        "stride": 0,
+        "tile": "bh32_rh8_t512_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 3,
+        "kw": 3,
+        "stride": 0,
+        "tile": "bh32_rh4_t512_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 3,
+        "kw": 3,
+        "stride": 0,
+        "tile": "bh24_rh8_t512_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 5,
+        "kw": 5,
+        "stride": 0,
+        "tile": "bh36_rh4_t1024_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 5,
+        "kw": 5,
+        "stride": 0,
+        "tile": "bh32_rh8_t512_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 5,
+        "kw": 5,
+        "stride": 0,
+        "tile": "bh16_rh2_t512_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 9,
+        "kw": 9,
+        "stride": 0,
+        "tile": "bh32_rh8_t1024_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 9,
+        "kw": 9,
+        "stride": 0,
+        "tile": "bh16_rh4_t512_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 9,
+        "kw": 9,
+        "stride": 0,
+        "tile": "bh16_rh8_t512_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 0,
+        "kw": 0,
+        "stride": 0,
+        "tile": "bh16_rh4_t512_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "band",
+        "kh": 0,
+        "kw": 0,
+        "stride": 0,
+        "tile": "bh8_rh2_t256_lds8192"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 12,
+        "stride": 2,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 12,
+        "stride": 2,
+        "tile": "q2_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 29,
+        "stride": 2,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 29,
+        "stride": 2,
+        "tile": "q2_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 43,
+        "stride": 3,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 0,
+        "stride": 2,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 0,
+        "stride": 2,
+        "tile": "q2_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 0,
+        "stride": 3,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 0,
+        "stride": 4,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 0,
+        "stride": 5,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NCHW",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 0,
+        "stride": 8,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 12,
+        "stride": 2,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 29,
+        "stride": 2,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 43,
+        "stride": 3,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 0,
+        "stride": 2,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "phase",
+        "kh": 0,
+        "kw": 0,
+        "stride": 3,
+        "tile": "q1_t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "lanes",
+        "kh": 0,
+        "kw": 12,
+        "stride": 2,
+        "tile": "t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "lanes",
+        "kh": 0,
+        "kw": 29,
+        "stride": 2,
+        "tile": "t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "lanes",
+        "kh": 0,
+        "kw": 43,
+        "stride": 3,
+        "tile": "t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "lanes",
+        "kh": 0,
+        "kw": 0,
+        "stride": 2,
+        "tile": "t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "lanes",
+        "kh": 0,
+        "kw": 0,
+        "stride": 3,
+        "tile": "t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "lanes",
+        "kh": 0,
+        "kw": 0,
+        "stride": 4,
+        "tile": "t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "lanes",
+        "kh": 0,
+        "kw": 0,
+        "stride": 5,
+        "tile": "t256"
+      },
+      {
+        "layout": "NHWC",
+        "variant": "lanes",
+        "kh": 0,
+        "kw": 0,
+        "stride": 8,
+        "tile": "t256"
+      }
+    ]
+  }
+}

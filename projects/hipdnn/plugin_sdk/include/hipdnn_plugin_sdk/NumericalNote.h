@@ -38,7 +38,7 @@ typedef int32_t hipdnnBackendNumericalNote_t;
 enum
 {
     HIPDNN_NUMERICAL_NOTE_TENSOR_CORE
-    = 0, ///< Uses tensor-core (matrix) instructions; performance only.
+    = 0, ///< Matrix (tensor-core) math; on a float graph, reduced-precision products (TF32 class).
     HIPDNN_NUMERICAL_NOTE_DOWN_CONVERT_INPUTS
     = 1, ///< Converts inputs to a lower precision before computing.
     HIPDNN_NUMERICAL_NOTE_REDUCED_PRECISION_REDUCTION

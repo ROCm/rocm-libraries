@@ -5,6 +5,7 @@
 
 #include <array>
 #include <hip/hip_runtime_api.h>
+#include <hipdnn_plugin_sdk/PluginException.hpp>
 
 namespace hip_kernel_provider::compilation
 {
@@ -37,8 +38,32 @@ public:
         launchImpl(stream, kernelParams);
     }
 
+    /// Launch with an already-built argument array on a grid given for this launch only: the
+    /// kernel's own grid (setGridSize) is neither read nor changed, so launches with different
+    /// grids may run concurrently on one kernel. Block size, LDS and limits as for `launch`.
+    void launchWithParamsOnGrid(hipStream_t stream,
+                                void** kernelParams,
+                                unsigned int gridX,
+                                unsigned int gridY,
+                                unsigned int gridZ) const
+    {
+        launchOnGridImpl(stream, kernelParams, gridX, gridY, gridZ);
+    }
+
 protected:
     virtual void launchImpl(hipStream_t stream, void** kernelParams) const = 0;
+
+    /// Kernels that cannot launch on a per-launch grid keep this default, which refuses.
+    virtual void launchOnGridImpl(hipStream_t /*stream*/,
+                                  void** /*kernelParams*/,
+                                  unsigned int /*gridX*/,
+                                  unsigned int /*gridY*/,
+                                  unsigned int /*gridZ*/) const
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "this kernel does not launch on a per-launch grid");
+    }
 };
 
 } // namespace hip_kernel_provider::compilation

@@ -19,6 +19,8 @@
 namespace hip_kernel_provider::compilation
 {
 
+class KpackModule;
+
 /// The step of loadCodeObjectOnDevice() that failed.
 enum class CodeObjectLoadStage
 {
@@ -75,6 +77,20 @@ LoadedCodeObject loadCodeObjectOnDevice(const std::vector<uint8_t>& bytes,
                                         const std::string& symbol,
                                         int deviceOrdinal,
                                         const std::string& label);
+
+/// The module half of loadCodeObjectOnDevice(): @p bytes loaded on @p deviceOrdinal, owned by the
+/// returned module (unloaded when the last holder releases it). For a caller that keeps modules in a
+/// cache and resolves kernels from them with kernelFromModule().
+/// @throws CodeObjectLoadFailure (BIND_DEVICE, MODULE_LOAD).
+std::shared_ptr<const KpackModule> loadModuleOnDevice(const std::vector<uint8_t>& bytes,
+                                                      int deviceOrdinal,
+                                                      const std::string& label);
+
+/// The kernel half: @p symbol resolved from @p module, the program holding the module.
+/// @throws CodeObjectLoadFailure (BIND_DEVICE, SYMBOL_LOOKUP).
+LoadedCodeObject kernelFromModule(std::shared_ptr<const KpackModule> module,
+                                  const std::string& symbol,
+                                  const std::string& label);
 
 } // namespace hip_kernel_provider::compilation
 

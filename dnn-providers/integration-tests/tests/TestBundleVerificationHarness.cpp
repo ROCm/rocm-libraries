@@ -2630,4 +2630,134 @@ TEST_F(TestGoldenHarnessFixtureDevice, RaggedRecipeDeviceReferenceOutputIsCompar
     }
 }
 
+// ---- the output tolerance follows the engine's numerical notes ----------------
+
+namespace
+{
+
+constexpr int64_t K_NOTES_X_UID = 1;
+constexpr int64_t K_NOTES_W_UID = 2;
+constexpr int64_t K_NOTES_Y_UID = 3;
+
+// x [1, 64, 8, 8], w [8, 64, 3, 3], padding 1: y [1, 8, 8, 8], an accumulation length of
+// K = 576, all float. With the default fill (uniform on [-1, 1], mean square 1/3) the typical
+// output is sigma = sqrt(576 / 9) = 8: the float tolerance's atol is 4 * sqrt(K) * 2^-24 * sigma,
+// about 4.6e-5, and a three-bf16 engine's adds 4 * 2^-16 * sigma, about 4.9e-4.
+std::shared_ptr<IntegrationTestBundle> makeFloatConvBundle()
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+
+    const std::vector<int64_t> xDims = {1, 64, 8, 8};
+    const std::vector<int64_t> xStrides = {4096, 64, 8, 1};
+    const std::vector<int64_t> wDims = {8, 64, 3, 3};
+    const std::vector<int64_t> wStrides = {576, 9, 3, 1};
+    const std::vector<int64_t> yDims = {1, 8, 8, 8};
+    const std::vector<int64_t> yStrides = {512, 64, 8, 1};
+    const std::vector<int64_t> padding = {1, 1};
+    const std::vector<int64_t> unit = {1, 1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, K_NOTES_X_UID, "x", DataType::FLOAT, &xStrides, &xDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, K_NOTES_W_UID, "w", DataType::FLOAT, &wStrides, &wDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, K_NOTES_Y_UID, "y", DataType::FLOAT, &yStrides, &yDims));
+    const auto conv = CreateConvolutionFwdAttributesDirect(builder,
+                                                           K_NOTES_X_UID,
+                                                           K_NOTES_W_UID,
+                                                           K_NOTES_Y_UID,
+                                                           &padding,
+                                                           &padding,
+                                                           &unit,
+                                                           &unit,
+                                                           ConvMode::CROSS_CORRELATION);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(
+        builder, "conv", DataType::FLOAT, NodeAttributes::ConvolutionFwdAttributes, conv.Union()));
+    builder.Finish(CreateGraphDirect(builder,
+                                     "float_conv",
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     &tensors,
+                                     &nodes));
+
+    auto bundle = std::make_shared<IntegrationTestBundle>();
+    bundle->graphBuffer = builder.Release();
+    bundle->outputTensorUids = {K_NOTES_Y_UID};
+    return bundle;
+}
+
+void writeEverywhere(void* data, std::size_t elements, float value)
+{
+    auto* out = static_cast<float*>(data);
+    std::fill(out, out + elements, value);
+}
+
+// Runs the float conv bundle against the CPU reference: the reference writes 0 everywhere and the
+// engine `error` everywhere, so only atol decides. Returns whether the comparison failed.
+bool comparisonFails(const std::vector<hipdnn_frontend::NumericalNote>& notes, float error)
+{
+    using ::testing::_;
+    constexpr std::size_t OUTPUT_ELEMENTS = 512;
+    testing_support::HarnessMocks mocks;
+    ON_CALL(mocks.engineRunner, execute(_, _, _))
+        .WillByDefault(
+            [error](GraphSession&, const std::optional<LoadedEngine>&, VariantPack& variantPack) {
+                writeEverywhere(variantPack.at(K_NOTES_Y_UID), OUTPUT_ELEMENTS, error);
+                return EngineOpResult::succeeded();
+            });
+    ON_CALL(mocks.engineRunner, numericalNotes(_)).WillByDefault(::testing::Return(notes));
+    ON_CALL(mocks.cpuReference, execute(_, _, _))
+        .WillByDefault([](void*, std::size_t, const VariantPack& variantPack) {
+            writeEverywhere(variantPack.at(K_NOTES_Y_UID), OUTPUT_ELEMENTS, 0.0f);
+        });
+
+    IntegrationBundleVerificationHarness harness(
+        mocks.dependencies(testing_support::hostPolicy(VerificationMode::CPU)));
+    harness.setBundle(makeFloatConvBundle(), "unit-test-bundle");
+    ::testing::TestPartResultArray results;
+    testing_support::driveHarness(harness, &results);
+    for(int i = 0; i < results.size(); ++i)
+    {
+        if(results.GetTestPartResult(i).failed())
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+// On an output of typical size 8 (sigma), 2e-4 is what a three-bf16 engine's products leave (the
+// TF32 grouped engine's wide-group float graphs measured 1e-4 to 2e-4 there) and 1e-2 what an xf32
+// engine's can: both fail the float tolerance and pass the TF32-class one (atol about
+// 4 * 2^-10 * 8 = 3.1e-2), which TENSOR_CORE selects, as in cuDNN.
+TEST_F(TestGoldenHarnessFixture, OnlyATf32ClassEngineIsGradedForItsProducts)
+{
+    using hipdnn_frontend::NumericalNote;
+    for(const float error : {2e-4f, 1e-2f})
+    {
+        // An engine that states no notes multiplies in float: the float tolerance, which fails it.
+        EXPECT_TRUE(comparisonFails({}, error)) << error;
+        EXPECT_TRUE(comparisonFails({NumericalNote::WINOGRAD_TILE_4x4}, error)) << error;
+        // TENSOR_CORE on a float graph: TF32-class products.
+        EXPECT_FALSE(comparisonFails({NumericalNote::TENSOR_CORE}, error)) << error;
+        // DOWN_CONVERT_INPUTS shares the term.
+        EXPECT_FALSE(comparisonFails({NumericalNote::DOWN_CONVERT_INPUTS}, error)) << error;
+    }
+    // A float engine within the float tolerance still passes.
+    EXPECT_FALSE(comparisonFails({}, 1e-5f));
+}
+
+// The TF32-class tolerance is a bound, not a pass: an output several times past it fails.
+TEST_F(TestGoldenHarnessFixture, ATf32ClassEngineFarOffTheReferenceStillFails)
+{
+    using hipdnn_frontend::NumericalNote;
+    EXPECT_TRUE(comparisonFails({NumericalNote::TENSOR_CORE}, 0.2f));
+    EXPECT_TRUE(comparisonFails({NumericalNote::DOWN_CONVERT_INPUTS}, 0.2f));
+}
 // NOLINTEND(readability-identifier-naming)

@@ -1,0 +1,97 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Three-bf16 split of an f32 operand pair, the pre-pass of the conv engines' TF32 forms (port of the hip kernel
+# provider's ConvTf32Split, K1Split3Args; ConvWrwSplit and the direct engine's input split are special cases).
+# Each operand t in {a, b} is a packed f32 tensor viewed as [outer][groups][cg][inner]; it becomes the bf16
+# tensor [outer][groups][3][cg][inner]: channel block p (0, 1, 2) of each group holds, by 2 bits of the pattern
+# (bits 2p+1..2p), the high part (0), the low part (1) or the high part with infinities zeroed (2) of every
+# element (convc.bf16; the high part saturates: a finite element whose bf16 rounding would overflow takes the largest
+# finite bf16 of its sign, so every finite element splits into finite parts, bf16.hi_sat). With flat source index i
+# and the block cg * inner:
+#   dst[(i / block) * 3 * block + p * block + i % block] = part_p(src[i])
+# so outer and groups enter only through their product. An operand with outer * groups * cg * inner == 0 is
+# skipped (b absent). Each thread takes chunks of 8 consecutive source elements, grid-strided, for a then b:
+#   - whole-vector form, when block % 8 == 0 and src / dst are 16-byte aligned: one 32-byte load, three 16-byte
+#     stores, one division a chunk;
+#   - element form otherwise: a division and a bounds check an element.
+# Divisions use 32-bit magic numbers (std.index.divisor) while the operand has fewer than 2^31 elements, else
+# 64-bit division; every offset is 64-bit.
+kernel: conv_tf32_split
+language: jkl
+code:
+  local bf16 = jitkc.import("convc.bf16")
+  local index = jitkc.import("std.index")
+  local V = 8
+  local I64 = "i64"
+  local LANES = jitkc.block_size(0)
+  local lane = jitkc.thread_id(0)
+  local first = (jitkc.block_id(0):cast(I64) * LANES + lane:cast(I64))
+  local step = jitkc.num_groups(0):cast(I64) * LANES
+  local LIMIT31 = jitkc.const(I64, 2147483648)
+
+  local function aligned(p, bytes)
+    return (p:bitcast(I64) & (bytes - 1)):eq(0)
+  end
+
+  -- The pattern's block kinds, then the part each output block takes.
+  local function pick(kind, h, l, f)
+    return jitkc.select(kind:eq(1), l, jitkc.select(kind:eq(2), f, h))
+  end
+
+  local function split(src, dst, outer, groups, cg, inner, pattern)
+    -- Sizes arrive as i32; the block, the total and every offset are 64-bit.
+    local block = cg:cast(I64) * inner:cast(I64)
+    local total = outer:cast(I64) * groups:cast(I64) * block
+    local kinds = {pattern & 3, jitkc.ushr(pattern, 2) & 3, jitkc.ushr(pattern, 4) & 3}
+    local chunks = (total + (V - 1)) / V
+    local small = total:lt(LIMIT31)
+    local one = jitkc.const(I64, 1)
+    local div = index.divisor(jitkc.select(small, jitkc.max(block, one), one):trunc("i32")) -- never 0
+    -- q = i / block, r = i % block (i < total).
+    local function divrem(i)
+      return jitkc.if_(small, function()
+        local q, r = div:divrem(i:trunc("i32"))
+        return q:cast(I64), r:cast(I64)
+      end, function()
+        local q = i / block
+        return q, i - q * block
+      end)
+    end
+    local whole = jitkc.and_(jitkc.and_((block % V):eq(0), aligned(src, 16)), aligned(dst, 16))
+    jitkc.if_(whole, function()
+      jitkc.for_(first, chunks, step, function(c)
+        local i = c * V
+        local v = src:load(i, "vec<f32," .. V .. ">", 16)
+        local h = bf16.hi_sat(v)
+        local l = bf16.lo(v, h)
+        local f = bf16.finite(h)
+        local q, r = divrem(i)
+        local base = q * 3 * block + r
+        for p = 0, 2 do
+          local k = jitkc.splat(kinds[p + 1], V)
+          dst:store(base + p * block, bf16.store_bits(pick(k, h, l, f)), 16)
+        end
+      end)
+    end, function()
+      jitkc.for_(first, chunks, step, function(c)
+        for e = 0, V - 1 do
+          local i = c * V + e
+          jitkc.if_(i:lt(total), function()
+            local v = src[i]
+            local h = bf16.hi_sat(v)
+            local l = bf16.lo(v, h)
+            local f = bf16.finite(h)
+            local q, r = divrem(i)
+            local base = q * 3 * block + r
+            for p = 0, 2 do
+              dst:store(base + p * block, bf16.store_bits(pick(kinds[p + 1], h, l, f)))
+            end
+          end)
+        end
+      end)
+    end)
+  end
+
+  split(a_src, a_dst, a_outer, a_groups, a_cg, a_inner, a_pattern)
+  split(b_src, b_dst, b_outer, b_groups, b_cg, b_inner, b_pattern)

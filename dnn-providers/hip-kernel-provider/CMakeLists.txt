@@ -49,6 +49,13 @@ option(HIPKERNELPROVIDER_ENABLE_TESTS "Build tests" ON)
 option(HIPKERNELPROVIDER_ENABLE_ROCKE "Build rocKE engine and smoke tests" OFF)
 option(HIPKERNELPROVIDER_ENABLE_JITKC "Build the jitkc kernel compiler and its engines, AOT catalogs included (needs the kernel ingestor)" OFF)
 option(HIPKERNELPROVIDER_JITKC_TESTS "Build jitkc's own tests (with HIPKERNELPROVIDER_ENABLE_JITKC); GPU tests run on JITKC_TEST_TARGET" OFF)
+# The jitkc convolution engines (src/engines/jitkc/conv): ON whenever jitkc is. OFF leaves jitkc's
+# other engine (jitkc:rmsnorm) and drops the conv engines' host code,
+# registrations, test fixture and tests.
+include(CMakeDependentOption)
+cmake_dependent_option(HIPKERNELPROVIDER_ENABLE_JITKC_CONV
+    "Build the jitkc convolution engines (with HIPKERNELPROVIDER_ENABLE_JITKC)" ON
+    "HIPKERNELPROVIDER_ENABLE_JITKC" OFF)
 option(HIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS "Fail configure, instead of warning, when a DVC-stored rocKE or FlyDSL descriptor is not pulled" OFF)
 # A TheRock build compiles the committed serialization headers by default.
 if(DEFINED THEROCK_SUBPROJECT_TARGET)
@@ -446,7 +453,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
 
     # Not a test root: the production tree's provenance sidecars install here. It shares
     # the folder with the test sets, so it must not reuse unit, integration,
-    # unit_archive_fixture, multi_launch, slotted, slotted_hsaco, slotted_multi_launch,
+    # unit_archive_fixture, multi_launch, jitkc_fixtures, slotted, slotted_hsaco, slotted_multi_launch,
     # test_kpack_binary (src/tests/CMakeLists.txt) or the census folder HkpPackaging.cmake
     # installs.
     set(HIPKERNELPROVIDER_TEST_SET_PROVENANCE "provenance")
@@ -918,6 +925,17 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         add_subdirectory(jitkc SYSTEM)
         include(HkpJitkcAot)
         hkp_add_jitkc_aot()
+        hkp_add_jitkc_test_fixtures()
+        # The jitkc convolution kernel tree's tests (tree layout, budgets, determinism, the
+        # kernel tests under src/tests/engines/jitkc/conv/<family>/kernels), with jitkc's own.
+        if(HIPKERNELPROVIDER_JITKC_TESTS AND HIPKERNELPROVIDER_ENABLE_JITKC_CONV)
+            set(JITKC_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/jitkc/tools")
+            get_target_property(JITKC_ROOT jitkc_cli BINARY_DIR)
+            set(JITKC_ROCM_PATH "${ROCM_PATH}")
+            set(HKP_JITKC_CONV_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/engines/jitkc/conv")
+            add_subdirectory(src/tests/engines/jitkc/conv/kernel_trees
+                             "${CMAKE_CURRENT_BINARY_DIR}/jitkc_conv_kernel_trees")
+        endif()
     endif()
 
     add_subdirectory(descriptor-packaging)

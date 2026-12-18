@@ -41,6 +41,8 @@ public:
                            const std::optional<LoadedEngine>& engineUnderTest,
                            VariantPack& variantPack) override;
 
+    std::vector<hipdnn_frontend::NumericalNote> numericalNotes(GraphSession& session) override;
+
     hipdnn_frontend::AutotuneResult benchmark(GraphSession& session,
                                               VariantPack& variantPack,
                                               const BenchmarkSettings& settings) override;

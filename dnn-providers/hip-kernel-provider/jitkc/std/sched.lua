@@ -51,7 +51,7 @@
 --   loads waits only for the previous step's (loadcnt 6-11 as without hints). gfx1201, 128 x 64 x 32 at 8192^3:
 --   the CK order ran 0.63x of no hints, VERIFIED(timing, ISA).
 -- Returns {form ("carried" | "inline"), pattern (jitkc.schedule groups), fence, counts}.
--- Targets: all. VERIFIED by the shipped kernel that spells the same calls (conv_fwd_igemm_wmma) and by
+-- Targets: all. VERIFIED by the shipped kernels that spell the same calls (conv_direct, conv_wrw) and by
 -- tests/kernels/gemm_sched (hotloop: tests/test_gemm_sched.cpp); region by
 -- tests/std/selftest/lang.jitkc.
 -- Do not use when: a correctness ordering is needed (fences order memory, not these): use jitkc.barrier.

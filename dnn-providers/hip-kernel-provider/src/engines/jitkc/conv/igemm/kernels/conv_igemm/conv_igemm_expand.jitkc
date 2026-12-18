@@ -1,0 +1,37 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Group fusion's filter (conv_igemm knob fuse F): F consecutive groups as one block-diagonal group of F C/G
+# input channels, written packed K T R S (F C/G): element (k, t, r, s, fc) is the graph filter's (k, fc - j C/G,
+# t, r, s) when fc lies in the block j of k's own group within the fused one (j = (k % (F K/G)) / (K/G)), else
+# zero. Any filter strides; convolution mode reflects the taps. Bits unchanged. A port of the hip kernel
+# provider's k1ExpandGroups.
+kernel: conv_igemm_expand
+language: jkl
+code:
+  local BLOCK = jitkc.block_size(0)
+  local cg, kg = C / G, K / G
+  local fcg = fuse * cg
+  local taps = T * R * S
+  local total = K:cast("i64") * taps:cast("i64") * fcg:cast("i64")
+  local first = jitkc.block_id(0):cast("i64") * BLOCK + jitkc.thread_id(0):cast("i64")
+  local step = jitkc.num_groups(0):cast("i64") * BLOCK
+  local flipped = flip:ne(0)
+  jitkc.for_(first, total, step, function(index)
+    local row = index / fcg:cast("i64")
+    local fc = (index - row * fcg:cast("i64")):cast("i32")
+    local k64 = row / taps:cast("i64")
+    local tap = (row - k64 * taps:cast("i64")):cast("i32")
+    local k = k64:cast("i32")
+    local s = tap % S
+    local t2 = tap / S
+    local r, t = t2 % R, t2 / R
+    local own = ((k % (fuse * kg)) / kg):eq(fc / cg)
+    local c = fc % cg
+    local ft = jitkc.select(flipped, T - 1 - t, t)
+    local fr = jitkc.select(flipped, R - 1 - r, r)
+    local fs = jitkc.select(flipped, S - 1 - s, s)
+    local src = k64 * w_sk + c:cast("i64") * w_sc + ft:cast("i64") * w_sd + fr:cast("i64") * w_sh + fs:cast("i64") * w_sw
+    local v = jitkc.if_(own, function() return w[src] end, function() return jitkc.const(knob.dtype, 0) end)
+    wx[index] = v
+  end)

@@ -463,6 +463,29 @@ struct AbsRelTolerance
 /// solvers err more sets its own.
 inline constexpr double DEFAULT_FLOAT_SUMMATION_ORDER = 4.0;
 
+/// The relative error of each product of a three-bf16 (TF32-class) float convolution, against the
+/// float product. Each float operand v is split into bf16 parts, hi = bf16(v) and lo = bf16(v - hi),
+/// both rounded to nearest (bf16 keeps 8 significant bits, unit roundoff 2^-8), and the product is
+/// a_hi b_hi + a_hi b_lo + a_lo b_hi. What it leaves out of a * b is a_lo b_lo and the two residuals
+/// (a - a_hi - a_lo) b and a (b - b_hi - b_lo), each at most 2^-16 |a b|: at most 3 * 2^-16 per
+/// product, and for operands spread over their binades about 0.31 * 2^-16 root mean square (each
+/// rounding error is uniform over its half unit in the last place). This is the unit of that error.
+inline constexpr double THREE_BF16_PRODUCT_ERROR = 0x1p-16;
+
+/// The multiple of productRelativeError * sigma the reduced-precision term grants. The product
+/// errors are independent with a zero mean, so their sum over the K products of one output is
+/// about 0.31 * 2^-16 * sigma root mean square, and the largest of a few million outputs about
+/// 5.3 times that, 1.65 * 2^-16 * sigma. 4 leaves a headroom of 2.4 over it (1.4 to 1.7 was needed
+/// on the five wide-group float graphs of the TF32 grouped engine, tolerances.md).
+inline constexpr double REDUCED_PRECISION_PRODUCT_MARGIN = 4.0;
+
+/// The multiple of winogradError * sigma the Winograd term grants. winogradError is the root mean
+/// square output error, over sigma, of a Winograd engine's transforms (the transformed operands
+/// rounded to the I/O type, and the float sum over the channels in the transform domain); an
+/// emulation of the transforms in their operation order gives at most 3.6 times it over about
+/// 10^4 outputs, about 4.7 times it over a few million. 8 leaves a headroom of 1.7 (tolerances.md).
+inline constexpr double WINOGRAD_MARGIN = 8.0;
+
 /// The coefficients of the output tolerance an engine may set, for a convolution of any
 /// direction; an unset one keeps the default of the output type and direction. They describe
 /// kernels that need more than the SDK's allowance, which is for kernels that sum the K
@@ -472,6 +495,13 @@ struct ConvToleranceCoefficients
     /// Multiplies sqrt(K) * u32 in the summation-order term. Default: 1 for half and bfloat16,
     /// DEFAULT_FLOAT_SUMMATION_ORDER for float. Finite and positive.
     std::optional<double> summationOrder;
+    /// The relative error of each product beyond the float product: 0 for an engine that
+    /// multiplies in float (the default), THREE_BF16_PRODUCT_ERROR for one that splits its float
+    /// operands into bf16 parts. Finite and not negative.
+    double productRelativeError = 0.0;
+    /// The output error of a Winograd engine's transforms over sigma, root mean square: 0 for an
+    /// engine that convolves directly (the default). Finite and not negative.
+    double winogradError = 0.0;
     /// The allowance of the intermediates and partial results, in units of eps * sigma0. When set
     /// it replaces the SDK's allowance of the direction and output type.
     /// Finite and not negative.
@@ -594,6 +624,17 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
     {
         throw std::invalid_argument(std::string(caller) + ": lambdaMax must not be below lambda.");
     }
+    if(!validMoment(coefficients.productRelativeError))
+    {
+        throw std::invalid_argument(std::string(caller)
+                                    + ": the product relative error must be finite and not "
+                                      "negative.");
+    }
+    if(!validMoment(coefficients.winogradError))
+    {
+        throw std::invalid_argument(std::string(caller)
+                                    + ": the Winograd error must be finite and not negative.");
+    }
     if(s.accumulationLength == 0 || !validMoment(s.firstMeanSquare)
        || !validMoment(s.secondMeanSquare) || !std::isfinite(s.outputScale) || !validPoints)
     {
@@ -662,6 +703,17 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
     const double partialResultError = lambda == 0.0 ? 0.0 : lambda * eps * sigma0;
     tolerance.atol = summationError * sigma0 + partialResultError
                      + ROUNDING_POINT_MARGIN * roundingPointError + minNormal;
+    if(coefficients.productRelativeError > 0.0)
+    {
+        // Added only when set, so a float-multiply engine's atol is the same double as before.
+        tolerance.atol
+            += REDUCED_PRECISION_PRODUCT_MARGIN * coefficients.productRelativeError * sigma0;
+    }
+    if(coefficients.winogradError > 0.0)
+    {
+        // Added only when set, so a direct engine's atol is the same double as before.
+        tolerance.atol += WINOGRAD_MARGIN * coefficients.winogradError * sigma0;
+    }
     if(std::isnan(tolerance.atol) || !std::isfinite(tolerance.rtol))
     {
         throw std::overflow_error(std::string(caller)
@@ -680,7 +732,7 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  *   |impl_i - ref_i| <= rtol * |ref_i| + atol
  *   rtol = 2 * eps                       (half, bfloat16)
  *   rtol = 2 * eps + c * sqrt(K) * u32   (float)
- *   atol = c * sqrt(K) * u32 * sigma0 + lambda(K) * eps * sigma0
+ *   atol = c * sqrt(K) * u32 * sigma0 + lambda(K) * eps * sigma0 + m * p * sigma0 + mw * w * sigma0
  *          + sum over the rounding points of (slope * eps_p * magnitude) + minNormal
  *   sigma0 = sqrt(K * mean(x^2) * mean(w^2)) * outputScale
  *
@@ -699,13 +751,24 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  *   SDK's allowance, and is priced on sigma0 all the same. An engine whose kernels need more
  *   than the SDK's allowance (Winograd, split-K kernels that add partial results in the output
  *   type) sets its own this way.
+ * - p is the relative error of each product beyond the float product (coefficients'
+ *   productRelativeError: 0 unless the engine multiplies in reduced precision) and m is
+ *   REDUCED_PRECISION_PRODUCT_MARGIN. With p = 0 the tolerance is the float-multiply one, bit for
+ *   bit. The product errors are independent, so their sum over an output's K products is
+ *   about p * sqrt(K * mean(x^2) * mean(w^2)) = p * sigma0: sqrt(K) times the size of one product,
+ *   the same growth as the summation-order term.
+ * - w is the output error of a Winograd engine's transforms over sigma0 (coefficients'
+ *   winogradError: 0 unless the engine is one) and mw is WINOGRAD_MARGIN; w = 0 adds nothing.
+ *   Both p and w come from the numerical notes the engine states, not from its TOML, and add to
+ *   lambda(K) rather than replace it.
  * - sigma0 is the root mean square of an output element for independent zero-mean inputs: the
  *   partial sums cancel and it grows as sqrt(K). With a nonzero mean on the inputs the output is
  *   larger and the model does not follow it (tolerances.md, "SDK defaults and an engine's
  *   allowance").
  *
  * The terms cover the two roundings of the float result to the output type (2 * eps), the order of
- * the float summation (c * sqrt(K) * u32, on sigma0 and for float on |ref|), partial results that
+ * the float summation (c * sqrt(K) * u32, on sigma0 and for float on |ref|), products formed in
+ * reduced precision (m * p * sigma0), Winograd transforms (mw * w * sigma0), partial results that
  * some kernels keep in half or bfloat16 (lambda(K) * eps * sigma0), the roundings of intermediates
  * to half or bfloat16 (the rounding points; see RoundingPoint) and flushed denormals (minNormal).
  * The derivation, the calibration of lambda and c and the comparison with
@@ -720,7 +783,8 @@ AbsRelTolerance convOutputTolerance(const ConvOutputStatistics& s,
  * not finite, outputScale is not finite, a rounding point has a negative or not finite field,
  * the summation-order coefficient is not finite or not positive, lambda,
  * lambdaPerQuarticRootK or lambdaMax is negative or not finite, lambdaPerQuarticRootK or
- * lambdaMax is set without lambda, or lambdaMax is below lambda.
+ * lambdaMax is set without lambda, lambdaMax is below lambda, or productRelativeError or
+ * winogradError is negative or not finite.
  * @throws std::overflow_error if atol exceeds the largest value of OutputType, if sigma0 or atol
  * is not a number (an overflowing or underflowing product of extreme statistics or coefficients
  * against a zero or infinite factor), or if rtol is not finite.

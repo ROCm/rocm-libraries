@@ -8,7 +8,9 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
+#include <hipdnn_frontend/Types.hpp>
 #include <hipdnn_frontend/autotune/AutotuneTypes.hpp>
 
 #include "harness/Benchmark.hpp"
@@ -96,6 +98,14 @@ public:
                                    const std::optional<LoadedEngine>& engineUnderTest,
                                    VariantPack& variantPack)
         = 0;
+
+    /// The numerical notes of the engine of the plan execute() built: what the output's
+    /// tolerance must allow for (a reduced-precision product, for one). Empty when the engine
+    /// states none, which grades it as an engine that computes in the graph's types.
+    virtual std::vector<hipdnn_frontend::NumericalNote> numericalNotes(GraphSession& /*session*/)
+    {
+        return {};
+    }
 
     /// Times the engine of the plan execute() built, on `variantPack`, with
     /// Graph::autotune(). Called only after the outputs of execute() were verified.

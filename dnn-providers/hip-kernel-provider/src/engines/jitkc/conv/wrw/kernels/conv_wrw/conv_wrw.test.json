@@ -1,0 +1,67 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {
+        "sgpr_spill": {
+          "max": 72
+        }
+      },
+      "why": "loop 8 keeps the filter, stride, dilation and padding extents (i32), the x / dy strides (i64), the 64-bit image bases, two buffer resources a step and three magic divisors wave-uniform across the step loop; loop 1 (the ring) adds the per-step track decode (five magic divisors) and the height-phase values. LLVM spills SGPRs to VGPR lanes (v_writelane, not scratch): loop 8 up to 19 (matrix atoms) / 43 (its FMA form: gfx906, gfx10, gfx11, gfx12, gfx1250), loop 1 up to 51 (gfx90a-gfx950, sampled) / 66 (gfx908: an f32 channels-last 32 x 32 one-wave ring tile, 7 columns, align 2) / 11 (RDNA), the FMA loops 3 / 4 up to 31 (gfx906), over every catalog vector (LLVM 24). Scratch and VGPR spills are 0 for the FMA loops (gfx906, gfx10, gfx11, gfx12, gfx1250) and on CDNA except two gfx950 ring vectors (128 x 64, bq 80, 3x3 dilation 24: 2 VGPRs); the RDNA ring's widest WMMA tiles spill VGPRs as the original's do (gfx1100 110 of 352 ring vectors, gfx1201 44 of 354; the original's gfx1101 census: 80 of 184 ring configs, the same tiles, 500-900 B each). Loop 0 (output rows): SGPR lane spills up to 42; its 16-column stride-8 tiles (64 x 32, bq 16; one wave a SIMD) put 16 VGPRs into AGPRs on gfx90a / gfx942 / gfx950 where the original's census has none (378-434 VGPRs), and two gfx950 128 x 64 bq 64 3x3 width-stride-2 channels-last vectors spill 3 VGPRs (16 B; the original's channels-first twin spills 37, 152 B). gfx906 FMA ring (loop 3) channels-last vectors at the 104-SGPR cap (13 of them; SGPR lane spills up to 6) carry a 20 B private segment: LLVM's emergency slot for SGPR spilling, which their code never accesses (no scratch instruction). Loop 6 (small-C rows): the RDNA 7x7 stride-2 tiles (7 filter rows, 64 x 8 / 64 x 16 / 64 x 4 bq 64; 8 vectors on gfx1100 and on gfx1201) spill VGPRs (36-1472, 112-1860 B) as the original's do (its gfx1101 census: 759-1509, 1216-2104 B); SGPR lane spills up to 146 there (the budget's target glob below); gfx908's 64 x 16 7x7 tiles are constrained off (they spilled to scratch). Loop 7 (packed rows): SGPR lane spills up to 68 (128 x 64 bq 64 tiles, gfx90a-gfx950; 64 x 128 on gfx950 since the step cursor) with LLVM's unused 36 B emergency slot (no scratch instruction), no VGPR spills; one gfx90a ring vector carries a 20 B one. Register tier T3 (BUDGETS.md). Loop 8 flat 2 (the gfx942 ping-pong; 512 threads at the 106-SGPR cap): SGPR lane spills up to 17, set up before the step loop (scalar tap and range divisions, three magic divisors) and read after it (the output's pointers and strides); the step loop has none."
+    },
+    {
+      "target": "gfx950",
+      "limits": {
+        "sgpr_spill": {
+          "max": 120
+        }
+      },
+      "why": "loop 5 (the direct loop; 512 threads at the 106-SGPR cap): SGPR lane spills 90-116 over its 80 catalog vectors (LLVM 24), all outside the step loop: the unit and item decode (tile, piece, image, depth, segment and strip divisions), the two buffer resources and the row byte strides set up an item, and the output's pointers, strides and per-tap offsets; the step loop (transposing reads, DMA issue, MFMAs, waits, barriers) has none. No VGPR spill or scratch (38-256 VGPRs, no AGPRs)."
+    },
+    {
+      "target": "gfx11*",
+      "limits": {
+        "sgpr_spill": {
+          "max": 160
+        }
+      },
+      "why": "the small-C rows' 7x7 stride-2 WMMA tiles keep 7 filter rows of (channel, tap) fragments: SGPR lane spills up to 137 (gfx1100) beside their VGPR spills, as the original's"
+    },
+    {
+      "target": "gfx12*",
+      "limits": {
+        "sgpr_spill": {
+          "max": 160
+        }
+      },
+      "why": "as gfx11*: up to 146 (gfx1201)"
+    }
+  ],
+  "tolerances": [
+    {
+      "class": "dot_seq",
+      "dtype": "f32",
+      "acc": "f32",
+      "tol": 0.001,
+      "n_ref": 32800,
+      "why": "one f32 running sum a lane over a whole output row band (the large cases: 3 x 8200 products of O(1) inputs into one partial): the partial sums reach sqrt(n) / 3 while the result can be O(1), so the error relative to max(1, |ref|) grows like 2^-24 n / 4 (4.6e-4 at n = 32800), not like sqrt(n); a CPU replay of that order gives 3.15e-4 on the 8200-wide case, as the device does; the case runs use the same row (a lane sums its split's positions, all of them at one split)"
+    },
+    {
+      "class": "dot_seq",
+      "dtype": "f16",
+      "acc": "f32",
+      "tol": 0.004,
+      "n_ref": 4608,
+      "why": "as dot: f16 output rounding dominates"
+    },
+    {
+      "class": "dot_seq",
+      "dtype": "bf16",
+      "acc": "f32",
+      "tol": 0.02,
+      "n_ref": 4608,
+      "why": "as dot: bf16 output rounding dominates"
+    }
+  ]
+}

@@ -6,14 +6,18 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -1557,6 +1561,274 @@ TEST(TestIngestorGenericPlanBuilder, NamesEveryCandidateReasonWhenBenchmarkingBu
         EXPECT_NE(what.find("block size 64"), std::string::npos) << what;
         EXPECT_NE(what.find("block size 128"), std::string::npos) << what;
         EXPECT_NE(what.find("block size 256"), std::string::npos) << what;
+    }
+}
+
+/// Reports @p concurrency from prepareConcurrency() and records how many prepare() calls
+/// overlap. Each prepare() waits (at most 5 s) until @p rendezvous calls have started, so
+/// a build that prepares them together shows them all active at once, and a serial build
+/// shows one. Optionally rejects one block size as a malformed descriptor.
+class ConcurrencyRecordingHandler : public IKernelDispatchHandler<TestHandle>
+{
+public:
+    ConcurrencyRecordingHandler(size_t concurrency, int rendezvous, int64_t malformedBlockSize = -1)
+        : _concurrency(concurrency)
+        , _rendezvous(rendezvous)
+        , _malformedBlockSize(malformedBlockSize)
+    {
+    }
+
+    size_t prepareConcurrency() const override
+    {
+        return _concurrency;
+    }
+
+    size_t workspaceBytes(const MatchContext& /*context*/,
+                          const BoundTokens& /*bound*/,
+                          const KernelDefinition& kernel) const override
+    {
+        return static_cast<size_t>(kernel.getIntMetadata(BLOCK_SIZE));
+    }
+
+    std::unique_ptr<PreparedDispatch> prepare(const MatchContext& /*context*/,
+                                              const BoundTokens& /*bound*/,
+                                              const KernelDefinition& kernel) const override
+    {
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            ++_started;
+            ++_active;
+            _maxActive = std::max(_maxActive, _active);
+            _changed.notify_all();
+            _changed.wait_for(
+                lock, std::chrono::seconds(5), [&] { return _started >= _rendezvous; });
+            --_active;
+        }
+        if(kernel.getIntMetadata(BLOCK_SIZE) == _malformedBlockSize)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+                "kernel source names a library outside the descriptor's directory");
+        }
+        return std::make_unique<PreparedDispatch>();
+    }
+
+    void launch(const TestHandle& /*handle*/,
+                const PreparedDispatch& /*prepared*/,
+                const hipdnnPluginDeviceBuffer_t* /*deviceBuffers*/,
+                uint32_t /*numDeviceBuffers*/,
+                void* /*workspace*/) const override
+    {
+    }
+
+    int maxActive() const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return _maxActive;
+    }
+
+private:
+    size_t _concurrency;
+    int _rendezvous;
+    int64_t _malformedBlockSize;
+    mutable std::mutex _mutex;
+    mutable std::condition_variable _changed;
+    mutable int _started = 0;
+    mutable int _active = 0;
+    mutable int _maxActive = 0;
+};
+
+/// Builds the three-kernel benchmarking plan of @p graph with @p handler; returns the context.
+std::unique_ptr<BenchmarkContext>
+    buildBenchmarkingPlanWith(const IKernelDispatchHandler<TestHandle>& handler,
+                              const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph)
+{
+    const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+    const ScopedConstantScore constantScore;
+    const ScopedDispatchRegistration<TestHandle> dispatch("test.dispatch", handler);
+    const auto manager = makeThreeKernelWorkspaceStateManager();
+    const auto engine = makeEngineWithKnobs({BLOCK_SIZE});
+    const TestDeviceResolver resolver;
+    const BenchmarkPlanBuilder builder(engine, *manager, resolver);
+    const TestHandle handle;
+
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto engineConfig
+        = makeIntKnobEngineConfig(fbb, hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME, 1);
+
+    KnobFilterSettings settings;
+    builder.initializeExecutionSettings(handle, graph, engineConfig, settings);
+    EXPECT_TRUE(settings.ingestorSettings.benchmarkingEnabled);
+
+    auto context = std::make_unique<BenchmarkContext>();
+    context->setExecutionSettings(settings);
+    builder.buildPlan(handle, graph, engineConfig, *context);
+    return context;
+}
+
+/// Builds the three-kernel benchmarking plan of a TestGraph with id @p graphId.
+std::unique_ptr<BenchmarkContext>
+    buildBenchmarkingPlanWith(const IKernelDispatchHandler<TestHandle>& handler, uint8_t graphId)
+{
+    const TestGraph graph(makeGraphId(graphId));
+    return buildBenchmarkingPlanWith(handler, graph);
+}
+
+/// A TestGraph that journals, in order, each read of its lazily built views (tensor map, node
+/// wrappers) with the reading thread, and lets a handler journal where its prepare() starts.
+class ViewJournalGraph : public TestGraph
+{
+public:
+    enum class Event
+    {
+        TENSOR_MAP,
+        NODE_WRAPPERS,
+        PREPARE,
+    };
+
+    using TestGraph::TestGraph;
+
+    const std::vector<std::unique_ptr<hipdnn_flatbuffers_sdk::flatbuffer_utilities::INodeWrapper>>&
+        nodeWrappers() const override
+    {
+        record(Event::NODE_WRAPPERS);
+        return _nodes;
+    }
+
+    const std::unordered_map<int64_t,
+                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+        getTensorMap() const override
+    {
+        record(Event::TENSOR_MAP);
+        return TestGraph::getTensorMap();
+    }
+
+    void record(Event event) const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _events.emplace_back(event, std::this_thread::get_id());
+    }
+
+    std::vector<std::pair<Event, std::thread::id>> events() const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return _events;
+    }
+
+private:
+    std::vector<std::unique_ptr<hipdnn_flatbuffers_sdk::flatbuffer_utilities::INodeWrapper>> _nodes;
+    mutable std::mutex _mutex;
+    mutable std::vector<std::pair<Event, std::thread::id>> _events;
+};
+
+/// Allows three prepare() calls at once; each journals its start on the graph and reads the
+/// graph's views, as a real engine's prepare() does.
+class GraphReadingHandler : public IKernelDispatchHandler<TestHandle>
+{
+public:
+    explicit GraphReadingHandler(const ViewJournalGraph& journal)
+        : _journal(journal)
+    {
+    }
+
+    size_t prepareConcurrency() const override
+    {
+        return 3;
+    }
+
+    size_t workspaceBytes(const MatchContext& /*context*/,
+                          const BoundTokens& /*bound*/,
+                          const KernelDefinition& kernel) const override
+    {
+        return static_cast<size_t>(kernel.getIntMetadata(BLOCK_SIZE));
+    }
+
+    std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
+                                              const BoundTokens& /*bound*/,
+                                              const KernelDefinition& /*kernel*/) const override
+    {
+        _journal.record(ViewJournalGraph::Event::PREPARE);
+        static_cast<void>(context.graph.getTensorMap());
+        static_cast<void>(context.graph.nodeWrappers());
+        return std::make_unique<PreparedDispatch>();
+    }
+
+    void launch(const TestHandle& /*handle*/,
+                const PreparedDispatch& /*prepared*/,
+                const hipdnnPluginDeviceBuffer_t* /*deviceBuffers*/,
+                uint32_t /*numDeviceBuffers*/,
+                void* /*workspace*/) const override
+    {
+    }
+
+private:
+    const ViewJournalGraph& _journal;
+};
+
+/// The plugin API wraps the graph afresh for every call, so a buildPlan() served a cached
+/// catalog gets a graph whose lazily built views nobody has read. Preparing concurrently,
+/// the builder builds both views on the calling thread before the first prepare() starts, so
+/// the prepare() threads only read them (building them on several threads at once corrupted
+/// the tensor map and crashed the process).
+TEST(TestIngestorGenericPlanBuilder, BuildsTheGraphViewsBeforePreparingConcurrently)
+{
+    using Event = ViewJournalGraph::Event;
+    const ViewJournalGraph graph(makeGraphId(0xC4));
+    const GraphReadingHandler handler(graph);
+    const auto caller = std::this_thread::get_id();
+    const auto context = buildBenchmarkingPlanWith(handler, graph);
+    EXPECT_EQ(context->plan().getWorkspaceSize(TestHandle{}), 256U);
+
+    const auto events = graph.events();
+    const auto firstPrepare = std::find_if(
+        events.begin(), events.end(), [](const auto& e) { return e.first == Event::PREPARE; });
+    ASSERT_NE(firstPrepare, events.end());
+    EXPECT_EQ(std::count_if(events.begin(),
+                            events.end(),
+                            [](const auto& e) { return e.first == Event::PREPARE; }),
+              3);
+    for(const Event view : {Event::TENSOR_MAP, Event::NODE_WRAPPERS})
+    {
+        const auto first = std::find_if(
+            events.begin(), events.end(), [&](const auto& e) { return e.first == view; });
+        ASSERT_NE(first, events.end());
+        EXPECT_LT(first, firstPrepare) << "a view was first read by a prepare()";
+        EXPECT_EQ(first->second, caller) << "a view was first read off the calling thread";
+    }
+}
+
+/// A handler that allows three prepare() calls at once has all three benchmarking
+/// candidates prepared together, and the plan still covers every candidate.
+TEST(TestIngestorGenericPlanBuilder, BenchmarkingPreparesCandidatesConcurrentlyWhenTheHandlerAllows)
+{
+    const ConcurrencyRecordingHandler handler(3, 3);
+    const auto context = buildBenchmarkingPlanWith(handler, 0xC1);
+    EXPECT_EQ(context->plan().getWorkspaceSize(TestHandle{}), 256U);
+    EXPECT_EQ(handler.maxActive(), 3);
+}
+
+/// The default prepareConcurrency() (1) keeps prepare() on one thread: no two overlap.
+TEST(TestIngestorGenericPlanBuilder, BenchmarkingPreparesCandidatesOneAtATimeByDefault)
+{
+    const ConcurrencyRecordingHandler handler(1, 1);
+    const auto context = buildBenchmarkingPlanWith(handler, 0xC2);
+    EXPECT_EQ(context->plan().getWorkspaceSize(TestHandle{}), 256U);
+    EXPECT_EQ(handler.maxActive(), 1);
+}
+
+/// Preparing concurrently keeps the failure policy: a malformed descriptor is still
+/// reported, not dropped from the benchmarking set.
+TEST(TestIngestorGenericPlanBuilder, RethrowsAMalformedDescriptorWhenPreparingConcurrently)
+{
+    const ConcurrencyRecordingHandler handler(3, 3, 128);
+    try
+    {
+        buildBenchmarkingPlanWith(handler, 0xC3);
+        FAIL() << "expected a malformed descriptor to be reported";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
     }
 }
 

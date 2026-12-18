@@ -1,0 +1,14 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Depthwise convolution backward data (unit stride) on CDNA matrix cores (port of the hip kernel provider's
+# CONV_DEPTHWISE_MFMA_BWD). The cores live in the shared module dw.mfma (src/engines/jitkc/conv/depthwise/kernels/conv_depthwise_common/dw/mfma.lua);
+# this file hands it the params and knobs. See the module header for the cores, the work decomposition and
+# the numerics.
+kernel: conv_depthwise_mfma_bwd
+language: jkl
+code:
+  local dwm = jitkc.import("dw.mfma")
+  dwm.build({x = x, w = w, y = y, N = N, C = C, D = D, H = H, W = W, Z = Z, P = P, Q = Q, T = T, R = R, S = S,
+             pad_d = pad_d, pad_h = pad_h, pad_w = pad_w, stride_d = stride_d, stride_h = stride_h,
+             stride_w = stride_w, dil_d = dil_d, dil_h = dil_h, dil_w = dil_w, flip = flip}, knob, "bwd")

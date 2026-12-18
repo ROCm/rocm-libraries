@@ -1,0 +1,1861 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_depthwise_mfma_fwd",
+  "std": "1",
+  "kernel": "conv_depthwise_mfma_fwd.jitkc",
+  "module_paths": [
+    "../conv_depthwise_common"
+  ],
+  "doc": "Depthwise convolution forward (groups == C == K) on CDNA matrix cores: 2-D, unit dilation, stride 1 or 2, f16 / bf16 with f32 accumulation, packed NHWC (the channel-diagonal core, LDS-staged rows) or NCHW (the channel-pair core, no LDS), both convolution modes. Each image (or folded image group) under 2 GiB. Deterministic. Port of the hip kernel provider's CONV_DEPTHWISE_MFMA_FWD (module dw.mfma).",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "x [N, C, (D,) H, W], packed NHWC / NDHWC or NCHW / NCDHW (knob layout)",
+      "readonly": true,
+      "tensor": {
+        "dims": [
+          "N",
+          "C",
+          "D",
+          "H",
+          "W"
+        ],
+        "strides": [
+          "layout == \"NHWC\" ? D * H * W * C : C * D * H * W",
+          "layout == \"NHWC\" ? 1 : D * H * W",
+          "layout == \"NHWC\" ? H * W * C : H * W",
+          "layout == \"NHWC\" ? W * C : W",
+          "layout == \"NHWC\" ? C : 1"
+        ]
+      }
+    },
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "filter [C, 1, (T,) R, S], packed (one filter per channel)",
+      "readonly": true,
+      "tensor": {
+        "dims": [
+          "K",
+          "1",
+          "T",
+          "R",
+          "S"
+        ],
+        "strides": [
+          "T * R * S",
+          "T * R * S",
+          "R * S",
+          "S",
+          "1"
+        ]
+      }
+    },
+    {
+      "name": "y",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "doc": "y [N, K = C, (Z,) P, Q] (written), packed in x's layout",
+      "writeonly": true,
+      "tensor": {
+        "dims": [
+          "N",
+          "K",
+          "Z",
+          "P",
+          "Q"
+        ],
+        "strides": [
+          "layout == \"NHWC\" ? Z * P * Q * K : K * Z * P * Q",
+          "layout == \"NHWC\" ? 1 : Z * P * Q",
+          "layout == \"NHWC\" ? P * Q * K : P * Q",
+          "layout == \"NHWC\" ? Q * K : Q",
+          "layout == \"NHWC\" ? K : 1"
+        ]
+      }
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ]
+    },
+    {
+      "name": "D",
+      "type": "i32",
+      "facts": [
+        "D >= 1"
+      ],
+      "doc": "input depth (1 for 1-D and 2-D)"
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "facts": [
+        "H >= 1"
+      ]
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "facts": [
+        "W >= 1"
+      ]
+    },
+    {
+      "name": "Z",
+      "type": "i32",
+      "facts": [
+        "Z >= 1"
+      ],
+      "doc": "output depth (pre and post padding shape it)"
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "facts": [
+        "P >= 1"
+      ]
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "facts": [
+        "Q >= 1"
+      ]
+    },
+    {
+      "name": "T",
+      "type": "i32",
+      "facts": [
+        "T >= 1"
+      ]
+    },
+    {
+      "name": "R",
+      "type": "i32",
+      "facts": [
+        "R >= 1"
+      ]
+    },
+    {
+      "name": "S",
+      "type": "i32",
+      "facts": [
+        "S >= 1"
+      ]
+    },
+    {
+      "name": "pad_d",
+      "type": "i32",
+      "facts": [
+        "pad_d >= 0"
+      ],
+      "doc": "pre-padding"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "facts": [
+        "pad_h >= 0"
+      ]
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "facts": [
+        "pad_w >= 0"
+      ]
+    },
+    {
+      "name": "stride_d",
+      "type": "i32",
+      "facts": [
+        "stride_d >= 1"
+      ]
+    },
+    {
+      "name": "stride_h",
+      "type": "i32",
+      "facts": [
+        "stride_h >= 1"
+      ]
+    },
+    {
+      "name": "stride_w",
+      "type": "i32",
+      "facts": [
+        "stride_w >= 1"
+      ]
+    },
+    {
+      "name": "dil_d",
+      "type": "i32",
+      "facts": [
+        "dil_d >= 1"
+      ]
+    },
+    {
+      "name": "dil_h",
+      "type": "i32",
+      "facts": [
+        "dil_h >= 1"
+      ]
+    },
+    {
+      "name": "dil_w",
+      "type": "i32",
+      "facts": [
+        "dil_w >= 1"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ],
+      "doc": "1: convolution (reflected filter), 0: cross-correlation"
+    },
+    {
+      "name": "K",
+      "type": "i64",
+      "host_only": true,
+      "doc": "output channels (depthwise: K == C)"
+    },
+    {
+      "name": "G",
+      "type": "i64",
+      "host_only": true,
+      "doc": "groups (depthwise: G == C)"
+    },
+    {
+      "name": "x_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of x (n c d h w), for the layout check"
+    },
+    {
+      "name": "x_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "x_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sk",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of w (k c d h w), for the layout check"
+    },
+    {
+      "name": "w_sc",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sd",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sh",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "w_sw",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sn",
+      "type": "i64",
+      "host_only": true,
+      "doc": "element strides of y (n k z p q), for the layout check"
+    },
+    {
+      "name": "y_sk",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sz",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sp",
+      "type": "i64",
+      "host_only": true
+    },
+    {
+      "name": "y_sq",
+      "type": "i64",
+      "host_only": true
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f16",
+        "bf16"
+      ],
+      "default": "f16",
+      "role": "semantic",
+      "doc": "element type of x, w and y"
+    },
+    {
+      "name": "layout",
+      "type": "enum",
+      "values": [
+        "NHWC",
+        "NCHW"
+      ],
+      "default": "NHWC",
+      "role": "semantic",
+      "doc": "channels-last (the channel-diagonal core) or channels-first (the channel-pair core), packed"
+    },
+    {
+      "name": "atom",
+      "type": "int",
+      "values": [
+        16,
+        32
+      ],
+      "default": 16,
+      "role": "tuning",
+      "doc": "the MFMA's K: 16 (16x16x16), 32 (16x16x32: dense on gfx950, the 2:4-sparse smfmac on gfx942, channels-last only)"
+    },
+    {
+      "name": "k",
+      "type": "int",
+      "values": [
+        3,
+        5,
+        7,
+        9
+      ],
+      "default": 3,
+      "role": "bucket",
+      "doc": "the square filter extent the kernel bakes"
+    },
+    {
+      "name": "stride",
+      "type": "int",
+      "values": [
+        1,
+        2
+      ],
+      "default": 1,
+      "role": "bucket",
+      "doc": "the stride on both axes it bakes"
+    },
+    {
+      "name": "waves",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        4,
+        8,
+        16
+      ],
+      "default": 8,
+      "role": "tuning",
+      "doc": "waves a block: 8 channels each (channels-last) or a channel pair each (channels-first)"
+    },
+    {
+      "name": "depth",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "default": 3,
+      "role": "tuning",
+      "doc": "input rows in flight"
+    },
+    {
+      "name": "fold",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "default": 1,
+      "role": "tuning",
+      "doc": "images sharing the MFMA's output columns (32 channels-last, 128 channels-first)"
+    },
+    {
+      "name": "rows",
+      "type": "int",
+      "values": [
+        8,
+        16,
+        32,
+        64
+      ],
+      "default": 32,
+      "role": "tuning",
+      "doc": "output rows a block streams"
+    },
+    {
+      "name": "fastnf",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "role": "semantic",
+      "doc": "1: no non-finite check (inf / NaN inputs leak across the MFMA's channels and columns, the HIP original's behaviour); 0: PyTorch semantics, a block or wave with a non-finite input or tap recomputes its outputs exactly"
+    }
+  ],
+  "constraints": [
+    "(atom == 16 && (target.name == \"gfx90a\" || target.name == \"gfx942\" || target.name == \"gfx950\" || (target.name == \"gfx908\" && dtype == \"f16\"))) || (atom == 32 && (target.name == \"gfx950\" || (layout == \"NHWC\" && target.name == \"gfx942\")))",
+    "layout == \"NCHW\" || fold <= 4",
+    "lds_bytes <= 65536"
+  ],
+  "let": {
+    "x_packed": "layout == \"NHWC\" ? (C == 1 || x_sc == 1) && (W == 1 || x_sw == C) && (H == 1 || x_sh == W * C) && (D == 1 || x_sd == H * W * C) && (N == 1 || x_sn == D * H * W * C) : (W == 1 || x_sw == 1) && (H == 1 || x_sh == W) && (D == 1 || x_sd == H * W) && (C == 1 || x_sc == D * H * W) && (N == 1 || x_sn == C * D * H * W)",
+    "y_packed": "layout == \"NHWC\" ? (K == 1 || y_sk == 1) && (Q == 1 || y_sq == K) && (P == 1 || y_sp == Q * K) && (Z == 1 || y_sz == P * Q * K) && (N == 1 || y_sn == Z * P * Q * K) : (Q == 1 || y_sq == 1) && (P == 1 || y_sp == Q) && (Z == 1 || y_sz == P * Q) && (K == 1 || y_sk == Z * P * Q) && (N == 1 || y_sn == K * Z * P * Q)",
+    "w_packed": "(S == 1 || w_sw == 1) && (R == 1 || w_sh == S) && (T == 1 || w_sd == R * S) && (K == 1 || w_sk == T * R * S)",
+    "passes": "(k + stride + atom / 8 - 1) / (atom / 8)",
+    "lds_bytes": "layout == \"NHWC\" ? 2 * (fold * (stride * (32 / fold) + (atom / 8) * passes) + 32) * waves * 16 : 0",
+    "block": "64 * waves",
+    "img_in_bytes": "H * W * C * 2",
+    "img_out_bytes": "P * Q * C * 2",
+    "grid_x": "ceil_div(N, fold) * ceil_div(P, rows) * (layout == \"NHWC\" ? ceil_div(Q, 32 / fold) * (C / (8 * waves)) : ceil_div(Q, 128 / fold) * ceil_div(ceil_div(C, 2), waves))"
+  },
+  "applicability": [
+    "K == C",
+    "G == C",
+    "x_packed",
+    "y_packed",
+    "w_packed",
+    "D == 1 && T == 1 && Z == 1",
+    "R == k && S == k",
+    "dil_h == 1 && dil_w == 1",
+    "stride_h == stride && stride_w == stride",
+    "layout == \"NCHW\" || C % (8 * waves) == 0",
+    "fold * img_in_bytes <= 2147483647 && fold * img_out_bytes <= 2147483647",
+    "C * k * k * 2 < 2147483647",
+    "grid_x < 2147483647"
+  ],
+  "launch": {
+    "workgroup": [
+      "block"
+    ],
+    "grid": [
+      "grid_x"
+    ]
+  },
+  "fusion": {
+    "epilogues": [
+      {
+        "name": "y",
+        "param": "y",
+        "coords": [
+          "n",
+          "k",
+          "z",
+          "p",
+          "q"
+        ],
+        "compute": "f32"
+      }
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_depthwise_mfma_fwd",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionFwd node, depthwise (groups == C == K), x/w/y f16 or bf16, packed NHWC or NCHW, 2-D. The catalog is the conv branch's shipped set (CATALOG-SIZES.md, policy B: reproduce, closure pending a user decision).",
+    "symbols": {
+      "graph_match": "jitkc.conv_depthwise_mfma_fwd.graph_match",
+      "kernel_match": "jitkc.conv_depthwise_mfma_fwd.kernel_match",
+      "score": "jitkc.conv_depthwise_mfma_fwd.score",
+      "dispatch": "jitkc.conv_depthwise_mfma_fwd.dispatch"
+    },
+    "catalog": [
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 8,
+        "depth": 3,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 8,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 16,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 4,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 8,
+        "depth": 2,
+        "fold": 1,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 4,
+        "depth": 3,
+        "fold": 4,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 2,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 8,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 16,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 8,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 2,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 2,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 8,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 16,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 8,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 2,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 2,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 8,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 16,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 8,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 2,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 2,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 8,
+        "depth": 3,
+        "fold": 2,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 8,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 16,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 16,
+        "depth": 2,
+        "fold": 1,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 8,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 4,
+        "depth": 3,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 2,
+        "depth": 2,
+        "fold": 1,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 1,
+        "depth": 2,
+        "fold": 1,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 8,
+        "depth": 3,
+        "fold": 2,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 8,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 16,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 16,
+        "depth": 2,
+        "fold": 1,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 8,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 4,
+        "depth": 3,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 2,
+        "depth": 2,
+        "fold": 1,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NHWC",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 1,
+        "depth": 2,
+        "fold": 1,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 1,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 4,
+        "depth": 3,
+        "fold": 2,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 4,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 8,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 1,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 4,
+        "depth": 3,
+        "fold": 2,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 4,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 8,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 1,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 4,
+        "depth": 3,
+        "fold": 2,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 4,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 8,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 7,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 1,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 4,
+        "depth": 3,
+        "fold": 2,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 4,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 1,
+        "depth": 2,
+        "fold": 8,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 9,
+        "stride": 1,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 1,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 4,
+        "depth": 3,
+        "fold": 2,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 1,
+        "depth": 2,
+        "fold": 4,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 1,
+        "depth": 2,
+        "fold": 8,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 3,
+        "stride": 2,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 4,
+        "depth": 2,
+        "fold": 1,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 1,
+        "depth": 3,
+        "fold": 2,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 4,
+        "depth": 3,
+        "fold": 2,
+        "rows": 64,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 32,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 1,
+        "depth": 2,
+        "fold": 4,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 1,
+        "depth": 2,
+        "fold": 8,
+        "rows": 16,
+        "fastnf": 0
+      },
+      {
+        "layout": "NCHW",
+        "atom": [
+          32,
+          16
+        ],
+        "k": 5,
+        "stride": 2,
+        "waves": 4,
+        "depth": 2,
+        "fold": 4,
+        "rows": 8,
+        "fastnf": 0
+      }
+    ]
+  }
+}

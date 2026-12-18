@@ -94,9 +94,9 @@ behind it are in the [design](../design.md).
 ## hipDNN integration
 
 - hipDNN's plugin SDK has a `jitkc` kernel-source kind, with an optional knob vector.
-- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitkc and three engines: `jitkc:rmsnorm`,
-  `jitkc:conv_fwd_igemm_wmma` and `jitkc:conv_fwd_dw_rowtile`. Each ranks after the
-  existing engines it overlaps.
+- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitkc, the AOT engine `jitkc:rmsnorm`, and every
+  engine a `src/engines/kernel_ingestor_engine/descriptors/jitkc/conv/<family>/<kernel>/hkp_engine.cmake` declares
+  (the convolution engines). Each ranks after the existing engines it overlaps.
 - **AOT with JIT fallback.** `HkpJitkcAot.cmake` compiles each engine's catalog for the selected architectures
   and the descriptor packer packs it. Unfused graphs run the shipped object after checking its symbol, target
   and argument layout; fused graphs and knob vectors outside the catalog compile at plan build.

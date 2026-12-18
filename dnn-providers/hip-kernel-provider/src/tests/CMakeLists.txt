@@ -211,6 +211,11 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     endif()
 
     add_subdirectory(engines/kernel_ingestor_engine)
+    if(HIPKERNELPROVIDER_ENABLE_JITKC_CONV)
+        # The jitkc convolution engines' host tests (their kernel-tree tests are added with jitkc's
+        # own tests, from the provider's CMakeLists.txt).
+        add_subdirectory(engines/jitkc/conv)
+    endif()
 
     # descriptorSearchDirectory()'s tests assert which of its three sources answered, and
     # the only way to tell branch 2 or 3 from a failed lookup is that both end in this
@@ -346,6 +351,14 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # The multi-launch set is read by this binary alone, and by no census entry.
     if(TARGET hkp_packaging_multi_launch)
         add_dependencies(hip_kernel_provider_tests hkp_packaging_multi_launch)
+    endif()
+
+    # The packed jitkc test fixtures (hkp_add_jitkc_test_fixtures): read by this binary alone,
+    # binary-relative like the sets above; the cases skip when this configuration packs none.
+    if(TARGET hkp_packaging_jitkc_fixtures)
+        target_compile_definitions(hip_kernel_provider_tests PRIVATE
+            HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/jitkc_fixtures")
+        add_dependencies(hip_kernel_provider_tests hkp_packaging_jitkc_fixtures)
     endif()
 
     # FlyDSL's kernels, and the HipMlops bundles (HKP_HIP_MLOPS_SHIPPED above), ship in the

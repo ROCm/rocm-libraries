@@ -1,0 +1,433 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_naive_bwd",
+  "std": "1",
+  "kernel": "conv_naive_bwd.jitkc",
+  "doc": "Naive direct convolution backward data, the coverage floor: one thread per dx element, a gather (every dx element is written, including those no output reaches, with no scatter and no atomics), f32 accumulation in a fixed order (k in the group, then depth, row, column taps whose (i + pad - tap * dil) is a multiple of the stride), one rounding at the store. Params in forward roles: x is dx, y is dy. Every extent, padding, stride, dilation and tensor stride is a runtime value (sizes i32, tensor strides i64). Port of the hip kernel provider's CONV_NAIVE_BWD (ConvNaiveBwd).",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<${dtype},global>",
+      "tensor": {
+        "dims": [
+          "N",
+          "C",
+          "D",
+          "H",
+          "W"
+        ],
+        "strides": [
+          "x_sn",
+          "x_sc",
+          "x_sd",
+          "x_sh",
+          "x_sw"
+        ]
+      },
+      "doc": "dx (written), any element strides with distinct addresses",
+      "writeonly": true
+    },
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "tensor": {
+        "dims": [
+          "K",
+          "C / G",
+          "T",
+          "R",
+          "S"
+        ],
+        "strides": [
+          "w_sk",
+          "w_sc",
+          "w_sd",
+          "w_sh",
+          "w_sw"
+        ]
+      },
+      "doc": "filter [K, C/G, T, R, S], any element strides",
+      "readonly": true
+    },
+    {
+      "name": "y",
+      "type": "ptr<${dtype},global>",
+      "tensor": {
+        "dims": [
+          "N",
+          "K",
+          "Z",
+          "P",
+          "Q"
+        ],
+        "strides": [
+          "y_sn",
+          "y_sk",
+          "y_sz",
+          "y_sp",
+          "y_sq"
+        ]
+      },
+      "doc": "dy, any element strides",
+      "readonly": true
+    },
+    {
+      "name": "N",
+      "type": "i32",
+      "facts": [
+        "N >= 1"
+      ]
+    },
+    {
+      "name": "C",
+      "type": "i32",
+      "facts": [
+        "C >= 1"
+      ]
+    },
+    {
+      "name": "K",
+      "type": "i32",
+      "facts": [
+        "K >= 1"
+      ]
+    },
+    {
+      "name": "G",
+      "type": "i32",
+      "facts": [
+        "G >= 1",
+        "C % G == 0",
+        "K % G == 0"
+      ],
+      "doc": "groups"
+    },
+    {
+      "name": "D",
+      "type": "i32",
+      "facts": [
+        "D >= 1"
+      ]
+    },
+    {
+      "name": "H",
+      "type": "i32",
+      "facts": [
+        "H >= 1"
+      ]
+    },
+    {
+      "name": "W",
+      "type": "i32",
+      "facts": [
+        "W >= 1"
+      ]
+    },
+    {
+      "name": "Z",
+      "type": "i32",
+      "facts": [
+        "Z >= 1"
+      ],
+      "doc": "output depth (with pre and post padding, so not derived from one pad)"
+    },
+    {
+      "name": "P",
+      "type": "i32",
+      "facts": [
+        "P >= 1"
+      ]
+    },
+    {
+      "name": "Q",
+      "type": "i32",
+      "facts": [
+        "Q >= 1"
+      ]
+    },
+    {
+      "name": "T",
+      "type": "i32",
+      "facts": [
+        "T >= 1"
+      ]
+    },
+    {
+      "name": "R",
+      "type": "i32",
+      "facts": [
+        "R >= 1"
+      ]
+    },
+    {
+      "name": "S",
+      "type": "i32",
+      "facts": [
+        "S >= 1"
+      ]
+    },
+    {
+      "name": "pad_d",
+      "type": "i32",
+      "facts": [
+        "pad_d >= 0"
+      ],
+      "doc": "pre-padding; post-padding only shapes Z"
+    },
+    {
+      "name": "pad_h",
+      "type": "i32",
+      "facts": [
+        "pad_h >= 0"
+      ]
+    },
+    {
+      "name": "pad_w",
+      "type": "i32",
+      "facts": [
+        "pad_w >= 0"
+      ]
+    },
+    {
+      "name": "stride_d",
+      "type": "i32",
+      "facts": [
+        "stride_d >= 1"
+      ]
+    },
+    {
+      "name": "stride_h",
+      "type": "i32",
+      "facts": [
+        "stride_h >= 1"
+      ]
+    },
+    {
+      "name": "stride_w",
+      "type": "i32",
+      "facts": [
+        "stride_w >= 1"
+      ]
+    },
+    {
+      "name": "dil_d",
+      "type": "i32",
+      "facts": [
+        "dil_d >= 1"
+      ]
+    },
+    {
+      "name": "dil_h",
+      "type": "i32",
+      "facts": [
+        "dil_h >= 1"
+      ]
+    },
+    {
+      "name": "dil_w",
+      "type": "i32",
+      "facts": [
+        "dil_w >= 1"
+      ]
+    },
+    {
+      "name": "x_sn",
+      "type": "i64",
+      "facts": [
+        "x_sn >= 0"
+      ],
+      "doc": "element strides of x, (n, c, d, h, w)"
+    },
+    {
+      "name": "x_sc",
+      "type": "i64",
+      "facts": [
+        "x_sc >= 0"
+      ]
+    },
+    {
+      "name": "x_sd",
+      "type": "i64",
+      "facts": [
+        "x_sd >= 0"
+      ]
+    },
+    {
+      "name": "x_sh",
+      "type": "i64",
+      "facts": [
+        "x_sh >= 0"
+      ]
+    },
+    {
+      "name": "x_sw",
+      "type": "i64",
+      "facts": [
+        "x_sw >= 0"
+      ]
+    },
+    {
+      "name": "w_sk",
+      "type": "i64",
+      "facts": [
+        "w_sk >= 0"
+      ],
+      "doc": "element strides of w, (k, c, t, r, s)"
+    },
+    {
+      "name": "w_sc",
+      "type": "i64",
+      "facts": [
+        "w_sc >= 0"
+      ]
+    },
+    {
+      "name": "w_sd",
+      "type": "i64",
+      "facts": [
+        "w_sd >= 0"
+      ]
+    },
+    {
+      "name": "w_sh",
+      "type": "i64",
+      "facts": [
+        "w_sh >= 0"
+      ]
+    },
+    {
+      "name": "w_sw",
+      "type": "i64",
+      "facts": [
+        "w_sw >= 0"
+      ]
+    },
+    {
+      "name": "y_sn",
+      "type": "i64",
+      "facts": [
+        "y_sn >= 0"
+      ],
+      "doc": "element strides of y, (n, k, z, p, q)"
+    },
+    {
+      "name": "y_sk",
+      "type": "i64",
+      "facts": [
+        "y_sk >= 0"
+      ]
+    },
+    {
+      "name": "y_sz",
+      "type": "i64",
+      "facts": [
+        "y_sz >= 0"
+      ]
+    },
+    {
+      "name": "y_sp",
+      "type": "i64",
+      "facts": [
+        "y_sp >= 0"
+      ]
+    },
+    {
+      "name": "y_sq",
+      "type": "i64",
+      "facts": [
+        "y_sq >= 0"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ],
+      "doc": "1: convolution (reflected filter), 0: cross-correlation"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of x, w and y"
+    }
+  ],
+  "applicability": [
+    "D + pad_d + Z * stride_d + T * dil_d < 2147483647",
+    "H + pad_h + P * stride_h + R * dil_h < 2147483647",
+    "W + pad_w + Q * stride_w + S * dil_w < 2147483647"
+  ],
+  "let": {
+    "total": "N * C * D * H * W",
+    "div_w_l": {"expr": "udiv_shift(W)", "kernel": "i32"},
+    "div_w_m": {"expr": "udiv_magic64(W)", "kernel": "i64", "doc": "magic divisor of W (std.index.divisor64_from), evaluated by the host"},
+    "div_h_l": {"expr": "udiv_shift(H)", "kernel": "i32"},
+    "div_h_m": {"expr": "udiv_magic64(H)", "kernel": "i64", "doc": "magic divisor of H (std.index.divisor64_from), evaluated by the host"},
+    "div_d_l": {"expr": "udiv_shift(D)", "kernel": "i32"},
+    "div_d_m": {"expr": "udiv_magic64(D)", "kernel": "i64", "doc": "magic divisor of D (std.index.divisor64_from), evaluated by the host"},
+    "div_c_l": {"expr": "udiv_shift(C)", "kernel": "i32"},
+    "div_c_m": {"expr": "udiv_magic64(C)", "kernel": "i64", "doc": "magic divisor of C (std.index.divisor64_from), evaluated by the host"},
+    "div_sd_l": {"expr": "udiv_shift(stride_d)", "kernel": "i32"},
+    "div_sd_m": {"expr": "udiv_magic32(stride_d)", "kernel": "i32", "doc": "magic divisor of stride_d (std.index.divisor_from), evaluated by the host"},
+    "div_sh_l": {"expr": "udiv_shift(stride_h)", "kernel": "i32"},
+    "div_sh_m": {"expr": "udiv_magic32(stride_h)", "kernel": "i32", "doc": "magic divisor of stride_h (std.index.divisor_from), evaluated by the host"},
+    "div_sw_l": {"expr": "udiv_shift(stride_w)", "kernel": "i32"},
+    "div_sw_m": {"expr": "udiv_magic32(stride_w)", "kernel": "i32", "doc": "magic divisor of stride_w (std.index.divisor_from), evaluated by the host"}
+  },
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "min(ceil_div(total, 256), 1048576)"
+    ]
+  },
+  "hipdnn": {
+    "engine": "jitkc:conv_naive_bwd",
+    "sdk_version": "1.2.0",
+    "behavior_notes": [
+      "runtime_compilation"
+    ],
+    "numerical_notes": [],
+    "doc": "Escape-hatch symbols until declarative matching lands. Graph: one ConvolutionBwd node, dx/w/dy one of f32/f16/bf16, any strides, rank 3-5, any groups, padding, stride, dilation and conv mode, within the naive workload budget.",
+    "symbols": {
+      "graph_match": "jitkc.conv_naive_bwd.graph_match",
+      "kernel_match": "jitkc.conv_naive_bwd.kernel_match",
+      "score": "jitkc.conv_naive_bwd.score",
+      "dispatch": "jitkc.conv_naive_bwd.dispatch"
+    }
+  },
+  "op": {
+    "name": "conv_dgrad",
+    "bind": {
+      "x": "\"dx\"",
+      "y": "\"dy\"",
+      "x_sn": "dx_sn",
+      "x_sc": "dx_sc",
+      "x_sd": "dx_sd",
+      "x_sh": "dx_sh",
+      "x_sw": "dx_sw",
+      "y_sn": "dy_sn",
+      "y_sk": "dy_sk",
+      "y_sz": "dy_sz",
+      "y_sp": "dy_sp",
+      "y_sq": "dy_sq",
+      "pad_d": "pre_pad_d",
+      "pad_h": "pre_pad_h",
+      "pad_w": "pre_pad_w",
+      "flip": "conv_mode == \"CONVOLUTION\" ? 1 : 0"
+    },
+    "require": [
+      "compute_type == \"FLOAT\" || (compute_type == \"HALF\" && dtype == \"f16\")"
+    ]
+  }
+}

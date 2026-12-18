@@ -1,0 +1,41 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_wrw_reduce_fold",
+  "std": "1",
+  "kernel": "conv_wrw_reduce_fold.jitkc",
+  "doc": "Convolution backward weights, the width fold's reduce of conv_wrw (port of the hip kernel provider's ConvWrwReduceFold): adds the f32 partials of the folded problem, [split][T R fw][K][s C] (one group), in the wrw reduces' fixed order (four split groups, ((g0 + g1) + g2) + g3) and writes folded channel j C + c, tap (t, r, tau) to dw tap (t, r, (tau - pre) s + j + pad) of input channel c through dw's strides, rounded once; taps outside the filter are dropped; true convolution reflects the graph's taps. An auxiliary kernel of the conv_wrw engine.",
+  "params": [
+    {"name": "partial", "type": "ptr<f32,global>", "noalias": true, "readonly": true,
+     "doc": "the folded partials, `splits` slabs of [T R fw][K][s C], `slab` elements apart"},
+    {"name": "grad_w", "type": "ptr<${dtype},global>", "noalias": true, "writeonly": true,
+     "doc": "dw [K][C][T][R][S] through its strides"},
+    {"name": "kg", "type": "i32", "facts": ["kg >= 1"], "doc": "output channels (one group)"},
+    {"name": "cf", "type": "i32", "facts": ["cf >= 1"], "doc": "folded input channels, s C"},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"], "doc": "the graph's input channels"},
+    {"name": "T", "type": "i32", "facts": ["T >= 1"], "doc": "filter depth"},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"], "doc": "filter height"},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"], "doc": "the graph's filter width"},
+    {"name": "fw", "type": "i32", "facts": ["fw >= 1"], "doc": "the folded filter width"},
+    {"name": "fs", "type": "i32", "facts": ["fs >= 2"], "doc": "the fold: the graph's width stride"},
+    {"name": "pre", "type": "i32", "facts": ["pre >= 0"], "doc": "the folded width padding"},
+    {"name": "pad", "type": "i32", "facts": ["pad >= 0"], "doc": "the graph's width padding less the staged shift"},
+    {"name": "flip", "type": "i32", "facts": ["flip >= 0"], "doc": "1: true convolution (dw taps reflected)"},
+    {"name": "splits", "type": "i32", "facts": ["splits >= 1"], "doc": "partial slabs"},
+    {"name": "slab", "type": "i64", "facts": ["slab >= 1"], "doc": "elements from one slab to the next"},
+    {"name": "w_sk", "type": "i64", "facts": ["w_sk >= 0"], "doc": "dw's element stride per output channel"},
+    {"name": "w_sc", "type": "i64", "facts": ["w_sc >= 0"], "doc": "per input channel"},
+    {"name": "w_sd", "type": "i64", "facts": ["w_sd >= 0"], "doc": "per depth tap"},
+    {"name": "w_sh", "type": "i64", "facts": ["w_sh >= 0"], "doc": "per height tap"},
+    {"name": "w_sw", "type": "i64", "facts": ["w_sw >= 0"], "doc": "per width tap"}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f32", "role": "semantic",
+     "doc": "element type of dw"},
+    {"name": "quads", "values": [16, 32, 64], "default": 64, "role": "tuning",
+     "doc": "quads (4 folded channels of one tap and output channel) a block; the block is quads x 4 split groups (the plan's: the largest that still gives every dispatch unit two blocks, down to 16)"}
+  ],
+  "constraints": [],
+  "let": {"threads": "4 * quads", "cq": "ceil_div(cf, 4)", "blocks": "ceil_div(T * R * fw * kg * cq, quads)"},
+  "applicability": ["blocks <= 2147483647", "T * R * S <= 2147483647"],
+  "launch": {"workgroup": ["threads"], "grid": ["blocks"]}
+}

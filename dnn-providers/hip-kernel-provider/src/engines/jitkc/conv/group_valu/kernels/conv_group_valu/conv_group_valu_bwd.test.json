@@ -1,0 +1,10 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {"sgpr_spill": {"max": 128}},
+      "why": "the prepared filter streams through wave-uniform scalar loads (kb x fs floats a channel-row, up to cb x taps x kb live in a channel step) beside about 30 i32 kernel arguments; LLVM spills SGPRs to VGPR lanes (v_writelane), not to scratch. The HIP original compiles to the same pattern (gfx942: 106 SGPRs, up to 78 SGPR spills). scratch and VGPR spills stay at 0."
+    }
+  ]
+}

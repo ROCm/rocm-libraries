@@ -1,0 +1,192 @@
+{
+ "kernel": "conv_group_wrw",
+ "knobs": "descriptor defaults",
+ "schema": "jitkc.golden/v0",
+ "targets": {
+  "gfx11-generic": {
+   "loops": [
+    {
+     "branch": 1,
+     "instructions": 698,
+     "lds.load.u16_d16": 80,
+     "lds.load.u16_d16_hi": 80,
+     "matrix": 9,
+     "s_waitcnt": 90,
+     "salu": 36,
+     "valu": 401
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 8304,
+    "occupancy": 7,
+    "scratch_bytes": 0,
+    "sgpr": 82,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 135,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 14,
+    "branch": 58,
+    "global.load.b128": 3,
+    "global.store.b16": 72,
+    "global.store.b32": 72,
+    "instructions": 4186,
+    "lds.load.b32": 109,
+    "lds.load.u16_d16": 80,
+    "lds.load.u16_d16_hi": 80,
+    "lds.store.b128": 3,
+    "lds.store.b16": 1,
+    "lds.store.b32": 108,
+    "matrix": 9,
+    "s_waitcnt": 206,
+    "salu": 1224,
+    "scalar_load": 5,
+    "valu": 1949,
+    "vopd_pairs": 189
+   }
+  },
+  "gfx1151": {
+   "loops": [
+    {
+     "branch": 1,
+     "instructions": 698,
+     "lds.load.u16_d16": 80,
+     "lds.load.u16_d16_hi": 80,
+     "matrix": 9,
+     "s_waitcnt": 90,
+     "salu": 36,
+     "valu": 401
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 8304,
+    "occupancy": 10,
+    "scratch_bytes": 0,
+    "sgpr": 82,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 135,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 14,
+    "branch": 58,
+    "global.load.b128": 3,
+    "global.store.b16": 72,
+    "global.store.b32": 72,
+    "instructions": 4224,
+    "lds.load.b32": 109,
+    "lds.load.u16_d16": 80,
+    "lds.load.u16_d16_hi": 80,
+    "lds.store.b128": 3,
+    "lds.store.b16": 1,
+    "lds.store.b32": 108,
+    "matrix": 9,
+    "s_waitcnt": 188,
+    "salu": 1323,
+    "scalar_load": 5,
+    "valu": 1885,
+    "vopd_pairs": 188
+   }
+  },
+  "gfx1250": {
+   "unsupported": "compile/unsupported: constraint violated: form == \"fma\" || target.has_mfma || ((target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\") && eb == 2) (knobs: {\"cb\":1,\"cf\":0,\"cg\":0,\"dtype\":\"f16\",\"form\":\"mma\",\"nbi\":0,\"nbo\":0,\"px\":0,\"stride\":1,\"th\":4,\"tw\":16}, target gfx1250)"
+  },
+  "gfx942": {
+   "loops": [
+    {
+     "branch": 1,
+     "instructions": 266,
+     "lds.load.b16": 40,
+     "matrix": 9,
+     "s_waitcnt": 21,
+     "salu": 11,
+     "valu": 184
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 8304,
+    "occupancy": 7,
+    "scratch_bytes": 0,
+    "sgpr": 65,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 67,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 14,
+    "branch": 42,
+    "global.load.b128": 2,
+    "global.store.b16": 36,
+    "global.store.b32": 36,
+    "instructions": 2351,
+    "lds.load.b16": 40,
+    "lds.load.b32": 63,
+    "lds.store.b128": 2,
+    "lds.store.b16": 1,
+    "lds.store.b32": 63,
+    "matrix": 9,
+    "s_waitcnt": 88,
+    "salu": 1021,
+    "scalar_load": 5,
+    "valu": 929
+   }
+  },
+  "gfx950": {
+   "loops": [
+    {
+     "branch": 1,
+     "instructions": 75,
+     "lds.load.b16": 10,
+     "matrix": 9,
+     "s_waitcnt": 10,
+     "salu": 4,
+     "valu": 41
+    }
+   ],
+   "resources": {
+    "agpr": 0,
+    "lds_bytes": 8304,
+    "occupancy": 8,
+    "scratch_bytes": 0,
+    "sgpr": 65,
+    "sgpr_spill": 0,
+    "sgpr_spill_lanes": 0,
+    "sgpr_spill_memory": 0,
+    "vgpr": 63,
+    "vgpr_spill": 0
+   },
+   "totals": {
+    "barrier": 14,
+    "branch": 42,
+    "global.load.b128": 2,
+    "global.store.b16": 36,
+    "global.store.b32": 36,
+    "instructions": 2159,
+    "lds.load.b16": 10,
+    "lds.load.b32": 63,
+    "lds.store.b128": 2,
+    "lds.store.b16": 1,
+    "lds.store.b32": 63,
+    "matrix": 9,
+    "s_waitcnt": 77,
+    "salu": 1012,
+    "scalar_load": 5,
+    "valu": 787
+   }
+  }
+ },
+ "toolchain": {
+  "llvm_revision": "424729dba653",
+  "sdk": "10.3.0a20261121"
+ }
+}

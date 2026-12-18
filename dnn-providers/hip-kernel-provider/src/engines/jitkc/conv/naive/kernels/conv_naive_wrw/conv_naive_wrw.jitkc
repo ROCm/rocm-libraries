@@ -1,0 +1,113 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Naive direct convolution backward weights (port of the hip kernel provider's ConvNaiveWrw):
+#   dw[k, c', f] = sum over n and output positions o of x[n, c, o * stride - pad + f(f) * dil] * dy[n, k, o]
+# per spatial axis, where c = (k's group) * C/G + c' and f(.) reflects a tap in convolution mode (flip = 1;
+# the reflection is its own inverse, so the tap that reads filter element f is f(f)). Padding positions are
+# skipped. One 256-lane workgroup per dw element, grid-strided over the dw elements: lane j sums, in f32
+# with one fma per term, the flat (n, z, p, q) positions j, j + 256, ...; the workgroup then adds the 256
+# lane sums in a fixed binary tree in LDS (lane j adds lane j + half, half = 128 .. 1, a barrier after
+# each level), so the result is bitwise repeatable with no atomics and no workspace. Lane 0 stores, with
+# one rounding. Params in forward roles: w is dw, y is dy.
+# Extents, padding, stride and dilation are i32 (coordinates are 32-bit, dw elements fewer than 2^31, both
+# bounded by the descriptor's applicability); tensor strides are i64; the flat position (which may pass 2^31)
+# is decoded with std.index.divisor64_from and the dw element with std.index.divisor_from (magic numbers
+# the host computes as descriptor lets).
+kernel: conv_naive_wrw
+language: jkl
+code:
+  local DT = knob.dtype
+  local I32, I64 = "i32", "i64"
+  local LANES = jitkc.block_size(0)
+  jitkc.require(LANES == 256, "conv_naive_wrw: the tree sums one 256-lane workgroup")
+  local index = jitkc.import("std.index")
+
+  local function widen(v)
+    return DT == "f32" and v or v:cast("f32")
+  end
+  local function off(i, stride)
+    return i:cast(I64) * stride
+  end
+
+  local flipped = flip:ne(0)
+  local function filter_index(tap, extent)
+    return jitkc.select(flipped, extent - 1 - tap, tap)
+  end
+
+  -- Tensor accesses carry GEP inbounds (jitkc.ir_flags("inbounds")): every offset formed here is an element of its
+  -- tensor (an input read only after its coordinates passed the range check, the output at a decoded coordinate), so
+  -- no address leaves the allocation.
+  local function inb(fn) return jitkc.ir_flags("inbounds", fn) end
+
+  local cpg = C / G
+  local kpg = K / G
+  -- dw elements: K * C/G * T * R * S < 2^31 (applicability); positions N * Z * P * Q may pass it.
+  local total = K * cpg * T * R * S
+  local positions = N:cast(I64) * Z:cast(I64) * P:cast(I64) * Q:cast(I64)
+  -- magic divisors from the host (descriptor lets div_<t>_m / div_<t>_l): no division in the kernel,
+  -- not even at setup
+  local function hdiv64(t, d) return index.divisor64_from(jitkc.let("div_" .. t .. "_m"), jitkc.let("div_" .. t .. "_l"), d) end
+  local function hdiv(t, d) return index.divisor_from(jitkc.let("div_" .. t .. "_m"), jitkc.let("div_" .. t .. "_l"), d) end
+  local DQ, DP, DZ = hdiv64("q", Q), hdiv64("p", P), hdiv64("z", Z)
+  local DIV_S, DIV_R, DIV_T = hdiv("s", S), hdiv("r", R), hdiv("t", T)
+  local DIV_G = hdiv("g", cpg)
+  local lane = jitkc.thread_id(0)
+  local zero = jitkc.const("f32", 0.0)
+  local sums = jitkc.lds("f32", LANES, {name = "sums"})
+
+  jitkc.for_(jitkc.block_id(0), total, jitkc.num_groups(0), function(flat)
+    -- dw is decoded (k, c', t, r, s), s fastest, whatever its strides.
+    local rest, fs = DIV_S:divrem(flat)
+    local fr, ft, lc
+    rest, fr = DIV_R:divrem(rest)
+    rest, ft = DIV_T:divrem(rest)
+    local k
+    k, lc = DIV_G:divrem(rest)
+    local c = (k / kpg) * cpg + lc
+    local td = filter_index(ft, T)
+    local th = filter_index(fr, R)
+    local tw = filter_index(fs, S)
+    local xc = off(c, x_sc)
+    local yk = off(k, y_sk)
+
+    local acc = jitkc.for_(lane:cast(I64), positions, LANES, {zero}, function(pos, acc_p)
+      local at, q64 = DQ:divrem(pos)
+      local p64, z64
+      at, p64 = DP:divrem(at)
+      local n64
+      n64, z64 = DZ:divrem(at)
+      local oq, op, oz, n = q64:trunc(I32), p64:trunc(I32), z64:trunc(I32), n64:trunc(I32)
+      local id = oz * stride_d - pad_d + td * dil_d
+      local ih = op * stride_h - pad_h + th * dil_h
+      local iw = oq * stride_w - pad_w + tw * dil_w
+      local inside = jitkc.and_(jitkc.and_(jitkc.and_(id:ge(0), id:lt(D)), jitkc.and_(ih:ge(0), ih:lt(H))),
+                                jitkc.and_(iw:ge(0), iw:lt(W)))
+      return jitkc.if_(inside, function()
+        return inb(function()
+          local xv = widen(x[off(n, x_sn) + xc + off(id, x_sd) + off(ih, x_sh) + off(iw, x_sw)])
+          local dyv = widen(y[off(n, y_sn) + yk + off(oz, y_sz) + off(op, y_sp) + off(oq, y_sq)])
+          return jitkc.fma(xv, dyv, acc_p)
+        end)
+      end, function() return acc_p end)
+    end)
+
+    -- The lanes' sums in a fixed tree: lane j adds lane j + half at each level.
+    sums[lane] = acc
+    jitkc.barrier("lds")
+    local half = LANES // 2
+    while half > 0 do
+      local h = half
+      jitkc.if_(lane:lt(h), function()
+        sums[lane] = sums[lane] + sums[lane + h]
+      end)
+      jitkc.barrier("lds")
+      half = half // 2
+    end
+    jitkc.if_(lane:eq(0), function()
+      local total_sum = sums[0]
+      local wo = off(k, w_sk) + off(lc, w_sc) + off(ft, w_sd) + off(fr, w_sh) + off(fs, w_sw)
+      inb(function() w[wo] = DT == "f32" and total_sum or total_sum:cast(DT) end)
+    end)
+    jitkc.barrier("lds") -- sums is reused by the workgroup's next dw element
+  end)

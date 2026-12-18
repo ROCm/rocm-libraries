@@ -1,0 +1,4 @@
+[
+ {"what": "conv: conv_igemm_bwd f16 fma 128x128x32 3x3 pad 1", "args": ["--knobs", "{\"dtype\": \"f16\", \"atom\": \"fma\", \"bm\": 128, \"bn\": 128, \"bk\": 32, \"wm\": 0, \"wn\": 0, \"vec\": 8}", "--problem", "{\"N\": 2, \"C\": 64, \"H\": 14, \"W\": 14, \"K\": 64}"]},
+ {"what": "conv: conv_igemm_bwd f32 fma 64x64x16 vec 1 grouped stride 2", "args": ["--knobs", "{\"dtype\": \"f32\", \"atom\": \"fma\", \"bm\": 64, \"bn\": 64, \"bk\": 16, \"wm\": 0, \"wn\": 0, \"vec\": 1}", "--problem", "{\"N\": 2, \"C\": 32, \"H\": 15, \"W\": 13, \"K\": 16, \"G\": 4, \"stride_h\": 2, \"stride_w\": 2, \"pad_h\": 1, \"pad_w\": 1}"]}
+]

@@ -344,7 +344,7 @@ typedef BehaviorNote BehaviorNote_t; ///< @brief Type alias for BehaviorNote
 enum class NumericalNote : int32_t
 {
     NOT_SET = 0, ///< No numerical note set.
-    TENSOR_CORE = 1, ///< Engine uses tensor-core instructions.
+    TENSOR_CORE = 1, ///< Matrix (tensor-core) math; on a float graph, TF32-class products.
     DOWN_CONVERT_INPUTS = 2, ///< Engine down-converts inputs to lower precision.
     REDUCED_PRECISION_REDUCTION = 3, ///< Engine reduces in reduced precision.
     FFT = 4, ///< Engine uses an FFT-based algorithm.

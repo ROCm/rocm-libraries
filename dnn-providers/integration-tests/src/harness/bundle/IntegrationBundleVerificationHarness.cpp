@@ -109,19 +109,26 @@ const char* captureModeName(hipStreamCaptureMode mode)
 // file sets for the direction of the scale's convolution, the output type
 // and the device's architecture ([conv_<direction>_tolerance.<type>], or its table for `arch`, the
 // device's raw gcnArchName); the SDK's values when there is no settings file, or the file sets
-// none for them. Nullopt when the output type is not modeled.
+// none for them. The terms of the engine's numerical notes on sigma (tolerance::noteTermsFor) add
+// to them, from the notes rather than the file. Nullopt when the output type is not modeled.
 std::optional<hipdnn_test_sdk::utilities::conv::AbsRelTolerance>
     convToleranceFor(const tolerance::ConvErrorScale& scale,
                      hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
                      const TestSettings* settings,
-                     const std::string& arch)
+                     const std::string& arch,
+                     const tolerance::NoteTerms& terms)
 {
     namespace sdk = hipdnn_test_sdk::utilities::conv;
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
 
+    const auto withNotes = [&](sdk::ConvToleranceCoefficients coefficients) {
+        coefficients.productRelativeError = terms.productRelativeError;
+        coefficients.winogradError = terms.winogradError;
+        return coefficients;
+    };
     if(settings == nullptr)
     {
-        return tolerance::convOutputTolerance(scale, outputType);
+        return tolerance::convOutputTolerance(scale, outputType, withNotes({}));
     }
 
     std::string_view typeName;
@@ -157,7 +164,9 @@ std::optional<hipdnn_test_sdk::utilities::conv::AbsRelTolerance>
         },
         scale);
     return tolerance::convOutputTolerance(
-        scale, outputType, settings->convToleranceCoefficients(direction, typeName, arch));
+        scale,
+        outputType,
+        withNotes(settings->convToleranceCoefficients(direction, typeName, arch)));
 }
 
 } // namespace
@@ -1345,6 +1354,9 @@ IntegrationBundleVerificationHarness::EngineRunResult
         = _deps.engineRunner->execute(session, _engineUnderTest, variantPack);
 
     run.plansBuilt = result.plansBuilt;
+    // What the engine that ran says about its arithmetic, for the output tolerance.
+    _engineNotes = result.ok ? _deps.engineRunner->numericalNotes(session)
+                             : std::vector<hipdnn_frontend::NumericalNote>{};
 
     if(result.declined)
     {
@@ -1855,6 +1867,17 @@ VerificationOutcome
         const auto outputUid = tolerance::hasDynamicToleranceFor(dataType)
                                    ? outputUidOf(label)
                                    : std::optional<int64_t>();
+        // The classes of the engine's numerical notes (tolerance::noteTermsFor): terms on sigma
+        // go into the model, the FFT term on the output's largest reference magnitude.
+        const auto terms = tolerance::noteTermsFor(_engineNotes, dataType, wrapper, outputUid);
+        const auto fftTerm = [&]() -> double {
+            if(!(terms.fftError > 0.0) || !outputUid.has_value())
+            {
+                return 0.0;
+            }
+            const auto moments = tolerance::hostMoments(expectedFor(*outputUid), dataType);
+            return moments.has_value() ? terms.fftError * moments->maxAbs : 0.0;
+        };
         if(outputUid.has_value())
         {
             auto convScale = convScales.find(*outputUid);
@@ -1867,8 +1890,11 @@ VerificationOutcome
             }
             if(convScale->second.has_value())
             {
-                dynamic = convToleranceFor(
-                    *convScale->second, dataType, _deps.policy.testSettings, _deps.policy.arch);
+                dynamic = convToleranceFor(*convScale->second,
+                                           dataType,
+                                           _deps.policy.testSettings,
+                                           _deps.policy.arch,
+                                           terms);
             }
         }
         if(dynamic.has_value())
@@ -1876,10 +1902,33 @@ VerificationOutcome
             return gradingForTensor(currentTestName(),
                                     label,
                                     _deps.policy.testSettings,
-                                    static_cast<float>(dynamic->atol),
+                                    static_cast<float>(dynamic->atol + fftTerm()),
                                     static_cast<float>(dynamic->rtol));
         }
-        const auto value = tolerance::defaultTolerance(wrapper, dataType);
+        auto value = tolerance::defaultTolerance(wrapper, dataType);
+        // An output the dynamic model does not cover keeps its per-op default; on a single
+        // backward-data or backward-weights convolution, a TF32-class engine (TENSOR_CORE or
+        // DOWN_CONVERT_INPUTS on a float output) adds the reduced-precision product term on its
+        // sigma (tolerance::convBwdProductSigma), and a Winograd engine the Winograd term of
+        // either direction, as the dynamic model does.
+        const double productError = terms.productRelativeError;
+        const double winogradError = terms.winogradError;
+        if(terms.onSigma() && outputUid.has_value())
+        {
+            const auto sigma = tolerance::convBwdProductSigma(wrapper, momentsFor, *outputUid);
+            if(sigma.has_value())
+            {
+                namespace conv = hipdnn_test_sdk::utilities::conv;
+                value.atol
+                    += static_cast<float>((conv::REDUCED_PRECISION_PRODUCT_MARGIN * productError
+                                           + conv::WINOGRAD_MARGIN * winogradError)
+                                          * *sigma);
+            }
+        }
+        if(const double fft = fftTerm(); fft > 0.0)
+        {
+            value.atol += static_cast<float>(fft);
+        }
         return gradingForTensor(
             currentTestName(), label, _deps.policy.testSettings, value.atol, value.rtol);
     };

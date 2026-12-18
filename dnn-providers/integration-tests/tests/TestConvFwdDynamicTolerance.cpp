@@ -1784,3 +1784,782 @@ TEST(TestConvFwdDynamicTolerance, HostMomentsSkipTheGapsOfAStridedTensor)
     EXPECT_DOUBLE_EQ(m->meanSquare, 91.0 / 6.0); // 1, 4, 9, 16, 25, 36
     EXPECT_DOUBLE_EQ(m->maxAbs, 6.0);
 }
+
+// ---- reduced-precision products (three-bf16, TF32-class engines) ----------------------
+
+namespace
+{
+
+namespace conv = hipdnn_test_sdk::utilities::conv;
+using hipdnn_frontend::NumericalNote;
+
+// A float problem with the default fill (uniform on [-1, 1], mean square 1/3).
+conv::ConvFpropErrorScale uniformScale(uint64_t accumulationLength)
+{
+    conv::ConvFpropErrorScale scale;
+    scale.accumulationLength = accumulationLength;
+    scale.inputMeanSquare = 1.0 / 3.0;
+    scale.weightMeanSquare = 1.0 / 3.0;
+    return scale;
+}
+
+conv::AbsRelTolerance floatTolerance(const conv::ConvFpropErrorScale& scale, double productError)
+{
+    conv::ConvToleranceCoefficients coefficients;
+    coefficients.productRelativeError = productError;
+    return *tol::convOutputTolerance(scale, DataType::FLOAT, coefficients);
+}
+
+bool graded(const conv::AbsRelTolerance& t, double reference, double result)
+{
+    return std::abs(result - reference) <= t.atol + t.rtol * std::abs(reference);
+}
+
+} // namespace
+
+// A float-multiply engine keeps the float tolerance bit for bit: a zero product error adds
+// nothing, so the TF32 rule cannot reach an exact engine through the arithmetic.
+TEST(TestConvFwdDynamicTolerance, ZeroProductErrorIsTheFloatToleranceBitForBit)
+{
+    for(const uint64_t k : {1u, 27u, 288u, 576u, 4608u})
+    {
+        const auto scale = uniformScale(k);
+        const auto plain = conv::calculateConvFpropOutputTolerance<float>(scale);
+        const auto zero = floatTolerance(scale, 0.0);
+        EXPECT_EQ(plain.atol, zero.atol) << "K " << k;
+        EXPECT_EQ(plain.rtol, zero.rtol) << "K " << k;
+    }
+}
+
+// The three-bf16 term is REDUCED_PRECISION_PRODUCT_MARGIN * 2^-16 * sigma on atol, with
+// sigma = sqrt(K * mean(x^2) * mean(w^2)); rtol does not change.
+TEST(TestConvFwdDynamicTolerance, ThreeBf16ProductsAddTheirTermToAtolOnly)
+{
+    const auto scale = uniformScale(576);
+    const double sigma = std::sqrt(576.0 / 9.0);
+    const auto exact = floatTolerance(scale, 0.0);
+    const auto split = floatTolerance(scale, conv::THREE_BF16_PRODUCT_ERROR);
+    EXPECT_EQ(conv::THREE_BF16_PRODUCT_ERROR, std::ldexp(1.0, -16));
+    EXPECT_DOUBLE_EQ(split.atol - exact.atol,
+                     conv::REDUCED_PRECISION_PRODUCT_MARGIN * std::ldexp(1.0, -16) * sigma);
+    EXPECT_EQ(split.rtol, exact.rtol);
+}
+
+TEST(TestConvFwdDynamicTolerance, NegativeOrNotFiniteProductErrorIsRejected)
+{
+    const auto scale = uniformScale(9);
+    for(const double bad :
+        {-1e-6, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
+    {
+        conv::ConvToleranceCoefficients coefficients;
+        coefficients.productRelativeError = bad;
+        EXPECT_THROW(conv::calculateConvFpropOutputTolerance<float>(scale, coefficients),
+                     std::invalid_argument);
+    }
+}
+
+// cuDNN's meaning: on a float output, TENSOR_CORE (a TF32-class engine: xf32 or the three-bf16
+// split) selects the TF32-class term, and so does DOWN_CONVERT_INPUTS. An engine stating neither
+// is graded as a float multiplier, and a 16-bit output is graded by its own rounding.
+TEST(TestConvFwdDynamicTolerance, TensorCoreOrDownConvertedInputsOnAFloatOutputGradeTf32Products)
+{
+    EXPECT_EQ(tol::TF32_PRODUCT_ERROR, std::ldexp(1.0, -10));
+    EXPECT_EQ(tol::productRelativeErrorFor({}, DataType::FLOAT), 0.0);
+    EXPECT_EQ(tol::productRelativeErrorFor(
+                  {NumericalNote::NONDETERMINISTIC, NumericalNote::WINOGRAD}, DataType::FLOAT),
+              0.0);
+    EXPECT_EQ(tol::productRelativeErrorFor({NumericalNote::TENSOR_CORE}, DataType::FLOAT),
+              tol::TF32_PRODUCT_ERROR);
+    EXPECT_EQ(tol::productRelativeErrorFor({NumericalNote::DOWN_CONVERT_INPUTS}, DataType::FLOAT),
+              tol::TF32_PRODUCT_ERROR);
+    EXPECT_EQ(
+        tol::productRelativeErrorFor(
+            {NumericalNote::TENSOR_CORE, NumericalNote::DOWN_CONVERT_INPUTS}, DataType::FLOAT),
+        tol::TF32_PRODUCT_ERROR);
+    for(const auto type : {DataType::HALF, DataType::BFLOAT16})
+    {
+        EXPECT_EQ(tol::productRelativeErrorFor({NumericalNote::TENSOR_CORE}, type), 0.0);
+        EXPECT_EQ(tol::productRelativeErrorFor({NumericalNote::DOWN_CONVERT_INPUTS}, type), 0.0);
+    }
+}
+
+// The worst default-fill elements of the gfx942 xf32 forward plans (jitkc:conv_igemm_fwd_tf32, TF32
+// multiplies on gfx942) on plain float convolutions: the graph's accumulation length and the
+// (reference, result) pair the harness printed. Each fails the float tolerance a plan without a
+// TF32-class note keeps, passes the TF32-class tolerance, and fails it moved three times as far off.
+TEST(TestConvFwdDynamicTolerance, TheXf32EngineWorstElementsPassTheTf32ToleranceOnly)
+{
+    struct Observed
+    {
+        const char* graph;
+        uint64_t accumulationLength;
+        double reference;
+        double result;
+    };
+    const std::vector<Observed> observed = {
+        {"2-D 1x1, C 128", 128, 4.852413, 4.85823},
+        {"3-D 3x3x3, C 16", 432, 5.141034, 5.130497},
+        {"3-D 3x3x3, C 16, odd extents", 432, 8.766207, 8.755888},
+        {"2-D 1x1, C 256", 256, -2.063216, -2.071112},
+        {"3-D 3x3x3, C 16, batch 64", 432, -6.45103, -6.461289},
+    };
+    for(const auto& o : observed)
+    {
+        const auto scale = uniformScale(o.accumulationLength);
+        const auto exact = floatTolerance(
+            scale, tol::productRelativeErrorFor({NumericalNote::WINOGRAD}, DataType::FLOAT));
+        const auto tf32 = floatTolerance(
+            scale, tol::productRelativeErrorFor({NumericalNote::TENSOR_CORE}, DataType::FLOAT));
+        EXPECT_FALSE(graded(exact, o.reference, o.result)) << o.graph << ": no TF32-class note";
+        EXPECT_TRUE(graded(tf32, o.reference, o.result)) << o.graph;
+        const double far = o.reference + 3.0 * (o.result - o.reference);
+        EXPECT_FALSE(graded(tf32, o.reference, far)) << o.graph << ": three times as far off";
+    }
+}
+
+// The worst element of the five wide-group float graphs the TF32 grouped engine
+// (jitkc:conv_group_fwd_tf32) failed at the float tolerance, on gfx1201 and on gfx90a: the graph's
+// accumulation length (C/g * 3 * 3, default fill) and the (reference, result) pair the harness
+// printed (the engine splits its operands into three bf16 parts). Each fails the float tolerance,
+// as it did, and passes the TF32-class one its TENSOR_CORE note selects; the same element moved
+// three times as far off as that atol fails it.
+TEST(TestConvFwdDynamicTolerance, TheTf32GroupedEngineWorstElementsPassTheTf32ToleranceOnly)
+{
+    struct Observed
+    {
+        const char* graph;
+        uint64_t accumulationLength;
+        double reference;
+        double result;
+    };
+    const std::vector<Observed> observed = {
+        // gfx1201
+        {"l7 g2 cf", 576, 1.726485e+01, 1.726465e+01},
+        {"l7 g2 cl", 576, -1.609353e+01, -1.609374e+01},
+        {"l24 g4 cf", 288, -1.365042e+01, -1.365054e+01},
+        {"l24 g4 cl", 288, 9.589476e+00, 9.589357e+00},
+        {"e11 f16chan g2 cf", 288, -7.676546e+00, -7.676659e+00},
+        // gfx90a
+        {"l7 g2 cf", 576, -1.266745e+01, -1.266731e+01},
+        {"l7 g2 cl", 576, 1.237037e+01, 1.237052e+01},
+        {"l24 g4 cf", 288, -5.514600e+00, -5.514503e+00},
+        {"l24 g4 cl", 288, -1.145356e+01, -1.145346e+01},
+        {"e11 f16chan g2 cf", 288, 7.678770e+00, 7.678875e+00},
+    };
+    for(const auto& o : observed)
+    {
+        const auto scale = uniformScale(o.accumulationLength);
+        const auto exact = floatTolerance(scale, 0.0);
+        const auto split = floatTolerance(
+            scale, tol::productRelativeErrorFor({NumericalNote::TENSOR_CORE}, DataType::FLOAT));
+        EXPECT_FALSE(graded(exact, o.reference, o.result)) << o.graph;
+        EXPECT_TRUE(graded(split, o.reference, o.result)) << o.graph;
+        // Within atol alone, with no help from rtol.
+        EXPECT_LE(std::abs(o.result - o.reference), split.atol) << o.graph;
+        const double corrupted = o.reference + 3.0 * split.atol;
+        EXPECT_FALSE(graded(split, o.reference, corrupted)) << o.graph;
+    }
+}
+
+// ---- reduced-precision products on backward outputs --------------------------------------
+
+namespace
+{
+
+enum class BwdKind
+{
+    DATA,
+    WEIGHTS
+};
+
+// One backward convolution, all float: dx from dy and w, or dw from x and dy.
+flatbuffers::FlatBufferBuilder buildBwdGraph(BwdKind kind,
+                                             const std::vector<int64_t>& xDims,
+                                             const std::vector<int64_t>& wDims,
+                                             const std::vector<int64_t>& yDims,
+                                             int64_t stride = 1)
+{
+    const auto packed = [](const std::vector<int64_t>& dims) {
+        std::vector<int64_t> strides(dims.size(), 1);
+        for(size_t i = dims.size() - 1; i > 0; --i)
+        {
+            strides[i - 1] = strides[i] * dims[i];
+        }
+        return strides;
+    };
+    const auto xs = packed(xDims);
+    const auto ws = packed(wDims);
+    const auto ys = packed(yDims);
+    const std::vector<int64_t> pad(xDims.size() - 2, 1);
+    const std::vector<int64_t> unit(xDims.size() - 2, 1);
+    const std::vector<int64_t> strides(xDims.size() - 2, stride);
+    flatbuffers::FlatBufferBuilder b;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(CreateTensorAttributesDirect(b, X_UID, "x", DataType::FLOAT, &xs, &xDims));
+    tensors.push_back(CreateTensorAttributesDirect(b, W_UID, "w", DataType::FLOAT, &ws, &wDims));
+    tensors.push_back(CreateTensorAttributesDirect(b, Y_UID, "y", DataType::FLOAT, &ys, &yDims));
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    if(kind == BwdKind::DATA)
+    {
+        const auto conv = CreateConvolutionBwdAttributesDirect(
+            b, Y_UID, W_UID, X_UID, &pad, &pad, &strides, &unit, ConvMode::CROSS_CORRELATION);
+        nodes.push_back(CreateNodeDirect(
+            b, "bwd", DataType::FLOAT, NodeAttributes::ConvolutionBwdAttributes, conv.Union()));
+    }
+    else
+    {
+        const auto conv = CreateConvolutionWrwAttributesDirect(
+            b, X_UID, Y_UID, W_UID, &pad, &pad, &strides, &unit, ConvMode::CROSS_CORRELATION);
+        nodes.push_back(CreateNodeDirect(
+            b, "wrw", DataType::FLOAT, NodeAttributes::ConvolutionWrwAttributes, conv.Union()));
+    }
+    b.Finish(CreateGraphDirect(
+        b, "bwd", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
+    return b;
+}
+
+std::optional<tol::InputMoments> uniformMoments(int64_t /*uid*/)
+{
+    return tol::recipeMoments(hipdnn_integration_tests::FillRecipe::free(-1.0f, 1.0f));
+}
+
+} // namespace
+
+TEST(TestConvFwdDynamicTolerance, BackwardProductSigmaUsesEachDirectionsReductionLength)
+{
+    // dx: L = K / G * R * S = 32 * 9.
+    const auto dx = buildBwdGraph(BwdKind::DATA, {2, 4, 16, 16}, {32, 4, 3, 3}, {2, 32, 16, 16});
+    const fb::GraphWrapper dxGraph(dx.GetBufferPointer(), dx.GetSize());
+    const auto dxSigma = tol::convBwdProductSigma(dxGraph, uniformMoments, X_UID);
+    ASSERT_TRUE(dxSigma.has_value());
+    EXPECT_NEAR(*dxSigma, std::sqrt(288.0 / 9.0), 1e-12);
+    EXPECT_FALSE(tol::convBwdProductSigma(dxGraph, uniformMoments, Y_UID).has_value())
+        << "not the output the node writes";
+
+    // dw: L = N * P * Q = 2 * 16 * 16.
+    const auto dw = buildBwdGraph(BwdKind::WEIGHTS, {2, 4, 16, 16}, {32, 4, 3, 3}, {2, 32, 16, 16});
+    const fb::GraphWrapper dwGraph(dw.GetBufferPointer(), dw.GetSize());
+    const auto dwSigma = tol::convBwdProductSigma(dwGraph, uniformMoments, W_UID);
+    ASSERT_TRUE(dwSigma.has_value());
+    EXPECT_NEAR(*dwSigma, std::sqrt(512.0 / 9.0), 1e-12);
+}
+
+// The four fp32 narrow-stem backward-data graphs the TF32 direct engine
+// (jitkc:conv_direct_bwd_tf32) failed at the float default (atol = rtol = 8.5e-6) on gfx90a: the
+// worst element of each, against the default with and without the TF32-class term its TENSOR_CORE
+// note selects.
+TEST(TestConvFwdDynamicTolerance, TheTf32DirectBackwardWorstElementsPassWithTheProductTerm)
+{
+    struct Observed
+    {
+        const char* graph;
+        std::vector<int64_t> x, w, y;
+        double reference;
+        double result;
+    };
+    const std::vector<Observed> observed = {
+        {"3x3s1 c4k32 nchw", {1, 4, 16, 16}, {32, 4, 3, 3}, {1, 32, 16, 16}, 6.069368, 6.069288},
+        {"3x3x3 c1k16 ncdhw",
+         {1, 1, 8, 8, 8},
+         {16, 1, 3, 3, 3},
+         {1, 16, 8, 8, 8},
+         -4.580403,
+         -4.580476},
+    };
+    constexpr double DEFAULT_TOLERANCE = 8.5e-6;
+    for(const auto& o : observed)
+    {
+        const auto graph = buildBwdGraph(BwdKind::DATA, o.x, o.w, o.y);
+        const fb::GraphWrapper wrapper(graph.GetBufferPointer(), graph.GetSize());
+        const auto sigma = tol::convBwdProductSigma(wrapper, uniformMoments, X_UID);
+        ASSERT_TRUE(sigma.has_value()) << o.graph;
+        const double diff = std::abs(o.result - o.reference);
+        const double plain = DEFAULT_TOLERANCE + DEFAULT_TOLERANCE * std::abs(o.reference);
+        const double term
+            = hipdnn_test_sdk::utilities::conv::REDUCED_PRECISION_PRODUCT_MARGIN
+              * tol::productRelativeErrorFor({NumericalNote::TENSOR_CORE}, DataType::FLOAT)
+              * *sigma;
+        EXPECT_GT(diff, plain) << o.graph << ": fails the float default, as it did";
+        EXPECT_LE(diff, DEFAULT_TOLERANCE + term) << o.graph << ": within atol alone";
+        // The term is a bound, not a pass: three of it off the reference fails.
+        EXPECT_GT(3.0 * (DEFAULT_TOLERANCE + term),
+                  DEFAULT_TOLERANCE + term + DEFAULT_TOLERANCE * std::abs(o.reference))
+            << o.graph;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Winograd engines (NumericalNote::WINOGRAD)
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+conv::AbsRelTolerance winogradTolerance(const conv::ConvFpropErrorScale& scale,
+                                        DataType outputType,
+                                        double winogradError)
+{
+    conv::ConvToleranceCoefficients coefficients;
+    coefficients.winogradError = winogradError;
+    return *tol::convOutputTolerance(scale, outputType, coefficients);
+}
+
+/// max over the output positions i of S_i = sum_a A_ai^2 (sum_p G_ap^2) (sum_p B_pa^2), from the
+/// 1-D transform matrices (rows of A^T, G and B^T).
+double maxS(const std::vector<std::vector<double>>& at,
+            const std::vector<std::vector<double>>& g,
+            const std::vector<std::vector<double>>& bt)
+{
+    double best = 0.0;
+    for(const auto& row : at)
+    {
+        double s = 0.0;
+        for(size_t a = 0; a < row.size(); ++a)
+        {
+            double gs = 0.0;
+            for(const double v : g[a])
+            {
+                gs += v * v;
+            }
+            double bs = 0.0;
+            for(const double v : bt[a])
+            {
+                bs += v * v;
+            }
+            s += row[a] * row[a] * gs * bs;
+        }
+        best = std::max(best, s);
+    }
+    return best;
+}
+
+} // namespace
+
+// The growth constants follow from the hip kernel provider's transform matrices (its Winograd
+// engines' F(2,3), F(3,2) and F(4,3), in the jitkc port's wino module).
+TEST(TestConvFwdDynamicTolerance, WinogradGrowthFollowsFromTheTransformMatrices)
+{
+    const std::vector<std::vector<double>> bt4
+        = {{1, 0, -1, 0}, {0, 1, 1, 0}, {0, -1, 1, 0}, {0, 1, 0, -1}};
+    const double f23 = maxS({{1, 1, 1, 0}, {0, 1, -1, -1}},
+                            {{1, 0, 0}, {0.5, 0.5, 0.5}, {0.5, -0.5, 0.5}, {0, 0, 1}},
+                            bt4);
+    const double f32 = maxS({{1, 1, 1, 0}, {0, 1, -1, 0}, {0, 1, 1, 1}},
+                            {{1, 0}, {0.5, 0.5}, {0.5, -0.5}, {0, -1}},
+                            bt4);
+    const double s = -1.0 / 6.0;
+    const double f43
+        = maxS({{1, 1, 1, 1, 1, 0}, {0, 1, -1, 2, -2, 0}, {0, 1, 1, 4, 4, 0}, {0, 1, -1, 8, -8, 1}},
+               {{0.25, 0, 0},
+                {s, s, s},
+                {s, -s, s},
+                {1.0 / 24, 1.0 / 12, 1.0 / 6},
+                {1.0 / 24, -1.0 / 12, 1.0 / 6},
+                {0, 0, 1}},
+               {{4, 0, -5, 0, 1, 0},
+                {0, -4, -4, 1, 1, 0},
+                {0, 4, -4, -1, 1, 0},
+                {0, -2, -1, 2, 1, 0},
+                {0, 2, -1, -2, 1, 0},
+                {0, 4, 0, -5, 0, 1}});
+    EXPECT_NEAR(tol::WINOGRAD_F23_GROWTH, tol::winogradGrowth(f23, 3.0), 1e-12);
+    EXPECT_NEAR(tol::WINOGRAD_F32_GROWTH, tol::winogradGrowth(f32, 2.0), 1e-12);
+    EXPECT_NEAR(tol::WINOGRAD_F43_GROWTH, tol::winogradGrowth(f43, 3.0), 1e-12);
+}
+
+// Only WINOGRAD selects a growth; the tile note picks the form; a 13x13 tile is not modeled.
+TEST(TestConvFwdDynamicTolerance, OnlyAWinogradEngineGetsTheWinogradGrowth)
+{
+    EXPECT_FALSE(tol::winogradGrowthFor({}).has_value());
+    EXPECT_FALSE(tol::winogradGrowthFor({NumericalNote::WINOGRAD_TILE_4x4}).has_value())
+        << "a tile note alone is not a Winograd engine";
+    EXPECT_FALSE(tol::winogradGrowthFor({NumericalNote::DOWN_CONVERT_INPUTS}).has_value());
+    EXPECT_EQ(tol::winogradGrowthFor({NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_4x4}),
+              tol::WINOGRAD_F32_GROWTH);
+    EXPECT_EQ(tol::winogradGrowthFor({NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_6x6}),
+              tol::WINOGRAD_F43_GROWTH);
+    EXPECT_EQ(tol::winogradGrowthFor({NumericalNote::WINOGRAD}), tol::WINOGRAD_F43_GROWTH);
+    EXPECT_FALSE(
+        tol::winogradGrowthFor({NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_13x13})
+            .has_value());
+}
+
+TEST(TestConvFwdDynamicTolerance, WinogradErrorIsGrowthTimesOperandRoundingAndChannelSum)
+{
+    const std::vector<NumericalNote> f43
+        = {NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_6x6};
+    const std::vector<NumericalNote> tile4
+        = {NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_4x4};
+    const double u32 = std::ldexp(1.0, -24);
+    const double share = tol::WINOGRAD_INTERNAL_MARGIN / conv::WINOGRAD_MARGIN;
+    const double f43Internal = share * tol::WINOGRAD_F43_INTERNAL * u32;
+    EXPECT_DOUBLE_EQ(tol::winogradErrorFor(f43, DataType::FLOAT, 16),
+                     tol::WINOGRAD_F43_GROWTH * (u32 + 4.0 * u32) + f43Internal);
+    EXPECT_DOUBLE_EQ(tol::winogradErrorFor(f43, DataType::BFLOAT16, 16),
+                     tol::WINOGRAD_F43_GROWTH * (std::ldexp(1.0, -8) + 4.0 * u32) + f43Internal);
+    EXPECT_DOUBLE_EQ(tol::winogradErrorFor(f43, DataType::HALF, 16),
+                     tol::WINOGRAD_F43_GROWTH * (std::ldexp(1.0, -11) + 4.0 * u32) + f43Internal);
+    EXPECT_DOUBLE_EQ(tol::winogradErrorFor(tile4, DataType::FLOAT, 1),
+                     tol::WINOGRAD_F32_GROWTH * 2.0 * u32
+                         + share * tol::WINOGRAD_TILE4_INTERNAL * u32);
+    EXPECT_EQ(tol::winogradErrorFor({}, DataType::FLOAT, 16), 0.0);
+    EXPECT_EQ(tol::winogradErrorFor(f43, DataType::FLOAT, std::nullopt), 0.0);
+    EXPECT_EQ(tol::winogradErrorFor(f43, DataType::DOUBLE, 16), 0.0);
+}
+
+TEST(TestConvFwdDynamicTolerance, WinogradChannelsAreAGroupsReductionChannelsTimesThePhases)
+{
+    flatbuffers::FlatBufferBuilder b;
+    const GraphSpec spec; // x [2, 16, 8, 8], w [32, 8, 3, 3]: 2 groups of 8 input channels
+    const auto fwd = buildGraph(b, spec);
+    EXPECT_EQ(tol::winogradChannels(fwd, OUT_UID), 8);
+
+    // dx of 2 groups: K / G = 32 / 2; at stride 2 the four phase sub-filters.
+    const auto dx = buildBwdGraph(BwdKind::DATA, {2, 8, 16, 16}, {32, 4, 3, 3}, {2, 32, 16, 16});
+    const fb::GraphWrapper dxGraph(dx.GetBufferPointer(), dx.GetSize());
+    EXPECT_EQ(tol::winogradChannels(dxGraph, X_UID), 16);
+    EXPECT_FALSE(tol::winogradChannels(dxGraph, Y_UID).has_value());
+    const auto dx2 = buildBwdGraph(BwdKind::DATA, {2, 8, 16, 16}, {32, 4, 3, 3}, {2, 32, 8, 8}, 2);
+    const fb::GraphWrapper dx2Graph(dx2.GetBufferPointer(), dx2.GetSize());
+    EXPECT_EQ(tol::winogradChannels(dx2Graph, X_UID), 64);
+
+    const auto dw = buildBwdGraph(BwdKind::WEIGHTS, {2, 4, 16, 16}, {32, 4, 3, 3}, {2, 32, 16, 16});
+    const fb::GraphWrapper dwGraph(dw.GetBufferPointer(), dw.GetSize());
+    EXPECT_FALSE(tol::winogradChannels(dwGraph, W_UID).has_value()) << "backward weights";
+}
+
+TEST(TestConvFwdDynamicTolerance, WinogradTermGoesToAtolOnlyAndZeroIsBitForBit)
+{
+    const auto scale = uniformScale(576);
+    const double sigma = std::sqrt(576.0 / 9.0);
+    for(const auto type : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
+    {
+        const auto plain = *tol::convOutputTolerance(scale, type);
+        const auto zero = winogradTolerance(scale, type, 0.0);
+        EXPECT_EQ(plain.atol, zero.atol);
+        EXPECT_EQ(plain.rtol, zero.rtol);
+        const auto wino = winogradTolerance(scale, type, 1e-3);
+        EXPECT_DOUBLE_EQ(wino.atol - plain.atol, conv::WINOGRAD_MARGIN * 1e-3 * sigma);
+        EXPECT_EQ(wino.rtol, plain.rtol);
+    }
+    for(const double bad :
+        {-1e-6, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
+    {
+        conv::ConvToleranceCoefficients coefficients;
+        coefficients.winogradError = bad;
+        EXPECT_THROW(conv::calculateConvFpropOutputTolerance<float>(scale, coefficients),
+                     std::invalid_argument);
+    }
+}
+
+// The largest error over sigma of an emulation of the engines' transforms in their f32 operation
+// order (operands rounded to the I/O type, f32 channel sums; default fill, about 10^4 outputs a
+// case; tolerances.md), scaled by 1.29 to a few million outputs (the Gaussian tail): each is within
+// the Winograd term with a headroom of at least 1.5, the term alone.
+TEST(TestConvFwdDynamicTolerance, EmulatedWinogradWorstErrorsAreWithinTheTerm)
+{
+    struct Emulated
+    {
+        const char* form;
+        NumericalNote tile;
+        DataType type;
+        int64_t channels;
+        double maxOverSigma;
+    };
+    const auto t4 = NumericalNote::WINOGRAD_TILE_4x4;
+    const auto t6 = NumericalNote::WINOGRAD_TILE_6x6;
+    const std::vector<Emulated> emulated = {
+        {"F(2,3)", t4, DataType::FLOAT, 8, 5.446e-7},
+        {"F(2,3)", t4, DataType::FLOAT, 128, 1.501e-6},
+        {"F(2,3)", t4, DataType::HALF, 32, 2.049e-3},
+        {"F(2,3)", t4, DataType::BFLOAT16, 8, 1.916e-2},
+        {"F(3,2)", t4, DataType::FLOAT, 32, 1.248e-6},
+        {"F(3,2)", t4, DataType::HALF, 8, 2.574e-3},
+        {"F(3,2)", t4, DataType::BFLOAT16, 8, 2.323e-2},
+        {"F(4,3)", t6, DataType::FLOAT, 8, 9.700e-6},
+        {"F(4,3)", t6, DataType::FLOAT, 128, 2.354e-5},
+        {"F(4,3)", t6, DataType::HALF, 32, 3.161e-2},
+        {"F(4,3)", t6, DataType::BFLOAT16, 8, 2.740e-1},
+    };
+    constexpr double MILLIONS_OF_OUTPUTS = 1.29;
+    constexpr double HEADROOM = 1.5;
+    for(const auto& e : emulated)
+    {
+        const double w
+            = tol::winogradErrorFor({NumericalNote::WINOGRAD, e.tile}, e.type, e.channels);
+        EXPECT_LE(HEADROOM * MILLIONS_OF_OUTPUTS * e.maxOverSigma, conv::WINOGRAD_MARGIN * w)
+            << e.form << " channels " << e.channels;
+    }
+}
+
+// The f32 F(2,3) element the Winograd engine missed by 1.18 times the float tolerance: whatever
+// the channel count, the term at least half again the float atol on the same sigma.
+TEST(TestConvFwdDynamicTolerance, TheWinogradTermWidensTheFloatAtolByHalfAtLeast)
+{
+    for(const int64_t c : {1, 4, 16, 64, 256, 1024, 4096})
+    {
+        const auto scale = uniformScale(static_cast<uint64_t>(9 * c));
+        const auto plain = *tol::convOutputTolerance(scale, DataType::FLOAT);
+        const auto wino = winogradTolerance(
+            scale,
+            DataType::FLOAT,
+            tol::winogradErrorFor(
+                {NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_4x4}, DataType::FLOAT, c));
+        EXPECT_GE(wino.atol, 1.5 * plain.atol) << "C " << c;
+    }
+}
+
+// The backward-weights growths follow from the hip kernel provider's F(3,r) matrices (F(r,3)'s by
+// duality, the jitkc port's k5.wrw): rows of G^T (dW taps), A (dy transform) and B^T (x transform).
+TEST(TestConvFwdDynamicTolerance, WinogradWrwGrowthFollowsFromTheTransformMatrices)
+{
+    const double f32 = maxS({{1, 0.5, 0.5, 0}, {0, 0.5, -0.5, 0}, {0, 0.5, 0.5, 1}},
+                            {{1, 0}, {1, 1}, {1, -1}, {0, -1}},
+                            {{1, 0, -1, 0}, {0, 1, 1, 0}, {0, -1, 1, 0}, {0, 1, 0, -1}});
+    const double f34 = maxS({{1, 1.0 / 3, -1.0 / 3, -16.0 / 15, 1.0 / 15, 0},
+                             {0, 1.0 / 3, 1.0 / 3, -8.0 / 15, -2.0 / 15, 0},
+                             {0, 1.0 / 3, -1.0 / 3, -4.0 / 15, 4.0 / 15, 1}},
+                            {{1, 0, 0, 0},
+                             {1, 1, 1, 1},
+                             {1, -1, 1, -1},
+                             {1, 0.5, 0.25, 0.125},
+                             {1, -2, 4, -8},
+                             {0, 0, 0, 1}},
+                            {{1, -1.5, -2, 1.5, 1, 0},
+                             {0, -1, 0.5, 2.5, 1, 0},
+                             {0, 1, -2.5, 0.5, 1, 0},
+                             {0, -2, -1, 2, 1, 0},
+                             {0, 0.5, -1, -0.5, 1, 0},
+                             {0, 1, -1.5, -2, 1.5, 1}});
+    const double a = 2.0 / 9;
+    const double f36 = maxS({{1, -a, -a, 1.0 / 90, 1.0 / 90, 32.0 / 45, 32.0 / 45, 0},
+                             {0, -a, a, 1.0 / 45, -1.0 / 45, 16.0 / 45, -16.0 / 45, 0},
+                             {0, -a, -a, 2.0 / 45, 2.0 / 45, 8.0 / 45, 8.0 / 45, 1}},
+                            {{1, 0, 0, 0, 0, 0},
+                             {1, 1, 1, 1, 1, 1},
+                             {1, -1, 1, -1, 1, -1},
+                             {1, 2, 4, 8, 16, 32},
+                             {1, -2, 4, -8, 16, -32},
+                             {1, 0.5, 0.25, 0.125, 0.0625, 0.03125},
+                             {1, -0.5, 0.25, -0.125, 0.0625, -0.03125},
+                             {0, 0, 0, 0, 0, 1}},
+                            {{1, 0, -5.25, 0, 5.25, 0, -1, 0},
+                             {0, 1, 1, -4.25, -4.25, 1, 1, 0},
+                             {0, -1, 1, 4.25, -4.25, -1, 1, 0},
+                             {0, 0.5, 0.25, -2.5, -1.25, 2, 1, 0},
+                             {0, -0.5, 0.25, 2.5, -1.25, -2, 1, 0},
+                             {0, 2, 4, -2.5, -5, 0.5, 1, 0},
+                             {0, -2, 4, 2.5, -5, -0.5, 1, 0},
+                             {0, -1, 0, 5.25, 0, -5.25, 0, 1}});
+    EXPECT_NEAR(tol::WINOGRAD_WRW_F32.growth, tol::winogradGrowth(f32, 2.0), 1e-12);
+    EXPECT_NEAR(tol::WINOGRAD_WRW_F34.growth, tol::winogradGrowth(f34, 4.0), 1e-12);
+    EXPECT_NEAR(tol::WINOGRAD_WRW_F36.growth, tol::winogradGrowth(f36, 6.0), 1e-12);
+    EXPECT_DOUBLE_EQ(tol::WINOGRAD_WRW_F32.growth, tol::WINOGRAD_F32_GROWTH);
+}
+
+// A dw output takes the backward-weights term: the smallest stated form on operands of the I/O
+// type, or the largest on float operands, whichever is larger, over the tiles of each form.
+TEST(TestConvFwdDynamicTolerance, WinogradWrwErrorIsTheSmallerTileOnIoOperandsOrTheLargerOnFloat)
+{
+    const double u32 = std::ldexp(1.0, -24);
+    const double share = tol::WINOGRAD_INTERNAL_MARGIN / conv::WINOGRAD_MARGIN;
+    const auto term = [&](const tol::WinogradWrwForm& form, double tiles, double uOperand) {
+        return form.growth * (uOperand + std::sqrt(tiles) * u32) + share * form.internal * u32;
+    };
+    const std::vector<int64_t> dy = {2, 32, 16, 16}; // F(3,2): 2 * 8 * 8 tiles; F(3,4): 2 * 4 * 4
+    const std::vector<NumericalNote> both = {NumericalNote::WINOGRAD,
+                                             NumericalNote::WINOGRAD_TILE_4x4,
+                                             NumericalNote::WINOGRAD_TILE_6x6};
+    EXPECT_DOUBLE_EQ(tol::winogradWrwErrorFor(both, DataType::HALF, dy),
+                     term(tol::WINOGRAD_WRW_F32, 128.0, std::ldexp(1.0, -11)));
+    EXPECT_DOUBLE_EQ(tol::winogradWrwErrorFor(both, DataType::BFLOAT16, dy),
+                     term(tol::WINOGRAD_WRW_F32, 128.0, std::ldexp(1.0, -8)));
+    EXPECT_DOUBLE_EQ(tol::winogradWrwErrorFor(both, DataType::FLOAT, dy),
+                     term(tol::WINOGRAD_WRW_F34, 32.0, u32));
+    EXPECT_DOUBLE_EQ(
+        tol::winogradWrwErrorFor(
+            {NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_4x4}, DataType::FLOAT, dy),
+        term(tol::WINOGRAD_WRW_F32, 128.0, u32));
+    // WINOGRAD alone: F(3,6), the largest modeled; ceil(16 / 6) = 3 tiles a side.
+    EXPECT_DOUBLE_EQ(tol::winogradWrwErrorFor({NumericalNote::WINOGRAD}, DataType::HALF, dy),
+                     term(tol::WINOGRAD_WRW_F36, 18.0, std::ldexp(1.0, -11)));
+    EXPECT_EQ(tol::winogradWrwErrorFor({}, DataType::HALF, dy), 0.0);
+    EXPECT_EQ(
+        tol::winogradWrwErrorFor(
+            {NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_13x13}, DataType::HALF, dy),
+        0.0);
+    EXPECT_EQ(tol::winogradWrwErrorFor(both, DataType::HALF, std::nullopt), 0.0);
+    EXPECT_EQ(tol::winogradWrwErrorFor(both, DataType::DOUBLE, dy), 0.0);
+
+    // noteTermsFor gives it to the dw of a backward-weights graph, and the dx term to a dx.
+    const auto dw = buildBwdGraph(BwdKind::WEIGHTS, {2, 4, 16, 16}, {32, 4, 3, 3}, {2, 32, 16, 16});
+    const fb::GraphWrapper dwGraph(dw.GetBufferPointer(), dw.GetSize());
+    EXPECT_EQ(tol::winogradWrwDy(dwGraph, W_UID), dy);
+    EXPECT_FALSE(tol::winogradWrwDy(dwGraph, X_UID).has_value());
+    EXPECT_EQ(tol::noteTermsFor(both, DataType::HALF, dwGraph, W_UID).winogradError,
+              tol::winogradWrwErrorFor(both, DataType::HALF, dy));
+    const auto dx = buildBwdGraph(BwdKind::DATA, {2, 8, 16, 16}, {32, 4, 3, 3}, {2, 32, 16, 16});
+    const fb::GraphWrapper dxGraph(dx.GetBufferPointer(), dx.GetSize());
+    EXPECT_FALSE(tol::winogradWrwDy(dxGraph, X_UID).has_value());
+    EXPECT_EQ(tol::noteTermsFor(both, DataType::HALF, dxGraph, X_UID).winogradError,
+              tol::winogradErrorFor(both, DataType::HALF, 16));
+}
+
+// The jitkc Winograd backward-weights engine's half misses on gfx1201 (WMMA, F(3,2) on half
+// operands; tolerances.md): each need, in eps * sigma0 beyond the default, against the term's
+// WINOGRAD_MARGIN * w with a headroom of at least 3.5.
+TEST(TestConvFwdDynamicTolerance, TheWinogradWrwHalfMissesPassWithTheTerm)
+{
+    struct Miss
+    {
+        std::vector<int64_t> dy;
+        double need;
+    };
+    const std::vector<Miss> misses = {{{1, 1, 14, 14}, 1.28},
+                                      {{2, 16, 16, 16}, 1.40},
+                                      {{2, 16, 14, 14}, 1.52},
+                                      {{2, 16, 13, 11}, 1.67}};
+    const std::vector<NumericalNote> notes = {NumericalNote::WINOGRAD,
+                                              NumericalNote::WINOGRAD_TILE_4x4,
+                                              NumericalNote::WINOGRAD_TILE_6x6};
+    for(const auto& m : misses)
+    {
+        const double allowance = conv::WINOGRAD_MARGIN
+                                 * tol::winogradWrwErrorFor(notes, DataType::HALF, m.dy)
+                                 / std::ldexp(1.0, -10);
+        EXPECT_GE(allowance, 3.5 * m.need) << m.dy[0] << "x" << m.dy[1];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FFT engines (NumericalNote::FFT) and the note classes together
+// ---------------------------------------------------------------------------
+
+TEST(TestConvFwdDynamicTolerance, FftErrorIsTheFftModelOnTheLargestTransform)
+{
+    const double u32 = std::ldexp(1.0, -24);
+    flatbuffers::FlatBufferBuilder b;
+    const GraphSpec spec; // x [2, 16, 8, 8]: 64 x 64 points
+    const auto fwd = buildGraph(b, spec);
+    EXPECT_EQ(tol::fftErrorFor({}, fwd), 0.0);
+    EXPECT_EQ(tol::fftErrorFor({NumericalNote::WINOGRAD}, fwd), 0.0);
+    EXPECT_DOUBLE_EQ(tol::fftErrorFor({NumericalNote::FFT}, fwd),
+                     tol::FFT_ERROR_COEFFICIENT * 12.0 * u32);
+
+    // A row (height 1, no padding along it): a 1-D transform of 64 points.
+    const auto row = buildBwdGraph(BwdKind::DATA, {2, 4, 1, 32}, {8, 4, 1, 3}, {2, 8, 1, 32});
+    const fb::GraphWrapper rowGraph(row.GetBufferPointer(), row.GetSize());
+    EXPECT_DOUBLE_EQ(tol::fftErrorFor({NumericalNote::FFT}, rowGraph),
+                     tol::FFT_ERROR_COEFFICIENT * 6.0 * u32);
+    const auto dw = buildBwdGraph(BwdKind::WEIGHTS, {2, 4, 16, 16}, {32, 4, 3, 3}, {2, 32, 16, 16});
+    const fb::GraphWrapper dwGraph(dw.GetBufferPointer(), dw.GetSize());
+    EXPECT_DOUBLE_EQ(tol::fftErrorFor({NumericalNote::FFT}, dwGraph),
+                     tol::FFT_ERROR_COEFFICIENT * 12.0 * u32);
+}
+
+// Each note selects its own class and nothing else; no note leaves every term 0.
+TEST(TestConvFwdDynamicTolerance, EachNoteClassSetsOnlyItsOwnTerm)
+{
+    const auto dx = buildBwdGraph(BwdKind::DATA, {2, 8, 16, 16}, {32, 4, 3, 3}, {2, 32, 16, 16});
+    const fb::GraphWrapper g(dx.GetBufferPointer(), dx.GetSize());
+    const auto none = tol::noteTermsFor({}, DataType::FLOAT, g, X_UID);
+    EXPECT_EQ(none.productRelativeError, 0.0);
+    EXPECT_EQ(none.winogradError, 0.0);
+    EXPECT_EQ(none.fftError, 0.0);
+    EXPECT_FALSE(none.onSigma());
+
+    const auto fft = tol::noteTermsFor({NumericalNote::FFT}, DataType::FLOAT, g, X_UID);
+    EXPECT_GT(fft.fftError, 0.0);
+    EXPECT_FALSE(fft.onSigma());
+
+    const auto wino = tol::noteTermsFor(
+        {NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_4x4}, DataType::HALF, g, X_UID);
+    EXPECT_EQ(wino.winogradError,
+              tol::winogradErrorFor(
+                  {NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_4x4}, DataType::HALF, 16));
+    EXPECT_EQ(wino.fftError, 0.0);
+    EXPECT_EQ(wino.productRelativeError, 0.0);
+    EXPECT_TRUE(wino.onSigma());
+
+    const auto tf32 = tol::noteTermsFor({NumericalNote::TENSOR_CORE}, DataType::FLOAT, g, X_UID);
+    EXPECT_EQ(tf32.productRelativeError, tol::TF32_PRODUCT_ERROR);
+    EXPECT_TRUE(tf32.onSigma());
+    EXPECT_EQ(tf32.winogradError, 0.0);
+    EXPECT_EQ(tf32.fftError, 0.0);
+}
+
+// The FFT engine's float forward misses with the admission floor off: up to 1e-6 against an atol
+// of 7.2e-7 on outputs up to 0.98. With the FFT term on that largest magnitude each passes.
+TEST(TestConvFwdDynamicTolerance, TheFftEnginesFloatMissesPassWithTheFftTerm)
+{
+    flatbuffers::FlatBufferBuilder b;
+    const GraphSpec spec;
+    const auto fwd = buildGraph(b, spec);
+    constexpr double ATOL = 7.2e-7;
+    constexpr double MAX_REF = 0.98;
+    const double term = tol::fftErrorFor({NumericalNote::FFT}, fwd) * MAX_REF;
+    for(const double diff : {7.6e-7, 1e-6})
+    {
+        EXPECT_GT(diff, ATOL);
+        EXPECT_LE(diff, ATOL + term);
+    }
+}
+
+// The F(4,3) f32 depthwise elements past the Winograd term without the transforms' internal rounding on
+// gfx90a: the jitkc Winograd engine (jitkc:conv_winograd_fwd_f43) built without contraction, and the HIP
+// original on the same inputs. One channel a group, 3x3 filter (K = 9), default fill, so sigma = 1. Each
+// fails the term without the internal rounding (atol 2.52e-5), passes with it, and fails again moved three
+// times as far off.
+TEST(TestConvFwdDynamicTolerance, TheF43DepthwiseWorstElementsPassWithTheInternalRounding)
+{
+    struct Observed
+    {
+        double reference;
+        double result;
+    };
+    const std::vector<Observed> observed
+        = {// the port, uncontracted (the last two the original too)
+           {3.415326e-01, 3.415656e-01},
+           {-5.079636e-03, -5.109310e-03},
+           {7.869383e-01, 7.869655e-01},
+           {4.297596e-01, 4.297336e-01},
+           // the HIP original
+           {3.415326e-01, 3.415585e-01},
+           {-5.079636e-03, -5.106926e-03}};
+    const std::vector<NumericalNote> f43
+        = {NumericalNote::WINOGRAD, NumericalNote::WINOGRAD_TILE_6x6};
+    const auto scale = uniformScale(9);
+    const double u32 = std::ldexp(1.0, -24);
+    const double without = tol::WINOGRAD_F43_GROWTH * 2.0 * u32;
+    const auto old = winogradTolerance(scale, DataType::FLOAT, without);
+    const auto now
+        = winogradTolerance(scale, DataType::FLOAT, tol::winogradErrorFor(f43, DataType::FLOAT, 1));
+    for(const auto& o : observed)
+    {
+        EXPECT_FALSE(graded(old, o.reference, o.result)) << o.reference << ": failed, as it did";
+        EXPECT_TRUE(graded(now, o.reference, o.result)) << o.reference;
+        const double far = o.reference + 3.0 * (o.result - o.reference);
+        EXPECT_FALSE(graded(now, o.reference, far)) << o.reference << ": three times as far off";
+    }
+}
+
+// A plan without WINOGRAD gets no Winograd term at all, internal rounding included: its tolerance is the
+// float one bit for bit.
+TEST(TestConvFwdDynamicTolerance, NonWinogradPlansGetNoInternalRoundingTerm)
+{
+    for(const auto& notes :
+        std::vector<std::vector<NumericalNote>>{{},
+                                                {NumericalNote::TENSOR_CORE},
+                                                {NumericalNote::DOWN_CONVERT_INPUTS},
+                                                {NumericalNote::FFT},
+                                                {NumericalNote::WINOGRAD_TILE_6x6}})
+    {
+        EXPECT_EQ(tol::winogradErrorFor(notes, DataType::FLOAT, 1), 0.0);
+        const auto scale = uniformScale(9);
+        const auto plain = *tol::convOutputTolerance(scale, DataType::FLOAT);
+        const auto wino = winogradTolerance(
+            scale, DataType::FLOAT, tol::winogradErrorFor(notes, DataType::FLOAT, 1));
+        EXPECT_EQ(plain.atol, wino.atol);
+        EXPECT_EQ(plain.rtol, wino.rtol);
+    }
+}

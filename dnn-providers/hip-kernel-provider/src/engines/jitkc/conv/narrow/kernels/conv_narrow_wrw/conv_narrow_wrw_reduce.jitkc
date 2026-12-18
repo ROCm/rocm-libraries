@@ -1,0 +1,34 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# conv_narrow_wrw_reduce (ConvNarrowWrwReduce): dw from the partial sums in split order; see the
+# descriptor. Column n = ((t kmax + j) R + r) S + s of wide channel m, j the narrow channel.
+kernel: conv_narrow_wrw_reduce
+language: jkl
+code:
+  local DT = knob.dtype
+  local i = jitkc.block_id(0) * 256 + jitkc.thread_id(0)
+  jitkc.if_(i:lt(dw_elems), function()
+    -- dw element (graph roles) k, c, tap (tg, rg, sg), packed K C T R S order of i
+    local sg = i % S
+    local rg = (i / S) % R
+    local tg = (i / (S * R)) % T
+    local kc = i / (T * R * S)
+    local isK = wide_is_c:ne(0)
+    local c = kc % C
+    local k = kc / C
+    local m = jitkc.select(isK, c, k)  -- wide channel
+    local j = jitkc.select(isK, k, c)  -- narrow channel
+    local wide = jitkc.select(isK, C, K)
+    local reflect = flip:ne(0)
+    local t = jitkc.select(reflect, T - 1 - tg, tg)
+    local r = jitkc.select(reflect, R - 1 - rg, rg)
+    local s = jitkc.select(reflect, S - 1 - sg, sg)
+    local n = ((t * kmax + j) * R + r) * S + s
+    local col = m:cast("i64") * ncp:cast("i64") + n:cast("i64")
+    local stride = wide:cast("i64") * ncp:cast("i64")
+    local sum = jitkc.for_(0, splits, 1, {jitkc.const("f32", 0.0)}, function(sp, acc)
+      return acc + part[sp:cast("i64") * stride + col]
+    end)
+    w[k * w_sk + c * w_sc + tg * w_sd + rg * w_sh + sg * w_sw] = DT == "f32" and sum or sum:cast(DT)
+  end)

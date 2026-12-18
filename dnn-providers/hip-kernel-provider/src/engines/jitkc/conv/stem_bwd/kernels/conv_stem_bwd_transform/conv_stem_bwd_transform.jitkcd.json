@@ -1,0 +1,42 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_stem_bwd_transform",
+  "std": "1",
+  "kernel": "conv_stem_bwd_transform.jitkc",
+  "doc": "The filter transform of the stem backward-data convolution (conv_stem_bwd): b[n = (c, p, q)][u][v][k'] = w[k][c][r][s] with r = phh (u - oh) + p + pad_h and s = phw (v - ow) + q + pad_w, reflected for convolution mode, zero where no filter tap pairs the phase with the window offset and past C and K. k' is the main kernel's reduction order: K padded per chunk (2-D); (depth tap, k) with each tap's run padded to kpr (3-D, sb_ft taps); or the space-to-depth order (sb_sd = 2: (channel chunk, sub-pixel, k in the chunk), or for column vectors (sb_sdv = 1) (channel chunk, sub-row, both sub-columns of kc / 2 channels)), where a sub-pixel (eh, ew) shifts the tap by sb_dh + eh, sb_dw + ew. Every value is runtime, so one object per dtype serves every config. Port of the hip kernel provider's ConvStemBwdTransform.",
+  "params": [
+    {"name": "w", "type": "ptr<${dtype},global>", "readonly": true, "doc": "the graph's filter"},
+    {"name": "b", "type": "ptr<${dtype},global>", "writeonly": true, "doc": "transformed filter, sb_nb x sb_u x sb_u x sb_kp elements (workspace)"},
+    {"name": "C", "type": "i32", "facts": ["C >= 1"]},
+    {"name": "K", "type": "i32", "facts": ["K >= 1"]},
+    {"name": "R", "type": "i32", "facts": ["R >= 1"]},
+    {"name": "S", "type": "i32", "facts": ["S >= 1"]},
+    {"name": "pad_h", "type": "i32", "facts": ["pad_h >= 0"]},
+    {"name": "pad_w", "type": "i32", "facts": ["pad_w >= 0"]},
+    {"name": "flip", "type": "i32", "facts": ["flip == 0 || flip == 1"], "doc": "1: convolution mode (reflected filter)"},
+    {"name": "w_sk", "type": "i32", "facts": ["w_sk >= 0"], "doc": "filter element strides (k, c, t, r, s)"},
+    {"name": "w_sc", "type": "i32", "facts": ["w_sc >= 0"]},
+    {"name": "w_sd", "type": "i32", "facts": ["w_sd >= 0"]},
+    {"name": "w_sh", "type": "i32", "facts": ["w_sh >= 0"]},
+    {"name": "w_sw", "type": "i32", "facts": ["w_sw >= 0"]},
+    {"name": "sb_nb", "type": "i32", "facts": ["sb_nb >= 1"], "doc": "GEMM columns: (c, p, q), c slowest"},
+    {"name": "sb_u", "type": "i32", "facts": ["sb_u >= 1"], "doc": "window extent (rows and columns)"},
+    {"name": "sb_kp", "type": "i32", "facts": ["sb_kp >= 1"], "doc": "reduction length of b's rows"},
+    {"name": "sb_kpr", "type": "i32", "facts": ["sb_kpr >= 1"], "doc": "per-tap (3-D) or per-sub-pixel (space-to-depth) k run"},
+    {"name": "sb_oh", "type": "i32", "facts": ["sb_oh >= 0"], "doc": "window offsets"},
+    {"name": "sb_ow", "type": "i32", "facts": ["sb_ow >= 0"]},
+    {"name": "sb_phh", "type": "i32", "facts": ["sb_phh >= 1"], "doc": "phases: the strides, or 2 x 2 on the space-to-depth view"},
+    {"name": "sb_phw", "type": "i32", "facts": ["sb_phw >= 1"]},
+    {"name": "sb_ft", "type": "i32", "facts": ["sb_ft >= 0"], "doc": "3-D depth taps, 0 for 2-D"},
+    {"name": "sb_sd", "type": "i32", "facts": ["sb_sd == 0 || sb_sd == 2"], "doc": "space-to-depth super-pixel edge, 0 off"},
+    {"name": "sb_kc", "type": "i32", "facts": ["sb_kc >= 2"], "doc": "the main kernel's chunk of output channels"},
+    {"name": "sb_sdv", "type": "i32", "facts": ["sb_sdv == 0 || sb_sdv == 1"], "doc": "space-to-depth from channels-first column vectors"},
+    {"name": "sb_dh", "type": "i32", "facts": ["sb_dh >= 0"], "doc": "space-to-depth shifts"},
+    {"name": "sb_dw", "type": "i32", "facts": ["sb_dw >= 0"]}
+  ],
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f32", "role": "semantic", "doc": "element type of w and b"}
+  ],
+  "applicability": ["sb_nb * sb_u * sb_u * sb_kp < 2147483648"],
+  "launch": {"workgroup": ["256"], "grid": ["min(ceil_div(sb_nb * sb_u * sb_u * sb_kp, 256), 1024)"]}
+}

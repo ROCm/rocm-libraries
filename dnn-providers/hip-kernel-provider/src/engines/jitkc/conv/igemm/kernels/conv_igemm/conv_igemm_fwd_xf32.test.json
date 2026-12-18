@@ -1,0 +1,14 @@
+{
+  "schema": "jitkc.kernel-test/v0",
+  "budgets": [
+    {
+      "target": "*",
+      "limits": {
+        "sgpr_spill": {
+          "max": 32
+        }
+      },
+      "why": "as conv_igemm_fwd_tf32 (the same kernel file, the xf32 form): wave-uniform problem values and, backward data, the stride-phase gather and the NaN fix-up's parked offsets stay live across the k-loop; LLVM moves some to VGPR lanes (v_writelane), never to scratch. Measured on the K1b sample (gfx90a/942/950/1100/1201): at most 25 (backward data bf16x3 split on gfx950); scratch and VGPR spills 0."
+    }
+  ]
+}

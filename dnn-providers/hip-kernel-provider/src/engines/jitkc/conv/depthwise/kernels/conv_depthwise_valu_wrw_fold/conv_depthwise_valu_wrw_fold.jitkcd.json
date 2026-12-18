@@ -1,0 +1,99 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_depthwise_valu_wrw_fold",
+  "std": "1",
+  "kernel": "conv_depthwise_valu_wrw_fold.jitkc",
+  "module_paths": [
+    "../conv_depthwise_common"
+  ],
+  "doc": "Depthwise convolution backward weights, the fold of conv_depthwise_valu_wrw: adds the partial kernel's fp32 partition sums in partition order (16 loads in flight a thread) and rounds once into dw, reflected in convolution mode. One thread a (channel, tap). An auxiliary kernel of the conv_depthwise_valu_wrw engine.",
+  "params": [
+    {
+      "name": "w",
+      "type": "ptr<${dtype},global>",
+      "noalias": true,
+      "writeonly": true,
+      "doc": "dw [K, 1, (T,) R, S] (written), packed"
+    },
+    {
+      "name": "partial",
+      "type": "ptr<f32,global>",
+      "noalias": true,
+      "readonly": true,
+      "doc": "the partition sums, [partitions][K][T R S]"
+    },
+    {
+      "name": "K",
+      "type": "i32",
+      "facts": [
+        "K >= 1"
+      ],
+      "doc": "output channels"
+    },
+    {
+      "name": "T",
+      "type": "i32",
+      "facts": [
+        "T >= 1"
+      ]
+    },
+    {
+      "name": "R",
+      "type": "i32",
+      "facts": [
+        "R >= 1"
+      ]
+    },
+    {
+      "name": "S",
+      "type": "i32",
+      "facts": [
+        "S >= 1"
+      ]
+    },
+    {
+      "name": "partitions",
+      "type": "i32",
+      "facts": [
+        "partitions >= 1"
+      ]
+    },
+    {
+      "name": "flip",
+      "type": "i32",
+      "facts": [
+        "flip == 0 || flip == 1"
+      ],
+      "doc": "1: convolution (dw written reflected)"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "dtype",
+      "type": "enum",
+      "values": [
+        "f32",
+        "f16",
+        "bf16"
+      ],
+      "default": "f32",
+      "role": "semantic",
+      "doc": "element type of dw"
+    }
+  ],
+  "constraints": [],
+  "let": {
+    "count": "K * T * R * S"
+  },
+  "applicability": [
+    "count < 2147483647"
+  ],
+  "launch": {
+    "workgroup": [
+      "256"
+    ],
+    "grid": [
+      "ceil_div(count, 256)"
+    ]
+  }
+}
