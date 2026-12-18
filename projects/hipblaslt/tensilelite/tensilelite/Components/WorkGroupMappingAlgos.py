@@ -21,13 +21,13 @@
 ################################################################################
 
 
-from ..ExecutionPolicy import isPersistent
+from ..ExecutionPolicy import isPersistent, isRuntimeClusterDim
 from rocisa.code import Module, Label, ValueSet
 from rocisa.instruction import SSendMsgRtnB32
 from rocisa.container import vgpr, sgpr, SMEMModifiers, replaceHolder, EXEC,\
     VOP3PModifiers, ContinuousRegister
 from rocisa.instruction import SAbsI32, SAddCU32, SAddI32, SAddU32, SAndB32, SBarrier, \
-    SBranch, SBfmB32, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCSelectB64, SCmpEQU32, SCmpEQU64, \
+    SBranch, SBfeU32, SBfmB32, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCSelectB64, SCmpEQU32, SCmpEQU64, \
     SCmpGeI32, SCmpGeU32, SCmpGtI32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SFf1B32, SFlbitI32B32, \
     SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SLoadB32, \
     SMaxU32, SMinU32, SMovB32, SMovB64, SMulI32, SNop, SOrB32, SSExtI16toI32, SSleep, SStoreB32, SSubU32, SXorB32, \
@@ -428,15 +428,20 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
     (W/H) x H block instead of a 1 x W strip.
 
     Skipped at runtime unless the grid is a whole number of clusters and Nc % 8 == 0.
+
+    The cluster shape Cs x Ck must be a power of 2 in each dim. A fixed ClusterDim is checked
+    here; a runtime ClusterDim reads Cs - 1 and Ck - 1 from TTMP6 and skips the remap at
+    runtime for a launched shape that is not a power of 2.
     """
     module = Module("ClusterAIDRemap")
     start = kernel["ClusterAIDMapping"]
     cs, ck = kernel["ClusterDim"]
-    if start == -1 or isPersistent(kernel) or cs & (cs - 1) or ck & (ck - 1) \
-            or kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
+    runtimeCD = isRuntimeClusterDim(kernel["ClusterDim"])
+    if start == -1 or isPersistent(kernel) or kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
+        return module
+    if not runtimeCD and (cs & (cs - 1) or ck & (ck - 1)):
         return module
     numXCC, xccPerAID = 8, 4
-    log2cs, log2ck = int(log2(cs)), int(log2(ck))
 
     module.addComment1("remap clusters onto AIDs: one contiguous half of the cluster grid per GL2")
     labelEnd    = Label(writer.labels.getNameInc("ClusterAIDRemapEnd"), "")
@@ -452,23 +457,50 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
     # The first 6 sgprs are used by the remap itself; band ordering adds
     #   sS = split direction (0 = split N, 1 = split M), sJ = index j inside the half,
     #   sQ = H = |WGM|, sR = divisor / band height h.
-    # WGM is only known at runtime, so all 10 are always allocated.
-    with writer.allocTmpSgpr(10, tag="ClusterAIDRemap") as tmp:
+    # WGM is only known at runtime, so all 10 are always allocated. A runtime ClusterDim adds
+    #   sLogCs, sLogCk = log2(Cs), log2(Ck), live until labelApply.
+    with writer.allocTmpSgpr(12 if runtimeCD else 10, tag="ClusterAIDRemap") as tmp:
         sCx, sCy, sHalf, sL, sT, sP = range(tmp.idx, tmp.idx + 6)
         sS, sJ, sQ, sR = range(tmp.idx + 6, tmp.idx + 10)
+        if runtimeCD:
+            sLogCs, sLogCk = tmp.idx + 10, tmp.idx + 11
+            shiftCs, shiftCk = sgpr(sLogCs), sgpr(sLogCk)
+        else:
+            sLogCs = sLogCk = None
+            shiftCs, shiftCk = hex(int(log2(cs))), hex(int(log2(ck)))
+
+        def peerMask(dst, sLog, size):
+            # Cs - 1 / Ck - 1 as an operand; a runtime shape builds it in dst
+            if not runtimeCD:
+                return hex(size - 1)
+            module.add(SBfmB32(dst=sgpr(dst), src0=sgpr(sLog), src1=0))
+            return sgpr(dst)
 
         # ---- preconditions: otherwise skip the remap and keep the original cluster order ----
         if kernel["GlobalSplitU"] != 0:
             module.add(SAndB32(dst=sgpr(sT), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="Restore GSU"))
             module.add(SCmpEQU32(src0=sgpr(sT), src1=1, comment="GSU == 1?"))
             module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
-        module.add(SAndB32(dst=sgpr(sT), src0=sgpr("NumWorkGroups0"), src1=hex(cs - 1), comment="NumWorkGroups0 % Cs"))
-        module.add(SAndB32(dst=sgpr(sP), src0=sgpr("NumWorkGroups1"), src1=hex(ck - 1), comment="NumWorkGroups1 % Ck"))
+        if runtimeCD:
+            module.add(SMovB32(dst=sgpr(sT), src="ttmp6", comment="launched cluster shape"))
+            module.add(SBfeU32(dst=sgpr(sLogCs), src0=sgpr(sT), src1=((4 << 16) | 12), comment="Cs - 1"))
+            module.add(SBfeU32(dst=sgpr(sLogCk), src0=sgpr(sT), src1=((4 << 16) | 16), comment="Ck - 1"))
+            module.add(SAddU32(dst=sgpr(sT), src0=sgpr(sLogCs), src1=1, comment="Cs"))
+            module.add(SAndB32(dst=sgpr(sP), src0=sgpr(sT), src1=sgpr(sLogCs)))
+            module.add(SFf1B32(dst=sgpr(sLogCs), src=sgpr(sT), comment="log2(Cs)"))
+            module.add(SAddU32(dst=sgpr(sT), src0=sgpr(sLogCk), src1=1, comment="Ck"))
+            module.add(SAndB32(dst=sgpr(sCx), src0=sgpr(sT), src1=sgpr(sLogCk)))
+            module.add(SFf1B32(dst=sgpr(sLogCk), src=sgpr(sT), comment="log2(Ck)"))
+            module.add(SOrB32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sCx)))
+            module.add(SCmpEQU32(src0=sgpr(sP), src1=0, comment="Cs and Ck powers of 2?"))
+            module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
+        module.add(SAndB32(dst=sgpr(sT), src0=sgpr("NumWorkGroups0"), src1=peerMask(sCx, sLogCs, cs), comment="NumWorkGroups0 % Cs"))
+        module.add(SAndB32(dst=sgpr(sP), src0=sgpr("NumWorkGroups1"), src1=peerMask(sCy, sLogCk, ck), comment="NumWorkGroups1 % Ck"))
         module.add(SOrB32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sP)))
         module.add(SCmpEQU32(src0=sgpr(sT), src1=0, comment="grid is whole clusters?"))
         module.add(SCBranchSCC0(labelName=labelEnd.getLabelName()))
-        module.add(SLShiftRightB32(dst=sgpr(sCx), shiftHex=hex(log2cs), src=sgpr("NumWorkGroups0"), comment="Cx"))
-        module.add(SLShiftRightB32(dst=sgpr(sCy), shiftHex=hex(log2ck), src=sgpr("NumWorkGroups1"), comment="Cy"))
+        module.add(SLShiftRightB32(dst=sgpr(sCx), shiftHex=shiftCs, src=sgpr("NumWorkGroups0"), comment="Cx"))
+        module.add(SLShiftRightB32(dst=sgpr(sCy), shiftHex=shiftCk, src=sgpr("NumWorkGroups1"), comment="Cy"))
         module.add(SMulI32(dst=sgpr(sHalf), src0=sgpr(sCx), src1=sgpr(sCy), comment="Nc"))
         module.add(SAndB32(dst=sgpr(sT), src0=sgpr(sHalf), src1=hex(numXCC - 1)))
         module.add(SCmpEQU32(src0=sgpr(sT), src1=0, comment="Nc % 8 == 0?"))
@@ -476,12 +508,12 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         module.add(SLShiftRightB32(dst=sgpr(sHalf), shiftHex=hex(1), src=sgpr(sHalf), comment="Nc / 2"))
 
         # ---- dispatch id c of this cluster; keep only the peer position in WorkGroup0/1 ----
-        module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(log2ck), src=sgpr("WorkGroup1"), comment="cy"))
+        module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=shiftCk, src=sgpr("WorkGroup1"), comment="cy"))
         module.add(SMulI32(dst=sgpr(sL), src0=sgpr(sT), src1=sgpr(sCx)))
-        module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(log2cs), src=sgpr("WorkGroup0"), comment="cx"))
+        module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=shiftCs, src=sgpr("WorkGroup0"), comment="cx"))
         module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sT), comment="c = cx + Cx*cy"))
-        module.add(SAndB32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=hex(cs - 1), comment="peer x"))
-        module.add(SAndB32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=hex(ck - 1), comment="peer y"))
+        module.add(SAndB32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=peerMask(sT, sLogCs, cs), comment="peer x"))
+        module.add(SAndB32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=peerMask(sP, sLogCk, ck), comment="peer y"))
 
         # ---- XCC this cluster runs on ----
         module.add(SSendMsgRtnB32(dst=sgpr(sP), src=135, comment="MSG_RTN_GET_SE_AID_ID, [31:16] = XCC"))
@@ -609,9 +641,9 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
 
         module.add(labelApply)
         # ---- new (cx, cy) back to WorkGroup0/1, peer position unchanged ----
-        module.add(SLShiftLeftB32(dst=sgpr(sP), shiftHex=hex(log2cs), src=sgpr(sP), comment="new cx * Cs"))
+        module.add(SLShiftLeftB32(dst=sgpr(sP), shiftHex=shiftCs, src=sgpr(sP), comment="new cx * Cs"))
         module.add(SAddU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(sP), comment="WorkGroup0 = new cx * Cs + peer x"))
-        module.add(SLShiftLeftB32(dst=sgpr(sT), shiftHex=hex(log2ck), src=sgpr(sT), comment="new cy * Ck"))
+        module.add(SLShiftLeftB32(dst=sgpr(sT), shiftHex=shiftCk, src=sgpr(sT), comment="new cy * Ck"))
         module.add(SAddU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sT), comment="WorkGroup1 = new cy * Ck + peer y"))
         module.add(labelEnd)
     return module
