@@ -98,11 +98,7 @@ class TestCell:
 # Each served cell run() cannot launch yet (the README's "Not run yet" list),
 # with the field its NotRunnable names. A cell that changes either way must be
 # added or removed here.
-EXPECTED_NOT_RUNNABLE = {
-    **{("fwd", "additive bias", arch): "bias" for arch in features.ARCHES},
-    ("bwd", "paged KV (page 16)", "gfx942"): "paged backward",
-    ("bwd", "paged KV (page 16)", "gfx950"): "paged backward",
-}
+EXPECTED_NOT_RUNNABLE: dict[tuple[str, str, str], str] = {}
 
 
 def _not_runnable(direction, spec, arch):

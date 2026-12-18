@@ -50,12 +50,15 @@ norm-relative bound of :func:`default_tolerance`, per tensor and per row.
 is a :class:`SpecError` (``explain`` answers for any arch).
 
 Not run yet (:class:`NotRunnable`, a ``NotImplementedError`` naming the field;
-``explain`` still reports them): ``alibi``, ``bias``, the ``packed_qkv`` /
-explicit-stride layouts, paged backward, the RDNA WMMA
-kernels' paged ``dense_q`` and ``seqused_q`` forms, forward candidates
-without a tensor builder here (gfx1250 WMMA, the strided-KV decode), a dense
-kernel on paged or bhsd tensors, and a varlen spec whose dense selection builds
-a non-varlen kernel spec. ``run`` checks every wanted direction for these
+``explain`` still reports them): an ALiBi or bias backward (no backward kernel
+takes one), a bias on a ragged batch, the RDNA WMMA kernels' paged
+``dense_q`` and ``seqused_q`` forms, forward candidates without a tensor
+builder here (gfx1250 WMMA, the strided-KV decode), a dense kernel on paged,
+bhsd or explicitly strided tensors, a varlen spec whose dense selection builds
+a non-varlen kernel spec, and the Form B fields the request cannot generate
+data for (``use_qq_bias``, ``use_softcap``'s cap value). No forward kernel
+reads ``packed_qkv``, so ``explain`` declines that forward. ``run`` checks
+every wanted direction for these
 before it launches anything.
 
 The module is torch-free (rocKE's "No torch" rule): host data is numpy, device
@@ -220,6 +223,89 @@ def _slopes(shapes: "LogicalShapes", given: Mapping[str, Any]) -> np.ndarray:
     return values
 
 
+# Which bias axes (batch, head) each ``bias.broadcast`` keeps at full extent.
+_BIAS_AXES = {
+    "full": (True, True),
+    "per_batch": (True, False),
+    "per_head": (False, True),
+    "shared": (False, False),
+}
+
+
+def _doc_bias_dtype(spec: AttentionSpec | RequestDoc) -> str | None:
+    """The additive bias's element type (``None``: no bias). A Form B forward
+    names it in ``attn_bias_dtype`` (``f32`` or ``q``, the Q dtype)."""
+    if isinstance(spec, RequestDoc):
+        req = spec.fwd.request if spec.fwd is not None else None
+        if req is None or not req.use_attn_bias:
+            return None
+        return "fp32" if str(req.attn_bias_dtype) == "f32" else _doc_dtype(spec)
+    if spec.bias is None:
+        return None
+    return "fp32" if spec.bias.dtype == "fp32" else spec.dtype
+
+
+def bias_shape(
+    spec: AttentionSpec | RequestDoc, shapes: "LogicalShapes"
+) -> tuple[int, ...]:
+    """The ``[B|1, Hq|1, Sq, Skv]`` additive bias of ``spec`` (``bias.broadcast``;
+    a Form B request, which names no broadcast, takes the full shape)."""
+    broadcast = "full" if isinstance(spec, RequestDoc) else spec.bias.broadcast  # type: ignore[union-attr]
+    full_b, full_h = _BIAS_AXES[broadcast]
+    return (
+        shapes.batch if full_b else 1,
+        shapes.heads_q if full_h else 1,
+        shapes.max_q,
+        shapes.max_kv,
+    )
+
+
+def _attn_bias(
+    spec: AttentionSpec | RequestDoc,
+    shapes: "LogicalShapes",
+    given: Mapping[str, Any],
+    seed: int,
+) -> np.ndarray | None:
+    """The additive bias fp32 values (``None`` without a ``bias``): the
+    caller's ``attn_bias``, else ``N(0, 1)`` with every key at or past
+    ``inputs.bias_key_lengths[b]`` set to ``-inf`` (a padding bias), rounded to
+    the bias dtype."""
+    dtype = _doc_bias_dtype(spec)
+    if dtype is None:
+        return None
+    if shapes.varlen:
+        raise NotRunnable(
+            "bias: a ragged batch's bias has no defined row / column origin per "
+            "sequence; explain() covers it"
+        )
+    shape = bias_shape(spec, shapes)
+    if given.get("attn_bias") is not None:
+        values = np.asarray(given["attn_bias"], dtype=np.float32)
+        if values.shape != shape:
+            raise ValueError(
+                f"tensors['attn_bias']: shape {values.shape}, want {shape}"
+            )
+    else:
+        rng = np.random.default_rng([seed, 0xB1A5])
+        values = rng.standard_normal(shape).astype(np.float32)
+        lengths = (
+            spec.inputs.bias_key_lengths
+            if isinstance(spec, AttentionSpec) and spec.inputs is not None
+            else None
+        )
+        if lengths is not None:
+            if shape[0] == 1 and len(set(lengths)) > 1:
+                raise NotRunnable(
+                    "inputs.bias_key_lengths: a bias broadcast over the batch "
+                    "has one key mask, not one per batch entry"
+                )
+            for b, n in enumerate(lengths[: shape[0]]):
+                values[b, :, :, n:] = -np.inf
+    if dtype != "fp32":
+        values = round_to(values, dtype)
+    return values
+
+
 def _doc_sinks(spec: AttentionSpec | RequestDoc) -> bool:
     if isinstance(spec, RequestDoc):
         if spec.fwd is not None:
@@ -371,6 +457,13 @@ class LogicalShapes:
     lens_kv: tuple[int, ...]
     varlen: bool
     layout: str  # "bshd" or "bhsd"
+    heads_v: int | None = None  # V / dV heads when they differ from K's
+    # A spec's explicit element strides per operand (q / k / v / o, in
+    # (b, h, s, d) order); the logical arrays are then bhsd.
+    strides: Mapping[str, tuple[int, ...]] | None = None
+    # ``packed_qkv``: the kernels read Q / K / V (and write dQ / dK / dV) as
+    # views of one [B, S, 3, H, D] buffer; the logical arrays stay bshd.
+    packed_qkv: bool = False
 
     @property
     def max_q(self) -> int:
@@ -392,6 +485,7 @@ class LogicalShapes:
         """``(max seq, heads, dim)`` of array ``name``."""
         q_side = (self.max_q, self.heads_q)
         kv_side = (self.max_kv, self.heads_kv)
+        v_side = (self.max_kv, self.heads_kv if self.heads_v is None else self.heads_v)
         return {
             "q": (*q_side, self.d_qk),
             "dq": (*q_side, self.d_qk),
@@ -399,8 +493,8 @@ class LogicalShapes:
             "do": (*q_side, self.d_v),
             "k": (*kv_side, self.d_qk),
             "dk": (*kv_side, self.d_qk),
-            "v": (*kv_side, self.d_v),
-            "dv": (*kv_side, self.d_v),
+            "v": (*v_side, self.d_v),
+            "dv": (*v_side, self.d_v),
         }[name]
 
     def shape(self, name: str) -> tuple[int, ...]:
@@ -463,13 +557,46 @@ class LogicalShapes:
         return out
 
 
+def _explicit_strides(spec: AttentionSpec) -> dict[str, tuple[int, ...]] | None:
+    """The spec's explicit strides by operand (``None`` for a named layout);
+    :class:`NotRunnable` for strides that alias elements or are not unit-stride
+    in D, which no kernel takes and distinct inputs cannot fill."""
+    from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
+
+    layout = spec.layout
+    if isinstance(layout, str):
+        return None
+    out = {}
+    for name, seq, heads, dim in (
+        ("q", spec.max_seq_q, spec.heads.q, spec.head_dim.qk),
+        ("k", spec.max_seq_kv, spec.heads.kv, spec.head_dim.qk),
+        ("v", spec.max_seq_kv, spec.heads.kv, spec.head_dim.v),
+        ("o", spec.max_seq_q, spec.heads.q, spec.head_dim.v),
+    ):
+        strides = tuple(int(x) for x in getattr(layout, name))
+        dims = (spec.batch, heads, seq, dim)
+        if strides[3] != 1 or not sorted_strides_prove_disjoint(dims, strides):
+            raise NotRunnable(
+                f"layout: {name} strides {strides} for (b, h, s, d) {dims} are not "
+                "unit-stride in d or alias elements"
+            )
+        out[name] = strides
+    return out
+
+
 def logical_shapes(spec: AttentionSpec) -> LogicalShapes:
     """The logical array shapes of ``spec``; :class:`NotRunnable` for a
-    layout ``run`` cannot take yet."""
+    layout ``run`` cannot take yet. Explicit strides give bhsd logical arrays
+    that the kernel buffers lay out with those strides."""
     layout = spec.layout
-    if not isinstance(layout, str) or layout not in ("bshd", "bhsd"):
-        what = layout if isinstance(layout, str) else "explicit strides"
-        raise NotRunnable(f"layout: run() takes bshd / bhsd, not {what}")
+    strides = _explicit_strides(spec)
+    packed_qkv = layout == "packed_qkv"
+    if strides is not None:
+        layout = "bhsd"
+    elif packed_qkv:
+        layout = "bshd"
+    elif layout not in ("bshd", "bhsd"):
+        raise NotRunnable(f"layout: run() takes bshd / bhsd or strides, not {layout}")
     if spec.varlen is not None:
         lens_q = tuple(spec.varlen.seq_lens_q)
         lens_kv = tuple(spec.varlen.seq_lens_kv or lens_q)
@@ -486,6 +613,8 @@ def logical_shapes(spec: AttentionSpec) -> LogicalShapes:
         lens_kv=lens_kv,
         varlen=spec.varlen is not None,
         layout=layout,
+        strides=strides,
+        packed_qkv=packed_qkv,
     )
 
 
@@ -589,10 +718,9 @@ def request_shapes(doc: RequestDoc) -> LogicalShapes:
 
     assert doc.bwd is not None
     if doc.bwd.request.paged:
-        raise NotRunnable("kv_cache: run() does not launch paged backward yet")
+        return _paged_bwd_shapes(doc.bwd.request.problem, doc.bwd.runtime)
     p = doc.bwd.request.problem
-    if p.h_k != p.h_v:
-        raise NotRunnable("h_v: run() requires h_k == h_v")
+    heads_v = None if p.h_v == p.h_k else p.h_v
     if p.layout == "thd":
         rt = doc.bwd.runtime
         assert rt is not None and rt.seq_lens_q and rt.seq_lens_kv
@@ -606,6 +734,7 @@ def request_shapes(doc: RequestDoc) -> LogicalShapes:
             lens_kv=rt.seq_lens_kv,
             varlen=True,
             layout="bshd",
+            heads_v=heads_v,
         )
     layout = _bwd_dense_layout(p)
     return LogicalShapes(
@@ -618,6 +747,36 @@ def request_shapes(doc: RequestDoc) -> LogicalShapes:
         lens_kv=(p.s_kv,) * p.b,
         varlen=False,
         layout=layout,
+        heads_v=heads_v,
+    )
+
+
+def _paged_bwd_shapes(p, rt) -> LogicalShapes:
+    """The logical shapes of a Form B paged backward (``AttnBwdUnifiedRequest``):
+    the runtime's per-sequence lengths, else equal ones (``total_q`` split
+    evenly, every KV length ``max_seqlen_kv``)."""
+    if rt is not None and rt.seq_lens_q and rt.seq_lens_kv:
+        lens_q, lens_kv = tuple(rt.seq_lens_q), tuple(rt.seq_lens_kv)
+    else:
+        if p.total_q != p.num_seqs * p.max_seqlen_q:
+            raise NotRunnable(
+                "runtime.seq_lens_q: a paged backward with total_q "
+                f"{p.total_q} != num_seqs * max_seqlen_q needs the per-sequence "
+                "lengths"
+            )
+        lens_q = (p.max_seqlen_q,) * p.num_seqs
+        lens_kv = (p.max_seqlen_kv,) * p.num_seqs
+    uniform = len(set(lens_q)) == 1 and len(set(lens_kv)) == 1
+    return LogicalShapes(
+        batch=p.num_seqs,
+        heads_q=p.h_q,
+        heads_kv=p.h_kv,
+        d_qk=p.d_qk,
+        d_v=p.d_v,
+        lens_q=lens_q,
+        lens_kv=lens_kv,
+        varlen=not uniform,
+        layout="bshd",
     )
 
 
@@ -631,25 +790,23 @@ def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
             )
         if spec.fwd is not None:
             fq = spec.fwd.request
-            for field_name in (
-                "use_attn_bias",
-                "use_qq_bias",
-                "use_softcap",
-                "dense_q",
-                "seqused_q",
+            for field_name, why in (
+                (
+                    "use_qq_bias",
+                    "the attention spec has no QQ bias to generate it from",
+                ),
+                ("use_softcap", "the request does not carry the cap value"),
+                ("dense_q", "run() builds the paged RDNA tensors without dense Q"),
+                ("seqused_q", "run() builds the paged RDNA tensors without seqused_q"),
             ):
                 if getattr(fq, field_name):
-                    raise NotRunnable(
-                        f"{field_name}: run() does not support {field_name} on Form B "
-                        "requests yet; explain() covers it"
-                    )
+                    raise NotRunnable(f"{field_name}: {why}; explain() covers it")
+
             if fq.kv_layout == "strided":
                 raise NotRunnable(
                     "kv_layout: run() does not launch strided KV decode yet; explain() covers it"
                 )
         if spec.bwd is not None:
-            if spec.bwd.request.paged:
-                raise NotRunnable("kv_cache: run() does not launch paged backward yet")
             bp = spec.bwd.request.problem
             for field_name, on in (
                 ("alibi", bp.alibi),
@@ -657,7 +814,7 @@ def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
                 ("want_dbias", bp.want_dbias),
                 ("dropout", bp.dropout > 0.0),
                 ("fp8", bp.fp8),
-                ("padding", bp.padding),
+                ("padding", bool(getattr(bp, "padding", False))),
                 ("other_features", bool(bp.other_features)),
             ):
                 if on:
@@ -671,9 +828,15 @@ def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
             "alibi: run() does not check an ALiBi backward yet (the reference "
             "backward takes no bias); explain() covers it"
         )
-    if spec.bias is not None:
+    if spec.bias is not None and spec.bwd is not None:
         raise NotRunnable(
-            "bias: run() does not build bias inputs yet; explain() covers it"
+            "bias: no backward kernel takes a bias (the backward planners decline "
+            "BIAS_IN_BACKWARD); explain() covers it"
+        )
+    if spec.bias is not None and spec.varlen is not None:
+        raise NotRunnable(
+            "bias: a ragged batch's bias has no defined row / column origin per "
+            "sequence; explain() covers it"
         )
 
 
@@ -799,6 +962,11 @@ class Buffer:
     dtype: str
     shape: tuple[int, ...] | None = None
     strides: tuple[int, ...] | None = None
+    # The view starts ``offset`` elements into the buffer. With ``base``, the
+    # buffer is another entry's (``upload_buffers`` views that entry's device
+    # array), so several kernel arguments share one allocation.
+    offset: int = 0
+    base: str | None = None
 
     @property
     def view_shape(self) -> tuple[int, ...]:
@@ -816,14 +984,15 @@ class Buffer:
         from rocke.numeric.storage import host_dtype
         from rocke.runtime.device_array import ArrayInfo
 
+        size = int(host_dtype(self.dtype).itemsize)
         return ArrayInfo(
             shape=self.view_shape,
             strides=self.view_strides,
             dtype=self.dtype,
-            element_size=int(host_dtype(self.dtype).itemsize),
-            data_ptr=data_ptr,
+            element_size=size,
+            data_ptr=data_ptr + self.offset * size,
             device=device,
-            backed_elements=int(self.host.size),
+            backed_elements=int(self.host.size) - self.offset,
         )
 
     def upload(self):
@@ -832,13 +1001,39 @@ class Buffer:
         from rocke.runtime.device_array import DeviceArray
 
         array = DeviceArray(_encode(self.host, self.dtype), self.dtype)
-        if self.shape is None:
+        if self.shape is None and not self.offset:
             return array
-        return array.view(self.shape, self.strides)
+        return array.view(self.view_shape, self.view_strides, offset=self.offset)
+
+
+def upload_buffers(bufs: Mapping[str, Buffer]) -> dict[str, Any]:
+    """Each buffer on the device; one with a ``base`` is a view of that
+    entry's device array (the same memory)."""
+    arrays = {n: b.upload() for n, b in bufs.items() if b.base is None}
+    for n, b in bufs.items():
+        if b.base is not None:
+            arrays[n] = arrays[b.base].view(
+                b.view_shape, b.view_strides, offset=b.offset
+            )
+    return arrays
 
 
 def _float_buffer(values: np.ndarray, dtype: str, **kw) -> Buffer:
     return Buffer(np.ascontiguousarray(values, dtype=np.float32), dtype, **kw)
+
+
+def strided_buffer(values: np.ndarray, dtype: str, strides) -> Buffer:
+    """``values`` laid out with element ``strides`` in a buffer just large
+    enough for the view (gaps zero), viewed as ``values.shape`` / ``strides``."""
+    values = np.asarray(values, dtype=np.float32)
+    strides = tuple(int(x) for x in strides)
+    extent = 1 + sum((n - 1) * st for n, st in zip(values.shape, strides))
+    flat = np.zeros(extent if values.size else 1, dtype=np.float32)
+    if values.size:
+        np.lib.stride_tricks.as_strided(
+            flat, shape=values.shape, strides=tuple(st * 4 for st in strides)
+        )[...] = values
+    return Buffer(flat, dtype, shape=tuple(values.shape), strides=strides)
 
 
 def _zeros(shape, dtype: str) -> Buffer:
@@ -928,6 +1123,11 @@ def fwd_buffers(
         bufs["q"] = _float_buffer(q, q_type)
         bufs["out"] = _zeros((q.shape[0], shapes.heads_q, shapes.d_v), q_type)
         bufs["cu_seqlens_q"] = _ints(shapes.cu_q, name="cu_seqlens_q")
+    elif shapes.strides is not None:  # rdna_dense: the spec's own strides
+        bufs["q"] = strided_buffer(logical["q"], q_type, shapes.strides["q"])
+        bufs["out"] = strided_buffer(
+            np.zeros(shapes.shape("out"), np.float32), q_type, shapes.strides["o"]
+        )
     else:
         bufs["q"] = _float_buffer(logical["q"], q_type)
         bufs["out"] = _zeros(shapes.shape("out"), q_type)
@@ -949,6 +1149,9 @@ def fwd_buffers(
         bufs["v"] = _float_buffer(shapes.tokens(logical["v"], "v"), kv_type)
         cu_kv = "cu_seqlens_k" if abi == "rdna_ragged" else "cu_seqlens_kv"
         bufs[cu_kv] = _ints(shapes.cu_kv, name=cu_kv)
+    elif shapes.strides is not None:
+        for name in ("k", "v"):
+            bufs[name] = strided_buffer(logical[name], kv_type, shapes.strides[name])
     else:
         bufs["k"] = _float_buffer(logical["k"], kv_type)
         bufs["v"] = _float_buffer(logical["v"], kv_type)
@@ -963,6 +1166,10 @@ def fwd_buffers(
         bufs["sinks"] = _float_buffer(logical["sinks"], q_type)
     if "alibi_slopes" in logical:  # [Hq] fp32, the kernels' slope operand
         bufs["alibi_slopes"] = _float_buffer(logical["alibi_slopes"], "fp32")
+    if "attn_bias" in logical:  # [B|1, Hq|1, Sq, Skv], fp32 or the Q dtype
+        bias_type = _doc_bias_dtype(spec)
+        assert bias_type is not None
+        bufs["attn_bias"] = _float_buffer(logical["attn_bias"], bias_type)
     return bufs
 
 
@@ -974,8 +1181,8 @@ def _check_dense_tensors(
     band arches, so paging is read off the spec)."""
     if abi == "dense" and (_doc_paged(spec) or shapes.layout != "bshd"):
         raise NotRunnable(
-            "run() does not build paged / bhsd tensors for dense kernels yet "
-            "(bshd and varlen only)"
+            "the dense kernels read bshd (or packed varlen) Q / K / V only, not "
+            "a paged cache, bhsd or explicit strides"
         )
 
 
@@ -1035,13 +1242,35 @@ def bwd_buffers(
     _not_runnable(spec)
     dtype = _doc_dtype(spec)
     bufs: dict[str, Buffer] = {}
+    if shapes.packed_qkv:  # Q / K / V in one buffer, dQ / dK / dV in another
+        qkv = np.stack([logical[n] for n in ("q", "k", "v")], axis=2)
+        bufs["qkv"] = _float_buffer(qkv, dtype)
+        bufs["dqkv"] = _zeros(qkv.shape, dtype)
+        b, seq, _three, h, d = qkv.shape
+        for i, (role, base) in enumerate(
+            (("q", "qkv"), ("k", "qkv"), ("v", "qkv"),
+             ("dq", "dqkv"), ("dk", "dqkv"), ("dv", "dqkv"))
+        ):  # fmt: skip
+            bufs[role] = Buffer(
+                bufs[base].host,
+                dtype,
+                shape=(b, h, seq, d),
+                strides=tuple(problem.strides[role]),
+                offset=(i % 3) * h * d,
+                base=base,
+            )
     for role, name in (
         ("q", "q"), ("k", "k"), ("v", "v"), ("o", "out"), ("do", "do"),
         ("dq", "dq"), ("dk", "dk"), ("dv", "dv"),
     ):  # fmt: skip
+        if role in bufs:
+            continue
         values = logical.get(name)
         if values is None:
             values = np.zeros(shapes.shape(name), dtype=np.float32)
+        if shapes.strides is not None:  # the request carries the spec's strides
+            bufs[role] = strided_buffer(values, dtype, problem.strides[role])
+            continue
         view = _bwd_view(shapes, values.shape)
         shape, strides = (None, None) if view is None else view
         bufs[role] = _float_buffer(values, dtype, shape=shape, strides=strides)
@@ -1050,12 +1279,7 @@ def bwd_buffers(
     shape, strides = (
         (lse.shape, (lt, lh)) if shapes.varlen else (lse.shape, (lb, lh, lt))
     )
-    extent = 1 + sum((n - 1) * s for n, s in zip(shape, strides))
-    flat = np.zeros(extent, dtype=np.float32)
-    np.lib.stride_tricks.as_strided(
-        flat, shape=shape, strides=tuple(s * 4 for s in strides)
-    )[...] = lse
-    bufs["lse"] = Buffer(flat, "fp32", shape=tuple(shape), strides=tuple(strides))
+    bufs["lse"] = strided_buffer(lse, "fp32", strides)
     if shapes.varlen:
         off = "i64" if problem.ragged_offset_dtype == "int64" else "i32"
         for name, cu, role in (
@@ -1097,14 +1321,17 @@ def bwd_tensor_meta(bufs: Mapping[str, Buffer]) -> dict[str, Any]:
     """The backward check's :class:`TensorMeta` of each buffer's view."""
     from kernels.common.attention_bwd_run import ELEM_BYTES, TensorMeta
 
+    bases = {buf.base for buf in bufs.values() if buf.base is not None}
     out = {}
     for name, buf in bufs.items():
+        if name in bases:  # a shared allocation, not a kernel argument
+            continue
         dtype = _META_DTYPES[buf.dtype]
         out[name] = TensorMeta(
             shape=buf.view_shape,
             strides=buf.view_strides,
             dtype=dtype,
-            nbytes=int(buf.host.size) * ELEM_BYTES[dtype],
+            nbytes=(int(buf.host.size) - buf.offset) * ELEM_BYTES[dtype],
         )
     return out
 
@@ -1231,9 +1458,24 @@ def _fwd_selection(tailored: Tailored, shapes: LogicalShapes):
 
 
 def _bwd_runnable(tailored: Tailored) -> None:
-    """:class:`NotRunnable` for a backward ``run`` cannot launch yet."""
-    if tailored.request.paged:
-        raise NotRunnable("kv_cache: run() does not launch paged backward yet")
+    """:class:`NotRunnable` for a backward ``run`` cannot launch yet: a paged
+    (unified) request whose tensors are not the packed ones ``run`` builds."""
+    if not tailored.request.paged:
+        return
+    p = tailored.request.problem
+    packed = dataclasses.replace(p, strides=None, lse_strides=(), cache_dims=None)
+    for name in ("q", "o", "do", "dq", "k", "v", "dk", "dv"):
+        if p.tensor_strides(name) != packed.tensor_strides(name):
+            raise NotRunnable(
+                f"strides: run() builds packed paged-backward tensors, the request "
+                f"gives {name} strides {p.tensor_strides(name)}"
+            )
+    if p.cache_dims or (p.lse_strides and tuple(p.lse_strides) != (p.h_q, 1)):
+        raise NotRunnable(
+            "strides: run() builds packed caches and a packed [total_q, h_q] LSE"
+        )
+    if p.d_v != p.d_qk:
+        raise NotRunnable("head_dim.v: the paged backward takes d_v == d_qk")
 
 
 def _run_fwd(
@@ -1259,8 +1501,11 @@ def _run_fwd(
     logical = _inputs(shapes, given, names, seed=seed, std=_input_std(spec))
     if _doc_alibi(spec):
         logical["alibi_slopes"] = _slopes(shapes, given)
+    attn_bias = _attn_bias(spec, shapes, given, seed)
+    if attn_bias is not None:
+        logical["attn_bias"] = attn_bias
     bufs = fwd_buffers(abi, spec, shapes, request, logical)
-    arrays = {n: b.upload() for n, b in bufs.items()}
+    arrays = upload_buffers(bufs)
     scalars: dict[str, Any] = {"softmax_scale": float(tailored.scale)}
     softcap = _doc_softcap(spec)
     if softcap is not None:
@@ -1348,6 +1593,7 @@ def _unified_route_launch(request, shapes, arrays, scalars):
         "lse": arrays.get("lse"),
         "backend": "auto",
         "stream": 0,
+        **_route_bias(arrays.get("attn_bias")),
     }
     # The checks hipDNN's unified binding runs: shapes, dtypes, strides, and
     # the table / length / offset contents. Once, outside the timed loop.
@@ -1361,6 +1607,26 @@ def _unified_route_launch(request, shapes, arrays, scalars):
         run_unified_attention_torch(**arguments)
 
     return launch, None, path
+
+
+def _route_bias(attn_bias) -> dict[str, Any]:
+    """The unified route's additive-bias arguments for a dense
+    ``[B|1, Hq|1, Sq, Skv]`` bias (a size-1 axis broadcasts: stride 0); the
+    runner validates them."""
+    if attn_bias is None:
+        return {}
+    from rocke.runtime.device_array import array_info
+
+    info = array_info(attn_bias)
+    batch, head, query = (
+        0 if n == 1 else int(st) for n, st in zip(info.shape[:3], info.strides[:3])
+    )
+    return {
+        "additive_bias": attn_bias,
+        "additive_bias_batch_stride": batch,
+        "additive_bias_head_stride": head,
+        "additive_bias_sq_stride": query,
+    }
 
 
 def _bound_launch(abi, result, request, shapes, arrays, scalars):
@@ -1378,6 +1644,58 @@ def _bound_launch(abi, result, request, shapes, arrays, scalars):
         binding.launch(stream=0)
 
     return launch
+
+
+def paged_bwd_buffers(
+    spec: AttentionSpec | RequestDoc,
+    shapes: LogicalShapes,
+    request,
+    logical: Mapping[str, np.ndarray],
+):
+    """``(buffers by plan role, request)`` for the paged (unified) backward:
+    packed ``[total_q, h_q, D]`` Q / O / dO / dQ and LSE ``[total_q, h_q]``, K /
+    V in :func:`paged_cache`'s shuffled pool, zero dK / dV caches of the same
+    pool, ``cu_seqlens_q``, ``seq_lens_kv`` and the block table. The request is
+    re-planned for the pool and table this run allocates (``num_blocks``,
+    ``bt_stride``): both are run-time data the spec does not fix."""
+    _not_runnable(spec)
+    p = request.problem
+    dtype = _doc_dtype(spec)
+    page = int(p.page)
+    bufs: dict[str, Buffer] = {}
+    for role, name in (("q", "q"), ("o", "out"), ("do", "do")):
+        bufs[role] = _float_buffer(shapes.tokens(logical[name], name), dtype)
+    bufs["dq"] = _zeros((sum(shapes.lens_q), shapes.heads_q, shapes.d_qk), dtype)
+    bufs["lse"] = _float_buffer(shapes.lse_tokens(logical["lse"]), "fp32")
+    k_cache, table = paged_cache(shapes, logical["k"], "k", page)
+    v_cache, _ = paged_cache(shapes, logical["v"], "v", page)
+    bufs["k_cache"] = _float_buffer(k_cache, dtype)
+    bufs["v_cache"] = _float_buffer(v_cache, dtype)
+    bufs["dk_cache"] = _zeros(k_cache.shape, dtype)
+    bufs["dv_cache"] = _zeros(v_cache.shape, dtype)
+    bufs["cu_seqlens_q"] = _ints(shapes.cu_q, name="cu_seqlens_q")
+    bufs["seq_lens_kv"] = _ints(shapes.lens_kv, name="seq_lens_kv")
+    bufs["block_table"] = _ints(table, name="block_table")
+    problem = dataclasses.replace(
+        p, num_blocks=int(k_cache.shape[0]), bt_stride=int(table.shape[1])
+    )
+    return bufs, dataclasses.replace(request, problem=problem), table
+
+
+def unpage(
+    shapes: LogicalShapes, cache: np.ndarray, table: np.ndarray, name: str
+) -> np.ndarray:
+    """A paged cache's live rows as logical array ``name`` (zero padding):
+    :func:`paged_cache` inverted through ``table``."""
+    page = cache.shape[1]
+    out = np.zeros(shapes.shape(name), dtype=np.float32)
+    for b in range(shapes.batch):
+        n = shapes.lens_kv[b]
+        rows = shapes.rows(out, name, b)
+        for j in range(-(-n // page)):
+            chunk = cache[table[b, j], : min(page, n - j * page)]
+            rows[j * page : j * page + len(chunk)] = chunk
+    return out
 
 
 def _run_bwd(
@@ -1425,10 +1743,14 @@ def _run_bwd(
             )
     logical["out"] = round_to(np.asarray(have["out"], np.float32), dtype)
     logical["lse"] = np.asarray(have["lse"], dtype=np.float32)
-    bufs = bwd_buffers(spec, shapes, request.problem, logical)
+    table = None
+    if request.paged:
+        bufs, request, table = paged_bwd_buffers(spec, shapes, request, logical)
+    else:
+        bufs = bwd_buffers(spec, shapes, request.problem, logical)
     result = dispatch_attention_bwd(request)
     check_attention_bwd_tensors(result, bwd_tensor_meta(bufs))
-    arrays = {n: b.upload() for n, b in bufs.items()}
+    arrays = upload_buffers(bufs)
     ws_bytes = int(result.spec.workspace_bytes)
     workspace = DeviceArray.zeros((ws_bytes + WORKSPACE_ALIGN,), "u8")
     base = workspace.data_ptr()
@@ -1450,11 +1772,19 @@ def _run_bwd(
     launch()
     _sync()
     grads = {}
-    for name, role in (("dq", "dq"), ("dk", "dk"), ("dv", "dv")):
-        values = _decode(_raw_view(arrays[role]), bufs[role].dtype)
-        if not (shapes.varlen or shapes.layout == "bhsd"):
-            values = values.transpose(0, 2, 1, 3)  # [B, H, S, D] -> bshd
-        grads[name] = np.ascontiguousarray(values)
+    if table is not None:  # paged: token-major dQ, dK / dV in the pool
+        dq = _decode(_raw_view(arrays["dq"]), bufs["dq"].dtype)
+        grads["dq"] = shapes.from_tokens(dq, "dq")
+        for name in ("dk", "dv"):
+            role = f"{name}_cache"
+            cache = _decode(_raw_view(arrays[role]), bufs[role].dtype)
+            grads[name] = unpage(shapes, cache, table, name)
+    else:
+        for name in ("dq", "dk", "dv"):
+            values = _decode(_raw_view(arrays[name]), bufs[name].dtype)
+            if not (shapes.varlen or shapes.layout == "bhsd"):
+                values = values.transpose(0, 2, 1, 3)  # [B, H, S, D] -> bshd
+            grads[name] = np.ascontiguousarray(values)
     us, samples = _time(launch, iters=iters, warmup=warmup, batches=batches)
     return DirectionRun(
         direction="bwd",
@@ -1541,6 +1871,10 @@ def _reference_fwd(spec, shapes, logical, scale, *, band=None):
         if slopes is None
         else alibi_bias(shapes, slopes, top_left=bool(band["top_left"]))
     )
+    attn_bias = logical.get("attn_bias")
+    if attn_bias is not None:
+        attn_bias = np.asarray(attn_bias, np.float64)
+        bias = attn_bias if bias is None else bias + attn_bias
     return sdpa_reference(
         shapes.tokens(logical["q"], "q"),
         shapes.tokens(logical["k"], "k"),
@@ -1757,6 +2091,8 @@ def _given_tensors(
         allowed.add("sinks")
     if _doc_alibi(spec):
         allowed.add("alibi_slopes")
+    if _doc_bias_dtype(spec) is not None:
+        allowed.add("attn_bias")
     if "bwd" in directions:
         allowed |= {"do", "out", "lse"}
     for name, value in tensors.items():
@@ -1834,6 +2170,10 @@ def baseline_inputs(
         if _doc_alibi(spec):
             arrays["alibi_slopes"] = _slopes(shapes, {})
             dtypes["alibi_slopes"] = "fp32"
+        attn_bias = _attn_bias(spec, shapes, {}, seed)
+        if attn_bias is not None:
+            arrays["attn_bias"] = attn_bias
+            dtypes["attn_bias"] = str(_doc_bias_dtype(spec))
     else:  # run()'s backward draw: seed + 1, every input in the spec's dtype
         dtypes = {"q": dtype, "k": dtype, "v": dtype, "do": dtype}
         arrays = _inputs(shapes, {}, dtypes, seed=seed + 1, std=_input_std(spec))

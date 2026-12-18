@@ -138,6 +138,10 @@ def _layout_fields(spec: AttentionSpec, arch: str) -> dict[str, Any]:
         fields["layout"] = "dense"
         if spec.layout in ("bshd", "bhsd"):
             fields["tensor_layout"] = spec.layout
+        elif not isinstance(spec.layout, str):
+            # explicit strides index (b, h, s, d): the tensors are [B, H, S, D]
+            # views, which "auto" would read as bshd when S == H
+            fields["tensor_layout"] = "bhsd"
     return fields
 
 

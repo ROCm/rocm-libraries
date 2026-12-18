@@ -404,15 +404,20 @@ launch that takes the scalar fallback reports `path="scalar"` and
 workspace across timed launches, so its time leaves out the per-launch
 workspace allocation hipDNN's SDPA binding still pays. Not run yet, with a
 `NotRunnable` (a `NotImplementedError`) naming the field (`explain` still
-answers): an ALiBi backward, `bias`, `packed_qkv` and explicit strides, paged backward,
-the RDNA WMMA kernels' paged `dense_q` and `seqused_q` tensor forms, the gfx1250
-WMMA and strided-decode candidates, a dense kernel on paged or bhsd tensors
-(`run` builds bshd and varlen tensors for dense kernels only), and a varlen
-spec whose dense selection builds a non-varlen kernel spec (a dispatch gap:
-the dense candidates admit a ragged request, and their runner then refuses
-the offsets). `run` checks every direction it will launch for these before it
-launches any, so a `fwd` + `bwd` spec on a paged cache fails before the
-forward runs. `FEATURES.md` shows what dispatch serves, not what `run` can
+answers): an ALiBi or bias backward (no backward kernel takes one; the
+planners decline `BIAS_IN_BACKWARD`), a bias on a ragged batch (no per-sequence
+row / column origin), the RDNA WMMA kernels' paged `dense_q` and `seqused_q`
+tensor forms, the gfx1250 WMMA and strided-decode candidates, a dense kernel
+on paged, bhsd or explicitly strided tensors (`run` builds bshd and varlen
+tensors for dense kernels only), a varlen spec whose dense selection builds a
+non-varlen kernel spec (a dispatch gap: the dense candidates admit a ragged
+request, and their runner then refuses the offsets), and Form B requests with
+`use_qq_bias` or `use_softcap` (the request carries no QQ bias and no cap
+value to generate data from). A `packed_qkv` forward has no kernel, so
+`explain` declines it; a `packed_qkv` backward runs, with Q / K / V and
+dQ / dK / dV as views of two shared buffers. `run` checks every direction it
+will launch for these before it launches any, so a `fwd` + `bwd` spec with a
+bias fails before the forward runs. `FEATURES.md` shows what dispatch serves, not what `run` can
 launch.
 
 ## Two input forms (Form A vs Form B)

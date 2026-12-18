@@ -22,8 +22,9 @@ A direction the device's dispatcher declines, or that ``run`` cannot launch yet
 where :data:`EXPECTED_SKIPS` lists it for the arch; anything else fails. On an
 arch the table does not list, every skip is allowed (its coverage is unknown).
 ``test_kernel_abis`` launches the packings the examples do not reach (FP8 K / V,
-bhsd, sinks, expert-pinned dense kernels with and without LSE, and pinned tuned
-unified kernels), per arch from :data:`ABI_CASES`: gfx950, gfx942 (FP8 K / V
+bhsd, explicit padded strides (forward and backward), additive bias, paged
+training (forward and the paged backward), sinks, expert-pinned
+dense kernels with and without LSE, and pinned tuned unified kernels), per arch from :data:`ABI_CASES`: gfx950, gfx942 (FP8 K / V
 stored as e4m3 FNUZ), and the RDNA WMMA kernels on gfx1151 /
 gfx1150 (FP8 K / V, bhsd, sinks, ragged and paged prefill with LSE, two-sided
 and top-left windows, ALiBi under bottom-right and no mask). No CI lane builds rocKE yet, so none runs this file; once CI builds
@@ -254,6 +255,62 @@ def test_request_examples_match_the_reference(name, doc):
     _assert_passed(name, run(small_doc, check=True))
 
 
+@pytest.mark.skipif(
+    _ARCH not in ("gfx942", "gfx950"), reason="the general backward's arches"
+)
+def test_a_backward_with_distinct_k_and_v_heads_matches_the_reference():
+    """Form B ``h_k != h_v``: V / dV carry their own head count."""
+    from dispatch.attention_spec.request_input import load_request
+    from dispatch.attention_spec.run import run
+
+    doc = {
+        "schema_version": 1,
+        "id": "bwd-split-heads",
+        "request": {
+            "bwd": {
+                "type": "AttnBwdRequest",
+                "arch": _ARCH,
+                "fields": {
+                    "b": 2, "h_q": 8, "h_k": 2, "h_v": 4, "s_q": 128,
+                    "s_kv": 192, "d_qk": 128, "d_v": 128, "dtype": "bf16",
+                    "right_bound": 0, "bottom_right": True,
+                    "scale": 0.08838834764831843,
+                },
+            }
+        },
+    }  # fmt: skip
+    results = run(load_request(doc), check=True)
+    assert results["bwd"].outputs["dv"].shape[1] == 4  # bhsd
+    _assert_passed("bwd_split_heads", results)
+
+
+@pytest.mark.skipif(_ARCH != "gfx950", reason="the gfx950 unified kernels take a bias")
+def test_a_form_b_forward_bias_matches_the_reference():
+    """Form B ``use_attn_bias``: ``run`` draws a full fp32 bias."""
+    from dispatch.attention_spec.request_input import load_request, request_document
+    from dispatch.attention_spec.run import run
+    from dispatch.attention_spec.tailor import tailor
+
+    spec = load_spec(dict(_BASE, bias={}))
+    doc = load_request(
+        request_document(tailor(spec, arch=_ARCH, num_cus=256), spec=spec)
+    )
+    assert doc.fwd.request.use_attn_bias
+    _assert_passed("form_b_bias", run(doc, check=True))
+
+
+@pytest.mark.skipif(
+    _ARCH not in ("gfx942", "gfx950"), reason="the general backward's arches"
+)
+def test_a_packed_qkv_backward_matches_the_reference():
+    """``packed_qkv``: Q / K / V and dQ / dK / dV are views of shared buffers."""
+    from dispatch.attention_spec.run import run
+
+    body = {k: v for k, v in _BASE.items() if k != "fwd"}
+    spec = load_spec(dict(body, heads={"q": 8}, layout="packed_qkv", bwd={}))
+    _assert_passed("packed_qkv_bwd", run(spec, check=True))
+
+
 def test_a_training_step_feeds_forward_into_backward():
     """A spec with both blocks runs backward on the forward's own O and LSE."""
     name, spec = next((n, s) for n, s in CASES if set(s.directions) == {"fwd", "bwd"})
@@ -289,6 +346,24 @@ _DECODE = {"seq_len": {"q": 1, "kv": 2048}, "kv_cache": {"paged": True}}
 _LSE = {"fwd": {"lse": True}}
 
 
+def _row_padded(h, seq, d, pad=8):
+    row = d + pad
+    return [h * (seq + 1) * row, (seq + 1) * row, row, 1]
+
+
+# _BASE's operands in explicit (b, h, s, d) strides, every row padded
+_STRIDED = {
+    "layout": {
+        "strides": {
+            "q": _row_padded(8, 256, 128),
+            "k": _row_padded(2, 256, 128),
+            "v": _row_padded(2, 256, 128),
+            "o": _row_padded(8, 256, 128),
+        }
+    }
+}
+
+
 def _dense(algorithm, spec_id, **over):
     return {"expert": {"algorithm": algorithm, "spec_id": spec_id}, **over}
 
@@ -304,12 +379,26 @@ ABI_CASES = {
     "gfx950": (
         ("fp8_kv_decode", {**_DECODE, "fp8": {"kv": True}}, None),
         ("bhsd_prefill", {"layout": "bhsd", **_LSE}, None),
+        ("strided_train", {**_STRIDED, "bwd": {}}, None),
+        ("paged_train",
+         {"seq_len": {"q": 256, "kv": 512}, "kv_cache": {"paged": True, "page_size": 64},
+          "bwd": {}}, None),
+        ("paged_varlen_train",
+         {"varlen": {"seq_lens_q": [100, 256], "seq_lens_kv": [300, 512]},
+          "kv_cache": {"paged": True, "page_size": 64}, "bwd": {}}, None),
         ("sinks_prefill", {"sinks": True}, None),
         ("sinks_decode", {**_DECODE, "sinks": True}, None),
         ("dense_pinned", _dense("attention_dense_grid", "gfx950_dense_grid"),
          ("dense", "attention_dense_grid", "attention_gfx950_dense_grid")),
         ("dense_pinned_lse",
          _dense("attention_dense_grid", "gfx950_dense_grid", **_LSE),
+         ("dense", "attention_dense_grid", "attention_gfx950_dense_grid")),
+        ("bias_full", {"bias": {}}, None),
+        ("bias_padding",
+         {"bias": {"broadcast": "per_batch"}, "inputs": {"bias_key_lengths": [200, 256]}},
+         None),
+        ("dense_pinned_bias",
+         _dense("attention_dense_grid", "gfx950_dense_grid", bias={"broadcast": "per_head"}),
          ("dense", "attention_dense_grid", "attention_gfx950_dense_grid")),
         ("tuned_2d_pinned", _tuned("gfx950_u2d_narrow_nw4_mw16_t1xb_llvm"),
          ("2d", "unified_tuning", "attention_gfx950_u2d_narrow_nw4_mw16_t1xb_llvm")),
@@ -319,12 +408,22 @@ ABI_CASES = {
     "gfx942": (
         ("fp8_kv_decode", {**_DECODE, "fp8": {"kv": True}}, None),
         ("bhsd_prefill", {"layout": "bhsd", **_LSE}, None),
+        ("strided_train", {**_STRIDED, "bwd": {}}, None),
+        ("paged_train",
+         {"seq_len": {"q": 256, "kv": 512}, "kv_cache": {"paged": True, "page_size": 64},
+          "bwd": {}}, None),
+        ("paged_varlen_train",
+         {"varlen": {"seq_lens_q": [100, 256], "seq_lens_kv": [300, 512]},
+          "kv_cache": {"paged": True, "page_size": 64}, "bwd": {}}, None),
         ("sinks_prefill", {"sinks": True}, None),
         ("sinks_decode", {**_DECODE, "sinks": True}, None),
         ("dense_pinned", _dense("attention_dense", "gfx942_dense", mask="none"),
          ("dense", "attention_dense", "attention_gfx942_dense")),
         ("dense_pinned_lse",
          _dense("attention_dense", "gfx942_dense", mask="none", **_LSE),
+         ("dense", "attention_dense", "attention_gfx942_dense")),
+        ("dense_pinned_bias",
+         _dense("attention_dense", "gfx942_dense", mask="none", bias={}),
          ("dense", "attention_dense", "attention_gfx942_dense")),
         ("tuned_2d_pinned", _tuned("gfx942_u2d_narrow_nw4_mw16_t1xb_llvm"),
          ("2d", "unified_tuning", "attention_gfx942_u2d_narrow_nw4_mw16_t1xb_llvm")),
@@ -336,6 +435,7 @@ _RDNA_ABI = (
     ("fp8_kv_prefill", {"fp8": {"kv": True}}, None),
     ("fp8_kv_decode", {**_DECODE, "fp8": {"kv": True}}, None),
     ("bhsd_prefill", {"layout": "bhsd", **_LSE}, None),
+    ("strided_prefill_lse", {**_STRIDED, **_LSE}, None),
     ("sinks_prefill", {"sinks": True}, None),
     ("sinks_decode", {**_DECODE, "sinks": True}, None),
     ("paged_prefill_lse",
@@ -350,6 +450,8 @@ _RDNA_ABI = (
     ("alibi_prefill", {"seq_len": {"q": 256, "kv": 384}, "alibi": True}, None),
     ("alibi_decode", {**_DECODE, "alibi": True}, None),
     ("alibi_no_mask", {"mask": "none", "alibi": True}, None),
+    ("bias_prefill", {"bias": {"broadcast": "per_head"}}, None),
+    ("bias_paged_decode", {**_DECODE, "bias": {"dtype": "bf16"}}, None),
 )  # fmt: skip
 ABI_CASES["gfx1151"] = ABI_CASES["gfx1150"] = _RDNA_ABI
 _ABI = ABI_CASES.get(_ARCH, ())

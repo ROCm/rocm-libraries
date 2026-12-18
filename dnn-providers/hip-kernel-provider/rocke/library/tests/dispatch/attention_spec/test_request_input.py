@@ -487,9 +487,8 @@ class TestRunFormB:
     @pytest.mark.parametrize(
         "override, match",
         [
-            ({"use_attn_bias": True}, "use_attn_bias"),
             ({"use_qq_bias": True}, "use_qq_bias"),
-            ({"use_softcap": True}, "use_softcap"),
+            ({"use_softcap": True}, "cap value"),
             ({"kv_layout": "strided"}, "kv_layout"),
         ],
     )
@@ -497,6 +496,17 @@ class TestRunFormB:
         doc = load_request(_fwd_doc(**override))
         with pytest.raises(NotRunnable, match=match):
             run(doc)
+
+    def test_a_form_b_bias_is_full_in_the_named_dtype(self):
+        import dispatch.attention_spec.run as R
+
+        for name, want in (("f32", "fp32"), ("q", "bf16")):
+            doc = load_request(_fwd_doc(use_attn_bias=True, attn_bias_dtype=name))
+            R._not_runnable(doc)
+            s = request_shapes(doc)
+            bias = R._attn_bias(doc, s, {}, 0)
+            assert R._doc_bias_dtype(doc) == want
+            assert bias.shape == (s.batch, s.heads_q, s.max_q, s.max_kv)
 
     def test_run_feeds_forward_into_backward_on_form_b(self, monkeypatch):
         import dispatch.attention_spec.run as R

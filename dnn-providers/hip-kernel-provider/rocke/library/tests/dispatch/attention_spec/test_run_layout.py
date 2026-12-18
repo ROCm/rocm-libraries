@@ -10,6 +10,7 @@ is built here and checked against the kernels' own host validators.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from types import SimpleNamespace
 
@@ -45,6 +46,25 @@ def _filled(shape):
     return np.arange(math.prod(shape), dtype=np.float32).reshape(shape)
 
 
+def _padded_strides(batch, hq, hkv, sq, skv, d, dv, pad=8):
+    """Explicit bhsd strides with every row padded by ``pad`` elements (and
+    every head by one more row), so no named layout matches them."""
+
+    def one(h, seq, dim):
+        row = dim + pad
+        head = (seq + 1) * row
+        return [h * head, head, row, 1]
+
+    return {
+        "strides": {
+            "q": one(hq, sq, d),
+            "k": one(hkv, skv, d),
+            "v": one(hkv, skv, dv),
+            "o": one(hq, sq, dv),
+        }
+    }
+
+
 class TestLogicalShapes:
     def test_bshd(self):
         s = R.logical_shapes(_spec())
@@ -74,15 +94,16 @@ class TestLogicalShapes:
     def test_sinks_are_one_per_query_head(self):
         assert R.logical_shapes(_spec()).shape("sinks") == (4,)
 
-    @pytest.mark.parametrize(
-        "layout",
-        ["packed_qkv", {"strides": {n: [24 * 256, 64, 256, 1] for n in "qkvo"}}],
-        ids=["packed_qkv", "strides"],
-    )
-    def test_other_layouts_are_not_run_yet(self, layout):
+    def test_packed_qkv_is_bshd_with_a_flag(self):
+        spec = _spec(layout="packed_qkv", heads={"q": 4, "kv": 4}, seq_len={"q": 24})
+        s = R.logical_shapes(spec)
+        assert (s.layout, s.packed_qkv) == ("bshd", True)
+
+    def test_bshd_order_strides_are_run_as_strides(self):
+        layout = {"strides": {n: [24 * 256, 64, 256, 1] for n in "qkvo"}}
         spec = _spec(layout=layout, heads={"q": 4, "kv": 4}, seq_len={"q": 24})
-        with pytest.raises(NotImplementedError, match="layout"):
-            R.logical_shapes(spec)
+        s = R.logical_shapes(spec)
+        assert (s.layout, s.strides["q"]) == ("bhsd", (24 * 256, 64, 256, 1))
 
 
 class TestTokens:
@@ -478,7 +499,7 @@ class TestForwardBuffers:
         for over in ({"kv_cache": {"paged": True}}, {"layout": "bhsd"}):
             spec = _spec(**over)
             req, s, logical = self._bufs(spec, "gfx950")
-            with pytest.raises(R.NotRunnable, match="dense kernels yet"):
+            with pytest.raises(R.NotRunnable, match="dense kernels read bshd"):
                 R.fwd_buffers("dense", spec, s, req, logical)
 
 
@@ -623,6 +644,31 @@ class TestRdnaBuffers:
             {"seq_len": {"q": 256, "kv": 384}, "mask": "causal", "alibi": True},
             "rdna_dense",
         ),
+        "prefill_strided_lse": (
+            {
+                "seq_len": {"q": 256, "kv": 256},
+                "layout": _padded_strides(2, 4, 2, 256, 256, 64, 64),
+                "mask": "causal",
+                "fwd": {"lse": True},
+            },
+            "rdna_dense",
+        ),
+        "prefill_bias_per_head": (
+            {
+                "seq_len": {"q": 256, "kv": 256},
+                "mask": "causal",
+                "bias": {"broadcast": "per_head"},
+            },
+            "rdna_dense",
+        ),
+        "decode_paged_bias": (
+            {
+                "seq_len": {"q": 1, "kv": 256},
+                "kv_cache": {"paged": True},
+                "bias": {"broadcast": "full", "dtype": "bf16"},
+            },
+            "rdna_paged",
+        ),
         "decode_paged_alibi": (
             {
                 "seq_len": {"q": 1, "kv": 256},
@@ -650,6 +696,8 @@ class TestRdnaBuffers:
         logical = R._inputs(s, {}, names, seed=0)
         if spec.alibi:
             logical["alibi_slopes"] = R.alibi_slopes(s.heads_q)
+        if spec.bias is not None:
+            logical["attn_bias"] = R._attn_bias(spec, s, {}, 0)
         bufs = R.fwd_buffers(abi, spec, s, req, logical)
         return spec, req, result, abi, s, {n: _HostTensor(b) for n, b in bufs.items()}
 
@@ -664,6 +712,8 @@ class TestRdnaBuffers:
         assert values["Q"] is arrays["q"] and values["O"] is arrays["out"]
         if req.emit_lse:
             assert values["LSE"] is arrays["lse"]
+        if req.use_attn_bias:
+            assert values["attn_bias_ptr"] is arrays["attn_bias"]
         if req.use_alibi:
             assert arrays["alibi_slopes"].dtype == "fp32"
             assert arrays["alibi_slopes"].shape == (req.nhead_q,)
@@ -703,13 +753,352 @@ class TestRdnaBuffers:
         assert lse.shape == s.shape("lse")
 
 
+def _bwd_request_doc(**fields):
+    """A Form B backward-only request document (gfx950 general request)."""
+    body = {
+        "b": 2, "h_q": 8, "h_k": 2, "h_v": 4, "s_q": 24, "s_kv": 40,
+        "d_qk": 64, "d_v": 64, "dtype": "bf16", "right_bound": 0,
+        "bottom_right": True, "scale": 0.125,
+    }  # fmt: skip
+    body.update(fields)
+    return {
+        "schema_version": 1,
+        "id": "bwd-split-heads",
+        "request": {
+            "bwd": {"type": "AttnBwdRequest", "arch": "gfx950", "fields": body}
+        },
+    }
+
+
+class TestExplicitStrides:
+    LAYOUT = _padded_strides(2, 4, 2, 24, 40, 64, 64)
+
+    def test_logical_arrays_are_bhsd_with_the_spec_strides(self):
+        s = R.logical_shapes(_spec(layout=self.LAYOUT))
+        assert s.layout == "bhsd"
+        assert s.shape("q") == (2, 4, 24, 64)
+        assert s.strides == {k: tuple(v) for k, v in self.LAYOUT["strides"].items()}
+
+    def test_a_strided_buffer_places_each_element_at_its_offset(self):
+        values = _filled((2, 4, 24, 64))
+        strides = tuple(self.LAYOUT["strides"]["q"])
+        buf = R.strided_buffer(values, "bf16", strides)
+        assert buf.view_shape == values.shape and buf.view_strides == strides
+        for idx in ((0, 0, 0, 0), (1, 3, 23, 63), (1, 2, 5, 7)):
+            offset = sum(i * st for i, st in zip(idx, strides))
+            assert buf.host[offset] == values[idx]
+        live = sum(1 for _ in np.ndindex(values.shape))
+        assert np.count_nonzero(buf.host) == live - 1  # element 0 is 0.0
+
+    def test_rdna_dense_tensors_carry_the_spec_strides(self):
+        spec = _spec(layout=self.LAYOUT)
+        req = tailor(spec, arch="gfx1151")["fwd"].request
+        assert req.tensor_layout == "bhsd"
+        s = R.logical_shapes(spec)
+        logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
+        bufs = R.fwd_buffers("rdna_dense", spec, s, req, logical)
+        for name, operand in (("q", "q"), ("k", "k"), ("v", "v"), ("out", "o")):
+            assert bufs[name].view_strides == s.strides[operand], name
+
+    def test_unified_kernels_repack_to_tokens(self):
+        spec = _spec(layout=self.LAYOUT)
+        req = tailor(spec, arch="gfx950")["fwd"].request
+        s = R.logical_shapes(spec)
+        logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
+        bufs = R.fwd_buffers("unified_route", spec, s, req, logical)
+        assert bufs["q"].host.shape == (2 * 24, 4, 64)
+        np.testing.assert_array_equal(bufs["q"].host[24 + 3, 2], logical["q"][1, 2, 3])
+
+
+class TestAdditiveBias:
+    @pytest.mark.parametrize(
+        "broadcast, shape",
+        [
+            ("full", (2, 4, 24, 40)),
+            ("per_batch", (2, 1, 24, 40)),
+            ("per_head", (1, 4, 24, 40)),
+            ("shared", (1, 1, 24, 40)),
+        ],
+    )
+    def test_shape_follows_the_broadcast(self, broadcast, shape):
+        spec = _spec(bias={"broadcast": broadcast})
+        s = R.logical_shapes(spec)
+        assert R.bias_shape(spec, s) == shape
+        assert R._attn_bias(spec, s, {}, 0).shape == shape
+
+    def test_key_lengths_pad_with_minus_infinity(self):
+        spec = _spec(
+            bias={"broadcast": "per_batch"}, inputs={"bias_key_lengths": [40, 17]}
+        )
+        bias = R._attn_bias(spec, R.logical_shapes(spec), {}, 0)
+        assert np.isfinite(bias[0]).all()
+        assert np.isfinite(bias[1, :, :, :17]).all()
+        assert np.isneginf(bias[1, :, :, 17:]).all()
+
+    def test_a_batch_broadcast_bias_cannot_take_different_lengths(self):
+        spec = _spec(
+            bias={"broadcast": "shared"}, inputs={"bias_key_lengths": [40, 17]}
+        )
+        with pytest.raises(R.NotRunnable, match="bias_key_lengths"):
+            R._attn_bias(spec, R.logical_shapes(spec), {}, 0)
+
+    def test_a_q_dtype_bias_is_rounded(self):
+        spec = _spec(bias={"dtype": "bf16"})
+        bias = R._attn_bias(spec, R.logical_shapes(spec), {}, 0)
+        np.testing.assert_array_equal(bias, round_to(bias, "bf16"))
+
+    def test_the_callers_bias_is_used_and_checked(self):
+        spec = _spec(bias={"broadcast": "shared"})
+        s = R.logical_shapes(spec)
+        mine = np.full((1, 1, 24, 40), 0.25, np.float32)
+        np.testing.assert_array_equal(
+            R._attn_bias(spec, s, {"attn_bias": mine}, 0), mine
+        )
+        with pytest.raises(ValueError, match="attn_bias"):
+            R._attn_bias(spec, s, {"attn_bias": mine[0]}, 0)
+        assert "attn_bias" in R._given_tensors(spec, {"fwd"}, {"attn_bias": mine})
+
+    def test_the_forward_buffer_takes_the_bias_dtype(self):
+        for dtype, want in (("fp32", "fp32"), ("bf16", "bf16")):
+            spec = _spec(bias={"dtype": dtype})
+            req = tailor(spec, arch="gfx950")["fwd"].request
+            s = R.logical_shapes(spec)
+            logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
+            logical["attn_bias"] = R._attn_bias(spec, s, {}, 0)
+            bufs = R.fwd_buffers("unified_route", spec, s, req, logical)
+            assert bufs["attn_bias"].dtype == want
+            assert bufs["attn_bias"].view_shape == (2, 4, 24, 40)
+
+    def test_the_route_broadcasts_size_one_axes(self):
+        buf = R._float_buffer(np.zeros((2, 1, 24, 40), np.float32), "fp32")
+        got = R._route_bias(_HostTensor(buf))
+        assert (
+            got["additive_bias_batch_stride"],
+            got["additive_bias_head_stride"],
+            got["additive_bias_sq_stride"],
+        ) == (24 * 40, 0, 40)
+
+    def test_the_reference_adds_the_bias(self):
+        spec = _spec(bias={"broadcast": "per_head"}, mask="none")
+        s = R.logical_shapes(spec)
+        logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
+        logical["attn_bias"] = R._attn_bias(spec, s, {}, 0)
+        band = R.reference_band(spec)
+        o, _ = R._reference_fwd(spec, s, logical, 0.125, band=band)
+        q = logical["q"][1, 3].astype(np.float64)  # batch 1, query 3: [H, D]
+        k = logical["k"][1].astype(np.float64)  # [Skv, Hkv, D]
+        v = logical["v"][1].astype(np.float64)
+        h = 2  # query head 2 reads KV head 1
+        scores = 0.125 * k[:, 1] @ q[h] + logical["attn_bias"][0, h, 3]
+        p = np.exp(scores - scores.max())
+        want = (p / p.sum()) @ v[:, 1]
+        np.testing.assert_allclose(o[24 + 3, h], want, rtol=1e-9)
+
+
+class TestPagedBackward:
+    CASES = {
+        "fixed": {"batch": 2, "seq_len": {"q": 96, "kv": 200}},
+        "varlen": {"varlen": {"seq_lens_q": [30, 64], "seq_lens_kv": [100, 180]}},
+    }
+
+    def _bufs(self, arch, over):
+        body = dict(
+            BASE,
+            heads={"q": 8, "kv": 2},
+            head_dim=128,
+            mask="causal",
+            kv_cache={"paged": True, "page_size": 64},
+            bwd={},
+            **over,
+        )
+        spec = load_spec(body)
+        tailored = tailor(spec, arch=arch)["bwd"]
+        s = R.logical_shapes(spec)
+        names = ("q", "k", "v", "out", "do", "lse")
+        logical = {n: _filled(s.shape(n)) for n in names}
+        R._bwd_runnable(tailored)
+        return (s, logical, *R.paged_bwd_buffers(spec, s, tailored.request, logical))
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+    @pytest.mark.parametrize("name", list(CASES))
+    def test_the_replanned_request_accepts_the_buffers(self, arch, name):
+        from dispatch.attention_bwd.registry import (
+            check_attention_bwd_tensors,
+            dispatch_attention_bwd,
+        )
+        from kernels.common.attention_bwd_unified_run import (
+            check_attn_bwd_unified_inputs,
+        )
+
+        s, _logical, bufs, req, table = self._bufs(arch, self.CASES[name])
+        result = dispatch_attention_bwd(req)
+        assert result.candidate.algorithm == "unified"
+        check_attention_bwd_tensors(result, R.bwd_tensor_meta(bufs))
+        check_attn_bwd_unified_inputs(
+            req.problem,
+            cu_seqlens_q=bufs["cu_seqlens_q"].host,
+            seq_lens_kv=bufs["seq_lens_kv"].host,
+            block_table=table,
+        )
+        assert req.problem.num_blocks == bufs["k_cache"].host.shape[0]
+        assert req.problem.bt_stride == table.shape[1]
+
+    @pytest.mark.parametrize("name", list(CASES))
+    def test_unpage_inverts_the_cache(self, name):
+        s, logical, bufs, _req, table = self._bufs("gfx950", self.CASES[name])
+        back = R.unpage(s, bufs["k_cache"].host, table, "k")
+        for b in range(s.batch):
+            n = s.lens_kv[b]
+            np.testing.assert_array_equal(
+                s.rows(back, "k", b), s.rows(logical["k"], "k", b)[:n]
+            )
+
+    def test_q_side_tensors_are_tokens(self):
+        s, logical, bufs, *_ = self._bufs("gfx950", self.CASES["fixed"])
+        np.testing.assert_array_equal(bufs["q"].host, s.tokens(logical["q"], "q"))
+        assert bufs["lse"].host.shape == (2 * 96, 8)
+        assert not bufs["dk_cache"].host.any() and not bufs["dq"].host.any()
+
+    def test_a_non_packed_form_b_request_is_refused(self):
+        spec = load_spec(
+            dict(
+                BASE,
+                heads={"q": 8, "kv": 2},
+                head_dim=128,
+                batch=2,
+                seq_len={"q": 96, "kv": 200},
+                kv_cache={"paged": True, "page_size": 64},
+                bwd={},
+            )
+        )
+        tailored = tailor(spec, arch="gfx950")["bwd"]
+        p = tailored.request.problem
+        strided = dict(p.strides or {}, q=(8 * 128 + 64, 128, 1))
+        req = dataclasses.replace(
+            tailored.request, problem=dataclasses.replace(p, strides=strided)
+        )
+        with pytest.raises(R.NotRunnable, match="q strides"):
+            R._bwd_runnable(dataclasses.replace(tailored, request=req))
+
+    def test_form_b_shapes_without_runtime_lengths_are_even(self):
+        p = SimpleNamespace(
+            num_seqs=2, h_q=8, h_kv=2, d_qk=128, d_v=128, total_q=192,
+            max_seqlen_q=96, max_seqlen_kv=200,
+        )  # fmt: skip
+        s = R._paged_bwd_shapes(p, None)
+        assert (s.lens_q, s.lens_kv, s.varlen) == ((96, 96), (200, 200), False)
+        with pytest.raises(R.NotRunnable, match="seq_lens_q"):
+            R._paged_bwd_shapes(SimpleNamespace(**{**vars(p), "total_q": 150}), None)
+        rt = SimpleNamespace(seq_lens_q=(50, 100), seq_lens_kv=(120, 200))
+        s = R._paged_bwd_shapes(SimpleNamespace(**{**vars(p), "total_q": 150}), rt)
+        assert (s.lens_q, s.varlen) == ((50, 100), True)
+
+
+class TestPackedQkvBackward:
+    def _bufs(self, arch="gfx950"):
+        spec = load_spec(
+            dict(BASE, heads={"q": 4}, batch=2, seq_len={"q": 24}, mask="causal",
+                 layout="packed_qkv", bwd={})
+        )  # fmt: skip
+        tailored = tailor(spec, arch=arch)["bwd"]
+        s = R.logical_shapes(spec)
+        logical = {n: _filled(s.shape(n)) for n in ("q", "k", "v", "out", "do", "lse")}
+        return (
+            s,
+            logical,
+            tailored,
+            R.bwd_buffers(spec, s, tailored.request.problem, logical),
+        )
+
+    def test_logical_arrays_are_bshd(self):
+        s, *_ = self._bufs()
+        assert (s.layout, s.packed_qkv, s.shape("q")) == ("bshd", True, (2, 24, 4, 64))
+
+    def test_q_k_v_are_views_of_one_buffer(self):
+        _s, logical, _t, bufs = self._bufs()
+        for i, (role, base) in enumerate(
+            (("q", "qkv"), ("k", "qkv"), ("v", "qkv"),
+             ("dq", "dqkv"), ("dk", "dqkv"), ("dv", "dqkv"))
+        ):  # fmt: skip
+            assert bufs[role].base == base
+            assert bufs[role].host is bufs[base].host
+            assert bufs[role].offset == (i % 3) * 4 * 64
+        for name in ("q", "k", "v"):
+            buf = bufs[name]
+            view = np.lib.stride_tricks.as_strided(
+                buf.host.reshape(-1)[buf.offset :],
+                shape=buf.view_shape,
+                strides=tuple(x * 4 for x in buf.view_strides),
+            )
+            np.testing.assert_array_equal(view.transpose(0, 2, 1, 3), logical[name])
+
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+    def test_the_request_accepts_the_views(self, arch):
+        from dispatch.attention_bwd.registry import (
+            check_attention_bwd_tensors,
+            dispatch_attention_bwd,
+        )
+
+        _s, _logical, tailored, bufs = self._bufs(arch)
+        meta = R.bwd_tensor_meta(bufs)
+        assert "qkv" not in meta and "dqkv" not in meta
+        assert meta["k"].nbytes == (bufs["qkv"].host.size - 4 * 64) * 2
+        check_attention_bwd_tensors(dispatch_attention_bwd(tailored.request), meta)
+
+    def test_the_view_info_starts_at_the_offset(self):
+        _s, _logical, _t, bufs = self._bufs()
+        info = bufs["v"].info(data_ptr=4096)
+        assert info.data_ptr == 4096 + 2 * 4 * 64 * 2
+        assert info.backed_elements == bufs["qkv"].host.size - 2 * 4 * 64
+
+
+class TestDistinctKvHeads:
+    """A Form B backward with ``h_k != h_v``: V and dV get their own head count."""
+
+    def _doc(self, **fields):
+        from dispatch.attention_spec.request_input import load_request
+
+        return load_request(_bwd_request_doc(**fields))
+
+    def test_v_side_takes_h_v(self):
+        s = R.request_shapes(self._doc())  # no strides: bhsd
+        assert s.shape("k") == s.shape("dk") == (2, 2, 40, 64)
+        assert s.shape("v") == s.shape("dv") == (2, 4, 40, 64)
+        assert s.shape("q") == (2, 8, 24, 64)
+
+    def test_equal_heads_keep_one_count(self):
+        assert R.request_shapes(self._doc(h_v=2)).heads_v is None
+
+    def test_the_request_accepts_the_buffers(self):
+        from dispatch.attention_bwd.registry import (
+            check_attention_bwd_tensors,
+            dispatch_attention_bwd,
+        )
+
+        doc = self._doc()
+        s = R.request_shapes(doc)
+        names = ("q", "k", "v", "out", "do", "dq", "dk", "dv", "lse")
+        logical = {n: _filled(s.shape(n)) for n in names}
+        problem = doc.bwd.request.problem
+        bufs = R.bwd_buffers(doc, s, problem, logical)
+        assert bufs["v"].view_shape[1] == bufs["dv"].view_shape[1] == 4  # [B, H, S, D]
+        check_attention_bwd_tensors(
+            dispatch_attention_bwd(doc.bwd.request), R.bwd_tensor_meta(bufs)
+        )
+
+
 class TestBackwardBuffers:
     CASES = [
         {"batch": 2, "seq_len": {"q": 24, "kv": 40}},
         {"batch": 2, "seq_len": {"q": 24, "kv": 40}, "layout": "bhsd"},
         {"varlen": {"seq_lens_q": [3, 5], "seq_lens_kv": [7, 9]}},
+        {
+            "batch": 2,
+            "seq_len": {"q": 24, "kv": 40},
+            "layout": _padded_strides(2, 4, 2, 24, 40, 64, 64),
+        },
     ]
-    IDS = ["bshd", "bhsd", "varlen"]
+    IDS = ["bshd", "bhsd", "varlen", "strides"]
 
     def _bufs(self, **over):
         spec = load_spec(dict(BASE, bwd={}, **over))
@@ -948,7 +1337,8 @@ class TestNotRunnable:
     @pytest.mark.parametrize(
         "over, field",
         [
-            ({"bias": {}}, "bias"),
+            ({"bias": {}, "bwd": {}}, "bias"),
+            ({"bias": {}, "varlen": {"seq_lens_q": [3, 5]}}, "bias"),
             ({"alibi": True, "bwd": {}}, "alibi"),
         ],
     )
@@ -959,13 +1349,8 @@ class TestNotRunnable:
     def test_a_forward_alibi_is_runnable(self):
         R._not_runnable(_spec(alibi=True))
 
-    def test_the_forward_builder_refuses_a_bias(self):
-        spec = _spec(bias={})
-        req = tailor(spec, arch="gfx950")["fwd"].request
-        s = R.logical_shapes(spec)
-        logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
-        with pytest.raises(R.NotRunnable, match="bias"):
-            R.fwd_buffers("unified_route", spec, s, req, logical)
+    def test_a_forward_bias_is_runnable(self):
+        R._not_runnable(_spec(bias={}))
 
     @pytest.mark.parametrize(
         "over, field", [({"alibi": True}, "alibi"), ({"bias": {}}, "bias")]
@@ -977,6 +1362,17 @@ class TestNotRunnable:
                    for n in ("q", "k", "v", "out", "do", "lse")}  # fmt: skip
         with pytest.raises(R.NotRunnable, match=field):
             R.bwd_buffers(spec, s, SimpleNamespace(), logical)
+
+    def test_overlapping_strides_are_refused(self):
+        layout = _padded_strides(2, 4, 2, 24, 40, 64, 64)
+        layout["strides"]["k"][0] = 0  # both batches read one K
+        with pytest.raises(R.NotRunnable, match="k strides"):
+            R.logical_shapes(_spec(layout=layout))
+
+    def test_a_dense_kernel_refuses_explicit_strides(self):
+        spec = _spec(layout=_padded_strides(2, 4, 2, 24, 40, 64, 64))
+        with pytest.raises(R.NotRunnable, match="explicit strides"):
+            R._check_dense_tensors("dense", spec, R.logical_shapes(spec))
 
     def test_not_runnable_is_a_not_implemented_error(self):
         assert issubclass(R.NotRunnable, NotImplementedError)

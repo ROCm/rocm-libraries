@@ -128,15 +128,20 @@ class TestRefusals:
     def test_nothing_launches_when_a_later_direction_cannot_run(
         self, monkeypatch, on_device
     ):
-        """fwd + bwd on a paged cache: the paged backward is refused before the
+        """fwd + bwd where the backward cannot launch: it is refused before the
         forward launches, not after."""
         calls = []
         monkeypatch.setattr(R, "_run_fwd", lambda *a, **kw: calls.append("fwd"))
         monkeypatch.setattr(R, "_run_bwd", lambda *a, **kw: calls.append("bwd"))
+
+        def refuse(tailored):
+            raise R.NotRunnable("bwd: no builder")
+
+        monkeypatch.setattr(R, "_bwd_runnable", refuse)
         spec = _spec(
             bwd={}, kv_cache={"paged": True}, target={"arch": ARCH, "num_cus": 256}
         )
-        with pytest.raises(R.NotRunnable, match="paged backward"):
+        with pytest.raises(R.NotRunnable, match="no builder"):
             R.run(spec)
         assert calls == []
 

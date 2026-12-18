@@ -17,7 +17,7 @@ is this base problem at 64 CUs with the fields listed under
 
 The table is what dispatch serves (`explain()`), not what `run()` can
 launch: `run()` refuses some served cells (`NotRunnable`; the README's
-"Not run yet" list, e.g. an additive bias).
+"Not run yet" list, e.g. a ragged batch with a bias).
 Ask `rocke-attention-spec explain FILE --arch ARCH` for the reason.
 
 ## Forward
