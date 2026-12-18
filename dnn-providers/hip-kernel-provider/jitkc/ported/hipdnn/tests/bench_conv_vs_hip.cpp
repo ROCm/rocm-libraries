@@ -365,9 +365,10 @@ int main(int argc, char** argv)
                 err = 0;
                 for(size_t i = 0; i < y.n; ++i)
                 {
-                    err = std::max(err,
-                                   double(std::fabs(y.get(i) - yh.get(i)))
-                                       / std::max(1.0, double(std::fabs(yh.get(i)))));
+                    err = jitkc_test::policy::maxErr(
+                        err,
+                        double(std::fabs(y.get(i) - yh.get(i)))
+                            / std::max(1.0, double(std::fabs(yh.get(i)))));
                 }
             }
         }

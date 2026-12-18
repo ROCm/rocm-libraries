@@ -113,6 +113,18 @@ inline double tolerance(const std::string& descriptor,
     std::abort();
 }
 
+/// Folds one element's error into a running maximum. A NaN error (a NaN or unwritten output, or a NaN
+/// reference) makes the maximum infinite, so ErrorBudget::ok fails it: std::max(m, NaN) would return m and
+/// drop it. Once infinite, the maximum stays infinite.
+inline double maxErr(double m, double err)
+{
+    if(err <= m)
+    {
+        return m;
+    }
+    return std::isnan(err) ? INFINITY : err;
+}
+
 /// Pinned-reference budget: a distance d to a pinned reference whose own error is <= B certifies
 /// tolerance T iff d <= limit() < T - B - M. Each subtraction is rounded one step down, so the limit is
 /// strictly below the exact remainder.

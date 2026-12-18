@@ -301,7 +301,7 @@ int runTest(int argc, char** argv)
                                 }
                                 const double got
                                     = y.get(((size_t(n) * outP + p) * outQ + q) * sh.k + k);
-                                maxErr = std::max(
+                                maxErr = jitkc_test::policy::maxErr(
                                     maxErr, std::fabs(got - acc) / std::max(1.0, std::fabs(acc)));
                             }
                         }

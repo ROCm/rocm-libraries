@@ -173,8 +173,8 @@ int runTest(int argc, char** argv)
                 }
                 const double got = y.get(size_t(r) * cols + j);
                 const double err = std::fabs(got - ref) / std::max(1.0, std::fabs(ref));
-                maxErr = std::max(maxErr, err);
-                if(err > tol)
+                maxErr = jitkc_test::policy::maxErr(maxErr, err);
+                if(!(err <= tol))
                 {
                     ok = false;
                 }

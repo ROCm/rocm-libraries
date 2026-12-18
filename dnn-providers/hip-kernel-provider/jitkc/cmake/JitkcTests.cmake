@@ -220,6 +220,11 @@ if(JITKC_BUILD_TESTS)
   target_include_directories(jitkc_test_float_text PRIVATE ${_B}/src)
   add_test(NAME jitkc_float_text COMMAND jitkc_test_float_text)
   set_tests_properties(jitkc_float_text PROPERTIES LABELS "nogpu" TIMEOUT 120)
+  # The GPU tests' error reduction and ErrorBudget (tests/common/error_budget.h): a NaN or unwritten output fails.
+  add_executable(jitkc_test_error_budget ${_B}/tests/unit/test_error_budget.cpp)
+  target_link_libraries(jitkc_test_error_budget PRIVATE jitkc_test_support)
+  add_test(NAME jitkc_error_budget COMMAND jitkc_test_error_budget)
+  set_tests_properties(jitkc_error_budget PROPERTIES LABELS "nogpu" TIMEOUT 60)
 
   # jkl, the kernel language interpreter (src/jkl, kb/language/jkl.md):
   #   jitkc_jkl_unit          memory accounting and cap, close with cycles, budgets, limits, iteration order, threads

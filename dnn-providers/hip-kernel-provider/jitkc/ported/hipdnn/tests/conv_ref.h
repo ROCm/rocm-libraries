@@ -279,13 +279,13 @@ struct ConvRun
     }
 };
 
-/// Max error of y against the reference, relative to max(1, |ref|).
+/// Max error of y against the reference, relative to max(1, |ref|); infinite when any element's error is NaN.
 inline double convMaxErr(const Buf& y, const std::vector<double>& ref)
 {
     double e = 0;
     for(size_t i = 0; i < ref.size(); ++i)
     {
-        e = std::max(e, std::fabs(y.get(i) - ref[i]) / std::max(1.0, std::fabs(ref[i])));
+        e = policy::maxErr(e, std::fabs(y.get(i) - ref[i]) / std::max(1.0, std::fabs(ref[i])));
     }
     return e;
 }
