@@ -95,8 +95,8 @@ from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
 from .GirContract import girTagTensorLoads, girTagBranch, girTdmLoadTiles, GIR_SINGLE_TILE_GUARD
-from .Components.GirFrame.Recorder import (EPILOGUE_LDS, READ, STORE_REMAP_LDS, WRITE, operand,
-                                           recorderOf)
+from .Components.GirFrame.Recorder import (EPILOGUE_LDS, READ, READ_STREAM, STORE_REMAP_LDS,
+                                           TENSOR_STREAM, WRITE, operand, recorderOf)
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
                                 tdmPairedSwapMask, \
@@ -17999,13 +17999,14 @@ class KernelWriterAssembly(KernelWriter):
 
     comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
     ldsAddrSgprName: str = comp.getLdsAddrSgprName(f"tdm{tc}Group0")
+    recorder = recorderOf(self)
 
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       module = Module("TDM LDS swap (paired buffers)")
       swapMask = tdmPairedSwapMask(kernel, tc)
       module.add(SXorB32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(swapMask),
                          "Swap the owning wave's paired TDM buffers"))
-      return module
+      return recorder.swap(module, tc, TENSOR_STREAM)
 
     if self._dcpDivergent(kernel):
       return self._tdmSwapLdsOffsetDecoupled(kernel, tP, ldsAddrSgprName)
@@ -18038,7 +18039,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SMovB32(sgpr(tmpSgprIdx), blkSize, "delta = +1 LDS block"))
         module.add(SCMovB32(sgpr(tmpSgprIdx), wrapDelta, "wrap: delta = -(numLDSBlk-1) blocks"))
         module.add(SAddI32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(tmpSgprIdx), "rotate TDM LDS buffer"))
-      return module
+      return recorder.swap(module, tc, TENSOR_STREAM)
 
     if not kernel["StoreSwapAddr"]:
       swapMask: int = kernel[f"LdsOffsetA_Blk"]
@@ -18050,7 +18051,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SMovB32(sgpr(tmpSgprIdx), -kernel["LdsOffsetA_Blk"], "Init as -blk"))
         module.add(SCSelectB32(sgpr(tmpSgprIdx), kernel["LdsOffsetA_Blk"], sgpr(tmpSgprIdx), "<: +blk, >=: -blk"))
         module.add(SAddI32(sgpr(ldsAddrSgprName), sgpr(ldsAddrSgprName), sgpr(tmpSgprIdx), "Do swap"))
-    return module
+    return recorder.swap(module, tc, TENSOR_STREAM)
 
   ##############################################################################
   # Local Write: Swap Offsets A/B
@@ -19278,7 +19279,7 @@ class KernelWriterAssembly(KernelWriter):
           comment="swap Red Blk"))
 
     module.add(self._lraFanOut(kernel, tc, numLra))
-    return module
+    return recorderOf(self).swap(module, tc, READ_STREAM)
 
   ##############################################################################
   # Local Read: Reset Offsets A/B

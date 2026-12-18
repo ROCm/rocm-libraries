@@ -12,7 +12,7 @@ Nothing else writes a token; `Tests/unit/source_only/test_check_memtoken_writes.
 
 The state lives in a single `LdsTokenState` dataclass on `writer.states.ldsTokens`. AdaptiveGemmNTAB
 and RAP snapshot and restore `states` around code they emit twice, and a cursor kept anywhere else
-would not come back with it. The recorder is a view over `states` with no state of its own, so
+would not come back with it. The recorder is a view over `states` and the writer's `ActionLog`, so
 `recorderOf(writer)` builds one whenever it is needed, for a unit test's stub writer as for the
 real one.
 
@@ -22,8 +22,14 @@ choice (a local write; the epilogue, mailbox, staged-tile and store-remap storag
 from its call site: the entry point takes the one it can carry. With the storage check on
 (`TENSILELITE_GIR_FRAME_CHECK=1` in the environment), it also asks
 `LdsStorageMap.candidates` which token lists that storage can carry in that role at the current
-cursors, and raises `GirFrameCheckError` for any other. The storages and roles named here are what
-the accesses will be described with once the recorder states GIR frame facts instead of tokens.
+cursors, and raises `GirFrameCheckError` for any other.
+
+In GIR frame mode Observe, a kernel of a family in RECORDED_FAMILIES is also described to
+StinkyTofu. Between `beginRegion` and `endRegion` -- the region StinkyTofu analyses -- each entry
+point puts provisional GIR action data on its instructions: one action per call, naming the slot
+each token names as an absolute phase, and an `ActionRecord` in the kernel's `ActionLog`. The swap
+helpers mark the instructions of each LDS-address swap with `swap`. `Finalize` then names the
+actions and their anchors in program order and derives the frame contract from the marked swaps.
 
 Some legacy tokens name the buffer the DCP token gate collapses to rather than their storage's
 phase. Under that gate the MXSA, MXSB, Metadata, B-owner and stash TDM arms carry the plain tensor
@@ -39,6 +45,9 @@ from typing import NamedTuple
 from .. import TDMSplit as _tdm_split
 from ..DecouplePGR import (DCP_THICK_GATE_TOKENS, dcpLdsSide, decoupledSingleBuffered,
                            decoupledThickGateRelaxation, decouplePGRBlocks)
+from ..TDMFuse import tdmFusedGroups, tdmMemberIsLive, tdmStashedMembers
+from . import Families
+from . import Mode as GirFrameMode
 
 #: Storage kinds.
 OPERAND = "operand"          # one operand's main-loop LDS buffers: A, B, MXSA, MXSB, Metadata
@@ -71,6 +80,32 @@ STORE_REMAP_LDS = Storage(STORE_REMAP)
 #: What a barrier ordering the local writes guards: the write cursor of every operand.
 LOCAL_WRITES = Storage(OPERAND)
 
+#: The families whose kernels the recorder describes to StinkyTofu in GIR frame mode Observe.
+RECORDED_FAMILIES = frozenset()
+
+#: Streams: each moves one kind of LDS address through an operand's buffers.
+READ_STREAM = "read"      # the local-read address (localReadSwapOffsets)
+TENSOR_STREAM = "tensor"  # the TDM LDS write address (tdmSwapLdsOffset)
+WRITE_STREAM = "write"    # the local-write address (localWriteSwapOffsets)
+_ROLE_STREAMS = {READ: READ_STREAM, WRITE: WRITE_STREAM, FILL: TENSOR_STREAM}
+
+#: The main-loop operands, in storage-id order.
+OPERANDS = ("A", "B", "MXSA", "MXSB", "Metadata")
+
+#: Action record kinds.
+ACCESS = "access"  # an LDS access through ldsAccess, tdmIssue or tdmStore
+SWAP = "swap"      # the instructions of one LDS-address swap
+OTHER = "other"    # an LDS instruction StinkyTofu realizes no access for: tensor_store_from_lds
+
+
+class ActionRecord(NamedTuple):
+    """What the recorder notes about one action, by its provisional id: the stream an access
+    belongs to and whether its storage rotates, or the stream and operands a swap moves."""
+    kind: str
+    stream: str = ""
+    rotating: bool = False
+    members: tuple = ()
+
 
 @dataclass
 class LdsTokenState:
@@ -94,6 +129,30 @@ class LdsTokenState:
                                                    "tensor": {"A": 0, "B": 0}})
     lockReadSwap: bool = False
 
+
+class Stamp(NamedTuple):
+    """The provisional GIR action data of one action: what `_attachTokens` puts on its
+    instructions until `Finalize` names the action and its anchor."""
+    action: int
+    kind: str  # a rocisa GirActionKind name
+    accesses: tuple = ()
+
+
+class ActionLog:
+    """What the recorder notes about each action of one kernel, by its provisional id. It lives on
+    the writer (`writer.girActions`), not on `states`: AdaptiveGemmNTAB and RAP restore `states`
+    before they emit code a second time, and every copy stays in the kernel, so each copy's actions
+    take ids of their own."""
+
+    def __init__(self):
+        self.records = {}
+
+    def add(self, record):
+        action = len(self.records)
+        self.records[action] = record
+        return action
+
+
 class GirFrameCheckError(RuntimeError):
     """A token that the storage its call site names cannot carry."""
 
@@ -103,11 +162,47 @@ def checking():
     return os.environ.get("TENSILELITE_GIR_FRAME_CHECK") == "1"
 
 
-def _attachTokens(inst, tokens):
-    """Put `tokens` on `inst`."""
+def recordsKernel(kernel):
+    """Whether the recorder describes `kernel`'s LDS accesses to StinkyTofu: in GIR frame mode
+    Observe, for the families in RECORDED_FAMILIES."""
+    return GirFrameMode.girFrameMode(kernel) == GirFrameMode.OBSERVE \
+        and Families.classify(kernel) in RECORDED_FAMILIES
+
+
+def _stamp(inst, data):
+    """Put the provisional GIR action data `data` on `inst`."""
+    from rocisa.instruction import GirActionKind
+    inst.setGirActionData(data.action, data.action, getattr(GirActionKind, data.kind),
+                          [dict(access) for access in data.accesses])
+    return inst
+
+
+def _attachTokens(inst, tokens, data=None):
+    """Put `tokens` on `inst`, and the provisional GIR action data `data` when there is one."""
     from rocisa.container import MemTokenData
     inst.setMemToken(MemTokenData(list(tokens)))
+    if data is not None:
+        _stamp(inst, data)
     return inst
+
+
+def liveOperands(kernel):
+    """The main-loop operands `kernel` carries."""
+    operands = ["A", "B"] + [tc for tc in ("MXSA", "MXSB") if tdmMemberIsLive(kernel, tc)]
+    if (kernel.get("ProblemType") or {}).get("Sparse"):
+        operands.append("Metadata")
+    return tuple(operands)
+
+
+def setMembers(kernel, tc):
+    """The operands one TDM load or LDS-address swap issued for `tc` moves: the members of the
+    fused set it owns, but a stashed member moves alone."""
+    stashed = tdmStashedMembers(kernel)
+    if tc not in stashed:
+        for group in tdmFusedGroups(kernel):
+            if tc in group:
+                return tuple(member for member in group if member not in stashed)
+    return (tc,)
 
 
 def dropTokens(code):
@@ -187,6 +282,15 @@ class LdsStorageMap:
             if t.dcpTokenGate:
                 usedTokens.update(token for row in t.dcp.values() for token in row)
             t.epilogue = max(usedTokens) + 1
+        states.girRecording = recordsKernel(kernel)
+        states.girRegionOpen = False
+
+    def slotOf(self, token):
+        """The main-loop buffer `token` names. The recorded families name buffers by their index."""
+        if not 0 <= token < self.states.numLDSBlk:
+            raise GirFrameCheckError("token %d names no main-loop buffer of %d"
+                                     % (token, self.states.numLDSBlk))
+        return token
 
     def allTokens(self):
         """Every token the tables name."""
@@ -373,10 +477,11 @@ class LdsCursor:
 
 
 class GirFrameRecorder:
-    """The token entry points, over `states`: see the module docstring."""
+    """The token entry points, over `states` and the kernel's `actions`: see the module docstring."""
 
-    def __init__(self, states):
+    def __init__(self, states, actions=None):
         self.states = states
+        self.actions = ActionLog() if actions is None else actions
         self.storages = LdsStorageMap(states)
         self.cursor = LdsCursor(states)
 
@@ -396,6 +501,58 @@ class GirFrameRecorder:
                                      % (getattr(self.states, "kernelName", "") or "kernel", role,
                                         storage, tokens, candidates))
 
+    def recording(self):
+        """Whether an access emitted now is described to StinkyTofu: the kernel is recorded and
+        its code lies in the region StinkyTofu analyses."""
+        return bool(getattr(self.states, "girRegionOpen", False))
+
+    def beginRegion(self):
+        """Code from here on lies in the region StinkyTofu analyses, from the new tile's setup
+        through the last no-load loop."""
+        self.states.girRegionOpen = bool(getattr(self.states, "girRecording", False))
+
+    def endRegion(self):
+        self.states.girRegionOpen = False
+
+    def _newAction(self, record):
+        return self.actions.add(record)
+
+    def _accessStamp(self, storage, role, tokens):
+        """The provisional action data of a `role` access of `storage` carrying `tokens`, or None.
+
+        It states the slot each token names as an absolute phase; `Finalize` turns that into a
+        generation and delta. A storage that does not rotate lies over main-loop buffer 0, as its
+        token says, so it is named as that slot of every operand. A local write of no particular
+        operand (the NGLL retag) is not described. An access that names no storage, which only the
+        LDS no-op atomics do, is emitted outside the region and refused inside it."""
+        if not self.recording():
+            return None
+        if storage is None:
+            raise GirFrameCheckError("an LDS access that names no storage lies in the region "
+                                     "StinkyTofu analyses, which cannot describe it")
+        if storage.kind == OPERAND and not storage.tc:
+            return None
+        kernel = self.states.kernel
+        rotating = storage.kind == OPERAND
+        if not rotating:
+            members = liveOperands(kernel)
+        elif role == FILL:
+            members = setMembers(kernel, storage.tc)
+        else:
+            members = (storage.tc,)
+        crossAgent = kernel["NumThreads"] // kernel["WavefrontSize"] > 1
+        accesses = tuple({"is_write": role in (WRITE, FILL), "operand": OPERANDS.index(member),
+                          "ring": self.states.numLDSBlk, "gen": -1, "gdelta": 0,
+                          "absolute": self.storages.slotOf(int(token)), "cross_agent": crossAgent}
+                         for member in members for token in tokens)
+        action = self._newAction(ActionRecord(ACCESS, _ROLE_STREAMS.get(role, ""), rotating))
+        return Stamp(action, "Tensor" if role == FILL else "Ds", accesses)
+
+    def _otherStamp(self):
+        if not self.recording():
+            return None
+        return Stamp(self._newAction(ActionRecord(OTHER)), "Other")
+
     def ldsAccess(self, item, storage, role, tokens=None, gir=False):
         """Put `tokens` on the LDS access `item`, or on every LDS instruction of the module `item`:
         a `role` access of `storage`. Without `tokens`, the one list the storage can carry
@@ -406,8 +563,9 @@ class GirFrameRecorder:
             tokens = self.storages.only(storage, role)
         elif not gir:
             self._check(storage, role, tokens)
+        data = None if gir else self._accessStamp(storage, role, tokens)
         for inst in _instructions(item, (DSLoadInstruction, DSStoreInstruction)):
-            _attachTokens(inst, tokens)
+            _attachTokens(inst, tokens, data)
         return item
 
     def tdmIssue(self, comp, storage, tokens, girTokens=None):
@@ -415,25 +573,48 @@ class GirFrameRecorder:
         `tokens`, a fill of `storage`. Returns them."""
         if girTokens is not None:
             named = [int(token) for token in girTokens]
+            action = None
         else:
             self._check(storage, FILL, tokens)
             named = list(tokens)
+            action = self._accessStamp(storage, FILL, tokens)
         comp.mem_token = named
-        comp._tagLoad = lambda inst, t=named: _attachTokens(inst, t)
+        comp._tagLoad = lambda inst, t=named, a=action: _attachTokens(inst, t, a)
         return comp.mem_token
 
     def tdmStore(self, store, tokens=None):
         """Name the tokens the staged-tile transfers of `store` carry: by default the one list the
-        staged tile can carry."""
+        staged tile can carry. Its loads fill the staged tile; StinkyTofu realizes no access for a
+        tensor_store_from_lds, so its stores are described without one."""
         if tokens is None:
             tokens = self.storages.only(STAGED_TILE_LDS, DRAIN)
         else:
             self._check(STAGED_TILE_LDS, DRAIN, tokens)
         named = list(tokens)
+        girLoad = self._accessStamp(STAGED_TILE_LDS, FILL, tokens)
+        girStore = self._otherStamp()
         store.mem_token = named
-        store._tagStore = lambda inst, t=named: _attachTokens(inst, t)
-        store._tagLoad = lambda inst, t=named: _attachTokens(inst, t)
+        store._tagStore = lambda inst, t=named, a=girStore: _attachTokens(inst, t, a)
+        store._tagLoad = lambda inst, t=named, a=girLoad: _attachTokens(inst, t, a)
         return store
+
+    def swap(self, item, tc, stream):
+        """Mark the instructions of `item`, the swap of `tc`'s `stream` LDS address, as one action:
+        it moves that stream of every operand it names on by one buffer. `Finalize` counts these
+        on every path. An internal swap emits no instruction and moves no runtime address.
+        Returns `item`."""
+        from rocisa.instruction import Instruction
+        if not self.recording():
+            return item
+        instructions = [inst for inst in _instructions(item, (Instruction,))
+                        if isinstance(inst, Instruction)]
+        if not instructions:
+            return item
+        members = setMembers(self.states.kernel, tc) if stream == TENSOR_STREAM else (tc,)
+        data = Stamp(self._newAction(ActionRecord(SWAP, stream, True, members)), "Other")
+        for inst in instructions:
+            _stamp(inst, data)
+        return item
     def barrier(self, item, tokens=None, storage=None):
         """Put `tokens` on the barrier `item`, or on every barrier in it, which orders `storage`'s
         accesses, or for no storage in particular any the tables name. Without `tokens`, the one
@@ -451,5 +632,5 @@ class GirFrameRecorder:
 
 
 def recorderOf(writer):
-    """The recorder over `writer`'s current states."""
-    return GirFrameRecorder(writer.states)
+    """The recorder over `writer`'s current states and its kernel's action log."""
+    return GirFrameRecorder(writer.states, getattr(writer, "girActions", None))
