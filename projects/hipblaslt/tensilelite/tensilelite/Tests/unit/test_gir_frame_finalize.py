@@ -43,9 +43,9 @@ def _stamp(inst, provisional):
     return Recorder.stamp(inst, Recorder.Stamp(provisional, "Ds", ()))
 
 
-def _writer(records):
+def _writer(records, ring=2):
     return types.SimpleNamespace(states=types.SimpleNamespace(kernelName="k", girActions=records,
-                                                              numLDSBlk=2, kernel={}))
+                                                              numLDSBlk=ring, kernel={}))
 
 
 class _Recording:
@@ -71,9 +71,13 @@ class _Recording:
                   "absolute": token, "cross_agent": True}
         return Recorder.attachTokens(_load(), [token], Recorder.Stamp(action, "Tensor", (access,)))
 
-    def swap(self, stream):
+    def swap(self, stream, instructions=1):
+        """One swap of `stream`, marked on each of `instructions` instructions as `swap` marks
+        the module a swap helper emits."""
         action = self._new(Recorder.ActionRecord(Recorder.SWAP, stream, True, ("A",)))
-        return Recorder.stamp(SNop(0, "swap"), Recorder.Stamp(action, "Other"))
+        data = Recorder.Stamp(action, "Other")
+        marked = [Recorder.stamp(SNop(0, "swap"), data) for _ in range(instructions)]
+        return marked[0] if instructions == 1 else _module("swap", *marked)
 
     def rebuild(self, keeps):
         kind = Recorder.REBUILD if keeps else Recorder.RESET
@@ -151,15 +155,16 @@ def test_the_walk_finds_the_back_edges_and_every_transition_between_anchors():
 
 def _rotatingKernel():
     """A fill, a swap and a fill before the loop; a loop trip reading one buffer and filling it
-    again, swapping both streams; a drain read after it. Returns its stamped instructions."""
+    again, swapping both streams, the TDM address before the fill as at PrefetchGlobalRead 2; a
+    drain read after it. Returns its stamped instructions."""
     rec = _Recording()
     tensor, read = Recorder.TENSOR_STREAM, Recorder.READ_STREAM
     fill0, swap0, fill1 = rec.fill(0), rec.swap(tensor), rec.fill(1)
-    read0, swap1, refill, swap2 = rec.read(0), rec.swap(read), rec.fill(0), rec.swap(tensor)
+    read0, swap1, swap2, refill = rec.read(0), rec.swap(read), rec.swap(tensor), rec.fill(0)
     drain, swap3 = rec.read(1), rec.swap(read)
     body = _module("body",
                    _module("setupNewTile", fill0, swap0, fill1),
-                   _module("loopBody", Label("LoopBeginL", ""), read0, swap1, refill, swap2,
+                   _module("loopBody", Label("LoopBeginL", ""), read0, swap1, swap2, refill,
                            SCBranchSCC0(labelName="label_LoopBeginL", comment="")),
                    _module("noLoadLoop", _module("noLoadLoopBody", drain, swap3)))
     return rec, body, (fill0, fill1, read0, refill, drain)
@@ -174,7 +179,7 @@ def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_blo
         (0, 0, [{"gen": tensorGen, "gdelta": 0, "absolute": -1}]),
         (2, 0, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
         (3, 3, [{"gen": readGen, "gdelta": 0, "absolute": -1}]),
-        (5, 3, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
+        (6, 3, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
         (7, 7, [{"gen": readGen, "gdelta": 0, "absolute": -1}])]
     assert frame.generations == {("A", read): Finalize.Generation(readGen, "A", read, 2, 0),
                                  ("A", tensor): Finalize.Generation(tensorGen, "A", tensor, 2, 1)}
@@ -194,7 +199,7 @@ def test_the_frontend_dump_states_the_frames_the_swaps_reach_and_the_tokens():
         ("label_LoopBeginL_1", "7", "-")]
     assert [(a["id"], a["tokens"]) for a in front.of("action")
             if not a["kind"].startswith("swap")] == [("0", "0"), ("2", "1"), ("3", "0"),
-                                                     ("5", "0"), ("7", "1")]
+                                                     ("6", "0"), ("7", "1")]
     assert sorted((f["block"], f["phases"]) for f in front.of("frame")) == [
         ("entry", "0:0,1:0"), ("label_LoopBeginL", "0:0,1:1"), ("label_LoopBeginL", "0:1,1:0"),
         ("label_LoopBeginL_1", "0:0,1:1"), ("label_LoopBeginL_1", "0:1,1:0")]
@@ -229,8 +234,8 @@ def test_the_gir_view_names_each_access_by_generation_and_each_block_s_swaps_as_
         "phi:  gen1:A.tensor/r0 = phi(entry:forward, label_LoopBeginL:forward) ring=2",
         "ds_load     A.shared[gen0[v]] -> A.register",
         "Mark  swap {'stream': 'read', 'operands': 'A'}",
-        "tensor_load A.global -> A.shared[gen1[v+1]]",
         "Mark  swap {'stream': 'tensor', 'operands': 'A'}",
+        "tensor_load A.global -> A.shared[gen1[v+1]]",
         "term: CondGoto('SCC == 0' [label_LoopBeginL] -> label_LoopBeginL, else label_LoopBeginL_1)"]
     assert "phi:" not in blocks["entry"] and "phi:" not in blocks["label_LoopBeginL_1"]
     assert "term: Return" in blocks["label_LoopBeginL_1"] and "\ncontract:" not in text
@@ -456,6 +461,51 @@ def test_no_access_of_a_stream_follows_its_reset():
         with pytest.raises(Recorder.GirFrameCheckError, match="put back at buffer 0"):
             Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, refresh(rec),
                                                                        rec.fill(0)))
+
+
+def test_a_fill_carries_the_token_of_the_buffer_its_descriptor_points_at():
+    """K6: the loop leaves the descriptor at buffer 0, and a swap in the no-load loop moves it on
+    to buffer 1 before the fill there. A fill whose token stayed one swap behind is refused."""
+    tensor = Recorder.TENSOR_STREAM
+    for swaps, points in ((0, 0), (1, 1)):
+        rec = _Recording()
+        refresh = [rec.swap(tensor) for _ in range(swaps)]
+        Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, refresh, rec.fill(points)))
+        rec = _Recording()
+        refresh = [rec.swap(tensor) for _ in range(swaps)]
+        with pytest.raises(Recorder.GirFrameCheckError,
+                           match="fills buffer %d of A, its descriptor buffer %d"
+                                 % (1 - points, points)):
+            Finalize.nameActions(_writer(rec.records),
+                                 _prefetchKernel(rec, refresh, rec.fill(1 - points)))
+
+
+def test_a_swap_marked_on_several_instructions_moves_a_fill_on_once():
+    tensor = Recorder.TENSOR_STREAM
+    rec = _Recording()
+    Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, [rec.swap(tensor, 4)],
+                                                               rec.fill(1)))
+    rec = _Recording()
+    with pytest.raises(Recorder.GirFrameCheckError,
+                       match="fills buffer 0 of A, its descriptor buffer 1"):
+        Finalize.nameActions(_writer(rec.records), _prefetchKernel(rec, [rec.swap(tensor, 4)],
+                                                                   rec.fill(0)))
+
+
+def test_a_fill_of_three_buffers_carries_the_token_of_the_one_its_descriptor_points_at():
+    """The loop leaves the descriptor at buffer 2 of three."""
+    tensor = Recorder.TENSOR_STREAM
+    for swaps, points in ((0, 2), (1, 0), (2, 1)):
+        for token in range(3):
+            rec = _Recording()
+            body = _prefetchKernel(rec, [rec.swap(tensor) for _ in range(swaps)], rec.fill(token))
+            if token == points:
+                Finalize.nameActions(_writer(rec.records, ring=3), body)
+                continue
+            with pytest.raises(Recorder.GirFrameCheckError,
+                               match="fills buffer %d of A, its descriptor buffer %d"
+                                     % (token, points)):
+                Finalize.nameActions(_writer(rec.records, ring=3), body)
 
 
 def test_an_action_outside_the_analysed_span_is_refused():
