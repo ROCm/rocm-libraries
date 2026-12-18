@@ -33,7 +33,7 @@ def _spec(split_k):
 
 
 def _plan(monkeypatch, spec, resolved):
-    monkeypatch.setattr(cbf, "gfx950_conv_wgrad_aot_split_k", lambda *_: resolved)
+    monkeypatch.setattr(cbf, "conv_wgrad_aot_split_k", lambda *_: resolved)
     problem = cbf.Gfx950ConvWgradProblem(
         N=8, Hi=28, Wi=28, C=128, K=128, Y=3, X=3, pH=1, pW=1, dtype="bf16"
     )
