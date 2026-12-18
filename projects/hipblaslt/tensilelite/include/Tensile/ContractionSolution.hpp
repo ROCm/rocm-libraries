@@ -387,8 +387,8 @@ namespace TensileLite
     {
         struct Split
         {
-            uint32_t autoGsu;
-            uint32_t gsu;
+            uint32_t autoGsu = 0;
+            uint32_t gsu     = 0;
         };
 
         // What solve() resolved for the launch. A direct caller must give both.

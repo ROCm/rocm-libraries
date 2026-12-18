@@ -5398,7 +5398,7 @@ namespace TensileLite
         }
 
         const GSUSettings gsuSettings{problem.getAccumulation(hardware, sizeMapping, gsu),
-                                      GSUSettings::Split{autoGsuVal, gsu}};
+                                      GSUSettings::Split{.autoGsu = autoGsuVal, .gsu = gsu}};
 
         // Evaluated immediately before dispatch: this is the first point at which
         // every value the kernel will see is final. The StreamK block above can

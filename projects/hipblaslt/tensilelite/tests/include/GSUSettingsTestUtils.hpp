@@ -16,6 +16,6 @@ namespace TensileLite
     {
         auto const autoGsu = solution.calculateAutoGSU(problem, &hardware);
         auto const gsu     = problem.getParams().gsu() > 0 ? problem.getParams().gsu() : autoGsu;
-        return {globalAccumulation, GSUSettings::Split{autoGsu, gsu}};
+        return {globalAccumulation, GSUSettings::Split{.autoGsu = autoGsu, .gsu = gsu}};
     }
 }

@@ -321,7 +321,7 @@ TEST(CustomKernelTest, ResolvedSplitIsPackedAndFlattensGrid)
     auto device = probeDevice();
 
     // A caller-supplied split must win over the solution's default of one.
-    GSUSettings resolved{0, GSUSettings::Split{4, 4}};
+    GSUSettings resolved{0, GSUSettings::Split{.autoGsu = 4, .gsu = 4}};
     auto packed = solution->generateCustomCall(
         problem, ContractionInputs{}, device, StreamKSettings{}, resolved, false);
     ASSERT_EQ(packed.args.size(), 2 * sizeof(uint32_t));
@@ -965,7 +965,7 @@ TEST(CustomKernelTest, RocRollerStreamKLaunchRejectsNonAmdGpuHardware)
                      ContractionInputs{},
                      NonAmdGpu{},
                      StreamKSettings{},
-                     GSUSettings{0, GSUSettings::Split{1, 1}}, false),
+                     GSUSettings{0, GSUSettings::Split{.autoGsu = 1, .gsu = 1}}, false),
                  std::runtime_error);
 }
 
