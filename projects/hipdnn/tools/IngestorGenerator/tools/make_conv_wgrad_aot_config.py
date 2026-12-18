@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: MIT
 """Turn rocKE AOT backward-weight conv instances into a wgrad AOT engine config.
 
-gfx950 only (the adapter's own scope --
-``builders.common.convolution_backward_filter``, unlike dgrad's multi-arch
-``TARGETS``/``SPEC_CLASSES`` indirection). The input is JSON lists of rocKE
+One engine per ``--arch`` (:func:`arches`, the adapter's
+``builders.common.convolution_backward_filter.TARGETS``):
+``hipkernel:Gfx950ConvWgradAot`` (the default) and
+``hipkernel:Gfx1250ConvWgradAot``. The input is JSON lists of rocKE
 ``KernelIdentity`` dicts (or objects carrying one under ``"identity"``); the
 output is a packaged-dialect generator config, followed by a
 ``--stabilize-ids`` step. The YAML dumper, variant layout and id derivation are
@@ -14,36 +15,42 @@ its own product engine: kernel ids are ``uuid5(INSTANCE_UUID_NAMESPACE,
 instance_id)`` and the bundle names its own native symbols (no
 ``native_symbols_from``).
 
-Every entry must be a wgrad identity of gfx950 in fp16 or bf16 that the
+Every entry must be a wgrad identity of the engine's arch in fp16 or bf16 that the
 packaged launch runs: an implicit-GEMM identity of the wgrad AOT sweep
 (``benchmarks/common/kernel_sweep.py``), including a ``two_stage`` one -- the
 Stage 2 fold (``direct_wgrad_reduce``) is packaged alongside it, not refused --
 or a wgrad identity of the direct sweep
-(``benchmarks/common/direct_kernel_sweep.py``) of a packaged algorithm
-(:func:`packaged_direct_algorithms`), including the fold helper
-(``direct_wgrad_fold``) five of its seven direct families need. The helpers are
+(``benchmarks/common/direct_kernel_sweep.py``) of one of the arch's packaged
+direct families (its ``TARGETS`` entry), including the fold helper
+(``direct_wgrad_fold``) its folded families need and the reduce helper its
+fp32-dW families need. The helpers are
 packaged as kernels of their own family (``kernel_family`` 2) that the kernel
 matcher never admits; the dispatch handler loads them from the same pack.
 Anything else is listed with its reason and the tool exits non-zero, unless
 ``--skip-unsupported`` is given.
 
-An engine's shipped catalog is ``configs/gfx950_conv_wgrad_aot_<dtype>.instances.json``,
+An engine's shipped catalog is ``configs/<arch>_conv_wgrad_aot_<dtype>.instances.json``,
 written by ``tools/enumerate_conv_wgrad_aot_instances.py``::
 
-    python tools/make_conv_wgrad_aot_config.py --rocke-root "$ROCKE" \\
-        --instances configs/gfx950_conv_wgrad_aot_{fp16,bf16}.instances.json \\
+    python tools/make_conv_wgrad_aot_config.py --arch "$ARCH" --rocke-root "$ROCKE" \\
+        --instances configs/"$ARCH"_conv_wgrad_aot_{fp16,bf16}.instances.json \\
         --output "$WORK"/wgrad_aot.yaml
     python generate.py --config "$WORK"/wgrad_aot.yaml --output-dir "$GENERATED" --force
-    python tools/make_conv_wgrad_aot_config.py --stabilize-ids "$GENERATED"/<...>/*.kdp.json
+    python tools/make_conv_wgrad_aot_config.py --arch "$ARCH" \\
+        --stabilize-ids "$GENERATED"/<...>/*.kdp.json
 
-The catalog is split into packs (:data:`SHARDINGS`): by default one per dtype and
-implicit-GEMM pipeline, plus one per dtype for the direct and helper kernels.
+The catalog is split into packs (:data:`SHARDINGS`, default :func:`default_sharding`):
+on gfx950 one per dtype and implicit-GEMM pipeline plus one per dtype for the
+direct and helper kernels; on gfx1250 one per dtype, since its direct families
+share the reduce helper with the two-stage implicit-GEMM instances, and a helper
+is looked up in its caller's own pack.
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
+import functools
 import json
 import os
 import sys
@@ -56,8 +63,8 @@ if str(_HERE) not in sys.path:
 import conv_aot_common as _common  # noqa: E402
 import launch_surface  # noqa: E402
 
-ARCH = "gfx950"
-PRODUCT_ENGINE = "hipkernel:Gfx950ConvWgradAot"
+#: The engine built when no ``--arch`` is given.
+DEFAULT_ARCH = "gfx950"
 #: The rocKE adapter every kernel of every wgrad bundle is built by.
 ADAPTER_SOURCE = "builders/common/convolution_backward_filter.py"
 #: The in-repo rocKE tree, the default ``--rocke-root``.
@@ -71,11 +78,41 @@ dump_config = _common.dump_config
 INSTANCE_UUID_NAMESPACE = _common.INSTANCE_UUID_NAMESPACE
 
 
-def _spec_cls():
-    """``Gfx950ConvWgradAotSpec``, read once rocKE is bound."""
-    from builders.common.convolution_backward_filter import Gfx950ConvWgradAotSpec
+def arches() -> tuple:
+    """The architectures with a packaged wgrad engine: the adapter's ``TARGETS``,
+    in its order. rocKE must already be bound (:func:`_bind_rocke`)."""
+    return tuple(_adapter().TARGETS)
 
-    return Gfx950ConvWgradAotSpec
+
+def _target(arch: str):
+    """The adapter's ``TARGETS[arch]``; a ValueError for an arch it does not package."""
+    adapter = _adapter()
+    if arch not in adapter.TARGETS or arch not in adapter.SPEC_CLASSES:
+        raise ValueError(f"no packaged wgrad engine for arch {arch!r}")
+    return adapter.TARGETS[arch]
+
+
+def product_engine(arch: str = DEFAULT_ARCH) -> str:
+    """``arch``'s shipped wgrad engine, its own product engine (ids are uuid5 of
+    instance_id): the adapter's ``TARGETS[arch].engine``."""
+    return _target(arch).engine
+
+
+def adapter_builder(arch: str = DEFAULT_ARCH) -> str:
+    """The adapter's typed builder ``arch``'s kernels are built by,
+    ``build_<arch>_conv_wgrad_aot``; a ValueError when the adapter lacks it."""
+    _target(arch)
+    name = f"build_{arch}_conv_wgrad_aot"
+    if not callable(getattr(_adapter(), name, None)):
+        raise ValueError(f"the adapter has no builder {name} for arch {arch!r}")
+    return name
+
+
+def _spec_cls(arch: str = DEFAULT_ARCH):
+    """The adapter's spec class of ``arch``'s engine (``SPEC_CLASSES``), read once
+    rocKE is bound."""
+    _target(arch)
+    return _adapter().SPEC_CLASSES[arch]
 
 
 def _adapter():
@@ -84,20 +121,22 @@ def _adapter():
     return adapter
 
 
-def kernel_uuid(instance_id: str, engine_name: str | None = None) -> str:
-    """:func:`conv_aot_common.kernel_uuid` with this engine as the product
+def kernel_uuid(
+    instance_id: str, engine_name: str | None = None, arch: str = DEFAULT_ARCH
+) -> str:
+    """:func:`conv_aot_common.kernel_uuid` with ``arch``'s engine as the product
     (and, by default, as ``engine_name``)."""
-    return _common.kernel_uuid(
-        instance_id, engine_name or PRODUCT_ENGINE, PRODUCT_ENGINE
-    )
+    product = product_engine(arch)
+    return _common.kernel_uuid(instance_id, engine_name or product, product)
 
 
-def stabilize_ids(kdp_path: Path, engine_name: str | None = None) -> int:
-    """:func:`conv_aot_common.stabilize_ids` with this engine as the product
-    (and, by default, as ``engine_name``)."""
-    return _common.stabilize_ids(
-        kdp_path, engine_name or PRODUCT_ENGINE, PRODUCT_ENGINE
-    )
+def stabilize_ids(
+    kdp_path: Path, engine_name: str | None = None, arch: str = DEFAULT_ARCH
+) -> int:
+    """:func:`conv_aot_common.stabilize_ids` with ``arch``'s engine as the
+    product (and, by default, as ``engine_name``)."""
+    product = product_engine(arch)
+    return _common.stabilize_ids(kdp_path, engine_name or product, product)
 
 
 # ---------------------------------------------------------------------------
@@ -106,17 +145,17 @@ def stabilize_ids(kdp_path: Path, engine_name: str | None = None) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _field_names() -> list[str]:
+def _field_names(arch: str = DEFAULT_ARCH) -> list[str]:
     import dataclasses
 
-    return [f.name for f in dataclasses.fields(_spec_cls())]
+    return [f.name for f in dataclasses.fields(_spec_cls(arch))]
 
 
-def spec_order() -> tuple:
+def spec_order(arch: str = DEFAULT_ARCH) -> tuple:
     """The implicit-GEMM descriptor's required fields, in declaration order:
     everything up to and including ``two_stage`` (the direct/helper-only
     fields -- ``kernel_family`` on -- start right after it)."""
-    names = _field_names()
+    names = _field_names(arch)
     return tuple(names[: names.index("kernel_family")])
 
 
@@ -139,24 +178,23 @@ DIRECT_FIELDS = {
 DIRECT_SPEC_ORDER_SUFFIX = tuple(DIRECT_FIELDS)
 
 
-def direct_spec_order() -> tuple:
-    return spec_order() + DIRECT_SPEC_ORDER_SUFFIX
+def direct_spec_order(arch: str = DEFAULT_ARCH) -> tuple:
+    return spec_order(arch) + DIRECT_SPEC_ORDER_SUFFIX
 
 
-def _knob_fields() -> dict:
+def _knob_fields(arch: str = DEFAULT_ARCH) -> dict:
     """Every per-variant knob field (after DIRECT_FIELDS), each defaulting to
-    0: the adapter's own ``_KNOB_DEFAULTS``, not a second list that could
-    drift from it."""
-    return dict(_adapter()._KNOB_DEFAULTS)
+    0: the adapter's own ``KNOB_DEFAULTS`` of ``arch``'s spec class, not a
+    second list that could drift from it."""
+    return dict(_spec_cls(arch).KNOB_DEFAULTS)
 
 
-def _direct_variant_fields() -> dict:
+def _direct_variant_fields(arch: str = DEFAULT_ARCH) -> dict:
     """Per direct/helper variant, the knob fields it states, in KMD order
-    (the adapter's own ``AOT_WGRAD_DIRECT_KNOBS``)."""
-    order = list(_knob_fields())
-    adapter = _adapter()
+    (the adapter's own ``DIRECT_KNOBS`` of ``arch``'s spec class)."""
+    order = list(_knob_fields(arch))
     out = {}
-    for variant, mapping in adapter.AOT_WGRAD_DIRECT_KNOBS.items():
+    for variant, mapping in _spec_cls(arch).DIRECT_KNOBS.items():
         fields = set(mapping.values())
         out[variant] = tuple(f for f in order if f in fields)
     return out
@@ -173,10 +211,19 @@ _STRING_FIELDS = (
 )
 
 
-def _int_fields() -> tuple:
+def _implicit_extra_fields(arch: str = DEFAULT_ARCH) -> tuple:
+    """Implicit-GEMM fields past the shared ones (the spec class's
+    ``IMPLICIT_EXTRA_FIELDS``: gfx1250's async loader chunk widths), each an
+    int defaulting to 0, after the knobs in the KMD."""
+    return tuple(_spec_cls(arch).IMPLICIT_EXTRA_FIELDS)
+
+
+def _int_fields(arch: str = DEFAULT_ARCH) -> tuple:
     return tuple(
         f
-        for f in direct_spec_order() + tuple(_knob_fields())
+        for f in direct_spec_order(arch)
+        + tuple(_knob_fields(arch))
+        + _implicit_extra_fields(arch)
         if f not in _STRING_FIELDS
     )
 
@@ -186,7 +233,7 @@ def _int_fields() -> tuple:
 #: restate the problem the instance was matched to (dtype, layout, the direct
 #: filter/stride/pad/dilation/cpg/kpg), the constants (wave_size) and
 #: instance_id.
-def engine_knobs() -> tuple:
+def engine_knobs(arch: str = DEFAULT_ARCH) -> tuple:
     fixed = (
         "kernel_family",
         "direct_variant",
@@ -216,7 +263,7 @@ def engine_knobs() -> tuple:
         "split_k",
         "two_stage",
     )
-    return fixed + tuple(_knob_fields()) + (ATOMIC_16BIT_FIELD,)
+    return fixed + tuple(_knob_fields(arch)) + (ATOMIC_16BIT_FIELD,)
 
 
 #: The engine's 16-bit atomic split-K opt-out, as a UED knob: 1 on exactly the
@@ -248,28 +295,42 @@ def atomic_16bit_split_k(spec) -> int:
     return int(wgrad_uses_packed_16bit_atomic(identity))
 
 
-IMPLICIT_VARIANT_NAME = "gfx950_conv_wgrad_aot_{dtype}_{instance_id}"
+#: The generator variant names: the implicit-GEMM one, then one per direct and
+#: helper variant, after the engine's ``{arch}``.
+IMPLICIT_VARIANT_NAME = "{arch}_conv_wgrad_aot_{dtype}_{instance_id}"
 _DIRECT_VARIANT_NAMES = {
-    "direct_wgrad": "gfx950_conv_wgrad_aot_direct_{dtype}_{instance_id}",
-    "direct_wgrad_tiled": "gfx950_conv_wgrad_aot_tiled_{dtype}_{instance_id}",
-    "direct_wgrad_dw": "gfx950_conv_wgrad_aot_dw_{dtype}_{instance_id}",
-    "direct_wgrad_dw_cols": "gfx950_conv_wgrad_aot_dw_cols_{dtype}_{instance_id}",
-    "direct_wgrad_dw_mfma": "gfx950_conv_wgrad_aot_dw_mfma_{dtype}_{instance_id}",
-    "direct_wgrad_gather": "gfx950_conv_wgrad_aot_gather_{dtype}_{instance_id}",
-    "direct_wgrad_grouped_mfma": "gfx950_conv_wgrad_aot_grouped_mfma_{dtype}_{instance_id}",
-    "direct_wgrad_fold": "gfx950_conv_wgrad_aot_fold_{dtype}_{instance_id}",
-    "direct_wgrad_reduce": "gfx950_conv_wgrad_aot_reduce_{dtype}_{instance_id}",
+    "direct_wgrad": "{arch}_conv_wgrad_aot_direct_{dtype}_{instance_id}",
+    "direct_wgrad_tiled": "{arch}_conv_wgrad_aot_tiled_{dtype}_{instance_id}",
+    "direct_wgrad_dw": "{arch}_conv_wgrad_aot_dw_{dtype}_{instance_id}",
+    "direct_wgrad_dw_cols": "{arch}_conv_wgrad_aot_dw_cols_{dtype}_{instance_id}",
+    "direct_wgrad_dw_mfma": "{arch}_conv_wgrad_aot_dw_mfma_{dtype}_{instance_id}",
+    "direct_wgrad_gather": "{arch}_conv_wgrad_aot_gather_{dtype}_{instance_id}",
+    "direct_wgrad_grouped_mfma": "{arch}_conv_wgrad_aot_grouped_mfma_{dtype}_{instance_id}",
+    "direct_wgrad_wmma": "{arch}_conv_wgrad_aot_wmma_{dtype}_{instance_id}",
+    "direct_wgrad_grouped_wmma": "{arch}_conv_wgrad_aot_grouped_wmma_{dtype}_{instance_id}",
+    "direct_wgrad_small_c": "{arch}_conv_wgrad_aot_small_c_{dtype}_{instance_id}",
+    "direct_wgrad_small_k": "{arch}_conv_wgrad_aot_small_k_{dtype}_{instance_id}",
+    "direct_depthwise_wgrad": "{arch}_conv_wgrad_aot_depthwise_{dtype}_{instance_id}",
+    "direct_depthwise_wgrad_wmma": "{arch}_conv_wgrad_aot_depthwise_wmma_{dtype}_{instance_id}",
+    "direct_wgrad_fold": "{arch}_conv_wgrad_aot_fold_{dtype}_{instance_id}",
+    "direct_wgrad_reduce": "{arch}_conv_wgrad_aot_reduce_{dtype}_{instance_id}",
 }
 
 
-def kmd_fields() -> list:
+def _variant_name(template: str, arch: str) -> str:
+    """``template`` with the engine's arch filled in (the dtype and instance id
+    stay for the generator)."""
+    return template.replace("{arch}", arch)
+
+
+def kmd_fields(arch: str = DEFAULT_ARCH) -> list:
     """The KMD: SPEC_ORDER required, then the direct fields and knobs with
     defaults."""
-    int_fields = _int_fields()
+    int_fields = _int_fields(arch)
     return (
         [
             {"name": name, "type": "int" if name in int_fields else "string"}
-            for name in spec_order()
+            for name in spec_order(arch)
         ]
         + [
             {
@@ -278,7 +339,11 @@ def kmd_fields() -> list:
                 "default_value": default,
                 "builder_default": True,
             }
-            for name, default in {**DIRECT_FIELDS, **_knob_fields()}.items()
+            for name, default in {
+                **DIRECT_FIELDS,
+                **_knob_fields(arch),
+                **{name: 0 for name in _implicit_extra_fields(arch)},
+            }.items()
         ]
         + [{"name": ATOMIC_16BIT_FIELD, "type": "int", "default_value": 0}]
     )
@@ -289,31 +354,33 @@ def kmd_fields() -> list:
 # ---------------------------------------------------------------------------
 
 
-def instance_spec(identity_dict: dict):
-    """``(spec, "")`` for a supported identity -- an instance of
-    ``Gfx950ConvWgradAotSpec`` -- else ``(None, reason)``."""
+def instance_spec(identity_dict: dict, arch: str = DEFAULT_ARCH):
+    """``(spec, "")`` for a supported identity of ``arch``'s engine -- an
+    instance of its spec class -- else ``(None, reason)``."""
     from benchmarks.common.kernel_cache import KernelIdentity
 
     identity = KernelIdentity.from_dict(identity_dict)
-    if identity.arch != ARCH:
+    if identity.arch != arch:
         return (
             None,
-            f"no packaged wgrad engine for arch {identity.arch!r} ({ARCH} only)",
+            f"not an identity of the {arch} wgrad engine (arch {identity.arch!r})",
         )
     if identity.is_direct:
         return _direct_instance_spec(identity)
     return _implicit_instance_spec(identity)
 
 
-def instance_specs(identities: list, jobs: int = 1) -> list:
-    """:func:`instance_spec` of each identity, in order, over ``jobs`` forked
-    workers."""
-    return _common.map_identities(instance_spec, identities, jobs)
+def instance_specs(identities: list, jobs: int = 1, arch: str = DEFAULT_ARCH) -> list:
+    """:func:`instance_spec` of each identity on ``arch``, in order, over ``jobs``
+    forked workers."""
+    return _common.map_identities(
+        functools.partial(instance_spec, arch=arch), identities, jobs
+    )
 
 
 def _checked(spec):
     adapter = _adapter()
-    ok, reason = adapter.supports_gfx950_conv_wgrad_aot(spec)
+    ok, reason = adapter.supports_conv_wgrad_aot(spec)
     return (spec, "") if ok else (None, reason)
 
 
@@ -360,7 +427,14 @@ def _implicit_instance_spec(identity):
         return None, "the packaged wgrad contract supports fp16 or bf16 only"
     values = {name: getattr(identity, name) for name in _IMPLICIT_CARRIED}
     values.update({name: int(getattr(identity, name)) for name in _IMPLICIT_FLAGS})
-    spec = _spec_cls()(
+    extra = _implicit_extra_fields(identity.arch)
+    values.update({name: getattr(identity, name) for name in extra})
+    if identity.async_dma and extra:
+        # The async copy picks its own A/B widths; the identity leaves them unset.
+        for name in ("vector_size_a", "vector_size_b"):
+            if values[name] is None:
+                values[name] = 0
+    spec = _spec_cls(identity.arch)(
         dtype=identity.dtype_a,
         wave_size=identity.wave_size,
         instance_id=identity.stable_hash(),
@@ -387,7 +461,7 @@ def _direct_instance_spec(identity):
         fields = adapter.aot_wgrad_direct_instance_fields(identity)
     except (LookupError, TypeError, ValueError) as exc:
         return None, str(exc)
-    spec = _spec_cls()(
+    spec = _spec_cls(identity.arch)(
         dtype=identity.dtype_a,
         tile_m=0,
         tile_n=0,
@@ -421,7 +495,7 @@ def _direct_instance_spec(identity):
 # ---------------------------------------------------------------------------
 
 
-def unranked_direct_variants() -> frozenset:
+def unranked_direct_variants(arch: str = DEFAULT_ARCH) -> frozenset:
     """Direct families rocKE's catalog enumerates (the instance lists keep
     them) that the engine does not ship yet: the adapter's
     ``PROVIDER_HELD_DIRECT_VARIANTS``, one set the rocKE dispatcher's
@@ -432,7 +506,10 @@ def unranked_direct_variants() -> frozenset:
     fail, and the whole ranking of every problem it serves falls back to the
     native order. Shipping one again takes a ranker trained on a corpus with
     a shape it serves, not just a retrain; :func:`uncoded_categoricals` is the
-    (test-time) check that fails first."""
+    (test-time) check that fails first. gfx950 only: gfx1250's ranker is
+    trained on its own catalog."""
+    if arch != "gfx950":
+        return frozenset()
     return _adapter().PROVIDER_HELD_DIRECT_VARIANTS
 
 
@@ -440,7 +517,7 @@ def _is_helper(spec) -> bool:
     return spec.kernel_family == _adapter().KERNEL_FAMILY_WGRAD_HELPER
 
 
-def shipped_specs(specs: list, identity_of: dict) -> tuple:
+def shipped_specs(specs: list, identity_of: dict, arch: str = DEFAULT_ARCH) -> tuple:
     """``(shipped, held)``: ``specs`` without the instances of the
     :func:`unranked_direct_variants` and the helpers only those launch.
     ``identity_of`` maps each spec's ``instance_id`` to its KernelIdentity
@@ -456,7 +533,7 @@ def shipped_specs(specs: list, identity_of: dict) -> tuple:
         }
 
     launchers = [s for s in specs if not _is_helper(s)]
-    unranked = unranked_direct_variants()
+    unranked = unranked_direct_variants(arch)
     held = {
         s.instance_id for s in launchers if s.is_direct and s.direct_variant in unranked
     }
@@ -497,6 +574,14 @@ def uncoded_categoricals(kernels, uhd: dict, kmd_defaults: dict) -> list:
 SHARDINGS = ("dtype", "pipeline")
 
 
+def default_sharding(arch: str = DEFAULT_ARCH) -> str:
+    """``arch``'s default sharding: ``pipeline`` on gfx950; ``dtype`` on gfx1250,
+    whose direct families reduce their fp32 copies through the same helper
+    binaries as its two-stage implicit-GEMM instances (a helper serves only the
+    callers of its own pack, so the pipeline sharding would split them)."""
+    return "pipeline" if arch == "gfx950" else "dtype"
+
+
 def shard_name(spec, sharding: str = "pipeline") -> str:
     if sharding == "dtype":
         return spec.dtype
@@ -510,9 +595,9 @@ def shard_name(spec, sharding: str = "pipeline") -> str:
     # two-stage instance's findHelper() lookup unable to find it (a different pack), so
     # every two-stage candidate is rejected by the kernel matcher. The fold helper has no
     # such mismatch: its only callers (the folded direct families) already share "_direct".
-    # The one-replica reduce is the cast of an fp32-dW direct_wgrad_tiled instance, so it
-    # lives in "_direct" with its callers; build_config refuses a catalog with a two-stage
-    # instance at one replica (its reduce helper would land in the other pack).
+    # The one-replica reduce is the cast of an fp32-dW direct instance, so it lives in
+    # "_direct" with its callers; build_config refuses a catalog whose direct and
+    # two-stage instances share a reduce helper (it would land in one pack only).
     if spec.is_direct and spec.direct_variant == "direct_wgrad_reduce":
         if spec.reduce_ws_replicas == _adapter().TILED_CAST_WS_REPLICAS:
             return f"{spec.dtype}_direct"
@@ -533,24 +618,33 @@ def _variant(name: str, order: tuple, specs: list) -> dict:
 
 
 def _refuse_split_helper_packs(specs: list) -> None:
-    """Raise ``ValueError`` when a two-stage implicit-GEMM instance runs at
-    the tiled cast's replica count: :func:`shard_name` puts that reduce
-    helper in the ``_direct`` pack, away from its implicit caller, and the
-    C++ HelperRegistry (keyed by the pack both were loaded from) would drop
-    the instance without a word."""
+    """Raise ``ValueError`` when a reduce helper would land in another pack
+    than one of its callers under the pipeline sharding: a two-stage
+    implicit-GEMM instance at the tiled cast's replica count (:func:`shard_name`
+    puts that helper in the ``_direct`` pack), or a direct instance reducing its
+    fp32 copies at any other replica count (that helper is in the ``_implicit``
+    pack). The C++ HelperRegistry (keyed by the pack both were loaded from)
+    would drop the instance without a word."""
     from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
 
-    cast = _adapter().TILED_CAST_WS_REPLICAS
+    adapter = _adapter()
+    cast = adapter.TILED_CAST_WS_REPLICAS
     split = sorted(
         s.instance_id
         for s in specs
         if not s.is_direct and s.two_stage and wgrad_ws_replicas(s.ws_replicas) == cast
     )
+    split += sorted(
+        s.instance_id
+        for s in specs
+        if s.is_direct
+        and not s.is_helper
+        and adapter._fp32_dw_replicas(s) not in (0, cast)
+    )
     if split:
         raise ValueError(
-            f"two-stage instance(s) {split} run at {cast} workspace replica(s), "
-            "whose reduce helper the pipeline sharding packs with the direct "
-            "kernels: pick another replica count or shard by dtype"
+            f"instance(s) {split} need a reduce helper the pipeline sharding "
+            "packs away from them: pick another replica count or shard by dtype"
         )
 
 
@@ -558,13 +652,19 @@ def build_config(
     specs: list,
     engine_name: str | None = None,
     authored_subpath: str = "",
-    sharding: str = "pipeline",
+    sharding: str | None = None,
+    arch: str = DEFAULT_ARCH,
 ) -> dict:
     """The generator config for ``specs`` (already validated, de-duplicated,
-    all gfx950)."""
-    engine_name = engine_name or PRODUCT_ENGINE
-    metadata = list(direct_spec_order() + tuple(_knob_fields()))
-    direct_variant_fields = _direct_variant_fields()
+    all of ``arch``'s engine). ``sharding`` defaults to :func:`default_sharding`."""
+    engine_name = engine_name or product_engine(arch)
+    sharding = sharding or default_sharding(arch)
+    metadata = list(
+        direct_spec_order(arch)
+        + tuple(_knob_fields(arch))
+        + _implicit_extra_fields(arch)
+    )
+    direct_variant_fields = _direct_variant_fields(arch)
     if sharding == "pipeline":
         _refuse_split_helper_packs(specs)
     shards = collections.defaultdict(list)
@@ -575,7 +675,13 @@ def build_config(
         variants = []
         implicit = [s for s in shards[shard] if not s.is_direct]
         if implicit:
-            variants.append(_variant(IMPLICIT_VARIANT_NAME, spec_order(), implicit))
+            variants.append(
+                _variant(
+                    _variant_name(IMPLICIT_VARIANT_NAME, arch),
+                    spec_order(arch) + _implicit_extra_fields(arch),
+                    implicit,
+                )
+            )
         for variant_name in _DIRECT_VARIANT_NAMES:
             members = [
                 s
@@ -583,20 +689,24 @@ def build_config(
                 if s.is_direct and s.direct_variant == variant_name
             ]
             if members:
-                order = direct_spec_order() + direct_variant_fields.get(
+                order = direct_spec_order(arch) + direct_variant_fields.get(
                     variant_name, ()
                 )
                 variants.append(
-                    _variant(_DIRECT_VARIANT_NAMES[variant_name], order, members)
+                    _variant(
+                        _variant_name(_DIRECT_VARIANT_NAMES[variant_name], arch),
+                        order,
+                        members,
+                    )
                 )
         packs.append(
             {
                 "name": shard,
-                "arch": [ARCH],
+                "arch": [arch],
                 "kernel_defaults": {
                     "kind": "rocke",
                     "source": ADAPTER_SOURCE,
-                    "builder": "build_gfx950_conv_wgrad_aot",
+                    "builder": adapter_builder(arch),
                 },
                 "variants": variants,
             }
@@ -607,14 +717,17 @@ def build_config(
         # bytes) and declines ragged tensors, so graphs declaring either reach
         # it.
         "sdk_version": "1.3.0",
-        "knobs": list(engine_knobs()),
+        "knobs": list(engine_knobs(arch)),
+        # Every plan replays from a captured graph (each engine's integration
+        # suite runs a capture case).
+        "behavior_notes": ["supports_graph_capture"],
         "heuristic": "native",
     }
     return {
         "dialect": "packaged",
         "authored_subpath": authored_subpath or f"rocKE/{engine_slug(engine_name)}",
         "engine": engine,
-        "kmd_fields": kmd_fields(),
+        "kmd_fields": kmd_fields(arch),
         "kernel_source_kind": "rocke",
         # The two-stage workspace and a folded direct instance's partial-slot
         # scratch are sized per problem by the native handler's
@@ -639,6 +752,12 @@ def main(argv=None) -> int:
         help="rocKE tree (platform/, library/; default: the in-repo tree).",
     )
     parser.add_argument(
+        "--arch",
+        default=DEFAULT_ARCH,
+        help="The engine to build, by architecture (the adapter's TARGETS; "
+        "default: %(default)s).",
+    )
+    parser.add_argument(
         "--instances",
         type=Path,
         nargs="+",
@@ -654,7 +773,7 @@ def main(argv=None) -> int:
         "--engine-name",
         default=None,
         help="Engine the bundle declares, and whose kernel ids --stabilize-ids "
-        f"derives (default: {PRODUCT_ENGINE}).",
+        "derives (default: the --arch engine).",
     )
     parser.add_argument(
         "--authored-subpath",
@@ -670,8 +789,9 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--sharding",
         choices=SHARDINGS,
-        default="pipeline",
-        help="How the catalog is split into packs, one KDP each (default: %(default)s).",
+        default=None,
+        help="How the catalog is split into packs, one KDP each (default: "
+        "pipeline on gfx950, dtype on gfx1250).",
     )
     parser.add_argument(
         "--stabilize-ids",
@@ -682,11 +802,15 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
     _bind_rocke(args.rocke_root)
-    args.engine_name = args.engine_name or PRODUCT_ENGINE
+    try:
+        _target(args.arch)
+    except ValueError as exc:
+        parser.error(str(exc))
+    args.engine_name = args.engine_name or product_engine(args.arch)
 
     if args.stabilize_ids:
         for kdp in args.stabilize_ids:
-            count = stabilize_ids(kdp, args.engine_name)
+            count = stabilize_ids(kdp, args.engine_name, args.arch)
             print(f"{kdp}: stabilized {count} kernel id(s)")
         return 0
     if not (args.instances and args.output):
@@ -706,7 +830,7 @@ def main(argv=None) -> int:
             identities[index] = identity
         else:
             rejected.append((index, "entry is not an identity dict"))
-    converted = instance_specs(list(identities.values()), args.jobs)
+    converted = instance_specs(list(identities.values()), args.jobs, args.arch)
     identity_of = {}
     for index, (spec, reason) in zip(identities, converted):
         if spec is None:
@@ -715,7 +839,7 @@ def main(argv=None) -> int:
             seen.add(spec.instance_id)
             specs.append(spec)
             identity_of[spec.instance_id] = identities[index]
-    specs, held = shipped_specs(specs, identity_of)
+    specs, held = shipped_specs(specs, identity_of, args.arch)
     for spec in sorted(held, key=lambda s: (s.dtype, s.instance_id)):
         print(
             f"held back [{spec.direct_variant} {spec.dtype} {spec.instance_id}]: "
@@ -743,7 +867,9 @@ def main(argv=None) -> int:
         f"# Generated by tools/make_conv_wgrad_aot_config.py from {sources}; "
         "do not edit by hand.\n"
     )
-    config = build_config(specs, args.engine_name, args.authored_subpath, args.sharding)
+    config = build_config(
+        specs, args.engine_name, args.authored_subpath, args.sharding, args.arch
+    )
     args.output.write_text(header + dump_config(config), newline="")
     print(
         f"{len(specs)} instance(s) written to {args.output} "

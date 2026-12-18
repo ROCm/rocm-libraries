@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "2491a72e-7b9e-4925-8744-b8354582daf3",
+  "name": "Gfx1250ConvWgradAot selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.gfx1250_conv_wgrad_aot.score"
+  }
+}

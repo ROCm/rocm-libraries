@@ -786,6 +786,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx1151_wmma_attention.dispatch",
         "hipkernel.gfx1151_wmma_attention_decode.dispatch",
         "hipkernel.gfx950_conv_wgrad_aot.dispatch",
+        "hipkernel.gfx1250_conv_wgrad_aot.dispatch",
         "hipkernel.attention_general_bwd.main_dispatch",
     };
     // Standalone pointwise retains the v1 handler for saved plans.

@@ -941,6 +941,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx942ConvFwdAotModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx1250ConvDgradAotModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx950ConvWgradAotModelBinding.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx1250ConvWgradAotModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestFlydslModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestGfx1250ConvFwdAotModelBinding.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/packs/TestShippedEnginePredictors.cpp"
@@ -1376,6 +1377,34 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     else()
         message(STATUS
             "hkp: this configuration does not ship hipkernel:Gfx1250ConvDgradAot for "
+            "gfx1250, so its census is not registered.")
+    endif()
+
+    # ... and the gfx1250 weight-gradient pack, hipkernel:Gfx1250ConvWgradAot.
+    hkp_product_ships_engine_for_arch(_hkp_gfx1250_conv_wgrad_aot
+                                      "hipkernel:Gfx1250ConvWgradAot" gfx1250)
+    if(_hkp_gfx1250_conv_wgrad_aot)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES gfx1250
+            SUITES TestGfx1250ConvWgradAotPacks
+            EXPECTED_CASES ${_hkp_generated_packs_cases} DeclaresItsConfiguredBehaviorNotes
+        )
+        # Its trained ranker, as gfx1250 dgrad's above: the bound model loads and scores every
+        # shipped kernel.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES gfx1250
+            SUITES TestGfx1250ConvWgradAotModelBinding
+            EXPECTED_CASES
+                TheBoundL2KernelRankerLoads
+                TheBoundL2KernelRankerScoresEveryShippedKernel
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:Gfx1250ConvWgradAot for "
             "gfx1250, so its census is not registered.")
     endif()
 

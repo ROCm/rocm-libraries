@@ -375,9 +375,12 @@ void resetGfx1250ConvDgradAotModuleCache();
 /// @see packs/Gfx942ConvWgradNative.cpp (hipkernel:Gfx942ConvWgradAot)
 void registerGfx942ConvWgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx942ConvWgradAotModuleCache();
-/// @see packs/ConvWgradAotNative.cpp
+/// @see packs/ConvWgradAotNative.cpp, which serves hipkernel:Gfx950ConvWgradAot and
+/// hipkernel:Gfx1250ConvWgradAot
 void registerGfx950ConvWgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx950ConvWgradAotModuleCache();
+void registerGfx1250ConvWgradAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx1250ConvWgradAotModuleCache();
 
 /// Sets the per-image byte limit conv_dgrad_aot::batchChunks() slices a batch at (every
 /// dgrad engine shares it), in the provider's own loaded copy of that test seam -- see

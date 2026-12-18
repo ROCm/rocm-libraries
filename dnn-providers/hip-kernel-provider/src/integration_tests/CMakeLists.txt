@@ -264,6 +264,17 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PRIVATE HKP_TEST_GFX950_CONV_WGRAD_AOT=1
         )
     endif()
+    # The gfx1250 wgrad AOT-instance engine, gated like the gfx950 one; it GTEST_SKIPs off
+    # gfx1250.
+    hkp_product_offers_engine(_hkp_gfx1250_conv_wgrad_aot_bundle "hipkernel:Gfx1250ConvWgradAot")
+    if(_hkp_gfx1250_conv_wgrad_aot_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuGfx1250ConvWgrad.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_GFX1250_CONV_WGRAD_AOT=1
+        )
+    endif()
     # The hipkernel:AttentionGeneralBwd device suites: compiled whenever the product carries
     # the bundle and the hipDNN GPU SDPA reference is a target of this configure,
     # GTEST_SKIP on a device of the other arch (see the dense block above). hipdnn_gpu_ref

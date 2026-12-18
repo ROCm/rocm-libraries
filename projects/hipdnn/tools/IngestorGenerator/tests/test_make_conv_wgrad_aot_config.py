@@ -81,7 +81,8 @@ def _instance_lists(tmp_path) -> list:
     catalog (never the DVC copies, which may lag)."""
     assert enumerate_tool.main(["--output-dir", str(tmp_path)]) == 0
     return [
-        tmp_path / enumerate_tool.INSTANCE_LIST.format(dtype=dtype) for dtype in _DTYPES
+        tmp_path / enumerate_tool.instance_list("gfx950").format(dtype=dtype)
+        for dtype in _DTYPES
     ]
 
 
@@ -117,7 +118,7 @@ def test_every_kernel_is_named_for_its_family_and_instance():
             else tool._DIRECT_VARIANT_NAMES[spec["direct_variant"]]
         )
         assert kernel["name"] == template.format(
-            dtype=spec["dtype"], instance_id=spec["instance_id"]
+            arch="gfx950", dtype=spec["dtype"], instance_id=spec["instance_id"]
         )
 
 

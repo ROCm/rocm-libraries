@@ -248,17 +248,20 @@ _GFX942_WGRAD_SHAPES = {
 # The families gfx942_wgrad.json registers.
 _GFX942_WGRAD_FAMILIES = {"implicit_gemm", "direct_wgrad_dw_cols"}
 
-# gfx950 wgrad reuses _DGRAD_SHAPES (test_the_shapes_reach_every_registered_family,
-# test_admission_matches_the_aot_run_path) plus this one family niche none of
+# gfx950 and gfx1250 wgrad reuse _DGRAD_SHAPES (test_the_shapes_reach_every_registered_family,
+# test_admission_matches_the_aot_run_path) plus the family niches none of
 # those cover: direct_wgrad_dw_cols bakes channels == 3, a 3-channel
 # depthwise-stem layer no other registered wgrad family needs this exact
-# shape for either -- kept separate from _DGRAD_SHAPES so it is never used
-# for fwd/dgrad, where no registered family serves an 11x11 depthwise filter.
+# shape for either; gfx1250's direct_wgrad_small_k bakes a 3- or 4-channel
+# dW (a dense head with K=3). Kept separate from _DGRAD_SHAPES so they are
+# never used for fwd/dgrad, where no registered family serves an 11x11
+# depthwise filter.
 _WGRAD_SHAPES = {
     **_DGRAD_SHAPES,
     # W*C (and the strip's Wo*C) must be a multiple of 8; C=3 forces W itself
     # to a multiple of 8.
     "depthwise_stem3": dict(C=3, K=3, G=3, Hi=32, Wi=32, Y=11, X=11, pad_h=5, pad_w=5),
+    "dense_c64_k3": dict(C=64, K=3),
 }
 
 
@@ -421,7 +424,6 @@ def test_an_instance_builds_only_for_its_own_arch():
         (dict(arch="gfx90a"), "arch 'gfx90a'"),
         (dict(arch="gfx1250", llvm_flavor="llvm23"), "built for LLVM flavor llvm24"),
         (dict(direction="idk"), "no 'idk' instances"),
-        (dict(arch="gfx1250", direction="wgrad"), "arch 'gfx1250'"),
         (dict(dtype="fp32"), "fp16 or bf16 only"),
         (dict(C=63, G=2), "divisible by G"),
         (dict(Di=8, Z=3, stride_d=1, pad_d=1, dilation_d=1), "3-D capability"),
@@ -773,11 +775,13 @@ def _cache_side_admits(spec, req) -> bool:
         if not KernelCache.supports_problem(ident, problem)[0]:
             return False
         if ident.direction == "wgrad" and ident.two_stage:
-            # A two-stage binary launches only at a degree >= 2 into a scratch
-            # its i32 ws_bytes can address; the resolution the run path calls
-            # raises for any other shape.
+            # The run path resolves the launch degree first
+            # (_extras_and_grid): a two-stage binary the resolver cannot
+            # split, or whose workspace leaves the i32 kernarg, never runs.
+            from kernels.common.conv_split_k import resolve_wgrad_identity_split_k
+
             try:
-                _wgrad_degree(ident, problem)
+                resolve_wgrad_identity_split_k(ident, problem)
             except ValueError:
                 return False
         return True
@@ -1131,7 +1135,9 @@ def _cache_side_plan(spec, req, ptrs, sizes):
         for identity, step in zip(
             (
                 (ident, *helpers)
-                if gc._split_c(ident) > 1 or ident.algorithm in DIRECT_WGRAD_FOLDED
+                if gc._split_c(ident) > 1
+                or ident.algorithm in DIRECT_WGRAD_FOLDED
+                or ident.algorithm in gc.DIRECT_WGRAD_TWO_STAGE
                 else (*helpers, ident)
             ),
             run_steps,
@@ -1182,7 +1188,7 @@ _PTRS = {
     for i, name in enumerate(
         (
             "x", "w", "y", "dy", "dx", "dw", "dw16", "ws", "ws_dw",
-            "ws_t", "ws_coa", "ws_split",
+            "ws_t", "ws_coa", "ws_split", "ws_wgrad",
         )  # fmt: skip
     )
 }
@@ -1599,8 +1605,9 @@ def test_each_wgrad_family_can_be_pinned():
 
 
 def test_a_wgrad_spec_id_pin_selects_it_and_is_refused_off_gfx950():
-    """A wgrad ``spec_id`` pin returns that instance; the same pin, or a family
-    pin, on an arch with no wgrad list is refused with the arch gate's reason."""
+    """A wgrad ``spec_id`` pin returns that instance; the same pin on a gfx1250
+    request is refused, and so is a pin of a family gfx1250 does not register
+    (with the arch gate's reason)."""
     req = _req(direction="wgrad")
     pinned = gc.dispatch_conv_grouped(req).spec.name
     again = gc.dispatch_conv_grouped(dataclasses.replace(req, spec_id=pinned))
@@ -1703,6 +1710,31 @@ def test_every_wgrad_plan_states_the_dtype_of_the_dw_it_writes():
             assert plan.zero_outputs == zero, ident.label()
             seen.add(kind)
     assert seen == {"implicit", "folded", "dw16", "tiled_fp32_dw"}
+
+
+def test_gfx1250_two_stage_direct_wgrad_plans_reduce_a_zeroed_fp32_workspace():
+    """A gfx1250 two-stage direct wgrad instance at ``ws_replicas > 1`` adds
+    into that many fp32 copies of dW in a workspace the caller zeroes; its
+    second step, ``direct_wgrad_reduce``, folds them into the fp32 ``dw``."""
+    from kernels.conv.direct_variants import DIRECT_WGRAD_TWO_STAGE
+
+    planned = 0
+    for kw in _WGRAD_SHAPES.values():
+        req = _req(direction="wgrad", arch="gfx1250", **kw)
+        for result in gc.dispatch_conv_grouped_all(req):
+            ident = result.spec.identity
+            if ident.algorithm not in DIRECT_WGRAD_TWO_STAGE:
+                continue
+            if gc._instance_knobs(ident).get("ws_replicas", 1) <= 1:
+                continue
+            plan = gc.launch_plan_for(req, result.spec)
+            conv, reduce = plan.steps
+            assert conv.buffers[2] == "ws_wgrad", ident.label()
+            assert reduce.buffers[0] == "ws_wgrad" and reduce.buffers[2] == "dw"
+            assert plan.zero_workspaces == ("ws_wgrad",), ident.label()
+            assert dict(plan.buffer_dtypes) == {"dw": "fp32"}, ident.label()
+            planned += 1
+    assert planned
 
 
 def test_wgrad_request_can_refuse_the_16bit_atomic_split_k():
@@ -1871,6 +1903,10 @@ def _with(**kw) -> dict:
         ([_with(tile=[32, 32])], {}, "tile is a list of 3"),
         ([_with(tile=[32, 32, "64"])], {}, "tile_k must be int"),
         ([_with(unroll_k=1)], {}, "unroll_k must be bool"),
+        # Only an async_dma kernel's A/B loaders lack a vector width.
+        ([_with(vector=[None, 8, 8])], {}, "vector_size_a null on a record without"),
+        ([_with(vector=[8, None, 8])], {}, "vector_size_b null on a record without"),
+        ([_with(vector=[8, 8, None])], {}, "vector_size_c must be int"),
         ([_with(tlie=[1, 2, 3])], {}, "unknown key 'tlie'"),
         ([_with(pipeline=None)], {}, "lacks pipeline"),
         ([_with(algorithm=None)], {}, "no algorithm"),

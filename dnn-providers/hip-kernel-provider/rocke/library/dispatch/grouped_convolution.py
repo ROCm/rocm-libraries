@@ -8,10 +8,7 @@ WHAT IS REGISTERED
 Exactly the instances in the per-arch, per-direction lists under
 ``grouped_convolution_instances/`` (``<arch>_<direction>.json``) -- currently
 forward and backward-data (dgrad) convolutions on gfx950, gfx942 and gfx1250,
-and backward-weight (wgrad) convolutions on gfx950 and gfx942. gfx1250 wgrad
-has no list: it is not yet ported to the instance-list machinery, so it is an
-explicit, declared gap rather than a silent regression -- a request for it is
-rejected with a reason, not routed to a default.
+and backward-weight (wgrad) convolutions on gfx950, gfx942 and gfx1250.
 
 wgrad binds dY to A and X to B (the opposite of fwd's X/W), and D is dW -- see
 :mod:`kernels.common.conv_abi`. Its implicit-GEMM instances resolve their
@@ -30,11 +27,15 @@ workspace's replicas and casting into ``dW`` --
 :mod:`kernels.common.conv_wgrad_workspace_reduce`,
 :func:`kernels.conv.direct_aot_jobs.wgrad_reduce_identity`); the caller must
 zero the workspace before every launch
-(:attr:`ConvLaunchPlan.zero_workspaces`). Five of its seven direct families
+(:attr:`ConvLaunchPlan.zero_workspaces`). Five of gfx950's seven direct families
+(and gfx1250's ``direct_wgrad_dw_cols`` and ``direct_wgrad_grouped_wmma``)
 instead store one partial dW slot per block and need a second kernel,
 ``direct_wgrad_fold``, to sum the partitions -- wired the same way the MFMA
 dgrad's weight-transform helpers are
-(:data:`kernels.conv.direct_variants.DIRECT_WGRAD_FOLDED`).
+(:data:`kernels.conv.direct_variants.DIRECT_WGRAD_FOLDED`). gfx1250's two-stage
+direct families (:data:`kernels.conv.direct_variants.DIRECT_WGRAD_TWO_STAGE`) at
+``ws_replicas > 1`` add into that many fp32 copies of dW in a zeroed workspace,
+which ``direct_wgrad_reduce`` folds into the fp32 dW.
 
 gfx942's wgrad list is the catalog of the packaged ``hipkernel:Gfx942ConvWgradAot``
 engine, and its instances launch as that engine's adapter
@@ -146,11 +147,15 @@ from kernels.conv.direct_variants import (
     DIRECT_MFMA_DGRAD,
     DIRECT_WGRAD_FOLD,
     DIRECT_WGRAD_FOLDED,
+    DIRECT_WGRAD_TWO_STAGE,
     direct_dgrad_kernarg_direction,
     direct_dgrad_weight_transforms,
     direct_dgrad_workspaces,
     direct_spec_for_problem,
     direct_wgrad_fold_knobs,
+    direct_wgrad_reduce_spec,
+    direct_wgrad_replicas,
+    direct_wgrad_workspaces,
     make_direct_spec,
 )
 from kernels.common.conv_implicit_gemm import ConvProblem
@@ -258,6 +263,7 @@ _INSTANCE_LISTS: dict[tuple[str, str], str] = {
     ("gfx950", "wgrad"): "gfx950_wgrad.json",
     ("gfx1250", "dgrad"): "gfx1250_dgrad.json",
     ("gfx1250", "fwd"): "gfx1250_fwd.json",
+    ("gfx1250", "wgrad"): "gfx1250_wgrad.json",
     ("gfx942", "dgrad"): "gfx942_dgrad.json",
     ("gfx942", "fwd"): "gfx942_fwd.json",
     ("gfx942", "wgrad"): "gfx942_wgrad.json",
@@ -810,6 +816,15 @@ def _offers(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
                 False,
                 "the fold workspace exceeds the signed 32-bit ws_bytes kernarg",
             )
+        # So is a two-stage direct family's replicated fp32 scratch.
+        if any(
+            size > INT32_MAX
+            for size in direct_wgrad_workspaces(identity.algorithm, spec).values()
+        ):
+            return (
+                False,
+                "the fp32 dW replicas exceed the signed 32-bit ws_bytes kernarg",
+            )
     return True, why
 
 
@@ -1137,7 +1152,10 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
     reads ``wg_M``/``wg_N``/``groups`` as kernargs), only on how many
     replicas Stage 1 wrote and what dtype it folds into. A gfx942 wgrad
     instance launches the helpers its packaged engine does
-    (:func:`_gfx942_wgrad_helpers`).
+    (:func:`_gfx942_wgrad_helpers`). A two-stage direct wgrad instance
+    (``DIRECT_WGRAD_TWO_STAGE``) at ``ws_replicas > 1`` launches the same
+    helper at its replica count, folding into the fp32 dW (as the AOT sweep's
+    run path, ``direct_kernel_sweep.direct_plan``).
     """
     if _is_gfx942_wgrad(identity):
         return _gfx942_wgrad_helpers(identity)
@@ -1158,6 +1176,22 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
         from kernels.conv.direct_aot_jobs import wgrad_launched_reduce_identity
 
         return (wgrad_launched_reduce_identity(identity),)
+    if (
+        identity.direction == "direct_wgrad"
+        and identity.algorithm in DIRECT_WGRAD_TWO_STAGE
+        and _instance_knobs(identity).get("ws_replicas", 1) > 1
+    ):
+        from kernels.conv.direct_aot_jobs import wgrad_reduce_identity
+
+        return (
+            wgrad_reduce_identity(
+                identity.arch,
+                identity.wave_size,
+                _instance_knobs(identity)["ws_replicas"],
+                identity.dtype_a,
+                llvm_flavor=identity.llvm_flavor,
+            ),
+        )
     if identity.algorithm in DIRECT_WGRAD_FOLDED:
         from kernels.conv.direct_aot_jobs import _caps_of, _helper_identity
 
@@ -1704,6 +1738,45 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             args,
         )
         return ConvLaunchPlan((conv, fold), {"ws_split": launch_spec.workspace_bytes})
+    if ident.algorithm in DIRECT_WGRAD_TWO_STAGE:
+        # The pass adds into ws_replicas fp32 copies of dW in a zeroed
+        # workspace; direct_wgrad_reduce folds them into the fp32 dW, as
+        # benchmarks/common/direct_kernel_sweep.direct_plan's two-stage leg.
+        from kernels.common.conv_wgrad_workspace_reduce import (
+            wgrad_reduce_grid,
+            wgrad_reduce_signature,
+        )
+
+        (reduce_id,) = spec.helpers
+        launch_spec, _ = _direct_launch_spec(ident, req)
+        args = ConvArgs.from_problem(problem, direction="wgrad")
+        conv = dataclasses.replace(step(args), buffers=("dy", "x", "ws_wgrad"))
+        reduce_spec = direct_wgrad_reduce_spec(
+            ident.algorithm, problem, direct_wgrad_replicas(launch_spec)
+        )
+        fold = ConvLaunchStep(
+            identity=reduce_id,
+            grid=wgrad_reduce_grid(reduce_spec),
+            block=(reduce_spec.block_size, 1, 1),
+            signature=tuple(wgrad_reduce_signature(reduce_spec)),
+            buffers=("ws_wgrad", None, "dw"),
+            kernargs=(
+                ("buf", "ws_wgrad", 0),
+                ("buf", "dw", 0),
+                ("i32", reduce_spec.wg_M),
+                ("i32", reduce_spec.wg_N),
+                ("bytes", "ws_wgrad"),
+                ("bytes", "dw"),
+                ("i32", reduce_spec.groups),
+            ),
+        )
+        workspaces = direct_wgrad_workspaces(ident.algorithm, launch_spec)
+        return ConvLaunchPlan(
+            (conv, fold),
+            workspaces=workspaces,
+            zero_workspaces=tuple(workspaces),
+            buffer_dtypes={"dw": "fp32"},
+        )
     if ident.algorithm in DIRECT_WGRAD_FOLDED:
         # The pass stores one partial slot per partition into the scratch
         # ``ws``; the fold sums them into dW (written whole, no zeroing), as
@@ -2092,6 +2165,10 @@ _FIELD_TYPES: dict[str, tuple[type, ...]] = {
     }[str(f.type)]
     for f in fields(KernelIdentity)
 }
+# An async_dma implicit-GEMM kernel's A/B loaders have no vector width: its
+# identity spells them null (gfx1250 wgrad lists ship such kernels). The
+# store width (vector_size_c) is always stated.
+_FIELD_TYPES.update({f: (int, type(None)) for f in ("vector_size_a", "vector_size_b")})
 
 
 class InstanceListError(ValueError):
@@ -2214,6 +2291,15 @@ class InstanceList:
         if missing:
             raise InstanceListError(
                 f"{where}: {algorithm} record lacks {', '.join(missing)}"
+            )
+        unstated = [
+            f
+            for f in ("vector_size_a", "vector_size_b")
+            if values[f] is None and not values.get("async_dma")
+        ]
+        if unstated:
+            raise InstanceListError(
+                f"{where}: {', '.join(unstated)} null on a record without async_dma"
             )
         return KernelIdentity(**values)
 

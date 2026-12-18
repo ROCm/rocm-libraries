@@ -1,16 +1,21 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Packaging adapter for the gfx950 shape-generic AOT backward-weight convolution.
+"""Packaging adapter for the shape-generic AOT backward-weight convolution engines.
 
 This is the wgrad sibling of :mod:`builders.common.convolution_backward_data`
-(the dgrad AOT adapter), mirrored structurally: one flat descriptor spec
-(:class:`Gfx950ConvWgradAotSpec`, every field an ``int`` or ``str``) per rocKE
-``KernelIdentity`` of the wgrad AOT catalog, built exactly as the sweep that
-produced ``grouped_convolution_instances/gfx950_wgrad.json`` built it.
+(the dgrad AOT adapter), mirrored structurally. Two engines share it, one per
+architecture (:data:`TARGETS`): ``hipkernel:Gfx950ConvWgradAot`` (wave64 MFMA)
+and ``hipkernel:Gfx1250ConvWgradAot`` (wave32 WMMA). Each has one flat descriptor
+spec (:class:`Gfx950ConvWgradAotSpec`, :class:`Gfx1250ConvWgradAotSpec`, every
+field an ``int`` or ``str``) per rocKE ``KernelIdentity`` of its wgrad AOT
+catalog, built exactly as the sweep that produced
+``grouped_convolution_instances/<arch>_wgrad.json`` built it. The gfx1250 spec is
+the gfx950 one plus the knobs of its own direct pipelines.
 
 The contract is 2-D cross-correlation, NHWK dY, KYXC dW, NHWC X, uniform
-fp16/bf16 activations, symmetric padding. Eight families are packaged:
+fp16/bf16 activations, symmetric padding. The gfx950 families are described
+below; gfx1250's are listed after them. Eight families are packaged on gfx950:
 
 * **Implicit GEMM** (``kernel_family`` 0): ``WgradConvSpec``. Fully
   shape-generic -- unlike dgrad's tilde decomposition, a wgrad binary bakes no
@@ -30,7 +35,7 @@ fp16/bf16 activations, symmetric padding. Eight families are packaged:
   Stage 2 (the ``implicit_gemm_wgrad_reduce`` helper,
   :mod:`kernels.common.conv_wgrad_workspace_reduce`) folds the workspace's
   ``ws_replicas`` slabs and casts into ``dW``. The caller must zero the
-  workspace before every Stage 1 launch (:attr:`Gfx950ConvWgradPlan.zero_ws`)
+  workspace before every Stage 1 launch (:attr:`ConvWgradAotPlan.zero_ws`)
   -- Stage 1 accumulates into it.
 * **Direct** (``kernel_family`` 1), every one of rocKE's seven wgrad direct
   pipelines (``direct_wgrad``, ``direct_wgrad_tiled``, ``direct_wgrad_dw``,
@@ -55,11 +60,25 @@ fp16/bf16 activations, symmetric padding. Eight families are packaged:
   ``wg_M``/``wg_N``/``groups`` as kernargs, so one binary serves every
   problem shape and group count). Neither ever serves a problem on its own.
 
-:func:`gfx950_conv_wgrad_aot_plan` is the launch of one instance on one
+On gfx1250 the implicit-GEMM family is the WMMA ``WgradConvSpec`` (wave32): its
+default epilogue forms each packed 16-bit atomic pair itself, so a single-stage
+split-K instance needs neither cshuffle nor a stated store width there. The
+direct families are rocKE's gfx1250 wgrad pipelines, each writing fp32:
+
+* ``direct_wgrad_dw_cols`` and ``direct_wgrad_grouped_wmma`` store partial slots
+  and are folded into dW by ``direct_wgrad_fold``, as on gfx950;
+* ``direct_wgrad``, ``direct_wgrad_small_c``, ``direct_wgrad_small_k``,
+  ``direct_depthwise_wgrad`` and ``direct_depthwise_wgrad_wmma`` add into
+  ``ws_replicas`` fp32 copies of dW (``DIRECT_WGRAD_TWO_STAGE``), and
+  ``direct_wgrad_wmma`` into one: the plan points them at a zeroed fp32
+  workspace and the reduce helper folds its copies into the native-width dW
+  (the gfx950 tiled cast, at the kernel's own replica count).
+
+:func:`conv_wgrad_aot_plan` is the launch of one instance on one
 problem -- rocKE's own offer (``identity_supports_problem``,
 ``direct_spec_for_problem``) plus the launch bounds, then its steps and
-workspace -- and is what a later native geometry pack ports; the two are
-compared by :meth:`Gfx950ConvWgradPlan.digest`.
+workspace -- and is what the native geometry pack (``ConvWgradAotGeometry.hpp``)
+ports; the two are compared by :meth:`ConvWgradAotPlan.digest`.
 
 ``instance_id`` is ``KernelIdentity.stable_hash()``.
 """
@@ -68,7 +87,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
+from typing import ClassVar
 
 from builders.common._conv_aot_common import (
     INT32_MAX as _INT32_MAX,
@@ -79,6 +99,7 @@ from builders.common._conv_aot_common import (
     require_packaged_flavor as _require_flavor,
 )
 from dispatch.grouped_convolution import (
+    DEFAULT_LLVM_FLAVORS,
     DEFAULT_LLVM_FLAVORS_BY_DIRECTION,
     ConvGroupedRequest,
 )
@@ -94,7 +115,11 @@ from kernels.conv.direct_variants import (
     DIRECT_WGRAD_FOLDED as _DIRECT_WGRAD_FOLDED,
     DIRECT_WGRAD_REDUCE,
     DIRECT_WGRAD_TILED,
+    DIRECT_WGRAD_TWO_STAGE as _DIRECT_WGRAD_TWO_STAGE,
+    PER_AXIS_PAD_VARIANTS as _PER_AXIS_PAD_VARIANTS,
     direct_wgrad_fold_knobs,
+    direct_wgrad_reduce_dims,
+    direct_wgrad_reduce_spec,
 )
 from kernels.common.conv_wgrad_workspace_reduce import (
     WgradReduceSpec,
@@ -104,17 +129,9 @@ from kernels.common.conv_wgrad_workspace_reduce import (
 )
 from rocke.core.ir import KernelDef
 
-_ARCH = "gfx950"
-_WAVE_SIZE = 64
 _DTYPES = ("fp16", "bf16")
 #: ``KernelIdentity.stable_hash()`` is a SHA-1 hex digest.
 _INSTANCE_ID_LENGTH = 40
-#: The LLVM flavor the catalog's instances were swept, hashed and measured
-#: under (``gfx950_wgrad.json``'s instances all end in it) -- read, not
-#: redeclared, from ``dispatch.grouped_convolution``'s own
-#: ``DEFAULT_LLVM_FLAVORS_BY_DIRECTION``, the single home of this value
-#: (also what the dispatcher's own flavor default reads).
-PACKAGED_LLVM_FLAVOR = DEFAULT_LLVM_FLAVORS_BY_DIRECTION[(_ARCH, "wgrad")]
 
 #: ``kernel_family`` values; the metadata field is also an integer engine knob.
 KERNEL_FAMILY_IMPLICIT_GEMM = 0
@@ -137,6 +154,13 @@ DIRECT_VARIANT_WGRAD_DW_COLS = "direct_wgrad_dw_cols"
 DIRECT_VARIANT_WGRAD_DW_MFMA = "direct_wgrad_dw_mfma"
 DIRECT_VARIANT_WGRAD_GATHER = "direct_wgrad_gather"
 DIRECT_VARIANT_WGRAD_GROUPED_MFMA = "direct_wgrad_grouped_mfma"
+# gfx1250's (wave32) direct pipelines.
+DIRECT_VARIANT_WGRAD_WMMA = "direct_wgrad_wmma"
+DIRECT_VARIANT_WGRAD_GROUPED_WMMA = "direct_wgrad_grouped_wmma"
+DIRECT_VARIANT_WGRAD_SMALL_C = "direct_wgrad_small_c"
+DIRECT_VARIANT_WGRAD_SMALL_K = "direct_wgrad_small_k"
+DIRECT_VARIANT_DEPTHWISE_WGRAD = "direct_depthwise_wgrad"
+DIRECT_VARIANT_DEPTHWISE_WGRAD_WMMA = "direct_depthwise_wgrad_wmma"
 HELPER_VARIANT_FOLD = "direct_wgrad_fold"
 #: Stage 2 of a two-stage implicit-GEMM instance: folds the workspace's
 #: ``ws_replicas`` slabs and casts to ``dW``
@@ -148,12 +172,15 @@ HELPER_VARIANT_FOLD = "direct_wgrad_fold"
 #: the one kernel. It has no filter/stride/pad/cpg capability axes at all
 #: (``kernels.conv.direct_aot_jobs._WGRAD_REDUCE_CAPS``), so it is packaged
 #: and probed outside ``direct_variants``' generic capability-probe path (see
-#: :attr:`Gfx950ConvWgradAotSpec.is_reduce_helper`), exactly as rocKE's own
+#: :attr:`ConvWgradAotSpec.is_reduce_helper`), exactly as rocKE's own
 #: ``_helper_identity`` special-cases it rather than deriving it from caps.
+#: On gfx1250 the same binary also folds the fp32 replicas of the two-stage
+#: direct families into dW.
 HELPER_VARIANT_WGRAD_REDUCE = DIRECT_WGRAD_REDUCE
 #: The replica count of the reduce helper a fp32-dW ``direct_wgrad_tiled``
 #: instance casts its workspace with: the kernel accumulates into one slab, so
-#: the helper is a pure fp32 -> native cast.
+#: the helper is a pure fp32 -> native cast. gfx1250's ``direct_wgrad_wmma``
+#: casts the same way.
 TILED_CAST_WS_REPLICAS = 1
 
 #: Direct families rocKE's gfx950 wgrad list registers (its dispatcher serves
@@ -168,8 +195,10 @@ TILED_CAST_WS_REPLICAS = 1
 #: ``test_the_provider_held_families_diverge_from_the_dispatcher_by_design``).
 #: Ship one again with a ranker trained on a corpus holding a shape it serves
 #: (``make_conv_wgrad_aot_config.uncoded_categoricals`` is the check that
-#: fails first) and drop it from here.
+#: fails first) and drop it from here. gfx950 only: gfx1250's ranker is
+#: trained on its own catalog.
 PROVIDER_HELD_DIRECT_VARIANTS = frozenset({DIRECT_VARIANT_WGRAD_DW_COLS})
+#: gfx950's direct families.
 _DIRECT_VARIANTS = (
     DIRECT_VARIANT_WGRAD,
     DIRECT_VARIANT_WGRAD_TILED,
@@ -179,18 +208,110 @@ _DIRECT_VARIANTS = (
     DIRECT_VARIANT_WGRAD_GATHER,
     DIRECT_VARIANT_WGRAD_GROUPED_MFMA,
 )
+#: gfx1250's direct families.
+_GFX1250_DIRECT_VARIANTS = (
+    DIRECT_VARIANT_WGRAD,
+    DIRECT_VARIANT_WGRAD_DW_COLS,
+    DIRECT_VARIANT_WGRAD_WMMA,
+    DIRECT_VARIANT_WGRAD_GROUPED_WMMA,
+    DIRECT_VARIANT_WGRAD_SMALL_C,
+    DIRECT_VARIANT_WGRAD_SMALL_K,
+    DIRECT_VARIANT_DEPTHWISE_WGRAD,
+    DIRECT_VARIANT_DEPTHWISE_WGRAD_WMMA,
+)
 _HELPER_VARIANTS = (HELPER_VARIANT_FOLD, HELPER_VARIANT_WGRAD_REDUCE)
 #: The families that store partial slots and need the fold helper: rocKE's
-#: ``kernels.conv.direct_variants.DIRECT_WGRAD_FOLDED``, less the ones this
-#: gfx950 adapter does not package (``direct_wgrad_grouped_wmma`` is a WMMA
-#: family).
-_FOLDED_VARIANTS = tuple(v for v in _DIRECT_WGRAD_FOLDED if v in _DIRECT_VARIANTS)
+#: ``kernels.conv.direct_variants.DIRECT_WGRAD_FOLDED`` (each target packages
+#: the ones among its own direct families).
+_FOLDED_VARIANTS = tuple(_DIRECT_WGRAD_FOLDED)
+
+
+@dataclass(frozen=True)
+class ConvWgradAotTarget:
+    """One architecture's packaged wgrad engine.
+
+    ``llvm_flavor`` is the LLVM flavor its catalog's instances were swept,
+    hashed and measured under (every label of its catalog ends in it) -- read,
+    not redeclared, from ``dispatch.grouped_convolution``'s flavor defaults, the
+    single home of the value (also what the dispatcher's own flavor default
+    reads). ``direct_variants`` are its direct families; ``fp32_dw_variants`` the
+    unfolded ones whose kernel adds fp32 into dW, which its plans point at a
+    zeroed fp32 workspace and reduce into the native-width dW
+    (:func:`fp32_dw_replicas`); ``runtime_channel_variants`` the ones taking both
+    channel counts as kernargs (``cpg == kpg == 0``); ``refused_variants`` the
+    ones registered but not packaged (a named refusal); ``packed_atomic_needs_cshuffle``
+    whether a single-stage split-K implicit-GEMM instance must carry the
+    cshuffle epilogue and a stated store width (the MFMA packed atomic; the
+    WMMA default epilogue forms its pairs itself)."""
+
+    arch: str
+    engine: str
+    wave_size: int
+    llvm_flavor: str
+    direct_variants: tuple[str, ...]
+    fp32_dw_variants: tuple[str, ...]
+    runtime_channel_variants: tuple[str, ...]
+    refused_variants: tuple[str, ...]
+    packed_atomic_needs_cshuffle: bool
+    #: Whether the engine packages ``async_dma`` implicit-GEMM instances (the
+    #: gfx1250 per-lane async global -> LDS K loop; their chunk widths ride on the
+    #: spec's ``async_chunk_a``/``_b`` fields).
+    async_dma_supported: bool = False
+
+    @property
+    def symbol_arch(self) -> str:
+        return self.arch
+
+    @property
+    def folded_variants(self) -> tuple[str, ...]:
+        """Its direct families that store partial slots (the fold helper's)."""
+        return tuple(v for v in _FOLDED_VARIANTS if v in self.direct_variants)
+
+    @property
+    def per_axis_pad_variants(self) -> tuple[str, ...]:
+        """Its direct families that take a non-square filter and a column
+        padding of their own (rocKE's ``PER_AXIS_PAD_VARIANTS``)."""
+        return tuple(v for v in _PER_AXIS_PAD_VARIANTS if v in self.direct_variants)
+
+
+#: The packaged wgrad engines, by architecture.
+TARGETS = {
+    "gfx950": ConvWgradAotTarget(
+        arch="gfx950",
+        engine="hipkernel:Gfx950ConvWgradAot",
+        wave_size=64,
+        llvm_flavor=DEFAULT_LLVM_FLAVORS_BY_DIRECTION[("gfx950", "wgrad")],
+        direct_variants=_DIRECT_VARIANTS,
+        # direct_wgrad_tiled other than its dw16 mode (fp32_dw_replicas).
+        fp32_dw_variants=(DIRECT_VARIANT_WGRAD_TILED,),
+        runtime_channel_variants=(DIRECT_VARIANT_WGRAD, DIRECT_VARIANT_WGRAD_TILED),
+        # A temporary gap of this engine, not a hardware limit: plain
+        # direct_wgrad adds fp32 into dW with no cast plan here yet.
+        refused_variants=(DIRECT_VARIANT_WGRAD,),
+        packed_atomic_needs_cshuffle=True,
+    ),
+    "gfx1250": ConvWgradAotTarget(
+        arch="gfx1250",
+        engine="hipkernel:Gfx1250ConvWgradAot",
+        wave_size=32,
+        llvm_flavor=DEFAULT_LLVM_FLAVORS["gfx1250"],
+        direct_variants=_GFX1250_DIRECT_VARIANTS,
+        fp32_dw_variants=(DIRECT_VARIANT_WGRAD_WMMA, *_DIRECT_WGRAD_TWO_STAGE),
+        runtime_channel_variants=(DIRECT_VARIANT_WGRAD, DIRECT_VARIANT_WGRAD_WMMA),
+        refused_variants=(),
+        packed_atomic_needs_cshuffle=False,
+        async_dma_supported=True,
+    ),
+}
+#: gfx950's flavor, kept under its historical name.
+PACKAGED_LLVM_FLAVOR = TARGETS["gfx950"].llvm_flavor
 
 #: Each wgrad direct-sweep algorithm and the ``(kernel_family, direct_variant)``
 #: an instance of it carries. A wgrad identity's ``algorithm`` already spells
 #: its ``direct_variant`` (no rocKE-internal rename, unlike dgrad).
 AOT_WGRAD_DIRECT_ALGORITHMS = {
-    variant: (KERNEL_FAMILY_DIRECT, variant) for variant in _DIRECT_VARIANTS
+    variant: (KERNEL_FAMILY_DIRECT, variant)
+    for variant in (*_DIRECT_VARIANTS, *_GFX1250_DIRECT_VARIANTS)
 }
 AOT_WGRAD_DIRECT_ALGORITHMS[HELPER_VARIANT_FOLD] = (
     KERNEL_FAMILY_WGRAD_HELPER,
@@ -227,7 +348,7 @@ _DIRECT_PLACEHOLDERS = {
     "lds_k_pad": 0,
     "lds_layout": "default",
     # 1 ("no split"), not -1: -1 is the implicit-GEMM "auto, not yet resolved"
-    # sentinel (supports_gfx950_conv_wgrad_aot's "-1 (auto), 1, or >1" check);
+    # sentinel (supports_conv_wgrad_aot's "-1 (auto), 1, or >1" check);
     # a direct instance has no split-K concept at all, and a descriptor
     # metadata field may never ship an "unset" sentinel for a binary that
     # already decided -- the real identity's own baseline is split_k=1
@@ -255,7 +376,7 @@ _DIRECT_CAPABILITY_FIELDS = (
 #: Per direct/helper variant, the knob names its catalog rows use and the
 #: instance field each one is carried in -- here the identity. No knob is
 #: renamed or spelled as a bool (the wgrad direct sweep's knobs are all
-#: plain non-negative integers).
+#: plain non-negative integers). gfx950's table.
 AOT_WGRAD_DIRECT_KNOBS = {
     DIRECT_VARIANT_WGRAD: {
         "ho_per_block": "ho_per_block",
@@ -343,9 +464,9 @@ AOT_WGRAD_DIRECT_KNOBS = {
     HELPER_VARIANT_WGRAD_REDUCE: {"ws_replicas": "reduce_ws_replicas"},
 }
 #: Catalog knob *keys* (not instance field names) that ``kernel_label`` spells
-#: as a JSON bool rather than an int -- :meth:`Gfx950ConvWgradAotSpec.direct_knobs`
+#: as a JSON bool rather than an int -- :meth:`ConvWgradAotSpec.direct_knobs`
 #: must re-spell them the same way, or the reconstructed identity's knobs JSON
-#: (and so its ``stable_hash()``) mismatches the catalog's.
+#: (and so its ``stable_hash()``) mismatches the catalog's. gfx950's.
 _BOOL_DIRECT_KNOBS = {
     "xcd_pair",
     "swz",
@@ -359,11 +480,12 @@ _BOOL_DIRECT_KNOBS = {
 }
 #: Catalog knob keys the direct sweep states only where they leave their
 #: default: a key outside this set is one the sweep states on every row of its
-#: variant, 0 included, so :meth:`Gfx950ConvWgradAotSpec.direct_knobs`
+#: variant, 0 included, so :meth:`ConvWgradAotSpec.direct_knobs`
 #: must restate it unconditionally too, or the reconstructed identity's knobs
 #: JSON silently drops a key the catalog's label actually carries (observed
 #: directly: many ``direct_wgrad_tiled``/``direct_wgrad_dw`` rows state
 #: ``row_unroll=0``/``rows_per_seg=0`` explicitly rather than omitting them).
+#: gfx950's.
 _OPTIONAL_DIRECT_KNOBS = {
     "lane_ch",
     "xcd_pair",
@@ -377,23 +499,143 @@ _OPTIONAL_DIRECT_KNOBS = {
     "one_split",
     "dw16",
 }
-#: Every knob field name across every variant, each defaulting to 0 (no wgrad
-#: direct knob is a bool or has a nonzero "unset" meaning, unlike dgrad's
-#: ``lds_pad``/``waves_per_eu``). A boolean-valued knob (``xcd_pair``,
-#: ``swz``, ``gather_grouped``, ``pingpong``, ``pp_tight``, ``row_tail``,
-#: ``gpack``, ``one_split``) is carried as 0/1 like every other field here.
-_KNOB_DEFAULTS = {
-    name: 0 for mapping in AOT_WGRAD_DIRECT_KNOBS.values() for name in mapping.values()
+#: gfx1250's table. Every gfx1250 direct row states each of its knobs, 0 and
+#: false included; only the fold's block shape (``cols``/``slices``/``unroll``,
+#: stated for ``direct_wgrad_grouped_wmma``'s fold alone) is optional.
+#: ``ws_replicas`` of a two-stage direct family is carried in its own field,
+#: ``direct_ws_replicas`` (the implicit-GEMM ``ws_replicas`` stays at its
+#: placeholder, as for the reduce helper's ``reduce_ws_replicas``), and the
+#: dense WMMA kernel's LDS row padding ``pad`` in ``lds_row_pad`` (``pad_h``/
+#: ``pad_w`` are the filter's).
+GFX1250_WGRAD_DIRECT_KNOBS = {
+    DIRECT_VARIANT_WGRAD: {
+        "image_per_block": "image_per_block",
+        "lds_epilogue": "lds_epilogue",
+        "mfma_k": "mfma_k",
+        "row_blocks": "row_blocks",
+        "rows_per_sync": "rows_per_sync",
+        "tdm_stages": "tdm_stages",
+        "wave_tiles_c": "wave_tiles_c",
+        "wave_tiles_k": "wave_tiles_k",
+        "waves_c": "waves_c",
+        "waves_k": "waves_k",
+        "ws_replicas": "direct_ws_replicas",
+    },
+    DIRECT_VARIANT_WGRAD_DW_COLS: AOT_WGRAD_DIRECT_KNOBS[DIRECT_VARIANT_WGRAD_DW_COLS],
+    DIRECT_VARIANT_WGRAD_WMMA: {
+        "pad": "lds_row_pad",
+        "prefetch": "prefetch",
+        "rows": "rows",
+        "sched": "sched",
+        "stages": "stages",
+        "target_blocks": "target_blocks",
+        "tdm": "tdm",
+        "tiles_c": "tiles_c",
+        "tiles_k": "tiles_k",
+        "waves_c": "waves_c",
+        "waves_k": "waves_k",
+        "xcd": "xcd",
+    },
+    DIRECT_VARIANT_WGRAD_GROUPED_WMMA: {
+        "q_steps": "q_steps",
+        "rows_per_chunk": "rows_per_chunk",
+        "stages": "stages",
+        "target_blocks": "target_blocks",
+        "waves_c": "waves_c",
+    },
+    DIRECT_VARIANT_WGRAD_SMALL_C: {
+        "row_blocks": "row_blocks",
+        "sub_steps": "sub_steps",
+        "uniform_wave": "uniform_wave",
+        "vec_x": "vec_x",
+        "wave_tiles_c": "wave_tiles_c",
+        "wave_tiles_k": "wave_tiles_k",
+        "waves_c": "waves_c",
+        "waves_k": "waves_k",
+        "ws_replicas": "direct_ws_replicas",
+    },
+    DIRECT_VARIANT_DEPTHWISE_WGRAD: {
+        "carry": "carry",
+        "chan_per_lane": "chan_per_lane",
+        "prefetch": "prefetch",
+        "r_split": "r_split",
+        "rows_per_wave": "rows_per_wave",
+        "waves": "waves",
+        "wo_chunk": "wo_chunk",
+        "ws_replicas": "direct_ws_replicas",
+    },
+    DIRECT_VARIANT_DEPTHWISE_WGRAD_WMMA: {
+        "prefetch": "prefetch",
+        "rows": "rows",
+        "target_blocks": "target_blocks",
+        "tile_q": "tile_q",
+        "waves": "waves",
+        "ws_replicas": "direct_ws_replicas",
+    },
+    HELPER_VARIANT_FOLD: {
+        "taps": "taps",
+        "cols": "fold_cols",
+        "slices": "fold_slices",
+        "unroll": "fold_unroll",
+    },
+    HELPER_VARIANT_WGRAD_REDUCE: {"ws_replicas": "reduce_ws_replicas"},
 }
-#: Fields appended after the implicit-GEMM ones. An implicit-GEMM instance
-#: leaves each at this value; a direct or helper instance leaves the knobs
-#: its variant does not use at it.
-_FAMILY_DEFAULTS = {
-    "kernel_family": KERNEL_FAMILY_IMPLICIT_GEMM,
-    "direct_variant": DIRECT_VARIANT_NONE,
-    **{name: 0 for name in _DIRECT_CAPABILITY_FIELDS},
+# small_k is small_c on the swapped problem: the same knobs.
+GFX1250_WGRAD_DIRECT_KNOBS[DIRECT_VARIANT_WGRAD_SMALL_K] = GFX1250_WGRAD_DIRECT_KNOBS[
+    DIRECT_VARIANT_WGRAD_SMALL_C
+]
+#: gfx1250's knob keys rocKE spells as a JSON bool.
+_GFX1250_BOOL_DIRECT_KNOBS = {
+    "image_per_block",
+    "lds_epilogue",
+    "prefetch",
+    "sched",
+    "tdm",
+    "uniform_wave",
+    "carry",
+}
+#: gfx1250's optional knob keys (stated only where they leave their default).
+_GFX1250_OPTIONAL_DIRECT_KNOBS = {"cols", "slices", "unroll"}
+#: gfx1250's direct families whose identity states the target's wave size as a
+#: knob (rocKE's ``DIRECT_WAVE_PARAMETRIC``); it is the instance's own
+#: ``wave_size``, so it is checked against it rather than carried twice.
+_GFX1250_WAVE_KNOB_VARIANTS = frozenset(
+    {
+        DIRECT_VARIANT_WGRAD,
+        DIRECT_VARIANT_DEPTHWISE_WGRAD,
+        DIRECT_VARIANT_DEPTHWISE_WGRAD_WMMA,
+    }
+)
+
+
+def _knob_defaults(table: dict) -> dict:
+    """Every knob field name of ``table``, each defaulting to 0 (no wgrad
+    direct knob has a nonzero "unset" meaning, unlike dgrad's
+    ``lds_pad``/``waves_per_eu``). A boolean-valued knob is carried as 0/1 like
+    every other field here."""
+    return {name: 0 for mapping in table.values() for name in mapping.values()}
+
+
+#: gfx950's knob fields, each defaulting to 0.
+_KNOB_DEFAULTS = _knob_defaults(AOT_WGRAD_DIRECT_KNOBS)
+#: gfx1250's knob fields: gfx950's (held at 0: no gfx1250 variant takes the ones
+#: it does not share), then its own.
+_GFX1250_KNOB_DEFAULTS = {
     **_KNOB_DEFAULTS,
+    **_knob_defaults(GFX1250_WGRAD_DIRECT_KNOBS),
 }
+
+
+def _family_defaults(knob_defaults: dict) -> dict:
+    """Fields appended after the implicit-GEMM ones. An implicit-GEMM instance
+    leaves each at this value; a direct or helper instance leaves the knobs
+    its variant does not use at it."""
+    return {
+        "kernel_family": KERNEL_FAMILY_IMPLICIT_GEMM,
+        "direct_variant": DIRECT_VARIANT_NONE,
+        **{name: 0 for name in _DIRECT_CAPABILITY_FIELDS},
+        **knob_defaults,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -402,8 +644,9 @@ _FAMILY_DEFAULTS = {
 
 
 @dataclass(frozen=True)
-class Gfx950ConvWgradProblem:
-    """One backward-weight problem as hipkernel:Gfx950ConvWgradAot matches it.
+class ConvWgradAotProblem:
+    """One backward-weight problem as the wgrad AOT engines match it (one
+    problem type for every target: the problem carries no architecture).
 
     dY is ``[N, Ho, Wo, K]`` NHWK, X is ``[N, Hi, Wi, C]`` NHWC and dW is
     ``[K, Y, X, C/groups]`` KYXC (``A`` = dY, ``B`` = X, ``D`` = dW).
@@ -508,7 +751,11 @@ class Gfx950ConvWgradProblem:
         )
 
 
-def _problem_error(problem: Gfx950ConvWgradProblem) -> str:
+#: The historical gfx950 name.
+Gfx950ConvWgradProblem = ConvWgradAotProblem
+
+
+def _problem_error(problem: ConvWgradAotProblem) -> str:
     """The graph contract's problem checks; "" when accepted."""
     if type(problem.allow_16bit_atomic_split_k) is not bool:
         return "allow_16bit_atomic_split_k must be a bool"
@@ -549,19 +796,21 @@ def _problem_error(problem: Gfx950ConvWgradProblem) -> str:
 # ---------------------------------------------------------------------------
 
 
-def aot_wgrad_direct_fields_from_knobs(variant: str, knobs: dict) -> dict:
+def aot_wgrad_direct_fields_from_knobs(
+    variant: str, knobs: dict, table: dict | None = None
+) -> dict:
     """The instance fields a direct or helper identity's ``knobs`` set.
 
-    Raises ``ValueError`` for a knob the variant does not take, or a value
-    that is neither an int nor a bool. An omitted knob keeps its
-    :data:`_KNOB_DEFAULTS` value (0), which for every wgrad direct knob is
-    also "not used". ``kernel_label.decode`` spells a flag-shaped knob
-    (``pingpong=true``) as a JSON bool, not an int, so a bool is accepted here
-    and stored as 0/1 like every other field -- every field on
-    :class:`Gfx950ConvWgradAotSpec` is an ``int`` or ``str``, booleans
-    included.
+    ``table`` is the engine's knob table (:attr:`ConvWgradAotSpec.DIRECT_KNOBS`;
+    gfx950's by default). Raises ``ValueError`` for a knob the variant does not
+    take, or a value that is neither an int nor a bool. An omitted knob keeps
+    its default (0), which for every wgrad direct knob is also "not used".
+    ``kernel_label.decode`` spells a flag-shaped knob (``pingpong=true``) as a
+    JSON bool, not an int, so a bool is accepted here and stored as 0/1 like
+    every other field -- every field on :class:`ConvWgradAotSpec` is an ``int``
+    or ``str``, booleans included.
     """
-    mapping = AOT_WGRAD_DIRECT_KNOBS[variant]
+    mapping = (AOT_WGRAD_DIRECT_KNOBS if table is None else table)[variant]
     unknown = sorted(set(knobs) - set(mapping))
     if unknown:
         raise ValueError(
@@ -580,19 +829,30 @@ def aot_wgrad_direct_fields_from_knobs(variant: str, knobs: dict) -> dict:
 
 def aot_wgrad_direct_instance_fields(identity) -> dict:
     """The direct fields of the instance packaged from a wgrad direct or
-    helper identity.
+    helper identity, for the engine of ``identity.arch``.
 
     ``identity`` is read duck-typed (a ``KernelIdentity``, which this layer
-    cannot import): its ``algorithm``, compiled filter, stride, padding,
-    dilation, channel counts and ``knobs`` JSON. Raises ``ValueError`` for an
-    algorithm without a packaged launch or knobs that are not exactly its
-    variant's.
+    cannot import): its ``arch``, ``algorithm``, compiled filter, stride,
+    padding, dilation, channel counts and ``knobs`` JSON. Raises
+    ``ValueError`` for an architecture without an engine, an algorithm without
+    a packaged launch on it, or knobs that are not exactly its variant's.
     """
+    spec_class = SPEC_CLASSES.get(getattr(identity, "arch", None))
+    if spec_class is None:
+        raise ValueError(
+            f"no packaged wgrad engine for arch {getattr(identity, 'arch', None)!r} "
+            f"(supported: {sorted(SPEC_CLASSES)})"
+        )
+    target = spec_class.target()
     family_variant = AOT_WGRAD_DIRECT_ALGORITHMS.get(identity.algorithm)
-    if family_variant is None:
+    if family_variant is None or (
+        family_variant[0] == KERNEL_FAMILY_DIRECT
+        and identity.algorithm not in target.direct_variants
+    ):
+        supported = sorted((*target.direct_variants, *_HELPER_VARIANTS))
         raise ValueError(
             f"direct algorithm {identity.algorithm!r} has no packaged wgrad launch "
-            f"(supported: {sorted(AOT_WGRAD_DIRECT_ALGORITHMS)})"
+            f"on {target.arch} (supported: {supported})"
         )
     family, variant = family_variant
     fields_ = {"kernel_family": family, "direct_variant": variant}
@@ -610,12 +870,21 @@ def aot_wgrad_direct_instance_fields(identity) -> dict:
             {name: getattr(identity, name) for name in _DIRECT_CAPABILITY_FIELDS}
         )
     knobs = json.loads(identity.knobs) if identity.knobs else {}
+    if variant in spec_class.WAVE_KNOB_VARIANTS:
+        # The target's wave size, stated as a knob (DIRECT_WAVE_PARAMETRIC):
+        # checked, not stored -- direct_knobs() re-states it from wave_size.
+        wave = knobs.pop("wave_size", None)
+        if wave != identity.wave_size:
+            raise ValueError(
+                f"{variant} knob wave_size={wave!r} does not match the instance's "
+                f"own wave size {identity.wave_size!r}"
+            )
     if variant == HELPER_VARIANT_WGRAD_REDUCE:
         # dtype_d is stated on the identity's knobs (wgrad_reduce_identity)
         # but carries no field of its own here -- it must equal this spec's
-        # own dtype (the only dtype_d a wgrad two-stage instance folds into),
-        # so it is validated, not stored; direct_knobs() re-states it from
-        # spec.dtype on the way back out.
+        # own dtype (the only dtype_d a packaged reduce folds into), so it is
+        # validated, not stored; direct_knobs() re-states it from spec.dtype on
+        # the way back out.
         dtype_d = knobs.pop("dtype_d", "fp32")
         if dtype_d != identity.dtype_a:
             raise ValueError(
@@ -632,13 +901,15 @@ def aot_wgrad_direct_instance_fields(identity) -> dict:
                 f"{HELPER_VARIANT_FOLD} knob out={out!r} does not match the "
                 f"instance's own dtype {identity.dtype_a!r}"
             )
-    fields_.update(aot_wgrad_direct_fields_from_knobs(variant, knobs))
+    fields_.update(
+        aot_wgrad_direct_fields_from_knobs(variant, knobs, spec_class.DIRECT_KNOBS)
+    )
     return fields_
 
 
 @dataclass(frozen=True)
-class Gfx950ConvWgradAotSpec:
-    """One shape-generic backward-weight instance.
+class ConvWgradAotSpec:
+    """One shape-generic backward-weight instance, of the engine of :attr:`ARCH`.
 
     Booleans are ints (0/1), so every field is a descriptor ``int`` or
     ``string``. The leading fields are the implicit-GEMM identity's
@@ -646,15 +917,15 @@ class Gfx950ConvWgradAotSpec:
     ``split_k``, ``two_stage``). The trailing ones describe a direct or
     helper instance: ``kernel_family``, ``direct_variant``, the compiled
     filter, stride, padding, dilation and channel counts and the variant's
-    knobs (:data:`AOT_WGRAD_DIRECT_KNOBS`). A direct or helper instance holds
-    the direct identity's placeholders in the implicit-GEMM fields (every one
+    knobs (:attr:`DIRECT_KNOBS`). A direct or helper instance holds the
+    direct identity's placeholders in the implicit-GEMM fields (every one
     of them, since a wgrad implicit-GEMM instance bakes no capability at
     all); an implicit-GEMM instance leaves every trailing field at its KMD
     default.
 
     ``split_k`` defaults to ``-1`` on the dataclass, but the catalog bakes a
     concrete value (1, or > 1 recorded as 2): never the degree actually
-    launched -- :func:`gfx950_conv_wgrad_aot_split_k` re-resolves the launch
+    launched -- :func:`conv_wgrad_aot_split_k` re-resolves the launch
     degree from the real problem, exactly as
     ``dispatch.grouped_convolution._wgrad_split_k`` does -- but it *is* read
     for one thing: ``split_k == 1`` means no atomic epilogue was built into
@@ -663,17 +934,39 @@ class Gfx950ConvWgradAotSpec:
     the reconstructed identity (:meth:`to_identity`) hashes back to
     ``instance_id``. ``two_stage`` is carried the same way, purely for
     identity reconstruction: a spec with it set plans a real two-step launch
-    (:func:`gfx950_conv_wgrad_aot_plan`'s Stage 1 + Stage 2), not a single
+    (:func:`conv_wgrad_aot_plan`'s Stage 1 + Stage 2), not a single
     kernel.
 
-    A two-stage *implicit-GEMM* instance is the only one; the direct and
-    helper families have no two-stage form at all (the catalog never bakes
-    one), so ``two_stage`` is always 0 on those. ``reduce_ws_replicas`` is the
-    ``implicit_gemm_wgrad_reduce`` helper's only knob (its replica count);
-    every other instance leaves it at 0, distinct from the implicit-GEMM
-    ``ws_replicas`` field above (which every direct/helper instance must hold
-    at its own placeholder 0 -- see :data:`_DIRECT_PLACEHOLDERS`).
+    A two-stage *implicit-GEMM* instance is the only one with that flag; the
+    direct and helper families have no ``two_stage`` form (the catalog never
+    bakes one), so ``two_stage`` is always 0 on those (gfx1250's two-stage
+    direct families state their replica count in ``direct_ws_replicas``
+    instead). ``reduce_ws_replicas`` is the reduce helper's only knob (its
+    replica count); every other instance leaves it at 0, distinct from the
+    implicit-GEMM ``ws_replicas`` field above (which every direct/helper
+    instance must hold at its own placeholder 0 -- see
+    :data:`_DIRECT_PLACEHOLDERS`).
+
+    Instantiate an architecture's subclass (:data:`SPEC_CLASSES`), not this one.
     """
+
+    #: The architecture of the engine the spec packages for (:data:`TARGETS`).
+    ARCH: ClassVar[str] = ""
+    #: Per direct or helper variant, the identity's knob keys and the field
+    #: each is carried in.
+    DIRECT_KNOBS: ClassVar[dict] = AOT_WGRAD_DIRECT_KNOBS
+    #: The knob keys rocKE spells as a JSON bool.
+    BOOL_KNOBS: ClassVar[frozenset] = frozenset(_BOOL_DIRECT_KNOBS)
+    #: The knob keys stated only where they leave their default.
+    OPTIONAL_KNOBS: ClassVar[frozenset] = frozenset(_OPTIONAL_DIRECT_KNOBS)
+    #: The knob fields, each with the value it holds where its variant does
+    #: not use it (the KMD default).
+    KNOB_DEFAULTS: ClassVar[dict] = _KNOB_DEFAULTS
+    #: The variants whose identity states the target's wave size as a knob.
+    WAVE_KNOB_VARIANTS: ClassVar[frozenset] = frozenset()
+    #: Implicit-GEMM fields past the shared ones (the KMD carries them after the
+    #: knobs): gfx1250's async loader chunk widths.
+    IMPLICIT_EXTRA_FIELDS: ClassVar[tuple] = ()
 
     dtype: str
     tile_m: int
@@ -759,7 +1052,7 @@ class Gfx950ConvWgradAotSpec:
     # Sec. 9.1.5.1, which is what clamps the implicit-GEMM edge tiles), so it is
     # never bound to dW: its plan points it at an fp32 workspace of dW's
     # element count and casts that into dW with the reduce helper
-    # (:func:`_casts_fp32_dw`, :func:`_direct_plan`).
+    # (:func:`fp32_dw_replicas`, :func:`_direct_plan`).
     dw16: int = 0
     # direct_wgrad_dw_cols
     channels: int = 0
@@ -776,6 +1069,11 @@ class Gfx950ConvWgradAotSpec:
     reduce_ws_replicas: int = 0
 
     # ---- family ----
+
+    @classmethod
+    def target(cls) -> ConvWgradAotTarget:
+        """The engine this spec packages for."""
+        return TARGETS[cls.ARCH]
 
     @property
     def is_direct(self) -> bool:
@@ -798,7 +1096,7 @@ class Gfx950ConvWgradAotSpec:
     @property
     def is_folded(self) -> bool:
         """A direct instance whose pipeline needs the fold helper after it."""
-        return self.direct_variant in _FOLDED_VARIANTS
+        return self.direct_variant in self.target().folded_variants
 
     @property
     def algorithm(self) -> str:
@@ -813,7 +1111,7 @@ class Gfx950ConvWgradAotSpec:
         """The identity's knobs: the inverse of
         :func:`aot_wgrad_direct_fields_from_knobs`.
 
-        A :data:`_BOOL_DIRECT_KNOBS` key is re-spelled as a JSON bool, not the
+        A :attr:`BOOL_KNOBS` key is re-spelled as a JSON bool, not the
         plain int every field on this spec stores it as -- ``kernel_label``
         round-trips a flag-shaped knob (``pingpong=true``) through a JSON
         bool, and the knobs JSON is part of the identity
@@ -823,13 +1121,16 @@ class Gfx950ConvWgradAotSpec:
         if not self.is_direct:
             raise ValueError("an implicit-GEMM instance has no direct knobs")
         knobs = {}
-        for key, field_name in AOT_WGRAD_DIRECT_KNOBS[self.direct_variant].items():
+        for key, field_name in self.DIRECT_KNOBS[self.direct_variant].items():
             value = getattr(self, field_name)
-            optional = key in _OPTIONAL_DIRECT_KNOBS
+            optional = key in self.OPTIONAL_KNOBS
             if not optional or value:
-                knobs[key] = bool(value) if key in _BOOL_DIRECT_KNOBS else value
+                knobs[key] = bool(value) if key in self.BOOL_KNOBS else value
             # Otherwise (optional and 0/False) the instance did not state it;
             # an optional knob's 0 is "not used", so leaving it out is exact.
+        if self.direct_variant in self.WAVE_KNOB_VARIANTS:
+            # Checked, not stored -- see aot_wgrad_direct_instance_fields.
+            knobs["wave_size"] = self.wave_size
         if self.direct_variant == HELPER_VARIANT_WGRAD_REDUCE:
             # Stated on the identity but not a mapped field of its own -- see
             # aot_wgrad_direct_instance_fields's inverse validation.
@@ -844,11 +1145,12 @@ class Gfx950ConvWgradAotSpec:
         return knobs
 
     def kernel_symbol_prefix(self) -> str:
+        arch = self.target().symbol_arch
         if self.is_helper:
-            return f"hkp_conv_wgrad_helper_aot_gfx950_{self.instance_id[:24]}"
+            return f"hkp_conv_wgrad_helper_aot_{arch}_{self.instance_id[:24]}"
         if self.is_direct:
-            return f"hkp_conv_wgrad_dw_aot_gfx950_{self.instance_id[:24]}"
-        return f"hkp_conv_wgrad_aot_gfx950_{self.instance_id[:24]}"
+            return f"hkp_conv_wgrad_dw_aot_{arch}_{self.instance_id[:24]}"
+        return f"hkp_conv_wgrad_aot_{arch}_{self.instance_id[:24]}"
 
     # ---- the catalog's build ----
 
@@ -857,18 +1159,18 @@ class Gfx950ConvWgradAotSpec:
 
         Implicit GEMM: every field the packaging does not carry is at its
         KernelIdentity default, which is exactly what
-        ``supports_gfx950_conv_wgrad_aot`` enforces, so this reconstructs the
+        ``supports_conv_wgrad_aot`` enforces, so this reconstructs the
         identity (its ``stable_hash()`` is the ``instance_id``). Direct and
         helper instances: the identity the catalog's instance list spells, up
         to the spelling of the knobs JSON.
 
-        ``llvm_flavor`` is the catalog's, :data:`PACKAGED_LLVM_FLAVOR`.
+        ``llvm_flavor`` is the catalog's, the target's ``llvm_flavor``.
 
         An implicit-GEMM spec with a field outside its type or flag domain (a
         string ``two_stage``, a float knob) raises ``ValueError``: its flags are
         coerced with ``bool()`` below, so it would otherwise name an enabled
         flag and a different hash instead of being refused. (A direct or helper
-        spec's semantic refusals stay in :func:`supports_gfx950_conv_wgrad_aot`.)
+        spec's semantic refusals stay in :func:`supports_conv_wgrad_aot`.)
         """
         from kernels.conv.kernel_identity import KernelIdentity
 
@@ -877,13 +1179,14 @@ class Gfx950ConvWgradAotSpec:
             if error:
                 raise ValueError(f"unsupported instance: {error}")
 
+        target = self.target()
         common = {
-            "arch": _ARCH,
+            "arch": target.arch,
             "dtype_a": self.dtype,
             "dtype_b": self.dtype,
             "dtype_d": self.dtype,
             "wave_size": self.wave_size,
-            "llvm_flavor": PACKAGED_LLVM_FLAVOR,
+            "llvm_flavor": target.llvm_flavor,
         }
         if self.is_direct:
             return KernelIdentity(
@@ -935,10 +1238,19 @@ class Gfx950ConvWgradAotSpec:
             "async_dma",
             "unroll_k",
         )
+        values = {name: getattr(self, name) for name in carried}
+        extra = {name: getattr(self, name) for name in self.IMPLICIT_EXTRA_FIELDS}
+        if self.async_dma:
+            # The async copy picks its own A/B widths: the identity leaves them
+            # unset (None), which the spec carries as 0.
+            for name in ("vector_size_a", "vector_size_b"):
+                if values[name] == 0:
+                    values[name] = None
         return KernelIdentity(
             direction="wgrad",
             algorithm="implicit_gemm",
-            **{name: getattr(self, name) for name in carried},
+            **values,
+            **extra,
             **{name: bool(getattr(self, name)) for name in flags},
             **common,
         )
@@ -994,8 +1306,7 @@ class Gfx950ConvWgradAotSpec:
         """The rocKE kernel spec of this direct or helper instance on
         ``problem``, as :func:`kernels.conv.direct_variants.make_direct_spec`
         makes it; only the name differs for a non-helper (the fold helper has
-        no name field: :func:`build_gfx950_conv_wgrad_aot` renames its
-        kernel)."""
+        no name field: :func:`build_conv_wgrad_aot` renames its kernel)."""
         if not self.is_direct:
             raise ValueError("an implicit-GEMM instance has no direct spec")
         from kernels.conv.direct_variants import make_direct_spec
@@ -1070,17 +1381,115 @@ class Gfx950ConvWgradAotSpec:
         )
 
 
-def gfx950_conv_wgrad_aot_fold_fields(spec: Gfx950ConvWgradAotSpec) -> dict:
-    """The fold-helper instance the five folded wgrad families pull in, as the
+@dataclass(frozen=True)
+class Gfx950ConvWgradAotSpec(ConvWgradAotSpec):
+    """An instance of hipkernel:Gfx950ConvWgradAot: exactly the shared fields."""
+
+    ARCH: ClassVar[str] = "gfx950"
+
+
+@dataclass(frozen=True)
+class Gfx1250ConvWgradAotSpec(ConvWgradAotSpec):
+    """An instance of hipkernel:Gfx1250ConvWgradAot: the shared fields, then the
+    knobs of gfx1250's own direct pipelines (:data:`GFX1250_WGRAD_DIRECT_KNOBS`).
+    Its gfx950-only knob fields stay at their defaults: no gfx1250 variant takes
+    them."""
+
+    ARCH: ClassVar[str] = "gfx1250"
+    DIRECT_KNOBS: ClassVar[dict] = GFX1250_WGRAD_DIRECT_KNOBS
+    BOOL_KNOBS: ClassVar[frozenset] = frozenset(_GFX1250_BOOL_DIRECT_KNOBS)
+    OPTIONAL_KNOBS: ClassVar[frozenset] = frozenset(_GFX1250_OPTIONAL_DIRECT_KNOBS)
+    KNOB_DEFAULTS: ClassVar[dict] = _GFX1250_KNOB_DEFAULTS
+    WAVE_KNOB_VARIANTS: ClassVar[frozenset] = _GFX1250_WAVE_KNOB_VARIANTS
+    IMPLICIT_EXTRA_FIELDS: ClassVar[tuple] = ("async_chunk_a", "async_chunk_b")
+
+    # Two-stage direct families (DIRECT_WGRAD_TWO_STAGE): the fp32 copies of dW
+    # the kernel adds into (its "ws_replicas" knob).
+    direct_ws_replicas: int = 0
+    # direct_wgrad (DirectConvWgradSpec, wave32) and small_c / small_k.
+    image_per_block: int = 0
+    lds_epilogue: int = 0
+    row_blocks: int = 0
+    rows_per_sync: int = 0
+    tdm_stages: int = 0
+    wave_tiles_c: int = 0
+    wave_tiles_k: int = 0
+    sub_steps: int = 0
+    uniform_wave: int = 0
+    vec_x: int = 0
+    # direct_wgrad_wmma (DirectWgradWmmaSpec); its "pad" knob is the LDS row
+    # padding in channels.
+    lds_row_pad: int = 0
+    rows: int = 0
+    sched: int = 0
+    stages: int = 0
+    tdm: int = 0
+    tiles_c: int = 0
+    tiles_k: int = 0
+    xcd: int = 0
+    # direct_wgrad_grouped_wmma (GroupedWgradWmmaSpec).
+    q_steps: int = 0
+    # direct_depthwise_wgrad (DirectDepthwiseWgradSpec).
+    carry: int = 0
+    chan_per_lane: int = 0
+    r_split: int = 0
+    rows_per_wave: int = 0
+    waves: int = 0
+    wo_chunk: int = 0
+    # direct_depthwise_wgrad_wmma (DwWgradWmmaSpec).
+    tile_q: int = 0
+    # direct_wgrad_fold: the block shape (DwWgradFoldSpec cols/slices/unroll;
+    # 0 is the default shape, stated for direct_wgrad_grouped_wmma's fold only).
+    fold_cols: int = 0
+    fold_slices: int = 0
+    fold_unroll: int = 0
+    # An async_dma implicit-GEMM instance: the elements per DRAM -> LDS chunk of
+    # its A (dY) and B (X) loaders, as its identity records them (0 otherwise).
+    # Its A/B vector widths are unset on the identity (the async copy picks its
+    # own); the spec carries them as 0.
+    async_chunk_a: int = 0
+    async_chunk_b: int = 0
+
+
+#: The spec class of each packaged engine, by architecture.
+SPEC_CLASSES: dict[str, type[ConvWgradAotSpec]] = {
+    cls.ARCH: cls for cls in (Gfx950ConvWgradAotSpec, Gfx1250ConvWgradAotSpec)
+}
+
+
+def _check_knob_fields() -> None:
+    """Every knob field an engine's table names is a field of its spec."""
+    for cls in SPEC_CLASSES.values():
+        names = {f.name for f in fields(cls)}
+        missing = sorted(set(cls.KNOB_DEFAULTS) - names)
+        if missing:
+            raise AssertionError(f"{cls.__name__} has no field for knobs {missing}")
+
+
+_check_knob_fields()
+
+
+def _fold_knobs(spec: ConvWgradAotSpec, filter_h: int, filter_w: int, cpg: int) -> dict:
+    """rocKE's fold knobs of ``spec``'s folded family on a filter and channel
+    count (``direct_wgrad_fold_knobs``): ``taps``, and on
+    ``direct_wgrad_grouped_wmma`` its block shape."""
+    return direct_wgrad_fold_knobs(spec.direct_variant, filter_h, filter_w, cpg)
+
+
+def conv_wgrad_aot_fold_fields(spec: ConvWgradAotSpec) -> dict:
+    """The fold-helper instance the folded wgrad families pull in, as the
     KMD field values that identify it in the catalog (with the instance's
     dtype): ``taps`` is ``KH*KW`` for the depthwise families, ``KH*KW*cpg``
-    for the dense gather and grouped-MFMA ones whose fold is per channel
-    (``kernels.conv.direct_variants.direct_wgrad_fold_knobs``)."""
+    for the dense gather and the grouped MFMA/WMMA ones whose fold is per
+    channel (``kernels.conv.direct_variants.direct_wgrad_fold_knobs``), plus
+    the fold's block shape where the family states one."""
     if not spec.is_folded:
         raise ValueError(f"{spec.direct_variant} does not fold partial slots")
-    taps = direct_wgrad_fold_knobs(
-        spec.direct_variant, spec.filter_h, spec.filter_w, spec.cpg
-    )["taps"]
+    knobs = _fold_knobs(spec, spec.filter_h, spec.filter_w, spec.cpg)
+    mapping = spec.DIRECT_KNOBS[HELPER_VARIANT_FOLD]
+    unknown = sorted(set(knobs) - set(mapping))
+    if unknown:
+        raise ValueError(f"fold knobs {unknown} have no field on {spec.ARCH}")
     return {
         "dtype": spec.dtype,
         "kernel_family": KERNEL_FAMILY_WGRAD_HELPER,
@@ -1095,26 +1504,58 @@ def gfx950_conv_wgrad_aot_fold_fields(spec: Gfx950ConvWgradAotSpec) -> dict:
         "dilation_w": 0,
         "cpg": 0,
         "kpg": 0,
-        "taps": taps,
+        **{mapping[key]: value for key, value in knobs.items()},
     }
 
 
-def gfx950_conv_wgrad_aot_reduce_fields(spec: Gfx950ConvWgradAotSpec) -> dict:
-    """The ``implicit_gemm_wgrad_reduce`` helper instance a two-stage
-    implicit-GEMM instance pulls in, as the KMD field values that identify it
-    in the catalog (with the instance's dtype and ``ws_replicas``): the
-    helper's compiled binary depends on exactly those two things, nothing
-    about the problem shape (:meth:`Gfx950ConvWgradAotSpec.reduce_spec`'s
-    docstring), so every two-stage instance of one ``(dtype, ws_replicas)``
-    pair shares one reduce-helper instance."""
+def fp32_dw_replicas(direct_variant: str, dw16, ws_replicas, arch: str) -> int:
+    """The fp32 copies of dW a direct instance of ``direct_variant`` on
+    ``arch`` adds into, which its plan reduces into the native dW with the
+    reduce helper at that replica count; 0 for an instance that writes no fp32
+    dW (a folded family, a dw16 ``direct_wgrad_tiled``). ``dw16`` and
+    ``ws_replicas`` are the instance's knobs (0 where it has none). The one
+    statement of the rule: the adapter's plans and the provider's instance
+    enumerator (``enumerate_conv_wgrad_aot_instances.py``) both ask it."""
+    target = TARGETS[arch]
+    if direct_variant not in target.fp32_dw_variants or dw16:
+        return 0
+    if direct_variant in _DIRECT_WGRAD_TWO_STAGE:
+        return max(1, int(ws_replicas or 0))
+    return TILED_CAST_WS_REPLICAS
+
+
+def _fp32_dw_replicas(spec: ConvWgradAotSpec) -> int:
+    """:func:`fp32_dw_replicas` of ``spec``."""
+    return fp32_dw_replicas(
+        spec.direct_variant,
+        spec.dw16,
+        getattr(spec, "direct_ws_replicas", 0),
+        spec.ARCH,
+    )
+
+
+def _casts_fp32_dw(spec: ConvWgradAotSpec) -> bool:
+    """Whether ``spec`` writes fp32 dW, which its plan points at a zeroed fp32
+    workspace and reduces into dW (:func:`fp32_dw_replicas` > 0)."""
+    return _fp32_dw_replicas(spec) > 0
+
+
+def conv_wgrad_aot_reduce_fields(spec: ConvWgradAotSpec) -> dict:
+    """The reduce helper instance a two-stage implicit-GEMM instance, or a
+    direct instance writing fp32 dW, pulls in, as the KMD field values that
+    identify it in the catalog (with the instance's dtype and replica count):
+    the helper's compiled binary depends on exactly those two things, nothing
+    about the problem shape (:meth:`ConvWgradAotSpec.reduce_spec`'s docstring),
+    so every instance of one ``(dtype, replicas)`` pair shares one
+    reduce-helper instance."""
     if spec.two_stage:
         replicas = _wgrad.wgrad_ws_replicas(spec.ws_replicas)
-    elif _casts_fp32_dw(spec):
-        replicas = TILED_CAST_WS_REPLICAS
+    elif spec.is_direct and _casts_fp32_dw(spec):
+        replicas = _fp32_dw_replicas(spec)
     else:
         raise ValueError(
-            "only a two-stage implicit-GEMM instance or an fp32-dW "
-            "direct_wgrad_tiled one needs the reduce helper"
+            "only a two-stage implicit-GEMM instance or a direct one writing "
+            "fp32 dW needs the reduce helper"
         )
     return {
         "dtype": spec.dtype,
@@ -1134,12 +1575,17 @@ def gfx950_conv_wgrad_aot_reduce_fields(spec: Gfx950ConvWgradAotSpec) -> dict:
     }
 
 
+#: The historical gfx950 names.
+gfx950_conv_wgrad_aot_fold_fields = conv_wgrad_aot_fold_fields
+gfx950_conv_wgrad_aot_reduce_fields = conv_wgrad_aot_reduce_fields
+
+
 # ---------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------
 
 
-def _direct_validate(spec: Gfx950ConvWgradAotSpec, rocke_spec, arch: str):
+def _direct_validate(spec: ConvWgradAotSpec, rocke_spec, arch: str):
     """rocKE's validator for ``rocke_spec`` (the fold helper has none)."""
     if spec.is_helper:
         return True, "ok"
@@ -1151,24 +1597,34 @@ def _direct_validate(spec: Gfx950ConvWgradAotSpec, rocke_spec, arch: str):
         return False, str(exc)
 
 
-def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
+#: The helper knobs that size the kernel and must be positive (the fold's
+#: block shape is optional: 0 keeps the default shape).
+_POSITIVE_HELPER_KNOBS = ("taps", "reduce_ws_replicas")
+
+
+def _direct_error(spec: ConvWgradAotSpec) -> str:
     """The direct and helper instance contract, before rocKE's validators."""
+    target = spec.target()
     for name, value in _DIRECT_PLACEHOLDERS.items():
         actual = getattr(spec, name)
         if actual != value or type(actual) is not type(value):
             return f"a direct instance must set {name} to {value!r}, got {actual!r}"
-    if type(spec.wave_size) is not int or spec.wave_size != _WAVE_SIZE:
-        return f"wave_size must be {_WAVE_SIZE} on {_ARCH}"
-    expected = _DIRECT_VARIANTS if not spec.is_helper else _HELPER_VARIANTS
+    for name in spec.IMPLICIT_EXTRA_FIELDS:
+        actual = getattr(spec, name)
+        if actual != 0 or type(actual) is not int:
+            return f"a direct instance must set {name} to 0, got {actual!r}"
+    if type(spec.wave_size) is not int or spec.wave_size != target.wave_size:
+        return f"wave_size must be {target.wave_size} on {target.arch}"
+    expected = target.direct_variants if not spec.is_helper else _HELPER_VARIANTS
     if spec.direct_variant not in expected:
         return (
             f"direct_variant must be one of {expected} for kernel_family "
             f"{spec.kernel_family}, got {spec.direct_variant!r}"
         )
-    if spec.direct_variant == DIRECT_VARIANT_WGRAD:
+    if spec.direct_variant in target.refused_variants:
         # A temporary gap of this engine, not a hardware limit: plain
         # direct_wgrad adds fp32 into dW and has no cast-through-workspace plan
-        # (direct_wgrad_tiled's _tiled_cast_plan) yet; the C++ parseAotInstance
+        # (direct_wgrad_tiled's cast) on gfx950 yet; the C++ parseAotInstance
         # refuses it too.
         return (
             "NOT YET IMPLEMENTED: plain direct_wgrad has no cast-through-workspace "
@@ -1189,16 +1645,18 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
         for name in ("filter_h", "filter_w"):
             if getattr(spec, name) == 0:
                 return f"{name} must be positive"
-        # direct_wgrad_tiled is rocKE's own PER_AXIS_PAD_VARIANTS member on
-        # this branch: its identity may carry a rectangular filter with a
-        # matching per-axis padding (f1x3/p0x1, f3x1/p1x0). rocKE rebuilds
-        # every other family's identity with one filter/padding for both axes
-        # (kernels.conv.direct_aot_jobs.direct_job_for_identity refuses the
-        # rest), so a non-square filter there names no buildable kernel.
-        per_axis = spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED
+        # rocKE's own PER_AXIS_PAD_VARIANTS (direct_wgrad_tiled on gfx950,
+        # direct_depthwise_wgrad_wmma on gfx1250): their identity may carry a
+        # rectangular filter with a matching per-axis padding (f1x3/p0x1,
+        # f3x1/p1x0). rocKE rebuilds every other family's identity with one
+        # filter/padding for both axes (kernels.conv.direct_aot_jobs.direct_job_for_identity
+        # refuses the rest), so a non-square filter there names no buildable
+        # kernel.
+        per_axis = spec.direct_variant in target.per_axis_pad_variants
         if spec.filter_h != spec.filter_w and not per_axis:
             return (
-                "only rocKE's PER_AXIS_PAD_VARIANTS (direct_wgrad_tiled) take a "
+                "only rocKE's PER_AXIS_PAD_VARIANTS "
+                f"({', '.join(target.per_axis_pad_variants)}) take a "
                 "non-square filter (direct_job_for_identity)"
             )
         # The three refusals below are rocKE's direct wgrad kernels' own
@@ -1221,10 +1679,11 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
             # pack parses the fields without rocKE.
             return "direct_wgrad_tiled's dw16 mode stores dW whole: needs one_split"
         # cpg == 0 (and kpg == 0) is rocKE's "runtime channel count" (DirectCaps):
-        # direct_wgrad and direct_wgrad_tiled always take both as kernargs;
-        # direct_wgrad_gather bakes cpg but takes kpg at runtime; every other
-        # family bakes both.
-        if spec.direct_variant in (DIRECT_VARIANT_WGRAD, DIRECT_VARIANT_WGRAD_TILED):
+        # the target's runtime-channel families (direct_wgrad and
+        # direct_wgrad_tiled on gfx950, direct_wgrad and direct_wgrad_wmma on
+        # gfx1250) always take both as kernargs; direct_wgrad_gather bakes cpg
+        # but takes kpg at runtime; every other family bakes both.
+        if spec.direct_variant in target.runtime_channel_variants:
             if spec.cpg or spec.kpg:
                 return (
                     f"{spec.direct_variant} takes cpg and kpg as kernargs; both "
@@ -1238,13 +1697,22 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
         else:
             if spec.cpg == 0 or spec.kpg == 0:
                 return f"{spec.direct_variant} bakes cpg and kpg; both must be positive"
-    used = set(AOT_WGRAD_DIRECT_KNOBS[spec.direct_variant].values())
+        if (
+            spec.direct_variant in _DIRECT_WGRAD_TWO_STAGE
+            and spec.direct_variant in target.fp32_dw_variants
+        ):
+            if getattr(spec, "direct_ws_replicas", 0) < 1:
+                return (
+                    f"{spec.direct_variant} adds into ws_replicas fp32 copies of "
+                    "dW; direct_ws_replicas must be at least 1"
+                )
+    used = set(spec.DIRECT_KNOBS[spec.direct_variant].values())
     flags = {
         field
-        for key, field in AOT_WGRAD_DIRECT_KNOBS[spec.direct_variant].items()
-        if key in _BOOL_DIRECT_KNOBS
+        for key, field in spec.DIRECT_KNOBS[spec.direct_variant].items()
+        if key in spec.BOOL_KNOBS
     }
-    for name, default in _KNOB_DEFAULTS.items():
+    for name, default in spec.KNOB_DEFAULTS.items():
         value = getattr(spec, name)
         if type(value) is not int:
             return f"{name} must be an integer, got {value!r}"
@@ -1258,21 +1726,21 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
                 )
         elif not 0 <= value <= _INT32_MAX:
             return f"{name} must be a nonnegative signed 32-bit integer"
-        elif spec.is_helper and value == 0:
+        elif spec.is_helper and value == 0 and name in _POSITIVE_HELPER_KNOBS:
             # A helper's knobs (taps, reduce_ws_replicas) size its kernel; the
             # pack refuses 0, and 0 must not fall through to a default.
             return f"a {spec.direct_variant} helper needs {name} > 0"
     return ""
 
 
-def _implicit_gemm_probe(spec: Gfx950ConvWgradAotSpec) -> ConvProblem:
+def _implicit_gemm_probe(spec: ConvWgradAotSpec) -> ConvProblem:
     """A problem to validate/build an implicit-GEMM wgrad instance against,
     when none of the real ones it will actually run is at hand: rocKE's own
     ``_probe_problem("wgrad", caps)`` (the one every rocKE wgrad build uses)
     with the instance's capability axes, not a mirror of it. The binary bakes
     no geometry of its own to probe, so any valid problem builds the same
     shape-generic IR (kpack's packing step calls the builder with no problem in
-    hand at all -- see :func:`build_gfx950_conv_wgrad_aot`) -- except that the
+    hand at all -- see :func:`build_conv_wgrad_aot`) -- except that the
     probe's ``groups`` is NOT free: the builder decides grouped vs ungrouped IR
     from it, and a ``grouped=1`` instance built on an ungrouped probe would
     compile to a binary that reads and writes group 0's slab for every group.
@@ -1286,7 +1754,7 @@ def _implicit_gemm_probe(spec: Gfx950ConvWgradAotSpec) -> ConvProblem:
     )
 
 
-def _instance_id_error(spec: Gfx950ConvWgradAotSpec) -> str:
+def _instance_id_error(spec: ConvWgradAotSpec) -> str:
     """Why ``spec.instance_id`` is not the ``stable_hash()`` of the identity
     its fields describe, or ``""``.
 
@@ -1308,16 +1776,17 @@ def _instance_id_error(spec: Gfx950ConvWgradAotSpec) -> str:
     return ""
 
 
-def _implicit_field_error(spec: Gfx950ConvWgradAotSpec) -> str | None:
+def _implicit_field_error(spec: ConvWgradAotSpec) -> str | None:
     """The type and domain of an implicit-GEMM instance's integer fields, or None.
 
-    Shared by :func:`supports_gfx950_conv_wgrad_aot` and by the spec's own
-    coercion points (:meth:`Gfx950ConvWgradAotSpec.to_identity`,
-    :meth:`Gfx950ConvWgradAotSpec.to_instance_spec`): those turn a flag into a
+    Shared by :func:`supports_conv_wgrad_aot` and by the spec's own
+    coercion points (:meth:`ConvWgradAotSpec.to_identity`,
+    :meth:`ConvWgradAotSpec.to_instance_spec`): those turn a flag into a
     ``bool`` and pass the rest through, so an out-of-domain value (``'0'`` for
     ``two_stage``) would otherwise become an enabled flag with a different
     identity hash.
     """
+    target = spec.target()
     for name in (
         "tile_m",
         "tile_n",
@@ -1331,8 +1800,8 @@ def _implicit_field_error(spec: Gfx950ConvWgradAotSpec) -> str | None:
         value = getattr(spec, name)
         if type(value) is not int or not 0 < value <= _INT32_MAX:
             return f"{name} must be a positive signed 32-bit integer"
-    if type(spec.wave_size) is not int or spec.wave_size != _WAVE_SIZE:
-        return f"wave_size must be {_WAVE_SIZE} on {_ARCH}"
+    if type(spec.wave_size) is not int or spec.wave_size != target.wave_size:
+        return f"wave_size must be {target.wave_size} on {target.arch}"
     for name in (
         "lds_k_outer",
         "grouped",
@@ -1372,21 +1841,33 @@ def _implicit_field_error(spec: Gfx950ConvWgradAotSpec) -> str | None:
     ):
         if getattr(spec, name) < 0:
             return f"{name} must be nonnegative"
+    for name in spec.IMPLICIT_EXTRA_FIELDS:
+        value = getattr(spec, name)
+        if type(value) is not int or not 0 <= value <= _INT32_MAX:
+            return f"{name} must be a nonnegative signed 32-bit integer"
+        if bool(value) != bool(spec.async_dma):
+            return (
+                f"{name} is an async_dma instance's chunk width: positive exactly "
+                f"when async_dma is set (got {value} with async_dma={spec.async_dma})"
+            )
     return None
 
 
-def supports_gfx950_conv_wgrad_aot(
-    spec: Gfx950ConvWgradAotSpec, *, arch: str = _ARCH
+def supports_conv_wgrad_aot(
+    spec: ConvWgradAotSpec, *, arch: str | None = None
 ) -> tuple[bool, str]:
-    """Whether ``spec`` is a packageable instance; rocKE's validators decide
-    last. A two-stage implicit-GEMM instance and the ``implicit_gemm_wgrad_reduce``
-    helper (:func:`gfx950_conv_wgrad_aot_reduce_fields`) are both packageable,
-    and :func:`gfx950_conv_wgrad_aot_plan` plans the former as a real two-step
-    launch using the latter."""
-    if arch != _ARCH:
-        return False, f"this adapter requires arch={_ARCH}, got {arch!r}"
-    if not isinstance(spec, Gfx950ConvWgradAotSpec):
-        return False, "expected Gfx950ConvWgradAotSpec"
+    """Whether ``spec`` is a packageable instance of its engine (``arch``, when
+    given, must be the spec's own); rocKE's validators decide last. A two-stage
+    implicit-GEMM instance and the reduce helper
+    (:func:`conv_wgrad_aot_reduce_fields`) are both packageable, and
+    :func:`conv_wgrad_aot_plan` plans the former as a real two-step launch
+    using the latter."""
+    if not isinstance(spec, ConvWgradAotSpec) or spec.ARCH not in TARGETS:
+        names = sorted(cls.__name__ for cls in SPEC_CLASSES.values())
+        return False, f"expected one of {names}"
+    target = spec.target()
+    if arch is not None and arch != target.arch:
+        return False, f"this adapter requires arch={target.arch}, got {arch!r}"
     if spec.dtype not in _DTYPES:
         return False, "the packaged wgrad contract supports fp16 or bf16 only"
     if spec.layout != "NHWC":
@@ -1416,10 +1897,10 @@ def supports_gfx950_conv_wgrad_aot(
         if error:
             return False, error
         try:
-            return _direct_validate(spec, spec.to_direct_spec(), arch)
+            return _direct_validate(spec, spec.to_direct_spec(), target.arch)
         except (TypeError, ValueError, ZeroDivisionError) as exc:
             return False, str(exc)
-    for name, default in _FAMILY_DEFAULTS.items():
+    for name, default in _family_defaults(spec.KNOB_DEFAULTS).items():
         value = getattr(spec, name)
         if value != default or type(value) is not type(default):
             return False, (
@@ -1429,19 +1910,20 @@ def supports_gfx950_conv_wgrad_aot(
     error = _implicit_field_error(spec)
     if error:
         return False, error
-    if spec.async_dma:
+    if spec.async_dma and not target.async_dma_supported:
         # A gap of this engine, not of the kernel: the C++ plan does not model
         # the asynchronous global -> LDS path (parseAotInstance refuses it),
-        # and the shipped catalog has no such instance.
+        # and the shipped catalogs have no such instance.
         return False, (
             "NOT YET IMPLEMENTED: async_dma instances are not modelled by the "
             "native wgrad plan"
         )
-    if not spec.two_stage and spec.split_k > 1:
+    if not spec.two_stage and spec.split_k > 1 and target.packed_atomic_needs_cshuffle:
         if spec.epilogue != "cshuffle":
             # The packed 16-bit atomic is emitted by the MFMA cshuffle epilogue
             # only (conv_split_k: "the default epilogue emits no packed 16-bit
-            # atomic"); the C++ parseAotInstance refuses the same.
+            # atomic"); the C++ parseAotInstance refuses the same. The WMMA
+            # default epilogue forms its pairs itself.
             return False, (
                 "a single-stage split-K instance needs the cshuffle epilogue "
                 f"(got {spec.epilogue!r})"
@@ -1465,19 +1947,41 @@ def supports_gfx950_conv_wgrad_aot(
         return False, error
     # A spec needs *some* concrete problem to validate an implicit-GEMM wgrad
     # instance's own WgradConvSpec.validate()/is_valid_wgrad_spec rules
-    # (block size, LDS budget, MFMA atom availability, group_merge's "fits one
-    # tile" gate, ...), because the binary bakes no geometry of its own to
+    # (block size, LDS budget, MFMA/WMMA atom availability, group_merge's "fits
+    # one tile" gate, ...), because the binary bakes no geometry of its own to
     # probe.
     probe = _implicit_gemm_probe(spec)
     try:
         instance = spec.to_instance_spec(probe)
         instance.validate()
-        ok, reason = _wgrad.is_valid_wgrad_spec(instance, arch=arch)
+        ok, reason = _wgrad.is_valid_wgrad_spec(instance, arch=target.arch)
         if not ok:
             return False, reason
     except (TypeError, ValueError, ZeroDivisionError) as exc:
         return False, str(exc)
     return True, "ok"
+
+
+def supports_gfx950_conv_wgrad_aot(
+    spec: ConvWgradAotSpec, *, arch: str = "gfx950"
+) -> tuple[bool, str]:
+    """:func:`supports_conv_wgrad_aot` for hipkernel:Gfx950ConvWgradAot."""
+    if arch != "gfx950":
+        return False, f"this adapter requires arch=gfx950, got {arch!r}"
+    if not isinstance(spec, Gfx950ConvWgradAotSpec):
+        return False, "expected Gfx950ConvWgradAotSpec"
+    return supports_conv_wgrad_aot(spec, arch=arch)
+
+
+def supports_gfx1250_conv_wgrad_aot(
+    spec: ConvWgradAotSpec, *, arch: str = "gfx1250"
+) -> tuple[bool, str]:
+    """:func:`supports_conv_wgrad_aot` for hipkernel:Gfx1250ConvWgradAot."""
+    if arch != "gfx1250":
+        return False, f"this adapter requires arch=gfx1250, got {arch!r}"
+    if not isinstance(spec, Gfx1250ConvWgradAotSpec):
+        return False, "expected Gfx1250ConvWgradAotSpec"
+    return supports_conv_wgrad_aot(spec, arch=arch)
 
 
 # ---------------------------------------------------------------------------
@@ -1512,7 +2016,7 @@ BUFFER_X = "x"
 BUFFER_DW = "dw"
 BUFFER_WS = "ws"
 
-#: The integer codes :meth:`Gfx950ConvWgradPlan.serialize` writes.
+#: The integer codes :meth:`ConvWgradAotPlan.serialize` writes.
 PLAN_KERNEL_CODES = {
     KERNEL_SELF: 0,
     HELPER_VARIANT_FOLD: 1,
@@ -1529,7 +2033,7 @@ PLAN_BUFFER_CODES = {None: -1, BUFFER_DY: 0, BUFFER_X: 1, BUFFER_DW: 2, BUFFER_W
 
 
 @dataclass(frozen=True)
-class Gfx950ConvWgradStep:
+class ConvWgradAotStep:
     """One kernel launch of a plan.
 
     ``kernel`` is :data:`KERNEL_SELF`, :data:`HELPER_VARIANT_FOLD` or
@@ -1553,8 +2057,8 @@ class Gfx950ConvWgradStep:
 
 
 @dataclass(frozen=True)
-class Gfx950ConvWgradPlan:
-    """Everything hipkernel:Gfx950ConvWgradAot does to run one instance on one
+class ConvWgradAotPlan:
+    """Everything a wgrad AOT engine does to run one instance on one
     problem, in order: zero dW when ``zero_dw`` and/or the workspace when
     ``zero_ws``, then launch ``steps`` in order.
 
@@ -1565,8 +2069,8 @@ class Gfx950ConvWgradPlan:
     instance needs one).
     """
 
-    launched: Gfx950ConvWgradProblem
-    steps: tuple[Gfx950ConvWgradStep, ...]
+    launched: ConvWgradAotProblem
+    steps: tuple[ConvWgradAotStep, ...]
     workspaces: tuple[tuple[str, int, int], ...] = ()
     zero_dw: bool = False
     #: A two-stage instance's Stage 1 accumulates into the workspace, so it
@@ -1576,7 +2080,7 @@ class Gfx950ConvWgradPlan:
     zero_ws: bool = False
     #: The resolved split-K degree (a runtime value, never baked into an
     #: instance's binary identity, so it rides on the plan/step rather than
-    #: the spec -- see :func:`gfx950_conv_wgrad_aot_split_k`). 1 everywhere a
+    #: the spec -- see :func:`conv_wgrad_aot_split_k`). 1 everywhere a
     #: launch does not split.
     split_k: int = 1
 
@@ -1624,7 +2128,7 @@ class Gfx950ConvWgradPlan:
         return fnv1a64(self.serialize())
 
 
-def gfx950_conv_wgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
+def conv_wgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
     """The launch signature of a step of ABI ``abi`` (``kernels.common.conv_abi``)."""
     if abi == ABI_IMPLICIT:
         return conv_args_signature(dtype, direction="wgrad")
@@ -1648,21 +2152,20 @@ def gfx950_conv_wgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
     raise ValueError(f"unknown step ABI {abi!r}")
 
 
-def gfx950_conv_wgrad_aot_split_k(
-    spec: Gfx950ConvWgradAotSpec, problem: Gfx950ConvWgradProblem
-) -> int:
+def conv_wgrad_aot_split_k(spec: ConvWgradAotSpec, problem: ConvWgradAotProblem) -> int:
     """The split-K degree an implicit-GEMM wgrad instance runs ``problem`` at.
 
     Delegates to :func:`kernels.common.conv_split_k.resolve_wgrad_identity_split_k`
     -- the one function every AOT-cache reader resolves a cached wgrad
     instance's launch degree through (``dispatch.grouped_convolution._wgrad_split_k``,
     ``benchmarks.common.benchmark_implicit_gemm_conv._extras_and_grid``, and this
-    adapter, whose plan is this engine's golden-vector reference), so the
-    packaging adapter, the dispatcher and the shipped C++ engine never
+    adapter, whose plan is the engines' golden-vector reference), so the
+    packaging adapter, the dispatcher and the shipped C++ engines never
     disagree on the degree a cached instance launches at. ``spec.split_k``
-    itself is only a 1-or-2 split-capable flag (see :class:`Gfx950ConvWgradAotSpec`'s
+    itself is only a 1-or-2 split-capable flag (see :class:`ConvWgradAotSpec`'s
     docstring), never the real degree -- that is resolved here from
-    ``problem``'s actual shape through the cost model.
+    ``problem``'s actual shape: gfx950 through its fitted cost model, gfx1250
+    through its fitted policy (``conv_split_k.select_split_k_wgrad``).
     """
     from kernels.common.conv_split_k import resolve_wgrad_identity_split_k
 
@@ -1670,11 +2173,11 @@ def gfx950_conv_wgrad_aot_split_k(
 
 
 def _implicit_plan(
-    spec: Gfx950ConvWgradAotSpec,
-    problem: Gfx950ConvWgradProblem,
+    spec: ConvWgradAotSpec,
+    problem: ConvWgradAotProblem,
     *,
     allow_16bit_atomic_split_k: bool = True,
-) -> tuple[Gfx950ConvWgradPlan | None, str]:
+) -> tuple[ConvWgradAotPlan | None, str]:
     """rocKE's offer for an implicit-GEMM wgrad binary
     (``identity_supports_problem``) plus the launch bounds the 32-bit launch
     needs, mirroring ``dispatch.grouped_convolution._grid``'s wgrad branch. A
@@ -1691,7 +2194,7 @@ def _implicit_plan(
     if not ok:
         return None, why
     threads = spec.warp_m * spec.warp_n * spec.wave_size
-    split_k = gfx950_conv_wgrad_aot_split_k(spec, problem)
+    split_k = conv_wgrad_aot_split_k(spec, problem)
     args = ConvArgs.from_problem(
         p, direction="wgrad", tile_m=spec.tile_m, tile_n=spec.tile_n, tile_k=spec.tile_k
     )
@@ -1708,7 +2211,7 @@ def _implicit_plan(
     values = _launch_values(args, problem.tensor_bytes(dw_bytes=2), split_k=split_k)
     if not _fits_i32(v for _, v in values):
         return None, "a launch value leaves the signed 32-bit kernel ABI"
-    step = Gfx950ConvWgradStep(
+    step = ConvWgradAotStep(
         KERNEL_SELF,
         ABI_IMPLICIT,
         grid,
@@ -1717,7 +2220,7 @@ def _implicit_plan(
         values,
     )
     return (
-        Gfx950ConvWgradPlan(
+        ConvWgradAotPlan(
             launched=problem,
             steps=(step,),
             # A binary built with the atomic epilogue (catalog split_k > 1)
@@ -1747,20 +2250,15 @@ def _two_stage_launch_values(
 
 
 def _reduce_step(
-    spec: Gfx950ConvWgradAotSpec,
-    p: ConvProblem,
-    ws_replicas: int,
+    reduce_spec: WgradReduceSpec,
     ws_bytes: int,
     dw_bytes: int,
     stage: str,
-) -> tuple[Gfx950ConvWgradStep | None, str]:
-    """The ``implicit_gemm_wgrad_reduce`` step folding ``ws_replicas`` fp32
-    copies of dW (``groups`` slabs of ``wg_M x wg_N``) into ``dW``: Stage 2 of
-    a two-stage instance and the cast of an fp32-dW tiled one alike (the C++
-    ``reduceStep``). ``stage`` names it in a refusal."""
-    reduce_spec = WgradReduceSpec(
-        problem=p, dtype_d=spec.dtype, groups=p.groups, ws_replicas=ws_replicas
-    )
+) -> tuple[ConvWgradAotStep | None, str]:
+    """The reduce-helper step folding ``reduce_spec.ws_replicas`` fp32 copies of
+    dW (``groups`` slabs of ``wg_M x wg_N``) into ``dW``: Stage 2 of a two-stage
+    instance and the cast/fold of a direct instance writing fp32 dW alike (the
+    C++ ``reduceStep``). ``stage`` names it in a refusal."""
     reduce_grid = wgrad_reduce_grid(reduce_spec)
     why = wgrad_reduce_grid_reason(reduce_spec)
     if why:
@@ -1770,11 +2268,11 @@ def _reduce_step(
         ("wg_N", reduce_spec.wg_N),
         ("ws_bytes", ws_bytes),
         ("dw_bytes", dw_bytes),
-        ("groups", p.groups),
+        ("groups", reduce_spec.groups),
     )
     if not _fits_i32(v for _, v in values):
         return None, f"a {stage} launch value leaves the signed 32-bit kernel ABI"
-    step = Gfx950ConvWgradStep(
+    step = ConvWgradAotStep(
         HELPER_VARIANT_WGRAD_REDUCE,
         ABI_WGRAD_REDUCE,
         reduce_grid,
@@ -1786,14 +2284,14 @@ def _reduce_step(
 
 
 def _implicit_two_stage_plan(
-    spec: Gfx950ConvWgradAotSpec,
-    problem: Gfx950ConvWgradProblem,
+    spec: ConvWgradAotSpec,
+    problem: ConvWgradAotProblem,
     p: ConvProblem,
     args: ConvArgs,
     grid: tuple[int, int, int],
     threads: int,
     split_k: int,
-) -> tuple[Gfx950ConvWgradPlan | None, str]:
+) -> tuple[ConvWgradAotPlan | None, str]:
     """Stage 1 (this instance, atomic-adding f32 partials into a scratch
     workspace) + Stage 2 (``implicit_gemm_wgrad_reduce``, folding the
     workspace's replicas and casting into ``dW``). Mirrors
@@ -1808,7 +2306,7 @@ def _implicit_two_stage_plan(
     )
     if not _fits_i32(v for _, v in s1_values):
         return None, "a Stage 1 launch value leaves the signed 32-bit kernel ABI"
-    s1_step = Gfx950ConvWgradStep(
+    s1_step = ConvWgradAotStep(
         KERNEL_SELF,
         ABI_IMPLICIT_TWO_STAGE,
         grid,
@@ -1817,11 +2315,14 @@ def _implicit_two_stage_plan(
         s1_values,
     )
     dw_bytes = problem.tensor_bytes(dw_bytes=2)[2]
-    s2_step, why = _reduce_step(spec, p, ws_replicas, ws_bytes, dw_bytes, "Stage 2")
+    reduce_spec = WgradReduceSpec(
+        problem=p, dtype_d=spec.dtype, groups=p.groups, ws_replicas=ws_replicas
+    )
+    s2_step, why = _reduce_step(reduce_spec, ws_bytes, dw_bytes, "Stage 2")
     if s2_step is None:
         return None, why
     return (
-        Gfx950ConvWgradPlan(
+        ConvWgradAotPlan(
             launched=problem,
             steps=(s1_step, s2_step),
             workspaces=((BUFFER_WS, 0, ws_bytes),),
@@ -1833,39 +2334,28 @@ def _implicit_two_stage_plan(
     )
 
 
-def _stores_native_dw(spec: Gfx950ConvWgradAotSpec) -> bool:
+def _stores_native_dw(spec: ConvWgradAotSpec) -> bool:
     """Whether the direct kernel of ``spec`` stores dW itself at its native
     width: direct_wgrad_tiled in its dw16 (whole-store) mode."""
     return spec.direct_variant == DIRECT_VARIANT_WGRAD_TILED and spec.dw16 == 1
 
 
-def casts_fp32_dw(direct_variant: str, dw16) -> bool:
-    """Whether a direct instance of ``direct_variant`` and ``dw16`` knob is a
-    direct_wgrad_tiled instance writing fp32 dW (any mode but dw16), which
-    its plan points at a zeroed fp32 workspace and casts into dW with the
-    reduce helper at :data:`TILED_CAST_WS_REPLICAS`. The one statement of the
-    rule: the adapter's plans and the provider's instance enumerator
-    (``enumerate_conv_wgrad_aot_instances.py``) both ask it."""
-    return direct_variant == DIRECT_VARIANT_WGRAD_TILED and not dw16
-
-
-def _casts_fp32_dw(spec: Gfx950ConvWgradAotSpec) -> bool:
-    """:func:`casts_fp32_dw` of ``spec``."""
-    return casts_fp32_dw(spec.direct_variant, spec.dw16)
-
-
 def _direct_plan(
-    spec: Gfx950ConvWgradAotSpec, problem: Gfx950ConvWgradProblem
-) -> tuple[Gfx950ConvWgradPlan | None, str]:
+    spec: ConvWgradAotSpec, problem: ConvWgradAotProblem
+) -> tuple[ConvWgradAotPlan | None, str]:
     """rocKE's offer for a wgrad direct instance (``identity_supports_problem``,
     then ``direct_spec_for_problem``'s per-shape re-validation), its steps and
     scratch, plus the launch bounds rocKE does not check."""
     from kernels.conv.direct_variants import direct_spec_for_problem
     from kernels.conv.kernel_identity import identity_supports_problem
 
+    target = spec.target()
     if problem.sH != problem.sW:
         return None, "the direct kernels compile one stride only"
-    if problem.pH != problem.pW and spec.direct_variant != DIRECT_VARIANT_WGRAD_TILED:
+    if (
+        problem.pH != problem.pW
+        and spec.direct_variant not in target.per_axis_pad_variants
+    ):
         return None, "the direct kernels compile one padding only"
     direct = problem.to_direct_problem()
     identity = spec.to_identity()
@@ -1876,7 +2366,7 @@ def _direct_plan(
         return None, why
     knobs = spec.direct_knobs()
     rocke_spec, why = direct_spec_for_problem(
-        spec.algorithm, direct, knobs, _ARCH, spec.wave_size
+        spec.algorithm, direct, knobs, target.arch, spec.wave_size
     )
     if rocke_spec is None:
         return None, why
@@ -1885,12 +2375,12 @@ def _direct_plan(
     # other unfolded one writes fp32 (4 bytes) per element through FLAT
     # global stores/atomics, which carry no buffer resource and no range
     # clamp, so it never runs against the native-width dW the engine
-    # allocates: direct_wgrad_tiled writes an fp32 workspace instead (cast
-    # below), and direct_wgrad is refused (see Gfx950ConvWgradAotSpec.dw16).
+    # allocates: it writes an fp32 workspace instead (reduced below), and
+    # gfx950's plain direct_wgrad is refused (see ConvWgradAotSpec.dw16).
     if not spec.is_folded and not _stores_native_dw(spec) and not _casts_fp32_dw(spec):
-        # Unreachable for a supported spec (_direct_error refuses plain
-        # direct_wgrad, the only such family); kept so no kernel that adds
-        # fp32 is ever bound to the native-width dW.
+        # Unreachable for a supported spec (_direct_error refuses gfx950's
+        # plain direct_wgrad, the only such family); kept so no kernel that
+        # adds fp32 is ever bound to the native-width dW.
         return None, (
             f"NOT YET IMPLEMENTED: {spec.direct_variant} adds fp32 into dW and "
             "has no cast-through-workspace plan yet"
@@ -1905,9 +2395,9 @@ def _direct_plan(
     args = ConvArgs.from_problem(direct, direction="wgrad")
 
     if _casts_fp32_dw(spec):
-        return _tiled_cast_plan(spec, problem, grid, block[0], args, tensors)
+        return _fp32_dw_plan(spec, problem, direct, grid, block[0], args, tensors)
     if not spec.is_folded:
-        step = Gfx950ConvWgradStep(
+        step = ConvWgradAotStep(
             KERNEL_SELF,
             ABI_DIRECT_WGRAD,
             grid,
@@ -1919,21 +2409,20 @@ def _direct_plan(
         # DirectWgradTiledSpec.dw16/one_split), so it needs no pre-zeroing,
         # exactly like the folded families' own fold step below.
         return (
-            Gfx950ConvWgradPlan(launched=problem, steps=(step,), zero_dw=False),
+            ConvWgradAotPlan(launched=problem, steps=(step,), zero_dw=False),
             "ok",
         )
 
-    # The five folded families: the compute pass stores one partial slot per
+    # The folded families: the compute pass stores one partial slot per
     # partition into the scratch ``ws``; the fold sums them into dW (written
     # whole, no zeroing).
     from kernels.common.conv_direct_dw_wgrad import DW_WGRAD_FOLD_ARGS, DwWgradFoldSpec
-    from kernels.conv.direct_variants import direct_wgrad_fold_knobs
 
     workspace_bytes = rocke_spec.workspace_bytes()
     if workspace_bytes > _INT32_MAX:
         # The C++ directPlan refuses it too: ws_bytes is an i32 kernarg.
         return None, "the fold workspace exceeds the signed 32-bit ws_bytes kernarg"
-    conv_step = Gfx950ConvWgradStep(
+    conv_step = ConvWgradAotStep(
         KERNEL_SELF,
         ABI_DIRECT_WGRAD,
         grid,
@@ -1941,22 +2430,19 @@ def _direct_plan(
         (BUFFER_DY, BUFFER_X, BUFFER_WS, None),
         _launch_values(args, (tensors[0], tensors[1], workspace_bytes)),
     )
-    fold_knobs = direct_wgrad_fold_knobs(
-        spec.algorithm, direct.KH, direct.KW, direct.cpg
-    )
-    taps = fold_knobs["taps"]
+    fold_knobs = _fold_knobs(spec, direct.KH, direct.KW, direct.cpg)
     channels = (
         rocke_spec.fold_channels()
         if hasattr(rocke_spec, "fold_channels")
         else direct.groups
     )
     n_partitions = rocke_spec.n_partitions()
-    fold_spec = DwWgradFoldSpec(taps=taps, out=spec.dtype)
+    fold_spec = DwWgradFoldSpec(**fold_knobs, out=spec.dtype)
     fold_grid, fold_block = fold_spec.launch_geometry(channels)
     why = _grid_reason(fold_grid, fold_block[0], _INT32_MAX)
     if why:
         return None, f"fold: {why}"
-    fold_step = Gfx950ConvWgradStep(
+    fold_step = ConvWgradAotStep(
         HELPER_VARIANT_FOLD,
         ABI_FOLD,
         fold_grid,
@@ -1965,7 +2451,7 @@ def _direct_plan(
         tuple(zip(DW_WGRAD_FOLD_ARGS, (n_partitions, channels))),
     )
     return (
-        Gfx950ConvWgradPlan(
+        ConvWgradAotPlan(
             launched=problem,
             steps=(conv_step, fold_step),
             workspaces=((BUFFER_WS, 0, workspace_bytes),),
@@ -1975,23 +2461,28 @@ def _direct_plan(
     )
 
 
-def _tiled_cast_plan(
-    spec: Gfx950ConvWgradAotSpec,
-    problem: Gfx950ConvWgradProblem,
+def _fp32_dw_plan(
+    spec: ConvWgradAotSpec,
+    problem: ConvWgradAotProblem,
+    direct: _direct.DirectConvProblem,
     grid: tuple[int, int, int],
     block: int,
     args: ConvArgs,
     tensors: tuple[int, int, int],
-) -> tuple[Gfx950ConvWgradPlan | None, str]:
-    """An fp32-dW direct_wgrad_tiled instance: the compute pass adds (or, with
-    one_split, stores) fp32 into a zeroed workspace of dW's element count, laid
-    out as dW (KYXC: ``groups`` slabs of ``wg_M x wg_N``); the reduce helper
-    at :data:`TILED_CAST_WS_REPLICAS` casts it into dW, which it writes whole."""
-    p = problem.to_problem()
-    ws_bytes = wgrad_workspace_nbytes(p, TILED_CAST_WS_REPLICAS)
+) -> tuple[ConvWgradAotPlan | None, str]:
+    """A direct instance writing fp32 dW: the compute pass adds (or, with
+    one_split, stores) fp32 into a zeroed workspace of ``replicas`` copies of
+    dW, laid out as rocKE's two-stage scratch (``groups`` slabs of ``wg_M x
+    wg_N`` per replica: dW's own KYXC, or ``C x KH*KW`` for the depthwise
+    kernels -- ``direct_wgrad_reduce_dims``); the reduce helper at that replica
+    count folds them into dW, which it writes whole. One replica is gfx950's
+    fp32-dW tiled cast and gfx1250's dense WMMA cast."""
+    replicas = _fp32_dw_replicas(spec)
+    wg_m, wg_n, groups = direct_wgrad_reduce_dims(spec.algorithm, direct)
+    ws_bytes = 4 * groups * replicas * wg_m * wg_n
     if ws_bytes > _INT32_MAX:
         return None, "the fp32 dW workspace exceeds the 2^31-byte operand addressing"
-    conv_step = Gfx950ConvWgradStep(
+    conv_step = ConvWgradAotStep(
         KERNEL_SELF,
         ABI_DIRECT_WGRAD,
         grid,
@@ -1999,13 +2490,14 @@ def _tiled_cast_plan(
         (BUFFER_DY, BUFFER_X, BUFFER_WS, None),
         _launch_values(args, (tensors[0], tensors[1], ws_bytes)),
     )
-    cast_step, why = _reduce_step(
-        spec, p, TILED_CAST_WS_REPLICAS, ws_bytes, tensors[2], "cast"
+    reduce_spec = direct_wgrad_reduce_spec(
+        spec.algorithm, direct, replicas, dtype_d=spec.dtype
     )
+    cast_step, why = _reduce_step(reduce_spec, ws_bytes, tensors[2], "cast")
     if cast_step is None:
         return None, why
     return (
-        Gfx950ConvWgradPlan(
+        ConvWgradAotPlan(
             launched=problem,
             steps=(conv_step, cast_step),
             workspaces=((BUFFER_WS, 0, ws_bytes),),
@@ -2016,12 +2508,12 @@ def _tiled_cast_plan(
     )
 
 
-def gfx950_conv_wgrad_aot_plan(
-    spec: Gfx950ConvWgradAotSpec,
-    problem: Gfx950ConvWgradProblem,
+def conv_wgrad_aot_plan(
+    spec: ConvWgradAotSpec,
+    problem: ConvWgradAotProblem,
     *,
     allow_16bit_atomic_split_k: bool | None = None,
-) -> tuple[Gfx950ConvWgradPlan | None, str]:
+) -> tuple[ConvWgradAotPlan | None, str]:
     """The launch of instance ``spec`` on ``problem``, or ``(None, why)`` when
     the instance does not compute it.
 
@@ -2031,14 +2523,14 @@ def gfx950_conv_wgrad_aot_plan(
     through ``identity_supports_problem`` and ``direct_spec_for_problem``. On
     top come the launch bounds of the 32-bit dispatch. A two-stage instance
     plans a real Stage 1 + Stage 2 launch (:func:`_implicit_two_stage_plan`);
-    every other instance that ``supports_gfx950_conv_wgrad_aot`` accepts
+    every other instance that ``supports_conv_wgrad_aot`` accepts
     either plans here or is refused with a reason naming rocKE's own rule.
 
     ``allow_16bit_atomic_split_k=False`` refuses the single-stage split-K
     instances (packed 16-bit atomic into dW), as the provider does under its
     ``atomic_16bit_split_k=0`` knob pin; the two-stage ones still split.
     ``None`` (the default) takes the problem's own setting, which
-    :func:`gfx950_conv_wgrad_aot_problem_for_request` copies from the request.
+    :func:`conv_wgrad_aot_problem_for_request` copies from the request.
     """
     error = _problem_error(problem)
     if error:
@@ -2048,7 +2540,7 @@ def gfx950_conv_wgrad_aot_plan(
     # The instance's own contract first (field types and 0/1 flag domains
     # included): a spec the packaging refuses, e.g. two_stage="0", which every
     # truthiness test below would read as two-stage, gets no plan.
-    ok, why = supports_gfx950_conv_wgrad_aot(spec)
+    ok, why = supports_conv_wgrad_aot(spec)
     if not ok:
         return None, f"unsupported instance: {why}"
     if spec.is_helper:
@@ -2074,36 +2566,43 @@ def gfx950_conv_wgrad_aot_plan(
         return None, f"{type(exc).__name__}: {exc}"
 
 
-def gfx950_conv_wgrad_aot_serves(
-    spec: Gfx950ConvWgradAotSpec,
-    problem: Gfx950ConvWgradProblem,
+def conv_wgrad_aot_serves(
+    spec: ConvWgradAotSpec,
+    problem: ConvWgradAotProblem,
     *,
     allow_16bit_atomic_split_k: bool | None = None,
 ) -> tuple[bool, str]:
     """Whether instance ``spec`` computes ``problem`` (a plan exists); the
-    opt-out is :func:`gfx950_conv_wgrad_aot_plan`'s."""
-    plan, why = gfx950_conv_wgrad_aot_plan(
+    opt-out is :func:`conv_wgrad_aot_plan`'s."""
+    plan, why = conv_wgrad_aot_plan(
         spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
     )
     return plan is not None, why
 
 
-def gfx950_conv_wgrad_aot_runtime_candidates(
-    problem: Gfx950ConvWgradProblem,
-    specs: Sequence[Gfx950ConvWgradAotSpec],
+def conv_wgrad_aot_runtime_candidates(
+    problem: ConvWgradAotProblem,
+    specs: Sequence[ConvWgradAotSpec],
     *,
     allow_16bit_atomic_split_k: bool | None = None,
-) -> list[Gfx950ConvWgradAotSpec]:
-    """The instances of ``specs`` hipkernel:Gfx950ConvWgradAot offers for
-    ``problem``: every serving one, in the order of ``specs``; the opt-out is
-    :func:`gfx950_conv_wgrad_aot_plan`'s."""
+) -> list[ConvWgradAotSpec]:
+    """The instances of ``specs`` the engine offers for ``problem``: every
+    serving one, in the order of ``specs``; the opt-out is
+    :func:`conv_wgrad_aot_plan`'s."""
     return [
         spec
         for spec in specs
-        if gfx950_conv_wgrad_aot_serves(
+        if conv_wgrad_aot_serves(
             spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
         )[0]
     ]
+
+
+#: The historical gfx950 names.
+gfx950_conv_wgrad_aot_step_signature = conv_wgrad_aot_step_signature
+gfx950_conv_wgrad_aot_split_k = conv_wgrad_aot_split_k
+gfx950_conv_wgrad_aot_plan = conv_wgrad_aot_plan
+gfx950_conv_wgrad_aot_runtime_candidates = conv_wgrad_aot_runtime_candidates
 
 
 # ---------------------------------------------------------------------------
@@ -2111,36 +2610,24 @@ def gfx950_conv_wgrad_aot_runtime_candidates(
 # ---------------------------------------------------------------------------
 
 
-def _require_packaged_flavor() -> None:
+def _require_packaged_flavor(target: ConvWgradAotTarget) -> None:
     """Refuse to package under an LLVM older than the catalog's -- see
     :func:`builders.common._conv_aot_common.require_packaged_flavor`."""
-    _require_flavor("hipkernel:Gfx950ConvWgradAot", PACKAGED_LLVM_FLAVOR)
+    _require_flavor(target.engine, target.llvm_flavor)
 
 
-def build_gfx950_conv_wgrad_aot(
-    spec: Gfx950ConvWgradAotSpec,
-    *,
-    arch: str = _ARCH,
-) -> KernelDef:
-    """The typed ``(spec, *, arch)`` entry point hkp_pack calls for an
-    instance.
-
-    No ``problem`` parameter: a UKD/kpack packing call cannot supply one (any
-    keyword-only parameter it does not know would be silently frozen at its
-    default), and an implicit-GEMM wgrad binary bakes no geometry of its own
-    to build against anyway -- :func:`_implicit_gemm_probe` derives a valid
-    stand-in problem internally, which builds the identical shape-generic IR
-    any other valid problem would.
+def build_conv_wgrad_aot(spec: ConvWgradAotSpec, arch: str) -> KernelDef:
+    """The kernel of instance ``spec`` on ``arch`` (its engine's).
 
     Dispatches on the family: implicit GEMM through
     ``build_implicit_gemm_conv_wgrad``, the direct and helper kernels through
     ``kernels.conv.direct_variants.select_direct_kernel_builder`` -- rocKE's
     own dispatch over its algorithms, rather than a per-variant mirror here.
     """
-    ok, reason = supports_gfx950_conv_wgrad_aot(spec, arch=arch)
+    ok, reason = supports_conv_wgrad_aot(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid packaged AOT wgrad instance: {reason}")
-    _require_packaged_flavor()
+    _require_packaged_flavor(spec.target())
     if spec.is_reduce_helper:
         from kernels.common.conv_wgrad_workspace_reduce import (
             build_conv_wgrad_workspace_reduce,
@@ -2168,15 +2655,51 @@ def build_gfx950_conv_wgrad_aot(
     )
 
 
+def build_gfx950_conv_wgrad_aot(
+    spec: Gfx950ConvWgradAotSpec,
+    *,
+    arch: str = "gfx950",
+) -> KernelDef:
+    """The typed ``(spec, *, arch)`` entry point hkp_pack calls for an
+    hipkernel:Gfx950ConvWgradAot instance.
+
+    No ``problem`` parameter: a UKD/kpack packing call cannot supply one (any
+    keyword-only parameter it does not know would be silently frozen at its
+    default), and an implicit-GEMM wgrad binary bakes no geometry of its own
+    to build against anyway -- :func:`_implicit_gemm_probe` derives a valid
+    stand-in problem internally, which builds the identical shape-generic IR
+    any other valid problem would.
+    """
+    ok, reason = supports_gfx950_conv_wgrad_aot(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid packaged AOT wgrad instance: {reason}")
+    return build_conv_wgrad_aot(spec, arch)
+
+
+def build_gfx1250_conv_wgrad_aot(
+    spec: Gfx1250ConvWgradAotSpec,
+    *,
+    arch: str = "gfx1250",
+) -> KernelDef:
+    """The typed ``(spec, *, arch)`` entry point hkp_pack calls for an
+    hipkernel:Gfx1250ConvWgradAot instance (see
+    :func:`build_gfx950_conv_wgrad_aot`)."""
+    ok, reason = supports_gfx1250_conv_wgrad_aot(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid packaged AOT wgrad instance: {reason}")
+    return build_conv_wgrad_aot(spec, arch)
+
+
 # ---------------------------------------------------------------------------
 # Profile hooks
 # ---------------------------------------------------------------------------
 
 
-def gfx950_conv_wgrad_aot_problem_for_request(
+def conv_wgrad_aot_problem_for_request(
     request: ConvGroupedRequest,
-) -> Gfx950ConvWgradProblem:
-    """The problem hipkernel:Gfx950ConvWgradAot would match for ``request``.
+) -> ConvWgradAotProblem:
+    """The problem the wgrad AOT engine of ``request.arch`` would match for
+    ``request``.
 
     Instances are chosen per problem by capability, so there is no single spec
     to resolve; this is the graph side of that match (the profile's
@@ -2184,8 +2707,8 @@ def gfx950_conv_wgrad_aot_problem_for_request(
     """
     if not isinstance(request, ConvGroupedRequest):
         raise TypeError("expected ConvGroupedRequest")
-    if request.arch != _ARCH:
-        raise ValueError(f"this adapter requires arch={_ARCH}")
+    if request.arch not in TARGETS:
+        raise ValueError(f"this adapter requires arch in {sorted(TARGETS)}")
     if request.direction != "wgrad":
         raise ValueError("this engine serves backward-weight convolution only")
     if any(
@@ -2199,7 +2722,7 @@ def gfx950_conv_wgrad_aot_problem_for_request(
         )
     ):
         raise ValueError("the packaged wgrad contract supports 2D convolution only")
-    problem = Gfx950ConvWgradProblem(
+    problem = ConvWgradAotProblem(
         N=request.N,
         Hi=request.Hi,
         Wi=request.Wi,
@@ -2224,13 +2747,56 @@ def gfx950_conv_wgrad_aot_problem_for_request(
     return problem
 
 
-def supports_gfx950_conv_wgrad_aot_problem(
-    problem: Gfx950ConvWgradProblem, *, arch: str = _ARCH
+def gfx950_conv_wgrad_aot_problem_for_request(
+    request: ConvGroupedRequest,
+) -> ConvWgradAotProblem:
+    """:func:`conv_wgrad_aot_problem_for_request` for hipkernel:Gfx950ConvWgradAot."""
+    if not isinstance(request, ConvGroupedRequest):
+        raise TypeError("expected ConvGroupedRequest")
+    if request.arch != "gfx950":
+        raise ValueError("this adapter requires arch=gfx950")
+    return conv_wgrad_aot_problem_for_request(request)
+
+
+def gfx1250_conv_wgrad_aot_problem_for_request(
+    request: ConvGroupedRequest,
+) -> ConvWgradAotProblem:
+    """:func:`conv_wgrad_aot_problem_for_request` for hipkernel:Gfx1250ConvWgradAot."""
+    if not isinstance(request, ConvGroupedRequest):
+        raise TypeError("expected ConvGroupedRequest")
+    if request.arch != "gfx1250":
+        raise ValueError("this adapter requires arch=gfx1250")
+    return conv_wgrad_aot_problem_for_request(request)
+
+
+def supports_conv_wgrad_aot_problem(
+    problem: ConvWgradAotProblem, *, arch: str
 ) -> tuple[bool, str]:
-    """The graph contract of hipkernel:Gfx950ConvWgradAot (the profile's predicate)."""
-    if arch != _ARCH:
-        return False, f"this adapter requires arch={_ARCH}, got {arch!r}"
-    if not isinstance(problem, Gfx950ConvWgradProblem):
-        return False, "expected Gfx950ConvWgradProblem"
+    """The graph contract of the wgrad AOT engine of ``arch`` (the profile's
+    predicate)."""
+    if arch not in TARGETS:
+        return False, f"this adapter requires arch in {sorted(TARGETS)}, got {arch!r}"
+    if not isinstance(problem, ConvWgradAotProblem):
+        return False, "expected ConvWgradAotProblem"
     error = _problem_error(problem)
     return (False, error) if error else (True, "ok")
+
+
+def supports_gfx950_conv_wgrad_aot_problem(
+    problem: ConvWgradAotProblem, *, arch: str = "gfx950"
+) -> tuple[bool, str]:
+    """The graph contract of hipkernel:Gfx950ConvWgradAot (the profile's predicate)."""
+    if arch != "gfx950":
+        return False, f"this adapter requires arch=gfx950, got {arch!r}"
+    if not isinstance(problem, ConvWgradAotProblem):
+        return False, "expected Gfx950ConvWgradProblem"
+    return supports_conv_wgrad_aot_problem(problem, arch=arch)
+
+
+def supports_gfx1250_conv_wgrad_aot_problem(
+    problem: ConvWgradAotProblem, *, arch: str = "gfx1250"
+) -> tuple[bool, str]:
+    """The graph contract of hipkernel:Gfx1250ConvWgradAot (the profile's predicate)."""
+    if arch != "gfx1250":
+        return False, f"this adapter requires arch=gfx1250, got {arch!r}"
+    return supports_conv_wgrad_aot_problem(problem, arch=arch)

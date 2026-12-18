@@ -162,6 +162,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_convolution_backward_data_aot_packaging.py"
     "test_convolution_backward_filter_aot_packaging.py"
     "test_convolution_backward_filter_gfx942_aot_packaging.py"
+    "test_convolution_backward_filter_aot_packaging_gfx1250.py"
     "test_conv_abi.py"
     "test_conv_batch_and_miopen_parse.py"
     "test_conv_dgrad_patch.py"

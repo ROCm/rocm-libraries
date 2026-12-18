@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "f9b09987-c6a4-4332-9528-a0b499db54b4",
+  "name": "kernel dtype matches the graph's dtype",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.gfx1250_conv_wgrad_aot.kernel_match"
+}
