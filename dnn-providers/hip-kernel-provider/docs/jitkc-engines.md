@@ -63,8 +63,14 @@ returning a `JitkcEnginePack` (`src/engines/kernel_ingestor_engine/JitkcEnginePa
 | `orderRules` | The order rules its engines state (`EngineOrderRule{preferred, other}`). |
 
 Configure fails when no source of the pack defines that function. CMake generates `JitkcEnginePacks.inc`, one line
-per pack in name order, in the build tree; `jitkcEnginePacks()` reads it, and `ingestorPacks()` appends the packs
+per pack in label order, in the build tree; `jitkcEnginePacks()` reads it, and `ingestorPacks()` appends the packs
 after the provider's own rows. Every string a pack names is a literal.
+
+The pack's label is derived from `PACK`, never written by hand: `jitkc:<PACK lower-cased>` (`Norm` is `jitkc:norm`).
+A test-only pack is named `Test<Name>` and labelled `test:<name lower-cased>` (`TestRownorm` is `test:rownorm`); a
+product pack's name does not start with `Test`. Every source of the pack gets its label as the string-literal
+compile definition `HKP_JITKC_PACK_LABEL`, which the pack passes to `jitkcFamilyPack()`, and
+`TestJitkcEngineRegistration` checks every pack's label against the rule.
 
 ## Shared family code
 
@@ -74,7 +80,7 @@ each engine's own `hkp_engine.cmake` declares only its engine. A source belongs 
 two packs list the same file, naming both.
 
 ```cmake
-# src/engines/jitkc/norm/hkp_engine.cmake: the family's pack
+# src/engines/jitkc/norm/hkp_engine.cmake: the family's pack, labelled jitkc:norm
 hkp_jitkc_pack(
     PACK Norm
     SOURCES JitkcNormPack.cpp                # defines jitkcEnginePackNorm()
@@ -91,6 +97,47 @@ hkp_jitkc_engine(
     BUNDLES RMSNorm
     CATEGORIES jitkc_rmsnorm_test_categories_integration.yaml)
 ```
+
+Each engine's host file describes the engine with a `JitkcEngineDescription`
+(`src/engines/kernel_ingestor_engine/JitkcFamilyPack.hpp`): its name, its symbol registration, its module-cache
+reset, its dispatch symbols and its order rules. The family's pack file folds the descriptions into one pack with
+`jitkcFamilyPack<...>(HKP_JITKC_PACK_LABEL)`:
+
+```cpp
+// rmsnorm/JitkcRmsNorm.cpp
+namespace hip_kernel_provider::kernel_ingestor_engine
+{
+JitkcEngineDescription jitkcRmsNormEngine()
+{
+    return JitkcEngineDescription{"jitkc:rmsnorm",
+                                  &registerRmsNormSymbols,
+                                  &resetJitkcPrebuiltCaches,
+                                  {"jitkc.rmsnorm.dispatch"},
+                                  {EngineOrderRule{RMS_NORM_FWD_ENGINE_NAME, "jitkc:rmsnorm"}}};
+}
+}
+
+// JitkcNormPack.cpp
+#include "engines/kernel_ingestor_engine/JitkcFamilyPack.hpp"
+
+namespace hip_kernel_provider::kernel_ingestor_engine
+{
+JitkcEngineDescription jitkcRmsNormEngine();
+JitkcEngineDescription jitkcLayerNormEngine();
+
+JitkcEnginePack jitkcEnginePackNorm()
+{
+    return jitkcFamilyPack<&jitkcRmsNormEngine, &jitkcLayerNormEngine>(HKP_JITKC_PACK_LABEL);
+}
+}
+```
+
+The pack's dispatch symbols and order rules are the engines' own, concatenated in the listed order. Its
+registration registers the engines in that order, each into a symbol scope of its own: an engine whose
+registration throws is rolled back alone and logged, and its siblings stay registered (the pack's registration
+never throws). The failed engine's descriptors then name unregistered symbols, so it serves nothing, and the
+dispatch-handler census reports its missing dispatch symbol. A symbol belongs to one engine; two engines registering
+the same symbol make the second fail. The pack's module-cache reset runs each distinct reset once.
 
 ## Engine tests
 

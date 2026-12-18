@@ -4,9 +4,11 @@
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_JITKC)
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -17,12 +19,14 @@
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
+#include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
 #include "TestDescriptorRoot.hpp"
 #include "core/ApplicabilityManager.hpp"
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
+#include "engines/kernel_ingestor_engine/JitkcFamilyPack.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 
 /**
@@ -31,6 +35,7 @@
  *        (hkp_engine.cmake beside this file): its pack reaches the pack table, its order rule
  *        runs before the provider's own rules, its symbols register, and the catalog its
  *        hkp_jitkc_engine() call declared is packed with descriptors naming those symbols.
+ *        Also every pack's label against the naming rule, and jitkcFamilyPack()'s semantics.
  *
  * Every name is spelled as a literal here, so editing the pack cannot make these pass.
  */
@@ -96,6 +101,100 @@ TEST(TestJitkcEngineRegistration, ItsOrderRuleRunsBeforeTheProvidersRules)
     std::vector<int64_t> ids{0x41, id(ENGINE), 0x42, id("hipkernel:RmsNormFwd")};
     core::applyEngineOrderRules(ids);
     EXPECT_EQ(ids, (std::vector<int64_t>{0x41, id("hipkernel:RmsNormFwd"), id(ENGINE), 0x42}));
+}
+
+// The label rule, restated here from the pack names CMake generated: jitkc:<pack lower-cased>,
+// or test:<name lower-cased> for a test-only pack Test<Name>. Each pack carries the label
+// hkp_jitkc_pack() derived, in label order.
+TEST(TestJitkcEngineRegistration, EveryPacksLabelFollowsTheRule)
+{
+    std::vector<std::string> names;
+    std::vector<std::string_view> labels;
+#define HKP_JITKC_ENGINE_PACK(pack, label) \
+    names.emplace_back(#pack);             \
+    labels.emplace_back(label);
+#include "JitkcEnginePacks.inc"
+#undef HKP_JITKC_ENGINE_PACK
+
+    const auto& packs = jitkcEnginePacks();
+    ASSERT_EQ(packs.size(), names.size());
+    ASSERT_NE(std::find(labels.begin(), labels.end(), ENGINE), labels.end());
+    for(size_t i = 0; i < names.size(); ++i)
+    {
+        std::string expected = names[i];
+        const bool testOnly = expected.rfind("Test", 0) == 0;
+        expected = (testOnly ? "test:" : "jitkc:") + expected.substr(testOnly ? 4 : 0);
+        std::transform(expected.begin(), expected.end(), expected.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        EXPECT_EQ(labels[i], expected) << names[i];
+        EXPECT_EQ(packs[i].pack.label, expected) << names[i];
+    }
+}
+
+// jitkcFamilyPack(): engines concatenate in order, a failing engine is rolled back alone and its
+// sibling stays registered, and a shared reset runs once.
+int g_familyResets = 0;
+void familyReset()
+{
+    ++g_familyResets;
+}
+double familyScore(const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/,
+                   const hipdnn_plugin_sdk::ingestor::BoundTokens& /*bound*/,
+                   const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/)
+{
+    return 0.0;
+}
+constexpr std::string_view FAMILY_SCORE = "test.family.sibling.score";
+constexpr std::string_view FAMILY_FAILED_SCORE = "test.family.failed.score";
+
+JitkcEngineDescription familySibling()
+{
+    return {"test:family_sibling",
+            [](hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope) {
+                scope.add(std::string(FAMILY_SCORE), &familyScore);
+            },
+            &familyReset,
+            {"test.family.sibling.dispatch"},
+            {EngineOrderRule{"a", "b"}}};
+}
+JitkcEngineDescription familyFailing()
+{
+    return {"test:family_failing",
+            [](hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope) {
+                scope.add(std::string(FAMILY_FAILED_SCORE), &familyScore);
+                throw std::runtime_error("injected");
+            },
+            &familyReset,
+            {"test.family.failing.dispatch"},
+            {EngineOrderRule{"c", "d"}}};
+}
+
+TEST(TestJitkcEngineRegistration, AFamilyPacksFailingEngineLeavesItsSiblings)
+{
+    using hipdnn_plugin_sdk::ingestor::ScoreRegistry;
+    const auto pack = jitkcFamilyPack<&familyFailing, &familySibling>("test:family");
+    EXPECT_EQ(pack.pack.label, "test:family");
+    EXPECT_EQ(pack.dispatchSymbols,
+              (std::vector<std::string_view>{"test.family.failing.dispatch",
+                                             "test.family.sibling.dispatch"}));
+    ASSERT_EQ(pack.orderRules.size(), 2U);
+    EXPECT_EQ(pack.orderRules[0].preferred, "c");
+    EXPECT_EQ(pack.orderRules[1].preferred, "a");
+
+    {
+        hipdnn_plugin_sdk::ingestor::SymbolScope<Handle> scope;
+        EXPECT_NO_THROW(pack.pack.registerSymbols(scope));
+        scope.commit();
+    }
+    EXPECT_EQ(ScoreRegistry::tryResolve(std::string(FAMILY_FAILED_SCORE)), nullptr);
+    EXPECT_NE(ScoreRegistry::tryResolve(std::string(FAMILY_SCORE)), nullptr);
+    ScoreRegistry::unregisterSymbol(std::string(FAMILY_SCORE));
+
+    g_familyResets = 0;
+    ASSERT_NE(pack.pack.resetModuleCache, nullptr);
+    pack.pack.resetModuleCache();
+    EXPECT_EQ(g_familyResets, 1);
 }
 
 TEST(TestJitkcEngineRegistration, ItsSymbolsRegister)

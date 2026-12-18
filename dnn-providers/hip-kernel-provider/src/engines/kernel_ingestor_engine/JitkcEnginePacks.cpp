@@ -11,10 +11,10 @@ namespace hip_kernel_provider::kernel_ingestor_engine
 const std::vector<JitkcEnginePack>& jitkcEnginePacks()
 {
     // Function-local static: built on first use from the generated list, so the order is the
-    // packs' sorted names whatever the link order.
+    // packs' sorted labels whatever the link order.
     static const std::vector<JitkcEnginePack> s_packs = [] {
         std::vector<JitkcEnginePack> packs;
-#define HKP_JITKC_ENGINE_PACK(pack) packs.push_back(jitkcEnginePack##pack());
+#define HKP_JITKC_ENGINE_PACK(pack, label) packs.push_back(jitkcEnginePack##pack());
 #include "JitkcEnginePacks.inc"
 #undef HKP_JITKC_ENGINE_PACK
         return packs;

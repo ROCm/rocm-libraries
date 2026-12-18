@@ -20,10 +20,13 @@
  *
  *     JitkcEnginePack jitkcEnginePack<Pack>()
  *
- * CMake generates JitkcEnginePacks.inc in the build tree, one `HKP_JITKC_ENGINE_PACK(<Pack>)`
- * line per pack in sorted order; jitkcEnginePacks() reads it. Nothing is checked in, so adding
- * an engine edits no shared file. jitkc ships no engine: a build with no hkp_engine.cmake has
- * no pack here.
+ * CMake generates JitkcEnginePacks.inc in the build tree, one
+ * `HKP_JITKC_ENGINE_PACK(<Pack>, "<label>")` line per pack in label order; jitkcEnginePacks()
+ * reads it. The label is derived from the pack name (jitkc:<pack lower-cased>, or test:<name>
+ * for a test-only pack Test<Name>) and reaches the pack's sources as HKP_JITKC_PACK_LABEL; a
+ * family pack builds itself with jitkcFamilyPack() (JitkcFamilyPack.hpp). Nothing is checked
+ * in, so adding an engine edits no shared file. jitkc ships no engine: a build with no
+ * hkp_engine.cmake has no pack here.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -43,11 +46,11 @@ struct JitkcEnginePack
     std::vector<EngineOrderRule> orderRules;
 };
 
-#define HKP_JITKC_ENGINE_PACK(pack) JitkcEnginePack jitkcEnginePack##pack();
+#define HKP_JITKC_ENGINE_PACK(pack, label) JitkcEnginePack jitkcEnginePack##pack();
 #include "JitkcEnginePacks.inc"
 #undef HKP_JITKC_ENGINE_PACK
 
-/// Every jitkc pack of this build, in pack-name order.
+/// Every jitkc pack of this build, in label order.
 const std::vector<JitkcEnginePack>& jitkcEnginePacks();
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

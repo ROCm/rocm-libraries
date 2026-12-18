@@ -19,6 +19,7 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
+#include "engines/kernel_ingestor_engine/JitkcFamilyPack.hpp"
 #include "engines/kernel_ingestor_engine/JitkcKernelCode.hpp"
 
 /**
@@ -26,8 +27,9 @@
  * @brief The pack of the test-only engine test:rownorm (hkp_engine.cmake beside this file).
  *
  * Built into the plugin only with HIPKERNELPROVIDER_JITKC_TESTS, and no shipped descriptor
- * names it: it proves the generic registration (pack, dispatch symbols, order rule) without a
- * product engine. It registers the four symbols rownorm's descriptor names
+ * names it: it proves the generic registration (pack, label, dispatch symbols, order rule)
+ * without a product engine. It is a family of one, built with jitkcFamilyPack() the way a
+ * product family pack is. It registers the four symbols rownorm's descriptor names
  * (jitkc/tests/kernels/rownorm/rownorm.jitkcd.json, `hipdnn.symbols`) and serves no graph.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
@@ -101,17 +103,22 @@ void registerSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(DISPATCH_SYMBOL), &s_dispatchHandler);
 }
 
+// The engine's description. Its order rule is stated the way a product engine's is: the jitkc
+// engine ranks after the shipped engine it overlaps.
+JitkcEngineDescription rownormEngine()
+{
+    return JitkcEngineDescription{"test:rownorm",
+                                  &registerSymbols,
+                                  &resetJitkcPrebuiltCaches,
+                                  {DISPATCH_SYMBOL},
+                                  {EngineOrderRule{RMS_NORM_FWD_ENGINE_NAME, "test:rownorm"}}};
+}
+
 } // namespace
 
-// The order rule a product engine states the same way: the jitkc engine ranks after the shipped
-// engine it overlaps.
 JitkcEnginePack jitkcEnginePackTestRownorm()
 {
-    JitkcEnginePack pack;
-    pack.pack = IngestorPack{"test:rownorm", &registerSymbols, &resetJitkcPrebuiltCaches};
-    pack.dispatchSymbols = {DISPATCH_SYMBOL};
-    pack.orderRules = {EngineOrderRule{RMS_NORM_FWD_ENGINE_NAME, "test:rownorm"}};
-    return pack;
+    return jitkcFamilyPack<&rownormEngine>(HKP_JITKC_PACK_LABEL);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

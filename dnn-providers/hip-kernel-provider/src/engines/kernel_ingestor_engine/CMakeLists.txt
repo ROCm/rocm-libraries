@@ -224,14 +224,19 @@ if(HIPKERNELPROVIDER_ENABLE_JITKC)
         ${CMAKE_CURRENT_SOURCE_DIR}/JitkcKernelCode.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/JitkcEnginePacks.cpp)
     # The jitkc engines' packs (hkp_jitkc_pack in each engine's hkp_engine.cmake, read by
-    # hkp_add_jitkc_aot: HKP_JITKC_PACKS, sorted): their host code builds into this library, and
-    # JitkcEnginePacks.inc, generated here with one HKP_JITKC_ENGINE_PACK(<Pack>) line per pack,
-    # lists them for JitkcEnginePacks.cpp. Nothing is checked in; with no engine the list is
-    # empty.
+    # hkp_add_jitkc_aot: HKP_JITKC_PACKS, in label order): their host code builds into this
+    # library, and JitkcEnginePacks.inc, generated here with one
+    # HKP_JITKC_ENGINE_PACK(<Pack>, "<label>") line per pack, lists them for JitkcEnginePacks.cpp
+    # and the registration test. Each pack's sources get its label as HKP_JITKC_PACK_LABEL.
+    # Nothing is checked in; with no engine the list is empty.
     set(_jitkc_packs_inc "")
     foreach(_pack IN LISTS HKP_JITKC_PACKS)
-        string(APPEND _jitkc_packs_inc "HKP_JITKC_ENGINE_PACK(${_pack})\n")
+        string(APPEND _jitkc_packs_inc
+            "HKP_JITKC_ENGINE_PACK(${_pack}, \"${HKP_JITKC_PACK_LABEL_${_pack}}\")\n")
         target_sources(hip_kernel_provider_impl PRIVATE ${HKP_JITKC_PACK_SOURCES_${_pack}})
+        set_property(SOURCE ${HKP_JITKC_PACK_SOURCES_${_pack}}
+            TARGET_DIRECTORY hip_kernel_provider_impl APPEND PROPERTY
+            COMPILE_DEFINITIONS "HKP_JITKC_PACK_LABEL=\"${HKP_JITKC_PACK_LABEL_${_pack}}\"")
         if(HKP_JITKC_PACK_INCLUDE_DIRS_${_pack})
             target_include_directories(hip_kernel_provider_impl PUBLIC
                 ${HKP_JITKC_PACK_INCLUDE_DIRS_${_pack}})

@@ -50,8 +50,9 @@
 #     HKP_JITKC_ENGINE_DIR_<name>      the directory of each engine's hkp_engine.cmake (product
 #                                      and test-only)
 #     HKP_JITKC_TEST_FIXTURES          `<name>|<descriptor>|<AOT_SELECT>` per test-only engine
-#     HKP_JITKC_PACKS                  every pack, sorted; HKP_JITKC_PACK_SOURCES_<Pack> and
-#                                      HKP_JITKC_PACK_INCLUDE_DIRS_<Pack> its host code
+#     HKP_JITKC_PACKS                  every pack, in label order; HKP_JITKC_PACK_SOURCES_<Pack>
+#                                      and HKP_JITKC_PACK_INCLUDE_DIRS_<Pack> its host code,
+#                                      HKP_JITKC_PACK_LABEL_<Pack> its label
 #                                      (src/engines/kernel_ingestor_engine/CMakeLists.txt)
 #
 # hkp_add_jitkc_test_fixtures()
@@ -199,6 +200,10 @@ endfunction()
 #                 JitkcEnginePack jitkcEnginePack<Pack>()
 #             (JitkcEnginePacks.hpp): the pack's label, symbol registration and module-cache
 #             reset, the dispatch symbols it registers, and the order rules its engines state.
+#             The label is derived from PACK: jitkc:<pack lower-cased>; a test-only pack is
+#             named Test<Name> and labelled test:<name lower-cased>. Every source of the pack
+#             gets it as the string-literal definition HKP_JITKC_PACK_LABEL, which the pack
+#             passes to jitkcFamilyPack() (JitkcFamilyPack.hpp); nothing spells it by hand.
 #   SOURCES   .cpp files, absolute or relative to the hkp_engine.cmake. A source belongs to one
 #             pack: configure fails when two packs list it. A family keeps one pack listing
 #             every engine's sources and its <family>/common/*.cpp.
@@ -218,6 +223,19 @@ function(hkp_jitkc_pack)
     endif()
     if(_p_PACK IN_LIST HKP_JITKC_PACKS)
         message(FATAL_ERROR "${_where}: jitkc pack ${_p_PACK} is declared twice")
+    endif()
+    # The label is derived, never written: jitkc:<pack lower-cased>, or for a test-only pack
+    # (Test<Name>) test:<name lower-cased>, matching its engines' `test:` prefix.
+    if(_HKP_JITKC_READING_TEST_ENGINES)
+        if(NOT _p_PACK MATCHES "^Test([A-Z][A-Za-z0-9]*)$")
+            message(FATAL_ERROR "${_where}: a test-only pack is named Test<Name>; '${_p_PACK}' is not")
+        endif()
+        string(TOLOWER "test:${CMAKE_MATCH_1}" _label)
+    elseif(_p_PACK MATCHES "^Test[A-Z]")
+        message(FATAL_ERROR
+            "${_where}: a product pack's name does not start with Test (test-only packs do): ${_p_PACK}")
+    else()
+        string(TOLOWER "jitkc:${_p_PACK}" _label)
     endif()
     if(NOT _p_SOURCES)
         message(FATAL_ERROR "${_where}: hkp_jitkc_pack needs SOURCES")
@@ -261,6 +279,7 @@ function(hkp_jitkc_pack)
     set(HKP_JITKC_PACK_SOURCES_${_p_PACK} ${_sources} PARENT_SCOPE)
     set(HKP_JITKC_PACK_INCLUDE_DIRS_${_p_PACK} ${_includes} PARENT_SCOPE)
     set(HKP_JITKC_PACK_FILE_${_p_PACK} "${_where}" PARENT_SCOPE)
+    set(HKP_JITKC_PACK_LABEL_${_p_PACK} "${_label}" PARENT_SCOPE)
 endfunction()
 
 # _hkp_jitkc_read_engine_files()
@@ -293,7 +312,22 @@ macro(_hkp_jitkc_read_engine_files)
     endif()
     unset(_HKP_JITKC_READING_ENGINE_FILES)
     unset(_HKP_JITKC_READING_TEST_ENGINES)
-    list(SORT HKP_JITKC_PACKS)
+    # Label order, which is the order the packs register in; two packs whose names differ only
+    # in case would share a label.
+    set(_hkp_by_label "")
+    foreach(_hkp_pack IN LISTS HKP_JITKC_PACKS)
+        foreach(_hkp_other IN LISTS _hkp_by_label)
+            if(_hkp_other MATCHES "^${HKP_JITKC_PACK_LABEL_${_hkp_pack}}\\|(.*)$")
+                message(FATAL_ERROR
+                    "jitkc packs ${CMAKE_MATCH_1} and ${_hkp_pack} share the label "
+                    "${HKP_JITKC_PACK_LABEL_${_hkp_pack}} (${HKP_JITKC_PACK_FILE_${_hkp_pack}})")
+            endif()
+        endforeach()
+        list(APPEND _hkp_by_label "${HKP_JITKC_PACK_LABEL_${_hkp_pack}}|${_hkp_pack}")
+    endforeach()
+    list(SORT _hkp_by_label)
+    list(TRANSFORM _hkp_by_label REPLACE "^[^|]*\\|" "")
+    set(HKP_JITKC_PACKS ${_hkp_by_label})
 endmacro()
 
 # _hkp_jitkc_engine_archs(<out_var> <selected> <name of the engine's arch set variable, or ALL>)
@@ -388,6 +422,7 @@ function(hkp_add_jitkc_aot)
     foreach(_pack IN LISTS HKP_JITKC_PACKS)
         set(HKP_JITKC_PACK_SOURCES_${_pack} "${HKP_JITKC_PACK_SOURCES_${_pack}}" PARENT_SCOPE)
         set(HKP_JITKC_PACK_INCLUDE_DIRS_${_pack} "${HKP_JITKC_PACK_INCLUDE_DIRS_${_pack}}" PARENT_SCOPE)
+        set(HKP_JITKC_PACK_LABEL_${_pack} "${HKP_JITKC_PACK_LABEL_${_pack}}" PARENT_SCOPE)
     endforeach()
     list(LENGTH HKP_JITKC_ENGINES _engines)
     list(LENGTH HKP_JITKC_TEST_FIXTURES _test_engines)
