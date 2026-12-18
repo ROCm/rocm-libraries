@@ -36,6 +36,23 @@ else()
     message(STATUS "hipblaslt-provider: MX GEMM support disabled")
 endif()
 
+# Engine config the integration lanes pass as --test-config.
+set(HIPBLASLTPROVIDER_ENGINE_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/config/HIPBLASLT_ENGINE.toml")
+
+# TODO(ALMIOPEN-2755): delete this block when the option above defaults to ON.
+# With it OFF, HIPBLASLT_ENGINE declines the claimed BlockScaleDequantizeMatmul
+# cases and claim enforcement would fail them as CLAIM_BROKEN instead of skipping.
+if(NOT HIPBLASLTPROVIDER_ENABLE_MX_GEMM)
+    set(HIPBLASLTPROVIDER_ENGINE_CONFIG "${CMAKE_CURRENT_BINARY_DIR}/config/HIPBLASLT_ENGINE.no-mx-gemm.toml")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/config/HIPBLASLT_ENGINE.toml" _mx_engine_config)
+    file(WRITE "${HIPBLASLTPROVIDER_ENGINE_CONFIG}" "${_mx_engine_config}")
+    file(APPEND "${HIPBLASLTPROVIDER_ENGINE_CONFIG}"
+"[[test_skips]]
+filters = [\"*BlockScaleDequantizeMatmul*\"]
+reason  = \"MX GEMM is disabled in this build; the case is claimed only for MX-enabled builds\"
+")
+endif()
+
 # Root of the rocm-libraries monorepo (for shared infrastructure like CTest categories).
 # Used by the YAML-based test categorization wiring further down. Guarded with an EXISTS
 # check at the point of use so standalone / sparse checkouts that lack shared/ctest still build.
@@ -351,7 +368,7 @@ if(NOT HIPDNN_SKIP_TESTS)
             PLUGIN_TARGET  hipblaslt_plugin
             ENGINE_NAME    HIPBLASLT_ENGINE
             INSTALL_SUBDIR hipblaslt_plugin
-            TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/config/HIPBLASLT_ENGINE.toml
+            TEST_CONFIG    ${HIPBLASLTPROVIDER_ENGINE_CONFIG}
             GTEST_FILTER   "*Matmul*"
             ${_external_category_args}
         )
@@ -376,7 +393,7 @@ if(NOT HIPDNN_SKIP_TESTS)
             PLUGIN_TARGET  hipblaslt_plugin
             ENGINE_NAME    HIPBLASLT_ENGINE
             INSTALL_SUBDIR hipblaslt_plugin
-            TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/config/HIPBLASLT_ENGINE.toml
+            TEST_CONFIG    ${HIPBLASLTPROVIDER_ENGINE_CONFIG}
             EXTRA_ARGS     --graph-capture
             GTEST_FILTER   "quick_Matmul_Default.*" "quick_MatmulPointwise_Default.*"
             ENVIRONMENT    ${TEST_ENVIRONMENT}
