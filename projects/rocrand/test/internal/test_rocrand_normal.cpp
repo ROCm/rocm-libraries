@@ -23,9 +23,11 @@
 
 #include "../test_common.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <vector>
@@ -854,19 +856,29 @@ void box_muller_edge_kernel(const uint2* inputs,
 }
 
 template<class FastOp, class PreciseOp>
-void check_box_muller_edges(const std::vector<unsigned int>& xs,
-                            const std::vector<unsigned int>& ys,
-                            FastOp                           fast_op,
-                            PreciseOp                        precise_op)
+void check_box_muller_accuracy(const std::vector<unsigned int>& xs,
+                               const std::vector<unsigned int>& ys,
+                               unsigned int                     min_val,
+                               unsigned int                     max_val,
+                               FastOp                           fast_op,
+                               PreciseOp                        precise_op)
 {
+    constexpr size_t   random_pairs = 1000000;
     std::vector<uint2> inputs;
-    inputs.reserve(xs.size() * ys.size());
+    inputs.reserve(xs.size() * ys.size() + random_pairs);
     for(unsigned int x : xs)
     {
         for(unsigned int y : ys)
         {
             inputs.push_back(uint2{x, y});
         }
+    }
+
+    std::mt19937                                gen(12345);
+    std::uniform_int_distribution<unsigned int> dis(min_val, max_val);
+    for(size_t i = 0; i < random_pairs; i++)
+    {
+        inputs.push_back(uint2{dis(gen), dis(gen)});
     }
 
     const size_t count = inputs.size();
@@ -878,7 +890,7 @@ void check_box_muller_edges(const std::vector<unsigned int>& xs,
     HIP_CHECK(hipMalloc(&d_precise, sizeof(float2) * count));
     HIP_CHECK(hipMemcpy(d_inputs, inputs.data(), sizeof(uint2) * count, hipMemcpyHostToDevice));
 
-    constexpr unsigned int block_size = 64;
+    constexpr unsigned int block_size = 256;
     const unsigned int grid_size = static_cast<unsigned int>((count + block_size - 1) / block_size);
     hipLaunchKernelGGL(HIP_KERNEL_NAME(box_muller_edge_kernel<FastOp, PreciseOp>),
                        dim3(grid_size),
@@ -902,27 +914,36 @@ void check_box_muller_edges(const std::vector<unsigned int>& xs,
     HIP_CHECK(hipFree(d_fast));
     HIP_CHECK(hipFree(d_precise));
 
+    size_t   non_finite    = 0;
+    size_t   bad_zero_sign = 0;
+    uint32_t max_ulp       = 0;
+    uint2    worst_input{0u, 0u};
     for(size_t i = 0; i < count; i++)
     {
         const float2 f = fast_out[i];
         const float2 p = precise_out[i];
-        SCOPED_TRACE(::testing::Message()
-                     << "x=0x" << std::hex << inputs[i].x << " y=0x" << inputs[i].y);
-        EXPECT_TRUE(std::isfinite(f.x));
-        EXPECT_TRUE(std::isfinite(f.y));
-        EXPECT_TRUE(std::isfinite(p.x));
-        EXPECT_TRUE(std::isfinite(p.y));
-        EXPECT_LE(float_ulp_distance(f.x, p.x), 2u);
-        EXPECT_LE(float_ulp_distance(f.y, p.y), 2u);
-        if(p.x == 0.0f)
+        if(!std::isfinite(f.x) || !std::isfinite(f.y) || !std::isfinite(p.x) || !std::isfinite(p.y))
         {
-            EXPECT_EQ(std::signbit(f.x), std::signbit(p.x));
+            non_finite++;
+            continue;
         }
-        if(p.y == 0.0f)
+        if((p.x == 0.0f && std::signbit(f.x) != std::signbit(p.x))
+           || (p.y == 0.0f && std::signbit(f.y) != std::signbit(p.y)))
         {
-            EXPECT_EQ(std::signbit(f.y), std::signbit(p.y));
+            bad_zero_sign++;
+        }
+        const uint32_t ulp = std::max(float_ulp_distance(f.x, p.x), float_ulp_distance(f.y, p.y));
+        if(ulp > max_ulp)
+        {
+            max_ulp     = ulp;
+            worst_input = inputs[i];
         }
     }
+
+    EXPECT_EQ(non_finite, 0u);
+    EXPECT_EQ(bad_zero_sign, 0u);
+    EXPECT_LE(max_ulp, 2u) << "worst input x=0x" << std::hex << worst_input.x << " y=0x"
+                           << worst_input.y;
 }
 
 template<bool Fast>
@@ -947,14 +968,16 @@ struct mrg_box_muller_op
 
 } // namespace
 
-TEST(NormalDistributionRocRandNumericTest, rocrand_device_box_muller_fast_edges)
+TEST(NormalDistributionRocRandNumericTest, rocrand_device_box_muller_fast_accuracy)
 {
-    check_box_muller_edges({0u, 1u, 0x80000000u, 0xFFFFFF7Fu, 0xFFFFFF80u, 0xFFFFFFFFu},
-                           {0u, 0x40000000u, 0x80000000u, 0xC0000000u, 0xFFFFFFFFu},
-                           box_muller_op<true>{},
-                           box_muller_op<false>{});
+    check_box_muller_accuracy({0u, 1u, 0x80000000u, 0xFFFFFF7Fu, 0xFFFFFF80u, 0xFFFFFFFFu},
+                              {0u, 0x40000000u, 0x80000000u, 0xC0000000u, 0xFFFFFFFFu},
+                              0u,
+                              std::numeric_limits<unsigned int>::max(),
+                              box_muller_op<true>{},
+                              box_muller_op<false>{});
 
-    check_box_muller_edges(
+    check_box_muller_accuracy(
         {1u,
          2u,
          ROCRAND_MRG31K3P_M1 / 2u,
@@ -963,10 +986,12 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_device_box_muller_fast_edges)
          ROCRAND_MRG31K3P_M1 - 1u,
          ROCRAND_MRG31K3P_M1},
         {1u, ROCRAND_MRG31K3P_M1 / 4u, ROCRAND_MRG31K3P_M1 / 2u, ROCRAND_MRG31K3P_M1},
+        1u,
+        ROCRAND_MRG31K3P_M1,
         mrg_box_muller_op<rocrand_state_mrg31k3p, true>{},
         mrg_box_muller_op<rocrand_state_mrg31k3p, false>{});
 
-    check_box_muller_edges(
+    check_box_muller_accuracy(
         {1u,
          2u,
          ROCRAND_MRG32K3A_M1 / 2u,
@@ -975,6 +1000,8 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_device_box_muller_fast_edges)
          ROCRAND_MRG32K3A_M1 - 1u,
          ROCRAND_MRG32K3A_M1},
         {1u, ROCRAND_MRG32K3A_M1 / 4u, ROCRAND_MRG32K3A_M1 / 2u, ROCRAND_MRG32K3A_M1},
+        1u,
+        ROCRAND_MRG32K3A_M1,
         mrg_box_muller_op<rocrand_state_mrg32k3a, true>{},
         mrg_box_muller_op<rocrand_state_mrg32k3a, false>{});
 }
