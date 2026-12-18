@@ -526,3 +526,60 @@ BenchmarkProblems:
       SwizzleTensorA: True
       SwizzleTensorB: True
     - *du512_mt256_fork
+
+  # DepthU 512, PGR1, over the macro tiles and wave groups other than
+  # MT256x256 2x2: rectangular tiles in 2x2, 4x1, 1x4 and 2x1 wave groups,
+  # and 320-row tiles. With 4x1 waves canonical B is loaded two tiles per
+  # round; a 512-row side or two waves take two scale loads per thread, and
+  # a 320-row side a partial second one. A is pre-shuffled and B canonical.
+  -
+    - # pre-shuffled A, canonical B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 8, 4,  2, 2]   # MT256x128 wg2x2
+          - [16, 16, 128, 1,  1, 4, 8,  2, 2]   # MT128x256 wg2x2
+          - [16, 16, 128, 1,  1, 4, 4,  2, 2]   # MT128x128 wg2x2
+          - [16, 16, 128, 1,  1, 4, 8,  4, 1]   # MT256x128 wg4x1
+          - [16, 16, 128, 1,  1, 4, 4,  4, 1]   # MT256x64  wg4x1
+          - [16, 16, 128, 1,  1, 8, 4,  4, 1]   # MT512x64  wg4x1: two scale loads for A
+          - [16, 16, 128, 1,  1, 8, 4,  1, 4]   # MT128x256 wg1x4
+          - [16, 16, 128, 1,  1, 4, 4,  1, 4]   # MT64x256  wg1x4
+          - [16, 16, 128, 1,  1, 8, 4,  2, 1]   # MT256x64  wg2x1: two scale loads for A
+          - [16, 16, 128, 1,  1, 8, 8,  2, 1]   # MT256x128 wg2x1
+          - [16, 16, 128, 1,  1, 10, 4,  2, 2]  # MT320x128 wg2x2: a partial second scale load for A
+          - [16, 16, 128, 1,  1, 10, 2,  2, 2]  # MT320x64  wg2x2
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - AssertSummationElementMultiple: [128]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2048, 2048, 1, 2048]
+          - Exact: [2048, 384, 1, 2560]    # K % 512 = 0
+          - Exact: [1024, 256, 1, 1408]    # K % 512 = 384
+          - Exact: [512, 1152, 1, 640]     # K % 512 = 128
+          - Exact: [256, 2048, 1, 2304]    # K % 512 = 256
+          - Exact: [1280, 640, 2, 1024]    # batch 2
