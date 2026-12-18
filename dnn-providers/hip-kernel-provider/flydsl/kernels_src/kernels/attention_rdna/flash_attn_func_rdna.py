@@ -287,9 +287,10 @@
 #  44. On gfx11, P is rounded and packed before exchanging 4 dwords with the xor-16 peer,
 #      halving permlanes and conversions bit-identically.
 #  45. A wave-uniform ballot branch skips the O rescale multiplies when no lane's max moved.
-#  46. Lazy rescale keeps the stale reference max unless some lane's max grows by more than
-#      2^8 in log2 units (P <= 256) or leaves -inf, reducing O rescales without losing
-#      accuracy on O, LSE or attention sinks.
+#  46. Lazy rescale keeps each lane's stale reference max unless that lane's max grows by
+#      more than 2^8 in log2 units (P <= 256) or leaves -inf, reducing O rescales per row
+#      without coupling sibling rows across causal keys or losing accuracy on O, LSE or
+#      attention sinks.
 #  47. bf16 P rounding uses integer round-to-nearest-even (u + 0x7fff + ((u >> 16) & 1))
 #      packed with v_perm, avoiding per-element NaN canonicalization on exp2 outputs.
 #  48. All loop barriers fence the workgroup (LDS) address space only, eliminating global
@@ -1937,15 +1938,15 @@ def build_flash_attn_func_module(
             row_max = _mx(local_max, peer_max)
             m_new_raw = _mx(m_running, row_max)
 
-            # Lazy rescale: keep stale reference max unless some lane grows by more
-            # than LAZY_RESCALE_T in log2 units (P <= 2^T) or transitions out of -inf.
+            # Lazy rescale: keep each lane's stale reference max unless that lane grows by
+            # more than LAZY_RESCALE_T in log2 units (P <= 2^T) or transitions out of -inf.
+            # Per-lane selection keeps sibling rows independent across causal keys while the
+            # wave-uniform O-rescale skip below still fires whenever no lane's max moved.
             _grow = _fmul(_fsub(m_new_raw, m_running), c_sm_scale_log2e)
             _need_lane = (fx.Float32(_grow) > fx.Float32(LAZY_RESCALE_T)) | (
                 (m_running == c_neg_inf) & (m_new_raw != c_neg_inf)
             )
-            _need = fx.rocdl.ballot(T.i32, _need_lane)
-            _upd = fx.Int32(_need) != fx.Int32(0)
-            m_new_raw = _upd.select(fx.Float32(m_new_raw), fx.Float32(m_running))
+            m_new_raw = _need_lane.select(fx.Float32(m_new_raw), fx.Float32(m_running))
 
             # A row with every column so far masked has m = -inf; keep its
             # exponents finite so it contributes zeros rather than NaNs.

@@ -7,7 +7,7 @@
 `flydsl/kernels_src/` in the hip-kernel-provider tree. Regenerate with:
 
 ```
-python -m generators.gen_sdpa_bwd_prep --arch gfx11-generic --out-dir <content root> --reference-dir <S1 reference dir>
+python -m generators.gen_sdpa_bwd_prep --arch gfx11-generic
 ```
 
 run from `flydsl/`; see `flydsl/REGEN.md` for the environment.
@@ -27,7 +27,7 @@ instance list is untouched.
 | flydsl_kernels_describe | `v0.3.4.1-19-g89ad52f` |
 | rocm_version | `10.2.0` |
 | generic_target_shim | `chipset=gfx1100` |
-| inputs_sha256 | `a5218b23c8dd7fbc367b270c380339967f7986eb266998205eae46b3f9ad175b` |
+| inputs_sha256 | `b01867e4ee10ec27285827ba907417949926787c7d2a4da313ee276693b1e893` |
 
 ## Instances
 

@@ -883,5 +883,20 @@ diff against upstream plus the modifications below.
       row offsets and are byte-identical. Measured cost: `COVERAGE.md` section 7.5.
     - Not yet upstream.
 
+48. **Per-lane lazy-rescale guard in dual-wave softmax** (`flash_attn_utils.py`;
+    dual-wave prefill builds).
+    - **Why:** When `lazy_rescale_o` takes its rescale arm because one lane's tile max grew
+      beyond `DUALWAVE_SWP_RESCALE_THRESHOLD`, sibling lanes with `below == True` were dragged
+      into updating `m_row`, `l_row`, `v_o`, and `v_p`, coupling earlier causal rows to keys
+      visible only to later rows in the same wave. Additionally, `m_diff` and `below` were
+      evaluated under ambient `"fast"` (`ninf`), where `-inf` masked tiles are poison.
+    - **Change:** Evaluate `m_diff` and `below` inside `with arith.fastmath(arith.FastMathFlags.nnan):`
+      and pass per-lane `below` into `_lazy_rescale_o_rescale` (and `DualwaveFp8SoftmaxHelper`'s
+      `_lazy_correction` / `lazy_{rescale,correct}_o`), selecting each lane's `m_new`, `v_o`
+      chunk-by-chunk, `v_p`, and `l_row` so lanes with `below == True` stay bit-identical to
+      the `all_below` skip arm while preserving the wave-uniform skip branch.
+    - **Objects:** gfx950 `sdpa_cdna_dualwave` objects change; generic, decode, and merge
+      objects are byte-identical.
+
 The repository's `black` hook reformats these files on commit; that changes
 formatting only (the syntax trees are unchanged).
