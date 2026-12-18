@@ -179,7 +179,8 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_fwd_merge_window.py"
     "test_kernel_label.py"
     "test_gfx1250_conv_fwd_aot_packaging.py"
-    "test_conv_check.py")
+    "test_conv_check.py"
+    "test_conv_coverage.py")
 # pytest-timeout applies per test item and is intentionally well below the
 # CTest limit so a hung import or structural check produces pytest diagnostics.
 # CTest remains the hard backstop for collection, cumulative runtime, and
