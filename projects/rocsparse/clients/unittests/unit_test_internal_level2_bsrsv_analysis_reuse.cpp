@@ -1660,6 +1660,61 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, clear_right_after_solve_on_non_bloc
     ASSERT_EQ(donor_clear(donor_t::bsric0), rocsparse_status_success);
 }
 
+// Both mat_info objects hold an (i64, i64) lower and an (i32, i32) upper
+// analysis. The lower one is built last in the source and the upper one last in
+// the destination, so the two pivots have the same batch count and different
+// types. The copy must give the destination the i64 pivot of the source, with
+// the structural zero at block row 3, so that a solve of the copied lower
+// analysis accepts it.
+TEST_F(internal_level2_bsrsv_analysis_reuse, copy_mat_info_retypes_pivot)
+{
+    ASSERT_NO_FATAL_FAILURE(build(3));
+    level2::mat_info dst;
+    ASSERT_NE(dst.d, nullptr);
+    const rocsparse_bsrsv_info src_bsrsv = info.d->get_bsrsv_info();
+    const rocsparse_bsrsv_info dst_bsrsv = dst.d->get_bsrsv_info();
+
+    ASSERT_EQ(
+        (analysis<int32_t, int32_t>(rocsparse_fill_mode_upper, rocsparse_analysis_policy_force)),
+        rocsparse_status_success);
+    ASSERT_EQ(
+        (analysis<int64_t, int64_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
+        rocsparse_status_success);
+    EXPECT_EQ(stored_pivot<int64_t>(), 3);
+
+    ASSERT_EQ((analysis<int64_t, int64_t>(rocsparse_fill_mode_lower,
+                                          rocsparse_analysis_policy_force,
+                                          rocsparse_operation_none,
+                                          dst_bsrsv)),
+              rocsparse_status_success);
+    ASSERT_EQ((analysis<int32_t, int32_t>(rocsparse_fill_mode_upper,
+                                          rocsparse_analysis_policy_force,
+                                          rocsparse_operation_none,
+                                          dst_bsrsv)),
+              rocsparse_status_success);
+    ASSERT_EQ(dst_bsrsv->get_indextype(), rocsparse_indextype_i32);
+    ASSERT_EQ(dst_bsrsv->get_batch_count(), src_bsrsv->get_batch_count());
+
+    ASSERT_EQ(rocsparse_copy_mat_info(dst.d, info.d), rocsparse_status_success);
+    ASSERT_EQ(dst.d->get_bsrsv_info(), dst_bsrsv);
+    EXPECT_EQ(dst_bsrsv->get_indextype(), rocsparse_indextype_i64);
+    ASSERT_NE(dst_bsrsv->get_position(), nullptr);
+    int64_t pivot = 0;
+    ASSERT_EQ(hipMemcpy(&pivot, dst_bsrsv->get_position(), sizeof(pivot), hipMemcpyDeviceToHost),
+              hipSuccess);
+    EXPECT_EQ(pivot, 3);
+
+    ASSERT_EQ((solve_core<int64_t, int64_t>(
+                  dst_bsrsv->get(rocsparse_operation_none, rocsparse_fill_mode_lower),
+                  dst_bsrsv->get_indextype(),
+                  static_cast<int64_t*>(dst_bsrsv->get_position()))),
+              rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    ASSERT_EQ(hipMemcpy(&pivot, dst_bsrsv->get_position(), sizeof(pivot), hipMemcpyDeviceToHost),
+              hipSuccess);
+    EXPECT_EQ(pivot, 3);
+}
+
 // An analysis that returns before it analyzes anything, for mb == 0 or an
 // invalid argument, must not create the bsrsv container of info.
 TEST_F(internal_level2_bsrsv_analysis_reuse, analysis_without_work_creates_no_container)
