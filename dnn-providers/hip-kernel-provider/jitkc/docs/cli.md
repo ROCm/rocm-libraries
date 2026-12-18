@@ -89,7 +89,9 @@ build/jitkc compile tests/kernels/rownorm/rownorm.jitkcd.json --target gfx942 \
 
 This writes `out/rownorm.co` (the code object) and `out/rownorm.json` (the launch metadata, the same JSON as
 `jitkcArtifactMetadataJson`), creating `out/` if needed, and prints a summary (a file that cannot be written fails
-the command, with `"stage": "write"`):
+the command, with `"stage": "write"`). Without `-o` the files are `<kernel name>.<target>.co` and `.json` in the
+current directory; a kernel name that is not portable (a Windows device name such as `aux`, see
+[`hipdnn`](#hipdnn-hipdnn-descriptor-files)) then fails the command, and `-o` names the files instead:
 
 ```json
 {
@@ -229,7 +231,7 @@ The jitKC descriptor needs a `hipdnn` section. Its fields:
 | `catalog` | Optional filter: which enumerated vectors ship. Each entry names some knobs with one value or a list |
 | `metadata_knobs` | Optional: which knobs appear in the KMD (default all). Not allowed with `--aot --artifact-fields` |
 | `behavior_notes` | Optional: the UED's behavior notes, copied as written (`runtime_compilation`, `supports_graph_capture`). An engine that compiles at plan build says `runtime_compilation`, so a caller who deselects that note does not get it |
-| `auxiliaries` | Optional: paths (relative to this descriptor) of the descriptors of auxiliary kernels the engine launches beside this one (a pre-pass, a transform, a reduction). Each ships as its own bundle (descriptor, kernel file, `jitkc_modules/`) in `<out>/jitkc_aux/<name>/`, beside `jitkc_modules/`, and every UKD names them in the KMD string field `jitkc_auxiliaries`: a JSON object `{name: "jitkc_aux/<name>/<file>"}`, relative to the UKD's directory. Two auxiliaries with one name, one with this descriptor's name, or a kernel file outside its descriptor's directory is an error |
+| `auxiliaries` | Optional: paths (relative to this descriptor) of the descriptors of auxiliary kernels the engine launches beside this one (a pre-pass, a transform, a reduction). Each ships as its own bundle (descriptor, kernel file, `jitkc_modules/`) in `<out>/jitkc_aux/<name>/`, beside `jitkc_modules/`, and every UKD names them in the KMD string field `jitkc_auxiliaries`: a JSON object `{name: "jitkc_aux/<name>/<file>"}`, relative to the UKD's directory. Two auxiliaries with one name, one with this descriptor's name, a name that is not portable (see below), or a kernel file outside its descriptor's directory is an error |
 | `numerical_notes` | Optional: the UED's numerical notes, copied as written (hipDNN's ten cuDNN names, such as `nondeterministic`, `tensor_core`). Present, even empty, it is the engine's claim; absent, the engine makes none. An unknown or repeated note in either list is an error, since hipDNN's loader would drop the engine |
 
 A descriptor may also name a per-target catalog file (`"catalog"` at the top level) that lists the variants to
@@ -242,6 +244,20 @@ tuple, the loader drops the whole engine. The UKDs of one KDP share its arch, so
 compiles or writes anything, when two UKDs of one KDP (AOT or JIT) carry the same tuple. The tuple here leaves
 out `jitkc_artifact` and `jitkc_descriptor` (`jitkc_auxiliaries` is one value for every UKD). This happens when `metadata_knobs` leaves out a knob that tells two
 variants apart: add that knob to the KMD. The report lists every such UKD under `failures`.
+
+Every name in the output tree must be one Windows, Linux and macOS can all create, open and check in: the
+descriptor's name (it starts every output file's name), each auxiliary's name (its `jitkc_aux/<name>/` folder),
+the descriptor and kernel file names, and each imported module's path under `jitkc_modules/`. `jitkc hipdnn`
+fails, before it writes anything, when a name
+
+- is a Windows device name, in any case, alone or before an extension: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`,
+  `CONOUT$`, `COM0`-`COM9`, `LPT0`-`LPT9`, or `COM`/`LPT` with a superscript `¹`, `²` or `³` (so `aux`, `Con.x` and
+  a module `mylib.nul`, bundled as `nul.lua`, are all refused);
+- ends in a dot or a space;
+- holds `<`, `>`, `:`, `"`, `|`, `?`, `*`, `/`, `\` or a control character;
+- differs from another path of the tree only in case (two auxiliaries `Reduce` and `reduce`).
+
+jitkc never renames such a file; rename the kernel, auxiliary or module.
 
 ### Compile on demand (JIT)
 
