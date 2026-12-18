@@ -28,6 +28,8 @@
 #include "rocsparse_templates.hpp"
 #include "rocsparse_utility.hpp"
 
+#include <limits>
+
 namespace rocsparse
 {
     template <typename T, typename I, typename J>
@@ -117,10 +119,22 @@ namespace rocsparse
             // The solve gathers the transposed values after its done array, and
             // they take the BSR value count nnzb * block_dim * block_dim, not the
             // nnzb the CSR query sized. The analysis does not use them.
+            // Sizes whose value bytes, rounded up to 256, or whose solve buffer
+            // do not fit in size_t are rejected instead of wrapping.
             const size_t nnz_blocks = static_cast<size_t>(nnzb);
             const size_t bdim       = static_cast<size_t>(block_dim);
-            buffer_size_solve -= ((sizeof(T) * nnz_blocks - 1) / 256 + 1) * 256;
-            buffer_size_solve += ((sizeof(T) * nnz_blocks * bdim * bdim - 1) / 256 + 1) * 256;
+            size_t       bsrt_bytes = 0;
+            bool         fits       = !__builtin_mul_overflow(sizeof(T), nnz_blocks, &bsrt_bytes)
+                        && !__builtin_mul_overflow(bsrt_bytes, bdim, &bsrt_bytes)
+                        && !__builtin_mul_overflow(bsrt_bytes, bdim, &bsrt_bytes)
+                        && bsrt_bytes <= std::numeric_limits<size_t>::max() - 255;
+            if(fits)
+            {
+                buffer_size_solve -= ((sizeof(T) * nnz_blocks - 1) / 256 + 1) * 256;
+                fits = !__builtin_add_overflow(
+                    buffer_size_solve, ((bsrt_bytes - 1) / 256 + 1) * 256, &buffer_size_solve);
+            }
+            ROCSPARSE_CHECKARG(9, block_dim, !fits, rocsparse_status_invalid_size);
         }
 
         buffer_size[0] = std::max(buffer_size[0], buffer_size_solve);

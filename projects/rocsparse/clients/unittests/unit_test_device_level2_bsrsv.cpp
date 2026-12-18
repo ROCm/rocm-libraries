@@ -533,6 +533,52 @@ namespace
         expect_transpose_buffer_size<rocsparse_double_complex, int64_t, int64_t>(handle, 40, false);
     }
 
+    // The transposed values of 4 float blocks of dimension 2^30 take exactly 2^64
+    // bytes, which the query rejects instead of wrapping to a small size. The
+    // query does not read the arrays, so they are only a few entries long.
+    TEST_F(L2DeviceBsrsv, transpose_buffer_size_rejects_size_t_overflow)
+    {
+        constexpr rocsparse_int mb   = 4;
+        constexpr rocsparse_int nnzb = 4;
+
+        device_vector<rocsparse_int> dptr(std::vector<rocsparse_int>{0, 1, 2, 3, 4});
+        device_vector<rocsparse_int> dind(std::vector<rocsparse_int>{0, 1, 2, 3});
+        device_vector<float>         dval(std::vector<float>(1, 1.0f));
+        ASSERT_TRUE(dptr.ptr && dind.ptr && dval.ptr);
+        mat_descr descr;
+        mat_info  info;
+        ASSERT_TRUE(descr.d && info.d);
+
+        const auto query = [&](rocsparse_operation trans, rocsparse_int bd, size_t* bytes) {
+            return rocsparse_sbsrsv_buffer_size(handle,
+                                                rocsparse_direction_row,
+                                                trans,
+                                                mb,
+                                                nnzb,
+                                                descr.d,
+                                                dval.ptr,
+                                                dptr.ptr,
+                                                dind.ptr,
+                                                bd,
+                                                info.d,
+                                                bytes);
+        };
+
+        size_t bytes = 0;
+        EXPECT_EQ(query(rocsparse_operation_transpose, rocsparse_int(1) << 30, &bytes),
+                  rocsparse_status_invalid_size);
+
+        // The solve without transpose stores no values.
+        EXPECT_EQ(query(rocsparse_operation_none, rocsparse_int(1) << 30, &bytes),
+                  rocsparse_status_success);
+
+        // Half the block dimension takes 2^62 bytes, which fits.
+        bytes = 0;
+        EXPECT_EQ(query(rocsparse_operation_transpose, rocsparse_int(1) << 29, &bytes),
+                  rocsparse_status_success);
+        EXPECT_GE(bytes, size_t(1) << 62);
+    }
+
     TEST_F(L2DeviceBsrsv, missing_diagonal_block_is_a_zero_pivot)
     {
         for(const int32_t bd : {2, 9})
