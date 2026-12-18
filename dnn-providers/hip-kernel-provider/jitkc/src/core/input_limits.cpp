@@ -127,4 +127,46 @@ bool isInputLimitDiagnostic(const std::string& msg)
     return msg.find("input limit: ") != std::string::npos;
 }
 
+std::string jsonNestingError(const std::string& text, const std::string& what, int maxDepth)
+{
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    for(const char c : text)
+    {
+        if(inString)
+        {
+            if(escaped)
+            {
+                escaped = false;
+            }
+            else if(c == '\\')
+            {
+                escaped = true;
+            }
+            else if(c == '"')
+            {
+                inString = false;
+            }
+            continue;
+        }
+        if(c == '"')
+        {
+            inString = true;
+        }
+        else if(c == '{' || c == '[')
+        {
+            if(++depth > maxDepth)
+            {
+                return what + " nests deeper than " + std::to_string(maxDepth) + " levels";
+            }
+        }
+        else if(c == '}' || c == ']')
+        {
+            --depth;
+        }
+    }
+    return {};
+}
+
 } // namespace jitkc

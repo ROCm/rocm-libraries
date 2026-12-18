@@ -746,7 +746,13 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
         }
         try
         {
-            out = json::parse(readText(p.string()));
+            const std::string text = readText(p.string());
+            if(auto err = jitkc::jsonNestingError(text, "the document"); !err.empty())
+            {
+                bad.push_back(p.string() + ": " + err);
+                return false;
+            }
+            out = json::parse(text);
             return true;
         }
         catch(const std::exception& e)
@@ -895,6 +901,11 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
                 if(!artText.empty())
                 {
                     // (c)
+                    if(auto err = jitkc::jsonNestingError(artText, "jitkc_artifact"); !err.empty())
+                    {
+                        bad.push_back(where + ": " + err);
+                        continue;
+                    }
                     const json art = json::parse(artText);
                     knobs = art.value("knobs", json::object());
                     if(art.value("key", "") != fileKey)
@@ -1183,7 +1194,12 @@ int parseHipdnnAuxiliaries(const json& hd,
         {
             return fail("hipdnn.auxiliaries: no descriptor " + entry.dump());
         }
-        const json aux = json::parse(readText(path.string()), nullptr, false);
+        const std::string auxText = readText(path.string());
+        if(auto err = jitkc::jsonNestingError(auxText, "the document"); !err.empty())
+        {
+            return fail("hipdnn.auxiliaries: " + path.string() + ": " + err);
+        }
+        const json aux = json::parse(auxText, nullptr, false);
         const std::string auxName
             = aux.is_object() && aux.contains("name") && aux["name"].is_string()
                   ? aux["name"].get<std::string>()
@@ -1623,6 +1639,10 @@ int runHipdnn(const Args& a,
         if(!err.empty())
         {
             return report(false, {{"stage", "input"}, {"diagnostic", err}});
+        }
+        if(auto nest = jitkc::jsonNestingError(text, "catalog file " + cp.string()); !nest.empty())
+        {
+            return report(false, {{"stage", "input"}, {"diagnostic", nest}});
         }
         catalog = json::parse(text);
     }

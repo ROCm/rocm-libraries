@@ -1077,6 +1077,13 @@ Value* Builder::ptrAdd(Value* p, Value* idx)
              + idx->type.str() + ")");
         return poison(p->type);
     }
+    if(idx->type.scalar == Scalar::I1)
+    {
+        // The emitted GEP would sign-extend it: true would step back one element.
+        fail("ptr_add: the index is i1 (a comparison result); cast it to an integer type first, as "
+             "in p[b:cast(\"i32\")]");
+        return poison(p->type);
+    }
     if(p->type.space == Space::BUFFER)
     {
         fail("ptr_add: " + p->type.str()

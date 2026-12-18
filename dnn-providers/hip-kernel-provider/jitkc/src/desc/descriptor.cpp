@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "desc/descriptor.h"
 
+#include "core/input_limits.h"
 #include "core/portable_math.h"
 
 #include <nlohmann/json.hpp>
@@ -709,6 +710,10 @@ static std::string parseOp(const json& j, Descriptor& d)
 
 static std::string parseDescriptorJson(const std::string& text, Descriptor& d)
 {
+    if(auto err = jsonNestingError(text, "the document"); !err.empty())
+    {
+        return "descriptor: " + err;
+    }
     json j;
     try
     {

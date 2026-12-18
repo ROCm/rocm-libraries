@@ -15,6 +15,7 @@ Two bounds stop work before memory grows, with diagnostics of their own:
 |---|---|---|---|
 | Knob-space walk (`jitkc enumerate`, `jitkc hipdnn`): visited nodes | 2^25 | `--walk-budget N`, `JITKC_KNOB_WALK_BUDGET=N` (0: none) | `{"stage": "knob space", "visited", "space"}`, naming the descriptor and target(s). The walk materialises nothing: it prunes on constraints and catalog entries and streams the valid vectors |
 | Input sizes (C API and CLI) | descriptor, kernel file, module 4 MiB; modules 64 MiB and 1,024; fusion request, knob JSON 1 MiB; hipdnn catalog file 64 MiB | `JITKC_INPUT_LIMITS`, `--input-limits` | `input limit: <input> is N bytes, more than the limit of M on <kind>`; C API failure class `JITKC_FAILURE_INPUT_LIMIT` |
+| JSON nesting (C API and CLI): descriptor, fusion request, artifact metadata, knob and problem JSON, module digest lists, catalogs | 64 levels of objects and arrays | fixed | `<input>: <what> nests deeper than 64 levels`, before the JSON is parsed |
 
 A walk budget hit is the same kind of defect as a cap hit: a constraint that only decides late, a catalog entry
 that leaves knobs unnamed (it spans their whole domains), or a knob that multiplies the space for nothing.

@@ -156,4 +156,12 @@ code:
     -- float constants in BIR text: decimal (%.6g) and, with --locations, exact (%a); inf and nan of both signs
     local v = tid:cast("f32") * 0.1 + 1e-7 - 2.5 + jitkc.const("f32", 2^-149)
     out[tid] = v + jitkc.const("f32", math.huge) + jitkc.const("f32", 0/0) + jitkc.const("f32", -(0/0))
+  elseif c == "cast_i1" then
+    -- float to i1 is v != 0 for cast and ucast, f32 and bf16, and for a constant
+    local x = out[tid]
+    local s = x:cast("i1"):cast("i32")
+    local u = x:ucast("i1"):cast("i32")
+    local b = x:cast("bf16"):cast("i1"):cast("i32")
+    local k = jitkc.const("f32", 0.5):cast("i1"):cast("i32")
+    idx[tid] = s | (u << 1) | (b << 2) | (k << 3)
   end

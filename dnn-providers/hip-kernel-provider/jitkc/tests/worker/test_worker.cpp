@@ -29,6 +29,7 @@
 #include "codegen/toolchain.h"
 #include "core/env.h"
 #include "core/local_compiler.h"
+#include "core/secure_env.h"
 #include "jitkc/jitkc.h"
 #include "runtime/hip_runtime.h"
 #include "worker/client.h"
@@ -1699,6 +1700,13 @@ int testDllDirs()
     // 7b. jitkc::getEnv rejects nullptr and empty variable names on every platform.
     CHECK(!jitkc::getEnv(nullptr).has_value(), "jitkc::getEnv(nullptr) must return nullopt");
     CHECK(!jitkc::getEnv("").has_value(), "jitkc::getEnv(\"\") must return nullopt");
+    // 7c. getSecureEnv: unset in secure execution (the test process is not), the plain value otherwise.
+    CHECK(!jitkc::isSecureExecution(), "the test process must not run in secure execution");
+    CHECK(jitkc::getEnv("PATH").has_value(), "PATH must be set");
+    CHECK(jitkc::getSecureEnv("PATH") == jitkc::getEnv("PATH"),
+          "getSecureEnv must return the variable outside secure execution");
+    CHECK(!jitkc::getSecureEnv("PATH", true).has_value(),
+          "getSecureEnv must ignore the environment in secure execution");
 
 #if defined(_WIN32)
     // 8. Live workerDllDirectories() returns only existing absolute directories, selfDir first.

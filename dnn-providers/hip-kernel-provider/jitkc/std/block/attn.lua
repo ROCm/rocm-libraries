@@ -3,6 +3,9 @@
 
 -- std.block.attn: one KV-tile step of flash attention on register fragments (L4).
 --
+-- Status: this module shows the direction jitkc's std library is going (what is possible). It is
+-- informative, not a finished effort, and no shipped kernel uses it.
+--
 --   local attn = jitkc.import("std.block.attn")
 --   local S = jitkc.import("std.softmax").online{scale = sm_scale * LOG2E}
 --   -- per KV tile: s_vals = this lane's S^T = K Q^T scores (jkl list of the 8 f32 slots of each key block),

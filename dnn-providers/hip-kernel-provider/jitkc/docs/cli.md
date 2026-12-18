@@ -202,7 +202,8 @@ the modules of one kernel 64 MiB together and 1,024 in number, fusion request 1 
 file 64 MiB. `--input-limits` or `JITKC_INPUT_LIMITS` changes them (`descriptor=8MiB,module_count=2048`; kinds
 `descriptor`, `kernel`, `module`, `modules`, `module_count`, `fusion`, `knobs`, `catalog`; sizes in bytes or with
 `K`/`KiB`, `M`/`MiB`, `G`/`GiB`). An input over its limit fails with a diagnostic `input limit: <input> is N bytes,
-more than the limit of M on <kind> (...)`.
+more than the limit of M on <kind> (...)`. A JSON input nested deeper than 64 levels (objects and arrays) fails with
+a diagnostic `... nests deeper than 64 levels`.
 
 `jitkc` caps its own memory too, for the work it does itself (descriptors, `enumerate`, `hipdnn` catalogs, and
 the front end for `bir`): 16 GiB by default (address space on Linux, private commit on Windows), `--memory-cap-mb N` or `JITKC_MEMORY_CAP_MB=N` to

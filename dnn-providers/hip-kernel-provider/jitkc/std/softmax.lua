@@ -3,6 +3,9 @@
 
 -- std.softmax: online (streaming) softmax state for attention-style K loops.
 --
+-- Status: this module shows the direction jitkc's std library is going (what is possible). It is
+-- informative, not a finished effort, and no shipped kernel uses it.
+--
 --   local softmax = jitkc.import("std.softmax")
 --   local S = softmax.online{scale = scale * LOG2E}   -- scores x become probabilities exp2(x*scale - m*scale)
 --   -- per key tile, `vals` = this lane's scores (jkl list of f32, masked ones -inf):

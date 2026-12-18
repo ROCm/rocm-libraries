@@ -196,6 +196,33 @@ void testRecursionAndNesting()
     const Run d = run(deep);
     check(d.status != JKL_OK && d.err.find("C stack overflow") != std::string::npos,
           "nesting: " + d.err);
+    // Left-deep chains parse without nesting but evaluate recursively: 60,000 terms stop at the
+    // evaluation depth limit instead of overflowing the native stack; 3,000 terms run.
+    const auto chain = [](const char* head, const char* link, int n) {
+        std::string s = head;
+        for(int i = 0; i < n; ++i)
+        {
+            s += link;
+        }
+        return s;
+    };
+    for(const auto& [what, code] : {
+            std::pair{"+ chain", chain("local a = 1 local x = a", " + a", 60000)},
+            std::pair{"index chain", chain("local t = {} t.b = t local x = t", ".b", 60000)},
+            std::pair{"and chain", chain("local a = 1 local x = a", " and a", 60000)},
+            std::pair{"call chain",
+                      chain("local function f() return f end local x = f", "()", 60000)},
+            std::pair{
+                "method chain",
+                chain("local t = {} function t:m() return self end local x = t", ":m()", 60000)},
+        })
+    {
+        const Run c2 = run(code);
+        check(c2.status == JKL_ERRRUN && c2.err.find("C stack overflow") != std::string::npos,
+              std::string("nesting: ") + what + ": " + c2.err.substr(0, 200));
+    }
+    const Run ok = run(chain("local a = 1 local x = a", " + a", 3000) + " print(x)");
+    check(ok.status == JKL_OK && ok.out == "3001\n", "nesting: a 3,000-term chain runs: " + ok.err);
 }
 
 void testDeterministicIteration()

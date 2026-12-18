@@ -46,7 +46,7 @@ and strides), the values several expressions share (`let`), and the operation th
 parameter bound to the operation's roles (`op`). The kernel source uses those names and never restates them.
 Every other artifact, such as hipDNN descriptor files or catalogs, is generated from the descriptor.
 
-An operation (RMSNorm, a 2-D convolution, scaled dot-product attention) is defined once for all the kernels that
+An operation (RMSNorm, a 2-D convolution, a GEMM) is defined once for all the kernels that
 compute it, in the operation library (`ops/`): its roles, its tensors' logical axes, its references and tolerance
 classes, and its smoke problems. A kernel states only how its own arguments follow from a problem of that
 operation.
@@ -90,7 +90,7 @@ own against an installed jitkc.
 src/ include/ std/ kb/ cmake/ tools/   jitkc: compiler, standard library, knowledge base, tools
 tests/                                  compiler and standard-library tests, with their test kernels (tests/kernels/)
 examples/                               example kernels and C API programs
-kernels/                                native kernels by family: attention/, conv/, norm/, each with NOTES.md,
+kernels/                                native kernels by family: conv/, norm/, each with NOTES.md,
                                         one directory per algorithm, tests/
 ported/                                 kernels from other projects: hipdnn/ (temporary)
 ```

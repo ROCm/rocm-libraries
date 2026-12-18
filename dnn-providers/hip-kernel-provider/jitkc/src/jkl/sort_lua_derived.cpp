@@ -40,6 +40,7 @@ using IdxT = unsigned int;
 // a < b, with the comparator (argument 2) or the < operator. a and b are stack indices (negative).
 bool sortComp(jkl_State* l, int a, int b)
 {
+    jkl_step(l); // the < operator runs no kernel code, so charge each comparison to the budget
     if(jkl_isnil(l, 2))
     {
         return jkl_compare(l, a, b, JKL_OPLT) != 0;

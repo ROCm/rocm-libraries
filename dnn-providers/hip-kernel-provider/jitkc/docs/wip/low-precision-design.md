@@ -415,7 +415,7 @@ compiler learns no library module.
 | C8 | Intrinsic rows: the 106 conversion, 49 sparse and remaining gfx1250 matrix rows, plus `dot4.f32.fp8*` and `sdot`/`udot`/`sudot`. These come from the planned [generated intrinsic table](plan.md#longer-term), which also checks immediate operands (matrix format codes 0–4, `op_sel`, `scale_sel`). | `src/core/intrinsics.cpp` |
 | C9 | Descriptor param types; hipDNN data-type mapping in the generator. | `src/desc/descriptor.cpp`, `jitkc hipdnn` |
 | C10 | `jitkcArgsSetBits`; one-byte packing of 8-bit by-value params; `jitkcArgsSetFloat` refuses storage params. | `include/jitkc/jitkc.h:229`, `src/api.cpp:904` |
-| C11 | Prerequisite fixes in the same code: f16 ↔ bf16 `cast` (today an invalid `fpext`, `src/codegen/llvm_emit.cpp:631`) and float → `i1` (today `fptosi`: 1.0 becomes poison, and bf16 → `i1` aborts LLVM). | `src/codegen/llvm_emit.cpp` |
+| C11 | Prerequisite fix in the same code: f16 ↔ bf16 `cast` (today an invalid `fpext`, `src/codegen/llvm_emit.cpp:631`). | `src/codegen/llvm_emit.cpp` |
 
 Diagnostics name the failing rule and the source line, as every compiler diagnostic does. For example:
 `cast: f8e4m3fnuz -> f32 on gfx950 uses the software path` is not a diagnostic but an artifact note, so an
@@ -467,7 +467,7 @@ and how it is verified.
 | # | Package | Size | Depends on | Verification |
 |---|---|---|---|---|
 | 0 | **Hardware facts:** check in the probe kernels and the format model; run them on gfx1200 and gfx1250 when hardware is available; record the results in the knowledge base | S | — | Probe outputs against the model; current results in [§2](#2-hardware-facts-measured) |
-| 1 | **Cast fixes:** f16 ↔ bf16 and float → `i1` (C11) | S | — | Language tests; byte identity of all kernels |
+| 1 | **Cast fix:** f16 ↔ bf16 (C11) | S | — | Language tests; byte identity of all kernels |
 | 2 | **Generated intrinsic table** including the low-precision rows and immediate-operand checks (C8) | M | — | Probe matrix and assembler, the existing intrinsic matrix test; no kernel changes |
 | 3 | **Types:** C1–C4, C6 (parse, print, LLVM mapping, verifier, constants, sub-byte addressing) | M | 1 | Language and diagnostics tests; byte identity of all kernels |
 | 4 | **Conversions:** C5 (legalization, both paths, `rne`/`sr`/`sat`/`nan`, E8M0 rules, packed vectors) | L | 2, 3 | Conversion conformance suite (package 6) on gfx1151, gfx942, gfx950, gfx1201 |
@@ -499,10 +499,6 @@ kernel by kernel under the byte-identity check.
     its first version is checked to admit every pair the hand-written table admits;
   - library changes are new functions and options. `std.target.fp8_format` keeps its values, now read
     from the compiler.
-- **The one semantic fix** (float → `i1` `cast`) could change a kernel that relies on today's `fptosi`
-  behaviour. Package 1 checks byte identity over every kernel. A kernel that changes is listed and the
-  fix waits for a decision, as the [library rules](std-library-design.md#zero-cost-and-byte-identity)
-  require.
 - **The check:** the existing byte-identity harness (front-end BIR comparison, then code objects for
   differing variants) over every kernel's knob space on representative RDNA and CDNA targets, run for
   every package that touches the compiler or the library.

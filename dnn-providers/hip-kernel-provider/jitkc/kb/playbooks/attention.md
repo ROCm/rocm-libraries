@@ -337,6 +337,6 @@ mapping, attention sinks, LSE output if requested, f16/bf16 inputs with f32 soft
 32-bit buffer range (`gpu/cdna-common.md`). Compare against an f32/f64 CPU reference.
 
 > **How to do it with jitkc.** Tolerances come from `kb/policy/tolerances.md` (classes `attention` for O,
-> `lse` for the LSE). The operation is `B/ops/sdpa_fwd.json`; a new attention kernel goes in a new
-> `attention` family of the kernel tree, with its `NOTES.md`, a port under `ported/` until it moves there. Time a variant with `B/tools/jitkc-tools run`
+> `lse` for the LSE). An attention kernel needs an operation file under `B/ops/` (none ships yet); it goes
+> in a new `attention` family of the kernel tree, with its `NOTES.md`. Time a variant with `B/tools/jitkc-tools run`
 > under the GPU lock; compare engines through hipDNN autotune with a fresh cache.

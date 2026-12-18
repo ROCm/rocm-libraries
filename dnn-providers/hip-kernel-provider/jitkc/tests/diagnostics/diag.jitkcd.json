@@ -10,7 +10,7 @@
   ],
   "knobs": [
     {"name": "case", "type": "enum", "role": "semantic", "default": "ok",
-     "values": ["ok", "eq", "lt", "escape", "print", "lds", "intops", "fidiv", "wmma", "lds_small", "iter_ok", "iter_arity", "iter_type", "var_big", "gep", "gep_bad", "no_ir_text", "no_call_text", "ifres", "ifres_count", "ifres_type", "ifres_noelse"]},
+     "values": ["ok", "eq", "lt", "escape", "print", "lds", "intops", "fidiv", "wmma", "lds_small", "iter_ok", "iter_arity", "iter_type", "var_big", "gep", "gep_bad", "no_ir_text", "no_call_text", "ifres", "ifres_count", "ifres_type", "ifres_noelse", "ptr_i1"]},
     {"name": "dyn", "type": "int", "values": [0, 65536], "default": 0}
   ],
   "launch": {"workgroup": [64], "grid": ["1"], "dynamic_lds": "dyn"}

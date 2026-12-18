@@ -1233,6 +1233,10 @@ jitkcStatus_t jitkcKnobsSetJson(jitkcKnobs_t* kn, const char* text, jitkcDiag_t*
                         jitkc::inputLimitDiagnostic("knobs", "the knob JSON", n, limits.knobs));
         }
     }
+    if(auto err = jitkc::jsonNestingError(text, "knobs JSON"); !err.empty())
+    {
+        return fail(diag, JITKC_STATUS_PARSE_ERROR, err);
+    }
     json j;
     try
     {
@@ -1926,6 +1930,10 @@ jitkcStatus_t jitkcKernelBindJson(const jitkcKernel_t* k,
     }
     try
     {
+        if(auto err = jitkc::jsonNestingError(problemJson, "problem"); !err.empty())
+        {
+            return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, err);
+        }
         json prob;
         try
         {

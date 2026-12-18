@@ -105,49 +105,6 @@ def conv_ndhwc_bwd_weights(x, dy, groups, stride, pad, dil, filter_spatial):
     return dw
 
 
-def attention_bshd(
-    q, k, v, scale, causal, bottom_right=0, window_left=-1, window_right=0
-):
-    """q [B, Sq, Hq, Dqk], k [B, Sk, Hkv, Dqk], v [B, Sk, Hkv, Dv] -> (o [B, Sq, Hq, Dv], lse [B, Hq, Sq]).
-    causal: key j is visible from query i when diag - window_left <= j <= diag + window_right
-    (diag = i, or i + Sk - Sq bottom-right; a negative window is unbounded). Fully masked rows: o = 0, lse = -inf.
-    """
-    # One (batch, head) slice at a time with BLAS products: the same math as one einsum over every head,
-    # with an Sq x Sk score matrix per slice instead of B x Hq x Sq x Sk (production-size prefill fits).
-    B, Sq, Hq, _ = q.shape
-    Sk, Hkv = k.shape[1], k.shape[2]
-    gk, gv = Hq // Hkv, Hq // v.shape[2]
-    vis = None
-    if causal:
-        i = np.arange(Sq)[:, None] + (Sk - Sq if bottom_right else 0)
-        j = np.arange(Sk)[None, :]
-        vis = np.ones((Sq, Sk), dtype=bool)
-        if window_right >= 0:
-            vis &= j <= i + window_right
-        if window_left >= 0:
-            vis &= j >= i - window_left
-    o = np.zeros((B, Sq, Hq, v.shape[3]))
-    lse = np.zeros((B, Hq, Sq))
-    for b in range(B):
-        for h in range(Hq):
-            s = np.matmul(q[b, :, h, :], k[b, :, h // gk, :].T) * scale
-            if vis is not None:
-                s = np.where(vis, s, -np.inf)
-            m = np.max(s, axis=-1, keepdims=True) if Sk else np.full((Sq, 1), -np.inf)
-            mz = np.where(np.isfinite(m), m, 0.0)
-            e = np.exp(s - mz)
-            ssum = e.sum(-1, keepdims=True)
-            with np.errstate(invalid="ignore", divide="ignore"):
-                p = np.where(ssum > 0, e / np.where(ssum > 0, ssum, 1), 0.0)
-                lse[b, h] = np.where(
-                    ssum[:, 0] > 0,
-                    mz[:, 0] + np.log(np.where(ssum[:, 0] > 0, ssum[:, 0], 1)),
-                    -np.inf,
-                )
-            o[b, :, h, :] = np.matmul(p, v[b, :, h // gv, :])
-    return o, lse
-
-
 # ------------------------------------------------------------------------------------- operations
 def add(t, p):
     return {"c": t["a"] + t["b"]}
@@ -525,36 +482,3 @@ def conv3d_bwd_weights_torch(t, p, torch):
         groups=p["G"],
     )
     return {"dw": dw}
-
-
-def sdpa_fwd(t, p):
-    bshd = [np.transpose(t[n], (0, 2, 1, 3)) for n in ("q", "k", "v")]
-    o, lse = attention_bshd(
-        *bshd,
-        p["scale"],
-        bool(p["causal"]),
-        p["bottom_right"],
-        p["window_left"],
-        p["window_right"],
-    )
-    return {"o": np.transpose(o, (0, 2, 1, 3)), "lse": lse}
-
-
-def sdpa_fwd_torch(t, p, torch):
-    q, k, v = t["q"], t["k"], t["v"]
-    k = k.repeat_interleave(p["heads_q"] // p["heads_kv"], 1)
-    v = v.repeat_interleave(p["heads_q"] // p["heads_v"], 1)
-    s = (q @ k.transpose(-1, -2)) * p["scale"]
-    if p["causal"]:
-        sq, sk = p["seqlen_q"], p["seqlen_kv"]
-        i = torch.arange(sq)[:, None] + (sk - sq if p["bottom_right"] else 0)
-        j = torch.arange(sk)[None, :]
-        vis = torch.ones(sq, sk, dtype=torch.bool)
-        if p["window_right"] >= 0:
-            vis &= j <= i + p["window_right"]
-        if p["window_left"] >= 0:
-            vis &= j >= i - p["window_left"]
-        s = s.masked_fill(~vis, float("-inf"))
-    lse = torch.logsumexp(s, -1)
-    o = torch.nan_to_num(torch.softmax(s, -1)) @ v
-    return {"o": o, "lse": lse}

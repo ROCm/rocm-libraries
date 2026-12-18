@@ -374,8 +374,9 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
         if(fs::exists(dj, ec))
         {
             std::string text;
-            nlohmann::json j = readModule(dj, text) ? nlohmann::json::parse(text, nullptr, false)
-                                                    : nlohmann::json();
+            nlohmann::json j = readModule(dj, text) && jsonNestingError(text, "").empty()
+                                   ? nlohmann::json::parse(text, nullptr, false)
+                                   : nlohmann::json();
             if(!over.empty())
             {
                 return over;

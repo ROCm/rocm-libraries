@@ -3,6 +3,9 @@
 
 -- std.mask: attention masks as key spans, and predicated fills (L2).
 --
+-- Status: this module shows the direction jitkc's std library is going (what is possible). It is
+-- informative, not a finished effort, and no shipped kernel uses it.
+--
 --   local mask = jitkc.import("std.mask")
 --   local W = mask.span{q = q_row, seq_q = sq, seq_kv = skv, causal = true, align_br = align_br,
 --                       right = right_bound, left = left_bound, no_window = NO_WINDOW}
