@@ -592,6 +592,10 @@ struct EngineDescriptor
     /// UED declares none or declares the `native` arm. The loader sets at most one of this
     /// and graphMatchNativeSymbol. Introduced in hipdnn_plugin_sdk 1.2.0.
     std::shared_ptr<const CompiledGraphPattern> graphMatchPattern;
+    /// Provider-controlled opt-in: when true, GenericPlanBuilder retains a copy of the
+    /// serialized graph bytes on slotted plans for kind 3 (graph-aware) plan serialization.
+    /// Defaults to false so kind 2 (HKMP) slotted engines incur zero graph-copy overhead.
+    bool retainGraphForSlotSerialization = false;
 };
 
 inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
@@ -611,7 +615,8 @@ inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
                     lhs.slots,
                     lhs.sharedWorkspaceToken,
                     lhs.operations,
-                    lhs.operationsMatch)
+                    lhs.operationsMatch,
+                    lhs.retainGraphForSlotSerialization)
                == std::tie(rhs.id,
                            rhs.name,
                            rhs.sortKernelCatalog,
@@ -627,7 +632,8 @@ inline bool operator==(const EngineDescriptor& lhs, const EngineDescriptor& rhs)
                            rhs.slots,
                            rhs.sharedWorkspaceToken,
                            rhs.operations,
-                           rhs.operationsMatch)
+                           rhs.operationsMatch,
+                           rhs.retainGraphForSlotSerialization)
            && detail::samePattern(lhs.graphMatchPattern, rhs.graphMatchPattern);
 }
 

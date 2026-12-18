@@ -359,7 +359,9 @@ enumerate:
   # are reduction.fields.performance, every other varying field is held at default.
   space: full
   # Fields of the registry spec every generated kernel carries: the whole
-  # Gfx942AttentionDenseSpec, so hkp_pack hydrates nothing from a changed default.
+  # Gfx942AttentionDenseSpec but the rocKE-only qk_lookahead, which no generated
+  # kernel sets (it stays False, so the symbol is unchanged); hkp_pack hydrates
+  # nothing else from a changed default.
   # use_bias_x4 is carried as null like the other policy fields (the kernel's policy
   # resolves it); an explicit value would rename the symbol (`_bx41`), and the
   # enumerated registry never sets one.
@@ -396,8 +398,9 @@ reduction:
     # pv_sched_fence_mask).
     ignored: [waves_per_eu, num_persistent, interleave, iglp, iglp_mode, pv_sched_fence_mask, v_row_pad, use_v_swizzle, kv_segments, window_wave_skip, chiplet_num_xcds]
   # Bounds the enumerated (swept) catalog; the shipped catalog is a reduced subset.
-  # 1500 bias-off kernels plus the bias cells' tile sweep (88 at the current dispatch).
-  aot_budget_per_arch: 1600
+  # 1524 bias-off kernels (24 of them the xcd_local persistent arms) plus the bias
+  # cells' tile sweep (88 at the current dispatch): 1612.
+  aot_budget_per_arch: 1700
 
 # How owner benchmark rows become hipDNN graphs (tools/ground_truth.py graphs).
 ground_truth:
@@ -635,8 +638,9 @@ launch_surface:
     guard: >
       fastDivKernargs() passes one (magic, shift) per PERSIST_DECODES[decode]
       .fastdiv_divisors entry, in that order -- qb_major (batch, Hq, gqa), hkv_major
-      (batch, gqa, nqb), bt_hkv_minor (batch, Hq), hq_minor_swz (nqb, Hq, gqa) -- from
-      fastDivPair(), calculate_magic_numbers with the magic as its i32 bit pattern;
+      (batch, gqa, nqb), bt_hkv_minor (batch, Hq), hq_minor_swz and xcd_local (nqb, Hq,
+      gqa) -- from fastDivPair(), calculate_magic_numbers with the magic as its i32 bit
+      pattern;
       gqa = Hq/Hkv and nqb = Sq/block_m. Never saved. Checked against
       calculate_magic_numbers for every divisor in 1..4096 and 512 random ones to 2^20,
       and against attention_dense_runtime_args over a shape table.
@@ -651,8 +655,10 @@ launch_surface:
       gridIllegality() restates each decode's check and the 2^30 dividend bound:
       hq_minor_swz needs Hq % 8 == 0 (both grids), and on the persistent grid
       num_persistent % 8 == 0 and an even query-block count under balance_causal
-      (causal, no window shorter than Skv); every persistent decode needs nqb*Hq*B, and
-      bt_hkv_minor also gqa*Hq, below 2^30. kernelMatches() declines, prepare() throws
+      (causal, no window shorter than Skv); xcd_local needs Hq % 8 == 0 and
+      num_persistent % 8 == 0 (each XCD a band of Hq/8 heads and num_persistent/8 CTAs);
+      every persistent decode needs nqb*Hq*B, and bt_hkv_minor also gqa*Hq, below 2^30.
+      kernelMatches() declines, prepare() throws
       BAD_PARAM and restore refuses the plan. Checked against Gfx942AttentionDenseSpec
       construction and fastdiv_kernargs over a shape table.
     test: dnn-providers/hip-kernel-provider/src/tests/engines/kernel_ingestor_engine/packs/TestAttentionDensePersistent.cpp

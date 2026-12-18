@@ -40,7 +40,7 @@ from ..AsmStoreState import VectorDataTypes
 from ..Common import assignParameterWithDefault, IsaInfo, \
                     print1, print2, printExit, printWarning, \
                     roundUp, INDEX_CHARS, IsaVersion, SemanticVersion, \
-                    roundUpToNearestMultiple, ceilDivide, effectiveMatrixInstMN, isPow2, \
+                    roundUpToNearestMultiple, effectiveMatrixInstMN, isPow2, \
                     clusterEnabled, streamKCluster, streamKMulticast, \
                     deriveWaveParams, \
                     swizzleGeometry
@@ -1119,6 +1119,21 @@ class FactorDimArgs:
     s = "FactorDimArgs\n"
     return s
 
+class NullTypeArg:
+  """A TypeArgs entry of none: the client runs the problem with a null pointer for that tensor."""
+  value = "none"
+
+  def toName(self):
+    return "None"
+
+  def __str__(self):
+    return self.value
+
+  __repr__ = __str__
+
+def isNullTypeArg(value):
+  return isinstance(value, NullTypeArg) or (isinstance(value, str) and value.lower() == "none")
+
 class BiasTypeArgs:
 
   ########################################
@@ -1127,6 +1142,9 @@ class BiasTypeArgs:
     self.totalProblemSizes = 0
     if problemType["UseBias"]:
       for btype in config:
+        if isNullTypeArg(btype):
+          self.biasTypes.append(NullTypeArg())
+          continue
         datatype = DataType(btype)
         if datatype not in problemType["BiasDataTypeList"]:
           printWarning("Datatype: %s not support in this kernel (%s)"%(datatype, str(problemType["BiasDataTypeList"])))
@@ -1139,6 +1157,29 @@ class BiasTypeArgs:
 
   def __str__(self):
     s = "BiasTypesArgs\n"
+    return s
+
+class ScaleAlphaVecTypeArgs:
+
+  ########################################
+  def __init__(self, problemType, config):
+    self.scaleAlphaVecTypes = []
+    self.totalProblemSizes = 0
+    if problemType["UseScaleAlphaVec"]:
+      for stype in config:
+        if isNullTypeArg(stype):
+          self.scaleAlphaVecTypes.append(NullTypeArg())
+          continue
+        datatype = DataType(stype)
+        if datatype != problemType["ComputeDataType"]:
+          printExit("ScaleAlphaVecTypeArgs: %s is not the compute data type %s; use it or none."
+                    % (datatype, problemType["ComputeDataType"]))
+        self.scaleAlphaVecTypes.append(datatype)
+
+      self.totalProblemSizes = len(self.scaleAlphaVecTypes)
+
+  def __str__(self):
+    s = "ScaleAlphaVecTypeArgs\n"
     return s
 
 class GateTypeArgs:
@@ -2453,6 +2494,20 @@ class Solution(collections.abc.Mapping):
             state[f"_ABTilePair{tc}"] = "AB_B16"
         elif dtype.is8bitFloat():
           state[f"_ABTilePair{tc}"] = "AB_B8"
+        elif dtype.is6bitFloat() and isgfx950:
+          if not (state["ProblemType"]["DataTypeA"].is6bitFloat()
+                  and state["ProblemType"]["DataTypeB"].is6bitFloat()):
+            reject(state, printRejectionReason,
+                   "UseSubtileImpl=1 fp6 requires both operands 6-bit")
+            return
+          if state["ProblemType"][f"SwizzleTensor{tc}"]:
+            reject(state, printRejectionReason,
+                   "UseSubtileImpl=1 fp6 does not support SwizzleTensor")
+            return
+          # No fp6 tail loop yet: only take K that is a whole number of DepthU.
+          if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
+            state["AssertSummationElementMultiple"] = state["DepthU"]
+          state[f"_ABTilePair{tc}"] = "AB_B6"
         elif dtype.is6bitFloat() or dtype.isFloat4():
           state[f"_ABTilePair{tc}"] = "AB_B4"
         else:
@@ -4103,9 +4158,8 @@ class Solution(collections.abc.Mapping):
         # mxfp8 (8-bit-float A and B) also accepts an odd MIWaveTile.  A wave or
         # workgroup can then start in the second half of a group; the kernel
         # reads the aligned group dwords and resolves that runtime start parity
-        # with one of two schemes (SubtileScaleEmit.oddScaleScheme), on the
-        # single-period path (DepthU=256); the dual-period path (DepthU=128)
-        # rejects an odd tile in depthUIteration.  What
+        # with one of two schemes (SubtileScaleEmit.oddScaleScheme), on both the
+        # dual-period (DepthU=128) and single-period (DepthU=256) paths.  What
         # the schemes do not serve (any other architecture or scale format than
         # the gfx950 host-pre-swizzled one included) is rejected below, once
         # the parameters they look at are derived (oddScaleSchemeRefusal).
@@ -6009,29 +6063,23 @@ class Solution(collections.abc.Mapping):
       # DU256 while selecting geometry, but DU256 has ScaleReuse=1 and must
       # retain its existing partition eligibility.
       if dualPeriodMXFP8:
-        # The dual-period main loop is scheduled half-disjoint, and that
-        # schedule does not place the scale fix-ups of an odd MIWaveTile
-        # dimension (the kernel would fail its scale order check): an odd tile
-        # is a single-period kernel.
-        if any(tiles % 2 for tiles in state["MIWaveTile"]):
-          reject(state, printRejectionReason,
-                 "UseSubtileImpl=1 mxfp8 odd MIWaveTile=[%d, %d] is not supported on the dual-period path "
-                 "(DepthU=%d): its half-disjoint schedule does not place the scale fix-ups of an odd "
-                 "dimension; use a DepthU multiple of 256"
-                 % (state["MIWaveTile"][0], state["MIWaveTile"][1], state["DepthU"]))
-          state["_DualPeriodMXFP8"] = False
-          return
-        # Kernel.mainLoop splits each MIWaveTile axis at the scale-LR
-        # granularity (2 MFMA tiles) with the scheduler's own rule, so count
-        # the partitions with that rule.  Partition-directed prefetch needs
-        # at least two partitions to have a distinct next partition.
-        from ..Components.Subtile.LogicalScheduler import SchedulerConfig
-        SCALE_LR_TILES = 2
+        # Kernel.mainLoop splits each MIWaveTile axis in half at the scale
+        # local-read granularity (SubtileScaleEmit.scaleLocalReadTiles) and the
+        # scheduler normalizes the split, so count the partitions with the same
+        # two rules.  Both axes have scale reads: a dual-period kernel is a
+        # gfx950 kernel, where MX scales on one operand only are rejected
+        # before this point.  Partition-directed prefetch needs at least two
+        # partitions to have a distinct next partition
+        # (Subtile/LogicalScheduler.MFMASchedulerConfig.__post_init__): without
+        # the check the solution validates and then asserts out of code-gen.
+        # Lazy import: Components/Subtile at module scope deadlocks the package load.
+        from ..Components.Subtile.LogicalScheduler import dualPeriodPartitionSizes
+        from ..Components.Subtile.SubtileGeometry import MXScaleLRGeometry
+        from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, scaleLocalReadTiles
         numPartitions = 1
-        for axis, tiles in zip("MN", state["MIWaveTile"]):
-          numPartitions *= len(SchedulerConfig._normalize_partition_sizes(
-              SchedulerConfig._even_split_size(tiles, SCALE_LR_TILES),
-              tiles, axis, SCALE_LR_TILES))
+        for dim, tiles in enumerate(state["MIWaveTile"]):
+          scaleReadTiles = scaleLocalReadTiles(isOddScaleDim(state, dim), MXScaleLRGeometry.subtileShape[0])
+          numPartitions *= len(dualPeriodPartitionSizes(tiles, scaleReadTiles, "MN"[dim]))
         if numPartitions < 2:
           reject(state, printRejectionReason,
                  "dual-period MXFP8 requires at least two normalized partitions")
@@ -6039,32 +6087,6 @@ class Solution(collections.abc.Mapping):
           return
 
       state["_DualPeriodMXFP8"] = dualPeriodMXFP8
-
-      # Dual-period turns on the scheduler's partition-directed prefetch, which
-      # halves the wave's MFMA-tile grid along each dimension and then requires
-      # the split to yield more than one partition
-      # (Subtile/LogicalScheduler.MFMASchedulerConfig.__post_init__). A boundary
-      # has to land on a scale local-read boundary, so the half is rounded up to
-      # the read's span -- Subtile/Kernel.py takes that from lrSubtileShape, the
-      # same MXScaleLRGeometry.subtileShape that fixes subtileNumSubIterK above.
-      # A dimension holding exactly one whole read therefore rounds back to its
-      # own size and cannot be cut. Mirror the scheduler's arithmetic rather
-      # than a derived tile size, so this relaxes on its own if that shape ever
-      # stops being a hardcoded 2. Without the check the solution validates and
-      # then asserts out of code-gen.
-      if dualPeriodMXFP8:
-        scaleLRTiles = 2  # MXScaleLRGeometry.subtileShape[0]
-        def _partitionSize(tiles):
-          return max(1, min(tiles, roundUpToNearestMultiple(
-              ceilDivide(tiles, 2), scaleLRTiles)))
-        if all(_partitionSize(t) >= t for t in state["MIWaveTile"]):
-          reject(state, printRejectionReason,
-                 "dual-period MXFP8 needs a MIWaveTile dimension spanning at "
-                 "least two scale local reads (%d scale MMA tiles each) so the "
-                 "partition-directed prefetch has a second partition to cycle "
-                 "through; got [%d, %d]"
-                 % (scaleLRTiles, state["MIWaveTile"][0], state["MIWaveTile"][1]))
-          return
 
       # Scale epoch period, in K.  The dual-period path decouples the scale
       # cadence from the data unroll: it loads the fixed 256-K swizzle tile,
@@ -6155,6 +6177,15 @@ class Solution(collections.abc.Mapping):
                  "UseSubtileImpl=1 does not support LocalSplitU>1 (got %d) with "
                  "dual-period MXFP8: the scale epoch spans several data "
                  "iterations and does not split with them" % state["LocalSplitU"])
+          return
+        # fp6 groups would read the wrong K: a group's K offset is sized in the
+        # 1-byte load footprint rather than fp6's 0.75 B, and its LDS write base
+        # takes the whole wave id rather than the wave's id within the group.
+        if (state["ProblemType"]["MacDataTypeA"].is6bitFloat()
+            or state["ProblemType"]["MacDataTypeB"].is6bitFloat()):
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl=1 does not support LocalSplitU>1 (got %d) with "
+                 "fp6 operands" % state["LocalSplitU"])
           return
         subIterKUnit = (subtileNumSubIterK(state, dualPeriodMXFP8)
                         * state["MatrixInstK"] * state["LocalSplitU"])
