@@ -54,14 +54,12 @@ CURSOR_METHODS = frozenset({"next", "swap", "toggleWrite", "lockRead", "resetFor
                             "backEdgeMap", "tailBarrierTokens"})
 #: The recorder helpers that put tokens on an instruction or take them off without naming the
 #: storage they belong to, and the files, relative to a package root, that may call them: the TDM
-#: components issue the tokens the recorder named (`tdmIssue`, `tdmStore`), and the GIR paths strip
-#: the tokens of what GIR orders instead: the hand-over of a legacy kernel GIR owns, develop's
-#: GirContract.py and the loop model's lowering.
+#: components issue the tokens the recorder named (`tdmIssue`, `tdmStore`), and the hand-over of a
+#: legacy kernel GIR owns and the loop model's lowering strip the tokens of what GIR orders instead.
 HELPER_CALLERS = {
     "attachTokens": frozenset({"Components/TensorDataMover.py"}),
     "stamp": frozenset(),
-    "dropTokens": frozenset({"Components/GirFrame/Finalize.py", "GirContract.py",
-                             "Lowering/gir_to_rocisa.py"}),
+    "dropTokens": frozenset({"Components/GirFrame/Finalize.py", "Lowering/gir_to_rocisa.py"}),
 }
 #: The methods that change a list, dict or set in place.
 MUTATORS = frozenset({"append", "extend", "insert", "pop", "remove", "clear", "update",

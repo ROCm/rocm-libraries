@@ -77,8 +77,8 @@
  * or with stinkytofu-opt `--no-vgpr-msb-unused-slots-dont-care`.
  * @note GirFrameMode: what the region passes do with the module's GIR frame
  * contract (GirFrameMode below): 0 Off, 1 Observe, 2 Own. Tensile sets 2 for
- * UseLoopModel kernels and the legacy 3-LDS TDM kernels its GirContract.py
- * orders, and 0 otherwise; `StinkyTofuGirFrameMode` forces 0 or 1.
+ * UseLoopModel kernels and the kernels of a legacy family it owns (tdm3 by
+ * default), and 0 otherwise; `StinkyTofuGirFrameMode` forces 0 or 1.
  * @note GirFrameDumpPath: when set and GirFrameMode is not Off, append the
  * backend half of the GIR frame differential to this file (see
  * GirFrameDumpPass.hpp).

@@ -322,6 +322,35 @@ def test_a_swap_marks_its_instructions_and_names_the_operands_it_moves(monkeypat
     assert list(states.girActions) == [0]
 
 
+def _tdmKernel(numWaves=4, fuse=0, mxA=32, mxB=32, **extra):
+    k = {"enableTDMA": True, "enableTDMB": True, "TDMInst": 3, "NumWaves": numWaves,
+         "TDMFuse": fuse, "ProblemType": {"MXBlockA": mxA, "MXBlockB": mxB}}
+    k.update(extra)
+    return k
+
+
+@pytest.mark.parametrize("k, expected", [
+    # TDMFuse=0: {A,B} and {MXSA,MXSB}, each set split by wave parity.
+    (_tdmKernel(), {"A": ("A", "B"), "B": ("A", "B"), "MXSA": ("MXSA", "MXSB")}),
+    # TDMFuse=1: each scale rides its data tensor's set.
+    (_tdmKernel(fuse=1), {"A": ("A", "MXSA"), "B": ("MXSB", "B")}),
+    # TDMFuse=2 on 4 waves: A, MXSA and MXSB share one set; B has its own.
+    (_tdmKernel(fuse=2), {"A": ("A", "MXSA", "MXSB"), "B": ("B",)}),
+    # TDMFuse=2 on 2 waves: MXSB shares MXSA's wave and issues after the set's load.
+    (_tdmKernel(numWaves=2, fuse=2), {"A": ("A", "MXSA"), "MXSB": ("MXSB",)}),
+    # Only MXSA present: the scale set carries it alone.
+    (_tdmKernel(mxB=0), {"A": ("A", "B"), "MXSA": ("MXSA",)}),
+    (_tdmKernel(mxA=0, mxB=0), {"A": ("A", "B")}),
+    # One wave or the subtile path: a load per tensor.
+    (_tdmKernel(numWaves=1), {"A": ("A",), "MXSA": ("MXSA",), "MXSB": ("MXSB",)}),
+    (_tdmKernel(UseSubtileImpl=True), {"A": ("A",), "MXSA": ("MXSA",)}),
+    # A tensor no descriptor set carries keeps a load of its own.
+    (_tdmKernel(), {"Metadata": ("Metadata",)}),
+])
+def test_a_tdm_load_moves_every_member_its_descriptor_set_moves(k, expected):
+    assert {tc: Recorder.setMembers(k, tc) for tc in expected} == expected
+
+
 def test_a_rebuild_marks_its_tdm_address_writes_and_keeps_a_buffer_of_two_only(monkeypatch):
     """A PAP descriptor refresh writes the base address of each set and adds the buffer it was in
     back; the reset that follows the prefetch writes the base alone."""

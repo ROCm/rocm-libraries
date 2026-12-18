@@ -94,7 +94,6 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
-from .GirContract import girTagTensorLoads, girTagBranch, girTdmLoadTiles, GIR_SINGLE_TILE_GUARD
 from .Components.GirFrame.Recorder import (EPILOGUE_LDS, READ, READ_STREAM, STORE_REMAP_LDS,
                                            TENSOR_STREAM, WRITE, operand, recorderOf)
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
@@ -3434,8 +3433,6 @@ class KernelWriterAssembly(KernelWriter):
       msg = "decoupled PGR thick-wait not covered in the emitted assembly"
     elif self.states.overflowedResources == 12:
       msg = "tail LDS reset has one block stride and a divergent pair has two"
-    elif self.states.overflowedResources == 13:
-      msg = "3 LDS buffers need the GIR frame contract, which does not cover this kernel"
     else:
       msg = "unknown"
 
@@ -12880,30 +12877,19 @@ class KernelWriterAssembly(KernelWriter):
               src1=hex(1), \
               comment="LoopCounter%s == 1 (PGR>=2, not Suppress: single-loop -> toPGR1)"%(loopChar) ))
           toPGR1 = Label.getFormatting(self.rapGetName(peel_entry_label()))
-          # Taken exactly when the prologue skipped its second load (same counter test).
-          singleTile = {GIR_SINGLE_TILE_GUARD: [1]}
-          severalTiles = {GIR_SINGLE_TILE_GUARD: [0]}
           if self._needsSingleLoopPGRSync(kernel):
             continueLabel = Label(self.labels.getUniqueNamePrefix("AfterSingleLoopPGRSync"), "")
-            skipSync = SCBranchSCC0(
+            module.add(SCBranchSCC0(
                 labelName=continueLabel.getLabelName(),
-                comment="more than 1 loop, skip single-loop PGR synchronization")
-            girTagBranch(self, skipSync, continueLabel.getLabelName(),
-                         requires=severalTiles, fallthroughRequires=singleTile)
-            module.add(skipSync)
+                comment="more than 1 loop, skip single-loop PGR synchronization"))
             module.add(self._wait(
                 kernel, tPA, tPB, 0, -1, -1,
                 "wait for single-loop PGR TDM loads"))
             module.add(self._scaffoldOwnedSync(kernel, "single-loop PGR bypass sync"))
-            skipToPGR1 = SBranch(labelName=toPGR1, comment="single-loop PGR sync done, toPGR1")
-            girTagBranch(self, skipToPGR1, toPGR1)
-            module.add(skipToPGR1)
+            module.add(SBranch(labelName=toPGR1, comment="single-loop PGR sync done, toPGR1"))
             module.add(continueLabel)
           else:
-            skipToPGR1 = SCBranchSCC1(labelName=toPGR1, comment="PGR=2 but only 1 loop, toPGR1")
-            girTagBranch(self, skipToPGR1, toPGR1, requires=singleTile,
-                         fallthroughRequires=severalTiles)
-            module.add(skipToPGR1)
+            module.add(SCBranchSCC1(labelName=toPGR1, comment="PGR=2 but only 1 loop, toPGR1"))
         if kernel["PrefetchGlobalRead"] >= 3:
           # early exit 1 (2<=loopCounter<=PGR-1) to second NGLL (no need GR Inc)
           endCounter = kernel["PrefetchGlobalRead"]-1
@@ -12950,15 +12936,11 @@ class KernelWriterAssembly(KernelWriter):
                     comment="enter Loop%s, skip loop-skip PGR synchronization"%loopChar))
           module.add(self._wait(kernel, tPA, tPB, 0, -1, -1, "wait for prefetched PGR TDM loads"))
           module.add(self._scaffoldOwnedSync(kernel, "loop-skip PGR bypass sync"))
-          skipLoop = SBranch(labelName=jumpLabel.getLabelName(), comment="do not enter Loop%s"%loopChar)
-          girTagBranch(self, skipLoop, jumpLabel.getLabelName())
-          module.add(skipLoop)
+          module.add(SBranch(labelName=jumpLabel.getLabelName(), comment="do not enter Loop%s"%loopChar))
           module.add(continueLabel)
         else:
-          skipLoop = SCBranchSCC1(labelName=jumpLabel.getLabelName(), \
-                    comment="do not enter Loop%s"%loopChar )
-          girTagBranch(self, skipLoop, jumpLabel.getLabelName())
-          module.add(skipLoop)
+          module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), \
+                    comment="do not enter Loop%s"%loopChar ))
 
       # A one-trip loop has no preceding closeLoop.  Prefetch the next
       # persistent tile before entering its sole/final trip.
@@ -13213,9 +13195,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), comment="exit Loop%s"%loopChar ))
     else: #finalLoop:
       if jumpNeeded and not rapNoBackEdge:
-        backEdge = finalJump(labelName=loopLabelBegin.getLabelName(), comment="restart Loop%s"%(loopChar))
-        girTagBranch(self, backEdge, loopLabelBegin.getLabelName())
-        module.add(backEdge)
+        module.add(finalJump(labelName=loopLabelBegin.getLabelName(), comment="restart Loop%s"%(loopChar)))
 
       if not tailLoop and loopIdx == self.states.unrollIdx:
         oddIterPreCode = Module()
@@ -17187,10 +17167,8 @@ class KernelWriterAssembly(KernelWriter):
       if not rapTdmDead:
         imod.middle.add(self.rapNullResidentTdmDescriptor(kernel, "tdmAGroup0+0"))
       if self.tdmIssuesOwnLoad(kernel, "A") and not rapTdmDead:
-        loadA = comp.issueLoad("tdmAGroup0", "tdmAGroup1", tdmAGroup2, tdmAGroup3,
-                               tensor=self.tdmLoadModifiers(kernel, tc))
-        girTagTensorLoads(self, loadA, girTdmLoadTiles(kernel, "A"), comp.mem_token)
-        imod.middle.add(loadA)
+        imod.middle.add(comp.issueLoad("tdmAGroup0", "tdmAGroup1", tdmAGroup2, tdmAGroup3,
+                                       tensor=self.tdmLoadModifiers(kernel, tc)))
       self._addTdmStashedIssuesAfter(imod.middle, kernel, "A", comp)
       # TODO: Embed metadata TDM issueLoad here (mirrors non-TDM pattern where globalReadBody(tP["tpsMetadata"])
       # is called after globalReadBody(tP) for the sparse tensor). This would allow _splitTdmLoad in SIA.py
@@ -17282,10 +17260,8 @@ class KernelWriterAssembly(KernelWriter):
         if not rapTdmDead:
           imod.middle.add(self.rapNullResidentTdmDescriptor(kernel, "tdmMXSAGroup0+0"))
         if self.tdmIssuesOwnLoad(kernel, "MXSA") and not rapTdmDead:
-          loadMXSA = comp.issueLoad("tdmMXSAGroup0", "tdmMXSAGroup1", None, None,
-                                    tensor=self.tdmLoadModifiers(kernel, tc))
-          girTagTensorLoads(self, loadMXSA, girTdmLoadTiles(kernel, "MXSA"), comp.mem_token)
-          imod.middle.add(loadMXSA)
+          imod.middle.add(comp.issueLoad("tdmMXSAGroup0", "tdmMXSAGroup1", None, None,
+                                         tensor=self.tdmLoadModifiers(kernel, tc)))
       return imod
 
     if tc == "Metadata" and kernel["enableTDMMetadata"]:
@@ -17309,10 +17285,8 @@ class KernelWriterAssembly(KernelWriter):
         isIterB = kernel.get("_TDMIterateModeB", False)
         tdmBGroup2 = "tdmBGroup2" if isIterB else None
         tdmBGroup3 = "tdmBGroup3" if isIterB else None
-        loadB = comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
-                               tensor=self.tdmLoadModifiers(kernel, tc))
-        girTagTensorLoads(self, loadB, girTdmLoadTiles(kernel, "B"), comp.mem_token)
-        imod.middle.add(loadB)
+        imod.middle.add(comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
+                                       tensor=self.tdmLoadModifiers(kernel, tc)))
         self._addTdmStashedIssuesAfter(imod.middle, kernel, "B", comp)
         return imod
       # A descriptor SET issues ONE load, by the member that owns it.  `numWaves == 1` is that
@@ -17343,10 +17317,8 @@ class KernelWriterAssembly(KernelWriter):
         isIterB = tdmGirIsIter(self, kernel, "B")
         tdmBGroup2 = "tdmBGroup2" if isIterB else None
         tdmBGroup3 = "tdmBGroup3" if isIterB else None
-        loadB = comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
-                               tensor=self.tdmLoadModifiers(kernel, tc))
-        girTagTensorLoads(self, loadB, girTdmLoadTiles(kernel, "B"), comp.mem_token)
-        imod.middle.add(loadB)
+        imod.middle.add(comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
+                                       tensor=self.tdmLoadModifiers(kernel, tc)))
         # TODO: Embed metadata TDM issueLoad here (mirrors non-TDM pattern where globalReadBody(tP["tpsMetadata"])
         # is called after globalReadBody(tP) for the sparse tensor). This would allow _splitTdmLoad in SIA.py
         # to extract and defer both B and metadata TDM loads together, eliminating the separate globalReadMetadata
@@ -17423,10 +17395,8 @@ class KernelWriterAssembly(KernelWriter):
               imod.middle.add(self.papTdmSetTailLdsBank(kernel, ldsAddrSgprName, tailBankSgpr))
           else:
             imod.middle.add(self.tdmResetTailLdsBuffer(kernel, ldsAddrSgprName))
-        loadMXSB = comp.issueLoad("tdmMXSBGroup0", "tdmMXSBGroup1", None, None,
-                                  tensor=self.tdmLoadModifiers(kernel, tc))
-        girTagTensorLoads(self, loadMXSB, girTdmLoadTiles(kernel, "MXSB"), comp.mem_token)
-        imod.middle.add(loadMXSB)
+        imod.middle.add(comp.issueLoad("tdmMXSBGroup0", "tdmMXSBGroup1", None, None,
+                                       tensor=self.tdmLoadModifiers(kernel, tc)))
       return imod
 
     # sizeK % LOCAL_DEPTHU
@@ -25623,10 +25593,7 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       return self.a2aPrefetchSegment(kernel, tPA, tPB, idxPgr, skipPGRn)
     imod.add(SCmpEQU32(src0=loopCounter, src1=hex(idxPgr), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
-    skipLoad = SCBranchSCC1(labelName=skipPGRn.getLabelName(), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr))
-    if kernel["PrefetchGlobalRead"] == 2 and idxPgr == 1:
-      girTagBranch(self, skipLoad, skipPGRn.getLabelName(), sets={GIR_SINGLE_TILE_GUARD: 1})
-    imod.add(skipLoad)
+    imod.add(SCBranchSCC1(labelName=skipPGRn.getLabelName(), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
     return imod
 
   def closePrefetchGlobalRead2orMore(self, kernel, tensorParametersA, tensorParametersB, idxPgr):
@@ -29050,9 +29017,7 @@ class KernelWriterAssembly(KernelWriter):
             mod.add(self.papTdmSetTailLdsBank(kernel, ldsAddrSgprName, tmpSgprRes.idx))
         else:
           mod.add(self.tdmResetTailLdsBuffer(kernel, ldsAddrSgprName))
-      issue = self._tdmStashedIssue(kernel, tP, comp)
-      girTagTensorLoads(self, issue, girTdmLoadTiles(kernel, tc), comp.mem_token)
-      mod.add(issue)
+      mod.add(self._tdmStashedIssue(kernel, tP, comp))
     return mod
 
   def _tdmStashedIssue(self, kernel, tP, comp) -> Module:

@@ -4,15 +4,21 @@
 
 import pytest
 
-from tensilelite.Common.GlobalParameters import globalParameters
+from tensilelite.Common.GlobalParameters import defaultGlobalParameters, globalParameters
 from tensilelite.Components.GirFrame import Mode, Recorder
 
 pytestmark = pytest.mark.unit
 
 LOOP_MODEL = {"UseLoopModel": True}
 LEGACY = {"UseLoopModel": False}
-TDM3 = {"UseLoopModel": False, "enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2,
-        "NumLdsBlk": 3}
+#: A tdm3 kernel GIR can own (`Mode.ownable`): StinkyTofu O3 at PGR2 on gfx1250, on four waves.
+TDM3 = {"UseLoopModel": False, "ISA": (12, 5, 0), "_ScheduleIterAlg": 0, "_StinkyTofuOptLevel": 3,
+        "enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 3,
+        "NumThreads": 128, "WavefrontSize": 32, "LocalSplitU": 1, "TDMSplit": False,
+        "PrefetchAcrossPersistent": False, "1LDSBuffer": 0, "HalfPLR": False,
+        "ExpandPointerSwap": False, "UnrollLoopSwapGlobalReadOrder": 0,
+        "DirectToVgprA": False, "DirectToVgprB": False,
+        "ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0}}
 TDM2_PGR2 = dict(TDM3, NumLdsBlk=2)
 
 
@@ -30,6 +36,63 @@ def test_gir_owns_loop_model_kernels_and_nothing_else_by_default(auto):
     assert Mode.girFrameMode(LEGACY) == Mode.OFF
     assert Mode.girFrameMode(TDM3) == Mode.OFF
     assert Mode.girFrameMode({}) == Mode.OFF
+
+
+@pytest.mark.parametrize("archName", ["", "gfx1250-strict"])
+def test_gir_owns_tdm3_by_default_in_every_build(monkeypatch, archName):
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "")
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameOwnFamilies",
+                        defaultGlobalParameters["StinkyTofuGirFrameOwnFamilies"])
+    monkeypatch.setitem(globalParameters, "StinkyTofuArchName", archName)
+    assert Mode.girFrameMode(TDM3) == Mode.OWN
+    assert Mode.keepsLegacyTripleBuffer(TDM3)
+    assert Mode.girFrameMode(TDM2_PGR2) == Mode.OFF
+
+
+@pytest.mark.parametrize("overrides", [
+    {}, {"1LDSBuffer": -1}, {"ProblemType": {"MXBlockA": 32, "MXBlockB": 32, "Sparse": 0}},
+])
+def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
+    auto(["tdm3"])
+    state = dict(TDM3, **overrides)
+    assert Mode.ownable(state)
+    assert Mode.keepsLegacyTripleBuffer(state)
+    assert Mode.girFrameMode(state) == Mode.OWN
+
+
+@pytest.mark.parametrize("overrides", [
+    {"ISA": (9, 5, 0)},
+    {"_ScheduleIterAlg": 3},
+    {"_StinkyTofuOptLevel": 0},
+    {"PrefetchGlobalRead": 1},
+    {"NumThreads": 32},
+    # StinkyTofu counts only MIWaveGroup's waves, so split-K waves would get no cross-wave fence.
+    {"LocalSplitU": 2},
+    {"WaveSplitK": True},
+    {"TDMSplit": True},
+    {"PrefetchAcrossPersistent": True},
+    # More than one loop body per trip.
+    {"HalfPLR": True},
+    {"ExpandPointerSwap": True},
+    {"UnrollLoopSwapGlobalReadOrder": 1},
+    {"DirectToVgprA": True},
+    # Decoupled PGR, even at equal depths.
+    {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
+])
+def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
+    auto(["tdm3"])
+    state = dict(TDM3, **overrides)
+    assert not Mode.ownable(state)
+    assert not Mode.keepsLegacyTripleBuffer(state)
+    assert Mode.girFrameMode(state) == Mode.OFF
+
+
+@pytest.mark.parametrize("overrides", [
+    {"enableTDMB": False}, {"1LDSBuffer": 1}, {"ProblemType": {"Sparse": 1}},
+])
+def test_a_kernel_out_of_the_family_keeps_two_buffers(auto, overrides):
+    auto(["tdm3"])
+    assert not Mode.keepsLegacyTripleBuffer(dict(TDM3, **overrides))
 
 
 @pytest.mark.parametrize("families", [["tdm3"], ["TDM3 "], "tdm3", "tdm3,"])
@@ -63,8 +126,6 @@ def test_any_other_value_is_refused(monkeypatch, value):
     monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", value)
     with pytest.raises(ValueError, match="StinkyTofuGirFrameMode"):
         Mode.girFrameMode(LOOP_MODEL)
-    with pytest.raises(ValueError, match="StinkyTofuGirFrameMode"):
-        Mode.forced()
     with pytest.raises(ValueError, match="StinkyTofuGirFrameMode"):
         Mode.keepsLegacyTripleBuffer(LEGACY)
 
