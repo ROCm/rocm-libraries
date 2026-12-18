@@ -200,7 +200,7 @@ bool isTensorAnchor(const StinkyInstruction& inst) {
 /// what the frame counter flow derived.
 ///
 /// `girFrameWaits` is that second half and is not implied by the first: the backend imports the
-/// contract on EnableGirFramePipeline alone, while emitting waits from it also needs
+/// contract on GirFrameMode Own alone, while emitting waits from it also needs
 /// EnableGirFrameWaitCntInsertion. With the map imported but no waits derived from it, dropping
 /// the fallback leaves the hazard guarded by nothing.
 bool girOwnsOrdering(const StinkyInstruction& inst, bool girFrameWaits) {
