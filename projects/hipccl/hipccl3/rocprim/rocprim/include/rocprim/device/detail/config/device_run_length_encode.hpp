@@ -819,87 +819,87 @@ constexpr auto run_length_encode_config_picker()
                        comp_target<gen::cdna4, target_arch::gfx950, gpu::mi355x, rep::amdgcn>>,
         reduce_by_key_config_params>
 {
-    // CONFIG: {'key_type': 'rocprim::int128_t', 'block_size_x': 512, 'ipt': 7}
+    // CONFIG: {'key_type': 'rocprim::int128_t', 'block_size_x': 256, 'ipt': 15}
     if constexpr((!rocprim::is_floating_point<key_type>::value) && (sizeof(key_type) > 8)
                  && (sizeof(key_type) <= 16))
     {
         return reduce_by_key_config_params{
-            {512, 7},
+            {256, 15},
             block_load_method::block_load_transpose,
             block_load_method::block_load_direct,
             block_scan_algorithm::using_warp_scan
         };
     }
-    // CONFIG: {'key_type': 'int64_t', 'block_size_x': 512, 'ipt': 15}
+    // CONFIG: {'key_type': 'int64_t', 'block_size_x': 256, 'ipt': 15}
     if constexpr((!rocprim::is_floating_point<key_type>::value) && (sizeof(key_type) > 4)
                  && (sizeof(key_type) <= 8))
     {
         return reduce_by_key_config_params{
-            {512, 15},
+            {256, 15},
             block_load_method::block_load_transpose,
             block_load_method::block_load_direct,
             block_scan_algorithm::using_warp_scan
         };
     }
-    // CONFIG: {'key_type': 'int', 'block_size_x': 512, 'ipt': 15}
+    // CONFIG: {'key_type': 'int', 'block_size_x': 256, 'ipt': 14}
     if constexpr((!rocprim::is_floating_point<key_type>::value) && (sizeof(key_type) > 2)
                  && (sizeof(key_type) <= 4))
     {
         return reduce_by_key_config_params{
-            {512, 15},
+            {256, 14},
             block_load_method::block_load_transpose,
             block_load_method::block_load_direct,
             block_scan_algorithm::using_warp_scan
         };
     }
-    // CONFIG: {'key_type': 'short', 'block_size_x': 512, 'ipt': 15}
+    // CONFIG: {'key_type': 'short', 'block_size_x': 512, 'ipt': 10}
     if constexpr((!rocprim::is_floating_point<key_type>::value) && (sizeof(key_type) > 1)
                  && (sizeof(key_type) <= 2))
     {
         return reduce_by_key_config_params{
-            {512, 15},
+            {512, 10},
             block_load_method::block_load_transpose,
             block_load_method::block_load_direct,
             block_scan_algorithm::using_warp_scan
         };
     }
-    // CONFIG: {'key_type': 'int8_t', 'block_size_x': 512, 'ipt': 15}
+    // CONFIG: {'key_type': 'int8_t', 'block_size_x': 256, 'ipt': 14}
     if constexpr((!rocprim::is_floating_point<key_type>::value) && (sizeof(key_type) <= 1))
     {
         return reduce_by_key_config_params{
-            {512, 15},
+            {256, 14},
             block_load_method::block_load_transpose,
             block_load_method::block_load_direct,
             block_scan_algorithm::using_warp_scan
         };
     }
-    // CONFIG: {'key_type': 'double', 'block_size_x': 512, 'ipt': 15}
+    // CONFIG: {'key_type': 'double', 'block_size_x': 256, 'ipt': 15}
     if constexpr((rocprim::is_floating_point<key_type>::value) && (sizeof(key_type) > 4)
                  && (sizeof(key_type) <= 8))
     {
         return reduce_by_key_config_params{
-            {512, 15},
+            {256, 15},
             block_load_method::block_load_transpose,
             block_load_method::block_load_direct,
             block_scan_algorithm::using_warp_scan
         };
     }
-    // CONFIG: {'key_type': 'float', 'block_size_x': 512, 'ipt': 15}
+    // CONFIG: {'key_type': 'float', 'block_size_x': 256, 'ipt': 14}
     if constexpr((rocprim::is_floating_point<key_type>::value) && (sizeof(key_type) > 2)
                  && (sizeof(key_type) <= 4))
     {
         return reduce_by_key_config_params{
-            {512, 15},
+            {256, 14},
             block_load_method::block_load_transpose,
             block_load_method::block_load_direct,
             block_scan_algorithm::using_warp_scan
         };
     }
-    // CONFIG: {'key_type': 'rocprim::half', 'block_size_x': 512, 'ipt': 15}
+    // CONFIG: {'key_type': 'rocprim::half', 'block_size_x': 512, 'ipt': 10}
     if constexpr((rocprim::is_floating_point<key_type>::value) && (sizeof(key_type) <= 2))
     {
         return reduce_by_key_config_params{
-            {512, 15},
+            {512, 10},
             block_load_method::block_load_transpose,
             block_load_method::block_load_direct,
             block_scan_algorithm::using_warp_scan
@@ -917,7 +917,10 @@ constexpr auto run_length_encode_config_picker()
                        comp_target<gen::unknown, target_arch::unknown, gpu::generic, rep::amdgcn>>,
         reduce_by_key_config_params>
 {
-    return reduce_by_key_config_params_base<key_type, value_type>();
+    return run_length_encode_config_picker<
+        comp_target<gen::cdna1, target_arch::gfx908, gpu::mi100, rep::amdgcn>,
+        key_type,
+        value_type>();
 }
 
 // All the existing configs should be auto generated

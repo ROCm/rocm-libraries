@@ -213,7 +213,7 @@ def _main_cli_policy_lines(tmp_path, yaml_globals, overrides):
         ini = tmp_path / "ClientParameters.ini"
         writeClientConfigIni(
             forBenchmark=True, problemSizes=ProblemSizesMockDummy(),
-            biasTypeArgs="", factorDimArgs=FactorDimArgs(problem, []),
+            biasTypeArgs="", scaleAlphaVecTypeArgs="", factorDimArgs=FactorDimArgs(problem, []),
             activationArgs="", icacheFlushArgs="",
             problemType=ContractionProblemType.FromOriginalState(problem.state),
             sourceDir=str(tmp_path), codeObjectFiles=[], resultsFileName=str(tmp_path / "results.csv"),
