@@ -156,7 +156,7 @@ namespace rocalution
     }
 
     template <typename T, typename I, typename J>
-    __global__ void kernel_csr_extract_inv_diag(I nrow,
+    __global__ void kernel_csr_extract_inv_diag(I ndiag,
                                                 const J* __restrict__ row_offset,
                                                 const I* __restrict__ col,
                                                 const T* __restrict__ val,
@@ -165,26 +165,29 @@ namespace rocalution
     {
         I ai = blockIdx.x * blockDim.x + threadIdx.x;
 
-        if(ai >= nrow)
+        if(ai >= ndiag)
         {
             return;
         }
 
+        T diag = static_cast<T>(0);
         for(J aj = row_offset[ai]; aj < row_offset[ai + 1]; ++aj)
         {
             if(ai == col[aj])
             {
-                if(val[aj] != static_cast<T>(0))
-                {
-                    vec[ai] = static_cast<T>(1) / val[aj];
-                }
-                else
-                {
-                    vec[ai] = static_cast<T>(1);
-
-                    *detect_zero = 1;
-                }
+                diag = val[aj];
+                break;
             }
+        }
+
+        if(diag == static_cast<T>(0))
+        {
+            vec[ai] = static_cast<T>(1);
+            atomicExch(detect_zero, 1);
+        }
+        else
+        {
+            vec[ai] = static_cast<T>(1) / diag;
         }
     }
 

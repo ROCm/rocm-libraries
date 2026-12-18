@@ -811,38 +811,40 @@ namespace rocalution
     template <typename ValueType>
     bool HostMatrixCSR<ValueType>::ExtractInverseDiagonal(BaseVector<ValueType>* vec_inv_diag) const
     {
+        const int ndiag = std::min(this->nrow_, this->ncol_);
         assert(vec_inv_diag != NULL);
-        assert(vec_inv_diag->GetSize() >= std::min(this->nrow_, this->ncol_));
+        assert(vec_inv_diag->GetSize() >= ndiag);
 
         HostVector<ValueType>* cast_vec_inv_diag
             = dynamic_cast<HostVector<ValueType>*>(vec_inv_diag);
 
         int detect_zero_diag = 0;
 
-        _set_omp_backend_threads(this->local_backend_, this->nrow_);
+        _set_omp_backend_threads(this->local_backend_, ndiag);
 
 #ifdef _OPENMP
-#pragma omp parallel for
+#pragma omp parallel for reduction(| : detect_zero_diag)
 #endif
-        for(int ai = 0; ai < this->nrow_; ++ai)
+        for(int ai = 0; ai < ndiag; ++ai)
         {
+            ValueType diag = static_cast<ValueType>(0);
             for(PtrType aj = this->mat_.row_offset[ai]; aj < this->mat_.row_offset[ai + 1]; ++aj)
             {
                 if(ai == this->mat_.col[aj])
                 {
-                    if(this->mat_.val[aj] != static_cast<ValueType>(0))
-                    {
-                        cast_vec_inv_diag->vec_[ai]
-                            = static_cast<ValueType>(1) / this->mat_.val[aj];
-                    }
-                    else
-                    {
-                        cast_vec_inv_diag->vec_[ai] = static_cast<ValueType>(1);
-                        detect_zero_diag            = 1;
-                    }
-
+                    diag = this->mat_.val[aj];
                     break;
                 }
+            }
+
+            if(diag == static_cast<ValueType>(0))
+            {
+                cast_vec_inv_diag->vec_[ai] = static_cast<ValueType>(1);
+                detect_zero_diag            = 1;
+            }
+            else
+            {
+                cast_vec_inv_diag->vec_[ai] = static_cast<ValueType>(1) / diag;
             }
         }
 
@@ -850,8 +852,8 @@ namespace rocalution
         {
             LOG_VERBOSE_INFO(
                 2,
-                "*** warning: in HostMatrixCSR::ExtractInverseDiagonal() a zero has been detected "
-                "on the diagonal. It has been replaced with one to avoid inf");
+                "*** warning: in HostMatrixCSR::ExtractInverseDiagonal() missing or zero "
+                "diagonal entries have been replaced with one");
         }
         return true;
     }

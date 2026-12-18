@@ -1196,6 +1196,46 @@ TYPED_TEST(preconditioners, jacobi_scales_by_the_inverse_diagonal)
     expect_near(values_of(*out), jacobi(ref, r), scaled_tol<T>(1e-15));
 }
 
+TYPED_TEST(preconditioners, jacobi_and_tns_treat_missing_and_stored_zero_diagonals_as_one)
+{
+    using T = typename TypeParam::value_type;
+    // The reference matrices have ones where the inputs have a zero diagonal.
+    // For TNS, cover K = I - L + L^2 also when L^2 or L itself has no entries.
+    const std::vector<std::pair<std::string, Csr<T>>> cases = {
+        {"one zero", from_dense<T>(3, 3, {2, -1, 0, -1, 1, -1, 0, -1, 4})},
+        {"zero diagonal", from_dense<T>(2, 2, {1, -1, -1, 1})},
+        {"zero matrix", from_dense<T>(2, 2, {1, 0, 0, 1})},
+    };
+    for(const auto& [name, ref] : cases)
+    {
+        SCOPED_TRACE(name);
+        const auto stored
+            = transformed(ref, [](int i, int j, T v) { return i == j && v == T(1) ? T(0) : v; });
+        const auto           missing = filtered(stored, [](int, int, T v) { return v != T(0); });
+        const std::vector<T> r(ref.n, 2);
+        for(bool store_zero : {true, false})
+        {
+            SCOPED_TRACE(store_zero ? "stored zero" : "missing diagonal");
+            auto A = this->make(store_zero ? stored : missing);
+
+            rocalution::Jacobi<Matrix<T>, Vector<T>, T> p;
+            p.SetOperator(*A);
+            p.Build();
+            expect_near(apply(p, *A, r), jacobi(ref, r), 0.0);
+
+            for(bool implicit : {true, false})
+            {
+                SCOPED_TRACE(implicit ? "implicit" : "explicit");
+                rocalution::TNS<Matrix<T>, Vector<T>, T> tns;
+                tns.Set(implicit);
+                tns.SetOperator(*A);
+                tns.Build();
+                expect_near(apply(tns, *A, r), truncated_neumann(ref, r), 0.0);
+            }
+        }
+    }
+}
+
 // Without entries there is no inverse diagonal, and Solve copies the right-hand side
 TYPED_TEST(preconditioners, jacobi_of_a_matrix_without_entries_is_the_identity)
 {
