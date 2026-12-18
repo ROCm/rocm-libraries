@@ -72,10 +72,12 @@ namespace
 
         ~lrb_analysis_buffers()
         {
-            free_async(this->wg_flags, this->stream);
-            free_async(this->rows_offsets_scratch, this->stream);
-            free_async(this->rows_bins, this->stream);
-            free_async(this->n_rows_bins, this->stream);
+            hipError_t status = hipSuccess;
+            rocsparse::free_async_if_set(this->wg_flags, this->stream, status);
+            rocsparse::free_async_if_set(this->rows_offsets_scratch, this->stream, status);
+            rocsparse::free_async_if_set(this->rows_bins, this->stream, status);
+            rocsparse::free_async_if_set(this->n_rows_bins, this->stream, status);
+            WARNING_IF_HIP_ERROR(status);
         }
 
         lrb_analysis_buffers(const lrb_analysis_buffers&) = delete;
@@ -90,14 +92,6 @@ namespace
             lrb.wg_flags             = std::exchange(this->wg_flags, nullptr);
             lrb.size                 = this->size;
             std::copy(std::begin(this->nRowsBins), std::end(this->nRowsBins), lrb.nRowsBins);
-        }
-
-        static void free_async(void* ptr, hipStream_t stream)
-        {
-            if(ptr != nullptr)
-            {
-                WARNING_IF_HIP_ERROR(rocsparse_hipFreeAsync(ptr, stream));
-            }
         }
 
         hipStream_t stream{};

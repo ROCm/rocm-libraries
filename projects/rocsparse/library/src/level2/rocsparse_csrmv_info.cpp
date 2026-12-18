@@ -56,6 +56,23 @@ void _rocsparse_csrmv_info::clear()
     this->max_nnz_per_row = -1;
 }
 
+hipError_t _rocsparse_csrmv_info::free_memory(hipStream_t stream)
+{
+    const hipError_t adaptive_status = this->adaptive.free_memory(stream);
+    const hipError_t lrb_status      = this->lrb.free_memory(stream);
+    const hipError_t nnzsplit_status = this->nnzsplit.free_memory(stream);
+
+    if(adaptive_status != hipSuccess)
+    {
+        return adaptive_status;
+    }
+    if(lrb_status != hipSuccess)
+    {
+        return lrb_status;
+    }
+    return nnzsplit_status;
+}
+
 rocsparse::csrmv_alg _rocsparse_csrmv_info::alg_for(rocsparse_operation operation) const
 {
     if(this->alg != rocsparse::csrmv_alg_default && this->trans == operation)

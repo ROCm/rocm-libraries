@@ -73,6 +73,11 @@ typedef struct _rocsparse_csrmv_info
 
     void clear();
 
+    // Frees the analysis buffers on stream, after the work already queued on it, without
+    // waiting for the device. Returns the first HIP error; a buffer whose free fails stays set,
+    // for the destructor to free.
+    hipError_t free_memory(hipStream_t stream);
+
     // Stored algorithm when the caller passes csrmv_alg_default and operation
     // is the one analysis ran for. Otherwise the static default map. operation
     // is the caller's operation, compared with this->trans.

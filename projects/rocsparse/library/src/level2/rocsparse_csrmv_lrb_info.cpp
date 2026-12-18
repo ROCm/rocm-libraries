@@ -28,37 +28,26 @@
 
 _rocsparse_lrb_info::~_rocsparse_lrb_info()
 {
-    // Due to the changes in the hipFree introduced in HIP 7.0
-    // https://rocm.docs.amd.com/projects/HIP/en/latest/hip-7-changes.html#update-hipfree
-    // we need to introduce a device synchronize here as the below hipFree calls are now asynchronous.
-    // hipFree() previously had an implicit wait for synchronization purpose which is applicable for all memory allocations.
-    // This wait has been disabled in the HIP 7.0 runtime for allocations made with hipMallocAsync and hipMallocFromPoolAsync.
-    WARNING_IF_HIP_ERROR(rocsparse_hipDeviceSynchronize());
-
-    WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->wg_flags));
-    WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->rows_offsets_scratch));
-    WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->rows_bins));
-    WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->n_rows_bins));
-
-    this->wg_flags             = nullptr;
-    this->rows_offsets_scratch = nullptr;
-    this->rows_bins            = nullptr;
-    this->n_rows_bins          = nullptr;
+    this->clear();
 }
 
 void _rocsparse_lrb_info::clear()
 {
-    // Due to the changes in the hipFree introduced in HIP 7.0
-    // https://rocm.docs.amd.com/projects/HIP/en/latest/hip-7-changes.html#update-hipfree
-    // we need to introduce a device synchronize here as the below hipFree calls are now asynchronous.
-    // hipFree() previously had an implicit wait for synchronization purpose which is applicable for all memory allocations.
-    // This wait has been disabled in the HIP 7.0 runtime for allocations made with hipMallocAsync and hipMallocFromPoolAsync.
-    THROW_IF_HIP_ERROR(rocsparse_hipDeviceSynchronize());
+    if(this->wg_flags != nullptr || this->rows_offsets_scratch != nullptr
+       || this->rows_bins != nullptr || this->n_rows_bins != nullptr)
+    {
+        // Due to the changes in the hipFree introduced in HIP 7.0
+        // https://rocm.docs.amd.com/projects/HIP/en/latest/hip-7-changes.html#update-hipfree
+        // we need to introduce a device synchronize here as the below hipFree calls are now asynchronous.
+        // hipFree() previously had an implicit wait for synchronization purpose which is applicable for all memory allocations.
+        // This wait has been disabled in the HIP 7.0 runtime for allocations made with hipMallocAsync and hipMallocFromPoolAsync.
+        WARNING_IF_HIP_ERROR(rocsparse_hipDeviceSynchronize());
 
-    THROW_IF_HIP_ERROR(rocsparse_hipFree(this->wg_flags));
-    THROW_IF_HIP_ERROR(rocsparse_hipFree(this->rows_offsets_scratch));
-    THROW_IF_HIP_ERROR(rocsparse_hipFree(this->rows_bins));
-    THROW_IF_HIP_ERROR(rocsparse_hipFree(this->n_rows_bins));
+        WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->wg_flags));
+        WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->rows_offsets_scratch));
+        WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->rows_bins));
+        WARNING_IF_HIP_ERROR(rocsparse_hipFree(this->n_rows_bins));
+    }
 
     this->wg_flags             = nullptr;
     this->rows_offsets_scratch = nullptr;
@@ -66,4 +55,19 @@ void _rocsparse_lrb_info::clear()
     this->n_rows_bins          = nullptr;
     this->size                 = 0;
     memset(this->nRowsBins, 0, sizeof(this->nRowsBins));
+}
+
+hipError_t _rocsparse_lrb_info::free_memory(hipStream_t stream)
+{
+    hipError_t status = hipSuccess;
+    rocsparse::free_async_if_set(this->wg_flags, stream, status);
+    rocsparse::free_async_if_set(this->rows_offsets_scratch, stream, status);
+    rocsparse::free_async_if_set(this->rows_bins, stream, status);
+    rocsparse::free_async_if_set(this->n_rows_bins, stream, status);
+
+    if(status == hipSuccess)
+    {
+        this->clear();
+    }
+    return status;
 }

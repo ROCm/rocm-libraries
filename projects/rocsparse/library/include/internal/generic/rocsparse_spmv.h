@@ -155,7 +155,9 @@ extern "C" {
 *  For \ref rocsparse_format_csr and \ref rocsparse_format_csc, the \ref rocsparse_spmv_stage_preprocess stage
 *  stores analysis for only one \p alg and \p trans at a time in \p mat. Calling
 *  \ref rocsparse_spmv_stage_preprocess again on the same \p mat frees any previous analysis before computing the
-*  new one, even for the same \p alg. Calling \ref rocsparse_spmv_stage_compute with an \p alg that does not match
+*  new one, even for the same \p alg. The previous analysis is freed in stream order on the stream of \p handle,
+*  so a compute stage that uses it on another stream must complete before that preprocess stage is called.
+*  Calling \ref rocsparse_spmv_stage_compute with an \p alg that does not match
 *  the currently stored analysis returns \ref rocsparse_status_invalid_value, and so does an adaptive or LRB compute
 *  with another \p trans; \ref rocsparse_spmv_alg_csr_rowsplit needs no analysis and runs with any stored
 *  analysis. A compute with \ref rocsparse_spmv_alg_default uses the algorithm that a preprocess with

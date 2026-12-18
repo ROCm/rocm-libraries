@@ -24,6 +24,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <hip/hip_runtime_api.h>
+
 namespace rocsparse
 {
     // LRB processes bins 0 to lrb_num_bins - 1, i.e. rows of up to 2^31 non-zeros.
@@ -45,6 +48,13 @@ typedef struct _rocsparse_lrb_info
     int64_t nRowsBins[rocsparse::lrb_num_bins]{}; // host array
 
     ~_rocsparse_lrb_info();
+
+    // Waits for the device before it frees the buffers, since no stream orders the free after
+    // the kernels that read them. Does nothing when no buffer is allocated. Never throws.
     void clear();
+
+    // Frees the buffers on stream, after the work already queued on it. A buffer whose free
+    // fails stays set, and the first error is returned.
+    hipError_t free_memory(hipStream_t stream);
 
 } * rocsparse_lrb_info;
