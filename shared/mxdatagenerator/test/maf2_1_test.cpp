@@ -272,15 +272,20 @@ namespace
     // scale, then its elements in order. Covers tail blocks (40 = 2*16 + 8).
     TYPED_TEST(Maf2_1Test, MatchesSerialThreadLayout)
     {
-        // Restore the thread count even when an ASSERT returns early.
+        // Restore the thread count and dynamic setting even when an ASSERT returns early.
         struct RestoreThreads
         {
             int n;
+            int dynamic;
             ~RestoreThreads()
             {
                 omp_set_num_threads(n);
+                omp_set_dynamic(dynamic);
             }
-        } restore{omp_get_max_threads()};
+        } restore{omp_get_max_threads(), omp_get_dynamic()};
+        // Dynamic teams (OMP_DYNAMIC=true) may size the generator's region differently from
+        // teamSize's.
+        omp_set_dynamic(0);
         for(int threads : {1, 7, 32})
         {
             omp_set_num_threads(threads);
