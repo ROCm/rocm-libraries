@@ -441,11 +441,11 @@ try
     // this point.  If this is actually an MPI transform, these
     // bricks will be recreated with correct rank when we gather all
     // of the brick data at plan creation time.
-    auto brick_ptr
-        = std::make_unique<rocfft_brick_t>(std::vector<size_t>{field_lower, field_lower + dim},
-                                           std::vector<size_t>{field_upper, field_upper + dim},
-                                           std::vector<size_t>{brick_stride, brick_stride + dim},
-                                           rocfft_location_t{0, deviceID});
+    std::unique_ptr<rocfft_brick_t> brick_ptr(
+        new rocfft_brick_t(std::vector<size_t>{field_lower, field_lower + dim},
+                           std::vector<size_t>{field_upper, field_upper + dim},
+                           std::vector<size_t>{brick_stride, brick_stride + dim},
+                           rocfft_location_t{0, deviceID}));
     *brick = brick_ptr.release();
     return rocfft_status_success;
 }
@@ -2338,7 +2338,7 @@ static rocfft_field_t MakeFieldDimContiguous(const rocfft_field_t&      field,
         out_bricks[i].layout = data_set_t{
             brick_lower, brick_upper, brick_strides, field.get_array_type(), field.get_precision()};
     }
-    return rocfft_field_t{std::move(out_bricks), field.get_array_type(), field.get_precision()};
+    return rocfft_field_t{std::move(out_bricks)};
 }
 
 std::vector<size_t> rocfft_plan_t::GlobalTranspose(const field_view_t&        input,
@@ -3259,10 +3259,14 @@ rocfft_field_t MakeFieldWithPencilSplit(const rocfft_field_t&      currentField,
 
         // assign device/rank in a round-robin fashion
         const auto& ref_brick = currentField.get_brick(i % currentField.num_bricks());
-        out_bricks.emplace_back(brick_lower, brick_upper, brick_strides, ref_brick.location);
+        out_bricks.emplace_back(data_set_t{brick_lower,
+                                           brick_upper,
+                                           brick_strides,
+                                           currentField.get_array_type(),
+                                           currentField.get_precision()},
+                                ref_brick.location);
     }
-    return rocfft_field_t{
-        std::move(out_bricks), currentField.get_array_type(), currentField.get_precision()};
+    return rocfft_field_t{std::move(out_bricks)};
 }
 
 // get transpose plan structure
