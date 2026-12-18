@@ -868,16 +868,16 @@ CaseOutcome CaseExecutor::run(const Case& c,
         for(const auto& dump : dumps)
         {
             auto& engineDump = *engineOutputs.at(dump.uid);
-            std::string problem = itb::checkRngDump(engineDump, dump.dropoutProbability);
+            const auto qLengths = liveLengths(
+                dump.lengths.seqLenQUid, dump.lengths.cuSeqLenQUid, dump.lengths.qUid);
+            const auto kvLengths = liveLengths(
+                dump.lengths.seqLenKvUid, dump.lengths.cuSeqLenKvUid, dump.lengths.kUid);
+            std::string problem
+                = itb::checkRngDump(engineDump, dump.dropoutProbability, qLengths, kvLengths);
             if(problem.empty())
             {
                 problem = itb::compareRngDumps(
-                    engineDump,
-                    *refOutputs.at(dump.uid),
-                    liveLengths(
-                        dump.lengths.seqLenQUid, dump.lengths.cuSeqLenQUid, dump.lengths.qUid),
-                    liveLengths(
-                        dump.lengths.seqLenKvUid, dump.lengths.cuSeqLenKvUid, dump.lengths.kUid));
+                    engineDump, *refOutputs.at(dump.uid), qLengths, kvLengths);
             }
             if(!problem.empty())
             {
