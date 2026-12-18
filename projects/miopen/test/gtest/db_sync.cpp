@@ -1166,11 +1166,13 @@ void StaticFDBSync(const std::string& arch, const size_t num_cu)
     // exactly what this device would load. num_cu==0 params (gfx11xx) keep their existing behavior.
     const auto real_cu  = static_cast<int>(handle.miopen::Handle::GetMaxComputeUnits());
     const auto sysdb_cu = miopen::GetSysDbSelectionCu(arch, real_cu);
-    if(num_cu != 0 && sysdb_cu != static_cast<int>(num_cu))
+    handle.num_cu       = num_cu;
+    // The gfx1103 selector compares physical CUs, while the test parameter counts WGPs.
+    const auto param_cu = arch == "gfx1103" ? handle.GetMaxHardwareComputeUnits() : num_cu;
+    if(num_cu != 0 && sysdb_cu != static_cast<int>(param_cu))
         GTEST_SKIP() << "Skipping " << arch << " param " << num_cu << ": this device reports "
                      << real_cu << " compute units and selects the system db for " << sysdb_cu
                      << ", which differs from this param.";
-    handle.num_cu = num_cu;
     SetupPaths(fdb_file_path, pdb_file_path, kdb_file_path, handle);
     std::cout << "Handle CU count: " << handle.GetMaxComputeUnits()
               << " Parameter Value: " << num_cu << std::endl;
@@ -1302,7 +1304,8 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                                          // 30-WGP parts instead of failing on a missing file.
                                          std::make_pair("gfx1101", 27),
                                          std::make_pair("gfx1102", 0),
-                                         // gfx11038 is tuned for 8 CUs (4 WGPs) on Radeon 760M.
+                                         // HIP reports WGPs for the 4-CU 740M and 8-CU 760M.
+                                         std::make_pair("gfx1103", 2),
                                          std::make_pair("gfx1103", 4),
                                          // Only one gfx1150 configuration ships a system DB
                                          // (gfx115010). 8 makes StaticFDBSync skip the other

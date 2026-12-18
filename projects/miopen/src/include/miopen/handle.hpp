@@ -371,8 +371,7 @@ private:
 inline std::ostream& operator<<(std::ostream& os, const Handle& handle) { return handle.Print(os); }
 
 /// Returns the compute-unit count to use when selecting a *system* database by
-/// closest CU count. For most devices this is just the real CU count, but some
-/// ASICs ship no dedicated system DB and must borrow a sibling's tuning.
+/// closest CU count. The input is the count reported by GetMaxComputeUnits().
 ///
 /// Low-CU gfx942 parts ship no dedicated system DB. The default closest-by-CU
 /// search would otherwise land them on a sibling whose tuning is a poorer match;
@@ -380,11 +379,15 @@ inline std::ostream& operator<<(std::ostream& os, const Handle& handle) { return
 ///
 /// This affects system-DB selection only; user DBs continue to use the device's
 /// own basename, so the device still reads/writes its own tuned data.
-inline int GetSysDbSelectionCu(const std::string& db_id, int real_cu_count)
+inline int GetSysDbSelectionCu(const std::string& db_id, int reported_count)
 {
-    if(db_id == "gfx942" && real_cu_count <= 80)
+    if(db_id == "gfx942" && reported_count <= 80)
         return 304;
-    return real_cu_count;
+    // gfx1103 reports WGPs, but DbBasenameFor encodes physical CUs. Comparing
+    // six WGPs to the 4- and 8-CU databases would make the 12-CU part a tie.
+    if(db_id == "gfx1103")
+        return reported_count * 2;
+    return reported_count;
 }
 
 struct AutoEnableProfiling

@@ -27,11 +27,8 @@
 #include <miopen/handle.hpp>
 #include <gtest/gtest.h>
 
-// Unit tests for miopen::GetSysDbSelectionCu, which maps a device's real
-// compute-unit count to the CU count used when picking a *system* database by
-// closest-CU match. Low-CU gfx942 parts (e.g. MI308) ship no dedicated system
-// DB, so they are redirected to the high-CU (304) gfx942 system database.
-// The redirect must be scoped to gfx942 and must not perturb any other device.
+// GetSysDbSelectionCu maps the reported device count to the count used
+// for closest-CU system database selection.
 
 namespace {
 
@@ -67,6 +64,11 @@ TEST_P(CPU_SysDbSelectionCu_NONE, Gfx942HighCuUnchanged)
     EXPECT_EQ(miopen::GetSysDbSelectionCu("gfx942", 228), 228);
     EXPECT_EQ(miopen::GetSysDbSelectionCu("gfx942", gfx942_sysdb_target_cu),
               gfx942_sysdb_target_cu);
+}
+
+TEST_P(CPU_SysDbSelectionCu_NONE, Gfx1103ConvertsWgpsToPhysicalCUs)
+{
+    EXPECT_EQ(miopen::GetSysDbSelectionCu("gfx1103", 6), 12);
 }
 
 TEST_P(CPU_SysDbSelectionCu_NONE, OtherArchesArePassthrough)
