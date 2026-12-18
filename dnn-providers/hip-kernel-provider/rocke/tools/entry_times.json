@@ -163,9 +163,6 @@
         "rocke_library_attention_bias_gpu_pytest",
         "rocke_library_attention_strided_gpu_pytest"
       ],
-      "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
-        "rocke_pytest_other"
-      ],
       "Linux gfx942 run of a standalone install of the branch at 3eeb653109f, 2026-12-17: one unsharded run of the attention, attention GPU and library GPU entries with pytest --durations=0 --durations-min=0": [
         "rocke_library_attention_gpu_pytest",
         "rocke_library_attention_pytest",
@@ -182,6 +179,9 @@
         "rocke_hip_source_identity",
         "rocke_library_gfx950_dense_builder_pytest",
         "rocke_library_sdpa_pytest"
+      ],
+      "Linux gfx942 run of a standalone install of the branch at afae2e7197d, 2026-12-18: one unsharded run of the entry with pytest --durations=0 --durations-min=0": [
+        "rocke_pytest_other"
       ]
     },
     "seconds": {
@@ -298,7 +298,7 @@
       "rocke_portable_ir_recipe_vm_replay": 0.01,
       "rocke_pytest_core": 51.59,
       "rocke_pytest_instances_dispatch": 25.34,
-      "rocke_pytest_other": 49.92,
+      "rocke_pytest_other": 59.24,
       "rocke_pytest_runtime_tools": 16.82,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
@@ -892,22 +892,34 @@
         "instances/test_rocke_multiarch.py::TestDatalayoutDriftGuard::test_datalayout_matches_hip_compiler_emitted_ir": 6.53
       },
       "rocke_pytest_other": {
-        "support/test_ctest_workers.py::test_a_test_past_its_time_limit_is_named_and_fails_the_run": 2.48,
-        "support/test_ctest_workers.py::test_a_worker_stops_when_the_run_is_killed": 1.01,
-        "support/test_ctest_workers.py::test_no_run_alone_process_starts_after_an_interrupted_worker": 1.33,
-        "support/test_ctest_workers.py::test_no_run_alone_process_starts_when_none_is_selected": 1.44,
-        "support/test_ctest_workers.py::test_run_alone_tests_run_after_every_worker_has_exited": 2.27,
-        "support/test_ctest_workers.py::test_run_alone_tests_run_when_worker_0_reports_nothing": 2.26,
-        "support/test_ctest_workers.py::test_the_run_alone_process_runs_only_its_ci_shards_tests": 1.1,
-        "support/test_item_time_limit.py::test_a_measured_time_raises_only_its_own_tests_limit": 2.79,
-        "support/test_item_time_limit.py::test_the_thread_method_waits_for_a_native_call_that_holds_the_gil": 3.24,
-        "test_rocke.py::TestLlvmFlavorEnumeration::test_no_hand_rolled_flavor_membership_lists": 1.71,
-        "test_sweep_build_pool.py::TestSweepBuildPool::test_dead_worker_does_not_hang_the_stage": 2.07,
-        "test_sweep_build_pool.py::TestSweepBuildPool::test_no_watchdog_waits_for_a_slow_build": 1.12,
-        "test_sweep_config.py::TestInertSweepDetection::test_a_degenerate_sweep_is_reported_separately": 1.1,
-        "test_sweep_config.py::TestInertSweepDetection::test_a_live_trait_is_not_flagged": 1.18,
-        "test_sweep_config.py::TestInertSweepDetection::test_ab_load_elem_bytes_is_flagged_under_tdm": 1.12,
-        "test_sweep_config.py::TestInertSweepDetection::test_waves_per_eu_is_flagged_on_lds_pinned_tiles": 3.1
+        "support/test_ctest_workers.py::test_a_failing_test_fails_the_run_and_shows_its_output": 1.21,
+        "support/test_ctest_workers.py::test_a_process_a_worker_test_starts_is_no_worker": 1.25,
+        "support/test_ctest_workers.py::test_a_run_that_selects_nothing_exits_as_without_workers": 1.77,
+        "support/test_ctest_workers.py::test_a_test_past_its_time_limit_is_named_and_fails_the_run": 3.12,
+        "support/test_ctest_workers.py::test_a_worker_stops_when_the_run_is_killed": 2.01,
+        "support/test_ctest_workers.py::test_a_worker_with_no_share_passes": 1.19,
+        "support/test_ctest_workers.py::test_each_selected_test_runs_in_exactly_one_worker[1/3]": 1.85,
+        "support/test_ctest_workers.py::test_each_selected_test_runs_in_exactly_one_worker[None]": 1.79,
+        "support/test_ctest_workers.py::test_each_worker_gets_its_own_basetemp": 1.3,
+        "support/test_ctest_workers.py::test_each_worker_runs_on_its_share_of_the_cpus": 1.32,
+        "support/test_ctest_workers.py::test_no_run_alone_process_starts_after_an_interrupted_worker": 2.19,
+        "support/test_ctest_workers.py::test_no_run_alone_process_starts_when_none_is_selected": 2.01,
+        "support/test_ctest_workers.py::test_run_alone_tests_run_after_every_worker_has_exited": 3.26,
+        "support/test_ctest_workers.py::test_run_alone_tests_run_when_worker_0_reports_nothing": 3.2,
+        "support/test_ctest_workers.py::test_the_run_alone_process_runs_only_its_ci_shards_tests": 2.44,
+        "support/test_item_time_limit.py::test_a_measured_time_never_lowers_the_entry_limit[seconds=0.01]": 1.1,
+        "support/test_item_time_limit.py::test_a_measured_time_raises_only_its_own_tests_limit": 3.07,
+        "support/test_item_time_limit.py::test_a_timeout_mark_may_tighten_the_entry_limit": 1.2,
+        "support/test_item_time_limit.py::test_the_thread_method_waits_for_a_native_call_that_holds_the_gil": 3.6,
+        "support/test_require_gpu.py::test_a_missing_gpu_fails_the_run_with_the_plugin": 1.15,
+        "support/test_run_records.py::test_a_child_pytest_process_writes_records_of_its_own": 1.38,
+        "support/test_run_records.py::test_a_process_that_ends_before_its_session_finishes_leaves_its_tests_unfinished": 1.39,
+        "support/test_run_records.py::test_a_pytest_over_a_fixture_tree_records_nothing": 1.22,
+        "test_rocke.py::TestLlvmFlavorEnumeration::test_no_hand_rolled_flavor_membership_lists": 2.42,
+        "test_rocke.py::TestValidationHarness::test_benchmark_case_runs_torch_eager_baseline": 6.98,
+        "test_rocke.py::TestWorkspaceMaterialize::test_materialize_with_fake_pool_binds_tensors": 8.37,
+        "test_sweep_build_pool.py::TestSweepBuildPool::test_dead_worker_does_not_hang_the_stage": 2.41,
+        "test_sweep_build_pool.py::TestSweepBuildPool::test_no_watchdog_waits_for_a_slow_build": 1.16
       },
       "rocke_pytest_runtime_tools": {
         "portable_ir/test_portable_ir.py::test_unit[test_roller]": 1.17,
@@ -967,7 +979,7 @@
       "rocke_platform_gpu_pytest": 977,
       "rocke_pytest_core": 13402,
       "rocke_pytest_instances_dispatch": 880,
-      "rocke_pytest_other": 1779,
+      "rocke_pytest_other": 1808,
       "rocke_pytest_runtime_tools": 1155,
       "rocke_reference_common_pytest": 483,
       "rocke_sdpa_gpu_gfx942_pytest": 11,
