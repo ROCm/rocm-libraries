@@ -12,6 +12,7 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -113,6 +114,16 @@ namespace
         // log2(0.3) = -1.74 -> -2, log2(5) = 2.32 -> 2.
         EXPECT_EQ(maf2_1PowerOfTwoScaleBytes(0.3, 5.0, scales),
                   (std::vector<uint8_t>{125, 126, 127, 128, 129}));
+        // The caller's rounding mode does not change the set (FE_UPWARD gave 126 .. 130 under
+        // std::nearbyint). volatile keeps the compiler from folding the calls at compile time.
+        volatile double lo = 0.3, hi = 5.0;
+        for(int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO})
+        {
+            ASSERT_EQ(std::fesetround(mode), 0);
+            const auto bytes = maf2_1PowerOfTwoScaleBytes(lo, hi, scales);
+            std::fesetround(FE_TONEAREST);
+            EXPECT_EQ(bytes, (std::vector<uint8_t>{125, 126, 127, 128, 129})) << "mode=" << mode;
+        }
         // Saturates at 2^127 (byte 254).
         const auto wide = maf2_1PowerOfTwoScaleBytes(0.0, 1e300, scales);
         EXPECT_EQ(wide.size(), 255u);

@@ -780,8 +780,10 @@ namespace DGen
                                         "table with no zero scale");
         const int formatMin = static_cast<int>(std::log2(scales.front().first));
         const int formatMax = static_cast<int>(std::log2(scales.back().first));
-        auto      exponent  = [&](double v) {
-            const int e = static_cast<int>(std::nearbyint(std::log2(v)));
+        // std::round, not std::nearbyint: the result must not depend on the caller's rounding
+        // mode. Ties go away from zero.
+        auto exponent = [&](double v) {
+            const int e = static_cast<int>(std::round(std::log2(v)));
             return std::clamp(e, formatMin, formatMax);
         };
         const int            eMin = exponent(std::max(lo, scales.front().first));
