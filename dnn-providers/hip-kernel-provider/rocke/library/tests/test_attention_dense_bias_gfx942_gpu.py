@@ -272,6 +272,22 @@ def test_the_default_geometry_tile_serves_the_bias(dtype, d, mask, persistent):
     assert_close(out, ref, attention_tolerance(dtype))
 
 
+def test_the_d64_sinks_default_serves_the_bias():
+    """A D64 bf16 causal sinks request with a bias takes its bias-off twin's
+    default: the 128-row tile and, under-filled, ``waves_per_eu`` 2."""
+    dtype, d, hq, hkv, batch, sq, skv = "bf16", 64, 8, 2, 1, 512, 512
+    spec = _spec(
+        dtype, d, hq, hkv, batch=batch, sq=sq, skv=skv, mask="top_left", sinks=True
+    )
+    assert (spec.block_m, spec.waves_per_eu) == (128, 2)
+    q, k, v, bias = make_inputs(dtype, d, hq, hkv, batch, sq, skv, (batch, hq, sq, skv))
+    sinks = sink_logits(dtype, hq)
+    scale = 1.0 / math.sqrt(d)
+    out, _ = _launch(spec, q, k, v, bias, scale, sinks=sinks)
+    ref, _ = reference(q, k, v, scale, bias, "top_left", sinks)
+    assert_close(out, ref, attention_tolerance(dtype))
+
+
 @pytest.mark.parametrize("x4", [False, True], ids=["scalar", "x4"])
 @pytest.mark.parametrize("d", [64, 128])
 @pytest.mark.parametrize("mask", ["none", "top_left"])
