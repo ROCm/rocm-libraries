@@ -240,6 +240,7 @@ rocsparse_status rocsparse_check_matrix_hyb(rocsparse_handle        handle,
                                             rocsparse_storage_mode  storage,
                                             rocsparse_data_status*  data_status,
                                             void*                   temp_buffer)
+try
 {
     ROCSPARSE_ROUTINE_TRACE;
 
@@ -287,4 +288,8 @@ rocsparse_status rocsparse_check_matrix_hyb(rocsparse_handle        handle,
                                                                             temp_buffer));
 
     return rocsparse_status_success;
+}
+catch(...)
+{
+    RETURN_ROCSPARSE_EXCEPTION();
 }

@@ -1591,14 +1591,16 @@ TEST_F(CheckMatrixDefects, EllUnsortedSortSizeUsesDoubleBuffer)
 // reach the compute stage.
 TEST_F(CheckMatrixDefects, EllWidthLimitStages)
 {
+    // Each column array holds a single invalid entry (-2), so a compute that skips the
+    // width check stops at it.
     const int64_t          limit    = int64_t(std::numeric_limits<uint32_t>::max()) - 4095;
     const auto             sorted   = rocsparse_storage_mode_sorted;
     const auto             unsorted = rocsparse_storage_mode_unsorted;
     const auto             i32      = rocsparse_indextype_i32;
     const auto             i64      = rocsparse_indextype_i64;
     const size_t           sentinel = 12345;
-    device_vector<int32_t> col32(std::vector<int32_t>{0});
-    device_vector<int64_t> col64(std::vector<int64_t>{0});
+    device_vector<int32_t> col32(std::vector<int32_t>{-2});
+    device_vector<int64_t> col64(std::vector<int64_t>{-2});
     device_vector<float>   val(std::vector<float>{1.0f});
     device_vector<char>    buffer(256);
     const auto             check = [&](rocsparse_indextype         itype,
@@ -1650,7 +1652,7 @@ TEST_F(CheckMatrixDefects, EllWidthLimitStages)
         SCOPED_TRACE("index type " + std::to_string(item.itype) + " width "
                      + std::to_string(item.width));
         bytes = sentinel;
-        EXPECT_EQ(check(item.itype, 1, item.width, unsorted, query, &bytes),
+        ASSERT_EQ(check(item.itype, 1, item.width, unsorted, query, &bytes),
                   rocsparse_status_not_implemented);
         EXPECT_EQ(bytes, sentinel);
         EXPECT_EQ(check(item.itype, 1, item.width, unsorted, compute, nullptr),

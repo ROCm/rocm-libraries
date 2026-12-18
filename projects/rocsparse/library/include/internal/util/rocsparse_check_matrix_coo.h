@@ -187,7 +187,9 @@ rocsparse_status rocsparse_zcheck_matrix_coo_buffer_size(rocsparse_handle       
 *  @param[out]
 *  data_status modified to indicate the status of the data.
 *  @param[in]
-*  temp_buffer temporary storage buffer allocated by the user.
+*  temp_buffer temporary storage buffer allocated by the user, of the size returned by
+*              \ref rocsparse_scheck_matrix_coo_buffer_size "rocsparse_Xcheck_matrix_coo_buffer_size()"
+*              for the same \p storage. It can be nullptr when \p nnz is 0.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
