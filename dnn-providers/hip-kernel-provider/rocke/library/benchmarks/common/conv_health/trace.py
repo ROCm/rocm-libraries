@@ -108,27 +108,74 @@ def capture_tool() -> Path:
     )
 
 
-def find_decoder() -> Path | None:
-    """The directory of ``librocprof-trace-decoder.so``:
-    ``ROCPROF_TRACE_DECODER_LIB``, the ROCm install, or a ROCm Python SDK
-    package on this interpreter's path."""
-    name = "librocprof-trace-decoder.so"
+DECODER = "librocprof-trace-decoder.so"
+
+#: What to tell a user whose machine has no decoder where we look.
+DECODER_HELP = (
+    "an instruction trace needs the trace decoder (librocprof-trace-decoder.so). "
+    "Looked in the active Python environment's _rocm_sdk_devel/lib and "
+    "_rocm_sdk_core/lib, in $ROCPROF_TRACE_DECODER_LIB, and in "
+    "$ROCM_PATH/lib, $ROCM_HOME/lib and /opt/rocm/lib. Set "
+    "ROCPROF_TRACE_DECODER_LIB to the directory holding it (a TheRock ROCm "
+    "Python SDK carries it in site-packages/_rocm_sdk_core/lib; otherwise "
+    "install it from https://github.com/ROCm/rocprof-trace-decoder)."
+)
+
+
+def _decoder_candidates() -> list[Path]:
+    """Directories that may hold the decoder, in the order they are tried:
+    the active interpreter's ROCm Python SDK packages, then
+    ``ROCPROF_TRACE_DECODER_LIB`` (a directory or the library), then the
+    ROCm install."""
+    import importlib.util
+
+    cands: list[Path] = []
+    for pkg in ("_rocm_sdk_devel", "_rocm_sdk_core"):
+        try:
+            spec = importlib.util.find_spec(pkg)
+        except (ImportError, ValueError):
+            spec = None
+        if spec is not None and spec.submodule_search_locations:
+            cands += [Path(p) / "lib" for p in spec.submodule_search_locations]
     override = os.environ.get("ROCPROF_TRACE_DECODER_LIB")
-    cands = [Path(override)] if override else []
+    if override:
+        path = Path(override)
+        cands.append(path.parent if path.is_file() else path)
     for root in (os.environ.get("ROCM_PATH"), os.environ.get("ROCM_HOME"), "/opt/rocm"):
         if root:
             cands.append(Path(root) / "lib")
-    import importlib.util
+    return cands
 
-    for pkg in ("_rocm_sdk_devel", "_rocm_sdk_core"):
-        spec = importlib.util.find_spec(pkg)
-        if spec is not None and spec.submodule_search_locations:
-            cands += [Path(p) / "lib" for p in spec.submodule_search_locations]
-    for c in cands:
-        if c.is_file():
-            return c.parent
-        if (c / name).is_file():
-            return c
+
+def _unversioned(lib: Path) -> Path:
+    """A directory holding ``lib`` under the unversioned name rocprofv3 and
+    the capture tool look for (an SDK package may ship only
+    ``librocprof-trace-decoder.so.0.3``): a link, or a copy where links are
+    not allowed, in a per-user temporary directory."""
+    import hashlib
+    import tempfile
+
+    tag = hashlib.sha256(str(lib.resolve()).encode()).hexdigest()[:12]
+    out = Path(tempfile.gettempdir()) / f"rocke-trace-decoder-{tag}"
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / DECODER
+    if not target.exists():
+        try:
+            target.symlink_to(lib.resolve())
+        except OSError:
+            shutil.copy2(lib, target)
+    return out
+
+
+def find_decoder() -> Path | None:
+    """The directory to pass as the ATT decoder library path, or None (see
+    :data:`DECODER_HELP`)."""
+    for cand in _decoder_candidates():
+        if (cand / DECODER).is_file():
+            return cand
+        versioned = sorted(cand.glob(DECODER + ".*")) if cand.is_dir() else []
+        if versioned:
+            return _unversioned(versioned[-1])
     return None
 
 
@@ -223,14 +270,27 @@ def short_path(path: str) -> str:
     return Path(path).name if path else ""
 
 
-def _kernel_line(stack: Sequence[tuple[str, int, str]], innermost: str) -> str:
+def split_source(source: str) -> tuple[str, list[str]]:
+    """``(innermost, callers)`` of a listing's Source cell. Older decoders
+    write the innermost ``file:line``; newer ones the whole inline chain,
+    innermost first, joined by `` -> ``."""
+    parts = [p.strip() for p in str(source or "").split(" -> ") if p.strip()]
+    return (parts[0] if parts else ""), parts[1:]
+
+
+def _kernel_line(
+    stack: Sequence[tuple[str, int, str]], innermost: str, callers: Sequence[str] = ()
+) -> str:
     """The closest call site in the kernel library's own code
     (``library/kernels``): the line of the kernel that called the helper
     which emitted the instruction, or the instruction's own line when the
-    kernel code emitted it directly."""
-    if "/library/kernels/" in innermost.replace("\\", "/"):
-        path, _, line = innermost.rpartition(":")
-        return f"{short_path(path)}:{line}"
+    kernel code emitted it directly. The callers come from the inline frames
+    (``stack``, outermost first) or from the listing's own chain
+    (``callers``, innermost first)."""
+    for loc in (innermost, *callers):
+        if "/library/kernels/" in loc.replace("\\", "/"):
+            path, _, line = loc.rpartition(":")
+            return f"{short_path(path)}:{line}"
     for file, line, _ in reversed(stack):
         if "/library/kernels/" in file.replace("\\", "/"):
             return f"{short_path(file)}:{line}"
@@ -281,7 +341,7 @@ def fold(
         if c.phase == ph.LOAD and c.kind == "wait":
             load_wait += stl
         if stl:
-            source = str(r[_COL["source"]] or "")
+            source, callers = split_source(r[_COL["source"]])
             sites.append(
                 {
                     "addr": addr,
@@ -291,7 +351,7 @@ def fold(
                     "rule": c.rule,
                     "sure": c.sure,
                     "source": short_path(source),
-                    "kernel_line": _kernel_line(frames.get(addr, []), source),
+                    "kernel_line": _kernel_line(frames.get(addr, []), source, callers),
                     "stall": stl,
                 }
             )
@@ -395,12 +455,10 @@ def measure(
 ) -> dict:
     """Verify, trace and fold one instance. Returns the phases report (see
     :data:`SCHEMA`); ``verify.passed`` False means nothing was traced."""
-    if shutil.which("rocprofv3") is None or find_decoder() is None:
-        raise RuntimeError(
-            "an instruction trace needs rocprofv3 on PATH and the trace decoder "
-            "(librocprof-trace-decoder.so): set ROCPROF_TRACE_DECODER_LIB to "
-            "its directory"
-        )
+    if launch.profiler() is None:
+        raise RuntimeError("an instruction trace needs rocprofv3 on PATH")
+    if find_decoder() is None:
+        raise RuntimeError(DECODER_HELP)
     checked = launch.verify(instance_id, tree=tree)
     report: dict[str, Any] = {
         "schema": SCHEMA,

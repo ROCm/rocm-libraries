@@ -464,3 +464,55 @@ def test_phase_map_is_the_count_mapping(gemm):
     assert dict(pm) == pm.counts
     text, _ = _objdump(GEMM)
     assert dict(ph.classify(text, arch="gfx950")) == pm.counts
+
+
+def test_objdump_comment_inside_operands_keeps_the_instruction():
+    # llvm-objdump prints /* ... */ inside some operands (an invalid register
+    # class on gfx1250); the instruction must still be parsed.
+    comment = "/*Invalid register, operand has 'VS_32' register class*/"
+    lines = [
+        "0000000000001000 <k>:",
+        f"\tv_add_u32_e32 v1, v173{comment}, v2 // 000000001000: 68020202",
+        "\tv_wmma_f32_16x16x32_bf16 v[0:7], v[8:15], v[16:23], v[0:7] // 001004: 0",
+        "\ts_endpgm // 00000000100C: BF810000",
+    ]
+    text = "\n".join(lines)
+    pm = ph.classify(text)
+    assert [c.instr.mnemonic for c in pm.instructions] == [
+        "v_add_u32_e32",
+        "v_wmma_f32_16x16x32_bf16",
+        "s_endpgm",
+    ]
+    assert pm.instructions[0].instr.operands == "v1, v173, v2"
+    assert pm.instructions[1].phase == ph.COMPUTE
+
+
+def test_find_decoder_takes_a_versioned_library(tmp_path, monkeypatch):
+    import tempfile
+
+    sdk = tmp_path / "sdk_lib"
+    sdk.mkdir()
+    (sdk / "librocprof-trace-decoder.so.0.3").write_bytes(b"\x7fELF")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(trace, "_decoder_candidates", lambda: [tmp_path / "no", sdk])
+    found = trace.find_decoder()
+    assert (found / trace.DECODER).is_file()
+    assert found.parent == tmp_path / "tmp"
+    monkeypatch.setattr(trace, "_decoder_candidates", lambda: [tmp_path / "no"])
+    assert trace.find_decoder() is None
+
+
+def test_source_chain_of_a_newer_decoder(gemm):
+    # Newer decoders write the inline chain, innermost first, in the Source
+    # cell; the site keeps the innermost line and finds the kernel line in it.
+    _, addrs = gemm
+    rows = _code_rows({6: 600}, {6: 700}, addrs)
+    rows[7][3] = (
+        "/x/rocke/platform/python/rocke/helpers/loads.py:383 -> "
+        "/x/rocke/library/kernels/common/k.py:2286 -> /x/rocke/library/l.py:9"
+    )
+    (site,) = trace.fold(rows)["top_sites"]
+    assert site["source"] == "platform/python/rocke/helpers/loads.py:383"
+    assert site["kernel_line"] == "library/kernels/common/k.py:2286"
+    assert trace.site_key(site) == "load: s_waitcnt at library/kernels/common/k.py:2286"

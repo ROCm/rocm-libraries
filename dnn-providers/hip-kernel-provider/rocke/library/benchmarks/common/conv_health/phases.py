@@ -218,6 +218,9 @@ class Instr:
 _OBJDUMP_LINE = re.compile(
     r"^\s+(?P<mn>[a-z_][a-z0-9_]*)(?P<ops>[^/]*)//\s*(?P<addr>[0-9A-Fa-f]+):"
 )
+#: An inline ``/* ... */`` comment llvm-objdump prints inside operands (e.g.
+#: ``v173/*Invalid register, operand has 'VS_32' register class*/``).
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/")
 _FUNC = re.compile(r"^(?P<addr>[0-9a-fA-F]+)\s+<(?P<name>[^>]+)>:")
 _LABEL_TARGET = re.compile(r"<[^>+]*\+0x(?P<off>[0-9a-fA-F]+)>")
 
@@ -251,7 +254,7 @@ def parse_disassembly(text: str, kernel: str | None = None) -> list[Instr]:
         if fm:
             current, func_addr = fm.group("name"), int(fm.group("addr"), 16)
             continue
-        m = _OBJDUMP_LINE.match(line)
+        m = _OBJDUMP_LINE.match(_BLOCK_COMMENT.sub("", line))
         if not m:
             continue
         if taken is None:
