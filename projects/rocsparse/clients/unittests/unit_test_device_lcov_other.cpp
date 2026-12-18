@@ -886,7 +886,7 @@ namespace
     // -------------------------------------------------------------------------
     // 11. Generic: spic0 unsupported format (analysis & compute) + invalid format
     // -------------------------------------------------------------------------
-    TEST_F(LcovOtherTest, GenericSpic0UnsupportedAndInvalidFormat)
+    TEST_F(LcovOtherTest, GenericSpic0UnsupportedFormat)
     {
         DevBuf<int32_t> d_row({0, 1, 2});
         DevBuf<int32_t> d_col({0, 1});
@@ -983,7 +983,7 @@ namespace
     // -------------------------------------------------------------------------
     // 12. Generic: spildlt0 unsupported format (analysis & compute) + invalid format
     // -------------------------------------------------------------------------
-    TEST_F(LcovOtherTest, GenericSpildlt0UnsupportedAndInvalidFormat)
+    TEST_F(LcovOtherTest, GenericSpildlt0UnsupportedFormat)
     {
         DevBuf<int32_t> d_row({0, 1, 2});
         DevBuf<int32_t> d_col({0, 1});
@@ -1079,7 +1079,7 @@ namespace
     // -------------------------------------------------------------------------
     // 13. Generic: spilu0 unsupported format (analysis & compute) + invalid format
     // -------------------------------------------------------------------------
-    TEST_F(LcovOtherTest, GenericSpilu0UnsupportedAndInvalidFormat)
+    TEST_F(LcovOtherTest, GenericSpilu0UnsupportedFormat)
     {
         DevBuf<int32_t> d_row({0, 1, 2});
         DevBuf<int32_t> d_col({0, 1});

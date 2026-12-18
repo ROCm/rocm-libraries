@@ -351,7 +351,9 @@ namespace rocsparse
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
         }
+        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
+        // LCOV_EXCL_STOP
     }
 }
 

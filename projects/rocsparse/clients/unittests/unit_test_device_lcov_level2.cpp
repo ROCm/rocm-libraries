@@ -1307,6 +1307,21 @@ namespace
         const float beta  = 0.0f;
         size_t      bsz   = 0;
 
+        level2::owned<rocsparse_sptrsv_descr, rocsparse_destroy_sptrsv_descr> sptrsv_descr;
+        ASSERT_EQ(rocsparse_create_sptrsv_descr(&sptrsv_descr.d), rocsparse_status_success);
+        size_t sptrsv_bsz = 0;
+        ASSERT_EQ(rocsparse_sptrsv_buffer_size(handle,
+                                               sptrsv_descr.d,
+                                               mat.d,
+                                               x.d,
+                                               y.d,
+                                               rocsparse_sptrsv_stage_analysis,
+                                               &sptrsv_bsz,
+                                               nullptr),
+                  rocsparse_status_success);
+        const size_t        sptrsv_buf_sz = std::max<size_t>(sptrsv_bsz, 1);
+        device_vector<char> sptrsv_buf(sptrsv_buf_sz);
+
         // Clear one operand's init flag at a time and check each operation rejects it.
         for(int which = 0; which < 3; ++which)
         {
@@ -1340,6 +1355,17 @@ namespace
                                      nullptr),
                       rocsparse_status_not_initialized)
                 << "spsv which=" << which;
+            EXPECT_EQ(rocsparse_sptrsv(handle,
+                                       sptrsv_descr.d,
+                                       mat.d,
+                                       x.d,
+                                       y.d,
+                                       rocsparse_sptrsv_stage_analysis,
+                                       sptrsv_buf_sz,
+                                       sptrsv_buf,
+                                       nullptr),
+                      rocsparse_status_not_initialized)
+                << "sptrsv which=" << which;
         }
         mat.d->init = true;
         x.d->init   = true;

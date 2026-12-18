@@ -574,6 +574,17 @@ TEST_F(LcovLevel3, SptrsmNotInitializedOperands)
     rocsparse_sptrsm_descr sptrsm_descr = nullptr;
     ASSERT_EQ(rocsparse_create_sptrsm_descr(&sptrsm_descr), rocsparse_status_success);
     size_t bsz = 0;
+    ASSERT_EQ(rocsparse_sptrsm_buffer_size(handle,
+                                           sptrsm_descr,
+                                           matA.p,
+                                           matX.p,
+                                           matY.p,
+                                           rocsparse_sptrsm_stage_analysis,
+                                           &bsz,
+                                           nullptr),
+              rocsparse_status_success);
+    const size_t buf_sz = std::max<size_t>(bsz, 1);
+    DevBuf<char> d_buf(buf_sz);
     for(int which = 0; which < 3; ++which)
     {
         if(which == 0)
@@ -582,15 +593,14 @@ TEST_F(LcovLevel3, SptrsmNotInitializedOperands)
             matX.p->init = false;
         if(which == 2)
             matY.p->init = false;
-        char dummy_buf[16] = {};
         EXPECT_EQ(rocsparse_sptrsm(handle,
                                    sptrsm_descr,
                                    matA.p,
                                    matX.p,
                                    matY.p,
                                    rocsparse_sptrsm_stage_analysis,
-                                   sizeof(dummy_buf),
-                                   dummy_buf,
+                                   buf_sz,
+                                   d_buf.ptr,
                                    nullptr),
                   rocsparse_status_not_initialized);
         matA.p->init = true;
