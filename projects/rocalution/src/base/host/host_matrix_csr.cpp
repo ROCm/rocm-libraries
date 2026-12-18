@@ -2155,7 +2155,8 @@ namespace rocalution
     bool HostMatrixCSR<ValueType>::ILU0Factorize(void)
     {
         assert(this->nrow_ == this->ncol_);
-        assert(this->nnz_ > 0);
+        // Conversion can drop every entry. The first row then has no diagonal.
+        assert(this->nrow_ > 0);
 
         // pointer of upper part of each row
         PtrType* diag_offset = NULL;

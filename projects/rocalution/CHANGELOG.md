@@ -10,7 +10,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ### Resolved issues
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 * On HIP, CSR ILU(0) now performs its own analysis and grows the workspace if a prior triangular analysis allocated too little. Tracing now logs the workspace address instead of reading it as a string.
-* Host conversion from DIA or ELL to CSR now sorts columns with their values. Unsorted input could cause ILU(0) to skip lower entries or miss a diagonal.
+* Host conversion from DIA, ELL, or HYB to CSR now sorts columns with their values. Out-of-order columns, including those from merging the ELL and COO parts of HYB, could cause ILU(0) to skip lower entries or miss a diagonal.
 
 ## (Unreleased) rocALUTION 4.1.2
 

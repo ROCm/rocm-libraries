@@ -75,8 +75,10 @@ elimination. A missing diagonal or an exact zero pivot after elimination stops
 factorization with a fatal error identifying the rank and the zero-based local row.
 
 These checks also apply when another format falls back to CSR, including host BCSR.
-Native HIP BCSR and host MCSR do not perform these checks. ``ILU0Factorize()``
-leaves matrices without stored entries unchanged.
+Conversion from DIA or DENSE to CSR drops zero entries, so a zero on the main
+diagonal in either format counts as a missing diagonal. Native HIP BCSR and host
+MCSR do not perform these checks. If the input has no stored entries,
+``ILU0Factorize()`` returns without converting or factoring it.
 
 :cpp:class:`rocalution::ILU`
 

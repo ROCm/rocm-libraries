@@ -689,7 +689,7 @@ namespace rocalution
         return true;
     }
 
-    // Caller-supplied ELL columns and DIA offsets need not be in CSR order.
+    // Caller-supplied ELL, HYB and DIA entries need not be in CSR order.
     template <typename ValueType, typename IndexType, typename PointerType>
     static void sort_csr_row(MatrixCSR<ValueType, IndexType, PointerType>* dst, IndexType row)
     {
@@ -906,6 +906,9 @@ namespace rocalution
                     break;
                 }
             }
+
+            // Even sorted ELL and COO parts can interleave in the same row.
+            sort_csr_row(dst, ai);
         }
 
         return true;

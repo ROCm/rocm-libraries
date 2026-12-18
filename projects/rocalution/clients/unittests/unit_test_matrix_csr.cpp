@@ -1120,6 +1120,17 @@ TYPED_TEST(matrix_csr, ilu0_factorize_updates_a_stored_zero_diagonal)
     expect_near(csr_of(*A), ilu0(ref), tol<T>());
 }
 
+TYPED_TEST(matrix_csr, ilu0_factorize_keeps_a_small_nonzero_pivot)
+{
+    using T          = typename TypeParam::value_type;
+    const Csr<T> ref = from_dense<T>(1, 1, {std::ldexp(T(1), -60)});
+    auto         A   = this->make(ref);
+    ASSERT_NE(A, nullptr);
+
+    ASSERT_TRUE(A->ILU0Factorize());
+    expect_same(csr_of(*A), ref);
+}
+
 // The lower triangle becomes L of L L^T
 TYPED_TEST(matrix_csr, ic_factorize)
 {

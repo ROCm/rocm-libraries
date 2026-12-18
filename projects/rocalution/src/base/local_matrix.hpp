@@ -492,7 +492,8 @@ namespace rocalution
          *  \details When factorization runs in CSR, including a fallback from another
          *  format, a missing diagonal entry or an exact zero pivot after elimination
          *  is a fatal error. The diagnostic identifies the rank and local row.
-         *  Matrices without stored entries are unchanged.
+         *  Conversion from DIA or DENSE to CSR drops zeros, including diagonal entries.
+         *  If the input has no stored entries, this function returns without converting it.
          */
         ROCALUTION_EXPORT
         void ILU0Factorize(void);

@@ -47,6 +47,7 @@
 #include "unit_test_reference.hpp"
 #include "unit_test_types.hpp"
 
+#include "base/host/host_io.hpp"
 #include "base/local_matrix.hpp"
 #include "base/local_stencil.hpp"
 #include "base/local_vector.hpp"
@@ -4792,6 +4793,52 @@ TEST(local_matrix_DeathTest, ilu0_reports_a_missing_diagonal_in_the_csr_fallback
 {
     auto A = make_local_matrix(Backend::Host, from_dense<double>(2, 2, {1, 1, 1, 0}), {COO, 1});
     EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+}
+
+TEST(local_matrix_DeathTest, ilu0_reports_a_missing_diagonal_when_conversion_drops_all_entries)
+{
+    LocalMatrix<double> A;
+    A.AllocateDENSE("zero", 1, 1);
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 0");
+
+    A.AllocateDIA("zero", 1, 1, 1, 1);
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 0");
+}
+
+TEST(local_matrix_ilu0, finds_a_hyb_diagonal_stored_in_coo_before_the_ell_columns)
+{
+    // Row 0 has columns 1 and 2 in ELL and its diagonal in COO.
+    const int         ell_col[] = {1, 1, 2, 2, 2, -1};
+    const double      ell_val[] = {3, 5, 7, 4, 6, 0};
+    const int         row = 0, col = 0;
+    const double      val  = 2;
+    const std::string file = temp_file("rsio");
+    ASSERT_TRUE(rocalution::write_matrix_hyb_rocsparseio(
+        3, 3, 1, &row, &col, &val, 2, ell_col, ell_val, file.c_str()));
+    LocalMatrix<double> A;
+    A.ReadFileRSIO(file);
+    std::remove(file.c_str());
+
+    A.ILU0Factorize();
+    expect_matrix(
+        A, from_dense<double>(3, 3, {2, 3, 4, 0, 5, 6, 0, 0, 7}), {HYB, 1}, Backend::Host);
+}
+
+TEST(local_matrix_DeathTest, ilu0_eliminates_a_hyb_lower_entry_stored_in_coo)
+{
+    // Row 1 has columns 1 and 2 in ELL. Eliminating column 0 from COO gives 1 - 1 * 1.
+    const int         ell_col[] = {0, 1, 2, 1, 2, -1};
+    const double      ell_val[] = {1, 1, 1, 1, 1, 0};
+    const int         row = 1, col = 0;
+    const double      val  = 1;
+    const std::string file = temp_file("rsio");
+    ASSERT_TRUE(rocalution::write_matrix_hyb_rocsparseio(
+        3, 3, 1, &row, &col, &val, 2, ell_col, ell_val, file.c_str()));
+    LocalMatrix<double> A;
+    A.ReadFileRSIO(file);
+    std::remove(file.c_str());
+
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
 }
 
 TEST(local_matrix_ilu0, csr_fallback_finds_the_diagonal_after_an_upper_entry)
