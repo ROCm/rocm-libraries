@@ -106,6 +106,7 @@ from ..Components.CustomSchedule import hasCustomSchedule
 from ..Component import TensorDataMover
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
+from ..GirContract import girFrameSupports
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
@@ -2494,6 +2495,20 @@ class Solution(collections.abc.Mapping):
             state[f"_ABTilePair{tc}"] = "AB_B16"
         elif dtype.is8bitFloat():
           state[f"_ABTilePair{tc}"] = "AB_B8"
+        elif dtype.is6bitFloat() and isgfx950:
+          if not (state["ProblemType"]["DataTypeA"].is6bitFloat()
+                  and state["ProblemType"]["DataTypeB"].is6bitFloat()):
+            reject(state, printRejectionReason,
+                   "UseSubtileImpl=1 fp6 requires both operands 6-bit")
+            return
+          if state["ProblemType"][f"SwizzleTensor{tc}"]:
+            reject(state, printRejectionReason,
+                   "UseSubtileImpl=1 fp6 does not support SwizzleTensor")
+            return
+          # No fp6 tail loop yet: only take K that is a whole number of DepthU.
+          if state["AssertSummationElementMultiple"] % state["DepthU"] != 0:
+            state["AssertSummationElementMultiple"] = state["DepthU"]
+          state[f"_ABTilePair{tc}"] = "AB_B6"
         elif dtype.is6bitFloat() or dtype.isFloat4():
           state[f"_ABTilePair{tc}"] = "AB_B4"
         else:
@@ -6164,6 +6179,15 @@ class Solution(collections.abc.Mapping):
                  "dual-period MXFP8: the scale epoch spans several data "
                  "iterations and does not split with them" % state["LocalSplitU"])
           return
+        # fp6 groups would read the wrong K: a group's K offset is sized in the
+        # 1-byte load footprint rather than fp6's 0.75 B, and its LDS write base
+        # takes the whole wave id rather than the wave's id within the group.
+        if (state["ProblemType"]["MacDataTypeA"].is6bitFloat()
+            or state["ProblemType"]["MacDataTypeB"].is6bitFloat()):
+          reject(state, printRejectionReason,
+                 "UseSubtileImpl=1 does not support LocalSplitU>1 (got %d) with "
+                 "fp6 operands" % state["LocalSplitU"])
+          return
         subIterKUnit = (subtileNumSubIterK(state, dualPeriodMXFP8)
                         * state["MatrixInstK"] * state["LocalSplitU"])
         for tc in ("A", "B"):
@@ -8863,11 +8887,17 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason, "TDMPlusLdsBuf is not supported with ScheduleIterAlg != 0")
           return
         state["TDMPlusLdsBuf"] = 0
-      # ONLY UseLoopModel ENABLES THE THIRD BUFFER, stated or auto: it is the only path that
-      # models a ring of any depth.  The legacy path places exactly two (segPairedReason and the
-      # rules around it), and -1 is truthy there, so the numLdsBlk assignment below would read an
-      # unresolved auto as "on" and take a buffer nothing asked for.
-      if not state.get("UseLoopModel", False):
+      # The third buffer needs something that orders the ring across waves. UseLoopModel models
+      # a ring of any depth; on the legacy path the GIR frame contract orders it where
+      # girFrameSupports holds. Memory tokens name a fixed buffer and cannot, so every other
+      # kernel keeps 2 buffers, as library logic that selected a triple kernel expects. -1 is
+      # truthy here, so leaving an uncovered auto unresolved would take a buffer nothing asked for.
+      if not state.get("UseLoopModel", False) and not girFrameSupports(state, decouplePGR):
+        state["TDMPlusLdsBuf"] = 0
+      # A requested LDSSegmentInterleave=1 pairs 2 buffers on the legacy path; auto gives way
+      # instead of rejecting it.
+      if state["TDMPlusLdsBuf"] == -1 and state["LDSSegmentInterleave"] == 1 \
+         and not state.get("UseLoopModel", False):
         state["TDMPlusLdsBuf"] = 0
 
     if decouplePGR and state["1LDSBuffer"] == -1:
