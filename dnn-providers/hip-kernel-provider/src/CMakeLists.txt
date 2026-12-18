@@ -921,9 +921,42 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # come from the AOT wiring instead. Each entry's TOML skips every other architecture
     # the engine compiled for. No jitkc engine declares graph-capture support, so none gets a
     # graph-capture lane.
+    #
+    # Lanes must not drop out at configure time: with jitkc on and an arch it compiles for,
+    # the integration-tests package and the tier labels (YAML categorization) are required,
+    # and every engine of HKP_JITKC_AOT_ENGINES with an AOT catalog gets a lane per arch.
+    # HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1 in the lanes' environment makes a missing or
+    # unrunnable jitkc-worker fail the case that needs it, instead of declining it (which the
+    # lane reports as a skip).
+    if(HIPKERNELPROVIDER_ENABLE_JITKC)
+        hkp_selected_arches(_jitkc_selected_arches _jitkc_selected_source)
+        set(_jitkc_has_supported_arch FALSE)
+        foreach(_arch IN LISTS _jitkc_selected_arches)
+            if(_arch IN_LIST JITKC_TARGETS)
+                set(_jitkc_has_supported_arch TRUE)
+            endif()
+        endforeach()
+        if(_jitkc_has_supported_arch AND NOT TARGET hipdnn_integration_tests)
+            message(FATAL_ERROR
+                "HIPKERNELPROVIDER_ENABLE_JITKC is ON with tests for ${_jitkc_selected_arches}, but "
+                "hipdnn_integration_tests was not found, so no jitkc integration lane can be registered")
+        endif()
+        if(_jitkc_has_supported_arch AND NOT HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
+            message(FATAL_ERROR
+                "HIPKERNELPROVIDER_ENABLE_JITKC is ON with tests, but YAML test categorization is off "
+                "(a category YAML or shared/ctest/TestCategories.cmake is missing), so the jitkc "
+                "integration lanes would get no tier label and no tier would select them")
+        endif()
+    endif()
     if(HIPKERNELPROVIDER_ENABLE_JITKC AND TARGET hipdnn_integration_tests)
         set(_jitkc_lanes_registered 0)
-        foreach(_name IN ITEMS rmsnorm conv_fwd_dw_rowtile conv_fwd_igemm_wmma)
+        set(_jitkc_engine_names "")
+        foreach(_entry IN LISTS HKP_JITKC_AOT_ENGINES)
+            string(REPLACE "|" ";" _fields "${_entry}")
+            list(GET _fields 0 _name)
+            list(APPEND _jitkc_engine_names "${_name}")
+        endforeach()
+        foreach(_name IN LISTS _jitkc_engine_names)
             set(_archs "${HKP_JITKC_AOT_ARCHS_${_name}}")
             if(NOT _archs)
                 continue()
@@ -932,6 +965,10 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             if(_name STREQUAL "rmsnorm")
                 set(_bundles RMSNorm RMSNormPointwise)
                 set(_yaml "${HIPKERNELPROVIDER_JITKC_RMSNORM_INTEGRATION_CATEGORIES_YAML}")
+            elseif(NOT _name MATCHES "^conv_fwd_")
+                message(FATAL_ERROR
+                    "jitkc engine ${_name} has an AOT catalog for ${_archs} but no integration lane "
+                    "configuration (bundles and categories YAML) here")
             else()
                 set(_bundles ConvolutionFwd ConvolutionFwdPointwise)
                 set(_yaml "${HIPKERNELPROVIDER_JITKC_CONV_FWD_INTEGRATION_CATEGORIES_YAML}")
@@ -992,19 +1029,12 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                     TEST_CONFIG    "${_toml}"
                     REFERENCE_EXECUTOR gpu
                     GTEST_FILTER   "${_filter}"
-                    ENVIRONMENT    ${TEST_ENVIRONMENT}
+                    ENVIRONMENT    ${TEST_ENVIRONMENT} HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1
                     ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
                     ${_category_args}
                 )
                 math(EXPR _jitkc_lanes_registered "${_jitkc_lanes_registered} + 1")
             endforeach()
-        endforeach()
-        hkp_selected_arches(_jitkc_selected_arches _jitkc_selected_source)
-        set(_jitkc_has_supported_arch FALSE)
-        foreach(_arch IN LISTS _jitkc_selected_arches)
-            if(_arch IN_LIST JITKC_TARGETS)
-                set(_jitkc_has_supported_arch TRUE)
-            endif()
         endforeach()
         if(_jitkc_has_supported_arch AND _jitkc_lanes_registered EQUAL 0)
             message(FATAL_ERROR

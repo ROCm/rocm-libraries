@@ -85,8 +85,12 @@ if(HIPKERNELPROVIDER_ENABLE_JITKC)
     target_sources(hip_kernel_provider_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/TestJitkcPrebuilt.cpp
     )
+    # The arches the rmsnorm AOT catalog is built for (HkpJitkcAot.cmake): the device cases fail,
+    # not skip, when one of them has no packed rmsnorm objects.
+    string(REPLACE ";" "," _hkp_rmsnorm_aot_archs "${HKP_JITKC_AOT_ARCHS_rmsnorm}")
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
-        HKP_JITKC_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/kernels")
+        HKP_JITKC_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/kernels"
+        HKP_JITKC_RMSNORM_AOT_ARCHS="${_hkp_rmsnorm_aot_archs}")
 endif()
 
 # The HIP MLOps code the HipMlops pack shares (packs/hip_mlops/): each family's applicability

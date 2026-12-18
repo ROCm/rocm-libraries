@@ -836,6 +836,19 @@ std::string checkJitkcMatch(const MatchContext& context,
     {
         if(const std::string unavailable = jitkcWorkerUnavailableReason(); !unavailable.empty())
         {
+            // HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1 (set on the jitkc integration lanes): a missing
+            // or unrunnable worker is a broken install, not a graph this kernel does not serve. The
+            // kernel matches, and the plan build's compile fails with the worker's diagnostic, so
+            // the case fails instead of being declined (which a lane reports as a skip).
+            if(hipdnn_data_sdk::utilities::getSecureEnv("HIPKERNELPROVIDER_JITKC_REQUIRE_JIT")
+               == "1")
+            {
+                HIPDNN_PLUGIN_LOG_ERROR(
+                    "jitkc: no compile worker (HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1, "
+                    "so the plan build fails instead of declining): "
+                    << unavailable);
+                return {};
+            }
             return unavailable;
         }
     }

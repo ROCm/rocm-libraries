@@ -323,6 +323,18 @@ VerificationOutcome IntegrationBundleVerificationHarness::enforceAtLevel(Enforce
         = level == EnforcementLevel::APPLICABILITY ? "applicability" : "buildable";
     const std::string asked = fromFlag ? "--skip-graph-validation" : "enforcement_level=" + rung;
 
+    // An unresolved ranked-engine query is not the engine declining: it is unknown
+    // whether the engine takes the graph, so the rung cannot be judged either way.
+    if(!isResolved(session.engines.status.get_code()))
+    {
+        return VerificationOutcome::failed(
+            VerificationDepth::NOT_REACHED,
+            FailureOrigin::HARNESS,
+            "the ranked-engine query did not resolve (" + session.engines.status.get_message()
+                + "), so it is unknown whether " + _engineUnderTest->name + " supports this graph ("
+                + asked + ", " + _bundlePath.string() + ")");
+    }
+
     // Same applicability answer the claim verdict and the executor read.
     if(!session.engines.accepted)
     {
@@ -1386,6 +1398,15 @@ IntegrationBundleVerificationHarness::EngineRunResult
     const auto summary = std::to_string(_bundle->outputTensorUids.size()) + " output tensor(s), "
                          + std::to_string(session.engines.rankedIds.size()) + " ranked engine(s)";
     EngineRunResult run;
+    // An unresolved ranked-engine query (a frontend error, not GRAPH_NOT_SUPPORTED) is not a
+    // decline: folding it into one would turn a broken query into a skip.
+    if(!isResolved(session.engines.status.get_code()))
+    {
+        run.status = EngineStatus::ERRORED;
+        run.message = "the ranked-engine query did not resolve ("
+                      + session.engines.status.get_message() + ", " + summary + ")";
+        return run;
+    }
     run.status = EngineStatus::DECLINED;
     run.message = _engineUnderTest.has_value()
                       ? "Engine " + _engineUnderTest->name + " does not support this graph ("

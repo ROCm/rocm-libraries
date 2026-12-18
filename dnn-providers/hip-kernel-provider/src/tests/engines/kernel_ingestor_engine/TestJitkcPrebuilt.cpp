@@ -517,6 +517,30 @@ TEST(TestJitkcPrebuilt, MissingWorkerDeclinesJitAndFusedButKeepsPrebuilt)
     }
 }
 
+// HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1 (the jitkc integration lanes' environment): a missing worker
+// is not a decline. JIT and fused matches are accepted, and the plan build's compile then fails
+// (NOT_APPLICABLE after acceptance, which an engine-pinned lane reports as a failure).
+TEST(TestJitkcPrebuilt, MissingWorkerWithRequireJitMatchesAndFailsAtPlanBuild)
+{
+    const auto directory = rmsnormSourceDirectory();
+    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const std::string missingPath = (directory / "nonexistent-jitkc-worker-required").string();
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
+        "JITKC_WORKER_PATH", missingPath);
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter requireJit(
+        "HIPKERNELPROVIDER_JITKC_REQUIRE_JIT", "1");
+    const Context context("gfx942");
+    const auto problem = rmsnormProblem();
+    const auto aotSameArch = aotDefinition(directory, 0x23, "gfx942", defaultKnobs());
+    const auto jitOnly = jitDefinition(directory, 0x24);
+
+    EXPECT_NE(jitkcWorkerUnavailableReason(), "");
+    EXPECT_EQ(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/true), "");
+    EXPECT_EQ(checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false), "");
+    EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), aotSameArch, RELU_FUSION); }),
+              HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+}
+
 // Even when a file exists at JITKC_WORKER_PATH (and is executable on POSIX), jitkcContextJitAvailable
 // detects that it cannot start as a compile worker, so applicability and loadJitkcKernel both
 // decline JIT/fused entries while unfused prebuilt AOT entries remain applicable.
@@ -617,7 +641,19 @@ protected:
         const std::string kdp = "rmsnorm." + _arch + ".kdp.json";
         if(!std::filesystem::is_regular_file(directory / kdp))
         {
-            GTEST_SKIP() << "this build packed no AOT rmsnorm objects for " << _arch;
+#ifdef HKP_JITKC_RMSNORM_AOT_ARCHS
+            // An arch the rmsnorm catalog is built for must have its packed objects: their
+            // absence is a packing regression, not an arch this build does not target.
+            const std::string built = std::string(",") + HKP_JITKC_RMSNORM_AOT_ARCHS + ",";
+            if(built.find("," + _arch + ",") != std::string::npos)
+            {
+                GTEST_FAIL() << "the rmsnorm AOT catalog is built for " << _arch << " ("
+                             << HKP_JITKC_RMSNORM_AOT_ARCHS << "), but " << (directory / kdp)
+                             << " is missing";
+            }
+#endif
+            GTEST_SKIP() << "this build packed no AOT rmsnorm objects for " << _arch
+                         << " (not an arch the rmsnorm catalog is built for)";
         }
         ASSERT_NO_FATAL_FAILURE(testing::readPackedKernelDefinition(shard, kdp, _kernel));
         _context.emplace(_deviceArch);
