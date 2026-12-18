@@ -76,6 +76,8 @@ std::vector<ReduceShapeLimitsCase> GetReduceShapeLimitsFP32Cases()
         // the stride of a length-1 dimension is never used, so it may exceed INT32_MAX without the
         // tensor being rejected
         {"RnnLikeReduceTensor", ReduceTensorAccepts, {1, 8, 16}, {intMax + 1, 16, 1}, {1, 1, 16}, {16, 16, 1}, ""},
+        {"NullWorkspace", ReduceTensorRejects, {2, 4}, {4, 1}, {2, 1}, {1, 1},
+         "workspace cannot fit the aligned reduction buffers"},
     };
     // clang-format on
 }
@@ -133,9 +135,8 @@ void RunReduceShapeLimitsCase(const ReduceShapeLimitsCase& c, miopenDataType_t t
     case ReduceCheck::ReduceTensorRejects: {
         const float alpha = 1.0f;
         const float beta  = 0.0f;
-        // oversized buffer sizes, so the "not enough" checks cannot fire first; the null
-        // workspace makes ReduceTensor() throw before launching any kernel if the checks are
-        // missing, so a regression fails the test instead of running on invalid buffers
+        // Report ample buffer capacity so the null workspace, rather than the size check,
+        // prevents kernel launches. Geometry errors must still take precedence over it.
         expectBadParm([&] {
             reduceDesc.ReduceTensor(handle,
                                     nullptr,
