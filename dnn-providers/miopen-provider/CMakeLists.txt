@@ -42,7 +42,15 @@ include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 17)
 
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE
+# Under TheRock, therock_global_post_subproject.cmake assigns $ORIGIN-relative INSTALL_RPATHs.
+# Disabling link-path appending avoids leaking absolute build-tree paths into shipped artifacts,
+# while standalone and superbuilds keep it ON to locate external ROCm runtime libraries.
+if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_miopen_provider_default_rpath_use_link_path FALSE)
+else()
+    set(_miopen_provider_default_rpath_use_link_path TRUE)
+endif()
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ${_miopen_provider_default_rpath_use_link_path}
     CACHE BOOL "Add paths to linker search and installed rpath"
 )
 
@@ -319,9 +327,13 @@ endif()
 
 target_compile_options(miopen_plugin PRIVATE ${MIOPENPROVIDER_WARNING_COMPILE_OPTIONS})
 
-# INSTALL_RPATH applies to the installed plugin only (plain `cmake --install`
-# to ${ROCM_PATH}). It is NOT used by TheRock, which overwrites INSTALL_RPATH
-# with $ORIGIN-relative paths via its global post-subproject hook.
+# Prefer the adjacent install/prefix lib/ directory so plain `cmake --install` trees stay
+# relocatable without hardcoding ${ROCM_PATH}/lib. TheRock overwrites INSTALL_RPATH via its
+# global post-subproject hook.
+set(_miopen_plugin_build_with_install_rpath FALSE)
+if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_miopen_plugin_build_with_install_rpath TRUE)
+endif()
 set_target_properties(
     miopen_plugin
     PROPERTIES CXX_VISIBILITY_PRESET hidden
@@ -329,8 +341,7 @@ set_target_properties(
                RUNTIME_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                ARCHIVE_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                INSTALL_RPATH "\$ORIGIN/../.."
-               INSTALL_RPATH_USE_LINK_PATH TRUE
-               BUILD_WITH_INSTALL_RPATH TRUE
+               BUILD_WITH_INSTALL_RPATH ${_miopen_plugin_build_with_install_rpath}
 )
 
 # Set RPATH origin for TheRock integration. The plugin is installed to

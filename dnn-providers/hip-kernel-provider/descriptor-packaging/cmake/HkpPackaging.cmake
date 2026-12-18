@@ -2502,6 +2502,15 @@ function(hkp_register_tests rocm_kpack_dir hip_compiler hip_path
     if(rocke_comgr_lib)
         list(APPEND _pyenv "ROCKE_COMGR_LIB=${rocke_comgr_lib}")
     endif()
+    # The generated-header staleness tests format with HKP_CLANG_FORMAT. The lanes install
+    # clang-format into the interpreter's own environment, whose scripts directory is not
+    # on PATH, so look there first.
+    get_filename_component(_hkp_py_dir "${Python3_EXECUTABLE}" DIRECTORY)
+    find_program(HKP_CLANG_FORMAT NAMES clang-format-18 clang-format NAMES_PER_DIR
+                 HINTS "${_hkp_py_dir}")
+    if(HKP_CLANG_FORMAT)
+        list(APPEND _pyenv "HKP_CLANG_FORMAT=${HKP_CLANG_FORMAT}")
+    endif()
 
     execute_process(
         COMMAND "${Python3_EXECUTABLE}" -c "import pytest"
@@ -2746,6 +2755,7 @@ endfunction()
 # suppresses both the pin and the control that watches it.
 # ---------------------------------------------------------------------------
 function(_hkp_add_census_entry _target _suite _arch _shard _cases)
+    cmake_path(NORMAL_PATH _shard)
     set(_name "hip-kernel-provider-hkp-census-${_arch}-${_suite}")
     # HIPDNN_DESCRIPTOR_RUNTIME_DIR and HIPDNN_DESCRIPTOR_PATH are pinned empty because
     # descriptorSearchDirectories() APPENDS them to the explicit root rather than being

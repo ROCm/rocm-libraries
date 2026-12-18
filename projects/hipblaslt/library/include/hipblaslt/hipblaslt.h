@@ -355,7 +355,7 @@ typedef enum {
 typedef enum {
     HIPBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F = 0,    /**<Scaling factors are single-precision scalars applied to the whole tensors (this mode is the default for ``fp8``). */
     HIPBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE4M3 = 1,   /**<Not supported yet. Scaling factors are tensors that contain a dedicated scaling factor stored as an 8-bit ``HIP_R_8F_E4M3`` value for each 16-element block in the innermost dimension of the corresponding data tensor. */
-    HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0 = 2,   /**<Scaling factors are tensors that contain a dedicated scaling factor stored as an 8-bit ``R_8F_UE8M0`` value for each 32-element block in the innermost dimension of the corresponding data tensor. */
+    HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0 = 2,   /**<Scaling factors are tensors that contain a dedicated scaling factor stored as an 8-bit ``R_8F_UE8M0`` value for each 32-element block in the innermost dimension of the corresponding data tensor. On gfx950, FP8 operands use OCP encoding. If either operand uses FNUZ FP8, the heuristic and matmul return ``HIPBLAS_STATUS_NOT_SUPPORTED``. */
     HIPBLASLT_MATMUL_MATRIX_SCALE_OUTER_VEC_32F = 3, /**<Scaling factors are single-precision vectors. This mode is only applicable to matrices A and B, in which case the vectors are expected to have M and N elements respectively, and each (i, j)-th element of product of A and B is multiplied by i-th element of A scale and j-th element of B scale. */
     HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_32F = 4,    /**<Not supported yet. Scaling factors are tensors that contain a dedicated ``FP32`` scaling factor for each 128-element block in the innermost dimension of the corresponding data tensor. */
     HIPBLASLT_MATMUL_MATRIX_SCALE_BLK128x128_32F = 5, /**<Not supported yet. Scaling factors are tensors that contain a dedicated ``FP32`` scaling factor for each 128x128-element block in the corresponding data tensor. */
@@ -715,11 +715,15 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  *
  *  \details
  *  This function initializes the hipBLASLt library and creates a handle to an
- * opaque structure holding the hipBLASLt library context. It allocates light
- * hardware resources on the host and device and must be called prior to making
- * any other hipBLASLt library calls. The hipBLASLt library context is tied to
+ * opaque structure holding the hipBLASLt library context. It allocates device
+ * memory and host resources, and must be called prior to making any other
+ * hipBLASLt library calls. The hipBLASLt library context is tied to
  * the current ROCm device. To use the library on multiple devices, one
  * hipBLASLt handle should be created for each device.
+ *
+ *  If creation fails, the function frees anything it allocated (a free that
+ * fails is handled as in hipblasLtDestroy()), sets \p *handle to NULL, and
+ * returns an error status. It never ends the process.
  *
  *  @param[out]
  *  handle  Pointer to the allocated hipBLASLt handle for the created hipBLASLt
@@ -727,6 +731,9 @@ hipblasStatus_t hipblasLtGetArchName(char** archName);
  *
  *  \retval HIPBLAS_STATUS_SUCCESS The allocation completed successfully.
  *  \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
+ *  \retval HIPBLAS_STATUS_ALLOC_FAILED Memory could not be allocated.
+ *  \retval other A HIP call failed, for example because no device is visible
+ * or a stream capture is in progress. The status is mapped from its error.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
@@ -742,12 +749,23 @@ hipblasStatus_t hipblasLtCreate(hipblasLtHandle_t* handle);
  * implicitly calls ``hipDeviceSynchronize``, it is recommended to minimize
  * the number of hipblasLtCreate() / hipblasLtDestroy() occurrences.
  *
+ *  A non-NULL \p handle is always destroyed, whatever the returned status, and
+ * must not be used again. If freeing one of its buffers fails, the function
+ * still frees the rest and returns the first failure. A buffer whose free
+ * fails, for example during a stream capture, is leaked and named in the
+ * hipBLASLt error log (enabled with HIPBLASLT_LOG_LEVEL). The function frees
+ * the buffers while the handle's device is current and then makes the
+ * caller's device current again; if either device change fails, it still
+ * frees the buffers and returns an error.
+ *
  *  @param[in]
  *  handle  Pointer to the hipBLASLt handle to be destroyed.
  *
  *  \retval HIPBLAS_STATUS_SUCCESS The hipBLASLt context was successfully
- * destroyed. \retval HIPBLAS_STATUS_NOT_INITIALIZED The hipBLASLt library was
- * not initialized. \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
+ * destroyed.
+ *  \retval HIPBLAS_STATUS_INVALID_VALUE \p handle == NULL.
+ *  \retval other A free, or a device change around the frees, failed. The
+ * status is mapped from the first failure's HIP error.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtDestroy(const hipblasLtHandle_t handle);
@@ -1322,6 +1340,10 @@ hipblasStatus_t
  * the leading dimension of ``D``. Specifically, the leading dimension of ``C`` can be 0
  * to achieve row or column broadcast. If ``Cdesc`` is omitted, this function
  * assumes it to be equal to ``Ddesc``.
+ *
+ *  With grouped layouts (``HIPBLASLT_BATCH_MODE_GROUPED``), each call updates launch state
+ * that \p matmulDesc holds, so calls that share a \p matmulDesc must not run concurrently
+ * from several host threads. Use a descriptor per thread, or serialize the calls.
  *
  *  @param[in]
  *  handle                  Pointer to the allocated hipBLASLt handle for the

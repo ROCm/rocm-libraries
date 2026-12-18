@@ -264,7 +264,7 @@ lambda_max = 62.0
 
 | Key | Meaning |
 |---|---|
-| `summation_order` | Float tables only: `c`, a finite positive number that replaces the SDK's 4 (see "The base coefficient and the engine's"). |
+| `summation_order` | `c`, a finite positive number that replaces the SDK's summation-order coefficient (`4` for float, `1` for half and bfloat16; scales `atol` for half/bfloat16 while `rtol` stays `2 * eps`, and scales both for float; see "The base coefficient and the engine's"). |
 | `lambda` | A finite number, not negative, that replaces the SDK's `lambda` of the direction and type. |
 | `lambda_per_quartic_root_k` | A finite number, not negative, only with `lambda`: it adds that times `K^(1/4)` to `lambda`, for kernels that split a longer reduction into more parts. Unset is 0. |
 | `lambda_max` | A finite number, not negative and not below `lambda`, only with `lambda`: a ceiling on `lambda + lambda_per_quartic_root_k * K^(1/4)`, for kernels whose number of parts stops growing (MIOpen's split count stops at 128). Unset is no ceiling. |
@@ -318,7 +318,7 @@ own value.
 
 | Direction | float | half | bfloat16 |
 |---|---|---|---|
-| forward | `summation_order` 9 | `lambda` 12 | the SDK's |
+| forward | `summation_order` 9 | `lambda` 12 | the SDK's (gfx11 `summation_order` 9) |
 | backward data | `lambda` 15 (gfx90a 18) | `lambda` 15 (gfx90a 46) | `lambda` 6 |
 | backward weights | `lambda` 15 | `lambda` 13 + 2.5 `K^(1/4)`, at most 54 (gfx90a 37 + 2 `K^(1/4)`, at most 62) | `lambda` 2 + 2 `K^(1/4)`, at most 24 |
 
@@ -988,8 +988,8 @@ summation_order = 9.0
 ```
 
 `summation_order` is `c`. It must be a finite positive number. It replaces the
-base coefficient for that engine's float outputs of that direction and changes
-nothing for half and bfloat16. The other keys of the table, `lambda`,
+SDK's summation-order coefficient (`4` for float, `1` for half and bfloat16) for
+that engine's outputs of that direction and type. The other keys of the table, `lambda`,
 `lambda_per_quartic_root_k` and `lambda_max`, the tables of the other directions
 and the rules for the file are in "SDK defaults and an engine's allowance".
 

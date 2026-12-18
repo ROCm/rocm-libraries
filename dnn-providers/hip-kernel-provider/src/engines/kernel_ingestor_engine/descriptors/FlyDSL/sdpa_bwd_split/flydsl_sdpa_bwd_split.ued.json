@@ -1,6 +1,6 @@
 {
   "version": "1.1",
-  "id": "cbb5415b-5d0d-5ee0-997c-f7b13ab7898f",
+  "id": "437b907a-6fb7-5ecd-8949-a4aab90c12ea",
   "name": "hipkernel:flydsl_sdpa_bwd_split",
   "sdk_version": "1.7.0",
   "graph_match": {
@@ -10,25 +10,28 @@
   "predict_engine": {
     "default": "cce91ef0-6b53-5888-ab97-18aa6f8cec29",
     "gfx1100": [
-      "3d227fd8-8dd5-43e6-8599-1f0d9208a38e"
+      "fcc3882e-e33a-4684-b0ce-28212252b332"
     ],
     "gfx1101": [
-      "d3c055d7-77da-4e0d-8c4e-4e1da27b59b0"
+      "67e425f5-9c60-469c-8a36-10b9b191bf04"
     ],
     "gfx1150": [
-      "dd5f6934-5c71-4477-a26b-5e2bcbab045e"
+      "dedd3218-6ffd-4c04-9a30-1f5c7a7f2f8d"
     ],
     "gfx1151": [
-      "664345cc-eb3e-45eb-a5d2-16b553dd17f1"
+      "675b9fa0-16e5-48ab-b8e8-10d33c9dd623"
+    ],
+    "gfx1201": [
+      "f6c9f992-8d39-496f-ab58-d984db841118"
     ],
     "gfx90a": [
-      "3d2fff33-068e-4497-92e7-50a5b9430dbc"
+      "2789acf5-26bd-4c08-9e80-ef47c7633177"
     ],
     "gfx942": [
-      "d40a114e-bd38-4b28-8333-82b7e684881b"
+      "52039e43-6ae6-4d14-af52-33638813e8eb"
     ],
     "gfx950": [
-      "310724e9-1e28-430f-a15e-bd06e6b31c0a"
+      "42e6f796-a4df-465a-8287-79c9205285ab"
     ]
   },
   "slots": [
@@ -61,7 +64,9 @@
         "num_stream_buffers",
         "gqa_pack",
         "block_threads",
-        "block_kv"
+        "block_kv",
+        "bwd_policy",
+        "split_q"
       ]
     },
     {
@@ -80,7 +85,9 @@
         "waves_per_eu",
         "store_db",
         "bias_stage",
-        "block_threads"
+        "block_threads",
+        "bwd_policy",
+        "split_kv"
       ]
     }
   ],
