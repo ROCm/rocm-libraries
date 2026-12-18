@@ -146,7 +146,7 @@ An engine is its kernels, its descriptors and its native adapter, in the provide
 declares its descriptor, its build-time catalog and its integration lane, and `hkp_jitkc_pack()` builds its native
 adapter into the plugin, with the order rules its engines state. Registration is gated only by
 `HIPKERNELPROVIDER_ENABLE_JITKC`, and adding an engine edits no shared file. The signatures, the directory
-convention, order rules, support claims and test-only engines are in the provider's
+convention, the compile definitions its tests get, order rules, support claims and test-only engines are in the provider's
 [jitKC engines](../../docs/jitkc-engines.md) page. Each engine declines graphs outside its kernel's scope (for
 example, a data type or layout it does not serve) and logs the reason.
 

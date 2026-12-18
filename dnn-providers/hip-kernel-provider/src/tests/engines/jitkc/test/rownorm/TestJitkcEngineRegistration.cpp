@@ -106,16 +106,32 @@ TEST(TestJitkcEngineRegistration, ItsSymbolsRegister)
         nullptr);
 }
 
+// The engine test definitions hkp_jitkc_engine_test_definitions() derives from the
+// registration: the directory of this engine's hkp_engine.cmake and the engine tree root.
+TEST(TestJitkcEngineRegistration, ItsEngineTestDefinitionsNameItsDirectory)
+{
+#if !defined(HKP_JITKC_ENGINE_DIR_ROWNORM) || !defined(HKP_JITKC_ENGINES_DIR)
+    GTEST_FAIL() << "HKP_JITKC_ENGINE_DIR_ROWNORM or HKP_JITKC_ENGINES_DIR is not defined";
+#else
+    const std::filesystem::path dir = HKP_JITKC_ENGINE_DIR_ROWNORM;
+    EXPECT_EQ(dir.filename(), "rownorm");
+    EXPECT_EQ(dir.parent_path().filename(), "test");
+    const std::filesystem::path root = HKP_JITKC_ENGINES_DIR;
+    EXPECT_EQ(root.filename(), "jitkc");
+    EXPECT_EQ(root.parent_path().filename(), "engines");
+#endif
+}
+
 #ifdef HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR
 // The catalog hkp_jitkc_engine() declared, packed into the jitkc_fixtures test root for every
 // arch the fixture compiled for: its engine and dispatch descriptors name the pack's engine and
 // dispatch symbol, so the descriptors and the host code agree.
 TEST(TestJitkcEngineRegistration, ItsPackedDescriptorsNameThePacksSymbols)
 {
-#ifndef HKP_JITKC_ROWNORM_AOT_ARCHS
-    GTEST_FAIL() << "HKP_JITKC_ROWNORM_AOT_ARCHS is not defined beside the fixture root";
+#ifndef HKP_JITKC_AOT_ARCHS_ROWNORM
+    GTEST_FAIL() << "HKP_JITKC_AOT_ARCHS_ROWNORM is not defined beside the fixture root";
 #else
-    const std::string archs = HKP_JITKC_ROWNORM_AOT_ARCHS;
+    const std::string archs = HKP_JITKC_AOT_ARCHS_ROWNORM;
     ASSERT_FALSE(archs.empty()) << "the fixture root is packed, but rownorm compiled for no arch";
     const auto root = testing::descriptorSetRoot(HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR);
     size_t start = 0;

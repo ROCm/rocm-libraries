@@ -227,6 +227,9 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         endforeach()
         list(SORT _hkp_jitkc_engine_tests)
         target_sources(hip_kernel_provider_tests PRIVATE ${_hkp_jitkc_engine_tests})
+        # Each registered engine's directory and AOT arches (HKP_JITKC_ENGINE_DIR_<NAME>,
+        # HKP_JITKC_AOT_ARCHS_<NAME>, HKP_JITKC_ENGINES_DIR; cmake/HkpJitkcAot.cmake).
+        hkp_jitkc_engine_test_definitions(hip_kernel_provider_tests)
     endif()
 
     # descriptorSearchDirectory()'s tests assert which of its three sources answered, and

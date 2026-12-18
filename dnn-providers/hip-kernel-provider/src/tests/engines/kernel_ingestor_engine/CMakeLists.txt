@@ -86,12 +86,11 @@ if(HIPKERNELPROVIDER_ENABLE_JITKC)
     target_sources(hip_kernel_provider_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/TestJitkcPrebuilt.cpp
     )
-    # The arches the rownorm test catalog is built for: the device cases fail, not skip, when
-    # one of them has no packed rownorm objects.
-    string(REPLACE ";" "," _hkp_rownorm_aot_archs "${HKP_JITKC_FIXTURE_ARCHS_rownorm}")
+    # The device cases read the arches the rownorm test catalog is built for from
+    # HKP_JITKC_AOT_ARCHS_ROWNORM (hkp_jitkc_engine_test_definitions, defined while test:rownorm
+    # is registered): they fail, not skip, when one of them has no packed rownorm objects.
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
-        HKP_JITKC_TEST_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/tests/kernels"
-        HKP_JITKC_ROWNORM_AOT_ARCHS="${_hkp_rownorm_aot_archs}")
+        HKP_JITKC_TEST_KERNELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../../jitkc/tests/kernels")
 endif()
 
 # The HIP MLOps code the HipMlops pack shares (packs/hip_mlops/): each family's applicability

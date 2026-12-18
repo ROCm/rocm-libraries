@@ -46,6 +46,9 @@
 #     HKP_JITKC_ENGINE_BUNDLES_<name>, HKP_JITKC_ENGINE_CATEGORIES_<name>,
 #     HKP_JITKC_ENGINE_LANE_TOML_<name>, HKP_JITKC_ENGINE_LANE_ENVIRONMENT_<name>
 #                                      each product engine's lane (src/CMakeLists.txt)
+#     HKP_JITKC_TEST_ENGINES           the test-only engines, in registration order
+#     HKP_JITKC_ENGINE_DIR_<name>      the directory of each engine's hkp_engine.cmake (product
+#                                      and test-only)
 #     HKP_JITKC_TEST_FIXTURES          `<name>|<descriptor>|<AOT_SELECT>` per test-only engine
 #     HKP_JITKC_PACKS                  every pack, sorted; HKP_JITKC_PACK_SOURCES_<Pack> and
 #                                      HKP_JITKC_PACK_INCLUDE_DIRS_<Pack> its host code
@@ -54,6 +57,10 @@
 # hkp_add_jitkc_test_fixtures()
 #   Compiles the test-only engines' catalogs into a test root of their own; nothing ships
 #   them. See its own header.
+#
+# hkp_jitkc_engine_test_definitions(<target>)
+#   Gives a test binary that compiles jitkc engine tests each engine's directory and arches
+#   as compile definitions. See its own header.
 # ============================================================================
 
 # hkp_jitkc_engine(NAME <name> DESCRIPTOR <path> AOT_SELECT <none|defaults|all>
@@ -132,6 +139,7 @@ function(hkp_jitkc_engine)
     if(_e_CATEGORIES AND NOT _e_BUNDLES)
         message(FATAL_ERROR "${_where}: hkp_jitkc_engine CATEGORIES applies with BUNDLES only")
     endif()
+    set(HKP_JITKC_ENGINE_DIR_${_e_NAME} "${CMAKE_CURRENT_LIST_DIR}" PARENT_SCOPE)
 
     if(_HKP_JITKC_READING_TEST_ENGINES)
         if(_e_BUNDLES OR _e_LANE_TOML OR _e_LANE_ENVIRONMENT)
@@ -352,6 +360,10 @@ function(hkp_add_jitkc_aot)
             set(HKP_JITKC_ENGINE_${_field}_${_name} "${HKP_JITKC_ENGINE_${_field}_${_name}}" PARENT_SCOPE)
         endforeach()
     endforeach()
+    set(HKP_JITKC_TEST_ENGINES "${HKP_JITKC_TEST_ENGINES}" PARENT_SCOPE)
+    foreach(_name IN LISTS HKP_JITKC_ENGINES HKP_JITKC_TEST_ENGINES)
+        set(HKP_JITKC_ENGINE_DIR_${_name} "${HKP_JITKC_ENGINE_DIR_${_name}}" PARENT_SCOPE)
+    endforeach()
     set(HKP_JITKC_TEST_FIXTURES "${HKP_JITKC_TEST_FIXTURES}" PARENT_SCOPE)
     set(HKP_JITKC_PACKS "${HKP_JITKC_PACKS}" PARENT_SCOPE)
     foreach(_pack IN LISTS HKP_JITKC_PACKS)
@@ -413,4 +425,35 @@ function(hkp_add_jitkc_test_fixtures)
     endforeach()
     set(HKP_TEST_JITKC_EXTRA_ROOTS "${_roots}" PARENT_SCOPE)
     set(HKP_TEST_JITKC_EXTRA_DEPENDS "${_depends}" PARENT_SCOPE)
+endfunction()
+
+# hkp_jitkc_engine_test_definitions(<target>)
+#   Call it after hkp_add_jitkc_test_fixtures(), on every test binary that compiles jitkc engine
+#   tests (src/tests/engines/jitkc/<family>/...). Adds to <target> one set of compile definitions
+#   per registered engine, product and test-only, so no engine's tests hand-write a path or an
+#   arch list. <NAME> is the engine's NAME upper-cased (a C identifier: NAME is [a-z0-9_]+):
+#     HKP_JITKC_ENGINES_DIR            the product engine tree root, src/engines/jitkc
+#     HKP_JITKC_ENGINE_DIR_<NAME>      the directory of the engine's hkp_engine.cmake
+#     HKP_JITKC_AOT_ARCHS_<NAME>       the arches its catalog compiled for, comma-separated
+#                                      (empty when none): a product engine's
+#                                      HKP_JITKC_AOT_ARCHS_<name>, a test-only engine's
+#                                      HKP_JITKC_FIXTURE_ARCHS_<name>
+#   All are string literals.
+function(hkp_jitkc_engine_test_definitions target)
+    get_filename_component(_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/engines/jitkc" ABSOLUTE)
+    set(_definitions "HKP_JITKC_ENGINES_DIR=\"${_root}\"")
+    foreach(_name IN LISTS HKP_JITKC_ENGINES HKP_JITKC_TEST_ENGINES)
+        string(TOUPPER "${_name}" _upper)
+        string(MAKE_C_IDENTIFIER "${_upper}" _upper)
+        if(_name IN_LIST HKP_JITKC_TEST_ENGINES)
+            set(_archs "${HKP_JITKC_FIXTURE_ARCHS_${_name}}")
+        else()
+            set(_archs "${HKP_JITKC_AOT_ARCHS_${_name}}")
+        endif()
+        string(REPLACE ";" "," _archs "${_archs}")
+        list(APPEND _definitions
+            "HKP_JITKC_ENGINE_DIR_${_upper}=\"${HKP_JITKC_ENGINE_DIR_${_name}}\""
+            "HKP_JITKC_AOT_ARCHS_${_upper}=\"${_archs}\"")
+    endforeach()
+    target_compile_definitions(${target} PRIVATE ${_definitions})
 endfunction()

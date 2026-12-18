@@ -65,6 +65,21 @@ Configure fails when no source of the pack defines that function. CMake generate
 per pack in name order, in the build tree; `jitkcEnginePacks()` reads it, and `ingestorPacks()` appends the packs
 after the provider's own rows. Every string a pack names is a literal.
 
+## Engine tests
+
+Every `Test*.cpp` below `src/tests/engines/jitkc/` is built into the unit binary, `hip_kernel_provider_tests`.
+`hkp_jitkc_engine_test_definitions()` (`cmake/HkpJitkcAot.cmake`) gives that binary, for every engine an
+`hkp_jitkc_engine()` call registered (product and test-only), the engine's paths and arches as string-literal
+compile definitions, so no engine's tests hand-write them. `<NAME>` is the engine's `NAME` upper-cased.
+
+| Definition | Value |
+|---|---|
+| `HKP_JITKC_ENGINES_DIR` | The product engine tree root, `src/engines/jitkc` (absolute). |
+| `HKP_JITKC_ENGINE_DIR_<NAME>` | The directory of the engine's `hkp_engine.cmake` (absolute). |
+| `HKP_JITKC_AOT_ARCHS_<NAME>` | The architectures the engine's catalog compiled for, comma-separated; empty when none. |
+
+A test-only engine's definitions exist only in a build that reads it, so its tests check them with `#ifdef`.
+
 ## Order rules
 
 A jitKC engine ranks after every shipped engine it overlaps until measurements justify otherwise. The pack states
@@ -92,5 +107,5 @@ build with `HIPKERNELPROVIDER_JITKC_TESTS`, and no shipped descriptor names it.
 `src/tests/engines/jitkc/test/rownorm/` registers `test:rownorm` from jitKC's test kernel `rownorm`
 (`jitkc/tests/kernels/rownorm`): its descriptor path is relative to its `hkp_engine.cmake`, its pack serves no graph,
 and it states one order rule. `TestJitkcEngineRegistration.cpp` checks that the pack reaches the pack table, that
-its rule runs before the provider's rules, that its symbols register, and that the packed descriptors name the
-pack's engine and dispatch symbol. The adapter's device cases (`TestJitkcPrebuilt.cpp`) run its packed AOT objects.
+its rule runs before the provider's rules, that its symbols register, that its engine test definitions name its
+directory, and that the packed descriptors name the pack's engine and dispatch symbol. The adapter's device cases (`TestJitkcPrebuilt.cpp`) run its packed AOT objects.

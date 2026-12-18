@@ -642,14 +642,14 @@ protected:
         const std::string kdp = "rownorm." + _arch + ".kdp.json";
         if(!std::filesystem::is_regular_file(directory / kdp))
         {
-#ifdef HKP_JITKC_ROWNORM_AOT_ARCHS
+#ifdef HKP_JITKC_AOT_ARCHS_ROWNORM
             // An arch the rownorm catalog is built for must have its packed objects: their
             // absence is a packing regression, not an arch this build does not target.
-            const std::string built = std::string(",") + HKP_JITKC_ROWNORM_AOT_ARCHS + ",";
+            const std::string built = std::string(",") + HKP_JITKC_AOT_ARCHS_ROWNORM + ",";
             if(built.find("," + _arch + ",") != std::string::npos)
             {
                 GTEST_FAIL() << "the rownorm AOT catalog is built for " << _arch << " ("
-                             << HKP_JITKC_ROWNORM_AOT_ARCHS << "), but " << (directory / kdp)
+                             << HKP_JITKC_AOT_ARCHS_ROWNORM << "), but " << (directory / kdp)
                              << " is missing";
             }
 #endif
