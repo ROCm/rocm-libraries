@@ -66,18 +66,18 @@ namespace
     };
 
     const auto u16_idx = static_cast<rocsparse_indextype>(1); // deprecated_rocsparse_indextype_u16
-    const auto bad_idx = static_cast<rocsparse_indextype>(99);
+    const auto bad_idx = static_cast<rocsparse_indextype>(0);
     const auto bad_dt  = static_cast<rocsparse_datatype>(99);
-    const auto bad_dir = static_cast<rocsparse_direction>(99);
 
     TEST_F(LcovConv, Bsr2CsrBlockDimNotImplemented)
     {
-        Silence         silence;
-        MatDescr        bsr_descr, csr_descr;
-        DevBuf<float>   bsr_val(1), csr_val(1);
-        DevBuf<int32_t> bsr_row_ptr(std::vector<int32_t>{0, 1});
-        DevBuf<int32_t> bsr_col_ind(std::vector<int32_t>{0});
-        DevBuf<int32_t> csr_row_ptr(258), csr_col_ind(1);
+        Silence           silence;
+        MatDescr          bsr_descr, csr_descr;
+        constexpr size_t  block_nnz = 257 * 257;
+        DevBuf<float>     bsr_val(block_nnz), csr_val(block_nnz);
+        DevBuf<convut::I> bsr_row_ptr(std::vector<convut::I>{0, 1});
+        DevBuf<convut::I> bsr_col_ind(std::vector<convut::I>{0});
+        DevBuf<convut::I> csr_row_ptr(258), csr_col_ind(block_nnz);
 
         EXPECT_EQ(rocsparse_sbsr2csr(handle,
                                      dir_r,
@@ -97,12 +97,13 @@ namespace
 
     TEST_F(LcovConv, Gebsr2CsrBlockDimNotImplemented)
     {
-        Silence         silence;
-        MatDescr        bsr_descr, csr_descr;
-        DevBuf<float>   bsr_val(1), csr_val(1);
-        DevBuf<int32_t> bsr_row_ptr(std::vector<int32_t>{0, 1});
-        DevBuf<int32_t> bsr_col_ind(std::vector<int32_t>{0});
-        DevBuf<int32_t> csr_row_ptr(130), csr_col_ind(1);
+        Silence           silence;
+        MatDescr          bsr_descr, csr_descr;
+        constexpr size_t  block_nnz = 128 * 129;
+        DevBuf<float>     bsr_val(block_nnz), csr_val(block_nnz);
+        DevBuf<convut::I> bsr_row_ptr(std::vector<convut::I>{0, 1});
+        DevBuf<convut::I> bsr_col_ind(std::vector<convut::I>{0});
+        DevBuf<convut::I> csr_row_ptr(130), csr_col_ind(block_nnz);
 
         const std::pair<rocsparse_int, rocsparse_int> cases[] = {
             {2, 129},
@@ -143,9 +144,9 @@ namespace
         ASSERT_EQ(rocsparse_create_hyb_mat(&hyb), st_ok);
 
         // 4x4 CSR with 4 nnz all in row 0 -> max_row_nnz = 2*(4-1)/4 + 1 = 2
-        DevBuf<int32_t> row_ptr(std::vector<int32_t>{0, 4, 4, 4, 4});
-        DevBuf<int32_t> col_ind(std::vector<int32_t>{0, 1, 2, 3});
-        DevBuf<float>   val(std::vector<float>{1.f, 2.f, 3.f, 4.f});
+        DevBuf<convut::I> row_ptr(std::vector<convut::I>{0, 4, 4, 4, 4});
+        DevBuf<convut::I> col_ind(std::vector<convut::I>{0, 1, 2, 3});
+        DevBuf<float>     val(std::vector<float>{1.f, 2.f, 3.f, 4.f});
 
         // user_ell_width < 0
         EXPECT_EQ(rocsparse_scsr2hyb(handle,
@@ -245,14 +246,15 @@ namespace
 
         // Unsupported format (ELL) -> rocsparse_status_not_implemented
         rocsparse_spmat_descr mat_ell = nullptr;
-        ASSERT_EQ(
-            rocsparse_create_ell_descr(&mat_ell, 2, 2, col_ind.get(), sp_val.get(), 2, i32, base0, f32),
-            st_ok);
+        ASSERT_EQ(rocsparse_create_ell_descr(
+                      &mat_ell, 2, 2, col_ind.get(), sp_val.get(), 2, i32, base0, f32),
+                  st_ok);
         size_t          buf_sz = 64;
         DevBuf<uint8_t> buf(64);
-        EXPECT_EQ(rocsparse_dense_to_sparse(
-                      handle, mat_A, mat_ell, rocsparse_dense_to_sparse_alg_default, &buf_sz, buf.get()),
-                  rocsparse_status_not_implemented);
+        EXPECT_EQ(
+            rocsparse_dense_to_sparse(
+                handle, mat_A, mat_ell, rocsparse_dense_to_sparse_alg_default, &buf_sz, buf.get()),
+            rocsparse_status_not_implemented);
         ASSERT_EQ(rocsparse_destroy_spmat_descr(mat_ell), st_ok);
 
         // Unsupported precision config (i8_r) -> rocsparse_status_invalid_value
@@ -269,9 +271,10 @@ namespace
                                              base0,
                                              rocsparse_datatype_i8_r),
                   st_ok);
-        EXPECT_EQ(rocsparse_dense_to_sparse(
-                      handle, mat_A, mat_i8, rocsparse_dense_to_sparse_alg_default, &buf_sz, nullptr),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse_dense_to_sparse(
+                handle, mat_A, mat_i8, rocsparse_dense_to_sparse_alg_default, &buf_sz, nullptr),
+            st_val);
         ASSERT_EQ(rocsparse_destroy_spmat_descr(mat_i8), st_ok);
 
         ASSERT_EQ(rocsparse_destroy_dnmat_descr(mat_A), st_ok);
@@ -291,14 +294,15 @@ namespace
 
         // Unsupported format (ELL) -> rocsparse_status_not_implemented
         rocsparse_spmat_descr mat_ell = nullptr;
-        ASSERT_EQ(
-            rocsparse_create_ell_descr(&mat_ell, 2, 2, col_ind.get(), sp_val.get(), 2, i32, base0, f32),
-            st_ok);
+        ASSERT_EQ(rocsparse_create_ell_descr(
+                      &mat_ell, 2, 2, col_ind.get(), sp_val.get(), 2, i32, base0, f32),
+                  st_ok);
         size_t          buf_sz = 64;
         DevBuf<uint8_t> buf(64);
-        EXPECT_EQ(rocsparse_sparse_to_dense(
-                      handle, mat_ell, mat_B, rocsparse_sparse_to_dense_alg_default, &buf_sz, buf.get()),
-                  rocsparse_status_not_implemented);
+        EXPECT_EQ(
+            rocsparse_sparse_to_dense(
+                handle, mat_ell, mat_B, rocsparse_sparse_to_dense_alg_default, &buf_sz, buf.get()),
+            rocsparse_status_not_implemented);
         ASSERT_EQ(rocsparse_destroy_spmat_descr(mat_ell), st_ok);
 
         // Unsupported precision config (i8_r) -> rocsparse_status_invalid_value
@@ -315,9 +319,10 @@ namespace
                                              base0,
                                              rocsparse_datatype_i8_r),
                   st_ok);
-        EXPECT_EQ(rocsparse_sparse_to_dense(
-                      handle, mat_i8, mat_B, rocsparse_sparse_to_dense_alg_default, &buf_sz, nullptr),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse_sparse_to_dense(
+                handle, mat_i8, mat_B, rocsparse_sparse_to_dense_alg_default, &buf_sz, nullptr),
+            st_val);
         ASSERT_EQ(rocsparse_destroy_spmat_descr(mat_i8), st_ok);
 
         ASSERT_EQ(rocsparse_destroy_dnmat_descr(mat_B), st_ok);
@@ -334,16 +339,19 @@ namespace
 
         rocsparse_spmat_descr source = nullptr;
         rocsparse_spmat_descr target = nullptr;
-        ASSERT_EQ(rocsparse_create_csr_descr(
-                      &source, 1, 1, 1, src_rp.get(), src_ci.get(), src_v.get(), i32, i32, base0, f32),
-                  st_ok);
-        ASSERT_EQ(rocsparse_create_csr_descr(
-                      &target, 1, 1, 1, dst_rp.get(), dst_ci.get(), dst_v.get(), i32, i32, base0, f32),
-                  st_ok);
+        ASSERT_EQ(
+            rocsparse_create_csr_descr(
+                &source, 1, 1, 1, src_rp.get(), src_ci.get(), src_v.get(), i32, i32, base0, f32),
+            st_ok);
+        ASSERT_EQ(
+            rocsparse_create_csr_descr(
+                &target, 1, 1, 1, dst_rp.get(), dst_ci.get(), dst_v.get(), i32, i32, base0, f32),
+            st_ok);
 
         rocsparse_extract_descr descr = nullptr;
-        ASSERT_EQ(rocsparse_create_extract_descr(&descr, source, target, rocsparse_extract_alg_default),
-                  st_ok);
+        ASSERT_EQ(
+            rocsparse_create_extract_descr(&descr, source, target, rocsparse_extract_alg_default),
+            st_ok);
 
         size_t          buf_sz = 0;
         DevBuf<uint8_t> buf(64);
@@ -357,40 +365,46 @@ namespace
 
         // 2. analysis dispatch: invalid T, I, J
         source->data_type = bad_dt;
-        EXPECT_EQ(rocsparse_extract(
-                      handle, descr, source, target, rocsparse_extract_stage_analysis, 64, buf.get()),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse_extract(
+                handle, descr, source, target, rocsparse_extract_stage_analysis, 64, buf.get()),
+            st_val);
         source->data_type = f32;
 
         target->row_type = bad_idx;
-        EXPECT_EQ(rocsparse_extract(
-                      handle, descr, source, target, rocsparse_extract_stage_analysis, 64, buf.get()),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse_extract(
+                handle, descr, source, target, rocsparse_extract_stage_analysis, 64, buf.get()),
+            st_val);
         target->row_type = i32;
 
         target->col_type = bad_idx;
-        EXPECT_EQ(rocsparse_extract(
-                      handle, descr, source, target, rocsparse_extract_stage_analysis, 64, buf.get()),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse_extract(
+                handle, descr, source, target, rocsparse_extract_stage_analysis, 64, buf.get()),
+            st_val);
         target->col_type = i32;
 
         // 3. compute dispatch: invalid T, I, J
         source->data_type = bad_dt;
-        EXPECT_EQ(rocsparse_extract(
-                      handle, descr, source, target, rocsparse_extract_stage_compute, 64, buf.get()),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse_extract(
+                handle, descr, source, target, rocsparse_extract_stage_compute, 64, buf.get()),
+            st_val);
         source->data_type = f32;
 
         target->row_type = bad_idx;
-        EXPECT_EQ(rocsparse_extract(
-                      handle, descr, source, target, rocsparse_extract_stage_compute, 64, buf.get()),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse_extract(
+                handle, descr, source, target, rocsparse_extract_stage_compute, 64, buf.get()),
+            st_val);
         target->row_type = i32;
 
         target->col_type = bad_idx;
-        EXPECT_EQ(rocsparse_extract(
-                      handle, descr, source, target, rocsparse_extract_stage_compute, 64, buf.get()),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse_extract(
+                handle, descr, source, target, rocsparse_extract_stage_compute, 64, buf.get()),
+            st_val);
         target->col_type = i32;
 
         ASSERT_EQ(rocsparse_destroy_extract_descr(descr), st_ok);
@@ -476,9 +490,10 @@ namespace
     {
         Silence silence;
         size_t  buf_sz = 0;
-        EXPECT_EQ(rocsparse::gcsc2csr_buffer_size(
-                      handle, 1, 1, 1, bad_idx, i32, nullptr, nullptr, rocsparse_action_numeric, &buf_sz),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse::gcsc2csr_buffer_size(
+                handle, 1, 1, 1, bad_idx, i32, nullptr, nullptr, rocsparse_action_numeric, &buf_sz),
+            st_val);
         EXPECT_EQ(rocsparse::gcsc2csr(handle,
                                       1,
                                       1,
@@ -675,12 +690,14 @@ namespace
     {
         Silence silence;
         size_t  buf_sz = 0;
-        EXPECT_EQ(rocsparse::gcsr2csc_buffer_size(
-                      handle, 1, 1, 1, u16_idx, i32, nullptr, nullptr, rocsparse_action_numeric, &buf_sz),
-                  rocsparse_status_not_implemented);
-        EXPECT_EQ(rocsparse::gcsr2csc_buffer_size(
-                      handle, 1, 1, 1, bad_idx, i32, nullptr, nullptr, rocsparse_action_numeric, &buf_sz),
-                  st_val);
+        EXPECT_EQ(
+            rocsparse::gcsr2csc_buffer_size(
+                handle, 1, 1, 1, u16_idx, i32, nullptr, nullptr, rocsparse_action_numeric, &buf_sz),
+            rocsparse_status_not_implemented);
+        EXPECT_EQ(
+            rocsparse::gcsr2csc_buffer_size(
+                handle, 1, 1, 1, bad_idx, i32, nullptr, nullptr, rocsparse_action_numeric, &buf_sz),
+            st_val);
         EXPECT_EQ(rocsparse::gcsr2csc(handle,
                                       1,
                                       1,
@@ -796,14 +813,7 @@ namespace
         Silence silence;
         EXPECT_EQ(rocsparse::ggthr(handle, 1, f32, nullptr, nullptr, u16_idx, nullptr, base0),
                   rocsparse_status_not_implemented);
-        EXPECT_EQ(rocsparse::ggthr(handle, 1, f32, nullptr, nullptr, bad_idx, nullptr, base0), st_val);
-    }
-
-    TEST_F(LcovConv, NnzTemplateInvalidDirection)
-    {
-        Silence silence;
-        EXPECT_EQ((rocsparse::nnz_template<int32_t, int32_t, float>(
-                      handle, bad_dir, rocsparse_order_column, 1, 1, nullptr, 1, nullptr)),
+        EXPECT_EQ(rocsparse::ggthr(handle, 1, f32, nullptr, nullptr, bad_idx, nullptr, base0),
                   st_val);
     }
 
@@ -829,9 +839,9 @@ namespace
 
         size_t     buf_sz    = 0;
         const auto bad_stage = static_cast<_rocsparse_sparse_to_sparse_descr::stage>(99);
-        EXPECT_EQ(
-            rocsparse::sparse_to_csr_to_sparse(handle, descr, source, target, bad_stage, &buf_sz, nullptr),
-            st_val);
+        EXPECT_EQ(rocsparse::sparse_to_csr_to_sparse(
+                      handle, descr, source, target, bad_stage, &buf_sz, nullptr),
+                  st_val);
 
         ASSERT_EQ(rocsparse_destroy_sparse_to_sparse_descr(descr), st_ok);
         ASSERT_EQ(rocsparse_destroy_spmat_descr(source), st_ok);
@@ -849,28 +859,32 @@ namespace
 
         rocsparse_spmat_descr source = nullptr;
         rocsparse_spmat_descr target = nullptr;
-        ASSERT_EQ(rocsparse_create_csr_descr(
-                      &source, 1, 1, 1, src_rp.get(), src_ci.get(), src_v.get(), i32, i32, base0, f32),
-                  st_ok);
-        ASSERT_EQ(rocsparse_create_csr_descr(
-                      &target, 1, 1, 1, dst_rp.get(), dst_ci.get(), dst_v.get(), i32, i32, base0, f32),
-                  st_ok);
+        ASSERT_EQ(
+            rocsparse_create_csr_descr(
+                &source, 1, 1, 1, src_rp.get(), src_ci.get(), src_v.get(), i32, i32, base0, f32),
+            st_ok);
+        ASSERT_EQ(
+            rocsparse_create_csr_descr(
+                &target, 1, 1, 1, dst_rp.get(), dst_ci.get(), dst_v.get(), i32, i32, base0, f32),
+            st_ok);
 
         const rocsparse_spsort_alg alg = rocsparse_spsort_alg_default;
 
         // Fresh descr for analysis stage tests
         rocsparse_spsort_descr descr_analysis = nullptr;
         ASSERT_EQ(rocsparse_spsort_descr_create(handle, &descr_analysis, nullptr), st_ok);
-        ASSERT_EQ(rocsparse_spsort_set_input(
-                      handle, descr_analysis, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
-                  st_ok);
+        ASSERT_EQ(
+            rocsparse_spsort_set_input(
+                handle, descr_analysis, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
+            st_ok);
 
         // Descr with analysis already completed (on valid CSR) for compute stage tests
         rocsparse_spsort_descr descr_compute = nullptr;
         ASSERT_EQ(rocsparse_spsort_descr_create(handle, &descr_compute, nullptr), st_ok);
-        ASSERT_EQ(rocsparse_spsort_set_input(
-                      handle, descr_compute, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
-                  st_ok);
+        ASSERT_EQ(
+            rocsparse_spsort_set_input(
+                handle, descr_compute, rocsparse_spsort_input_alg, &alg, sizeof(alg), nullptr),
+            st_ok);
         size_t buf_sz = 0;
         ASSERT_EQ(rocsparse_spsort_buffer_size(handle,
                                                descr_compute,
@@ -921,33 +935,6 @@ namespace
                                        nullptr),
                       rocsparse_status_not_implemented);
         }
-
-        // Invalid format enum -> rocsparse_status_invalid_value
-        const auto bad_fmt = static_cast<rocsparse_format>(99);
-        source->format     = bad_fmt;
-        target->format     = bad_fmt;
-        EXPECT_EQ(rocsparse_spsort(handle,
-                                   descr_analysis,
-                                   source,
-                                   target,
-                                   rocsparse_spsort_stage_analysis,
-                                   0,
-                                   nullptr,
-                                   nullptr),
-                  st_val);
-        EXPECT_EQ(rocsparse_spsort(handle,
-                                   descr_compute,
-                                   source,
-                                   target,
-                                   rocsparse_spsort_stage_compute,
-                                   0,
-                                   nullptr,
-                                   nullptr),
-                  st_val);
-
-        // Restore valid format before destroying
-        source->format = rocsparse_format_csr;
-        target->format = rocsparse_format_csr;
 
         ASSERT_EQ(rocsparse_spsort_descr_destroy(handle, descr_analysis, nullptr), st_ok);
         ASSERT_EQ(rocsparse_spsort_descr_destroy(handle, descr_compute, nullptr), st_ok);

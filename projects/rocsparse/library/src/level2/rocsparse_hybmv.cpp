@@ -127,7 +127,6 @@ rocsparse_status rocsparse::hybmv_template(rocsparse_handle          handle,
                             || hyb->coo_val == nullptr)),
                        rocsparse_status_invalid_pointer);
 
-
     // Quick return if possible
     if(hyb->m == 0 || hyb->n == 0 || hyb->ell_nnz + hyb->coo_nnz == 0)
     {

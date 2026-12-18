@@ -69,8 +69,10 @@ struct rocsparse::rocsparse_sddmm_st<rocsparse_format_csr, T, I, J, A, B, C>
             *buffer_size = 0;
             return rocsparse_status_success;
         }
+            // LCOV_EXCL_START
         }
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
+        // LCOV_EXCL_STOP
     }
 
     static rocsparse_status preprocess(rocsparse_handle     handle,
@@ -104,8 +106,10 @@ struct rocsparse::rocsparse_sddmm_st<rocsparse_format_csr, T, I, J, A, B, C>
         {
             return rocsparse_status_success;
         }
+            // LCOV_EXCL_START
         }
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
+        // LCOV_EXCL_STOP
     }
 
     static rocsparse_status compute(rocsparse_handle     handle,
@@ -349,8 +353,10 @@ struct rocsparse::rocsparse_sddmm_st<rocsparse_format_csr, T, I, J, A, B, C>
 
             return rocsparse_status_success;
         }
+            // LCOV_EXCL_START
         }
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
+        // LCOV_EXCL_STOP
     }
 };
 

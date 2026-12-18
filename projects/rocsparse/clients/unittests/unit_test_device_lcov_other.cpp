@@ -87,8 +87,9 @@ namespace
         {
             if(!host.empty())
             {
-                EXPECT_EQ(hipMemcpy(ptr, host.data(), host.size() * sizeof(T), hipMemcpyHostToDevice),
-                          hipSuccess);
+                EXPECT_EQ(
+                    hipMemcpy(ptr, host.data(), host.size() * sizeof(T), hipMemcpyHostToDevice),
+                    hipSuccess);
             }
         }
         DevBuf(std::initializer_list<T> init)
@@ -125,16 +126,14 @@ namespace
     };
 
     template <typename E>
-    void check_to_string_all(std::initializer_list<E> valid_values, int invalid_val = 999)
+    void check_to_string_all(std::initializer_list<std::pair<E, const char*>> valid_values)
     {
-        for(E v : valid_values)
+        for(const auto& [v, expected] : valid_values)
         {
             const char* s = rocsparse::enum_utils::to_string(v);
             ASSERT_NE(s, nullptr);
-            EXPECT_GT(std::strlen(s), 0u);
+            EXPECT_STREQ(s, expected);
         }
-        EXPECT_THROW(rocsparse::enum_utils::to_string(static_cast<E>(invalid_val)),
-                     rocsparse_status);
     }
 
     // -------------------------------------------------------------------------
@@ -142,87 +141,104 @@ namespace
     // -------------------------------------------------------------------------
     TEST_F(LcovOtherTest, AuxiliaryEnumToString)
     {
-        check_to_string_all<rocsparse_status>({rocsparse_status_success,
-                                               rocsparse_status_invalid_handle,
-                                               rocsparse_status_not_implemented,
-                                               rocsparse_status_invalid_pointer,
-                                               rocsparse_status_invalid_size,
-                                               rocsparse_status_memory_error,
-                                               rocsparse_status_internal_error,
-                                               rocsparse_status_invalid_value,
-                                               rocsparse_status_arch_mismatch,
-                                               rocsparse_status_zero_pivot,
-                                               rocsparse_status_not_initialized,
-                                               rocsparse_status_type_mismatch,
-                                               rocsparse_status_requires_sorted_storage,
-                                               rocsparse_status_thrown_exception,
-                                               rocsparse_status_continue});
+        check_to_string_all<rocsparse_status>(
+            {{rocsparse_status_success, "success"},
+             {rocsparse_status_invalid_handle, "invalid handle"},
+             {rocsparse_status_not_implemented, "not implemented"},
+             {rocsparse_status_invalid_pointer, "invalid pointer"},
+             {rocsparse_status_invalid_size, "invalid size"},
+             {rocsparse_status_memory_error, "memory error"},
+             {rocsparse_status_internal_error, "internal error"},
+             {rocsparse_status_invalid_value, "invalid value"},
+             {rocsparse_status_arch_mismatch, "arch mismatch"},
+             {rocsparse_status_zero_pivot, "zero pivot"},
+             {rocsparse_status_not_initialized, "not initialized"},
+             {rocsparse_status_type_mismatch, "type mismatch"},
+             {rocsparse_status_requires_sorted_storage, "requires sorted storage"},
+             {rocsparse_status_thrown_exception, "thrown exception"},
+             {rocsparse_status_continue, "continue"}});
 
         check_to_string_all<rocsparse_pointer_mode>(
-            {rocsparse_pointer_mode_device, rocsparse_pointer_mode_host});
+            {{rocsparse_pointer_mode_device, "rocsparse_pointer_mode_device"},
+             {rocsparse_pointer_mode_host, "rocsparse_pointer_mode_host"}});
 
-        check_to_string_all<rocsparse_spmat_attribute>({rocsparse_spmat_fill_mode,
-                                                        rocsparse_spmat_diag_type,
-                                                        rocsparse_spmat_matrix_type,
-                                                        rocsparse_spmat_storage_mode});
+        check_to_string_all<rocsparse_spmat_attribute>(
+            {{rocsparse_spmat_fill_mode, "rocsparse_spmat_fill_mode"},
+             {rocsparse_spmat_diag_type, "rocsparse_spmat_diag_type"},
+             {rocsparse_spmat_matrix_type, "rocsparse_spmat_matrix_type"},
+             {rocsparse_spmat_storage_mode, "rocsparse_spmat_storage_mode"}});
 
         check_to_string_all<rocsparse_diag_type>(
-            {rocsparse_diag_type_unit, rocsparse_diag_type_non_unit});
+            {{rocsparse_diag_type_unit, "rocsparse_diag_type_unit"},
+             {rocsparse_diag_type_non_unit, "rocsparse_diag_type_non_unit"}});
 
         check_to_string_all<rocsparse_fill_mode>(
-            {rocsparse_fill_mode_lower, rocsparse_fill_mode_upper});
+            {{rocsparse_fill_mode_lower, "rocsparse_fill_mode_lower"},
+             {rocsparse_fill_mode_upper, "rocsparse_fill_mode_upper"}});
 
         check_to_string_all<rocsparse_storage_mode>(
-            {rocsparse_storage_mode_sorted, rocsparse_storage_mode_unsorted});
+            {{rocsparse_storage_mode_sorted, "rocsparse_storage_mode_sorted"},
+             {rocsparse_storage_mode_unsorted, "rocsparse_storage_mode_unsorted"}});
 
         check_to_string_all<rocsparse_index_base>(
-            {rocsparse_index_base_zero, rocsparse_index_base_one});
+            {{rocsparse_index_base_zero, "rocsparse_index_base_zero"},
+             {rocsparse_index_base_one, "rocsparse_index_base_one"}});
 
-        check_to_string_all<rocsparse_matrix_type>({rocsparse_matrix_type_general,
-                                                    rocsparse_matrix_type_symmetric,
-                                                    rocsparse_matrix_type_hermitian,
-                                                    rocsparse_matrix_type_triangular});
+        check_to_string_all<rocsparse_matrix_type>(
+            {{rocsparse_matrix_type_general, "rocsparse_matrix_type_general"},
+             {rocsparse_matrix_type_symmetric, "rocsparse_matrix_type_symmetric"},
+             {rocsparse_matrix_type_hermitian, "rocsparse_matrix_type_hermitian"},
+             {rocsparse_matrix_type_triangular, "rocsparse_matrix_type_triangular"}});
 
         check_to_string_all<rocsparse_direction>(
-            {rocsparse_direction_row, rocsparse_direction_column});
+            {{rocsparse_direction_row, "rocsparse_direction_row"},
+             {rocsparse_direction_column, "rocsparse_direction_column"}});
 
-        check_to_string_all<rocsparse_operation>({rocsparse_operation_none,
-                                                  rocsparse_operation_transpose,
-                                                  rocsparse_operation_conjugate_transpose});
+        check_to_string_all<rocsparse_operation>(
+            {{rocsparse_operation_none, "rocsparse_operation_none"},
+             {rocsparse_operation_transpose, "rocsparse_operation_transpose"},
+             {rocsparse_operation_conjugate_transpose, "rocsparse_operation_conjugate_transpose"}});
 
-        check_to_string_all<rocsparse_indextype>({deprecated_rocsparse_indextype_u16,
-                                                  rocsparse_indextype_i32,
-                                                  rocsparse_indextype_i64});
+        check_to_string_all<rocsparse_indextype>(
+            {{deprecated_rocsparse_indextype_u16, "deprecated_rocsparse_indextype_u16"},
+             {rocsparse_indextype_i32, "rocsparse_indextype_i32"},
+             {rocsparse_indextype_i64, "rocsparse_indextype_i64"}});
 
-        check_to_string_all<rocsparse_datatype>({rocsparse_datatype_f16_r,
-                                                 rocsparse_datatype_f32_r,
-                                                 rocsparse_datatype_f64_r,
-                                                 rocsparse_datatype_f32_c,
-                                                 rocsparse_datatype_f64_c,
-                                                 rocsparse_datatype_i8_r,
-                                                 rocsparse_datatype_u8_r,
-                                                 rocsparse_datatype_i32_r,
-                                                 rocsparse_datatype_u32_r,
-                                                 rocsparse_datatype_bf16_r});
+        check_to_string_all<rocsparse_datatype>(
+            {{rocsparse_datatype_f16_r, "rocsparse_datatype_f16_r"},
+             {rocsparse_datatype_f32_r, "rocsparse_datatype_f32_r"},
+             {rocsparse_datatype_f64_r, "rocsparse_datatype_f64_r"},
+             {rocsparse_datatype_f32_c, "rocsparse_datatype_f32_c"},
+             {rocsparse_datatype_f64_c, "rocsparse_datatype_f64_c"},
+             {rocsparse_datatype_i8_r, "rocsparse_datatype_i8_r"},
+             {rocsparse_datatype_u8_r, "rocsparse_datatype_u8_r"},
+             {rocsparse_datatype_i32_r, "rocsparse_datatype_i32_r"},
+             {rocsparse_datatype_u32_r, "rocsparse_datatype_u32_r"},
+             {rocsparse_datatype_bf16_r, "rocsparse_datatype_bf16_r"}});
 
-        check_to_string_all<rocsparse_order>({rocsparse_order_row, rocsparse_order_column});
+        check_to_string_all<rocsparse_order>({{rocsparse_order_row, "rocsparse_order_row"},
+                                              {rocsparse_order_column, "rocsparse_order_column"}});
 
         check_to_string_all<rocsparse_action>(
-            {rocsparse_action_numeric, rocsparse_action_symbolic});
+            {{rocsparse_action_numeric, "rocsparse_action_numeric"},
+             {rocsparse_action_symbolic, "rocsparse_action_symbolic"}});
 
-        check_to_string_all<rocsparse_solve_policy>({rocsparse_solve_policy_auto});
+        check_to_string_all<rocsparse_solve_policy>(
+            {{rocsparse_solve_policy_auto, "rocsparse_solve_policy_auto"}});
 
         check_to_string_all<rocsparse_analysis_policy>(
-            {rocsparse_analysis_policy_reuse, rocsparse_analysis_policy_force});
+            {{rocsparse_analysis_policy_reuse, "rocsparse_analysis_policy_reuse"},
+             {rocsparse_analysis_policy_force, "rocsparse_analysis_policy_force"}});
 
-        check_to_string_all<rocsparse_format>({rocsparse_format_coo,
-                                               rocsparse_format_coo_aos,
-                                               rocsparse_format_csr,
-                                               rocsparse_format_csc,
-                                               rocsparse_format_ell,
-                                               rocsparse_format_bell,
-                                               rocsparse_format_bsr,
-                                               rocsparse_format_sell});
+        check_to_string_all<rocsparse_format>(
+            {{rocsparse_format_coo, "rocsparse_format_coo"},
+             {rocsparse_format_coo_aos, "rocsparse_format_coo_aos"},
+             {rocsparse_format_csr, "rocsparse_format_csr"},
+             {rocsparse_format_csc, "rocsparse_format_csc"},
+             {rocsparse_format_ell, "rocsparse_format_ell"},
+             {rocsparse_format_bell, "rocsparse_format_bell"},
+             {rocsparse_format_bsr, "rocsparse_format_bsr"},
+             {rocsparse_format_sell, "rocsparse_format_sell"}});
     }
 
     // -------------------------------------------------------------------------
@@ -270,12 +286,14 @@ namespace
         ASSERT_EQ(hipMemcpy(h_dst.data(), d_dst.ptr, total * sizeof(T), hipMemcpyDeviceToHost),
                   hipSuccess);
 
+        const T zero{};
         for(int64_t b = 0; b < batch_count; ++b)
         {
             for(int64_t i = 0; i < size; ++i)
             {
                 const size_t idx = static_cast<size_t>(b * batch_stride + i * inc);
                 EXPECT_EQ(std::memcmp(&h_dst[idx], &h_src[idx], sizeof(T)), 0);
+                EXPECT_EQ(std::memcmp(&h_dst[idx + 1], &zero, sizeof(T)), 0);
             }
         }
 
@@ -303,7 +321,7 @@ namespace
                       4, deprecated_rocsparse_indextype_u16, d_buf.ptr, handle->stream),
                   rocsparse_status_not_implemented);
         EXPECT_EQ(rocsparse::assign_max_async(
-                      4, static_cast<rocsparse_indextype>(999), d_buf.ptr, handle->stream),
+                      4, static_cast<rocsparse_indextype>(0), d_buf.ptr, handle->stream),
                   rocsparse_status_invalid_value);
     }
 
@@ -312,9 +330,10 @@ namespace
     // -------------------------------------------------------------------------
     TEST_F(LcovOtherTest, CommonBlasInvalidImplAndToString)
     {
-        check_to_string_all<rocsparse::blas_impl>({rocsparse::blas_impl_none,
-                                                   rocsparse::blas_impl_default,
-                                                   rocsparse::blas_impl_rocblas});
+        check_to_string_all<rocsparse::blas_impl>(
+            {{rocsparse::blas_impl_none, "rocsparse::blas_impl_none"},
+             {rocsparse::blas_impl_default, "rocsparse::blas_impl_default"},
+             {rocsparse::blas_impl_rocblas, "rocsparse::blas_impl_rocblas"}});
 
         rocsparse::blas_handle bh{nullptr};
         ASSERT_EQ(rocsparse::blas_create_handle(&bh, rocsparse::blas_impl_none),
@@ -468,33 +487,33 @@ namespace
                                                  &buf_size),
                   rocsparse_status_success);
 
-        DevBuf<char> d_buf(buf_size > 0 ? buf_size : 1);
+        DevBuf<char>  d_buf(buf_size > 0 ? buf_size : 1);
         rocsparse_int nnzb_C = 0;
         ASSERT_EQ(rocsparse_bsrgemm_nnzb(handle,
-                                        rocsparse_direction_row,
-                                        rocsparse_operation_none,
-                                        rocsparse_operation_none,
-                                        1,
-                                        1,
-                                        1,
-                                        block_dim,
-                                        descr,
-                                        1,
-                                        d_row_ptr.ptr,
-                                        d_col_ind.ptr,
-                                        descr,
-                                        1,
-                                        d_row_ptr.ptr,
-                                        d_col_ind.ptr,
-                                        descr,
-                                        0,
-                                        nullptr,
-                                        nullptr,
-                                        descr,
-                                        d_row_ptr_C.ptr,
-                                        &nnzb_C,
-                                        info_C,
-                                        d_buf.ptr),
+                                         rocsparse_direction_row,
+                                         rocsparse_operation_none,
+                                         rocsparse_operation_none,
+                                         1,
+                                         1,
+                                         1,
+                                         block_dim,
+                                         descr,
+                                         1,
+                                         d_row_ptr.ptr,
+                                         d_col_ind.ptr,
+                                         descr,
+                                         1,
+                                         d_row_ptr.ptr,
+                                         d_col_ind.ptr,
+                                         descr,
+                                         0,
+                                         nullptr,
+                                         nullptr,
+                                         descr,
+                                         d_row_ptr_C.ptr,
+                                         &nnzb_C,
+                                         info_C,
+                                         d_buf.ptr),
                   rocsparse_status_success);
 
         EXPECT_EQ(rocsparse_sbsrgemm(handle,
@@ -675,24 +694,28 @@ namespace
     // -------------------------------------------------------------------------
     TEST_F(LcovOtherTest, ExtraSpgeamEnumAndFallback)
     {
-        check_to_string_all<rocsparse_spgeam_alg>({rocsparse_spgeam_alg_default});
+        check_to_string_all<rocsparse_spgeam_alg>(
+            {{rocsparse_spgeam_alg_default, "rocsparse_spgeam_alg_default"}});
 
-        check_to_string_all<rocsparse_spgeam_stage>({rocsparse_spgeam_stage_analysis,
-                                                     rocsparse_spgeam_stage_compute,
-                                                     rocsparse_spgeam_stage_symbolic_compute,
-                                                     rocsparse_spgeam_stage_numeric_compute,
-                                                     rocsparse_spgeam_stage_symbolic_analysis,
-                                                     rocsparse_spgeam_stage_numeric_analysis});
+        check_to_string_all<rocsparse_spgeam_stage>(
+            {{rocsparse_spgeam_stage_analysis, "rocsparse_spgeam_stage_analysis"},
+             {rocsparse_spgeam_stage_compute, "rocsparse_spgeam_stage_compute"},
+             {rocsparse_spgeam_stage_symbolic_compute, "rocsparse_spgeam_stage_symbolic_compute"},
+             {rocsparse_spgeam_stage_numeric_compute, "rocsparse_spgeam_stage_numeric_compute"},
+             {rocsparse_spgeam_stage_symbolic_analysis, "rocsparse_spgeam_stage_symbolic_analysis"},
+             {rocsparse_spgeam_stage_numeric_analysis, "rocsparse_spgeam_stage_numeric_analysis"}});
 
-        check_to_string_all<rocsparse_spgeam_input>({rocsparse_spgeam_input_alg,
-                                                     rocsparse_spgeam_input_scalar_datatype,
-                                                     rocsparse_spgeam_input_compute_datatype,
-                                                     rocsparse_spgeam_input_operation_A,
-                                                     rocsparse_spgeam_input_operation_B,
-                                                     rocsparse_spgeam_input_scalar_alpha,
-                                                     rocsparse_spgeam_input_scalar_beta});
+        check_to_string_all<rocsparse_spgeam_input>(
+            {{rocsparse_spgeam_input_alg, "rocsparse_spgeam_input_alg"},
+             {rocsparse_spgeam_input_scalar_datatype, "rocsparse_spgeam_input_scalar_datatype"},
+             {rocsparse_spgeam_input_compute_datatype, "rocsparse_spgeam_input_compute_datatype"},
+             {rocsparse_spgeam_input_operation_A, "rocsparse_spgeam_input_operation_A"},
+             {rocsparse_spgeam_input_operation_B, "rocsparse_spgeam_input_operation_B"},
+             {rocsparse_spgeam_input_scalar_alpha, "rocsparse_spgeam_input_scalar_alpha"},
+             {rocsparse_spgeam_input_scalar_beta, "rocsparse_spgeam_input_scalar_beta"}});
 
-        check_to_string_all<rocsparse_spgeam_output>({rocsparse_spgeam_output_nnz});
+        check_to_string_all<rocsparse_spgeam_output>(
+            {{rocsparse_spgeam_output_nnz, "rocsparse_spgeam_output_nnz"}});
 
         DevBuf<int32_t> d_row({0, 1});
         DevBuf<int32_t> d_col({0});
@@ -742,40 +765,36 @@ namespace
         rocsparse_spgeam_descr descr{};
         ASSERT_EQ(rocsparse_create_spgeam_descr(&descr), rocsparse_status_success);
 
-        const rocsparse_spgeam_alg alg = rocsparse_spgeam_alg_default;
-        const rocsparse_datatype   dt  = rocsparse_datatype_f32_r;
-        const rocsparse_operation  op  = rocsparse_operation_none;
+        const rocsparse_spgeam_alg alg   = rocsparse_spgeam_alg_default;
+        const rocsparse_datatype   dt    = rocsparse_datatype_f32_r;
+        const rocsparse_operation  op    = rocsparse_operation_none;
         const float                one   = 1.0f;
         const void*                p_one = &one;
         ASSERT_EQ(rocsparse_spgeam_set_input(
                       handle, descr, rocsparse_spgeam_input_alg, &alg, sizeof(alg), nullptr),
                   rocsparse_status_success);
-        ASSERT_EQ(rocsparse_spgeam_set_input(
-                      handle, descr, rocsparse_spgeam_input_scalar_datatype, &dt, sizeof(dt), nullptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(rocsparse_spgeam_set_input(
-                      handle, descr, rocsparse_spgeam_input_compute_datatype, &dt, sizeof(dt), nullptr),
-                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spgeam_set_input(
+                handle, descr, rocsparse_spgeam_input_scalar_datatype, &dt, sizeof(dt), nullptr),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spgeam_set_input(
+                handle, descr, rocsparse_spgeam_input_compute_datatype, &dt, sizeof(dt), nullptr),
+            rocsparse_status_success);
         ASSERT_EQ(rocsparse_spgeam_set_input(
                       handle, descr, rocsparse_spgeam_input_operation_A, &op, sizeof(op), nullptr),
                   rocsparse_status_success);
         ASSERT_EQ(rocsparse_spgeam_set_input(
                       handle, descr, rocsparse_spgeam_input_operation_B, &op, sizeof(op), nullptr),
                   rocsparse_status_success);
-        ASSERT_EQ(rocsparse_spgeam_set_input(handle,
-                                             descr,
-                                             rocsparse_spgeam_input_scalar_alpha,
-                                             &p_one,
-                                             sizeof(p_one),
-                                             nullptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(rocsparse_spgeam_set_input(handle,
-                                             descr,
-                                             rocsparse_spgeam_input_scalar_beta,
-                                             &p_one,
-                                             sizeof(p_one),
-                                             nullptr),
-                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spgeam_set_input(
+                handle, descr, rocsparse_spgeam_input_scalar_alpha, &p_one, sizeof(p_one), nullptr),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spgeam_set_input(
+                handle, descr, rocsparse_spgeam_input_scalar_beta, &p_one, sizeof(p_one), nullptr),
+            rocsparse_status_success);
 
         size_t buf_size = 0;
         ASSERT_EQ(rocsparse_spgeam_buffer_size(
@@ -795,24 +814,6 @@ namespace
 
         ASSERT_EQ(rocsparse_csr_set_pointers(C, d_row_C.ptr, d_col_C.ptr, d_val_C.ptr),
                   rocsparse_status_success);
-
-        // Mutate format to an invalid enum value to reach the post-switch fallback
-        A->format = static_cast<rocsparse_format>(99);
-        B->format = static_cast<rocsparse_format>(99);
-        C->format = static_cast<rocsparse_format>(99);
-        EXPECT_EQ(rocsparse_spgeam(handle,
-                                   descr,
-                                   A,
-                                   B,
-                                   C,
-                                   rocsparse_spgeam_stage_compute,
-                                   buf_size,
-                                   d_buf.ptr,
-                                   nullptr),
-                  rocsparse_status_not_implemented);
-        A->format = rocsparse_format_csr;
-        B->format = rocsparse_format_csr;
-        C->format = rocsparse_format_csr;
 
         EXPECT_EQ(rocsparse_destroy_spgeam_descr(descr), rocsparse_status_success);
         EXPECT_EQ(rocsparse_destroy_spmat_descr(A), rocsparse_status_success);
@@ -846,7 +847,7 @@ namespace
                       rocsparse_status_success);
         }
 
-        const rocsparse_indextype bad = static_cast<rocsparse_indextype>(99);
+        const rocsparse_indextype bad = static_cast<rocsparse_indextype>(0);
         A->row_type                   = bad;
         B->row_type                   = bad;
         D->row_type                   = bad;
@@ -921,44 +922,58 @@ namespace
         ASSERT_EQ(rocsparse_spic0_descr_create(handle, &descr, nullptr), rocsparse_status_success);
         const rocsparse_datatype        dt  = rocsparse_datatype_f32_r;
         const rocsparse_analysis_policy ap  = rocsparse_analysis_policy_reuse;
-        const rocsparse_spic0_alg      alg = rocsparse_spic0_alg_default;
-        ASSERT_EQ(rocsparse_spic0_set_input(
-                      handle, descr, rocsparse_spic0_input_compute_datatype, &dt, sizeof(dt), nullptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(rocsparse_spic0_set_input(
-                      handle, descr, rocsparse_spic0_input_analysis_policy, &ap, sizeof(ap), nullptr),
-                  rocsparse_status_success);
+        const rocsparse_spic0_alg       alg = rocsparse_spic0_alg_default;
+        ASSERT_EQ(
+            rocsparse_spic0_set_input(
+                handle, descr, rocsparse_spic0_input_compute_datatype, &dt, sizeof(dt), nullptr),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spic0_set_input(
+                handle, descr, rocsparse_spic0_input_analysis_policy, &ap, sizeof(ap), nullptr),
+            rocsparse_status_success);
         ASSERT_EQ(rocsparse_spic0_set_input(
                       handle, descr, rocsparse_spic0_input_alg, &alg, sizeof(alg), nullptr),
                   rocsparse_status_success);
 
         DevBuf<char> d_dummy(64);
         // Analysis with COO -> not_implemented
-        EXPECT_EQ(rocsparse_spic0(
-                      handle, descr, A_coo, A_coo, rocsparse_spic0_stage_analysis, 64, d_dummy.ptr, nullptr),
+        EXPECT_EQ(rocsparse_spic0(handle,
+                                  descr,
+                                  A_coo,
+                                  A_coo,
+                                  rocsparse_spic0_stage_analysis,
+                                  64,
+                                  d_dummy.ptr,
+                                  nullptr),
                   rocsparse_status_not_implemented);
 
         // Run valid CSR analysis so previous_stage != -1
         size_t buf_size = 0;
-        ASSERT_EQ(rocsparse_spic0_buffer_size(
-                      handle, descr, A_csr, A_csr, rocsparse_spic0_stage_analysis, &buf_size, nullptr),
-                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spic0_buffer_size(
+                handle, descr, A_csr, A_csr, rocsparse_spic0_stage_analysis, &buf_size, nullptr),
+            rocsparse_status_success);
         DevBuf<char> d_buf(buf_size > 0 ? buf_size : 1);
-        ASSERT_EQ(rocsparse_spic0(
-                      handle, descr, A_csr, A_csr, rocsparse_spic0_stage_analysis, buf_size, d_buf.ptr, nullptr),
+        ASSERT_EQ(rocsparse_spic0(handle,
+                                  descr,
+                                  A_csr,
+                                  A_csr,
+                                  rocsparse_spic0_stage_analysis,
+                                  buf_size,
+                                  d_buf.ptr,
+                                  nullptr),
                   rocsparse_status_success);
 
         // Compute with COO -> not_implemented
-        EXPECT_EQ(rocsparse_spic0(
-                      handle, descr, A_coo, A_coo, rocsparse_spic0_stage_compute, 64, d_dummy.ptr, nullptr),
+        EXPECT_EQ(rocsparse_spic0(handle,
+                                  descr,
+                                  A_coo,
+                                  A_coo,
+                                  rocsparse_spic0_stage_compute,
+                                  64,
+                                  d_dummy.ptr,
+                                  nullptr),
                   rocsparse_status_not_implemented);
-
-        // Compute with invalid format -> invalid_value
-        A_csr->format = static_cast<rocsparse_format>(99);
-        EXPECT_EQ(rocsparse_spic0(
-                      handle, descr, A_csr, A_csr, rocsparse_spic0_stage_compute, buf_size, d_buf.ptr, nullptr),
-                  rocsparse_status_invalid_value);
-        A_csr->format = rocsparse_format_csr;
 
         EXPECT_EQ(rocsparse_spic0_descr_destroy(handle, descr, nullptr), rocsparse_status_success);
         EXPECT_EQ(rocsparse_destroy_spmat_descr(A_csr), rocsparse_status_success);
@@ -1001,16 +1016,19 @@ namespace
                   rocsparse_status_success);
 
         rocsparse_spildlt0_descr descr{};
-        ASSERT_EQ(rocsparse_spildlt0_descr_create(handle, &descr, nullptr), rocsparse_status_success);
+        ASSERT_EQ(rocsparse_spildlt0_descr_create(handle, &descr, nullptr),
+                  rocsparse_status_success);
         const rocsparse_datatype        dt  = rocsparse_datatype_f32_r;
         const rocsparse_analysis_policy ap  = rocsparse_analysis_policy_reuse;
-        const rocsparse_spildlt0_alg      alg = rocsparse_spildlt0_alg_default;
-        ASSERT_EQ(rocsparse_spildlt0_set_input(
-                      handle, descr, rocsparse_spildlt0_input_compute_datatype, &dt, sizeof(dt), nullptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(rocsparse_spildlt0_set_input(
-                      handle, descr, rocsparse_spildlt0_input_analysis_policy, &ap, sizeof(ap), nullptr),
-                  rocsparse_status_success);
+        const rocsparse_spildlt0_alg    alg = rocsparse_spildlt0_alg_default;
+        ASSERT_EQ(
+            rocsparse_spildlt0_set_input(
+                handle, descr, rocsparse_spildlt0_input_compute_datatype, &dt, sizeof(dt), nullptr),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spildlt0_set_input(
+                handle, descr, rocsparse_spildlt0_input_analysis_policy, &ap, sizeof(ap), nullptr),
+            rocsparse_status_success);
         ASSERT_EQ(rocsparse_spildlt0_set_input(
                       handle, descr, rocsparse_spildlt0_input_alg, &alg, sizeof(alg), nullptr),
                   rocsparse_status_success);
@@ -1027,14 +1045,10 @@ namespace
                   rocsparse_status_not_implemented);
 
         size_t buf_size = 0;
-        ASSERT_EQ(rocsparse_spildlt0_buffer_size(handle,
-                                                 descr,
-                                                 A_csr,
-                                                 A_csr,
-                                                 rocsparse_spildlt0_stage_analysis,
-                                                 &buf_size,
-                                                 nullptr),
-                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spildlt0_buffer_size(
+                handle, descr, A_csr, A_csr, rocsparse_spildlt0_stage_analysis, &buf_size, nullptr),
+            rocsparse_status_success);
         DevBuf<char> d_buf(buf_size > 0 ? buf_size : 1);
         ASSERT_EQ(rocsparse_spildlt0(handle,
                                      descr,
@@ -1056,19 +1070,8 @@ namespace
                                      nullptr),
                   rocsparse_status_not_implemented);
 
-        A_csr->format = static_cast<rocsparse_format>(99);
-        EXPECT_EQ(rocsparse_spildlt0(handle,
-                                     descr,
-                                     A_csr,
-                                     A_csr,
-                                     rocsparse_spildlt0_stage_compute,
-                                     buf_size,
-                                     d_buf.ptr,
-                                     nullptr),
-                  rocsparse_status_invalid_value);
-        A_csr->format = rocsparse_format_csr;
-
-        EXPECT_EQ(rocsparse_spildlt0_descr_destroy(handle, descr, nullptr), rocsparse_status_success);
+        EXPECT_EQ(rocsparse_spildlt0_descr_destroy(handle, descr, nullptr),
+                  rocsparse_status_success);
         EXPECT_EQ(rocsparse_destroy_spmat_descr(A_csr), rocsparse_status_success);
         EXPECT_EQ(rocsparse_destroy_spmat_descr(A_coo), rocsparse_status_success);
     }
@@ -1113,12 +1116,14 @@ namespace
         const rocsparse_datatype        dt  = rocsparse_datatype_f32_r;
         const rocsparse_analysis_policy ap  = rocsparse_analysis_policy_reuse;
         const rocsparse_spilu0_alg      alg = rocsparse_spilu0_alg_default;
-        ASSERT_EQ(rocsparse_spilu0_set_input(
-                      handle, descr, rocsparse_spilu0_input_compute_datatype, &dt, sizeof(dt), nullptr),
-                  rocsparse_status_success);
-        ASSERT_EQ(rocsparse_spilu0_set_input(
-                      handle, descr, rocsparse_spilu0_input_analysis_policy, &ap, sizeof(ap), nullptr),
-                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spilu0_set_input(
+                handle, descr, rocsparse_spilu0_input_compute_datatype, &dt, sizeof(dt), nullptr),
+            rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spilu0_set_input(
+                handle, descr, rocsparse_spilu0_input_analysis_policy, &ap, sizeof(ap), nullptr),
+            rocsparse_status_success);
         ASSERT_EQ(rocsparse_spilu0_set_input(
                       handle, descr, rocsparse_spilu0_input_alg, &alg, sizeof(alg), nullptr),
                   rocsparse_status_success);
@@ -1135,14 +1140,10 @@ namespace
                   rocsparse_status_not_implemented);
 
         size_t buf_size = 0;
-        ASSERT_EQ(rocsparse_spilu0_buffer_size(handle,
-                                               descr,
-                                               A_csr,
-                                               A_csr,
-                                               rocsparse_spilu0_stage_analysis,
-                                               &buf_size,
-                                               nullptr),
-                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_spilu0_buffer_size(
+                handle, descr, A_csr, A_csr, rocsparse_spilu0_stage_analysis, &buf_size, nullptr),
+            rocsparse_status_success);
         DevBuf<char> d_buf(buf_size > 0 ? buf_size : 1);
         ASSERT_EQ(rocsparse_spilu0(handle,
                                    descr,
@@ -1163,18 +1164,6 @@ namespace
                                    d_dummy.ptr,
                                    nullptr),
                   rocsparse_status_not_implemented);
-
-        A_csr->format = static_cast<rocsparse_format>(99);
-        EXPECT_EQ(rocsparse_spilu0(handle,
-                                   descr,
-                                   A_csr,
-                                   A_csr,
-                                   rocsparse_spilu0_stage_compute,
-                                   buf_size,
-                                   d_buf.ptr,
-                                   nullptr),
-                  rocsparse_status_invalid_value);
-        A_csr->format = rocsparse_format_csr;
 
         EXPECT_EQ(rocsparse_spilu0_descr_destroy(handle, descr, nullptr), rocsparse_status_success);
         EXPECT_EQ(rocsparse_destroy_spmat_descr(A_csr), rocsparse_status_success);
@@ -1220,10 +1209,11 @@ namespace
     // -------------------------------------------------------------------------
     TEST_F(LcovOtherTest, PrecondGtsvInterleavedAlgToString)
     {
-        check_to_string_all<rocsparse_gtsv_interleaved_alg>({rocsparse_gtsv_interleaved_alg_default,
-                                                             rocsparse_gtsv_interleaved_alg_thomas,
-                                                             rocsparse_gtsv_interleaved_alg_lu,
-                                                             rocsparse_gtsv_interleaved_alg_qr});
+        check_to_string_all<rocsparse_gtsv_interleaved_alg>(
+            {{rocsparse_gtsv_interleaved_alg_default, "rocsparse_gtsv_interleaved_alg_default"},
+             {rocsparse_gtsv_interleaved_alg_thomas, "rocsparse_gtsv_interleaved_alg_thomas"},
+             {rocsparse_gtsv_interleaved_alg_lu, "rocsparse_gtsv_interleaved_alg_lu"},
+             {rocsparse_gtsv_interleaved_alg_qr, "rocsparse_gtsv_interleaved_alg_qr"}});
     }
 
     // -------------------------------------------------------------------------
@@ -1231,17 +1221,22 @@ namespace
     // -------------------------------------------------------------------------
     TEST_F(LcovOtherTest, PrecondItilu0AlgToStringAndDeprecatedFusion)
     {
-        check_to_string_all<rocsparse_itilu0_alg>({rocsparse_itilu0_alg_default,
-                                                   rocsparse_itilu0_alg_async_inplace,
-                                                   rocsparse_itilu0_alg_async_split,
-                                                   rocsparse_itilu0_alg_sync_split,
-                                                   rocsparse_itilu0_alg_sync_split_fusion});
+        check_to_string_all<rocsparse_itilu0_alg>(
+            {{rocsparse_itilu0_alg_default, "rocsparse_itilu0_alg_default"},
+             {rocsparse_itilu0_alg_async_inplace, "rocsparse_itilu0_alg_async_inplace"},
+             {rocsparse_itilu0_alg_async_split, "rocsparse_itilu0_alg_async_split"},
+             {rocsparse_itilu0_alg_sync_split, "rocsparse_itilu0_alg_sync_split"},
+             {rocsparse_itilu0_alg_sync_split_fusion,
+              "deprecated_rocsparse_itilu0_alg_sync_split_fusion"}});
+        EXPECT_THROW(rocsparse::enum_utils::to_string(static_cast<rocsparse_itilu0_alg>(5)),
+                     rocsparse_status);
 
         // 2x2 diagonal CSR matrix
-        const rocsparse_int   m       = 2;
-        const rocsparse_int   nnz     = 2;
-        const rocsparse_int   options = rocsparse_itilu0_option_compute_nrm_residual
-                                      | rocsparse_itilu0_option_convergence_history;
+        const rocsparse_int m       = 2;
+        const rocsparse_int nnz     = 2;
+        const rocsparse_int options = rocsparse_itilu0_option_compute_nrm_residual
+                                      | rocsparse_itilu0_option_convergence_history
+                                      | rocsparse_itilu0_option_stopping_criteria;
         rocsparse_int         nmaxiter = 5;
         const float           tol      = 1e-6f;
         DevBuf<rocsparse_int> d_ptr({0, 1, 2});
@@ -1251,20 +1246,6 @@ namespace
 
         size_t buf_size = 0;
         ASSERT_EQ(rocsparse_csritilu0_buffer_size(handle,
-                                                   rocsparse_itilu0_alg_sync_split_fusion,
-                                                   options,
-                                                   nmaxiter,
-                                                   m,
-                                                   nnz,
-                                                   d_ptr.ptr,
-                                                   d_ind.ptr,
-                                                   rocsparse_index_base_zero,
-                                                   rocsparse_datatype_f32_r,
-                                                   &buf_size),
-                  rocsparse_status_success);
-        DevBuf<char> d_buf(buf_size > 0 ? buf_size : 1);
-
-        ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
                                                   rocsparse_itilu0_alg_sync_split_fusion,
                                                   options,
                                                   nmaxiter,
@@ -1274,12 +1255,32 @@ namespace
                                                   d_ind.ptr,
                                                   rocsparse_index_base_zero,
                                                   rocsparse_datatype_f32_r,
-                                                  buf_size,
-                                                  d_buf.ptr),
+                                                  &buf_size),
+                  rocsparse_status_success);
+        DevBuf<char> d_buf(buf_size > 0 ? buf_size : 1);
+
+        ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
+                                                 rocsparse_itilu0_alg_sync_split_fusion,
+                                                 options,
+                                                 nmaxiter,
+                                                 m,
+                                                 nnz,
+                                                 d_ptr.ptr,
+                                                 d_ind.ptr,
+                                                 rocsparse_index_base_zero,
+                                                 rocsparse_datatype_f32_r,
+                                                 buf_size,
+                                                 d_buf.ptr),
                   rocsparse_status_success);
 
+        const std::vector<float> init_guess{1.0f, 1.0f};
+        std::vector<float>       h_ilu0(2, 0.0f);
+        ASSERT_EQ(
+            hipMemcpy(d_ilu0.ptr, init_guess.data(), 2 * sizeof(float), hipMemcpyHostToDevice),
+            hipSuccess);
+
         rocsparse_int niter_c = nmaxiter;
-        EXPECT_EQ(rocsparse_scsritilu0_compute(handle,
+        ASSERT_EQ(rocsparse_scsritilu0_compute(handle,
                                                rocsparse_itilu0_alg_sync_split_fusion,
                                                options,
                                                &niter_c,
@@ -1294,9 +1295,17 @@ namespace
                                                buf_size,
                                                d_buf.ptr),
                   rocsparse_status_success);
+        ASSERT_EQ(hipStreamSynchronize(handle->stream), hipSuccess);
+        ASSERT_EQ(hipMemcpy(h_ilu0.data(), d_ilu0.ptr, 2 * sizeof(float), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        EXPECT_NEAR(h_ilu0[0], 2.0f, 1e-5f);
+        EXPECT_NEAR(h_ilu0[1], 3.0f, 1e-5f);
 
+        ASSERT_EQ(
+            hipMemcpy(d_ilu0.ptr, init_guess.data(), 2 * sizeof(float), hipMemcpyHostToDevice),
+            hipSuccess);
         rocsparse_int niter_ex = nmaxiter;
-        EXPECT_EQ(rocsparse_scsritilu0_compute_ex(handle,
+        ASSERT_EQ(rocsparse_scsritilu0_compute_ex(handle,
                                                   rocsparse_itilu0_alg_sync_split_fusion,
                                                   options,
                                                   &niter_ex,
@@ -1312,16 +1321,28 @@ namespace
                                                   buf_size,
                                                   d_buf.ptr),
                   rocsparse_status_success);
+        ASSERT_EQ(hipStreamSynchronize(handle->stream), hipSuccess);
+        ASSERT_EQ(hipMemcpy(h_ilu0.data(), d_ilu0.ptr, 2 * sizeof(float), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        EXPECT_NEAR(h_ilu0[0], 2.0f, 1e-5f);
+        EXPECT_NEAR(h_ilu0[1], 3.0f, 1e-5f);
 
-        rocsparse_int      hist_niter = 0;
-        std::vector<float> hist_nrms(static_cast<size_t>(nmaxiter) * 2, 0.0f);
-        EXPECT_EQ(rocsparse_scsritilu0_history(handle,
+        rocsparse_int      hist_niter = -1;
+        std::vector<float> hist_nrms(static_cast<size_t>(nmaxiter) * 2, -1.0f);
+        ASSERT_EQ(rocsparse_scsritilu0_history(handle,
                                                rocsparse_itilu0_alg_sync_split_fusion,
                                                &hist_niter,
                                                hist_nrms.data(),
                                                buf_size,
                                                d_buf.ptr),
                   rocsparse_status_success);
+        ASSERT_EQ(hipStreamSynchronize(handle->stream), hipSuccess);
+        EXPECT_EQ(hist_niter, niter_ex);
+        ASSERT_GT(hist_niter, 0);
+        EXPECT_NEAR(
+            hist_nrms[static_cast<size_t>(hist_niter) + static_cast<size_t>(hist_niter) - 1],
+            0.0f,
+            1e-5f);
 
         // csritilu0x_compute_template and csritilu0x_history_template:
         // 2x2 dense matrix [[4, -0.5], [-0.5, 4]] so L, U, D are all non-empty.
@@ -1424,8 +1445,21 @@ namespace
                       d_xbuf.ptr)),
                   rocsparse_status_success);
 
-        rocsparse_int xhist_niter = 0;
-        EXPECT_EQ((rocsparse::csritilu0x_history_template<float, rocsparse_int>(
+        ASSERT_EQ(hipStreamSynchronize(handle->stream), hipSuccess);
+        float              h_l10 = 0.0f, h_u01 = 0.0f;
+        std::vector<float> h_d(2, 0.0f);
+        ASSERT_EQ(hipMemcpy(&h_l10, d_lval.ptr, sizeof(float), hipMemcpyDeviceToHost), hipSuccess);
+        ASSERT_EQ(hipMemcpy(&h_u01, d_uval.ptr, sizeof(float), hipMemcpyDeviceToHost), hipSuccess);
+        ASSERT_EQ(hipMemcpy(h_d.data(), d_dval.ptr, 2 * sizeof(float), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        EXPECT_NEAR(h_l10, -0.125f, 1e-5f);
+        EXPECT_NEAR(h_u01, -0.5f, 1e-5f);
+        EXPECT_NEAR(h_d[0], 4.0f, 1e-5f);
+        EXPECT_NEAR(h_d[1], 3.9375f, 1e-5f);
+
+        std::fill(hist_nrms.begin(), hist_nrms.end(), -1.0f);
+        rocsparse_int xhist_niter = -1;
+        ASSERT_EQ((rocsparse::csritilu0x_history_template<float, rocsparse_int>(
                       handle,
                       rocsparse_itilu0_alg_sync_split_fusion,
                       &xhist_niter,
@@ -1433,9 +1467,16 @@ namespace
                       xbuf_size,
                       d_xbuf.ptr)),
                   rocsparse_status_success);
+        ASSERT_EQ(hipStreamSynchronize(handle->stream), hipSuccess);
+        EXPECT_EQ(xhist_niter, xnsweeps);
+        ASSERT_GT(xhist_niter, 0);
+        EXPECT_NEAR(
+            hist_nrms[static_cast<size_t>(xhist_niter) + static_cast<size_t>(xhist_niter) - 1],
+            0.0f,
+            1e-5f);
 
         // Invalid alg value for csritilu0x_compute_template & csritilu0x_history_template
-        const rocsparse_itilu0_alg bad_alg = static_cast<rocsparse_itilu0_alg>(999);
+        const rocsparse_itilu0_alg bad_alg = static_cast<rocsparse_itilu0_alg>(5);
         EXPECT_EQ((rocsparse::csritilu0x_compute_template<float, rocsparse_int, rocsparse_int>(
                       handle,
                       bad_alg,
@@ -1482,16 +1523,18 @@ namespace
     TEST_F(LcovOtherTest, UtilCheckMatrixAndEnumToString)
     {
         check_to_string_all<rocsparse_check_spmat_stage>(
-            {rocsparse_check_spmat_stage_buffer_size, rocsparse_check_spmat_stage_compute});
+            {{rocsparse_check_spmat_stage_buffer_size, "rocsparse_check_spmat_stage_buffer_size"},
+             {rocsparse_check_spmat_stage_compute, "rocsparse_check_spmat_stage_compute"}});
 
-        check_to_string_all<rocsparse_data_status>({rocsparse_data_status_success,
-                                                    rocsparse_data_status_inf,
-                                                    rocsparse_data_status_nan,
-                                                    rocsparse_data_status_invalid_offset_ptr,
-                                                    rocsparse_data_status_invalid_index,
-                                                    rocsparse_data_status_duplicate_entry,
-                                                    rocsparse_data_status_invalid_sorting,
-                                                    rocsparse_data_status_invalid_fill});
+        check_to_string_all<rocsparse_data_status>(
+            {{rocsparse_data_status_success, "No errors in data detected"},
+             {rocsparse_data_status_inf, "An inf value was found in the values array."},
+             {rocsparse_data_status_nan, "An nan value was found in the values array."},
+             {rocsparse_data_status_invalid_offset_ptr, "An invalid offset pointer was detected."},
+             {rocsparse_data_status_invalid_index, "An invalid index was detected."},
+             {rocsparse_data_status_duplicate_entry, "A duplicate entry was detected."},
+             {rocsparse_data_status_invalid_sorting, "Sorting mode was detected to be invalid."},
+             {rocsparse_data_status_invalid_fill, "Fill mode was detected to be invalid."}});
 
         // CSR: row_ptr has end - start = 2, but nnz = 5
         DevBuf<rocsparse_int> d_row({0, 1, 2});

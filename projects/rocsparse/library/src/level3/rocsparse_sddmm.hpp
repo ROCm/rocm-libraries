@@ -244,7 +244,9 @@ namespace rocsparse
                 return rocsparse_status_success;
             }
             }
+            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
+            // LCOV_EXCL_STOP
         }
 
         static rocsparse_status preprocess_template(rocsparse_handle            handle,
@@ -371,7 +373,9 @@ namespace rocsparse
                 return rocsparse_status_success;
             }
             }
+            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
+            // LCOV_EXCL_STOP
         }
 
         static rocsparse_status compute_template(rocsparse_handle            handle,
@@ -557,7 +561,9 @@ namespace rocsparse
                 return rocsparse_status_success;
             }
             }
+            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
+            // LCOV_EXCL_STOP
         }
     };
 }

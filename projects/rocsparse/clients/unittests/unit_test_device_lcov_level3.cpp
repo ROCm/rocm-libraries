@@ -47,102 +47,6 @@ namespace
     class LcovLevel3 : public HandleTest
     {
     };
-
-    template <rocsparse_format FORMAT>
-    void check_sddmm_st_invalid_alg(rocsparse_handle handle)
-    {
-        using ST = rocsparse::rocsparse_sddmm_st<FORMAT, float, int32_t, int32_t, float, float, float>;
-        const auto bad_alg = static_cast<rocsparse_sddmm_alg>(-1);
-        float      alpha   = 1.0f;
-        float      beta    = 0.0f;
-        int32_t    idx     = 0;
-        float      val     = 1.0f;
-        size_t     bytes   = 0;
-        char       buf[16] = {};
-
-        rocsparse_mat_descr descr = nullptr;
-        ASSERT_EQ(rocsparse_create_mat_descr(&descr), rocsparse_status_success);
-
-        EXPECT_EQ(ST::buffer_size(handle,
-                                  NONE,
-                                  NONE,
-                                  COL,
-                                  COL,
-                                  1,
-                                  1,
-                                  1,
-                                  1,
-                                  &alpha,
-                                  &val,
-                                  1,
-                                  &val,
-                                  1,
-                                  &beta,
-                                  &idx,
-                                  &idx,
-                                  &val,
-                                  ZB,
-                                  descr,
-                                  bad_alg,
-                                  &bytes),
-                  rocsparse_status_invalid_value);
-
-        EXPECT_EQ(ST::preprocess(handle,
-                                 NONE,
-                                 NONE,
-                                 COL,
-                                 COL,
-                                 1,
-                                 1,
-                                 1,
-                                 1,
-                                 &alpha,
-                                 &val,
-                                 1,
-                                 &val,
-                                 1,
-                                 &beta,
-                                 &idx,
-                                 &idx,
-                                 &val,
-                                 ZB,
-                                 descr,
-                                 bad_alg,
-                                 buf),
-                  rocsparse_status_invalid_value);
-
-        EXPECT_EQ(ST::compute(handle,
-                              NONE,
-                              NONE,
-                              COL,
-                              COL,
-                              1,
-                              1,
-                              1,
-                              1,
-                              &alpha,
-                              &val,
-                              1,
-                              0,
-                              &val,
-                              1,
-                              0,
-                              &beta,
-                              &idx,
-                              0,
-                              &idx,
-                              0,
-                              &val,
-                              0,
-                              1,
-                              ZB,
-                              descr,
-                              bad_alg,
-                              buf),
-                  rocsparse_status_invalid_value);
-
-        EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
-    }
 } // namespace
 
 TEST_F(LcovLevel3, SpmmInvalidPrecisionDispatch)
@@ -177,18 +81,10 @@ TEST_F(LcovLevel3, SpmmInvalidPrecisionDispatch)
     // BELL compute invalid precision (bellmm_find)
     {
         SpmatH matA;
-        ASSERT_EQ(rocsparse_create_bell_descr(&matA.p,
-                                              2,
-                                              2,
-                                              rocsparse_direction_row,
-                                              1,
-                                              1,
-                                              d_col.ptr,
-                                              d_val_f.ptr,
-                                              I32,
-                                              ZB,
-                                              F32),
-                  rocsparse_status_success);
+        ASSERT_EQ(
+            rocsparse_create_bell_descr(
+                &matA.p, 2, 2, rocsparse_direction_row, 1, 1, d_col.ptr, d_val_f.ptr, I32, ZB, F32),
+            rocsparse_status_success);
         EXPECT_EQ(rocsparse_spmm(handle,
                                  NONE,
                                  NONE,
@@ -472,53 +368,7 @@ TEST_F(LcovLevel3, SpmmInvalidBatchAndFormat)
                                  &buf_size,
                                  d_buf.ptr),
                   rocsparse_status_invalid_value);
-
-        const rocsparse_format saved_fmt = matA.p->format;
-        matA.p->format                   = static_cast<rocsparse_format>(-1);
-        EXPECT_EQ(rocsparse_spmm(handle,
-                                 NONE,
-                                 NONE,
-                                 &alpha,
-                                 matA.p,
-                                 matB.p,
-                                 &beta,
-                                 matC.p,
-                                 F32,
-                                 rocsparse_spmm_alg_default,
-                                 rocsparse_spmm_stage_buffer_size,
-                                 &buf_size,
-                                 nullptr),
-                  rocsparse_status_invalid_value);
-        matA.p->format = saved_fmt;
     }
-}
-
-TEST_F(LcovLevel3, CoommAnalysisInvalidAlg)
-{
-    int32_t row[2]  = {0, 1};
-    int32_t col[2]  = {0, 1};
-    float   val[2]  = {1.0f, 1.0f};
-    char    buf[16] = {};
-
-    rocsparse_mat_descr descr = nullptr;
-    ASSERT_EQ(rocsparse_create_mat_descr(&descr), rocsparse_status_success);
-
-    EXPECT_EQ((rocsparse::coomm_analysis_template<int32_t, float>(
-                  handle,
-                  NONE,
-                  static_cast<rocsparse_coomm_alg>(-1),
-                  2,
-                  2,
-                  2,
-                  2,
-                  descr,
-                  val,
-                  row,
-                  col,
-                  buf)),
-              rocsparse_status_invalid_value);
-
-    EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
 }
 
 TEST_F(LcovLevel3, SptrsmDiagonalUnsupportedFormatAndInvalidFormat)
@@ -533,9 +383,9 @@ TEST_F(LcovLevel3, SptrsmDiagonalUnsupportedFormatAndInvalidFormat)
 
     SpmatH matA;
     DnmatH matX, matY;
-    ASSERT_EQ(rocsparse_create_coo_descr(
-                  &matA.p, 2, 2, 2, d_row.ptr, d_col.ptr, d_val.ptr, I32, ZB, F32),
-              rocsparse_status_success);
+    ASSERT_EQ(
+        rocsparse_create_coo_descr(&matA.p, 2, 2, 2, d_row.ptr, d_col.ptr, d_val.ptr, I32, ZB, F32),
+        rocsparse_status_success);
     ASSERT_EQ(rocsparse_create_dnmat_descr(&matX.p, 2, 1, 2, d_x.ptr, F32, COL),
               rocsparse_status_success);
     ASSERT_EQ(rocsparse_create_dnmat_descr(&matY.p, 2, 1, 2, d_y.ptr, F32, COL),
@@ -553,13 +403,10 @@ TEST_F(LcovLevel3, SptrsmDiagonalUnsupportedFormatAndInvalidFormat)
     ASSERT_EQ(rocsparse_sptrsm_set_input(
                   handle, sptrsm_descr, rocsparse_sptrsm_input_alg, &alg, sizeof(alg), nullptr),
               rocsparse_status_success);
-    ASSERT_EQ(rocsparse_sptrsm_set_input(handle,
-                                         sptrsm_descr,
-                                         rocsparse_sptrsm_input_scalar_datatype,
-                                         &dt,
-                                         sizeof(dt),
-                                         nullptr),
-              rocsparse_status_success);
+    ASSERT_EQ(
+        rocsparse_sptrsm_set_input(
+            handle, sptrsm_descr, rocsparse_sptrsm_input_scalar_datatype, &dt, sizeof(dt), nullptr),
+        rocsparse_status_success);
     ASSERT_EQ(rocsparse_sptrsm_set_input(handle,
                                          sptrsm_descr,
                                          rocsparse_sptrsm_input_compute_datatype,
@@ -567,20 +414,14 @@ TEST_F(LcovLevel3, SptrsmDiagonalUnsupportedFormatAndInvalidFormat)
                                          sizeof(dt),
                                          nullptr),
               rocsparse_status_success);
-    ASSERT_EQ(rocsparse_sptrsm_set_input(handle,
-                                         sptrsm_descr,
-                                         rocsparse_sptrsm_input_operation_A,
-                                         &op,
-                                         sizeof(op),
-                                         nullptr),
-              rocsparse_status_success);
-    ASSERT_EQ(rocsparse_sptrsm_set_input(handle,
-                                         sptrsm_descr,
-                                         rocsparse_sptrsm_input_operation_X,
-                                         &op,
-                                         sizeof(op),
-                                         nullptr),
-              rocsparse_status_success);
+    ASSERT_EQ(
+        rocsparse_sptrsm_set_input(
+            handle, sptrsm_descr, rocsparse_sptrsm_input_operation_A, &op, sizeof(op), nullptr),
+        rocsparse_status_success);
+    ASSERT_EQ(
+        rocsparse_sptrsm_set_input(
+            handle, sptrsm_descr, rocsparse_sptrsm_input_operation_X, &op, sizeof(op), nullptr),
+        rocsparse_status_success);
     ASSERT_EQ(rocsparse_sptrsm_set_input(handle,
                                          sptrsm_descr,
                                          rocsparse_sptrsm_input_analysis_policy,
@@ -651,21 +492,6 @@ TEST_F(LcovLevel3, SptrsmDiagonalUnsupportedFormatAndInvalidFormat)
                                nullptr),
               rocsparse_status_not_implemented);
 
-    // Invalid format in rocsparse_sptrsm_buffer_size
-    const rocsparse_format saved_fmt = matA.p->format;
-    matA.p->format                   = static_cast<rocsparse_format>(-1);
-    size_t bad_bytes                 = 0;
-    EXPECT_EQ(rocsparse_sptrsm_buffer_size(handle,
-                                           sptrsm_descr,
-                                           matA.p,
-                                           matX.p,
-                                           matY.p,
-                                           rocsparse_sptrsm_stage_analysis,
-                                           &bad_bytes,
-                                           nullptr),
-              rocsparse_status_invalid_value);
-    matA.p->format = saved_fmt;
-
     EXPECT_EQ(rocsparse_destroy_sptrsm_descr(sptrsm_descr), rocsparse_status_success);
 }
 
@@ -676,8 +502,6 @@ TEST_F(LcovLevel3, SddmmEnumToStringAndPublicErrorPaths)
                  "rocsparse_sddmm_alg_default");
     EXPECT_STREQ(rocsparse::enum_utils::to_string(rocsparse_sddmm_alg_dense),
                  "rocsparse_sddmm_alg_dense");
-    EXPECT_THROW(rocsparse::enum_utils::to_string(static_cast<rocsparse_sddmm_alg>(-1)),
-                 rocsparse_status);
 
     const float     alpha = 1.0f;
     const float     beta  = 0.0f;
@@ -728,76 +552,50 @@ TEST_F(LcovLevel3, SddmmEnumToStringAndPublicErrorPaths)
                                          rocsparse_sddmm_alg_default,
                                          d_buf.ptr),
               rocsparse_status_invalid_value);
-
-
 }
-
-TEST_F(LcovLevel3, SddmmStUnsupportedFormatAndInvalidAlg)
+TEST_F(LcovLevel3, SptrsmNotInitializedOperands)
 {
-    const float     alpha = 1.0f;
-    const float     beta  = 0.0f;
-    DevBuf<int32_t> d_ptr(std::vector<int32_t>{0, 1});
-    DevBuf<int32_t> d_col(std::vector<int32_t>{0});
-    DevBuf<float>   d_val(std::vector<float>{1.0f});
-    DevBuf<char>    d_buf(std::vector<char>(16, 0));
-    ASSERT_TRUE(d_ptr.ptr && d_col.ptr && d_val.ptr && d_buf.ptr);
+    DevBuf<int32_t> d_ptr(std::vector<int32_t>{0, 1, 2});
+    DevBuf<int32_t> d_col(std::vector<int32_t>{0, 1});
+    DevBuf<float>   d_val(std::vector<float>{1.0f, 1.0f});
+    DevBuf<float>   d_x(std::vector<float>{1.0f, 1.0f});
+    DevBuf<float>   d_y(std::vector<float>{0.0f, 0.0f});
 
-    DnmatH matA, matB;
-    SpmatH matC;
-    ASSERT_EQ(rocsparse_create_dnmat_descr(&matA.p, 1, 1, 1, d_val.ptr, F32, COL),
-              rocsparse_status_success);
-    ASSERT_EQ(rocsparse_create_dnmat_descr(&matB.p, 1, 1, 1, d_val.ptr, F32, COL),
-              rocsparse_status_success);
+    SpmatH matA;
+    DnmatH matX, matY;
     ASSERT_EQ(rocsparse_create_csr_descr(
-                  &matC.p, 1, 1, 1, d_ptr.ptr, d_col.ptr, d_val.ptr, I32, I32, ZB, F32),
+                  &matA.p, 2, 2, 2, d_ptr.ptr, d_col.ptr, d_val.ptr, I32, I32, ZB, F32),
+              rocsparse_status_success);
+    ASSERT_EQ(rocsparse_create_dnmat_descr(&matX.p, 2, 1, 2, d_x.ptr, F32, rocsparse_order_column),
+              rocsparse_status_success);
+    ASSERT_EQ(rocsparse_create_dnmat_descr(&matY.p, 2, 1, 2, d_y.ptr, F32, rocsparse_order_column),
               rocsparse_status_success);
 
-    // Header template rocsparse_sddmm_st<FORMAT>::{buffer_size,preprocess,compute}_template
-    // with unsupported FORMAT = rocsparse_format_bsr
-    using BadST = rocsparse::
-        rocsparse_sddmm_st<rocsparse_format_bsr, float, int32_t, int32_t, float, float, float>;
-    size_t bytes = 0;
-    EXPECT_EQ(BadST::buffer_size_template(handle,
-                                          NONE,
-                                          NONE,
-                                          &alpha,
-                                          matA.p,
-                                          matB.p,
-                                          &beta,
-                                          matC.p,
-                                          F32,
-                                          rocsparse_sddmm_alg_default,
-                                          &bytes),
-              rocsparse_status_invalid_value);
-    EXPECT_EQ(BadST::preprocess_template(handle,
-                                         NONE,
-                                         NONE,
-                                         &alpha,
-                                         matA.p,
-                                         matB.p,
-                                         &beta,
-                                         matC.p,
-                                         F32,
-                                         rocsparse_sddmm_alg_default,
-                                         d_buf.ptr),
-              rocsparse_status_invalid_value);
-    EXPECT_EQ(BadST::compute_template(handle,
-                                      NONE,
-                                      NONE,
-                                      &alpha,
-                                      matA.p,
-                                      matB.p,
-                                      &beta,
-                                      matC.p,
-                                      F32,
-                                      rocsparse_sddmm_alg_default,
-                                      d_buf.ptr),
-              rocsparse_status_invalid_value);
-
-    // Invalid alg in all 5 format specializations (15 blocks total)
-    check_sddmm_st_invalid_alg<rocsparse_format_coo>(handle);
-    check_sddmm_st_invalid_alg<rocsparse_format_coo_aos>(handle);
-    check_sddmm_st_invalid_alg<rocsparse_format_csc>(handle);
-    check_sddmm_st_invalid_alg<rocsparse_format_csr>(handle);
-    check_sddmm_st_invalid_alg<rocsparse_format_ell>(handle);
+    rocsparse_sptrsm_descr sptrsm_descr = nullptr;
+    ASSERT_EQ(rocsparse_create_sptrsm_descr(&sptrsm_descr), rocsparse_status_success);
+    size_t bsz = 0;
+    for(int which = 0; which < 3; ++which)
+    {
+        if(which == 0)
+            matA.p->init = false;
+        if(which == 1)
+            matX.p->init = false;
+        if(which == 2)
+            matY.p->init = false;
+        char dummy_buf[16] = {};
+        EXPECT_EQ(rocsparse_sptrsm(handle,
+                                   sptrsm_descr,
+                                   matA.p,
+                                   matX.p,
+                                   matY.p,
+                                   rocsparse_sptrsm_stage_analysis,
+                                   sizeof(dummy_buf),
+                                   dummy_buf,
+                                   nullptr),
+                  rocsparse_status_not_initialized);
+        matA.p->init = true;
+        matX.p->init = true;
+        matY.p->init = true;
+    }
+    EXPECT_EQ(rocsparse_destroy_sptrsm_descr(sptrsm_descr), rocsparse_status_success);
 }

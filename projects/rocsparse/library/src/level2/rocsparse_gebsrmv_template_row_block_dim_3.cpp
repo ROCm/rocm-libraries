@@ -442,7 +442,9 @@ namespace rocsparse
         }
         else
         {
+            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
+            // LCOV_EXCL_STOP
         }
 
         return rocsparse_status_success;

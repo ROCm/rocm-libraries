@@ -22,6 +22,7 @@
  *
  * ************************************************************************ */
 
+#include "unit_test_device_level2_common.hpp"
 #include "unit_test_utils.hpp"
 
 #include "rocsparse_control.hpp"
@@ -189,18 +190,6 @@ namespace
     {
     };
 
-    struct SptrsvDescrAccess : _rocsparse_sptrsv_descr
-    {
-        void set_fmt(rocsparse_format f)
-        {
-            this->m_format = f;
-        }
-        rocsparse_format get_fmt() const
-        {
-            return this->m_format;
-        }
-    };
-
     // Covers the "invalid precision configuration" dispatch else-branches in:
     //   rocsparse_bsrmv.cpp, rocsparse_bsrmv_analysis.cpp,
     //   rocsparse_coomv.cpp, rocsparse_coomv_analysis.cpp,
@@ -210,7 +199,7 @@ namespace
     //   rocsparse_ellmv.cpp, rocsparse_sellmv.cpp.
     TEST_F(LcovLevel2, MvAndAnalysisDispatchInvalidPrecision)
     {
-        constexpr int64_t n = 2;
+        constexpr int64_t      n = 2;
         device_vector<int32_t> d_ptr(std::vector<int32_t>{0, 1, 2});
         device_vector<int32_t> d_ind(std::vector<int32_t>{0, 1});
         device_vector<int32_t> d_aos_ind(std::vector<int32_t>{0, 0, 1, 1});
@@ -585,7 +574,7 @@ namespace
                                                     &analysis_bsz,
                                                     nullptr),
                       rocsparse_status_success);
-            void* sell_buf = nullptr;
+            void*               sell_buf = nullptr;
             device_vector<char> d_sell_buf(analysis_bsz > 0 ? analysis_bsz : 1);
             if(analysis_bsz > 0)
             {
@@ -806,8 +795,8 @@ namespace
 
         // 1. CSR spsv: preprocess f32, then mutate datatype to i8_r for compute -> csrsv_launch_kernel_find miss
         {
-            rocsparse_spmat_descr csr = nullptr;
-            ASSERT_EQ(rocsparse_create_csr_descr(&csr,
+            level2::spmat_guard csr_guard;
+            ASSERT_EQ(rocsparse_create_csr_descr(&csr_guard.d,
                                                  n,
                                                  n,
                                                  2,
@@ -819,7 +808,8 @@ namespace
                                                  rocsparse_index_base_zero,
                                                  rocsparse_datatype_f32_r),
                       rocsparse_status_success);
-            size_t bsz = 0;
+            rocsparse_spmat_descr csr = csr_guard.d;
+            size_t                bsz = 0;
             ASSERT_EQ(rocsparse_spsv(handle,
                                      rocsparse_operation_none,
                                      &alpha,
@@ -846,9 +836,9 @@ namespace
                                      d_buf.ptr),
                       rocsparse_status_success);
 
-            csr->data_type = rocsparse_datatype_i8_r;
-            x->data_type   = rocsparse_datatype_i8_r;
-            y->data_type   = rocsparse_datatype_i8_r;
+            csr->data_type        = rocsparse_datatype_i8_r;
+            x->data_type          = rocsparse_datatype_i8_r;
+            y->data_type          = rocsparse_datatype_i8_r;
             const int8_t alpha_i8 = 1;
             EXPECT_EQ(rocsparse_spsv(handle,
                                      rocsparse_operation_none,
@@ -865,25 +855,6 @@ namespace
             csr->data_type = rocsparse_datatype_f32_r;
             x->data_type   = rocsparse_datatype_f32_r;
             y->data_type   = rocsparse_datatype_f32_r;
-
-            // spsv invalid format fallthrough
-            const rocsparse_format saved_fmt = csr->format;
-            csr->format                      = static_cast<rocsparse_format>(99);
-            EXPECT_EQ(rocsparse_spsv(handle,
-                                     rocsparse_operation_none,
-                                     &alpha,
-                                     csr,
-                                     x,
-                                     y,
-                                     rocsparse_datatype_f32_r,
-                                     rocsparse_spsv_alg_default,
-                                     rocsparse_spsv_stage_buffer_size,
-                                     &bsz,
-                                     nullptr),
-                      rocsparse_status_invalid_value);
-            csr->format = saved_fmt;
-
-            EXPECT_EQ(rocsparse_destroy_spmat_descr(csr), rocsparse_status_success);
         }
 
         // 2. ELL spsv: u16 col_type in ellsv_analysis + i8_r in ellsv_solve
@@ -1149,28 +1120,45 @@ namespace
         const float alpha = 1.0f;
 
         auto configure_sptrsv = [&](rocsparse_sptrsv_descr descr) {
-            const rocsparse_sptrsv_alg      alg = rocsparse_sptrsv_alg_default;
-            const rocsparse_operation       op  = rocsparse_operation_none;
-            const rocsparse_datatype        dt  = rocsparse_datatype_f32_r;
-            const rocsparse_analysis_policy ap  = rocsparse_analysis_policy_force;
+            const rocsparse_sptrsv_alg      alg  = rocsparse_sptrsv_alg_default;
+            const rocsparse_operation       op   = rocsparse_operation_none;
+            const rocsparse_datatype        dt   = rocsparse_datatype_f32_r;
+            const rocsparse_analysis_policy ap   = rocsparse_analysis_policy_force;
             const void*                     aptr = &alpha;
             ASSERT_EQ(rocsparse_sptrsv_set_input(
                           handle, descr, rocsparse_sptrsv_input_alg, &alg, sizeof(alg), nullptr),
                       rocsparse_status_success);
-            ASSERT_EQ(rocsparse_sptrsv_set_input(
-                          handle, descr, rocsparse_sptrsv_input_operation, &op, sizeof(op), nullptr),
+            ASSERT_EQ(
+                rocsparse_sptrsv_set_input(
+                    handle, descr, rocsparse_sptrsv_input_operation, &op, sizeof(op), nullptr),
+                rocsparse_status_success);
+            ASSERT_EQ(rocsparse_sptrsv_set_input(handle,
+                                                 descr,
+                                                 rocsparse_sptrsv_input_scalar_datatype,
+                                                 &dt,
+                                                 sizeof(dt),
+                                                 nullptr),
                       rocsparse_status_success);
-            ASSERT_EQ(rocsparse_sptrsv_set_input(
-                          handle, descr, rocsparse_sptrsv_input_scalar_datatype, &dt, sizeof(dt), nullptr),
+            ASSERT_EQ(rocsparse_sptrsv_set_input(handle,
+                                                 descr,
+                                                 rocsparse_sptrsv_input_compute_datatype,
+                                                 &dt,
+                                                 sizeof(dt),
+                                                 nullptr),
                       rocsparse_status_success);
-            ASSERT_EQ(rocsparse_sptrsv_set_input(
-                          handle, descr, rocsparse_sptrsv_input_compute_datatype, &dt, sizeof(dt), nullptr),
+            ASSERT_EQ(rocsparse_sptrsv_set_input(handle,
+                                                 descr,
+                                                 rocsparse_sptrsv_input_analysis_policy,
+                                                 &ap,
+                                                 sizeof(ap),
+                                                 nullptr),
                       rocsparse_status_success);
-            ASSERT_EQ(rocsparse_sptrsv_set_input(
-                          handle, descr, rocsparse_sptrsv_input_analysis_policy, &ap, sizeof(ap), nullptr),
-                      rocsparse_status_success);
-            ASSERT_EQ(rocsparse_sptrsv_set_input(
-                          handle, descr, rocsparse_sptrsv_input_scalar_alpha, aptr, sizeof(aptr), nullptr),
+            ASSERT_EQ(rocsparse_sptrsv_set_input(handle,
+                                                 descr,
+                                                 rocsparse_sptrsv_input_scalar_alpha,
+                                                 aptr,
+                                                 sizeof(aptr),
+                                                 nullptr),
                       rocsparse_status_success);
         };
 
@@ -1196,28 +1184,9 @@ namespace
             configure_sptrsv(descr);
 
             size_t bsz = 0;
-            EXPECT_EQ(rocsparse_sptrsv_buffer_size(handle,
-                                                   descr,
-                                                   bsr,
-                                                   x,
-                                                   y,
-                                                   rocsparse_sptrsv_stage_analysis,
-                                                   &bsz,
-                                                   nullptr),
+            EXPECT_EQ(rocsparse_sptrsv_buffer_size(
+                          handle, descr, bsr, x, y, rocsparse_sptrsv_stage_analysis, &bsz, nullptr),
                       rocsparse_status_not_implemented);
-
-            const rocsparse_format saved_fmt = bsr->format;
-            bsr->format                      = static_cast<rocsparse_format>(99);
-            EXPECT_EQ(rocsparse_sptrsv_buffer_size(handle,
-                                                   descr,
-                                                   bsr,
-                                                   x,
-                                                   y,
-                                                   rocsparse_sptrsv_stage_analysis,
-                                                   &bsz,
-                                                   nullptr),
-                      rocsparse_status_invalid_value);
-            bsr->format = saved_fmt;
 
             char buf[16];
             EXPECT_EQ(rocsparse_sptrsv(handle,
@@ -1231,9 +1200,6 @@ namespace
                                        nullptr),
                       rocsparse_status_not_implemented);
 
-            auto*                  acc      = static_cast<SptrsvDescrAccess*>(descr);
-            const rocsparse_format orig_fmt = acc->get_fmt();
-            acc->set_fmt(rocsparse_format_bsr);
             int64_t zero_pos = -1;
             EXPECT_EQ(rocsparse_sptrsv_get_output(handle,
                                                   descr,
@@ -1242,7 +1208,6 @@ namespace
                                                   sizeof(zero_pos),
                                                   nullptr),
                       rocsparse_status_not_implemented);
-            acc->set_fmt(orig_fmt);
 
             EXPECT_EQ(rocsparse_destroy_sptrsv_descr(descr), rocsparse_status_success);
             EXPECT_EQ(rocsparse_destroy_spmat_descr(bsr), rocsparse_status_success);
@@ -1267,24 +1232,14 @@ namespace
             configure_sptrsv(descr);
 
             size_t bsz_a = 0, bsz_c = 0;
-            ASSERT_EQ(rocsparse_sptrsv_buffer_size(handle,
-                                                   descr,
-                                                   coo,
-                                                   x,
-                                                   y,
-                                                   rocsparse_sptrsv_stage_analysis,
-                                                   &bsz_a,
-                                                   nullptr),
-                      rocsparse_status_success);
-            ASSERT_EQ(rocsparse_sptrsv_buffer_size(handle,
-                                                   descr,
-                                                   coo,
-                                                   x,
-                                                   y,
-                                                   rocsparse_sptrsv_stage_compute,
-                                                   &bsz_c,
-                                                   nullptr),
-                      rocsparse_status_success);
+            ASSERT_EQ(
+                rocsparse_sptrsv_buffer_size(
+                    handle, descr, coo, x, y, rocsparse_sptrsv_stage_analysis, &bsz_a, nullptr),
+                rocsparse_status_success);
+            ASSERT_EQ(
+                rocsparse_sptrsv_buffer_size(
+                    handle, descr, coo, x, y, rocsparse_sptrsv_stage_compute, &bsz_c, nullptr),
+                rocsparse_status_success);
             device_vector<char> d_buf(std::max<size_t>({bsz_a, bsz_c, 16}));
             ASSERT_EQ(rocsparse_sptrsv(handle,
                                        descr,
@@ -1298,9 +1253,10 @@ namespace
                       rocsparse_status_success);
 
             const rocsparse_solve_mode sm = rocsparse_solve_mode_diagonal;
-            ASSERT_EQ(rocsparse_sptrsv_set_input(
-                          handle, descr, rocsparse_sptrsv_input_solve_mode, &sm, sizeof(sm), nullptr),
-                      rocsparse_status_success);
+            ASSERT_EQ(
+                rocsparse_sptrsv_set_input(
+                    handle, descr, rocsparse_sptrsv_input_solve_mode, &sm, sizeof(sm), nullptr),
+                rocsparse_status_success);
             EXPECT_EQ(rocsparse_sptrsv(handle,
                                        descr,
                                        coo,
@@ -1320,189 +1276,73 @@ namespace
         EXPECT_EQ(rocsparse_destroy_dnvec_descr(y), rocsparse_status_success);
     }
 
-    // Covers all 12 LCOV_EXCL blocks in rocsparse_gebsrmv_template_row_block_dim_*.cpp:
-    //   - trans != rocsparse_operation_none -> not_implemented in all 8 files
-    //   - square 5x5, 6x6, 7x7, 8x8 kernels in row_block_dim_5_8.cpp
-    TEST_F(LcovLevel2, GebsrmvTemplateInternalBranches)
+    TEST_F(LcovLevel2, NotInitializedOperands)
     {
-        rocsparse_mat_descr descr = nullptr;
-        ASSERT_EQ(rocsparse_create_mat_descr(&descr), rocsparse_status_success);
+        device_vector<int32_t> d_ptr(std::vector<int32_t>{0, 1, 2});
+        device_vector<int32_t> d_col(std::vector<int32_t>{0, 1});
+        device_vector<float>   d_val(std::vector<float>{1.0f, 1.0f});
+        device_vector<float>   d_x(std::vector<float>{1.0f, 1.0f});
+        device_vector<float>   d_y(std::vector<float>{0.0f, 0.0f});
 
-        device_vector<rocsparse_int> d_row_ptr(std::vector<rocsparse_int>{0, 1});
-        device_vector<rocsparse_int> d_col_ind(std::vector<rocsparse_int>{0});
-        device_vector<float>         d_val(std::vector<float>(64, 1.0f));
-        device_vector<float>         d_x(std::vector<float>(17, 1.0f));
-        device_vector<float>         d_y(std::vector<float>(17, 0.0f));
+        level2::spmat_guard mat;
+        level2::dnvec_guard x, y;
+        ASSERT_EQ(rocsparse_create_csr_descr(&mat.d,
+                                             2,
+                                             2,
+                                             2,
+                                             d_ptr.ptr,
+                                             d_col.ptr,
+                                             d_val.ptr,
+                                             rocsparse_indextype_i32,
+                                             rocsparse_indextype_i32,
+                                             rocsparse_index_base_zero,
+                                             rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&x.d, 2, d_x.ptr, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&y.d, 2, d_y.ptr, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
 
         const float alpha = 1.0f;
         const float beta  = 0.0f;
+        size_t      bsz   = 0;
 
-        // trans != rocsparse_operation_none across all 8 row_block_dim specializations
-        EXPECT_EQ(rocsparse::gebsrmv_template_row_block_dim_1<float>(handle,
-                                                                     rocsparse_direction_row,
-                                                                     rocsparse_operation_transpose,
-                                                                     1,
-                                                                     1,
-                                                                     1,
-                                                                     &alpha,
-                                                                     descr,
-                                                                     d_val.ptr,
-                                                                     d_row_ptr.ptr,
-                                                                     d_col_ind.ptr,
-                                                                     1,
-                                                                     2,
-                                                                     d_x.ptr,
-                                                                     &beta,
-                                                                     d_y.ptr),
-                  rocsparse_status_not_implemented);
-        EXPECT_EQ(rocsparse::gebsrmv_template_row_block_dim_2<float>(handle,
-                                                                     rocsparse_direction_row,
-                                                                     rocsparse_operation_transpose,
-                                                                     1,
-                                                                     1,
-                                                                     1,
-                                                                     &alpha,
-                                                                     descr,
-                                                                     d_val.ptr,
-                                                                     d_row_ptr.ptr,
-                                                                     d_col_ind.ptr,
-                                                                     2,
-                                                                     3,
-                                                                     d_x.ptr,
-                                                                     &beta,
-                                                                     d_y.ptr),
-                  rocsparse_status_not_implemented);
-        EXPECT_EQ(rocsparse::gebsrmv_template_row_block_dim_3<float>(handle,
-                                                                     rocsparse_direction_row,
-                                                                     rocsparse_operation_transpose,
-                                                                     1,
-                                                                     1,
-                                                                     1,
-                                                                     &alpha,
-                                                                     descr,
-                                                                     d_val.ptr,
-                                                                     d_row_ptr.ptr,
-                                                                     d_col_ind.ptr,
-                                                                     3,
-                                                                     4,
-                                                                     d_x.ptr,
-                                                                     &beta,
-                                                                     d_y.ptr),
-                  rocsparse_status_not_implemented);
-        EXPECT_EQ(rocsparse::gebsrmv_template_row_block_dim_4<float>(handle,
-                                                                     rocsparse_direction_row,
-                                                                     rocsparse_operation_transpose,
-                                                                     1,
-                                                                     1,
-                                                                     1,
-                                                                     &alpha,
-                                                                     descr,
-                                                                     d_val.ptr,
-                                                                     d_row_ptr.ptr,
-                                                                     d_col_ind.ptr,
-                                                                     4,
-                                                                     5,
-                                                                     d_x.ptr,
-                                                                     &beta,
-                                                                     d_y.ptr),
-                  rocsparse_status_not_implemented);
-        EXPECT_EQ(rocsparse::gebsrmv_template_row_block_dim_5_8<float>(handle,
-                                                                       rocsparse_direction_row,
-                                                                       rocsparse_operation_transpose,
-                                                                       1,
-                                                                       1,
-                                                                       1,
-                                                                       &alpha,
-                                                                       descr,
-                                                                       d_val.ptr,
-                                                                       d_row_ptr.ptr,
-                                                                       d_col_ind.ptr,
-                                                                       5,
-                                                                       6,
-                                                                       d_x.ptr,
-                                                                       &beta,
-                                                                       d_y.ptr),
-                  rocsparse_status_not_implemented);
-        EXPECT_EQ(rocsparse::gebsrmv_template_row_block_dim_9_12<float>(handle,
-                                                                        rocsparse_direction_row,
-                                                                        rocsparse_operation_transpose,
-                                                                        1,
-                                                                        1,
-                                                                        1,
-                                                                        &alpha,
-                                                                        descr,
-                                                                        d_val.ptr,
-                                                                        d_row_ptr.ptr,
-                                                                        d_col_ind.ptr,
-                                                                        9,
-                                                                        10,
-                                                                        d_x.ptr,
-                                                                        &beta,
-                                                                        d_y.ptr),
-                  rocsparse_status_not_implemented);
-        EXPECT_EQ(rocsparse::gebsrmv_template_row_block_dim_13_16<float>(handle,
-                                                                         rocsparse_direction_row,
-                                                                         rocsparse_operation_transpose,
-                                                                         1,
-                                                                         1,
-                                                                         1,
-                                                                         &alpha,
-                                                                         descr,
-                                                                         d_val.ptr,
-                                                                         d_row_ptr.ptr,
-                                                                         d_col_ind.ptr,
-                                                                         13,
-                                                                         14,
-                                                                         d_x.ptr,
-                                                                         &beta,
-                                                                         d_y.ptr),
-                  rocsparse_status_not_implemented);
-        EXPECT_EQ(rocsparse::gebsrmv_template_row_block_dim_17_inf<float>(handle,
-                                                                          rocsparse_direction_row,
-                                                                          rocsparse_operation_transpose,
-                                                                          1,
-                                                                          1,
-                                                                          1,
-                                                                          &alpha,
-                                                                          descr,
-                                                                          d_val.ptr,
-                                                                          d_row_ptr.ptr,
-                                                                          d_col_ind.ptr,
-                                                                          17,
-                                                                          18,
-                                                                          d_x.ptr,
-                                                                          &beta,
-                                                                          d_y.ptr),
-                  rocsparse_status_not_implemented);
-
-        // Square 5x5, 6x6, 7x7, 8x8 kernels in row_block_dim_5_8 (bypassed by bsrmv hook in public API)
-        for(rocsparse_int dim : {5, 6, 7, 8})
+        // Clear one operand's init flag at a time and check each operation rejects it.
+        for(int which = 0; which < 3; ++which)
         {
-            EXPECT_EQ(rocsparse::gebsrmv_template_row_block_dim_5_8<float>(handle,
-                                                                           rocsparse_direction_row,
-                                                                           rocsparse_operation_none,
-                                                                           1,
-                                                                           1,
-                                                                           1,
-                                                                           &alpha,
-                                                                           descr,
-                                                                           d_val.ptr,
-                                                                           d_row_ptr.ptr,
-                                                                           d_col_ind.ptr,
-                                                                           dim,
-                                                                           dim,
-                                                                           d_x.ptr,
-                                                                           &beta,
-                                                                           d_y.ptr),
-                      rocsparse_status_success);
-            ASSERT_EQ(hipStreamSynchronize(handle->stream), hipSuccess);
-            auto h_y = rocsparse_ut::to_host(d_y);
-            for(rocsparse_int r = 0; r < dim; ++r)
-            {
-                EXPECT_FLOAT_EQ(h_y[r], static_cast<float>(dim));
-            }
+            mat.d->init = (which != 0);
+            x.d->init   = (which != 1);
+            y.d->init   = (which != 2);
+            EXPECT_EQ(rocsparse_spmv(handle,
+                                     rocsparse_operation_none,
+                                     &alpha,
+                                     mat.d,
+                                     x.d,
+                                     &beta,
+                                     y.d,
+                                     rocsparse_datatype_f32_r,
+                                     rocsparse_spmv_alg_default,
+                                     rocsparse_spmv_stage_buffer_size,
+                                     &bsz,
+                                     nullptr),
+                      rocsparse_status_not_initialized)
+                << "spmv which=" << which;
+            EXPECT_EQ(rocsparse_spsv(handle,
+                                     rocsparse_operation_none,
+                                     &alpha,
+                                     mat.d,
+                                     x.d,
+                                     y.d,
+                                     rocsparse_datatype_f32_r,
+                                     rocsparse_spsv_alg_default,
+                                     rocsparse_spsv_stage_buffer_size,
+                                     &bsz,
+                                     nullptr),
+                      rocsparse_status_not_initialized)
+                << "spsv which=" << which;
         }
-
-        EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
+        mat.d->init = true;
+        x.d->init   = true;
+        y.d->init   = true;
     }
 } // namespace

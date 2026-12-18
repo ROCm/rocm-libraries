@@ -77,8 +77,9 @@ extern "C" {
 *
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval     rocsparse_status_invalid_size \p m, \p n, or \p user_ell_width is invalid.
-*  \retval     rocsparse_status_invalid_value \p partition_type is invalid.
+*  \retval     rocsparse_status_invalid_size \p m or \p n is invalid.
+*  \retval     rocsparse_status_invalid_value \p partition_type is invalid, or \p user_ell_width
+*              is negative or exceeds the maximum allowed ELL width.
 *  \retval     rocsparse_status_invalid_pointer \p descr, \p hyb, \p csr_val,
 *              \p csr_row_ptr, or \p csr_col_ind pointer is invalid.
 *  \retval     rocsparse_status_memory_error the buffer for the HYB matrix could not be

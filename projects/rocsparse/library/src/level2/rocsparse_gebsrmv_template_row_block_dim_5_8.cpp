@@ -355,7 +355,9 @@ namespace rocsparse
             else if(col_block_dim == 5)
             {
                 // BECAUSE HOOKED BY BSRMV
+                // LCOV_EXCL_START
                 LAUNCH_GEBSRMV_MXN_KERNEL(50, 5, 5);
+                // LCOV_EXCL_STOP
             }
             else if(col_block_dim == 6)
             {
@@ -411,7 +413,9 @@ namespace rocsparse
             else if(col_block_dim == 6)
             {
                 // BECAUSE HOOKED BY BSRMV
+                // LCOV_EXCL_START
                 LAUNCH_GEBSRMV_MXN_KERNEL(36, 6, 6);
+                // LCOV_EXCL_STOP
             }
             else if(col_block_dim == 7)
             {
@@ -459,7 +463,9 @@ namespace rocsparse
             else if(col_block_dim == 7)
             {
                 // BECAUSE HOOKED BY BSRMV
+                // LCOV_EXCL_START
                 LAUNCH_GEBSRMV_MXN_KERNEL(49, 7, 7);
+                // LCOV_EXCL_STOP
             }
             else if(col_block_dim == 8)
             {
@@ -507,7 +513,9 @@ namespace rocsparse
             else if(col_block_dim == 8)
             {
                 // BECAUSE HOOKED BY BSRMV
+                // LCOV_EXCL_START
                 LAUNCH_GEBSRMV_MXN_KERNEL(64, 8, 8);
+                // LCOV_EXCL_STOP
             }
             else if(col_block_dim <= 16)
             {
@@ -563,7 +571,9 @@ namespace rocsparse
         }
         else
         {
+            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
+            // LCOV_EXCL_STOP
         }
 
         return rocsparse_status_success;

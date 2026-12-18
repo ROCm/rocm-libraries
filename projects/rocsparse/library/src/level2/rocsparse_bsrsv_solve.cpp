@@ -564,7 +564,6 @@ namespace rocsparse
                                  32,
                                  gcn_arch_name,
                                  asicRev);
-
         }
 
         return rocsparse_status_success;

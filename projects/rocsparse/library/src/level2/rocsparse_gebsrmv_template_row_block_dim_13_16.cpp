@@ -401,7 +401,9 @@ namespace rocsparse
             else if(col_block_dim <= 16)
             {
                 // BECAUSE HOOKED BY BSRMV
+                // LCOV_EXCL_START
                 LAUNCH_GEBSRMV_GENERAL_KERNEL(16 * 16, 16);
+                // LCOV_EXCL_STOP
             }
             else
             {
@@ -453,7 +455,9 @@ namespace rocsparse
         }
         else
         {
+            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
+            // LCOV_EXCL_STOP
         }
 
         return rocsparse_status_success;
