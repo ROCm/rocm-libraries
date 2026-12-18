@@ -302,8 +302,15 @@ def test_mixed_suite_cleans_collection_cache_before_first_item(rocisa_first):
 
     script = (
         "import pytest, rocisa\n"
+        "from rocisa.base import IsaVersion\n"
         "seen = []\n"
         "class _Recorder:\n"
+        "    def pytest_collection_finish(self, session):\n"
+        "        # Seed the (0, 0, 0) entry after imports so each order needs its cleanup fixture.\n"
+        "        ri = rocisa.rocIsa.getInstance()\n"
+        "        data = ri.getData()\n"
+        "        data[IsaVersion()] = rocisa.IsaInfo()\n"
+        "        ri.setData(data)\n"
         "    def pytest_runtest_call(self, item):\n"
         "        ri = rocisa.rocIsa.getInstance()\n"
         "        empty = [tuple(k) for k, v in ri.getData().items()\n"
