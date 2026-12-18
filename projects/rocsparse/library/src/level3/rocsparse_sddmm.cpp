@@ -49,8 +49,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_sddmm_alg value_)
     case deprecated_rocsparse_sddmm_alg_dense:
         return "rocsparse_sddmm_alg_dense";
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 bool rocsparse::enum_utils::is_invalid(rocsparse_sddmm_alg value_)

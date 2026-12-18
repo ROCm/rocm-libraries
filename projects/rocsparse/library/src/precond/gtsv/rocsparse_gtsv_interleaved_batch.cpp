@@ -41,8 +41,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_gtsv_interleaved_alg valu
         CASE(rocsparse_gtsv_interleaved_alg_qr);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 bool rocsparse::enum_utils::is_invalid(rocsparse_gtsv_interleaved_alg value_)

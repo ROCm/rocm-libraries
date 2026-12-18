@@ -69,8 +69,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_status status)
     case rocsparse_status_continue:
         return "continue";
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_pointer_mode value)
@@ -84,8 +86,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_pointer_mode value)
         CASE(rocsparse_pointer_mode_host);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_spmat_attribute value)
@@ -101,8 +105,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_spmat_attribute value)
         CASE(rocsparse_spmat_storage_mode);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_diag_type value)
@@ -116,8 +122,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_diag_type value)
         CASE(rocsparse_diag_type_non_unit);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_fill_mode value_)
@@ -131,8 +139,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_fill_mode value_)
         CASE(rocsparse_fill_mode_upper);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_storage_mode value_)
@@ -146,8 +156,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_storage_mode value_)
         CASE(rocsparse_storage_mode_unsorted);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_index_base value_)
@@ -161,8 +173,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_index_base value_)
         CASE(rocsparse_index_base_one);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_matrix_type value_)
@@ -178,8 +192,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_matrix_type value_)
         CASE(rocsparse_matrix_type_triangular);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_direction value_)
@@ -193,8 +209,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_direction value_)
         CASE(rocsparse_direction_column);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_operation value_)
@@ -209,8 +227,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_operation value_)
         CASE(rocsparse_operation_conjugate_transpose);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_indextype value_)
@@ -225,8 +245,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_indextype value_)
         CASE(rocsparse_indextype_i64);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_datatype value_)
@@ -248,8 +270,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_datatype value_)
         CASE(rocsparse_datatype_bf16_r);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_order value_)
@@ -263,8 +287,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_order value_)
         CASE(rocsparse_order_column);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_action value)
@@ -278,8 +304,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_action value)
         CASE(rocsparse_action_symbolic);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_solve_policy value_)
@@ -292,8 +320,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_solve_policy value_)
         CASE(rocsparse_solve_policy_auto);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_analysis_policy value_)
@@ -307,8 +337,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_analysis_policy value_)
         CASE(rocsparse_analysis_policy_force);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_format value_)
@@ -328,8 +360,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_format value_)
         CASE(rocsparse_format_sell);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 bool rocsparse::enum_utils::is_invalid(rocsparse_spmat_attribute value)

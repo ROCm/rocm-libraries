@@ -52,9 +52,11 @@ const char* rocsparse::enum_utils::to_string(rocsparse::blas_impl value)
         CASE(rocsparse::blas_impl_default);
         CASE(rocsparse::blas_impl_rocblas);
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 #undef case
 };
+// LCOV_EXCL_STOP
 
 rocsparse_status rocsparse::blas_create_handle(rocsparse::blas_handle* pblas_handle,
                                                rocsparse::blas_impl    blas_impl)
