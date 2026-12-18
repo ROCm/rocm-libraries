@@ -207,6 +207,12 @@ struct ReadAheadPersistBlockBIlPolicy : ReadAheadPersistBlockBPolicy
 {
     [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadInterleave = 1;
 };
+// -policy=readahead_persist_park: as readahead_persist_bb_il with the C tile's slabs parked in
+// LDS stage 1 (kExpPersistParkC), its stores in flight under the next tile's first K tile
+struct ReadAheadPersistParkPolicy : ReadAheadPersistBlockBIlPolicy
+{
+    [[maybe_unused]] static constexpr bool kExpPersistParkC = true;
+};
 #endif
 // -policy=readahead_anyk_nopf: as above, with cluster barriers (early signal).
 struct ReadAheadAnyKNoPrefetchPolicy : ReadAheadStagedPolicy
@@ -1017,6 +1023,8 @@ int dispatch_policy(const ck_tile::ArgParser& arg)
     EX55_TUNED("readahead_staged_il", ReadAheadStagedIlPolicy, 256, 256, 256, 2, 4, 2, 4, 8)
     EX55_TUNED(
         "readahead_persist_bb_il", ReadAheadPersistBlockBIlPolicy, 256, 256, 256, 2, 4, 1, 2, 8)
+    // (parked: four 64-row slabs, two in A stage 1 and two in B stage 1)
+    EX55_TUNED("readahead_persist_park", ReadAheadPersistParkPolicy, 256, 256, 256, 2, 4, 2, 4, 8)
 #endif
 #undef EX55_TUNED
     std::printf("unsupported -policy=%s -tile=%s -cluster=%s (see the header)\n",
