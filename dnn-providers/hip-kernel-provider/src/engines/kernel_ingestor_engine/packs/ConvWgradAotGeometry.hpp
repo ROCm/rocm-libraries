@@ -1269,7 +1269,10 @@ inline std::optional<Plan> implicitTwoStagePlan(const Problem& p,
     plan.steps = {s1, *s2};
     plan.workspaces = {Workspace{Buffer::WS, 0, wsBytes}};
     plan.zeroDw = false;
-    plan.zeroWs = true;
+    // A ws-store plan launched at exactly its R slabs writes every slab whole and the reduce
+    // folds exactly those, so the workspace needs no zero fill; fewer slices leave slabs the
+    // reduce would read stale (the fused NCHW tail folds only the launched ones, prepare()).
+    plan.zeroWs = !(instance.wsStore && splitK == wsReplicas);
     plan.splitK = splitK;
     plan.wsStoreSlabs = instance.wsStore ? splitK : 0;
     return plan;
@@ -1297,9 +1300,15 @@ inline std::optional<Plan> implicitPlan(const Problem& p, const ImplicitInstance
     {
         return std::nullopt;
     }
-    // A ws-store binary writes one slab per K-slice: at most WS_STORE_MAX_SPLIT of them.
-    const auto splitK = instance.wsStore ? std::min<int64_t>(*splitKOpt, wsStoreMaxSplit())
-                                         : *splitKOpt;
+    // A ws-store binary writes one slab per K-slice: at most WS_STORE_MAX_SPLIT of them, and
+    // no more than the R slabs it was built with.
+    const auto splitK
+        = instance.wsStore
+              ? std::min<int64_t>(
+                  {*splitKOpt,
+                   wsStoreMaxSplit(),
+                   instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS})
+              : *splitKOpt;
     if(instance.wsStore
        && (splitK < 2
            || splitK > (instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS)))
