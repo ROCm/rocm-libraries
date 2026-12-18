@@ -110,8 +110,22 @@ To change the catalog, edit `gfx1250_wgrad.json` with
 - `TestGfx1250ConvWgradAotPacks` (census): the packs, kernels, knobs, behavior notes and
   matchers the product ships.
 - `IntegrationGpuGfx1250ConvWgrad.cpp`: the implicit-GEMM plan shapes and every shipped
-  direct family against the CPU reference, over guarded and poisoned buffers, and a graph
-  capture replay.
+  direct family against the CPU reference, over guarded and poisoned buffers, a graph
+  capture replay, and an unpinned plan whose pick the trained ranker decides.
+- `TestGfx1250ConvWgradAotModelBinding` (census): the bound ranker loads and scores every
+  shipped kernel.
+
+## The ranker
+
+The UED binds a trained `sort_kernel_catalog` ranker under the `default` key, after the
+pack's native score (`heuristics/<ued id>/sort_kernel_catalog/default/tflops/`, `model.bin`
+in DVC through `heuristics.dvc`). It is a gradient-boosted tree ranker on measured TFLOPS,
+trained on gfx1250 measurements of every instance each graph admits (`uhd_gen generate
+--collect-only`) over the 1102-shape selection corpus and a `hipdnn_corpus_gen` set of the
+engine's served shapes, with a fixed fifth of each held out and validated on the device
+before it was bound. Retrain it after any change to the catalog's families or knobs, or to
+the split-K policy (the degree changes what a kernel's timing means), as the gfx950 page
+describes.
 
 ## Current limits
 

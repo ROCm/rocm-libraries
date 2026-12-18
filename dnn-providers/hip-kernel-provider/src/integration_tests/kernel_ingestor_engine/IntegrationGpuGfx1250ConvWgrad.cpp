@@ -30,11 +30,13 @@
 #include <hipdnn_frontend/attributes/TensorAttributes.hpp>
 #include <hipdnn_frontend/knob/KnobSetting.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
+#include <hipdnn_plugin_sdk/GlobalKnobDefines.hpp>
 
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Workspace.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "ScopedPluginLogCapture.hpp"
 
 /// @file IntegrationGpuGfx1250ConvWgrad.cpp
 /// hipkernel:Gfx1250ConvWgradAot end to end on the GPU, as IntegrationGpuGfx950ConvWgrad.cpp
@@ -732,6 +734,22 @@ TEST_P(IntegrationGpuGfx1250ConvWgrad, GraphCaptureReplayMatchesCpuReference)
         registerValidators(context, testCase.problem);
         ASSERT_NO_FATAL_FAILURE(verifyCapturedExecute(*graph, context, seed++));
     }
+}
+
+TEST_P(IntegrationGpuGfx1250ConvWgrad, TheTrainedRankerOrdersAnUnpinnedPlan)
+{
+    // The UED binds a trained ranker under the default key, so with benchmarking off the
+    // engine's pick is the model's. A model that cannot score a candidate logs an ERROR and
+    // ranks the catalog by priority (decided_by=declared_order), which dW alone would accept.
+    const ScopedPluginLogCapture capture(this);
+    const auto& recorder = capture.recorder();
+    verifyPinned(WgradProblem{},
+                 {KnobSetting(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME, int64_t{0})},
+                 /*seed=*/7);
+    EXPECT_TRUE(recorder.hasLogContaining("decided_by=model"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_EQ(recorder.countLogsAtLevel(HIPDNN_SEV_ERROR), 0U)
+        << recorder.getRecordedLogsAsString();
 }
 
 // Each case runs once per packaged dtype, under the Standard prefix, which keeps the device

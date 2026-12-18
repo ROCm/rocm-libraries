@@ -285,3 +285,84 @@ def test_the_native_gfx1250_knob_fields_are_the_adapters():
     assert native == [
         name for name in Gfx1250ConvWgradAotSpec.KNOB_DEFAULTS if name not in gfx950
     ]
+
+
+#: The shipped gfx1250 sort_kernel_catalog ranker, keyed by its UHD id: the sha256
+#: of the sorted instance ids of the catalog it was trained against (the shipped
+#: kernels, helpers included), and its model.bin's md5 and size. Stated here, not
+#: read from the bundle, so a retrain must update this table and a catalog edit
+#: the ranker never saw fails.
+_TRAINED_RANKERS = {
+    "2fe72d94-842a-4e62-b83d-15dc4c341c03": {
+        "catalog_ids_sha256": (
+            "4eaab3ab806744c4a759f4892173342b9961ba7b56ad3c30baf632d2c415fddb"
+        ),
+        "model_md5": "c137f87eaf0dd69853f7f5f2dd5ea358",
+        "model_size": 676312,
+    },
+}
+
+
+def _bound_ranker():
+    """The bound ranker's UHD id and heuristic.uhd.json (the UED binds the native
+    score first, then the model, under the ``default`` key)."""
+    ued = json.loads((_BUNDLE / "gfx1250_conv_wgrad_aot.ued.json").read_text())
+    bound = ued["sort_kernel_catalog"]["default"]
+    paths = sorted(_BUNDLE.glob("heuristics/**/heuristic.uhd.json"))
+    if not paths:
+        pytest.skip(f"heuristics not in this checkout (dvc pull): {_BUNDLE}")
+    rankers = {json.loads(p.read_text())["id"]: p for p in paths}
+    (uhd_id,) = [i for i in bound if i in rankers]
+    return uhd_id, rankers[uhd_id]
+
+
+def test_the_bound_ranker_has_seen_every_shipped_kernel():
+    """The loader ties a ranker to the UED/KMD/UMD ids only; the shipped kernels
+    must be exactly the recorded training catalog, so a re-selected catalog
+    without a retrain fails here."""
+    import hashlib
+
+    uhd_id, _ = _bound_ranker()
+    assert uhd_id in _TRAINED_RANKERS, f"record the retrained ranker {uhd_id}"
+    shipped = {k["kernel_source"]["spec"]["instance_id"] for _, k in _kernels()}
+    digest = hashlib.sha256("\n".join(sorted(shipped)).encode()).hexdigest()
+    assert digest == _TRAINED_RANKERS[uhd_id]["catalog_ids_sha256"]
+
+
+def test_the_bound_ranker_model_is_the_recorded_artifact():
+    """The bound ranker's model.bin is the recorded artifact, and its bytes are
+    the ones heuristic.uhd.json hashes."""
+    import hashlib
+
+    uhd_id, path = _bound_ranker()
+    recorded = _TRAINED_RANKERS[uhd_id]
+    data = (path.parent / "model.bin").read_bytes()
+    assert hashlib.md5(data).hexdigest() == recorded["model_md5"]
+    assert len(data) == recorded["model_size"]
+    assert (
+        hashlib.sha256(data).hexdigest()
+        == json.loads(path.read_text())["tree_data"]["hash"]
+    )
+
+
+def test_a_direct_instance_off_the_cast_replica_count_is_refused_by_pipeline_sharding():
+    """Pipeline sharding packs the one-replica reduce helper with the direct
+    kernels; a gfx1250 direct instance adding into more fp32 dW replicas needs
+    the helper at its own count, so build_config refuses that sharding."""
+    from types import SimpleNamespace
+
+    def direct(variant, replicas):
+        return SimpleNamespace(
+            instance_id=f"{variant}-{replicas}",
+            is_direct=True,
+            is_helper=False,
+            direct_variant=variant,
+            dw16=0,
+            direct_ws_replicas=replicas,
+            ARCH=_ARCH,
+        )
+
+    cast = tool._adapter().TILED_CAST_WS_REPLICAS
+    tool._refuse_split_helper_packs([direct("direct_wgrad", cast)])
+    with pytest.raises(ValueError, match="direct_wgrad-16"):
+        tool._refuse_split_helper_packs([direct("direct_wgrad", 16)])

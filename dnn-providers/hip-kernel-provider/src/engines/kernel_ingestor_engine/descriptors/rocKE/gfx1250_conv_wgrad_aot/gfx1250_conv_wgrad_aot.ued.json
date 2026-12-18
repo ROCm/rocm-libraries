@@ -8,7 +8,10 @@
   },
   "metadata": "eee0e1ad-b101-404a-b4bf-05c8270db49d",
   "sort_kernel_catalog": {
-    "default": "2491a72e-7b9e-4925-8744-b8354582daf3"
+    "default": [
+      "2491a72e-7b9e-4925-8744-b8354582daf3",
+      "2fe72d94-842a-4e62-b83d-15dc4c341c03"
+    ]
   },
   "knobs": [
     "kernel_family",
