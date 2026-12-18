@@ -214,8 +214,9 @@ def test_depth_u_512_keeps_k_step_images_off_pgr1(gp_gfx950, gfx950_iim, assembl
     ({}, _MT64x64, 512, 1, 64, False),                         # partial MFMA K steps
     ({}, _MT64x64, 512, 2, 128, False),                        # generic images
     ({}, _MT64x64, 256, 1, 128, False),                        # generic images
-    (_STA, [16, 16, 128, 1, 1, 2, 8, 4, 1], 512, 1, 128, False),  # canonical B, 4 waves along M
-], ids=["cachelines", "cachelines_ring", "rings", "asem64", "pgr2", "du256", "4x1_canonB"])
+    (_STA, [16, 16, 128, 1, 1, 2, 8, 4, 1], 512, 1, 128, True),   # canonical B cacheline images, 4 waves along M
+    (_STA, [16, 16, 128, 1, 1, 2, 4, 8, 1], 512, 1, 128, False),  # canonical B, 8 waves along M
+], ids=["cachelines", "cachelines_ring", "rings", "asem64", "pgr2", "du256", "4x1_canonB", "8x1_canonB"])
 def test_k_tail_needs_cacheline_images_or_rings(gp_gfx950, gfx950_iim, assembler, problem, mi, depth_u, pgr, asem, tail):
     # Without a tail, K is raised to a whole number of DepthU.
     sol = solve(gfx950_iim, assembler, mi, depth_u, problem,
@@ -249,9 +250,11 @@ def test_pre_shuffled_uneven_last_round_fits_lds(gp_gfx950, gfx950_iim, assemble
 
 
 @pytest.mark.parametrize("mi,problem,depth_u", [
-    ([16, 16, 128, 1, 1, 8, 2, 1, 4], _STB, 512),  # canonical A, 4 waves along N: generic image
+    ([16, 16, 128, 1, 1, 2, 8, 4, 1], _STA, 512),  # canonical B, 4 waves along M: cacheline images
+    ([16, 16, 128, 1, 1, 8, 2, 1, 4], _STB, 512),  # canonical A, 4 waves along N: cacheline images
+    ([16, 16, 128, 1, 1, 2, 4, 8, 1], _STA, 512),  # canonical B, 8 waves along M: generic image
     ([16, 16, 128, 1, 1, 2, 8, 4, 1], _STA, 256),  # no cacheline images at DepthU 256
     ([16, 16, 128, 1, 1, 2, 8, 4, 1], _STB, 512),  # B pre-shuffled, A's other axis has 1 wave
-], ids=["1x4_canonA", "4x1_du256", "4x1_canonA"])
+], ids=["4x1_canonB", "1x4_canonA", "8x1_canonB", "4x1_du256", "4x1_canonA"])
 def test_cacheline_or_k_step_images_for_any_waves_across(gfx950_iim, assembler, mi, problem, depth_u):
     assert solve(gfx950_iim, assembler, mi, depth_u, problem, PrefetchGlobalRead=1).get("Valid")

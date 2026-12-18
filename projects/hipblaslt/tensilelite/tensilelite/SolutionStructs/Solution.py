@@ -2530,9 +2530,22 @@ class Solution(collections.abc.Mapping):
       # past what the one load brought in (wrong results, no error).
       depthUForLoad = state["DepthU"]
       dualPeriodForLoad = dualPeriodMXFP8 and mxDepthUFinerThanScaleSwizzleTile(depthUForLoad)
-      overTc = mxScaleOverOneLoad(state, MX_SCALE_SWIZZLE_K if dualPeriodForLoad else depthUForLoad)
-      if overTc:
+      scalePeriodKForLoad = MX_SCALE_SWIZZLE_K if dualPeriodForLoad else depthUForLoad
+      overTc = mxScaleOverOneLoad(state, scalePeriodKForLoad)
+      # fp6 scales may take several loads per thread, each starting on a 32-row
+      # group; the last may be partial.
+      fp6Scales = all(state["ProblemType"][f"DataType{t}"].is6bitFloat() for t in "AB")
+      if overTc and not fp6Scales:
         reject(state, printRejectionReason, "Unable to load %s scales using one load per wave" % overTc)
+      elif overTc:
+        bytesLoaded = state["NumThreads"] * 16
+        for t in ("A", "B"):
+          mxBlock = state["ProblemType"][f"MXBlock{t}"]
+          groupBytes = (scalePeriodKForLoad // mxBlock) * 32 if mxBlock else 0
+          if groupBytes and bytesLoaded % groupBytes:
+            reject(state, printRejectionReason,
+                   f"UseSubtileImpl=1 fp6 MXS{t} scale loads ({bytesLoaded} B) are not whole "
+                   f"32-row groups ({groupBytes} B)")
 
       for tc in ("MXSA", "MXSB"):
         if state["ProblemType"]["MXBlock" + tc[-1]]:
