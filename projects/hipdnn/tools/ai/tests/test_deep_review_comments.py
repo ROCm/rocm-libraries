@@ -403,6 +403,21 @@ def test_check_sweep_fails_when_not_clean(comments, tmp_path, capsys):
     assert "Sweep: clean" in capsys.readouterr().err
 
 
+def test_check_sweep_treats_digest_as_required_only_when_present(
+    comments, tmp_path, capsys
+):
+    ev, _ = sweep_round(tmp_path)
+    digest = ev / "r1" / "DIGEST.md"
+    digest.write_text("# Review digest\n")
+    os.utime(digest, (1_000_000, 1_000_000))
+    assert comments.main(["check-sweep", str(ev), "1"]) == 0
+
+    os.utime(digest, (3_000_000, 3_000_000))
+    assert comments.main(["check-sweep", str(ev), "1"]) == 1
+    err = capsys.readouterr().err
+    assert "stale" in err and "DIGEST.md" in err
+
+
 def test_draft_keeps_prose_that_only_resembles_process_references(
     comments, repo, tmp_path
 ):

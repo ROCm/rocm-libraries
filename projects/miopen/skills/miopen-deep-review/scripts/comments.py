@@ -264,14 +264,17 @@ def cmd_draft(a):
 
 def sweep_inputs(evidence, rp):
     """Every file the LEAK output sweep reads (lanes/leaks.md *Sweeping review output*):
-    the round's REPORT.md, COMMENTS.md and CONTEXT.md, LEDGER.md, the `.md` files under
-    orient/ and verify/ outside `*-evidence/`, and the published `$KNOWLEDGE/$KEY-r<N>/`
-    copy."""
+    the round's REPORT.md, COMMENTS.md, CONTEXT.md, DIGEST.md (when present), LEDGER.md,
+    the `.md` files under orient/ and verify/ outside `*-evidence/`, and the published
+    `$KNOWLEDGE/$KEY-r<N>/` copy."""
     files = [rp / n for n in ("REPORT.md", "COMMENTS.md", "CONTEXT.md")]
     files.append(Path(evidence) / "LEDGER.md")
     for name in files:
         if not name.is_file():
             raise rl.Fail(f"sweep input missing: {name}")
+    digest = rp / "DIGEST.md"
+    if digest.is_file():
+        files.append(digest)
     for sub in ("orient", "verify"):
         files += [
             p

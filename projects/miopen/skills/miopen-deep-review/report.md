@@ -174,3 +174,16 @@ findings, in ledger order, for the sibling comments skill. Each object has `id`,
 state, not per-round snapshots, so the command rejects any round other than the highest
 numbered `r<N>` directory. The newest published round can be exported without `PIN.md`
 or a checkout; the command writes nothing.
+
+## DIGEST.md
+
+Local plain-English finding-by-finding summary (`$EVIDENCE/r<N>/DIGEST.md`), written by the
+`DIGEST` agent ([lanes/digest.md](lanes/digest.md)) or `digest.py write-empty` when zero active
+findings remain. It groups shared root causes into `P1` / `P2` entries and a `P3` table with a
+1-to-1 `## Disposition map` covering the same active universe as `comments.py draft` (`OPEN`
+rows plus `UNVERIFIED` `BLOCKING` and `IMPORTANT` rows).
+
+`digest.py check "$EVIDENCE" <N>` enforces exact universe coverage, `BLOCKING`→`P1` and
+`IMPORTANT`→`P1`/`P2` tier floors, `UNVERIFIED` labels, and leak/jargon hygiene. `DIGEST.md` is
+local-only (never linked from `REPORT.md`, never published to the knowledge base, and nothing
+posted to GitHub) and is included in the `LEAK` output sweep whenever present.

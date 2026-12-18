@@ -44,6 +44,7 @@ EXPECTED_SCRIPTS = {
     ),
     "hipdnn-deep-review": (
         "comments.py",
+        "digest.py",
         "ledger.py",
         "partition.py",
         "pin.py",

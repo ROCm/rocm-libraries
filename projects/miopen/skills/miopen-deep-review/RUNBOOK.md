@@ -256,17 +256,19 @@ longest lanes (largest `CORR<k>`, then `TESTQ`), `DUP` and `DOCS` last. `RUN`, `
 split `Cores:` between them while they overlap, `RUN` taking the larger share.
 
 ```markdown
-Role:      <LANE> | FACTS | SCOUT<k> | SYNTH | VER-<batch> | WRITER; round <N>; follow-up f<k> if any
+Role:      <LANE> | FACTS | SCOUT<k> | SYNTH | VER-<batch> | WRITER | DIGEST; round <N>; follow-up f<k> if any
 Context:   read $EVIDENCE/r<N>/dispatch-context.md first (Env, Approved, Builds, Agents, Cores, GPU, Mutation, Scope, Hazard knowledge)
 Read:      lanes, verifiers: $SKILL/lanes/common.md, findings.md, policy.md, then <brief path>.
-           Scouts, SYNTH: lanes/common.md, lanes/orient.md. WRITER: report.md *REPORT.md*, policy.md
+           Scouts, SYNTH: lanes/common.md, lanes/orient.md. WRITER: report.md *REPORT.md*, policy.md.
+           DIGEST: lanes/digest.md
 Inputs:    under $EVIDENCE/r<N>/: PIN.md; facts.md; pr/body.md or intent.md; CONTEXT.md and the area
            files for its areas (verifier: the areas of its findings' Where paths);
            packets/<LANE>.md; LEDGER.md rows in scope (round 2 on).
            Scout: area, slug, changed paths, prior area file or none. SYNTH: orient/*.md.
            Verifier: finding IDs and report paths. WRITER: LEDGER.md, verify/, PIN.md,
            pr/pr.json (title), CONTEXT.md, lanes/*.md (M-rule lines, RUN execution counts,
-           ROCK not-run items). `SEMANTICS`: `pr/body.md` and `packets/SEMANTICS.md` only (no `facts.md`, no other lane's
+           ROCK not-run items). DIGEST: $SCRATCH/DIGEST/digest-input.md, REPORT.md, and
+           r<N-1>/DIGEST.md (round 2 on, when present). `SEMANTICS`: `pr/body.md` and `packets/SEMANTICS.md` only (no `facts.md`, no other lane's
            report, no ledger). `RUN`, `ROCK`, `AUTH`: the **Options and guards** and
            **Consumers** sections of `CONTEXT.md` and the area files. Follow-up: the lane report
            path plus the approved request, decision or Handoff.
@@ -275,7 +277,7 @@ Output:    <exact file>; scratch $SCRATCH/<ID>/; first provisional ID <LANE>-p<n
 Overrides: anything that differs from dispatch-context.md for this agent (a narrower
            Approved command, its share of Cores) | none
 Return:    at most 10 lines: IDs, tiers, one-line claims, STOP or approval requests.
-           Scout, SYNTH, WRITER: 5 lines. Verifier: one `<ID>: <verdict> <tier>` per finding.
+           Scout, SYNTH, WRITER, DIGEST: 5 lines. Verifier: one `<ID>: <verdict> <tier>` per finding.
 ```
 
 Put **Approval requests** to the user in one batch. A `STOP:` becomes a ledger row (kind
@@ -370,15 +372,22 @@ from Open questions into Decisions.
 `Where` is `path:line` inside a changed hunk becomes an inline entry, every other one a
 `## General` item; an `UNVERIFIED` one is marked `(UNVERIFIED: <verifier's Reason>)`. An `OPEN`
 `SUGGESTION` or `FUTURE WORK` finding is its own `## General` item, below a `**<tier>: <kind>**`
-line. Review and edit the local draft. Re-dispatch `LEAK` for its output sweep
+line. Review and edit the local draft. Generate the local plain-English digest
+([report.md](report.md) *DIGEST.md*): run `digest.py prepare "$EVIDENCE" <N> --out "$SCRATCH/DIGEST/digest-input.md"`.
+When it prints `universe: 0 items`, run `digest.py write-empty "$EVIDENCE" <N>` (no extra agent).
+Otherwise dispatch one fresh `DIGEST` agent ([lanes/digest.md](lanes/digest.md)) to write
+`$EVIDENCE/r<N>/DIGEST.md` and pass `digest.py check "$EVIDENCE" <N>` (passing `--terms` when
+a private terms file was provided). `DIGEST.md` is local-only: do not link it from `REPORT.md`
+and do not publish it to the knowledge base. Re-dispatch `LEAK` for its output sweep
 ([lanes/leaks.md](lanes/leaks.md); output `$EVIDENCE/r<N>/lanes/LEAK-sweep.md`) before the
-user sees the report or draft. Redact each hit it reports in the output and in the published
+user sees the report, digest or draft. Redact each hit it reports in the output and in the published
 `$KNOWLEDGE` copy (the sweep reads both and fails when the copy is missing), then sweep again.
 Evidence subdirectories are local-only and not swept.
-`comments.py check-sweep "$EVIDENCE" <N>` exits 0 only when the sweep says `Sweep: clean` and is newer than every file it read; a later edit makes it stale.
+`comments.py check-sweep "$EVIDENCE" <N>` exits 0 only when the sweep says `Sweep: clean` and is newer than every file it read (including `DIGEST.md` when present); a later edit makes it stale.
 
 **Gate:** every statement in `REPORT.md` traces to a ledger row or a lane report, its
-`Closure:` line equals the `ledger.py counts` line, and `comments.py check-sweep` exits 0.
+`Closure:` line equals the `ledger.py counts` line, `digest.py check` exits 0, and
+`comments.py check-sweep` exits 0.
 
 ### Optional PR comment handoff
 
