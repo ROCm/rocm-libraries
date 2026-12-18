@@ -46,6 +46,8 @@ from tensilelite.Components.TileDecode import udiv32, udiv32Reciprocal, udiv32Wi
 from rocisa.functions import scalarStaticIsEdgeTileUInt32
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly, _tdmPadDivideTmp
 from tensilelite.Lowering.lds_geometry import seg_component_fold
+from rocisa.code import Label
+from rocisa.instruction import SCBranchSCC1, SCmpEQU32, SCmpGeU32
 
 pytestmark = pytest.mark.unit
 
@@ -1782,3 +1784,229 @@ def test_edge_tile_uint32_generation_time_checks(isa):
     else:
         assert edge(tmp4, 1 << 31) is not None and edge(tmp4, M32) is not None
 
+
+# KernelWriterAssembly.checkIsEdge: with a macro-tile divisor scalarStaticIsEdgeTileUInt32;
+# AdaptiveGemm's vector-width divisor keeps today's remainder test on every target.
+class _Labels:
+    def __init__(self):
+        self.n = 0
+
+    def getUniqueNamePrefix(self, prefix):
+        self.n += 1
+        return "%s_%u" % (prefix, self.n)
+
+
+class _SiteWriter(_Writer):
+    """What checkIsEdge reads of a KernelWriterAssembly."""
+
+    sizeRef = KernelWriterAssembly.sizeRef
+    longBranchScc1 = KernelWriterAssembly.longBranchScc1
+
+    def __init__(self, forceEdgeStores=0):
+        super().__init__()
+        self.do = {"EdgeWrite": True}
+        self.db = {"ForceEdgeStores": forceEdgeStores}
+        self.labels = _Labels()
+
+
+def _check_is_edge_today(self, kernel, tmpSgprInfo, isEdgeTarget, divisor, isSize1=False, isLongBranch=False, placeHolder=None):
+    """KernelWriterAssembly.checkIsEdge before scalarStaticIsEdgeTileUInt32, verbatim."""
+    assert(isinstance(isEdgeTarget, Label))
+    isEdgeTargetLabel = isEdgeTarget.getLabelName()
+    module = Module("checkIsEdge")
+    dim = "N (isSize1)" if isSize1 else "M"
+    module.addComment1("Edge/NonEdge store path check (%s): Size %% %d > 0 -> Edge store; else -> NonEdge store" % (dim, divisor))
+    tmpS0  = tmpSgprInfo.idx
+    tmpS1  = tmpS0 + 1
+    tmpS23 = tmpS1 + 1
+
+    wg0="WorkGroup0"
+    wg1="WorkGroup1"
+
+    sizeBoundary = [0,0]
+    sizeBoundary[0] = \
+        sgpr("PackedSize0") if len(kernel["PackedC0IndicesX"]) > 1 \
+        else self.sizeRef(kernel["ProblemType"]["Index0"])
+    sizeBoundary[1] = \
+        sgpr("PackedSize1") if len(kernel["PackedC1IndicesX"]) > 1 \
+        else self.sizeRef(kernel["ProblemType"]["Index1"])
+
+    if isSize1 == False:
+      # check edge0 ###
+      # s23 = rem = Size0 % divisor
+      #--
+      module.add(scalarStaticDivideAndRemainder(tmpS1, tmpS0, sizeBoundary[0], divisor, \
+        ContinuousRegister(tmpS23, 2), 2))
+      # s23 = nwg0-1
+      module.add(SAddU32(dst=sgpr(tmpS1), src0=hex(-1), src1=sgpr("NumWorkGroups0")))
+      module.add(SCmpGeU32(src0=sgpr(wg0), src1=sgpr(tmpS1), comment="wg0 >= nwg0-1 ?"))
+    else:
+      # check edge1 ###
+      # TODO-packed - this only needs to change to handle packing into C1 index
+      # change would be similar to above - multiply by product of packed sizes in C1
+      # --
+      module.add(scalarStaticDivideAndRemainder(tmpS1, tmpS0, sizeBoundary[1], divisor, \
+        ContinuousRegister(tmpS23, 2), 2))
+      # s23 = nwg1-1
+      module.add(SAddU32(dst=sgpr(tmpS1), src0=hex(-1), src1=sgpr("NumWorkGroups1")))
+      module.add(SCmpGeU32(src0=sgpr(wg1), src1=sgpr(tmpS1), comment="wg1 >= nwg1-1"))
+
+    # s01 now = myRem = wg < nwg-1 ? divisor : rem
+    module.add(SCSelectB32(dst=sgpr(tmpS0), src0=sgpr(tmpS0), src1=0, comment="set rem"))
+
+    # if myRem > 0 goto target
+    if self.do["EdgeWrite"]:
+      #module.add(SCmpKGtU32(src=sgpr(tmpS0), simm16=0, comment="rem > 0"))
+      module.add(self.getSCMPKInstruction("GTU32", tmpS0, 0, comment="rem > 0"))
+      if self.db["ForceEdgeStores"]:
+        module.add(SCmpEQU32(src0=sgpr(tmpS0), src1=sgpr(tmpS0), comment="ForceEdgeStores!"))
+      if placeHolder == None:
+        if isLongBranch:
+          module.add(self.longBranchScc1(isEdgeTarget, posNeg=1, tmpSgprInfo=tmpSgprInfo, comment="jump if edges required"))
+        else:
+          module.add(SCBranchSCC1(labelName=isEdgeTargetLabel, comment="jump if edges required"))
+      else:
+        placeHolderModule = Module(placeHolder)
+        placeHolderModule.addComment1("jump if edges required")
+        module.add(placeHolderModule)
+    return module
+
+
+def _edge_kernel(mt0, mt1, packed=False):
+    return {"MacroTile0": mt0, "MacroTile1": mt1, "PackedC0IndicesX": [0, 2] if packed else [0],
+            "PackedC1IndicesX": [1], "ProblemType": {"Index0": 0, "Index1": 1}}
+
+
+# The callers: OptNLL (placeholder or long branch), the store paths (short or long branch) and
+# AdaptiveGemm's dim-0 vector-width test.
+_EDGE_SITE_MTS = [(16, 16), (256, 128), (1, 2), (96, 160), (192, 320), (48, 272), (384, 768), (3, 7)]
+_EDGE_SITE_CALLS = [dict(isSize1=s, isLongBranch=lb, placeHolder=ph)
+                    for s in (False, True) for lb in (False, True)
+                    for ph in (None, "skipOptNLL_scc1_placeholder")]
+
+
+def _edge_site_variants():
+    """(kernel, divisor, call options, ForceEdgeStores) of every caller shape."""
+    for mt0, mt1 in _EDGE_SITE_MTS:
+        for packed in (False, True):
+            kernel = _edge_kernel(mt0, mt1, packed)
+            for force in (0, 1):
+                for call in _EDGE_SITE_CALLS:
+                    yield kernel, (mt1 if call["isSize1"] else mt0), call, force
+            for vw in (1, 2, 4, 8):  # AdaptiveGemm, isSize1=False only
+                if vw != mt0:
+                    yield kernel, vw, dict(isLongBranch=False), 0
+
+
+def _edge_site(check, kernel, divisor, call, force):
+    w = _SiteWriter(force)
+    module = check(w, kernel, ContinuousRegister(TMP, 4), Label("GW_Edge", ""), divisor, **call)
+    return module, w
+
+
+def _shape(module):
+    return [(type(i).__name__, _shape(i) if isinstance(i, Module) else None) for i in module.items()]
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_check_is_edge_text_unchanged_on_old_targets(isa):
+    """Targets without StinkyTofu: every checkIsEdge caller shape prints as before, with the same
+    item nesting, the same SGPR pool calls and the same labels."""
+    _target(isa)
+    n = 0
+    for kernel, divisor, call, force in _edge_site_variants():
+        today, wt = _edge_site(_check_is_edge_today, kernel, divisor, call, force)
+        now, wn = _edge_site(KernelWriterAssembly.checkIsEdge, kernel, divisor, call, force)
+        assert str(now) == str(today), (kernel, divisor, call, force)
+        assert _shape(now) == _shape(today), (kernel, divisor, call, force)
+        assert (wn.sgprPool.log, wn.labels.n) == (wt.sgprPool.log, wt.labels.n)
+        n += 1
+    assert n == 318
+
+
+def _edge_after_kernel_pass(isa, build):
+    """checkIsEdge between SALU writes of the sizes and an SALU read of rem, after the kernel
+    pass that places s_delay_alu (per module, from the direct items)."""
+    _target(isa)
+    names = ("SizeI", "SizeJ", "WorkGroup0", "WorkGroup1", "NumWorkGroups0", "NumWorkGroups1")
+    body = Module("body")
+    for i, name in enumerate(names):
+        body.add(RegSet("s", "sgpr" + name, 10 + i))
+    for name in names[:2]:
+        body.add(SMovB32(dst=sgpr(name), src=5))
+    for d, mt in ((0, 96), (1, 16)):
+        body.add(build(kernel=_edge_kernel(96, 16), divisor=mt, isSize1=bool(d),
+                       placeHolder="skipOptNLL_scc1_placeholder"))
+        body.add(SMulI32(dst=sgpr(TMP), src0=sgpr(TMP), src1=sgpr(TMP)))
+    kb = KernelBody("k")
+    kb.setGprs(totalVgprs=64, totalAgprs=0, totalSgprs=64)
+    kb.addBody(body)
+    opt = rocIsaPassOption()
+    opt.insertDelayAlu = True
+    opt.getCycles = False
+    rocIsaPass(kb, opt)
+    return str(body)
+
+
+def _edge_site_build(check):
+    def build(kernel, divisor, **call):
+        return _edge_site(check, kernel, divisor, call, 0)[0]
+    return build
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_check_is_edge_delay_alu_unchanged(isa):
+    """appendModule keeps checkIsEdge's nesting, so s_delay_alu (gfx11, gfx120x) lands where it did."""
+    today = _edge_after_kernel_pass(isa, _edge_site_build(_check_is_edge_today))
+    assert _edge_after_kernel_pass(isa, _edge_site_build(KernelWriterAssembly.checkIsEdge)) == today
+    has_delay = bool(_target(isa).getAsmCaps().get("s_delay_alu", 0))
+    assert ("s_delay_alu" in today) == has_delay
+
+
+def _code(module):
+    """The text without its /* */ comment lines, for the interpreter."""
+    return "\n".join(line for line in str(module).splitlines() if not line.lstrip().startswith("/*"))
+
+
+def _asm_opcodes(module):
+    ops = []
+    for line in _code(module).splitlines():
+        line = line.split("//", 1)[0].strip()
+        if line and not line.endswith(":"):
+            ops.append(line.split()[0])
+    return ops
+
+
+def test_check_is_edge_on_gfx1250():
+    """gfx1250: a macro-tile divisor takes the short test before today's branch, AdaptiveGemm's
+    vector width prints as before, and the SGPR pool calls stay as they were."""
+    _target(NEW)
+    for kernel, divisor, call, force in _edge_site_variants():
+        today, wt = _edge_site(_check_is_edge_today, kernel, divisor, call, force)
+        now, wn = _edge_site(KernelWriterAssembly.checkIsEdge, kernel, divisor, call, force)
+        assert (wn.sgprPool.log, wn.labels.n) == (wt.sgprPool.log, wt.labels.n)
+        mt = kernel["MacroTile1" if call.get("isSize1") else "MacroTile0"]
+        if divisor != mt:
+            assert str(now) == str(today) and _shape(now) == _shape(today)
+            continue
+        test = (["s_cmp_ge_u32"] if mt == 1 else ["s_lshr_b32", "s_cmp_ge_u32"] if mt & (mt - 1) == 0
+                else ["s_mul_i32", "s_sub_u32", "s_cmp_lt_u32"])
+        prior = _asm_opcodes(today)  # ... s_cselect_b32, s_mov_b32 z 0, s_cmp_gt_u32, then the branch
+        assert _asm_opcodes(now) == test + prior[prior.index("s_cselect_b32") + 3:], (mt, call)
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+def test_check_is_edge_site_runs(isa):
+    """The site as emitted (OptNLL's placeholder form, so no branch) leaves SCC = edge on both
+    targets for M and N, sizes up to 2^32 - 1, and wg < nwg."""
+    _target(isa)
+    for mt0, mt1 in ((16, 256), (96, 320), (1, 3)):
+        kernel = _edge_kernel(mt0, mt1)
+        for d, mt in enumerate((mt0, mt1)):
+            call = dict(isSize1=bool(d), placeHolder="skipOptNLL_scc1_placeholder")
+            prog = Program(_code(_edge_site(KernelWriterAssembly.checkIsEdge, kernel, mt, call, 0)[0]))
+            for size, nwg, wgs in _edge32_inputs(mt, 3 + d):
+                for wg in wgs:
+                    regs = {"sSize" + "IJ"[d]: size, "sWorkGroup%u" % d: wg,
+                            "sNumWorkGroups%u" % d: nwg & M32}
+                    assert (prog.run(regs)["scc"] == 1) == ((wg + 1) * mt > size), (isa, d, wg, size, mt)

@@ -38,6 +38,7 @@ from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorUI
                         vectorStaticDivideAndRemainder, scalarStaticDivideAndRemainder, scalarStaticCeilDivide, \
                         scalarStaticCeilDivideUInt32, scalarEvenSplitStart, scalarEvenSplitCount, \
                         scalarStaticPaddedOffset, \
+                        scalarStaticIsEdgeTileUInt32, \
                         scalarStaticRemainder, scalarUInt32DivideAndRemainder, scalarUInt24DivideAndRemainder, \
                         sMagicDiv, vectorStaticMultiply, \
                         vectorStaticMultiplyAdd, scalarStaticMultiply64, BranchIfZero, BranchIfNotZero, DSInit, \
@@ -22946,33 +22947,24 @@ class KernelWriterAssembly(KernelWriter):
         sgpr("PackedSize1") if len(kernel["PackedC1IndicesX"]) > 1 \
         else self.sizeRef(kernel["ProblemType"]["Index1"])
 
-    if isSize1 == False:
-      # check edge0 ###
-      # s23 = rem = Size0 % divisor
-      #--
-      module.add(scalarStaticDivideAndRemainder(tmpS1, tmpS0, sizeBoundary[0], divisor, \
-        ContinuousRegister(tmpS23, 2), 2))
-      # s23 = nwg0-1
-      module.add(SAddU32(dst=sgpr(tmpS1), src0=hex(-1), src1=sgpr("NumWorkGroups0")))
-      module.add(SCmpGeU32(src0=sgpr(wg0), src1=sgpr(tmpS1), comment="wg0 >= nwg0-1 ?"))
+    d = 1 if isSize1 else 0
+    wg = wg1 if isSize1 else wg0
+    lastWgComment = "wg1 >= nwg1-1" if isSize1 else "wg0 >= nwg0-1 ?"
+    if divisor == kernel["MacroTile%u" % d]:
+      # Size is any u32. Older targets print the remainder test below.
+      module.appendModule(scalarStaticIsEdgeTileUInt32(tmpSgprInfo, sgpr(wg), sgpr("NumWorkGroups%u" % d), \
+        sizeBoundary[d], divisor, lastWgComment, self.getSCMPKInstruction("GTU32", tmpS0, 0, comment="rem > 0")))
     else:
-      # check edge1 ###
-      # TODO-packed - this only needs to change to handle packing into C1 index
-      # change would be similar to above - multiply by product of packed sizes in C1
-      # --
-      module.add(scalarStaticDivideAndRemainder(tmpS1, tmpS0, sizeBoundary[1], divisor, \
+      # AdaptiveGemm's vector width: rem = Size % divisor in the last workgroup
+      module.add(scalarStaticDivideAndRemainder(tmpS1, tmpS0, sizeBoundary[d], divisor, \
         ContinuousRegister(tmpS23, 2), 2))
-      # s23 = nwg1-1
-      module.add(SAddU32(dst=sgpr(tmpS1), src0=hex(-1), src1=sgpr("NumWorkGroups1")))
-      module.add(SCmpGeU32(src0=sgpr(wg1), src1=sgpr(tmpS1), comment="wg1 >= nwg1-1"))
-
-    # s01 now = myRem = wg < nwg-1 ? divisor : rem
-    module.add(SCSelectB32(dst=sgpr(tmpS0), src0=sgpr(tmpS0), src1=0, comment="set rem"))
-
-    # if myRem > 0 goto target
-    if self.do["EdgeWrite"]:
-      #module.add(SCmpKGtU32(src=sgpr(tmpS0), simm16=0, comment="rem > 0"))
+      module.add(SAddU32(dst=sgpr(tmpS1), src0=hex(-1), src1=sgpr("NumWorkGroups%u" % d)))
+      module.add(SCmpGeU32(src0=sgpr(wg), src1=sgpr(tmpS1), comment=lastWgComment))
+      module.add(SCSelectB32(dst=sgpr(tmpS0), src0=sgpr(tmpS0), src1=0, comment="set rem"))
       module.add(self.getSCMPKInstruction("GTU32", tmpS0, 0, comment="rem > 0"))
+
+    # if SCC (edge) goto target
+    if self.do["EdgeWrite"]:
       if self.db["ForceEdgeStores"]:
         module.add(SCmpEQU32(src0=sgpr(tmpS0), src1=sgpr(tmpS0), comment="ForceEdgeStores!"))
       if placeHolder == None:
