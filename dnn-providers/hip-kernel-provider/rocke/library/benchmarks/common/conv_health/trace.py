@@ -138,9 +138,9 @@ def capture(
     *,
     kernel_symbol: str,
     shape: str | None = None,
-    iters: int = 4,
+    iters: int = 5,
     warmup: int = 1,
-    iteration_range: str = "[1, [2-4]]",
+    iteration_range: str = "[1-6]",
     tree=None,
 ) -> list[Path]:
     """Trace the instance's kernel; return the decoded dispatch folders."""
@@ -171,7 +171,9 @@ def capture(
         text=True,
     )
     (out_dir / "capture.log").write_text(proc.stdout + proc.stderr)
-    dispatches = sorted(out_dir.glob("capture-*/ui_output_*_dispatch_*"))
+    dispatches = sorted(
+        out_dir.glob("capture-*/ui_output_*_dispatch_*"), key=_dispatch_number
+    )
     if proc.returncode != 0 or not dispatches:
         tail = "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-8:])
         raise RuntimeError(f"trace capture failed (exit {proc.returncode}):\n{tail}")
@@ -315,11 +317,11 @@ def fold(
 
 
 def site_key(site: Mapping[str, Any]) -> str:
-    """What identifies a stall site across two builds (addresses move): the
-    kernel line that emitted it when known, else its phase, kind and opcode."""
+    """What identifies a stall site across two builds (addresses move): its
+    phase, opcode and the kernel line that emitted it when known."""
     opcode = site["instruction"].split(" ", 1)[0]
-    where = site.get("kernel_line") or site.get("source") or ""
-    return f"{site['phase']} | {site['kind']} | {opcode} | {where}"
+    where = site.get("kernel_line") or site.get("source") or "?"
+    return f"{site['phase']}: {opcode} at {where}"
 
 
 def combine(folds: Sequence[Mapping[str, Any]]) -> dict:
@@ -355,8 +357,22 @@ def combine(folds: Sequence[Mapping[str, Any]]) -> dict:
     return out
 
 
+def _dispatch_number(path: Path) -> int:
+    return int(Path(path).name.rsplit("_", 1)[1])
+
+
+#: Traced dispatches dropped from the front: the first launch runs on cold
+#: caches and with its code freshly loaded, and its shares differ from the
+#: rest by more than the warm launches differ among themselves.
+COLD_DISPATCHES = 1
+
+
 def analyze(dispatches: Sequence[Path]) -> dict:
-    """Fold every decoded dispatch folder and combine them."""
+    """Fold every decoded dispatch folder but the cold first one(s) and
+    combine them."""
+    dispatches = sorted(dispatches, key=_dispatch_number)
+    dropped = COLD_DISPATCHES if len(dispatches) > COLD_DISPATCHES + 1 else 0
+    dispatches = dispatches[dropped:]
     folds = []
     states = Counter()
     for d in dispatches:
@@ -366,6 +382,7 @@ def analyze(dispatches: Sequence[Path]) -> dict:
     total = sum(states.values()) or 1
     combined["wave_states"] = {k: v / total for k, v in states.items()}
     combined["per_dispatch"] = folds
+    combined["cold_dispatches_dropped"] = dropped
     return combined
 
 

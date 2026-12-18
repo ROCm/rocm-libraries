@@ -140,12 +140,13 @@ def launch(compiled, inputs, *, iters: int, warmup: int) -> None:
     launch would time the host, not a short kernel). Buffers are laid out as
     :func:`builders.common.conv_instances.run` lays them out."""
     import numpy as np
-    from builders.common.conv_instances import output_buffer
     from rocke.numeric import storage
     from rocke.runtime import synchronize_and_release
     from rocke.runtime.hip_module import Runtime
     from rocke.runtime.host_buffers import as_u8_buffer
     from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    from builders.common.conv_instances import output_buffer
 
     built = compiled.built
     plan = built.plan

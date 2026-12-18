@@ -11,6 +11,8 @@ library for ``phases``)::
         --instance gfx950/fwd/implicit_gemm/bf16/7789c3119e --repeats 5 -o OUT
     # phase breakdown from an instruction trace (layer C)
     python -m benchmarks.common.conv_health.measured phases --instance ID -o OUT
+    # fold a saved trace again after changing a phase rule (no GPU)
+    python -m benchmarks.common.conv_health.measured refold OUT
     # name what changed between two such directories
     python -m benchmarks.common.conv_health.measured diff BASE_OUT HEAD_OUT
     # both revisions in one session, alternating: base built from REF
@@ -94,6 +96,10 @@ class Finding:
     kind: str  # "rate", "count", "share" or "site"
 
 
+def _direction(delta: float) -> str:
+    return "up" if delta > 0 else ("down" if delta < 0 else "unchanged")
+
+
 def _judge(delta: float, noise: float, enough: bool) -> str:
     if not enough:
         return UNKNOWN
@@ -119,7 +125,7 @@ def diff_counters(base: Mapping[str, Any], head: Mapping[str, Any]) -> list[Find
             noise = max(RATE_FLOOR, NOISE_K * max(b["spread"], h["spread"]))
             out.append(
                 Finding(
-                    f"{label} {'up' if delta > 0 else 'down'}",
+                    f"{label} {_direction(delta)}",
                     _judge(delta, noise, enough),
                     b["median"],
                     h["median"],
@@ -139,7 +145,7 @@ def diff_counters(base: Mapping[str, Any], head: Mapping[str, Any]) -> list[Find
             noise = max(COUNT_FLOOR, NOISE_K * max(spreads, default=0.0))
             out.append(
                 Finding(
-                    f"{label} {'up' if delta > 0 else 'down'}",
+                    f"{label} {_direction(delta)}",
                     _judge(delta, noise, enough and len(spreads) == 2),
                     None,
                     None,
@@ -155,7 +161,7 @@ def _share_finding(label: str, b: Mapping, h: Mapping, enough: bool) -> Finding:
     delta = h["median"] - b["median"]
     noise = max(SHARE_FLOOR, NOISE_K * max(b["spread"], h["spread"]))
     return Finding(
-        f"{label} {'up' if delta > 0 else 'down'}",
+        f"{label} {_direction(delta)}",
         _judge(delta, noise, enough),
         b["median"],
         h["median"],
@@ -194,7 +200,7 @@ def diff_phases(base: Mapping[str, Any], head: Mapping[str, Any]) -> list[Findin
             out.append(
                 Finding(
                     f"new stall site: {key}",
-                    CHANGED,
+                    CHANGED if enough else UNKNOWN,
                     None,
                     share,
                     share,
@@ -207,7 +213,7 @@ def diff_phases(base: Mapping[str, Any], head: Mapping[str, Any]) -> list[Findin
             out.append(
                 Finding(
                     f"stall site gone: {key}",
-                    CHANGED,
+                    CHANGED if enough else UNKNOWN,
                     share,
                     None,
                     -share,
@@ -447,6 +453,21 @@ def cmd_diff(args) -> int:
     )
 
 
+def cmd_refold(args) -> int:
+    """Fold an output directory's saved trace again (after a rule change),
+    without capturing it again."""
+    path = Path(args.directory) / "phases.json"
+    report = json.loads(path.read_text())
+    dispatches = [Path(d) for d in report.get("trace_dirs", [])]
+    if not dispatches:
+        print(f"{path} holds no trace")
+        return 2
+    report.update(trace.analyze(dispatches))
+    _write(path, report)
+    print(trace.format_report(report))
+    return 0
+
+
 def cmd_classify(args) -> int:
     """Static phase classification of one instance or a sample of a catalog."""
     from builders.common import conv_instances as ci
@@ -547,6 +568,9 @@ def _parser() -> argparse.ArgumentParser:
         "phases", "phase breakdown from an instruction trace (rocprofv3 --att)"
     )
     p.set_defaults(func=cmd_phases)
+    p = sub.add_parser("refold", help="fold a saved trace again (after a rule change)")
+    p.add_argument("directory", help="an output directory of the phases command")
+    p.set_defaults(func=cmd_refold)
     p = sub.add_parser("diff", help="named findings between two output directories")
     p.add_argument("base_dir")
     p.add_argument("head_dir")

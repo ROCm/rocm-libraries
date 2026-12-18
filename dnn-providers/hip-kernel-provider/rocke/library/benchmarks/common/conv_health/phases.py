@@ -70,7 +70,9 @@ algorithm in the fwd, dgrad and wgrad catalogs):
 
 Where the rules are unsure (``Instruction.sure`` is ``False``; reported per
 kernel by :func:`classify` as ``unsure``): a wait on both counters at once
-(``vmcnt`` and ``lgkmcnt``), which is charged to ``local memory`` when a
+(``vmcnt`` and ``lgkmcnt``) whose operations are both still outstanding,
+which is charged to ``load`` when one of them is an async load (memory
+straight to LDS: the wait is for the memory), to ``local memory`` when a
 barrier follows (it fences the LDS hand-off) and to ``load`` otherwise; a wait
 whose operation could not be found; and a global load after the last anchor
 (a split-K partial or a residual read, charged to ``store``).
@@ -100,9 +102,9 @@ PROLOGUE, MAIN, EPILOGUE = "prologue", "main", "epilogue"
 
 # --------------------------------------------------------------------------- kinds
 
-#: ``(kind, mnemonic prefixes, operand marker or None)``: the first row whose
-#: prefix starts the mnemonic (and whose marker, when given, appears in the
-#: operands) names the instruction's kind.
+#: ``(kind, mnemonic prefixes, marker or None)``: the first row whose prefix
+#: starts the mnemonic (and whose marker, when given, appears in the mnemonic
+#: or the operands) names the instruction's kind.
 KINDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("async load", ("buffer_load", "global_load"), " lds"),
     ("async load", ("global_load_lds", "buffer_load_lds"), None),
@@ -143,7 +145,8 @@ KINDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ),
     ("pack", ("v_cvt_", "v_perm_b32", "v_pack_", "v_pk_mov"), None),
     ("lane exchange", ("v_permlane",), None),
-    ("lane exchange", ("v_",), "dpp"),
+    ("lane exchange", ("v_",), "_dpp"),
+    ("lane exchange", ("v_",), "quad_perm"),
     ("lane exchange", ("v_",), "row_"),
     ("move", ("v_mov", "s_mov", "v_readfirstlane", "v_readlane", "v_writelane"), None),
     ("vector integer", ("v_",), None),
@@ -191,7 +194,9 @@ _LGKM_KINDS = frozenset(
 def kind_of(mnemonic: str, operands: str = "") -> str:
     """The :data:`KINDS` row ``mnemonic`` (with ``operands``) falls in."""
     for kind, prefixes, marker in KINDS:
-        if mnemonic.startswith(prefixes) and (marker is None or marker in operands):
+        if mnemonic.startswith(prefixes) and (
+            marker is None or marker in f"{mnemonic} {operands}"
+        ):
             return kind
     return "scalar" if mnemonic.startswith("s_") else "vector integer"
 
@@ -452,11 +457,15 @@ class PhaseMap:
         return {c.instr.addr: c for c in self.instructions}
 
     def summary(self) -> dict:
-        """Per-phase static counts and shares, unsure count, loops: what the
-        static health report stores."""
+        """Per-phase static counts and shares, the counts of the ``main``
+        region alone (the compute loops: what runs per iteration, where an
+        extra LDS round-trip or a lost MFMA shows), unsure count, loops: what
+        the static health report stores."""
         total = len(self.instructions) or 1
+        main = Counter(c.phase for c in self.instructions if c.region == MAIN)
         return {
             "counts": dict(self.counts),
+            "main_counts": {p: main.get(p, 0) for p in PHASES},
             "shares": {p: self.counts.get(p, 0) / total for p in PHASES},
             "instructions": len(self.instructions),
             "unsure": len(self.unsure),
@@ -569,17 +578,25 @@ def _resolve_waits(instrs, kinds, loops, phases, rules, sure) -> list[int]:
             phases[i] = next(iter(got.values()))
             rules[i] = "wait for " + "/".join(kinds[j] for j in live.values())
             continue
-        phases[i] = _mixed_wait(i, kinds, set(got.values()))
+        phases[i] = _mixed_wait(
+            i, kinds, set(got.values()), {kinds[j] for j in live.values()}
+        )
         rules[i] = "wait on several counters (" + ", ".join(sorted(got.values())) + ")"
         sure[i] = False
     return waits
 
 
-def _mixed_wait(i: int, kinds: Sequence[str], resolved: set[str]) -> str:
+def _mixed_wait(
+    i: int, kinds: Sequence[str], resolved: set[str], waited_kinds: set[str]
+) -> str:
     """Phase of a wait on operations of several phases: a store's wait is the
-    store; a fence before a barrier is the LDS hand-off; otherwise the load."""
+    store; a wait for an async load (memory straight to LDS) is the load,
+    since no LDS write follows it; a fence before a barrier is the LDS
+    hand-off; otherwise the load."""
     if STORE in resolved:
         return STORE
+    if "async load" in waited_kinds:
+        return LOAD
     nxt = next((kinds[j] for j in range(i + 1, len(kinds)) if kinds[j] != "nop"), None)
     if nxt == "barrier" and LOCAL in resolved:
         return LOCAL
