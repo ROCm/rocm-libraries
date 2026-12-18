@@ -179,6 +179,40 @@ class DropoutSpecTest(unittest.TestCase):
                 ):
                     _spec("gfx950", kv_storage_dtype="fp8e4m3", **{flag: True})
 
+    def test_qk_lookahead_refuses_dropout(self):
+        from dispatch.attention import AttentionRequest, tuning_spec_with_knobs
+
+        request = AttentionRequest(
+            batch=2,
+            nhead_q=32,
+            nhead_k=8,
+            seqlen_q=512,
+            seqlen_k=256,
+            hdim_q=128,
+            hdim_v=128,
+            arch="gfx942",
+            mask_type=1,
+            dtype="bf16",
+            spec_id="gfx942_dense",
+        )
+        knobs = dict(
+            qk_lookahead=True,
+            block_m=256,
+            lds_num_buffers=2,
+            v_reg_prefetch=True,
+            causal_diag_split=True,
+            lds_row_pad=0,
+            persist_decode="xcd_local",
+        )
+        qkla = tuning_spec_with_knobs(request, "gfx942_dense", knobs).kernel_spec
+        self.assertTrue(dense942.supports_attention_dense(qkla, arch="gfx942")[0])
+        for flag in _FLAGS:
+            with self.subTest(flag=flag):
+                spec = dataclasses.replace(qkla, **{flag: True})
+                ok, why = dense942.supports_attention_dense(spec, arch="gfx942")
+                self.assertFalse(ok)
+                self.assertIn("qk_lookahead does not draw dropout", why)
+
     def test_the_two_flags_are_exclusive(self):
         for arch in _ARCHS:
             with self.subTest(arch=arch):

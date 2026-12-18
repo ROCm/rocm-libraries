@@ -2473,6 +2473,17 @@ class TestDenseDropoutNumericGfx942:
             tol=attention_tolerance("bf16"),
         )
 
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    def test_mask_bit_exact_on_the_xcd_local_decode(self):
+        """xcd_local places work items in its own order; the mask must still follow
+        each row and key."""
+        spec = dataclasses.replace(
+            _qkla_spec(2, 512, 8, skv=256), qk_lookahead=False, dropout=True
+        )
+        assert spec.persist_decode == "xcd_local"
+        check_mask(run_attention_dense_torch, spec, form="mixed")
+
 
 class TestDenseDropoutMaskNumericGfx942:
     """Explicit-mask dropout on both grids against the reference."""
@@ -2498,6 +2509,24 @@ class TestDenseDropoutMaskNumericGfx942:
             kind=kind,
             scale_form=scale_form,
             broadcast=broadcast,
+            tol=attention_tolerance("bf16"),
+        )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    def test_explicit_mask_on_the_xcd_local_decode(self):
+        spec = dataclasses.replace(
+            _qkla_spec(2, 512, 8, skv=256),
+            qk_lookahead=False,
+            dropout_mask=True,
+            emit_lse=True,
+        )
+        check_explicit_mask(
+            run_attention_dense_torch,
+            spec,
+            kind="real",
+            scale_form="device",
+            broadcast=(False, False),
             tol=attention_tolerance("bf16"),
         )
 

@@ -1635,6 +1635,10 @@ def supports_attention_dense(
             "NOT_YET_IMPLEMENTED: qk_lookahead supports block_m 256 only, without "
             "LSE, paging or KV segments"
         )
+    # The pipelined body issues its score MFMAs in its own order, which the mask's
+    # key map does not follow yet: a dropout run would drop the wrong keys.
+    if spec.qk_lookahead and (spec.dropout or spec.dropout_mask):
+        return False, "NOT_YET_IMPLEMENTED: qk_lookahead does not draw dropout"
     # qk_lookahead stores O through LDS, so the store width is a no-op there;
     # reject an explicit width rather than silently ignoring it.
     if spec.qk_lookahead and spec.o_store_width != _DEFAULT_O_STORE_WIDTH:

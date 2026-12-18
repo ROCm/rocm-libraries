@@ -142,6 +142,19 @@ def test_dense_layout_request_is_served_by_dense_with_dropout(arch):
 
 @pytest.mark.parametrize("arch", _ARCHES)
 @pytest.mark.parametrize("form", _FORMS)
+def test_one_ragged_sequence_with_dropout_takes_the_dense_kernel(arch, form):
+    """A one-sequence ragged request runs on the dense layout's kernel; its mask has
+    the dense extents, so both layouts draw the same mask."""
+    kw = dict(batch=1, **_FORMS[form])
+    ragged = dispatch_attention(_request(arch, layout="ragged", **kw))
+    dense = dispatch_attention(_request(arch, layout="dense", **kw))
+    assert ragged.spec.path == "dense"
+    assert getattr(ragged.spec.kernel_spec, form) is True
+    assert ragged.spec.kernel_spec == dense.spec.kernel_spec
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+@pytest.mark.parametrize("form", _FORMS)
 def test_dense_serves_dropout_with_an_additive_bias(arch, form):
     result = dispatch_attention(
         _request(arch, layout="dense", use_attn_bias=True, **_FORMS[form])
