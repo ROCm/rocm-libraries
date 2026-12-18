@@ -503,8 +503,11 @@ namespace DGen
             return layout().scaleBlockElementCount(scale_i);
         }
 
+        // The scales getScaleBytes() returns (Maf2_1 padding excluded).
         index_t numScaleBlocks() const
         {
+            if constexpr(isScaled<DTYPE>())
+                return m_returnedScaleSize;
             return layout().numScaleBlocks(m_dataDesc.array_size);
         }
 

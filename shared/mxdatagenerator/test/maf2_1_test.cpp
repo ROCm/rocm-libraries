@@ -253,6 +253,7 @@ namespace
         ASSERT_NO_THROW(dgen.generate({32, 3}, {1, 48}, maf2_1Options(16)));
         EXPECT_EQ(dgen.getDataBytes().size(), 144u);
         EXPECT_EQ(dgen.getScaleBytes().size(), 9u);
+        EXPECT_EQ(dgen.numScaleBlocks(), 9u);
         EXPECT_EQ(dgen.getReferenceFloat().size(), 144u);
         EXPECT_EQ(dgen.getReferenceDouble().size(), 144u);
         for(float v : dgen.getReferenceFloat())
@@ -273,6 +274,7 @@ namespace
         ASSERT_NO_THROW(one.generate({6, 1}, {1, 10}, maf2_1Options(4)));
         EXPECT_EQ(one.getDataBytes().size(), 10u);
         EXPECT_EQ(one.getScaleBytes().size(), 3u);
+        EXPECT_EQ(one.numScaleBlocks(), 3u);
     }
 
     // The buffer of sizes {6, 6}, strides {1, 7} is 42 = 7 runs of 6, but row 1 starts at offset
