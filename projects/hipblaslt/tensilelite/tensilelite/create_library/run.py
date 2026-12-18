@@ -1825,7 +1825,6 @@ def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=Non
         + ", ".join("[" + ";".join(g) + "]" for g in groups)
     )
     argv = sys.argv[1:] if argv is None else list(argv)
-    # Preserve the previous interpretation of negative requests as automatic.
     jobs = max(-1, requestedJobs)
     env = _childEnvironment()
     for group in groups:
