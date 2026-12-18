@@ -218,6 +218,22 @@ def test_non_persistent_masks_drop_padded_peers(tmp_path):
                         assert masks["MulticastMask"] == want, (clusterX, clusterY, wgX, wgY, wave)
 
 
+@pytest.mark.parametrize("clusterDim, remap", [
+    ([2, 4], True), ([3, 2], False), (_RUNTIME, True),
+], ids=["fixed-pow2", "fixed-npot", "runtime"])
+def test_cluster_aid_remap_emitted(tmp_path, clusterDim, remap):
+    """The AID remap needs a power-of-2 cluster shape. A fixed shape is checked at codegen;
+    a runtime ClusterDim always emits it and reads the launched shape from TTMP6."""
+    from config_harness import emit_kernels_from_config
+
+    cfg = _write_variant(tmp_path, _NON_PERSISTENT, "aid.yaml",
+                         {"ClusterDim": [clusterDim], "ClusterAIDMapping": [-2]})
+    _base, src, err = emit_kernels_from_config(cfg, limit=1, arch=_ARCH)[0]
+    assert err == 0
+    assert ("label_ClusterAIDApply:" in src) is remap
+    assert ("launched cluster shape" in src) is (clusterDim == _RUNTIME)
+
+
 def _librarySolution(index, clusterDim):
     from types import SimpleNamespace
     return SimpleNamespace(index=index, sizeMapping=SimpleNamespace(clusterDim=clusterDim))
