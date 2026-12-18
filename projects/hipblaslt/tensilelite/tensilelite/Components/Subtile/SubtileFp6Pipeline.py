@@ -15,7 +15,7 @@ built around them:
   pre-shuffled operand a ring of two K-step slots: the GR of K step k fills
                        slot k % 2, two K steps before its LRs.
 
-Every other kernel, and a canonical operand with more than two waves along
+Every other kernel, and a canonical operand with more than four waves along
 the other axis, uses the generic per-K-step images, double-buffered in LDS.
 
 Outside cacheline images, an operand's slots are filled in 1 KB chunks
@@ -43,9 +43,10 @@ def _linePipeline(depthU: int, pgr: int) -> bool:
 def usesCachelineImages(isPreShuffled: bool, depthU: int, pgr: int, otherAxisWaves: int) -> bool:
     """Whether a canonical fp6 operand is held as cacheline images.  Its loads
     fill one 8-row group per wave and round, and the waves along the other
-    axis share each image's groups, so more than two of them would need two
-    groups per load."""
-    return not isPreShuffled and _linePipeline(depthU, pgr) and otherAxisWaves <= 2
+    axis share each image's groups; a round covers at most two tiles
+    (loadRatioGR 2), so more than four of them would need two groups per
+    load."""
+    return not isPreShuffled and _linePipeline(depthU, pgr) and otherAxisWaves <= 4
 
 
 def usesKRing(isPreShuffled: bool, depthU: int, pgr: int) -> bool:

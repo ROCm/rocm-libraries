@@ -145,7 +145,7 @@ def _mxScaleGroupStride(tileInfo, kernel: dict) -> int:
   """Bytes one LocalSplitU group's scales occupy, including alignment.
 
   Counted from the group's threads rather than from its tile, because the GR
-  is one DTL load per thread and `lds` is only legal on a few load widths --
+  is numGRTotal DTL loads per thread and `lds` is only legal on a few load widths --
   notably not the 8 bytes a 2-way split would ask for.  So the width stays at
   b128 and the block is whatever that fills.
 
@@ -157,7 +157,7 @@ def _mxScaleGroupStride(tileInfo, kernel: dict) -> int:
   the loads that fill it.
   """
   numWaves = kernel["MIWaveGroup"][0] * kernel["MIWaveGroup"][1]
-  return tileInfo.loadWidthGR * kernel["WavefrontSize"] * numWaves
+  return tileInfo.loadWidthGR * kernel["WavefrontSize"] * numWaves * tileInfo.numGRTotal
 
 
 def _mxScaleRegionSize(tileInfo, kernel: dict) -> int:

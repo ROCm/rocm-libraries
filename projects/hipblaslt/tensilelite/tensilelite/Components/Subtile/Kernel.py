@@ -671,7 +671,15 @@ class TileInfo:
       self.oddTileScale        = self.scaleMode is not None
       self.loadRatioGR         = 0
       self.numGRPerSubtile     = 1
-      self.numGRTotal          = 1  # one buffer_load covers the full scale tile grid
+      self.numGRTotal          = 1  # buffer_loads per thread for the scale tile
+      if kernel.get("_ABTilePair%s" % _tc) == "AB_B6":
+        # Each thread copies one 16 B chunk of the tile's scales per load; a
+        # 512-row side or two waves at DepthU 512 take two loads, and a side
+        # such as 320 rows a partial last one, whose spare chunks land past
+        # the image inside the scale region.
+        imageBytes = int(self.lrSubtileSize * self.lrGlobalSubtileGrid[0] * self.lrGlobalSubtileGrid[1])
+        threadBytes = self.numWaves * self.waveSize * gr_cfg.loadWidth
+        self.numGRTotal = max(1, -(-imageBytes // threadBytes))
       self.grBytesPerLoad      = gr_cfg.subtileShape[0] * gr_cfg.subtileShape[1] * gr_cfg.mmaTileSize
       self._mxBlock            = geometry.gr.scaleLayout.mxBlock
 
@@ -970,7 +978,8 @@ class TileInfo:
     # MXScaleTilePair offset registers
     # should be managed by scale-specific alloc in SubtileScaleEmit.py
     if isinstance(self.geometry, MXScaleTilePair):
-      self._sharedVgprGROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprGROffset")]
+      self._sharedVgprGROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprGROffset")
+                                  for _ in range(self.numGRTotal)]
       numLR = 1
       if self.oddTileScale:
         # Aligned pair reads through one address register (+ its LDS swap) and a

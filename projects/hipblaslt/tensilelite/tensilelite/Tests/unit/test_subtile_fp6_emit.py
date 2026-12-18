@@ -249,7 +249,7 @@ def test_depth_u_512_keeps_k_step_images_off_pgr1(gp_gfx950, gfx950_iim, assembl
     ({}, _MT64x64, 512, 1, 64, False),                         # partial MFMA K steps
     ({}, _MT64x64, 512, 2, 128, False),                        # generic images
     ({}, _MT64x64, 256, 1, 128, False),                        # generic images
-    (_STA, [16, 16, 128, 1, 1, 2, 8, 4, 1], 512, 1, 128, False),  # canonical B, 4 waves along M
+    (_STA, [16, 16, 128, 1, 1, 2, 8, 4, 1], 512, 1, 128, True),   # canonical B cacheline images, 4 waves along M
 ], ids=["cachelines", "cachelines_ring", "rings", "asem64", "pgr2", "du256", "4x1_canonB"])
 def test_k_tail_needs_cacheline_images_or_rings(gp_gfx950, gfx950_iim, assembler, problem, mi, depth_u, pgr, asem, tail):
     # Without a tail, K is raised to a whole number of DepthU.
@@ -284,22 +284,41 @@ def test_pre_shuffled_uneven_last_round_fits_lds(gp_gfx950, gfx950_iim, assemble
 
 
 @pytest.mark.parametrize("mi,problem,depth_u", [
-    ([16, 16, 128, 1, 1, 8, 2, 1, 4], _STB, 512),  # canonical A, 4 waves along N: generic image
+    ([16, 16, 128, 1, 1, 2, 8, 4, 1], _STA, 512),  # canonical B, 4 waves along M: cacheline images
+    ([16, 16, 128, 1, 1, 8, 2, 1, 4], _STB, 512),  # canonical A, 4 waves along N: cacheline images
     ([16, 16, 128, 1, 1, 2, 8, 4, 1], _STA, 256),  # no cacheline images at DepthU 256
     ([16, 16, 128, 1, 1, 2, 8, 4, 1], _STB, 512),  # B pre-shuffled, A's other axis has 1 wave
-], ids=["1x4_canonA", "4x1_du256", "4x1_canonA"])
+], ids=["4x1_canonB", "1x4_canonA", "4x1_du256", "4x1_canonA"])
 def test_cacheline_or_k_step_images_for_any_waves_across(gfx950_iim, assembler, mi, problem, depth_u):
     assert solve(gfx950_iim, assembler, mi, depth_u, problem, PrefetchGlobalRead=1).get("Valid")
 
 
-def test_ring_beside_double_buffered_k_step_images(gp_gfx950, gfx950_iim, assembler):
+def test_canonical_operand_over_8_waves_rejected(gfx950_iim, assembler):
+    # Canonical B's 4 tiles over 8 waves along M would take loadRatioGR 4,
+    # which the GR row partition does not lay out.
+    assert not solve(gfx950_iim, assembler, [16, 16, 128, 1, 1, 2, 4, 8, 1], 512, _STA,
+                     PrefetchGlobalRead=1).get("Valid")
+
+
+def test_ring_beside_cacheline_images(gp_gfx950, gfx950_iim, assembler):
     # Pre-shuffled A with canonical B over 4 waves along M: A is a ring of two
-    # 12 KB K-step slots that never swaps LDS buffers, and B keeps per-K-step
-    # images of 128 packed rows, two K steps a slot, double-buffered.
+    # 12 KB K-step slots and B is held as cacheline images; neither swaps LDS
+    # buffers.
     src = emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 2, 8, 4, 1], 512, _STA, PrefetchGlobalRead=1)
-    assert "cacheline-image" not in src
+    assert "cacheline-image" in src
     slot = 12 * 1024
     assert _ldsDestsByKStep(src, "A") == {k: {(k % 2) * slot + 4096 * c for c in range(3)} for k in range(4)}
-    assert _ldsDestsByKStep(src, "B") == {k: {24576 * (k // 2) + 4096 * c for c in range(6)} for k in (0, 2)}
     assert "s_xor_b32 s[sgprLocalWriteBaseAddrA]" not in src
-    assert "s_xor_b32 s[sgprLocalWriteBaseAddrB], s[sgprLocalWriteBaseAddrB], s[sgprSwapB]" in src
+    assert "s_xor_b32 s[sgprLocalWriteBaseAddrB]" not in src
+
+
+def test_gfx1250_scale_tile_keeps_one_load(gp_gfx1250, gfx1250_iim, assembler, capsys):
+    # gfx1250 fp6 takes the fp4 tile geometry, whose scales stay one load per
+    # thread: A's 8 tiles per wave at DepthU 256 would need two.
+    from tensilelite.SolutionStructs.Solution import Solution
+    from test_subtile_mxfp8_odd_wavetile_gfx1250 import _params
+    params = _params(gfx1250_iim, (8, 2))
+    params["ProblemType"]["DataType"] = "F6"
+    sol = Solution(params, True, True, False, assembler, gfx1250_iim)
+    assert sol["_ABTilePairA"] == "AB_B4" and not sol["Valid"]
+    assert "Unable to load MXSA scales using one load per wave" in capsys.readouterr().out

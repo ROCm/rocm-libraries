@@ -558,10 +558,11 @@ class InstructionEmitter:
 
         def loadsPerAtom(ti):
             return ti.fp6PairedRounds if ti.fp6Paired else max(1, int(1.0 / ti.loadRatioGR))
+        # A scale GR is numGRTotal buffer_loads per thread.
         grMap = {'A': loadsPerAtom(self.tileInfoA),
                  'B': loadsPerAtom(self.tileInfoB),
-                 'SA': 1, 
-                 'SB': 1}  
+                 'SA': self.tileInfoMap['SA'].numGRTotal if self.hasScale else 1,
+                 'SB': self.tileInfoMap['SB'].numGRTotal if self.hasScale else 1}
         if force_drain:
             grCnt = 0
             label = "full drain"
