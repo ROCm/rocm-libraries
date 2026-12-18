@@ -142,24 +142,71 @@ def test_name_custom_kernel_early_return(make_state, snapshot):
     } == snapshot
 
 
-def test_generated_solution_name_keeps_runtime_tokens(make_state):
-    # A generated CustomKernel stamp is the assembly identity. Kernel names
-    # stay that stamp. Solution names fall through and pick up the same
-    # runtime dispatch tokens as an unstamped solution.
+def test_generated_names_are_derived_from_live_state(make_state):
+    # A generated CustomKernel stamp only records the symbol codegen emitted.
+    # Names are derived from the live state, so the stamp (current, stale or
+    # from before a parameter existed) never decides the name.
     plain = make_state()
-    generated = make_state(CustomKernel={"name": "stamped_kernel", "generated": True})
-    handwritten = make_state(CustomKernel={"name": "hand_ck"})
+    stale = make_state(CustomKernel={"name": "stale_symbol_CLS0", "generated": True})
 
-    assert N.getKernelNameMin(generated, splitGSU=False) == "stamped_kernel"
-    assert N.getSolutionNameMin(generated, splitGSU=False) == N.getSolutionNameMin(plain, splitGSU=False)
-    assert N.getSolutionNameFull(generated, splitGSU=False) == N.getSolutionNameFull(plain, splitGSU=False)
+    assert N.getKernelNameMin(stale, splitGSU=False) == N.getKernelNameMin(plain, splitGSU=False)
+    assert N.getSolutionNameMin(stale, splitGSU=False) == N.getSolutionNameMin(plain, splitGSU=False)
+    assert N.getSolutionNameFull(stale, splitGSU=False) == N.getSolutionNameFull(plain, splitGSU=False)
 
-    tokens = set(N.getSolutionNameMin(generated, splitGSU=False).split("_"))
+    # Solution names still carry the runtime dispatch tokens.
+    tokens = set(N.getSolutionNameMin(stale, splitGSU=False).split("_"))
     for token in ("WGM1", "WGMXCCG0", "SU0", "SUM0", "SUS0", "GSUC0", "GSUWGMRR0"):
         assert token in tokens
 
+    # Handwritten kernels have no parameter encoding; the stamp is the name.
+    handwritten = make_state(CustomKernel={"name": "hand_ck"})
     assert N.getSolutionNameMin(handwritten, splitGSU=False) == "hand_ck"
     assert N.getKernelNameMin(handwritten, splitGSU=False) == "hand_ck"
+
+
+def test_generated_kernel_name_tracks_compact_loop_store(make_state):
+    # CompactLoopStore can change after the stamp is written (new default, or
+    # the Solution.py overrides to False). The symbol follows the live field
+    # and the stamp's name key is left alone for CustomKernel.FromOriginalState.
+    stamp = {"name": "Cijk_stale_CLS0", "generated": True}
+    off = make_state(CompactLoopStore=False, CustomKernel=dict(stamp))
+    on = make_state(CompactLoopStore=True, CustomKernel=dict(stamp))
+
+    name_off = N.getKernelNameMin(off, splitGSU=False)
+    name_on = N.getKernelNameMin(on, splitGSU=False)
+    assert name_off == N.getKernelNameMin(make_state(CompactLoopStore=False), splitGSU=False)
+    assert name_on == N.getKernelNameMin(make_state(CompactLoopStore=True), splitGSU=False)
+    assert name_off != name_on
+    assert "CLS0" in name_off.split("_")
+    assert "CLS1" in name_on.split("_")
+
+    assert off["CustomKernel"] == stamp
+    assert on["CustomKernel"] == stamp
+
+    # A handwritten name is not a parameter encoding; it is never rewritten.
+    hand = make_state(CompactLoopStore=True, CustomKernel={"name": "Cijk_hand_CLS0"})
+    assert N.getKernelNameMin(hand, splitGSU=False) == "Cijk_hand_CLS0"
+
+
+def test_compact_loop_store_token_is_in_sorted_position(make_state):
+    # Parameters are named in sorted key order, so CLS sits between
+    # ClusterLocalRead and ConvertAfterDS, whatever the stamp looked like.
+    params = dict(
+        BufferLoad=True,
+        ClusterLocalRead=1,
+        ConvertAfterDS=False,
+        DirectToLdsA=False,
+        ISA=(9, 5, 0),
+        CompactLoopStore=True,
+    )
+    fresh = N.getKernelNameMin(make_state(**params), splitGSU=False)
+    tokens = fresh.split("_")
+    assert tokens[tokens.index("CLS1") - 1] == "CLR1"
+    assert tokens[tokens.index("CLS1") + 1] == "CADS0"
+
+    legacy = "_".join(t for t in tokens if t != "CLS1")
+    stamped = make_state(**params, CustomKernel={"name": legacy, "generated": True})
+    assert N.getKernelNameMin(stamped, splitGSU=False) == fresh
 
 
 def test_name_with_thread_tile_no_matrix_inst(make_state, snapshot):
@@ -364,6 +411,19 @@ def test_gl2_address_modes_named_only_when_nondefault(make_state):
     assert "PGLSA1" in tokens
 
 
+def test_mxs_interleave_extra_vgpr_named_only_when_true(make_state):
+    # MXScaleVgprInterleaveExtraVgpr=False is the default, so default kernels keep their names.
+    default_name = N.getSolutionNameFull(make_state(), splitGSU=False)
+    assert default_name == N.getSolutionNameFull(make_state(MXScaleVgprInterleaveExtraVgpr=False), splitGSU=False)
+    assert "MXSVIEV1" not in set(default_name.split("_"))
+    assert "MXSVIEV0" not in set(default_name.split("_"))
+
+    extra = N.getSolutionNameFull(make_state(MXScaleVgprInterleaveExtraVgpr=True), splitGSU=False)
+    assert "MXSVIEV1" in set(extra.split("_"))
+    assert extra != default_name
+    assert "MXSVIEV1" in N.getSolutionNameMin(make_state(MXScaleVgprInterleaveExtraVgpr=True), splitGSU=False).split("_")
+
+
 def test_workgroup_mapping_xcc_key_folds_fixed_but_preserves_auto(make_state):
     fixed_five = N.getKeyNoInternalArgs(make_state(WorkGroupMappingXCC=5), True)
     fixed_eight = N.getKeyNoInternalArgs(make_state(WorkGroupMappingXCC=8), True)
@@ -373,3 +433,41 @@ def test_workgroup_mapping_xcc_key_folds_fixed_but_preserves_auto(make_state):
     assert automatic != fixed_eight
     assert "_WGMXCC1_" in fixed_eight
     assert "_WGMXCCn1_" in automatic
+
+
+def test_loop_model_names_its_registers_knobs_and_factors(make_state):
+    """UseLoopModel names what only exists on that path; every other kernel keeps its name."""
+    off = N.getKernelNameMin(make_state(UseLoopModel=False, WmmaFactorM=2), True)
+    on = N.getKernelNameMin(
+        make_state(UseLoopModel=True, WmmaInnerOrder=1, WmmaOuterOrder=0,
+                   WmmaFactorM=2, WmmaFactorN=1, WmmaFactorK=1,
+                   VgprGroupA=2, VgprGroupB=2, VgprAllocA=3, VgprAllocB=3), True)
+    for token in ("_ULM1_", "_WIO1_", "_WOO0_", "_VGA2_", "_VGB2_", "_VAA3_", "_VAB3_", "_WFM2_"):
+        assert token in on, (token, on)
+        assert token not in off, (token, off)
+    # A factor of 1 adds no axis, so it is not named even under the loop model.
+    assert "_WFN" not in on and "_WFK" not in on, on
+
+
+@pytest.mark.parametrize("scalar, pair", [("PrefetchLocalRead", "PLR"),
+                                          ("ClusterLocalRead", "CLR")],
+                         ids=["plr", "clr"])
+def test_a_differing_per_operand_pair_replaces_its_scalar(make_state, scalar, pair):
+    """The pair says what the scalar cannot, so it stands in place of it, not beside it."""
+    same = N.getKernelNameMin(make_state(**{scalar: 1, scalar + "A": 1, scalar + "B": 1}), True)
+    differ = N.getKernelNameMin(make_state(**{scalar: 1, scalar + "A": 1, scalar + "B": 0}), True)
+
+    assert "_%s1_" % pair in same and "_%sA" % pair not in same, same
+    assert "_%sA1_%sB0_" % (pair, pair) in differ, differ
+    assert "_%s1_" % pair not in differ, differ
+
+
+def test_a_split_pair_the_bool_cannot_spell_is_named_per_operand(make_state):
+    """TDMSplit is a bool: it spells an equal 0/1 pair and nothing else."""
+    equal = N.getKernelNameMin(make_state(TDMSplit=False, TDMSplitA=0, TDMSplitB=0), True)
+    differ = N.getKernelNameMin(make_state(TDMSplit=False, TDMSplitA=1, TDMSplitB=0), True)
+    factor = N.getKernelNameMin(make_state(TDMSplit=False, TDMSplitA=2, TDMSplitB=2), True)
+
+    assert "_TDMS0_" in equal and "_TDMSA" not in equal, equal
+    assert "_TDMSA1_TDMSB0_" in differ and "_TDMS0_" not in differ, differ
+    assert "_TDMSA2_TDMSB2_" in factor and "_TDMS0_" not in factor, factor

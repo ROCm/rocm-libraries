@@ -29,7 +29,7 @@ from rocke.core.lower_hip import lower_kernel_to_hip
 from rocke.tests.engines import lower_hip_with_both_engines, lower_with_both_engines
 from rocke.tests.ir_validity import assert_target_accepts
 
-_ADMITTED = "f16 / bf16 / i16 / f32 / i32 / tf32 / f64 / fp8e4m3 / bf8e5m2 / i8"
+_ADMITTED = "f16 / bf16 / i16 / f32 / i32 / tf32 / f64 / i64 / fp8e4m3 / bf8e5m2 / i8"
 
 
 def _byte_copy_kernel(dtype: Type) -> KernelDef:
@@ -123,16 +123,18 @@ def test_native_lds_vector_access_matches_the_python_builder(direction, elem, n)
 
 @pytest.mark.parametrize("kernel_builder", [_byte_copy_kernel, _lds_byte_store_kernel])
 def test_u8_hip_source_compiles(kernel_builder, tmp_path):
-    if not shutil.which("hipcc"):
-        pytest.skip("hipcc not in PATH")
+    if not shutil.which("amdclang++"):
+        pytest.skip("amdclang++ not in PATH")
     path = tmp_path / "kernel.hip"
     path.write_text(lower_kernel_to_hip(kernel_builder(U8), arch="gfx90a"))
     subprocess.run(
         [
-            "hipcc",
-            "--offload-arch=gfx90a",
-            "--cuda-device-only",
+            "amdclang++",
+            "--offload-device-only",
             "-fsyntax-only",
+            "-x",
+            "hip",
+            "--offload-arch=gfx90a",
             str(path),
         ],
         check=True,
