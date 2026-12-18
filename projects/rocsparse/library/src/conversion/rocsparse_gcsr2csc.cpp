@@ -79,13 +79,10 @@ rocsparse_status rocsparse::gcsr2csc_buffer_size(rocsparse_handle    handle,
 
     switch(indextype_ptr)
     {
-    // LCOV_EXCL_START
     case deprecated_rocsparse_indextype_u16:
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-        return rocsparse_status_success;
     }
-    // LCOV_EXCL_STOP
     case rocsparse_indextype_i32:
     {
         DISPATCH_INDEX_TYPE_IND(int32_t);
@@ -97,9 +94,7 @@ rocsparse_status rocsparse::gcsr2csc_buffer_size(rocsparse_handle    handle,
         return rocsparse_status_success;
     }
     }
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 
 #undef CALL_TEMPLATE
 #undef DISPATCH_INDEX_TYPE_IND
@@ -228,9 +223,7 @@ rocsparse_status rocsparse::gcsr2csc(rocsparse_handle     handle,
     }
     }
 
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 
 #undef CALL_TEMPLATE
 #undef DISPATCH_INDEX_TYPE_IND

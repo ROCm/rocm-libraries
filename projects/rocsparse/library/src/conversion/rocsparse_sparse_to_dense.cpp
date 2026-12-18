@@ -133,9 +133,7 @@ namespace rocsparse
             return rocsparse_status_success;
         }
 
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-        // LCOV_EXCL_STOP
     }
 
     typedef rocsparse_status (*sparse_to_dense_t)(rocsparse_handle              handle,
@@ -208,7 +206,6 @@ namespace rocsparse
         {
             function_[0] = it->second;
         }
-        // LCOV_EXCL_START
         else
         {
 #ifndef NDEBUG
@@ -241,7 +238,6 @@ namespace rocsparse
             RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
                                                    sstr.str().c_str());
         }
-        // LCOV_EXCL_STOP
 
         return rocsparse_status_success;
     }
