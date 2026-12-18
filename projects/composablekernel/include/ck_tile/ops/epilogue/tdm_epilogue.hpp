@@ -441,11 +441,19 @@ struct TdmEpilogueStaged
     protected:
     // Staged mode of operator(); its barriers must match GetBarrierCount().
     // write_stage(stage_tile, in_lds_window, stage) writes one slab of the accumulator to LDS.
-    template <typename ODramWindow, typename OAccTile, typename WriteStage>
+    // kDeferred (store_parked): the caller has made the slab buffers free, so the pipeline's
+    // traffic is not waited for, and the stores are left in flight. buf_at(number<b>) (if given):
+    // slab buffer b's address, in place of p_smem + b slabs.
+    template <bool kDeferred = false,
+              typename ODramWindow,
+              typename OAccTile,
+              typename WriteStage,
+              typename BufAt = std::nullptr_t>
     CK_TILE_DEVICE void run_staged(ODramWindow& out_dram_window,
                                    const OAccTile& o_acc_tile,
                                    void* p_smem,
-                                   const WriteStage& write_stage)
+                                   const WriteStage& write_stage,
+                                   const BufAt& buf_at = nullptr)
     {
         static_assert(std::is_same_v<ELayout, tensor_layout::gemm::RowMajor>,
                       "TdmEpilogueStaged supports only row-major E");
@@ -462,7 +470,10 @@ struct TdmEpilogueStaged
         TDMConfig tdm_config;
 
         // The pipeline's LDS traffic must finish before the slabs overwrite its buffers.
-        s_wait_tensorcnt_barrier<0 /*tensor_cnt*/, 0 /*lgkmcnt*/>();
+        if constexpr(!kDeferred)
+        {
+            s_wait_tensorcnt_barrier<0 /*tensor_cnt*/, 0 /*lgkmcnt*/>();
+        }
 
         // Slab s covers rows [s * kStageRows, (s + 1) * kStageRows) of the tile.
         static_for<0, kNumStages, 1>{}([&](auto stage) {
@@ -479,8 +490,17 @@ struct TdmEpilogueStaged
                 block_sync_lds();
             }
 
-            auto lds_view = impl::tdm_row_major_lds_view<ODataType, kStageRows, kLdsRow>(
-                static_cast<ODataType*>(p_smem) + buffer * kStageRows * kLdsRow);
+            ODataType* const p_buffer = [&]() {
+                if constexpr(!std::is_same_v<BufAt, std::nullptr_t>)
+                {
+                    return static_cast<ODataType*>(buf_at(number<buffer>{}));
+                }
+                else
+                {
+                    return static_cast<ODataType*>(p_smem) + buffer * kStageRows * kLdsRow;
+                }
+            }();
+            auto lds_view = impl::tdm_row_major_lds_view<ODataType, kStageRows, kLdsRow>(p_buffer);
             auto in_lds_window =
                 make_tile_window(lds_view,
                                  make_tuple(number<kStageRows>{}, number<kNPerBlock>{}),
@@ -542,7 +562,40 @@ struct TdmEpilogueStaged
         });
 
         // The stores read p_smem asynchronously; retire them before the caller reuses LDS.
-        s_wait_tensorcnt();
+        if constexpr(!kDeferred)
+        {
+            s_wait_tensorcnt();
+        }
+    }
+
+    public:
+    /// Bytes of one slab buffer.
+    static constexpr index_t kSlabBytes =
+        kStageRows * kLdsRow * static_cast<index_t>(sizeof(ODataType));
+
+    /// The staged mode into slab buffers that the caller has freed (the persistent read-ahead
+    /// pipeline's LDS stage 1, Policy::kReadAheadPersistTiles): slab b's buffer at p_lo + b slabs
+    /// for b < kLo, else at p_hi + (b - kLo) slabs. The stores are left in flight: the caller
+    /// waits for them (s_wait_tensorcnt) before it reuses the buffers.
+    template <index_t kLo, typename ODramWindow, typename OAccTile>
+    CK_TILE_DEVICE void
+    store_parked(ODramWindow& out_dram_window, const OAccTile& o_acc_tile, void* p_lo, void* p_hi)
+    {
+        static_assert(kStaged && kNumStageBuffers == kNumStages && kLo >= 0 && kLo <= kNumStages,
+                      "store_parked: the staged mode, a buffer per slab");
+        static_assert(NumDTensor == 0, "store_parked: no D tensors");
+        run_staged<true>(
+            out_dram_window,
+            o_acc_tile,
+            p_lo,
+            [&](auto& stage_tile, auto& in_lds_window, auto /*stage*/) {
+                cast_lds_tile(stage_tile, in_lds_window);
+            },
+            [&](auto b) -> void* {
+                constexpr index_t kB = decltype(b)::value;
+                return kB < kLo ? static_cast<char*>(p_lo) + kB * kSlabBytes
+                                : static_cast<char*>(p_hi) + (kB - kLo) * kSlabBytes;
+            });
     }
 };
 

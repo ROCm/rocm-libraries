@@ -199,6 +199,44 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
     /// plane.
     static constexpr bool kClusterSplitK = Policy::kClusterSplitK;
 
+    /// Policy::kReadAheadPersistTiles: the read-ahead K loop runs output tiles j = 0, 1, ...
+    /// while has_next(j - 1), dn() elements apart in N (same M rows), and hands each C tile to
+    /// epilogue(c_block_tile, j, p_lo, p_hi): MxGemmKernel's TDM epilogue, which puts its slabs
+    /// into LDS stage 1 (from p_lo in A stage 1 on, then from p_hi in B stage 1 on) and leaves
+    /// their stores in flight. NoTileHook: one output tile, returned to the caller.
+    static constexpr bool kReadAheadPersistTiles = Policy::kReadAheadPersistTiles;
+    struct NoTileHook
+    {
+    };
+    template <typename Epilogue, typename HasNext, typename Dn>
+    struct TileHook
+    {
+        Epilogue epilogue;
+        HasNext has_next;
+        Dn dn;
+    };
+
+    /// Bytes of one A LDS stage (the A stages come first, then the B stages; see
+    /// GetABLdsTensorViews).
+    CK_TILE_HOST_DEVICE static constexpr index_t GetALdsStageBytes()
+    {
+        using ALdsType          = typename Policy::template ALdsDataType_<Problem>;
+        constexpr auto a_desc   = Policy::template MakeALdsBlockDescriptor<Problem>();
+        constexpr index_t kPack = numeric_traits<remove_cvref_t<ALdsType>>::PackedSize;
+        return integer_least_multiple(
+            static_cast<index_t>(sizeof(ALdsType)) * a_desc.get_element_space_size() / kPack, 16);
+    }
+
+    /// Bytes of one B LDS stage.
+    CK_TILE_HOST_DEVICE static constexpr index_t GetBLdsStageBytes()
+    {
+        using BLdsType          = typename Policy::template BLdsDataType_<Problem>;
+        constexpr auto b_desc   = Policy::template MakeBLdsBlockDescriptor<Problem>();
+        constexpr index_t kPack = numeric_traits<remove_cvref_t<BLdsType>>::PackedSize;
+        return integer_least_multiple(
+            static_cast<index_t>(sizeof(BLdsType)) * b_desc.get_element_space_size() / kPack, 16);
+    }
+
     template <GemmPipelineScheduler Scheduler>
     struct PipelineImpl : public PipelineImplBase
     {
@@ -687,7 +725,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                                 is_detected<is_tuple, BsDramBlockWindowTmp>::value,
                                             bool>* = nullptr,
                   typename BlockGemmT              = BlockGemm,
-                  typename ScaleWindowsT           = NoScaleWindows>
+                  typename ScaleWindowsT           = NoScaleWindows,
+                  typename TileHookT               = NoTileHook>
         CK_TILE_DEVICE auto
         wave_specialized_func(const AsDramBlockWindowTmp& a_dram_block_window_tmp,
                               const AElementFunction& a_element_func,
@@ -697,9 +736,12 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                               void* __restrict__ p_smem,
                               index_t warp_id,
                               BlockGemmT block_gemm              = {},
-                              const ScaleWindowsT& scale_windows = {}) const
+                              const ScaleWindowsT& scale_windows = {},
+                              const TileHookT& tile_hook         = {}) const
         {
-            constexpr bool kMx = !std::is_same_v<ScaleWindowsT, NoScaleWindows>;
+            constexpr bool kMx   = !std::is_same_v<ScaleWindowsT, NoScaleWindows>;
+            constexpr bool kHook = !std::is_same_v<TileHookT, NoTileHook>;
+            ignore               = tile_hook;
             auto&& [a_lds_block_views, b_lds_block_views] =
                 this->template GetABLdsTensorViews<num_lds_buffers>(static_cast<char*>(p_smem));
             // TDM issuer roles. LDS stage p is filled by wave 2p (A) and 2p+1 (B) with
@@ -1631,6 +1673,52 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 auto b0_cur = rd_b_half(I0{}, I0{}, I0{});
                 auto b1_cur = rd_b_half(I0{}, I0{}, I1{});
 
+                // kHook: output tile j; the hook says whether a next one exists (has_next(j))
+                // and how far on in N it is (dn(), same M rows). Both are recomputed where used
+                // from values the kernel has at hand, so nothing of the hook stays live through
+                // the K loops (SGPRs are short there). The next tile's first fill goes into
+                // stage 0 in place of the refill this tile's second-to-last K tile has no use
+                // for: every issuer's window has moved num_loop K tiles on, as have the scale
+                // pointers (every wave counts every fill).
+                [[maybe_unused]] index_t hk_j = 0;
+                [[maybe_unused]] bool hk_next = false; // has_next(hk_j), once per output tile
+                if constexpr(kHook)
+                {
+                    hk_next = tile_hook.has_next(hk_j);
+                    static_assert(!kCB && Policy::kReadAheadGl2Dist == 0,
+                                  "kReadAheadPersistTiles: no cluster barriers, no L2 prefetch");
+                    static_assert(!is_a_col_major && !is_b_row_major,
+                                  "kReadAheadPersistTiles: row-major A, column-major B");
+                }
+                // kHook: the windows (and scale pointers) to the next output tile's K tile 0,
+                // and its fill into stage 0
+                [[maybe_unused]] auto ra_fill_next_tile = [&]() {
+                    if constexpr(kHook)
+                    {
+                        const index_t dn   = amd_wave_read_first_lane(tile_hook.dn());
+                        const index_t back = -num_loop * KPerBlock;
+                        if(is_a_issuer0 || is_a_issuer1)
+                        {
+                            move_tile_window(a_copy_dram_window, make_array(0, back));
+                        }
+                        if(is_b_issuer0 || is_b_issuer1)
+                        {
+                            move_tile_window(b_copy_dram_window, make_array(dn, back));
+                        }
+                        if constexpr(kMx)
+                        {
+                            // [N block][K tile][words]: dn / NPerBlock blocks on (a block holds
+                            // the K range's K tiles, ra_last_tile + 1 without split-K), num_loop
+                            // K tiles back
+                            using St = remove_cvref_t<decltype(scales)>;
+                            scales.a_glb -= num_loop * St::kWordsA;
+                            scales.b_glb +=
+                                ((dn / NPerBlock) * (ra_last_tile + 1) - num_loop) * St::kWordsB;
+                        }
+                        ra_fill(I0{});
+                    }
+                };
+
                 // One K tile t from LDS stage p. Per K atom: the next K atom's A, the first half
                 // of the WMMAs, all of the next K atom's B, the second half. In the last K atom
                 // (when tile t + 1 exists) each wave first drains its LDS reads and its own fill,
@@ -1670,108 +1758,148 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                 {
                                     ra_fill(p);
                                 }
+                                else if constexpr(kHook && pi == 0)
+                                {
+                                    if(hk_next)
+                                    {
+                                        ra_fill_next_tile();
+                                    }
+                                }
                                 __builtin_amdgcn_sched_barrier(0);
                             }
-                            // Policy::kReadAheadSplitA: the next K atom's A rows of the first half
-                            // here, the rest after the second half's WMMAs
-                            auto a_nxt0 = [&]() {
-                                if constexpr(Policy::kReadAheadSplitA)
-                                {
-                                    return rd_a_half(sp, sk, I0{});
-                                }
-                                else
-                                {
-                                    return rd_a_all(sp, sk);
-                                }
-                            }();
-                            auto sc_nxt = rd_sc(sp, sk);
-                            __builtin_amdgcn_sched_barrier(0);
-                            wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
-                            __builtin_amdgcn_sched_barrier(0);
-                            // Policy::kReadAheadBlockB: all of the next K atom's B before the
-                            // second half; otherwise its first half here, its second after
-                            auto b0_nxt = rd_b_half(sp, sk, I0{});
-                            if constexpr(Policy::kReadAheadBlockB)
+                            if constexpr(Policy::kReadAheadInterleave > 0)
                             {
+                                // Policy::kReadAheadInterleave = R: the next K atom's reads (A,
+                                // scales, B) and this K atom's WMMAs in one scheduling region,
+                                // interleaved: one WMMA, then R LDS reads, until the reads run out
+                                static_assert(!kCBEarly,
+                                              "kReadAheadInterleave: no early cluster signal");
+                                auto a_nxt  = rd_a_all(sp, sk);
+                                auto sc_nxt = rd_sc(sp, sk);
+                                auto b0_nxt = rd_b_half(sp, sk, I0{});
                                 auto b1_nxt = rd_b_half(sp, sk, I1{});
-                                if constexpr(kCBEarly && kHasNext && s.value + 2 == kAtoms)
-                                {
-                                    cl_signal();
-                                }
-                                __builtin_amdgcn_sched_barrier(0);
+                                wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
                                 wmma_half(I1{}, s, a_cur, b1_cur, sc_cur);
+                                static_for<0, 2 * kHalf * kMI, 1>{}([&](auto) {
+                                    __builtin_amdgcn_sched_group_barrier(0x008, 1, 0);
+                                    __builtin_amdgcn_sched_group_barrier(
+                                        0x100, Policy::kReadAheadInterleave, 0);
+                                });
+                                __builtin_amdgcn_sched_barrier(0);
+                                a_cur  = a_nxt;
+                                sc_cur = sc_nxt;
+                                b0_cur = b0_nxt;
                                 b1_cur = b1_nxt;
                             }
                             else
                             {
-                                // The late reads (B's second half; with kReadAheadSplitA, A's
-                                // too) after the second half's WMMAs, or, in the K atom before
-                                // the tile's last (whose reads are drained before the barrier),
-                                // Policy::kReadAheadLateAt WMMAs into it when that is >= 0.
-                                constexpr index_t kW = kHalf * kMI;
-                                constexpr index_t kAt =
-                                    (Policy::kReadAheadLateAt >= 0 && s.value + 2 == kAtoms)
-                                        ? (Policy::kReadAheadLateAt < kW ? Policy::kReadAheadLateAt
-                                                                         : kW)
-                                        : kW;
-                                __builtin_amdgcn_sched_barrier(0);
-                                wmma_half_range(
-                                    I1{}, s, a_cur, b1_cur, sc_cur, number<0>{}, number<kAt>{});
-                                __builtin_amdgcn_sched_barrier(0);
-                                auto b1_nxt = rd_b_half(sp, sk, I1{});
-                                auto a_nxt1 = [&]() {
+                                // Policy::kReadAheadSplitA: the next K atom's A rows of the first
+                                // half here, the rest after the second half's WMMAs
+                                auto a_nxt0 = [&]() {
                                     if constexpr(Policy::kReadAheadSplitA)
                                     {
-                                        return rd_a_half(sp, sk, I1{});
+                                        return rd_a_half(sp, sk, I0{});
                                     }
                                     else
                                     {
-                                        return 0;
+                                        return rd_a_all(sp, sk);
                                     }
                                 }();
-                                if constexpr(kCBEarly && kHasNext && s.value + 2 == kAtoms &&
-                                             !Policy::kReadAheadBlockB)
+                                auto sc_nxt = rd_sc(sp, sk);
+                                __builtin_amdgcn_sched_barrier(0);
+                                wmma_half(I0{}, s, a_cur, b0_cur, sc_cur);
+                                __builtin_amdgcn_sched_barrier(0);
+                                // Policy::kReadAheadBlockB: all of the next K atom's B before the
+                                // second half; otherwise its first half here, its second after
+                                auto b0_nxt = rd_b_half(sp, sk, I0{});
+                                if constexpr(Policy::kReadAheadBlockB)
                                 {
-                                    cl_signal();
+                                    auto b1_nxt = rd_b_half(sp, sk, I1{});
+                                    if constexpr(kCBEarly && kHasNext && s.value + 2 == kAtoms)
+                                    {
+                                        cl_signal();
+                                    }
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    wmma_half(I1{}, s, a_cur, b1_cur, sc_cur);
+                                    b1_cur = b1_nxt;
+                                }
+                                else
+                                {
+                                    // The late reads (B's second half; with kReadAheadSplitA, A's
+                                    // too) after the second half's WMMAs, or, in the K atom before
+                                    // the tile's last (whose reads are drained before the barrier),
+                                    // Policy::kReadAheadLateAt WMMAs into it when that is >= 0.
+                                    constexpr index_t kW = kHalf * kMI;
+                                    constexpr index_t kAt =
+                                        (Policy::kReadAheadLateAt >= 0 && s.value + 2 == kAtoms)
+                                            ? (Policy::kReadAheadLateAt < kW
+                                                   ? Policy::kReadAheadLateAt
+                                                   : kW)
+                                            : kW;
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    wmma_half_range(
+                                        I1{}, s, a_cur, b1_cur, sc_cur, number<0>{}, number<kAt>{});
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    auto b1_nxt = rd_b_half(sp, sk, I1{});
+                                    auto a_nxt1 = [&]() {
+                                        if constexpr(Policy::kReadAheadSplitA)
+                                        {
+                                            return rd_a_half(sp, sk, I1{});
+                                        }
+                                        else
+                                        {
+                                            return 0;
+                                        }
+                                    }();
+                                    if constexpr(kCBEarly && kHasNext && s.value + 2 == kAtoms &&
+                                                 !Policy::kReadAheadBlockB)
+                                    {
+                                        cl_signal();
+                                    }
+                                    __builtin_amdgcn_sched_barrier(0);
+                                    wmma_half_range(I1{},
+                                                    s,
+                                                    a_cur,
+                                                    b1_cur,
+                                                    sc_cur,
+                                                    number<kAt>{},
+                                                    number<kW>{});
+                                    b1_cur = b1_nxt;
+                                    if constexpr(Policy::kReadAheadSplitA)
+                                    {
+                                        static_for<0, kMI / 2, 1>{}([&](auto j) {
+                                            a_cur(j)                           = a_nxt0[j];
+                                            a_cur(number<kMI / 2 + j.value>{}) = a_nxt1[j];
+                                        });
+                                    }
+                                    else
+                                    {
+                                        ignore = a_nxt1;
+                                    }
                                 }
                                 __builtin_amdgcn_sched_barrier(0);
-                                wmma_half_range(
-                                    I1{}, s, a_cur, b1_cur, sc_cur, number<kAt>{}, number<kW>{});
-                                b1_cur = b1_nxt;
-                                if constexpr(Policy::kReadAheadSplitA)
+                                if constexpr(Policy::kReadAheadBlockB)
                                 {
-                                    static_for<0, kMI / 2, 1>{}([&](auto j) {
-                                        a_cur(j)                           = a_nxt0[j];
-                                        a_cur(number<kMI / 2 + j.value>{}) = a_nxt1[j];
-                                    });
+                                    if constexpr(Policy::kReadAheadSplitA)
+                                    {
+                                        auto a_nxt1 = rd_a_half(sp, sk, I1{});
+                                        static_for<0, kMI / 2, 1>{}([&](auto j) {
+                                            a_cur(j)                           = a_nxt0[j];
+                                            a_cur(number<kMI / 2 + j.value>{}) = a_nxt1[j];
+                                        });
+                                    }
+                                    else
+                                    {
+                                        a_cur = a_nxt0;
+                                    }
                                 }
-                                else
-                                {
-                                    ignore = a_nxt1;
-                                }
-                            }
-                            __builtin_amdgcn_sched_barrier(0);
-                            if constexpr(Policy::kReadAheadBlockB)
-                            {
-                                if constexpr(Policy::kReadAheadSplitA)
-                                {
-                                    auto a_nxt1 = rd_a_half(sp, sk, I1{});
-                                    static_for<0, kMI / 2, 1>{}([&](auto j) {
-                                        a_cur(j)                           = a_nxt0[j];
-                                        a_cur(number<kMI / 2 + j.value>{}) = a_nxt1[j];
-                                    });
-                                }
-                                else
+                                else if constexpr(!Policy::kReadAheadSplitA)
                                 {
                                     a_cur = a_nxt0;
                                 }
+                                sc_cur = sc_nxt;
+                                b0_cur = b0_nxt;
                             }
-                            else if constexpr(!Policy::kReadAheadSplitA)
-                            {
-                                a_cur = a_nxt0;
-                            }
-                            sc_cur = sc_nxt;
-                            b0_cur = b0_nxt;
                         }
                     });
                 };
@@ -1788,40 +1916,113 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                         __builtin_trap();
                     }
                 }
-                index_t t = amd_wave_read_first_lane(0);
-                while(t + 2 < num_loop)
-                {
-                    tile(I0{}, t, True{});
-                    tile(I1{}, t + 1, True{});
-                    t += 2;
-                }
-                tile(I0{}, t, True{});
-                tile(I1{}, t + 1, False{});
-                // LDS is reused by the epilogue: every read and fill done, every wave here
-                asm volatile("s_wait_dscnt 0x0" ::: "memory");
-                if constexpr(kMx)
-                {
-                    s_wait_asynccnt_hw<0>();
-                }
-                s_wait_tensorcnt_barrier<0 /*tensorcnt*/, 0 /*lgkmcnt*/>();
                 // the accumulators into the block GEMM's C tile, for the epilogue
-                using CWarpDstr   = typename WarpGemm::CWarpDstr;
-                using CWarpTensor = typename WarpGemm::CWarpTensor;
-                constexpr auto c_y =
-                    to_sequence(CWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
-                constexpr auto c_z = uniform_sequence_gen_t<CWarpDstr::NDimY, 0>{};
-                auto c_block_tile  = block_gemm.MakeCBlockTile();
-                static_for<0, kMI, 1>{}([&](auto m) {
-                    static_for<0, kNI, 1>{}([&](auto n) {
-                        CWarpTensor cw;
-                        __builtin_memcpy(&cw.get_thread_buffer(), &acc[m][n], sizeof(acc[m][n]));
-                        c_block_tile.set_y_sliced_thread_data(
-                            merge_sequences(sequence<m.value, n.value>{}, c_z),
-                            merge_sequences(sequence<1, 1>{}, c_y),
-                            cw.get_thread_buffer());
+                auto make_c_block_tile = [&]() {
+                    using CWarpDstr   = typename WarpGemm::CWarpDstr;
+                    using CWarpTensor = typename WarpGemm::CWarpTensor;
+                    constexpr auto c_y =
+                        to_sequence(CWarpDstr{}.get_ys_to_d_descriptor().get_lengths());
+                    constexpr auto c_z = uniform_sequence_gen_t<CWarpDstr::NDimY, 0>{};
+                    auto c_block_tile  = block_gemm.MakeCBlockTile();
+                    static_for<0, kMI, 1>{}([&](auto m) {
+                        static_for<0, kNI, 1>{}([&](auto n) {
+                            CWarpTensor cw;
+                            __builtin_memcpy(
+                                &cw.get_thread_buffer(), &acc[m][n], sizeof(acc[m][n]));
+                            c_block_tile.set_y_sliced_thread_data(
+                                merge_sequences(sequence<m.value, n.value>{}, c_z),
+                                merge_sequences(sequence<1, 1>{}, c_y),
+                                cw.get_thread_buffer());
+                        });
                     });
-                });
-                return c_block_tile;
+                    return c_block_tile;
+                };
+                if constexpr(kHook)
+                {
+                    // (no LICM: values hoisted out of this loop would live through every K
+                    // loop, where the registers are spent; hoisted, the kernel spills)
+#pragma clang loop licm(disable)
+                    while(true)
+                    {
+                        index_t t = amd_wave_read_first_lane(0);
+                        while(t + 2 < num_loop)
+                        {
+                            tile(I0{}, t, True{});
+                            tile(I1{}, t + 1, True{});
+                            t += 2;
+                        }
+                        tile(I0{}, t, True{});
+                        tile(I1{}, t + 1, False{});
+                        // The next tile's stage-0 fill lands before the barrier below publishes
+                        // it; the C tile's slabs go into stage 1 once every wave's reads of it
+                        // (and the previous tile's slab stores) are done.
+                        asm volatile("s_wait_dscnt 0x0" ::: "memory");
+                        if(hk_next && (is_a_issuer0 || is_b_issuer0))
+                        {
+                            wait_own_fills();
+                        }
+                        s_wait_tensorcnt<0>();
+                        asm volatile("" ::: "memory");
+                        __builtin_amdgcn_s_barrier_signal(-1);
+                        __builtin_amdgcn_s_barrier_wait(-1);
+                        asm volatile("" ::: "memory");
+                        auto c_block_tile = make_c_block_tile();
+                        tile_hook.epilogue(c_block_tile,
+                                           hk_j,
+                                           static_cast<void*>(static_cast<char*>(p_smem) +
+                                                              OuterClass::GetALdsStageBytes()),
+                                           static_cast<void*>(static_cast<char*>(p_smem) +
+                                                              2 * OuterClass::GetALdsStageBytes() +
+                                                              OuterClass::GetBLdsStageBytes()));
+                        if(!hk_next)
+                        {
+                            return c_block_tile;
+                        }
+                        hk_j    = amd_wave_read_first_lane(hk_j + 1);
+                        hk_next = tile_hook.has_next(hk_j);
+                        static_for<0, kMI, 1>{}([&](auto m) {
+                            static_for<0, kNI, 1>{}([&](auto n) { acc[m][n] = fp32x8_t{0}; });
+                        });
+                        // every wave's slab stores done before the next tile's stage-1 fill
+                        // overwrites the slabs (TDM operations complete in order per wave, but
+                        // a store's LDS reads are not ordered before a later load's LDS writes,
+                        // and the fill is issued by another wave), and stage 0 published
+                        s_wait_tensorcnt<0>();
+                        asm volatile("" ::: "memory");
+                        __builtin_amdgcn_s_barrier_signal(-1);
+                        __builtin_amdgcn_s_barrier_wait(-1);
+                        asm volatile("" ::: "memory");
+                        if(num_loop > 1)
+                        {
+                            ra_fill(I1{});
+                        }
+                        __builtin_amdgcn_sched_barrier(0);
+                        a_cur  = rd_a_all(I0{}, I0{});
+                        sc_cur = rd_sc(I0{}, I0{});
+                        b0_cur = rd_b_half(I0{}, I0{}, I0{});
+                        b1_cur = rd_b_half(I0{}, I0{}, I1{});
+                    }
+                }
+                else
+                {
+                    index_t t = amd_wave_read_first_lane(0);
+                    while(t + 2 < num_loop)
+                    {
+                        tile(I0{}, t, True{});
+                        tile(I1{}, t + 1, True{});
+                        t += 2;
+                    }
+                    tile(I0{}, t, True{});
+                    tile(I1{}, t + 1, False{});
+                    // LDS is reused by the epilogue: every read and fill done, every wave here
+                    asm volatile("s_wait_dscnt 0x0" ::: "memory");
+                    if constexpr(kMx)
+                    {
+                        s_wait_asynccnt_hw<0>();
+                    }
+                    s_wait_tensorcnt_barrier<0 /*tensorcnt*/, 0 /*lgkmcnt*/>();
+                    return make_c_block_tile();
+                }
             }
             else if constexpr(kSplitBarrier)
             {
@@ -2506,6 +2707,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
             typename BElementFunction,
             typename ScaleADramBlockWindowTmp,
             typename ScaleBDramBlockWindowTmp,
+            typename TileHookT               = NoTileHook,
             typename std::enable_if_t<is_detected<is_tuple, AsDramBlockWindowTmp>::value &&
                                           is_detected<is_tuple, BsDramBlockWindowTmp>::value &&
                                           is_detected<is_tuple, ScaleADramBlockWindowTmp>::value &&
@@ -2519,7 +2721,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                    const ScaleADramBlockWindowTmp& scale_a_dram_block_window_tmp,
                    const ScaleBDramBlockWindowTmp& scale_b_dram_block_window_tmp,
                    index_t num_loop,
-                   void* __restrict__ p_smem) const
+                   void* __restrict__ p_smem,
+                   const TileHookT& tile_hook = {}) const
         {
             const index_t warp_id = get_warp_id();
             return wave_specialized_func<HasHotLoop, TailNum>(
@@ -2532,7 +2735,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 warp_id,
                 BlockGemm{},
                 ScaleWindows<ScaleADramBlockWindowTmp, ScaleBDramBlockWindowTmp>{
-                    scale_a_dram_block_window_tmp, scale_b_dram_block_window_tmp});
+                    scale_a_dram_block_window_tmp, scale_b_dram_block_window_tmp},
+                tile_hook);
         }
     };
 
@@ -2612,7 +2816,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
               typename ScaleADramBlockWindowTmp,
               typename ScaleBDramBlockWindowTmp,
               typename AElementFunction,
-              typename BElementFunction>
+              typename BElementFunction,
+              typename TileHookT = NoTileHook>
     CK_TILE_DEVICE auto operator()(const ADramBlockWindowTmp& a_dram_block_window_tmp,
                                    const AElementFunction& a_element_func,
                                    const BDramBlockWindowTmp& b_dram_block_window_tmp,
@@ -2620,7 +2825,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                                    const ScaleADramBlockWindowTmp& scale_a_window,
                                    const ScaleBDramBlockWindowTmp& scale_b_window,
                                    index_t num_loop,
-                                   void* p_smem) const
+                                   void* p_smem,
+                                   const TileHookT& tile_hook = {}) const
     {
         const bool has_hot_loop = Base::BlockHasHotloop(num_loop);
         const auto tail_number  = Base::GetBlockLoopTailNum(num_loop);
@@ -2634,7 +2840,8 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 scale_a_window,
                 scale_b_window,
                 num_loop,
-                p_smem);
+                p_smem,
+                tile_hook);
         };
 
         return Base::TailHandler(RunPipeline, has_hot_loop, tail_number);

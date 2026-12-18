@@ -67,6 +67,20 @@ struct ReadAheadStagedPolicy : ck_tile::GemmPipelineAgBgCrCompTDMV3Policy
     static constexpr bool kReadAheadPackScales         = true;
     static constexpr bool kReadAheadAnyK               = true;
 };
+// Example 55's -policy=readahead_persist_park (MxGemmKernel::kPersistTiles): the staged read-ahead
+// loop with persistent output tiles and the next K atom's LDS reads interleaved one per WMMA
+// (example 55 builds it with expert scheduling; correct without it). PersistPlainPolicy: the same
+// without the interleave (B and A in halves).
+struct PersistPolicy : ReadAheadStagedPolicy
+{
+    static constexpr bool kReadAheadPersistTiles           = true;
+    static constexpr bool kReadAheadBlockB                 = true;
+    static constexpr ck_tile::index_t kReadAheadInterleave = 1;
+};
+struct PersistPlainPolicy : ReadAheadStagedPolicy
+{
+    static constexpr bool kReadAheadPersistTiles = true;
+};
 // Example 55's -policy=readahead_splitk: cluster-fused split-K (MxGemmKernel::kClusterSplitK)
 // on the read-ahead loop with cluster barriers, without the K-tile L2 prefetch (kReadAheadGl2Dist
 // 0), an even K tile count per split; and with kReadAheadAnyK, any K tile count per split. The
@@ -301,8 +315,12 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
             GTEST_SKIP() << "cluster launch is not enabled on gfx1250 asicRevision=0";
     }
 
-    void
-    Run(ck_tile::index_t M, ck_tile::index_t N, ck_tile::index_t K, ck_tile::index_t k_batch = 1)
+    // tiles (kPersistTiles): up to that many output tiles per workgroup (PersistentGridSize)
+    void Run(ck_tile::index_t M,
+             ck_tile::index_t N,
+             ck_tile::index_t K,
+             ck_tile::index_t k_batch = 1,
+             ck_tile::index_t tiles   = 1)
     {
         using Kernel                 = typename Cfg::Kernel;
         using Pipeline               = typename Cfg::Pipeline;
@@ -357,7 +375,13 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
                                                     N);
         auto kargs = Kernel::MakeKernelArgs(args);
         // Cluster-fused split-K: the workspace (uninitialised; none at k_batch 1), and C filled
-        // with a NaN pattern so that an output the reduction misses fails.
+        // with a NaN pattern so that an output the reduction misses fails (persistent tiles: so
+        // that a tile no workgroup reaches fails).
+        if constexpr(Kernel::kPersistTiles)
+        {
+            ASSERT_EQ(hipMemset(c_dev.GetDeviceBuffer(), 0xFF, c_elems * sizeof(CDataType)),
+                      hipSuccess);
+        }
         std::unique_ptr<ck_tile::DeviceMem> ws_dev;
         if constexpr(Kernel::kClusterSplitK)
         {
@@ -376,7 +400,8 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
         }
         ASSERT_TRUE(Kernel::IsSupportedArgument(kargs))
             << "M=" << M << " N=" << N << " K=" << K << " k_batch=" << k_batch;
-        const dim3 grids  = Kernel::GridSize(M, N, k_batch);
+        const dim3 grids  = Kernel::kPersistTiles ? Kernel::PersistentGridSize(M, N, tiles)
+                                                  : Kernel::GridSize(M, N, k_batch);
         const dim3 blocks = Kernel::BlockSize();
         if constexpr(Cfg::kCluster || Kernel::kClusterSplitK)
             ck_tile::launch_kernel(
@@ -417,10 +442,10 @@ class TestMxGemmTdmV3ReadAhead : public ::testing::Test
                 if(!(std::fabs(got - s) <= tol) && bad++ < 8)
                     ADD_FAILURE() << "C(" << m << ", " << n << ") = " << got << ", expected " << s
                                   << " (M=" << M << " N=" << N << " K=" << K
-                                  << " k_batch=" << k_batch << ")";
+                                  << " k_batch=" << k_batch << " tiles=" << tiles << ")";
             }
         EXPECT_EQ(bad, 0u) << "mismatches, M=" << M << " N=" << N << " K=" << K
-                           << " k_batch=" << k_batch;
+                           << " k_batch=" << k_batch << " tiles=" << tiles;
     }
 };
 

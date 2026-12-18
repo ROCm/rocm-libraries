@@ -164,6 +164,21 @@ struct ReadAheadStagedPolicy : TunedPolicy
     [[maybe_unused]] static constexpr bool kReadAheadPackScales         = true;
     [[maybe_unused]] static constexpr bool kReadAheadAnyK               = true;
 };
+#if defined(EX55_EXPERT)
+// The _expert executable only (built with -mllvm --amdgpu-expert-scheduling-mode: the compiler
+// places the VALU dependency waits, s_wait_alu, and the wave runs without the hardware's
+// interlocks). -policy=readahead_persist_park: the read-ahead loop with the next K atom's LDS
+// reads interleaved one per WMMA (kReadAheadInterleave; without expert scheduling it stalls on
+// the interlocks), and -persist N output tiles per workgroup a grid apart
+// (kReadAheadPersistTiles): the next tile's first K tile loaded during the last, and the C
+// tile's slabs in LDS stage 1, stored before the next tile's stage-1 fill.
+struct ReadAheadPersistParkPolicy : ReadAheadStagedPolicy
+{
+    [[maybe_unused]] static constexpr bool kReadAheadPersistTiles           = true;
+    [[maybe_unused]] static constexpr bool kReadAheadBlockB                 = true;
+    [[maybe_unused]] static constexpr ck_tile::index_t kReadAheadInterleave = 1;
+};
+#endif
 // -policy=readahead_anyk_nopf: as above, with cluster barriers (early signal).
 struct ReadAheadAnyKNoPrefetchPolicy : ReadAheadStagedPolicy
 {
@@ -212,15 +227,16 @@ template <ck_tile::index_t TileM,
           ck_tile::index_t EpiLdsPad  = 0>
 struct Instance
 {
-    using CDataType                          = CDataType_;
-    using PipelinePolicy                     = Policy;
-    static constexpr bool kPad               = !TdmEpi; // CShuffle: partial C tiles; TDM clips
-    static constexpr bool kTransC            = true;
-    static constexpr ck_tile::index_t kTileM = TileM;
-    static constexpr ck_tile::index_t kTileN = TileN;
-    static constexpr ck_tile::index_t kWarpM = WarpTile;
-    static constexpr ck_tile::index_t kWarpN = WarpTile;
-    static constexpr bool kCluster           = ClusterM * ClusterN > 1;
+    using CDataType                             = CDataType_;
+    using PipelinePolicy                        = Policy;
+    static constexpr bool kPad                  = !TdmEpi; // CShuffle: partial C tiles; TDM clips
+    static constexpr bool kTransC               = true;
+    static constexpr ck_tile::index_t kTileM    = TileM;
+    static constexpr ck_tile::index_t kTileN    = TileN;
+    static constexpr ck_tile::index_t kWarpM    = WarpTile;
+    static constexpr ck_tile::index_t kWarpN    = WarpTile;
+    static constexpr bool kCluster              = ClusterM * ClusterN > 1;
+    static constexpr ck_tile::index_t kClusterN = ClusterN;
     using TileShape =
         std::conditional_t<kCluster,
                            ck_tile::ClusterTileGemmShape<ck_tile::sequence<ClusterM, ClusterN, 1>,
@@ -594,8 +610,11 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
         return 2;
     }
     hipStream_t stream = nullptr;
-    const dim3 grids   = Kernel::GridSize(p.M, p.N, k_batch);
-    const dim3 blocks  = Kernel::BlockSize();
+    // (kReadAheadPersistTiles: up to -persist output tiles per workgroup)
+    const dim3 grids  = Kernel::kPersistTiles
+                            ? Kernel::PersistentGridSize(p.M, p.N, arg.get_int("persist"))
+                            : Kernel::GridSize(p.M, p.N, k_batch);
+    const dim3 blocks = Kernel::BlockSize();
     // (cluster-fused split-K: the K splits in the cluster's z, ClusterSize(k_batch))
     const dim3 cluster = Kernel::ClusterSize(k_batch);
     auto launch        = [&] {
@@ -933,6 +952,10 @@ int dispatch_policy(const ck_tile::ArgParser& arg)
     EX55_TUNED("readahead_anyk_nopf", ReadAheadAnyKNoPrefetchPolicy, 64, 64, 256, 2, 4, 0, 2, 0)
     EX55_TUNED("readahead_staged", ReadAheadStagedPolicy, 256, 256, 256, 1, 1, 2, 4, 8)
     EX55_TUNED("readahead_staged", ReadAheadStagedPolicy, 256, 256, 256, 2, 4, 2, 4, 8)
+#if defined(EX55_EXPERT)
+    // (parked: four 64-row slabs, two in A stage 1 and two in B stage 1)
+    EX55_TUNED("readahead_persist_park", ReadAheadPersistParkPolicy, 256, 256, 256, 2, 4, 2, 4, 8)
+#endif
 #undef EX55_TUNED
     std::printf("unsupported -policy=%s -tile=%s -cluster=%s (see the header)\n",
                 policy.c_str(),
@@ -1000,6 +1023,9 @@ int main(int argc, char* argv[])
                 "default",
                 "default | wide | readahead_anyk | readahead_anyk_nopf | readahead_staged | "
                 "readahead_splitk | readahead_splitk_anyk (tuned; see the header)")
+        .insert("persist",
+                "1",
+                "-policy=readahead_persist_park: N output tiles per workgroup, a grid apart")
         .insert("mode", "verify-sparse", "verify-sparse | verify-rand | peak | sustained")
         .insert("data", "rand", "input data for peak/sustained: rand | sparse")
         .insert("seed", "12345", "RNG seed for the inputs")

@@ -16,4 +16,16 @@ if(GPU_TARGETS MATCHES "gfx125")
   if(CK_USE_OCP_FP8)
     target_compile_options(${EXAMPLE_COMP_TDM_V3_MX_FP8} PRIVATE -DCK_TILE_USE_OCP_FP8)
   endif()
+  # SCRATCH: the same benchmark built with expert scheduling (the compiler places the VALU
+  # dependency waits; every kernel of the executable runs without the hardware interlocks), with
+  # the -policy configurations that rely on it (EX55_EXPERT).
+  set(EXAMPLE_COMP_TDM_V3_MX_FP8_EXPERT ${EXAMPLE_COMP_TDM_V3_MX_FP8}_expert)
+  add_executable(${EXAMPLE_COMP_TDM_V3_MX_FP8_EXPERT} gemm_comp_tdm_v3_mx_fp8_bench.cpp)
+  set_property(TARGET ${EXAMPLE_COMP_TDM_V3_MX_FP8_EXPERT} PROPERTY HIP_ARCHITECTURES ${_comp_tdm_v3_mx_archs})
+  target_compile_options(${EXAMPLE_COMP_TDM_V3_MX_FP8_EXPERT} PRIVATE
+      -mllvm -enable-noalias-to-md-conversion=0 "SHELL:-mllvm -enable-post-misched=1"
+      "SHELL:-mllvm --amdgpu-expert-scheduling-mode" -DEX55_EXPERT)
+  if(CK_USE_OCP_FP8)
+    target_compile_options(${EXAMPLE_COMP_TDM_V3_MX_FP8_EXPERT} PRIVATE -DCK_TILE_USE_OCP_FP8)
+  endif()
 endif()

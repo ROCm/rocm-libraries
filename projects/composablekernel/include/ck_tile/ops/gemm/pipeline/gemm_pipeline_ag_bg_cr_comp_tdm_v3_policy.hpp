@@ -107,6 +107,18 @@ struct GemmPipelineAgBgCrCompTDMV3Policy : public GemmPipelineAgBgCrCompTDMDefau
     /// inside the range and at the end of K. Off: an even count of whole K tiles only (rejected on
     /// the host otherwise), and the even-count kernels are unchanged.
     static constexpr bool kReadAheadAnyK = false;
+    /// kReadAhead with MxGemmKernel (cluster launch, row-major A, column-major B, no split-K):
+    /// several output tiles per workgroup, the host's grid of N tiles apart in N (see
+    /// MxGemmKernel::PersistentGridSize). The next output tile's first K tile is loaded during
+    /// the current tile's last, and the C tile's epilogue slabs go into LDS stage 1, which is
+    /// free after the last K tile; their stores overlap the start of the next tile, and the next
+    /// tile's stage-1 fill waits for them. Needs a staged TDM epilogue whose slabs fit A and B
+    /// stage 1, no cluster barriers and no L2 prefetch.
+    static constexpr bool kReadAheadPersistTiles = false;
+    /// kReadAhead: R > 0 interleaves the next K atom's LDS reads with the K atom's WMMAs (one
+    /// WMMA, then R reads) instead of the phases above. Without the compiler's expert scheduling
+    /// mode (-mllvm --amdgpu-expert-scheduling-mode) the reads stall on the hardware interlocks.
+    static constexpr index_t kReadAheadInterleave = 0;
     /// kReadAhead with a cluster launch: one cluster barrier per K tile before the refill;
     /// kReadAheadClusterEarly signals it in the K atom before the tile's last, right after the
     /// stage's last LDS reads are issued, instead of after the workgroup barrier.

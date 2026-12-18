@@ -346,6 +346,22 @@ struct MxGemmKernel
             return false;
     }();
 
+    template <typename T>
+    using has_persist_tiles = decltype(T::kReadAheadPersistTiles);
+    /**
+     * @brief Persistent output tiles (the comp_tdm_v3 read-ahead pipeline's
+     * kReadAheadPersistTiles): each workgroup runs its output tile and those a grid apart in N.
+     * Launch PersistentGridSize(M, N, tiles) in clusters of ClusterSize(); k_batch must be 1.
+     * The C tile's epilogue slabs go into the pipeline's LDS stage 1 (the epilogue needs no LDS
+     * of its own beyond the pipeline's).
+     */
+    static constexpr bool kPersistTiles = []() {
+        if constexpr(is_detected<has_persist_tiles, MxGemmPipeline>{})
+            return static_cast<bool>(MxGemmPipeline::kReadAheadPersistTiles);
+        else
+            return false;
+    }();
+
     // The MX TDM pipelines' partitioner and LDS budget.
     static constexpr bool CheckPipelineConfig()
     {
@@ -677,6 +693,27 @@ struct MxGemmKernel
     }
     using BaseKernel::ClusterSize;
 
+    /// Persistent output tiles (kPersistTiles): the grid for up to `tiles` output tiles per
+    /// workgroup, ceil(N / (NPerBlock * cluster N * tiles)) whole clusters of N tiles. Without
+    /// kPersistTiles, or with tiles <= 1, GridSize(M, N, 1).
+    CK_TILE_HOST static dim3 PersistentGridSize(index_t M, index_t N, index_t tiles)
+    {
+        if constexpr(kPersistTiles)
+        {
+            if(tiles > 1)
+            {
+                const index_t step =
+                    TilePartitioner::NPerBlock * TilePartitioner::BlockGemmShape::kclusterN * tiles;
+                return BaseKernel::GridSize(M, integer_divide_ceil(N, step) * step / tiles, 1);
+            }
+        }
+        else
+        {
+            ignore = tiles;
+        }
+        return BaseKernel::GridSize(M, N, 1);
+    }
+
     /// For a pipeline that checks problems itself (kPipelineChecks): nullptr if this instance runs
     /// `kargs`, else why not. Its operands and E are packed and it runs at k_batch == 1.
     CK_TILE_HOST static const char* GetUnsupportedReason(const KernelArgs& kargs)
@@ -700,6 +737,16 @@ struct MxGemmKernel
             if(log)
                 CK_TILE_ERROR("MX GEMM: k_batch must be >= 1.");
             return false;
+        }
+
+        if constexpr(kPersistTiles)
+        {
+            if(kargs.k_batch != 1)
+            {
+                if(log)
+                    CK_TILE_ERROR("MX GEMM: persistent output tiles need k_batch == 1.");
+                return false;
+            }
         }
 
         // Cluster-fused split-K reduces in the kernel and stores C with plain stores.
@@ -1496,6 +1543,84 @@ struct MxGemmKernel
 
         const index_t num_loop =
             amd_wave_read_first_lane(TilePartitioner::GetLoopNum(splitk_batch_offset.splitted_k));
+
+        // kPersistTiles: this workgroup's output tiles are its own and those gridDim.y N tiles
+        // on, ... (the host launches PersistentGridSize). The pipeline loops over them and runs
+        // this epilogue per tile, with its slabs in the pipeline's LDS stage 1 and its stores
+        // left in flight; the last are retired here. SGPRs are short in the K loops: the hook
+        // recomputes what it needs where it is used, from the workgroup ids, gridDim and the
+        // kernel arguments reloaded from the kernarg segment (the only kernel argument, at
+        // offset 0), so none of it stays live there.
+        if constexpr(kPersistTiles)
+        {
+            static_assert(DstInMemOp == memory_operation_enum::set && !kClusterSplitK,
+                          "kPersistTiles: no split-K");
+            static_assert(BaseKernel::ClusterLaunch && !BaseKernel::kPartitionerGrid2D &&
+                              !kOffsetPtrsByTileCoords && !kOffsetBPtrsByTileCoords,
+                          "kPersistTiles: cluster launch (N tiles along grid y, unshifted "
+                          "pointers)");
+            static_assert(is_tdm_epilogue_v<EpiloguePipeline>,
+                          "kPersistTiles: a staged TDM epilogue");
+            // the kernel arguments, read again where used (laundered: not merged with the entry's
+            // loads); only the fields read are loaded
+            const auto kargs_again = []() {
+#if defined(__HIP_DEVICE_COMPILE__)
+                using KernargPtr = const __attribute__((address_space(4))) KernelArgs*;
+                auto raw         = __builtin_amdgcn_kernarg_segment_ptr();
+                asm volatile("" : "+s"(raw));
+                return __builtin_bit_cast(KernargPtr, raw);
+#else
+                return static_cast<const KernelArgs*>(nullptr);
+#endif
+            };
+            // N tile index of output tile j (the N step between tiles: gridDim.y N tiles)
+            const auto tile_n = [=](index_t j) {
+                const auto [tm, tn] = TilePartitioner::GetOutputTileIndex(
+                    static_cast<index_t>(blockIdx.x), static_cast<index_t>(blockIdx.y));
+                ignore = tm;
+                return amd_wave_read_first_lane(tn + j * static_cast<index_t>(gridDim.y));
+            };
+            const auto has_next = [=](index_t j) {
+                const index_t n = kargs_again()->N;
+                return (tile_n(j + 1) * TilePartitioner::NPerBlock) < n;
+            };
+            const auto dn = [=]() {
+                return amd_wave_read_first_lane(static_cast<index_t>(gridDim.y) *
+                                                TilePartitioner::NPerBlock);
+            };
+            // the C tile's slabs: as many as fit in A stage 1 from p_lo on, the rest in B stage 1
+            // from p_hi on
+            const auto epilogue = [=](const auto& c_tile, index_t j, void* p_lo, void* p_hi) {
+                const auto ka       = kargs_again();
+                const auto [tm, tn] = TilePartitioner::GetOutputTileIndex(
+                    static_cast<index_t>(blockIdx.x), static_cast<index_t>(blockIdx.y));
+                ignore        = tn;
+                auto c_window = BaseKernel::template MakeCBlockWindows<DstInMemOp>(
+                    static_cast<EDataType*>(ka->e_ptr),
+                    amd_wave_read_first_lane(tm * TilePartitioner::MPerBlock),
+                    amd_wave_read_first_lane(tile_n(j) * TilePartitioner::NPerBlock),
+                    BaseKernel::MakeDefaultETensorDescriptor(ka->M, ka->N, ka->stride_E));
+                constexpr index_t kSlabs = EpiloguePipeline::kNumStages;
+                constexpr index_t kSlabB = EpiloguePipeline::kSlabBytes;
+                constexpr index_t kLo = min(kSlabs, MxGemmPipeline::GetALdsStageBytes() / kSlabB);
+                static_assert((kSlabs - kLo) * kSlabB <= MxGemmPipeline::GetBLdsStageBytes(),
+                              "kPersistTiles: the C tile's slabs fit A and B LDS stage 1");
+                EpiloguePipeline{}.template store_parked<kLo>(c_window, c_tile, p_lo, p_hi);
+            };
+            using Hook = typename MxGemmPipeline::
+                template TileHook<decltype(epilogue), decltype(has_next), decltype(dn)>;
+            MxGemmPipeline{}.template operator()(as_block_window,
+                                                 AElementWise{},
+                                                 bs_block_window,
+                                                 BElementWise{},
+                                                 scale_a_block_window,
+                                                 scale_b_block_window,
+                                                 num_loop,
+                                                 smem_ptr,
+                                                 Hook{epilogue, has_next, dn});
+            s_wait_tensorcnt();
+            return;
+        }
 
         const auto& c_block_tile = MxGemmPipeline{}.template operator()(as_block_window,
                                                                         AElementWise{},

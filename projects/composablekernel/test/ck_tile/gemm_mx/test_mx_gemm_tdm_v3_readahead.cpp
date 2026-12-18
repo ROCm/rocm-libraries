@@ -22,6 +22,12 @@
  *          - Cluster-fused split-K (MxGemmKernel::kClusterSplitK, example 55's
  *            -policy=readahead_splitk): k_batch 2 and 4, partial and cluster-padding tiles, odd K
  *            tile counts per split with kReadAheadAnyK, and the host checks.
+ *          - Persistent output tiles (MxGemmKernel::kPersistTiles, example 55's
+ *            -policy=readahead_persist_park), with and without the interleaved reads: up to 1, 2
+ *            and 3 output tiles per workgroup, workgroups with fewer tiles, partial last M and N
+ *            tiles, a single K tile, odd K tile counts and a partial last K tile; C's slabs parked
+ *            in LDS stage 1 (as many as fit in A stage 1, the rest in B stage 1). Host checks:
+ *            k_batch must be 1, and PersistentGridSize.
  *          - Host only: the per-M-tile scale row stride (GetScalePacksKRowStride) rounds up to
  *            whole K tiles in every swizzled configuration.
  *          - The default K loop with wide scale reads takes K tails: a partial last K tile and K
@@ -74,6 +80,56 @@ TYPED_TEST(TestMxGemmTdmV3ReadAheadEvenK, ScaleRowStrideRoundsToKTiles)
     using Kernel = typename TypeParam::Kernel;
     EXPECT_EQ(Kernel::GetScalePacksKRowStride(512), 4);
     EXPECT_EQ(Kernel::GetScalePacksKRowStride(640), 6);
+}
+
+// --- persistent output tiles ---------------------------------------------------------------------
+
+template <typename Cfg>
+class TestMxGemmTdmV3Persist : public TestMxGemmTdmV3ReadAhead<Cfg>
+{
+};
+// 128x128 tiles: C's two 64-row slabs fit A stage 1; 256x256 tiles (example 55's instance): two of
+// its four slabs in A stage 1, two in B stage 1. 2x4 clusters: N tiles in steps of four per output
+// tile of a workgroup.
+using PersistConfigs =
+    ::testing::Types<Config<PersistPolicy, true, 2, 4, 128, 128, 256, 2, 2, 8>,
+                     Config<PersistPlainPolicy, true, 2, 4, 128, 128, 256, 2, 2, 8>,
+                     Config<PersistPolicy, true, 2, 4, 256, 256, 256, 2, 4, 8>>;
+TYPED_TEST_SUITE(TestMxGemmTdmV3Persist, PersistConfigs);
+
+TYPED_TEST(TestMxGemmTdmV3Persist, Tiles)
+{
+    constexpr ck_tile::index_t kStep = TypeParam::kTileN * 4; // N per output tile of a workgroup
+    const ck_tile::index_t M         = 2 * TypeParam::kTileM;
+    for(ck_tile::index_t tiles : {1, 2, 3})
+        this->Run(M, kStep * tiles, 512, 1, tiles);
+    // workgroups with fewer tiles (the last N step partial), partial last M and N tiles
+    this->Run(M, kStep * 2 + kStep / 2, 512, 1, 3);
+    this->Run(M - 40, kStep * 2 - 72, 512, 1, 2);
+}
+TYPED_TEST(TestMxGemmTdmV3Persist, KTiles)
+{
+    constexpr ck_tile::index_t kStep = TypeParam::kTileN * 4;
+    const ck_tile::index_t M         = 2 * TypeParam::kTileM;
+    // a single K tile, three K tiles (odd), two and a half (a partial last K tile), six
+    for(ck_tile::index_t k : {256, 768, 640, 1536})
+        this->Run(M, kStep * 2, k, 1, 2);
+}
+TYPED_TEST(TestMxGemmTdmV3Persist, HostChecks)
+{
+    using Kernel = typename TypeParam::Kernel;
+    static_assert(Kernel::kPersistTiles);
+    EXPECT_TRUE(HostSupported<TypeParam>(512, 2048, 512));
+    EXPECT_FALSE(HostSupported<TypeParam>(512, 2048, 512, 2));
+    // whole clusters of N tiles: ceil(N / (step * tiles)) steps
+    constexpr ck_tile::index_t kStep = TypeParam::kTileN * 4;
+    const auto eq = [](dim3 a, dim3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    EXPECT_TRUE(
+        eq(Kernel::PersistentGridSize(512, kStep * 6, 3), Kernel::GridSize(512, kStep * 2, 1)));
+    EXPECT_TRUE(
+        eq(Kernel::PersistentGridSize(512, kStep * 6 + 1, 3), Kernel::GridSize(512, kStep * 3, 1)));
+    EXPECT_TRUE(
+        eq(Kernel::PersistentGridSize(512, kStep * 6, 1), Kernel::GridSize(512, kStep * 6, 1)));
 }
 
 // --- with kReadAheadAnyK ----------------------------------------------------------------------
