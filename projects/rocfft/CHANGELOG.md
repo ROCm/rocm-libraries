@@ -30,6 +30,15 @@ Documentation for rocFFT is available at
   * 36864
   * 40000
 
+### Changed
+
+* `rocfft_plan_description_set_load_callback` and `rocfft_plan_description_set_store_callback` now reject symbol
+  names that are longer than 1024 bytes, returning `rocfft_status_invalid_arg_value`.
+* rocFFT APIs now return `rocfft_status_invalid_arg_value` instead of `rocfft_status_failure` when an invalid argument
+  is detected internally.  For example, `rocfft_plan_description_set_load_callback` and
+  `rocfft_plan_description_set_store_callback` now return `rocfft_status_invalid_arg_value` for symbol names that
+  contain illegal characters or begin with a digit.
+
 ### Resolved issues
 
 * Updated the documentation on setting input and output fields for in-place transforms, which was outdated.

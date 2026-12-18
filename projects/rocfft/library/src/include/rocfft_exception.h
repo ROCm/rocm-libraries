@@ -34,6 +34,14 @@ catch(rocfft_status e)
 {
     return e;
 }
+catch(const std::invalid_argument& e)
+{
+    if(LOG_TRACE_ENABLED())
+    {
+        (*LogSingleton::GetInstance().GetTraceOS()) << e.what() << std::endl;
+    }
+    return rocfft_status_invalid_arg_value;
+}
 catch(const std::runtime_error& e)
 {
     if(LOG_TRACE_ENABLED())
