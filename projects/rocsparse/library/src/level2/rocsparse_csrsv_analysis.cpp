@@ -321,7 +321,9 @@ rocsparse_status rocsparse::gtrm_analysis(rocsparse_handle          handle,
     hipStream_t stream = handle->stream;
 
     // The total buffer size, accumulated as the buffer-size query accumulates it, is checked as
-    // a whole before any allocation or write.
+    // a whole before any allocation or write. Only the status is used: this routine has no
+    // buffer-size argument to compare the size with. The callers already ran
+    // csrsv_analysis_check_size before replacing their stored analysis.
     size_t required_buffer_size{};
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_analysis_required_buffer_size(
         handle, trans, m, nnz, csr_row_ptr_indextype, csr_col_ind_indextype, required_buffer_size));

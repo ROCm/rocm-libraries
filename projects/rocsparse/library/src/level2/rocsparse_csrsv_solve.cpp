@@ -87,6 +87,7 @@ rocsparse_status rocsparse::csrsv_solve(rocsparse_handle            handle,
 
     // Total buffer size, formed by the same helper that csrsv_solve_buffer_size uses. The sum is
     // checked as a whole, so a total that is not representable is rejected before the first write.
+    // Only the status is used: csrsv_solve has no buffer-size argument to compare the size with.
     size_t required_buffer_size{};
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_solve_required_buffer_size(
         trans, A->rows, batch_count, A->batch_count, A->nnz, A->data_type, required_buffer_size));
