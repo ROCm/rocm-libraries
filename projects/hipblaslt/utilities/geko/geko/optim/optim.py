@@ -428,6 +428,17 @@ def run(
     runner(tuning_dir)
 
 
+def _solution_changed(df: pd.DataFrame) -> pd.Series:
+    """Whether the tuned solution differs from the reference one.
+
+    Solutions are compared by solution name when the benchmark reports it: solutions
+    that differ only in WorkGroupMappingXCC share a kernel name, so a kernel-name
+    comparison would drop a tuned winner that only changes it.
+    """
+    column = "solution" if {"solution_reference", "solution_tuned"} <= set(df.columns) else "kernel"
+    return df[f"{column}_reference"] != df[f"{column}_tuned"]
+
+
 def analyze(
     hipblaslt_path: str | Path,
     lib_dir: str | Path,
@@ -536,7 +547,7 @@ def analyze(
     logger.info(f"RAW benchmark results saved in '{output_dir}/raw_results.csv'")
 
     # TODO also minimum diff, e.g. half a us
-    mask = (df["kernel_reference"] != df["kernel_tuned"]) * (df["ratio"] >= up_thr) * df["valid"]
+    mask = _solution_changed(df) * (df["ratio"] >= up_thr) * df["valid"]
     final_df = df[mask]
     final_enriched = df_enriched[mask]
 

@@ -120,6 +120,8 @@ def create_kernel(MT0=256, MT1=256, fp4=False, depthU=None,
         "MIInputPerThreadB": matrixInstK // 4,
         "MIWaveGroup": list(miWaveGroup),
         "WavefrontSize": waveSize,
+        "NumLdsBlk": 2,
+        "NumThreads": waveSize * miWaveGroup[0] * miWaveGroup[1],
         "SourceSwap": sourceSwap,
         "MIArchVgpr": is_gfx1250,
         "NonTemporalA": 0,
@@ -338,7 +340,7 @@ def make_writer_and_tileinfos(kernel, fp4=False):
     scaleTiA = makeTileInfo('MXSA', kernel) if fp4 else None
     scaleTiB = makeTileInfo('MXSB', kernel) if fp4 else None
 
-    writer = SimpleNamespace()
+    writer = SimpleNamespace(ldsTotalSize=0)
     writer.vgprPool = RegisterPool(0, RegisterType.Vgpr, False)
     writer.agprPool = RegisterPool(0, RegisterType.Accvgpr, False)
     writer.sgprPool = RegisterPool(0, RegisterType.Sgpr, False)
@@ -2428,6 +2430,101 @@ class TestBuildPreloop:
         assert ('SB', 0) in inc_keys
 
 
+class TestProgressiveFirstWait:
+    """The PGR1 pre-loop issues in the loop's order and waits for a prefix only."""
+
+    @staticmethod
+    def _mxfp8_cfg(numSubIterK=8, progressive=True):
+        """MT16x16 DU1024-like single-partition config: one scale load per tensor."""
+        return SchedulerConfig(
+            numMFMATilesM=1, numMFMATilesN=1, numSubIterK=numSubIterK,
+            lrA=ReadGranularity(1, 1), lrB=ReadGranularity(1, 1),
+            grA=ReadGranularity(1, 1), grB=ReadGranularity(1, 1),
+            lrSA=ReadGranularity(1, numSubIterK), lrSB=ReadGranularity(1, numSubIterK),
+            grSA=ReadGranularity(1, numSubIterK), grSB=ReadGranularity(1, numSubIterK),
+            pgr=1, progressiveFirstWait=progressive)
+
+    @staticmethod
+    def _preloop(cfg):
+        sched = LogicalScheduler(cfg)
+        sched.build()
+        group = sched.build_preloop()[0][0]
+        grs = [em.source for em in group if em.opType == 'gr']
+        wait = next(em.source for em in group if em.opType == 'wait_gr')
+        return sched, grs, wait
+
+    def test_prefetch_follows_loop_issue_order(self):
+        _, grs, _ = self._preloop(self._mxfp8_cfg())
+        order = [(g.tensor, g.tiles.subIterK_start) for g in grs]
+        expected = [('A', 0), ('B', 0), ('SA', 0), ('SB', 0)]
+        expected += [(t, k) for k in range(1, 8) for t in 'AB']
+        assert order == expected
+        assert all(g.mtIteration == 0 for g in grs)
+
+    def test_first_wait_keeps_loads_after_the_last_needed_one_in_flight(self):
+        _, _, wait = self._preloop(self._mxfp8_cfg())
+        assert wait.progressive
+        assert wait.trailingLoads == 0
+        counts = wait.wait_gr_counts
+        # SB is the last load the pre-loop local reads need; A1..A7 and B1..B7 follow it.
+        assert (counts.A, counts.B, counts.SA, counts.SB) == (7, 7, 0, 0)
+        assert not (counts.use_num_gr_total or counts.use_gr_placement_counts)
+
+    def test_flag_off_keeps_legacy_prefetch_and_full_drain(self):
+        _, grs, wait = self._preloop(self._mxfp8_cfg(progressive=False))
+        assert [g.tensor for g in grs] == ['A', 'B', 'SA', 'SB']
+        assert not wait.progressive
+        assert str(wait.wait_gr_counts) == "0"
+
+    def test_progressive_wait_survives_deepcopy(self):
+        import copy
+        _, _, wait = self._preloop(self._mxfp8_cfg())
+        wait.trailingLoads = 2
+        clone = copy.deepcopy(wait)
+        assert clone.progressive and clone.trailingLoads == 2
+
+    @pytest.mark.parametrize("kwargs", [
+        dict(partSizeM=4, partSizeN=8),
+        dict(grSA_k_gran=2, grSB_k_gran=2),
+    ], ids=["multi_partition", "multi_du"])
+    def test_falls_back_to_legacy_outside_single_partition_single_du(self, kwargs):
+        cfg = make_cfg_256x256_fp4(pgr=1, **kwargs)
+        cfg.progressiveFirstWait = True
+        _, grs, wait = self._preloop(cfg)
+        assert not wait.progressive
+        assert str(wait.wait_gr_counts) == "0"
+        assert [g.mtIteration for g in grs] == [0] * len(grs)
+
+    def test_no_overlapping_read_drains_fully(self):
+        sched, grs, _ = self._preloop(self._mxfp8_cfg())
+        assert str(sched._first_wait_counts(grs, [])) == "0"
+
+    def test_emitter_adds_trailing_loads_to_the_count(self):
+        from types import SimpleNamespace
+        emitter = TestEmitWaitGrPlacementCounts._emitter(loadRatioA=0.5, loadRatioB=0.5)
+
+        def wait(progressive):
+            source = SimpleNamespace(
+                wait_gr_counts=WaitGRCounts(A=7, B=7), force_drain=False,
+                adjustVmcnt=True, progressive=progressive, trailingLoads=2)
+            return emitter.emit_wait_gr(source)[0]
+
+        # Two loads per A/B atom at a load ratio of 0.5.
+        assert wait(False).vlcnt == 28
+        assert "trailing" not in wait(False).comment
+        assert wait(True).vlcnt == 30
+        assert "trailing=2" in wait(True).comment
+        assert wait(True).comment.startswith("Wait GR (")
+
+    def test_emitter_ignores_trailing_loads_on_a_full_drain(self):
+        from types import SimpleNamespace
+        emitter = TestEmitWaitGrPlacementCounts._emitter()
+        source = SimpleNamespace(
+            wait_gr_counts=WaitGRCounts(), force_drain=True, adjustVmcnt=True,
+            progressive=True, trailingLoads=2)
+        assert emitter.emit_wait_gr(source)[0].vlcnt == 0
+
+
 class TestBuildNGLL:
 
     def test_256x256_fp4(self):
@@ -2676,7 +2773,10 @@ class TestReleaseUnusedTailTiles:
     @staticmethod
     def _tile():
         pool = MagicMock()
-        return MagicMock(regList=MagicMock(pool=pool, indices=[7])), pool
+        tile = MagicMock(regList=MagicMock(pool=pool, indices=[7]))
+        # A plain tile has no pool base handle; only scale tiles with a temp do.
+        tile.poolBase = None
+        return tile, pool
 
     def _sched(self):
         sched = LogicalScheduler(make_cfg_256x256_fp4())
@@ -6331,6 +6431,23 @@ class TestMainLoopLdsReads:
         c0, c1 = self._published(SWaitCnt(vlcnt=0))
         with pytest.raises(RuntimeError, match="before an s_waitcnt retires it and an s_barrier"):
             self._check(c0, [c1[0], c1[2]])
+
+    def test_a_single_wave_needs_no_barrier_behind_the_retiring_wait(self):
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsReads
+        c0, c1 = self._published(SWaitCnt(vlcnt=0))
+        bodies, origins = self._loop(c0, [c1[0], c1[2]])
+        assert checkMainLoopLdsReads(bodies, origins, needsBarrier=False) == 2
+        with pytest.raises(RuntimeError, match="before an s_waitcnt retires it and an s_barrier"):
+            checkMainLoopLdsReads(bodies, origins, needsBarrier=True)
+
+    def test_a_single_wave_still_needs_the_wait_to_retire_the_load(self):
+        from rocisa.instruction import SWaitCnt
+        from tensilelite.Components.Subtile.ScheduleChecks import checkMainLoopLdsReads
+        c0, c1 = self._published(SWaitCnt(vlcnt=1))
+        bodies, origins = self._loop(c0, [c1[0], c1[2]])
+        with pytest.raises(RuntimeError, match="before an s_waitcnt retires it"):
+            checkMainLoopLdsReads(bodies, origins, needsBarrier=False)
 
     def test_vmcnt_retires_only_loads_older_than_the_count(self):
         from rocisa.instruction import SWaitCnt

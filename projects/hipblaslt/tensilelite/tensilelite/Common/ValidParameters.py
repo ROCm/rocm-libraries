@@ -1340,6 +1340,10 @@ validParameters = { # we need to make sure this matches develop
     # accumulator pairs are stored while the final-K-step MFMAs for later pairs run.
     # Scoped to fp4-input (MXFP4) + UseSubtileImpl on gfx950; auto-disabled otherwise.
     "PostLoopStoreInNll": [False, True],
+    # Opt-in lean D store ahead of the generic epilogue, for subtile kernels that have no fused store.
+    # A runtime guard (beta, bias, scaleAlphaVec, activation and scale pointers off, full tile) selects it;
+    # any other launch takes the unchanged generic epilogue.
+    "DirectStoreEpilogue": [False, True],
     # Schedule global read instructions over barrier sync.
     # Only for DirectToLdsA+B + PGR>=2.
     # -1: auto (enable this for PGR>=3)

@@ -760,7 +760,10 @@ namespace TensileLite
                 saSizes[freeIdx] = CeilDivide(saSizes[freeIdx], (size_t)m_mxBlockFreeA);
             }
             saSizes[boundIdx] = mxScaleKBlocks(saSizes[boundIdx], mxBlockA, padScaleTensorFreeDim);
-            if (padScaleTensorFreeDim)
+            // The 32x32 A scale is allocated at its exact size (ceil(M/32) rows) so
+            // sanitizers and bounds checks can catch an overread by the kernel.
+            bool const isExact2DTile = isMX32x32AScale(m_mxBlockFreeA, mxBlockA);
+            if (padScaleTensorFreeDim && !isExact2DTile)
             {
                 auto freeIdx = m_freeIndicesA[0].i;
                 saSizes[freeIdx] = RoundUpToMultiple(saSizes[freeIdx], (size_t)32);

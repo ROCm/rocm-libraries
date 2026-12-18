@@ -216,9 +216,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
   wgmxccBackup = state["WorkGroupMappingXCC"]
 
   try:
-    # Fixed XCC mappings share code except when dynamic/hybrid work queues
+    # Solutions differ by the runtime XCC value, but kernels share code, so only the
+    # kernel name collapses fixed mappings, except when dynamic/hybrid work queues
     # need to preserve the raw launch rank for a multi-XCC mapping.
-    if state["WorkGroupMappingXCC"] != -1:
+    if ignoreInternalArgs and state["WorkGroupMappingXCC"] != -1:
       state["WorkGroupMappingXCC"] = (
           2 if state.get("WorkAssignment") in ("DynamicWorkQueue", "Hybrid")
           and state.get("PersistentXCCMapping", 0) != 0
@@ -277,6 +278,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
                       and bool(state.get("UseSubtileImpl", False)))
     if not isMxf4SubtilePath(state) and not plsinReachable:
       requiredParametersTemp.discard("PostLoopStoreInNll")
+
+    # DirectStoreEpilogue False emits the assembly a kernel had before the parameter existed.
+    if not state.get("DirectStoreEpilogue", False):
+      requiredParametersTemp.discard("DirectStoreEpilogue")
 
     if ignoreInternalArgs:
       # In split mode, GSU>1 and auto GSU use the distinct GSUM kernel name.

@@ -10,25 +10,27 @@ instructions by dispatching each opType to its emit method.
 from __future__ import annotations
 
 from .Kernel import emitMfmaInstruction
+from ...KernelWriterModules import subtileNeedsBarrier
 from .SubtileGREmit import (
     emitSingleBufferLoad, globalReadPtrUpdates, globalReadLDSBufferSwap,
 )
 from .SubtileLREmit import (
     emitSingleDsRead, localReadLDSBufferSwap,
 )
+from .SubtileDTVEmit import dtvDepthUBytes, dtvLoadsPerAtom, dtvLoadsPerDepthU, emitDtvLoads
 from .SubtileScaleEmit import (
-    globalReadDoScaleSubtile, globalReadScalePtrUpdates,
-    SCALE_SUBTILES_PER_GROUP,
+    emitScaleDsRead, globalReadDoScaleSubtile, globalReadScalePtrUpdates, scaleLdsReadBytes, scaleOpSel,
+    scalePhaseShiftBits, SCALE_SUBTILES_PER_GROUP, OddScaleSchemeError, scaleFixIsIdentity,
 )
 from rocisa.code import Module
 from rocisa.instruction import (
-    SWaitCnt, SBarrier, DSLoadB32, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
+    SWaitCnt, SBarrier, SBitcmp1B32, SCmpEQU32, SCmpLeU32,
     SCBranchSCC0, SCBranchSCC1, SMovB32, SNop, VAddU32, VAndB32, VCmpGEI32, VCmpGTI32, VCmpLeI32,
     VCmpLtI32, VCndMaskB32, VLShiftLeftB32, VLShiftRightB32, VMovB32, VPermB32, VSubI32,
     LocalReadInstruction,
 )
 from rocisa.instruction import SWaitTensorcnt
-from rocisa.container import vgpr, sgpr, DSModifiers, ContinuousRegister
+from rocisa.container import vgpr, sgpr, ContinuousRegister
 from rocisa.code import Label
 
 
@@ -37,11 +39,14 @@ class SWaitCntEx(SWaitCnt):
 
     isWaitGr is a typed marker the instruction scheduler uses to identify the
     wait_gr SWaitCnt (instead of substring-matching the instruction comment).
+    dtvA marks the wait of a direct-to-VGPR A operand: its count is resolved on
+    the final instruction stream (SubtileVmcntWait).
     """
-    def __init__(self, adjustVmcnt=True, isWaitGr=True, **kwargs):
+    def __init__(self, adjustVmcnt=True, isWaitGr=True, dtvA=False, **kwargs):
         super().__init__(**kwargs)
         self._adjustVmcnt = adjustVmcnt
         self._isWaitGr = isWaitGr
+        self._dtvA = dtvA
 
     @property
     def adjustVmcnt(self):
@@ -51,10 +56,15 @@ class SWaitCntEx(SWaitCnt):
     def isWaitGr(self):
         return self._isWaitGr
 
+    @property
+    def isDtvA(self):
+        return self._dtvA
+
     def __deepcopy__(self, memo):
         return SWaitCntEx(
             adjustVmcnt=self._adjustVmcnt,
             isWaitGr=self._isWaitGr,
+            dtvA=self._dtvA,
             vlcnt=self.vlcnt, vscnt=self.vscnt,
             dscnt=self.dscnt, kmcnt=self.kmcnt,
             comment=self.comment)
@@ -277,19 +287,11 @@ class InstructionEmitter:
                 scaleBTile = self.vgprTilesSB[tile_maps['SB'][scaleGroupB]]
                 scaleAVgpr = next(iter(scaleATile))
                 scaleBVgpr = next(iter(scaleBTile))
-                mShapeA = self.tileInfoMap['SA'].lrSubtileShape[0]
-                mShapeB = self.tileInfoMap['SB'].lrSubtileShape[0]
-                kShapeA = self.tileInfoMap['SA'].lrSubtileShape[1]
-                kShapeB = self.tileInfoMap['SB'].lrSubtileShape[1]
-                mSelA = a % mShapeA
-                mSelB = b % mShapeB
-                # ... and is in the even-tile byte order after the fix-up
-                if 'SA' in self._scaleGroupReadTensors:
-                    mSelA = a % SCALE_SUBTILES_PER_GROUP
-                if 'SB' in self._scaleGroupReadTensors:
-                    mSelB = b % SCALE_SUBTILES_PER_GROUP
-                sAsel = mSelA + mShapeA * (scalePhase % kShapeA)
-                sBsel = mSelB + mShapeB * (scalePhase % kShapeB)
+                # A group-read scale is in the even-tile byte order after the fix-up.
+                selTileA = a % SCALE_SUBTILES_PER_GROUP if 'SA' in self._scaleGroupReadTensors else a
+                selTileB = b % SCALE_SUBTILES_PER_GROUP if 'SB' in self._scaleGroupReadTensors else b
+                sAsel = scaleOpSel(self.tileInfoMap['SA'], selTileA, scalePhase)
+                sBsel = scaleOpSel(self.tileInfoMap['SB'], selTileB, scalePhase)
             else:
                 scaleAVgpr = scaleBVgpr = -1
                 sAsel = sBsel = 0
@@ -409,18 +411,14 @@ class InstructionEmitter:
                 dsOffset = int(ti.lrSubtileSize) * (scaleGroupIdx * numKGroups + kGroupIdx)
                 vdst = next(iter(vgprTilesScale[tile_map[groupKey]]))
                 if mt is None:
-                    comment = "scale%s[%s,K=%u]: load 4B from LDS" % (
+                    comment = "scale%s[%s,K=%u]: load %uB from LDS" % (
                         'MXSA' if tensor == 'SA' else 'MXSB', what,
-                        placement.tiles.subIterK_start)
+                        placement.tiles.subIterK_start, scaleLdsReadBytes(ti))
                 else:
                     comment = "%s MT=%s tile=%u K=%u" % (
                         tensor, "n" if mt == 0 else "n+%d" % mt,
                         tileId, placement.tiles.subIterK_start)
-                read = DSLoadB32(
-                    dst=vgpr(vdst),
-                    src=vgpr(srcReg),
-                    ds=DSModifiers(offset=dsOffset),
-                    comment=comment)
+                read = emitScaleDsRead(ti, vdst, srcReg, dsOffset, comment)
                 instruction_metadata.extend(
                     self._local_read_group_metadata(
                         [read], placement, tileId))
@@ -438,18 +436,16 @@ class InstructionEmitter:
                 dsOffset = int(ti.lrSubtileSize) * (nextGroupIdx * numKGroups + kGroupIdx)
                 vdst = next(iter(vgprTilesScale[tile_map[pieceEnd - 1]]))
                 if mt is None:
-                    comment = "scale%s[group%u,K=%u]: load 4B from LDS" % (
+                    comment = "scale%s[group%u,K=%u]: load %uB from LDS" % (
                         'MXSA' if tensor == 'SA' else 'MXSB', nextGroupIdx,
-                        placement.tiles.subIterK_start)
+                        placement.tiles.subIterK_start, scaleLdsReadBytes(ti))
                 else:
                     comment = "%s MT=%s tile=%u K=%u" % (
                         tensor, "n" if mt == 0 else "n+%d" % mt,
                         pieceEnd - 1, placement.tiles.subIterK_start)
-                read = DSLoadB32(
-                    dst=vgpr(vdst),
-                    src=vgpr(ti.sharedVgprLROffset[0]),
-                    ds=DSModifiers(offset=dsOffset),
-                    comment=comment + " (the group behind this piece, for a start mid-group)")
+                read = emitScaleDsRead(
+                    ti, vdst, ti.sharedVgprLROffset[0], dsOffset,
+                    comment + " (the group behind this piece, for a start mid-group)")
                 instruction_metadata.extend(
                     self._local_read_group_metadata(
                         [read], placement, pieceEnd - 1))
@@ -464,7 +460,8 @@ class InstructionEmitter:
         Per pair register: R = perm(src0=S, src1=R, sel), with S the register
         its upper tile's bytes come from, still as read (ScaleFixOp.fixes).
         The selector is the identity for a wave that starts on a group
-        boundary.
+        boundary.  A 2D A scale register fixed from itself is left alone
+        (scaleFixIsIdentity).
         """
         # Dual-period: the reads this op follows are issued at unroll_iter 0
         # only (see emit_lr); the other bodies reuse the fixed dwords.
@@ -479,6 +476,11 @@ class InstructionEmitter:
             tiles = self.vgprTilesSA if tensor == 'SA' else self.vgprTilesSB
             for i, dstId, srcId in perUnroll[unroll_iter % len(perUnroll)]:
                 r, nxt = next(iter(tiles[dstId])), next(iter(tiles[srcId]))
+                if scaleFixIsIdentity(ti, r, nxt):
+                    continue
+                if ti.scalePermSelVgpr is None:
+                    raise OddScaleSchemeError("%s: scale%s: byte fix-up without a selector register"
+                                              % (self.writer.states.kernelName, ti.tc))
                 module.add(VPermB32(
                     dst=vgpr(r), src0=vgpr(nxt), src1=vgpr(r), src2=vgpr(ti.scalePermSelVgpr),
                     comment=(f"scale{ti.tc}[modtile]: byte fix-up for the 2nd half of the shared group"
@@ -500,10 +502,19 @@ class InstructionEmitter:
             subtileShapeK = int(ti.subtileShape[1])
             for tileId in range(placement.tiles.tileId_start, placement.tiles.tileId_end, grGran.mn):
                 for k in range(placement.tiles.subIterK_start, placement.tiles.subIterK_end, grGran.k):
-                    subtileK = (k - uid_k_base) // subtileShapeK
-                    request = emitSingleBufferLoad(
-                        ti, self.kernel, tileId, subtileK,
-                        writer=self.writer, mt=self._commentMt(placement))
+                    if tensor in self.config.dtvTensors:
+                        # Each K window lands in the registers its MFMAs read.
+                        # A late ring's load of the next DepthU reads it through the SRD of this one.
+                        extraBytes = (placement.mtIteration * dtvDepthUBytes(ti, self.config.numSubIterK)
+                                      if self.config.dtvRing else 0)
+                        request = emitDtvLoads(
+                            self.kernel, ti, ti.dtvOffsets, tileId, k,
+                            self.vgprTilesA[placement.vgpr_tile_map[unroll_iter][tileId]], extraBytes)
+                    else:
+                        subtileK = (k - uid_k_base) // subtileShapeK
+                        request = emitSingleBufferLoad(
+                            ti, self.kernel, tileId, subtileK,
+                            writer=self.writer, mt=self._commentMt(placement))
                     request_instructions = list(request.flatitems())
                     first_consumer = self._first_consumer_rank(
                         placement, tileId)
@@ -540,6 +551,11 @@ class InstructionEmitter:
         if counts is None:
             return []
 
+        if getattr(source, 'dtvA', False):
+            # A placeholder drain: SubtileVmcntWait counts it on the final instruction stream.
+            return [SWaitCntEx(vlcnt=0, vscnt=-1, adjustVmcnt=False, dtvA=True,
+                               comment="Wait GR (direct-to-vgpr A): counted once scheduled")]
+
         # force_drain means "wait for every outstanding global read to retire"
         # (full vmcnt(0) drain); the per-tensor counts are kept only for the
         # diagnostic comment. See WaitGROp.force_drain in LogicalScheduler.py.
@@ -552,7 +568,10 @@ class InstructionEmitter:
                                    comment=f"Wait TDM ({label}): A={counts.A} B={counts.B} SA={counts.SA} SB={counts.SB}")]
 
         # TODO. Hardcoded for now, but we should just get this from atomic emit codes (emitSingleBufferLoad, ...)
-        grMap = {'A': max(1,int(1.0/self.tileInfoA.loadRatioGR)),
+        # A direct-to-VGPR atom is one MFMA tile of one K window, several buffer loads.
+        grMap = {'A': (dtvLoadsPerAtom(self.kernel, self.tileInfoA)
+                       if 'A' in self.config.dtvTensors
+                       else max(1,int(1.0/self.tileInfoA.loadRatioGR))),
                  'B':  max(1,int(1.0/self.tileInfoB.loadRatioGR)),
                  'SA': 1, 
                  'SB': 1}  
@@ -569,7 +588,9 @@ class InstructionEmitter:
             sb_info = self.tileInfoMap.get('SB')
             def _to_loads(n, ratio):
                 return math.ceil(n / ratio) if (n and ratio) else 0
-            nA  = _to_loads(counts.A,  self.tileInfoA.loadRatioGR)
+            # A direct-to-VGPR atom is a fixed number of loads, not a fraction of a subtile.
+            nA  = (counts.A * grMap['A'] if 'A' in self.config.dtvTensors
+                   else _to_loads(counts.A,  self.tileInfoA.loadRatioGR))
             nB  = _to_loads(counts.B,  self.tileInfoB.loadRatioGR)
             nSA = _to_loads(counts.SA, sa_info.loadRatioGR) if sa_info else 0
             nSB = _to_loads(counts.SB, sb_info.loadRatioGR) if sb_info else 0
@@ -585,7 +606,9 @@ class InstructionEmitter:
             # Avoids the grMap formula which miscounts when loadRatioGR >= 1.
             sa_info = self.tileInfoMap.get('SA')
             sb_info = self.tileInfoMap.get('SB')
-            nA  = self.tileInfoA.numGRTotal
+            # numGRTotal describes the LDS path, which a direct-to-VGPR A does not take.
+            nA  = (dtvLoadsPerDepthU(self.kernel, self.tileInfoA, self.config.numSubIterK)
+                   if 'A' in self.config.dtvTensors else self.tileInfoA.numGRTotal)
             nB  = self.tileInfoB.numGRTotal
             nSA = sa_info.numGRTotal if sa_info else 0
             nSB = sb_info.numGRTotal if sb_info else 0
@@ -601,6 +624,12 @@ class InstructionEmitter:
                      counts.SA * grMap['SA'] +
                      counts.SB * grMap['SB'])
             label = "per-subIterK"
+            if getattr(source, 'progressive', False) and not force_drain:
+                # Loads issued after the last prefetch load are younger still, so they stay in flight too.
+                grCnt += source.trailingLoads
+                label += f" trailing={source.trailingLoads}"
+        # The count is how many loads may stay in flight. The 6-bit vmcnt counter holds at most 63, so rocisa
+        # clamps a larger target to 63; that is exact, as no more than 63 loads can ever be in flight.
         swait = SWaitCntEx(vlcnt=grCnt, vscnt=-1,
                            adjustVmcnt=source.adjustVmcnt,
                            comment=f"Wait GR ({label}): A={counts.A} B={counts.B} SA={counts.SA} SB={counts.SB}")
@@ -611,6 +640,9 @@ class InstructionEmitter:
                          comment="Wait for LR to complete")]
 
     def emit_sync(self):
+        # A single wave needs no barrier; its wait_gr / wait_lr counts are emitted separately.
+        if not subtileNeedsBarrier(self.kernel):
+            return []
         return [SBarrier(comment="Barrier")]
 
     def emit_inline(self, source):
@@ -653,7 +685,8 @@ class InstructionEmitter:
         else:
             module.add(globalReadPtrUpdates(tc, self.writer, self.kernel, hold,
                                             getattr(source, 'tightenLimit', False)))
-        module.add(globalReadLDSBufferSwap(tc, self.writer, self.kernel))
+        if tensor not in self.config.dtvTensors:
+            module.add(globalReadLDSBufferSwap(tc, self.writer, self.kernel))
         return list(module.flatitems())
 
     def emit_gl2_prefetch(self):
@@ -994,6 +1027,7 @@ class InstructionEmitter:
                 scaleVgprs = []
                 for tensor, tilesList in (('SA', self.vgprTilesSA),
                                           ('SB', self.vgprTilesSB)):
+                    phaseShift = scalePhaseShiftBits(self.tileInfoMap[tensor])
                     tileIds = source.vgpr_tile_map.get(tensor, [{}])[0]
                     if tensor in self._scaleGroupReadTensors:
                         # only the even tiles' registers hold a scale dword
@@ -1002,7 +1036,7 @@ class InstructionEmitter:
                     liveIds = sorted(set(tileIds.values()))
                     for tid in liveIds:
                         for v in list(tilesList[tid]):
-                            scaleVgprs.append(v)
+                            scaleVgprs.append((v, phaseShift))
                             module.add(VAndB32(
                                 dst=vgpr(v), src0=vgpr(v),
                                 src1=vgpr(maskVgprs[0]),
@@ -1012,9 +1046,10 @@ class InstructionEmitter:
                 # scale byte 0 of the shared dword. That is the live K-phase
                 # only when the tail starts a fresh scale epoch; after an odd
                 # number of DepthU iterations the tail continues the epoch and
-                # owns byte 2. op_sel is encoded in the instruction, so shift
-                # the dword down by one phase instead -- byte 2 lands in byte 0
-                # for both subtiles the group packs.
+                # owns the next phase's byte (byte 2 of a 1D dword, byte 1 of a 2D
+                # A dword). op_sel is encoded in the instruction, so shift the
+                # dword down by one phase instead -- that byte lands in byte 0
+                # for both subtiles a 1D group packs.
                 # Unlike the mask above, this rewrites the dword itself, so it
                 # belongs to the step that loaded it and must not repeat.
                 if scaleVgprs and (subIterK % scaleStride == 0) \
@@ -1028,9 +1063,9 @@ class InstructionEmitter:
                     module.add(SCBranchSCC0(
                         labelName=aligned.getLabelName(),
                         comment="even completed DepthU count: tail owns phase 0"))
-                    for v in scaleVgprs:
+                    for v, shiftBits in scaleVgprs:
                         module.add(VLShiftRightB32(
-                            dst=vgpr(v), shiftHex=8 * SCALE_SUBTILES_PER_GROUP,
+                            dst=vgpr(v), shiftHex=shiftBits,
                             src=vgpr(v),
                             comment="odd count: advance scale dword to phase 1"))
                     module.add(aligned)

@@ -92,7 +92,9 @@ def mi_design_mx_options(config: Dict[str, Any]) -> Tuple[Optional[Tuple[int, in
     problem_type = ConfigSectionGenerator(config)._problem_type
     mx_block_values = None
     if problem_type.get("MXBlockA") and problem_type.get("MXBlockB"):
-        mx_block_values = (problem_type["MXBlockA"], problem_type["MXBlockB"])
+        block_a = problem_type["MXBlockA"]
+        # The 32x32 A scale is a [free, K] pair; MIDesign takes the K block.
+        mx_block_values = (block_a[1] if isinstance(block_a, list) else block_a, problem_type["MXBlockB"])
 
     subtile_enabled = config.get("search_space") == "subtile"
     if mx_block_values is not None and not subtile_enabled and config["ARCH"].startswith("gfx950"):
@@ -142,6 +144,7 @@ def _run_per_gemm_type(
         config,
         mx_block_values=mx_block_values,
         subtile_enabled=subtile_enabled,
+        mx_a_2d=gp.mx_a_2d,
     )
     opt_params = get_optimization_params(config)
     post_processor = get_post_processor(config)

@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from geko.cli import _rows_from_gemm_config_yaml
-from geko.config_generator.constants import LIST_FORWARDED_KEYS
+from geko.config_generator.constants import CONFIG_DEFAULTS_BY_ARCH, ENV_UPDATABLE_KEYS, LIST_FORWARDED_KEYS
 from geko.config_generator.load_input_config import (
     apply_input_config_defaults,
     gemm_configs_from_gemm_dataframe,
@@ -57,6 +57,14 @@ def test_list_rows_carry_the_mx_format(tmp_path: Path, keys: dict, scale: int, f
     assert gc.name == name
 
 
+def test_list_rows_carry_the_2d_a_scale(tmp_path: Path) -> None:
+    cfg = {**_TN, "DataType": "F8", "ARCH": "gfx950", "MX_A_2D": True}
+    rows, _ = _rows_from_gemm_config_yaml(_write(tmp_path, cfg), "gfx950")
+    assert [(r["scaleA"], r["scaleB"]) for r in rows] == [(1020, 1001)]
+    (gc,) = gemm_configs_from_gemm_dataframe(pd.DataFrame(rows))
+    assert (gc.mx_a_2d, gc.name) == (True, "F8BS_MXAE8B32x32_MXBE8B32_TN")
+
+
 def test_list_yaml_forwards_epilogue_and_library_keys(tmp_path: Path) -> None:
     path = _write(tmp_path, {**_TN, "DataType": "F8", "MX_BLOCK": 32, "EPILOGUES": False})
     _, overrides = _rows_from_gemm_config_yaml(path, "gfx1250-strict")
@@ -64,7 +72,10 @@ def test_list_yaml_forwards_epilogue_and_library_keys(tmp_path: Path) -> None:
     assert overrides["EPILOGUES"] is False
     assert overrides["LIBRARY_TYPE"] == "OOB"
     assert overrides["GSU_PER_MI"] is False
+    assert overrides["DIRECT_STORE_EPILOGUE"] is False
+    assert overrides["DIRECT_TO_VGPR_A"] is False
     assert overrides["DATA_INIT"] is None
+    assert overrides["ROTATING_BUFFER"] is None
 
 
 def test_list_yaml_forwards_tuning_shape_keys(tmp_path: Path) -> None:
@@ -122,7 +133,11 @@ def test_configure_applies_overrides_below_explicit_args(tmp_path: Path, monkeyp
         ("MX", "1", False),
         ("MX_BLOCK", "32", None),
         ("MX_SCALE_TYPE", "F8", None),
+        ("MX_A_2D", "1", False),
         ("EPILOGUES", "0", True),
+        ("FINAL_RETIME", "0", True),
+        ("DIRECT_STORE_EPILOGUE", "1", False),
+        ("DIRECT_TO_VGPR_A", "1", False),
         ("LIBRARY_TYPE", "Equality", "OOB"),
     ],
 )
@@ -131,3 +146,39 @@ def test_environment_does_not_override_input_config_keys(key: str, value: str, d
     cfg = {"ARCH": "gfx1250-strict"}
     apply_input_config_defaults(cfg)
     assert cfg[key] == default
+
+
+def test_direct_store_epilogue_is_a_forwarded_key_off_by_default() -> None:
+    assert "DIRECT_STORE_EPILOGUE" in LIST_FORWARDED_KEYS
+    assert "DIRECT_STORE_EPILOGUE" not in ENV_UPDATABLE_KEYS
+    assert all(defaults["DIRECT_STORE_EPILOGUE"] is False for defaults in CONFIG_DEFAULTS_BY_ARCH.values())
+
+
+def test_direct_store_epilogue_is_forwarded_from_the_list_yaml(tmp_path: Path) -> None:
+    path = _write(tmp_path, {**_TN, "DataType": "F8", "MX_BLOCK": 32, "DIRECT_STORE_EPILOGUE": True})
+    _, overrides = _rows_from_gemm_config_yaml(path, "gfx1250-strict")
+    assert overrides["DIRECT_STORE_EPILOGUE"] is True
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_direct_store_epilogue_rejects_a_non_boolean(value) -> None:
+    with pytest.raises(ValueError, match="DIRECT_STORE_EPILOGUE"):
+        apply_input_config_defaults({"ARCH": "gfx950", "DIRECT_STORE_EPILOGUE": value})
+
+
+def test_direct_to_vgpr_a_is_a_forwarded_key_off_by_default() -> None:
+    assert "DIRECT_TO_VGPR_A" in LIST_FORWARDED_KEYS
+    assert "DIRECT_TO_VGPR_A" not in ENV_UPDATABLE_KEYS
+    assert all(defaults["DIRECT_TO_VGPR_A"] is False for defaults in CONFIG_DEFAULTS_BY_ARCH.values())
+
+
+def test_direct_to_vgpr_a_is_forwarded_from_the_list_yaml(tmp_path: Path) -> None:
+    path = _write(tmp_path, {**_TN, "DataType": "F8", "MX_BLOCK": 32, "DIRECT_TO_VGPR_A": True})
+    _, overrides = _rows_from_gemm_config_yaml(path, "gfx1250-strict")
+    assert overrides["DIRECT_TO_VGPR_A"] is True
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_direct_to_vgpr_a_rejects_a_non_boolean(value) -> None:
+    with pytest.raises(ValueError, match="DIRECT_TO_VGPR_A"):
+        apply_input_config_defaults({"ARCH": "gfx950", "DIRECT_TO_VGPR_A": value})

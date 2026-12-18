@@ -140,7 +140,7 @@ def _kernel_b8_wg11():
     return {
         "MacroTileA": 128, "MacroTileB": 128,
         "_DepthUA": 256, "_DepthUB": 256,
-        "MIWaveGroup": [1, 1], "WavefrontSize": 64,
+        "MIWaveGroup": [1, 1], "WavefrontSize": 64, "NumLdsBlk": 2,
         "NonTemporalA": 0, "NonTemporalB": 0,
         "ProblemType": {"SwizzleTensorA": False, "SwizzleTensorB": False},
     }
@@ -151,7 +151,7 @@ def _kernel_b16_wg44():
     return {
         "MacroTileA": 128, "MacroTileB": 128,
         "_DepthUA": 64, "_DepthUB": 64,
-        "MIWaveGroup": [4, 4], "WavefrontSize": 64,
+        "MIWaveGroup": [4, 4], "WavefrontSize": 64, "NumLdsBlk": 2,
         "NonTemporalA": 0, "NonTemporalB": 0,
         "ProblemType": {"SwizzleTensorA": False, "SwizzleTensorB": False},
     }
@@ -162,7 +162,7 @@ def _kernel_b16_wg22():
     return {
         "MacroTileA": 128, "MacroTileB": 128,
         "_DepthUA": 128, "_DepthUB": 128,
-        "MIWaveGroup": [2, 2], "WavefrontSize": 64,
+        "MIWaveGroup": [2, 2], "WavefrontSize": 64, "NumLdsBlk": 2,
         "NonTemporalA": 0, "NonTemporalB": 0,
         "ProblemType": {"SwizzleTensorA": False, "SwizzleTensorB": False},
     }
@@ -545,7 +545,7 @@ def test_r6_globalReadLDSBufferSwap_scale_path():
         "_DepthUA": 256, "_DepthUB": 256,
             "_DepthUMXSA": 8, "_DepthUMXSB": 8,
             "_ScalePeriodUA": 256, "_ScalePeriodUB": 256,
-        "MIWaveGroup": [2, 2], "WavefrontSize": 64,
+        "MIWaveGroup": [2, 2], "WavefrontSize": 64, "NumLdsBlk": 2,
     }
     # Construct scale TileInfos
     w_mxsa = _make_writer()
@@ -571,6 +571,7 @@ def test_r6_globalReadLDSBufferSwap_scale_path():
         pass
 
     writer = _W()
+    writer.ldsTotalSize = 0
     writer.states = _ScaleStates()
     writer.states.mxsa.tileInfo = ti_mxsa
     writer.states.mxsb.tileInfo = ti_mxsb

@@ -672,7 +672,7 @@ def prepareBenchmarkFiles(
                     kernelHelperObjs.append(ko)
                     kernelHelperNames.add(kname)
 
-        kernelWriterAssembly = KernelWriterAssembly(asmToolchain.assembler, debugConfig)
+        kernelWriterAssembly = KernelWriterAssembly(asmToolchain.assembler, debugConfig, errorTolerant=True)
 
         cmdLineArchs = cmdLineArchsFor(archNames, isaInfoMap, srcToolchain.compiler)
     # write solution, kernels and CMake

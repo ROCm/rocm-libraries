@@ -34,6 +34,7 @@
 #include "rocblaslt_fused_a2a_validate.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "tensile_host.hpp"
+#include <algorithm>
 #include <array>
 #include <optional>
 
@@ -729,6 +730,10 @@ rocblaslt_status
                                             0,
                                             matmul_descr[i]->pointermode,
                                             matmul_descr[i]->scale_type);
+        if(rocblaslt_status status = validateGroupedScaleFormat(matmul_descr[i]->scaleAType,
+                                                    matmul_descr[i]->scaleBType);
+           status != rocblaslt_status_continue)
+            return status;
         if(validArgs == rocblaslt_status_success)
             continue;
 
@@ -788,6 +793,16 @@ rocblaslt_status
                                                  k,
                                                  lda,
                                                  ldb);
+        if(validArgs == rocblaslt_status_continue)
+            validArgs = validateMxFp8SwizzleArgs(matA[i]->type,
+                                                 matB[i]->type,
+                                                 matA[i]->order,
+                                                 matB[i]->order,
+                                                 matmul_descr[i]->scaleAType,
+                                                 matmul_descr[i]->scaleBType,
+                                                 m,
+                                                 n,
+                                                 k);
         if(validArgs != rocblaslt_status_continue)
             return validArgs;
 
@@ -1239,6 +1254,25 @@ rocblaslt_status rocblaslt_gemm_create_cpp_impl_2(const rocblaslt_handle handle,
             k,
             lda,
             ldb);
+    if(status == rocblaslt_status_continue)
+        status = validateMxFp8SwizzleArgs(
+            type_a,
+            type_b,
+            problemtype.order_a,
+            problemtype.order_b,
+            static_cast<RocblasltContractionProblem::ScalingFormat>(rocEpilogue.scaling_a_type),
+            static_cast<RocblasltContractionProblem::ScalingFormat>(rocEpilogue.scaling_b_type),
+            m,
+            n,
+            k);
+    if(status == rocblaslt_status_continue)
+        status = validateBlock32x32Args(
+            type_a,
+            type_b,
+            opA,
+            opB,
+            static_cast<RocblasltContractionProblem::ScalingFormat>(rocEpilogue.scaling_a_type),
+            k);
 
     void *      bias = nullptr, *scaleAlphaVec = nullptr, *E = nullptr;
     int64_t     lde = 0, batch_stride_e = 0;
@@ -1476,6 +1510,12 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
     // internalArg0[11] is launch-wide; each record still owns its scalar pointer.
     if(inputs.size() < m.size())
         return rocblaslt_status_invalid_value;
+    // Problems without an epilogue entry reuse the last one, so one entry is required.
+    if(rocEpilogue.empty() && !m.empty())
+    {
+        log_error(__func__, "grouped GEMM needs at least one epilogue");
+        return rocblaslt_status_invalid_value;
+    }
     const bool deviceScalarAlpha = !inputs.empty() && inputs[0].deviceScalarAlpha;
     for(const auto& input : inputs)
         if(input.deviceScalarAlpha != deviceScalarAlpha)
@@ -1549,6 +1589,14 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
                                             strideB[i],
                                             strideC[i],
                                             strideD[i]);
+        const int64_t iIdx = std::min<int64_t>(i, static_cast<int64_t>(rocEpilogue.size()) - 1);
+        if(rocblaslt_status status = validateGroupedScaleFormat(
+               static_cast<RocblasltContractionProblem::ScalingFormat>(
+                   rocEpilogue[iIdx].scaling_a_type),
+               static_cast<RocblasltContractionProblem::ScalingFormat>(
+                   rocEpilogue[iIdx].scaling_b_type));
+           status != rocblaslt_status_continue)
+            return status;
         if(validArgs == rocblaslt_status_success)
             continue;
 
@@ -1560,7 +1608,6 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
         int64_t     lde, batch_stride_e;
         bool        gradient;
 
-        int                iIdx     = (rocEpilogue.size() <= i) ? rocEpilogue.size() - 1 : i;
         int                iIdx2    = (problemtype.size() <= i) ? problemtype.size() - 1 : i;
         rocblaslt_epilogue epilogue = rocEpilogue[iIdx].mode;
         if(validArgs == rocblaslt_status_continue)
@@ -1618,6 +1665,19 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
                                            k[i],
                                            lda[i],
                                            ldb[i]);
+        if(validArgs == rocblaslt_status_continue)
+            validArgs = validateMxFp8SwizzleArgs(
+                type_a,
+                type_b,
+                orderA,
+                orderB,
+                static_cast<RocblasltContractionProblem::ScalingFormat>(
+                    rocEpilogue[iIdx].scaling_a_type),
+                static_cast<RocblasltContractionProblem::ScalingFormat>(
+                    rocEpilogue[iIdx].scaling_b_type),
+                m[i],
+                n[i],
+                k[i]);
         if(validArgs != rocblaslt_status_continue)
             return validArgs;
 
@@ -1670,7 +1730,7 @@ rocblaslt_status rocblaslt_groupedgemm_create_cpp_impl_2(const rocblaslt_handle 
     std::vector<RocblasltContractionProblem> problems;
     for(int i = 0; i < m.size(); i++)
     {
-        int iIdx = (rocEpilogue.size() <= i) ? rocEpilogue.size() - 1 : i;
+        const int64_t iIdx = std::min<int64_t>(i, static_cast<int64_t>(rocEpilogue.size()) - 1);
         problems.push_back(
             RocblasltContractionProblem{opA,
                                         opB,

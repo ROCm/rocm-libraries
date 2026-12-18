@@ -8,6 +8,10 @@
 #   GR: DTL with linear offset (serial * loadWidth), one buffer_load per wave
 #   LR: ds_read_b32 per scale group (2 M-adjacent subtiles per group)
 #
+# The 2D A scale (one e8m0 per 32 rows x 32 K) is loaded with dword DTL loads, and one aligned
+# ds_read_u16 yields a lane's scale dword because the host interleaves the 8 K blocks of a group
+# by MFMA K step: see emitScaleDtlLoad and emitScaleDsRead.
+#
 # Each function operates on a single tensor component (MXSA or MXSB),
 # called once per scale operand.
 #
@@ -20,15 +24,17 @@ import math
 from rocisa.code import Module
 from rocisa.container import DSModifiers, MUBUFModifiers, vgpr, sgpr, mgpr
 from rocisa.instruction import (
-    BufferLoadB128,
-    DSLoadB32,
-    SAddCU32, SAddU32, SSubU32, SLShiftLeftB32, SMovB32, SMulI32, SNop, SXorB32,
-    VAddU32, VAndB32, VMovB32, VMulLOU32, VReadfirstlaneB32, VXorB32,
-    VLShiftLeftB32, VLShiftRightB32,
+    BufferLoadB128, BufferLoadB32,
+    DSLoadB32, DSLoadU16,
+    SAddCU32, SAddU32, SSubU32, SLShiftLeftB32, SMovB32, SMulI32, SNop,
+    VAddU32, VAndB32, VMovB32, VMulLOU32, VReadfirstlaneB32, VSubU32,
+    VLShiftLeftAddU32, VLShiftLeftB32, VLShiftRightB32,
 )
 from ...Common import isMxf4SubtilePath
+from ...Common.MxScaleLayout import MX_SCALE_2D_ROWS_PER_GROUP, isMxScaleLimitTracked
 from ...Common.ScaleAlphaVec import scaleAlphaVectorMode
 from .SubtileGeometry import GRTag_TLU1
+from .SubtileLdsBuffers import advanceReadBuffer, advanceWriteBuffer, initReadBuffer, initWriteBuffer, rotatesLdsBuffers
 
 
 # ---------------------------------------------------------------------------
@@ -77,6 +83,12 @@ from .SubtileGeometry import GRTag_TLU1
 SCALE_SUBTILES_PER_GROUP = 2
 SCALE_PERM_SEL_IDENTITY = 0x03020100
 SCALE_PERM_SEL_DELTA = 0x03010301
+# 2D A scale: a lane's u16 read is [S(ph0), S(ph1), 0, 0] and every row of a group shares it, so the
+# fix-up only picks the group of the upper tile: [b0, b1, b0, b1], or [b0, b1, next.b0, next.b1].
+# A fix-up of a register from itself (scaleFixIsIdentity) is skipped: bytes 0 and 1 stay, and its
+# bytes 2 and 3 are never read, because only a register with an upper tile has an odd tile read them.
+SCALE_PERM_SEL_IDENTITY_2D = 0x01000100
+SCALE_PERM_SEL_DELTA_2D = 0x04040000
 
 
 class OddScaleSchemeError(Exception):
@@ -316,26 +328,99 @@ from .SubtileLsu import (
 
 
 # ---------------------------------------------------------------------------
+# Shared load/read instruction selection (1D vs 2D A scale)
+# ---------------------------------------------------------------------------
+
+def isScale2D(ti):
+  """True for the 2D A scale: the TileInfo-side view of isMx2DSubtileScale.
+
+  The value comes from the scale geometry that selectMXScaleGeometry picks
+  through isMx2DSubtileScale, and TileInfo asserts that the two agree.
+  """
+  return ti.scaleRowsPerGroup == MX_SCALE_2D_ROWS_PER_GROUP
+
+
+def scaleFixIsIdentity(ti, dstReg, srcReg):
+  """True when a "perm" fix-up needs no instruction: the 2D A scale fixing a register from itself.
+
+  The result keeps bytes 0 and 1, the only ones consumed: scaleOpSel reads byte 2 or 3 only for the odd
+  tile of a pair, and a register that is its own source has none (a one-tile dimension, the last pair of
+  an odd one, the mod tile).  The 1D scale rotates its bytes for a start mid-group, so it never skips.
+  """
+  return isScale2D(ti) and dstReg == srcReg
+
+
+def scaleLdsReadBytes(ti):
+  """Bytes one scale ds_read loads: a u16 of the 2D A scale, a dword of the 1D scale."""
+  return 2 if isScale2D(ti) else 4
+
+
+def emitScaleDtlLoad(ti, kernel, comment=None):
+  """The DTL buffer_load (global -> LDS) of one scale epoch, one per wave.
+
+  A lane loads 16 bytes of the 1D scale, and a dword of the 2D A scale.
+  """
+  tc = ti.tc
+  mubuf = MUBUFModifiers(offen=True, offset12=0,
+                         glc=bool(kernel[f"NonTemporal{tc}"] & 0x1),
+                         slc=bool(kernel[f"NonTemporal{tc}"] & 0x2),
+                         nt=bool(kernel[f"NonTemporal{tc}"] & 0x4), lds=True)
+  loadClass, widthName = (BufferLoadB32, "b32") if isScale2D(ti) else (BufferLoadB128, "b128")
+  return loadClass(dst=None, vaddr=vgpr(ti.sharedVgprGROffset[0]),
+                   saddr=sgpr(f"Srd{tc}", 4), soffset=0, mubuf=mubuf,
+                   comment=comment or f"scale{tc}: DTL {widthName} load")
+
+
+def emitScaleDsRead(ti, vdst, vaddr, dsOffset, comment):
+  """Read one (scale group, K group) of scales from LDS into the scale dword vdst.
+
+  1D: one ds_read_b32 holds four scales of the lane's row.
+  2D: the K group is 8 bytes in the host order [S0,S4,S1,S5,S2,S6,S3,S7]. Lane group c (lane / 16)
+  of the MFMA needs the scales of K blocks c and 4 + c, which are the adjacent bytes 2c and 2c + 1,
+  so one aligned ds_read_u16 at the lane's address (the lane term is in vaddr) leaves
+  [S(c), S(4 + c), 0, 0] in vdst. The MFMA selects byte 0 or 1 (scaleOpSel).
+  """
+  if isScale2D(ti):
+    assert dsOffset % 2 == 0, "the 2D scale read is a u16 and must be 2-byte aligned"
+    return DSLoadU16(dst=vgpr(vdst), src=vgpr(vaddr), ds=DSModifiers(offset=dsOffset),
+                     comment=comment)
+  return DSLoadB32(dst=vgpr(vdst), src=vgpr(vaddr), ds=DSModifiers(offset=dsOffset),
+                   comment=comment)
+
+
+def scalePhaseShiftBits(ti):
+  """Bits to shift a scale dword right by to turn its next K phase into byte 0 (see scaleOpSel)."""
+  return 8 if isScale2D(ti) else 8 * SCALE_SUBTILES_PER_GROUP
+
+
+def scaleOpSel(ti, mmaTile, kPhase):
+  """Byte of a lane's scale dword that scales one MFMA of the LR subtile.
+
+  The 1D dword holds one byte per (16-row MMA tile, K step), with step 0 first. The 2D dword
+  holds one per K step only, in bytes 0 and 1, because both 16-row halves of a group share
+  the scale.
+  """
+  mShape, kShape = ti.lrSubtileShape
+  if isScale2D(ti):
+    # A "perm" dimension packs the pair's two groups as [S_lo(ph0), S_lo(ph1), S_hi(ph0), S_hi(ph1)].
+    # "modtile" reads whole groups, so both tiles of a pair take the group's bytes 0 and 1.
+    return (2 * (mmaTile % 2) if ti.scaleMode == "perm" else 0) + kPhase % kShape
+  return mmaTile % mShape + mShape * (kPhase % kShape)
+
+
+# ---------------------------------------------------------------------------
 # Scale GR load (DTL)
 # ---------------------------------------------------------------------------
 
 
 def emitScaleGRLoad(ti, writer, kernel):
-  """Emit buffer_load_b128 DTL for scale data (global -> LDS)."""
+  """Emit the DTL buffer_load for scale data (global -> LDS)."""
   module = Module(f"Scale GR Load ({ti.tc})")
   tc = ti.tc
 
-  isGlc = bool(kernel.get(f"NonTemporal{tc}", 0) & 0x1)
-  isSlc = bool(kernel.get(f"NonTemporal{tc}", 0) & 0x2)
-  isNT  = bool(kernel.get(f"NonTemporal{tc}", 0) & 0x4)
-
   module.add(SMovB32(dst=mgpr(0), src=sgpr(f"LocalWriteBaseAddr{tc}"),
              comment=f"scale{tc}: M0 = scaleLdsBase"))
-
-  mubuf = MUBUFModifiers(offen=True, offset12=0, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-  module.add(BufferLoadB128(dst=None, vaddr=vgpr(ti.sharedVgprGROffset[0]),
-             saddr=sgpr(f"Srd{tc}", 4), soffset=0, mubuf=mubuf,
-             comment=f"scale{tc}: DTL b128 load"))
+  module.add(emitScaleDtlLoad(ti, kernel))
 
   return module
 
@@ -358,10 +443,8 @@ def emitScaleLRLoad(ti, writer, kernel):
   for gid in range(numScaleGroups):
     dsOffset = groupStride * gid
     vdst = ti.vgprTiles[4 * gid].regList.indices[0]
-    module.add(DSLoadB32(dst=vgpr(vdst),
-               src=vgpr(ti.sharedVgprLROffset[0]),
-               ds=DSModifiers(offset=dsOffset),
-               comment=f"scale{tc}[group{gid}]: 4B from LDS"))
+    module.add(emitScaleDsRead(ti, vdst, ti.sharedVgprLROffset[0], dsOffset,
+                               f"scale{tc}[group{gid}]: {scaleLdsReadBytes(ti)}B from LDS"))
 
   return module
 
@@ -369,6 +452,15 @@ def emitScaleLRLoad(ti, writer, kernel):
 # ---------------------------------------------------------------------------
 # Scale GR ptr update
 # ---------------------------------------------------------------------------
+
+
+def scaleEpochInc(ti):
+  """Bytes the scale SRD advances per epoch, shared by the loop and the tail rewind."""
+  # The grid is one LocalSplitU group's view, but all the groups step to the
+  # next epoch together, so the advance spans the whole tile's K -- the same
+  # reason the data operands advance by loopDepthU rather than by depthU.
+  return int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1] * getattr(ti, "lsu", 1))
+
 
 def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   """Advance scale SRD base pointer by one depthU iteration."""
@@ -379,21 +471,14 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   module = Module()
   tc = ti.tc
 
-  # The grid is one LocalSplitU group's view, but all the groups step to the
-  # next epoch together, so the advance spans the whole tile's K -- the same
-  # reason the data operands advance by loopDepthU rather than by depthU.
-  inc = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1] * getattr(ti, "lsu", 1))
+  inc = scaleEpochInc(ti)
   module.addComment0("Scale SRD update: %s += %u" % (tc, inc))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter)
-  # Dual-period MXFP8 only: shrink num_records in lock-step with the base advance
-  # so base+num_records stays pinned to the tile's scale-buffer end.  computeLoadSrd
-  # sized Srd+2 one full ScaleGroupSpan high ((numLine+1)*span) precisely to absorb
-  # this shrink: across the K-loop the base slides one span forward, so the window
-  # stays wide enough for every real top-group read and tightens to exactly the tile
-  # end at the last real epoch -- clamping the trailing phantom prefetch (which would
-  # otherwise read one group past the scale allocation and fault at deep K).  Other
-  # swizzled-scale kernels (e.g. MXFP4) keep the legacy fixed num_records.
-  if kernel.get("_DualPeriodMXFP8"):
+  # Tracked-limit scales (dual-period MXFP8, 2D A) shrink Srd+2 in lock-step so base+num_records stays
+  # pinned to the tile end. The unsigned shrink never feeds a wrapped limit to a load: the load of
+  # epoch j sees (epochs left - j) * inc >= 0 and any one-past-the-end prefetch sees exactly 0.
+  # See test_MXScale2DSubtile.py for the checks on the emitted asm.
+  if isMxScaleLimitTracked(kernel, tc):
     module.add(SSubU32(dst=sgpr(f"Srd{tc}+2"), src0=sgpr(f"Srd{tc}+2"), src1=inc,
                        comment="shrink num_records in lock-step with base advance"))
   return module
@@ -404,24 +489,19 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
 # ---------------------------------------------------------------------------
 
 def emitScaleGRLDSSwap(ti, writer, kernel):
-  """Toggle scale GR DTL write target between double-buffer halves."""
+  """Move the scale GR DTL write target on to the next LDS buffer."""
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(SXorB32(dst=sgpr(f"LocalWriteBaseAddr{tc}"),
-             src0=sgpr(f"LocalWriteBaseAddr{tc}"), src1=sgpr(f"Swap{tc}"),
-             comment=""))
+  module.add(advanceWriteBuffer(kernel, tc, writer.ldsTotalSize))
   return module
 
 
 def emitScaleLRLDSSwap(ti, writer, kernel):
-  """Toggle scale LR read offsets between double-buffer halves."""
+  """Move the scale LR read offsets on to the next LDS buffer."""
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(ti.sharedVgprLROffset)):
-    vOff  = ti.sharedVgprLROffset[i]
-    vSwap = ti.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+  module.add(advanceReadBuffer(kernel, ti.tc, ti.sharedVgprLROffset, ti.sharedVgprLROffsetSwap, writer.ldsTotalSize))
   return module
 
 
@@ -584,7 +664,8 @@ def _applyScaleWavePartitionLROffset(module, writer, kernel, ti_, waveId):
       numWaves = int(kernel["MIWaveGroup"][index])
       vMod = ti_.sharedVgprLROffset[1]
       # (the parity goes into the selector register, as below)
-      module.add(VAndB32(dst=vgpr(ti_.scalePermSelVgpr), src0=halfMask, src1=vgpr(tmp), comment="scale%s: mod tile is the 2nd half of its swizzle group?"%tc))
+      if ti_.scalePermNeedsSelector:
+        module.add(VAndB32(dst=vgpr(ti_.scalePermSelVgpr), src0=halfMask, src1=vgpr(tmp), comment="scale%s: mod tile is the 2nd half of its swizzle group?"%tc))
       module.add(VLShiftRightB32(dst=vgpr(vMod), shiftHex=hex(groupShift), src=vgpr(tmp), comment="scale%s: wave / 2"%tc))
       module.add(VAddU32(dst=vgpr(vMod), src0=vgpr(vMod), src1=numWaves * (waveTiles - 1) // SCALE_SUBTILES_PER_GROUP, comment="scale%s: swizzle group of the mod tile"%tc))
       module.add(SMovB32(dst=sgpr(tmpSgpr), src=groupBytes, comment="scale%s: LDS bytes per swizzle group"%tc))
@@ -598,7 +679,8 @@ def _applyScaleWavePartitionLROffset(module, writer, kernel, ti_, waveId):
     # setup (_scaleGroupReadSetup) turns into the selector in place.
     module.add(SMovB32(dst=sgpr(tmpSgpr), src=waveTiles, comment="scale%s: MMA tiles per wave"%tc))
     module.add(VMulLOU32(dst=vgpr(tmp), src0=sgpr(tmpSgpr), src1=vgpr(tmp), comment="scale%s: wave's first tile in the macrotile"%tc))
-    module.add(VAndB32(dst=vgpr(ti_.scalePermSelVgpr), src0=halfMask, src1=vgpr(tmp), comment="scale%s: wave starts in the 2nd half of a swizzle group?"%tc))
+    if ti_.scalePermNeedsSelector:
+      module.add(VAndB32(dst=vgpr(ti_.scalePermSelVgpr), src0=halfMask, src1=vgpr(tmp), comment="scale%s: wave starts in the 2nd half of a swizzle group?"%tc))
     module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(groupShift), src=vgpr(tmp), comment="scale%s: wave's first swizzle group"%tc))
     module.add(SMovB32(dst=sgpr(tmpSgpr), src=groupBytes, comment="scale%s: LDS bytes per swizzle group"%tc))
     module.add(VMulLOU32(dst=vgpr(ti_.sharedVgprLROffset[0]), src0=sgpr(tmpSgpr), src1=vgpr(tmp), comment="scale%s: partition offset"%tc))
@@ -618,6 +700,7 @@ def _applyScaleWavePartitionLROffset(module, writer, kernel, ti_, waveId):
 #
 # Final LR offset per lane:
 #   lrOffset[lane] = wavePartitionOffset + laneId * 4 + ldsStartOffset
+#   (2D A scale: laneId / 16 * 2 instead of laneId * 4)
 #
 # where:
 #   wavePartitionOffset  = partitionIndex * totalScaleBytes
@@ -655,7 +738,16 @@ def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
   laneOffset = writer.vgprPool.checkOut(1, tag="_lraTileAssignmentScaleSwizzled_legacy_laneOffset")
   module.add(VAndB32(dst=vgpr(laneOffset), src0=vgpr("Serial"), src1=wavesize-1, comment="scale: laneId"))
   module.add(VLShiftLeftB32(dst=vgpr(laneOffset), shiftHex=hex(2), src=vgpr(laneOffset), comment="scale: laneId * 4"))
-  module.add(VAddU32(dst=vgpr(tiA_.sharedVgprLROffset[0]), src0=vgpr(laneOffset), src1=vgpr(tiA_.sharedVgprLROffset[0]), comment="scaleA: lrOffset = laneId * 4"))
+  if isScale2D(tiA_):
+    # Lane group c reads the two adjacent scale bytes 2c and 2c + 1 of its 8-byte K group.
+    laneGroup = writer.vgprPool.checkOut(1, tag="_lraTileAssignmentScaleSwizzled_legacy_laneGroup")
+    module.add(VLShiftRightB32(dst=vgpr(laneGroup), shiftHex=hex(int(math.log2(tiA_.mmaTileShape[0])) + 2), src=vgpr(laneOffset),
+                               comment="scaleA: c = laneId / %u" % tiA_.mmaTileShape[0]))
+    module.add(VLShiftLeftAddU32(dst=vgpr(tiA_.sharedVgprLROffset[0]), shiftHex=hex(1), src0=vgpr(laneGroup), src1=vgpr(tiA_.sharedVgprLROffset[0]),
+                                 comment="scaleA: lrOffset = c * 2"))
+    writer.vgprPool.checkIn(laneGroup)
+  else:
+    module.add(VAddU32(dst=vgpr(tiA_.sharedVgprLROffset[0]), src0=vgpr(laneOffset), src1=vgpr(tiA_.sharedVgprLROffset[0]), comment="scaleA: lrOffset = laneId * 4"))
   module.add(VAddU32(dst=vgpr(tiB_.sharedVgprLROffset[0]), src0=vgpr(laneOffset), src1=vgpr(tiB_.sharedVgprLROffset[0]), comment="scaleB: lrOffset = laneId * 4"))
   tmpSgpr = writer.sgprPool.checkOut(1, tag="_lraTileAssignmentScaleSwizzled_legacy_tmpSgpr")
   module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(writer.ldsStartOffsetMXSA), comment="scale: LDS offset for A scale"))
@@ -666,7 +758,15 @@ def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
     if ti_.scaleMode == "modtile":
       # the mod tile's address: lane dword and region start as for the pair part
       vMod = ti_.sharedVgprLROffset[1]
-      module.add(VAddU32(dst=vgpr(vMod), src0=vgpr(laneOffset), src1=vgpr(vMod), comment="scale%s mod tile: lrOffset = laneId * 4" % ti_.tc))
+      if isScale2D(ti_):
+        laneGroup = writer.vgprPool.checkOut(1, tag="_lraTileAssignmentScaleSwizzled_legacy_modLaneGroup")
+        module.add(VLShiftRightB32(dst=vgpr(laneGroup), shiftHex=hex(int(math.log2(ti_.mmaTileShape[0])) + 2), src=vgpr(laneOffset),
+                                   comment="scale%s mod tile: c = laneId / %u" % (ti_.tc, ti_.mmaTileShape[0])))
+        module.add(VLShiftLeftAddU32(dst=vgpr(vMod), shiftHex=hex(1), src0=vgpr(laneGroup), src1=vgpr(vMod),
+                                     comment="scale%s mod tile: lrOffset = c * 2" % ti_.tc))
+        writer.vgprPool.checkIn(laneGroup)
+      else:
+        module.add(VAddU32(dst=vgpr(vMod), src0=vgpr(laneOffset), src1=vgpr(vMod), comment="scale%s mod tile: lrOffset = laneId * 4" % ti_.tc))
       module.add(SMovB32(dst=sgpr(tmpSgpr), src=hex(start), comment="scale%s: LDS offset" % ti_.tc))
       module.add(VAddU32(dst=vgpr(vMod), src0=vgpr(vMod), src1=sgpr(tmpSgpr), comment="scale%s mod tile: +=LDS offset" % ti_.tc))
   writer.vgprPool.checkIn(laneOffset)
@@ -679,15 +779,13 @@ def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
     emitAddLsuVgprOffset(writer, kernel, module, ti_.sharedVgprLROffset,
                          ldsGroupStride(writer, ti_.tc),
                          "%s LDS read base" % ti_.tc)
-  module.add(SMovB32(dst=sgpr(tmpSgpr), src=writer.ldsTotalSize, comment="scale: total LDS size for swap"))
+  if not rotatesLdsBuffers(kernel):
+    module.add(SMovB32(dst=sgpr(tmpSgpr), src=writer.ldsTotalSize, comment="scale: total LDS size for swap"))
   for ti_ in [tiA_, tiB_]:
     if ti_.oddTileScale:
       continue     # set up with its start parity below
-    for i in range(len(ti_.sharedVgprLROffset)):
-      vgprId     = ti_.sharedVgprLROffset[i]
-      vgprSwapId = ti_.sharedVgprLROffsetSwap[i]
-      module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(tmpSgpr), comment="scale%s: LR swap"%ti_.tc))
-      module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
+    initReadBuffer(kernel, module, ti_.tc, ti_.sharedVgprLROffset, ti_.sharedVgprLROffsetSwap, sgpr(tmpSgpr),
+                   "scale%s: LR swap" % ti_.tc)
   writer.sgprPool.checkIn(tmpSgpr)
   for ti_ in [tiA_, tiB_]:
     if ti_.oddTileScale:
@@ -717,20 +815,20 @@ def _scaleGroupReadSetup(writer, ti_):
   if perWave == (sPar in writer.sgprs):
     raise OddScaleSchemeError("%s: scale%s: exactly one start-parity source expected (%s)"
                               % (writer.states.kernelName, tc_, "per wave and per workgroup" if perWave else "none"))
-  if not perWave:
-    module.add(VMovB32(dst=vgpr(vSel), src=sgpr(sPar), comment="scale%s: p (workgroup starts mid-group)" % tc_))
-  # Reads stay at the aligned group base for both parities; only the byte
-  # selector of the fix-up depends on p ("modtile": of the mod tile's one).
-  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(SCALE_PERM_SEL_DELTA), comment="scale%s: selector delta for a start mid-group" % tc_))
-  module.add(VMulLOU32(dst=vgpr(vSel), src0=vgpr(vSwapE), src1=vgpr(vSel), comment="scale%s: p * delta" % tc_))
-  module.add(VMovB32(dst=vgpr(vSwapE), src=hex(SCALE_PERM_SEL_IDENTITY), comment="scale%s: identity byte selector" % tc_))
-  module.add(VAddU32(dst=vgpr(vSel), src0=vgpr(vSel), src1=vgpr(vSwapE), comment="scale%s: v_perm selector" % tc_))
-  for i in range(len(ti_.sharedVgprLROffset)):
-    vgprId     = ti_.sharedVgprLROffset[i]
-    vgprSwapId = ti_.sharedVgprLROffsetSwap[i]
-    module.add(VMovB32(dst=vgpr(vgprSwapId), src=hex(writer.ldsTotalSize), comment="scale%s: total LDS size for swap" % tc_))
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
+  # Without a selector every fix-up of the dimension is skipped (scaleFixIsIdentity).
+  if ti_.scalePermNeedsSelector:
+    if not perWave:
+      module.add(VMovB32(dst=vgpr(vSel), src=sgpr(sPar), comment="scale%s: p (workgroup starts mid-group)" % tc_))
+    # Reads stay at the aligned group base for both parities; only the byte
+    # selector of the fix-up depends on p ("modtile": of the mod tile's one).
+    selDelta, selIdentity = (SCALE_PERM_SEL_DELTA_2D, SCALE_PERM_SEL_IDENTITY_2D) if isScale2D(ti_) \
+        else (SCALE_PERM_SEL_DELTA, SCALE_PERM_SEL_IDENTITY)
+    module.add(VMovB32(dst=vgpr(vSwapE), src=hex(selDelta), comment="scale%s: selector delta for a start mid-group" % tc_))
+    module.add(VMulLOU32(dst=vgpr(vSel), src0=vgpr(vSwapE), src1=vgpr(vSel), comment="scale%s: p * delta" % tc_))
+    module.add(VMovB32(dst=vgpr(vSwapE), src=hex(selIdentity), comment="scale%s: identity byte selector" % tc_))
+    module.add(VAddU32(dst=vgpr(vSel), src0=vgpr(vSel), src1=vgpr(vSwapE), comment="scale%s: v_perm selector" % tc_))
+  initReadBuffer(writer.states.kernel, module, tc_, ti_.sharedVgprLROffset, ti_.sharedVgprLROffsetSwap,
+                 writer.ldsTotalSize, "scale%s: LR swap" % tc_, seedComment="scale%s: total LDS size for swap" % tc_)
   return module
 
 ##################################################
@@ -747,28 +845,20 @@ def globalReadDoScaleSubtile(tc, writer, kernel, mt=None):
 
   tileInfo = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
 
-  isGlc = bool(kernel["NonTemporal%s"%tc] & 0x1)
-  isSlc = bool(kernel["NonTemporal%s"%tc] & 0x2)
-  isNT  = bool(kernel["NonTemporal%s"%tc] & 0x4)
-
   assert len(tileInfo.sharedVgprGROffset) > 0, "Scale GR requires at least 1 GR offset VGPR"
 
-  module.addComment0("Scale GR: %s (DTL: BufferLoadB128 -> LDS)" % tc)
+  module.addComment0("Scale GR: %s (DTL: BufferLoadB%d -> LDS)" % (tc, 32 if isScale2D(tileInfo) else 128))
 
   # Set M0 to scale LDS base address for DTL write destination
   module.add(SMovB32(dst=mgpr(0), src=sgpr("LocalWriteBaseAddr%s"%tc),
                      comment="scale%s: M0 = scaleLdsBase" % tc))
 
   # DTL load: data goes directly from global memory to LDS (no intermediate VGPR)
-  mubuf = MUBUFModifiers(offen=True, offset12=0, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-  if mt is None:
-    scaleComment = "scale%s: DTL b128 load" % tc
-  else:
+  scaleComment = None
+  if mt is not None:
     mt_s = " MT=n" if int(mt) == 0 else " MT=n+%d" % int(mt)
     scaleComment = "%s%s tile=0 K=0" % ("SA" if tc == "MXSA" else "SB", mt_s)
-  module.add(BufferLoadB128(dst=None, vaddr=vgpr(tileInfo.sharedVgprGROffset[0]),
-                            saddr=sgpr("Srd%s" % tc, 4), soffset=0, mubuf=mubuf,
-                            comment=scaleComment))
+  module.add(emitScaleDtlLoad(tileInfo, kernel, scaleComment))
 
   return module
 
@@ -799,10 +889,8 @@ def emitSubtileScaleDsRead(tc, writer, kernel, scaleGroupIdx):
     groupStride = 2 * tileInfo.subtileSize
   dsOffset = groupStride * scaleGroupIdx
   vdst = tileInfo.vgprTiles[4 * scaleGroupIdx].regList.indices[0]
-  module.add(DSLoadB32(dst=vgpr(vdst),
-                       src=vgpr(tileInfo.sharedVgprLROffset[0]),
-                       ds=DSModifiers(offset=dsOffset),
-                       comment="scale%s[group%u]: load 4B from LDS" % (tc, scaleGroupIdx)))
+  module.add(emitScaleDsRead(tileInfo, vdst, tileInfo.sharedVgprLROffset[0], dsOffset,
+                             "scale%s[group%u]: load %uB from LDS" % (tc, scaleGroupIdx, scaleLdsReadBytes(tileInfo))))
   return module
 
 def localReadDoScaleSubtile(tc, writer, kernel):
@@ -828,6 +916,11 @@ def globalReadScalePtrUpdates(tc, writer, kernel, holdOnLastIter=False):
   ti_ = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
   return emitScaleGRPtrUpdate(ti_, writer, kernel, holdOnLastIter)
 
+def _waveBaseShift(dst, waveId, bytesPerLoad, forTensors):
+  return VLShiftLeftB32(dst=vgpr(dst), shiftHex=hex(bytesPerLoad.bit_length() - 1), src=vgpr(waveId),
+                        comment="Apply wave-specific common offset (%u) for %s" % (bytesPerLoad, forTensors))
+
+
 ##################################################
 # Subroutine to generate DTL M0 LDS buffer swap
 #
@@ -842,24 +935,31 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module.addComment0("Compute shared offsets used by m0 in DTL loads")
   module.add(VLShiftRightB32(dst=vgpr(vgprWaveId), shiftHex=hex(wavesize.bit_length()-1), src=vgpr("Serial"), comment="Wave Id"))
 
-  tiMXSA_ = writer.states.mxsa.tileInfo
-  tiMXSB_ = writer.states.mxsb.tileInfo
-
-  loadWidth = tiMXSA_.loadWidthGR
-
-  bytesPerLoad = loadWidth * wavesize
-  module.add(VLShiftLeftB32(dst=vgpr(vgprWaveId), shiftHex=hex((bytesPerLoad).bit_length()-1), src=vgpr(vgprWaveId), comment="Apply wave-specific common offset (%u) for A/B"%bytesPerLoad))
+  # Each wave's DTL load fills loadWidth * wavesize bytes of its tensor's region, so the
+  # per-wave base follows the tensor's own load width.  A and B share one VGPR when they agree.
+  bytesPerLoadA = writer.states.mxsa.tileInfo.loadWidthGR * wavesize
+  bytesPerLoadB = writer.states.mxsb.tileInfo.loadWidthGR * wavesize
+  vgprWaveBaseA = vgprWaveId
+  if bytesPerLoadA == bytesPerLoadB:
+    vgprWaveBaseB = vgprWaveId
+    module.add(_waveBaseShift(vgprWaveBaseA, vgprWaveId, bytesPerLoadA, "A/B"))
+  else:
+    # A's base overwrites the wave id in place, so B's is derived from it first.
+    vgprWaveBaseB = writer.vgprPool.checkOut(1, tag="globalReadScaleSwizzledDTLInitCommonSgpr_vgprWaveBase")
+    module.add(_waveBaseShift(vgprWaveBaseB, vgprWaveId, bytesPerLoadB, "scale"))
+    module.add(_waveBaseShift(vgprWaveBaseA, vgprWaveId, bytesPerLoadA, "scale"))
 
   module.add(SNop(waitState=0, comment="Wait for VGPR to be ready"))
-  module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrMXSA"), src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
-  module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddrMXSB"), src=vgpr(vgprWaveId), comment="Store base LDS offset, will be modified"))
+  for tc, vgprWaveBase in (("MXSA", vgprWaveBaseA), ("MXSB", vgprWaveBaseB)):
+    module.add(VReadfirstlaneB32(dst=sgpr("LocalWriteBaseAddr%s" % tc), src=vgpr(vgprWaveBase),
+                                 comment="Store base LDS offset, will be modified"))
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=hex(writer.ldsStartOffsetMXSA), comment=""))
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
 
-  module.add(SAddU32(dst=sgpr("SwapMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=sgpr("SwapMXSA"), comment=""))
-  module.add(SAddU32(dst=sgpr("SwapMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=sgpr("SwapMXSB"), comment=""))
+  for tc in ("MXSA", "MXSB"):
+    initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
 
   writer.vgprPool.checkIn(vgprWaveId)
+  if vgprWaveBaseB != vgprWaveId:
+    writer.vgprPool.checkIn(vgprWaveBaseB)
   return module

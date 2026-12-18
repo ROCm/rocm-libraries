@@ -59,12 +59,12 @@ def test_naming_masks_grouped_gemm_only_without_user_args(
     assert plain["ProblemType"]["GroupedGemm"] is False
 
 
-def test_key_no_internal_args_normalizes_only_fixed_wgmxcc(make_state):
+def test_key_no_internal_args_keeps_wgmxcc_values_distinct(make_state):
     auto = N.getKeyNoInternalArgs(make_state(WorkGroupMappingXCC=-1), splitGSU=False)
     fixed_four = N.getKeyNoInternalArgs(make_state(WorkGroupMappingXCC=4), splitGSU=False)
     fixed_eight = N.getKeyNoInternalArgs(make_state(WorkGroupMappingXCC=8), splitGSU=False)
 
-    assert fixed_four == fixed_eight
+    assert fixed_four != fixed_eight
     assert auto != fixed_four
 
 
@@ -142,7 +142,7 @@ def test_names_distinguish_auto_and_fixed_wgmxcc_and_restore_state(make_state):
     another_fixed = N.getSolutionNameFull(another_fixed_state, splitGSU=False)
 
     assert auto != fixed
-    assert fixed == another_fixed
+    assert fixed != another_fixed
     assert auto_state["WorkGroupMappingXCC"] == -1
     assert fixed_state["WorkGroupMappingXCC"] == 8
 

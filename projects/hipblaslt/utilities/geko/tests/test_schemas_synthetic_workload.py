@@ -3,6 +3,7 @@
 
 """Tensile and hipBLASLt workload rows; compatibility with bench.log.parse."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ import yaml
 
 from geko.bench.log import parse
 from geko import schemas
-from geko.constants import GEMM_LOG_FIELDS
+from geko.constants import GEMM_LOG_FIELDS, SWIZZLE_FIELDS
 from geko.schemas import GemmConfig, GemmType, RunState
 
 
@@ -47,7 +48,7 @@ def test_tensile_triple_xf32():
 def test_workload_log_rows_keys_and_sample_values():
     gt = GemmType.from_tensile("N", "T", "B", "B", "S")
     row = GemmConfig(gt, [[1024, 1024, 1, 1024]]).workload_log_rows()[0]
-    assert set(row) == set(GEMM_LOG_FIELDS)
+    assert set(row) == set(GEMM_LOG_FIELDS) - set(SWIZZLE_FIELDS)
     assert row["M"] == 1024 and row["transB"] == "T"
 
 
@@ -82,7 +83,7 @@ def test_workload_log_rows_tensile_only():
     gt = GemmType.from_tensile("N", "N", "B", "B", "S")
     rows = GemmConfig(gt, [[64, 64, 1, 64]]).workload_log_rows()
     assert len(rows) == 1
-    assert set(rows[0]) == set(GEMM_LOG_FIELDS)
+    assert set(rows[0]) == set(GEMM_LOG_FIELDS) - set(SWIZZLE_FIELDS)
 
 
 def test_workload_log_rows_with_logical():
@@ -240,3 +241,20 @@ def test_zgemm_hipblaslt_roundtrip() -> None:
     assert a_t == "f64_c" and b_t == "f64_c" and c_t == "f64_c" and comp == "f64_r"
     gt = GemmType.from_hipblaslt("N", "N", a_t, b_t, c_t, comp)
     assert (gt.data_type, gt.dest_data_type, gt.compute_data_type) == ("Z", "Z", "Z")
+
+
+def test_runstate_epilogues_default_round_trip_and_legacy_file(tmp_path: Path) -> None:
+    input_file = tmp_path / "in.yaml"
+    input_file.write_text("x\n")
+    state = RunState.create(input_file)
+    assert state.epilogues is True
+
+    out = tmp_path / "run_state.json"
+    state.epilogues = False
+    state.dump(out)
+    assert RunState.load(out).epilogues is False
+
+    data = json.loads(out.read_text())
+    del data["epilogues"]
+    out.write_text(json.dumps(data))
+    assert RunState.load(out).epilogues is True

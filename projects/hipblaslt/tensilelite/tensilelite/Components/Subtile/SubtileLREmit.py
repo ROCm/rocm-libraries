@@ -33,6 +33,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLsu import (emitAddLsuVgprOffset, ldsGroupStride, lsuEnabled,
                          wavesPerLsuGroup)
+from .SubtileLdsBuffers import advanceReadBuffer, initReadBuffer, rotatesLdsBuffers
 from .SubtileScaleEmit import emitScaleLRLDSSwap
 from .SubtileTLUSwizzle import selectTLUSwizzle, selectTLUColScatter, stripStrideBytes
 
@@ -187,16 +188,13 @@ def _emitLRDTLInit_1x2(tag, tile, ti, writer, kernel):
 @_emitLRLDSBufferSwap.register(LRTag_1x2)
 @_emitLRLDSBufferSwap.register(LRTag_TLU1)
 def _emitLRLDSSwap_1x2(tag, tile, ti, writer, kernel):
-  """Toggle LR read offsets between double-buffer halves.
+  """Move the LR read offsets on to the next LDS buffer.
 
-  XOR each sharedVgprLROffset with its swap mask to flip to the other buffer.
+  Two buffers XOR each sharedVgprLROffset with its swap mask; three step each one along the rotation.
   """
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(tile.sharedVgprLROffset)):
-    vOff  = tile.sharedVgprLROffset[i]
-    vSwap = tile.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+  module.add(advanceReadBuffer(kernel, ti.tc, tile.sharedVgprLROffset, tile.sharedVgprLROffsetSwap, writer.ldsTotalSize))
   return module
 
 
@@ -242,7 +240,8 @@ def _computeLROffsetLinear(module, kernel, writer, tileInfo):
   module.add(VLShiftLeftB32(dst=vgpr(laneId), shiftHex=hex(4), src=vgpr(laneId),
                             comment="%s: laneId * 16 bytes" % tileInfo.tc))
   for i, lrOffset in enumerate(tileInfo.sharedVgprLROffset):
-    module.add(VAddU32(dst=vgpr(lrOffset), src0=hex(i * tileInfo.mmaTileSize),
+    # Reads are one wave-wide ds_read_b128 apart; mmaTileSize overshoots for fp8 (two reads per tile).
+    module.add(VAddU32(dst=vgpr(lrOffset), src0=hex(i * kernel["WavefrontSize"] * tileInfo.loadWidthLR),
                        src1=vgpr(laneId),
                        comment="%s: linear pre-shuffled LR offset %u" % (tileInfo.tc, i)))
   writer.vgprPool.checkIn(laneId)
@@ -416,8 +415,11 @@ def _maskOffLsuGroupBits(module, writer, kernel, waveIdVgpr, tc):
 def _lraWavePartitioning_legacy(module, writer, kernel):
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
-  _applyWavePartitionLROffset(module, writer, kernel, tileInfoA)
-  _applyWavePartitionLROffset(module, writer, kernel, tileInfoB)
+  for tileInfo in (tileInfoA, tileInfoB):
+    # A direct-to-VGPR operand has no LR offsets to partition.
+    if tileInfo.isDirectToVgpr:
+      continue
+    _applyWavePartitionLROffset(module, writer, kernel, tileInfo)
 
 def _lraTileAssignment_fp8_legacy(writer, kernel, module):
   """FP8 LR offset: block-swap + wave de-rotation for MFMA 16x16x128.
@@ -433,7 +435,33 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
   The rotation 2*(lane16>>3) undoes the GR step 2 wave K_group rotation:
   waves with waveId&1==1 (M-rows 8..15) wrote with rotation=2; lane16>=8
   reads them back with de-rotation=2. Together they achieve zero bank conflicts.
+
+  A host-pre-shuffled operand skips this scheme and uses linear LR offsets.  When both
+  are pre-shuffled the scheme is not emitted at all.
   """
+  tileInfoA = writer.states.a.tileInfo
+  tileInfoB = writer.states.b.tileInfo
+  if tileInfoA.isPreShuffled and tileInfoB.isPreShuffled:
+    # Nothing reads the rotation temporaries then, so skip computing them.
+    for tileInfo in (tileInfoA, tileInfoB):
+      if not tileInfo.isDirectToVgpr:
+        _computeLROffsetLinear(module, kernel, writer, tileInfo)
+  else:
+    _lraRotatedLROffsets_fp8(writer, kernel, module)
+  _lraWavePartitioning_legacy(module, writer, kernel)
+  stmp = writer.sgprPool.checkOut(1, tag="_lraTileAssignment_legacy_stmp")
+  module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsStartOffsetB, comment="ldsStartOffsetB"))
+  for vgprId in range(len(tileInfoB.sharedVgprLROffset)):
+    module.add(VAddU32(dst=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),
+               src0=sgpr(stmp),
+               src1=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),
+               comment="B matrix offset in LDS"))
+  writer.sgprPool.checkIn(stmp)
+  return module
+
+
+def _lraRotatedLROffsets_fp8(writer, kernel, module):
+  """Emit the fp8 block-swap offsets; a pre-shuffled operand gets linear offsets instead."""
   tileInfoA = writer.states.a.tileInfo
   tileInfoB = writer.states.b.tileInfo
   subIterKBytes = tileInfoA.subIterKBytes
@@ -456,6 +484,11 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
   module.add(VXorB32(dst=vgpr(colOffset1), src0=vgpr(colOffset0), src1=hex(4), comment="colOffset_1 = colOffset_0 ^ 4"))
   module.add(VLShiftLeftB32(dst=vgpr(rowOffset), shiftHex=hex(subIterKBytes.bit_length()-1), src=vgpr(lane16), comment=f"rowOffset = lane16 * {subIterKBytes}"))
   for tileInfo in [tileInfoA, tileInfoB]:
+    if tileInfo.isDirectToVgpr:
+      continue
+    if tileInfo.isPreShuffled:
+      _computeLROffsetLinear(module, kernel, writer, tileInfo)
+      continue
     module.add(VLShiftLeftB32(dst=vgpr(tileInfo.sharedVgprLROffset[0]),
                shiftHex=hex(loadWidth.bit_length()-1), src=vgpr(colOffset0),
                comment=f"{tileInfo.tc}: col0 * {loadWidth}"))
@@ -470,16 +503,6 @@ def _lraTileAssignment_fp8_legacy(writer, kernel, module):
                  src0=vgpr(tileInfo.sharedVgprLROffset[1]), src1=vgpr(rowOffset),
                  comment=f"{tileInfo.tc}: offset[1]"))
   writer.vgprPool.checkIn(tmpVgpr)
-  _lraWavePartitioning_legacy(module, writer, kernel)
-  stmp = writer.sgprPool.checkOut(1, tag="_lraTileAssignment_legacy_stmp")
-  module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsStartOffsetB, comment="ldsStartOffsetB"))
-  for vgprId in range(len(tileInfoB.sharedVgprLROffset)):
-    module.add(VAddU32(dst=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),
-               src0=sgpr(stmp),
-               src1=vgpr(tileInfoB.sharedVgprLROffset[vgprId]),
-               comment="B matrix offset in LDS"))
-  writer.sgprPool.checkIn(stmp)
-  return module
 
 
 def _lraTileAssignment_fp6(writer, kernel, module):
@@ -1063,18 +1086,10 @@ def localReadDTLInitCommonSwapVgpr(writer, kernel):
   # so let the pool grow instead of failing to emit the kernel.
   stmp = writer.sgprPool.checkOut(1, tag="_localReadDTLInitCommonSwapVgpr_stmp",
                                   preventOverflow=False)
-  module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsTotalSize, comment="Store Total Lds Size for one buffer"))
-  for i in range(len(atile.sharedVgprLROffset)):
-    vgprId = atile.sharedVgprLROffset[i]
-    vgprSwapId = atile.sharedVgprLROffsetSwap[i]
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
-
-  for i in range(len(btile.sharedVgprLROffset)):
-    vgprId = btile.sharedVgprLROffset[i]
-    vgprSwapId = btile.sharedVgprLROffsetSwap[i]
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
+  if not rotatesLdsBuffers(kernel):
+    module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsTotalSize, comment="Store Total Lds Size for one buffer"))
+  for tile in (atile, btile):
+    initReadBuffer(kernel, module, tile.tc, tile.sharedVgprLROffset, tile.sharedVgprLROffsetSwap, sgpr(stmp))
 
   writer.sgprPool.checkIn(stmp)
   return module

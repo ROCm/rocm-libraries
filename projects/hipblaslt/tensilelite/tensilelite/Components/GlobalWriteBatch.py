@@ -60,7 +60,7 @@ from ..Components.PackData import formatting, PackData_F16, PackData_BF16, PackD
 from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emitTDMStoreLoadCElement, emitTDMStoreSetup, emitTDMStoreStaging, \
   hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
 from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
-from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
+from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen, subtileBarrier
 # NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
 # fused-A2A methods (from .Signature) to avoid a circular import at module load time
 # (Component.py does `from .Components import *`, which re-enters this module).
@@ -753,7 +753,7 @@ class GlobalWriteBatchWriter:
       self._emitFusedA2ADirectBlock(module, direct, self.storesIssued - storesBefore)
     if needsCrossWaveBarrier:
       module.add(SWaitCnt(dscnt=0, comment="drain bias/SAV LDS reads"))
-      module.add(SBarrier(comment="sync waves before subtile paired stores"))
+      module.add(subtileBarrier(self.kernel, "sync waves before subtile paired stores"))
     if isMultiDU:
       self._emitAdd(module)
     self._epilog(module)
@@ -982,10 +982,8 @@ class GlobalWriteBatchWriter:
     """
     if isSingleKernel and (not self.isLocalBarrierInit):
       targetModule.add(SWaitCnt(dscnt=0, comment="Wait for LDS write"))
-      barrier = SBarrier(comment="LDS write barrier")
-      if self.kernel.get("_SeparateEpilogueLds", False):
-        barrier.setMemToken(MemTokenData([self.parentWriter.states.memTokenEpilogue]))
-      targetModule.add(barrier)
+      memToken = [self.parentWriter.states.memTokenEpilogue] if self.kernel.get("_SeparateEpilogueLds", False) else None
+      targetModule.add(subtileBarrier(self.kernel, "LDS write barrier", memToken))
       self.isLocalBarrierInit = True
 
   def _emitElt0EpilogueLoads(self, module: Module, addrCalc: 'AddrCalculation',

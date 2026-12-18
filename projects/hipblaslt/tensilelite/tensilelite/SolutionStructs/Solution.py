@@ -82,7 +82,8 @@ from ..SolutionStructs.LdsPadding import get_fp4_mt_config, get_fp8_mt_config, g
 from ..Common.GlobalParameters import defaultSolution, \
                                             defaultInternalSupportParams, \
                                             globalParameters
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLdsAlign, mxLdsNumBytes, mxTdmTileM
+from ..Common.MxScaleLayout import MX_SCALE_2D_DTL_BYTES, MX_SCALE_GROUP_ROWS, isMx2DSubtileScale, mxFreePhase, mxFreeTile, mxLdsAlign, \
+  mxLdsNumBytes, mxHostScaleRowsPerGroup, mxTdmTileM
 from ..Common.ValidParameters import validParameters, \
                                             _getExpectedTypes, \
                                             _expectedParamTypes, \
@@ -104,6 +105,7 @@ from ..Toolchain.Component import Assembler
 from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
+from ..Components.Subtile.SubtileLdsLayout import subtileLdsNumBytes
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from ..GirContract import girFrameSupports
@@ -111,7 +113,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import complexWmmaSplitSupported, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, SWIZZLE_BLOCK_ROWS
 
 
 def _oneSidedMX(state):
@@ -298,19 +300,66 @@ def _deriveAndValidateMXScaleLayoutAndTransport(state, asmCaps, archCaps, printR
   return True
 
 
+def _isMx2DSubtileAScaleSupported(state):
+  """True for the one 2D MX scale the gfx950 subtile path generates.
+
+  A carries one e8m0 per 32 rows x 32 K (MXBlockA [32, 32]) with fp8/bf8 data
+  through MFMA 16x16x128 and the host pre-swizzled TN layout; B is fp8/bf8 with
+  1D 32x1 scales. The mixed load-width wave base is only exercised for that pairing.
+  This refines isMx2DSubtileScale: supported implies it.
+  """
+  pt = state["ProblemType"]
+  return (isMx2DSubtileScale(state, "MXSA")
+          and (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstK"]) == (16, 16, 128)
+          and pt["DataTypeA"].is8bitFloat()
+          and pt["DataTypeB"].is8bitFloat()
+          and pt["MXBlockA"] == 32
+          and pt["MXBlockB"] == 32
+          and pt["MXBlockFreeB"] == 1
+          and state["MXScaleFormat"] == "HostPreSwizzle"
+          and bool(pt["TransposeA"]) and not pt["TransposeB"])
+
+
+def raiseSwizzledSubtileAsserts(state):
+  """Raise the size asserts a host-pre-swizzled MX fp8 subtile read needs.
+
+  fp4 is left alone: shipped fp4 swizzled logic carries ASEM 32, so raising it
+  would rename shipped solutions (pending a logic regeneration decision).
+  """
+  swizzleA = state["ProblemType"]["SwizzleTensorA"]
+  swizzleB = state["ProblemType"]["SwizzleTensorB"]
+  # isSubtileSwizzledTensor only classifies the dtype and layout; it does not read the swizzle flags.
+  if not (swizzleA or swizzleB) or not isSubtileSwizzledTensor(state):
+    return
+  if state["ProblemType"]["DataTypeA"].isFloat4():
+    return
+  # The MFMA K: a wave reads whole 128-K windows past the 64-element host K pad.
+  swizzleKMultiple = 128
+  state["AssertSummationElementMultiple"] = int(math.lcm(state["AssertSummationElementMultiple"], swizzleKMultiple))
+  # A wave reads whole pre-shuffled blocks of SWIZZLE_BLOCK_ROWS rows of the free dimension.
+  if swizzleA:
+    state["AssertFree0ElementMultiple"] = int(math.lcm(state["AssertFree0ElementMultiple"], SWIZZLE_BLOCK_ROWS))
+  if swizzleB:
+    state["AssertFree1ElementMultiple"] = int(math.lcm(state["AssertFree1ElementMultiple"], SWIZZLE_BLOCK_ROWS))
+
+
 def _validateMXBlock128Arch(state, asmCaps, printRejectionReason):
   """Reject MXBlock 128 and 2D MX scales off gfx1250.
 
   Only the WMMA_V3 path splats one scale byte per WMMA and indexes 2D scale
-  rows; elsewhere (e.g. gfx950) these solutions fail kernel generation.
+  rows; elsewhere (e.g. gfx950) these solutions fail kernel generation. The
+  exception is the gfx950 subtile 2D A scale, which has its own read path.
   """
   if asmCaps.get("HasWMMA_V3", False):
     return True
   for tc in ("A", "B"):
     mxBlock = state["ProblemType"][f"MXBlock{tc}"]
+    if tc == "A" and _isMx2DSubtileAScaleSupported(state):
+      continue
     if mxBlock == 128 or (mxBlock and state["ProblemType"][f"MXBlockFree{tc}"] > 1):
       reject(state, printRejectionReason,
-             f"MXBlock{tc} 128 and 2D MX scales require WMMA_V3 (gfx1250)")
+             f"MXBlock{tc} 128 and 2D MX scales require WMMA_V3 (gfx1250); gfx950 supports only the "
+             f"subtile fp8/bf8 A scale [32, 32] with fp8/bf8 B, MFMA 16x16x128, TN and HostPreSwizzle")
       return False
   return True
 
@@ -373,7 +422,10 @@ def _validateMX2DFreeTile(state, printRejectionReason):
   2D supports ``MXBlockFree == 128`` only (``[128, 128]``). The 2D local read
   address has no lane term, so one scale row must cover a wave's whole free
   extent; smaller free blocks read row 0's scale for every row (e.g. ``[32, 128]``
-  with VW 8 gets 75% of A rows wrong).
+  with VW 8 gets 75% of A rows wrong). The exception is the gfx950 subtile A
+  scale ``[32, 32]`` (_isMx2DSubtileAScaleSupported), whose read picks the K
+  block per lane and shares the scale across the 32 rows of a group, so any
+  MacroTile0 works (a tile off a group boundary takes the odd-tile scale schemes).
 
   2D also requires ``MXBlock == MatrixInstK`` (one scale byte per row along K);
   the TDM, LRA and local-read 2D paths do not handle ``mxUnit > 1``.
@@ -385,10 +437,13 @@ def _validateMX2DFreeTile(state, printRejectionReason):
   """
   for tc, tile01 in (("A", 0), ("B", 1)):
     mxTile = state["ProblemType"][f"MXBlockFree{tc}"]
+    if tc == "A" and _isMx2DSubtileAScaleSupported(state):
+      continue
     # 1 is the 1D layout; 2D is validated for [128, 128] only.
     if state["ProblemType"][f"MXBlock{tc}"] and mxTile not in (1, 128):
+      supported = "128 only" if tc == "B" else "128, or 32 for the gfx950 subtile fp8/bf8 A scale with fp8/bf8 B"
       reject(state, printRejectionReason,
-             f"2D MX scale for {tc} supports MXBlockFree{tc} 128 only, got {mxTile}")
+             f"2D MX scale for {tc} supports MXBlockFree{tc} {supported}, got {mxTile}")
       return False
     if mxTile <= 1:
       continue
@@ -440,12 +495,19 @@ def mxScaleOverOneLoad(state, scalePeriodK):
   rounded up to whole 32-row swizzle groups: the scales are swizzled in groups
   of 32 rows and the load brings in whole groups, so a tile that ends inside a
   group still needs that group.  For a macro tile that is a multiple of 32
-  (every even MIWaveTile) this is the macro tile itself.
+  (every even MIWaveTile) this is the macro tile itself.  The 2D A scale keeps
+  one scale row per group and loads a dword per lane.
   """
-  bytesLoaded = state["NumThreads"] * 16
   for tc, macroTile in (("A", state["MacroTile0"]), ("B", state["MacroTile1"])):
     mxBlock = state["ProblemType"]["MXBlock%s" % tc]
-    if mxBlock and bytesLoaded < (scalePeriodK // mxBlock) * roundUpToNearestMultiple(macroTile, 32):
+    if not mxBlock:
+      continue
+    # The 2D A scale loads a dword per lane and keeps one scale row per 32-row group.
+    is2D = isMx2DSubtileScale(state, "MXS%s" % tc)
+    bytesLoaded = state["NumThreads"] * (MX_SCALE_2D_DTL_BYTES if is2D else 16)
+    numBytes = (scalePeriodK // mxBlock) * roundUpToNearestMultiple(macroTile, 32) \
+        * mxHostScaleRowsPerGroup(state, "MXS%s" % tc) // MX_SCALE_GROUP_ROWS
+    if bytesLoaded < numBytes:
       return "MXS%s" % tc
   return None
 
@@ -1288,6 +1350,129 @@ def subtileNumSubIterK(state, dualPeriodMXFP8: bool) -> int:
             return 1  # one MFMA-K per DU iteration
         return 1 if state["ProblemType"][f"DataType{tc}"].is8bitFloat() else 2
     return max(forTensor('A'), forTensor('B'))
+
+
+def subtileDeepPlrRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
+    """Why a subtile solution cannot read local data two or three chunks ahead (PrefetchLocalRead >= 2), or None.
+
+    The deeper schedule (Subtile/LogicalScheduler lrLookahead) is built for one
+    shape of kernel only: MXFP8 on gfx950, TN, a single DepthU per K iteration
+    and a single partition. A solution outside it is refused here rather than
+    silently scheduled with a lookahead of one, as a PrefetchLocalRead of 2 used
+    to be.
+    """
+    pt = state["ProblemType"]
+    if state["PrefetchLocalRead"] > 3:
+        return "UseSubtileImpl=1 supports PrefetchLocalRead 0 to 3, got %d" % state["PrefetchLocalRead"]
+    if state["ISA"] != (9, 5, 0):
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 is implemented for gfx950 only"
+    if not (pt["MXBlockA"] and pt["MXBlockB"] and pt["DataTypeA"].is8bitFloat() and pt["DataTypeB"].is8bitFloat()):
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires MXFP8 (block-scaled fp8 A and B)"
+    if not (pt["TransposeA"] and not pt["TransposeB"]):
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires a TN layout"
+    if dualPeriodMXFP8:
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 is not supported with the dual-period MXFP8 schedule"
+    if multiDU:
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires a single DepthU per K iteration (no multi-DU)"
+    if state["PrefetchGlobalRead"] == 0:
+        return "UseSubtileImpl=1 PrefetchLocalRead>=2 requires PrefetchGlobalRead 1, 2 or 3"
+    return None
+
+
+def subtilePgr3Refusal(state, dualPeriodMXFP8: bool, multiDU: bool):
+    """Why a subtile solution cannot read global data three chunks ahead (PrefetchGlobalRead 3), or None.
+
+    The three-buffer schedule (Subtile/LogicalScheduler, SubtileLdsBuffers) is built for one shape of
+    kernel only: MXFP8 on gfx950, TN, a single DepthU per K iteration and a single partition, with
+    PrefetchLocalRead of at least 1 and without PrefetchAcrossPersistent, TDM loads or PrefetchGL2.
+    The common SGPR swap (useCommonSgprSwap) needs exactly two LDS buffers and cannot be selected here.
+    """
+    pt = state["ProblemType"]
+    if state["ISA"] != (9, 5, 0):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is implemented for gfx950 only"
+    if not (pt["MXBlockA"] and pt["MXBlockB"] and pt["DataTypeA"].is8bitFloat() and pt["DataTypeB"].is8bitFloat()):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 requires MXFP8 (block-scaled fp8 A and B)"
+    if not (pt["TransposeA"] and not pt["TransposeB"]):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 requires a TN layout"
+    if dualPeriodMXFP8:
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is not supported with the dual-period MXFP8 schedule"
+    if multiDU:
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 requires a single DepthU per K iteration (no multi-DU)"
+    if state["PrefetchLocalRead"] == 0:
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 requires PrefetchLocalRead>=1"
+    if state["PrefetchAcrossPersistent"]:
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is not supported with PrefetchAcrossPersistent"
+    if state.get("TDMInst", 0):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is not supported with TDM loads"
+    if state.get("PrefetchGL2", 0):
+        return "UseSubtileImpl=1 PrefetchGlobalRead=3 is not supported with PrefetchGL2"
+    return None
+
+
+def subtileDirectToVgprRefusal(state, dualPeriodMXFP8: bool, multiDU: bool):
+    """Why a subtile solution cannot load A directly into VGPRs (DirectToVgprA), or None.
+
+    Only the subset the emitters implement is accepted: pre-shuffled MXFP8 A on gfx950, TN, MI 16x16x128,
+    DepthU 256, 512 or 1024 as a single DepthU per K iteration, PrefetchGlobalRead of 1, 2 or 3, PrefetchLocalRead
+    of 1, 2 or 3 (A has no local reads, so it only deepens B and the scales), any MIWaveTile[0] with a
+    power-of-two number of M waves and any number along N (waves at the same M position load the same A
+    rows into their own registers), a K tail of whole 128-K windows, and static-grid
+    StreamK or persistent data-parallel kernels (which resolve GlobalSplitU to 0 themselves), but no
+    LocalSplitU, GlobalSplitU, dynamic or hybrid work assignment. B and the scales never load directly into VGPRs. Everything else is refused with its own reason rather than
+    accepted and ignored.
+
+    The number of partitions is chosen by the kernel writer from the register budget, so it cannot be
+    refused here: the subtile scheduler must pin a single partition when DirectToVgprA is set.
+
+    MIWaveTile[0] was once required to be even because the first version targeted even tile counts, where
+    two 16-row tiles share a scale dword and a wave owns a contiguous run of row blocks. Odd counts are safe
+    now: with several M waves the "modtile" scale scheme moves the wave's last tile to a mod row block, and
+    SubtileDTVEmit.initDtvOffsets follows that ownership in the A offsets; a single wave along M owns the
+    first row blocks and needs no scheme. The dual-period schedule, the only other source of odd-tile
+    pairing, is refused before the DepthU check, since it is always DepthU 128.
+    """
+    pt = state["ProblemType"]
+    if state["DirectToVgprB"]:
+        return "UseSubtileImpl=1 DirectToVgprB is not supported"
+    if state["ISA"] != (9, 5, 0):
+        return "UseSubtileImpl=1 DirectToVgprA is implemented for gfx950 only"
+    if not (pt["MXBlockA"] and pt["MXBlockB"] and pt["DataTypeA"].is8bitFloat() and pt["DataTypeB"].is8bitFloat()):
+        return "UseSubtileImpl=1 DirectToVgprA requires MXFP8 (block-scaled fp8 A and B)"
+    if not (pt["TransposeA"] and not pt["TransposeB"]):
+        return "UseSubtileImpl=1 DirectToVgprA requires a TN layout"
+    if not pt["SwizzleTensorA"]:
+        return "UseSubtileImpl=1 DirectToVgprA requires SwizzleTensorA (A is loaded as the pre-shuffled MFMA operand image)"
+    if (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstK"]) != (16, 16, 128):
+        return "UseSubtileImpl=1 DirectToVgprA requires the 16x16x128 matrix instruction"
+    # Dual-period schedules several partitions with partition-directed prefetch and two-body scale epochs, while
+    # direct-to-VGPR A is built for one partition and one DepthU, so its A slots would have to move. No tuned
+    # target-shape winner is dual-period, and the tuned MT256x256 [8,8] would need 192 VGPRs of A sets at PGR2.
+    if dualPeriodMXFP8:
+        return ("UseSubtileImpl=1 DirectToVgprA is not supported with the dual-period MXFP8 schedule "
+                "(it needs several partitions, direct-to-VGPR A holds one)")
+    if state["DepthU"] not in (256, 512, 1024):
+        return "UseSubtileImpl=1 DirectToVgprA requires DepthU 256, 512 or 1024"
+    if multiDU:
+        return "UseSubtileImpl=1 DirectToVgprA requires a single DepthU per K iteration (no multi-DU)"
+    if state["PrefetchGlobalRead"] not in (1, 2, 3):
+        return "UseSubtileImpl=1 DirectToVgprA requires PrefetchGlobalRead 1, 2 or 3"
+    if state["PrefetchLocalRead"] not in (1, 2, 3):
+        return "UseSubtileImpl=1 DirectToVgprA requires PrefetchLocalRead 1, 2 or 3"
+    if _prefetchAcrossPersistentEnabled(state):
+        return "UseSubtileImpl=1 DirectToVgprA is not supported with PrefetchAcrossPersistent"
+    waveM = state["MIWaveGroup"][0]
+    if waveM & (waveM - 1) != 0:
+        return "UseSubtileImpl=1 DirectToVgprA requires a power-of-two number of waves along M"
+    if state["LocalSplitU"] != 1:
+        return "UseSubtileImpl=1 DirectToVgprA is not supported with LocalSplitU>1"
+    # A persistent kernel resolves its GlobalSplitU to 0 itself, so only the other kernels carry a real one.
+    if not isPersistent(state) and state["GlobalSplitU"] != 1:
+        return "UseSubtileImpl=1 DirectToVgprA is not supported with GlobalSplitU!=1"
+    if isPersistent(state) and not hasStaticAssignment(state):
+        return "UseSubtileImpl=1 DirectToVgprA supports only the static-grid StreamK (StreamK 3)"
+    if state["AssertSummationElementMultiple"] % state["MatrixInstK"] != 0:
+        return "UseSubtileImpl=1 DirectToVgprA requires AssertSummationElementMultiple to be a multiple of 128 (the matrix instruction K)"
+    return None
 
 
 def _defaultVectorWidth(regPerElem):
@@ -2204,7 +2389,7 @@ class Solution(collections.abc.Mapping):
       # need modification for dot4 or dot8
       state["NumDotElements"] = 2
     if not state["UseDotInstruction"] and state["WaveSplitK"]:
-      reject(state, "WaveSplitK currently only support dot2 kernel.")
+      reject(state, printRejectionReason, "WaveSplitK currently only support dot2 kernel.")
       return
 
     # workaround for MX
@@ -2233,6 +2418,15 @@ class Solution(collections.abc.Mapping):
       state["NonDTLTailLoopMXSA"] = False
     if state["ProblemType"]["MXBlockB"]:
       state["NonDTLTailLoopMXSB"] = False
+
+    if state["UseSubtileImpl"] and state["DirectToVgprB"]:
+      reject(state, printRejectionReason, "UseSubtileImpl=1 DirectToVgprB is not supported")
+      return  # rejected
+
+    # The gfx950 subtile global reads are always direct-to-LDS, so every DirectToLds request is the same kernel.
+    # UseSubtileImpl is not yet ISA-restricted here, hence the explicit gfx950 check.
+    if state["UseSubtileImpl"] and tuple(state["ISA"])[:2] == (9, 5):
+      state["DirectToLds"] = 1
 
     # Initialize DTLA, DTLB for tailLoopOpt/NonDTLTailLoop and initial calcLdsBlockSizePerPad() call
     state["DirectToLdsA"] = state["DirectToLds"] == 1 or state["DirectToLds"] == 2
@@ -2367,6 +2561,11 @@ class Solution(collections.abc.Mapping):
     if isgfx1250 and state["UseSubtileImpl"] \
         and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]):
         reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl is validated on gfx950 only")
+
+    if state["UseSubtileImpl"] \
+        and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]) \
+        and not isSubtileSwizzledTensor(state):
+        reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl requires TN, MX fp8 on both operands or fp4 on both operands (the pre-shuffled layout)")
 
     if state["UseSubtileImpl"]:
       state["VectorWidthA"] = 1
@@ -2534,9 +2733,9 @@ class Solution(collections.abc.Mapping):
           for field in ("LSC", "LSP", "NumLoadsCoalesced", "NumLoadsPerpendicular", "NumTotalPackedLoads"):
             state["%s%s" % (field, tc)] = 0
 
-      if state["PrefetchGlobalRead"] not in [0, 1, 2]:
+      if state["PrefetchGlobalRead"] not in [0, 1, 2, 3]:
         reject(state, printRejectionReason,
-               "UseSubtileImpl=1 requires PrefetchGlobalRead 0, 1 or 2, got %d" % state["PrefetchGlobalRead"])
+               "UseSubtileImpl=1 requires PrefetchGlobalRead 0, 1, 2 or 3, got %d" % state["PrefetchGlobalRead"])
       if not (state["MatrixInstM"] == 16 and state["MatrixInstN"] == 16):
         reject(state, printRejectionReason, "UseSubtileImpl=1 requires MatrixInst 16x16")
       if state["_ScheduleIterAlg"] == 1 or state["_ScheduleIterAlg"] == 2:
@@ -2547,13 +2746,12 @@ class Solution(collections.abc.Mapping):
         state["InternalSupportParams"]["SupportUserGSU"] = False
       if state["DebugStreamK"] != 0:
         reject(state, printRejectionReason, "UseSubtileImpl=1 does not support DebugStreamK (must be 0)")
+      # The next-tile prefetch is emitted before the tail loop and overwrites the SRDs, the local write base
+      # and the LDS bank 0 that the tail loop and an odd last iteration still use. Unlike the classic
+      # setupPrefetchAcrossPersistentLoads it has no checkpoint/restore; a fix would start there.
       if state["PrefetchAcrossPersistent"]:
-        if state["ISA"] != (9, 5, 0):
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent is currently audited only for gfx950")
-        if state["PrefetchGlobalRead"] != 2:
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent requires PrefetchGlobalRead=2")
-        if state["DirectToVgprMXSA"] or state["DirectToVgprMXSB"]:
-          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent not supported with DirectToVgpr MX scale tensors")
+        reject(state, printRejectionReason,
+               "UseSubtileImpl=1 PrefetchAcrossPersistent is not supported: the next-tile prefetch overwrites the tail loop's SRDs and the LDS bank")
 
     if state["ClusterDim"] in ([16, 1], [1, 16]):
       reject(state, printRejectionReason,
@@ -2822,7 +3020,7 @@ class Solution(collections.abc.Mapping):
       return False
 
     if state["LocalReadVectorWidth%s" % tc] < state["MIInputPerThread"]:
-      reject(state, "LocalReadVectorWidth < MIInputPerThread %d" % state["MIInputPerThread"])
+      reject(state, printRejectionReason, "LocalReadVectorWidth < MIInputPerThread %d" % state["MIInputPerThread"])
       return False
 
     # disable the following combinations for initial implementation
@@ -2921,8 +3119,8 @@ class Solution(collections.abc.Mapping):
       return False
 
     # TLU=False or enableGLTr case, need GlobalReadVectorWidth == LocalReadVectorWidth.
-    # A swizzled tensor is exempt: it never goes through LDS, so LocalReadVectorWidth
-    # describes reads that do not happen. Its operand comes from LRVW/GRVW consecutive
+    # A swizzled tensor is exempt: on this classic path it never goes through LDS, so LocalReadVectorWidth
+    # describes reads that do not happen (the subtile path is rejected earlier). Its operand comes from LRVW/GRVW consecutive
     # swizzle blocks instead.
     if ((not state["ProblemType"]["TLU%c"%tc]) or state["enableGLTr%c"%tc]) and \
        state["GlobalReadVectorWidth%c"%tc] != state["LocalReadVectorWidth%s"%tc] and \
@@ -3382,6 +3580,9 @@ class Solution(collections.abc.Mapping):
                         or (not isgfx950)
                         or (not state["EnableMatrixInstruction"])
                         or (state["PrefetchGlobalRead"] < 1)
+                        # The fused store hooks into the one NGLL and the NLL of PGR2;
+                        # PGR3 ends its loop with two NGLL bodies.
+                        or (state["PrefetchGlobalRead"] > 2)
                         or (not state["BufferStore"])
                         or (not pairedStoreAvailable)
                         or (not streamKAtomicFree)
@@ -3478,6 +3679,73 @@ class Solution(collections.abc.Mapping):
     # (PGR >= 1). Defensive re-check.
     if state["PostLoopStoreInNll"] and state["PrefetchGlobalRead"] < 1:
       state["PostLoopStoreInNll"] = False
+
+  ########################################
+  # DirectStoreEpilogue adds a lean D store ahead of the generic epilogue. The limits below are what
+  # that store does not handle, so a solution asking for it must stay clear of them.
+  @staticmethod
+  def directStoreEpilogueUnmet(state):
+    """What DirectStoreEpilogue needs that `state` does not meet (empty when it is allowed).
+
+    Read defensively, like assignPostLoopStoreInNll: this also runs on pre-tuned solutions
+    loaded from logic files.
+    """
+    pt = state["ProblemType"]
+    isMxFp8 = (pt["DataTypeA"].isFloat8() and pt["DataTypeB"].isFloat8()
+               and bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB")))
+    # Only a runtime-selectable activation can be switched off by the guard.
+    fixedActivation = (state.get("ActivationFused", True)
+                       and pt["ActivationType"].value not in ("none", "all", "hipblaslt_all"))
+    # StreamK workspace and fix-up stores are not handled by the direct store.
+    streamK = isStreamK(state)
+    packed = len(state.get("PackedC0IndicesX", [])) > 1 or len(state.get("PackedC1IndicesX", [])) > 1
+    limits = (
+      (state.get("UseSubtileImpl", False), "UseSubtileImpl=True"),
+      (tuple(state["ISA"])[:2] == (9, 5), "gfx950"),
+      (isMxFp8, "MXFP8 inputs (F8 with MXBlockA and MXBlockB)"),
+      (pt["DestDataType"].isBFloat16(), "a bf16 D (DestDataType b)"),
+      (pt["HighPrecisionAccumulate"], "HighPrecisionAccumulate=True"),
+      (pt["ComputeDataType"].isSingle(), "a single ComputeDataType"),
+      (state["WavefrontSize"] == 64, "WavefrontSize=64"),
+      (not state.get("PostLoopStoreInNll", False),
+       "PostLoopStoreInNll resolved False (this kernel already has the fused store)"),
+      (state["GlobalSplitU"] == 0, "GlobalSplitU=0"),
+      (state.get("_GlobalAccumulation") is None, "no GlobalSplitU accumulation (_GlobalAccumulation None)"),
+      (not streamK, "TileProcessingStrategy None or DataParallel (StreamK stores are not handled)"),
+      (state["BufferStore"], "BufferStore=1"),
+      (state["LocalSplitU"] == 1, "LocalSplitU=1"),
+      (state["StoreRemapVectorWidth"] == 0, "StoreRemapVectorWidth=0"),
+      (not packed, "no packed C indices"),
+      (not pt.get("UseE", False), "UseE=False"),
+      (not pt.get("Gradient", False), "Gradient=False"),
+      (not pt.get("UseScaleCD", False), "UseScaleCD=False"),
+      (pt["UseScaleAB"] != "Vector", "UseScaleAB other than Vector"),
+      (not pt.get("OutputAmaxD", False), "OutputAmaxD=False"),
+      (not pt.get("OutputPeerD", False), "OutputPeerD=False"),
+      (not pt.get("Sparse", 0), "Sparse=0"),
+      (not pt.get("UseGateResidual", False), "UseGateResidual=False"),
+      (pt.get("FusedA2A", "Disabled") == "Disabled", "FusedA2A=Disabled"),
+      (not fixedActivation, "ActivationType none, all or hipblaslt_all (a fixed activation is always applied)"),
+      (not (pt["UseScaleAlphaVec"] and scaleAlphaSupportsDeviceScalar(pt["UseScaleAlphaVec"])),
+       "a UseScaleAlphaVec without device-scalar alpha"),
+      (not state.get("AdaptiveGemm", 0) and not state.get("AdaptiveGemmGSUA", 0)
+       and not state.get("AdaptiveGemmNTAB", 0), "AdaptiveGemm, AdaptiveGemmGSUA and AdaptiveGemmNTAB off"),
+    )
+    return [need for met, need in limits if not met]
+
+  ########################################
+  # Called from both assignDerivedParameters paths, after assignPostLoopStoreInNll, so a solution loaded
+  # from a logic file is held to the same limits. Returns False when it rejected the solution.
+  @staticmethod
+  def assignDirectStoreEpilogue(state, printRejectionReason):
+    if not state.get("DirectStoreEpilogue", False):
+      return True
+    unmet = Solution.directStoreEpilogueUnmet(state)
+    if not unmet:
+      return True
+    reject(state, printRejectionReason,
+           "DirectStoreEpilogue needs %s; set DirectStoreEpilogue=False or change the solution" % ", ".join(unmet))
+    return False
 
   ########################################
   # Called from both assignDerivedParameters paths, like assignPostLoopStoreInNll:
@@ -3624,6 +3892,8 @@ class Solution(collections.abc.Mapping):
         # store is enabled for eligible fp4 subtile kernels even though the rest
         # of the derivation is (correctly) skipped for already-derived solutions.
         Solution.assignPostLoopStoreInNll(state)
+        if not Solution.assignDirectStoreEpilogue(state, printRejectionReason):
+          return
         Solution.assignStreamKDynamicSupportParams(state, isaInfoMap)
         return
     state["AssignedDerivedParameters"] = False
@@ -4550,7 +4820,7 @@ class Solution(collections.abc.Mapping):
       if state["UseDotInstruction"]:
         # dot2: force TLDS = 2
         if state["TransposeLDS"] not in [-1,2]:
-          reject(state, "dot2 kernel does not support TransposeLDS != 2")
+          reject(state, printRejectionReason, "dot2 kernel does not support TransposeLDS != 2")
         state["TransposeLDS"] =  2
         state["UnrollMajorLDSA"] = True
         state["UnrollMajorLDSB"] = True
@@ -4928,8 +5198,10 @@ class Solution(collections.abc.Mapping):
       # how stagger iteration is wrapped when unroll loop exits
       state["StaggerU"] = 0
 
+    # The MX scale follows the direct-to-VGPR choice of its operand, except on the subtile path,
+    # where DirectToVgprA loads only the pre-shuffled A data and the scale keeps its LDS path.
     if state["ProblemType"]["MXBlockA"]:
-      state["DirectToVgprMXSA"] = state["DirectToVgprA"]
+      state["DirectToVgprMXSA"] = state["DirectToVgprA"] and not state["UseSubtileImpl"]
       state["ThreadTileMXSA"] = state["ThreadTileA"]
       state["SubGroupMXSA"] = state["SubGroupA"]
       state["MacroTileMXSA"] = state["MacroTileA"]
@@ -5415,6 +5687,7 @@ class Solution(collections.abc.Mapping):
 
     state["AssertSummationElementMultiple"] = max(state["ProblemType"]["MXBlockA"], state["AssertSummationElementMultiple"])
     state["AssertSummationElementMultiple"] = max(state["ProblemType"]["MXBlockB"], state["AssertSummationElementMultiple"])
+    raiseSwizzledSubtileAsserts(state)
 
     if state["ProblemType"]["FusedA2A"] == "A2AGemm":
       asem = state["AssertSummationElementMultiple"]
@@ -5649,7 +5922,10 @@ class Solution(collections.abc.Mapping):
     # rows/columns; require the free dimension to be tile-aligned instead.
     # Free0 is M (A's free index), Free1 is N, as in the 6-bit branch above.
     # Both extents default to 1, making this a no-op for 1xMXBlock scaling.
-    state["AssertFree0ElementMultiple"] = max(state["ProblemType"]["MXBlockFreeA"], state["AssertFree0ElementMultiple"])
+    # The gfx950 subtile A scale is exempt: the host stores ceil(M/32) scale rows, so
+    # a partial last group is a shorter row of the same layout.
+    if not _isMx2DSubtileAScaleSupported(state):
+      state["AssertFree0ElementMultiple"] = max(state["ProblemType"]["MXBlockFreeA"], state["AssertFree0ElementMultiple"])
     state["AssertFree1ElementMultiple"] = max(state["ProblemType"]["MXBlockFreeB"], state["AssertFree1ElementMultiple"])
 
     # Tail folding: the main loop runs a partial last k-tile, which TDM clamps at
@@ -6153,6 +6429,17 @@ class Solution(collections.abc.Mapping):
         state["_DepthUMXSB"] = state["_ScalePeriodUB"] // state["ProblemType"]["MXBlockB"]
       state["_DepthUMetadata"] = depthUM# internal
 
+      if state.get("UseSubtileImpl") and state["PrefetchLocalRead"] >= 2:
+        refusal = subtileDeepPlrRefusal(state, dualPeriodMXFP8, depthUA < depthU or depthUB < depthU)
+        if refusal:
+          reject(state, printRejectionReason, refusal)
+          return
+      if state.get("UseSubtileImpl") and state["PrefetchGlobalRead"] == 3:
+        refusal = subtilePgr3Refusal(state, dualPeriodMXFP8, depthUA < depthU or depthUB < depthU)
+        if refusal:
+          reject(state, printRejectionReason, refusal)
+          return
+
       # Subtile only: this is a rule about the subtile tile geometry, and the
       # classic path has its own LocalSplitU K handling. Scoped here rather
       # than inside a shared block because the surrounding code in this
@@ -6392,7 +6679,7 @@ class Solution(collections.abc.Mapping):
             optPadA //= 2
             readRegsA //= 2
         if (not isaInfoMap[isa].asmCaps['HasWMMA']) and (readRegsA > 6 or readRegsB > 6):
-          reject(state, "LocalReadVectorWidth results in attempting to read LDS larger than b192, reject")
+          reject(state, printRejectionReason, "LocalReadVectorWidth results in attempting to read LDS larger than b192, reject")
           return ldsPadA, ldsPadB, ldsPadM, 0, 0
         if state["EnableMatrixInstruction"]:
           # MI16x16xNx1 needs double padding to avoid bank conflict:
@@ -6793,6 +7080,7 @@ class Solution(collections.abc.Mapping):
         if ("MXS" in mxTc) and (state["ProblemType"]["MXBlock%s"%tc] == 0):
           return (0, 0)
         if state["DirectToVgpr%s"%mxTc]:
+          assert not state["UseSubtileImpl"] or mxTc == "A", "subtile kernels take the direct-to-vgpr zero-LDS path for A only"
           return (0, 0)
 
         bpe = state["ProblemType"]["DataType%s"%tc].numBytes() if state["ConvertAfterDS"] else state["ProblemType"]["MacDataType%s"%tc].numBytes()
@@ -7024,9 +7312,9 @@ class Solution(collections.abc.Mapping):
           if state[f"LocalReadVectorWidth{tc}"] != -1:
             tmplrvw = (state[f"LocalReadVectorWidth{tc}"] // 2) if state["ProblemType"]["Sparse"] else state[f"LocalReadVectorWidth{tc}"]
             if tmplrvw * state["ProblemType"][f"MacDataType{tc}"].numRegisters() < 1:
-              reject(state, "LocalReadVectorWidth * dataRegister < 1")
+              reject(state, printRejectionReason, "LocalReadVectorWidth * dataRegister < 1")
             if state[f"LocalReadVectorWidth{tc}"] > state["MIInputPerThread"] and not state["TransposeLDS"]:
-              reject(state, "LocalReadVectorWidth require Transpose LDS")
+              reject(state, printRejectionReason, "LocalReadVectorWidth require Transpose LDS")
           else:
             if state["ProblemType"][f"MacDataType{tc}"].is6bitFloat():
               state[f"LocalReadVectorWidth{tc}"] = 32 if state[f"UnrollMajorLDS{tc}"] else 16
@@ -7209,7 +7497,7 @@ class Solution(collections.abc.Mapping):
                 state["GlobalReadVectorWidthA"] = tmpGRVW
                 break
           if coalescedA % state["GlobalReadVectorWidthA"] != 0 or elementPerThread % state["GlobalReadVectorWidthA"] != 0:
-            reject(state, "dot2: non-valid GRVWA")
+            reject(state, printRejectionReason, "dot2: non-valid GRVWA")
             return
           # TODO: support edge shiftptr to release this constraint.
           if state["ProblemType"]["TLUA"]:
@@ -7256,7 +7544,7 @@ class Solution(collections.abc.Mapping):
                 state["GlobalReadVectorWidthB"] = tmpGRVW
                 break
           if coalescedB % state["GlobalReadVectorWidthB"] != 0 or elementPerThread % state["GlobalReadVectorWidthB"] != 0:
-            reject(state, "dot2: non-valid GRVWB")
+            reject(state, printRejectionReason, "dot2: non-valid GRVWB")
             return
           # TODO: support edge shiftptr to release this constraint.
           if state["ProblemType"]["TLUB"]:
@@ -7278,12 +7566,6 @@ class Solution(collections.abc.Mapping):
             state["GlobalReadVectorWidthMXSB"] = min(state["GlobalReadVectorWidthMXSB"], state["_DepthUMXSB"])
           state["GlobalReadVectorWidthMXSB"] = min(state["GlobalReadVectorWidthMXSB"], 16)
 
-      # The DepthU ceiling belongs to the subtile pre-shuffled global read, whose K
-      # step rides in the MUBUF immediate. The classic swizzle path builds its step
-      # differently and ships above the ceiling -- gfx942 F8 swizzle-A logic carries
-      # DepthU 1024 -- so only ask on the subtile path.
-      subtileSwizzled = isSubtileSwizzledTensor(state)
-
       # One lane reads exactly one swizzle row per load, so GRVW is pinned to the lane size.
       for tc in ("A", "B",):
         swizzleTcIsTDM = swizzleAIsTDM if tc == "A" else swizzleBIsTDM
@@ -7291,12 +7573,6 @@ class Solution(collections.abc.Mapping):
           if not state["EnableMatrixInstruction"]:
             reject(state, printRejectionReason, f"Tensor {tc} swizzling supports MI only")
             continue
-          if subtileSwizzled:
-            rowsPerBlock = state["MatrixInstM"] if tc == "A" else state["MatrixInstN"]
-            maxDepthU = swizzleTensorMaxDepthU(rowsPerBlock, state["ProblemType"][f"DataType{tc}"].numBytes())
-            if state["DepthU"] > maxDepthU:
-              reject(state, printRejectionReason, f"SwizzleTensor{tc} doesn't support DepthU {state['DepthU']} > {maxDepthU}")
-              continue
           laneSize = swizzleGeometry(state, tc)["laneSize"]
           GRVW_TC = state[f"GlobalReadVectorWidth{tc}"]
           if GRVW_TC != laneSize:
@@ -7335,9 +7611,9 @@ class Solution(collections.abc.Mapping):
             if state.get("_TDMIterateModeA", False):
               reject(state, printRejectionReason, "SwizzleTensorA is incompatible with TDMIterateMode (A); swizzle uses its own TDM descriptor")
               return
-          # The subtile global-read emitter walks the swizzled A layout itself, so it
-          # does not need A staged through DirectToVgpr the way the classic path does.
+          # The classic (non-subtile) swizzle path reads A straight into VGPRs, so it needs DirectToVgprA.
           # gfx1250 swizzled-TDM stages A through LDS via tensor_load_to_lds instead.
+          # This block is not reached on the subtile path, which loads swizzled A through LDS and never uses DirectToVgpr.
           if not state["DirectToVgprA"] and not swizzleAIsTDM:
             reject(state, printRejectionReason, f"Tensor A swizzling requires DirectToVgprA")
         if not state["ProblemType"]["TransposeA"]:
@@ -7379,9 +7655,9 @@ class Solution(collections.abc.Mapping):
             if state.get("_TDMIterateModeB", False):
               reject(state, printRejectionReason, "SwizzleTensorB is incompatible with TDMIterateMode (B); swizzle uses its own TDM descriptor")
               return
-          # The subtile global-read emitter walks the swizzled B layout itself, so it
-          # does not need B staged through DirectToVgpr the way the classic path does.
+          # The classic (non-subtile) swizzle path reads B straight into VGPRs, so it needs DirectToVgprB.
           # gfx1250 swizzled-TDM stages B through LDS via tensor_load_to_lds instead.
+          # This block is not reached on the subtile path, which loads swizzled B through LDS and never uses DirectToVgpr.
           if not state["DirectToVgprB"] and not swizzleBIsTDM:
             reject(state, printRejectionReason, f"Tensor B swizzling requires DirectToVgprB")
         if state["ProblemType"]["TransposeB"]:
@@ -7861,36 +8137,36 @@ class Solution(collections.abc.Mapping):
     # dot2 limitation
     if state["UseDotInstruction"]:
       if state["EnableMatrixInstruction"]:
-        reject(state, "dot inst is for mac kernel!")
+        reject(state, printRejectionReason, "dot inst is for mac kernel!")
       if not bufferLoad:
-        reject(state, "dot2 kernel only support bufferLoad!")
+        reject(state, printRejectionReason, "dot2 kernel only support bufferLoad!")
       if not ((isaInfoMap[isa].asmCaps['v_dot2_f32_f16'] and state["ProblemType"]["DataType"].isHalf()) \
       or (isaInfoMap[isa].asmCaps['v_dot2_f32_bf16'] and state["ProblemType"]["DataType"].isBFloat16())) \
       and state["ProblemType"]["HighPrecisionAccumulate"]:
-        reject(state, "dot2 kernel only support DataType fp16 or bf16 with HPA")
+        reject(state, printRejectionReason, "dot2 kernel only support DataType fp16 or bf16 with HPA")
       if state["InnerUnroll"] not in [1,2,4]:
-        reject(state, "dot2 kernel requires InnerUnroll = 1,2 or 4")
+        reject(state, printRejectionReason, "dot2 kernel requires InnerUnroll = 1,2 or 4")
       if state["NumWaveSplitK"] not in [1,2,4,8,16,32,64]:
-        reject(state, "Unsupported NumWaveSplitK value. Need to be power of 2 and does not exceed 64.")
+        reject(state, printRejectionReason, "Unsupported NumWaveSplitK value. Need to be power of 2 and does not exceed 64.")
       if state["_DepthUA"] % (state["LocalReadVectorWidthA"] * state["NumWaveSplitK"]) != 0:
-        reject(state, "Non-valid DepthU for dot2 kernel, need to be multiple of (LocalReadVectorWidth * InnerUnroll * NumWaveSplitK) for atomics")
+        reject(state, printRejectionReason, "Non-valid DepthU for dot2 kernel, need to be multiple of (LocalReadVectorWidth * InnerUnroll * NumWaveSplitK) for atomics")
       if state["_DepthUB"] % (state["LocalReadVectorWidthB"] * state["NumWaveSplitK"]) != 0:
-        reject(state, "Non-valid DepthU for dot2 kernel, need to be multiple of (LocalReadVectorWidth * InnerUnroll * NumWaveSplitK) for atomics")
+        reject(state, printRejectionReason, "Non-valid DepthU for dot2 kernel, need to be multiple of (LocalReadVectorWidth * InnerUnroll * NumWaveSplitK) for atomics")
       # TODO: Need to consider VectorWidth in LraTileAssignmentVALU
       if state["VectorWidthA"] != 1 or state["VectorWidthB"] != 1:
-        reject(state, "dot2 kernel requires VectorWidth = 1")
+        reject(state, printRejectionReason, "dot2 kernel requires VectorWidth = 1")
       # TODO: Need to remap VGPR index
       if (state["ThreadTile0"] != 1 or state["ThreadTile1"] != 1) and state["InnerUnroll"] > 1:
-        reject(state, "dot2 kernel does not support wider local read with ThreadTile > 1")
+        reject(state, printRejectionReason, "dot2 kernel does not support wider local read with ThreadTile > 1")
       if state["ScheduleLocalWrite"] != 1:
-        reject(state, "dot2 kernel requires ScheduleLocalWrite = 1")
+        reject(state, printRejectionReason, "dot2 kernel requires ScheduleLocalWrite = 1")
       if state["LocalSplitU"] != 1:
-        reject(state, "dot2 kernel requires LocalSplitU = 1")
+        reject(state, printRejectionReason, "dot2 kernel requires LocalSplitU = 1")
       if state["ProblemType"]["Sparse"]:
-        reject(state, "dot2 kernel does not support sparse gemm")
+        reject(state, printRejectionReason, "dot2 kernel does not support sparse gemm")
       # TODO: Need to fix WS address calculation of MT<16x16 cases
       if state["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel":
-        reject(state, "dot2 kernel does not support MBSK")
+        reject(state, printRejectionReason, "dot2 kernel does not support MBSK")
 
     if state["ProblemType"]["Sparse"] and not state["DirectToVgprSparseMetadata"]:
       state["NumLoadsCoalescedMetadata"] = 1
@@ -8073,15 +8349,25 @@ class Solution(collections.abc.Mapping):
     # the exact same gate also runs for already-derived solutions on the
     # early-return path above (pre-tuned logic-file kernels that predate PLSIN).
     Solution.assignPostLoopStoreInNll(state)
+    if not Solution.assignDirectStoreEpilogue(state, printRejectionReason):
+      return
 
     # Determine if we can load directly-to-Vgpr
     # need to check after state["LocalReadVectorWidth"] = -1 is resolved
-    if state["DirectToVgprA"]:
-      if not Solution.isDirectToVgprDoable(state, 'A', printRejectionReason, isaInfoMap):
+    # The subtile path has its own gate (the classic one is about the non-subtile loaders).
+    if state["UseSubtileImpl"] and (state["DirectToVgprA"] or state["DirectToVgprB"]):
+      refusal = subtileDirectToVgprRefusal(state, state["_DualPeriodMXFP8"],
+                                           state["_DepthUA"] < state["DepthU"] or state["_DepthUB"] < state["DepthU"])
+      if refusal:
+        reject(state, printRejectionReason, refusal)
         return  # rejected
-    if state["DirectToVgprB"]:
-      if not Solution.isDirectToVgprDoable(state, 'B', printRejectionReason, isaInfoMap):
-        return  # rejected
+    else:
+      if state["DirectToVgprA"]:
+        if not Solution.isDirectToVgprDoable(state, 'A', printRejectionReason, isaInfoMap):
+          return  # rejected
+      if state["DirectToVgprB"]:
+        if not Solution.isDirectToVgprDoable(state, 'B', printRejectionReason, isaInfoMap):
+          return  # rejected
 
     ########################################
     # LDS
@@ -8121,6 +8407,8 @@ class Solution(collections.abc.Mapping):
     # DirectToLDS is supported for TLU=0  (make sure transposeLDS=1)
     # LDS (load size coalesced) * LSPA must load some multiple of 256 bytes.
     # No longer support loadX2/loadx4 .
+    # Subtile DirectToVgprA reads only the A data straight into VGPRs; A's scale keeps the DirectToLds path.
+    subtileDtva = state["UseSubtileImpl"] and state["DirectToVgprA"]
     for tc in ['A', 'B']:
       tcmx = "MXS%s"%tc
       if state["UseSubtileImpl"] and state["ProblemType"]["MXBlock%s"%tc]:
@@ -8141,7 +8429,10 @@ class Solution(collections.abc.Mapping):
           state["LocalWriteUseSgpr%s"%tc] = False
           # MX case
           if state["ProblemType"]["MXBlock%s"%tc]:
-            state["DirectToLds%s"%tcmx] = False
+            scaleKeepsDtl = subtileDtva and tc == 'A'
+            state["DirectToLds%s"%tcmx] = scaleKeepsDtl
+            if scaleKeepsDtl:
+              state["LocalWriteUseSgpr%s"%tcmx] = True
           if not isDtlDoable:
             if state["UseGeneralizedNLCOne%s"%tc]:
               reject(state, printRejectionReason, "DirectToLds%s not doable, but GNLC%s enabled, rejecting"%(tc, tc))
@@ -8174,10 +8465,10 @@ class Solution(collections.abc.Mapping):
     if (state["ProblemType"]["MXBlockA"] or state["ProblemType"]["MXBlockB"]):
       # One-sided MX is handled on more than one wave only; one wave compares both pairs.
       oneWave = state["NumWaves"] <= 1
-      if ((oneWave or state["ProblemType"]["MXBlockA"]) and state["DirectToLdsA"] != state["DirectToLdsMXSA"]) \
+      if ((oneWave or state["ProblemType"]["MXBlockA"]) and state["DirectToLdsA"] != state["DirectToLdsMXSA"] and not subtileDtva) \
           or ((oneWave or state["ProblemType"]["MXBlockB"]) and state["DirectToLdsB"] != state["DirectToLdsMXSB"]):
           reject(state, printRejectionReason, "DirectToLdsA/B and DirectToLdsMXSA/B should match")
-      if state["DirectToLdsA"] != state["DirectToLdsB"]:
+      if state["DirectToLdsA"] != state["DirectToLdsB"] and not subtileDtva:
           reject(state, printRejectionReason, "DirectToLdsA and DirectToLdsB should match")
 
     # does not work with UnrollLoopSwapGlobalReadOrder
@@ -8187,7 +8478,7 @@ class Solution(collections.abc.Mapping):
 
     # Re-check DTV + WaveGroup after DTL is confirmed
     if state["DirectToLds"]:
-      if state["DirectToVgprA"] and state['MIWaveGroup'][1] > 1:
+      if state["DirectToVgprA"] and not subtileDtva and state['MIWaveGroup'][1] > 1:
         reject(state, printRejectionReason, "DirectToLds + (DirectToVgprA + WaveGroups along N-Dim) is not supported yet")
         return False
       if state["DirectToVgprB"] and state['MIWaveGroup'][0] > 1:
@@ -8865,6 +9156,10 @@ class Solution(collections.abc.Mapping):
         state["DtlPlusLdsBuf"] = 0
       # SIA==3 only
       if state["_ScheduleIterAlg"] != 3:
+        state["DtlPlusLdsBuf"] = 0
+      # The subtile schedule rotates through exactly max(PGR, 2) LDS buffers (LogicalScheduler.ldsBuffers), so
+      # there is no spare one to add and NumLdsBlk, which SubtileLdsBuffers keys the rotation on, must match.
+      if state["UseSubtileImpl"]:
         state["DtlPlusLdsBuf"] = 0
       # restrict feature combinations
       if state["DtlPlusLdsBuf"]:
@@ -9615,6 +9910,9 @@ class Solution(collections.abc.Mapping):
         break
       state["_TDMStoreLdsPad"] = pad
       tdmStoreBytes = tdmStoreLdsBytes(state)
+    if state["UseSubtileImpl"]:
+      # The subtile layout, not the legacy per-operand arithmetic, decides what is allocated.
+      ldsNumBytes = max(ldsNumBytes, subtileLdsNumBytes(state, isaInfoMap[isa].archCaps))
     ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 
     state["LdsBytesNoAmax"] = ldsNumBytes
@@ -9718,9 +10016,12 @@ class Solution(collections.abc.Mapping):
 
     # Since we use PLR >= LoopIters for allocating numberOfIters vgprBuffer for a while
     # we need to support both PLR >= LoopIters and CLR parameter for solutions in rocBLAS
+    # A subtile solution reads ahead by its own scheduler, which clamps the lookahead to the K steps it has, so a PLR of
+    # 2 or more is kept rather than turned into 0 here.
+    subtileDeepPlr = state.get("UseSubtileImpl") and state["PrefetchLocalRead"] >= 2
     if state["ClusterLocalRead"] and state["PrefetchLocalRead"] >= state["LoopIters"] \
             and not state["_ScheduleIterAlg"] == 2 and not state["ForceUnrollSubIter"] \
-            and not state.get("_DualPeriodMXFP8") \
+            and not state.get("_DualPeriodMXFP8") and not subtileDeepPlr \
             and not state.get("UseLoopModel", False):
       # Reject configuration: DTV enabled on one side is incompatible with PLR = 0
       if state["DirectToVgprA"] ^ state["DirectToVgprB"]:
@@ -9736,7 +10037,7 @@ class Solution(collections.abc.Mapping):
       if state["UseDotInstruction"]:
         state["PrefetchLocalRead"] = min(state["PrefetchLocalRead"], state["LoopIters"]-1)
         if state["LoopIters"] % (state["PrefetchLocalRead"]+1) != 0:
-          reject(state, "dot2 kernel does not support LoopIters(%u) %% (PLR+1)(%u) != 0" % (state["LoopIters"], state["PrefetchLocalRead"]+1))
+          reject(state, printRejectionReason, "dot2 kernel does not support LoopIters(%u) %% (PLR+1)(%u) != 0" % (state["LoopIters"], state["PrefetchLocalRead"]+1))
 
     if (not state.get("UseLoopModel", False)
         and state["EnableMatrixInstruction"] and not state["ClusterLocalRead"] and state["PrefetchLocalRead"] == 2
@@ -9841,8 +10142,8 @@ class Solution(collections.abc.Mapping):
     # (state["ExpandPointerSwap"] != 1 or state["LoopIters"] != 1 or state["ScheduleGlobalRead"] != 1):
     #   reject(state, printRejectionReason, "ScheduleIterAlg 2 only work with EPS1_SGR1, LoopIter=1")
 
-    # reject for PGR>=3
-    if state["PrefetchGlobalRead"] >= 3:
+    # reject for PGR>=3; the subtile path has its own rules (subtilePgr3Refusal)
+    if state["PrefetchGlobalRead"] >= 3 and not state["UseSubtileImpl"]:
       # DTLA + DTLB only
       if not(state["DirectToLdsA"] and state["DirectToLdsB"]):
         reject(state, printRejectionReason, "PrefetchGlobalRead>=3 Supports only DirectToLdsA and DirectToLdsB")
@@ -10175,7 +10476,7 @@ class Solution(collections.abc.Mapping):
     if state["ProblemType"]["DataTypeA"] != state["ProblemType"]["MacDataTypeA"] and \
       state["ProblemType"]["DataTypeB"] != state["ProblemType"]["MacDataTypeB"] and \
       state["ProblemType"]["UseScaleAB"] == "Vector":
-      reject(state, "Currently does not support using scaleABVec if DataTypeA != MacDataTypeA and DataTypeB != MacDataTypeB.")
+      reject(state, printRejectionReason, "Currently does not support using scaleABVec if DataTypeA != MacDataTypeA and DataTypeB != MacDataTypeB.")
 
     if state["ProblemType"]["UseScaleAB"] and state["OptNoLoadLoop"]:
       # Hard to check alpha == 1.0 directly

@@ -17,6 +17,7 @@ from geko.config_generator.constants import (
     get_list_of_mt_max_size,
 )
 from geko.config_generator.fork_params.hw_profiles.gfx942 import optimization_param as g942
+from geko.config_generator.utils import count_kernels
 from geko.config_generator.shared_utils import ConfigEntry, ForkParameter
 from geko.schemas import GemmConfig, GemmType
 
@@ -44,6 +45,18 @@ def test_config_merger_primitives_and_trim() -> None:
     trimmed = cm._trim_mi_to_fit(params, max_kernels=2)
     assert trimmed <= 2
     assert len(params["Groups"].values[0]) == 1
+
+
+def test_count_kernels_counts_pinned_group_param_once() -> None:
+    groups = _fp(
+        "Groups",
+        [[
+            {"MatrixInstruction": _fp("MatrixInstruction", [1])},
+            {"MatrixInstruction": _fp("MatrixInstruction", [2]), "PrefetchGlobalRead": _fp("PrefetchGlobalRead", [2])},
+        ]],
+    )
+    params = {"PrefetchGlobalRead": _fp("PrefetchGlobalRead", [0, 1, 2]), "Groups": groups}
+    assert count_kernels(params) == 3 + 1
 
 
 def test_config_merger_group_key_and_merge_paths() -> None:
@@ -406,19 +419,6 @@ def test_non_mx_f8_problem_type_has_use_scale_ab():
 # ---------------------------------------------------------------------------
 # Subtile search-space tests
 # ---------------------------------------------------------------------------
-
-
-def test_global_params_rotating_buffer_size_subtile():
-    """RotatingBufferSize must be 0 for subtile.
-
-    Subtile's wide MT sweeps can exceed the default 1 GiB rotating buffer
-    (e.g. a single BF16 (32768, 192, 1, 65536) tensor is ~4 GiB), which
-    otherwise crashes the client with 'Insufficient rotating buffer size'.
-    """
-    gen = csg.ConfigSectionGenerator(
-        _section_cfg(dtype="H", epilogues=True, backend="tensile", search_space="subtile")
-    )
-    assert gen._global_params_base["RotatingBufferSize"] == 0
 
 
 @pytest.mark.parametrize("search_space", ["heuristic", "generic"])

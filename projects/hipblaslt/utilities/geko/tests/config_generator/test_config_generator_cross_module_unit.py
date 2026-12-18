@@ -46,7 +46,7 @@ def _cfg(
         "StreamK": streamk,
         "CMS": cms,
         "search_space": search_space,
-        "GemmProblem": type("GP", (), {"gemm_type": gt, "name": gt.gemm_name})(),
+        "GemmProblem": type("GP", (), {"gemm_type": gt, "name": gt.gemm_name, "mx_a_2d": False})(),
     }
 
 
@@ -195,7 +195,7 @@ def test_config_generator_orchestrators(monkeypatch: pytest.MonkeyPatch, tmp_pat
     monkeypatch.setattr(cg, "build_tensilelite_client", lambda *_a, **_k: tmp_path / "client")
 
     gt = GemmType.from_tensile("N", "N", "H", "H", "S")
-    gp0 = type("GP", (), {"gemm_type": gt, "sizes": [[16, 16, 1, 16]], "mx": False, "name": gt.gemm_name})()
+    gp0 = type("GP", (), {"gemm_type": gt, "sizes": [[16, 16, 1, 16]], "mx": False, "mx_a_2d": False, "name": gt.gemm_name})()
     gp1 = type("GP", (), {"gemm_type": gt, "sizes": [[32, 32, 1, 32]], "mx": False, "name": gt.gemm_name})()
 
     calls = []

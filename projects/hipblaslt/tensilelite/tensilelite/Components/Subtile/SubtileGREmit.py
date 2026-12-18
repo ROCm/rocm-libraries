@@ -18,7 +18,7 @@
 
 import contextlib
 from ...ExecutionPolicy import isPersistentDataParallel
-from ...Common.Utilities import SWIZZLE_DTL_OFFSET12_MAX, swizzleTensorMaxDepthU
+from ...Common.Utilities import MUBUF_OFFSET12_MAX
 import math
 from functools import singledispatch
 
@@ -28,7 +28,7 @@ from rocisa.enum import RegisterType
 from rocisa.instruction import (
     BufferLoadB128,
     SAddCU32, SAddU32, SAddU64, SAndB32, SMaxI32, SMinU32, SMovB32, SMovB64, SMulI32,
-    SNop, SOrB32, SSubI32, SSubU32, SXorB32,
+    SNop, SOrB32, SSubI32, SSubU32,
     SCBranchSCC1, SCmpEQU32, SCmpLeU32, SCSelectB32, SEndpgm,
     SLShiftLeftB64, SLShiftRightB32,
     VAddU32, VAndB32, VBfeU32, VCmpLtI32, VCmpXEqU32, VCndMaskB32,
@@ -44,6 +44,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup, wavesPerLsuGroup)
+from .SubtileLdsBuffers import advanceWriteBase, advanceWriteBuffer, initWriteBuffer, initWriteSwapMask
 from .SubtileScaleEmit import emitScaleGRLDSSwap
 from .SubtileTLUSwizzle import (selectTLUSwizzle, selectTLUColScatter, stripStrideBytes,
                                 tluPadBytes, grLoadBlockBytes)
@@ -355,18 +356,17 @@ def _emitGR_TLU0(tag, tile, ti, writer, kernel):
 
       module.addComment0(f"GR load {tc} subtile [{i},{j}]")
 
-      WriteBaseAddr = f"LocalWriteBaseAddr{tc}"
+      use_sgpr = rl.is_sgpr if len(rl) > 0 else True
+      rowSoffset = rl.ref(0) if len(rl) > 0 and use_sgpr else 0
+      offset12, soffset, kStepSgpr = _dtlKStepOperands(module, writer, tc, offsetK, rowSoffset)
 
       for gr_idx in range(legacyTi.numGRPerSubtile):
         m0Offset = legacyTi.ldsLoadOffset(gr_idx) + legacyTi.ldsSubtileOffset(i, j)
-        module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offsetK)))
-        mubuf = MUBUFModifiers(offen=True, offset12=offsetK, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-
-        use_sgpr = rl.is_sgpr if len(rl) > 0 else True
-        soffset = rl.ref(0) if len(rl) > 0 and use_sgpr else 0
         voff = tile.sharedVgprGROffset[gr_idx] if use_sgpr or len(rl) == 0 else rl.indices[gr_idx]
-        module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr(f"Srd{tc}", 4),
-                   soffset=soffset, mubuf=mubuf, comment=f"GR{gr_idx} [{i},{j}]"))
+        _emitDtlKStepLoad(module, tc, m0Offset, offset12, soffset, voff, isGlc, isSlc, isNT,
+                          f"GR{gr_idx} [{i},{j}]")
+
+      _checkInKStepSoffset(writer, kStepSgpr)
 
   return module
 
@@ -390,14 +390,12 @@ def _emitDTLInit_TLU0(tag, tile, ti, writer, kernel):
 def _emitGRLDSSwap_TLU0(tag, tile, ti, writer, kernel):
   """Toggle GR DTL write target between double-buffer halves.
 
-  XOR LocalWriteBaseAddr with Swap to flip to the other LDS buffer.
+  XOR LocalWriteBaseAddr with Swap to flip to the other LDS buffer, or rotate it through three.
   """
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(SXorB32(dst=sgpr(f"LocalWriteBaseAddr{tc}"),
-             src0=sgpr(f"LocalWriteBaseAddr{tc}"), src1=sgpr(f"Swap{tc}"),
-             comment=""))
+  module.add(advanceWriteBuffer(kernel, tc, writer.ldsTotalSize))
   return module
 
 
@@ -674,30 +672,55 @@ def graTileAssignment(writer, kernel, useSwizzling=True):
 # --- Legacy interleaved A+B GR offset (temporary, matches reference exactly) ---
 
 def _preShuffledKStepBytes(tileInfo, offsetK):
-  """Scale a K-subtile step for pre-shuffled data, refusing steps that cannot be encoded.
+  """Scale a K-subtile step for pre-shuffled data.
 
   A K step consumes a K-extent on every row of the block, so the global step is
-  ``mmaTileShape[0]`` times the unit-stride byte count.  That product rides in the
-  DTL immediate, so it has a hard ceiling; past it the step has to move into
-  soffset the way the TLU=1 K-window path already does.
+  ``mmaTileShape[0]`` times the unit-stride byte count.
   """
-  rowsPerBlock = int(tileInfo.mmaTileShape[0])
-  depthU = int(tileInfo.depthUBytes / tileInfo.bpe)
-  maxDepthU = swizzleTensorMaxDepthU(rowsPerBlock, tileInfo.bpe)
-  if depthU > maxDepthU:
-    raise RuntimeError(
-        "SwizzleTensor%s with DepthU %u is not supported: the pre-shuffled global "
-        "read is only validated up to DepthU %u.  Emitting it would read the wrong "
-        "K positions instead of failing."
-        % (tileInfo.tc, depthU, maxDepthU))
-  scaled = offsetK * rowsPerBlock
-  if scaled > SWIZZLE_DTL_OFFSET12_MAX:
-    raise RuntimeError(
-        "SwizzleTensor%s: pre-shuffled K-window step is %u bytes (DepthU %u, %u "
-        "rows per block), which does not fit the %u byte DTL immediate.  Fold the "
-        "step into soffset instead."
-        % (tileInfo.tc, scaled, depthU, rowsPerBlock, SWIZZLE_DTL_OFFSET12_MAX))
-  return scaled
+  return offsetK * int(tileInfo.mmaTileShape[0])
+
+
+def _dtlKStepOperands(module, writer, tc, stepBytes, baseSoffset):
+  """Choose where a DTL load's global K step rides: offset12 or soffset.
+
+  A DTL immediate offsets both the global address and the LDS write, so the
+  caller subtracts the returned offset12 from m0 to leave the LDS target alone.
+  Past the 12-bit field the step moves into soffset, which shifts only the
+  global address, so offset12 is 0 and m0 is untouched.  soffset cannot be a
+  literal, so that case emits an s_mov into a checked-out SGPR (plus the
+  subtile row's own soffset when it has one); the caller checks it in with
+  _checkInKStepSoffset once the subtile's loads are emitted.
+
+  The soffset step still gets the zero fill of an out-of-range K window because
+  the gfx950 buffer range check counts soffset with the vgpr and instruction
+  offsets.  This is hardware behavior, not an architectural guarantee: LLVM's
+  raw buffer intrinsics document soffset as excluded from bounds checking.  It
+  was measured with a raw buffer load on gfx950 (soffset 0x1000, num_records 256
+  returns 0) and is pinned by subtile_mxfp8_swizzlea_depthu_soffset_range_bc1/bc3.yaml.
+
+  Returns (offset12, soffset, tempSgpr); tempSgpr is None when unused.
+  """
+  if stepBytes <= MUBUF_OFFSET12_MAX:
+    return stepBytes, baseSoffset, None
+  tag = "grKStepSoffset%s" % tc
+  tempSgpr = writer.sgprPool.checkOut(1, tag=tag, preventOverflow=False)
+  if tempSgpr + 1 > writer.states.regCaps["MaxSgpr"]:
+    writer._reportTmpSgprOverflow(1, tag)
+    if writer.db["AssertOnSgprOverflow"]:
+      writer.sgprPool.checkIn(tempSgpr)
+      raise RuntimeError("k step soffset SGPR overflow")
+    writer.stopOnOverflowedResources(writer.states.kernel)
+  module.add(SMovB32(dst=sgpr(tempSgpr), src=hex(stepBytes),
+                     comment="%s: K step %u bytes exceeds offset12" % (tc, stepBytes)))
+  if baseSoffset != 0:
+    module.add(SAddU32(dst=sgpr(tempSgpr), src0=sgpr(tempSgpr), src1=baseSoffset,
+                       comment="%s: + subtile-row M soffset" % tc))
+  return 0, sgpr(tempSgpr), tempSgpr
+
+
+def _checkInKStepSoffset(writer, tempSgpr):
+  if tempSgpr is not None:
+    writer.sgprPool.checkIn(tempSgpr)
 
 
 def _a2aRowAdjB(writer, tileInfo):
@@ -717,6 +740,17 @@ def _emitFp6GlobalBytes(module, dst, src, comment):
   """dst = src * 3 / 4: fp6 element count (a multiple of 4) to bytes."""
   module.add(VMulLOU32(dst=vgpr(dst), src0=3, src1=vgpr(src), comment="%s * 3" % comment))
   module.add(VLShiftRightB32(dst=vgpr(dst), shiftHex=hex(2), src=vgpr(dst), comment="%s / 4 (fp6 bytes)" % comment))
+
+
+def _emitDtlKStepLoad(module, tc, m0Offset, offset12, soffset, voff, isGlc, isSlc, isNT, comment):
+  """Emit one DTL load whose global K step rides on offset12 and soffset.
+
+  offset12 also shifts the LDS write, so it is subtracted from the m0 target.
+  """
+  module.add(SAddU32(dst=mgpr(0), src0=sgpr(f"LocalWriteBaseAddr{tc}"), src1=(m0Offset - offset12)))
+  mubuf = MUBUFModifiers(offen=True, offset12=offset12, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
+  module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr(f"Srd{tc}", 4),
+                            soffset=soffset, mubuf=mubuf, comment=comment))
 
 
 def _grComputeOffset_legacy(module, writer, tileInfo, colId, rowId, output):
@@ -1067,8 +1101,11 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   # no state, so run each tensor through the one matching its own layout. The
   # row-major path below interleaves A and B (it derives colIdB from colIdA), so
   # the odd operand out gets the single-tensor variant instead.
-  if aTLU1 or bTLU1:
+  if aTLU1 or bTLU1 or tileInfoA.isDirectToVgpr:
     for ti, isTLU1 in ((tileInfoA, aTLU1), (tileInfoB, bTLU1)):
+      # A direct-to-VGPR operand has no LDS-path GR offsets to compute.
+      if ti.isDirectToVgpr:
+        continue
       if isTLU1:
         module.add(_graTileAssignment_tlu(writer, kernel, ti))
         _grComputeSubtileOffsets_tlu(writer, module, ti)
@@ -1845,6 +1882,9 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     if baseSoffset != 0:
       module.add(SAddU32(dst=sgpr(kWindowSoffset), src0=sgpr(kWindowSoffset),
                  src1=baseSoffset, comment="%s: + subtile-row M soffset" % tc))
+  kOffset12, kSoffset, kStepSgpr = offsetK, baseSoffset, None
+  if not isTLU1:
+    kOffset12, kSoffset, kStepSgpr = _dtlKStepOperands(module, writer, tc, offsetK, baseSoffset)
   for i in range(tileInfo.numGRPerSubtile):
     if isTLU1:
       m0Offset = int(i * subtileOffset
@@ -1856,26 +1896,25 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     # read applies the same pad. See SubtileTLUSwizzle.
     if padBytes:
       m0Offset += i * padBytes
-    if isTLU1:
-      # LDS m0 already carries the window placement; the K-window global step
-      # rides on soffset, so no offset12 immediate is needed here.
-      module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=m0Offset))
-      mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-      soffset = sgpr(kWindowSoffset) if kWindowSoffset is not None else baseSoffset
-    else:
-      module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offsetK)))
-      mubuf = MUBUFModifiers(offen=True, offset12=offsetK, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
-      soffset = baseSoffset
     voff = tileInfo.sharedVgprGROffset[i] if useSgpr or len(regList) == 0 else regList.indices[i]
     if mt is None:
       loadComment = "grBaseId = %u, i= %u" % (grBaseId, i)
     else:
       mt_s = " MT=n" if int(mt) == 0 else " MT=n+%d" % int(mt)
       loadComment = "%s%s tile=%u K=%u i=%u" % (tc, mt_s, sId0, sId1, i)
+    if not isTLU1:
+      _emitDtlKStepLoad(module, tc, m0Offset, kOffset12, kSoffset, voff, isGlc, isSlc, isNT, loadComment)
+      continue
+    # LDS m0 already carries the window placement; the K-window global step
+    # rides on soffset, so no offset12 immediate is needed here.
+    module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=m0Offset))
+    mubuf = MUBUFModifiers(offen=True, glc=isGlc, slc=isSlc, nt=isNT, lds=True)
+    soffset = sgpr(kWindowSoffset) if kWindowSoffset is not None else baseSoffset
     module.add(BufferLoadB128(dst=None, vaddr=vgpr(voff), saddr=sgpr("Srd%s"%tc, 4), soffset=soffset, mubuf=mubuf, comment=loadComment))
 
   if kWindowSoffset is not None:
     writer.sgprPool.checkIn(kWindowSoffset)
+  _checkInKStepSoffset(writer, kStepSgpr)
 
   return module
 
@@ -1918,10 +1957,13 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
   bTLU1 = _isGRTLU1(tileInfoB)
   if aTLU1 and bTLU1:
     return _globalReadDTLInitCommonSgpr_tlu(writer, kernel, module, tileInfoA, tileInfoB)
-  if aTLU1 or bTLU1:
+  if aTLU1 or bTLU1 or tileInfoA.isDirectToVgpr:
     # NN / TT: each tensor's DTL write base comes from its own layout.
     module.addComment0("Mixed TLU: per-operand DTL write base")
     for tc, ti, isTLU1 in (("A", tileInfoA, aTLU1), ("B", tileInfoB, bTLU1)):
+      # A direct-to-VGPR operand has no LDS write base.
+      if ti.isDirectToVgpr:
+        continue
       if isTLU1:
         _grDTLInitBase_tlu(writer, kernel, module, tc, ti)
       else:
@@ -1946,10 +1988,8 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
     emitAddLsuSgprOffset(writer, kernel, module, "LocalWriteBaseAddr%s" % tc,
                          ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
-  module.add(SAddU32(dst=sgpr("SwapA"), src0=sgpr("LocalWriteBaseAddrA"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapA"), src0=sgpr("LocalWriteBaseAddrA"), src1=sgpr("SwapA"), comment=""))
-  module.add(SAddU32(dst=sgpr("SwapB"), src0=sgpr("LocalWriteBaseAddrB"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapB"), src0=sgpr("LocalWriteBaseAddrB"), src1=sgpr("SwapB"), comment=""))
+  for tc in ("A", "B"):
+    initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
   writer.vgprPool.checkIn(vgprWaveId)
   writer.vgprPool.checkIn(tmpVgpr)
   return module
@@ -2065,21 +2105,18 @@ def _grDTLInitBase_rowMajor(writer, kernel, module, tc, ti):
   writer.vgprPool.checkIn(rowOffset)
 
 
-def _grDTLInitSwap(writer, module, tc, kernel=None):
+def _grDTLInitSwap(writer, module, tc, kernel):
   """Fold in the tensor's LDS start offset and build its double-buffer Swap mask."""
   base = "LocalWriteBaseAddr%s" % tc
   # Must precede Swap, which is derived from whatever the base holds; the XOR
   # delta is ldsTotalSize regardless, so every group still toggles between the
   # same pair of buffers, just at its own offset within them.
-  if kernel is not None:
-    emitAddLsuSgprOffset(writer, kernel, module, base,
-                         ldsGroupStride(writer, tc), "%s LDS write base" % tc)
+  emitAddLsuSgprOffset(writer, kernel, module, base,
+                       ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   if tc == 'B' and writer.ldsStartOffsetB:
     module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=hex(writer.ldsStartOffsetB),
                comment="B: + ldsStartOffset"))
-  swap = "Swap%s" % tc
-  module.add(SAddU32(dst=sgpr(swap), src0=sgpr(base), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr(swap), src0=sgpr(base), src1=sgpr(swap), comment=""))
+  initWriteBuffer(kernel, module, tc, base, writer.ldsTotalSize)
 
 ##################################################
 # Subroutine to generate DTL M0 LDS buffer swap
@@ -2092,7 +2129,7 @@ def globalReadLDSBufferSwap(tc, writer, kernel):
       swapSgpr = "tdmLdsSwapMask%s" % tc
       module = Module()
       module.addComment0("TDM: swap %s LDS buffer (XOR with per-tensor swap mask)" % tc)
-      module.add(SXorB32(dst=sgpr(ldsAddrSgpr), src0=sgpr(ldsAddrSgpr), src1=sgpr(swapSgpr), comment=""))
+      module.add(advanceWriteBase(kernel, ldsAddrSgpr, swapSgpr))
       group0 = "tdm%sGroup0" % tc
       module.add(SMovB32(dst=sgpr("%s+1" % group0), src=sgpr(ldsAddrSgpr), comment="sync descriptor LDS addr"))
       return module
@@ -2265,8 +2302,9 @@ def initTDMDescriptorSubtile(writer, kernel, tP):
     # Used by globalReadLDSBufferSwap to toggle between buffer 0 and buffer 1.
     swapMaskSgpr = f"tdmLdsSwapMask{tc}"
     ldsTotalSize = writer.ldsTotalSize
-    mod.add(SAddU32(dst=sgpr(swapMaskSgpr), src0=sgpr(waveOffsetSgprIdx), src1=ldsTotalSize, comment=f"addr + ldsTotalSize({ldsTotalSize})"))
-    mod.add(SXorB32(dst=sgpr(swapMaskSgpr), src0=sgpr(waveOffsetSgprIdx), src1=sgpr(swapMaskSgpr), comment=f"swapMask = addr XOR (addr + ldsTotalSize)"))
+    initWriteSwapMask(kernel, mod, swapMaskSgpr, waveOffsetSgprIdx, ldsTotalSize,
+                      addComment=f"addr + ldsTotalSize({ldsTotalSize})",
+                      xorComment=f"swapMask = addr XOR (addr + ldsTotalSize)")
   sizeShifter = 1 if dtype.isFloat4() else 0
   sizeShifterDim = sizeShifter
 

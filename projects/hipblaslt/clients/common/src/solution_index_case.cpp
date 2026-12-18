@@ -182,8 +182,9 @@ namespace
     {
         // The client ignores swizzle flags for other storage types.
         return type == rocisa::DataType::Half || type == rocisa::DataType::BFloat16
-               || type == rocisa::DataType::Float8_fnuz || type == rocisa::DataType::Float4
-               || type == rocisa::DataType::Float6 || type == rocisa::DataType::BFloat6;
+               || type == rocisa::DataType::Float8_fnuz || type == rocisa::DataType::Float8
+               || type == rocisa::DataType::Float4 || type == rocisa::DataType::Float6
+               || type == rocisa::DataType::BFloat6;
     }
 
     namespace P             = TensileLite::Predicates;

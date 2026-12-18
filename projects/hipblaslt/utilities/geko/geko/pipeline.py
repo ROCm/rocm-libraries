@@ -26,7 +26,11 @@ from typing import Any, List, Mapping, Sequence
 import pandas as pd
 
 from geko import bench, library, logger, optim, search, _set_log_level
-from geko.config_generator.load_input_config import gemm_configs_from_gemm_dataframe, validate_mx_arch_support
+from geko.config_generator.load_input_config import (
+    gemm_configs_from_gemm_dataframe,
+    validate_mx_arch_support,
+    validate_swizzle_arch_support,
+)
 from geko.bench.utils import update_lib_source
 from geko.config_generator.constants import VALID_BACKENDS
 from geko.constants import SUPPORTED_ARCH, canonical_arch
@@ -464,8 +468,9 @@ def run_configure(
     gemm_configs: List[GemmConfig] = gemm_configs_from_gemm_dataframe(uniq_df)
 
     validate_mx_arch_support(gemm_configs, arch)
+    validate_swizzle_arch_support(gemm_configs, arch)
 
-    optim.configure(
+    config = optim.configure(
         hipblaslt_path,
         gemm_configs,
         tuning_dir,
@@ -480,6 +485,9 @@ def run_configure(
     logger.info("Configuration phase completed successfully!")
 
     state.configured = True
+    cfg = config or {}
+    state.epilogues = bool(cfg.get("EPILOGUES", True))
+    state.retime = bool(cfg.get("FINAL_RETIME", True)) and cfg.get("search_space") == "subtile"
     state.dump(state_path)
 
 
@@ -569,6 +577,7 @@ def run_optimize(
     logger.info(f"Jobs per device: {n_slots}")
     logger.info(f"Performance threshold: {up_thr}")
     logger.info(f"Error threshold: {err_thr}")
+    logger.info(f"Final re-timing: {'on' if state.retime else 'off'}")
 
     n_gemms, n_completed, n_failed = optim.utils.check_progress(input_dir)
     logger.debug(
@@ -620,9 +629,15 @@ def run_optimize(
     if n_completed == 0:
         raise ValueError(f"No GEMMs completed out of {n_gemms} in {input_dir}")
 
+    # Before process_duplicates so it measures the re-timed winners and its build_*/lib cache is current.
+    if state.retime:
+        optim.retime_winners(
+            hipblaslt_path, input_dir, devices=devices, err_thr=err_thr, report_path=workdir / "retime.csv"
+        )
+
     optim.process_duplicates(hipblaslt_path, input_dir, devices)
 
-    merged_libs = library.merge_solutions(input_dir, epilogues=True)
+    merged_libs = library.merge_solutions(input_dir, epilogues=state.epilogues)
 
     if lib_dir.is_dir():
         shutil.rmtree(lib_dir)
@@ -667,11 +682,17 @@ def run_optimize(
 
     logger.info("Creating full optimized libraries...")
     match_table_path = hipblaslt_path / "build/release/device-library/MatchTable.yaml"
+    if not state.epilogues:
+        n_left_out = int((full_df["winner"] == "reference").sum())
+        logger.info(
+            f"Epilogues are off: leaving out {n_left_out} sizes where the shipped kernel wins"
+        )
     library.from_full_dataframe(
-        full_df, 
+        full_df,
         lib_dir,
         match_table_path,
-        type_override="Equality"
+        type_override="Equality",
+        epilogues=state.epilogues,
     ).dump(full_output_dir)
     logger.info(f"Full optimized library available in: '{full_output_dir}'")
 

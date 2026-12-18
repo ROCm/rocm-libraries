@@ -222,7 +222,7 @@ def test_parse_cli_args_inline_normalizes_transpose_and_retry_flag() -> None:
         "0",
         "--no_retry",
     ])
-    assert args.inline == (64, 64, 1, 64, "B", "B", "S", "T", "N", False)
+    assert args.inline == (64, 64, 1, 64, "B", "B", "S", "T", "N", False, False, False)
     assert args.retry is False
 
 
@@ -235,7 +235,7 @@ def test_parse_cli_args_inline_mx_flag_accepted() -> None:
         "--arch", "gfx950",
         "--devices", "0",
     ])
-    assert args.inline == (1024, 1024, 1, 1024, "F8", "S", "S", "N", "T", True)
+    assert args.inline == (1024, 1024, 1, 1024, "F8", "S", "S", "N", "T", True, False, False)
 
 
 def test_parse_cli_args_inline_mx_flag_requires_arch() -> None:
@@ -282,7 +282,7 @@ def test_dispatch_inline_mx_rejects_unsupported_arch(monkeypatch: pytest.MonkeyP
         search=False,
         workload=None,
         gemm_config=None,
-        inline=(1024, 1024, 1, 1024, "F8", "S", "S", "N", "T", True),
+        inline=(1024, 1024, 1, 1024, "F8", "S", "S", "N", "T", True, False, False),
         arch="gfx942",
         hipblaslt=str(tmp_path),
         verbose=0,
@@ -749,7 +749,7 @@ def test_dispatch_inline_value_error_returns_one(monkeypatch: pytest.MonkeyPatch
         search=False,
         workload=None,
         gemm_config=None,
-        inline=(64, 64, 1, 64, "B", "B", "S", "N", "N", False),
+        inline=(64, 64, 1, 64, "B", "B", "S", "N", "N", False, False, False),
         arch=None,
         hipblaslt=str(tmp_path),
         verbose=0,

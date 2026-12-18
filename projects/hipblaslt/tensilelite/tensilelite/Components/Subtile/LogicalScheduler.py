@@ -25,7 +25,7 @@ from __future__ import annotations
 from ...ExecutionPolicy import hasStaticAssignment
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Callable, ClassVar, Dict, List, Optional, Tuple, Union
+from typing import Callable, ClassVar, Dict, List, NamedTuple, Optional, Tuple, Union
 from bisect import bisect_left
 from contextlib import contextmanager
 import copy
@@ -50,6 +50,7 @@ from ...Common.GlobalParameters import globalParameters
 from ...Common import isMxf4SubtilePath, persistentSpatialCluster, plsinBlockSchedTile
 from ...Common.Utilities import storeCachelineAlignEnabled
 from .SubtileScaleEmit import SCALE_SUBTILES_PER_GROUP
+from .SubtileLgkmWait import assignCountedLgkmWaits
 
 
 # ds_load_b128 reads 4 contiguous VGPRs.
@@ -71,6 +72,78 @@ WEAVE_UNIT_BLOCK = 'block'
 # Every tuned solution that set the former PreloopGRClusterSize parameter used 6
 # with no variation, so it is a constant rather than a tuning axis.
 PRELOOP_GR_CLUSTER_SIZE = 6
+
+# Bound on the main-loop copies of every assignment path.  A copy is a full
+# loop body, so this is the code-size bound: the free-list search gives up
+# after this many unroll iterations and the deterministic lcm formula may not
+# exceed it.  Shipped kernels and the test corpus use at most 6.
+MAX_UNROLL = 8
+
+# MFMAs that must issue between the last read of a direct-to-VGPR operand register
+# and the global load that overwrites it.  No documented rule covers a VMEM write
+# over a register an earlier MFMA reads as SrcA/SrcB, so this is a margin that keeps
+# the load behind the MFMA's operand read.
+DTV_MIN_MFMA_GAP = 4
+
+
+class UnschedulableKernelError(RuntimeError):
+    """The scheduler cannot fit this candidate kernel within its resources.
+
+    Raised for a valid solution whose schedule does not fit.  It derives from
+    RuntimeError so getSourceFileString drops the one kernel instead of
+    aborting the whole build or tuning run.
+    """
+
+
+class DtvReuseGapError(UnschedulableKernelError):
+    """A direct-to-VGPR load overwrites a register fewer than DTV_MIN_MFMA_GAP MFMAs after its last read."""
+
+
+class DtvRingLoad(NamedTuple):
+    """One late-ring A load: the tiles [tile_start, tile_end) of one window, issued in slot `slot` of the body.
+
+    mt is 1 when the load is for the next DepthU, which the previous body issues.
+    """
+    window: int
+    tile_start: int
+    tile_end: int
+    mt: int
+    slot: int
+
+
+def _dtv_ring_slot_plan(ring: int, num_windows: int, num_a_tiles: int, num_b_tiles: int) -> List[DtvRingLoad]:
+    """Where the loads of a late A ring go, in window then tile order.
+
+    Window W reads set W % ring, so the set's previous reader is window W - ring, whose last read of the tile at
+    position p is MFMA number (W - ring) * c + (p + 1) * nb of the stream (a slot issues c = tiles A * tiles B
+    MFMAs, A tile major).  A load issued in window slot W - ring + j is counted at the first MFMA of the slot
+    (_check_dtv_mfma_gap), so it keeps j * c + 1 - (p + 1) * nb MFMAs from that read.  Each tile takes the earliest
+    slot j in 1..ring - 1 that keeps DTV_MIN_MFMA_GAP; the tiles of one window and slot are one load.  A slot before
+    the body starts belongs to the previous body, whose load is for the next DepthU.
+    Raises DtvReuseGapError when some tile finds no slot, that is, the ring is too small.
+    """
+    c = num_a_tiles * num_b_tiles
+    plan = []
+    for window in range(num_windows):
+        slots = []
+        for p in range(num_a_tiles):
+            slot = next((j for j in range(1, ring)
+                         if j * c + 1 - (p + 1) * num_b_tiles >= DTV_MIN_MFMA_GAP), None)
+            if slot is None:
+                raise DtvReuseGapError(
+                    f"direct-to-vgpr A ring of {ring} sets leaves tile {p} of window {window} no load slot "
+                    f"{DTV_MIN_MFMA_GAP} MFMAs behind the last read of its registers")
+            slots.append(slot)
+        start = 0
+        for p in range(1, num_a_tiles + 1):
+            if p < num_a_tiles and slots[p] == slots[start]:
+                continue
+            issue = window - ring + slots[start]
+            behind = issue < 0
+            plan.append(DtvRingLoad(window, start, p, int(behind), issue + num_windows if behind else issue))
+            start = p
+    return plan
+
 
 def _checkout_tile(pool, numRegs, tag):
     """Check out one VGPR tile as a single contiguous block: 4-aligned when it is whole b128s, else even-aligned (or 1 for a single VGPR)."""
@@ -178,8 +251,8 @@ def checkScaleFixOrder(module, selectorVgprs, where):
         a second time.
     """
     from rocisa.code import Label
-    from rocisa.instruction import (DSLoadB32, LocalReadInstruction, LocalWriteInstruction,
-                                    SWaitCnt)
+    from rocisa.instruction import (DSLoadB32, DSLoadU16, LocalReadInstruction,
+                                    LocalWriteInstruction, SWaitCnt)
     from .InstructionPredicates import _issuedCounts, _lgkmInFlightAfter
     from .SubtileScaleEmit import OddScaleSchemeError
     from .WaitAluInsertion import scaleFixRegisters
@@ -190,7 +263,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     items = list(module.flatitems())
     scaleRegs = set()        # registers a fix-up or an MFMA's scale operand names
     fixAt = {}               # register -> indices of its fix-ups
-    readAt = {}              # register -> indices of its ds_read_b32
+    readAt = {}              # register -> indices of its ds_read_b32 (ds_read_u16 for the 2D A scale)
     for i, inst in enumerate(items):
         fix = scaleFixRegisters(inst, selectorVgprs)
         if fix is not None:
@@ -201,7 +274,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
             fixAt.setdefault(dst, []).append(i)
         elif isinstance(inst, MXMFMAInstruction) and inst.mxsa is not None and inst.mxsb is not None:
             scaleRegs.update((inst.mxsa.regIdx, inst.mxsb.regIdx))
-        elif isinstance(inst, DSLoadB32):
+        elif isinstance(inst, (DSLoadB32, DSLoadU16)):
             readAt.setdefault(inst.dst.regIdx, []).append(i)
     if not fixAt:
         return
@@ -212,7 +285,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     # (InstructionScheduler._relaxCrossedFences).  A scalar load may return out
     # of order: while one can be in flight, only a full drain covers a read.
     # inflight: the lgkm ops that can be in flight, in issue order, as the scale
-    # register a ds_read_b32 loads, SCALAR for a scalar load, None otherwise.
+    # register a ds_read_b32 (ds_read_u16 for the 2D A scale) loads, SCALAR for a scalar load, None otherwise.
     SCALAR = object()
     inflight, bound, fixed = [], None, set()
     pending = set()
@@ -229,7 +302,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
             else:
                 issued = _issuedCounts(inst)[0]
                 if issued:
-                    if isinstance(inst, DSLoadB32) and inst.dst.regIdx in scaleRegs:
+                    if isinstance(inst, (DSLoadB32, DSLoadU16)) and inst.dst.regIdx in scaleRegs:
                         entry = inst.dst.regIdx
                         fixed.discard(entry)
                     else:
@@ -237,7 +310,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
                     inflight.extend([entry] * issued)
             bound = after
         pending = {reg for reg in inflight if reg is not None and reg is not SCALAR}
-        if isinstance(inst, (Label, SWaitCnt, DSLoadB32)):
+        if isinstance(inst, (Label, SWaitCnt, DSLoadB32, DSLoadU16)):
             continue
         if scaleFixRegisters(inst, selectorVgprs) is not None:
             dst, src0, _ = scaleFixRegisters(inst, selectorVgprs)
@@ -282,7 +355,7 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
 
     A scale register is one an MFMA takes as a scale operand or a fix-up
     (v_perm_b32 with a selector of selectorVgprs) names.  From each
-    ds_read_b32 of one, on every path:
+    ds_read_b32 of one (ds_read_u16 for the 2D A scale), on every path:
 
       - completion before use: the first instruction that reads the
         register (an MFMA operand, a fix-up, any other instruction), or
@@ -331,7 +404,7 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
     is appended to it.
     """
     from rocisa.code import Label
-    from rocisa.instruction import DSLoadB32, LocalReadInstruction, LocalWriteInstruction, SWaitCnt
+    from rocisa.instruction import DSLoadB32, DSLoadU16, LocalReadInstruction, LocalWriteInstruction, SWaitCnt
     from .InstructionPredicates import (
         _MAX_LGKM_WAIT, _dsReadDstAddr, _instructionRegisterSpans, _isCodeModule, _isComment, _issuedCounts, _lgkmCount,
         _registerIndex, _registerSpan)
@@ -520,7 +593,7 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
                 if follows and code[i]:
                     if address is not None and writes(i, address):
                         moved = True
-                    if isinstance(items[i], DSLoadB32) and items[i].dst.regIdx in partners.get(reg, ()):
+                    if isinstance(items[i], (DSLoadB32, DSLoadU16)) and items[i].dst.regIdx in partners.get(reg, ()):
                         other = items[i].dst.regIdx
                         partnerReads = tuple(sorted(
                             [entry for entry in partnerReads if entry[0] != other]
@@ -594,13 +667,13 @@ def checkScalePrefetchPaths(module, selectorVgprs, where, regions, nextEpochRead
             if i == 0 or (not predecessors[i] and isinstance(items[i], Label)):
                 return True
             for j in predecessors[i]:
-                if j not in seen and not (isinstance(items[j], DSLoadB32) and items[j].dst.regIdx == reg):
+                if j not in seen and not (isinstance(items[j], (DSLoadB32, DSLoadU16)) and items[j].dst.regIdx == reg):
                     seen.add(j)
                     stack.append(j)
         return False
 
     for p, inst in enumerate(items):
-        if isinstance(inst, DSLoadB32) and inst.dst.regIdx in scaleRegs:
+        if isinstance(inst, (DSLoadB32, DSLoadU16)) and inst.dst.regIdx in scaleRegs:
             try:
                 followRead(p, inst.dst.regIdx)
             except _NextRead:
@@ -809,9 +882,12 @@ class SchedulerConfig:
     partitionSizeM: Union[int, List[int]] = 0  # partition size(s) in M dimension (0 = full dim)
     partitionSizeN: Union[int, List[int]] = 0  # partition size(s) in N dimension (0 = full dim)
     pgr: int = 2              # Prefetch Global Read
-    # Prefetch Local Read: number of operand (A/B/scale) VGPR sets.
+    # Prefetch Local Read: local-read lookahead distance, in chunk slots between
+    # issuing a read and its consumer; it sets the operand (A/B/scale) VGPR set count.
     #   plr=1 -> double-buffered local reads (two operand sets).
     #   plr=0 -> single operand set (no local-read prefetch).
+    #   plr=2, 3 -> a read is issued two or three chunks ahead of its consumer,
+    #   with plr + 1 operand sets (see lrLookaheadFor for the per-tensor cap).
     # -1 (default) auto-derives from pgr (0 when pgr==0, else 1) to preserve
     # legacy behavior.  plr is independent of pgr: a PGR2+PLR0 pipeline
     # prefetches global reads two DUs deep into LDS while keeping one operand
@@ -827,6 +903,17 @@ class SchedulerConfig:
     #   early and are handled by in-place prefetch).  Requires plr==0 base and
     #   numPartitions==1.  Empty tuple = legacy behavior.
     doubleBufferTensors: tuple = ()
+    # Tensors loaded global->VGPR with no LDS stage.  Empty tuple = legacy behavior.
+    dtvTensors: tuple = ()
+    # One more A register group for the rotation, so a load lands a whole DepthU further from the last read of
+    # its registers.  For tiles whose DepthU holds too few MFMAs to cover DTV_MIN_MFMA_GAP.
+    dtvSpareSet: bool = False
+    # Register sets of the late A ring, 0 for the (pgr + 1) * nkg sets of the plain rotation.  The window W of the
+    # K stream reads set W % ring and its load is issued 1 to ring - 1 windows before it, at most one DepthU ahead,
+    # so the registers cover few windows where a whole prefetched DepthU would not fit.
+    dtvRing: int = 0
+    # Whether the kernel emits a tail loop.  Only a direct-to-VGPR tensor's register count depends on it.
+    hasTailLoop: bool = True
     # Partition-directed local-read prefetch.  Unlike conventional PLR, the
     # lookahead axis is the compute partition: partition pi loads operands for
     # pi+1 in the same MT; the final partition wraps to partition 0 of MT n+1.
@@ -867,6 +954,11 @@ class SchedulerConfig:
     # target, are bounded by this; it defaults False so a config built without
     # it keeps the pre-existing behavior.
     isMxf4Subtile: bool = False
+    # The PGR1 pre-loop issues its loads in the main loop's order and waits only
+    # for the prefix the first sub-iteration reads (see build_preloop). PGR>=2 is
+    # left out: its loop order is a ring over several macro tiles that one slot
+    # walk does not give.
+    progressiveFirstWait: bool = False
     # Forces spanNgllMerge instead of reading the environment. The four-deep
     # tail is scheduled by its own LogicalScheduler, and under
     # under tail-own-tiles that sub-scheduler is the only one that spans
@@ -983,7 +1075,7 @@ class SchedulerConfig:
         return prefix
 
     def __post_init__(self):
-        assert self.pgr in (0, 1, 2), f"pgr must be 0, 1, or 2, got {self.pgr}"
+        assert self.pgr in (0, 1, 2, 3), f"pgr must be 0, 1, 2 or 3, got {self.pgr}"
         if self.uniformPgrEpoch:
             assert self.pgr == 2, \
                 "uniformPgrEpoch currently requires PrefetchGlobalRead=2"
@@ -1054,8 +1146,9 @@ class SchedulerConfig:
         # plr=-1 auto-derives from pgr (legacy: 0 when pgr==0, else 1).
         if self.plr == -1:
             self.plr = 0 if self.pgr == 0 else 1
-        assert self.plr in (0, 1), f"plr must be 0 or 1, got {self.plr}"
-        self.offsetPartition = 1 if self.pgr >= 2 else 0
+        assert self.plr in (0, 1, 2, 3), f"plr must be 0, 1, 2 or 3, got {self.plr}"
+        # Each partition-ring wrap is one more macro tile of prefetch, so the offset is the lead in macro tiles.
+        self.offsetPartition = max(self.pgr - 1, 0)
         if self.spanNgllMerge:
             # Block scheduling merges NGLL into NLL, so the tail is four
             # k-iterations deep instead of one. It reaches its second DepthU
@@ -1068,7 +1161,7 @@ class SchedulerConfig:
             assert self.numPartitions == 1, "pgr=0 requires numPartitions=1"
         # A single operand set (plr=0) uses the single-partition LR placement
         # (_place_LRs_PLR0), so it requires one partition regardless of pgr.
-        if self.plr == 0 and not self.prefetchNextPartition:
+        if self.lrLookahead == 0:
             assert self.numPartitions == 1, "plr=0 requires numPartitions=1"
         if self.prefetchNextPartition:
             assert self.numPartitions > 1, \
@@ -1089,12 +1182,88 @@ class SchedulerConfig:
         if self.prefetchNextPartition:
             assert {'A', 'B'} <= set(self.doubleBufferTensors), \
                 "prefetchNextPartition requires double-buffered A and B"
+        if self.plr >= 2:
+            self._assertDeepLookaheadSupported()
+        if self.pgr == 3:
+            self._assertPgr3Supported()
+        self.dtvTensors = tuple(self.dtvTensors)
+        if self.dtvTensors:
+            self._assertDirectToVgprSupported(data_multi_du)
+        assert not self.dtvSpareSet or self.dtvTensors, "dtvSpareSet requires a direct-to-vgpr tensor"
+        assert not self.dtvRing or self.dtvTensors, "dtvRing requires a direct-to-vgpr tensor"
+        assert not (self.dtvRing and self.dtvSpareSet), "dtvRing excludes dtvSpareSet"
+        assert not self.dtvRing or 2 <= self.dtvRing <= self.numSubIterK // self.lrA.k + 1, \
+            f"dtvRing {self.dtvRing} is outside 2..{self.numSubIterK // self.lrA.k + 1}"
+
+    def _assertDirectToVgprSupported(self, data_multi_du: bool):
+        """Reject the schedule shapes direct-to-VGPR A has not been built for."""
+        assert self.dtvTensors == ('A',), f"dtvTensors only supports A, got {self.dtvTensors}"
+        assert self.pgr in (1, 2, 3) and self.plr in (1, 2, 3), \
+            "direct-to-vgpr A requires pgr=1, 2 or 3 and plr=1, 2 or 3"
+        assert self.numPartitions == 1, "direct-to-vgpr A requires a single compute partition"
+        assert not data_multi_du and not self.dualPeriodScale, \
+            "direct-to-vgpr A requires a single DepthU and single-period scales"
+        assert self.lrA == ReadGranularity(1, 1) and self.grA == ReadGranularity(1, 1), \
+            "direct-to-vgpr A loads one MFMA tile and one K window per read"
+        assert not self.spanNgllMerge and not self.tailOwnTiles, \
+            "direct-to-vgpr A does not support the four-deep tail"
+        assert self.pgl == 0 and not self.prefetchNextPartition and not self.doubleBufferTensors, \
+            "direct-to-vgpr A does not support PrefetchGL2 or partition-directed prefetch"
+
+    def _assertDeepLookaheadSupported(self):
+        """Reject the schedule shapes a lookahead of two or more chunks has not been built for."""
+        assert self.pgr >= 1, "plr >= 2 requires pgr >= 1"
+        assert self.numPartitions == 1, "plr >= 2 requires numPartitions=1"
+        assert not self.prefetchNextPartition, "plr >= 2 is not supported with prefetchNextPartition"
+        assert not self.doubleBufferTensors, "plr >= 2 is not supported with doubleBufferTensors"
+        assert not self.spanNgllMerge, "plr >= 2 is not supported with the NGLL/NLL merge"
+        assert not self.tailOwnTiles, "plr >= 2 is not supported with tailOwnTiles"
+        assert not self.dualPeriodScale, "plr >= 2 is not supported with a dual-period scale"
+        assert not self._data_tensors_multi_du(self.numUnroll), "plr >= 2 requires a single DepthU"
+
+    def _assertPgr3Supported(self):
+        """Reject the schedule shapes the three-buffer prefetch has not been built for."""
+        assert self.plr >= 1, "pgr 3 requires plr >= 1"
+        assert self.numPartitions == 1, "pgr 3 requires numPartitions=1"
+        assert not self.prefetchNextPartition, "pgr 3 is not supported with prefetchNextPartition"
+        assert not self.doubleBufferTensors, "pgr 3 is not supported with doubleBufferTensors"
+        assert not self.blockSched, "pgr 3 is not supported with block scheduling"
+        assert not self.tailOwnTiles, "pgr 3 is not supported with tailOwnTiles"
+        assert not self.dualPeriodScale, "pgr 3 is not supported with a dual-period scale"
+        assert not self._data_tensors_multi_du(self.numUnroll), "pgr 3 requires a single DepthU"
+        assert self.pgl == 0, "pgr 3 is not supported with PrefetchGL2"
+
+    @property
+    def ldsBuffers(self) -> int:
+        """LDS buffers the loads rotate through: a load issued pgr tiles ahead must not reach the tile being read."""
+        return max(self.pgr, 2)
+
+    @property
+    def lrLookahead(self) -> int:
+        """Slots ahead of its consumer that a local read is issued; 0 reads in the consumer's own slot."""
+        # Partition-directed prefetch with plr==0 still reads one chunk ahead.
+        return 0 if self.plr == 0 and not self.prefetchNextPartition else max(self.plr, 1)
+
+    def lrLookaheadFor(self, tensor: str) -> int:
+        """Lookahead d_t of one tensor: a tensor with fewer k chunks than d cannot read past the next DepthU."""
+        gran = {'A': self.lrA, 'B': self.lrB, 'SA': self.lrSA, 'SB': self.lrSB}[tensor]
+        return min(self.lrLookahead, self.numSubIterK // gran.k)
 
     def _num_operand_sets(self, tensor: str) -> int:
-        """Operand VGPR sets for a tensor: 2 when double-buffered, else plr-based."""
+        """Operand VGPR sets for a tensor: 2 when double-buffered, else d_t + 1.
+
+        A direct-to-VGPR tensor holds one set per K chunk for each of the pgr + 1
+        iterations in flight: the load for iteration i + pgr lands while iteration
+        i still reads its own registers.  The spare set adds one more iteration.  The late ring
+        holds dtvRing sets, one per window in flight.
+        """
+        if tensor in self.dtvTensors and self.dtvRing:
+            return self.dtvRing
+        if tensor in self.dtvTensors:
+            return (self.pgr + 1 + int(self.dtvSpareSet)) * (self.numSubIterK // self.lrA.k)
         if tensor in self.doubleBufferTensors:
             return 2
-        return 1 if self.plr == 0 else 2
+        return 1 if self.plr == 0 else self.lrLookaheadFor(tensor) + 1
 
     @property
     def spanNgllMerge(self) -> bool:
@@ -1286,6 +1455,8 @@ class GRPlacement(Emittable):
     deps: List['Dep'] = field(default_factory=list)      # populated by annotate_deps()
     preOps: List['BaseOp'] = field(default_factory=list)     # populated by remove_cross_deps()
     postOps: List['BaseOp'] = field(default_factory=list)    # populated by insert_gr_lr_inc()
+    # Destination operand tiles of a direct-to-VGPR load, [{tileId: vgprTileId}] per unroll iter.
+    vgpr_tile_map: List[dict] = field(default_factory=list)
 
     def __post_init__(self):
         self.kind = 'gr'
@@ -1374,6 +1545,13 @@ class WaitGROp(BaseOp):
     force_drain: bool = False
     # Half (0 or 1) whose opening wait this is in a half-disjoint body.
     halfOpener: Optional[int] = None
+    # Wait of a direct-to-VGPR A operand.  Its count is set on the final scheduled stream
+    # (SubtileVmcntWait), so every pass before that sees a full drain.
+    dtvA: bool = False
+    # Wait for only a prefix of the issued loads: the emitter adds trailingLoads
+    # (younger vmem loads issued after the last prefetch load) to the count.
+    progressive: bool = False
+    trailingLoads: int = 0
 
     def __post_init__(self):
         self.kind = 'wait_gr'
@@ -1392,6 +1570,12 @@ class WaitGROp(BaseOp):
 class WaitLROp(BaseOp):
     """Wait for local reads to complete. Optionally includes a sync barrier."""
     has_sync: bool = False
+    # An MFMA's wait at a lookahead of two or more: its lgkmcnt is counted on the
+    # final body (SubtileLgkmWait) instead of draining every read in flight.
+    counted: bool = False
+    # The local reads a global read's wait has to see retired (the LDS data the
+    # global read overwrites); an empty list keeps the full drain.
+    collisions: List['LRPlacement'] = field(default_factory=list)
 
     def __post_init__(self):
         self.kind = 'wait_lr'
@@ -1415,7 +1599,8 @@ class ScaleFixOp(BaseOp):
     (not yet fixed), the register itself for the last pair of a dimension, or,
     for the last pair of a partition piece, the register holding the dword of
     the group behind the piece.  "modtile": one fix-up, of the mod tile's
-    register from itself.
+    register from itself.  A fix-up of a register from itself is not emitted
+    for the 2D A scale (scaleFixIsIdentity), only for the 1D scale.
     """
     fixes: Dict[str, List[List[Tuple[int, int, int]]]] = field(default_factory=dict)
 
@@ -1690,6 +1875,7 @@ class LogicalScheduler:
         # them, for checkScalePrefetchPaths.
         self._nextEpochScaleReads = []
         self._ngll_emitted: Optional[EmittedSchedule] = None
+        self._ngll_first_emitted: Optional[EmittedSchedule] = None
         self._nll_emitted: Optional[EmittedSchedule] = None
         # The four-deep tail (see build_tail_merged) and the scheduler that
         # produced it; the latter owns the tile maps the emitter needs.
@@ -1717,6 +1903,12 @@ class LogicalScheduler:
         self._mainloopC0Schedule = None
         # The labels _emitLoop has emitted a region module under.
         self._regionLabels = set()
+        # What emitTailLoop checks a direct-to-VGPR tail against, set by _resolveAndCheckDtvWaits:
+        # the main loop's A registers and every path that runs into the tail.
+        self._dtvMainARegisters = frozenset()
+        self._dtvTailEntryPaths = []
+        self._dtvTilesPerSet = {}
+        self._tailOwnTileIds = None
         # id of each main-loop LR/GR instruction -> (label, kind, tensor,
         # mtIteration, tiles) of its placement, for checkMainLoopLdsOverwrites.
         self._mainLoopOrigins = {}
@@ -1804,7 +1996,7 @@ class LogicalScheduler:
           placed so far across partitions. Skips redundant K-prefetch when
           the same data was already loaded by an earlier partition.
         """
-        if self.config.plr == 0 and not self.config.prefetchNextPartition:
+        if self.config.lrLookahead == 0:
             return self._place_LRs_PLR0()
 
         cfg = self.config
@@ -2220,8 +2412,10 @@ class LogicalScheduler:
         """Register sets per tile group for a tensor with num_k_groups chunks.
 
         Two sets is one per k chunk of a single unroll iteration, which is all
-        the mainloop ever needs: chunk c lands in set c % 2 and an iteration
-        never collides with itself.
+        the mainloop ever needs at plr<=1: chunk c lands in set c % 2 and an
+        iteration never collides with itself. A deeper lookahead d_t keeps
+        d_t + 1 chunks live at once, hence d_t + 1 sets. The set index repeats every
+        sets / gcd(num_k_groups, sets) unroll iterations.
 
         The merged tail breaks that assumption for a tensor every partition
         reads. It runs the NGLL's unroll iteration and the NLL's back to back
@@ -2232,7 +2426,7 @@ class LogicalScheduler:
         [0, nkg) and i+1 takes [nkg, 2*nkg).
 
         Scaling with nkg rather than pinning 4 keeps the set index's period in
-        unroll_iter at exactly 2 for every tensor. A flat 4 would give the
+        unroll_iter at exactly 2 for every tensor at plr=1. A flat 4 would give the
         nkg=1 scale tensors a period of 4 and force unroll_factor to 4, which
         emits four mainloop copies to buy separation they already had at 2.
 
@@ -2243,11 +2437,15 @@ class LogicalScheduler:
         """
         if self.config.pgr == 0:
             return 1
+        # plr=0 under pgr>0 still keeps two sets.
+        lookahead = (self.config.lrLookahead if tensor is None
+                     else self.config.lrLookaheadFor(tensor))
+        sets = max(lookahead, 1) + 1
         if not self._span_ngll_merge_enabled():
-            return 2
+            return sets
         if tensor is not None and self._varies_across_partitions(tensor):
-            return 2
-        return 2 * num_k_groups
+            return sets
+        return sets * num_k_groups
 
     def _varies_across_partitions(self, tensor: str) -> bool:
         """Does this tensor's slice change from one partition to the next?
@@ -2278,7 +2476,8 @@ class LogicalScheduler:
         if cfg.hasScale:
             tensors.append(('SA', cfg.lrSA))
             tensors.append(('SB', cfg.lrSB))
-        return tensors
+        # A direct-to-VGPR tensor is filled by its global read, so it has no LR.
+        return [(t, gran) for t, gran in tensors if t not in cfg.dtvTensors]
 
     def _place_LRs_PLR0(self) -> List[List[SubIterKSlot]]:
         """Place MFMAs and LRs for PLR=0: no prefetching.
@@ -2322,7 +2521,10 @@ class LogicalScheduler:
                                   current_pi: int,
                                   next_pi: int,
                                   retained: set = frozenset()) -> List[SubIterKSlot]:
-        """Place MFMAs and LRs for one partition."""
+        """Place MFMAs and LRs for one partition.
+
+        Each LR prefetches lrLookahead chunks ahead of its consumer.
+        """
         cfg = self.config
         numK = cfg.numSubIterK
         multi_part = cfg.numPartitions > 1
@@ -2342,9 +2544,13 @@ class LogicalScheduler:
         for k_gran in sorted(set(g.k for _, g in all_tensors)):
             group_all = [(t, g) for t, g in all_tensors if g.k == k_gran]
             num_chunks = numK // k_gran
+            # A tensor with fewer chunks than the distance reads the same chunk
+            # of the next iteration, as the single-chunk tensors always have.
+            lookahead = min(cfg.lrLookahead, num_chunks)
             for chunk_idx in range(num_chunks):
-                next_chunk = (chunk_idx + 1) % num_chunks
-                is_wrap = (next_chunk == 0)
+                target = chunk_idx + lookahead
+                next_chunk = target % num_chunks
+                is_wrap = target >= num_chunks
                 lr_mt = 1 if is_last and is_wrap else 0
                 lr_k_start = next_chunk * k_gran
                 lr_k_end = lr_k_start + k_gran
@@ -2475,7 +2681,6 @@ class LogicalScheduler:
 
         cfg = self.config
         numK = cfg.numSubIterK
-        MAX_UNROLL = 8
 
         lr_grans = {'A': cfg.lrA, 'B': cfg.lrB}
         if cfg.hasScale:
@@ -2758,13 +2963,13 @@ class LogicalScheduler:
         num_sets_for = {t: cfg._num_operand_sets(t) for t in self.tensors}
         plr0 = cfg.plr == 0
 
-        unroll_factor = 1
-        for tensor in self.tensors:
-            # Only double-buffered (2-set) tensors need loop unrolling to
-            # alternate their operand set across iterations.
-            if num_sets_for[tensor] == 2 and num_k_groups[tensor] % 2 != 0:
-                unroll_factor = 2
-                break
+        # Multi-set tensors need loop unrolling until their operand set
+        # assignment repeats across iterations.
+        unroll_factor = self._unroll_for_sets(num_sets_for, num_k_groups)
+        padded_sets = self._dtv_closing_sets(num_sets_for, num_k_groups) if unroll_factor > MAX_UNROLL else {}
+        if padded_sets:
+            num_sets_for.update(padded_sets)
+            unroll_factor = self._unroll_for_sets(num_sets_for, num_k_groups)
 
         if self._span_ngll_merge_enabled():
             # A merging tensor holds sets [0, nkg) for one unroll iteration and
@@ -2775,6 +2980,11 @@ class LogicalScheduler:
         pgr0 = cfg.pgr == 0
         if pgr0:
             unroll_factor = 1
+        if unroll_factor > MAX_UNROLL:
+            raise UnschedulableKernelError(
+                f"main loop needs {unroll_factor} copies, above the limit of {MAX_UNROLL} "
+                f"(MFMA tiles {cfg.numMFMATilesM}x{cfg.numMFMATilesN}, pgr {cfg.pgr}, "
+                f"plr {cfg.plr}, numSubIterK {numK})")
 
         # Partition-directed PLR keeps the operand-set count it was designed
         # against: 2 for the double-buffered data tensors, 1 for the
@@ -2783,6 +2993,12 @@ class LogicalScheduler:
         num_sets = {t: (num_sets_for[t] if cfg.prefetchNextPartition
                         else self._lr_tile_set_count(num_k_groups[t], t))
                     for t in self.tensors}
+        # The load for iteration i + pgr lands while iteration i still reads its own
+        # registers, so a direct-to-VGPR tensor holds one set per K chunk for each of
+        # the pgr + 1 iterations in flight.  The unroll factor above already closes
+        # that period: (pgr + 1) * nkg sets repeat every pgr + 1 iterations.
+        for t in (*cfg.dtvTensors, *padded_sets):
+            num_sets[t] = num_sets_for[t]
 
         # When partitions share LOCAL vgpr positions (B2 register-saving path),
         # color each tensor by its own partition-grid coordinate.  A follows
@@ -2816,6 +3032,18 @@ class LogicalScheduler:
 
         def _tile_id(tensor, set_idx, pos):
             return set_idx * max_groups[tensor] + pos
+
+        # Where a direct-to-VGPR load puts each tile.  The GRs are placed after this
+        # pass, so the tiles are keyed by the DepthU the load is for.
+        self._dtv_operand_tiles = {}
+        for tensor in cfg.dtvTensors:
+            gran = lr_grans[tensor]
+            for mt in range(unroll_factor + cfg.pgr):
+                for k in range(0, numK, gran.k):
+                    set_idx = _tile_set_idx(tensor, mt, k, gran)
+                    self._dtv_operand_tiles[(tensor, mt, k)] = {
+                        group: _tile_id(tensor, set_idx, pos)
+                        for group, pos in group_to_pos[tensor].items()}
 
         for unroll_iter in range(unroll_factor):
             for pi, slots in enumerate(self._partitions):
@@ -2863,10 +3091,45 @@ class LogicalScheduler:
 
         self.tile_peaks = {t: (1 if pgr0 else num_sets[t]) * max_groups[t]
                            for t in self.tensors}
+        # The tiles of one operand set, the stride of a tile id (_tile_id) and of the tail's own sets.
+        self._dtvTilesPerSet = {t: max_groups[t] for t in cfg.dtvTensors}
         self.compact_b_overlay = False
         self.unroll_factor = unroll_factor
         self.needs_unrolling = unroll_factor > 1
 
+
+    @staticmethod
+    def _unroll_for_sets(num_sets, num_k_groups) -> int:
+        """Loop copies until every tensor's operand set assignment repeats."""
+        unroll_factor = 1
+        for tensor, sets in num_sets.items():
+            unroll_factor = math.lcm(unroll_factor, sets // math.gcd(num_k_groups[tensor], sets))
+        return unroll_factor
+
+    def _dtv_closing_sets(self, num_sets, num_k_groups) -> dict:
+        """Larger operand rings for the tensors beside a direct-to-VGPR one when theirs would need too many loop copies.
+
+        A repeats every pgr + 1 DepthUs (pgr + 2 with the spare set; a late ring of R sets every R / gcd(nkg, R)),
+        so a ring that divides the chunks of those DepthUs adds no copies of its own, where one that does not
+        (3 sets over 4 chunks) multiplies them.  The ring grows to the next size that divides them, paid only when
+        the plain ring would take the kernel past the unroll bound.  Returns {} when that does not bring the loop
+        within it.
+        """
+        cfg = self.config
+        if not cfg.dtvTensors:
+            return {}
+        padded = {}
+        dtvPeriod = math.lcm(*(num_sets[t] // math.gcd(num_k_groups[t], num_sets[t]) for t in cfg.dtvTensors))
+        for tensor, sets in num_sets.items():
+            if tensor in cfg.dtvTensors or tensor in cfg.doubleBufferTensors:
+                continue
+            period = num_k_groups[tensor] * dtvPeriod
+            if period % sets == 0:
+                continue
+            padded[tensor] = next(n for n in range(sets + 1, period + 1) if period % n == 0)
+        if self._unroll_for_sets({**num_sets, **padded}, num_k_groups) > MAX_UNROLL:
+            return {}
+        return padded
 
     # ── Place GRs ─────────────────────────────────────────
 
@@ -2893,8 +3156,8 @@ class LogicalScheduler:
             partition_slots = self._partitions[pi]
 
             target_pi = (pi + offsetPartition) % numP
-            wraps = (pi + offsetPartition) >= numP
-            ring_mt_val = offsetMT + (1 if wraps else 0)
+            wraps = (pi + offsetPartition) // numP
+            ring_mt_val = offsetMT + wraps
 
             target_range = part_ranges[target_pi]
 
@@ -2990,16 +3253,16 @@ class LogicalScheduler:
                         upper[key] = flat
         return lower, upper
 
-    @staticmethod
-    def _has_lr_conflict(lr_lower, tensor, mt_val, flat,
+    def _has_lr_conflict(self, lr_lower, tensor, mt_val, flat,
                          gr_t_start, gr_t_end, gr_k_start, gr_k_end):
         """Return True if placing GR(mt_val) at flat slot conflicts.
 
-        GR(MT n+2) writes the same LDS buffer as MT n, so it conflicts if a
-        later LR(MT n) — in flat execution order across all partitions —
-        still reads an overlapping tile/subIterK range from that buffer.
+        GR(MT n+B) writes the same LDS buffer as MT n for B LDS buffers, so it
+        conflicts if a later LR(MT n) — in flat execution order across all
+        partitions — still reads an overlapping tile/subIterK range from that
+        buffer.
         """
-        if mt_val != 2:
+        if mt_val != self.config.ldsBuffers:
             return False
         for lr_flat, lr_ts, lr_te, lr_ks, lr_ke in lr_lower.get(tensor, []):
             if (lr_flat > flat and
@@ -3239,7 +3502,193 @@ class LogicalScheduler:
             else:
                 self._distribute_grs(gr_list, gr_slot_bounds, unrollId=uid)
 
+        if self.config.dtvRing:
+            self._place_dtv_ring_grs()
+        if self.config.dtvTensors:
+            for slots in self._partitions:
+                for slot in slots:
+                    for gr in slot.grs:
+                        if gr.tensor in self.config.dtvTensors:
+                            gr.vgpr_tile_map = self._dtv_load_tile_maps(
+                                gr.tensor, gr.mtIteration, gr.tiles)
+            self._check_dtv_loads_avoid_live_operands()
+
         return self._partitions[0]
+
+    def _dtv_ring_loads(self) -> List[DtvRingLoad]:
+        """The late ring's loads (_dtv_ring_slot_plan) for this schedule's MFMA slots."""
+        slots = self._partitions[0]
+        assert all(slot.subIterK == k for k, slot in enumerate(slots)), "the late ring needs one slot per window"
+        mfma = slots[0].mfma
+        return _dtv_ring_slot_plan(self.config.dtvRing, len(slots), len(mfma.tileA.tileId_list),
+                                   len(mfma.tileB.tileId_list))
+
+    def _make_dtv_ring_placement(self, tensor: str, load: DtvRingLoad, mt: int, slot: int) -> GRPlacement:
+        base = self._partitions[0][load.window].mfma.tileA.tileId_start
+        return GRPlacement(tensor=tensor, mtIteration=mt,
+                           tiles=MFMATileRange(load.window, load.window + 1,
+                                               base + load.tile_start, base + load.tile_end),
+                           subIterK_slot=slot)
+
+    def _place_dtv_ring_grs(self):
+        """Swap the loads the distribution spread for the direct-to-VGPR tensor for the late ring's.
+
+        The distribution ran for every tensor, so the other tensors' slots are what a plain rotation
+        gives them.
+        """
+        slots = self._partitions[0]
+        for tensor in self.config.dtvTensors:
+            for slot in slots:
+                for grs in slot.grs_by_unroll.values():
+                    grs[:] = [gr for gr in grs if gr.tensor != tensor]
+            for load in self._dtv_ring_loads():
+                slots[load.slot].grs_by_unroll.setdefault(0, []).append(
+                    self._make_dtv_ring_placement(tensor, load, load.mt, load.slot))
+        for slot in slots:
+            for grs in slot.grs_by_unroll.values():
+                grs.sort(key=self._gr_sort_key)
+
+    def _dtv_load_tile_maps(self, tensor: str, mt_iteration: int,
+                            tiles: MFMATileRange) -> List[dict]:
+        """Destination tiles of a direct-to-VGPR load, one map per unroll iteration."""
+        tile_maps = []
+        for unroll_iter in range(self.unroll_factor):
+            operand = self._dtv_operand_tiles[
+                (tensor, unroll_iter + mt_iteration, tiles.subIterK_start)]
+            tile_maps.append({t: operand[t] for t in tiles.tileId_list})
+        return tile_maps
+
+    def _check_dtv_loads_avoid_live_operands(self):
+        """A direct-to-VGPR load must not land on registers an earlier MFMA still reads.
+
+        The load is a plain VMEM write into MFMA source registers, so the register
+        assignment alone keeps it off the operands being read and off those a load
+        still in flight is filling:
+
+        - a body's MFMAs read exactly the tiles of the DepthU they consume and its
+          own loads write none of them;
+        - any pgr + 1 consecutive DepthUs use pairwise disjoint tiles;
+        - the assignment repeats every unroll_factor DepthUs, so the unrolled copies
+          close into a loop;
+        - every load is pgr DepthUs ahead of the MFMAs that read it.
+
+        On top of that, DTV_MIN_MFMA_GAP MFMAs must issue between the last read of a
+        register and the load that reuses it, around the loop back edge too.
+        """
+        distance = self.config.pgr
+        uf = self.unroll_factor
+        for tensor in self.config.dtvTensors:
+            if self.config.dtvRing:
+                slots = [slot for partition in self._partitions for slot in partition]
+                self._check_dtv_ring_tiles(tensor, slots)
+                self._check_dtv_mfma_gap(tensor, slots)
+                continue
+            ks = sorted(k for (t, mt, k) in self._dtv_operand_tiles if t == tensor and mt == 0)
+            du_tiles = [[tid for k in ks for tid in self._dtv_operand_tiles[(tensor, mt, k)].values()]
+                        for mt in range(uf + distance)]
+            for mt in range(distance):
+                assert set(du_tiles[mt]) == set(du_tiles[mt + uf]), \
+                    f"direct-to-vgpr {tensor} tiles of DepthU {mt} and {mt + uf} differ, " \
+                    f"the assignment is not periodic with the unroll factor {uf}"
+            for first in range(uf):
+                window = [tid for tiles in du_tiles[first:first + distance + 1] for tid in tiles]
+                assert len(window) == len(set(window)), \
+                    f"direct-to-vgpr {tensor} DepthUs {first}..{first + distance} share operand tiles"
+
+            slots = [slot for partition in self._partitions for slot in partition]
+            grs = [gr for slot in slots for gr in slot.grs if gr.tensor == tensor]
+            assert all(gr.mtIteration == distance for gr in grs), \
+                f"direct-to-vgpr {tensor} loads are not {distance} DepthUs ahead"
+            for unroll_iter in range(uf):
+                read = {tid for slot in slots
+                        for tid in slot.mfma.vgpr_tile_maps[tensor][unroll_iter].values()}
+                written = {tid for gr in grs for tid in gr.vgpr_tile_map[unroll_iter].values()}
+                assert read <= set(du_tiles[unroll_iter]), \
+                    f"direct-to-vgpr {tensor} MFMAs of body {unroll_iter} read tiles " \
+                    f"outside DepthU {unroll_iter}'s set"
+                assert not read & written, \
+                    f"direct-to-vgpr {tensor} loads of body {unroll_iter} overwrite " \
+                    f"operand tiles {sorted(read & written)} that the body still reads"
+            self._check_dtv_mfma_gap(tensor, slots)
+
+    def _check_dtv_ring_tiles(self, tensor: str, slots: List[SubIterKSlot]):
+        """The late ring's version of the live operand check (_check_dtv_loads_avoid_live_operands).
+
+        - any ring consecutive windows, across the DepthU boundary too, use pairwise disjoint tiles, and the
+          assignment repeats every unroll_factor DepthUs;
+        - every load is 1 to ring - 1 windows ahead of the window that reads it, so it issues after the previous
+          reader of its set started and before its own reader does;
+        - a body's MFMAs read exactly the tiles of their window, and no load issued before one of them writes those
+          tiles unless it is the load of that very window or of a window before it;
+        - every cell (tile, window) of a DepthU is loaded once per body.
+        The DTV_MIN_MFMA_GAP between the previous reader and the load is _check_dtv_mfma_gap's.
+        """
+        ring, uf, nkg = self.config.dtvRing, self.unroll_factor, len(slots)
+        for (t, depthU, k), tiles in self._dtv_operand_tiles.items():
+            if t == tensor and depthU >= uf:
+                assert tiles == self._dtv_operand_tiles[(tensor, depthU - uf, k)], \
+                    f"direct-to-vgpr {tensor} tiles of DepthU {depthU} and {depthU - uf} differ, " \
+                    f"the assignment is not periodic with the unroll factor {uf}"
+        window_tiles = [set(self._dtv_operand_tiles[(tensor, (w // nkg) % uf, w % nkg)].values())
+                        for w in range(uf * nkg + ring)]
+        for first in range(uf * nkg):
+            held = [tid for tiles in window_tiles[first:first + ring] for tid in tiles]
+            assert len(held) == len(set(held)), \
+                f"direct-to-vgpr {tensor} windows {first}..{first + ring - 1} share operand tiles"
+
+        grs = [gr for slot in slots for gr in slot.grs if gr.tensor == tensor]
+        loaded = []
+        for gr in grs:
+            for window in range(gr.tiles.subIterK_start, gr.tiles.subIterK_end):
+                lead = gr.mtIteration * nkg + window - gr.subIterK_slot
+                assert 1 <= lead <= ring - 1, \
+                    f"direct-to-vgpr {tensor} load of window {window} is {lead} windows ahead, " \
+                    f"outside 1..{ring - 1}"
+                loaded.extend((tile, window) for tile in gr.tiles.tileId_list)
+        mfma = slots[0].mfma
+        cells = [(tile, window) for window in range(nkg) for tile in mfma.tileA.tileId_list]
+        assert sorted(loaded) == sorted(cells), \
+            f"direct-to-vgpr {tensor} does not load every tile of every window once per DepthU"
+        for unroll_iter in range(uf):
+            for k, slot in enumerate(slots):
+                read = set(slot.mfma.vgpr_tile_maps[tensor][unroll_iter].values())
+                assert read <= window_tiles[unroll_iter * nkg + k], \
+                    f"direct-to-vgpr {tensor} MFMAs of window {k} of body {unroll_iter} read tiles " \
+                    f"outside its window's set"
+                for gr in grs:
+                    written = set(gr.vgpr_tile_map[unroll_iter].values())
+                    target = gr.mtIteration * nkg + gr.tiles.subIterK_start
+                    assert not (read & written) or target <= k or gr.subIterK_slot > k, \
+                        f"direct-to-vgpr {tensor} load of window {target} issued in slot {gr.subIterK_slot} " \
+                        f"overwrites tiles the MFMAs of window {k} of body {unroll_iter} still read"
+
+    def _check_dtv_mfma_gap(self, tensor: str, slots: List[SubIterKSlot]):
+        """Walk the bodies twice in issue order, so the loop back edge is covered.
+
+        The emitter spreads a slot's loads between its MFMAs and never ahead of the first one, so a load is
+        counted as issued after the slot's first MFMA only.
+        """
+        uf = self.unroll_factor
+        last_read = {}   # Tile id -> MFMAs issued up to and including its last reader.
+        issued = 0
+        for body in range(2 * uf):
+            unroll_iter = body % uf
+            for slot in slots:
+                mfma = slot.mfma
+                num_b = len(mfma.tileB.tileId_list)
+                for a in mfma.tileA.tileId_list:
+                    issued += num_b
+                    last_read[mfma.vgpr_tile_maps[tensor][unroll_iter][a]] = issued
+                load_at = issued - (len(mfma.tileA.tileId_list) * num_b - 1)
+                for gr in sorted(slot.grs, key=self._gr_sort_key):
+                    if gr.tensor != tensor:
+                        continue
+                    for tid in gr.vgpr_tile_map[unroll_iter].values():
+                        if tid in last_read and load_at - last_read[tid] < DTV_MIN_MFMA_GAP:
+                            raise DtvReuseGapError(
+                                f"direct-to-vgpr {tensor} load at subIterK {slot.subIterK} of body "
+                                f"{unroll_iter} overwrites tile {tid} only {load_at - last_read[tid]} "
+                                f"MFMAs after its last read, below {DTV_MIN_MFMA_GAP}")
 
     # ── Annotate dependencies ─────────────────────────────
 
@@ -3375,12 +3824,30 @@ class LogicalScheduler:
                     by_uid[uid] = dep
             return list(by_uid.values())
 
+        def _dtv_load_dep(mfma, tensor):
+            """The last load, in issue order, of the operand tiles this MFMA reads.
+
+            The tiles arrive without a local read, so the MFMA waits on the global
+            read itself; the loads of one iteration complete in order, so the last
+            one covers the rest.
+            """
+            feeding = [gr for gr in gr_by_tensor.get(tensor, [])
+                       if _range_overlaps(gr.tiles, mfma.tileA)]
+            assert feeding, f"no {tensor} load feeds the MFMA at subIterK {mfma.subIterK}"
+            # A load for a later DepthU (mtIteration) is issued in an earlier body.
+            last = max(feeding, key=lambda gr: (-gr.mtIteration, gr.partition, gr.subIterK_slot,
+                                                self._gr_sort_key(gr)))
+            return Dep(ref=last, mt_offset=-last.mtIteration)
+
         for k, slot in enumerate(slots):
             # MFMA: depends on the most recent LR per tensor (tile-overlapping).
             # Uses lr_by_tensor (all LRs across partitions) so that a more recent
             # LR loading a different subIterK still subsumes older data deps.
             if slot.mfma:
                 for t in self.tensors:
+                    if t in cfg.dtvTensors:
+                        slot.mfma.deps.append(_dtv_load_dep(slot.mfma, t))
+                        continue
                     deps_for_t = []
                     for lr in lr_by_tensor.get(t, []):
                         if not _tiles_overlap(slot.mfma, t, lr.tiles):
@@ -3412,10 +3879,13 @@ class LogicalScheduler:
                         lr.deps.append(Dep(
                             ref=gr, mt_offset=_mt_offset(pi, k, 'LR', gr, consumer=lr)))
 
-            # GR: depends on collision LR (LDS double-buffer)
-            # GR(n+x) collides with LR(n+x-2) — same buffer, period 2.
+            # GR: depends on collision LR (LDS multi-buffer)
+            # GR(n+x) collides with LR(n+x-B) — same buffer, period B LDS buffers.
             for gr in slot.grs:
-                target_data = gr.mtIteration - 2
+                if gr.tensor in cfg.dtvTensors:
+                    # Registers, not LDS: no local read to collide with.
+                    continue
+                target_data = gr.mtIteration - cfg.ldsBuffers
                 for lr in lr_by_tensor.get(gr.tensor, []):
                     if _range_overlaps(lr.tiles, gr.tiles):
                         mt_off = target_data - lr.mtIteration
@@ -3953,8 +4423,17 @@ class LogicalScheduler:
                     slot.mfma.preOps = []
                     has_lr_dep = any(
                         isinstance(d.ref, LRPlacement) for d in same + cross)
+                    has_dtv_dep = any(
+                        isinstance(d.ref, GRPlacement) and d.ref.tensor in self.config.dtvTensors
+                        for d in same + cross)
+                    # One wait per slot that reads the operand; SubtileVmcntWait counts it on the
+                    # final stream.  A wait_gr links to what follows it, so it leads the chain,
+                    # ahead of the wait_lr.
+                    if has_dtv_dep:
+                        slot.mfma.preOps.append(WaitGROp(wait_gr_counts=WaitGRCounts(),
+                                                         adjustVmcnt=False, dtvA=True))
                     if has_lr_dep:
-                        slot.mfma.preOps.append(WaitLROp())
+                        slot.mfma.preOps.append(WaitLROp(counted=self.config.lrLookahead >= 2))
 
                 # ── LRs ──
                 for lr in slot.lrs:
@@ -4007,7 +4486,11 @@ class LogicalScheduler:
                     has_lr_dep = any(
                         isinstance(d.ref, LRPlacement)
                         for d in same + cross)
-                    gr.preOps = [WaitLROp(has_sync=True)] if has_lr_dep else []
+                    counted = self.config.lrLookahead >= 2
+                    collisions = ([d.ref for d in same + cross if isinstance(d.ref, LRPlacement)]
+                                  if counted else [])
+                    gr.preOps = ([WaitLROp(has_sync=True, counted=counted, collisions=collisions)]
+                                 if has_lr_dep else [])
 
         if self.halfDisjoint:
             self._apply_half_disjoint_sync()
@@ -4122,6 +4605,9 @@ class LogicalScheduler:
         """Number of subIterK slots per unrollId for a tensor."""
         return self.config.numSubIterK // self.config.numUnroll.get(tensor, 1)
 
+    def _is_dtv_ring_tensor(self, tensor: str) -> bool:
+        return bool(self.config.dtvRing) and tensor in self.config.dtvTensors
+
     @pipeline_pass(Pass.GR_INC)
     def insert_gr_lr_inc(self):
         """Insert gr_inc/lr_inc preOps at MacroTile iteration transitions.
@@ -4183,7 +4669,7 @@ class LogicalScheduler:
                     mt = gr.mtIteration
                     key = (tensor, uid)
                     last_gr[key] = gr
-                    if not multiDU:
+                    if not multiDU and not self._is_dtv_ring_tensor(tensor):
                         if key in last_gr_mt:
                             prev_mt = last_gr_mt[key]
                         else:
@@ -4205,6 +4691,13 @@ class LogicalScheduler:
             for (tensor, uid), gr in last_gr.items():
                 gr.postOps.append(GRIncOp(tensor=tensor, unrollId=uid))
 
+        # The late ring reads DepthU u + mtIteration through a byte offset from the SRD of DepthU u, so its one
+        # advance per body comes after every load of the body.
+        for tensor in self.config.dtvTensors if self.config.dtvRing else ():
+            last = max((gr for slot in self._partitions[0] for gr in slot.grs if gr.tensor == tensor),
+                       key=lambda gr: (gr.subIterK_slot, self._gr_sort_key(gr)))
+            last.postOps.append(GRIncOp(tensor=tensor, unrollId=last.unrollId))
+
         # ---- LR buffer-swap placement (keyed off plr, NOT pgr) ----
         # plr==0 (single operand set): the read has no double buffer, so the
         #   LDS-read-offset swap must happen AFTER the read (postOp on the last
@@ -4213,7 +4706,7 @@ class LogicalScheduler:
         # plr>=1 (double-buffered reads): the swap happens BEFORE the read
         #   (preOp on the first LR) so the read prefetches the next buffer while
         #   MFMA consumes the operands read in the previous iteration.
-        if self.config.plr == 0 and not self.config.prefetchNextPartition:
+        if self.config.lrLookahead == 0:
             for tensor in self._LR_GR_ORDER:
                 if tensor not in last_lr or tensor not in last_lr_mt:
                     continue
@@ -4437,15 +4930,18 @@ class LogicalScheduler:
                     any_deps = any(gr.deps for gr in ordered_grs)
 
                     # Remove redundant wait_lr_sync (keep only the first)
-                    seen_wait_lr_sync = False
+                    kept_wait = None
                     for gr in ordered_grs:
-                        if seen_wait_lr_sync:
-                            gr.preOps = [
-                                op for op in gr.preOps
-                                if not (isinstance(op, WaitLROp) and op.has_sync)]
-                        elif any(isinstance(op, WaitLROp) and op.has_sync
-                                 for op in gr.preOps):
-                            seen_wait_lr_sync = True
+                        waits = [op for op in gr.preOps if isinstance(op, WaitLROp) and op.has_sync]
+                        if not waits:
+                            continue
+                        if kept_wait is None:
+                            kept_wait = waits[0]
+                            continue
+                        # The kept wait stands for the dropped one too.
+                        known = {id(lr) for lr in kept_wait.collisions}
+                        kept_wait.collisions += [lr for lr in waits[0].collisions if id(lr) not in known]
+                        gr.preOps = [op for op in gr.preOps if op is not waits[0]]
 
                     # First GR: if any GR had deps, point to last LR
                     if any_deps and last_lr is not None:
@@ -4517,6 +5013,14 @@ class LogicalScheduler:
         slot issues.
         """
 
+        if self.config.lrLookahead >= 2:
+            # A counted wait only covers the reads it names, so a barrier an
+            # earlier GR passed says nothing about this GR's collision, and a
+            # GR keeps its own full wait.  An earlier wait lgkmcnt(c1) and its
+            # barrier do cover a later lgkmcnt(c2) when c2 >= c1 plus the LDS reads
+            # issued in between, but the slot placer, not this pass, fixes where the
+            # wait, the barrier and those reads land, so that cannot be shown here.
+            return
         for pi, slots in enumerate(self._partitions):
             for si, slot in enumerate(slots):
                 if not slot.grs:
@@ -4721,7 +5225,7 @@ class LogicalScheduler:
                                 lastDepId = depId
                             continue
                         elif isinstance(preOp, WaitLROp) and preOp.has_sync:
-                            depId = add(WaitLROp())
+                            depId = add(WaitLROp(counted=preOp.counted, collisions=preOp.collisions))
                             setBefore(depId, prevId)
                             prevId = depId
                             lastDepId = depId
@@ -4818,7 +5322,7 @@ class LogicalScheduler:
         for pi, si in sorted(waitAt):
             mfma = self._partitions[pi][si].mfma
             if not any(isinstance(op, WaitLROp) for op in mfma.preOps):
-                mfma.preOps.append(WaitLROp())
+                mfma.preOps.append(WaitLROp(counted=cfg.lrLookahead >= 2))
         for (pi, si), tensorFixes in fixes.items():
             self._partitions[pi][si].mfma.preOps.append(ScaleFixOp(fixes=tensorFixes))
 
@@ -4876,6 +5380,7 @@ class LogicalScheduler:
         it (NGLL, NLL) keep them.
         """
         _, epi, eslot, mt, k0, k1 = event
+        # The plr==0 / plr==1 rule below is the lookahead d=0 / d=1 case.
         plr = self.config.plr
         consumers = []
         for pi, slots in enumerate(self._partitions):
@@ -5013,15 +5518,24 @@ class LogicalScheduler:
             em.before = b
         return [em for em in emitted if em.moduleId not in removed_ids]
 
-    def build_ngll(self) -> EmittedSchedule:
-        """NGLL (No Global Load Loop): mainloop without GR(n+2), GR_INC.
+    def build_ngll(self, first: bool = False) -> EmittedSchedule:
+        """NGLL (No Global Load Loop): mainloop without GR(n+pgr), GR_INC.
 
         WaitGR inflight counts are zeroed since the NGLL issues no GRs, except
         a half-disjoint body's first-half opener (_keepsNgllOpenerCount).
+
+        With PGR=3 the loop ends in two such bodies.  The first still has the
+        next macro tile's loads in flight when it reads, so its waits let one
+        macro tile of loads stay outstanding, and it leaves the GR_INC to the
+        second, which is the only one that has to take the SRD and the LDS
+        write to where the tail expects them.  ``first`` selects that first
+        body; ``build_ngll()`` is the one body of PGR=2 and the last of PGR=3.
         """
         assert self._emitted is not None, "call build() first"
+        pgr = self.config.pgr
+        assert pgr == 3 or not first, "only PGR=3 has two NGLL bodies"
 
-        if self.config.pgr in (0, 1):
+        if pgr in (0, 1):
             self._ngll_emitted = [[[]]]
             return self._ngll_emitted
 
@@ -5034,21 +5548,41 @@ class LogicalScheduler:
                 removed = set()
                 for em in new_emitted:
                     src = em.source
-                    if em.opType == 'gr' and src.mtIteration == 2:
+                    if em.opType == 'gr' and src.mtIteration == pgr:
                         removed.add(em.moduleId)
                     elif em.opType in ('gl2_prefetch', 'gl2_prefetch_inc'):
+                        removed.add(em.moduleId)
+                    elif em.opType == 'gr_inc' and first and not self._is_dtv_ring_tensor(src.tensor):
                         removed.add(em.moduleId)
                     elif em.opType == 'wait_gr':
                         if keepOpener and getattr(src, 'halfOpener', None) == 0:
                             continue
                         if src.wait_gr_counts is not None:
-                            src.wait_gr_counts = WaitGRCounts()
+                            src.wait_gr_counts = (WaitGRCounts(use_num_gr_total=True) if first
+                                                  else WaitGRCounts())
                             src.wait_gr_counts_by_unroll = None
                 part_ngll.append(self._rewire_before(new_emitted, removed))
             ngll.append(part_ngll)
 
-        self._ngll_emitted = ngll
+        if first:
+            self._ngll_first_emitted = ngll
+        else:
+            self._ngll_emitted = ngll
         return ngll
+
+    def _reanchor_dtv_ring_inc(self, emitted: List[EmittedModule], removed: set):
+        """Keep the late ring's SRD advance behind the last load of its tensor that is left in the body.
+
+        The advance follows the body's last load, which the NLL drops with the next DepthU's loads, and the
+        loads of this DepthU that remain must still read the SRD before it moves.
+        """
+        for em in emitted:
+            if em.opType != 'gr_inc' or not self._is_dtv_ring_tensor(em.source.tensor) or em.before not in removed:
+                continue
+            left = [other for other in emitted if other.opType == 'gr' and other.source.tensor == em.source.tensor
+                    and other.moduleId not in removed]
+            if left:
+                em.before = max(left, key=lambda other: self._gr_sort_key(other.source)).moduleId
 
     def _keepsNgllOpenerCount(self) -> bool:
         """True when the NGLL can open its first half with the mainloop's count.
@@ -5127,11 +5661,14 @@ class LogicalScheduler:
                 for em in new_emitted:
                     src = em.source
                     if em.opType == 'gr':
-                        removed.add(em.moduleId)
+                        # The late ring still fills the windows of this DepthU, but not the next one's.
+                        if not (self._is_dtv_ring_tensor(src.tensor) and src.mtIteration == 0):
+                            removed.add(em.moduleId)
                     elif em.opType == 'lr' and src.mtIteration == 1:
                         removed.add(em.moduleId)
-                    elif em.opType == 'gr_inc' and self.config.pgr == 2:
-                        # PGR=2: NGLL already swapped LW via its kept gr_inc,
+                    elif (em.opType == 'gr_inc' and self.config.pgr >= 2
+                          and not self._is_dtv_ring_tensor(src.tensor)):
+                        # PGR>=2: NGLL already swapped LW via its kept gr_inc,
                         # so NLL must drop gr_inc to avoid swapping it back.
                         # PGR=1: keep gr_inc — it advances SRD + swaps LW for
                         # tail entry (PRELOOP's single GR did neither).
@@ -5144,6 +5681,7 @@ class LogicalScheduler:
                     elif em.opType in ('gl2_prefetch', 'gl2_prefetch_inc'):
                         removed.add(em.moduleId)
 
+                self._reanchor_dtv_ring_inc(new_emitted, removed)
                 has_lr = any(em.opType == 'lr' and em.moduleId not in removed
                              for em in new_emitted)
 
@@ -5473,10 +6011,25 @@ class LogicalScheduler:
         # pointers that GRIncOp advances. Without one between the uids, every
         # uid re-reads the first K-slice into the first buffer, and the later
         # K-steps below then read that same slice back.
+        dtv_grs = []
+        # A K tail is a whole number of matrix-instruction K windows below DepthU (the gate requires it), so the
+        # last window never holds valid K: with a direct-to-VGPR tensor it is neither loaded nor run.
+        tailWindows = self._tailWindows() if cfg.dtvTensors else numK
         for gr in self._make_gr_all_tensors(0, all_tiles):
+            if gr.tensor in cfg.dtvTensors:
+                dtv_grs.append(gr)
+                continue
             if gr.unrollId > 0 and cfg.numUnroll.get(gr.tensor, 1) > 1:
                 preamble.append(GRIncOp(tensor=gr.tensor, unrollId=gr.unrollId,
                                         tightenLimit=True))
+            preamble.append(gr)
+        # The direct-to-VGPR loads follow the LDS-DMA loads, which then start first.
+        # Every window that can hold valid K is loaded here, and the drain below retires them all.
+        for gr in dtv_grs:
+            window = gr.tiles.subIterK_start
+            if window >= tailWindows:
+                continue
+            gr.vgpr_tile_map = [self._tail_window_tile_map(gr.tensor, tile_maps[0][gr.tensor][0], window)]
             preamble.append(gr)
         # bf16-only: an OOB dwordx4 load can corrupt the trailing 16-bit
         # element at the K-boundary (buffer instructions enforce dword
@@ -5517,7 +6070,9 @@ class LogicalScheduler:
         for pi in range(cfg.numPartitions):
             for tensor in ('A', 'B', 'SA', 'SB'):
                 src = tile_maps[pi].get(tensor)
-                if not src:
+                # The fp8 data mask is skipped and a swizzled K is a multiple of the
+                # matrix instruction K, so a direct-to-VGPR tensor needs no K mask.
+                if not src or tensor in cfg.dtvTensors:
                     continue
                 dst = merged_tile_map.setdefault(tensor, [{}])
                 while len(dst) < len(src):
@@ -5526,7 +6081,7 @@ class LogicalScheduler:
                     dst[ui].update(m)
 
         last_lr_uid: dict = {}
-        for k in range(numK):
+        for k in range(tailWindows):
             ops = []
             # Dedup LRs across partitions by tileId range — with flat tile
             # ids, same range ⇒ same vgprs, so one LR populates all readers.
@@ -5581,10 +6136,13 @@ class LogicalScheduler:
                 mfma_tileB = MFMATileRange(k, k + 1, *cur['B'])
                 mfma = MFMAPlacement(subIterK=k, tileA=mfma_tileA, tileB=mfma_tileB)
                 mfma.vgpr_tile_maps = copy.deepcopy(tile_maps[pi])
+                for tensor in cfg.dtvTensors:
+                    mfma.vgpr_tile_maps[tensor] = [
+                        self._tail_window_tile_map(tensor, tile_maps[pi][tensor][0], k)]
                 ops.append(mfma)
             # Early-exit: after subIterK=k completes for every partition,
             # skip ahead if no more valid K remains. Omit on the last k.
-            if k != numK - 1:
+            if k != tailWindows - 1:
                 ops.append(SkipOp(
                     compare='LE', value=miK * (k + 1),
                     target='SkipTailLoopL', rawLabel=True,
@@ -5630,10 +6188,11 @@ class LogicalScheduler:
             A=counts['A'], B=counts['B'], SA=counts['SA'], SB=counts['SB'],
         )
 
-    def _make_gr_all_tensors(self, mt: int, tiles: dict) -> List[GRPlacement]:
+    def _make_gr_all_tensors(self, mt: int, tiles: dict, ringPreloop: bool = False) -> List[GRPlacement]:
         """Create GR placements for all tensors and uids at the given MT iteration.
 
         tiles: {'A': MFMATileRange, 'B': MFMATileRange}
+        ringPreloop: a late A ring loads only what the body before the first one would have loaded of DepthU 0.
 
         For multi-DU tensors (numUnroll > 1), each uid gets its own K-slice
         so that uid u loads k=[u*grGran.k, (u+1)*grGran.k).
@@ -5642,6 +6201,12 @@ class LogicalScheduler:
         result = []
         for tensor in self.tensors:
             tile = tiles['A' if tensor in ('A', 'SA') else 'B']
+            if tensor in cfg.dtvTensors:
+                if ringPreloop and cfg.dtvRing:
+                    result.extend(self._make_dtv_ring_preloop_placements(tensor))
+                else:
+                    result.extend(self._make_dtv_gr_placements(tensor, mt, tile))
+                continue
             gr = {'A': cfg.grA, 'B': cfg.grB,
                   'SA': cfg.grSA, 'SB': cfg.grSB}.get(tensor, cfg.grA)
             nUnroll = cfg.numUnroll.get(tensor, 1)
@@ -5657,28 +6222,72 @@ class LogicalScheduler:
                     tensor, mt, uid_tile, uid))
         return result
 
+    def _make_dtv_ring_preloop_placements(self, tensor: str) -> List[GRPlacement]:
+        """The late ring's loads of DepthU 0 that a body before the first one would issue, in its issue order.
+
+        They are the ring placements for the next DepthU (mtIteration 1), labelled as DepthU 0 loads: the
+        preloop's SRD is at DepthU 0, so they need no byte offset.  The windows the first body loads itself
+        are not among them.
+        """
+        placements = []
+        for load in sorted((load for load in self._dtv_ring_loads() if load.mt == 1),
+                           key=lambda load: (load.slot, load.window, load.tile_start)):
+            gr = self._make_dtv_ring_placement(tensor, load, 0, load.window)
+            gr.vgpr_tile_map = self._dtv_load_tile_maps(tensor, 0, gr.tiles)
+            placements.append(gr)
+        return placements
+
+    def _make_dtv_ring_reissue(self) -> List[GRPlacement]:
+        """The late ring's preloop loads once more, to end the last batch of loads before the loop is entered.
+
+        The loop's counted waits for B and the scales assume the A loads of the previous body are younger than
+        the B load they wait for.  Entered from the preloop those would be older, issued with the first batch,
+        and the count too weak.  The loads are identical, same registers and same DepthU, so a repeat is safe
+        and the vmcnt resolver counts the latest one.
+        """
+        return [gr for tensor in self.config.dtvTensors if self.config.dtvRing
+                for gr in self._make_dtv_ring_preloop_placements(tensor)]
+
+    def _make_dtv_gr_placements(self, tensor: str, mt: int,
+                                tile: MFMATileRange) -> List[GRPlacement]:
+        """Per-K-window loads of a direct-to-VGPR tensor.
+
+        Each window lands in its own register set, so it needs a placement of its
+        own to carry that set.
+        """
+        windows = [MFMATileRange(k, k + 1, tile.tileId_start, tile.tileId_end)
+                   for k in range(tile.subIterK_start, tile.subIterK_end)]
+        return [GRPlacement(tensor=tensor, mtIteration=mt, tiles=window,
+                            subIterK_slot=window.subIterK_start,
+                            vgpr_tile_map=self._dtv_load_tile_maps(tensor, mt, window))
+                for window in windows]
+
     def _make_lr_all_tensors(self, tiles: dict) -> List[LRPlacement]:
         """Create LR placements for first partition, then the entry-scale seeds.
 
         tiles: per-tensor MFMATileRange, e.g. {'A': MFMATileRange(0, k, mn0, mn1), ...}
         A tensor omitted from `tiles` gets no placement, which is how the caller
         keeps a tensor out of the pre-loop entirely.
-
-        Uses the first MFMA's vgpr tile maps (the preloop loads data consumed
-        by the first MFMA, not the next subIterK like mainloop LRs).
         """
-        first_mfma = self._partitions[0][0].mfma
+        return self._make_lr_placements(
+            [(tensor, tiles[tensor]) for tensor in self.tensors if tensor in tiles])
 
+    def _make_lr_placements(self, ranges: list) -> List[LRPlacement]:
+        """Create LR placements for first partition from (tensor, MFMATileRange) pairs.
+
+        Uses the vgpr tile maps of the MFMA that consumes each range (the
+        preloop loads data consumed by the loop's first MFMAs, not the next
+        subIterK like mainloop LRs).
+        """
         placements = []
-        for tensor in self.tensors:
-            if tensor not in tiles:
-                continue
+        for tensor, tiles in ranges:
             lr = LRPlacement(
                 tensor=tensor, mtIteration=0,
-                tiles=tiles[tensor],
+                tiles=tiles,
                 subIterK_slot=0, partition=0)
-            if tensor in first_mfma.vgpr_tile_maps:
-                lr.vgpr_tile_map = copy.deepcopy(first_mfma.vgpr_tile_maps[tensor])
+            consumer = self._partitions[0][tiles.subIterK_start].mfma
+            if tensor in consumer.vgpr_tile_maps:
+                lr.vgpr_tile_map = copy.deepcopy(consumer.vgpr_tile_maps[tensor])
             placements.append(lr)
         return placements + self._make_entry_scale_seed_lrs()
 
@@ -5709,12 +6318,104 @@ class LogicalScheduler:
             seeds.append(seed)
         return seeds
 
+    def _make_preloop_lrs(self, lr_tiles: dict) -> List[LRPlacement]:
+        """The reads that prime the mainloop: chunk 0 of each tensor, or at a lookahead of two or more every chunk the loop reads ahead.
+
+        The loop's reads for the next iteration, in issue order, are exactly
+        the chunks its first iteration consumes without having read them, so
+        the preloop issues them in that order to leave the loop's counted
+        local-read waits the same number of reads behind each producer.
+        """
+        if self.config.lrLookahead < 2:
+            return self._make_lr_all_tensors(lr_tiles)
+        order = self._LR_GR_ORDER
+        return self._make_lr_placements(
+            [(lr.tensor, lr.tiles) for slot in self._partitions[0]
+             for lr in sorted(slot.lrs, key=lambda lr: order.index(lr.tensor))
+             if lr.mtIteration == 1])
+
+    def _progressive_first_wait_applies(self) -> bool:
+        """Whether the PGR=1 pre-loop may issue in loop order and wait for a prefix.
+
+        One slot walk gives the loop's issue order only for a single partition
+        and a single DU, and the scale loads must be one placement each (no
+        dual period, no uniform epoch).
+        """
+        cfg = self.config
+        # Left off for a direct-to-VGPR operand: the loop's counted B and scale waits are sized on the
+        # logical issue order, which the pre-loop's loop-order loads would have to reproduce after the
+        # scheduler interleaves them, and no check sees the pre-loop's loads.  The A waits are exact
+        # regardless, as they are counted on the final pre-loop stream.
+        return (cfg.progressiveFirstWait and cfg.pgr == 1 and cfg.hasScale
+                and not cfg.dtvTensors
+                and not self._is_multi_du() and cfg.numPartitions == 1
+                and not cfg.uniformPgrEpoch and not cfg.dualPeriodScale)
+
+    def _make_preloop_loop_order_grs(self) -> Optional[List[GRPlacement]]:
+        """The pre-loop prefetch as MT0 placements in the loop's own issue order.
+
+        vmcnt retires in issue order, so a counted wait in the loop sees the same
+        suffix of loads on its first iteration as in steady state only if the
+        pre-loop issued them in the loop's order. Returns None, keeping the
+        tensor-major legacy list, when the loop's placements do not cover exactly
+        the legacy loads.
+        """
+        loop_grs = [gr for pslots in self._partitions for slot in pslots
+                    for gr in sorted(slot.grs, key=self._gr_sort_key)]
+        if len({gr.mtIteration for gr in loop_grs}) != 1:
+            return None
+        ordered = [GRPlacement(tensor=gr.tensor, mtIteration=0, tiles=gr.tiles,
+                               subIterK_slot=gr.subIterK_slot, partition=gr.partition,
+                               unrollId=gr.unrollId)
+                   for gr in loop_grs]
+        numK = self.config.numSubIterK
+        legacy = self._make_gr_all_tensors(0, {
+            'A': MFMATileRange(0, numK, 0, self.config.numMFMATilesM),
+            'B': MFMATileRange(0, numK, 0, self.config.numMFMATilesN)})
+        def atoms(grs, tensor):
+            return sum(self._count_gr_atoms(g) for g in grs if g.tensor == tensor)
+        if any(atoms(ordered, t) != atoms(legacy, t) for t in self.tensors):
+            return None
+        for tensor in ('SA', 'SB'):
+            if sum(1 for g in ordered if g.tensor == tensor) != 1:
+                return None
+        return ordered
+
+    @staticmethod
+    def _tile_ranges_overlap(a: MFMATileRange, b: MFMATileRange) -> bool:
+        return (a.tileId_start < b.tileId_end and b.tileId_start < a.tileId_end
+                and a.subIterK_start < b.subIterK_end and b.subIterK_start < a.subIterK_end)
+
+    def _first_wait_counts(self, grs: List[GRPlacement],
+                           lrs: List[LRPlacement]) -> WaitGRCounts:
+        """Loads that may stay in flight at the first wait: those issued after the last one the pre-loop reads need.
+
+        No overlapping read means nothing to rely on, so the wait drains fully.
+
+        Atom counts convert to buffer_loads with the same factors the loop's
+        counted waits use, which never exceed the loads an atom really issues, so
+        the wait can only be stricter than needed.
+        """
+        last = -1
+        for i, gr in enumerate(grs):
+            if any(lr.tensor == gr.tensor and self._tile_ranges_overlap(lr.tiles, gr.tiles)
+                   for lr in lrs):
+                last = i
+        if last < 0:
+            return WaitGRCounts()
+        counts = {'A': 0, 'B': 0, 'SA': 0, 'SB': 0}
+        for gr in grs[last + 1:]:
+            counts[gr.tensor] += self._count_gr_atoms(gr)
+        return WaitGRCounts(**counts)
+
     def _make_depops_all_tensors(self, cls, holdOnLastIter=False,
                                  skipScale=False) -> List[BaseOp]:
         """Create a BaseOp subclass instance for each tensor (and uid for GRIncOp)."""
         tensors = [t for t in self.tensors
                    if not (skipScale and t in ('SA', 'SB'))]
         if cls is GRIncOp:
+            # The late ring's SRD stays at DepthU 0 until the first body.
+            tensors = [t for t in tensors if not self._is_dtv_ring_tensor(t)]
             return [GRIncOp(tensor=t, unrollId=uid, holdOnLastIter=holdOnLastIter)
                     for t in tensors
                     for uid in range(self.config.numUnroll.get(t, 1))]
@@ -5778,8 +6479,11 @@ class LogicalScheduler:
         """
         return tensor in ('SA', 'SB') and self.config.dualPeriodScale
 
-    def _make_preloop_mt1_grs(self) -> List[GRPlacement]:
+    def _make_preloop_mt1_grs(self, mt: int = 1) -> List[GRPlacement]:
         """Create MT1 GRs for the PGR=2 preloop, ordered to match the mainloop.
+
+        mt labels the macro tile the batch loads: the PGR=3 preloop issues the
+        same single-partition batch for macro tiles 1 and 2.
 
         Covers partitions 0..offsetPartition-1 in legacy mode.  Uniform PGR
         epoch mode covers every partition for A/B and, being dual-period,
@@ -5798,7 +6502,7 @@ class LogicalScheduler:
         preloop_partitions = (
             range(cfg.numPartitions)
             if cfg.uniformPgrEpoch
-            else range(cfg.offsetPartition)
+            else range(min(cfg.offsetPartition, cfg.numPartitions))
         )
         for uid in range(maxUnroll):
             for pi in preloop_partitions:
@@ -5812,6 +6516,9 @@ class LogicalScheduler:
                         items.append(('SB', target_range['B'], cfg.grSB))
                     for tensor, (t_start, t_end), gr_gran in items:
                         if self._preloop_mt1_drops_scale(tensor, pi):
+                            continue
+                        if self._is_dtv_ring_tensor(tensor):
+                            # The first body loads DepthU 1's windows of the ring.
                             continue
                         nUnroll = cfg.numUnroll.get(tensor, 1)
                         if uid >= nUnroll:
@@ -5829,11 +6536,13 @@ class LogicalScheduler:
                         seen.add(key)
                         result.append(GRPlacement(
                             tensor=tensor,
-                            mtIteration=1,
+                            mtIteration=mt,
                             tiles=tr,
                             subIterK_slot=k,
                             partition=pi,
                             unrollId=uid,
+                            vgpr_tile_map=(self._dtv_load_tile_maps(tensor, mt, tr)
+                                           if tensor in cfg.dtvTensors else []),
                         ))
         if self.halfDisjoint:
             result = self._order_preloop_mt1_by_half(result)
@@ -6257,6 +6966,15 @@ class LogicalScheduler:
           GR(MT 1)    — first partition tiles (× numUnroll if unrolled)
           skip(LE 2, NGLL)
 
+        PGR=3 sequence (one partition, one DepthU), each skip landing on the
+        stage that still has that many macro tiles to consume:
+          GR(MT 0), GRInc, initC, WaitGR, Sync, LR
+          skip(LE 1, NLL)
+          GR(MT 1)
+          skip(LE 2, NGLL)       — the last of the two NGLL stages
+          GRInc, GR(MT 2)
+          skip(LE 3, NGLLFirst)  — the first of them
+
         Returns [1 partition][1 subIterK][EmittedModules] to match emit() shape.
         """
         self._preloopNgllInflight = None
@@ -6281,6 +6999,8 @@ class LogicalScheduler:
             'A':  MFMATileRange(0, cfg.lrA.k, *part0['A']),
             'B':  MFMATileRange(0, cfg.lrB.k, *part0['B']),
         }
+        for tensor in cfg.dtvTensors:
+            del lr_tiles[tensor]
         if cfg.hasScale and not cfg.prefetchNextPartition:
             # Scales are left out of the partition-directed prefetch.  Data local
             # reads are partition-granular, so the pre-loop's copies feed the
@@ -6308,18 +7028,47 @@ class LogicalScheduler:
                     initC_op,
                     WaitGROp(wait_gr_counts=WaitGRCounts()),
                     SyncOp(),
-                    *self._make_lr_all_tensors(lr_tiles),
+                    *self._make_preloop_lrs(lr_tiles),
                     SkipOp(compare='LE', value=1, target='NLL'),
                 ])
             else:
+                grs = self._make_gr_all_tensors(0, all_tiles, ringPreloop=True)
+                lrs = self._make_preloop_lrs(lr_tiles)
+                wait_gr = WaitGROp(wait_gr_counts=WaitGRCounts())
+                loop_order_grs = (self._make_preloop_loop_order_grs()
+                                  if self._progressive_first_wait_applies() else None)
+                if loop_order_grs is not None:
+                    grs = loop_order_grs
+                    wait_gr = WaitGROp(wait_gr_counts=self._first_wait_counts(grs, lrs),
+                                       progressive=True)
                 emitted = self._to_emitted([
-                    *self._make_gr_all_tensors(0, all_tiles),
+                    *grs,
                     initC_op,
-                    WaitGROp(wait_gr_counts=WaitGRCounts()),
+                    wait_gr,
                     SyncOp(),
-                    *self._make_lr_all_tensors(lr_tiles),
+                    *lrs,
                     SkipOp(compare='LE', value=1, target='NLL'),
                 ])
+        elif cfg.pgr == 3:
+            # The GRInc after a batch advances the SRD to the next macro tile
+            # and the LDS write to the next buffer.  The MT1 batch's own
+            # increment sits behind the LE 2 skip, where it would otherwise
+            # run once too often for the NGLL that keeps one itself.
+            emitted = self._to_emitted([
+                *self._make_gr_all_tensors(0, all_tiles, ringPreloop=True),
+                *self._make_depops_all_tensors(GRIncOp),
+                initC_op,
+                WaitGROp(wait_gr_counts=WaitGRCounts()),
+                SyncOp(),
+                *self._make_preloop_lrs(lr_tiles),
+                SkipOp(compare='LE', value=1, target='NLL'),
+                *self._make_preloop_mt1_grs(1),
+                SkipOp(compare='LE', value=2, target='NGLL'),
+                *self._make_depops_all_tensors(GRIncOp),
+                *self._make_preloop_mt1_grs(2),
+                *self._make_dtv_ring_reissue(),
+                SkipOp(compare='LE', value=3, target='NGLLFirst'),
+            ])
         else:
             # The MT1 batch carries no scale load under a dual period (see
             # _preloop_mt1_drops_scale), so its MT0 increment has nothing left
@@ -6365,7 +7114,7 @@ class LogicalScheduler:
                         *mt1_ops,                              # ← moved before WaitGR
                         WaitGROp(wait_gr_counts=self._gr1_wait_counts(mt1_grs_only)),
                         SyncOp(),
-                        *self._make_lr_all_tensors(lr_tiles),
+                        *self._make_preloop_lrs(lr_tiles),
                         SkipOp(compare='LE', value=1, target='NLL'),
                         *gl2_preloop_ops,
                         SkipOp(compare='LE', value=2, target='NGLL'),
@@ -6392,7 +7141,7 @@ class LogicalScheduler:
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             self._make_internal_label_op(wait_done_label),
                             SyncOp(),
-                            *self._make_lr_all_tensors(lr_tiles),
+                            *self._make_preloop_lrs(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *gl2_preloop_ops,
                             SkipOp(compare='LE', value=2, target='NGLL'),
@@ -6404,7 +7153,7 @@ class LogicalScheduler:
                             initC_op,
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             SyncOp(),
-                            *self._make_lr_all_tensors(lr_tiles),
+                            *self._make_preloop_lrs(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *mt1_ops,
                             *gl2_preloop_ops,
@@ -6420,14 +7169,14 @@ class LogicalScheduler:
                     # INSTRUCTION level, where it can respect per-tensor SRD windows and
                     # the initC seed→MFMA ordering that op-level clustering could not.
                     emitted = self._to_emitted([
-                        *self._make_gr_all_tensors(0, all_tiles),
+                        *self._make_gr_all_tensors(0, all_tiles, ringPreloop=True),
                         *self._make_depops_all_tensors(GRIncOp, holdOnLastIter=True,
                                                        skipScale=skipScaleInc),
                         initC_op,
                         *mt1_grs,                              # ← moved before WaitGR
                         WaitGROp(wait_gr_counts=self._gr1_wait_counts(mt1_grs)),
                         SyncOp(),
-                        *self._make_lr_all_tensors(lr_tiles),
+                        *self._make_preloop_lrs(lr_tiles),
                         SkipOp(compare='LE', value=1, target='NLL'),
                         *gl2_preloop_ops,
                         SkipOp(compare='LE', value=2, target='NGLL'),
@@ -6439,7 +7188,7 @@ class LogicalScheduler:
                     self._preloopNllSkipDrained = True
                     if self.config.uniformPgrEpoch:
                         mt1_ops = self._make_preloop_mt1_grs()
-                        mt0_grs = self._make_gr_all_tensors(0, all_tiles)
+                        mt0_grs = self._make_gr_all_tensors(0, all_tiles, ringPreloop=True)
                         deferred = []
                         if (self._defersPreloopMt0() and self._c0ReadsBehindMt1Wait(
                                 self._wait_gr_counts_for_ops(mt1_ops))):
@@ -6465,7 +7214,7 @@ class LogicalScheduler:
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             self._make_internal_label_op(wait_done_label),
                             SyncOp(),
-                            *self._make_lr_all_tensors(lr_tiles),
+                            *self._make_preloop_lrs(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *gl2_preloop_ops,
                             SkipOp(compare='LE', value=2, target='NGLL'),
@@ -6475,15 +7224,16 @@ class LogicalScheduler:
                         # barrier. PGRCS MT0 clustering still applies — the region up to
                         # initC is unchanged, so _interleave_preloop_filler still rewrites it.
                         emitted = self._to_emitted([
-                            *self._make_gr_all_tensors(0, all_tiles),
+                            *self._make_gr_all_tensors(0, all_tiles, ringPreloop=True),
                             *self._make_depops_all_tensors(GRIncOp, holdOnLastIter=True,
                                                            skipScale=skipScaleInc),
                             initC_op,
                             WaitGROp(wait_gr_counts=WaitGRCounts()),
                             SyncOp(),
-                            *self._make_lr_all_tensors(lr_tiles),
+                            *self._make_preloop_lrs(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *mt1_grs,
+                            *self._make_dtv_ring_reissue(),
                             *gl2_preloop_ops,
                             SkipOp(compare='LE', value=2, target='NGLL'),
                         ])
@@ -6565,12 +7315,15 @@ class LogicalScheduler:
             emitted_3d, shadow_entries = self._takeEntryScaleReads(emitted_3d)
         if schedule and (label.startswith("MAINLOOP") or self._isExitBody(
                 label.removesuffix("_INIT").removesuffix("_FUSED"))):
+            # The late ring's A loads fill registers, not LDS, and their MTs start at the body's own: left in,
+            # they would make the LDS read check ask for loads of the MTs the preloop fills.
             self._mainLoopOrigins.update(
                 (id(inst), (label, em.opType, em.source.tensor,
                             em.source.mtIteration, em.source.tiles))
                 for partition_emitted in emitted_3d
                 for em_list in partition_emitted
                 for em in em_list if em.opType in ("lr", "gr")
+                and not (em.opType == "gr" and self._is_dtv_ring_tensor(em.source.tensor))
                 for inst in em.instructions)
         splitCells = (schedule and self.halfDisjoint
                       and injectAfterPartition is None and injectBeforeSlot is None)
@@ -7221,8 +7974,7 @@ class LogicalScheduler:
         the tail body needs.
         """
         from rocisa.code import Module
-        from rocisa.instruction import SXorB32
-        from rocisa.container import sgpr
+        from .SubtileLdsBuffers import advanceWriteBase
 
         module = Module("Pgr2TailLwAlign")
         # The tail LW_base parity re-align is only needed when the NLL drops the
@@ -7238,13 +7990,28 @@ class LogicalScheduler:
             tensors.extend(['MXSA', 'MXSB'])
         module.addComment1("PGR=2 tail entry: re-align LW_base parity with LR vgpr.")
         for tc in tensors:
-            lwName = f"LocalWriteBaseAddr{tc}"
-            swapName = f"Swap{tc}"
-            module.add(SXorB32(
-                dst=sgpr(lwName),
-                src0=sgpr(lwName),
-                src1=sgpr(swapName),
+            module.add(advanceWriteBase(
+                kernel, f"LocalWriteBaseAddr{tc}", f"Swap{tc}",
                 comment=f"PGR=2 tail align: parity-swap LW_base for {tc}"))
+        return module
+
+    def _emitPgr3NgllBodies(self, writer, kernel, ui):
+        """Emit the two NGLL bodies that follow mainloop copy ui at PGR=3.
+
+        The preloop skips to whichever body is the one an entry with that many
+        macro tiles left runs first.  That is the body whose unroll index is 0,
+        because the preloop leaves the pipeline in the state of copy 0.
+        """
+        from rocisa.code import Module, Label
+
+        module = Module(f"NGLL_C{ui}_Pgr3")
+        for name, perUnroll, ahead in (("NGLLFirst", self._ngll_first_per_unroll, 1),
+                                       ("NGLL", self._ngll_per_unroll, 2)):
+            idx = (ui + ahead) % self.unroll_factor
+            if idx == 0:
+                module.add(Label(f"SkipTo{name}", ""))
+            module.addComment0(f"{name}_C{ui}")
+            module.add(self._emitNgllMaybeFused(writer, kernel, f"{name}_C{ui}", perUnroll[idx]))
         return module
 
     def _emitNgllMaybeFused(self, writer, kernel, label, emitted_3d):
@@ -7581,6 +8348,7 @@ class LogicalScheduler:
             (storeCfg if storeCfg is not None else self.config).numPartitionsM \
             if stagedStores else 1
         writer.states.subtileFusedLendVgprs = lendTiles
+        writer.states.subtileFusedKeepSrdA = bool(self.config.dtvRing)
         savedGroups = writer.states.subtileWeaveMfmaGroups
         savedMaster = writer.states.subtileWeaveMfmaGroupsMaster
         savedCaptures = writer.states.subtileWeaveCaptureInstances
@@ -8788,7 +9556,8 @@ class LogicalScheduler:
         #
         # The count is how many of those loads may stay in flight past the
         # barrier, and _tailEntryInflightBound derives it.
-        from rocisa.instruction import SWaitCnt, SBarrier
+        from rocisa.instruction import SWaitCnt
+        from ...KernelWriterModules import subtileBarrier
         self._tail_uid_sync_slot = self._tailUidSyncSlot(nll_ft_3d)
         # Split entry: give the in-flight half its own wait and barrier at the
         # first read that touches it, so the entry wait only has to cover the
@@ -8806,7 +9575,7 @@ class LogicalScheduler:
         tailPrelude.add(SWaitCnt(vlcnt=entryVmcnt, dscnt=-1, vscnt=-1,
                             comment="four-deep tail: retire the mainloop's"
                                     " loads before reading what they wrote"))
-        tailPrelude.add(SBarrier(comment="four-deep tail entry"))
+        tailPrelude.add(subtileBarrier(kernel, "four-deep tail entry"))
         if self._tail_prime_emitted is not None:
             # Under tailOwnTiles the body reallocates its tiles, so the
             # operands its first MFMA expects are not the ones the mainloop
@@ -8820,7 +9589,7 @@ class LogicalScheduler:
             _sync = Module("FourDeepTailUidSync")
             _sync.add(SWaitCnt(vlcnt=0, dscnt=-1, vscnt=-1,
                       comment="four-deep tail: retire the in-flight half"))
-            _sync.add(SBarrier(comment="four-deep tail: in-flight half visible"))
+            _sync.add(subtileBarrier(kernel, "four-deep tail: in-flight half visible"))
             self._tail_uid_sync = {self._tail_uid_sync_slot: _sync}
         return tailPrelude
 
@@ -8984,13 +9753,27 @@ class LogicalScheduler:
                 # Original layout: tail jump straight after initC, skip-GR label
                 # immediately before it. No slow-path copy and no PreloopEnd join,
                 # since nothing is deferred into the global-read shadow here.
+                tailTest = [
+                    SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0,
+                              comment="K < DepthU? initC done, run tail only"),
+                    tailJump,
+                ]
+                # The epilogue loads issue behind the prefetch GRs, on both the
+                # fast and the skip-GR path, since both reach initC. The tail
+                # jump follows, so the tail-only route has them too.
+                epilogueHoist = (writer.emitEpilogueVectorHoist(kernel)
+                                 if hasattr(writer, "emitEpilogueVectorHoist") else None)
+                if epilogueHoist is not None:
+                    tailTest.insert(0, epilogueHoist)
+                    # The hoisted loads are younger than the prefetch, so a progressive first wait leaves them in flight.
+                    for em in em_list:
+                        if em.opType == 'wait_gr' and em.source.progressive:
+                            em.source.trailingLoads = writer._epilogueHoist.numVmemLoads
+                            # The instructions were built when the preloop was populated, before the hoist existed.
+                            em.instructions = self._emitter.emit_wait_gr(em.source)
                 em_list.insert(init_idx + 1, EmittedModule(
                     moduleId=next_id,
-                    instructions=[
-                        SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0,
-                                  comment="K < DepthU? initC done, run tail only"),
-                        tailJump,
-                    ]))
+                    instructions=tailTest))
                 next_id += 1
                 if skipGRForTail:
                     em_list.insert(init_idx, EmittedModule(
@@ -9333,7 +10116,7 @@ class LogicalScheduler:
                                                    stepBack=self.config.pgr >= 1,
                                                    targetLabel=Label("LoopBeginL", ""))
         module.add(Label("SkipMainloop", ""))
-        if hasNGLL:
+        if hasNGLL and self.config.pgr != 3:
             module.add(Label("SkipToNGLL", ""))
             if a2aGemm:
                 module.add(a2aNextSegment)
@@ -9387,9 +10170,12 @@ class LogicalScheduler:
             nll_ft_ui = 0
             nll_ft_3d = self._tail_merged_emitted
         if hasNGLL and not spanNgll:
-            module.addComment0(f"NGLL_C{last}")
-            module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{last}",
-                                      self._ngll_per_unroll[(last + 1) % uf]))
+            if pgr == 3:
+                module.add(self._emitPgr3NgllBodies(writer, kernel, last))
+            else:
+                module.addComment0(f"NGLL_C{last}")
+                module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{last}",
+                                          self._ngll_per_unroll[(last + 1) % uf]))
         if nll_ft == 0:
             module.add(Label("SkipToNLL", ""))
             if a2aGemm and not hasNGLL:
@@ -9418,7 +10204,9 @@ class LogicalScheduler:
         for ui in range(uf - 1):
             nll_idx = (ui + pgr) % uf
             module.add(exitLabels[ui])
-            if hasNGLL:
+            if hasNGLL and pgr == 3:
+                module.add(self._emitPgr3NgllBodies(writer, kernel, ui))
+            elif hasNGLL:
                 module.addComment0(f"NGLL_C{ui}")
                 module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{ui}",
                                           self._ngll_per_unroll[(ui + 1) % uf]))
@@ -9450,6 +10238,8 @@ class LogicalScheduler:
         self._checkPreloopDeferredMt0(module, mainloop)
         self._holdScaleFixesInFinalOrder(writer, (mainloop, module))
         self._checkScalePrefetchPaths(writer, module)
+        if self.config.dtvTensors:
+            self._resolveAndCheckDtvWaits(module)
         from .ScheduleChecks import (
             checkBarriersFollowLocalReadDrain, checkLocalReadsRetireBeforeMfmas,
             checkMainLoopLdsOverwrites, checkMainLoopLdsReads)
@@ -9483,10 +10273,170 @@ class LogicalScheduler:
 
         return module
 
+    def _dtvRegions(self, module):
+        """{region name: [region modules]} of module, not descending into a region."""
+        from .InstructionPredicates import _isCodeModule
+        found = {}
+
+        def walk(container):
+            for item in container.items():
+                if not _isCodeModule(item):
+                    continue
+                name = getattr(item, "name", "")
+                if name in self._regionLabels:
+                    found.setdefault(name, []).append(item)
+                else:
+                    walk(item)
+
+        walk(module)
+        return found
+
+    def _dtvBodies(self, module):
+        """{region name: region module} for the regions the direct-to-VGPR waits are resolved in.
+
+        A region that is not one of them must carry no tagged wait, and each
+        resolved one must have been emitted once: a duplicated arm would run
+        code this resolver and its checks have not seen.  The fused-store arms
+        are rebuilt by the init and store weaves, so they are not found by name:
+        they come from _fusedExitArms, the NLL arm as its loop and its store in
+        run order.
+        """
+        from .ScheduleChecks import _BodySequence
+        from .SubtileVmcntWait import isDtvWait, isRegionBody, flattenBody
+        bodies = {label: _BodySequence(label, modules) for label, modules in self._fusedExitArms.items()}
+        for name, regions in self._dtvRegions(module).items():
+            if not isRegionBody(name):
+                if any(isDtvWait(inst) for region in regions for inst in flattenBody(region)):
+                    raise RuntimeError(f"{name}: a direct-to-vgpr A wait in a region with no wait resolver")
+                continue
+            if len(regions) != 1:
+                raise RuntimeError(f"{name}: emitted {len(regions)} times, the direct-to-vgpr waits expect one")
+            bodies[name] = regions[0]
+        missing = [name for name in self._dtvRequiredRegions() if name not in bodies]
+        if missing:
+            raise RuntimeError(f"direct-to-vgpr waits expect the regions {missing}, which were not emitted")
+        return bodies
+
+    def _dtvRequiredRegions(self):
+        from .SubtileVmcntWait import fusedArmName, loadFreeStages
+        stages = loadFreeStages(self.config.pgr)
+        kinds = ("MAINLOOP", *stages)
+        required = ["PRELOOP"] + [f"{kind}_C{c}" for kind in kinds for c in range(self.unroll_factor)]
+        if not self._fusedExitArms:
+            return required
+        # PostLoopStoreInNll puts a fused arm next to the plain one of every exit copy's NLL and NGLL.
+        return required + [fusedArmName(stage, c) for stage in ("NGLL", "NLL") if stage in stages
+                           for c in range(self.unroll_factor)]
+
+    def _dtvPaths(self, bodies):
+        """Run-ordered (name, module) paths through the regions of a direct-to-VGPR kernel.
+
+        Unlike _exitPaths this also covers PGR 1, where an exit runs no NGLL,
+        and the paths that leave the preloop.  The loop is walked twice so its
+        back edge counts.  bodies also holds the preloop segments a skip enters
+        through (SubtileVmcntWait.preloopSkipSegments), which stop at the branch.
+        A preloop with a branch over loads is one path per way past it, expanded by the caller.
+        """
+        from .SubtileVmcntWait import fusedArmName, loadFreeStages, preloopEntry
+        uf, pgr = self.unroll_factor, self.config.pgr
+        stages = loadFreeStages(pgr)
+        mains = [f"MAINLOOP_C{c}" for c in range(uf)]
+
+        def named(*names):
+            return [(name, bodies[name]) for name in names]
+
+        def exitChains(c):
+            """The stages an exit from copy c runs, as the plain arms and, if there is one, the fused arms."""
+            chains = [[f"{stage}_C{c}" for stage in stages]]
+            if fusedArmName("NLL", c) in bodies:
+                # The two guards are the same loop-invariant test, so a wave runs the fused arm of the NGLL
+                # and of the NLL or neither; the mixed pairs the resolver allows never run.
+                chains.append([fusedArmName(stage, c) if stage in ("NGLL", "NLL") else f"{stage}_C{c}"
+                               for stage in stages])
+            return chains
+
+        paths = [named("PRELOOP", *mains, *mains)]
+        for c in range(uf):
+            for exits in exitChains(c):
+                paths.append(named(*mains, *mains, *mains[:c + 1], *exits))
+                paths.append(named("PRELOOP", *mains[:c + 1], *exits))
+                # A skip to the j-th stage behind an exit enters the copies whose j-th stage is at unroll index 0.
+                for j, stage in enumerate(stages, start=1):
+                    if (c + j) % uf == 0:
+                        paths.append(named(preloopEntry(pgr, stage), *exits[j - 1:]))
+        return paths
+
+    def _resolveAndCheckDtvWaits(self, module):
+        """Count the A waits on the final stream, then hold the stream to them.
+
+        The counts come from SubtileVmcntWait; the checks simulate the counter
+        on their own and share none of its counting.
+        """
+        from .SubtileVmcntWait import (
+            assignExactDtvWaits, bodyPredecessors, collectBranchTargets, flattenBody, loadSkippingRuns,
+            preloopSkipSegments, preloopTailSegment, truncateAfterBranch)
+        from .ScheduleChecks import (
+            _BodySequence, checkDirectToVgprKeepsLiveA, checkDirectToVgprLoadsRetireBeforeUse,
+            checkDirectToVgprReuseGap)
+        regions = self._dtvBodies(module)
+        flat = {name: flattenBody(region) for name, region in regions.items()}
+        segments = {name: truncateAfterBranch(flat["PRELOOP"], label)
+                    for name, label in preloopSkipSegments(self.config.pgr).items()}
+        aRegisters = frozenset(index for tile in self.vgprTilesA for index in tile.regList.indices)
+        assignExactDtvWaits({**flat, **segments},
+                            bodyPredecessors(self.unroll_factor, self.config.pgr, fused=bool(self._fusedExitArms)),
+                            aRegisters, resolved=flat.keys(), branchTargets=collectBranchTargets(flattenBody(module)))
+        paths = self._dtvPaths({**regions, **{name: _BodySequence(name, body)
+                                              for name, body in segments.items()}})
+        # A branch over a load of the preloop (the hoisted run-time bias type) is a way the checks must hold on.
+        preloops = {"PRELOOP": flat["PRELOOP"], **segments}
+        paths = [variant for path in paths for variant in self._dtvPreloopRuns(path, preloops)]
+        for path in paths:
+            if not checkDirectToVgprLoadsRetireBeforeUse(path, aRegisters):
+                raise RuntimeError("the direct-to-vgpr retire check found no A MFMA")
+            if not checkDirectToVgprReuseGap(path, aRegisters, DTV_MIN_MFMA_GAP):
+                raise RuntimeError("the direct-to-vgpr reuse-gap check found no A load")
+            if not checkDirectToVgprKeepsLiveA(path, aRegisters):
+                raise RuntimeError("the direct-to-vgpr live-register check found no A MFMA")
+        self._checkDtvLdsReads(regions, paths)
+        # The tail is emitted later and runs behind every NLL, and behind the preloop when K < DepthU.
+        self._dtvMainARegisters = aRegisters
+        self._dtvTailEntryPaths = []
+        if self._kernel["NoTailLoop"]:
+            return
+        # The fused arm is no-tail (its guard tests SizesSum % DepthU == 0), so only the plain NLL enters the tail.
+        self._dtvTailEntryPaths = [path for path in paths if re.fullmatch(r"NLL_C\d+", path[-1][0])]
+        tail = preloopTailSegment(flat["PRELOOP"])
+        self._dtvTailEntryPaths += [[("PRELOOP@TAIL", _BodySequence("PRELOOP@TAIL", run))]
+                                    for run in loadSkippingRuns(tail)]
+
+    @staticmethod
+    def _dtvPreloopRuns(path, preloops):
+        """path, once per way past the load-skipping branches of the preloop it starts with."""
+        from .ScheduleChecks import _BodySequence
+        from .SubtileVmcntWait import loadSkippingRuns
+        name = path[0][0]
+        runs = loadSkippingRuns(preloops[name]) if name in preloops else []
+        if len(runs) <= 1:
+            return [path]
+        return [[(name, _BodySequence(name, run))] + path[1:] for run in runs]
+
+    def _checkDtvLdsReads(self, regions, paths):
+        """B and the scales share vmcnt with the A loads, so their waits have to count them."""
+        from .ScheduleChecks import checkMainLoopLdsReads
+        from ...KernelWriterModules import subtileNeedsBarrier
+        needsBarrier = subtileNeedsBarrier(self._kernel)
+        mains = [(f"MAINLOOP_C{c}", regions[f"MAINLOOP_C{c}"]) for c in range(self.unroll_factor)]
+        if not checkMainLoopLdsReads(mains, self._mainLoopOrigins, needsBarrier=needsBarrier):
+            raise RuntimeError("the main-loop LDS read check found no tagged read")
+        for path in paths:
+            if not path[0][0].startswith("PRELOOP"):
+                checkMainLoopLdsReads(path, self._mainLoopOrigins, repeats=1, needsBarrier=needsBarrier)
+
     @staticmethod
     def _isExitBody(label) -> bool:
-        """NGLL_C<n> and NLL_C<n>: the bodies an exit from C<n> runs."""
-        for prefix in ("NGLL_C", "NLL_C"):
+        """NGLLFirst_C<n>, NGLL_C<n> and NLL_C<n>: the bodies an exit from C<n> runs."""
+        for prefix in ("NGLLFirst_C", "NGLL_C", "NLL_C"):
             if label.startswith(prefix) and label[len(prefix):].isdigit():
                 return True
         return False
@@ -9667,7 +10617,36 @@ class LogicalScheduler:
             module.add(inst)
         self._dropExitDominatedLgkmWaits(module)
         self._holdScaleFixesInFinalOrder(writer, (module,))
+        if self.config.dtvTensors:
+            self._checkDtvTail(module)
         return module
+
+    def _checkDtvTail(self, tailModule):
+        """Hold the tail's A loads to the main loop's checks on every path that runs into it.
+
+        The tail drains with an untagged vmcnt(0), so no wait is resolved for it and
+        a tagged one would be left uncounted.
+        """
+        from .SubtileVmcntWait import flattenBody, isDtvWait
+        from .ScheduleChecks import (
+            checkDirectToVgprLoadsRetireBeforeUse, checkDirectToVgprReuseGap)
+        if any(isDtvWait(inst) for inst in flattenBody(tailModule)):
+            raise RuntimeError("TAILLOOP: a direct-to-vgpr A wait in a region with no wait resolver")
+        aRegisters = self._dtvMainARegisters | frozenset(
+            index for tile in self.vgprTilesA for index in tile.regList.indices)
+        tail = [("TAILLOOP", tailModule)]
+        # A path's count includes the main loop's A MFMAs and loads, so the tail alone is counted too.
+        if not checkDirectToVgprLoadsRetireBeforeUse(tail, aRegisters):
+            raise RuntimeError("the direct-to-vgpr tail retire check found no A MFMA")
+        if not checkDirectToVgprReuseGap(tail, aRegisters, DTV_MIN_MFMA_GAP):
+            raise RuntimeError("the direct-to-vgpr tail reuse-gap check found no A load")
+        for entry in self._dtvTailEntryPaths:
+            checkDirectToVgprLoadsRetireBeforeUse(entry + tail, aRegisters)
+            try:
+                checkDirectToVgprReuseGap(entry + tail, aRegisters, DTV_MIN_MFMA_GAP)
+            except RuntimeError as gap:
+                # The tail reuses the main loop's registers, so a gap that is too small drops the kernel.
+                raise UnschedulableKernelError(f"direct-to-vgpr tail: {gap}") from gap
 
     # ── VGPR tile allocation ──────────────────────────────
 
@@ -9700,7 +10679,14 @@ class LogicalScheduler:
         mainloop_total = _total_for(self.tile_peaks)
         _, flat_peaks = self._compute_flat_tail_tile_state()
         tail_total = _total_for(flat_peaks)
+        if cfg.dtvTensors and cfg.hasTailLoop:
+            # The tail keeps the main loop's A tiles allocated and adds the own windows' (_realloc_tail_tiles_flat).
+            tail_total += (self.tile_peaks.get('A', 0) + self._tailOwnTileCount()) \
+                * _tile_vgpr_count(tileInfoA, cfg.lrA)
         totals = [mainloop_total, tail_total]
+        if cfg.dtvTensors and cfg.hasTailLoop:
+            # The own tiles are taken at tail entry, before the main loop's other tiles are freed.
+            totals.append(mainloop_total + self._tailOwnTileCount() * _tile_vgpr_count(tileInfoA, cfg.lrA))
         if cfg.tailOwnTiles:
             # The four-deep tail reallocates at entry like the tail loop does,
             # so it is another body in the max rather than a term added to the
@@ -9844,7 +10830,90 @@ class LogicalScheduler:
                     m[g] = group_id[tensor][g]
                 tile_maps[pi][tensor] = [m]
         peaks = {t: len(group_id[t]) for t in lr_grans}
+        for tensor in cfg.dtvTensors:
+            # The tail reuses the main loop's tiles of the tensor (see _tail_window_tile_map).
+            peaks[tensor] = 0
         return tile_maps, peaks
+
+    def _tail_window_tile_map(self, tensor: str, flat_map: dict, window: int) -> dict:
+        """The tile map of K window `window` of a direct-to-VGPR tensor in the tail.
+
+        The tail loads the window into the main loop's tiles of DepthU 0, which are not
+        reallocated, unless the window owns tiles (_tailWindowOwnsTiles): a window of its own
+        costs a register set more.  flat_map names the groups of the tensor the partition holds.
+        """
+        operand = self._dtv_operand_tiles[(tensor, 0, window)]
+        if self.config.dtvRing:
+            own = self._tail_own_tile_ids()
+            return {group: own.get((window, group), operand[group]) for group in flat_map}
+        if not self._tailWindowOwnsTiles(window):
+            return {group: operand[group] for group in flat_map}
+        stride = self._dtvTilesPerSet[tensor]
+        first = self.tile_peaks[tensor] + self._tailOwnWindowIndex(window) * stride
+        return {group: first + operand[group] % stride for group in flat_map}
+
+    def _tailWindows(self) -> int:
+        """K windows the tail loads and runs: the last one never holds valid K (a swizzled K is a whole window)."""
+        return self.config.numSubIterK - 1
+
+    def _tailWindowOwnsTiles(self, window: int) -> bool:
+        """Whether the tail's load of a window must go to registers no main-loop body reads.
+
+        The tail runs behind every exit of the main loop, and an exit can end on the body whose
+        DepthU holds the window's main-loop set, which that body reads window by window.  The load
+        then follows the set's last read by the MFMAs of the windows after it, and fewer than
+        DTV_MIN_MFMA_GAP of them breaks the guard (_checkDtvTail).
+        """
+        cfg = self.config
+        if cfg.dtvRing:
+            return any(w == window for w, _tile in self._tail_own_tile_ids())
+        mfmasAfterLastRead = (cfg.numSubIterK - 1 - window) * cfg.numMFMATilesM * cfg.numMFMATilesN
+        return bool(cfg.dtvTensors) and mfmasAfterLastRead < DTV_MIN_MFMA_GAP
+
+    def _tail_tile_is_own(self, window: int, tile: int) -> bool:
+        """The late ring's version of _tailWindowOwnsTiles, per tile.
+
+        The tail loads window `window` into the set of the window with the same residue in the main loop.  The
+        NLL of copy u reads window k from set (u * numSubIterK + k) % ring and leaves, after its last read of
+        a tile, the rest of the window and the windows behind it; the last window's set is the one a tail load
+        can follow closely, and only for the tiles its MFMAs read last.  The tail loads every window before it
+        runs one, so a window past the ring would also share its set with an earlier window of the tail.
+        """
+        cfg = self.config
+        if window >= cfg.dtvRing:
+            return True
+        mfma = self._partitions[0][0].mfma
+        numB = len(mfma.tileB.tileId_list)
+        mfmasPerWindow = len(mfma.tileA.tileId_list) * numB
+        behindTile = mfmasPerWindow - (tile - mfma.tileA.tileId_start + 1) * numB
+        return any((u * cfg.numSubIterK + k) % cfg.dtvRing == window % cfg.dtvRing
+                   and (cfg.numSubIterK - 1 - k) * mfmasPerWindow + behindTile < DTV_MIN_MFMA_GAP
+                   for u in range(self.unroll_factor) for k in range(cfg.numSubIterK))
+
+    def _tail_own_tile_ids(self) -> Dict[Tuple[int, int], int]:
+        """{(window, tile): operand tile id} of the tiles the late ring's tail loads into registers of its own."""
+        if self._tailOwnTileIds is None:
+            mfma = self._partitions[0][0].mfma
+            owned = [(window, tile) for window in range(self._tailWindows()) for tile in mfma.tileA.tileId_list
+                     if self._tail_tile_is_own(window, tile)]
+            self._tailOwnTileIds = {key: self.tile_peaks['A'] + i for i, key in enumerate(owned)}
+        return self._tailOwnTileIds
+
+    def _tailOwnWindowIndex(self, window: int) -> int:
+        """Position of a window among the windows that own tail tiles."""
+        return sum(1 for w in range(window) if self._tailWindowOwnsTiles(w))
+
+    def _tailOwnTileCount(self) -> int:
+        """Direct-to-VGPR tiles the tail allocates beyond the main loop's.
+
+        One set per own window; with the late ring, one tile per own tile.
+        """
+        if not self.config.dtvTensors or not self.config.hasTailLoop:
+            return 0
+        if self.config.dtvRing:
+            return len(self._tail_own_tile_ids())
+        owning = sum(1 for w in range(self._tailWindows()) if self._tailWindowOwnsTiles(w))
+        return owning * self._dtvTilesPerSet['A']
 
     def _release_unused_tail_tiles(self, writer):
         """Return tile slots dead for the tail loop to the vgpr pool.
@@ -9893,14 +10962,28 @@ class LogicalScheduler:
             target.clear()
             target.extend(new_tiles)
 
-        _dealloc_all(self.vgprTilesA)
+        # A direct-to-VGPR tensor keeps its main-loop tiles: the tail loads into them once their
+        # last readers are DTV_MIN_MFMA_GAP MFMAs behind (_checkDtvTail), and into tiles of its
+        # own for the windows where they are not (_tailWindowOwnsTiles).
+        keepsA = bool(cfg.dtvTensors)
+        if keepsA:
+            if cfg.dtvRing and self._tailOwnTileCount():
+                # The late ring's main loop is small, so the occupancy limit the epilogue set from it
+                # is below what the own tiles bring the kernel to.
+                writer.vgprPool.resetOccupancyLimit()
+            # Taken while the main loop's B and scale tiles are still held: a register one of them frees
+            # is read by the last MFMAs, which is the reuse the own tiles exist to avoid.
+            self.vgprTilesA.extend(
+                _alloc_tiles(self._tailOwnTileCount(), _tile_vgpr_count(info['tileInfoA'], cfg.lrA)))
+        else:
+            _dealloc_all(self.vgprTilesA)
         _dealloc_all(self.vgprTilesB)
         _dealloc_all(self.vgprTilesSA)
         _dealloc_all(self.vgprTilesSB)
 
-        _swap(self.vgprTilesA,
-              _alloc_tiles(peaks.get('A', 0),
-                           _tile_vgpr_count(info['tileInfoA'], cfg.lrA)))
+        if not keepsA:
+            _swap(self.vgprTilesA,
+                  _alloc_tiles(peaks.get('A', 0), _tile_vgpr_count(info['tileInfoA'], cfg.lrA)))
         _swap(self.vgprTilesB,
               _alloc_tiles(peaks.get('B', 0),
                            _tile_vgpr_count(info['tileInfoB'], cfg.lrB)))
@@ -9967,18 +11050,26 @@ class LogicalScheduler:
         # copies from build()).
         self.build_preloop()
         self.build_ngll()
+        if self.config.pgr == 3:
+            self.build_ngll(first=True)
         self.build_nll()
         self.build_tailloop_pgr0()
 
         emitter.populate(self._preloop_emitted, unroll_iter=0)
 
         self._emitted_per_unroll = []
+        self._ngll_first_per_unroll = []
         self._ngll_per_unroll = []
         self._nll_per_unroll = []
         for ui in range(self.unroll_factor):
             em_copy = copy.deepcopy(self._emitted)
             emitter.populate(em_copy, unroll_iter=ui)
             self._emitted_per_unroll.append(em_copy)
+
+            if self.config.pgr == 3:
+                ngll_first_copy = copy.deepcopy(self._ngll_first_emitted)
+                emitter.populate(ngll_first_copy, unroll_iter=ui)
+                self._ngll_first_per_unroll.append(ngll_first_copy)
 
             ngll_copy = copy.deepcopy(self._ngll_emitted)
             emitter.populate(ngll_copy, unroll_iter=ui)
@@ -10014,7 +11105,38 @@ class LogicalScheduler:
                 # four-deep config, exactly as the body's own reads do.
                 tailEmitter.populate([[self._tail_prime_emitted]], unroll_iter=0)
 
+        if self.config.lrLookahead >= 2:
+            self._assign_counted_lgkm_waits()
+
         self._emitter = emitter
+
+    def _assign_counted_lgkm_waits(self):
+        """Count the lgkm wait of every MFMA of each body against the bodies that can run before it.
+
+        The entry points follow emitMainAndExitLoops: the preloop falls into
+        copy 0 of the mainloop and may skip to the NGLL / NLL that follows
+        copy uf-1 (index 0 of either); copy ui exits to NGLL ui+1 (pgr 2) and
+        to NLL ui+1, entered from that NGLL or, at pgr 1, from the copy.  At
+        pgr 3 the copy exits to the first of two NGLL bodies, which leads to
+        the second and that to the NLL; the preloop skips to any of the three.
+        """
+        uf = self.unroll_factor
+        pgr = self.config.pgr
+        preloop = self._preloop_emitted
+        mains, nglls, nlls = self._emitted_per_unroll, self._ngll_per_unroll, self._nll_per_unroll
+        for ui in range(uf):
+            fromPreloop = [preloop] if ui == 0 else []
+            assignCountedLgkmWaits(mains[ui], [mains[(ui - 1) % uf]] + fromPreloop)
+            before = mains
+            if pgr == 3:
+                nglls1 = self._ngll_first_per_unroll
+                assignCountedLgkmWaits(nglls1[ui], [mains[(ui - 1) % uf]] + fromPreloop)
+                assignCountedLgkmWaits(nglls[ui], [nglls1[(ui - 1) % uf]] + fromPreloop)
+                before = nglls
+            elif pgr == 2:
+                assignCountedLgkmWaits(nglls[ui], [mains[(ui - 1) % uf]] + fromPreloop)
+                before = nglls
+            assignCountedLgkmWaits(nlls[ui], [before[(ui - 1) % uf]] + fromPreloop)
 
     # ── Print helpers ───────────────────────────────────────
 

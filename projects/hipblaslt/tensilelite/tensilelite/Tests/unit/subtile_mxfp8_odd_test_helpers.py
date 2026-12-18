@@ -18,7 +18,7 @@ SINGLE_PERIOD = dict(depth_u=256, PrefetchGlobalRead=1, PrefetchLocalRead=1)
 BOTH_PATHS = pytest.mark.parametrize("path", [DUAL_PERIOD, SINGLE_PERIOD], ids=["DepthU128", "DepthU256"])
 
 
-def make_params(gfx950_iim, mi, depth_u, PrefetchGlobalRead, **over):
+def make_params(gfx950_iim, mi, depth_u, PrefetchGlobalRead=2, **over):
     from tensilelite.Common.Architectures import gfxToIsa
     from tensilelite.SolutionStructs.Validators.MatrixInstruction import (
         matrixInstructionToMIParameters,
@@ -51,12 +51,35 @@ def make_params(gfx950_iim, mi, depth_u, PrefetchGlobalRead, **over):
     return params
 
 
-def solve(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
+def _named_path(depth_u, PrefetchGlobalRead, over):
+    """(DepthU, PrefetchGlobalRead, other overrides) of a call.
+
+    A call that names no DepthU takes the single-period path, and one that names
+    no PrefetchGlobalRead takes 2; the tests that pin a path pass both.
+    """
+    if depth_u is None:
+        over = dict(SINGLE_PERIOD, **over)
+        depth_u = over.pop("depth_u")
+        default_pgr = over.pop("PrefetchGlobalRead")
+    else:
+        default_pgr = 2
+    return depth_u, default_pgr if PrefetchGlobalRead is None else PrefetchGlobalRead, over
+
+
+def solve(gfx950_iim, assembler, mi, depth_u=None, PrefetchGlobalRead=None, **over):
+    depth_u, PrefetchGlobalRead, over = _named_path(depth_u, PrefetchGlobalRead, over)
     params = make_params(gfx950_iim, mi, depth_u, PrefetchGlobalRead, **over)
     return Solution(params, False, True, False, assembler, gfx950_iim)
 
 
-def emit(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
+def emit(gfx950_iim, assembler, mi, depth_u=None, PrefetchGlobalRead=None, **over):
+    sol = solve(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over)
+    assert sol.get("Valid"), f"solution rejected: mi={mi} depth_u={sol['DepthU']} PrefetchGlobalRead={sol['PrefetchGlobalRead']}"
+    assert bool(sol.get("_DualPeriodMXFP8")) == (sol["DepthU"] == 128)
+    return emit_solution(assembler, sol)
+
+
+def emit_solution(assembler, sol):
     from tensilelite.Toolchain.Validators import validateToolchain
     cxx = validateToolchain("amdclang++")
     if not cxx or not shutil.which(cxx):
@@ -69,9 +92,6 @@ def emit(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
     import rocisa
     from rocisa_test_state import preserve_rocisa_kernel_state
 
-    sol = solve(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over)
-    assert sol.get("Valid"), f"solution rejected: mi={mi} depth_u={depth_u} PrefetchGlobalRead={PrefetchGlobalRead}"
-    assert bool(sol.get("_DualPeriodMXFP8")) == (depth_u == 128)
     with preserve_rocisa_kernel_state():
         for kernel in generateKernelObjectsFromSolutions([sol]):
             ri = rocisa.rocIsa.getInstance()
@@ -84,7 +104,7 @@ def emit(gfx950_iim, assembler, mi, depth_u, PrefetchGlobalRead, **over):
                 pass
             kwa = KernelWriterAssembly(assembler, DebugConfig())
             res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
-            assert res.err == 0, f"odd mxfp8 codegen failed (err={res.err}) mi={mi}"
+            assert res.err == 0, f"odd mxfp8 codegen failed (err={res.err}) mi={sol['MatrixInstruction']}"
             return res.src.decode(errors="replace") if isinstance(res.src, (bytes, bytearray)) else res.src
     pytest.fail("no kernel object generated")
 

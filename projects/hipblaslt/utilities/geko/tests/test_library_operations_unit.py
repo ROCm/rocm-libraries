@@ -273,6 +273,22 @@ def test_create_invokes_tensile_create_library(monkeypatch: pytest.MonkeyPatch, 
     assert "TensileCreateLibrary" in called["cmd"][0]
 
 
+def test_create_runs_the_command_that_create_command_builds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    hip = tmp_path / "hip"
+    (hip / "tensilelite/tensilelite/bin").mkdir(parents=True)
+    libs = tmp_path / "libs"
+    libs.mkdir()
+    _write_library_yaml(libs, "x.yaml")
+
+    called = {}
+    monkeypatch.setattr(operations, "run_silent_command", lambda cmd: called.update(cmd=cmd))
+    operations.create(hip, libs, tmp_path / "out", version="4")
+
+    assert called["cmd"] == operations.create_command(hip, libs, tmp_path / "out", version="4")
+    assert called["cmd"][1:5] == ["--code-object-version", "4", "--library-format", "msgpack"]
+    assert called["cmd"][-3:] == [libs.resolve(), tmp_path / "out", "HIP"]
+
+
 def test_from_dataframe_requires_lib_column(tmp_path: Path) -> None:
     df = pd.DataFrame(
         [
@@ -1199,3 +1215,84 @@ def test_extract_solutions_ok_when_both_default_solution_none(tmp_path: Path) ->
 
     libs = operations.extract_solutions(df, mt)
     assert len(libs) == 1
+
+
+def _full_df_row(lib: str, m: int, winner: str) -> dict:
+    return {
+        "lib": lib,
+        "M": m,
+        "N": 16,
+        "K": 16,
+        "batch_count": 1,
+        "transA": "N",
+        "transB": "N",
+        "a_type": "f16_r",
+        "b_type": "f16_r",
+        "c_type": "f16_r",
+        "d_type": "f16_r",
+        "compute_type": "f32_r",
+        "scaleA": 1,
+        "scaleB": 1,
+        "winner": winner,
+        "solutionIdx_reference": 0,
+    }
+
+
+def _write_two_solution_library(path: Path, sizes: list) -> None:
+    data = [
+        None,
+        None,
+        "gfx950",
+        None,
+        {"TransposeA": 0, "TransposeB": 0, "DataType": 0, "DestDataType": 0, "ComputeDataType": 0},
+        [{"SolutionIndex": 0, "StaggerU": 0}, {"SolutionIndex": 1, "StaggerU": 8}],
+        [2, 3, 0, 1],
+        sizes,
+        None,
+        None,
+        "DeviceEfficiency",
+        "Equality",
+    ]
+    yaml.safe_dump(data, path.open("w"), sort_keys=False)
+
+
+def test_from_full_dataframe_without_epilogues_leaves_out_reference_sizes(tmp_path: Path) -> None:
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    _write_two_solution_library(
+        lib_dir / "a.yaml",
+        [[[16, 16, 1, 16], [1, 100.0]], [[32, 16, 1, 16], [0, 90.0]], [[48, 16, 1, 16], [0, 80.0]]],
+    )
+    _write_two_solution_library(lib_dir / "b.yaml", [[[64, 16, 1, 16], [0, 70.0]]])
+    match_table = _write_match_table(tmp_path, {})
+
+    df = pd.DataFrame(
+        [
+            _full_df_row("a.yaml", 48, "reference"),
+            _full_df_row("a.yaml", 16, "tuned"),
+            _full_df_row("a.yaml", 32, "tuned"),
+            _full_df_row("b.yaml", 64, "reference"),
+        ]
+    )
+
+    libs = operations.from_full_dataframe(df, lib_dir, match_table, epilogues=False)
+
+    assert [lib.name for lib in libs] == ["a.yaml"]
+    lib = libs[0]
+    assert [size[0][0] for size in lib.sizes] == [16, 32]
+    assert [sol["StaggerU"] for sol in lib.solutions] == [8, 0]
+    assert [sol["SolutionIndex"] for sol in lib.solutions] == [0, 1]
+    assert [size[1][0] for size in lib.sizes] == [0, 1]
+
+
+def test_from_full_dataframe_without_epilogues_all_reference_gives_empty_collection(tmp_path: Path) -> None:
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    _write_two_solution_library(lib_dir / "a.yaml", [[[16, 16, 1, 16], [0, 100.0]]])
+    match_table = _write_match_table(tmp_path, {})
+    df = pd.DataFrame([_full_df_row("a.yaml", 16, "reference")])
+
+    libs = operations.from_full_dataframe(df, lib_dir, match_table, epilogues=False)
+
+    assert len(libs) == 0
+    libs.dump(tmp_path / "out")

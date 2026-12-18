@@ -100,3 +100,7 @@ BenchmarkProblems:
           - Exact: [256, 256, 1, 3200]  # 25
           - Exact: [256, 256, 1, 3072]  # 24
           - Exact: [256, 256, 1, 4224]  # 33
+          # Partial-M regression guard for the 1D 32x1 scale; the 2D twin is mxfp8_dual_period_mt256_du128_pgr2_partition_plr_2x2_4wave_a32x32_verify.yaml.
+          - Exact: [1, 256, 1, 256]
+          - Exact: [33, 256, 1, 256]
+          - Exact: [100, 256, 1, 256]

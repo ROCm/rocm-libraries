@@ -42,6 +42,40 @@ hipBLASLt Logs → Configure → Optimize   →    Benchmark → Filter → Merg
                  Configs  (Ductile or full)   Analysis   Library Integration
 ```
 
+### Final strategy / XCD re-timing (gfx950 subtile)
+
+For the gfx950 subtile search space, `geko --tune` re-times every tuned winner once more before the libraries are merged. After the Ductile GA picks one winner per problem (`build_*/3_LibraryLogic/*.yaml`), and before `process_duplicates`, merging and analysis, the winner is timed at all ten `(TileProcessingStrategy, WorkGroupMappingXCC)` pairs, `{StreamK, DataParallel} x {-1, 1, 2, 4, 8}`, with every other parameter unchanged. The fastest one is written back into the logic. The result is geko's own output; nothing is picked by hand.
+
+How it works:
+
+- Each variant is the winner's solution with the selector pair changed through TensileLite's `normalize_execution_policy`, the way TensileLite's own experimental-library patching does it. Variants TensileLite rejects (for example `DataParallel` with a non-`StaticGrid` work assignment, or an auto XCC with an XCC mapping) are dropped and recorded with the reason.
+- All variants of all winners of a library file are built into one library with TensileCreateLibrary. The ten pairs compile to only four distinct kernels (TensileCreateLibrary deduplicates the rest), so the build is short.
+- The variants are timed with `hipblaslt-bench` (geko's ranking metric, the one behind `analyze`), by solution index, with the usual adaptive timing, rotating buffer 512 and cache flush. `RETIME_ROUNDS` (3) interleaved rounds are run, so slow drift of the device hits every variant alike, and the median of the `us` column is kept. Every variant is also validated with the same norm check `analyze` uses and must be below `--err-thr`.
+- This uses `hipblaslt-bench` on a TensileCreateLibrary-built library rather than a TensileLite client job, because a winner only exists as a library-logic solution that a TensileLite benchmark job cannot ingest.
+
+Selection rule, per (library file, size): the GA winner is the baseline. A variant replaces it only if `baseline_us / variant_us >= RETIME_MIN_GAIN` (1.02), where each `us` is the median over the interleaved rounds. Among the qualifying variants the fastest wins; exact ties go to the baseline, then to the earlier entry of `RETIME_VARIANTS`. Only variants that timed and validated are candidates. If the baseline itself is unusable (no timing, crashed, or failed validation) the fastest valid variant wins without the gain test; if nothing is usable the GA winner is kept.
+
+The margin is 2% because adaptive timing already targets a 0.5% relative standard error, the three interleaved medians reduce run-to-run drift, and picking the maximum of up to nine competitors inflates the apparent gain by roughly one noise sigma. It sits below the 3% `up_thr` that `analyze` applies later against the shipped library. Geko had no earlier candidate-versus-candidate tie rule (only `up_thr` for tuned versus reference, and "keep the highest GFLOPS" for duplicate sizes), so this rule is new.
+
+Switch and outputs:
+
+- `FINAL_RETIME` (a `--list` YAML key, default `True`) turns the pass on or off. It is only effective in the subtile search space; other search spaces never run it.
+- A winner with `DirectStoreEpilogue` (see `DIRECT_STORE_EPILOGUE` in the config generator README) is re-timed only at the `DataParallel` pairs: TensileLite rejects the parameter with `StreamK`, so those variants are dropped with the reason recorded, and the winner keeps the parameter.
+- A winner with `DirectToVgprA` (see `DIRECT_TO_VGPR_A` in the config generator README) keeps the parameter in every variant. TensileLite accepts it only with the static-grid `StreamK` and `DataParallel` strategies, and a variant it rejects is dropped with the reason recorded.
+- `workdir/retime.csv` has one row per (library file, size, variant) with the columns `build, lib, m, n, batch_count, k, strategy, xcc, solution_index, ga_winner, status, reason, us, rounds_us, gflops, error, ratio_vs_ga, chosen, decision`. `status` is `timed`, `dropped`, `failed_validation`, `no_solution` or `crashed`; `decision` is `kept`, `switched`, `switched_baseline_unusable` or `kept_nothing_usable` on the chosen row. A library file or size that is not re-timed gets one `skipped` row (hand-written kernel, no subtile solution) or `error` row.
+- `build_*/retime/<library>/` holds the per-file `retime.csv`, the TensileCreateLibrary log `tcl.log`, the variant `logic/` and `lib/`, and the benchmark files.
+- A re-run of `--tune` does not re-time a library file whose `retime/<library>/retime.csv` exists, so a winner is never re-timed from an already changed baseline. Delete that file to force it.
+- The pass is best effort: a library file that cannot be re-timed keeps its GA winners, logs a warning and gets an `error` row; the tune continues. A switched size gets a new solution without `CustomKernel` and `SolutionUID` (merging assigns a fresh one) and the measured `hipblaslt-Gflops`.
+- `--search` (dense search over shipped solutions) is not affected.
+
+#### Interaction with the shipped-kernel comparison
+
+The pass runs on the GA winner in `3_LibraryLogic`, which never contains the shipped kernel: the comparison with the shipped kernel happens later in `optim.analyze`, where `winner == "reference"` is decided. So the pass does not re-time the shipped kernel's strategy and XCC. It is a compiled shipped solution with no logic to edit, and changing the reference would defeat the comparison. The pass runs before `analyze`, so the `analyze` mask `_solution_changed(df) * (ratio >= up_thr) * valid` sees the best-of-ten tuned side. The pass can only raise the tuned side relative to the GA winner (it never knowingly lowers it), and so it can only increase the number of sizes where the tuned kernel clears `up_thr`. The `_solution_changed` guard still drops a re-timed winner whose solution name equals the shipped one.
+
+#### Interaction with the 3% keep rule
+
+The benchmark-time rule is: the tuned kernel is kept only if it takes at most 0.97 times the shipped kernel's median time in `hipblaslt-bench -j 100 -i 1000 --rotating 512 --flush`; otherwise the shipped kernel is kept. The analysis tooling applies it to the final benchmark, independently of this pass. The pass only maximizes the tuned side of that comparison. Its 2% margin is a within-tuned noise margin and is deliberately smaller than the 3% (geko's own `analyze` uses `up_thr` 1.03, that is tuned <= 0.971 x shipped). It uses the same tool (`hipblaslt-bench`, adaptive timing, rotating 512, flush), but a different run length and device, so a variant that wins the pass is not guaranteed to survive the 3% rule. No re-timing decision depends on the shipped time.
+
 ### Search Workflow (Dense Benchmarking - Offline Tuning)
 Performs exhaustive search across existing solutions:
 
@@ -144,6 +178,7 @@ workdir/
 ├── hipblaslt-log-mask64.out       # hipblaslt-bench output 
 ├── summary.csv                    # GEMM contribution analysis
 ├── gemms.csv                      # Extracted unique GEMMs
+├── retime.csv                     # Final strategy / XCC re-timing report (gfx950 subtile only)
 ├── optimizations/                 # Phase 1: Configuration output
 │   ├── BBS_TN_0.yaml              # TensileLite config for GEMM type
 │   ├── BBS_TN_0.sh                # Execution script
@@ -153,6 +188,8 @@ workdir/
 │       ├── ...
 │       ├── 3_LibraryLogic/        # Optimized kernel libraries
 │       │   └── *.yaml             # Individual library files
+│       ├── retime/                # Re-timing work files per library file (gfx950 subtile only)
+│       │   └── <library>/         # retime.csv, tcl.log, logic/, lib/, bench/
 │       ├── *-tensilelite.log      # Detailed tuning logs
 │       └── *-optimization.log     # Optimization logs
 ├── libs/                          # Merged optimized libraries
@@ -389,7 +426,7 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 |------|-------------|
 | `--workload-log PATH` | hipBLASLt GEMM log YAML (typically captured with `HIPBLASLT_LOG_MASK=64`). |
 | `--list PATH` | Generator tuning YAML. See [Specifying GEMMs via a Tuning List (`--list`)](#specifying-gemms-via-a-tuning-list---list) and [`geko/config_generator/config.yaml`](geko/config_generator/config.yaml). |
-| `--inline M N batch K DataType DestDataType ComputeDataType transA transB` | Single GEMM on the command line, e.g. `--inline 1024 1024 1 1024 B B S N T`. `transA`/`transB` must each be `N` or `T`. Optional 10th arg `MX` enables Microscaling mode (F4/F8 only) and requires `--arch`. |
+| `--inline M N batch K DataType DestDataType ComputeDataType transA transB [MX] [SWIZZLE_A] [SWIZZLE_B]` | Single GEMM on the command line, e.g. `--inline 1024 1024 1 1024 B B S N T`. `transA`/`transB` must each be `N` or `T`. The optional trailing args, each at most once and in any order (case-insensitive): `MX` enables Microscaling mode (F4/F8 only) and requires `--arch`; `SWIZZLE_A` / `SWIZZLE_B` tune a pre-shuffled operand, see [Swizzled (pre-shuffled) operands](#swizzled-pre-shuffled-operands). Example: `--inline 8192 128 1 8192 F8 B S T N MX SWIZZLE_A --arch gfx950`. |
 
 ### Common options (apply to all modes)
 | Flag | Default | Description |
@@ -427,10 +464,13 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 ### Validation rules (enforced by the parser)
 - `--hipblaslt` must point to an existing directory.
 - `--workload-log` and `--list` paths must exist.
-- `--inline` requires integer M, N, batch, K and `transA`/`transB` ∈ {`N`, `T`}.
+- `--inline` requires integer M, N, batch, K and `transA`/`transB` ∈ {`N`, `T`}; its optional trailing args must be `MX`, `SWIZZLE_A` or `SWIZZLE_B`, each at most once.
 - `--arch` is required with `--tune`.
 - `--arch` is also required whenever `--inline ... MX` is used (needed to resolve the correct MX scale value).
 - `MX: True` (or an MX-only data type such as F4) combined with an ARCH that doesn't support Microscaling (e.g. the gfx942 family) raises an error.
+- `MX_A_2D: True` (list YAML) tunes MXFP8 with one E8 scale per 32x32 block of A (hipBLASLt scale mode 1020), paired with B at 1001. A workload log row with `scaleA: 1020, scaleB: 1001` decodes to the same GEMM; any other pairing with 1020 is rejected. It needs gfx950 and F8 with TRANSA T / TRANSB N, turns MX on, and its files are tagged `F8BS_MXAE8B32x32_MXBE8B32_TN`.
+- With an MX GEMM on gfx950 and no explicit `--search-space`, the `subtile` search space is used, as TensileLite builds gfx950 MX kernels only with `UseSubtileImpl`.
+- A swizzled operand needs MXFP8, `gfx950` / `gfx950_128cu`, `transA T` (A) / `transB N` (B), `K % 128 == 0` and `M % 16 == 0` (A) / `N % 16 == 0` (B) for every size; anything else raises an error.
 
 ---
 
@@ -487,6 +527,29 @@ Save it as e.g. `my_gemm_list.yaml` and pass it to any mode:
 ```
 
 The full template (StreamK, search space, MI filtering, `SIZE_OPTION=1` grid mode, etc.) lives at `geko/config_generator/config.yaml`. Multiple sizes per GEMM type and multiple GEMM problems per file are supported. See [Workload Input Options](#workload-input-options) for the complete set of input flags.
+
+#### Swizzled (pre-shuffled) operands
+
+geko can tune MXFP8 GEMMs whose A and/or B operand the application pre-shuffles (TensileLite `SwizzleTensorA` / `SwizzleTensorB`, `hipblaslt-bench --swizzleA` / `--swizzleB`):
+
+- **Where to say it.** `--list`: `SWIZZLE_A: True` / `SWIZZLE_B: True` next to `MX: True` (explicit size lists; with `SIZE_OPTION: 2` the log rows carry their own). `--inline`: the `SWIZZLE_A` / `SWIZZLE_B` trailing args. `--workload-log`: the log's `swizzleA` / `swizzleB` columns are honored (geko sends them to the bench as `swizzle_a` / `swizzle_b`, the names `hipblaslt-bench --yaml` takes). A swizzled F8 log row must carry its MX scale (`scaleA` / `scaleB` 1001), since the config's MX keys cannot be applied to a row that is rejected before.
+- **Constraints.** MXFP8 (`F8` with MX) on `gfx950` / `gfx950_128cu` only; `SWIZZLE_A` needs `transA T`, `SWIZZLE_B` needs `transB N`; every size needs `K % 128 == 0` and `M % 16 == 0` (A) / `N % 16 == 0` (B), because TensileLite does not bound the reads past the shuffled blocks. geko emits `AssertSummationElementMultiple: 128` and `AssertFree0ElementMultiple: 16` (A) / `AssertFree1ElementMultiple: 16` (B).
+- **Search space.** Swizzled kernels exist only in the `subtile` search space, which is selected automatically when every GEMM is swizzled. Swizzled and unswizzled GEMMs cannot share a run unless `--search-space subtile` is given; tune them separately otherwise. For a swizzled A or B, geko also drops the MI groups whose global load count for that operand does not split over the threads (TensileLite `totalVectorsA` / `totalVectorsB` rule: the macro tile extent, MT0 rows for A and MT1 for B, times the data `DepthU`, divided by the 16-element swizzle lane, must be a multiple of the thread count, where the data `DepthU` is the `DepthU` after TensileLite's multi-DU split; for example a 1x4 wave group with an odd wave tile M at a data `DepthU` of 128 for A), which TensileLite always rejects.
+- **Names.** A swizzled GEMM is a different GEMM than the plain one: its config files and directories carry `_STA` / `_STB` (e.g. `F8BS_MXE8B32_TN_STA_0.yaml`), and the tuned library carries the `Swizzle` ProblemType, so TensileLite names it `..._STA_...` and it merges into the existing `_STA_` / `_STB_` libraries. The benchmark inputs set `swizzle_a` / `swizzle_b`, so the reference and the tuned kernels are both measured on pre-shuffled operands. When the shipped library has no solution for a problem (for example MXFP8 with the 32x32 A scale and a swizzled A), `hipblaslt-bench` reports `NO solution found` for the reference, and geko keeps the valid tuned winner without an uplift: its `ratio` is `inf`, its `us_reference` is empty, and it is left out of the uplift and end-to-end statistics.
+
+```yaml
+ARCH: gfx950
+TRANSA: T
+TRANSB: N
+DataType: F8
+DestDataType: B
+ComputeDataType: S
+MX: True
+SWIZZLE_A: True
+Sizes:
+  - [8192, 128, 1, 8192]
+  - [1152, 32, 1, 5120]
+```
 
 ---
 

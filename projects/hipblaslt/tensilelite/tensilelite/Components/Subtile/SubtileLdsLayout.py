@@ -12,7 +12,9 @@ LDS is packed as a flat sequence of per-operand regions::
     0          offsetB    offsetMXSA   offsetMXSB
 
 `computeLdsLayout` sizes them and returns the start offsets, which emitters read
-back off the writer as ``ldsStartOffset<tc>`` / ``ldsTotalSize``.
+back off the writer as ``ldsStartOffset<tc>`` / ``ldsTotalSize``.  The solution
+validator sizes LDS through `subtileLdsNumBytes`, so its MaxLDS check sees the
+same bytes this layout allocates.
 """
 
 import math
@@ -75,26 +77,35 @@ def tileInfoOf(writer, tc: str):
   return matrixInfoOf(writer, tc).tileInfo
 
 
-def initSubtileInfo(writer, kernel: dict, tc: str):
-  """Build the TileInfo for one operand and attach it to the writer's state."""
-  matrixInfo = matrixInfoOf(writer, tc)
+def buildTileInfo(kernel: dict, tc: str, writer=None) -> TileInfo:
+  """Build the TileInfo for one operand; sizing does not need a writer."""
   if tc == 'D':
     geometry = selectDGeometry(kernel)
   elif tc in _AB_OPERANDS:
-    matrixInfo.grSubtileShape = selectGRSubtileShape(kernel, tc)
     geometry = selectABGeometry(kernel, tc)
   else:
     geometry = selectMXScaleGeometry(kernel, tc)
-  matrixInfo.tileInfo = TileInfo(geometry, tc, writer, kernel)
+  return TileInfo(geometry, tc, writer, kernel)
+
+
+def initSubtileInfo(writer, kernel: dict, tc: str):
+  """Build the TileInfo for one operand and attach it to the writer's state."""
+  matrixInfo = matrixInfoOf(writer, tc)
+  if tc in _AB_OPERANDS:
+    matrixInfo.grSubtileShape = selectGRSubtileShape(kernel, tc)
+  matrixInfo.tileInfo = buildTileInfo(kernel, tc, writer)
+
+
+def layoutOperands(kernel: dict) -> Tuple[str, ...]:
+  """Operands the LDS layout sizes: A, B and the scale operand of each scaled side."""
+  return _AB_OPERANDS + tuple('MXS%s' % tc for tc in _AB_OPERANDS if mxBlockOf(kernel, tc) > 0)
 
 
 def initSubtileInfos(writer, kernel: dict):
   """Build TileInfos for every operand this kernel uses."""
-  for tc in ('A', 'B', 'D'):
+  initSubtileInfo(writer, kernel, 'D')
+  for tc in layoutOperands(kernel):
     initSubtileInfo(writer, kernel, tc)
-  for tc in _AB_OPERANDS:
-    if mxBlockOf(kernel, tc) > 0:
-      initSubtileInfo(writer, kernel, 'MXS%s' % tc)
 
 
 def subtileGroupStride(tileInfo, macroTile: int, ldsRowBankSize: int) -> int:
@@ -192,22 +203,23 @@ _LDS_GROUP_STRIDE_ATTR = {
 }
 
 
-def computeLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
+def computeLdsLayout(tileInfos: Dict[str, TileInfo], kernel: dict, archCaps) -> SubtileLdsLayout:
   """Lay out A, B and (when present) the MX scale regions in LDS."""
-  archCaps = writer.states.archCaps
   ldsRowBankSize = archCaps["LDSBankCount"] * archCaps["LDSBankWidth"]
   macroTiles = {'A': kernel["MacroTile0"], 'B': kernel["MacroTile1"]}
 
+  # A loaded directly into VGPRs (DirectToVgprA) is never staged through LDS, so it gets no region.
   sizes = [(tc,
-            subtileRegionSize(tileInfoOf(writer, tc), macroTiles[tc], ldsRowBankSize),
-            subtileGroupStride(tileInfoOf(writer, tc), macroTiles[tc], ldsRowBankSize))
+            0 if tc == 'A' and kernel.get("DirectToVgprA")
+            else subtileRegionSize(tileInfos[tc], macroTiles[tc], ldsRowBankSize),
+            subtileGroupStride(tileInfos[tc], macroTiles[tc], ldsRowBankSize))
            for tc in _AB_OPERANDS]
   # Scale regions are sized as a pair, so scales on one side only get no region
   # here -- initSubtileInfos builds a TileInfo per scaled operand regardless.
   if all(mxBlockOf(kernel, tc) > 0 for tc in _AB_OPERANDS):
     sizes += [(tc,
-               _mxScaleRegionSize(tileInfoOf(writer, tc), kernel),
-               _mxScaleGroupStride(tileInfoOf(writer, tc), kernel))
+               _mxScaleRegionSize(tileInfos[tc], kernel),
+               _mxScaleGroupStride(tileInfos[tc], kernel))
               for tc in _MX_SCALE_OPERANDS]
 
   # Each region starts at the next free byte, in order.
@@ -239,6 +251,22 @@ def lsuReductionBytes(kernel: dict) -> int:
   return maxLds if full > maxLds else full
 
 
+def layoutLdsNumBytes(layout: SubtileLdsLayout, kernel: dict) -> int:
+  """Bytes of LDS a kernel allocates for this layout.
+
+  The reduction region is not laid out alongside the operands: it reuses the
+  whole allocation once the loop is done with it.  So it enters as a floor on
+  the total rather than as another region.
+  """
+  return max(1, int(layout.totalSize * kernel["NumLdsBlk"]), lsuReductionBytes(kernel))
+
+
+def subtileLdsNumBytes(kernel: dict, archCaps) -> int:
+  """LdsNumBytes of a subtile kernel, computed without a writer."""
+  tileInfos = {tc: buildTileInfo(kernel, tc) for tc in layoutOperands(kernel)}
+  return layoutLdsNumBytes(computeLdsLayout(tileInfos, kernel, archCaps), kernel)
+
+
 def applyLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
   """Build the subtile TileInfos, lay out LDS, and publish the result.
 
@@ -247,19 +275,15 @@ def applyLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
   """
   initSubtileInfos(writer, kernel)
 
-  layout = computeLdsLayout(writer, kernel)
+  tileInfos = {tc: tileInfoOf(writer, tc) for tc in layoutOperands(kernel)}
+  layout = computeLdsLayout(tileInfos, kernel, writer.states.archCaps)
   for tc, offset in layout.offsets.items():
     setattr(writer, _LDS_START_ATTR[tc], offset)
   for tc, stride in layout.groupStrides.items():
     setattr(writer, _LDS_GROUP_STRIDE_ATTR[tc], stride)
   writer.ldsTotalSize = layout.totalSize
 
-  # The reduction region is not laid out alongside the operands: it reuses the
-  # whole allocation once the loop is done with it.  So it enters as a floor on
-  # the total rather than as another region, which is how Solution.py folds it
-  # into the LdsNumBytes this line overwrites.
-  kernel["LdsNumBytes"] = max(1, int(layout.totalSize * kernel["NumLdsBlk"]),
-                              lsuReductionBytes(kernel))
+  kernel["LdsNumBytes"] = layoutLdsNumBytes(layout, kernel)
   if kernel["LdsNumBytes"] > writer.states.archCaps["DeviceLDS"]:
     writer.states.overflowedResources = _LDS_OVERFLOW_RESOURCE_CODE
   return layout

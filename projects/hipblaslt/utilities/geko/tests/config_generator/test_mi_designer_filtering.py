@@ -4,9 +4,10 @@
 """Unit tests for MI designer filtering logic (MX + subtile rejections).
 
 Tests focus on:
-- reject0: MX+subtile requires even MIWaveTile
+- reject0: MX+subtile requires even MIWaveTile unless A and B are 8-bit float
 - reject1/reject2: MX scale loading bytesLoaded checks
 - reject3: Subtile DepthU divisibility checks
+- reject4, DepthU 1024 (any LSU) and dual-period DepthU 128 rules for mxfp8 subtile
 """
 
 from __future__ import annotations
@@ -49,6 +50,46 @@ def _base_template() -> dict:
         "MI_FILTER": 0,
         "Sizes": [[128, 128, 1, 128]],
     }
+
+
+def _mx_subtile_groups(tmp_path: Path, data_type: str, size: tuple, mx_a_2d: bool = False) -> list:
+    """Generate MX+subtile MI groups for a TN gfx950 problem with the subtile DepthU list."""
+    cfg = _base_template()
+    cfg["TRANSA"] = "T"
+    cfg["search_space"] = "subtile"
+    cfg["DataType"] = data_type
+    cfg["Sizes"] = [list(size)]
+    cfg["MX_A_2D"] = mx_a_2d
+
+    validate_input_config(cfg)
+    apply_input_config_defaults(cfg)
+    get_gemm_problem(cfg)
+    cfg["GemmProblem"] = cfg["GemmProblems"][0]
+
+    mi_log = tmp_path / "MI_finder_log"
+    mi_log.mkdir(parents=True, exist_ok=True)
+    designer = MIDesign(str(mi_log), cfg, mx_block_values=(32, 32), subtile_enabled=True, mx_a_2d=mx_a_2d)
+    return designer.generate_for_size(size, depthu_values=[64, 128, 256, 512, 1024])
+
+
+@pytest.fixture(scope="module")
+def mxfp8_groups(tmp_path_factory) -> list:
+    return _mx_subtile_groups(tmp_path_factory.mktemp("mxfp8"), "F8", (4096, 4096, 1, 8192))
+
+
+def _pinned_pgr(group: dict):
+    """The PrefetchGlobalRead value a group pins (one value, or None for the global fork)."""
+    if "PrefetchGlobalRead" not in group:
+        return None
+    values = group["PrefetchGlobalRead"].values
+    assert len(values) == 1
+    return values[0]
+
+
+def _num_threads(group: dict) -> int:
+    """NumThreads of a non-MI4x4 group: 64 lanes per wave times the LSU."""
+    meta = group["MatrixInstruction"].metadata
+    return 64 * meta["wave"][0] * meta["wave"][1] * meta["LSU"]
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +136,25 @@ def test_reject0_mx_subtile_odd_wavetile(tmp_path: Path) -> None:
 
     # Should produce valid MIs (some but not all may pass reject0)
     assert len(mi_groups_mx_subtile) > 0, "MX+subtile should produce some valid MI groups after reject0 filtering"
+    for group in mi_groups_mx_subtile:
+        mi = group["MatrixInstruction"].values
+        assert mi[5] % 2 == 0 and mi[6] % 2 == 0, f"odd MIWaveTile kept for MXFP4: {mi}"
+
+
+@pytest.mark.cg_components
+def test_reject0_mxfp8_subtile_keeps_odd_wavetile(mxfp8_groups: list) -> None:
+    """MXFP8 keeps odd MIWaveTile, including the 16x256 skinny tile."""
+    mts = {g["MatrixInstruction"].metadata["MT"] for g in mxfp8_groups}
+    assert any(g["MatrixInstruction"].values[5] % 2 for g in mxfp8_groups)
+    assert {(16, 16), (48, 48), (16, 256)} <= mts
+
+
+@pytest.mark.cg_components
+def test_mxfp4_subtile_has_no_odd_macro_tile(tmp_path: Path) -> None:
+    """MXFP4 never gets the 16 or 48 macro tiles that need an odd MIWaveTile."""
+    groups = _mx_subtile_groups(tmp_path, "F4", (4096, 4096, 1, 8192))
+    assert groups
+    assert not {g["MatrixInstruction"].metadata["MT"][0] for g in groups} & {16, 48}
 
 
 # ---------------------------------------------------------------------------
@@ -448,3 +508,237 @@ def test_post_processor_preserves_depthu_when_not_in_all_groups(monkeypatch) -> 
     # Verify DepthU is preserved in fork_params
     assert "DepthU" in fork_params, \
         "DepthU should be preserved in fork_params when not in all MI groups"
+
+
+# ---------------------------------------------------------------------------
+# Tests: LocalSplitU, DepthU unit, DepthU 1024 and dual-period DepthU 128
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.cg_components
+def test_reject4_mxfp8_lsu_groups(mxfp8_groups: list) -> None:
+    """LSU 2 and 4 groups exist and obey the NumThreads and DepthU unit rules."""
+    lsus = set()
+    for group in mxfp8_groups:
+        meta = group["MatrixInstruction"].metadata
+        lsu = meta["LSU"]
+        if lsu == 1:
+            continue
+        lsus.add(lsu)
+        mt0, mt1 = meta["MT"]
+        threads = _num_threads(group)
+        assert group["WorkGroup"].values[2] == lsu
+        assert threads % mt0 == 0 and (mt0 * mt1) % threads == 0 and mt0 * mt1 >= threads
+        assert meta["DepthU"] % (2 * group["MatrixInstruction"].values[2] * lsu) == 0
+        assert _pinned_pgr(group) in (None, 3)
+    assert lsus == {2, 4}
+
+
+@pytest.mark.cg_components
+def test_reject5_subtile_accumulator_budget(mxfp8_groups: list) -> None:
+    """No subtile group exceeds 256 accumulators per thread and the shipped 256x256 tile stays."""
+    areas = set()
+    for group in mxfp8_groups:
+        meta = group["MatrixInstruction"].metadata
+        mt0, mt1 = meta["MT"]
+        assert mt0 * mt1 * meta["LSU"] // _num_threads(group) <= 256
+        areas.add((mt0, mt1))
+    assert (256, 256) in areas
+
+
+@pytest.mark.cg_components
+def test_depthu_1024_with_every_lsu(mxfp8_groups: list) -> None:
+    """DepthU 1024 is searched with LSU 1, 2 and 4."""
+    lsus_1024 = {g["MatrixInstruction"].metadata["LSU"] for g in mxfp8_groups if g["DepthU"].values == [1024]}
+    assert lsus_1024 == {1, 2, 4}
+
+
+@pytest.mark.cg_components
+def test_dual_period_depthu_128_pins_pgr2(mxfp8_groups: list) -> None:
+    """DepthU 128 of a 16x16x128 MI needs the dual-period conditions and pins PrefetchGlobalRead 2."""
+    pinned = [g for g in mxfp8_groups if _pinned_pgr(g) == 2]
+    assert pinned
+    for group in pinned:
+        mi = group["MatrixInstruction"].values
+        assert group["PrefetchGlobalRead"].values == [2]
+        assert group["DepthU"].values == [128]
+        assert (mi[0], mi[1], mi[2]) == (16, 16, 128)
+        assert max(mi[5], mi[6]) >= 3
+        assert group["MatrixInstruction"].metadata["LSU"] == 1
+    for group in mxfp8_groups:
+        mi = group["MatrixInstruction"].values
+        if (mi[0], mi[1], mi[2]) == (16, 16, 128) and group["DepthU"].values == [128]:
+            assert _pinned_pgr(group) == 2
+
+
+@pytest.mark.cg_components
+def test_deep_plr_is_kept_only_where_tl_reads_ahead(mxfp8_groups: list) -> None:
+    """A group TL cannot read two or three K steps ahead for pins PrefetchLocalRead; the rest keep the global fork.
+
+    TL rejects PrefetchLocalRead >= 2 with the dual-period schedule and with a multi-DU split (a macro tile wider
+    than half the DepthU), and rejects 3 when a LocalSplitU group has fewer than three loop iterations.
+    """
+    pins: dict = {}
+    for group in mxfp8_groups:
+        meta = group["MatrixInstruction"].metadata
+        mi = group["MatrixInstruction"].values
+        depthu = meta["DepthU"]
+        dual_period = _pinned_pgr(group) == 2
+        multi_du = not dual_period and max(meta["MT"]) > depthu * mi[2] // 256
+        iterations = depthu // (mi[2] * meta["LSU"])
+        if dual_period or multi_du:
+            expected = {1}
+        elif iterations < 3:
+            expected = {1, 2}
+        else:
+            expected = None
+        key = (tuple(mi), depthu, meta["LSU"], dual_period, _pinned_pgr(group) == 3)
+        value = group["PrefetchLocalRead"].values if "PrefetchLocalRead" in group else None
+        # One group per pinned value, each a single value.
+        assert value is None or len(value) == 1
+        pins.setdefault(key, [expected, []])[1].append(None if value is None else value[0])
+    seen = set()
+    for expected, values in pins.values():
+        if expected is None:
+            assert values == [None]
+            seen.add("global")
+            continue
+        assert set(values) == expected
+        assert len(values) == len(expected)
+        seen.add(tuple(sorted(expected)))
+    assert seen == {"global", (1,), (1, 2)}
+
+
+@pytest.mark.cg_components
+def test_mxfp4_groups_pin_plr_to_one(tmp_path: Path) -> None:
+    """TL reads ahead for MXFP8 only, so every MXFP4 group keeps PrefetchLocalRead 1."""
+    groups = _mx_subtile_groups(tmp_path, "F4", (4096, 4096, 1, 8192))
+    assert groups
+    assert all(g["PrefetchLocalRead"].values == [1] for g in groups)
+
+
+@pytest.mark.cg_components
+def test_non_tn_mxfp8_groups_pin_plr_to_one(tmp_path: Path) -> None:
+    """TL reads ahead for TN only, so every NN group keeps PrefetchLocalRead 1."""
+    cfg = _base_template()
+    cfg["search_space"] = "subtile"
+    cfg["DataType"] = "F8"
+    cfg["Sizes"] = [[4096, 4096, 1, 8192]]
+    validate_input_config(cfg)
+    apply_input_config_defaults(cfg)
+    get_gemm_problem(cfg)
+    cfg["GemmProblem"] = cfg["GemmProblems"][0]
+    mi_log = tmp_path / "MI_finder_log"
+    mi_log.mkdir()
+    designer = MIDesign(str(mi_log), cfg, mx_block_values=(32, 32), subtile_enabled=True)
+    groups = designer.generate_for_size((4096, 4096, 1, 8192), depthu_values=[64, 128, 256, 512, 1024])
+    assert groups
+    assert all(g["PrefetchLocalRead"].values == [1] for g in groups)
+
+
+@pytest.mark.cg_components
+def test_mx_scale_bytes_rounds_macro_tile_to_32() -> None:
+    """The scale byte count uses roundUp(MT, 32) rows, as TensileLite does."""
+    assert MIDesign._mx_scale_bytes(256, 32, 16) == 8 * 32
+    assert MIDesign._mx_scale_bytes(512, 32, 48) == 16 * 64
+    assert MIDesign._mx_scale_bytes(128, 32, 64) == 4 * 64
+
+
+@pytest.mark.cg_components
+def test_reject1_reject2_use_rounded_scale_bytes(mxfp8_groups: list) -> None:
+    """Every kept group loads its A and B scales within bytesLoaded, with MT rounded up to 32."""
+    for group in mxfp8_groups:
+        meta = group["MatrixInstruction"].metadata
+        depthu = meta["DepthU"]
+        period = 256 if "PrefetchGlobalRead" in group else depthu  # Pinned groups are dual-period.
+        loaded = _num_threads(group) * 16
+        for mt in meta["MT"]:
+            assert loaded >= MIDesign._mx_scale_bytes(period, 32, mt)
+    assert any(g["MatrixInstruction"].metadata["MT"][0] % 32 for g in mxfp8_groups)
+
+
+@pytest.mark.cg_components
+def test_mx_scale_bytes_2d_a_scale_keeps_one_row_per_group() -> None:
+    """The 32x32 A scale stores 1 scale row per 32-row group, so TL needs 1/32 of the 1D bytes."""
+    assert MIDesign._mx_scale_bytes(512, 32, 128, rows_per_group=1) == 16 * 128 // 32
+    assert MIDesign._mx_scale_bytes(512, 32, 48, rows_per_group=1) == 16 * 64 // 32
+
+
+@pytest.mark.cg_components
+def test_reject1_2d_a_scale_loads_a_dword_per_thread(mxfp8_groups: list, tmp_path: Path) -> None:
+    """The 2D A scale accepts every 1D group and more, within num_threads * 4 bytes."""
+    groups_2d = _mx_subtile_groups(tmp_path, "F8", (4096, 4096, 1, 8192), mx_a_2d=True)
+
+    def keys(groups: list) -> set:
+        return {(tuple(g["MatrixInstruction"].values), g["MatrixInstruction"].metadata["DepthU"]) for g in groups}
+
+    assert keys(mxfp8_groups) < keys(groups_2d)
+    for group in groups_2d:
+        meta = group["MatrixInstruction"].metadata
+        period = 256 if "PrefetchGlobalRead" in group else meta["DepthU"]
+        assert _num_threads(group) * 4 >= MIDesign._mx_scale_bytes(period, 32, meta["MT"][0], rows_per_group=1)
+        assert _num_threads(group) * 16 >= MIDesign._mx_scale_bytes(period, 32, meta["MT"][1])
+
+
+@pytest.mark.cg_components
+def test_non_tn_mxfp8_has_no_depthu_128_or_pgr_pin(tmp_path: Path) -> None:
+    """Dual-period needs TN, so an NN problem gets no DepthU 128 group and no PGR pin."""
+    cfg = _base_template()
+    cfg["search_space"] = "subtile"
+    cfg["DataType"] = "F8"
+    cfg["Sizes"] = [[4096, 4096, 1, 8192]]
+    validate_input_config(cfg)
+    apply_input_config_defaults(cfg)
+    get_gemm_problem(cfg)
+    cfg["GemmProblem"] = cfg["GemmProblems"][0]
+    mi_log = tmp_path / "MI_finder_log"
+    mi_log.mkdir()
+    designer = MIDesign(str(mi_log), cfg, mx_block_values=(32, 32), subtile_enabled=True)
+    groups = designer.generate_for_size((4096, 4096, 1, 8192), depthu_values=[64, 128, 256, 512, 1024])
+    assert groups
+    assert not [g for g in groups if g["DepthU"].values == [128] and g["MatrixInstruction"].values[2] == 128]
+    assert not [g for g in groups if "PrefetchGlobalRead" in g]
+
+
+def _is_multi_du(group: dict) -> bool:
+    """A macro tile wider than the half DepthU data unroll of a 128 K instruction (the legacy multi-DU split)."""
+    mi = group["MatrixInstruction"].values
+    return max(group["MatrixInstruction"].metadata["MT"]) > group["DepthU"].values[0] * mi[2] // 256
+
+
+@pytest.mark.cg_components
+def test_pgr3_groups_mirror_the_groups_tl_accepts_it_for(mxfp8_groups: list) -> None:
+    """Every eligible group has a PrefetchGlobalRead 3 twin; dual-period, multi-DU and over-LDS groups have none."""
+    twins = {}
+    for group in mxfp8_groups:
+        key = (tuple(group["MatrixInstruction"].values), group["DepthU"].values[0],
+               group["MatrixInstruction"].metadata["LSU"],
+               group["PrefetchLocalRead"].values[0] if "PrefetchLocalRead" in group else None)
+        twins.setdefault(key, []).append(_pinned_pgr(group))
+    assert any(3 in pgrs for pgrs in twins.values())
+    for (mi, depthu, lsu, plr), pgrs in twins.items():
+        meta_mt = next(g for g in mxfp8_groups if tuple(g["MatrixInstruction"].values) == mi)["MatrixInstruction"].metadata["MT"]
+        if 2 in pgrs:
+            assert 3 not in pgrs
+            continue
+        multi_du = max(meta_mt) > depthu * mi[2] // 256
+        fits = 3 * sum(meta_mt) * depthu <= 160 * 1024
+        assert (3 in pgrs) == (not multi_du and fits)
+        if 3 in pgrs:
+            assert pgrs == [None, 3]
+
+
+@pytest.mark.cg_components
+def test_pgr3_groups_pin_one_value(mxfp8_groups: list) -> None:
+    """A PrefetchGlobalRead pin is one value per group, so Ductile has no list to expand."""
+    for group in mxfp8_groups:
+        if "PrefetchGlobalRead" in group:
+            assert len(group["PrefetchGlobalRead"].values) == 1
+
+
+@pytest.mark.cg_components
+def test_mxfp4_groups_have_no_pgr3_group(tmp_path: Path) -> None:
+    """TL accepts PrefetchGlobalRead 3 for MXFP8 only."""
+    groups = _mx_subtile_groups(tmp_path, "F4", (4096, 4096, 1, 8192))
+    assert groups
+    assert all(_pinned_pgr(g) != 3 for g in groups)

@@ -31,8 +31,10 @@ from .Subtile.SubtileLREmit import localReadResetOffsetsSubtile
 
 from ..Common import IsaVersion, print2, ceilDivide, log2, DataDirection
 from ..Common.Utilities import isSubtileSwizzledTensor
+from ..Common.MxScaleLayout import isMxScaleLimitTracked, mxHostScaleRowsPerGroup
 from ..Common.DebugInstrMask import keepInstrComment
 from ..Component import Component
+from ..KernelWriterModules import subtileBarrier
 from .TileProcessingStrategy import TileProcessingStrategy, TileWork
 from .WorkAssignment import QueuePartition, StaticPartition, \
     _emitMailboxAddressAndWave0Skip, _emitWorkItemMailbox, _mailboxLds0Token
@@ -604,7 +606,8 @@ class StreamK(TileProcessingStrategy):
         the smaller per-uid swizzle sub-stride, not a compression).
 
         For MXSA/MXSB (MX swizzled/pre-shuffle case), the swizzled block size
-        is 32 * 256 so an additional *32 multiplier is needed.
+        is 32 * 256 so an additional *32 multiplier is needed (1 for the 2D A
+        scale, which stores one scale row per 32-row group).
 
         For Sparse problems the compressed data operand and the Metadata
         tensor genuinely hold fewer elements per DepthU of computation, so
@@ -616,7 +619,7 @@ class StreamK(TileProcessingStrategy):
             if key in kernel:
                 _DepthU = kernel[key]
                 if kernel.get("UseSubtileImpl"):
-                    _DepthU = (_DepthU * 32)
+                    _DepthU = _DepthU * mxHostScaleRowsPerGroup(kernel, tc)
                 # Dual-period MXFP8: _DepthUMXS* counts the full 256-K scale
                 # epoch, but a StreamK iteration is one data-DU (DepthU), and
                 # the mainloop advances the scale SRD once per epoch (every
@@ -1210,7 +1213,7 @@ class StreamK(TileProcessingStrategy):
         module.add(SAddCU32(dst=sgpr(tileStart+1), src0=sgpr(tileStart+1), src1=sgpr(sTmp+1), comment="accum GsuOffset term to tilestart"))
 
         # The offset just folded into tileStart advances the SRD base, so the
-        # dual-period scale windows must shrink by the same amount, or
+        # tracked scale windows (dual-period, 2D A) must shrink by the same amount, or
         # base+num_records no longer ends at the scale allocation. computeLoadSrd
         # sizes them as (numLine+1)*span measured from the *tile* start, so for a
         # work item that begins mid-tile the window hangs over the end by exactly
@@ -1220,7 +1223,7 @@ class StreamK(TileProcessingStrategy):
         # advances; this is the pre-loop advance it cannot see. A and B are left
         # alone: their Srd+2 is a tile-boundary window with its own slack, and
         # shrinking it clips legitimate top-group reads.
-        if kernel.get("_DualPeriodMXFP8") and tc in ("MXSA", "MXSB"):
+        if isMxScaleLimitTracked(kernel, tc):
             module.add(SSubU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr("Srd%s+2"%tc), src1=sgpr(sTmp+0),
                                comment="shrink num_records by the SK K-start base advance"))
 
@@ -1665,7 +1668,7 @@ class StreamK(TileProcessingStrategy):
                 module.add(SCBranchSCC0(labelName=skFixupWaitForFlag.getLabelName(), comment="if flag not set, wait and check again"))
                 module.add(memOrder.acquireFence(writer))
 
-            module.add(SBarrier(comment="wait for all workgroups before resetting flag"))
+            module.add(subtileBarrier(kernel, "wait for all workgroups before resetting flag"))
             skipFlagReset = Label(label=writer.labels.getNameInc("SK_SkipFlagReset"), comment="")
             module.add(VReadfirstlaneB32(dst=sgpr(tmpSgpr+1), src=vgpr("Serial"), comment="Wave 0 updates flags"))
             module.add(SCmpEQU32(src0=sgpr(tmpSgpr+1), src1=0, comment="Check for wave 0"))
@@ -1756,7 +1759,7 @@ class StreamK(TileProcessingStrategy):
                     module.add(memOrder.acquireFence(writer))
 
                 # TODO Barrier here to sync all threads in workgroup, but maybe better to have separate flag for each wavefront (to be tested)
-                module.add(SBarrier(comment="wait for all workgroups before resetting flag"))
+                module.add(subtileBarrier(kernel, "wait for all workgroups before resetting flag"))
                 skipFlagReset = Label(label=writer.labels.getNameInc("SK_SkipFlagReset"), comment="")
                 module.add(VReadfirstlaneB32(dst=sgpr(tmpSgpr+2), src=vgpr("Serial"), comment="Wave 0 updates flags"))
                 module.add(SCmpEQU32(src0=sgpr(tmpSgpr+2), src1=0, comment="Check for wave 0"))
@@ -2233,7 +2236,7 @@ class StreamK(TileProcessingStrategy):
             module.add(memOrder.releaseFence(writer))
             if self.usesArrivalFixup(writer, kernel):
                 module.add(SWaitCnt(dscnt=0, comment="LDS idle before the arrival mailbox"))
-            module.add(SBarrier(comment="store all data before setting flag"))
+            module.add(subtileBarrier(kernel, "store all data before setting flag"))
 
             dynamicArrival = hasDynamicAssignment(kernel) and self.usesArrivalFixup(writer, kernel)
             if dynamicArrival:
@@ -4351,7 +4354,7 @@ class StreamKDynamic(StreamK):
                 module.add(memOrder.acquireFence(writer))
 
             # TODO Barrier here to sync all threads in workgroup, but maybe better to have separate flag for each wavefront (to be tested)
-            module.add(SBarrier(comment="wait for all workgroups before resetting flag"))
+            module.add(subtileBarrier(kernel, "wait for all workgroups before resetting flag"))
             skipFlagReset = Label(label=writer.labels.getNameInc("SK_SkipFlagReset"), comment="")
             module.add(VReadfirstlaneB32(dst=sgpr(tmpSgpr+2), src=vgpr("Serial"), comment="Wave 0 updates flags"))
             module.add(SCmpEQU32(src0=sgpr(tmpSgpr+2), src1=0, comment="Check for wave 0"))
@@ -5027,7 +5030,7 @@ class StreamKHybrid(StreamK):
                                          comment="if flag not set, wait and check again"))
                     mod.add(memOrder.acquireFence(writer))
 
-                mod.add(SBarrier(comment="wait for all workgroups before resetting flag"))
+                mod.add(subtileBarrier(kernel, "wait for all workgroups before resetting flag"))
                 skipFlagReset = Label(writer.labels.getNameInc("SK_SkipFlagReset"), "")
                 mod.add(VReadfirstlaneB32(dst=sgpr(tmpSgpr+2), src=vgpr("Serial"),
                                           comment="Wave 0 updates flags"))

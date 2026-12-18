@@ -28,8 +28,8 @@ import logging
 from pathlib import Path
 from typing import Sequence, List, Tuple, Optional
 
-from geko.constants import LOG_FIELDS, GEMM_LOG_FIELDS, GEMM_FIELDS
-from geko.bench.utils import ensure_scale_columns
+from geko.constants import LOG_FIELDS, GEMM_LOG_FIELDS, GEMM_FIELDS, SWIZZLE_FIELDS
+from geko.bench.utils import drop_unset_swizzle_columns, ensure_scale_columns
 from geko import bench
 from geko.bench.utils import update_lib_source
 from geko.utils import parse_devices
@@ -119,6 +119,11 @@ def parse(log_file: str | Path, as_df: bool = False, fmt: str = None) -> pd.Data
 
     df.rename({"m": "M", "n": "N", "k": "K"}, axis=1, inplace=True)
 
+    # hipBLASLt logs spell the swizzle flags swizzleA / swizzleB; geko and the bench --yaml input use swizzle_a / swizzle_b.
+    for log_col, col in (("swizzleA", "swizzle_a"), ("swizzleB", "swizzle_b")):
+        if log_col in df.columns and col not in df.columns:
+            df[col] = df[log_col]
+
     ensure_scale_columns(df)
 
     if not all(fld in df.columns for fld in GEMM_LOG_FIELDS):
@@ -152,6 +157,12 @@ def parse(log_file: str | Path, as_df: bool = False, fmt: str = None) -> pd.Data
     if as_df:
         return df
 
+    # Rows of unswizzled GEMMs keep their pre-swizzle form (a log's own swizzleA / swizzleB untouched); the DataFrame
+    # keeps the columns for identity merges. With a swizzled operand the bench yaml gets only the swizzle_a / swizzle_b
+    # it reads, not the log spelling it ignores.
+    df = drop_unset_swizzle_columns(df)
+    if any(c in df.columns for c in SWIZZLE_FIELDS):
+        df = df.drop(columns=["swizzleA", "swizzleB"], errors="ignore")
     return df.to_dict(orient="records")
 
 
@@ -201,15 +212,13 @@ def verify_output(latency_file: str | Path, bench_file: str | Path) -> bool:
 # Extra fields (beyond GEMM_LOG_FIELDS) that hipblaslt-bench echoes back in its
 # raw output under the same names used in bench yaml rows/LOG_FIELDS. Ordered
 # by how likely they are to distinguish otherwise-identical GEMM shapes.
-# Note: scaleA/scaleB are already part of GEMM_LOG_FIELDS (the core merge key),
-# so they are intentionally omitted here.
+# Note: scaleA/scaleB and swizzle_a/swizzle_b are already part of GEMM_LOG_FIELDS
+# (the core merge key), so they are intentionally omitted here.
 _EXTRA_MATCH_FIELDS = (
     "alpha",
     "beta",
     "scaleC",
     "scaleD",
-    "swizzleA",
-    "swizzleB",
     "scaleAlpha_vector",
     "gradient",
     "use_e",
@@ -669,7 +678,7 @@ def summarize(
     # no need to benchmark if keep_thr=0 (tune all sizes), build summary from log file
     if not force_benchmark and keep_thr == 0.0:
         logger.info("keep_thr=0: skipping benchmarks, building summary from log file")
-        tmp_df = pd.DataFrame(data).rename(columns={"M": "m", "N": "n", "K": "k"})
+        tmp_df = ensure_scale_columns(pd.DataFrame(data).rename(columns={"M": "m", "N": "n", "K": "k"}))
         summary_df = tmp_df[[c for c in tmp_df.columns if c in GEMM_FIELDS]].copy()
         summary_df["call_count"] = tmp_df["call_count"] if "call_count" in tmp_df.columns else 1
     else:
@@ -713,14 +722,14 @@ def summarize(
         summary_df = summary_df[keep]
 
     csv_file = output_dir / "summary.csv"
-    summary_df.to_csv(csv_file, index=False)
+    drop_unset_swizzle_columns(summary_df).to_csv(csv_file, index=False)
     logger.info(f"Saved CSV summary in '{csv_file}'")
 
     uniq_df = summary_df[list(GEMM_FIELDS)].drop_duplicates().reset_index(drop=True)
     logger.info(f"Found {len(uniq_df)} unique GEMMs after filtering")
 
     csv_file = output_dir / "gemms.csv"
-    uniq_df.to_csv(csv_file, index=False)
+    drop_unset_swizzle_columns(uniq_df).to_csv(csv_file, index=False)
     logger.info(f"Saved unique GEMMs in '{csv_file}'")
 
     return summary_df, uniq_df

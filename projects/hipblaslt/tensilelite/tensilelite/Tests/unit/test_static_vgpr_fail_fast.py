@@ -27,6 +27,7 @@ def _writer(vgprs, forceGenerateKernel=False, printSolutionRejectionReason=False
         regCaps={"MaxVgpr": MAX_VGPR, "MaxSgpr": 102},
         overflowedResources=0,
         postLoopStoreInNll=False,
+        dtvaExitsOnRegisterOverflow=False,
         kernelName="KernelUnderTest",
     )
     kw.vgprPool = SimpleNamespace(size=lambda: vgprs)

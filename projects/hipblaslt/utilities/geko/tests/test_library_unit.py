@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from copy import deepcopy
 from pathlib import Path
 
@@ -115,6 +118,13 @@ def test_create_bench_input_mx_block_uses_arch_mx_scale(tmp_path: Path) -> None:
     gemms = yaml.safe_load(Path(bench_file).read_text())
     assert gemms[0]["scaleA"] == 1001  # gfx950 mx_scale
     assert gemms[0]["scaleB"] == 1001
+
+
+def test_create_bench_input_2d_a_scale_uses_scale_mode_1020(tmp_path: Path) -> None:
+    lib = _mk_lib(problem_overrides={"MXBlockA": 32, "MXBlockFreeA": 32, "MXBlockB": 32, "MXBlockFreeB": 1})
+    bench_file, _ = lib.create_bench_input(tmp_path, verify=False)
+    gemms = yaml.safe_load(Path(bench_file).read_text())
+    assert (gemms[0]["scaleA"], gemms[0]["scaleB"]) == (1020, 1001)
 
 
 def test_create_bench_input_mx_block_unknown_arch_uses_canonical_scale(tmp_path: Path) -> None:
@@ -515,3 +525,207 @@ def test_schedule_rejects_retired_gfx1250v0_logic() -> None:
     lib.data[2] = "gfx1250"
     with pytest.raises(ValueError, match="gfx1250-strict"):
         lib.schedule
+
+
+# Solutions that differ only in a TileProcessingStrategy / WorkGroupMappingXCC pair run the same
+# code object per strategy, so trim must key on them to keep every pair a separate solution.
+_POLICY_PAIRS = [(strategy, xcc) for strategy in ("StreamK", "DataParallel") for xcc in (-1, 1, 2, 4, 8)]
+
+
+def _policy_solutions() -> tuple[list, list]:
+    sols = [
+        {
+            "SolutionIndex": i,
+            "DepthU": 128,
+            "TileProcessingStrategy": strategy,
+            "WorkGroupMappingXCC": xcc,
+        }
+        for i, (strategy, xcc) in enumerate(_POLICY_PAIRS)
+    ]
+    sizes = [[[16 * (i + 1), 16, 1, 64], [i, 100.0]] for i in range(len(sols))]
+    return sols, sizes
+
+
+def _block_tensilelite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the TensileLite imports of the solution keyer fail, as without the package."""
+    for module in ("tensilelite.Common.GlobalParameters", "tensilelite.ExecutionPolicy"):
+        monkeypatch.setitem(sys.modules, module, None)
+
+
+@pytest.mark.parametrize("sizes_present", [True, False])
+def test_trim_keeps_solutions_that_differ_only_in_strategy_or_xcc(
+    monkeypatch: pytest.MonkeyPatch, sizes_present: bool
+) -> None:
+    """The fallback key (no TensileLite) separates every strategy/XCC pair."""
+    _block_tensilelite(monkeypatch)
+    sols, sizes = _policy_solutions()
+    lib = _mk_lib(solutions=sols, sizes=sizes)
+    if not sizes_present:
+        lib.data[7] = None
+    lib.trim()
+    assert [(s["TileProcessingStrategy"], s["WorkGroupMappingXCC"]) for s in lib.solutions] == _POLICY_PAIRS
+    if sizes_present:
+        assert [s[1][0] for s in lib.sizes] == list(range(len(_POLICY_PAIRS)))
+
+
+def test_trim_still_merges_equal_strategy_and_xcc_in_the_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    _block_tensilelite(monkeypatch)
+    sols, sizes = _policy_solutions()
+    sols.append({**sols[0], "SolutionIndex": len(sols)})
+    sizes.append([[1024, 16, 1, 64], [len(sols) - 1, 100.0]])
+    lib = _mk_lib(solutions=sols, sizes=sizes)
+    lib.trim()
+    assert len(lib.solutions) == len(_POLICY_PAIRS)
+    index_of = {tuple(size[0]): size[1][0] for size in lib.sizes}
+    assert index_of[(16, 16, 1, 64)] == index_of[(1024, 16, 1, 64)] == 0
+
+
+SHIPPED_SUBTILE_LOGIC = (
+    Path(__file__).resolve().parents[3]
+    / "library/src/amd_detail/rocblaslt/src/Tensile/Logic/asm_full/gfx950/gfx950/Equality"
+    / "gfx950_Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_STA_BH_BiasSB_HAS_SAB_SAV_UserArgs.yaml"
+)
+
+_TENSILE_KEYER_SCRIPT = """
+import copy, json, sys
+sys.path.insert(0, sys.argv[1])
+from geko.library.operations import load_library
+lib = load_library(sys.argv[2])
+key = lib._solution_keyer()
+base = next(s for s in lib.solutions if s.get("UseSubtileImpl"))
+keys = []
+for strategy in ("StreamK", "DataParallel"):
+    for xcc in (-1, 1, 2, 4, 8):
+        sol = copy.deepcopy(base)
+        # A persistent data-parallel layout (PersistentLoopArgsVersion=1) cannot be combined with StreamK.
+        sol.pop("InternalSupportParams", None)
+        sol.update(TileProcessingStrategy=strategy, WorkAssignment="StaticGrid", _PersistentLoop=True,
+                   WorkGroupMappingXCC=xcc, PersistentXCCMapping=0)
+        keys.append(key(sol))
+print(json.dumps(keys))
+"""
+
+
+def test_tensile_solution_key_separates_strategy_and_xcc_pairs() -> None:
+    """The TensileLite solution name, as TensileMergeLibrary computes it, differs for all ten pairs."""
+    tensilelite = Path(__file__).resolve().parents[3] / "tensilelite"
+    if not (tensilelite / "tensilelite").is_dir() or not SHIPPED_SUBTILE_LOGIC.is_file():
+        pytest.skip("tensilelite or the shipped gfx950 subtile logic is not in the tree")
+    # Own process: importing tensilelite changes module state other tests rely on.
+    result = subprocess.run(
+        [sys.executable, "-c", _TENSILE_KEYER_SCRIPT, str(tensilelite), str(SHIPPED_SUBTILE_LOGIC)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if result.returncode != 0 and "No module named" in result.stderr:
+        pytest.skip(f"tensilelite dependencies are not importable: {result.stderr[-300:]}")
+    assert result.returncode == 0, result.stderr[-2000:]
+    keys = json.loads(result.stdout.splitlines()[-1])
+    assert len(keys) == len(set(keys)) == 10
+
+
+def _kernel_sharing_variants() -> tuple[list, list]:
+    """Solutions of one kernel: the library-default XCC (key omitted), 2, 4 and -1, plus a DataParallel one."""
+    kernel = "Cijk_kernel_WGMXCC1"
+    variants = [
+        {},
+        {"WorkGroupMappingXCC": 2},
+        {"WorkGroupMappingXCC": 4},
+        {"WorkGroupMappingXCC": -1},
+        {"WorkGroupMappingXCC": 2, "TileProcessingStrategy": "DataParallel"},
+    ]
+    sols = [
+        {"SolutionIndex": i, "DepthU": 128, "KernelNameMin": kernel, "SolutionNameMin": f"sol{i}", **variant}
+        for i, variant in enumerate(variants)
+    ]
+    sizes = [[[16 * (i + 1), 16, 1, 64], [i, 100.0]] for i in range(len(sols))]
+    return sols, sizes
+
+
+def test_trim_dump_load_keeps_non_default_xcc_and_strategy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Variants of one kernel stay separate entries through trim, dump and load, with their XCC and strategy."""
+    from geko.library.operations import load_library
+
+    _block_tensilelite(monkeypatch)
+    sols, sizes = _kernel_sharing_variants()
+    lib = _mk_lib(solutions=sols, sizes=sizes)
+    lib.default_solution = {"WorkGroupMappingXCC": 1, "TileProcessingStrategy": "StreamK"}
+    lib.trim()
+    lib.dump(tmp_path, "round_trip.yaml")
+
+    loaded = load_library(tmp_path / "round_trip.yaml")
+    assert len(loaded.solutions) == 5
+    assert [s.get("WorkGroupMappingXCC") for s in loaded.solutions] == [None, 2, 4, -1, 2]
+    assert [s.get("TileProcessingStrategy") for s in loaded.solutions] == [None, None, None, None, "DataParallel"]
+    assert {s["KernelNameMin"] for s in loaded.solutions} == {"Cijk_kernel_WGMXCC1"}
+    assert [size[1][0] for size in loaded.sizes] == [0, 1, 2, 3, 4]
+
+
+def test_tensile_logic_writer_drops_only_default_valued_keys() -> None:
+    """TensileLite omits a solution key equal to its default, so XCC 1 is implicit but 2, 4, -1 stay in the file."""
+    tensilelite = Path(__file__).resolve().parents[3] / "tensilelite"
+    if not (tensilelite / "tensilelite").is_dir():
+        pytest.skip("tensilelite is not in the tree")
+    script = (
+        "import json, sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from tensilelite.Common.GlobalParameters import defaultSolution as d\n"
+        "print(json.dumps({k: d[k] for k in ('WorkGroupMappingXCC', 'TileProcessingStrategy')}))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tensilelite)], capture_output=True, text=True, timeout=300
+    )
+    if result.returncode != 0 and "No module named" in result.stderr:
+        pytest.skip(f"tensilelite dependencies are not importable: {result.stderr[-300:]}")
+    assert result.returncode == 0, result.stderr[-2000:]
+    defaults = json.loads(result.stdout.splitlines()[-1])
+    # createLibraryLogic deletes a key only when it equals defaultSolution[key].
+    assert defaults == {"WorkGroupMappingXCC": 1, "TileProcessingStrategy": "None"}
+    assert all(xcc != defaults["WorkGroupMappingXCC"] for xcc in (-1, 2, 4, 8))
+    assert all(s != defaults["TileProcessingStrategy"] for s in ("StreamK", "DataParallel"))
+
+
+def test_solution_keyer_tells_a_direct_store_solution_from_its_plain_twin(tensilelite_sys_path) -> None:
+    from geko import library
+
+    lib = library.load_library(Path(__file__).parent / "test_data" / "retime_subtile_winner_1001.yaml")
+    plain = deepcopy(lib.solutions[0])
+    plain["DirectStoreEpilogue"] = False
+    direct = deepcopy(lib.solutions[0])
+    direct["DirectStoreEpilogue"] = True
+    keyer = lib._solution_keyer()
+    assert keyer(plain) == keyer(lib.solutions[0])
+    assert keyer(direct) != keyer(plain)
+
+
+def test_fallback_solution_keyer_tells_a_direct_store_solution_from_its_plain_twin(monkeypatch) -> None:
+    # A None entry in sys.modules makes the import raise ImportError, as without TensileLite.
+    monkeypatch.setitem(sys.modules, "tensilelite.Common.GlobalParameters", None)
+    lib = _mk_lib()
+    keyer = lib._solution_keyer()
+    plain = deepcopy(lib.solutions[0])
+    assert keyer({**plain, "DirectStoreEpilogue": True}) != keyer(plain)
+
+
+def test_solution_keyer_tells_a_direct_to_vgpr_a_solution_from_its_plain_twin(tensilelite_sys_path) -> None:
+    from geko import library
+
+    lib = library.load_library(Path(__file__).parent / "test_data" / "retime_subtile_winner_1001.yaml")
+    plain = deepcopy(lib.solutions[0])
+    plain["DirectToVgprA"] = False
+    direct = deepcopy(lib.solutions[0])
+    direct["DirectToVgprA"] = True
+    keyer = lib._solution_keyer()
+    assert keyer(plain) == keyer(lib.solutions[0])
+    assert keyer(direct) != keyer(plain)
+
+
+def test_fallback_solution_keyer_tells_a_direct_to_vgpr_a_solution_from_its_plain_twin(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "tensilelite.Common.GlobalParameters", None)
+    lib = _mk_lib()
+    keyer = lib._solution_keyer()
+    plain = deepcopy(lib.solutions[0])
+    assert keyer({**plain, "DirectToVgprA": True}) != keyer(plain)

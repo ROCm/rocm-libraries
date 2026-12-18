@@ -107,3 +107,71 @@ def test_persistent_payload_marker_is_consistent_across_names(strategy, cluster,
         else:
             assert "_PLAV" not in after
         assert after.replace("_PLAV2", "") == before if expected == 2 else after == before
+
+
+_XCC_VALUES = [1, 2, 4, 8]
+
+
+def _xcc_kernels(**overrides):
+    kernels = []
+    for value in _XCC_VALUES:
+        kernel = _minimal_kernel(work_group_mapping_xcc=value)
+        kernel.update(overrides)
+        kernels.append(kernel)
+    return kernels
+
+
+def test_fixed_xcc_solution_names_are_distinct():
+    from tensilelite.SolutionStructs.Naming import getSolutionNameFull, getSolutionNameMin
+
+    for naming in (getSolutionNameMin, getSolutionNameFull):
+        names = [naming(kernel, False) for kernel in _xcc_kernels()]
+        assert len(set(names)) == len(_XCC_VALUES)
+        for value, name in zip(_XCC_VALUES, names):
+            assert f"WGMXCC{value}" in name.split("_")
+
+
+def test_fixed_xcc_kernel_identity_is_shared():
+    from tensilelite.SolutionStructs.Naming import getKernelCompileKey, getKernelFileBase
+
+    kernels = _xcc_kernels()
+    for identity in (
+        lambda k: getKernelNameMin(k, False),
+        lambda k: getKernelCompileKey(k, False),
+        lambda k: getKernelFileBase(False, k),
+    ):
+        assert len({identity(kernel) for kernel in kernels}) == 1
+    assert "WGMXCC1" in getKernelNameMin(kernels[-1], False).split("_")
+
+
+def test_auto_xcc_names_are_unchanged_and_distinct_from_fixed():
+    from tensilelite.SolutionStructs.Naming import getSolutionNameFull
+
+    auto = _minimal_kernel(work_group_mapping_xcc=-1)
+    fixed = _minimal_kernel(work_group_mapping_xcc=1)
+    assert "WGMXCCn1" in getKernelNameMin(auto, False).split("_")
+    assert "WGMXCCn1" in getSolutionNameFull(auto, False).split("_")
+    assert getKernelNameMin(auto, False) != getKernelNameMin(fixed, False)
+    assert getSolutionNameFull(auto, False) != getSolutionNameFull(fixed, False)
+    assert auto["WorkGroupMappingXCC"] == -1
+
+
+@pytest.mark.parametrize("work_assignment", ["DynamicWorkQueue", "Hybrid"])
+def test_raw_queue_rank_xcc_keeps_kernel_collapse_and_raw_solution_name(work_assignment):
+    from tensilelite.SolutionStructs.Naming import getSolutionNameFull
+
+    kernels = _xcc_kernels(WorkAssignment=work_assignment, PersistentXCCMapping=1)
+    kernel_names = [getKernelNameMin(kernel, False) for kernel in kernels]
+    expected = {1: "WGMXCC1", 2: "WGMXCC2", 4: "WGMXCC2", 8: "WGMXCC2"}
+    for value, name in zip(_XCC_VALUES, kernel_names):
+        assert expected[value] in name.split("_")
+    solution_names = [getSolutionNameFull(kernel, False) for kernel in kernels]
+    for value, name in zip(_XCC_VALUES, solution_names):
+        assert f"WGMXCC{value}" in name.split("_")
+    for kernel, value in zip(kernels, _XCC_VALUES):
+        assert kernel["WorkGroupMappingXCC"] == value
+
+
+def test_fixed_xcc_dedup_keys_are_distinct():
+    keys = [getKeyNoInternalArgs(kernel, False) for kernel in _xcc_kernels()]
+    assert len(set(keys)) == len(_XCC_VALUES)

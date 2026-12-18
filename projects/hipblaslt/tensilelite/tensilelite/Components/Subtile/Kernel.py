@@ -10,11 +10,13 @@ from functools import singledispatch
 from typing import Dict, List, NamedTuple, Optional, Tuple, Type
 from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
-      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
+      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused, UnschedulableKernelError,
+      DtvReuseGapError)
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
-  INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
-from ...Common.MxScaleLayout import splatFirst
+  INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath, isMxf8SubtilePath
+from ...Common.MxScaleLayout import (
+  MX_SCALE_2D_DTL_BYTES, MX_SCALE_GROUP_ROWS, isMx2DSubtileScale, mxHostScaleRowsPerGroup, splatFirst)
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -74,6 +76,7 @@ from .SubtileGeometry import (
   MFMA_16x16_1B_4K_6V,
   MFMA_16x16_1B_4N_4V,
   MFMA_SCALE_16x16_1B_MX32_8V,
+  MFMA_SCALE_16x16_1B_MX32x32,
   TileGeometry,
   ABInputGeometry,
   ABGRGeometry,
@@ -115,6 +118,8 @@ from .SubtileGREmit import (
     tdmGlobalOffsetSubtile, initTDMDescriptorSubtile, tdmApplyTileKOffsetSubtile,
 )
 from .SubtileLsu import emitLsuTailSrdClamp
+from .SubtileDTVEmit import (allocDtvOffsetRegs, allocDtvRingSoffsets, deallocDtvOffsetRegs,
+                             shiftDtvRingSrdLimit)
 from .SubtileLREmit import (
     _emitLocalReadOffset, _emitLocalRead,
     _allocLROffsetRegisters, _deallocLROffsetRegisters,
@@ -125,12 +130,12 @@ from .SubtileLREmit import (
 )
 from .SubtileScaleEmit import (
     emitScaleGRLoad, emitScaleLRLoad, OddScaleResourceError, OddScaleSchemeError,
-    emitScaleGRPtrUpdate, emitScaleGRLDSSwap, emitScaleLRLDSSwap,
+    emitScaleGRPtrUpdate, scaleEpochInc, emitScaleGRLDSSwap, emitScaleLRLDSSwap,
     graTileAssignmentScaleSwizzled, lraTileAssignmentScaleSwizzled,
     globalReadDoScaleSubtile, localReadDoScaleSubtile,
     globalReadScalePtrUpdates, globalReadScaleSwizzledDTLInitCommonSgpr,
     emitSubtileScaleDsRead, scaleLocalReadTiles,
-    SCALE_SUBTILES_PER_GROUP,
+    SCALE_SUBTILES_PER_GROUP, isScale2D,
 )
 
 class ABGRTile:
@@ -368,6 +373,13 @@ MXSB_B4 = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B4, loadWidth=16), lr=MXSc
 MXSA_B8 = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B8, loadWidth=16), lr=MXScaleLRGeometry(**_MXS_B8, loadWidth=4))
 MXSB_B8 = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B8, loadWidth=16), lr=MXScaleLRGeometry(**_MXS_B8, loadWidth=4))
 
+# 2D A scale (one e8m0 per 32 rows x 32 K): the LR subtile is still one 32-row group x 256 K but
+# holds its 8 scales (one per K block) in 8 bytes, interleaved by MFMA K step by the host. The GR
+# fills one LDS dword per lane and the LR is one aligned u16 read per lane (see
+# SubtileScaleEmit.emitScaleDsRead).
+_MXS_B8_2D = dict(scaleLayout=MFMA_SCALE_16x16_1B_MX32x32, instK=128, bpe=1, supportedTypes=('fp8', 'bf8'))
+MXSA_B8_2D = MXScaleTilePair(gr=MXScaleGRGeometry(**_MXS_B8_2D, loadWidth=MX_SCALE_2D_DTL_BYTES), lr=MXScaleLRGeometry(**_MXS_B8_2D, loadWidth=2))
+
 # C/D output: 128-bit store = 4 f32 elements along N
 CD_F32 = CDTile_1x1(mmaLayout=MFMA_16x16_1B_4N_4V, bpe=4, supportedTypes=('f32',), storeShape=LoadShape(m=1, k=4))
 # Wave32 f32 output: 8 VGPRs per lane (WMMA V3 gfx1250)
@@ -380,6 +392,8 @@ def selectMXScaleGeometry(kernel: dict, tc: str) -> MXScaleTilePair:
   if dtype.is6bitFloat() or dtype.isFloat4():
     return MXSA_B4 if tc == 'MXSA' else MXSB_B4
   if dtype.is8bitFloat():
+    if isMx2DSubtileScale(kernel, tc):
+      return MXSA_B8_2D
     return MXSA_B8 if tc == 'MXSA' else MXSB_B8
   raise NotImplementedError(f"selectMXScaleGeometry: unsupported dtype {dtype} for tc={tc}")
 
@@ -461,6 +475,10 @@ class TileInfo:
   grKWindowSplit   = 1
   grWindowsPerWave = 1
   grOtherAxisWaves = 1
+  # Only the A operand can be loaded global->VGPR on the subtile path.
+  isDirectToVgpr   = False
+  # Offset registers of the global->VGPR loads; set while they are allocated.
+  dtvOffsets       = None
   # Row padding is a TDM (gfx1250) concern, so non-AB tiles carry none.
   ldsRowPadBytes   = 0
 
@@ -477,6 +495,7 @@ class TileInfo:
     # apply the ordinary LDS swizzle to these tensors.
     self.isPreShuffled = isAB and kernel["ProblemType"].get(
         "SwizzleTensor%s" % _tc, False)
+    self.isDirectToVgpr = tc == 'A' and bool(kernel.get("DirectToVgprA", False))
 
     # --- Extract kernel config ---
     if isinstance(geometry, (ABTilePair, MXScaleTilePair)):
@@ -669,7 +688,11 @@ class TileInfo:
       self.loadRatioGR         = 0
       self.numGRPerSubtile     = 1
       self.numGRTotal          = 1  # one buffer_load covers the full scale tile grid
-      self.grBytesPerLoad      = gr_cfg.subtileShape[0] * gr_cfg.subtileShape[1] * gr_cfg.mmaTileSize
+      self.scaleRowsPerGroup   = gr_cfg.scaleLayout.rowsPerGroup
+      assert self.scaleRowsPerGroup == mxHostScaleRowsPerGroup(kernel, tc), \
+        "the selected scale geometry disagrees with isMx2DSubtileScale"
+      self.grBytesPerLoad      = (gr_cfg.subtileShape[0] * gr_cfg.subtileShape[1] * gr_cfg.mmaTileSize
+                                  * self.scaleRowsPerGroup // MX_SCALE_GROUP_ROWS)
       self._mxBlock            = geometry.gr.scaleLayout.mxBlock
 
       _lrBytesPerLoad          = geometry.lr.loadWidth * self.waveSize
@@ -881,9 +904,12 @@ class TileInfo:
   # --- Register allocation ---
 
   def allocOffsetRegisters(self, writer, kernel):
-    if self.gr is not None:
+    if self.isDirectToVgpr:
+      self.dtvOffsets = allocDtvOffsetRegs(writer, kernel, self)
+    # A direct-to-VGPR operand bypasses LDS, so it needs no LDS-path GR/LR offsets.
+    if self.gr is not None and not self.isDirectToVgpr:
       self.gr.allocOffsetRegisters(self, writer, kernel)
-    if self.lr is not None:
+    if self.lr is not None and not self.isDirectToVgpr:
       self.lr.allocOffsetRegisters(self, writer, kernel)
     # MXScaleTilePair offset registers
     # should be managed by scale-specific alloc in SubtileScaleEmit.py
@@ -891,12 +917,14 @@ class TileInfo:
       self._sharedVgprGROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprGROffset")]
       numLR = 1
       if self.oddTileScale:
-        # Aligned pair reads through one address register (+ its LDS swap) and a
-        # persistent byte selector for the v_perm fix-up.
+        # Aligned pair reads through one address register (+ its LDS swap) and, when
+        # a fix-up is emitted, a persistent byte selector for its v_perm.
         numLR = 2 if self.scaleMode == "modtile" else 1   # modtile: pair part, mod tile
-        self._scalePermSelVgpr = writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_scalePermSel")
+        if self.scalePermNeedsSelector:
+          self._scalePermSelVgpr = writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_scalePermSel")
       self._sharedVgprLROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffset") for _ in range(numLR)]
-      self._sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffsetSwap") for _ in range(numLR)]
+      self._sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffsetSwap")
+                                      for _ in range(numLR)]
 
   def allocVgprTileRegisters_legacy(self, writer, kernel):
     """Allocate data tile registers for A/B/D MMA operands.
@@ -933,6 +961,9 @@ class TileInfo:
         self.vgprTiles[-1].append(vstart + k)
 
   def deallocOffsetRegisters(self, writer, kernel):
+    if self.dtvOffsets is not None:
+      deallocDtvOffsetRegs(writer, self.dtvOffsets)
+      self.dtvOffsets = None
     if self.gr is not None:
       self.gr.deallocOffsetRegisters(self, writer, kernel)
     if self.lr is not None:
@@ -1024,6 +1055,19 @@ class TileInfo:
   def scalePermSelVgpr(self):
     """The vgpr holding the byte selector of an odd scale dimension's v_perm fix-up (None without a scheme)."""
     return getattr(self, '_scalePermSelVgpr', None)
+
+  @property
+  def scalePermNeedsSelector(self):
+    """True when an odd scale dimension emits a v_perm fix-up, which needs the byte selector.
+
+    The 2D A scale skips the fix-ups of a register from itself (scaleFixIsIdentity): the mod tile's and
+    the last pair's. Another fix-up exists only in a "perm" dimension of three tiles or more.
+    """
+    if not self.oddTileScale:
+      return False
+    if not isScale2D(self):
+      return True
+    return self.scaleMode == "perm" and self.localMMATileGrid[0] >= 3
 
   @property
   def sharedVgprLROffset(self):
@@ -1427,7 +1471,7 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   per-macro-iteration advance is what the multi-DU GR_INC pass emits as one
   GRIncOp per (tensor, uid): `numUnroll[tensor]` increments per tensor, each of
   `loopDepthUBytes` for data (SubtileGREmit._emitGRPtrUpdate_TLU0) and of
-  `lrSubtileSize*lrGlobalSubtileGrid[1]` for scale (SubtileScaleEmit.emitScaleGRPtrUpdate).
+  `scaleEpochInc` for scale (SubtileScaleEmit.emitScaleGRPtrUpdate).
   So the rewind is numUnroll[tensor] * (per-inc bytes). Verified by codegen + a
   runtime SrdX-AddressX probe: each of the four SRDs is over-advanced by exactly
   one macro-DU (256B for the MT256x256 MXFP8 repro).
@@ -1446,15 +1490,14 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   skipped). Single-DU never reaches here (not _is_multi_du()).
   """
   module = Module("MultiDU tail SRD rewind (partial macro tile)")
-  scaleInc = lambda ti: int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
   dataInc = lambda ti: int(ti.loopDepthUBytes) * (
       int(ti.mmaTileShape[0]) if ti.isPreShuffled else 1)
   incs = [("A", int(numUnroll.get('A', 1)) * dataInc(tiA)),
           ("B", int(numUnroll.get('B', 1)) * dataInc(tiB))]
   if scaleTiA is not None:
-    incs.append(("MXSA", int(numUnroll.get('SA', 1)) * scaleInc(scaleTiA)))
+    incs.append(("MXSA", int(numUnroll.get('SA', 1)) * scaleEpochInc(scaleTiA)))
   if scaleTiB is not None:
-    incs.append(("MXSB", int(numUnroll.get('SB', 1)) * scaleInc(scaleTiB)))
+    incs.append(("MXSB", int(numUnroll.get('SB', 1)) * scaleEpochInc(scaleTiB)))
   module.addComment0(
       "Undo the PGR=1 prefetch over-advance of one macro-DU on the data/scale "
       "GR SRDs for the partial last macro tile (only for WGs that ran a main "
@@ -1473,6 +1516,11 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
                          comment=f"{tc}: undo prefetch over-advance (lo)"))
       module.add(SSubBU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
                           comment=f"{tc}: borrow (hi)"))
+      if isMx2DSubtileScale(kernel, tc):
+        # The 1D scale limit is left unrestored to keep its asm unchanged, but the 2D limit ends exactly
+        # at the tile's last scale row, so the over-advance shrink would clip the tail's real reads.
+        module.add(SAddU32(dst=sgpr(f"Srd{tc}+2"), src0=sgpr(f"Srd{tc}+2"), src1=sgpr(gate),
+                           comment=f"{tc}: restore the limit shrunk by the over-advance"))
   return module
 
 
@@ -1522,13 +1570,46 @@ def _emitDualPeriodTailScalePhase(writer, kernel, unrollIdx, scaleTiA, scaleTiB)
   return module
 
 
+def buildWithSpareSetOnReuseGap(build):
+  """Call build(dtvSpareSet), with the spare A set only when the plain rotation leaves a load too close to a read.
+
+  A DepthU with few MFMAs cannot keep DTV_MIN_MFMA_GAP between the last read of an A register and the load that
+  refills it.  Any other failure, and a second reuse gap, propagate.
+  """
+  try:
+    return build(False)
+  except DtvReuseGapError:
+    return build(True)
+
+
+def buildWithRingOnOverflow(build, fits, ringSizes):
+  """Call build(dtvSpareSet, dtvRing): the plain or spare-set schedule, and the late A ring when that one does not fit.
+
+  The rotation of a DepthU's worth of A sets per prefetched DepthU can ask for more registers than the kernel has.
+  The late ring then keeps a few sets, one per window in flight, and a ring size is tried from the smallest up until
+  one keeps DTV_MIN_MFMA_GAP between the last read of a set and its next load.  A larger ring only needs more
+  registers, so the first that builds is the one returned, whether or not it fits: the caller reports the overflow.
+  A failure of the plain or spare-set build, a second reuse gap included, propagates, and so does any failure of a
+  ring other than its reuse gap.  Without a ring that builds, the plain schedule is returned.
+  """
+  scheduler = buildWithSpareSetOnReuseGap(lambda dtvSpareSet: build(dtvSpareSet, 0))
+  if not ringSizes or fits(scheduler):
+    return scheduler
+  for ring in ringSizes:
+    try:
+      return build(False, ring)
+    except DtvReuseGapError:
+      continue
+  return scheduler
+
+
 def mainLoop(writer, kernel):
   module = Module()
   tensorParametersA = writer.tPA
   tensorParametersB = writer.tPB
 
   pgr = kernel["PrefetchGlobalRead"]
-  assert pgr in (0, 1, 2), "SubtileBasedKernel only supports PGR=0, PGR=1, and PGR=2, got PGR=%d" % pgr
+  assert pgr in (0, 1, 2, 3), "SubtileBasedKernel only supports PGR=0, 1, 2 and 3, got PGR=%d" % pgr
 
   tiA = writer.states.a.tileInfo
   tiB = writer.states.b.tileInfo
@@ -1543,7 +1624,10 @@ def mainLoop(writer, kernel):
   grMNA, grKA = tiA.subtileShape[0], tiA.subtileShape[1] * int(tiA.grKWindowSplit)
   grMNB, grKB = tiB.subtileShape[0], tiB.subtileShape[1] * int(tiB.grKWindowSplit)
   # TDM: one tensor_load_to_lds covers the full localMMATileGrid.
-  if kernel.get("enableTDMA", False):
+  if tiA.isDirectToVgpr:
+    # Each load fills one MFMA tile for one K window of the operand registers.
+    grAGran = ReadGranularity(mn=1, k=1)
+  elif kernel.get("enableTDMA", False):
     grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=tiA.localMMATileGrid[1])
   else:
     grAGran = ReadGranularity(mn=grMNA, k=grKA) if tiA.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNA, k=grKA)
@@ -1573,7 +1657,14 @@ def mainLoop(writer, kernel):
   # PrefetchLocalRead=1 on a pgr=0 kernel would double-buffer operands that used
   # to share one set, which overflows the VGPR budget on wide tiles
   # (e.g. BBS MT496x64 MIWaveTile [31,1] needs 256).
-  schedulerPlr = 0 if kernel.get("_DualPeriodMXFP8") else -1
+  #
+  # PrefetchLocalRead of two or more selects that lookahead distance; Solution
+  # only lets it through for a kernel the deeper schedule is built for.
+  solutionPlr = kernel["PrefetchLocalRead"]
+  if kernel.get("_DualPeriodMXFP8"):
+    schedulerPlr = 0
+  else:
+    schedulerPlr = solutionPlr if solutionPlr >= 2 else -1
 
   M = tiA.localMMATileGrid[0]
   N = tiB.localMMATileGrid[0]
@@ -1618,8 +1709,10 @@ def mainLoop(writer, kernel):
 
   vgprBudget = writer.states.regCaps["MaxVgpr"]
   vgprUsed = writer.vgprPool.size() - writer.vgprPool.available()
-  singlePartition = ((pgr == 0) or (schedulerPlr == 0)) \
-      and not schedulerPartitionPrefetch
+  # PGR 3 supports one partition only, so a tile that does not fit is reported as a
+  # register overflow, like PLR 0/2/3, instead of tripping the scheduler assertion.
+  singlePartition = (((pgr in (0, 3)) or (schedulerPlr in (0, 2, 3))) \
+      and not schedulerPartitionPrefetch) or tiA.isDirectToVgpr
   if forcedPartition is not None:
       candidates = [forcedPartition]
   else:
@@ -1702,7 +1795,7 @@ def mainLoop(writer, kernel):
         sizes_ = [full_] + [s_ for s_ in range(1, full_) if s_ % SCALE_SUBTILES_PER_GROUP == 0 and 2 * s_ >= full_]
         candidates = [((s_, other_) if idx_ == 0 else (other_, s_)) for s_ in sizes_]
 
-  def buildSchedule(partSizeM, partSizeN):
+  def buildScheduleWith(partSizeM, partSizeN, dtvSpareSet, dtvRing):
     hasTDM = bool(kernel.get("enableTDMA")) and bool(kernel.get("enableTDMB"))
     grPlacement = (GRPlacementStrategy.BUNCHED if hasTDM
                    else GRPlacementStrategy.SPREAD)
@@ -1723,6 +1816,10 @@ def mainLoop(writer, kernel):
         pgr=schedulerPgr,
         plr=schedulerPlr,
         doubleBufferTensors=schedulerDoubleBuffer,
+        dtvTensors=('A',) if tiA.isDirectToVgpr else (),
+        dtvSpareSet=dtvSpareSet,
+        dtvRing=dtvRing,
+        hasTailLoop=not kernel["NoTailLoop"],
         prefetchNextPartition=schedulerPartitionPrefetch,
         uniformPgrEpoch=(schedulerPartitionPrefetch and schedulerPgr == 2),
         grLoadsPerAtom=grLoadsPerAtom,
@@ -1733,6 +1830,7 @@ def mainLoop(writer, kernel):
                     if kernel.get("_DualPeriodMXFP8") else 1),
         blockSched=blockSched,
         isMxf4Subtile=isMxf4SubtilePath(kernel),
+        progressiveFirstWait=isMxf8SubtilePath(kernel) and pgr == 1,
         tailOwnTiles=tailOwnTiles,
         tailPartitionSizeN=tailPartitionSizeN,
         tailPartitionSizeM=tailPartitionSizeM,
@@ -1743,6 +1841,14 @@ def mainLoop(writer, kernel):
     scheduler = LogicalScheduler(cfg)
     scheduler.build()
     return scheduler
+
+  # A late ring holds at most one DepthU of windows plus the one being read.
+  ringSizes = range(2, tiA.localMMATileGrid[1] + 2) if tiA.isDirectToVgpr else ()
+
+  def buildSchedule(partSizeM, partSizeN):
+    return buildWithRingOnOverflow(
+        lambda dtvSpareSet, dtvRing: buildScheduleWith(partSizeM, partSizeN, dtvSpareSet, dtvRing),
+        fitsBudget, ringSizes)
 
   # What a partition has to fit: the loop's tiles and, for a kernel with an
   # odd scale dimension, what the kernel takes on top of them while the loop
@@ -1778,6 +1884,13 @@ def mainLoop(writer, kernel):
     refused.append("%r x %r: %d vgprs%s, %d available" % (
         partSizeM, partSizeN, scheduler.getNumVgpr(tiA, tiB, scaleTiA, scaleTiB),
         " + %d for the tail's iteration count" % tailScratch if tailScratch else "", vgprBudget - vgprUsed))
+  # Direct-to-VGPR A has only the one-partition candidate, so a miss means its operand sets do not fit.
+  if tiA.isDirectToVgpr and not fits:
+    raise UnschedulableKernelError(
+        "%s: direct-to-vgpr A needs %d vgprs, %d available" % (
+            writer.states.kernelName,
+            scheduler.getNumVgpr(tiA, tiB, scaleTiA, scaleTiB) if scheduler else -1,
+            vgprBudget - vgprUsed))
   # A half-disjoint dual-period main loop has no fallback.  getSourceFileString
   # turns the RuntimeError into a codegen failure: tuning drops the kernel, and
   # a library build stops unless it is error tolerant.
@@ -1813,6 +1926,9 @@ def mainLoop(writer, kernel):
       if dim not in writer.states.modTileGlobalReadDims:
         raise OddScaleSchemeError("%s: \"modtile\" on dimension %d, but its global read does not follow the ownership"
                                   % (writer.states.kernelName, dim))
+  if scheduler.config.dtvRing:
+    module.add(allocDtvRingSoffsets(writer, kernel, tiA))
+    module.add(shiftDtvRingSrdLimit(kernel, tiA, True))
   scheduler.allocVgprTiles(writer, tiA, tiB,
                            scaleTileInfoA=scaleTiA, scaleTileInfoB=scaleTiB)
   dtileInfo = writer.states.d.tileInfo
@@ -1885,6 +2001,8 @@ def mainLoop(writer, kernel):
       # (no-op outside UseSubtileImpl A/B). Needed for bf16 (boundary DTL
       # load) and fp4 (regular tail-loop dwordx4 must see the actual K_rem
       # to avoid pulling stale OOB-zeroed dwords into LDS).
+      if scheduler.config.dtvRing:
+        module.add(shiftDtvRingSrdLimit(kernel, tiA, False))
       module.add(writer.computeTailLoopSrdLimit(
           kernel, [tensorParametersA, tensorParametersB]))
       # MX scale operands: SrdMXS{A,B}+2 tightened with K_pad=256 (host scale

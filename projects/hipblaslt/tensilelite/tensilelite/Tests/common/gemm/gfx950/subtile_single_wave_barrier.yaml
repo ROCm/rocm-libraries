@@ -1,0 +1,521 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# MXFP8 subtile single-wave validation (gfx950): a one-wave workgroup (WG16x4x1, MT16x16,
+# MI16x16x128) emits no s_barrier. A single wave runs in program order, so the ordering it still
+# needs comes from the s_waitcnt instructions that stay: vmcnt before a local read of
+# direct-to-LDS data and lgkmcnt(0) before an LDS overwrite. A dropped wait would show as stale
+# LDS data, so the groups cover:
+#
+#   * scale mode 1001 (MXBlockA 32) and 1020 (MXBlockA [32, 32]), SwizzleTensorA off and on;
+#   * epilogue off, and on (bias [s, b], ScaleAlphaVec, scalar ScaleAB, beta);
+#   * StreamK and DataParallel, DepthU 256/512/1024, PGR 1 to 3 and PLR 0 to 3 (combinations the
+#     generator rejects are skipped);
+#   * partial tiles (N = 50, 17; M = 1000 where the mode allows it), a K tail (1280, 7168), K at
+#     and below DepthU (256), a small M (48) and a long K for the StreamK fixup (16384, 7168).
+# Validation is on for every size; A and B are TrigSin so a wrong tile or a stale buffer changes
+# the result, and C is not zero so the beta path reads real data.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 3
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  MaxWorkspaceSize: 13421772800
+  DataInitTypeA: 12
+  DataInitTypeB: 12
+  DataInitTypeC: 3
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 2
+  DataInitTypeBias: 3
+  DataInitTypeScaleAlphaVec: 12
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  MXScaleFormat: 1
+  BoundsCheck: 0
+  KeepBuildTmp: True
+  RotatingBufferSize: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  ########################################
+  # MXFP8 TN, mode 1001, SwizzleTensorA off, epilogue off
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - AssertSummationElementMultiple: [32]
+        - AssertFree0ElementMultiple: [1]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - MXLoadInst: [BufferLoad]
+        - PostLoopStoreInNll: [False]
+        - StaggerU: [0]
+        - StoreVectorWidth: [4]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - WorkGroupMapping: [1]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256, 512, 1024]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 50, 1, 4096]
+          - Exact: [1152, 17, 2, 1280]
+          - Exact: [48, 64, 1, 384]
+          - Exact: [1152, 64, 1, 256]
+          - Exact: [1152, 64, 1, 1152]
+          - Exact: [64, 64, 1, 16384]
+          - Exact: [1152, 64, 1, 7168]
+          - Exact: [1000, 64, 1, 2048]
+
+  ########################################
+  # MXFP8 TN, mode 1001, SwizzleTensorA on, epilogue off
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - AssertSummationElementMultiple: [128]
+        - AssertFree0ElementMultiple: [16]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - MXLoadInst: [BufferLoad]
+        - PostLoopStoreInNll: [False]
+        - StaggerU: [0]
+        - StoreVectorWidth: [4]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - WorkGroupMapping: [1]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256, 512, 1024]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 50, 1, 4096]
+          - Exact: [1152, 17, 2, 1280]
+          - Exact: [48, 64, 1, 384]
+          - Exact: [1152, 64, 1, 256]
+          - Exact: [1152, 64, 1, 1152]
+          - Exact: [64, 64, 1, 16384]
+          - Exact: [1152, 64, 1, 7168]
+
+  ########################################
+  # MXFP8 TN, mode 1020, SwizzleTensorA off, epilogue off
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - AssertSummationElementMultiple: [32]
+        - AssertFree0ElementMultiple: [1]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - MXLoadInst: [BufferLoad]
+        - PostLoopStoreInNll: [False]
+        - StaggerU: [0]
+        - StoreVectorWidth: [4]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - WorkGroupMapping: [1]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256, 512, 1024]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 50, 1, 4096]
+          - Exact: [1152, 17, 2, 1280]
+          - Exact: [48, 64, 1, 384]
+          - Exact: [1152, 64, 1, 256]
+          - Exact: [1152, 64, 1, 1152]
+          - Exact: [64, 64, 1, 16384]
+          - Exact: [1152, 64, 1, 7168]
+          - Exact: [1000, 64, 1, 2048]
+
+  ########################################
+  # MXFP8 TN, mode 1020, SwizzleTensorA on, epilogue off
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - AssertSummationElementMultiple: [128]
+        - AssertFree0ElementMultiple: [16]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - MXLoadInst: [BufferLoad]
+        - PostLoopStoreInNll: [False]
+        - StaggerU: [0]
+        - StoreVectorWidth: [4]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - WorkGroupMapping: [1]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256, 512, 1024]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 50, 1, 4096]
+          - Exact: [1152, 17, 2, 1280]
+          - Exact: [48, 64, 1, 384]
+          - Exact: [1152, 64, 1, 256]
+          - Exact: [1152, 64, 1, 1152]
+          - Exact: [64, 64, 1, 16384]
+          - Exact: [1152, 64, 1, 7168]
+
+  ########################################
+  # MXFP8 TN, mode 1001, SwizzleTensorA off, epilogue on
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      UseBias: 1
+      BiasDataTypeList: [s, b]
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseScaleAB: Scalar
+      UseScaleAlphaVec: 1
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - AssertSummationElementMultiple: [32]
+        - AssertFree0ElementMultiple: [1]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - MXLoadInst: [BufferLoad]
+        - PostLoopStoreInNll: [False]
+        - StaggerU: [0]
+        - StoreVectorWidth: [4]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - WorkGroupMapping: [1]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256, 512, 1024]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 50, 1, 4096]
+          - Exact: [1152, 17, 2, 1280]
+          - Exact: [48, 64, 1, 384]
+          - Exact: [1152, 64, 1, 256]
+          - Exact: [1152, 64, 1, 1152]
+          - Exact: [64, 64, 1, 16384]
+          - Exact: [1152, 64, 1, 7168]
+          - Exact: [1000, 64, 1, 2048]
+        - BiasTypeArgs: ['s', 'b']
+        - ActivationArgs:
+          - - {Enum: none}
+
+  ########################################
+  # MXFP8 TN, mode 1001, SwizzleTensorA on, epilogue on
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      UseBias: 1
+      BiasDataTypeList: [s, b]
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseScaleAB: Scalar
+      UseScaleAlphaVec: 1
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - AssertSummationElementMultiple: [128]
+        - AssertFree0ElementMultiple: [16]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - MXLoadInst: [BufferLoad]
+        - PostLoopStoreInNll: [False]
+        - StaggerU: [0]
+        - StoreVectorWidth: [4]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - WorkGroupMapping: [1]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256, 512, 1024]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 50, 1, 4096]
+          - Exact: [1152, 17, 2, 1280]
+          - Exact: [48, 64, 1, 384]
+          - Exact: [1152, 64, 1, 256]
+          - Exact: [1152, 64, 1, 1152]
+          - Exact: [64, 64, 1, 16384]
+          - Exact: [1152, 64, 1, 7168]
+        - BiasTypeArgs: ['s', 'b']
+        - ActivationArgs:
+          - - {Enum: none}
+
+  ########################################
+  # MXFP8 TN, mode 1020, SwizzleTensorA off, epilogue on
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      UseBias: 1
+      BiasDataTypeList: [s, b]
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseScaleAB: Scalar
+      UseScaleAlphaVec: 1
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - AssertSummationElementMultiple: [32]
+        - AssertFree0ElementMultiple: [1]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - MXLoadInst: [BufferLoad]
+        - PostLoopStoreInNll: [False]
+        - StaggerU: [0]
+        - StoreVectorWidth: [4]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - WorkGroupMapping: [1]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256, 512, 1024]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 50, 1, 4096]
+          - Exact: [1152, 17, 2, 1280]
+          - Exact: [48, 64, 1, 384]
+          - Exact: [1152, 64, 1, 256]
+          - Exact: [1152, 64, 1, 1152]
+          - Exact: [64, 64, 1, 16384]
+          - Exact: [1152, 64, 1, 7168]
+          - Exact: [1000, 64, 1, 2048]
+        - BiasTypeArgs: ['s', 'b']
+        - ActivationArgs:
+          - - {Enum: none}
+
+  ########################################
+  # MXFP8 TN, mode 1020, SwizzleTensorA on, epilogue on
+  ########################################
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      UseBias: 1
+      BiasDataTypeList: [s, b]
+      Activation: True
+      ActivationType: hipblaslt_all
+      UseScaleAB: Scalar
+      UseScaleAlphaVec: 1
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1]
+        - AssertSummationElementMultiple: [128]
+        - AssertFree0ElementMultiple: [16]
+        - GlobalReadVectorWidthA: [16]
+        - GlobalReadVectorWidthB: [16]
+        - GlobalSplitU: [0]
+        - MXLoadInst: [BufferLoad]
+        - PostLoopStoreInNll: [False]
+        - StaggerU: [0]
+        - StoreVectorWidth: [4]
+        - TileProcessingStrategy: [StreamK, DataParallel]
+        - TransposeLDS: [1]
+        - UseSubtileImpl: [True]
+        - VectorWidthA: [1]
+        - VectorWidthB: [1]
+        - WorkGroup: [[16, 4, 1]]
+        - WorkGroupMapping: [1]
+        - WorkAssignment: [StaticGrid]
+        - DepthU: [256, 512, 1024]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [1152, 50, 1, 4096]
+          - Exact: [1152, 17, 2, 1280]
+          - Exact: [48, 64, 1, 384]
+          - Exact: [1152, 64, 1, 256]
+          - Exact: [1152, 64, 1, 1152]
+          - Exact: [64, 64, 1, 16384]
+          - Exact: [1152, 64, 1, 7168]
+        - BiasTypeArgs: ['s', 'b']
+        - ActivationArgs:
+          - - {Enum: none}

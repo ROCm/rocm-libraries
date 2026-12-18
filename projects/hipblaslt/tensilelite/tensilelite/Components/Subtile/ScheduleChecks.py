@@ -6,7 +6,7 @@
 from rocisa.code import Label, TextBlock
 from rocisa.instruction import LocalReadInstruction, SNop
 from .InstructionPredicates import (
-    _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _isBarrier, _isBufferLoad, _isBufferStore,
+    _MAX_LGKM_WAIT, _bodyLeaves, _dsReadDstAddr, _isBarrier, _isBufferLoad, _isBufferStore, _isVmemLoad,
     _instructionRegisterSpans, _isComment, _isControlFlow, _isDsRead, _isMfma, _isWaitCnt,
     _issuedCounts, _lgkmCount, _lgkmInFlightAfter, _mayIncrementLgkm, _registerIndex, _registerSpan, _spansOverlap,
     _vmCount,
@@ -308,7 +308,7 @@ def checkMainLoopLdsOverwrites(bodies, origins):
     return checked
 
 
-def checkMainLoopLdsReads(bodies, origins, repeats=2):
+def checkMainLoopLdsReads(bodies, origins, repeats=2, needsBarrier=True):
     """Raise unless every main-loop A/B read of LDS the loop's own
     direct-to-LDS loads fill comes after those loads have landed.
 
@@ -319,6 +319,8 @@ def checkMainLoopLdsReads(bodies, origins, repeats=2):
     so every wave's copy has landed. Loads retire in order. Reads of the
     MTs the preloop loads are not checked, nor are scales. An exit path
     is checked by passing its bodies in run order with ``repeats=1``.
+    A single-wave workgroup (needsBarrier False) emits no s_barrier, and its
+    own wait is all that orders its read behind its load.
 
     Returns the number of reads checked.
     """
@@ -341,7 +343,7 @@ def checkMainLoopLdsReads(bodies, origins, repeats=2):
                     later += _issuedCounts(inst)[1] or 0
             elif _isBarrier(inst):
                 return True
-        return False
+        return retired and not needsBarrier
 
     for at, (_inst, o) in enumerate(seq):
         if not (o and o[0] == "lr" and o[2] >= firstLoaded):
@@ -432,4 +434,125 @@ def checkBarriersFollowLocalReadDrain(bodies):
                             + ("an unknown number of" if bound is None else f"up to {bound}")
                             + " local reads in flight")
                 bound = _lgkmInFlightAfter(bound, inst)
+    return checked
+
+
+def _vgprSpanIndices(span):
+    """The VGPR indices of a register span, empty for anything but a concrete VGPR."""
+    if span is None or span[0] != "v" or not isinstance(span[1], int):
+        return frozenset()
+    return frozenset(range(span[1], span[1] + span[2]))
+
+
+def _vgprsTouched(inst, roles=("dst", "src")):
+    """Concrete VGPR indices inst names in one of roles."""
+    regs = set()
+    for role, span in _instructionRegisterSpans(inst):
+        if role in roles:
+            regs |= _vgprSpanIndices(span)
+    return regs
+
+
+def _aLoadRegisters(inst, aRegisters):
+    """The VGPRs a buffer load writes when it fills the direct-to-VGPR operand, else empty."""
+    if not _isVmemLoad(inst):
+        return frozenset()
+    # A buffer load names its destination first; one that fills LDS has none.
+    params = inst.getParams()
+    written = _vgprSpanIndices(_registerSpan(params[0] if params else None))
+    return written if written & aRegisters else frozenset()
+
+
+def checkDirectToVgprLoadsRetireBeforeUse(bodies, aRegisters):
+    """Raise unless every direct-to-VGPR A load has retired before anything touches its registers.
+
+    bodies are (name, module) in run order.  The VMEM loads in flight are kept
+    oldest first: the A loads with the registers they fill, every other load as
+    a placeholder.  Loads retire in order, so a wait for N keeps the last N.  A
+    wait that does not count VMEM ops retires nothing.  Stores are not tracked,
+    which keeps more loads in flight than there are and so only makes the check
+    stricter.  An MFMA that reads a register an in-flight A load fills, and any
+    other instruction that reads or writes one, including a later A load into
+    it or a store that reuses the set, takes whatever the register holds.
+
+    Returns the number of A-reading MFMAs checked.
+    """
+    inFlight, checked = [], 0
+    for name, body in bodies:
+        for _c, inst in _bodyLeaves(body):
+            if _isComment(inst):
+                continue
+            if _isWaitCnt(inst):
+                count = _vmCount(inst)
+                if count is not None:
+                    inFlight = inFlight[-count:] if count else []
+                continue
+            touched = _vgprsTouched(inst)
+            for load in inFlight:
+                if load is not None and load & touched:
+                    raise RuntimeError(
+                        f"{name}: v{sorted(load & touched)[0]} is used by "
+                        f"'{_codeText(inst)}' while the A load that fills it has not retired")
+            if _isMfma(inst) and touched & aRegisters:
+                checked += 1
+            if _isVmemLoad(inst):
+                inFlight.append(_aLoadRegisters(inst, aRegisters) or None)
+    return checked
+
+
+def checkDirectToVgprReuseGap(bodies, aRegisters, minGap):
+    """Raise unless every A load issues at least minGap MFMAs after the last MFMA reading its registers.
+
+    bodies are (name, module) in run order.  A load whose registers no earlier
+    MFMA of the walked sequence reads is not held to a gap.
+
+    Returns the number of A loads checked.
+    """
+    lastRead, issued, checked = {}, 0, 0
+    for name, body in bodies:
+        for _c, inst in _bodyLeaves(body):
+            if _isMfma(inst):
+                issued += 1
+                for reg in _vgprsTouched(inst, ("src",)):
+                    lastRead[reg] = issued
+                continue
+            filled = _aLoadRegisters(inst, aRegisters)
+            if not filled:
+                continue
+            checked += 1
+            for reg in sorted(filled):
+                if reg in lastRead and issued - lastRead[reg] < minGap:
+                    raise RuntimeError(
+                        f"{name}: an A load into v{reg} issues {issued - lastRead[reg]} MFMAs after "
+                        f"the last one reading it, below {minGap}")
+    return checked
+
+
+def checkDirectToVgprKeepsLiveA(bodies, aRegisters):
+    """Raise unless no instruction overwrites an A register that an MFMA behind it still reads.
+
+    bodies are (name, module) in run order.  The fused store of a PostLoopStoreInNll
+    kernel takes registers from operand sets it believes dead, and its MFMAs moved
+    behind it still need theirs: a set lent too early is read as the store's data.
+    An A load refills the register, and an instruction that reads the register it
+    writes keeps its value (a K mask).
+
+    Returns the number of A-reading MFMAs checked.
+    """
+    leaves = [(name, inst) for name, body in bodies for _c, inst in _bodyLeaves(body) if not _isComment(inst)]
+    live, checked = set(), 0
+    for name, inst in reversed(leaves):
+        if _isMfma(inst):
+            sources = _vgprsTouched(inst, ("src",)) & aRegisters
+            checked += bool(sources)
+            live |= sources
+            continue
+        filled = _aLoadRegisters(inst, aRegisters)
+        if filled:
+            live -= filled
+            continue
+        clobbered = (_vgprsTouched(inst, ("dst",)) & live) - _vgprsTouched(inst, ("src",))
+        if clobbered:
+            raise RuntimeError(
+                f"{name}: '{_codeText(inst)}' overwrites v{sorted(clobbered)[0]}, an A register a later MFMA reads")
     return checked

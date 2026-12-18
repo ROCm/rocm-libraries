@@ -168,6 +168,29 @@ def isMxf4SubtilePath(kernel) -> bool:
         return False
 
 
+def isMxf8SubtilePath(kernel) -> bool:
+    """Scope gate for the MXFP8 subtile prologue work: gfx950 buffer-load MX fp8.
+
+    Narrower than UseSubtileImpl for the same reason as isMxf4SubtilePath: that
+    flag is on for gfx1250 as well, whose TDM kernels must not move. fp4 stays
+    with isMxf4SubtilePath, which this excludes so the two never both apply.
+
+    Tolerant of partially-built state, and treats anything it cannot classify as
+    "not MXFP8".
+    """
+    try:
+        pt = kernel["ProblemType"]
+        if not (kernel.get("UseSubtileImpl") and pt["MXBlockA"] and pt["MXBlockB"]):
+            return False
+        if not (pt["DataTypeA"].isFloat8() and pt["DataTypeB"].isFloat8()):
+            return False
+        if isMxf4SubtilePath(kernel) or kernel.get("enableTDMA") or kernel.get("enableTDMB"):
+            return False
+        return bool(kernel["BufferLoad"]) and tuple(kernel["ISA"])[:2] == (9, 5)
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def plsinStoreDataTypes(kernel) -> bool:
     """MX fp4 or MX fp8 in, bf16 out -- what the PLSIN fused store is built for.
 
@@ -291,16 +314,32 @@ def isSubtileSwizzledTensor(kernel) -> bool:
     blocks have their own swizzle (HasMXScaleSwizzle, graTileAssignmentScaleSwizzled)
     on a separate layout and a separate read, and nothing here applies to it.
 
-    Distinct from isMxf4SubtilePath even though it currently answers the same
-    question. Nothing about reading a pre-swizzled operand is tied to MXF4 or to
-    a bf16 output -- the layout and the K step are functions of the element size
-    and the matrix instruction, so MXFP8 and BF16 would work the same way. They
-    are simply untuned and untested here, and out of scope for this change, so
-    the narrower gate stands in. Widening is then one edit in one place rather
-    than three, and it will not disturb the store and schedule work, which is
+    Independent of the output type: the pre-shuffled operand layout and the K
+    step are functions of the element size and the matrix instruction, so MXF4
+    and MX fp8 share the read for any D type. The store and schedule work is
     genuinely MXF4-and-bf16 specific and stays on isMxf4SubtilePath.
+
+    TN subtile only, with one of two arms. fp4 on both operands. fp8 (OCP E4M3
+    or E5M2, in any pairing) with block scales on both operands, because MX fp8
+    is the only fp8 subtile configuration that ships. Mixed fp4 and fp8, plain
+    fp8, fnuz fp8 (gfx942-only) and non-TN layouts are out of scope.
+
+    Tolerant of partially-built state like its neighbours, and "not in scope" is
+    the answer for anything it cannot classify.
     """
-    return isMxf4SubtilePath(kernel)
+    try:
+        pt = kernel["ProblemType"]
+        tn = bool(pt["TransposeA"]) and not bool(pt["TransposeB"])
+        if not (bool(kernel.get("UseSubtileImpl")) and tn):
+            return False
+        dtA = pt["DataTypeA"]
+        dtB = pt["DataTypeB"]
+        if dtA.isFloat4() and dtB.isFloat4():
+            return True
+        ocpFp8 = (dtA.isFloat8() or dtA.isBFloat8()) and (dtB.isFloat8() or dtB.isBFloat8())
+        return ocpFp8 and bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB"))
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 def plsinStoreScope(kernel) -> bool:
@@ -796,31 +835,16 @@ def wmmaV3InputVgprLayout(wmma: Sequence[int], dtypeBitWidth: Optional[int] = No
     else:
         assert False, f"Unhandled WMMA: {wmma}"
 
+# MUBUF offset12 is a 12-bit unsigned field.  rocisa does not range-check it, so an
+# oversized offset would be emitted verbatim rather than rejected.
+MUBUF_OFFSET12_MAX = 4095
+
 # The host swizzles 16 free-dim rows per nO tile (the rows of a 16x16 WMMA) on every architecture. A taller
 # WMMA (32x16x128 = two stacked 16x16x128) reads several consecutive nO tiles per operand tile.
 SWIZZLE_BLOCK_ROWS = 16
 
 # Bytes moved by one buffer_load_dwordx4, the widest global load we issue.
 SWIZZLE_LOAD_BYTES = 16
-
-# MUBUF offset12 is a 12-bit unsigned field.  rocisa does not range-check it, so
-# an oversized step would be emitted verbatim rather than rejected.
-SWIZZLE_DTL_OFFSET12_MAX = 4095
-
-
-def swizzleTensorMaxDepthU(rowsPerBlock: int, bpe: float) -> int:
-    """Largest DepthU the read of a swizzled A or B can encode.
-
-    SwizzleTensor, not the MX scale swizzle: the scale blocks have their own
-    layout and their own read, and this ceiling says nothing about them.
-
-    A K step consumes a K-extent on every row of a swizzle block, so the byte
-    step is rowsPerBlock times the unit-stride count, and that product rides in
-    the DTL immediate.  The ceiling is therefore a property of the element size
-    and the matrix instruction, not of a data type: 512 for MXF4's half-byte
-    element over 16 rows, 256 for FP8, 128 for BF16.
-    """
-    return int((SWIZZLE_DTL_OFFSET12_MAX + 1) // rowsPerBlock / bpe)
 
 def swizzleGeometry(solution, tc: str) -> dict:
     """Layout of the pre-swizzled (pre-tiled) tensor `tc` ("A" or "B").

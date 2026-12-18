@@ -1180,15 +1180,16 @@ def test_modtile_single_period(gp_gfx950, gfx950_iim, assembler):
     assert len(sc.fixes(body)) == len([r for r in sc.reads(body) if r[3] is None]) >= 1
 
 
-def test_partition_candidate_that_does_not_converge(gp_gfx950, gfx950_iim, assembler, monkeypatch):
+def test_partition_candidate_that_does_not_converge(gp_gfx950, gfx950_iim, assembler, monkeypatch, capsys):
     """The scheduler says "no schedule for this candidate" with its own exception, and the search does not go on to the next candidate."""
     import tensilelite.Components.Subtile.LogicalScheduler as LS
     assert not issubclass(LS.ScheduleNotConverged, (AssertionError, RuntimeError))
     mi = [16, 16, 128, 1, 1, 13, 5, 2, 2]
     with monkeypatch.context() as m:
         m.setattr(LS.LogicalScheduler, "_assign_vgpr_tiles_free_list_pass", lambda self, pad_short_partitions: False)
-        with pytest.raises(LS.ScheduleNotConverged):
-            _emit(gfx950_iim, assembler, mi, **_DU256)
+        # the kernel is skipped like any other codegen failure, not run into the next candidate or the whole run
+        assert _dropped(gfx950_iim, assembler, mi, **_DU256) == (-2, "")
+        assert "Failed to generate assembly source code" in capsys.readouterr().out
     # an assertion inside a candidate is a failed assertion, not "next candidate"
     def broken(self, pad_short_partitions):
         raise AssertionError("broken scheduler")
@@ -1818,18 +1819,19 @@ def test_modtile_beta_arm_loads_c_at_the_mod_tile(gp_gfx950, gfx950_iim, assembl
 def test_stream_k_kernel_with_an_odd_dimension(gp_gfx950, gfx950_iim, assembler):
     """Stream-K arms of a "modtile" kernel: the loop keeps the scheme and every arm that addresses a mod tile holds the distance."""
     even = [16, 16, 128, 1, 1, 4, 4, 2, 2]
-    for over in ({"StreamK": 3}, {"StreamK": 3, "PrefetchAcrossPersistent": 1}):
-        src = _emit(gfx950_iim, assembler, _ODD_M5_2W, **dict(_DU128, **over))
-        ref = _emit(gfx950_iim, assembler, even, **dict(_DU128, **over))
-        assert len(_store_arms(src)) == len(_store_arms(ref)) > len(_store_arms(_emit(gfx950_iim, assembler, _ODD_M5_2W, **_DU128)))
-        # the loop is the plain kernel's scheme
-        assert _uses_mod_tile(src, "MXSA") and _mod_fixups(_regions(src)["MAINLOOP_C0"], "MXSA")
-        # every arm that addresses a mod tile computes the distance at its entry, once
-        post = src[src.index("Start of post-loop code"):]
-        perArm = [_dist_entries(arm, 2, 5) for arm in _store_arms(src)]
-        assert sum(len(e) for e in perArm) == len(_dist_entries(post, 2, 5)) >= 2
-        assert all(len(e) <= 1 for e in perArm)
-        assert not _dist_entries(ref, 2, 5)
+    # PrefetchAcrossPersistent is rejected for every subtile kernel (test_subtile_pap_reject.py).
+    over = {"StreamK": 3}
+    src = _emit(gfx950_iim, assembler, _ODD_M5_2W, **dict(_DU128, **over))
+    ref = _emit(gfx950_iim, assembler, even, **dict(_DU128, **over))
+    assert len(_store_arms(src)) == len(_store_arms(ref)) > len(_store_arms(_emit(gfx950_iim, assembler, _ODD_M5_2W, **_DU128)))
+    # the loop is the plain kernel's scheme
+    assert _uses_mod_tile(src, "MXSA") and _mod_fixups(_regions(src)["MAINLOOP_C0"], "MXSA")
+    # every arm that addresses a mod tile computes the distance at its entry, once
+    post = src[src.index("Start of post-loop code"):]
+    perArm = [_dist_entries(arm, 2, 5) for arm in _store_arms(src)]
+    assert sum(len(e) for e in perArm) == len(_dist_entries(post, 2, 5)) >= 2
+    assert all(len(e) <= 1 for e in perArm)
+    assert not _dist_entries(ref, 2, 5)
 
 
 @_BOTH_PATHS

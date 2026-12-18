@@ -114,6 +114,7 @@ size_t elementsToBytes(size_t numElements, hipDataType dtype)
     return numElements * realDataTypeSize(dtype);
 }
 
+// OCP E5M2 is deliberately absent: see isValidOrderForDatatype in rocblaslt_mat_utils.hpp.
 bool isSwizzleSupported(hipDataType datatype)
 {
     switch(datatype)
@@ -121,6 +122,7 @@ bool isSwizzleSupported(hipDataType datatype)
     case HIP_R_16BF:
     case HIP_R_16F:
     case HIP_R_8F_E4M3_FNUZ:
+    case HIP_R_8F_E4M3:
     case HIP_R_4F_E2M1:
     case HIP_R_6F_E2M3:
     case HIP_R_6F_E3M2:
@@ -153,6 +155,7 @@ hipblasLtOrder_t orderForDatatype(hipDataType datatype)
     case HIP_R_16BF:
         return HIPBLASLT_ORDER_COL16_4R8;
     case HIP_R_8F_E4M3_FNUZ:
+    case HIP_R_8F_E4M3:
         return HIPBLASLT_ORDER_COL16_4R16;
     case HIP_R_4F_E2M1:
         return HIPBLASLT_ORDER_COL16_4R32;
@@ -1336,6 +1339,8 @@ inline std::string fast_check_unsupported_reason(const Arguments&     arg,
                "requires use_e";
     // MX: integer_exact fills fp8 elements with small integers and E8M0 scales with 1, 2 or 4,
     // and fast_check checks against the dequantized values, so both operands must be MX fp8.
+    if(arg.scaleA == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+        return "fast_check does not support the 32x32 A scale";
     if(isBlockScaling(arg.scaleA) || isBlockScaling(arg.scaleB))
     {
         auto isMxFp8 = [](hipDataType t) { return t == HIP_R_8F_E4M3 || t == HIP_R_8F_E5M2; };
@@ -1405,6 +1410,8 @@ inline std::string partitioned_unsupported_reason(const Arguments& arg,
         return "partitions do not support a bias per batch (bias_stride)";
     if(isW4A16Scaling(arg.scaleA))
         return "partitions do not support int4 group scales (w4a16)";
+    if(arg.scaleA == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+        return "partitions do not support the 32x32 A scale";
     if(arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT
        || arg.scaleB == hipblaslt_scaling_format::Block_32_UE8M0_128_4_EXT)
         return "partitions do not support BLK32_UE8M0_128_4 scales (they need an order"
@@ -2412,6 +2419,8 @@ inline hipblasLtMatmulMatrixScale_t extMatrixScale(hipblaslt_scaling_format f)
         return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32_UE8M0_128_4_EXT;
     case hipblaslt_scaling_format::Block_128_UE8M0:
         return HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
+    case hipblaslt_scaling_format::Block_32x32_UE8M0_EXT:
+        return HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT;
     default:
         // Client scale values match the public API enum.
         if(isW4A16Scaling(f))
@@ -2953,6 +2962,35 @@ private:
     std::unique_ptr<hipblaslt_experimental::PartitionedGemm> m_gemm;
 };
 
+// The 32x32 A scale (scaleA=1020) has no fallback: reject every configuration the library
+// refuses before any allocation, also for fp4 operands, which skip the 1001 guards.
+inline void validateBlock32x32Scale(const Arguments&   arg,
+                                    hipDataType        TiA,
+                                    hipDataType        TiB,
+                                    hipblasOperation_t transA,
+                                    hipblasOperation_t transB)
+{
+    if(arg.scaleB == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+        throw std::invalid_argument("scaleB=1020 is not supported, 1020 is valid for A only");
+    if(arg.scaleA != hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+        return;
+    if(arg.scaleB != hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT)
+        throw std::invalid_argument("scaleA=1020 requires scaleB=1001");
+    if(transA != HIPBLAS_OP_T)
+        throw std::invalid_argument("scaleA=1020 requires transA=T");
+    if(transB != HIPBLAS_OP_N)
+        throw std::invalid_argument("scaleA=1020 requires transB=N");
+    if(TiA != HIP_R_8F_E4M3 || TiB != HIP_R_8F_E4M3)
+        throw std::invalid_argument("scaleA=1020 requires a_type and b_type f8_r");
+    if(arg.grouped_gemm > 1)
+        throw std::invalid_argument("scaleA=1020 does not support grouped GEMM");
+    if(arg.K[0] % 32 != 0)
+        throw std::invalid_argument("scaleA=1020 requires K to be a multiple of 32");
+    // Last, so the argument errors above hold on every device.
+    if(!swizzleDeviceIsGfx950())
+        throw std::invalid_argument("scaleA=1020 requires gfx950");
+}
+
 void testing_matmul_with_bias(const Arguments& arg,
                               hipDataType      TiA,
                               hipDataType      TiB,
@@ -2966,6 +3004,8 @@ void testing_matmul_with_bias(const Arguments& arg,
     validate_bias_gradient_batch_count(arg, arg.batch_count);
     hipblasOperation_t transA(char_to_hipblas_operation(arg.transA));
     hipblasOperation_t transB(char_to_hipblas_operation(arg.transB));
+
+    validateBlock32x32Scale(arg, TiA, TiB, transA, transB);
 
     // Only the FP4 x FP4 preswizzled kernels accept K along the stored columns.
     // Reject other orientations before allocation or MX input generation, also in Release builds.
@@ -3461,6 +3501,8 @@ void testing_matmul_with_bias(const Arguments& arg,
         {
             if(transA != HIPBLAS_OP_T)
                 skipUniformCheck(ucRows, "row", "MX A requires transA=T");
+            else if(arg.scaleA == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+                skipUniformCheck(ucRows, "row", "the 32x32 A scale is shared by 32 rows");
             else if(mx_use_rocroller
                     || arg.scaleA == hipblaslt_scaling_format::Block_32_UE8M0_32_8_EXT)
                 skipUniformCheck(ucRows, "row", "MX A with padded or preswizzled scales");
@@ -4387,24 +4429,34 @@ void testing_matmul_with_bias(const Arguments& arg,
             {
                 auto* dataPtrA  = reinterpret_cast<uint8_t*>(hA[i].buf()) + b * dataBatchBytesA;
                 auto* scalePtrA = reinterpret_cast<uint8_t*>(hScaleA[i].buf()) + b * scaleBatchBytesA;
-                auto batchRef
-                    = generateMXInput(TiA,
-                                      scaleDataType(arg.scaleA),
-                                      dataPtrA,
-                                      scalePtrA,
-                                      A_row[i],
-                                      A_col[i],
-                                      lda[i],
-                                      transA == HIPBLAS_OP_T,
-                                      blockSize(arg.scaleA),
-                                      1,
-                                      /*isMatrixA=*/true,
-                                      scaleLayoutA,
-                                      hipblaslt_initialization2string(arg.initialization),
-                                      /*min_val=*/-1.0f,
-                                      /*max_val=*/1.0f,
-                                      /*scaleInitMethod=*/"",
-                                      mxSeedIndex(/*isMatrixA=*/true, b, stride_a[i]));
+                std::vector<float> batchRef;
+                if(arg.scaleA == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+                    batchRef = generateMXInputA32x32(
+                        TiA,
+                        dataPtrA,
+                        scalePtrA,
+                        A_row[i],
+                        A_col[i],
+                        hipblaslt_initialization2string(arg.initialization),
+                        mxSeedIndex(/*isMatrixA=*/true, b, stride_a[i]));
+                else
+                    batchRef = generateMXInput(TiA,
+                                               scaleDataType(arg.scaleA),
+                                               dataPtrA,
+                                               scalePtrA,
+                                               A_row[i],
+                                               A_col[i],
+                                               lda[i],
+                                               transA == HIPBLAS_OP_T,
+                                               blockSize(arg.scaleA),
+                                               1,
+                                               /*isMatrixA=*/true,
+                                               scaleLayoutA,
+                                               hipblaslt_initialization2string(arg.initialization),
+                                               /*min_val=*/-1.0f,
+                                               /*max_val=*/1.0f,
+                                               /*scaleInitMethod=*/"",
+                                               mxSeedIndex(/*isMatrixA=*/true, b, stride_a[i]));
                 refAAll.insert(refAAll.end(), batchRef.begin(), batchRef.end());
             }
             if(ucRows && scaleLayoutA != MXScaleLayout::None)
@@ -5129,6 +5181,8 @@ void testing_matmul_with_bias(const Arguments& arg,
                 {
                     mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC128_UE8M0_EXT;
                 }
+                else if(arg.scaleA == hipblaslt_scaling_format::Block_32x32_UE8M0_EXT)
+                    mode = HIPBLASLT_MATMUL_MATRIX_SCALE_BLK32x32_UE8M0_EXT;
                 else if(isW4A16Scaling(arg.scaleA))
                 {
                     // Client scale values match the public API enum.

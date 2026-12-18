@@ -28,6 +28,8 @@ def _row(**overrides):
         "compute_type": "f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
         "call_count": 1,
     }
     row.update(overrides)
@@ -169,6 +171,8 @@ def test_verify_output_true_and_false_paths(monkeypatch: pytest.MonkeyPatch, tmp
                 "compute_type": "c_f32_r",
                 "scaleA": 1,
                 "scaleB": 1,
+                "swizzle_a": 0,
+                "swizzle_b": 0,
             }
         ]
     )
@@ -352,6 +356,8 @@ def test_summarize_force_benchmark_runs_even_when_keep_thr_zero(
                     "compute_type": "c_f32_r",
                     "scaleA": 1,
                     "scaleB": 1,
+                    "swizzle_a": 0,
+                    "swizzle_b": 0,
                     "us": 2.0,
                 }
             ]
@@ -404,6 +410,8 @@ def test_summarize_keep_thr_positive_uses_standard_benchmark(
                     "compute_type": "c_f32_r",
                     "scaleA": 1,
                     "scaleB": 1,
+                    "swizzle_a": 0,
+                    "swizzle_b": 0,
                     "us": 1.0,
                 }
             ]
@@ -453,6 +461,8 @@ def test_summarize_keep_thr_positive_uses_bench_run_path(monkeypatch: pytest.Mon
                     "compute_type": "c_f32_r",
                     "scaleA": 1,
                     "scaleB": 1,
+                    "swizzle_a": 0,
+                    "swizzle_b": 0,
                     "us": 2.0,
                 }
             ]

@@ -74,8 +74,8 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
 
 from .Component import Component
 from .Components.TensorDataMover import TensorDataMoverLoad
-from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxTdmTile0, mxTdmTileM, \
-  mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
+from .Common.MxScaleLayout import isMx2DSubtileScale, isMxScaleLimitTracked, mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxHostScaleRowsPerGroup, \
+  mxTdmTile0, mxTdmTileM, mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
 from .Components.LraTileAssignment import mx2dFreeOffset
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
@@ -84,6 +84,8 @@ from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGat
     emitFusedA2ADirectPrologue
 from .Components.Subtile import SubtileModTileStore
 from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
+from .Components.Subtile.SubtileLdsBuffers import rotationSgprNames
+from .Components.Subtile.LogicalScheduler import ScheduleNotConverged
 from .Components.Signature import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
     FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_SEND, FUSED_A2A_LINE_BYTES, FUSED_A2A_MAX_RANKS, \
     FUSED_A2A_TAIL_COPY_BYTES, PEER_GROUP_BYTES, fusedA2AKernArgLayout
@@ -112,7 +114,7 @@ from .Components.TDMStoreInst import storeRemapVectorWidth, tdmStoreBlocks, tdmS
 from .SolutionStructs import isPackedIndex
 from .SolutionStructs.segment_interleave import b_rotate_mid_group as segBRotateMidGroup, \
   b_rotate_col_bytes as segBRotateColBytes
-from .AsmStoreState import StoreState, VectorDataTypes
+from .AsmStoreState import StoreState, VectorDataTypes, EpilogueHoist
 from .Activation import ActivationType
 from .CustomKernels import isCustomKernelConfig, getCustomKernelSource
 from .Common import roundUp, log2, ceilDivide, choose_multiplier, wmmaV3InputVgprLayout, clusterEnabled, isPow2, persistentSpatialCluster, plsinBlockSchedTile
@@ -318,6 +320,9 @@ def _scaffoldRecordsReads(writer) -> bool:
 ################################################################################
 class KernelWriterAssembly(KernelWriter):
 
+  # Class-level default so writers built without __init__ (unit tests) stay strict.
+  errorTolerant: bool = False
+
   ##############################################################################
   # Init
   ##############################################################################
@@ -325,8 +330,10 @@ class KernelWriterAssembly(KernelWriter):
       self,
       assembler: Assembler,
       debugConfig: DebugConfig,
+      errorTolerant: bool = False,
     ):
     super(KernelWriterAssembly, self).__init__(assembler, debugConfig)
+    self.errorTolerant = errorTolerant
     self.globalread_gpr_record = GlobalReadGprRecord()
     # TailFolding: GSU split starts of paired-parity TDM sets applied once after the pair (see
     # initTDMDescriptorWaveSeparated); reset per kernel in getSourceFileString
@@ -445,7 +452,8 @@ class KernelWriterAssembly(KernelWriter):
         code = self._getKernelSource(kernel)
       code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
-    except RuntimeError as e:
+    # ScheduleNotConverged is deliberately not a RuntimeError, so it is listed here: a candidate that does not schedule is skipped.
+    except (RuntimeError, ScheduleNotConverged) as e:
       printWarning(f"Failed to generate assembly source code for {kernel}: {e}")
       code = ""
       errcode = -2
@@ -1716,6 +1724,7 @@ class KernelWriterAssembly(KernelWriter):
       "LocalWriteBaseAddrA", "LocalWriteBaseAddrB",
       "LocalWriteBaseAddrMXSA", "LocalWriteBaseAddrMXSB",
       "SwapA", "SwapB", "SwapMXSA", "SwapMXSB",
+      *rotationSgprNames(["A", "B", "MXSA", "MXSB"]),
       "ScaleStartParityMXSA", "ScaleStartParityMXSB",
     ]
     for name in sgprsToUndefine:
@@ -2854,11 +2863,13 @@ class KernelWriterAssembly(KernelWriter):
         if kernel["ProblemType"]["MXBlock%s" % tc[-1]]:
           module.add(RegSet("s", "sgprScaleGroupSpan%s" % tc, "sgprStrides%s" % tc, 0))
 
+    # Beta is named Betapad when UseBeta is False.
+    betaSgprName = "sgprBeta" if kernel["ProblemType"]["UseBeta"] else "sgprBetapad"
     if self.states.tileProcessing.emitsParallelReductionSgprAliases:
       module.addSpaceLine()
       module.addComment0("StreamK Parallel Reduction Assignments")
       module.add(RegSet("s", "sgprSkSplit", "sgprskTiles", 0))
-      module.add(RegSet("s", "sgprSkPartialIdx", "sgprBeta", 0))
+      module.add(RegSet("s", "sgprSkPartialIdx", betaSgprName, 0))
       if hasHybridAssignment(kernel):
         # SK5 hybrid: the kernel only declares the 6 SK3-named kernarg slots
         # (see KernelWriter.py SK5 defineSgpr block). The SK4 code path still
@@ -2880,7 +2891,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(RegSet("s", "sgprPersistentIteration",    "sgprStreamKTileIdx",    0))
         module.add(RegSet("s", "sgprPersistentIterationEnd", "sgprStreamKPartialIdx", 0))
     elif hasDynamicAssignment(kernel):
-      module.add(RegSet("s", "sgprSkPartialIdx", "sgprBeta", 0))
+      module.add(RegSet("s", "sgprSkPartialIdx", betaSgprName, 0))
 
     module.addSpaceLine()
     module.addComment0("Size Assignments")
@@ -3308,7 +3319,7 @@ class KernelWriterAssembly(KernelWriter):
       self.states.overflowedResources = verdict
 
   def exitOnPostLoopStoreInNllRegisterOverflow(self, totalVgprs: int, totalSgprs: int) -> None:
-    """Exit when a PostLoopStoreInNll kernel overflows its VGPR or SGPR cap.
+    """Exit when a PostLoopStoreInNll or DirectToVgprA kernel overflows its VGPR or SGPR cap.
 
     An overflow is not a build failure: the kernel is emitted as an .if 0 /
     s_endpgm shell and simply disappears from the library, so the only
@@ -3316,29 +3327,53 @@ class KernelWriterAssembly(KernelWriter):
     cap by only 2 registers and does it by freeing a contiguous kernarg run,
     which any change to the kernarg layout or to the store epilogue's peak
     can undo -- so for these kernels make it loud rather than silent.
+    A subtile DirectToVgprA kernel is held to the same rule (dtvaExitsOnRegisterOverflow),
+    fused store or not: its A register sets and its tail's tiles can outgrow what the
+    scheduler's budget check foresaw, and so can the fused store's registers on top of them.
+
+    Library builds exit. An error tolerant writer (tuning) raises RuntimeError
+    instead, so getSourceFileString drops the candidate (error -2): aborting
+    the whole run costs more than losing one candidate.
 
     judgeRegisterBudget calls this with the counts it judges, and
     stopOnOverflowedResources with the pool sizes before it stops a kernel
     early, so stopping early cannot drop such a kernel either.
 
     Raising before the verdict settles costs nothing: no StinkyTofu backend
-    reaches a PLSIN kernel, so it never defers.
+    reaches a PLSIN kernel, so it never defers, and a DirectToVgprA kernel
+    only gets here when force-apply allocation (which could still settle the
+    verdict) is off.
+
+    A subtile kernel with PrefetchLocalRead >= 2 is the exception. Its deeper
+    operand sets can overflow registers that the partition search could not
+    foresee, and no shipped kernel relies on it, so it is rejected as too many
+    registers like any search candidate instead of aborting the run.
     """
-    if not self.states.postLoopStoreInNll:
+    # A DirectToVgprA kernel that is also a PostLoopStoreInNll one is held to the DirectToVgprA rule.
+    dtva = self.states.dtvaExitsOnRegisterOverflow
+    if not dtva and (not self.states.postLoopStoreInNll or self.states.plsinDropsOnRegisterOverflow):
       return
+    kind = "DirectToVgprA" if dtva else "PostLoopStoreInNll"
+    msg = None
     if totalVgprs > self.states.regCaps["MaxVgpr"]:
-      printExit("PostLoopStoreInNll kernel %s needs %u VGPRs against a cap of %u. "
-                "It would be emitted as an empty shell and silently dropped from "
-                "the library."
-                % (self.states.kernelName, totalVgprs,
-                   self.states.regCaps["MaxVgpr"]))
+      msg = ("%s kernel %s needs %u VGPRs against a cap of %u. "
+             "It would be emitted as an empty shell and silently dropped from "
+             "the library."
+             % (kind, self.states.kernelName, totalVgprs,
+                self.states.regCaps["MaxVgpr"]))
     elif totalSgprs > self.states.regCaps["MaxSgpr"]:
-      printExit("PostLoopStoreInNll kernel %s needs %u SGPRs against a cap of %u. "
-                "It would be emitted as an empty shell and silently dropped from "
-                "the library. Re-check the persistent constant park set "
-                "against the current SGPR peak."
-                % (self.states.kernelName, totalSgprs,
-                   self.states.regCaps["MaxSgpr"]))
+      msg = ("%s kernel %s needs %u SGPRs against a cap of %u. "
+             "It would be emitted as an empty shell and silently dropped from "
+             "the library.%s"
+             % (kind, self.states.kernelName, totalSgprs,
+                self.states.regCaps["MaxSgpr"],
+                "" if dtva else " Re-check the persistent constant park set "
+                                "against the current SGPR peak."))
+    if msg is None:
+      return
+    if self.errorTolerant:
+      raise RuntimeError(msg)
+    printExit(msg)
 
   ##############################################################################
   # deferRegisterOverflowForAllocation
@@ -6845,11 +6880,14 @@ class KernelWriterAssembly(KernelWriter):
       mxBlock = kernel["ProblemType"]["MXBlock%s"%tcab]
       swizzleSize0 = 32 # M,N direction
       swizzleSize1 = 256 # K direction
-      swizzleBlockSize = swizzleSize0 * swizzleSize1 // mxBlock
+      # Scale bytes per 32-row group per swizzleSize1 K: one scale row per data row (1D) or one per group (2D).
+      swizzleBlockSize = mxHostScaleRowsPerGroup(kernel, tc) * swizzleSize1 // mxBlock
     else:
       if isSwizzledSubtile:
+        # Only the 16-row block (SWIZZLE_BLOCK_ROWS, every dtype) matters: the K size cancels in
+        # swizzleBlockSize * (DepthU / swizzleSize1) below, so the SRD limit is 16 * DepthU elements.
         swizzleSize0 = 16 # M,N direction
-        swizzleSize1 = 32 # K direction for MXFP4 (TODO: use bpe to support different dataTypes)
+        swizzleSize1 = 32 # K direction
       else:
         swizzleSize0 = 1 # M,N direction
         swizzleSize1 = 1 # K direction
@@ -6945,18 +6983,12 @@ class KernelWriterAssembly(KernelWriter):
                 module.add(SSubU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=1, comment="numLine = min - 1 (0-based index)"))
                 module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), \
                           strideF, comment="numLine * stride"))
-                if isMxSwizzledScaleLayout and kernel.get("_DualPeriodMXFP8"):
-                  # Dual-period MXFP8 only.  Full-tile coverage (numLine+1)*span
-                  # rather than numLine*span + extra_bytes.  The scale GR base
-                  # advances one full ScaleGroupSpan over the K-loop (sum of
-                  # per-epoch +inc == K == one span) while emitScaleGRPtrUpdate
-                  # shrinks Srd+2 by that same inc each epoch.  Starting one
-                  # swizzle-group high (strideF == span of headroom) means the
-                  # shrink never clamps a real top-group read yet tightens to
-                  # exactly the tile end by the last real epoch, so the trailing
-                  # phantom PGR prefetch (base one span past tile start on the final
-                  # M/N-tile) is bounds-clamped to 0 instead of reading past the
-                  # scale allocation and page-faulting at deep K.
+                if isMxSwizzledScaleLayout and isMxScaleLimitTracked(kernel, tc):
+                  # Dual-period 1D and 2D A scales: limit = (numLine+1)*span, shrunk in lock-step with every
+                  # base advance (emitScaleGRPtrUpdate, StreamK start offset, 2D multi-DU rewind restore) so
+                  # base+limit stays at the tile's last scale row. The one-span headroom absorbs the K-loop
+                  # advance; a trailing phantom prefetch (dual-period 1D) then sees exactly 0 and is clamped
+                  # instead of reading past the scale allocation.
                   module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=strideF, comment="(numLine+1)*span buffer_load limit for %s"%tc))
                 elif isMxSwizzledScaleLayout:
                   # Legacy swizzled-scale limit (e.g. MXFP4, non-dual-period):
@@ -7284,6 +7316,14 @@ class KernelWriterAssembly(KernelWriter):
         # always; host padding alone already covers the over-read.
         if depthU <= MX_PAD_K:
           return module
+        # The 2D A scale limit ends at the tile's last scale row, so subtracting delta_K would clip the
+        # real K of the earlier rows; it is a zero-fill boundary only for the last row. An earlier row's
+        # tail load can read past its K span (DepthU > 256) into the next row's scales. The data of those
+        # lanes is zero-filled by its own tightened limit, so the product is 0 unless the stray scale byte
+        # is the e8m0 NaN; the tail's K mask on the scale registers (emit_mask_k) zeroes it, which
+        # test_MXScale2DSubtile.py pins. The 32x1 scales keep the delta_K tighten, tracked or not.
+        if isMx2DSubtileScale(kernel, tc):
+          continue
         mxScaleFormat = kernel.get("MXScaleFormat", "NoSwizzle")
         isMxSwizzledScale = mxScaleFormat in ("InMemorySwizzle", "HostPreSwizzle")
         # A swizzled scale is block-linear in K whatever the operand layout, as
@@ -7302,6 +7342,9 @@ class KernelWriterAssembly(KernelWriter):
         if self.isConstUnitStride(strideF):
           kRowStride = self.strideRef(tc, kernel["ProblemType"]["IndexUnroll"])
       tcKpadBpeList.append((tc, kPad, bpeForLimit, kRowStride))
+
+    if not tcKpadBpeList:
+      return module
 
     # Joint emission requires uniform kPad across all tPs (true for A/B and for
     # MXSA/MXSB scale pairs). bpe may differ between A and B with mixed MX
@@ -17119,8 +17162,7 @@ class KernelWriterAssembly(KernelWriter):
         # do not generate local read wait for PGR=2
         DtldsModule.addComment0("before DirectToLds load, ensure prior ds_reads have finished")
         DtldsModule.add(SWaitCnt(dscnt=0, comment=""))
-        _barrier = SBarrier()
-        DtldsModule.add(_barrier)
+        DtldsModule.add(subtileBarrier(kernel))
 
     return imod
 
@@ -20551,10 +20593,14 @@ class KernelWriterAssembly(KernelWriter):
     _lendNames = ["LocalWriteBaseAddrA", "LocalWriteBaseAddrB",
                   "LocalWriteBaseAddrMXSA", "LocalWriteBaseAddrMXSB",
                   "SwapA", "SwapB", "SwapMXSA", "SwapMXSB",
+                  *rotationSgprNames(["A", "B", "MXSA", "MXSB"]),
                   "SrdA", "SrdB", "SrdMXSA", "SrdMXSB",
                   "SrdC"]
     assert not (set(_lendNames) & set(_neverLend)), \
         "lending an SGPR the store cannot have: %s" % sorted(set(_lendNames) & set(_neverLend))
+    if self.states.subtileFusedKeepSrdA:
+      # The late A ring keeps loads of the current DepthU in the NLL; they read SrdA after the store init starts.
+      _lendNames.remove("SrdA")
     for _name in _lendNames:
       if _name in self.sgprs and _name not in self.states.freeSgprVarPool:
         self.addSgprVarToPool(_name)
@@ -23124,6 +23170,176 @@ class KernelWriterAssembly(KernelWriter):
     module.add(notPure)
     return module
 
+  def directStoreEpilogueActive(self, kernel):
+    """Whether the post-loop store gets the guarded direct arm ahead of the generic epilogue."""
+    return bool(kernel.get("DirectStoreEpilogue")) and not self.states.postLoopStoreInNll
+
+  def directStoreEpilogueTerms(self, kernel):
+    """Runtime pointer, beta and activation tests that must all say "feature off" for the direct arm.
+
+    Features the kernel was not built with add no term. Whether the tile is full is tested apart from
+    these (directStoreEpilogueGuard). The scalar scale pointers are terms because a null pointer is the
+    only launch whose alpha the scale does not change.
+    """
+    pt = kernel["ProblemType"]
+    terms = []
+    if pt["UseBeta"]:
+      terms.append("Beta")
+    if self.states.useBias == DataDirection.READ:
+      terms.append("AddressBias")
+    if pt["UseScaleAlphaVec"]:
+      terms.append("AddressScaleAlphaVec")
+    if pt["ActivationType"].value != "none" and kernel["ActivationFused"]:
+      terms.append("ActivationType")
+    if pt["UseScaleAB"] == "Scalar":
+      terms.extend(["AddressScaleA", "AddressScaleB"])
+    return terms
+
+  def directStoreFullTileFlag(self, kernel, flagSgpr, scratchSgpr):
+    """Clear *flagSgpr* unless this workgroup covers a complete MacroTile in M and N.
+
+    Tile wg spans [wg*MT, (wg+1)*MT), so it is full iff wg < Size / MT (floor), as in
+    computePostLoopFusedStore. PackedSize is not needed: validation rejects packed C indices.
+    """
+    module = Module("DirectStoreFullTile")
+    for isSize1 in (False, True):
+      dimName = "N" if isSize1 else "M"
+      divisor = kernel["MacroTile1"] if isSize1 else kernel["MacroTile0"]
+      wgSgpr = "WorkGroup1" if isSize1 else "WorkGroup0"
+      size = self.sizeRef(kernel["ProblemType"]["Index1" if isSize1 else "Index0"])
+      if (divisor & (divisor - 1)) == 0:
+        module.add(scalarStaticDivideAndRemainder(scratchSgpr, -1, size, divisor, None, 0))
+      else:
+        with self.allocTmpSgpr(4, tag="directStoreFullTileDiv") as divTmp:
+          module.add(scalarStaticDivideAndRemainder(scratchSgpr, -1, size, divisor,
+                                                    ContinuousRegister(divTmp.idx, 4), 0))
+      module.add(SCmpLtU32(src0=sgpr(wgSgpr), src1=sgpr(scratchSgpr), comment="full tile in %s ?" % dimName))
+      module.add(SCSelectB32(dst=sgpr(flagSgpr), src0=sgpr(flagSgpr), src1=0, comment="partial %s tile -> generic" % dimName))
+    return module
+
+  def directStoreEpilogueGuard(self, kernel, terms, genericLabel):
+    """Fall through to the direct arm when every term is off and the tile is full, else branch to *genericLabel*."""
+    module = Module("DirectStoreEpilogueGuard")
+    module.addComment1("DirectStoreEpilogue guard: %s off and full tile -> direct store" % ", ".join(terms))
+    if self.states.numStoreSgprToLoad or self.states.numStoreSgprToLoad2:
+      module.add(SWaitCnt(kmcnt=0, comment="wait for the epilogue kern args the guard reads"))
+    with self.allocTmpSgpr(2, tag="directStoreGuard") as flagTmp:
+      flag = flagTmp.idx
+      module.add(self.pureGemmEpilogueFlag(kernel, terms, flag))
+      module.add(self.directStoreFullTileFlag(kernel, flag, flagTmp.idx + 1))
+      module.add(SCmpEQU32(src0=sgpr(flag), src1=1, comment="direct store eligible ?"))
+      module.add(self.longBranchScc0(genericLabel, posNeg=1, comment="not eligible -> generic epilogue"))
+    return module
+
+  @contextlib.contextmanager
+  def directStoreCompiledOut(self, kernel):
+    """Compile bias, scaleAlphaVec, activation and scalar scale out of the store emitted inside.
+
+    The guard proved those pointers null and the activation none, so they are dead here. Same
+    technique as the pure-gemm pass in globalWriteElements, on a copy of the ProblemType so a
+    failed emission cannot leave the shared one altered.
+    """
+    restore = (kernel["ProblemType"], self.states.useBias, kernel["ActivationFuncCall"])
+    problemType = shallowCopy(kernel["ProblemType"])
+    problemType.state = dict(kernel["ProblemType"].state)
+    problemType["UseBias"] = 0
+    problemType["UseScaleAlphaVec"] = 0
+    problemType["UseScaleAB"] = ""
+    problemType["ActivationType"] = ActivationType("none")
+    kernel["ProblemType"] = problemType
+    self.states.useBias = DataDirection.NONE
+    kernel["ActivationFuncCall"] = False
+    try:
+      yield
+    finally:
+      kernel["ProblemType"], self.states.useBias, kernel["ActivationFuncCall"] = restore
+
+  def directStoreStateSnapshot(self):
+    """Writer state the direct arm must leave exactly as it found it, for the assertion after it."""
+    def snapshot(attributes):
+      # Containers are copied so an in-place append, such as to a deferred module list, shows up.
+      return {name: shallowCopy(value) if isinstance(value, (list, dict, set)) else value
+              for name, value in attributes.items()}
+
+    return dict(
+      sgprPool=[reg.status for reg in self.sgprPool.getPool()],
+      vgprPool=[reg.status for reg in self.vgprPool.getPool()],
+      sgprs=snapshot(self.sgprs),
+      vgprs=snapshot(vars(self.vgprs)),
+      states=snapshot(vars(self.states)),
+      accVgprRead=self.codes.accVgprRead,
+    )
+
+  # Store state the direct arm sets and the generic epilogue sets again before reading it.
+  _directStoreResetStates = ("subtileMBlockSize", "subtileDeferredSrdDIncs", "subtilePairPackSlot")
+
+  @staticmethod
+  def restoreAttributes(obj, saved, names):
+    """Put the *names* attributes of *obj* back to *saved*; one absent from it is removed again."""
+    for name in names:
+      if name in saved:
+        setattr(obj, name, saved[name])
+      elif name in vars(obj):
+        delattr(obj, name)
+
+  def assertDirectStoreStateRestored(self, before):
+    after = self.directStoreStateSnapshot()
+    for name in ("sgprPool", "vgprPool"):
+      # The pool may grow: a longer pool only appends registers the arm took and gave back.
+      assert after[name][:len(before[name])] == before[name] \
+        and all(status != RegisterPool.Status.InUse for status in after[name][len(before[name]):]), \
+        "direct store arm left the %s changed" % name
+    # subtileStoreArmId only counts store arms, so the generic arm taking the next id is the point.
+    after["states"].pop("subtileStoreArmId", None)
+    before["states"].pop("subtileStoreArmId", None)
+    for name in ("sgprs", "vgprs", "states"):
+      changed = sorted(key for key in set(before[name]) | set(after[name])
+                       if before[name].get(key) != after[name].get(key))
+      assert not changed, "direct store arm left %s changed: %s" % (name, ", ".join(changed))
+    assert before["accVgprRead"] is after["accVgprRead"], "direct store arm replaced codes.accVgprRead"
+
+  def buildDirectStoreArm(self, kernel, tPA, tPB):
+    """The lean D store: D SRD, write indices and the beta0 NonEdge store, no epilogue features.
+
+    Emitted ahead of the generic epilogue from the same writer state, so it must hand every pool,
+    symbol and flag back unchanged for that epilogue to be emitted as if this arm did not exist.
+    """
+    module = Module("DirectStoreArm")
+    module.addComment0("DirectStoreEpilogue: lean D store (beta 0, no bias, scaleAlphaVec, activation or scale)")
+    before = self.directStoreStateSnapshot()
+    # The generic epilogue takes SrdD out of the free pool the same way before it initializes it.
+    tookSrdD = not self.states.doShadowInit and "SrdD" in self.states.freeSgprVarPool
+    if tookSrdD:
+      self.removeSgprVarFromPool("SrdD")
+    with self.directStoreCompiledOut(kernel):
+      module.add(self.buildSubtileStoreInitModule(kernel, skipUndefine=True, channels=["D"],
+                                                  labelSuffix="Direct", noMultipleBuffer=True))
+      module.add(self.notLocalSplitUGlobalWriteIndices(kernel))
+      fullVws, elements, fullVws_1, elements_1 = self.notLocalFullTileElements(kernel)
+      storeModule, deferredGSU0 = self.globalWriteElements(
+        kernel, tPA, tPB, [fullVws[0]], [fullVws_1[0]], [elements[0]], [elements_1[0]],
+        noGSUBranch=True, applyAlpha=True, betas=[False], edge=False)
+      assert not deferredGSU0.items(), "direct store arm deferred a GSU0 block"
+      module.add(storeModule)
+      self.cleanupGlobalWrite(kernel)
+    if tookSrdD:
+      self.addSgprVarToPool("SrdD")
+    self.restoreAttributes(self.vgprs, before["vgprs"], set(vars(self.vgprs)))
+    self.restoreAttributes(self.states, before["states"], self._directStoreResetStates)
+    self.assertDirectStoreStateRestored(before)
+    return module
+
+  def directStoreEpilogue(self, kernel, tPA, tPB, endLabel):
+    """Guard, direct arm and the label the generic epilogue follows; *endLabel* is placed by the caller after it."""
+    genericLabel = Label("GenericEpilogue", "")
+    module = Module("DirectStoreEpilogue")
+    module.add(self.directStoreEpilogueGuard(kernel, self.directStoreEpilogueTerms(kernel), genericLabel))
+    module.add(self.buildDirectStoreArm(kernel, tPA, tPB))
+    with self.allocTmpSgpr(3, tag="directStoreEnd_tmpSgprInfo") as tmpSgprInfo:
+      module.add(SLongBranchPositive(endLabel, tmpSgprInfo, comment="direct store done, skip the generic epilogue"))
+    module.add(genericLabel)
+    return module
+
   # Bit of the first common kernarg dword (gemm count, ArgType in bits 30-31) that the host
   # sets for a pure-gemm call; mirrored by ContractionSolution's PureGemmArgBit.
   PureGemmArgBit = 29
@@ -23406,9 +23622,15 @@ class KernelWriterAssembly(KernelWriter):
             module.add(self.pureGemmEpilogueBranch(pureFlagTmp.idx, pureLabel))
 
       isSingleKernel = ((kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1) or kernel["_GlobalAccumulation"] == 'MultipleBufferSingleKernel') or isPersistent(kernel)
+      # The pre-loop block already loaded what this epilogue would load; only consume it here.
+      hoist = self.epilogueHoistActive(isSingleKernel)
+      hoistedScaleAB = hoist is not None and hoist.hasScaleAB
+      hoistedBias = hoist is not None and hoist.hasBias
+      hoistVectors = ContinuousRegister(idx=hoist.vgprBase, size=hoist.numVectors) if hoist is not None and hoist.numVectors else None
       # Issue read scale A/B value for later use
       if kernel["ProblemType"]["UseScaleAB"] == "Scalar" and \
         isSingleKernel and \
+        not hoistedScaleAB and \
         (not self._plsinFusedSkipEpilogueMul()) and \
         ((kernel["ProblemType"]["DataTypeA"].numRegisters() <= kernel["ProblemType"]["MacDataTypeA"].numRegisters()) or \
         (kernel["ProblemType"]["DataTypeB"].numRegisters() <= kernel["ProblemType"]["MacDataTypeB"].numRegisters())):
@@ -23498,25 +23720,27 @@ class KernelWriterAssembly(KernelWriter):
           and not self._plsinFusedSkipBias(kernel):
         # Init bias Srd
         labelStr = self.labels.getNameInc("Bias")
-        with self.allocTmpSgpr(1,1, tag="globalWriteElements_tmpSgprRes2") as tmpSgprRes:
-          set_bs_label = Label(self.labels.getNameInc("Dont_Set_BiasStride"), "")
-          tmpSgpr = tmpSgprRes.idx
-          module.add(SAddU32(dst=sgpr(tmpSgpr), src0=sgpr("WorkGroup2"), src1=hex(1)))
-          module.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr("BiasStride"), src1=sgpr(tmpSgpr), comment="stride * (wg+1)"))
-          module.add(SCmpEQU32(sgpr(tmpSgpr), 0, comment="bias stride = 0?"))
-          if self.states.FactorDim == 3:
-            module.add(SCBranchSCC0(set_bs_label.getLabelName()))
-            module.add(self.getSCMPKInstruction("EQU32", "FactorDim", 0, comment="FactorDim == 0"))
-            module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=sgpr("SizeI"), src1=sgpr("SizeJ")))
-            module.add(set_bs_label)
-          elif self.states.FactorDim == 2:
-            module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=sgpr("SizeJ"), src1=sgpr(tmpSgpr)))
-          else:
-            module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=sgpr("SizeI"), src1=sgpr(tmpSgpr)))
-          # module.add(SMovB32(dst=sgpr(tmpSgpr), src=128, comment="set bias stride"))
-          # Init bias Srd (buffer load only; flat load uses the pre-computed 64-bit address)
-          if kernel["BufferLoad"]:
-            module.add(self.allocPostLoopSrdSuppress("Bias", labelStr, sgprLength=sgpr(tmpSgpr)))
+        # The hoisted bias is already in VGPRs, so its SRD is not needed here.
+        if not hoistedBias:
+          with self.allocTmpSgpr(1,1, tag="globalWriteElements_tmpSgprRes2") as tmpSgprRes:
+            set_bs_label = Label(self.labels.getNameInc("Dont_Set_BiasStride"), "")
+            tmpSgpr = tmpSgprRes.idx
+            module.add(SAddU32(dst=sgpr(tmpSgpr), src0=sgpr("WorkGroup2"), src1=hex(1)))
+            module.add(SMulI32(dst=sgpr(tmpSgpr), src0=sgpr("BiasStride"), src1=sgpr(tmpSgpr), comment="stride * (wg+1)"))
+            module.add(SCmpEQU32(sgpr(tmpSgpr), 0, comment="bias stride = 0?"))
+            if self.states.FactorDim == 3:
+              module.add(SCBranchSCC0(set_bs_label.getLabelName()))
+              module.add(self.getSCMPKInstruction("EQU32", "FactorDim", 0, comment="FactorDim == 0"))
+              module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=sgpr("SizeI"), src1=sgpr("SizeJ")))
+              module.add(set_bs_label)
+            elif self.states.FactorDim == 2:
+              module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=sgpr("SizeJ"), src1=sgpr(tmpSgpr)))
+            else:
+              module.add(SCSelectB32(dst=sgpr(tmpSgpr), src0=sgpr("SizeI"), src1=sgpr(tmpSgpr)))
+            # module.add(SMovB32(dst=sgpr(tmpSgpr), src=128, comment="set bias stride"))
+            # Init bias Srd (buffer load only; flat load uses the pre-computed 64-bit address)
+            if kernel["BufferLoad"]:
+              module.add(self.allocPostLoopSrdSuppress("Bias", labelStr, sgprLength=sgpr(tmpSgpr)))
 
         loadBiasEndLabel = Label(self.labels.getNameInc("Load_Bias_End"), "")
         if self.states.FactorDim == 3:
@@ -23528,8 +23752,12 @@ class KernelWriterAssembly(KernelWriter):
           # Calculate max vgpr for bias read
           vectorDataTypes.bias(d).dataType = kernel["ProblemType"]["BiasDataTypeList"][0]
           totalTmpVgpr = self.getNumOfTempVgprs(vectorDataTypes, kernel, 1, factorDims[d])
-          tmpVgpr      = self.vgprPool.checkOutAligned(totalTmpVgpr, 2, "store tmps")
-          tmpVgprRes   = ContinuousRegister(idx=tmpVgpr, size=4)
+          if hoistedBias:
+            tmpVgpr    = None
+            tmpVgprRes = hoistVectors
+          else:
+            tmpVgpr    = self.vgprPool.checkOutAligned(totalTmpVgpr, 2, "store tmps")
+            tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
 
           if d == 1:
             module.add(factorDim1Label)
@@ -23541,7 +23769,7 @@ class KernelWriterAssembly(KernelWriter):
           offsetVgpr  = self.vgprPool.checkOut(1, tag="globalWriteElements_offsetVgpr")
           if len(kernel["ProblemType"]["BiasDataTypeList"]) == 1:
             vectorDataTypes.bias(d).dataType = kernel["ProblemType"]["BiasDataTypeList"][0]
-            module.add(self.readVectorToLDS(vectorDataTypes, kernel, 1, offsetVgpr, tmpVgprRes, factorDims[d]))
+            module.add(self.readVectorToLDS(vectorDataTypes, kernel, 1, offsetVgpr, tmpVgprRes, factorDims[d], hoisted=hoistedBias))
             if len(factorDims) == 2:
               if d == 0:
                 module.add(SBranch(labelName=loadBiasEndLabel.getLabelName(), comment="Branch to load bias end"))
@@ -23555,13 +23783,14 @@ class KernelWriterAssembly(KernelWriter):
               module.add(self.getSCMPKInstruction("LGU32", "BiasType", typeValue, comment="BiasType != %u"%typeValue))
               module.add(SCBranchSCC1(label.getLabelName(), "Branch if true"))
               vectorDataTypes.bias(d).dataType = kernel["ProblemType"]["BiasDataTypeList"][i]
-              module.add(self.readVectorToLDS(vectorDataTypes, kernel, 1, offsetVgpr, tmpVgprRes, factorDims[d]))
+              module.add(self.readVectorToLDS(vectorDataTypes, kernel, 1, offsetVgpr, tmpVgprRes, factorDims[d], hoisted=hoistedBias))
               module.add(SBranch(labelName=loadBiasEndLabel.getLabelName(), comment="Branch to load bias end"))
             if d == len(factorDims) -1:
               module.add(loadBiasEndLabel)
           isLdsLoaded = True
           self.vgprPool.checkIn(offsetVgpr)
-          self.vgprPool.checkIn(tmpVgpr)
+          if tmpVgpr is not None:
+            self.vgprPool.checkIn(tmpVgpr)
       elif self.states.useBias == DataDirection.WRITE:
         labelStr = self.labels.getNameInc("Bias")
         if kernel["ProblemType"]["BiasSrc"] == "A" or kernel["ProblemType"]["BiasSrc"] == "B":
@@ -23641,16 +23870,21 @@ class KernelWriterAssembly(KernelWriter):
         labelDimEnd = Label(self.labels.getNameInc("MultiDimEnd"), "")
         for d in range(len(factorDims)):
           totalTmpVgpr = self.getNumOfTempVgprs(vectorDataTypes, kernel, 1, factorDims[d])
-          tmpVgpr      = self.vgprPool.checkOutAligned(totalTmpVgpr, 2, "store tmps")
-          tmpVgprRes   = ContinuousRegister(idx=tmpVgpr, size=4)
+          if hoistVectors is not None:
+            tmpVgpr    = None
+            tmpVgprRes = hoistVectors
+          else:
+            tmpVgpr    = self.vgprPool.checkOutAligned(totalTmpVgpr, 2, "store tmps")
+            tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
           offsetVgpr  = self.vgprPool.checkOut(1, tag="globalWriteElements_offsetVgpr2")
           if d == 1:
             module.add(factorDim1Label)
-          module.add(self.readVectorToLDS(vectorDataTypes, kernel, 1, offsetVgpr, tmpVgprRes, factorDims[d]))
+          module.add(self.readVectorToLDS(vectorDataTypes, kernel, 1, offsetVgpr, tmpVgprRes, factorDims[d], hoisted=hoistVectors is not None))
           if self.states.FactorDim == 3 and d == 0:
             module.add(SBranch(labelName=labelDimEnd.getLabelName(), comment="Branch to load end"))
           self.vgprPool.checkIn(offsetVgpr)
-          self.vgprPool.checkIn(tmpVgpr)
+          if tmpVgpr is not None:
+            self.vgprPool.checkIn(tmpVgpr)
         if len(factorDims) > 1:
           module.add(labelDimEnd)
 
@@ -23689,7 +23923,12 @@ class KernelWriterAssembly(KernelWriter):
           module.add(self.undefineSgpr("AddressScaleAlphaVec"))
           module.add(self.undefineSgpr("SrdScaleAlphaVec"))
 
-      if kernel["ProblemType"]["UseScaleAB"] == "Scalar" and (not self._plsinFusedSkipEpilogueMul()) and (((kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1) or isPersistent(kernel)) or kernel["_GlobalAccumulation"] == 'MultipleBufferSingleKernel') and \
+      if hoistedScaleAB:
+        if isPersistent(kernel):
+          oldAlpha = self.sgprPool.checkOut(1, tag="globalWriteElements_oldAlpha", preventOverflow=False)
+          module.add(SMovB32(dst=sgpr(oldAlpha), src=sgpr("Alpha"), comment="Save alpha value"))
+        module.add(VReadfirstlaneB32(dst=sgpr("Alpha"), src=vgpr(hoist.alphaVgpr), comment="Update Alpha with the hoisted scaleA/B product"))
+      elif kernel["ProblemType"]["UseScaleAB"] == "Scalar" and (not self._plsinFusedSkipEpilogueMul()) and (((kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1) or isPersistent(kernel)) or kernel["_GlobalAccumulation"] == 'MultipleBufferSingleKernel') and \
         ((kernel["ProblemType"]["DataTypeA"].numRegisters() <= kernel["ProblemType"]["MacDataTypeA"].numRegisters()) or \
         (kernel["ProblemType"]["DataTypeB"].numRegisters() <= kernel["ProblemType"]["MacDataTypeB"].numRegisters())):
         assert(kernel["ProblemType"]["ComputeDataType"].isSingle())
@@ -23708,6 +23947,10 @@ class KernelWriterAssembly(KernelWriter):
         self.vgprPool.checkIn(newAlphaVgpr)
         self.sgprPool.checkIn(sgprScaleA)
         self.sgprPool.checkIn(sgprScaleB)
+
+      # Both consumers of the hoisted registers are behind us.
+      if hoist is not None:
+        self.releaseEpilogueHoist(hoist)
 
       # The epilogue consumes these scalar loads even when beta is unused.
       # GSU1 does not otherwise guarantee a wait before the first scale read.
@@ -25684,6 +25927,255 @@ class KernelWriterAssembly(KernelWriter):
     return imod
 
   ########################################
+  # Epilogue vector hoist
+  ########################################
+  def epilogueHoistPlan(self, kernel):
+    """Epilogue loads that can issue ahead of the main loop, as (bias, scaleAlphaVec, scaleAB), or None.
+
+    Every condition keeps the pre-loop block valid for any tile that later reaches the epilogue,
+    and keeps the epilogue's own register use unchanged when it is not met.
+    """
+    pt = kernel["ProblemType"]
+    if not (kernel.get("UseSubtileImpl") and isPersistent(kernel)):
+      return None
+    # The direct store compiles bias and scaleAlphaVec out, so a hoisted load would go unconsumed.
+    if kernel.get("DirectStoreEpilogue"):
+      return None
+    # Only the MXFP8 kernels are validated and timed with the hoist.
+    if not (pt["MXBlockA"] and pt["MXBlockB"] and pt["DataTypeA"].isFloat8() and pt["DataTypeB"].isFloat8()):
+      return None
+    # The block sits in the prefetch global-read shadow, next to the tail-loop test.
+    if kernel["PrefetchGlobalRead"] < 1 or kernel["NoTailLoop"]:
+      return None
+    if kernel["PrefetchAcrossPersistent"] or kernel.get("ReuseAcrossPersistent", 0):
+      return None
+    if isMxf4SubtilePath(kernel) or self.states.postLoopStoreInNll or kernel.get("_SeparateEpilogueLds", False):
+      return None
+    # FactorDim 0 and 1 both mean the vectors run along M; 2 and 3 involve N.
+    if not kernel["BufferLoad"] or self.states.FactorDim > 1 or self.getTurn(kernel, 1, 0)[0] != 1:
+      return None
+    if pt["Gradient"] or pt["UseE"] or pt["UseScaleCD"] or self.states.useGateResidual:
+      return None
+    if not pt["ComputeDataType"].isSingle():
+      return None
+    hasBias = self.states.useBias == DataDirection.READ
+    # A device-scalar alpha rewrites the ScaleAlphaVec SRD at run time; keep that load in the epilogue.
+    if pt["UseScaleAlphaVec"] and scaleAlphaSupportsDeviceScalar(pt["UseScaleAlphaVec"]):
+      return None
+    hasScaleAlphaVec = bool(pt["UseScaleAlphaVec"])
+    hasScaleAB = False
+    if pt["UseScaleAB"]:
+      if pt["UseScaleAB"] != "Scalar" or self.states.preloadScaleA or self.states.preloadScaleB:
+        return None
+      if any(pt["DataType" + c].numRegisters() > pt["MacDataType" + c].numRegisters() for c in "AB"):
+        return None
+      hasScaleAB = True
+    if not (hasBias or hasScaleAlphaVec or hasScaleAB):
+      return None
+    return (hasBias, hasScaleAlphaVec, hasScaleAB)
+
+  def epilogueKernargOffsets(self, kernel):
+    """Byte offsets of the hoisted epilogue kernargs: (packed kernargs, user-args struct or None)."""
+    packed = {}
+    offset = self.argLoader.getOffset()
+    for name, size in zip(self.states.numStoreSgprNames, self.states.numStoreSgprNameSizes):
+      packed[name] = offset
+      offset += size * 4
+    if not kernel["ProblemType"]["SupportUserArgs"]:
+      return packed, None
+    ui = self.states.userArgsInfo
+    ext = {}
+    offset = self.externalArgLoader.getOffset()
+    ext["AddressScaleA"] = offset
+    ext["AddressScaleB"] = offset + ui.scaleASize
+    offset += ui.scaleASize + ui.scaleBSize + ui.scaleCSize + ui.scaleDSize
+    ext["AddressScaleAlphaVec"] = offset
+    offset += ui.scaleAlphaVecSize
+    ext["AddressBias"] = offset
+    ext["BiasType"] = offset + self.states.numSgprAddressBias * 4
+    return packed, ext
+
+  def emitEpilogueHoistKernargLoads(self, kernel, loads):
+    """Load epilogue kernargs, given as (name, dwords, sgpr) triples, from either kernarg layout."""
+    module = Module("EpilogueHoistKernargs")
+    packed, ext = self.epilogueKernargOffsets(kernel)
+    def emitLoads(loader, offsets):
+      for name, dwords, dst in loads:
+        module.add(loader.loadKernArg(dst, "KernArgAddress", offsets[name], dwords))
+    if ext is None:
+      emitLoads(self.argLoader, packed)
+    else:
+      extLabel    = Label(self.labels.getNameInc("HoistLoadExternalEpilogueStruct"), "")
+      extLabelEnd = Label(self.labels.getNameInc("HoistLoadExternalEpilogueStructEnd"), "")
+      # SrdHoist+3 is free until the SRD flags are written; a pool temporary would grow the SGPR count.
+      module.add(SAndB32(dst=sgpr("SrdHoist+3"), src0=sgpr("ArgType"), src1=hex(0xFF),
+                         comment="mask ArgType domain (bits 8+ are internal flags)"))
+      module.add(SCmpEQU32(src0=sgpr("SrdHoist+3"), src1=2, comment="ArgType == 2 ?"))
+      module.add(SCBranchSCC1(labelName=extLabel.getLabelName(), comment="branch if ArgType == 2"))
+      emitLoads(self.argLoader, packed)
+      module.add(SBranch(extLabelEnd.getLabelName()))
+      module.add(extLabel)
+      emitLoads(self.externalArgLoader, ext)
+      module.add(extLabelEnd)
+    module.add(SWaitCnt(kmcnt=0, comment="wait for hoisted epilogue kernargs"))
+    return module
+
+  def emitHoistSrdSize(self, sizeSgpr):
+    """Finish SrdHoist from its loaded base address and the sgpr holding its length in elements."""
+    module = Module("HoistSrd")
+    module.add(SCmpEQU64(src0=sgpr("SrdHoist+0", 2), src1=0, comment="base == 0 (null) ?"))
+    module.add(SCSelectB32(dst=sgpr("SrdHoist+2"), src0=0, src1=sizeSgpr, comment="num_records = (base == 0) ? 0 : len"))
+    return module
+
+  def emitHoistBiasStage(self, kernel, hoist, offsetVgpr, biasOffsetVgpr):
+    """Load the bias for every supported BiasType, selected at run time as the epilogue does."""
+    module = Module("HoistBias")
+    module.add(self.emitEpilogueHoistKernargLoads(kernel, [("AddressBias", 2, "SrdHoist+0"), ("BiasType", 2, "HoistBiasType")]))
+    # SrdHoist+3 is a scratch dword until the SRD flags are written.
+    module.add(self.calculateVectorGlobalOffset(kernel, offsetVgpr, "SrdHoist+3", 0))
+    module.add(self.calculateVectorGlobalStride(kernel, offsetVgpr, biasOffsetVgpr, "SrdHoist+3", 0, "HoistBiasStride"))
+    # Same length as the epilogue's SrdBias: stride * (wg2 + 1), or SizeI when that is zero.
+    module.add(SAddU32(dst=sgpr("SrdHoist+2"), src0=sgpr("WorkGroup2"), src1=hex(1)))
+    module.add(SMulI32(dst=sgpr("SrdHoist+2"), src0=sgpr("HoistBiasStride"), src1=sgpr("SrdHoist+2"), comment="stride * (wg+1)"))
+    module.add(SCmpEQU32(sgpr("SrdHoist+2"), 0, comment="bias stride = 0?"))
+    module.add(SCSelectB32(dst=sgpr("SrdHoist+2"), src0=sgpr("SizeI"), src1=sgpr("SrdHoist+2")))
+    module.add(self.emitHoistSrdSize(sgpr("SrdHoist+2")))
+    module.add(SMovB32(dst=sgpr("SrdHoist+3"), src="Srd127_96", comment="Set bits 127_96 in SRD"))
+    biasTypes  = kernel["ProblemType"]["BiasDataTypeList"]
+    endLabel   = Label(self.labels.getNameInc("HoistLoad_Bias_End"), "")
+    typeLabels = [Label(self.labels.getNameInc("HoistLoad_Bias%s" % t.toNameAbbrev()), "") for t in biasTypes] + [endLabel]
+    loadsPerType = []
+    for i, biasType in enumerate(biasTypes):
+      if len(biasTypes) > 1:
+        module.add(typeLabels[i])
+        module.add(self.getSCMPKInstruction("LGU32", "HoistBiasType", biasType.value, comment="BiasType != %u" % biasType.value))
+        module.add(SCBranchSCC1(typeLabels[i + 1].getLabelName(), "Branch if true"))
+      biasBpe = int(self.states.bpr * biasType.numRegisters())
+      module.add(SMulI32(dst=sgpr("SrdHoist+2"), src0=hex(biasBpe), src1=sgpr("SrdHoist+2"), comment="scaled by BPE"))
+      module.add(self.shiftSrd("Hoist"))
+      module.add(VLShiftLeftB32(dst=vgpr(biasOffsetVgpr), shiftHex=hex(log2(biasBpe)), src=vgpr(biasOffsetVgpr), comment="Global bias address scaled by BPE"))
+      shiftOffset = self.getGlobalShiftOffset(kernel, biasType, 1)
+      biasLoad = self.addVectorGlobalLoad(kernel, "Hoist", biasOffsetVgpr, shiftOffset, biasType, biasBpe, 1, ContinuousRegister(idx=hoist.vgprBase, size=hoist.numVectors), 0, 0)
+      loadsPerType.append(self.countHoistVmemLoads(biasLoad))
+      module.addModuleAsFlatItems(biasLoad)
+      if len(biasTypes) > 1:
+        module.add(SBranch(labelName=endLabel.getLabelName(), comment="Branch to load bias end"))
+    if len(biasTypes) > 1:
+      module.add(endLabel)
+    # Only the path of the run-time bias type executes, so the least any path issues is what is guaranteed.
+    hoist.numVmemLoads += min(loadsPerType)
+    return module
+
+  @staticmethod
+  def countHoistVmemLoads(module):
+    return sum(1 for item in module.flatitems() if isinstance(item, GlobalReadInstruction))
+
+  def emitHoistScaleAlphaVecStage(self, kernel, hoist, offsetVgpr):
+    module = Module("HoistScaleAlphaVec")
+    module.add(self.emitEpilogueHoistKernargLoads(kernel, [("AddressScaleAlphaVec", 2, "SrdHoist+0")]))
+    if not hoist.hasBias:
+      module.add(self.calculateVectorGlobalOffset(kernel, offsetVgpr, "SrdHoist+3", 0))
+    bpe = self.states.bpeCinternal
+    module.add(self.emitHoistSrdSize(sgpr("SizeI")))
+    module.add(SMulI32(dst=sgpr("SrdHoist+2"), src0=hex(bpe), src1=sgpr("SrdHoist+2"), comment="ScaleAlphaVec scaled by BPE"))
+    module.add(SMovB32(dst=sgpr("SrdHoist+3"), src="Srd127_96", comment="Set bits 127_96 in SRD"))
+    module.add(self.shiftSrd("Hoist"))
+    module.add(VLShiftLeftB32(dst=vgpr(offsetVgpr), shiftHex=hex(log2(bpe)), src=vgpr(offsetVgpr), comment="Global scaleAlpha address scaled by BPE"))
+    dataType = kernel["ProblemType"]["ComputeDataType"]
+    scaleAlphaLoad = self.addVectorGlobalLoad(kernel, "Hoist", offsetVgpr, self.getGlobalShiftOffset(kernel, dataType, 1), dataType, bpe, 1, ContinuousRegister(idx=hoist.vgprBase, size=hoist.numVectors), int(hoist.hasBias), 0)
+    hoist.numVmemLoads += self.countHoistVmemLoads(scaleAlphaLoad)
+    module.addModuleAsFlatItems(scaleAlphaLoad)
+    return module
+
+  def emitHoistScaleABStage(self, kernel, hoist):
+    """Scale the alpha by the scalar ScaleA and ScaleB, loading each unless its pointer is null."""
+    module = Module("HoistScaleAB")
+    module.add(self.emitEpilogueHoistKernargLoads(kernel, [("AddressScaleA", 2, "SrdHoist+0"), ("AddressScaleB", 2, "SrdHoist+2")]))
+    for i, name in enumerate("AB"):
+      valid = Label(self.labels.getNameInc("HoistScale%sValid" % name), "")
+      module.add(SMovB32(dst=sgpr("HoistScale%s" % name), src=1.0, comment="init as 1"))
+      module.add(SCmpEQU64(src0=sgpr("SrdHoist+%u" % (2 * i), 2), src1=0, comment="AddressScale%s == 0 ?" % name))
+      module.add(SCBranchSCC1(labelName=valid.getLabelName(), comment="branch if AddressScale%s == 0" % name))
+      module.add(SLoadB32(dst=sgpr("HoistScale%s" % name), base=sgpr("SrdHoist+%u" % (2 * i), 2), soffset=0, comment="load scale%s" % name))
+      module.add(valid)
+    module.add(SWaitCnt(kmcnt=0, comment="wait for hoisted scaleA/B loads"))
+    module.add(VMovB32(dst=vgpr(hoist.alphaVgpr), src=sgpr("Alpha")))
+    module.add(VMulF32(dst=vgpr(hoist.alphaVgpr), src0=vgpr(hoist.alphaVgpr), src1=sgpr("HoistScaleA")))
+    module.add(VMulF32(dst=vgpr(hoist.alphaVgpr), src0=vgpr(hoist.alphaVgpr), src1=sgpr("HoistScaleB")))
+    return module
+
+  def emitEpilogueVectorHoist(self, kernel):
+    """Pre-loop block that issues the epilogue bias, ScaleAlphaVec and ScaleA/B loads.
+
+    The loads normally start after the main loop, where their latency is exposed. Issued in the
+    prefetch global-read shadow instead, their results wait in VGPRs (see EpilogueHoist) and the
+    epilogue only consumes them. The pre-loop has few free SGPRs, so one SRD and one pair serve the
+    stages in turn. Returns None, leaving the epilogue unchanged, when the kernel does not qualify
+    or the free SGPRs cannot hold the block without growing the pool.
+    """
+    self._epilogueHoist = None
+    plan = self.epilogueHoistPlan(kernel)
+    if plan is None:
+      return None
+    hasBias, hasScaleAlphaVec, hasScaleAB = plan
+    hoist = EpilogueHoist(vgprBase=-1, hasBias=hasBias, hasScaleAlphaVec=hasScaleAlphaVec, hasScaleAB=hasScaleAB,
+                          kernargOffset=self.argLoader.getOffset())
+
+    # Growing the pool, even briefly, would raise the kernel's SGPR count, so each piece must fit
+    # in a hole that already exists.
+    def fitsInPool(pool, num, alignment):
+      return tmpGprStart(pool, num, alignment) + num <= len(pool.getPool())
+    numVgprs = hoist.numVgprs + 1 + int(hasBias)
+    if not fitsInPool(self.sgprPool, 4, 4) or tmpGprStart(self.vgprPool, numVgprs, 1) + numVgprs > self.states.regCaps["MaxVgpr"]:
+      return None
+    srdIdx = self.sgprPool.checkOutAligned(4, 4, "epilogueHoist_srd", False)
+    if not fitsInPool(self.sgprPool, 2, 2):
+      self.sgprPool.checkIn(srdIdx)
+      return None
+    pairIdx = self.sgprPool.checkOutAligned(2, 2, "epilogueHoist_pair", False)
+
+    hoist.vgprBase = self.vgprPool.checkOut(hoist.numVgprs, tag="epilogueHoist")
+    # Offset VGPRs for the vector loads live only inside the block.
+    offsetVgpr     = self.vgprPool.checkOut(1, tag="epilogueHoist_offset")
+    biasOffsetVgpr = self.vgprPool.checkOut(1, tag="epilogueHoist_biasOffset") if hasBias else -1
+
+    names = {"SrdHoist": srdIdx, "HoistBiasType": pairIdx, "HoistBiasStride": pairIdx + 1,
+             "HoistScaleA": pairIdx, "HoistScaleB": pairIdx + 1}
+    module = Module("EpilogueVectorHoist")
+    module.addComment2("Hoisted epilogue loads")
+    for name, idx in names.items():
+      module.add(RegSet("s", "sgpr" + name, idx))
+    if hasBias:
+      module.add(self.emitHoistBiasStage(kernel, hoist, offsetVgpr, biasOffsetVgpr))
+    if hasScaleAlphaVec:
+      module.add(self.emitHoistScaleAlphaVecStage(kernel, hoist, offsetVgpr))
+    if hasScaleAB:
+      module.add(self.emitHoistScaleABStage(kernel, hoist))
+    for name in names:
+      module.add(self._undefDirective(name))
+
+    self.vgprPool.checkIn(offsetVgpr)
+    if hasBias:
+      self.vgprPool.checkIn(biasOffsetVgpr)
+    self.sgprPool.checkIn(srdIdx)
+    self.sgprPool.checkIn(pairIdx)
+    self._epilogueHoist = hoist
+    return module
+
+  def epilogueHoistActive(self, isSingleKernel):
+    """The hoist when the epilogue being generated consumes it, else None."""
+    hoist = getattr(self, "_epilogueHoist", None)
+    if hoist is None or not isSingleKernel:
+      return None
+    assert not hoist.released, "the hoisted epilogue loads can only be consumed once"
+    assert hoist.kernargOffset == self.argLoader.getOffset(), "kernarg offset moved after the epilogue hoist"
+    return hoist
+
+  def releaseEpilogueHoist(self, hoist):
+    self.vgprPool.checkIn(hoist.vgprBase)
+    hoist.released = True
+
+  ########################################
   # Read vector to LDS
   ########################################
   def calculateVectorGlobalOffset(self, kernel, offsetVgpr, tmpSgpr, dim):
@@ -25871,7 +26363,7 @@ class KernelWriterAssembly(KernelWriter):
         tmpVgprNum = tmpVgprNum + 1
     return totalReg + tmpVgprNum
 
-  def readVectorToLDS(self, vectorDataTypes: VectorDataTypes, kernel, gwvw, offsetVgpr, tmpVgpr1Res: ContinuousRegister, dim, tmpSgpr = None):
+  def readVectorToLDS(self, vectorDataTypes: VectorDataTypes, kernel, gwvw, offsetVgpr, tmpVgpr1Res: ContinuousRegister, dim, tmpSgpr = None, hoisted = False):
     assert gwvw == 1
     # Params
     biasDataType         = vectorDataTypes.bias(dim).dataType
@@ -25891,81 +26383,86 @@ class KernelWriterAssembly(KernelWriter):
     scaleBOffsetVgpr     = vectorDataTypes.scaleB.offsetVgpr + tmpVgpr1Res.idx
     scaleAlphaOffsetVgpr = vectorDataTypes.scaleAlpha(dim).offsetVgpr + tmpVgpr1Res.idx
 
+    biasShiftOffset      = self.getGlobalShiftOffset(kernel, biasDataType, gwvw) if biasDataType else 0
+    scaleAShiftOffset    = self.getGlobalShiftOffset(kernel, scaleADataType, gwvw) if scaleADataType else 0
+    scaleBShiftOffset    = self.getGlobalShiftOffset(kernel, scaleBDataType, gwvw) if scaleBDataType else 0
+    scaleAlphaShiftOffset = self.getGlobalShiftOffset(kernel, scaleAlphaDataType, gwvw) if scaleAlphaDataType else 0
+    supportDeviceScalarAlpha = scaleAlphaSupportsDeviceScalar(kernel["ProblemType"]["UseScaleAlphaVec"])
+
     module = Module("ReadVecToLds")
     module.addComment2("Read vector to LDS")
-    # Calculate global offset- macro tile X part
-    ## Common codes
-    module.addModuleAsFlatItems(self.calculateVectorGlobalOffset(kernel, offsetVgpr, tmpSgpr, dim))
-    ## Scale for each component
-    offsetIsInit = {}
-    if biasDataType:
-      # Recalculate bias length (SrdBias only valid for BufferLoad=1)
-      if kernel["BufferLoad"]:
-        module.add(SMulI32(dst=sgpr("SrdBias+2"), src0=hex(biasBpe), src1=sgpr("SrdBias+2"), comment="scaled by BPE"))
-        module.add(self.shiftSrd("Bias"))
-      if biasOffsetVgpr not in offsetIsInit:
-        offsetIsInit[biasOffsetVgpr] = 1
-        module.addModuleAsFlatItems(self.calculateVectorGlobalStride(kernel, offsetVgpr, biasOffsetVgpr, tmpSgpr, dim, "BiasStride"))
-        module.add(VLShiftLeftB32(dst=vgpr(biasOffsetVgpr), \
-                                  shiftHex=hex(log2(biasBpe)), \
-                                  src=vgpr(biasOffsetVgpr), \
-                                  comment="Global bias address scaled by BPE"))
-    offsetSequences = []
-    if dim == 0:
-      offsetSequences.append([scaleAlphaDataType, scaleAlphaOffsetVgpr, scaleAlphaBpe, "scaleAlpha", dim])
-      offsetSequences.append([scaleADataType, scaleAOffsetVgpr, scaleABpe, "scaleA", 0])
-      offsetSequences.append([scaleBDataType, scaleBOffsetVgpr, scaleBBpe, "scaleB", 1])
-    else:
-      offsetSequences.append([scaleAlphaDataType, scaleAlphaOffsetVgpr, scaleAlphaBpe, "scaleAlpha", dim])
-      offsetSequences.append([scaleBDataType, scaleBOffsetVgpr, scaleBBpe, "scaleB", 1])
-      offsetSequences.append([scaleADataType, scaleAOffsetVgpr, scaleABpe, "scaleA", 0])
-    for index, offsetSequence in enumerate(offsetSequences):
-      if offsetSequence[4] != dim:
-        dimAnother = 1 if dim == 0 else 0
-        module.addModuleAsFlatItems(self.calculateVectorGlobalOffset(kernel, offsetVgpr, tmpSgpr, dimAnother))
-      if offsetSequence[0] and (offsetSequence[1] not in offsetIsInit):
-        offsetIsInit[offsetSequence[1]] = 1
-        module.add(VLShiftLeftB32(dst=vgpr(offsetSequence[1]), \
-                                  shiftHex=hex(log2(offsetSequence[2])), \
-                                  src=vgpr(offsetVgpr), \
-                                  comment="Global %s address scaled by BPE"%offsetSequence[3]))
-
-    # global load
-    globalLoadsModule = Module("Global Loads")
-    if biasDataType:
-      biasShiftOffset = self.getGlobalShiftOffset(kernel, biasDataType, gwvw)
-      globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "Bias", biasOffsetVgpr, biasShiftOffset, biasDataType, biasBpe, gwvw, tmpVgpr1Res, biasDstVgpr, dim))
-    if scaleAlphaDataType:
-      scaleAlphaShiftOffset = self.getGlobalShiftOffset(kernel, scaleAlphaDataType, gwvw)
-      supportDeviceScalarAlpha = scaleAlphaSupportsDeviceScalar(kernel["ProblemType"]["UseScaleAlphaVec"])
-      if supportDeviceScalarAlpha and not kernel["BufferLoad"]:
-        assert scaleAlphaDataType.isSingle() and gwvw == 1 and scaleAlphaShiftOffset == 0
-        scaleAlphaReady = Label(label=self.labels.getNameInc("ScaleAlphaVecReady"), comment="")
-        globalLoadsModule.add(SBitcmp1B32(src0=sgpr("ArgType"), src1=9, comment="device scalar alpha?"))
-        globalLoadsModule.add(SCBranchSCC1(labelName=scaleAlphaReady.getLabelName(),
-                                           comment="device scalar skips vector load"))
-        globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "ScaleAlphaVec", scaleAlphaOffsetVgpr, scaleAlphaShiftOffset, scaleAlphaDataType, scaleAlphaBpe, gwvw, tmpVgpr1Res, scaleAlphaDstVgpr, dim))
-        globalLoadsModule.add(scaleAlphaReady)
-      else:
-        globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "ScaleAlphaVec", scaleAlphaOffsetVgpr, scaleAlphaShiftOffset, scaleAlphaDataType, scaleAlphaBpe, gwvw, tmpVgpr1Res, scaleAlphaDstVgpr, dim))
-    if scaleADataType:
-      scaleAShiftOffset = self.getGlobalShiftOffset(kernel, scaleADataType, gwvw)
-      globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "ScaleA", scaleAOffsetVgpr, scaleAShiftOffset, scaleADataType, scaleABpe, gwvw, tmpVgpr1Res, scaleADstVgpr, 0))
-    if scaleBDataType:
-      scaleBShiftOffset = self.getGlobalShiftOffset(kernel, scaleBDataType, gwvw)
-      globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "ScaleB", scaleBOffsetVgpr, scaleBShiftOffset, scaleBDataType, scaleBBpe, gwvw, tmpVgpr1Res, scaleBDstVgpr, 1))
-    # Count global loads (covers both buffer loads and flat loads)
     vlcnt = 0
-    for item in globalLoadsModule.items():
-      if isinstance(item, GlobalReadInstruction):
-        vlcnt = vlcnt + 1
-    module.add(globalLoadsModule)
-    assert vlcnt > 0
+    if hoisted:
+      # The pre-loop block issued the loads; this wait only makes the register contract explicit.
+      module.add(SWaitCnt(vlcnt=0, comment="wait for hoisted epilogue vector loads"))
+    else:
+      # Calculate global offset- macro tile X part
+      ## Common codes
+      module.addModuleAsFlatItems(self.calculateVectorGlobalOffset(kernel, offsetVgpr, tmpSgpr, dim))
+      ## Scale for each component
+      offsetIsInit = {}
+      if biasDataType:
+        # Recalculate bias length (SrdBias only valid for BufferLoad=1)
+        if kernel["BufferLoad"]:
+          module.add(SMulI32(dst=sgpr("SrdBias+2"), src0=hex(biasBpe), src1=sgpr("SrdBias+2"), comment="scaled by BPE"))
+          module.add(self.shiftSrd("Bias"))
+        if biasOffsetVgpr not in offsetIsInit:
+          offsetIsInit[biasOffsetVgpr] = 1
+          module.addModuleAsFlatItems(self.calculateVectorGlobalStride(kernel, offsetVgpr, biasOffsetVgpr, tmpSgpr, dim, "BiasStride"))
+          module.add(VLShiftLeftB32(dst=vgpr(biasOffsetVgpr), \
+                                    shiftHex=hex(log2(biasBpe)), \
+                                    src=vgpr(biasOffsetVgpr), \
+                                    comment="Global bias address scaled by BPE"))
+      offsetSequences = []
+      if dim == 0:
+        offsetSequences.append([scaleAlphaDataType, scaleAlphaOffsetVgpr, scaleAlphaBpe, "scaleAlpha", dim])
+        offsetSequences.append([scaleADataType, scaleAOffsetVgpr, scaleABpe, "scaleA", 0])
+        offsetSequences.append([scaleBDataType, scaleBOffsetVgpr, scaleBBpe, "scaleB", 1])
+      else:
+        offsetSequences.append([scaleAlphaDataType, scaleAlphaOffsetVgpr, scaleAlphaBpe, "scaleAlpha", dim])
+        offsetSequences.append([scaleBDataType, scaleBOffsetVgpr, scaleBBpe, "scaleB", 1])
+        offsetSequences.append([scaleADataType, scaleAOffsetVgpr, scaleABpe, "scaleA", 0])
+      for index, offsetSequence in enumerate(offsetSequences):
+        if offsetSequence[4] != dim:
+          dimAnother = 1 if dim == 0 else 0
+          module.addModuleAsFlatItems(self.calculateVectorGlobalOffset(kernel, offsetVgpr, tmpSgpr, dimAnother))
+        if offsetSequence[0] and (offsetSequence[1] not in offsetIsInit):
+          offsetIsInit[offsetSequence[1]] = 1
+          module.add(VLShiftLeftB32(dst=vgpr(offsetSequence[1]), \
+                                    shiftHex=hex(log2(offsetSequence[2])), \
+                                    src=vgpr(offsetVgpr), \
+                                    comment="Global %s address scaled by BPE"%offsetSequence[3]))
 
-    # Flat addressing skips ScaleAlphaVec VMEM in device-scalar mode. Drain both
-    # runtime paths here instead of using static per-store wait accounting.
-    if scaleAlphaDataType and supportDeviceScalarAlpha and not kernel["BufferLoad"]:
-      module.add(SWaitCnt(vlcnt=0, comment="wait for runtime-selected epilogue vector loads"))
+      # global load
+      globalLoadsModule = Module("Global Loads")
+      if biasDataType:
+        globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "Bias", biasOffsetVgpr, biasShiftOffset, biasDataType, biasBpe, gwvw, tmpVgpr1Res, biasDstVgpr, dim))
+      if scaleAlphaDataType:
+        if supportDeviceScalarAlpha and not kernel["BufferLoad"]:
+          assert scaleAlphaDataType.isSingle() and gwvw == 1 and scaleAlphaShiftOffset == 0
+          scaleAlphaReady = Label(label=self.labels.getNameInc("ScaleAlphaVecReady"), comment="")
+          globalLoadsModule.add(SBitcmp1B32(src0=sgpr("ArgType"), src1=9, comment="device scalar alpha?"))
+          globalLoadsModule.add(SCBranchSCC1(labelName=scaleAlphaReady.getLabelName(),
+                                             comment="device scalar skips vector load"))
+          globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "ScaleAlphaVec", scaleAlphaOffsetVgpr, scaleAlphaShiftOffset, scaleAlphaDataType, scaleAlphaBpe, gwvw, tmpVgpr1Res, scaleAlphaDstVgpr, dim))
+          globalLoadsModule.add(scaleAlphaReady)
+        else:
+          globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "ScaleAlphaVec", scaleAlphaOffsetVgpr, scaleAlphaShiftOffset, scaleAlphaDataType, scaleAlphaBpe, gwvw, tmpVgpr1Res, scaleAlphaDstVgpr, dim))
+      if scaleADataType:
+        globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "ScaleA", scaleAOffsetVgpr, scaleAShiftOffset, scaleADataType, scaleABpe, gwvw, tmpVgpr1Res, scaleADstVgpr, 0))
+      if scaleBDataType:
+        globalLoadsModule.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "ScaleB", scaleBOffsetVgpr, scaleBShiftOffset, scaleBDataType, scaleBBpe, gwvw, tmpVgpr1Res, scaleBDstVgpr, 1))
+      # Count global loads (covers both buffer loads and flat loads)
+      for item in globalLoadsModule.items():
+        if isinstance(item, GlobalReadInstruction):
+          vlcnt = vlcnt + 1
+      module.add(globalLoadsModule)
+      assert vlcnt > 0
+
+      # Flat addressing skips ScaleAlphaVec VMEM in device-scalar mode. Drain both
+      # runtime paths here instead of using static per-store wait accounting.
+      if scaleAlphaDataType and supportDeviceScalarAlpha and not kernel["BufferLoad"]:
+        module.add(SWaitCnt(vlcnt=0, comment="wait for runtime-selected epilogue vector loads"))
 
     # Local write
     # In local write, all vector shares the same offsetVgpr since the internal data types are all the same.
@@ -26007,14 +26504,12 @@ class KernelWriterAssembly(KernelWriter):
       # Only the scratch is being reused here. Drain LDS reads immediately
       # before overwriting it; do not wait for tensor loads issued by PAP.
       module.add(SWaitCnt(dscnt=0, comment="finish previous vector epilogue LDS reads"))
-      barrier = SBarrier(comment="reuse vector epilogue LDS scratch")
-      barrier.setMemToken(MemTokenData([self.states.memTokenEpilogue]))
-      module.add(barrier)
+      module.add(subtileBarrier(kernel, "reuse vector epilogue LDS scratch", [self.states.memTokenEpilogue]))
     elif kernel["LdsOffsetBias"] == 0 or (kernel["ProblemType"]["Gradient"] and kernel["ProblemType"]["UseBias"] \
          and kernel["ProblemType"]["BiasSrc"] in ("A", "B")):
       # A bias gradient from A or B was just read from the same LDS by
       # writeBiasToGlobal, possibly still by other waves.
-      module.add(SBarrier(comment="wait for all global loads."))
+      module.add(subtileBarrier(kernel, "wait for all global loads."))
 
     # rearrange them and add waitcnt
     for storeModule in storeModules.items():
@@ -26024,7 +26519,7 @@ class KernelWriterAssembly(KernelWriter):
           if isinstance(item, DSStoreInstruction):
             item.setMemToken(MemTokenData([self.states.memTokenEpilogue]))
           if (not isAdded) and isinstance(item, (VCvtInstruction, DSStoreInstruction, VCndMaskB32, VLShiftLeftB32, VAndB32)):
-            if not (scaleAlphaDataType and supportDeviceScalarAlpha and not kernel["BufferLoad"]):
+            if not hoisted and not (scaleAlphaDataType and supportDeviceScalarAlpha and not kernel["BufferLoad"]):
               vlcnt = vlcnt - 1
               module.add(SWaitCnt(vlcnt=(vlcnt), comment="wait for global load"))
             module.add(item)
@@ -26044,7 +26539,7 @@ class KernelWriterAssembly(KernelWriter):
     # kernels do not need it.
     if kernel.get("UseSubtileImpl") and isSubtileMultiDU(kernel):
       module.add(SWaitCnt(dscnt=0, comment="drain epilogue vector LDS writes"))
-      module.add(SBarrier(comment="sync waves after epilogue vector LDS writes"))
+      module.add(subtileBarrier(kernel, "sync waves after epilogue vector LDS writes"))
 
     return module
 
@@ -26113,7 +26608,7 @@ class KernelWriterAssembly(KernelWriter):
     module = Module("WriteBiasToGlobal")
     module.addComment2("Write Bias to Global")
     module.add(SWaitCnt(dscnt=0, comment="finish storing bias sums to LDS"))
-    module.add(SBarrier(comment="wait for bias lds store."))
+    module.add(subtileBarrier(kernel, "wait for bias lds store."))
 
     # Recalculate bias length
     gsuComponent = Component.GSU.find(self)
@@ -26444,10 +26939,10 @@ class KernelWriterAssembly(KernelWriter):
     ds = DSModifiers(offset=amax_lds_start)
     mod.add(DSStoreB32(vgpr("Tmp"), vgpr("AmaxOut"), ds))
     mod.add(SWaitCnt(dscnt=0))
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(SBranch(label_wave_inter.getLabelName()))
     mod.add(label_wave_lower)
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(VAddU32(vgpr("Tmp"), sgpr("Offset"), vgpr("Widx")))
     mod.add(VLShiftLeftB32(vgpr("Tmp"), int(log2(amaxOutType.numBytes())), vgpr("Tmp")))
 
@@ -26458,7 +26953,7 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(VMaxF32(vgpr("AmaxOut"), vgpr("AmaxOut"), vgpr("AmaxOutB")))
     mod.add(SBranch(label_wave_inter.getLabelName()))
     mod.add(label_wave_empty)
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(SBranch(label_wave_inter.getLabelName()))
     mod.add(label_wave_end)
     mod.addSpaceLine()
@@ -26479,10 +26974,10 @@ class KernelWriterAssembly(KernelWriter):
     ds = DSModifiers(offset=amax_lds_start)
     mod.add(DSStoreB32(vgpr("Widx"), vgpr("AmaxOut"), ds))
     mod.add(SWaitCnt(dscnt=0))
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(SBranch(label_end.getLabelName()))
     mod.add(label_lower)
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(VMovB32(vgpr("Tmp"), 0))
 
     # TODO- select inst
@@ -26611,7 +27106,7 @@ class KernelWriterAssembly(KernelWriter):
     self.amaxSgprArgSizes = [2, 2, 2]
 
     module.addSpaceLine()
-    module.add(SBarrier())
+    module.add(subtileBarrier(kernel))
     module.add(self.amax_define_load_res())
     module.add(self.amax_intra_wave_reduction(kernel, "middle"))
     module.add(self.amax_inter_wave_reduction(kernel))

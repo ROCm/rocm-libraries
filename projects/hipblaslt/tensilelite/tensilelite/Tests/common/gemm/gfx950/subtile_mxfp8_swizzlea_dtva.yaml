@@ -1,0 +1,189 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Pre-shuffled MXFP8 A loaded directly into VGPRs (DirectToVgprA, gfx950, UseSubtileImpl).
+# Scope of this file: MXFP8 E4M3 TN, SwizzleTensorA, MI 16x16x128, three macro tiles (MT64x32 = MIWaveTile 2x2 with
+# MIWaveGroup 2x1, MT128x32 = 2x2 with 4x1, MT128x64 = 2x4 with 4x1), DepthU 256 as one DepthU per iteration, PGR1,
+# PGR2 and PGR3 (PGR3 loads A three DepthUs ahead and unrolls to 4 loop bodies, each exit running two NGLL bodies and the
+# NLL; B and the scales keep its three-buffer LDS ring; K of 1 to 16 and 20 whole DepthUs covers every preloop skip and loop exit), PLR1,
+# StreamK 0, no K tail (AssertSummationElementMultiple 256). Both GlobalSplitUAlgorithm MultipleBuffer and
+# SingleBuffer are built: the latter fuses the D store into the NLL (PostLoopStoreInNll) at PGR2, which
+# subtile_mxfp8_swizzlea_dtva_plsin.yaml covers in depth. K tails, E5M2, StreamK and persistent kernels are in
+# subtile_mxfp8_swizzlea_dtva_{tail,e5m2,streamk}.yaml.
+# The A waits are counted on the final instruction stream (vmcnt of the loads behind the producer), not drained.
+# A has no LDS region and no ds_read; B and both MX scale tensors stay direct-to-LDS. Both A scale layouts are covered:
+# MXBlockA 32 (per-row block scales, mode 1001) and MXBlockA [32, 32] (32x32 block scales, mode 1020).
+# Restrictions (as in subtile_mxfp8_swizzlea.yaml): M is a multiple of 16 (the pre-shuffled block height) and K a
+# multiple of 256. M need not be a multiple of the macro tile or of 32, N need not be a multiple of 32.
+# Batched shapes (batch 2 and 3) use the default batch stride, which holds one padded batch whenever M is a
+# multiple of 16 and K a multiple of 128 (the client rejects a smaller stride in SwizzleStaging.hpp).
+# BoundsCheck: 1 (NaN poison) and RandomNarrow operand data (DataInitType 16) turn a wrong offset, a missing
+# wait or a load past the tensor into a deterministic miscompare.
+
+TestParameters:
+  marks: [skip-gfx1250, skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 1
+  KeepBuildTmp: True
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  DataInitTypeA: 16
+  DataInitTypeB: 16
+  DataInitTypeC: 0
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  BoundsCheck: 1
+  MXScaleFormat: 1
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  -
+    - # MXFP8 E4M3 TN pre-shuffled A, DirectToVgprA, scale mode 1001 (MXBlockA 32)
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
+          - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
+          - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, SingleBuffer]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - AssertFree0ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [64, 32, 1, 256]
+          - Exact: [64, 32, 1, 512]
+          - Exact: [64, 32, 1, 768]
+          - Exact: [64, 32, 1, 1024]
+          - Exact: [64, 32, 1, 1536]
+          - Exact: [64, 32, 1, 2048]
+          - Exact: [64, 32, 1, 1792]
+          - Exact: [64, 32, 1, 2304]
+          - Exact: [64, 32, 1, 2560]
+          - Exact: [64, 32, 1, 2816]
+          - Exact: [64, 32, 1, 3072]
+          - Exact: [64, 32, 1, 3328]
+          - Exact: [64, 32, 1, 3584]
+          - Exact: [64, 32, 1, 3840]
+          - Exact: [64, 32, 1, 4096]
+          - Exact: [128, 64, 1, 5120]
+          - Exact: [192, 96, 1, 1280]
+          # M not a multiple of the macro tile or of 32.
+          - Exact: [16, 32, 1, 512]
+          - Exact: [48, 32, 1, 512]
+          - Exact: [80, 32, 1, 768]
+          - Exact: [208, 64, 1, 1024]
+          # N tails.
+          - Exact: [64, 8, 1, 512]
+          - Exact: [64, 24, 1, 768]
+          - Exact: [128, 40, 1, 1024]
+          - Exact: [80, 100, 1, 512]
+          # Batched.
+          - Exact: [64, 32, 2, 512]
+          - Exact: [128, 64, 3, 1024]
+          - Exact: [48, 100, 2, 768]
+
+  -
+    - # MXFP8 E4M3 TN pre-shuffled A, DirectToVgprA, scale mode 1020 (MXBlockA [32, 32])
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: [32, 32]
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 1] # MIWT 2x2, WG 2x1, MT64x32
+          - [16, 16, 128, 1, 1, 2, 2, 4, 1] # MIWT 2x2, WG 4x1, MT128x32
+          - [16, 16, 128, 1, 1, 2, 4, 4, 1] # MIWT 2x4, WG 4x1, MT128x64
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer, SingleBuffer]
+        - DepthU: [256]
+        - AssertSummationElementMultiple: [256]
+        - AssertFree0ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - DirectToVgprA: [True]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [64, 32, 1, 256]
+          - Exact: [64, 32, 1, 512]
+          - Exact: [64, 32, 1, 768]
+          - Exact: [64, 32, 1, 1024]
+          - Exact: [64, 32, 1, 1536]
+          - Exact: [64, 32, 1, 2048]
+          - Exact: [64, 32, 1, 1792]
+          - Exact: [64, 32, 1, 2304]
+          - Exact: [64, 32, 1, 2560]
+          - Exact: [64, 32, 1, 2816]
+          - Exact: [64, 32, 1, 3072]
+          - Exact: [64, 32, 1, 3328]
+          - Exact: [64, 32, 1, 3584]
+          - Exact: [64, 32, 1, 3840]
+          - Exact: [64, 32, 1, 4096]
+          - Exact: [128, 64, 1, 5120]
+          - Exact: [192, 96, 1, 1280]
+          # M not a multiple of the macro tile or of 32.
+          - Exact: [16, 32, 1, 512]
+          - Exact: [48, 32, 1, 512]
+          - Exact: [80, 32, 1, 768]
+          - Exact: [208, 64, 1, 1024]
+          # N tails.
+          - Exact: [64, 8, 1, 512]
+          - Exact: [64, 24, 1, 768]
+          - Exact: [128, 40, 1, 1024]
+          - Exact: [80, 100, 1, 512]
+          # Batched.
+          - Exact: [64, 32, 2, 512]
+          - Exact: [128, 64, 3, 1024]
+          - Exact: [48, 100, 2, 768]

@@ -115,3 +115,98 @@ TEST(HostUnitMXScaleSetup, smoke_PaddingArgumentReachesTheDescriptor)
     EXPECT_TRUE(unpadded.customKernelMXScaleAIsPacked());
     EXPECT_TRUE(unpadded.customKernelMXScaleBIsPacked());
 }
+
+// A 32x32 A scale tile has one scale row per 32 rows of A and no free-dimension
+// padding; K blocks are padded to a multiple of 8 as in the 1x32 layout.
+TEST(HostUnitMXScaleSetup, smoke_Tile32x32ScaleATensorIsNaturalAndDense)
+{
+    struct Case
+    {
+        size_t M, K, kbp;
+    };
+    for(const Case c : {Case{64, 96, 8}, Case{96, 256, 8}, Case{32, 32, 8}, Case{128, 288, 16}})
+    {
+        TensileLite::ContractionProblemGemm problem = mxProblem(c.M, 64, c.K);
+        rocblaslt::setHostMXScaleA(problem,
+                                   rocisa::DataType::E8,
+                                   32,
+                                   /*padFreeDim*/ true,
+                                   /*packed*/ false,
+                                   /*mxBlockFree*/ 32);
+        const size_t rows = c.M / 32;
+        EXPECT_EQ(problem.mxBlockA(), 32u);
+        EXPECT_EQ(problem.mxBlockFreeA(), 32u);
+        EXPECT_FALSE(problem.customKernelMXScaleAIsPacked());
+        ASSERT_EQ(problem.mxsa().sizes().size(), 3u);
+        EXPECT_EQ(problem.mxsa().sizes()[0], c.kbp) << "M=" << c.M << " K=" << c.K;
+        EXPECT_EQ(problem.mxsa().sizes()[1], rows) << "M=" << c.M << " K=" << c.K;
+        EXPECT_EQ(problem.mxsa().sizes()[2], 1u);
+        EXPECT_EQ(problem.mxsa().strides()[0], 1u);
+        EXPECT_EQ(problem.mxsa().strides()[1], c.kbp);
+        EXPECT_EQ(problem.mxsa().strides()[2], c.kbp * rows);
+        EXPECT_EQ(problem.mxsa().totalAllocatedElements(), c.kbp * rows);
+    }
+}
+
+// A partial last row group still owns one scale row: M is divided by 32 rounding up, and the
+// tensor is dense, so it takes no padding in M.
+TEST(HostUnitMXScaleSetup, smoke_Tile32x32PartialLastRowGroupRoundsUp)
+{
+    struct Case
+    {
+        size_t M, rows;
+    };
+    constexpr size_t kbp = 8;
+    for(const Case c : {Case{1, 1}, Case{33, 2}, Case{63, 2}, Case{65, 3}})
+    {
+        TensileLite::ContractionProblemGemm problem = mxProblem(c.M, 64, 256);
+        rocblaslt::setHostMXScaleA(problem,
+                                   rocisa::DataType::E8,
+                                   32,
+                                   /*padFreeDim*/ true,
+                                   /*packed*/ false,
+                                   /*mxBlockFree*/ 32);
+        SCOPED_TRACE(c.M);
+        ASSERT_EQ(problem.mxsa().sizes().size(), 3u);
+        EXPECT_EQ(problem.mxsa().sizes()[0], kbp);
+        EXPECT_EQ(problem.mxsa().sizes()[1], c.rows);
+        EXPECT_EQ(problem.mxsa().strides()[1], kbp);
+        EXPECT_EQ(problem.mxsa().strides()[2], kbp * c.rows);
+        EXPECT_EQ(problem.mxsa().totalAllocatedElements(), kbp * c.rows);
+    }
+}
+
+// The default mxBlockFree keeps the 1x32 layout, whose free dimension is padded to 32 rows.
+TEST(HostUnitMXScaleSetup, smoke_DefaultMXBlockFreeKeepsTheRowPerScaleLayout)
+{
+    TensileLite::ContractionProblemGemm problem = mxProblem(96, 64, 256);
+    rocblaslt::setHostMXScaleA(problem, rocisa::DataType::E8, 32, /*padFreeDim*/ true);
+    EXPECT_EQ(problem.mxBlockFreeA(), 1u);
+    EXPECT_EQ(problem.mxsa().sizes()[0], 8u);
+    EXPECT_EQ(problem.mxsa().sizes()[1], 96u);
+    EXPECT_EQ(problem.mxsa().strides()[1], 8u);
+    EXPECT_EQ(problem.mxsa().strides()[2], 8u * 96u);
+}
+
+// B has no free block: setting A's 2D tile leaves B's scale tensor on the 1x32 layout, and
+// setting a 1D scale on a problem that held a 2D one resets the free block.
+TEST(HostUnitMXScaleSetup, smoke_Tile32x32DoesNotAffectBAndResetsOnReuse)
+{
+    TensileLite::ContractionProblemGemm problem = mxProblem(96, 64, 256);
+    rocblaslt::setHostMXScaleA(problem, rocisa::DataType::E8, 32, true, false, 32);
+    rocblaslt::setHostMXScaleB(problem, rocisa::DataType::E8, 32, true, false);
+    EXPECT_EQ(problem.mxBlockFreeA(), 32u);
+    EXPECT_EQ(problem.mxBlockFreeB(), 1u);
+    EXPECT_EQ(problem.mxsb().sizes()[0], 8u);
+    EXPECT_EQ(problem.mxsb().sizes()[1], 64u);
+    EXPECT_EQ(problem.mxsb().strides()[1], 8u);
+
+    rocblaslt::setHostMXScaleA(problem, rocisa::DataType::E8, 32, true, false);
+    EXPECT_EQ(problem.mxBlockFreeA(), 1u);
+    EXPECT_EQ(problem.mxsa().sizes()[1], 96u);
+
+    rocblaslt::setHostMXScaleA(problem, rocisa::DataType::E8, 32, true, false, 32);
+    problem.setMXScaleA(rocisa::DataType::None, 0);
+    EXPECT_EQ(problem.mxBlockA(), 0u);
+    EXPECT_EQ(problem.mxBlockFreeA(), 1u);
+}

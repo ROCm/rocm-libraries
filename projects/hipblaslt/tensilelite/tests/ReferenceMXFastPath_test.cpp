@@ -6,12 +6,16 @@
 #include <Reference.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <Tensile/Utils.hpp>
 
 #include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <tuple>
 #include <vector>
+
+#include "MXScale2DTestUtils.hpp"
 
 using namespace TensileLite;
 using namespace TensileLite::Client;
@@ -877,3 +881,227 @@ TEST(ReferenceMXBlock128Demo, BlockAlignedSlowPathChecksum)
     }
     std::cout << std::flush;
 }
+
+// ============================================================================
+// gfx950 2D A scale (A=[32,32], B=[1,32]) against a naive dequantize-and-multiply.
+//
+// A's scale is the dense layout S[batch][ceil(M/32)][Kbp] (kb innermost,
+// no free padding); B's scale is the 1D layout padded as on gfx950. Scales vary
+// with the row group and the K block so an indexing bug changes the result, and
+// the K padding holds a large poison scale that must never be read. Both the fast
+// and the slow path are checked, including K that is not a multiple of 256 or 32.
+// ============================================================================
+
+namespace
+{
+    // M, N, K
+    using Dense2DParam = std::tuple<size_t, size_t, size_t>;
+
+    constexpr size_t dense2DBatch = 2;
+} // namespace
+
+static int dense2DExponentA(size_t batch, size_t group, size_t kb)
+{
+    return static_cast<int>((batch + 3 * group + 5 * kb) % 7) - 3;
+}
+
+static int dense2DExponentB(size_t batch, size_t n, size_t kb)
+{
+    return static_cast<int>((2 * batch + n + 3 * kb) % 5) - 2;
+}
+
+static float dense2DValue(size_t i)
+{
+    static constexpr float values[] = {-2.0f, -1.0f, -0.5f, 0.5f, 1.0f, 2.0f};
+    return values[(i * 7 + i / 5) % 6];
+}
+
+// The problem with the Float compute types the CPU reference needs.
+static ContractionProblemGemm makeDense2DProblem(
+    size_t M, size_t N, size_t K, size_t batch, int mxBlockFreeA)
+{
+    ContractionProblemGemm problem = makeMX2DAProblem(
+        M, N, K, batch, rocisa::DataType::Float, /*padScaleTensorFreeDim=*/true, mxBlockFreeA);
+    problem.setComputeInputTypeA(rocisa::DataType::Float8);
+    problem.setComputeInputTypeB(rocisa::DataType::Float8);
+    problem.setAlphaType(rocisa::DataType::Float);
+    problem.setBetaType(rocisa::DataType::Float);
+    return problem;
+}
+
+// M that is not a multiple of 32 leaves a partial last row group, whose rows must read
+// that group's scale while nothing reads past ceil(M/32) rows (the scale buffer has the
+// exact descriptor size so sanitizers and bounds checks can catch overreads). K is a
+// multiple of 32, as the 2D scale requires.
+static std::vector<Dense2DParam> dense2DParams()
+{
+    std::vector<Dense2DParam> params;
+    for(size_t m : {1, 16, 32, 33, 40, 64, 96, 100, 1000})
+        for(size_t n : {16, 33, 40})
+            for(size_t k : {32, 64, 224, 288, 320, 992})
+                params.emplace_back(m, n, k);
+    return params;
+}
+
+class ReferenceMXDense2DTest : public ::testing::TestWithParam<Dense2DParam>
+{
+protected:
+    void check(bool tryFastPath)
+    {
+        auto [M, N, K] = GetParam();
+        const size_t kBlocks = CeilDivide(K, (size_t)32);
+        const size_t kbp     = RoundUpToMultiple(kBlocks, (size_t)8);
+        const size_t rows    = CeilDivide(M, (size_t)32);
+        const size_t batch   = dense2DBatch;
+
+        ContractionProblemGemm problem = makeDense2DProblem(M, N, K, batch, 32);
+
+        // The dense canonical layout the client allocates; the GPU copy is its interleaved form.
+        ASSERT_EQ(problem.mxsa().sizes()[0], kbp);
+        ASSERT_EQ(problem.mxsa().sizes()[1], rows);
+        ASSERT_EQ(problem.mxsa().strides()[0], 1u);
+        ASSERT_EQ(problem.mxsa().strides()[1], kbp);
+        ASSERT_EQ(problem.mxsa().strides()[2], rows * kbp);
+        ASSERT_EQ(problem.mxsa().totalAllocatedElements(), rows * kbp * batch);
+        if(tryFastPath)
+            ASSERT_TRUE(isFastPathEligible(problem));
+
+        std::vector<Float8> a(K * M * batch);
+        std::vector<Float8> b(K * N * batch);
+        for(size_t i = 0; i < a.size(); ++i)
+            a[i] = Float8(dense2DValue(i));
+        for(size_t i = 0; i < b.size(); ++i)
+            b[i] = Float8(dense2DValue(3 * i + 1));
+        std::vector<float> c(M * N * batch, 0.0f);
+        std::vector<float> d(M * N * batch, 0.0f);
+
+        // Poison fills everything, so a read of the K padding or of a wrong row
+        // group changes the result.
+        std::vector<E8> sa(problem.mxsa().totalAllocatedElements(), E8(1024.0f));
+        std::vector<E8> sb(problem.mxsb().totalAllocatedElements(), E8(1024.0f));
+        std::vector<size_t> const saStride = problem.mxsa().strides();
+        std::vector<size_t> const sbStride = problem.mxsb().strides();
+        for(size_t bt = 0; bt < batch; ++bt)
+            for(size_t kb = 0; kb < kBlocks; ++kb)
+            {
+                for(size_t r = 0; r < rows; ++r)
+                    sa[bt * saStride[2] + r * saStride[1] + kb * saStride[0]]
+                        = E8(std::ldexp(1.0f, dense2DExponentA(bt, r, kb)));
+                for(size_t n = 0; n < N; ++n)
+                    sb[bt * sbStride[2] + n * sbStride[1] + kb * sbStride[0]]
+                        = E8(std::ldexp(1.0f, dense2DExponentB(bt, n, kb)));
+            }
+
+        ContractionInputs inputs(a.data(), b.data(), c.data(), d.data(), 1.0f, 0.0f);
+        inputs.mxsa = sa.data();
+        inputs.mxsb = sb.data();
+        SolveGemmCPU(problem, inputs, /*elementsToValidate=*/-1, tryFastPath);
+
+        for(size_t bt = 0; bt < batch; ++bt)
+            for(size_t n = 0; n < N; ++n)
+                for(size_t m = 0; m < M; ++m)
+                {
+                    double ref    = 0.0;
+                    double absSum = 0.0;
+                    for(size_t k = 0; k < K; ++k)
+                    {
+                        const size_t kb   = k / 32;
+                        const double term = static_cast<double>(dense2DValue(bt * K * M + m * K + k))
+                                            * static_cast<double>(dense2DValue(
+                                                3 * (bt * K * N + n * K + k) + 1))
+                                            * std::ldexp(1.0, dense2DExponentA(bt, m / 32, kb))
+                                            * std::ldexp(1.0, dense2DExponentB(bt, n, kb));
+                        ref += term;
+                        absSum += std::fabs(term);
+                    }
+                    ASSERT_NEAR(d[bt * M * N + m + n * M], ref, 1e-5 * absSum + 1e-12)
+                        << "b=" << bt << " m=" << m << " n=" << n;
+                }
+    }
+};
+
+TEST_P(ReferenceMXDense2DTest, FastPathMatchesNaiveDequantize)
+{
+    check(/*tryFastPath=*/true);
+}
+
+TEST_P(ReferenceMXDense2DTest, SlowPathMatchesNaiveDequantize)
+{
+    check(/*tryFastPath=*/false);
+}
+
+INSTANTIATE_TEST_SUITE_P(Dense2D,
+                         ReferenceMXDense2DTest,
+                         ::testing::ValuesIn(dense2DParams()));
+
+// A 2D A scale must equal a 1D A scale whose rows replicate their group's byte,
+// on a partial last group too. The two problems are built independently.
+class ReferenceMXDense2DEquivalenceTest : public ::testing::TestWithParam<Dense2DParam>
+{
+};
+
+TEST_P(ReferenceMXDense2DEquivalenceTest, EqualsReplicatedPerRowScales)
+{
+    auto [M, N, K]       = GetParam();
+    const size_t kBlocks = CeilDivide(K, (size_t)32);
+    const size_t batch   = dense2DBatch;
+
+    ContractionProblemGemm p2D   = makeDense2DProblem(M, N, K, batch, 32);
+    ContractionProblemGemm p1D   = makeDense2DProblem(M, N, K, batch, 1);
+    std::vector<size_t> const& s2D   = p2D.mxsa().strides();
+    std::vector<size_t> const& s1D   = p1D.mxsa().strides();
+    std::vector<size_t> const& sbStr = p2D.mxsb().strides();
+    ASSERT_EQ(p1D.mxsa().sizes()[1], RoundUpToMultiple(M, (size_t)32));
+
+    std::vector<Float8> a(K * M * batch);
+    std::vector<Float8> b(K * N * batch);
+    for(size_t i = 0; i < a.size(); ++i)
+        a[i] = Float8(dense2DValue(i));
+    for(size_t i = 0; i < b.size(); ++i)
+        b[i] = Float8(dense2DValue(3 * i + 1));
+    std::vector<float> c(M * N * batch, 0.0f);
+    std::vector<float> d2D(M * N * batch, 0.0f);
+    std::vector<float> d1D(M * N * batch, 0.0f);
+    std::vector<float> d2DSlow(M * N * batch, 0.0f);
+
+    std::vector<E8> sa2D(p2D.mxsa().totalAllocatedElements(), E8(1.0f));
+    std::vector<E8> sa1D(p1D.mxsa().totalAllocatedElements(), E8(1.0f));
+    std::vector<E8> sb(p2D.mxsb().totalAllocatedElements(), E8(1.0f));
+    for(size_t bt = 0; bt < batch; ++bt)
+        for(size_t kb = 0; kb < kBlocks; ++kb)
+        {
+            for(size_t r = 0; r < CeilDivide(M, (size_t)32); ++r)
+                sa2D[bt * s2D[2] + r * s2D[1] + kb * s2D[0]]
+                    = E8(std::ldexp(1.0f, dense2DExponentA(bt, r, kb)));
+            for(size_t m = 0; m < M; ++m)
+                sa1D[bt * s1D[2] + m * s1D[1] + kb * s1D[0]]
+                    = E8(std::ldexp(1.0f, dense2DExponentA(bt, m / 32, kb)));
+            for(size_t n = 0; n < N; ++n)
+                sb[bt * sbStr[2] + n * sbStr[1] + kb * sbStr[0]]
+                    = E8(std::ldexp(1.0f, dense2DExponentB(bt, n, kb)));
+        }
+
+    ContractionInputs in2D(a.data(), b.data(), c.data(), d2D.data(), 1.0f, 0.0f);
+    in2D.mxsa = sa2D.data();
+    in2D.mxsb = sb.data();
+    ContractionInputs in2DSlow(a.data(), b.data(), c.data(), d2DSlow.data(), 1.0f, 0.0f);
+    in2DSlow.mxsa = sa2D.data();
+    in2DSlow.mxsb = sb.data();
+    ContractionInputs in1D(a.data(), b.data(), c.data(), d1D.data(), 1.0f, 0.0f);
+    in1D.mxsa = sa1D.data();
+    in1D.mxsb = sb.data();
+
+    SolveGemmCPU(p2D, in2D, /*elementsToValidate=*/-1, /*tryFastPath=*/true);
+    SolveGemmCPU(p2D, in2DSlow, /*elementsToValidate=*/-1, /*tryFastPath=*/false);
+    SolveGemmCPU(p1D, in1D, /*elementsToValidate=*/-1, /*tryFastPath=*/true);
+
+    for(size_t i = 0; i < d1D.size(); ++i)
+    {
+        ASSERT_FLOAT_EQ(d2D[i], d1D[i]) << "fast path, index " << i;
+        ASSERT_FLOAT_EQ(d2DSlow[i], d1D[i]) << "slow path, index " << i;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Dense2D,
+                         ReferenceMXDense2DEquivalenceTest,
+                         ::testing::ValuesIn(dense2DParams()));

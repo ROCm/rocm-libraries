@@ -13,6 +13,7 @@ from ..Components.LoopModel.Program import loop_end_label
 from math import ceil, log2
 from ..Component import Component
 from ..Common import persistentSpatialCluster
+from ..KernelWriterModules import subtileBarrier
 import abc
 
 class PersistentKernelState:
@@ -622,7 +623,7 @@ class PersistentLoop(Component):
         if persistentSpatialCluster(kernel):
             module.add(assignment.persistentClusterPrefetchHandoff(writer, kernel))
         elif not skipBarrier:
-            module.add(SBarrier(comment="Subtile PAP: sync before next-tile prefetch" if subtile else "PAP: sync before next-tile prefetch"))
+            module.add(subtileBarrier(kernel, "Subtile PAP: sync before next-tile prefetch" if subtile else "PAP: sync before next-tile prefetch"))
         with writer.allocPapTileIdentity(kernel, subtile=subtile) as previous:
             module.add(writer.papCheckpointCurrentTileIdentity(kernel, previous, subtile=subtile))
             module.add(processing.prefetchAcrossPersistentSetupNextTile(writer, kernel, tPA, tPB, skipLroReset=True))

@@ -551,6 +551,7 @@ inline bool isBlockScaling(RocblasltContractionProblem::ScalingFormat s)
     {
     case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0:
     case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT:
+    case RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT:
         return true;
     default:
         return false;
@@ -563,6 +564,7 @@ inline size_t blockSize(RocblasltContractionProblem::ScalingFormat s)
     {
     case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0:
     case RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_32_8_EXT:
+    case RocblasltContractionProblem::ScalingFormat::Block_32x32_UE8M0_EXT:
         return 32;
     default:
         return 1;

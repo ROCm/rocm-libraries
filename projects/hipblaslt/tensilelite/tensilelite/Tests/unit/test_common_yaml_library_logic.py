@@ -97,14 +97,24 @@ _MX_PREDICTION_REASON = (
 _MX_PREDICTION_YAMLS = (
     "common/gemm/gfx950/mxfp8_residual_fail_classes_repro.yaml",
     "common/gemm/gfx950/mxfp8_verify_fail_repro.yaml",
+    "common/gemm/gfx950/subtile_mxfp8_2d_scale_persistent_tail_rows.yaml",
+    "common/gemm/gfx950/subtile_mxfp8_2d_scale_tail_rows.yaml",
     "common/gemm/gfx950/subtile_mxfp8_correctness_regression.yaml",
     "common/gemm/gfx950/subtile_mxfp8_correctness_regression_mt192x256_plr1_wgm4.yaml",
     "common/gemm/gfx950/subtile_mxfp8_correctness_regression_mt256x192_plr1_wgm1.yaml",
     "common/gemm/gfx950/subtile_mxfp8_correctness_regression_mt256x320_plr0_wgm1.yaml",
     "common/gemm/gfx950/subtile_mxfp8_correctness_regression_mt320x256_plr1_wgm4.yaml",
+    "common/gemm/gfx950/subtile_mxfp8_deep_plr_k_below_depthu.yaml",
+    "common/gemm/gfx950/subtile_mxfp8_localsplitu_a32x32.yaml",
     "common/gemm/gfx950/subtile_mxfp8_multi_du_multi_partition.yaml",
+    "common/gemm/gfx950/subtile_mxfp8_multi_du_multi_partition_a32x32.yaml",
+    "common/gemm/gfx950/subtile_mxfp8_pgr3_persistent_odd_wavetile.yaml",
+    "common/gemm/gfx950/subtile_mxfp8_scale_limit_floor.yaml",
+    "common/gemm/gfx950/subtile_mxfp8_scale_limit_floor_bc3.yaml",
     "common/gemm/gfx950/subtile_mxfp8_tail_loop.yaml",
     "common/gemm/gfx950/subtile_mxfp8_tail_loop_smoke.yaml",
+    "common/gemm/gfx950/subtile_mxfp8_tail_loop_smoke_a32x32.yaml",
+    "common/gemm/gfx950/subtile_persistent_multi_round.yaml",
 )
 _LIBRARY_SECTIONS_ALLOWED |= {
     LibrarySectionsAllowed(path, _MX_PREDICTION_REASON) for path in _MX_PREDICTION_YAMLS

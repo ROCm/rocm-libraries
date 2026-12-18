@@ -66,6 +66,8 @@ from .Components.TDMFuse import (tdmFusedGroups, tdmGroupWaveRanges, tdmGrouping
                                  tdmLiveScales, tdmStashedMembers, TDM_GROUPING_DEFAULT)
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
+from .Components.Subtile.SubtileDTVEmit import initDtvOffsets
+from .Components.Subtile.SubtileLdsBuffers import rotatesLdsBuffers, rotationSgprNames
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
 from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
@@ -93,7 +95,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
-from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
+from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxHostScaleRowsPerGroup, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
 from .Common.ValidParameters import resolveSwInstructionPrefetch, \
   parseStinkyTofuRegisterAllocation, SW_INSTRUCTION_PREFETCH_AUTO, \
   SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES
@@ -185,6 +187,27 @@ def moveIntoNoDsSpread(module):
     noDsSpread.add(item)
   module.setItems([])
   module.add(noDsSpread)
+
+
+def plsinDropsOnRegisterOverflow(kernel):
+  """Whether a PostLoopStoreInNll register overflow drops the kernel instead of exiting.
+
+  Only exitOnPostLoopStoreInNllRegisterOverflow reads it, and PostLoopStoreInNll is off from
+  PrefetchGlobalRead 3 on. The deeper local-read schedules (PrefetchLocalRead 2+) can overflow
+  registers that the tuner cannot tell from the parameters alone, so they are dropped.
+  """
+  return bool(kernel["UseSubtileImpl"]) and kernel["PrefetchLocalRead"] >= 2
+
+
+def dtvaExitsOnRegisterOverflow(kernel):
+  """Whether a register overflow of this kernel is reported instead of emitting an empty shell.
+
+  A subtile DirectToVgprA kernel holds PrefetchGlobalRead + 1 sets of A registers, which the
+  scheduler's budget check can still miss (the tail's tiles, the fused store's registers or those the
+  epilogue takes), so an overflow must not silently remove it from a library. With PrefetchLocalRead 2+
+  the deeper B and scale sets are dropped like any other kernel of that schedule (plsinDropsOnRegisterOverflow).
+  """
+  return bool(kernel["UseSubtileImpl"] and kernel["DirectToVgprA"]) and not plsinDropsOnRegisterOverflow(kernel)
 
 
 def clusterBarrierSplitWaveLoop(kernel):
@@ -623,6 +646,10 @@ class StateValues:
   tailloopInNll: bool                    = False
   tailloopInNllmaxUnit: int              = 0
   postLoopStoreInNll: bool               = False
+  # A PostLoopStoreInNll register overflow drops the kernel instead of exiting (see plsinDropsOnRegisterOverflow).
+  plsinDropsOnRegisterOverflow: bool     = False
+  # A DirectToVgprA register overflow exits or raises (see dtvaExitsOnRegisterOverflow).
+  dtvaExitsOnRegisterOverflow: bool      = False
   postLoopStoreInjected: bool            = False
   postLoopSrdDHoisted: bool              = False
   # PostLoopStoreInNll (PLSIN) store/init-weave state. Declared here rather than
@@ -653,6 +680,7 @@ class StateValues:
   subtileKeepHoistedWriteIndices: bool   = False   # planning emit of the fused store: leave the hoisted indices for the real emit
   subtileHoistedCleanupDeferred: bool    = False   # that emit skipped cleanupGlobalWrite; whoever keeps its module must run it
   subtileFusedLendVgprs: Optional[list]  = None    # [(base,size)] VGPRs lent to the fused store
+  subtileFusedKeepSrdA: bool             = False   # the NLL still issues A loads, so the fused store must not lend SrdA
   subtileStoreStages: int                = 0       # PLSIN staged store: compute partitions to stage across
   subtileStoreStagesM: int               = 1       # of those, how many split M (1 = N-only split)
   subtileStoreTt1PerStage: int           = 0       # element-space N groups per stage (0 = not staging)
@@ -5934,6 +5962,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self._subtileDtileBaseVgpr = None
     #expand = kernel["ExpandPointerSwap"]
     self.dontAppendCode = False
+    self._epilogueHoist = None
     self._mx2dSplatGen = {}
     self._mx2dSplatEmitted = {}
     self._mx2dSplatGenSeen = {}
@@ -5964,14 +5993,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # TODO: Move this calculation to host-side?
     if (kernel["ProblemType"]["MXBlockA"] or kernel["ProblemType"]["MXBlockB"]) and kernel["UseSubtileImpl"]:
       # The scale GR steps one group per 32 rows of the free dim, so Strides<tc>
-      # must hold that group's byte span, roundUp(ceil(K/mxBlock), 8) * 32.  Both
-      # numbers are properties of the swizzled layout: preSwizzleScalesGFX950 pads
-      # the K blocks to a multiple of 8 and groups 32 rows of the free dim.  The
-      # span is therefore derived from K on every layout rather than read back out
-      # of Strides<tc>+0, which only equals paddedKBlocks when the free dim is the
-      # slow one and the host did pad -- an assumption this code cannot check and
-      # which NoSwizzle breaks.  Costs four SALU in the prologue, once.
-      SWIZZLE_GROUP_ROWS = 32   # free-dim rows per scale group
+      # must hold that group's byte span, roundUp(ceil(K/mxBlock), 8) * rows, where
+      # rows is the scale rows the host stores per group (32, or 1 for the 2D A
+      # scale).  Both numbers are properties of the swizzled layout:
+      # preSwizzleScalesGFX950 pads the K blocks to a multiple of 8 and groups
+      # 32 rows of the free dim.  The span is therefore derived from K on every
+      # layout rather than read back out of Strides<tc>+0, which only equals
+      # paddedKBlocks when the free dim is the slow one and the host did pad -- an
+      # assumption this code cannot check and which NoSwizzle breaks.  Costs four
+      # SALU in the prologue, once.
       K_BLOCK_PAD        = 8    # K blocks the host pads up to
       for tc in ("MXSA", "MXSB"):
         mxBlock = kernel["ProblemType"]["MXBlock%s" % tc[-1]]
@@ -5979,11 +6009,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           # No scales on this operand, so Strides<tc> is not a scale stride --
           # and may not be allocated at all.
           continue
+        scaleRows = mxHostScaleRowsPerGroup(kernel, tc)
         # The ceil-divides below are shifts, so both have to be powers of two.
         assert mxBlock & (mxBlock - 1) == 0, \
                "MXBlock%s must be a power of two, got %u" % (tc[-1], mxBlock)
         module.addComment("%s group span = roundUp(ceil(K/%u), %u) * %u"
-                          % (tc, mxBlock, K_BLOCK_PAD, SWIZZLE_GROUP_ROWS))
+                          % (tc, mxBlock, K_BLOCK_PAD, scaleRows))
         module.add(SAddU32(dst=sgpr("Strides%s"%tc), src0=sgpr("SizesSum"), src1=(mxBlock - 1),
                            comment="K + %u - 1"%mxBlock))
         module.add(SLShiftRightB32(sgpr("Strides%s"%tc), mxBlock.bit_length() - 1, sgpr("Strides%s"%tc),
@@ -5993,9 +6024,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.add(SLShiftRightB32(sgpr("Strides%s"%tc), K_BLOCK_PAD.bit_length() - 1, sgpr("Strides%s"%tc),
                                    comment="roundUp(K blocks, %u) / %u"%(K_BLOCK_PAD, K_BLOCK_PAD)))
         module.add(SLShiftLeftB32(sgpr("Strides%s"%tc),
-                                  (K_BLOCK_PAD * SWIZZLE_GROUP_ROWS).bit_length() - 1,
+                                  (K_BLOCK_PAD * scaleRows).bit_length() - 1,
                                   sgpr("Strides%s"%tc),
-                                  comment="* %u blocks * %u bytes"%(K_BLOCK_PAD, SWIZZLE_GROUP_ROWS)))
+                                  comment="* %u blocks * %u bytes"%(K_BLOCK_PAD, scaleRows)))
 
     # Open persistent loop
     loopComponent = Component.PersistentLoop.find(self)
@@ -6114,6 +6145,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if not hasTDM:
       module.add(graTileAssignment(self, kernel))
       module.add(emitLsuGroupKOffset(self, kernel))
+    if atileInfo.isDirectToVgpr:
+      module.add(initDtvOffsets(self, kernel, atileInfo, atileInfo.dtvOffsets))
 
     # Pre-loop scheduling (Change A): the A/B and scale LDS read-address setup
     # (lraTileAssignment -> v9/v14, the DTL swap-vgpr init that READS v9/v14, and
@@ -6282,6 +6315,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if isPersistent(kernel):
         module.add(Component.TileProcessingStrategy.find(self).skipPhantomTileStore(self, kernel))
 
+      # Opt-in lean D store: a runtime guard falls through to it, or branches over it to the generic
+      # epilogue below, which is emitted as if the direct arm did not exist.
+      directStoreEnd = None
+      if self.directStoreEpilogueActive(kernel):
+        directStoreEnd = Label("DirectStoreEnd", "")
+        module.add(self.directStoreEpilogue(kernel, tensorParametersA, tensorParametersB, directStoreEnd))
+
       ####################################
       # NOT LocalSplitU
       ####################################
@@ -6359,6 +6399,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       #module.addComment1("not-LocalSplitU: global write")
       storeModule, deferredGSU0 = self.notLocalSplitUGlobalWrite(kernel, tensorParametersA, tensorParametersB)
       module.add(storeModule)
+      if directStoreEnd is not None:
+        module.add(directStoreEnd)
       if postLoopStoreDedupLabel is not None:
         module.add(postLoopStoreDedupLabel)
         # module now ends at the branch target, so the placeholder-to-end
@@ -6642,7 +6684,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # A single-wave TDM kernel has no other wave to order against, so it skips the barrier.
       if (isPersistent(kernel) or self.states.actualSummationLoops>1) \
          and not (kernel["NumWaves"] == 1 and (kernel["enableTDMA"] or kernel["enableTDMB"])):
-        module.add(SBarrier(comment="For stream-k / persistent loop"))
+        module.add(subtileBarrier(kernel, "For stream-k / persistent loop"))
 
       # local write
       if not kernel["NoLdsWriteCode"]:
@@ -9266,6 +9308,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # NLL. Solution-level gating already narrowed this to eligible configs; here we
     # just snapshot it and reset the per-kernel "already injected" flag.
     self.states.postLoopStoreInNll = kernel["PostLoopStoreInNll"]
+    self.states.plsinDropsOnRegisterOverflow = plsinDropsOnRegisterOverflow(kernel)
+    # Register allocation in force-apply mode may still settle an overflow verdict, so it stays deferred then.
+    self.states.dtvaExitsOnRegisterOverflow = (dtvaExitsOnRegisterOverflow(kernel)
+                                               and self.stinkyTofuRegisterAllocationMode(kernel) < 3)
     self.states.postLoopStoreInjected = False
     # Step 4b-2: set True once SrdD's value is computed before the main loop, so
     # the post-loop store-init emits only the C channel (D already done) instead
@@ -9608,8 +9654,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     # set number of LDS Block
     self.states.numLDSBlk = kernel["NumLdsBlk"]
-    # use inc to switch Lds Buffers (instead of using xor)
-    self.states.IncLdsBufSwitch = kernel["NumLdsBlk"] >= 3
+    # use inc to switch Lds Buffers (instead of using xor); the subtile path steps through its
+    # buffers itself (SubtileLdsBuffers)
+    self.states.IncLdsBufSwitch = kernel["NumLdsBlk"] >= 3 and not kernel["UseSubtileImpl"]
     # oneBufferScheduling
     self.states.oneBufferScheduling = (kernel["1LDSBuffer"]) or \
                                       ((kernel["DirectToLdsA"] or kernel["DirectToLdsB"]) and \
@@ -12201,12 +12248,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
-        requiredUnalignedSgprVar.append("SwapA")
-        requiredUnalignedSgprVar.append("SwapB")
-        if kernel["ProblemType"]["MXBlockA"]:
-          requiredUnalignedSgprVar.append("SwapMXSA")
-        if kernel["ProblemType"]["MXBlockB"]:
-          requiredUnalignedSgprVar.append("SwapMXSB")
+        if rotatesLdsBuffers(kernel):
+          # Three buffers are stepped through by phase, not toggled by a swap mask.
+          tcs = ["A", "B"] + (["MXSA"] if kernel["ProblemType"]["MXBlockA"] else []) \
+                           + (["MXSB"] if kernel["ProblemType"]["MXBlockB"] else [])
+          requiredUnalignedSgprVar.extend(rotationSgprNames(tcs))
+        else:
+          requiredUnalignedSgprVar.append("SwapA")
+          requiredUnalignedSgprVar.append("SwapB")
+          if kernel["ProblemType"]["MXBlockA"]:
+            requiredUnalignedSgprVar.append("SwapMXSA")
+          if kernel["ProblemType"]["MXBlockB"]:
+            requiredUnalignedSgprVar.append("SwapMXSB")
         # A macrotile that is an odd number of 16-row MMA tiles (one wave, odd
         # MIWaveTile) starts in the second half of a 32-row scale swizzle group
         # for every other workgroup: remember that parity (set per tile in
@@ -12893,7 +12946,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     """
     if not self.states.overflowedResources:
       return
-    # A PostLoopStoreInNll kernel that overflows its registers must exit, not be dropped.
+    # A PostLoopStoreInNll kernel that overflows its registers must exit (library builds) or
+    # raise (tuning), never be dropped silently.
     # The pools only grow, so an overflow they already show would have reached the same exit
     # in judgeRegisterBudget had generation run to the end.
     self.exitOnPostLoopStoreInNllRegisterOverflow(self.vgprPool.size(), self.sgprPool.size())

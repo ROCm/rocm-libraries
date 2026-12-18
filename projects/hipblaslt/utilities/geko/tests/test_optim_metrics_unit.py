@@ -28,6 +28,8 @@ def _gemm_row(**overrides):
         "compute_type": "f32_r",
         "scaleA": 1,
         "scaleB": 1,
+        "swizzle_a": 0,
+        "swizzle_b": 0,
     }
     row.update(overrides)
     return row
@@ -158,3 +160,21 @@ def test_write_metrics_json_converts_numpy_and_inf(tmp_path: Path) -> None:
     assert loaded["f"] == 1.5
     assert loaded["bad"] is None
     assert loaded["nested"][1] is None
+
+
+def _enrich_with_scales(tmp_path: Path, summary_scales: tuple, result_scales: tuple) -> pd.DataFrame:
+    p = tmp_path / "summary.csv"
+    pd.DataFrame([_gemm_row(scaleA=summary_scales[0], scaleB=summary_scales[1], call_count=2)]).to_csv(p, index=False)
+    df_ref = pd.DataFrame([_gemm_row(scaleA=result_scales[0], scaleB=result_scales[1], us_reference=10.0)])
+    return metrics.enrich(df_ref, p)
+
+
+def test_logged_scale_3_matches_benchmarked_scale_1001(tmp_path: Path) -> None:
+    out = _enrich_with_scales(tmp_path, (3, 3), (1001, 1001))
+    assert out["call_count"].tolist() == [2]
+
+
+def test_2d_a_scale_only_matches_itself(tmp_path: Path) -> None:
+    assert _enrich_with_scales(tmp_path, (1020, 1001), (1020, 1001))["call_count"].tolist() == [2]
+    with pytest.raises(ValueError, match="cannot infer reference time"):
+        _enrich_with_scales(tmp_path, (1020, 1001), (1001, 1001))

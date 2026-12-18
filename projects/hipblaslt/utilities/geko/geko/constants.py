@@ -55,6 +55,8 @@ GEMM_FIELDS = (
     "compute_type",
     "scaleA",
     "scaleB",
+    "swizzle_a",
+    "swizzle_b",
 )
 
 GEMM_LOG_FIELDS = (
@@ -71,7 +73,19 @@ GEMM_LOG_FIELDS = (
     "compute_type",
     "scaleA",
     "scaleB",
+    "swizzle_a",
+    "swizzle_b",
 )
+
+# Pre-shuffled (TensileLite SwizzleTensorA / SwizzleTensorB) operand flags, as 0 / 1
+# columns of the GEMM identity fields. A hipBLASLt log spells them swizzleA / swizzleB.
+SWIZZLE_FIELDS = ("swizzle_a", "swizzle_b")
+
+# K and the swizzled free dimension (M for A, N for B) are padded to these on the host;
+# TensileLite does not derive the matching asserts, and kernels read past the padding
+# without them.
+SWIZZLE_K_MULTIPLE = 128
+SWIZZLE_FREE_MULTIPLE = 16
 
 # GEMM_FIELDS and GEMM_LOG_FIELDS are the same GEMM identity fields in two
 # namings (lowercase m/n/k for parsed bench-output rows vs uppercase M/N/K
@@ -120,6 +134,8 @@ LOG_FIELDS = (
     "scaleD",
     "swizzleA",
     "swizzleB",
+    "swizzle_a",
+    "swizzle_b",
     "scaleAlpha_vector",
     "gradient",
     "use_e",
@@ -190,6 +206,9 @@ MX_SCALING_FORMAT = {
 # Block_32_UE8M0_32_8_EXT: E8 scales on 32-element blocks, pre-swizzled into
 # 32x8 tiles. hipBLASLt maps it to the same Tensile problem as 3.
 MX_SCALING_FORMAT_PRESWIZZLED = 1001
+# Block_32x32_UE8M0_EXT: one E8 scale per 32x32 block of A. Only valid for A,
+# paired with B using MX_SCALING_FORMAT_PRESWIZZLED.
+MX_SCALING_FORMAT_BLK32X32 = 1020
 # MX scale DataTypes as library logic stores them (Tensile DataTypeEnum values).
 MX_SCALE_DATATYPE_ENUM = {22: "E8", 15: "F8", 23: "E5M3"}
 

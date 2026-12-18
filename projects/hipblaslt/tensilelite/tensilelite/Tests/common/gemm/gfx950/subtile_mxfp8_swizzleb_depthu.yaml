@@ -1,0 +1,201 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# Pre-shuffled MXFP8 B at DepthU 512 and 1024 (gfx950, UseSubtileImpl).
+# A K step of a pre-shuffled operand is 16 rows of the K subtile, which exceeds the 4095 of
+# the MUBUF offset12 from DepthU 512 on; those steps ride soffset instead. The SRD limit
+# counts soffset like the other offsets on gfx950, so the K tails (K is a multiple of 256 but
+# not of DepthU) and the prefetch past the last K iteration, which the limit zero-fills, are
+# checked here next to the plain shapes.
+# K is a multiple of 256 and N a multiple of 16, as in subtile_mxfp8_swizzleb.yaml.
+# DepthU 1024 does not fit the LDS of a macro tile above 32x32, and LocalSplitU needs DepthU
+# multiples that most prefetch settings cannot reach; the generator rejects those solutions.
+
+TestParameters:
+  marks: [skip-gfx1250, skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict]
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 1
+  KeepBuildTmp: True
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  DataInitTypeA: 16
+  DataInitTypeB: 16
+  DataInitTypeC: 0
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  BoundsCheck: 1
+  MXScaleFormat: 1
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  -
+    - # MT16x16 one wave, scale mode 1001
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorB: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 1, 1, 1, 1] # MIWT 1x1, WG 1x1, MT16x16
+        - WorkGroup:
+          - [16, 4, 1]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+        - DepthU: [512, 1024]
+        - AssertSummationElementMultiple: [256]
+        - AssertFree1ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [64, 1152, 1, 5120]
+          - Exact: [16, 16, 1, 1280]
+          - Exact: [16, 16, 1, 2304]
+          - Exact: [16, 32, 1, 768]
+          - Exact: [16, 48, 1, 1792]
+  -
+    - # MT32x32 multi-strip, scale mode 1001
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorB: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1] # MIWT 2x2, WG 1x1, MT32x32
+          - [16, 16, 128, 1, 1, 1, 1, 2, 2] # MIWT 1x1, WG 2x2, MT32x32
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+        - DepthU: [512, 1024]
+        - AssertSummationElementMultiple: [256]
+        - AssertFree1ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [64, 128, 1, 1280]
+          - Exact: [32, 32, 1, 2304]
+          - Exact: [32, 96, 1, 768]
+          - Exact: [64, 1152, 1, 5120]
+  -
+    - # MT64x64, scale mode 1001
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorB: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 2, 2] # MIWT 2x2, WG 2x2, MT64x64
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+        - DepthU: [512, 1024]
+        - AssertSummationElementMultiple: [256]
+        - AssertFree1ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 1280]
+          - Exact: [64, 64, 1, 768]
+          - Exact: [64, 1152, 1, 5120]
+  -
+    - # LocalSplitU 2, scale mode 1001
+      OperationType: GEMM
+      DataType: F8
+      DestDataType: B
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorB: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1] # MIWT 2x2, WG 1x1, MT32x32
+          - [16, 16, 128, 1, 1, 4, 4, 1, 1] # MIWT 4x4, WG 1x1, MT64x64
+        - WorkGroup:
+          - [16, 16, 2]
+        - PrefetchGlobalRead: [1, 2, 3]
+        - PrefetchLocalRead: [0, 1, 2, 3]
+        - DepthU: [512, 1024]
+        - AssertSummationElementMultiple: [256]
+        - AssertFree1ElementMultiple: [16]
+        - ScheduleIterAlg: [3]
+        - TransposeLDS: [1]
+        - DirectToLds: [1]
+        - StreamK: [0]
+        - StaggerU: [0]
+        - InnerUnroll: [1]
+        - UseSubtileImpl: [True]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [64, 64, 1, 2048]
+          - Exact: [64, 64, 1, 2304]

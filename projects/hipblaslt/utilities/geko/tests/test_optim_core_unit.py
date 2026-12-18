@@ -351,6 +351,49 @@ def test_analyze_kept_results_writes_outputs(monkeypatch: pytest.MonkeyPatch, tm
     assert dashboard_called["n"] == 1
 
 
+def _xcc_only_row(**overrides) -> dict:
+    """A faster tuned result whose solution differs from the reference one only by WorkGroupMappingXCC."""
+    row = {
+        "kernel_reference": "kern",
+        "kernel_tuned": "kern",
+        "solution_reference": "kern_WGMXCCn1",
+        "solution_tuned": "kern_WGMXCC2",
+        "ratio": 1.25,
+        "valid": True,
+    }
+    return row | overrides
+
+
+def test_solution_changed_sees_a_tuned_winner_that_only_changes_xcc() -> None:
+    """Solutions that differ only in WorkGroupMappingXCC share a kernel name."""
+    df = pd.DataFrame([_xcc_only_row(), _xcc_only_row(solution_tuned="kern_WGMXCCn1")])
+    assert ocore._solution_changed(df).tolist() == [True, False]
+
+
+def test_solution_changed_falls_back_to_the_kernel_name() -> None:
+    df = pd.DataFrame([{"kernel_reference": "a", "kernel_tuned": "b"}, {"kernel_reference": "a", "kernel_tuned": "a"}])
+    assert ocore._solution_changed(df).tolist() == [True, False]
+
+
+def test_analyze_keeps_a_tuned_winner_that_only_changes_xcc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    df = pd.DataFrame(
+        [
+            _xcc_only_row(
+                transA="N", transB="N", batch_count=1, m=16, n=16, k=16, a_type="f16_r", b_type="f16_r",
+                c_type="f16_r", d_type="f16_r", compute_type="c_f32_r", us_reference=10.0, us_tuned=8.0,
+                lib="x.yaml", error_tuned=0.0,
+            )
+        ]
+    )
+    monkeypatch.setattr(ocore, "parse_devices", lambda d: list(d))
+    monkeypatch.setattr(ocore.bench, "compare", lambda *_a, **_k: df)
+
+    out, full_df = ocore.analyze(tmp_path / "hip", tmp_path / "libs", tmp_path / "o", verify=True, device=0)
+    assert out is not None
+    assert len(out) == 1
+    assert full_df["winner"].tolist() == ["tuned"]
+
+
 def test_log_work_collects_running_jobs(tmp_path: Path) -> None:
     tuning = tmp_path / "tuning"
     build = tuning / "build_a"
