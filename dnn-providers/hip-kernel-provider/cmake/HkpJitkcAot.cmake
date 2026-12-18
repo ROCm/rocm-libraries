@@ -91,7 +91,8 @@
 #                hkp_engine.cmake). Each lane gets a copy that keeps only the engine's bundles.
 #   LANE_TOML    optional: a TOML fragment appended to each of its lanes' configuration
 #                (tolerance tables, test skips), relative to the hkp_engine.cmake or absolute.
-#   LANE_ENVIRONMENT  optional: VAR=value entries added to its lanes' environment.
+#   LANE_ENVIRONMENT  optional: VAR=value entries added to its lanes' environment. Every lane
+#                sets HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1 already (src/CMakeLists.txt).
 # One validation per argument, so the checks stay in one place:
 # cmake-lint: disable=R0912,R0915
 function(hkp_jitkc_engine)
@@ -198,7 +199,9 @@ endfunction()
 #                 JitkcEnginePack jitkcEnginePack<Pack>()
 #             (JitkcEnginePacks.hpp): the pack's label, symbol registration and module-cache
 #             reset, the dispatch symbols it registers, and the order rules its engines state.
-#   SOURCES   .cpp files, absolute or relative to the hkp_engine.cmake.
+#   SOURCES   .cpp files, absolute or relative to the hkp_engine.cmake. A source belongs to one
+#             pack: configure fails when two packs list it. A family keeps one pack listing
+#             every engine's sources and its <family>/common/*.cpp.
 #   INCLUDE_DIRECTORIES  extra include directories for the plugin's sources (absolute or
 #             relative to the hkp_engine.cmake).
 function(hkp_jitkc_pack)
@@ -226,6 +229,17 @@ function(hkp_jitkc_pack)
         if(NOT EXISTS "${_path}")
             message(FATAL_ERROR "${_where}: no source ${_source} (${_path})")
         endif()
+        # A source in two packs would be compiled into the plugin twice (duplicate symbols at
+        # link time, or two packs registering one engine's symbols).
+        foreach(_other IN LISTS HKP_JITKC_PACKS)
+            if(_path IN_LIST HKP_JITKC_PACK_SOURCES_${_other})
+                message(FATAL_ERROR
+                    "${_where}: ${_path} is listed in jitkc packs ${_other} "
+                    "(${HKP_JITKC_PACK_FILE_${_other}}) and ${_p_PACK}; a source belongs to one "
+                    "pack: one hkp_jitkc_pack() per family lists every engine's sources and the "
+                    "family's common/ (docs/jitkc-engines.md)")
+            endif()
+        endforeach()
         file(STRINGS "${_path}" _defines REGEX "^JitkcEnginePack jitkcEnginePack${_p_PACK}\\(\\)$")
         if(_defines)
             set(_defined TRUE)
@@ -246,6 +260,7 @@ function(hkp_jitkc_pack)
     set(HKP_JITKC_PACKS ${HKP_JITKC_PACKS} ${_p_PACK} PARENT_SCOPE)
     set(HKP_JITKC_PACK_SOURCES_${_p_PACK} ${_sources} PARENT_SCOPE)
     set(HKP_JITKC_PACK_INCLUDE_DIRS_${_p_PACK} ${_includes} PARENT_SCOPE)
+    set(HKP_JITKC_PACK_FILE_${_p_PACK} "${_where}" PARENT_SCOPE)
 endfunction()
 
 # _hkp_jitkc_read_engine_files()

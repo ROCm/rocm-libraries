@@ -92,9 +92,10 @@ worker failure, or no worker available), the provider:
 
 A malformed descriptor or kernel file is a different case: it is reported as an invalid value.
 
-With no worker available, a UKD that needs a compile is declined at matching time, before any compile. The jitKC
-integration lanes set `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1`: a missing or unrunnable worker then does not
-decline, so the plan build's compile fails and the case fails instead of being skipped.
+With no worker available, a UKD that needs a compile is declined at matching time, before any compile. Every jitKC
+integration lane sets `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1` (an engine does not repeat it in its
+`LANE_ENVIRONMENT`): a missing or unrunnable worker then does not decline, so the plan build's compile fails and
+the case fails instead of being skipped.
 
 ## Prebuilt kernels (AOT)
 

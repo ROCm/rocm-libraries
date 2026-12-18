@@ -11,7 +11,7 @@ With the option off, the provider builds exactly as without jitKC.
 
 | Path | Holds |
 |---|---|
-| `src/engines/jitkc/<family>/.../<engine>/` | One product engine: `hkp_engine.cmake`, its host code, `DESIGN.md`, and its kernels under `kernels/<kernel>/` (descriptor, kernel file, catalog, goldens). A family may nest deeper (`conv/<family>/<engine>/`) and keep shared host code in a directory without an `hkp_engine.cmake`. |
+| `src/engines/jitkc/<family>/.../<engine>/` | One product engine: `hkp_engine.cmake`, its host code, `DESIGN.md`, and its kernels under `kernels/<kernel>/` (descriptor, kernel file, catalog, goldens). A family may nest deeper (`conv/<family>/<engine>/`); its shared host code sits in `<family>/common/` (see [Shared family code](#shared-family-code)). |
 | `src/tests/engines/jitkc/<family>/.../<engine>/` | That engine's unit tests: every `Test*.cpp` below `src/tests/engines/jitkc/` is built into the unit binary. |
 | `src/tests/engines/jitkc/<family>/kernel_trees/` | The family's kernel-tree tests: a `CMakeLists.txt` that tests the family's `kernels/` like any external kernel tree, through the jitKC package interface only (`jitkc/tests/kernel_tree` is the pattern). Added with `HIPKERNELPROVIDER_JITKC_TESTS`. |
 | `src/tests/engines/jitkc/test/<engine>/` | A test-only engine: `hkp_engine.cmake`, host code and tests together. Read only with `HIPKERNELPROVIDER_ENABLE_TESTS` and `HIPKERNELPROVIDER_JITKC_TESTS`. |
@@ -22,8 +22,8 @@ options, below `src/tests/engines/jitkc/test/`), in sorted path order, when the 
 ## What an engine provides
 
 An `hkp_engine.cmake` calls `hkp_jitkc_engine()` once per engine whose descriptor it ships, and `hkp_jitkc_pack()`
-for the host code it builds into the plugin. An engine family can call `hkp_jitkc_pack()` once for all of its
-engines.
+for the host code it builds into the plugin. A family keeps one `hkp_jitkc_pack()` for all of its engines
+([Shared family code](#shared-family-code)).
 
 ```cmake
 hkp_jitkc_engine(NAME <name> DESCRIPTOR <path> AOT_SELECT <none|defaults|all>
@@ -45,7 +45,7 @@ hkp_jitkc_pack(PACK <Pack> SOURCES <file>... [INCLUDE_DIRECTORIES <dir>...])
 | `ARCHS` | The engine's own architectures; `ALL` is every architecture jitKC and the build have. The catalog is compiled for the architectures in this set, in `JITKC_TARGETS` and in the build's `GPU_TARGETS`. |
 | `BUNDLES`, `CATEGORIES` | Product engines only. The integration-test bundles the engine's engine-pinned lane runs (`ConvolutionFwd`, `RMSNorm`, ...), and the test-categories YAML that labels the lane's tiers. Each lane gets a copy of the YAML that keeps only the engine's bundles. Without `BUNDLES` the engine has no lane. |
 | `LANE_TOML` | Optional TOML appended to each of the engine's lane configurations: tolerance tables and test skips, with the evidence for each in a comment. |
-| `LANE_ENVIRONMENT` | Optional `VAR=value` entries added to the lanes' environment, for an engine that serves only when opted in. |
+| `LANE_ENVIRONMENT` | Optional `VAR=value` entries added to the lanes' environment, for an engine that serves only when opted in. Every lane already sets `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1` (a missing or unrunnable `jitkc-worker` fails the JIT cases instead of declining them); do not repeat it here. |
 
 `hkp_jitkc_pack()` builds host code into the plugin. One of `SOURCES` (absolute, or relative to the
 `hkp_engine.cmake`) defines, inside namespace `hip_kernel_provider::kernel_ingestor_engine` and on a line of its own,
@@ -65,6 +65,32 @@ returning a `JitkcEnginePack` (`src/engines/kernel_ingestor_engine/JitkcEnginePa
 Configure fails when no source of the pack defines that function. CMake generates `JitkcEnginePacks.inc`, one line
 per pack in name order, in the build tree; `jitkcEnginePacks()` reads it, and `ingestorPacks()` appends the packs
 after the provider's own rows. Every string a pack names is a literal.
+
+## Shared family code
+
+A family has one pack and one `hkp_jitkc_engine()` per engine. The pack lists every engine's host `.cpp` and the
+family's shared code, `<family>/common/*.cpp`, and is declared by an `hkp_engine.cmake` in the family directory;
+each engine's own `hkp_engine.cmake` declares only its engine. A source belongs to one pack: configure fails when
+two packs list the same file, naming both.
+
+```cmake
+# src/engines/jitkc/norm/hkp_engine.cmake: the family's pack
+hkp_jitkc_pack(
+    PACK Norm
+    SOURCES JitkcNormPack.cpp                # defines jitkcEnginePackNorm()
+            common/NormProblem.cpp
+            rmsnorm/JitkcRmsNorm.cpp
+            layernorm/JitkcLayerNorm.cpp)
+
+# src/engines/jitkc/norm/rmsnorm/hkp_engine.cmake: one engine
+hkp_jitkc_engine(
+    NAME rmsnorm
+    DESCRIPTOR kernels/rmsnorm/rmsnorm.jitkcd.json
+    AOT_SELECT all
+    ARCHS ALL
+    BUNDLES RMSNorm
+    CATEGORIES jitkc_rmsnorm_test_categories_integration.yaml)
+```
 
 ## Engine tests
 
