@@ -29,8 +29,9 @@
 // when get_grid_size_x clamps, so they cover the chunk walk of the wide
 // kernels. They instantiate (i32, i32), (i64, i32) and (i64, i64), and use the
 // device wavefront, so the shared kernels run on wave32 as well. The host path
-// at the 64-bit index types runs in L2DeviceBsrsv.wide_index_types, and the
-// analysis reuse paths in unit_test_internal_level2_bsrsv_analysis_reuse.cpp.
+// at the 64-bit index types runs in L2DeviceBsrsv.wide_index_types and, on a
+// grid the device cannot hold resident, in BsrsvClampedGridLargeWide; the
+// analysis reuse paths run in unit_test_internal_level2_bsrsv_analysis_reuse.cpp.
 
 #include "unit_test_internal_level2_bsrsv_test_matrix.hpp"
 

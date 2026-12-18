@@ -227,7 +227,8 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   # ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES).
   unit_test_internal_level1_gthr_grids.cpp
   # --- AISPARSE-656: bsrsv solve with a clamped grid ------------------------
-  # Drives the public rocsparse_dbsrsv_* entry points; no compile-in TUs.
+  # Drives the public rocsparse_dbsrsv_* entry points, and the bsrsv templates
+  # compiled in through ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES.
   unit_test_internal_level2_bsrsv_clamped_grid.cpp
   # Residual in-scope internal-routine coverage: device __global__ wrappers for
   # collective/atomic/hash device helpers, plus host-path primitive helpers.
