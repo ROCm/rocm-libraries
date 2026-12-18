@@ -367,7 +367,7 @@ def test_tdm_descriptor_refuses_a_tile_the_16_bit_field_cannot_hold():
   """tile_dim0 and tile_dim1 are 16-bit and a tile_dim0 of 0 makes the transfer a NOP, so the descriptor builder
   refuses such a tile instead of masking it into another one."""
   from tensilelite.Components.TensorDataMover import TensorDataMoverStore
-  tdm = TensorDataMoverStore([0])
+  tdm = TensorDataMoverStore()
   for setter in (tdm.setTensorTile0, tdm.setTensorTile1):
     for tile in (0, TDM_TILE_DIM_MAX + 1):
       with pytest.raises(AssertionError):
@@ -1353,13 +1353,23 @@ def _nextLine(lines, start, prefixes):
   return next((i for i in range(start + 1, len(lines)) if _code(lines[i]).startswith(prefixes)), None)
 
 
-def test_staged_tile_token():
-  """The staged tile's LDS accesses carry the token of the main-loop buffer it lies over, not the epilogue's."""
+@pytest.mark.parametrize("bpl, vc0", [(4, 0), (2, 1), (1, 0)])
+def test_staged_tile_token(bpl, vc0):
+  """The staged tile's LDS accesses carry the token of the main-loop buffer it lies over, not the epilogue's: the
+  no-op atomics before the TDM store and the TDM load of C, the staging stores, and each width of the C read-back."""
   from types import SimpleNamespace
-  from tensilelite.Components.TDMStoreInst import _stagedTileToken
-  states = SimpleNamespace(memTokenLdsBuffer0=0, memTokenEpilogue=7)
-  gwb = SimpleNamespace(kernel={}, parentWriter=SimpleNamespace(states=states))
-  assert _stagedTileToken(gwb) == 0
+  from tensilelite.Components import TDMStoreInst as T
+  from tensilelite.Components.GirFrame.Recorder import LdsTokenState
+  states = SimpleNamespace(ldsTokens=LdsTokenState(buffer0=0, epilogue=7), numLDSBlk=2, bpeCexternalGSU1=bpl, bpr=4,
+                           c=SimpleNamespace(startVgprValu=0))
+  kernel = {"WavefrontSize": 32, "MacroTile0": 64,
+            "ProblemType": {"DestDataType": SimpleNamespace(isHalf=lambda: bpl == 2)}}
+  gwb = SimpleNamespace(kernel=kernel, tmpVgpr=10, tdmStoreLdsBase=11, gwvw=1, parentWriter=SimpleNamespace(states=states))
+  modules = (T._storeNoopAtomic(gwb, 4), T._cLoadNoopAtomic(gwb, 4), T.emitTDMStoreStaging(gwb, [(0, 0, 0)]),
+             T.emitTDMStoreLoadCElement(gwb, SimpleNamespace(coordOffset0=0, coordOffset1=0), 20, vc0))
+  tokens = [list(inst.getMemToken().tokens) for module in modules for inst in module.flatitems()
+            if getattr(inst, "getMemToken", None) and inst.getMemToken() is not None]
+  assert tokens == [[0]] * 4
 
 
 _DATA_PARALLEL = {"StreamK": 3, "StreamKForceDPOnly": 1}
@@ -2083,8 +2093,9 @@ def test_store_vector_widths_3_and_6_are_staged_whole_or_rejected(gp_gfx1250, gf
 
   use_isa((12, 5, 0), 32)
   bpe = int(DataType(dest).numBytes())
+  from tensilelite.Components.GirFrame.Recorder import LdsTokenState
   states = SimpleNamespace(bpeCexternalGSU1=bpe, bpr=4, c=SimpleNamespace(startVgprValu=0),
-                           memTokenLdsBuffer0=0, memTokenEpilogue=0)
+                           ldsTokens=LdsTokenState(buffer0=0, epilogue=0))
   gwb = SimpleNamespace(parentWriter=SimpleNamespace(states=states), gwvw=svw, tdmStoreLdsBase=10, tmpVgpr=11,
                         kernel={"MacroTile0": 256,
                                 "ProblemType": {"DestDataType": DataType(dest)}})
@@ -2139,8 +2150,9 @@ def test_staging_adds_each_fold_once_per_batch(gp_gfx1250, gfx1250_iim):
 
   use_isa((12, 5, 0), 32)
   bpe, mt0, base, tmp = 4, 256, 10, 11
+  from tensilelite.Components.GirFrame.Recorder import LdsTokenState
   states = SimpleNamespace(bpeCexternalGSU1=bpe, bpr=4, c=SimpleNamespace(startVgprValu=0),
-                           memTokenLdsBuffer0=0, memTokenEpilogue=0)
+                           ldsTokens=LdsTokenState(buffer0=0, epilogue=0))
   gwb = SimpleNamespace(parentWriter=SimpleNamespace(states=states), gwvw=1, tdmStoreLdsBase=base, tmpVgpr=tmp,
                         kernel={"MacroTile0": mt0,
                                 "ProblemType": {"DestDataType": DataType("s")}})
@@ -2199,7 +2211,7 @@ def test_store_descriptor_writes_only_its_live_words(gp_gfx1250, gfx1250_iim, nu
   dim0, dim1, stride, tile0, tile1 = 0x12345, 0x6789A, 0xBCDEF, 256, 64
   words = {i: 0xFFFFFFFF for i in [*range(g0, g0 + 4), *range(g1, g1 + 8), tmp]}
   words.update({sDim0: dim0, sDim1: dim1, sStride: stride})
-  tdm = TensorDataMoverStore([0])
+  tdm = TensorDataMoverStore()
   init = tdm.initOperands(g0, g1)
   cleared = {g1 + i for i in (0, 1, 2, 3, 4, 7)}
   assert _sgprWrites(init, words) == {g0} | cleared and len(_instructions(init)) == 1 + len(cleared)
@@ -2580,7 +2592,7 @@ def test_noop_atomic_fences_only_where_stinkytofu_schedules(gfx1250_iim):
   # The exec register is spelled for rocisa's active kernel, which an earlier test may have left at any target.
   with preserve_rocisa_kernel_state():
     rocIsa.getInstance().setKernel((12, 5, 0), 32)
-    text = {fences: str(ldsNoopAtomic(4, 4, 6, 32, 0, [0], "test", fences)) for fences in (False, True)}
+    text = {fences: str(ldsNoopAtomic(4, 4, 6, 32, 0, "test", fences)) for fences in (False, True)}
   assert text[True].count("scheduling_fence") == 4 and "scheduling_fence" not in text[False]
   for fences in (False, True):
     lines = [_code(line) for line in text[fences].splitlines() if _code(line) and _code(line) != "scheduling_fence"]

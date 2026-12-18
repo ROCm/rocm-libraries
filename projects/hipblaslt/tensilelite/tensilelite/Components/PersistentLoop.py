@@ -13,6 +13,7 @@ from ..Components.LoopModel.Program import loop_end_label
 from math import ceil, log2
 from ..Component import Component
 from ..Common import persistentSpatialCluster
+from .GirFrame.Recorder import LdsTokenState
 import abc
 
 class PersistentKernelState:
@@ -271,7 +272,7 @@ class PersistentKernelState:
       """
       states = {}
       for name, value in vars(self.states).items():
-        states[name] = deepcopy(value) if isinstance(value, (dict, list, set)) else value
+        states[name] = deepcopy(value) if isinstance(value, (dict, list, set, LdsTokenState)) else value
       tensors = [{key: tp[key] for key in self._RAP_TENSOR_KEYS if key in tp}
                  for tp in self._rapTensorParams(kernel, tPA, tPB)]
       # The register pools and the SGPR definition table go along: the section

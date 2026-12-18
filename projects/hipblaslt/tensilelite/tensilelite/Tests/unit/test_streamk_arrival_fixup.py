@@ -102,7 +102,7 @@ def _writer(hasSAtomic=True, pap=False, useBias=DataDirection.NONE):
             version=(9, 5, 0),
             laneSGPRCount=_KERNEL["WavefrontSize"] // 32,
             useBias=useBias,
-            memTokenLdsBuffer0=0,
+            ldsTokens=SimpleNamespace(buffer0=0),
         ),
     )
     w.states.skArrivalFixupLabel = Label("SK_ArrivalFixup_test", "")
