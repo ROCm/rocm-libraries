@@ -74,3 +74,25 @@ class ArithmeticTests(unittest.TestCase):
         y = hn.copy_from_numpy(b, layout="compact")
         np.testing.assert_array_equal(hn.decode_to_numpy(-y), -b)
         np.testing.assert_array_equal(hn.decode_to_numpy(2 * y - 1), 2 * b - 1)
+
+    def test_numpy_scalars_preserve_values_in_both_operand_orders(self):
+        for value, scalar, expected in (
+            (np.complex64(1 + 2j), np.complex64(3 + 4j), 4 + 6j),
+            (np.int32(0), np.int64(2**53 + 1), 1),
+            (np.int32(0), np.uint64(2**64 - 1), -1),
+            (np.float32(1), np.float32(0.5), 1.5),
+        ):
+            with self.subTest(scalar=scalar):
+                x = hn.copy_from_numpy(np.asarray(value), layout="compact")
+                self.assertEqual((x + scalar).item(), expected)
+                self.assertEqual((scalar + x).item(), expected)
+                self.assertEqual(hn.add(x, scalar).item(), expected)
+
+    def test_numpy_arrays_and_non_numeric_scalars_are_rejected(self):
+        x = hn.Tensor.from_values(hn.ScalarType.Int32, [], [1], CONVERSION)
+        for scalar in (np.array(2), np.datetime64(0, "ns")):
+            with self.subTest(scalar=scalar):
+                with self.assertRaises(TypeError):
+                    _ = x + scalar
+                with self.assertRaises(TypeError):
+                    _ = scalar + x
