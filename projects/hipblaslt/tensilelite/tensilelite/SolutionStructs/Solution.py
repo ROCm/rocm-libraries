@@ -432,9 +432,10 @@ def mxOddWaveTileAdmitted(state, dim):
 def mxScaleOverOneLoad(state, scalePeriodK):
   """Name of the first MX scale tensor ("MXSA" / "MXSB") that one subtile scale load cannot bring in, or None.
 
-  The subtile path fetches a scale tensor with a single 16-byte load per thread
-  and scale epoch (SubtileScaleEmit.emitScaleGRLoad), and the LDS scale region
-  is sized to exactly that (SubtileLdsLayout._mxScaleRegionSize).  One epoch of
+  The subtile path fetches a scale tensor with one 16-byte load per thread and
+  scale epoch (SubtileScaleEmit.emitScaleGRLoad), except fp6, whose scale tile
+  may take several, and the LDS scale region is sized to the loads
+  (SubtileLdsLayout._mxScaleRegionSize).  One epoch of
   scalePeriodK K needs scalePeriodK / MXBlock bytes per row, for the macro tile
   rounded up to whole 32-row swizzle groups: the scales are swizzled in groups
   of 32 rows and the load brings in whole groups, so a tile that ends inside a
@@ -2530,9 +2531,21 @@ class Solution(collections.abc.Mapping):
       # past what the one load brought in (wrong results, no error).
       depthUForLoad = state["DepthU"]
       dualPeriodForLoad = dualPeriodMXFP8 and mxDepthUFinerThanScaleSwizzleTile(depthUForLoad)
-      overTc = mxScaleOverOneLoad(state, MX_SCALE_SWIZZLE_K if dualPeriodForLoad else depthUForLoad)
-      if overTc:
+      scalePeriodKForLoad = MX_SCALE_SWIZZLE_K if dualPeriodForLoad else depthUForLoad
+      overTc = mxScaleOverOneLoad(state, scalePeriodKForLoad)
+      # fp6 scales may take several loads per thread (see above).
+      fp6Scales = all(state["ProblemType"][f"DataType{t}"].is6bitFloat() for t in "AB")
+      if overTc and not fp6Scales:
         reject(state, printRejectionReason, "Unable to load %s scales using one load per wave" % overTc)
+      elif overTc:
+        bytesLoaded = state["NumThreads"] * 16
+        for t in ("A", "B"):
+          mxBlock = state["ProblemType"][f"MXBlock{t}"]
+          groupBytes = (scalePeriodKForLoad // mxBlock) * 32 if mxBlock else 0
+          if groupBytes and bytesLoaded % groupBytes:
+            reject(state, printRejectionReason,
+                   f"UseSubtileImpl=1 fp6 MXS{t} scale loads ({bytesLoaded} B) are not whole "
+                   f"32-row groups ({groupBytes} B)")
 
       for tc in ("MXSA", "MXSB"):
         if state["ProblemType"]["MXBlock" + tc[-1]]:
