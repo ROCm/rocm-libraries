@@ -1,8 +1,9 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// M1 gate: RMSNorm from kernels/rmsnorm (descriptor + jkl kernel file) through the public C API
-// (JIT), across dtypes and knob variants, unfused and with an epilogue fusion request
-// (y = relu(rmsnorm(x) * scale[col])). Checks against a CPU reference.
+// The kernel tree example's GPU test: jitkc's test kernel rownorm (tests/kernels/rownorm, an RMSNorm) through the
+// public C API (JIT), across dtypes and knob variants, unfused and with an epilogue fusion request
+// (y = relu(rmsnorm(x) * scale[col])), against a CPU reference. It builds through the jitkc package interface only
+// (jitkc::jitkc, jitkc::test_support), as a test in any kernel tree does.
 #include "common/error_budget.h"
 #include "jitkc/jitkc.h"
 
@@ -31,14 +32,14 @@ const char* kFusion = R"JSON({"schema": "jitkc.fusion/v0",
 
 int runTest(int argc, char** argv)
 {
-    const std::string root = argc > 1 ? argv[1] : "kernels/norm";
+    const std::string root = argc > 1 ? argv[1] : "tests/kernels";
     const std::string target = argc > 2 ? argv[2] : "gfx1151";
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
-    jitkc_test::requireJit(ctx, "test_rmsnorm");
+    jitkc_test::requireJit(ctx, "test_rownorm");
     jitkcKernel_t* k;
     jitkcDiag_t* d = nullptr;
-    if(jitkcKernelLoadFile(ctx, (root + "/rmsnorm/rmsnorm.jitkcd.json").c_str(), &k, &d)
+    if(jitkcKernelLoadFile(ctx, (root + "/rownorm/rownorm.jitkcd.json").c_str(), &k, &d)
        != JITKC_STATUS_SUCCESS)
     {
         std::fprintf(stderr, "load: %s\n", jitkcDiagMessage(d));
@@ -153,7 +154,7 @@ int runTest(int argc, char** argv)
         // Tolerance policy norm/<dt> scaled by cols (kb/policy/tolerances.md).
         const double tol = jitkc_test::policy::ErrorBudget(
                                jitkc_test::policy::tolerance(
-                                   root + "/rmsnorm/rmsnorm.jitkcd.json", "norm", c.dt, cols))
+                                   root + "/rownorm/rownorm.jitkcd.json", "norm", c.dt, cols))
                                .limit();
         bool ok = true;
         for(int r = 0; r < rows; ++r)
@@ -180,7 +181,7 @@ int runTest(int argc, char** argv)
                 }
             }
         }
-        std::printf("rmsnorm %-4s block=%-4d vec=%d %-7s compile %6.1f ms  max rel err %.2e  %s\n",
+        std::printf("rownorm %-4s block=%-4d vec=%d %-7s compile %6.1f ms  max rel err %.2e  %s\n",
                     c.dt.c_str(),
                     c.block,
                     c.vec,

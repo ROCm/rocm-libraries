@@ -15,10 +15,6 @@ if(NOT _jitkc_rocm_default)
 endif()
 set(ROCM_PATH "${_jitkc_rocm_default}" CACHE PATH "ROCm / TheRock SDK root")
 option(JITKC_BUILD_TESTS "Build GPU tests (need HIP)" ON)
-# The kernel trees (kernels/: native kernels by family; ported/: kernels brought in from other projects) build like any
-# external kernel tree, through the jitkc package interface only (cmake/jitkcConfig.cmake.in). They hold
-# kernel tests and tools, so they are added with the tests; nothing in jitkc needs them.
-option(JITKC_BUILD_KERNEL_TREES "Also build and test the kernel trees kernels/ and ported/ (with JITKC_BUILD_TESTS)" ON)
 
 if(NOT TARGET nlohmann_json::nlohmann_json)
   # The ROCm / TheRock SDK ships nlohmann_json; look there as well as the usual places.
@@ -544,11 +540,8 @@ if(JITKC_BUILD_TESTS)
   add_subdirectory(examples)
 endif()
 
-# The kernel trees, each written as a separate project against the jitkc package interface.
-if(JITKC_BUILD_TESTS AND JITKC_BUILD_KERNEL_TREES)
-  foreach(_tree kernels ported)
-    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${_tree}/CMakeLists.txt)
-      add_subdirectory(${_tree})
-    endif()
-  endforeach()
+# The kernel tree example (tests/kernel_tree): a separate project on the jitkc package interface only, built from
+# jitkc's test kernels. jitkc ships no kernels; kernel trees live with the libraries that ship them.
+if(JITKC_BUILD_TESTS)
+  add_subdirectory(tests/kernel_tree)
 endif()
