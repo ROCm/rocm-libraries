@@ -106,6 +106,10 @@ from .SolutionStructs.Naming import getKernelFileBase, getKernelNameMin
 from .SgprHazards import insertSgprHazardWaits
 from .Toolchain.Component import Assembler
 
+#: The name of the module that holds a sync the scaffold owns: an escape barrier that no LDS-token
+#: transition and no GIR fence stands in for, which postMainLoopBarrierCheckAndReset never strips.
+SCAFFOLD_OWNED_SYNC = "scaffold-owned sync"
+
 import contextlib
 import rocisa
 import math
@@ -13472,15 +13476,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       return syncThreads(kernel, self.states.archCaps, self.states.asmCaps, comment, skipForceWaitcnt0=skipForceWaitcnt0)
     return Module("SyncThreads (Empty)")
 
-  def _pgrEscapeBarrier(self, kernel, comment):
-    """An escape barrier the token planner must keep and the loop model must not strip.
-
-    The module name is the mark. ``SBarrier`` does not take extra fields, and the
-    planner does not read the comment.
-    """
-    module = self._syncThreads(kernel, comment, skipForceWaitcnt0=True)
-    module.name = "pgrEscapeBarrier"
-    return module
+  def _scaffoldOwnedSync(self, kernel, comment):
+    """A sync the barrier planners keep (SCAFFOLD_OWNED_SYNC), without a forced waitcnt 0."""
+    owned = Module(SCAFFOLD_OWNED_SYNC)
+    owned.add(self._syncThreads(kernel, comment, skipForceWaitcnt0=True))
+    return owned
 
   def tailFoldGsu(self, kernel):
     return False
@@ -13599,14 +13599,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             # GIR's program is the LOOP NEST, so the epilogue is not its to fence: nothing
             # re-inserts what is stripped under `GlobalWriteElements`, and the OptNLL copy of
             # it is already in this tree. Its LDS is the vector scratch, not the A/B tiles.
-            if item.name not in ("pgrEscapeBarrier", "GlobalWriteElements"):
+            # The scaffold's own syncs (SCAFFOLD_OWNED_SYNC) are not its to clear either.
+            if str(item.name) not in (SCAFFOLD_OWNED_SYNC, "GlobalWriteElements"):
               modulesToScan.append(item)
             keptItems.append(item)
-          elif isinstance(item, SBarrier) \
-               and "-3" not in str(item).split("//", 1)[0]:
-            # Escape barriers sit in a pgrEscapeBarrier module, which this walk
-            # does not enter. The emit sites do not produce them when the loop
-            # model owns the fences.
+          elif isinstance(item, SBarrier) and not item.clusterScope:
+            # Scaffold-owned syncs sit in a SCAFFOLD_OWNED_SYNC module, which this
+            # walk does not enter. The emit sites do not produce them when the
+            # loop model owns the fences.
             removedCount += 1
             continue
           else:
@@ -13647,28 +13647,26 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # An explicit cluster handshake owns its local rendezvous too: all waves
       # must finish reading before the elected wave releases a peer's LDS bank.
       # LDS-token transitions cannot reconstruct that peer-wide publication.
-      clusterHandoff = any(isinstance(item, SBarrier) and "-3" in str(item).split("//", 1)[0]
+      clusterHandoff = any(isinstance(item, SBarrier) and item.clusterScope
                            for item in currentModule.items())
       keptItems = []
       for item in currentModule.items():
         if isinstance(item, Module):
-          if item.name != "pgrEscapeBarrier" or self.girContractActive():
+          if str(item.name) != SCAFFOLD_OWNED_SYNC or self.girContractActive():
             modulesToScan.append(item)
           keptItems.append(item)
-        elif isinstance(item, SBarrier) and not clusterHandoff \
-             and "-3" not in str(item).split("//", 1)[0] \
+        elif isinstance(item, SBarrier) and not clusterHandoff and not item.clusterScope \
              and not any(kept in item.comment for kept in _PLANNER_KEPT_BARRIERS):
           # Pass-2 rebuilds only workgroup-scope barriers from token-state
           # transitions, so only those are cleared here. Cluster-scope split
           # barriers (s_barrier_signal/wait -3), e.g. the StreamKMulticast
           # prologue arrive, are placed deliberately by other components and
           # carry no LDS token, so preserve them rather than dropping a half of
-          # a cluster handshake. An escape barrier sits in a pgrEscapeBarrier
-          # module, which this walk enters only under the GIR frame contract: StinkyTofu
-          # fences the skip edges too, and its fence placement cannot credit a barrier it
-          # did not place. The planner's kept barriers
-          # (`_PLANNER_KEPT_BARRIERS`) are matched on the comment attribute: str()
-          # drops comments under --disable-asm-comments.
+          # a cluster handshake. Scaffold-owned syncs stay in SCAFFOLD_OWNED_SYNC, which
+          # this walk enters only under GirContract.py's frame contract: StinkyTofu fences
+          # the skip edges too, and its fence placement cannot credit a barrier it did not
+          # place. The planner's kept barriers (`_PLANNER_KEPT_BARRIERS`) are matched on the
+          # comment attribute: str() drops comments under --disable-asm-comments.
           removedCount += 1
           continue
         else:
