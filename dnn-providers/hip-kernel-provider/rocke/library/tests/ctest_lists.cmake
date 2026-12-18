@@ -154,6 +154,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_library_layering.py"
     "test_aot_launch_zeroing.py"
     "test_batched_timing.py"
+    "test_conv_health_measured.py"
     "test_conv_fill.py"
     "test_capability_keys.py"
     "test_module_cache.py"
