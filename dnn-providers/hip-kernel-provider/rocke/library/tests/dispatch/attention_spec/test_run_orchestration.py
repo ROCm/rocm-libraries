@@ -493,6 +493,114 @@ class TestTime:
         assert R._time(lambda: None, iters=0, warmup=3, batches=2) == (None, ())
 
 
+class _FakeGraphRuntime:
+    """Records what :func:`R._time_graph` asks of the HIP runtime."""
+
+    def __init__(self, elapsed_ms, fail_capture=False):
+        self.log: list = []
+        self.elapsed = iter(elapsed_ms)
+        self.fail_capture = fail_capture
+        runtime = self
+
+        class Graph:
+            def launch(self, stream):
+                runtime.log.append(("replay", stream))
+
+            def destroy(self):
+                runtime.log.append(("graph_destroy",))
+
+        class Event:
+            def record(self, stream=0):
+                runtime.log.append(("record", stream))
+
+            def synchronize(self):
+                pass
+
+            def elapsed_to(self, other):
+                return next(runtime.elapsed)
+
+            def destroy(self):
+                pass
+
+        self.Graph, self.Event = Graph, Event
+
+    def __call__(self):
+        return self
+
+    def create_stream(self, non_blocking=False):
+        self.log.append(("create_stream",))
+        return 77
+
+    def capture_graph(self, stream, enqueue):
+        self.log.append(("capture", stream))
+        if self.fail_capture:
+            from rocke.runtime.hip_module import HipError
+
+            raise HipError("hipStreamBeginCapture: operation not permitted")
+        enqueue()
+        return self.Graph()
+
+    def event(self):
+        return self.Event()
+
+    def sync(self):
+        pass
+
+    def wait_stream(self, stream):
+        pass
+
+    def destroy_stream(self, stream):
+        self.log.append(("destroy_stream", stream))
+
+
+class TestTimeGraph:
+    def _make(self, launches):
+        closed = []
+
+        def make_launch(stream):
+            return (lambda: launches.append(stream)), (lambda: closed.append(stream))
+
+        return make_launch, closed
+
+    def test_iters_launches_are_captured_once_and_replayed_per_batch(self, monkeypatch):
+        import rocke.runtime.hip_module as hm
+
+        fake = _FakeGraphRuntime([6.0, 2.0, 4.0])
+        monkeypatch.setattr(hm, "Runtime", fake)
+        launches: list = []
+        make_launch, closed = self._make(launches)
+        us, samples = R._time_graph(make_launch, iters=4, warmup=2, batches=3)
+        # one eager launch outside the capture, then the 4 captured ones
+        assert launches == [77] * 5
+        assert samples == (1500.0, 500.0, 1000.0)  # ms per graph / iters, in us
+        assert us == 750.0  # first batch dropped, median of the rest
+        replays = [e for e in fake.log if e[0] == "replay"]
+        assert replays == [("replay", 77)] * (2 + 3)  # warmup + one per batch
+        assert ("graph_destroy",) in fake.log and closed == [77]
+        assert fake.log[-1] == ("destroy_stream", 77)
+
+    def test_a_path_that_cannot_be_captured_is_named_and_cleaned_up(self, monkeypatch):
+        import rocke.runtime.hip_module as hm
+
+        fake = _FakeGraphRuntime([], fail_capture=True)
+        monkeypatch.setattr(hm, "Runtime", fake)
+        make_launch, closed = self._make([])
+        with pytest.raises(RuntimeError, match="timing='graph'.*timing='events'"):
+            R._time_graph(make_launch, iters=2, warmup=0, batches=1)
+        assert closed == [77] and fake.log[-1] == ("destroy_stream", 77)
+
+    def test_no_iterations_is_not_timed(self):
+        assert R._time_graph(None, iters=0, warmup=1, batches=1) == (None, ())
+
+    def test_run_refuses_an_unknown_timing(self):
+        spec = load_spec(
+            {"schema_version": 1, "dtype": "bf16", "batch": 1, "heads": {"q": 2},
+             "seq_len": {"q": 16}, "head_dim": 64, "fwd": {}}
+        )  # fmt: skip
+        with pytest.raises(ValueError, match="timing"):
+            R.run(spec, timing="cuda_graph")
+
+
 class TestCliRun:
     @pytest.fixture
     def spec_file(self, tmp_path):
@@ -519,7 +627,8 @@ class TestCliRun:
         calls = self._stub(monkeypatch, _direction_run())
         argv = ["run", spec_file, "--check", "--iters", "4", "--warmup", "2",
                 "--batches", "3", "--seed", "9", "--arch", "gfx942",
-                "--num-cus", "304", "--direction", "fwd"]  # fmt: skip
+                "--num-cus", "304", "--direction", "fwd",
+                "--timing", "graph"]  # fmt: skip
         assert cli.main(argv) == cli.EXIT_OK
         assert calls == [
             {
@@ -531,6 +640,7 @@ class TestCliRun:
                 "batches": 3,
                 "seed": 9,
                 "directions": ["fwd"],
+                "timing": "graph",
             }
         ]
 
@@ -547,6 +657,7 @@ class TestCliRun:
                 "batches": 1,
                 "seed": None,
                 "directions": ["fwd"],
+                "timing": "events",
             }
         ]
 

@@ -24,7 +24,9 @@ Each (spec, direction, configuration) runs in its own child process (a crash or
 hang costs one row; ``--no-isolate`` runs in process), spread over ``--gpus``.
 Timing is ``--batches`` batches of ``--iters`` launches after ``--warmup``: when
 ``--batches > 1`` the first batch is discarded and ``us`` is the median of the
-rest; ``--batches 1`` keeps that single batch. ``--check`` compares against the
+rest; ``--batches 1`` keeps that single batch. ``--timing graph`` replays one
+HIP graph of ``--iters`` launches per batch instead (the row records
+``timing``). ``--check`` compares against the
 float64 reference (on by default in ``--mode sweep``, off in ``--mode prod``).
 
 One JSON row per (spec, direction[, configuration]) goes to ``--out`` (JSONL)
@@ -535,6 +537,7 @@ class Options:
     check: bool = False
     baselines: tuple[str, ...] = ()
     mode: str = "prod"
+    timing: str = "events"
 
     def to_json(self) -> dict[str, Any]:
         return dataclasses.asdict(self) | {"baselines": list(self.baselines)}
@@ -618,6 +621,7 @@ def _row_skeleton(job: Job, opts: Options) -> dict[str, Any]:
         "labels": dict(spec.labels or {}),
         "direction": job.direction,
         "mode": opts.mode,
+        "timing": opts.timing,
         "checked": bool(opts.check),
         "is_shipped": job.is_shipped,
         "flops_model": BWD_FLOPS_MODEL if job.direction == "bwd" else FWD_FLOPS_MODEL,
@@ -752,6 +756,7 @@ def _rocke_lane(job: Job, opts: Options, row: dict[str, Any], flops, seed) -> No
             batches=opts.batches,
             seed=seed,
             directions=[job.direction],
+            timing=opts.timing,
         )
     except SpecError as exc:
         row.update(status="na", detail="declined", reason=str(exc))
@@ -1287,6 +1292,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--iters", type=int, default=20)
     p.add_argument("--warmup", type=int, default=5)
     p.add_argument("--batches", type=int, default=3)
+    p.add_argument(
+        "--timing",
+        choices=("events", "graph"),
+        default="events",
+        help="rocKE lane timing: per-launch device events (default), or one HIP "
+        "graph of --iters launches replayed per batch (no host enqueue cost); "
+        "baselines keep their own timing",
+    )
     p.add_argument("--seed", type=int)
     p.add_argument(
         "--check",
@@ -1409,6 +1422,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         check=check,
         baselines=tuple(args.baseline),
         mode=args.mode,
+        timing=args.timing,
     )
     unconverted = read_unconverted(args.files)
     try:

@@ -995,7 +995,7 @@ class TestPagedBackward:
         s = R._paged_bwd_shapes(SimpleNamespace(**{**vars(p), "total_q": 150}), rt)
         assert (s.lens_q, s.varlen) == ((50, 100), True)
 
-    @pytest.mark.parametrize("num_blocks", [4, 20])
+    @pytest.mark.parametrize("num_blocks", [5, 20])  # 4 live pages + a zero page
     @pytest.mark.parametrize("bt_stride", [None, 7])
     def test_form_b_keeps_reserved_pool_and_table_geometry(self, num_blocks, bt_stride):
         from dispatch.attention_bwd.registry import (
@@ -1037,6 +1037,29 @@ class TestPagedBackward:
             np.testing.assert_array_equal(
                 R.unpage(shapes, bufs[f"{name}_cache"].host, table, name), logical[name]
             )
+        # Unused slots name one page no sequence owns, and it holds zeros.
+        live = {int(x) for x in table[:, :2].ravel()}
+        unused = {int(x) for x in table[:, 2:].ravel()}
+        assert len(live) == 4 and len(unused) == 1 and not live & unused
+        assert not bufs["k_cache"].host[unused.pop()].any()
+
+    def test_form_b_pool_without_a_zero_page_is_refused(self):
+        from dispatch.attention_spec.request_input import load_request, request_document
+
+        spec = load_spec(
+            dict(
+                BASE,
+                batch=2,
+                seq_len={"q": 64, "kv": 128},
+                kv_cache={"paged": True, "page_size": 64},
+                bwd={},
+            )
+        )
+        raw = request_document(tailor(spec, arch="gfx950"))
+        raw["request"]["bwd"]["fields"]["num_blocks"] = 4  # exactly the live pages
+        doc = load_request(raw)
+        with pytest.raises(R.NotRunnable, match="one zero page"):
+            R._bwd_runnable(tailor(doc)["bwd"])
 
     def test_form_b_pool_that_requires_shared_pages_is_refused_before_launch(self):
         from dispatch.attention_spec.request_input import load_request, request_document

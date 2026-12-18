@@ -108,6 +108,7 @@ __all__ = [
     "supports_native_unified_attention",
     "supports_native_unified_attention_3d_tiled",
     "supports_native_unified_attention_tiled",
+    "tiled_2d_kernel_name",
     "tiled_2d_signature",
     "tiled_3d_signatures",
 ]
@@ -6126,6 +6127,16 @@ def _tiled_2d_kernel(problem: UnifiedAttentionProblem, arch: str):
         # (the 1-warp std-QK is far behind).
         return route.builder(spec, arch=arch)
     return build_unified_attention_2d_tiled(spec, arch=arch)
+
+
+def tiled_2d_kernel_name(problem: UnifiedAttentionProblem, arch: str) -> str:
+    """The name of the tiled 2D kernel :func:`_tiled_2d_kernel` builds for
+    ``problem``, without lowering or compiling it. The gfx942 4-warp route's
+    builder owns its name (including head folding), so only that route builds
+    the kernel's IR; every other problem takes its spec's name."""
+    spec = _tiled_spec_from_problem(problem, arch)
+    route = _gfx942_4warp_route(problem, arch)
+    return route.builder(spec, arch=arch).name if route else spec.kernel_name()
 
 
 def _get_2d_launcher(

@@ -885,3 +885,19 @@ def test_a_check_only_run_that_passes_exits_0(monkeypatch, tmp_path):
     )
     assert B.main([f, "--arch", "gfx950", "--iters", "0"]) == 0
     assert B.main([f, "--arch", "gfx950"]) == B.EXIT_NOTHING_TIMED
+
+
+def test_timing_graph_reaches_the_jobs_and_rows(monkeypatch, tmp_path):
+    seen: list = []
+
+    def fake_run(jobs, opts, **kw):
+        seen.append(opts)
+        return [_row(j.name, 1.0) for j in jobs]
+
+    monkeypatch.setattr(B, "run_jobs", fake_run)
+    f = _list_file(tmp_path, n=1)
+    assert B.main([f, "--arch", "gfx950", "--timing", "graph"]) == 0
+    assert seen[-1].timing == "graph"
+    assert B.Options().timing == "events"
+    with pytest.raises(SystemExit):
+        B.main([f, "--arch", "gfx950", "--timing", "hip"])

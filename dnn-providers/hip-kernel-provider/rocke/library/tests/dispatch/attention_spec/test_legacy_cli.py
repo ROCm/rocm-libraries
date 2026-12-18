@@ -301,3 +301,4 @@ def test_sdpa_runs_the_gfx1151_list_checked():
     assert _option(argv, "--iters") == ["8"]
     assert _option(argv, "--batches") == ["3"]
     assert _option(argv, "--arch") == ["gfx1151"]
+    assert _option(argv, "--timing") == ["graph"]  # the script timed HIP graphs

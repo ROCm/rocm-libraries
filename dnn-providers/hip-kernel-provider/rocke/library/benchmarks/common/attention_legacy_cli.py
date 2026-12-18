@@ -493,13 +493,17 @@ def sdpa_main(
     run_bench: Callable[[Sequence[str]], int] = _bench_main,
 ) -> int:
     """``benchmarks/gfx1151/attention/benchmark_sdpa.py``: the RDNA WMMA SDPA
-    suite (``specs/gfx1151_sdpa.json``), checked against the reference."""
+    suite (``specs/gfx1151_sdpa.json``), checked against the reference and
+    timed from HIP-graph replays, as the script timed it."""
     ap = argparse.ArgumentParser(
         prog="benchmark_sdpa (gfx1151)",
         description="RDNA WMMA SDPA suite on rocke-attention-bench, with --check.",
     )
     ap.add_argument(
-        "--graph-count", type=int, default=32, help="timed launches per batch"
+        "--graph-count",
+        type=int,
+        default=32,
+        help="launches captured per HIP graph (one replay per timed batch)",
     )
     ap.add_argument("--repeats", type=int, default=7, help="timed batches")
     ap.add_argument("--arch", default=None, help="target arch (default: the device)")
@@ -515,6 +519,8 @@ def sdpa_main(
         ap.error("--graph-count and --repeats must be >= 1")
     options = [
         "--check",
+        "--timing",
+        "graph",
         "--iters",
         str(args.graph_count),
         "--batches",

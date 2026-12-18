@@ -369,8 +369,19 @@ table), so `--check` also covers the kernel's table indirection.
 
 For a Form B paged backward, the runner preserves `num_blocks`,
 `max_blocks_per_seq` and `bt_stride`, including reserved capacity. Its generated
-logical sequences use disjoint live pages; a fixed pool too small for those
-pages is refused before launch rather than resized or silently shared.
+logical sequences use disjoint live pages, and the table's unused slots name
+one more page that holds zeros, so a kernel that reads past a sequence's last
+page reads zeros rather than another sequence's keys. A fixed pool without room
+for the live pages plus that zero page is refused before launch rather than
+resized or silently shared.
+
+`timing="events"` (the default) times `iters` launches from the host with
+device events. `timing="graph"` (`--timing graph` on `rocke-attention-spec run`
+and `rocke-attention-bench`) launches once on a new stream, captures `iters`
+launches into one HIP graph, and times one replay per batch, leaving out host
+enqueue cost; a split-KV decode prepares its execution on that stream. A launch
+path that cannot be captured raises a `RuntimeError` that names it, rather than
+being timed another way.
 
 Inputs are rounded to the storage type first, so the reference sees the values
 the kernel reads. A spec with both blocks runs forward, then backward on the

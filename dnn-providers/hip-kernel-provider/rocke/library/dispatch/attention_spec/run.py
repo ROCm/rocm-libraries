@@ -78,7 +78,7 @@ from rocke.numeric.storage import round_to
 
 from .request_input import RequestDoc, resolve_request_target
 from .spec import AttentionSpec, SpecError
-from .tailor import Tailored, _wanted_directions, tailor
+from .tailor import Tailored, wanted_directions, tailor
 from .tailor_bwd import bwd_band_fields
 from .target import detected_arch, is_rdna, resolve_target
 
@@ -1443,6 +1443,86 @@ def _time(
     return us, samples
 
 
+TIMINGS = ("events", "graph")
+
+
+def _time_graph(
+    make_launch, *, iters: int, warmup: int, batches: int
+) -> tuple[float | None, tuple[float, ...]]:
+    """:func:`_time` with HIP-graph replay: ``(us, samples_us)``.
+
+    ``make_launch(stream)`` returns ``(launch, close)``: one launch of the
+    direction on ``stream`` (``close`` releases what it prepared, or ``None``).
+    On a new stream it launches once outside the capture (module loads and
+    first-use allocations), captures ``iters`` launches into one graph, replays
+    it ``warmup`` times, then times one replay per batch with device events.
+    The per-launch time leaves out host enqueue cost, as the gfx1151 SDPA
+    benchmark measured it. A launch path that cannot be captured (it waits on
+    the device or allocates) raises :class:`RuntimeError` naming it."""
+    if iters <= 0:
+        return None, ()
+    from rocke.runtime.hip_module import HipError, Runtime
+    from rocke.runtime.launcher import no_fence
+
+    rt = Runtime()
+    stream = rt.create_stream(non_blocking=True)
+    graph = close = None
+    try:
+        launch, close = make_launch(stream)
+        launch()
+        rt.sync()
+        with no_fence():
+
+            def enqueue() -> None:
+                for _ in range(iters):
+                    launch()
+
+            try:
+                graph = rt.capture_graph(stream, enqueue)
+            except (HipError, RuntimeError) as exc:
+                raise RuntimeError(
+                    f"timing='graph': this launch path cannot be captured into a "
+                    f"HIP graph ({exc}); use timing='events'"
+                ) from exc
+            for _ in range(warmup):
+                graph.launch(stream)
+            rt.sync()
+            samples = []
+            for _ in range(batches):
+                start, stop = rt.event(), rt.event()
+                try:
+                    start.record(stream=stream)
+                    graph.launch(stream)
+                    stop.record(stream=stream)
+                    stop.synchronize()
+                    samples.append(start.elapsed_to(stop) * 1000.0 / iters)
+                finally:
+                    start.destroy()
+                    stop.destroy()
+    finally:
+        rt.sync()
+        if graph is not None:
+            graph.destroy()
+        if close is not None:
+            close()
+        rt.wait_stream(stream)
+        rt.destroy_stream(stream)
+    kept = sorted(samples[1:] if len(samples) > 1 else samples)
+    mid = len(kept) // 2
+    us = kept[mid] if len(kept) % 2 else (kept[mid - 1] + kept[mid]) / 2
+    return us, tuple(samples)
+
+
+def _timed(
+    make_launch, launch, *, iters: int, warmup: int, batches: int, timing: str
+) -> tuple[float | None, tuple[float, ...]]:
+    """``(us, samples_us)`` of ``launch`` (events) or of ``make_launch``'s
+    launches replayed from a HIP graph (``timing="graph"``)."""
+    if timing == "graph":
+        return _time_graph(make_launch, iters=iters, warmup=warmup, batches=batches)
+    return _time(launch, iters=iters, warmup=warmup, batches=batches)
+
+
 def _download(arrays, bufs, names) -> dict[str, np.ndarray]:
     from rocke.runtime.device_array import host_values
 
@@ -1499,12 +1579,16 @@ def _bwd_runnable(tailored: Tailored) -> None:
 
 
 def _check_paged_pool(problem, shapes: LogicalShapes) -> None:
-    """Independent logical sequences need disjoint live pages in a fixed pool."""
-    needed = sum(-(-n // problem.page) for n in shapes.lens_kv)
-    if problem.num_blocks < needed:
+    """A Form B paged backward's fixed pool must hold every sequence's live
+    pages, disjoint, plus one zero page for the table's unused slots (so a
+    kernel that reads past a sequence's last page reads zeros, never another
+    sequence's keys)."""
+    live = sum(-(-n // problem.page) for n in shapes.lens_kv)
+    if problem.num_blocks < live + 1:
         raise NotRunnable(
-            f"num_blocks: run() needs {needed} disjoint pages for the logical "
-            f"K/V inputs, but the request fixes a pool of {problem.num_blocks}"
+            f"num_blocks: run() needs {live} disjoint pages for the logical K/V "
+            f"inputs plus one zero page for unused table slots ({live + 1}), but "
+            f"the request fixes a pool of {problem.num_blocks}"
         )
 
 
@@ -1513,13 +1597,10 @@ def _request_bwd_table(problem, shapes: LogicalShapes):
     _check_paged_pool(problem, shapes)
     owned = [-(-n // problem.page) for n in shapes.lens_kv]
     ids = np.random.default_rng(_TABLE_SEED).permutation(problem.num_blocks)
-    used = sum(owned)
-    zero_page = int(ids[used]) if used < problem.num_blocks else None
+    zero_page = int(ids[sum(owned)])  # _check_paged_pool keeps one page free
     # With one sequence the row stride is unused and may be below the row width.
     width = max(problem.table_stride, problem.max_blocks_per_seq)
-    table = np.full(
-        (shapes.batch, width), 0 if zero_page is None else zero_page, dtype=np.int32
-    )
+    table = np.full((shapes.batch, width), zero_page, dtype=np.int32)
     start = 0
     for b, n in enumerate(owned):
         table[b, :n] = ids[start : start + n]
@@ -1537,6 +1618,7 @@ def _run_fwd(
     warmup: int,
     batches: int,
     selection=None,
+    timing: str = "events",
 ) -> DirectionRun:
     from .explain import kernel_name
 
@@ -1564,6 +1646,18 @@ def _run_fwd(
     path = str(getattr(result.spec, "path", "") or "")
     kernel = kernel_name(result, path)
     close = None
+
+    def make_launch(stream: int):
+        if abi == "unified_route":
+            launch, close, _ = _unified_route_launch(
+                request, shapes, arrays, scalars, stream=stream
+            )
+            return launch, close
+        return (
+            _bound_launch(abi, result, request, shapes, arrays, scalars, stream),
+            None,
+        )
+
     if abi == "unified_route":
         launch, close, path = _unified_route_launch(request, shapes, arrays, scalars)
     else:
@@ -1573,7 +1667,10 @@ def _run_fwd(
         _sync()
         host = _download(arrays, bufs, ("out", "lse"))
         out, lse = _fwd_outputs(abi, shapes, host)
-        us, samples = _time(launch, iters=iters, warmup=warmup, batches=batches)
+        us, samples = _timed(
+            make_launch, launch, iters=iters, warmup=warmup, batches=batches,
+            timing=timing,
+        )  # fmt: skip
     finally:
         if close is not None:
             close()
@@ -1603,7 +1700,7 @@ def _unified_problem(request, total_q: int):
     return dataclasses.replace(attention_problem(request), total_q=int(total_q))
 
 
-def _unified_route_launch(request, shapes, arrays, scalars):
+def _unified_route_launch(request, shapes, arrays, scalars, *, stream: int = 0):
     """``(launch, close, path)`` for the production unified route
     (``run_unified_attention_torch`` with ``backend="auto"``, the route hipDNN's
     SDPA binding calls); ``path`` is the one that route takes
@@ -1618,7 +1715,8 @@ def _unified_route_launch(request, shapes, arrays, scalars):
     workspace. hipDNN's SDPA binding (``dispatch.sdpa.bind_unified``) still
     allocates and zero-fills that workspace on every split-KV launch, so a
     ``run`` time leaves out a cost the hipDNN path pays. ``close`` releases the
-    execution; call it after the last launch.
+    execution; call it after the last launch. A split-KV execution is bound to
+    the ``stream`` it is prepared on, so each stream prepares its own.
     """
     from dispatch.attention.bindings import validate_tuning_attention_tensors
     from kernels.common.attention_unified import (
@@ -1641,7 +1739,7 @@ def _unified_route_launch(request, shapes, arrays, scalars):
         "sinks": arrays.get("sinks"),
         "lse": arrays.get("lse"),
         "backend": "auto",
-        "stream": 0,
+        "stream": stream,
         **_route_bias(arrays.get("attn_bias")),
     }
     # The checks hipDNN's unified binding runs: shapes, dtypes, strides, and
@@ -1678,10 +1776,11 @@ def _route_bias(attn_bias) -> dict[str, Any]:
     }
 
 
-def _bound_launch(abi, result, request, shapes, arrays, scalars):
-    """A candidate's own ``bind_torch`` over the uploaded arrays."""
+def _bound_launch(abi, result, request, shapes, arrays, scalars, stream: int = 0):
+    """A candidate's own ``bind_torch`` over the uploaded arrays, launching on
+    ``stream``."""
     tensors: dict[str, Any] = dict(arrays)
-    kwargs = dict(scalars, stream=0)
+    kwargs = dict(scalars, stream=stream)
     if abi == "unified_tuned":
         tensors["problem"] = _unified_problem(request, sum(shapes.lens_q))
     elif abi == "dense":
@@ -1690,7 +1789,7 @@ def _bound_launch(abi, result, request, shapes, arrays, scalars):
     binding = result.bind_torch(tensors, **kwargs)
 
     def launch() -> None:
-        binding.launch(stream=0)
+        binding.launch(stream=stream)
 
     return launch
 
@@ -1775,6 +1874,7 @@ def _run_bwd(
     iters: int,
     warmup: int,
     batches: int,
+    timing: str = "events",
 ) -> DirectionRun:
     from dispatch.attention_bwd.registry import (
         check_attention_bwd_tensors,
@@ -1826,15 +1926,21 @@ def _run_bwd(
     kernel_cache: dict = {}
     launched: list = []
 
-    def launch() -> None:
+    def launch_on(stream: int) -> None:
         launched[:] = launch_attention_bwd(
             result,
             tensors=ptrs,
             workspace=ws_ptr,
             workspace_size=ws_bytes,
-            stream=0,
+            stream=stream,
             cache=kernel_cache,
         )
+
+    def launch() -> None:
+        launch_on(0)
+
+    def make_launch(stream: int):
+        return (lambda: launch_on(stream)), None
 
     launch()
     _sync()
@@ -1852,7 +1958,10 @@ def _run_bwd(
             if not (shapes.varlen or shapes.layout == "bhsd"):
                 values = values.transpose(0, 2, 1, 3)  # [B, H, S, D] -> bshd
             grads[name] = np.ascontiguousarray(values)
-    us, samples = _time(launch, iters=iters, warmup=warmup, batches=batches)
+    us, samples = _timed(
+        make_launch, launch, iters=iters, warmup=warmup, batches=batches,
+        timing=timing,
+    )  # fmt: skip
     return DirectionRun(
         direction="bwd",
         candidate=result.candidate.name,
@@ -2313,8 +2422,13 @@ def run(
     batches: int = 1,
     seed: int | None = None,
     directions: Iterable[str] | None = None,
+    timing: str = "events",
 ) -> dict[str, DirectionRun]:
-    """Launch every direction ``spec`` (Form A or Form B) runs; ``{"fwd": ..., "bwd": ...}``."""
+    """Launch every direction ``spec`` (Form A or Form B) runs; ``{"fwd": ..., "bwd": ...}``.
+
+    ``timing``: ``"events"`` times each launch from the host with device
+    events; ``"graph"`` replays ``iters`` launches captured in one HIP graph
+    (no host enqueue cost; see :func:`_time_graph`)."""
     from .explain import explain
 
     if seed is None:
@@ -2323,7 +2437,9 @@ def run(
                                ("batches", batches, 1), ("seed", seed, 0)):  # fmt: skip
         if type(value) is not int or value < least:  # a bool is not a count
             raise ValueError(f"{name}: {value!r}, want an int >= {least}")
-    wanted = set(_wanted_directions(spec, directions))
+    if timing not in TIMINGS:
+        raise ValueError(f"timing: {timing!r}, want one of {TIMINGS}")
+    wanted = set(wanted_directions(spec, directions))
     _not_runnable(spec, wanted)
     shape_spec = (
         dataclasses.replace(spec, fwd=None)
@@ -2358,6 +2474,7 @@ def run(
             warmup=warmup,
             batches=batches,
             selection=selection,
+            timing=timing,
         )
         if check:
             band = (
@@ -2370,7 +2487,7 @@ def run(
     if "bwd" in tailored:
         res = _run_bwd(
             tailored["bwd"], shapes, given, results.get("fwd"),
-            seed=seed, iters=iters, warmup=warmup, batches=batches,
+            seed=seed, iters=iters, warmup=warmup, batches=batches, timing=timing,
         )  # fmt: skip
         if check:
             band = (

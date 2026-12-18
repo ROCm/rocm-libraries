@@ -19,7 +19,7 @@ from .spec import AttentionSpec, SpecError, spec_identity
 from .tailor_bwd import tailor_bwd
 from .tailor_fwd import fwd_declines, tailor_fwd
 
-__all__ = ["Tailored", "tailor"]
+__all__ = ["Tailored", "tailor", "wanted_directions"]
 
 
 @dataclass(frozen=True)
@@ -65,7 +65,7 @@ class Tailored:
         return spec_identity(self.spec, self.direction)
 
 
-def _wanted_directions(
+def wanted_directions(
     spec: AttentionSpec | RequestDoc, directions: Iterable[str] | None
 ) -> tuple[str, ...]:
     """Validate the requested blocks and return them in the owner's order."""
@@ -104,7 +104,7 @@ def tailor(
     ``directions`` selects blocks before tailoring, without changing the owner:
     a forward-only selection of a training spec still emits backward's LSE.
     """
-    wanted = _wanted_directions(spec, directions)
+    wanted = wanted_directions(spec, directions)
     if isinstance(spec, RequestDoc):
         resolved = resolve_request_target(spec, arch=arch, num_cus=num_cus)
         out: dict[str, Tailored] = {}

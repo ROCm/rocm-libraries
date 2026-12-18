@@ -157,6 +157,7 @@ def _cmd_run(args) -> int:
                 batches=args.batches,
                 seed=args.seed,
                 directions=directions,
+                timing=args.timing,
             )
         except (SpecError, NotImplementedError, ValueError) as exc:
             status = EXIT_FAILED
@@ -267,6 +268,13 @@ def _parser() -> argparse.ArgumentParser:
         type=_positive,
         default=1,
         help="timed batches of --iters; the median is reported, the first discarded",
+    )
+    run_p.add_argument(
+        "--timing",
+        choices=("events", "graph"),
+        default="events",
+        help="events: per-launch device events; graph: one HIP graph of --iters "
+        "launches replayed per batch (no host enqueue cost)",
     )
     run_p.add_argument(
         "--direction",

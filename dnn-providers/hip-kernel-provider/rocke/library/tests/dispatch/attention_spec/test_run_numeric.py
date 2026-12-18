@@ -495,3 +495,21 @@ def test_timing_reports_one_sample_per_batch():
     assert len(res.samples_us) == 2
     assert all(t > 0 for t in res.samples_us)
     assert res.us == res.samples_us[1]
+
+
+@pytest.mark.parametrize(
+    "name, overrides",
+    [("train", {"seq_len": {"q": 128}, "bwd": {}}), ("decode", _DECODE)],
+    ids=["train", "decode"],
+)
+def test_graph_timing_replays_a_captured_graph(name, overrides):
+    """``timing="graph"`` captures each direction's launches (the split-KV
+    decode prepares its execution on the capture stream) and times replays."""
+    spec = load_spec(dict(_BASE, **overrides))
+    for direction, res in _run(
+        f"graph_{name}", spec, check=True, iters=4, warmup=1, batches=2,
+        timing="graph",
+    ).items():  # fmt: skip
+        assert len(res.samples_us) == 2 and all(t > 0 for t in res.samples_us)
+        assert res.us == res.samples_us[1], direction
+        _assert_passed(f"graph_{name}", {direction: res})

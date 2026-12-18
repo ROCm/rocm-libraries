@@ -20,7 +20,7 @@ from typing import Any
 
 from .request_input import RequestDoc, RequestRuntime, resolve_request_target
 from .spec import AttentionSpec, SpecError
-from .tailor import _wanted_directions
+from .tailor import wanted_directions
 from .tailor_bwd import tailor_bwd
 from .tailor_fwd import fwd_declines, tailor_fwd
 from .target import is_rdna
@@ -535,7 +535,7 @@ def explain(
     original spec, so forward still emits LSE when its owner has backward."""
     return {
         d: _EXPLAIN[d](spec, arch=arch, num_cus=num_cus, unsupported=unsupported)
-        for d in _wanted_directions(spec, directions)
+        for d in wanted_directions(spec, directions)
     }
 
 

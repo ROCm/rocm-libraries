@@ -57,7 +57,7 @@ refused at any value other than its old default, naming the reason;
 | `<arch>/attention/decode/benchmark_decode_live.py` | `decode_<arch>.json` (or `--shapes`) with `--num-cus` = `--num-cus-sweep`, baselines `aiter_ua:UA`, `torch_sdpa:FLASH` (`--flydsl` adds FlyDSL) | `--dtype`, `--batch`, `--softcap` edit every spec; `--qq-bias`, `--alibi` and a non-default `--cap-blocks` are refused (no QQ bias in the spec; no gfx942 / gfx950 kernel takes ALiBi; the harness sizes the paged pool) |
 | `<arch>/attention/prefill/benchmark_prefill2d_live.py` | `ua_prefill_<arch>.json` (or `--shapes`); each `--variants` entry is the variant's `expert` pin (`prefill2d_variant_pins`), `sweep` is `--mode sweep` with the `--sweep-*` flags; baselines `aiter_ua:UA_2D`, `torch_sdpa:FLASH` (gfx1250: `flydsl_gfx1250:FLYDSL`, plus `UA_2D` unless `--skip-triton`) | variants `r4_t32`, `combo_sw`, `combo_earlyv` have no registered configuration and are refused (`PREFILL2D_DROPPED_VARIANTS`); `--tol` is replaced by `--bench-arg=--check` |
 | `<arch>/attention/prefill/benchmark_dense_prefill_live.py` | `dense_prefill_specs` for `--mode` / `--dtype` / `--hq` / `--hkv` / `--d`, pinned as the committed list is; gfx950 `--bn`, `--waves-per-eu`, `--lds-k-group-pad`, `--num-persistent` become `--knob` pins | `--emit-shapes PATH` is `attention_spec_convert emit-shapes`; gfx942 `--mode varlen` still runs nothing (exit 3) |
-| `gfx1151/attention/benchmark_sdpa.py` | `gfx1151_sdpa.json` with `--check`; `--graph-count` launches per batch, `--repeats` batches | timed with ordinary launches, not HIP graph replays |
+| `gfx1151/attention/benchmark_sdpa.py` | `gfx1151_sdpa.json` with `--check` and `--timing graph`; `--graph-count` launches per graph, `--repeats` batches | none |
 
 ## The harness
 
@@ -87,7 +87,9 @@ Each run gets its own child process (`--gpus` spreads them; `--gpus` and
 `--timeout` require isolation). Timing uses `--batches` batches of `--iters`
 launches after `--warmup`: when `--batches > 1`, the first batch is discarded
 and `us` is the median of the remaining batches; `--batches 1` keeps that single
-batch.
+batch. `--timing graph` times the rocKE lane from HIP-graph replays instead (one
+graph of `--iters` launches, replayed once per batch, so host enqueue cost is
+left out); each row records its `timing`, and baselines keep their own timing.
 
 FLOP accounting counts attended query-key pairs via
 `benchmarks.common.attention_flops.attended_pairs`: forward uses

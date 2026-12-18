@@ -171,3 +171,4 @@ def test_explained_kernel_name_matches_production_builder(
     base_name = au._tiled_spec_from_problem(problem, request.arch).kernel_name()
     assert production.name == base_name + suffix
     assert kernel_name(result, result.spec.path) == production.name
+    assert au.tiled_2d_kernel_name(problem, request.arch) == production.name
