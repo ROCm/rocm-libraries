@@ -1725,6 +1725,9 @@ _LLVM_24_CI_COMMIT = "1c9b04d70bd8"
 _LLVM_24_THEROCK_38FAAE6_COMMIT = "d196b6e0be62"
 _LLVM_24_THEROCK_ED701CE_COMMIT = "0b12d57f0b92"
 _LLVM_24_THEROCK_ED701CE_TEST_COMMIT = "79da138facb8"
+# The build the TheRock test jobs load since the pull-request CI's TheRock
+# update to b0309473522c (its prebuilt stages come from TheRock 9402670e6264).
+_LLVM_24_THEROCK_9402670_TEST_COMMIT = "af8175ff0cc9"
 _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
 # The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
 _LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
@@ -1732,14 +1735,15 @@ _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
 # CI's current LLVM 24 builds (TheRock ed701ce717a4, a ROCm 10.4 development
-# build): the superbuild's and the TheRock test jobs'. The kernels the TheRock
-# test jobs report as over their budget spill there the bytes recorded for the
-# superbuild's build.
+# build): the superbuild's and the TheRock test jobs', before and after the
+# TheRock update. The kernels the TheRock test jobs report as over their budget
+# spill there the bytes recorded for the superbuild's build.
 _LLVM_24_THEROCK_ED701CE = Compilers(
     llvm_major=24,
     llvm_commits=(
         _LLVM_24_THEROCK_ED701CE_COMMIT,
         _LLVM_24_THEROCK_ED701CE_TEST_COMMIT,
+        _LLVM_24_THEROCK_9402670_TEST_COMMIT,
     ),
 )
 # CI's LLVM 24 builds before its TheRock update to ed701ce717a4.
