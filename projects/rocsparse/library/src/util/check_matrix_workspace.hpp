@@ -129,10 +129,17 @@ namespace rocsparse
         return rocsparse_status_success;
     }
 
-    // Keys that one block of the segmented sort configured in
-    // rocsparse_segmented_radix_sort_keys.cpp (rocprim::kernel_config<256, 16>) handles per
-    // tile of a long segment.
-    constexpr int64_t check_matrix_ell_sort_tile = 256 * 16;
+    using check_matrix_ell_sort_config = rocsparse::primitives::segmented_radix_sort_keys_config;
+
+    // Keys that one block of the segmented sort handles per tile of a long segment.
+    constexpr int64_t check_matrix_ell_sort_tile = check_matrix_ell_sort_config::tile_size;
+
+    static_assert(check_matrix_ell_sort_config::block_size > 0
+                      && check_matrix_ell_sort_tile
+                             == int64_t(check_matrix_ell_sort_config::block_size)
+                                    * check_matrix_ell_sort_config::items_per_thread
+                      && check_matrix_ell_sort_tile <= std::numeric_limits<uint32_t>::max() / 2,
+                  "the sort tile must be nonzero and well below 2^32 keys");
 
     // Limits of one batch of the unsorted ELL duplicate pass, which sorts whole rows as the
     // segments of rocprim::segmented_radix_sort_keys.
@@ -147,10 +154,10 @@ namespace rocsparse
         int64_t entries
             = int64_t(std::numeric_limits<uint32_t>::max()) - (check_matrix_ell_sort_tile - 1);
 
-        // The sort configured in rocsparse_segmented_radix_sort_keys.cpp gives a segment at
-        // most one block of 256 threads, and the work-items of one launch must fit in 32 bits.
-        // The gather and duplicate kernels of a batch run one 256-thread block per 256 rows.
-        int64_t rows = rocsparse::dispatch_limit_x(256);
+        // The sort gives a segment at most one block of check_matrix_ell_sort_config::block_size
+        // threads, and the work-items of one launch must fit in 32 bits. The gather and
+        // duplicate kernels of a batch run one 256-thread block per 256 rows.
+        int64_t rows = rocsparse::dispatch_limit_x(check_matrix_ell_sort_config::block_size);
     };
 
     // The unsorted ELL duplicate pass needs one row to fit in a batch.

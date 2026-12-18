@@ -205,6 +205,16 @@ namespace rocsparse
                                                     size_t            buffer_size,
                                                     void*             buffer);
 
+        // Block size and keys per thread of segmented_radix_sort_keys. No launch of the sort
+        // gives a segment more than one block, and a block steps through a long segment one
+        // tile of block_size * items_per_thread keys at a time.
+        struct segmented_radix_sort_keys_config
+        {
+            static constexpr uint32_t block_size       = 256;
+            static constexpr uint32_t items_per_thread = 16;
+            static constexpr uint32_t tile_size        = block_size * items_per_thread;
+        };
+
         // Set using_double_buffers when the sort is given a double buffer of two arrays, so
         // the size leaves out the temporary keys that rocPRIM needs otherwise.
         template <typename K, typename I>

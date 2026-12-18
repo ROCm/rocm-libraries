@@ -1515,9 +1515,12 @@ TEST_F(CheckMatrixDefects, EllUnsortedBatches)
 // 2^29 rows, the entry limit alone allows more than 2^32 / 256 rows for widths up to 256.
 TEST_F(CheckMatrixDefects, EllUnsortedBatchFitsSortLaunch)
 {
-    const int64_t max_entries = int64_t(std::numeric_limits<uint32_t>::max()) - 4095;
-    const int64_t max_rows    = int64_t(std::numeric_limits<uint32_t>::max()) / 256;
-    const int32_t m           = int32_t(1) << 29;
+    using sort_config = rocsparse::primitives::segmented_radix_sort_keys_config;
+    const int64_t max_entries
+        = int64_t(std::numeric_limits<uint32_t>::max()) - (int64_t(sort_config::tile_size) - 1);
+    const int64_t max_rows
+        = int64_t(std::numeric_limits<uint32_t>::max()) / sort_config::block_size;
+    const int32_t m = int32_t(1) << 29;
     for(int32_t width : {2, 3, 8, 9, 64, 65, 256, 257, 4096})
     {
         SCOPED_TRACE("width " + std::to_string(width));
