@@ -414,6 +414,8 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     if(DEFINED production_fwd_blobs)
         set(_prod_sched_blobs ${production_fwd_blobs})
         list(FILTER _prod_sched_blobs INCLUDE REGEX "_qr_tdm_sched_.*_gfx125\\.cpp$")
+        list(FILTER _prod_sched_blobs EXCLUDE REGEX
+            "fmha_fwd_d[0-9]+_(fp8|fp8bf16|mxfp8|mxfp8bf16)_")
         list(LENGTH _prod_sched_blobs _prod_sched_kernel_count)
         set(_prod_sched_d128_512_blobs ${_prod_sched_blobs})
         list(FILTER _prod_sched_d128_512_blobs INCLUDE REGEX
