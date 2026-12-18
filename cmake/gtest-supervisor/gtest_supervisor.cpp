@@ -608,6 +608,8 @@ int recover(int argc, char** argv, unsigned seconds, unsigned retries) {
         }
         if (child.timed_out && !progress.active.empty()) {
             if (progress.active_failed) {
+                std::fprintf(stderr, "[  FAILED  ] %s (timed out after a failure)\n",
+                             progress.active.c_str());
                 record_result(results, progress.active, TestResult::Failed);
             } else {
                 record_result(results, progress.active, TestResult::Hung);
@@ -675,6 +677,7 @@ void initialize_child(int& argc, char** argv) {
             finish(1);
         }
 
+        std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
         progress_fd = fd;
         for (; i < argc; ++i) argv[i] = argv[i + 1];
         --argc;
@@ -696,6 +699,8 @@ void supervise(int& argc, char** argv, const char* timeout_env, unsigned default
             return;
         }
 
+        // An inherited SIG_IGN would let the kernel reap the test process for us.
+        if (signal(SIGCHLD, SIG_DFL) == SIG_ERR) check(errno, "reset SIGCHLD");
         finish(retries ? recover(argc, argv, seconds, retries) : run(argc, argv, seconds));
     } catch (const std::exception& error) {
         std::fprintf(stderr, "GTest supervisor: %s\n", error.what());
