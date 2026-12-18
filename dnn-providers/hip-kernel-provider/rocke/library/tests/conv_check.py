@@ -74,6 +74,8 @@ from rocke.tests.ctest_listing import (  # noqa: E402 - source bootstrap above
 )
 from rocke.tests.entry_selection import InstallLayout, SourceLayout  # noqa: E402
 from rocke.tests.host_cpus import available_cpus  # noqa: E402
+from rocke.tests.lanes import TICKET as TICKET_LANE  # noqa: E402
+from rocke.tests.lanes import lanes_waited_for  # noqa: E402
 from rocke.tests.run_records import RECORDS_DIR_ENV, read_run_records  # noqa: E402
 from tests._conv_check_plan import (  # noqa: E402
     SIZES,
@@ -425,7 +427,7 @@ def _to_node_id(file: str, node: str) -> str:
 class _Collected:
     selected: list[str] = field(default_factory=list)
     universe: set[str] = field(default_factory=set)
-    deselected: Counter = field(default_factory=Counter)
+    deselected: dict[str, str] = field(default_factory=dict)  # node id -> reason
     broken: list[str] = field(default_factory=list)
     code: int = 0
     log: str = ""
@@ -473,7 +475,7 @@ def collect(entries: list[Entry], out: Path, device: str | None) -> dict:
                 result.broken.append(node_id)
         result.universe = set(order)
         result.selected = [n for n in dict.fromkeys(order) if n not in deselected]
-        result.deselected = Counter(deselected.values())
+        result.deselected = deselected
         collected[(entry.name, entry.root)] = result
     return collected
 
@@ -814,11 +816,14 @@ def main(argv: list[str] | None = None) -> int:
     universe = set().union(*(c.universe for c in collected.values()))
     chosen = set().union(*(c.selected for c in collected.values()))
     totals["deselected"] = len(universe - chosen)
-    exhaustive_left = sum(
-        count
-        for c in collected.values()
-        for reason, count in c.deselected.items()
-        if "exhaustive" in reason
+    exhaustive_left = len(
+        {
+            node
+            for c in collected.values()
+            for node, reason in c.deselected.items()
+            if _deselected_as_exhaustive(reason)
+        }
+        - chosen
     )
     if args.size != "full" and exhaustive_left:
         not_proven.append(
@@ -908,7 +913,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         row = per_entry[entry.name]
         row["duplicates"] += dropped.get(key, 0)
-        row["deselected"] += sum(collected[key].deselected.values())
+        row["deselected"] += len(collected[key].deselected)
     for name, c in counts.items():
         if name in per_entry:
             for state, count in c.items():
@@ -985,6 +990,15 @@ def main(argv: list[str] | None = None) -> int:
     _say(f"\nsummary: {out / 'summary.json'}\n")
     _say(block)
     return 1 if verdict == "RED" else 0
+
+
+def _deselected_as_exhaustive(reason: str) -> bool:
+    """Whether a deselection reason says the exhaustive marker removed the
+    test (the run records declare the marker's lane then)."""
+    try:
+        return TICKET_LANE in lanes_waited_for(reason)
+    except ValueError:
+        return False
 
 
 def _environment_for(extra: dict[str, str], size: str) -> dict[str, str]:
