@@ -191,8 +191,8 @@ inline bool mirrorsOnAnchor(const Neighbourhood& followerHood,
     return !followerHood.whenEqual || *followerVal == *followedVal;
 }
 
-/// Least common multiple of two positive integers, falling back to @p a on overflow.
-inline int64_t safeLcm(int64_t a, int64_t b)
+/// Least common multiple of two positive integers, or nullopt on overflow.
+inline std::optional<int64_t> safeLcm(int64_t a, int64_t b)
 {
     if(a <= 0 || b <= 1)
     {
@@ -202,7 +202,7 @@ inline int64_t safeLcm(int64_t a, int64_t b)
     const auto scaled = a / g;
     if(scaled > std::numeric_limits<int64_t>::max() / b)
     {
-        return a;
+        return std::nullopt;
     }
     return scaled * b;
 }
@@ -256,13 +256,22 @@ inline int64_t perturbOne(const Parameter& parameter,
         int64_t floorVal = hood.of;
         if(alignVal.has_value() && *alignVal > 1)
         {
-            alignment = safeLcm(hood.of, *alignVal);
+            const auto lcmVal = safeLcm(hood.of, *alignVal);
+            if(!lcmVal.has_value())
+            {
+                return clampToRange(parameter, base);
+            }
+            alignment = *lcmVal;
             floorVal = alignment;
             if(hood.keepAboveAlign && anchorAlign.has_value() && base > *anchorAlign)
             {
                 // Keep a strictly-above-alignment anchor (e.g. grouped C > groups) strictly above
                 // the (possibly perturbed) alignTo value, so stepping down never collapses a
                 // grouped shape into depthwise.
+                if(*alignVal >= std::numeric_limits<int64_t>::max() - alignment)
+                {
+                    return clampToRange(parameter, base);
+                }
                 const auto minStrict = *alignVal + 1;
                 floorVal = ((minStrict + alignment - 1) / alignment) * alignment;
             }
@@ -280,6 +289,10 @@ inline int64_t perturbOne(const Parameter& parameter,
         if(!hood.alignTo.empty() && alignVal.has_value() && *alignVal > 1)
         {
             const auto effectiveStep = safeLcm(alignment, parameter.step);
+            if(!effectiveStep.has_value())
+            {
+                return clampToRange(parameter, base);
+            }
             const auto low = parameterFloor(parameter);
             const auto high = parameter.range.has_value() ? parameter.range->second
                                                           : std::numeric_limits<int64_t>::max();
@@ -287,12 +300,13 @@ inline int64_t perturbOne(const Parameter& parameter,
             if(effectiveLow <= high)
             {
                 const auto snapped = snapToStep(
-                    std::clamp(candidate, low, high), effectiveStep, effectiveLow, high);
-                if(snapped >= effectiveLow && snapped <= high && snapped % effectiveStep == 0)
+                    std::clamp(candidate, low, high), *effectiveStep, effectiveLow, high);
+                if(snapped >= effectiveLow && snapped <= high && snapped % *effectiveStep == 0)
                 {
                     return snapped;
                 }
             }
+            return clampToRange(parameter, base);
         }
         return clampToRange(parameter, candidate);
     }
@@ -353,6 +367,7 @@ inline ProblemPoint perturbWithinNeighbourhood(const OperationMetadata& metadata
         if(hood->second.kind == Neighbourhood::Kind::MIRROR
            && !mirrorsOnAnchor(hood->second, anchor, hood->second.mirrors))
         {
+            point[parameter.name] = clampToRange(parameter, *base);
             continue;
         }
         bool alignToMirrorsThis = false;

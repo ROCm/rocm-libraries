@@ -937,6 +937,8 @@ TEST(TestRegimeFocus, DivisibilityConstraintsSnapFocusedProposalsToMultiplesOfTh
     EXPECT_GE(tiedFound.problems.size(), 20U);
     EXPECT_EQ(tiedFound.inRegime, tiedFound.proposed)
         << "focus.ties must stay satisfied after divisor snapping";
+    EXPECT_EQ(tiedFound.admissible, tiedFound.inRegime)
+        << "multi-divisor and step snapping must satisfy all divisibility constraints";
     for(const auto& point : tiedFound.problems)
     {
         const auto c = std::get<int64_t>(point.at("C"));
