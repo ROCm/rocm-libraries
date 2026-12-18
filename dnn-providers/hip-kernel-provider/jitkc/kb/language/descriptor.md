@@ -179,8 +179,12 @@ metadata; default all knobs), `behavior_notes` and `numerical_notes` (copied to 
 engine says `runtime_compilation`; an exact engine claims `numerical_notes: []`; an unknown or repeated note is an
 error), `revision` (the UED's content revision, `"major.minor"`, copied to the UED: a kernel or catalog change bumps
 it while the UED id stays fixed; absent, hipDNN reads 1.0), `auxiliaries` (descriptors of the auxiliary kernels the engine launches beside this one, relative to this
-descriptor: each ships as its own bundle in `<out>/aux/<name>/` and every UKD names them in the KMD field
-`jitkc_auxiliaries`, a JSON object `{name: path}`). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
+descriptor: each ships as its own bundle in `<out>/jitkc_aux/<name>/` and every UKD names them in the KMD field
+`jitkc_auxiliaries`, a JSON object `{name: path}`). Every name `jitkc hipdnn` writes (the descriptor's and each
+auxiliary's name, the descriptor and kernel file names, module paths) must be portable: not a Windows device name
+(CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-9, LPT0-9, COM/LPT with a superscript 1-3; any case, with or without an
+extension), not ending in a dot or space, without `<>:"|?*/\` or control characters, and not differing from another
+output path only in case; otherwise it fails before writing (docs/cli.md). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
 is its knob vector, and a JIT provider compiles knobs left out of `metadata_knobs` at their defaults. With
 `jitkc hipdnn --emit-knobs` (opt-in) every JIT UKD also carries its full knob vector in `kernel_source.knobs`, and the
 provider compiles that vector instead of the metadata; the metadata may then hold only the KMD fields, for example

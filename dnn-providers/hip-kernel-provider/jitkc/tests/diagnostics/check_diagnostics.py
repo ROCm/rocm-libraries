@@ -380,7 +380,7 @@ def main():
     # 9. jitkc hipdnn output is self-contained: imported modules go to <out>/jitkc_modules, and the
     # copied descriptor compiles without the source tree's std with the same artifact key.
     check_hipdnn_bundle(build, tmp, check)
-    # 9b. hipdnn.auxiliaries: each auxiliary ships as its own bundle under <out>/aux/<name>/, named on every
+    # 9b. hipdnn.auxiliaries: each auxiliary ships as its own bundle under <out>/jitkc_aux/<name>/, named on every
     # UKD in the KMD field jitkc_auxiliaries, and compiles from there with the source's key.
     check_hipdnn_auxiliaries(build, tmp, check, expect)
 
@@ -420,6 +420,9 @@ def main():
         j.get("stage") == "write",
         json.dumps(j)[:400],
     )
+
+    # 13. Every tree the checks above generated has names Windows opens.
+    check_portable_tree(tmp, check)
 
     print(
         "%d failure(s)" % len(failures) if failures else "all diagnostics checks passed"
@@ -788,7 +791,7 @@ def check_hipdnn_auxiliaries(build, tmp, check, expect):
     aux_path = "../gemm_blocks/gemm_blocks.jitkcd.json"
     j = run([aux_path], "out")
     out = os.path.join(base, "out")
-    bundle = os.path.join(out, "aux", "gemm_blocks")
+    bundle = os.path.join(out, "jitkc_aux", "gemm_blocks")
     copy = os.path.join(bundle, "gemm_blocks.jitkcd.json")
     src = os.path.join(base, "gemm_blocks", "gemm_blocks.jitkcd.json")
     check(
@@ -803,7 +806,7 @@ def check_hipdnn_auxiliaries(build, tmp, check, expect):
     kmd = json.load(open(os.path.join(out, "rownorm.kmd.json")))
     kdp = json.load(open(os.path.join(out, "rownorm.kdp.json")))
     want = json.dumps(
-        {"gemm_blocks": "aux/gemm_blocks/gemm_blocks.jitkcd.json"},
+        {"gemm_blocks": "jitkc_aux/gemm_blocks/gemm_blocks.jitkcd.json"},
         separators=(",", ":"),
     )
     check(
@@ -843,12 +846,34 @@ def check_hipdnn_auxiliaries(build, tmp, check, expect):
         and r0.get("key") == r1.get("key"),
         "%s %s" % (json.dumps(r0)[:150], json.dumps(r1)[:150]),
     )
+    # An output an earlier jitkc wrote, with the bundles in <out>/aux/ (a reserved name on Windows): a rerun
+    # removes the files its manifest lists there and keeps anything else.
+    manifest_path = os.path.join(out, "rownorm.manifest.json")
+    manifest = json.load(open(manifest_path))
+    shutil.move(os.path.join(out, "jitkc_aux"), os.path.join(out, "aux"))
+    manifest["files"] = [
+        "aux/" + f[len("jitkc_aux/") :] if f.startswith("jitkc_aux/") else f
+        for f in manifest["files"]
+    ]
+    json.dump(manifest, open(manifest_path, "w", newline="\n"), indent=2)
+    unlisted = os.path.join(out, "aux", "notes.txt")
+    open(unlisted, "w").write("not jitkc's\n")
+    j = run([aux_path], "out")
+    check(
+        "aux: legacy aux/ bundle removed",
+        j.get("ok") is True
+        and os.path.isfile(copy)
+        and not os.path.exists(os.path.join(out, "aux", "gemm_blocks"))
+        and sorted(os.listdir(os.path.join(out, "aux"))) == ["notes.txt"],
+        json.dumps(j)[:300],
+    )
+    os.remove(unlisted)
     j = run(None, "out")
     kdp = json.load(open(os.path.join(out, "rownorm.kdp.json")))
     check(
         "aux: dropped auxiliaries removed",
         j.get("ok") is True
-        and not os.path.exists(os.path.join(out, "aux"))
+        and not os.path.exists(os.path.join(out, "jitkc_aux"))
         and all(
             "jitkc_auxiliaries" not in u.get("metadata", {})
             for u in kdp["kernelDescriptors"]
@@ -876,7 +901,185 @@ def check_hipdnn_auxiliaries(build, tmp, check, expect):
         None,
         "this descriptor's name",
     )
+    check_hipdnn_portable_names(build, base, run, src, check, expect)
     open(main_desc, "w", newline="\n").write(pristine)
+
+
+def check_hipdnn_portable_names(build, base, run, aux_src, check, expect):
+    """Every name jitkc hipdnn derives from its inputs must be one Windows opens (core/portable_path.h):
+    a reserved device name, a trailing dot or space, a forbidden character or a case-only clash is refused
+    with a diagnostic before anything is written."""
+    aux_dir = os.path.dirname(aux_src)
+    aux_desc = json.load(open(aux_src))
+    aux_kernel = open(os.path.join(aux_dir, "gemm_blocks.jitkc")).read()
+
+    def aux_named(name, file=None):
+        """An auxiliary descriptor and kernel file named `name`; returns its path from the main one."""
+        n = len(os.listdir(aux_dir))
+        file = file or "named_%d.jitkcd.json" % n
+        kfile = "named_%d.jitkc" % n
+        open(os.path.join(aux_dir, kfile), "w", newline="\n").write(
+            aux_kernel.replace("kernel: gemm_blocks", "kernel: " + name, 1)
+        )
+        d = dict(aux_desc, name=name, kernel=kfile)
+        json.dump(d, open(os.path.join(aux_dir, file), "w", newline="\n"))
+        return "../gemm_blocks/" + file
+
+    def wrote_nothing(out):
+        return not os.path.exists(out) or not os.listdir(out)
+
+    reserved = "reserved Windows device name"
+    for i, (label, name, needle) in enumerate(
+        (
+            ("aux", "aux", reserved),
+            ("con.x", "con.x", reserved),
+            ("COM1", "COM1", reserved),
+            ("lpt superscript", "lpt¹", reserved),
+            ("trailing dot", "gemm.", "ends in a dot"),
+            ("trailing space", "gemm ", "ends in a space"),
+            ("colon", "a:b", "holds ':'"),
+            ("control char", "a\tb", "control character"),
+        )
+    ):
+        out = os.path.join(base, "port%d" % i)
+        expect(
+            "aux portable: %s refused" % label,
+            run([aux_named(name)], "port%d" % i),
+            False,
+            None,
+            "cannot name an output folder",
+            needle,
+        )
+        check("aux portable: %s writes nothing" % label, wrote_nothing(out))
+    out = os.path.join(base, "port_case")
+    expect(
+        "aux portable: case-only clash refused",
+        run([aux_named("Gemm"), aux_named("gemm")], "port_case"),
+        False,
+        None,
+        "differ only in case",
+        "jitkc_aux/Gemm",
+        "jitkc_aux/gemm",
+    )
+    check("aux portable: case-only clash writes nothing", wrote_nothing(out))
+    out = os.path.join(base, "port_file")
+    expect(
+        "aux portable: aux descriptor file name",
+        run([aux_named("fine", "nul.jitkcd.json")], "port_file"),
+        False,
+        None,
+        "jitkc_aux/fine/nul.jitkcd.json",
+        reserved,
+    )
+    check("aux portable: aux descriptor file name writes nothing", wrote_nothing(out))
+    j = run([aux_named("gemm_ok")], "port_ok")
+    check(
+        "aux portable: plain name accepted",
+        j.get("ok") is True
+        and os.path.isdir(os.path.join(base, "port_ok", "jitkc_aux", "gemm_ok")),
+        json.dumps(j)[:300],
+    )
+
+    # The main descriptor's name and its modules' bundle paths.
+    main = os.path.join(base, "portmain")
+    shutil.copytree(os.path.join(ROOT, "tests", "kernels", "rownorm"), main)
+    desc = json.load(open(os.path.join(main, "rownorm.jitkcd.json")))
+    kernel = open(os.path.join(main, "rownorm.jitkc")).read()
+
+    def renamed(name):
+        open(os.path.join(main, "renamed.jitkc"), "w", newline="\n").write(
+            kernel.replace("kernel: rownorm", "kernel: " + name, 1)
+        )
+        path = os.path.join(main, "renamed.jitkcd.json")
+        json.dump(
+            dict(desc, name=name, kernel="renamed.jitkc"),
+            open(path, "w", newline="\n"),
+        )
+        return path
+
+    for label, name, needle in (
+        ("name aux", "AUX", reserved),
+        ("name prn.x", "prn.x", reserved),
+        ("name trailing dot", "rownorm.", "ends in a dot"),
+    ):
+        path = renamed(name)
+        out = os.path.join(base, "portmain_out")
+        expect(
+            "hipdnn portable: %s refused" % label,
+            jitkc(build, "hipdnn", path, "-o", out)[0],
+            False,
+            None,
+            "cannot name the output files",
+            needle,
+        )
+        check("hipdnn portable: %s writes nothing" % label, wrote_nothing(out))
+    os.makedirs(os.path.join(main, "pmods"))
+    open(os.path.join(main, "pmods", "nul.lua"), "w").write("return {}\n")
+    open(os.path.join(main, "rownorm.jitkc"), "w", newline="\n").write(
+        kernel.replace(
+            "code:\n", 'code:\n  local unused = jitkc.import("pmods.nul")\n', 1
+        )
+    )
+    path = os.path.join(main, "rownorm.jitkcd.json")
+    json.dump(dict(desc, module_paths=["."]), open(path, "w", newline="\n"))
+    out = os.path.join(base, "portmod_out")
+    expect(
+        "hipdnn portable: module path refused",
+        jitkc(build, "hipdnn", path, "-o", out)[0],
+        False,
+        None,
+        "jitkc_modules/pmods/nul.lua",
+        reserved,
+    )
+    check("hipdnn portable: module path writes nothing", wrote_nothing(out))
+    # compile without -o names its files after the kernel.
+    path = renamed("Aux")
+    cwd = os.path.join(base, "portcompile")
+    os.makedirs(cwd)
+    p = subprocess.run(
+        [jitkc_ctypes.jitkc_path(build), "compile", path, "--target", "gfx1151"],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+    )
+    j = json.loads(p.stdout) if p.stdout.strip().startswith("{") else {}
+    expect(
+        "compile portable: derived name refused",
+        j,
+        False,
+        None,
+        "cannot name the output files",
+        reserved,
+        "pass -o",
+    )
+    check("compile portable: derived name writes nothing", os.listdir(cwd) == [])
+
+
+# Names Windows cannot open (core/portable_path.h), for the scan of every tree the checks generate.
+_RESERVED = re.compile(
+    r"^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(\..*)?$", re.I
+)
+
+
+def check_portable_tree(tmp, check):
+    """Every file and folder the checks generated under tmp, except the inputs the portability cases planted
+    on purpose, has a name Windows opens."""
+    bad = []
+    for root, dirs, files in os.walk(tmp):
+        for n in dirs + files:
+            rel = os.path.relpath(os.path.join(root, n), tmp)
+            planted = rel.startswith(
+                os.path.join("aux_case", "gemm_blocks")
+            ) or rel.startswith(os.path.join("aux_case", "portmain"))
+            if planted:
+                continue
+            if (
+                _RESERVED.match(n)
+                or n.endswith((".", " "))
+                or any(c in '<>:"|?*\\' or ord(c) < 0x20 for c in n)
+            ):
+                bad.append(rel)
+    check("generated trees: portable names", not bad, ", ".join(bad[:5]))
 
 
 def check_language(build, tmp, check, expect):

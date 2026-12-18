@@ -58,6 +58,7 @@
 #include "core/local_compiler.h"
 #include "core/modules.h"
 #include "core/phase.h"
+#include "core/portable_path.h"
 #include "desc/knob_space.h"
 #include "worker/process.h"
 
@@ -1154,13 +1155,14 @@ KnobSpace knobSpaceOf(const std::vector<std::pair<std::string, json>>& dims)
 
 // hipdnn.auxiliaries: the descriptors (paths relative to this one) of auxiliary kernels the engine
 // launches beside this one: pre-passes, transforms, reductions. Each ships as its own bundle (its
-// descriptor, kernel file and jitkc_modules/) in <out>/aux/<name>/, and every UKD names them all in the
+// descriptor, kernel file and jitkc_modules/) in <out>/jitkc_aux/<name>/, and every UKD names them all in the
 // KMD string field jitkc_auxiliaries: a JSON object {name: path relative to the UKD's directory}.
 struct HipdnnAuxiliary
 {
     std::string name;
     std::filesystem::path descriptor;
     std::string kernelFile;
+    json modules; // jitkcKernelModulesJson: what its bundle's jitkc_modules/ holds
 };
 
 int parseHipdnnAuxiliaries(const json& hd,
@@ -1204,6 +1206,13 @@ int parseHipdnnAuxiliaries(const json& hd,
             = aux.is_object() && aux.contains("name") && aux["name"].is_string()
                   ? aux["name"].get<std::string>()
                   : std::string();
+        // The name is a folder of the output (jitkc_aux/<name>/): one every platform can open.
+        if(const std::string err = jitkc::portableComponentError(auxName);
+           !auxName.empty() && !err.empty())
+        {
+            return fail("hipdnn.auxiliaries: " + entry.dump() + " is named '" + auxName
+                        + "', which cannot name an output folder: " + err);
+        }
         if(auxName.empty() || auxName.find_first_of("/\\.") != std::string::npos)
         {
             return fail("hipdnn.auxiliaries: " + entry.dump()
@@ -1223,39 +1232,18 @@ int parseHipdnnAuxiliaries(const json& hd,
             return fail("hipdnn.auxiliaries: " + entry.dump()
                         + " names a kernel file outside its own directory");
         }
-        auxPaths[auxName] = "aux/" + auxName + "/" + path.filename().string();
+        auxPaths[auxName] = "jitkc_aux/" + auxName + "/" + path.filename().string();
         auxiliaries.push_back({.name = auxName, .descriptor = path, .kernelFile = auxKernel});
     }
     return 0;
 }
 
-// The auxiliary bundles (hipdnn.auxiliaries): each descriptor and kernel file byte-identical in
-// <out>/aux/<name>/, and every module it imports in <out>/aux/<name>/jitkc_modules/ with its digest list,
-// as the main bundle. They ship whatever the main bundle does: an auxiliary always compiles at plan
-// build. Files a previous run left under <out>/aux/ that this one did not write are removed.
-int writeHipdnnAuxiliaries(jitkcContext_t* ctx,
-                           const std::filesystem::path& outDir,
-                           const std::vector<HipdnnAuxiliary>& auxiliaries,
-                           std::vector<std::string>& inputs,
-                           std::vector<std::string>& written)
+// The modules each auxiliary imports (HipdnnAuxiliary::modules), resolved as a compile resolves them, before
+// anything is written. A module not found is an error: the bundle would not be self-contained.
+int resolveHipdnnAuxiliaries(jitkcContext_t* ctx, std::vector<HipdnnAuxiliary>& auxiliaries)
 {
-    namespace fs = std::filesystem;
-    const fs::path auxRoot = outDir / "aux";
-    std::set<std::string> keep;
-    const auto putAux = [&](const fs::path& to, const std::string& text) {
-        fs::create_directories(to.parent_path());
-        writeIfChanged(to, text);
-        keep.insert(to.lexically_normal().string());
-        written.push_back(to.lexically_relative(outDir).generic_string());
-    };
-    for(const HipdnnAuxiliary& aux : auxiliaries)
+    for(HipdnnAuxiliary& aux : auxiliaries)
     {
-        const fs::path dir = auxRoot / aux.name;
-        const fs::path kernelPath = aux.descriptor.parent_path() / aux.kernelFile;
-        inputs.push_back(fs::absolute(aux.descriptor).string());
-        inputs.push_back(fs::absolute(kernelPath).string());
-        putAux(dir / aux.descriptor.filename(), readTextLf(aux.descriptor.string()));
-        putAux(dir / aux.kernelFile, readTextLf(kernelPath.string()));
         jitkcKernel_t* auxKernel = nullptr;
         jitkcDiag_t* d = nullptr;
         if(const jitkcStatus_t st
@@ -1272,8 +1260,8 @@ int writeHipdnnAuxiliaries(jitkcContext_t* ctx,
         {
             return failDiag("hipdnn", st, d);
         }
-        const json mods = json::parse(mj);
-        if(!mods["missing"].empty())
+        aux.modules = json::parse(mj);
+        if(!aux.modules["missing"].empty())
         {
             return report(false,
                           {{"stage", "hipdnn"},
@@ -1281,8 +1269,39 @@ int writeHipdnnAuxiliaries(jitkcContext_t* ctx,
                             "auxiliary " + aux.name
                                 + ": imported modules not found, output would not be "
                                   "self-contained"},
-                           {"missing", mods["missing"]}});
+                           {"missing", aux.modules["missing"]}});
         }
+    }
+    return 0;
+}
+
+// The auxiliary bundles (hipdnn.auxiliaries): each descriptor and kernel file byte-identical in
+// <out>/jitkc_aux/<name>/, and every module it imports in <out>/jitkc_aux/<name>/jitkc_modules/ with its
+// digest list, as the main bundle. They ship whatever the main bundle does: an auxiliary always compiles at
+// plan build. Files a previous run left under <out>/jitkc_aux/ that this one did not write are removed.
+void writeHipdnnAuxiliaries(const std::filesystem::path& outDir,
+                            const std::vector<HipdnnAuxiliary>& auxiliaries,
+                            std::vector<std::string>& inputs,
+                            std::vector<std::string>& written)
+{
+    namespace fs = std::filesystem;
+    const fs::path auxRoot = outDir / "jitkc_aux";
+    std::set<std::string> keep;
+    const auto putAux = [&](const fs::path& to, const std::string& text) {
+        fs::create_directories(to.parent_path());
+        writeIfChanged(to, text);
+        keep.insert(to.lexically_normal().string());
+        written.push_back(to.lexically_relative(outDir).generic_string());
+    };
+    for(const HipdnnAuxiliary& aux : auxiliaries)
+    {
+        const fs::path dir = auxRoot / aux.name;
+        const fs::path kernelPath = aux.descriptor.parent_path() / aux.kernelFile;
+        inputs.push_back(fs::absolute(aux.descriptor).string());
+        inputs.push_back(fs::absolute(kernelPath).string());
+        putAux(dir / aux.descriptor.filename(), readTextLf(aux.descriptor.string()));
+        putAux(dir / aux.kernelFile, readTextLf(kernelPath.string()));
+        const json& mods = aux.modules;
         json digests = json::object();
         for(const json& m : mods["modules"])
         {
@@ -1339,7 +1358,64 @@ int writeHipdnnAuxiliaries(jitkcContext_t* ctx,
             fs::remove_all(p, ec);
         }
     }
-    return 0;
+}
+
+// Earlier jitkc versions wrote the auxiliary bundles to <out>/aux/<name>/, a folder Windows cannot open (AUX
+// is a reserved device name). The files the previous run's manifest lists there are removed, so the output
+// does not keep both trees; a listed file that is an input of this run (-o is the source tree) stays, and so
+// does anything the manifest does not list. Folders left empty go too.
+void removeLegacyAuxiliaries(const std::filesystem::path& outDir,
+                             const std::filesystem::path& manifestPath,
+                             const std::vector<std::string>& inputs)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path legacy = outDir / "aux";
+    if(!fs::is_directory(legacy, ec) || !fs::is_regular_file(manifestPath, ec))
+    {
+        return;
+    }
+    const json previous = json::parse(readText(manifestPath.string()), nullptr, false);
+    if(!previous.is_object() || !previous.contains("files") || !previous["files"].is_array())
+    {
+        return;
+    }
+    for(const json& f : previous["files"])
+    {
+        if(!f.is_string() || !f.get<std::string>().starts_with("aux/"))
+        {
+            continue;
+        }
+        const fs::path p = (outDir / fs::path(f.get<std::string>())).lexically_normal();
+        if(std::ranges::any_of(inputs, [&](const std::string& in) {
+               std::error_code e;
+               return fs::equivalent(p, in, e);
+           }))
+        {
+            continue;
+        }
+        fs::remove(p, ec);
+    }
+    // Empty folders, deepest first.
+    std::vector<fs::path> dirs;
+    for(const auto& e : fs::recursive_directory_iterator(legacy, ec))
+    {
+        if(e.is_directory(ec))
+        {
+            dirs.push_back(e.path());
+        }
+    }
+    std::ranges::sort(dirs, [](const fs::path& x, const fs::path& y) {
+        return std::distance(x.begin(), x.end()) > std::distance(y.begin(), y.end());
+    });
+    dirs.push_back(legacy);
+    for(const fs::path& d : dirs)
+    {
+        if(fs::is_empty(d, ec))
+        {
+            fs::remove(d, ec);
+        }
+    }
 }
 
 int runHipdnn(const Args& a,
@@ -1372,6 +1448,12 @@ int runHipdnn(const Args& a,
     json src = json::parse(readText(a.desc));
     json hd = src.value("hipdnn", json::object());
     const std::string name = src["name"];
+    // The name starts every output file's name (<name>.kdp.json, ...): it must be one every platform opens
+    // (core/portable_path.h). The whole tree is checked before it is written, below.
+    if(const std::string err = jitkc::portableComponentError(name); !err.empty())
+    {
+        return fail("descriptor name '" + name + "' cannot name the output files: " + err);
+    }
     const std::string engine = hd.value("engine", "jitkc:" + name);
     json sym = hd.value("symbols", json::object());
     for(const char* s : {"graph_match", "kernel_match", "score", "dispatch"})
@@ -2031,6 +2113,61 @@ int runHipdnn(const Args& a,
         }
     }
 
+    // Every path this run may write, checked before anything is: each name portable to every platform, and no
+    // two differing only in case (core/portable_path.h). Code objects are content-keyed (hex), so one stands
+    // for all.
+    if(const int rc = resolveHipdnnAuxiliaries(ctx, auxiliaries); rc != 0)
+    {
+        return rc;
+    }
+    {
+        std::vector<std::string> planned = {descFile,
+                                            fs::path(kfile).generic_string(),
+                                            name + ".kdp.json",
+                                            name + "-0.co",
+                                            std::string("jitkc_modules/") + jitkc::BUNDLE_DIGESTS};
+        if(a.manifest.empty())
+        {
+            planned.push_back(inTreeManifest.filename().string());
+        }
+        for(const char* kind : {"kmd", "ued", "umd", "uhd", "udd"})
+        {
+            planned.push_back(cat({name, ".", kind, ".json"}));
+        }
+        for(const std::string& arch : archs)
+        {
+            planned.push_back(cat({name, ".", arch, ".kdp.json"}));
+        }
+        const char* mj = nullptr;
+        jitkcDiag_t* d = nullptr;
+        if(const jitkcStatus_t s = jitkcKernelModulesJson(ctx, k, &mj, &d);
+           s != JITKC_STATUS_SUCCESS)
+        {
+            return failDiag("hipdnn", s, d);
+        }
+        const json mods = json::parse(mj);
+        for(const json& m : mods["modules"])
+        {
+            planned.push_back("jitkc_modules/" + m["bundle_path"].get<std::string>());
+        }
+        for(const HipdnnAuxiliary& aux : auxiliaries)
+        {
+            const std::string dir = "jitkc_aux/" + aux.name + "/";
+            planned.push_back(dir + aux.descriptor.filename().string());
+            planned.push_back(dir + fs::path(aux.kernelFile).generic_string());
+            planned.push_back(dir + "jitkc_modules/" + jitkc::BUNDLE_DIGESTS);
+            for(const json& m : aux.modules["modules"])
+            {
+                planned.push_back(dir + "jitkc_modules/" + m["bundle_path"].get<std::string>());
+            }
+        }
+        if(const std::string err = jitkc::portableTreeError(planned); !err.empty())
+        {
+            return fail("output file " + err
+                        + "; every name in the descriptor tree must be one Windows, Linux and "
+                          "macOS can all create and open");
+        }
+    }
     fs::create_directories(a.out);
     std::vector<std::string> written;
     const auto put = [&](const std::string& f, const json& j) {
@@ -2342,11 +2479,8 @@ int runHipdnn(const Args& a,
             }
         }
     }
-    if(const int rc = writeHipdnnAuxiliaries(ctx, fs::path(a.out), auxiliaries, inputs, written);
-       rc != 0)
-    {
-        return rc;
-    }
+    writeHipdnnAuxiliaries(fs::path(a.out), auxiliaries, inputs, written);
+    removeLegacyAuxiliaries(outDir, manifestPath, inputs);
     // The descriptor and kernel file, copies with LF line endings (readTextLf: the same content key as the
     // source).
     for(const std::string& f : {descFile, kfile})
@@ -3139,6 +3273,18 @@ int runCli(int argc, char** argv)
         = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const std::string out
         = a.out.empty() ? std::string(jitkcKernelName(k)) + "." + a.target : a.out;
+    // Without -o the file names come from the kernel's name: names every platform opens (core/portable_path.h).
+    if(a.out.empty())
+    {
+        if(const std::string err = jitkc::portableComponentError(out + ".co"); !err.empty())
+        {
+            return report(false,
+                          {{"stage", "write"},
+                           {"diagnostic",
+                            "kernel name '" + std::string(jitkcKernelName(k))
+                                + "' cannot name the output files: " + err + "; pass -o"}});
+        }
+    }
     // -o names a path prefix: its directory is created, and a file that cannot be written fails the command
     // instead of being listed as written.
     const auto writeFailed = [](const std::string& path) {
