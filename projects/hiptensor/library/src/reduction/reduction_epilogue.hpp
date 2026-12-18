@@ -42,10 +42,12 @@ namespace hiptensor
     //   D = alpha * opA(A) + beta * opC(C)
     // at every index of D. `lengths` are D's extents; `stridesD`, `stridesA` and `stridesC` are
     // the strides of the three tensors along those modes. The terms are computed in double for
-    // f64 data and in float otherwise, and C is not read when beta is 0, as the reduction kernels
-    // do. Computes the reductions whose output keeps every mode of A, which have nothing to
-    // reduce. Returns HIPTENSOR_STATUS_NOT_SUPPORTED for an output of more than
-    // kReductionEpilogueMaxRank modes or a data type other than f16, bf16, f32 and f64.
+    // f64 data and in float otherwise. A is not read and opA not applied when alpha is 0 (A may
+    // then be nullptr and `stridesA` empty), and C is not read and opC not applied when beta is 0
+    // (C may then be nullptr). Computes the reductions whose output keeps every mode of A, which
+    // have nothing to reduce, and the reductions with alpha 0, D = beta * opC(C). Returns
+    // HIPTENSOR_STATUS_NOT_SUPPORTED for an output of more than kReductionEpilogueMaxRank modes
+    // or a data type other than f16, bf16, f32 and f64.
     hiptensorStatus_t reductionEpilogue(hiptensorDataType_t             type,
                                         std::vector<std::size_t> const& lengths,
                                         std::vector<std::size_t> const& stridesD,

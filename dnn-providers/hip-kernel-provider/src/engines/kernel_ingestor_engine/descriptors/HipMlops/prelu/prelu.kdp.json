@@ -1,0 +1,38 @@
+{
+  "version": "1.0",
+  "id": "8e331d05-4d86-4a04-a6e3-7d31409339c9",
+  "name": "hipkernel:prelu",
+  "matchers": [],
+  "engine": "e8f454f8-b477-4402-998b-792efb3eff5b",
+  "dispatch": "8d908f66-63e6-433c-833a-5b3b14955824",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "e8f454f8-b477-4402-998b-792efb3eff5b",
+          "kmd_id": "d24d0186-9cb1-448b-bb9d-44f2dc9f5039",
+          "metadata_fields": [],
+          "matcher_only_fields": [],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "2e5ad87f-8ca1-4412-b600-e1ed2b40114a",
+      "name": "hip_mlops.prelu",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/Prelu.cpp",
+        "entry_point": "PreluPointwise"
+      },
+      "metadata": {},
+      "priority": 0
+    }
+  ],
+  "arch": []
+}

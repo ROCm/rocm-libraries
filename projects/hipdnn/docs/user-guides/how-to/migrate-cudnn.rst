@@ -78,6 +78,9 @@ A ragged tensor takes its batch starts from a ragged-offset tensor, as in cuDNN:
 offsets in elements, as cuDNN does, so cuDNN offset tables port unchanged. A larger
 multiplier, such as ``H*D``, lets a table of token offsets be bound directly.
 
+The multiplier must be at least 1. A tensor without a ragged offset must use the
+default multiplier of 1. These rules also apply when importing a graph from JSON.
+
 The caller must provide aligned sequence starts (documented in ``cudnn-frontend`` develop,
 ``docs/operations/Attention.md``, after v1.33.0): every batch start must keep the tensor's
 declared alignment (16 bytes by default, see ``TensorAttributes::set_alignment``). The offset
