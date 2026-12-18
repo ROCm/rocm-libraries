@@ -290,8 +290,9 @@ namespace TensileLite
                 "Diagnostic: count how many elements of D lie above and below the reference, split by the"
                 " reference's sign, to flag one-sided (directed) rounding that the tolerance check passes."
                 " Information only, never fails validation: adds rounding-bias* columns (verdict, sign and"
-                " magnitude z-scores, mean error in ULPs of D's type, below/above counts) to the result"
-                " row; the full breakdown is logged at log-level Debug. Needs num-elements-to-validate != 0.")
+                " magnitude z-scores, mean error in ULPs of D's type, below/above counts) to the log"
+                " output's result row (not to --results-file); the full breakdown is logged at log-level"
+                " Debug. Real D types only (complex D reads N/A). Needs num-elements-to-validate != 0.")
                 ("rounding-bias-threshold",  po::value<double>()->default_value(5.0),
                 "|z| above which rounding-bias-check calls the error one-sided.")
                 ("check-synchronizer",       po::value<bool>()->default_value(true),

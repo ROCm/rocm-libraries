@@ -438,13 +438,20 @@ namespace TensileLite
                     }
             }
 
+            // Rounding-bias stats describe one pass: merged over devices, grouped gemms and
+            // peer slices, which each hold a different part of D, but taken from the first
+            // slot only, since every slot repeats the same D and would count it again.
+            m_roundingBias = RoundingBiasStats();
+
             for(size_t d = 0; d < m_devices->size(); d++)
             {
                 ScopedDevice device((*m_devices)[d]->deviceId);
-                for(size_t slot : slots)
+                for(size_t i = 0; i < slots.size(); i++)
                 {
-                    auto const& inputs = (*m_devices)[d]->inputArr[slot];
+                    auto const& inputs = (*m_devices)[d]->inputArr[slots[i]];
+                    m_roundingBiasCollect = i == 0;
                     validateSolution(d, inputs);
+                    m_roundingBiasCollect = false;
                     if(m_fusedA2A != FusedA2A::Disabled && m_elementsToValidate != 0)
                     {
                         auto const& problem
@@ -1316,15 +1323,13 @@ namespace TensileLite
 
             if constexpr(SignedErrorComparison<ValidType>::supported)
             {
-                if(m_roundingBiasCheck && analyzeRounding)
+                if(m_roundingBiasCheck && analyzeRounding && m_roundingBiasCollect)
                 {
                     ScopedTimer timer("validate_rounding_bias");
 
                     SignedErrorComparison<ValidType> compareSign;
                     forEachElement(tensor, reference, resultData, validationStride, compareSign);
-                    // Every validation pass of a solution sees the same D; merging them
-                    // would inflate z by sqrt(passes). Keep the latest pass only.
-                    m_roundingBias = compareSign.stats();
+                    m_roundingBias.merge(compareSign.stats());
                 }
             }
 

@@ -296,8 +296,9 @@ globalParameters["PrintTensorScaleAlphaVec"] = 0  # Print TensorScaleAlphaVec af
 globalParameters["PrintTensorAmaxD"] = 0  # Print AmaxD after validation
 # Diagnostic: report whether the error of D against the client's reference is one-sided
 # (sign test of D - reference, split by reference sign, mean signed error in ULPs of D's type)
-# as rounding-bias* columns of the client's result row. Information only: never fails
-# validation. Needs NumElementsToValidate != 0. RoundingBiasThreshold is the |z| above which
+# as rounding-bias* columns of the result row in the client's log output (not the results
+# file). Information only: never fails validation. Real D types only (complex D reads N/A).
+# Needs NumElementsToValidate != 0. RoundingBiasThreshold is the |z| above which
 # the verdict column names a direction instead of NONE.
 globalParameters["RoundingBiasCheck"] = False
 globalParameters["RoundingBiasThreshold"] = 5.0

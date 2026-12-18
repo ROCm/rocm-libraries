@@ -196,7 +196,8 @@ namespace TensileLite
             // Diagnostic: report the sign of every error (see SignedErrorComparison).
             bool              m_roundingBiasCheck     = false;
             double            m_roundingBiasThreshold = 5.0;
-            RoundingBiasStats m_roundingBias; // D of the current solution, latest validation
+            RoundingBiasStats m_roundingBias; // D of the current solution, latest validation pass
+            bool m_roundingBiasCollect = false; // set while validating a pass's first slot
 
             bool m_printTensorA;
             bool m_printTensorB;

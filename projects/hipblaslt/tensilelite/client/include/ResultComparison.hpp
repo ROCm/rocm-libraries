@@ -380,6 +380,7 @@ namespace TensileLite
             size_t nonFinite    = 0;
             size_t towardZero   = 0;
             size_t awayFromZero = 0;
+            size_t crossedZero  = 0;
             double sumUlp       = 0;
             double sumSqUlp     = 0;
             double minUlp       = std::numeric_limits<double>::infinity();
@@ -403,7 +404,11 @@ namespace TensileLite
                 values++;
                 table[rs + 1][es + 1]++;
                 // A zero reference has no "toward zero"; its errors are in table[1][*].
-                if(ref != 0)
+                // A result on the other side of zero moved past zero rather than toward or
+                // away from it, so it is kept out of the magnitude test.
+                if(ref != 0 && res != 0 && (res > 0) != (ref > 0))
+                    crossedZero++;
+                else if(ref != 0)
                 {
                     if(std::abs(res) > std::abs(ref))
                         awayFromZero++;
@@ -426,6 +431,7 @@ namespace TensileLite
                 nonFinite += other.nonFinite;
                 towardZero += other.towardZero;
                 awayFromZero += other.awayFromZero;
+                crossedZero += other.crossedZero;
                 sumUlp += other.sumUlp;
                 sumSqUlp += other.sumSqUlp;
                 minUlp = std::min(minUlp, other.minUlp);
@@ -479,11 +485,18 @@ namespace TensileLite
             /// Short token for the result CSV: NONE, EXACT, DOWN, UP, TOWARD_ZERO,
             /// AWAY_FROM_ZERO; with a one-signed reference (ambiguousSign()) the two
             /// indistinguishable modes joined by "|", e.g. DOWN|TOWARD_ZERO. NONFINITE
-            /// if every compared element was NaN/Inf, N/A if nothing was compared.
+            /// if every compared element was NaN/Inf, N/A if nothing was compared; a
+            /// "+NONFINITE" suffix if some elements were NaN/Inf and were skipped.
             std::string verdict(double threshold) const
             {
                 if(values == 0)
                     return nonFinite ? "NONFINITE" : "N/A";
+                return finiteVerdict(threshold) + (nonFinite ? "+NONFINITE" : "");
+            }
+
+            /// verdict() without the non-finite suffix.
+            std::string finiteVerdict(double threshold) const
+            {
                 if(below() + above() == 0)
                     return "EXACT";
 
@@ -512,7 +525,8 @@ namespace TensileLite
                     << " above; ref<0 " << table[0][0] << " below / " << table[0][2]
                     << " above; ref=0 " << table[1][0] << " below / " << table[1][2] << " above";
                 msg << "\n  magnitude: " << towardZero << " toward zero, " << awayFromZero
-                    << " away from zero; z(magnitude) = " << magnitudeZ();
+                    << " away from zero, " << crossedZero
+                    << " crossed zero (not counted); z(magnitude) = " << magnitudeZ();
                 if(values)
                     msg << "\n  signed error in ULPs of the result type: mean " << meanUlp()
                         << ", rms " << rmsUlp() << ", range [" << minUlp << ", " << maxUlp
