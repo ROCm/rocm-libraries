@@ -27,6 +27,7 @@ from dispatch.attention_bwd.hipdnn import (
     DENSE_SHAPE_WILDCARD,
     ENGINE_ARCHS,
     GENERAL_FAMILY,
+    engine_dense_verdict,
     engine_verdict,
     from_hipdnn_graph,
     main_fields,
@@ -147,14 +148,20 @@ def test_support_predicates_refuse_what_the_builders_refuse():
 def test_every_representative_plans_its_row_through_its_graph(arch):
     for r in catalog_rows(arch):
         rep = r.representative
+        # A dense row is the engine's dense candidate, not its own pick, so it
+        # answers through engine_dense_verdict and carries its main kernel on
+        # the plan's "dense" stage (the slot maps that to the main launch).
+        dense = r.family == DENSE_FAMILY
+        verdict = engine_dense_verdict if dense else engine_verdict
+        main_stage = "dense" if dense else "main"
         for req in (
             rep,
             from_hipdnn_graph(to_hipdnn_graph(rep), num_cus=rep.num_cus),
         ):
-            code, detail, plan = engine_verdict(req, arch)
+            code, detail, plan = verdict(req, arch)
             assert code == "OK", (r.kernels, detail)
             steps = {s.stage: s.kernel for s in plan.launches}
-            assert steps["main"] == r.kernels["main"]
+            assert steps[main_stage] == r.kernels["main"]
             assert steps["prep"] == r.kernels["prep"]
             mf = main_fields(plan)
             assert tuple(mf[f] for f in CLASS_FIELDS) == r.class_key
@@ -223,9 +230,7 @@ def admissible_dense_table(monkeypatch):
     from dispatch.attention_bwd import gfx950_tuning
 
     knobs = {
-        k: v
-        for k, v in gfx950_tuning.DENSE_TUNED[_DENSE_KEY].items()
-        if k != "g_split"
+        k: v for k, v in gfx950_tuning.DENSE_TUNED[_DENSE_KEY].items() if k != "g_split"
     }
     table = {_DENSE_KEY: knobs}
     for mod in (_hipdnn, _catalog_mod):
