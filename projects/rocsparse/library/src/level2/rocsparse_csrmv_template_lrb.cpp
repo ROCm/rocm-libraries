@@ -318,6 +318,10 @@ rocsparse_status rocsparse::csrmv_analysis_lrb_template_dispatch(rocsparse_handl
             rocsparse_hipMallocAsync(&lrb.wg_flags, sizeof(uint32_t) * lrb.size, stream));
     }
 
+    // Preprocess blocks the host, so phase 3 must have written the bins before the caller can
+    // compute on another stream.
+    RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
+
     rocsparse_csrmv_info csrmv_info = create_csrmv_info();
     lrb.release_to(csrmv_info->lrb);
     p_csrmv_info[0] = csrmv_info;
