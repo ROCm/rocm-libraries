@@ -210,9 +210,10 @@ def liveOperands(kernel):
 
 def setMembers(kernel, tc):
     """The operands one TDM load or LDS-address swap issued for `tc` moves: the members of the
-    fused set it owns, but a stashed member moves alone."""
+    fused set it owns, but a stashed member moves alone, and the subtile path, which keeps one
+    descriptor per tensor, moves each tensor alone."""
     stashed = tdmStashedMembers(kernel)
-    if tc not in stashed:
+    if tc not in stashed and not kernel.get("UseSubtileImpl"):
         for group in tdmFusedGroups(kernel):
             if tc in group:
                 return tuple(member for member in group if member not in stashed)
@@ -648,7 +649,7 @@ class GirFrameRecorder:
 
         The name is good for one load: issuing it unbinds the tagger, so a second load that was
         not named is refused instead of carrying the first one's tokens, which the cursor may have
-        left behind. `comp.mem_token` stays for the callers that read it after the issue."""
+        left behind. `comp.mem_token` stays: the component's `sync LDS` comment prints it."""
         if girTokens is not None:
             named = [int(token) for token in girTokens]
             action = None
