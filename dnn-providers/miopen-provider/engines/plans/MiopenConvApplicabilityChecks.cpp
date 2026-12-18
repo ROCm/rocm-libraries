@@ -178,7 +178,8 @@ std::vector<int64_t> packedStridesInLayoutOrder(const std::vector<int64_t>& inpu
         strides[*it] = running;
         if(!productFits(running, outputDims[*it]))
         {
-            decline("Fused convolution output strides overflow a 64-bit integer");
+            decline("Fused convolution output packed strides or element count overflow a 64-bit "
+                    "integer");
         }
         running *= outputDims[*it];
     }
