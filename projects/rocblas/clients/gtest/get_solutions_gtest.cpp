@@ -78,7 +78,7 @@ namespace
         {
             switch(GEMM_TYPE)
             {
-#if(BUILD_WITH_TENSILE)
+#if defined(BUILD_WITH_TENSILE) || defined(BUILD_WITH_HIPBLASLT)
             case GEMM_EX:
                 return !strcmp(arg.function, "gemm_ex_get_solutions");
             case GEMM_BATCHED_EX:
@@ -141,7 +141,7 @@ namespace
         }
     };
 
-#if(BUILD_WITH_TENSILE)
+#if defined(BUILD_WITH_TENSILE) || defined(BUILD_WITH_HIPBLASLT)
     // ----------------------------------------------------------------------------
     // gemm_ex
     // gemm_batched_ex
@@ -239,6 +239,6 @@ namespace
             rocblas_gemm_dispatch<get_solutions_testing>(GetParam()));
     }
     INSTANTIATE_TEST_CATEGORIES(gemm_strided_batched_ex_get_solutions_by_type);
-#endif //  BUILD_WITH_TENSILE
+#endif //  BUILD_WITH_TENSILE || BUILD_WITH_HIPBLASLT
 
 } // namespace
