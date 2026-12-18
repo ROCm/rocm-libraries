@@ -143,6 +143,8 @@ std::string metadataTuple(const MetadataSchema& schema, const MetadataValues& me
 struct Selection
 {
     std::string where;
+    /// The KMD the UED (or its slot) names.
+    DescriptorId schemaId;
     const MetadataSchema* schema;
     const std::vector<std::string>* knobs;
     const std::vector<KernelDescriptorPack>* packs;
@@ -153,7 +155,7 @@ std::vector<Selection> selectionsOf(const DescriptorSet& set)
     const std::string engine = "engine '" + set.engine.name + "'";
     if(set.slots.empty())
     {
-        return {{engine, &set.schema, &set.engine.knobs, &set.packs}};
+        return {{engine, set.engine.metadataSchemaId, &set.schema, &set.engine.knobs, &set.packs}};
     }
     static const std::vector<std::string> s_noKnobs;
     std::vector<Selection> selections;
@@ -161,10 +163,15 @@ std::vector<Selection> selectionsOf(const DescriptorSet& set)
     for(size_t i = 0; i < set.slots.size(); ++i)
     {
         const auto& slot = set.slots[i];
-        // The knobs live on the UED's slot, which the loader keeps parallel to set.slots.
-        const auto* knobs = i < set.engine.slots.size() ? &set.engine.slots[i].knobs : &s_noKnobs;
-        selections.push_back(
-            {engine + " slot '" + slot.name + "'", &slot.schema, knobs, &slot.packs});
+        // The knobs and the KMD id live on the UED's slot, which the loader keeps parallel to
+        // set.slots.
+        const bool declared = i < set.engine.slots.size();
+        const auto* knobs = declared ? &set.engine.slots[i].knobs : &s_noKnobs;
+        selections.push_back({engine + " slot '" + slot.name + "'",
+                              declared ? set.engine.slots[i].metadataSchemaId : DescriptorId{},
+                              &slot.schema,
+                              knobs,
+                              &slot.packs});
     }
     return selections;
 }
@@ -217,13 +224,15 @@ TEST_P(TestShippedDescriptorSets, TheStagedTreeContainsDescriptorsAtAll)
 
 TEST_P(TestShippedDescriptorSets, EveryEngineResolvesItsMetadataSchema)
 {
-    // RFC 0019 §4: without its KMD schema an engine cannot type-check its knobs.
+    // RFC 0019 §4: without its KMD schema an engine cannot type-check its knobs. A KMD may
+    // declare no fields (an engine with one kernel and no knobs), so what must hold is that the
+    // schema resolved is the one the UED names.
     for(const auto& set : sets())
     {
         for(const auto& selection : selectionsOf(set))
         {
-            EXPECT_FALSE(selection.schema->fields.empty())
-                << selection.where << " resolved no metadata schema";
+            EXPECT_EQ(toString(selection.schema->id), toString(selection.schemaId))
+                << selection.where << " did not resolve the metadata schema it names";
         }
     }
 }

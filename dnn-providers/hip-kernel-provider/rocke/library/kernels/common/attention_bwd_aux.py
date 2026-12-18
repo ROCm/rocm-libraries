@@ -3,8 +3,10 @@
 
 """Shared prep / convert kernels of the attention backward (all families).
 
-Python-only family glue (no C++ twin; packs pin ``ROCKE_BACKEND=python``).
-One spec, :class:`AttnBwdAuxSpec`, drives four builders:
+Family glue with a byte-identical C++ twin
+(``platform/cpp/include/rocke/instance_attention_bwd_aux.h``; parity pair
+``tests/parity/attention_bwd_aux_emit.{py,c}``). The packs still pin
+``ROCKE_BACKEND=python``. One spec, :class:`AttnBwdAuxSpec`, drives four builders:
 
 * ``build_attn_bwd_prep``: per query row ``lse2 = lse * LOG2E`` and
   ``Dsum = rowsum(dO * O)`` (fp32), both gated on one
@@ -63,6 +65,7 @@ from dataclasses import dataclass, replace
 from rocke.core.arch import ArchTarget
 from rocke.core.ir import BF16, F16, F32, I32, I64, IRBuilder, KernelDef, PtrType, Value
 from rocke.helpers.attention_fwd_ext import LOG2E
+from rocke.helpers.spec import require_annotated_bool_fields
 
 from ._attention_bwd_addr import (
     PagedCacheAddr,
@@ -97,6 +100,8 @@ __all__ = [
     "build_attn_bwd_page_zero",
     "build_attn_bwd_prep",
     "build_attn_bwd_reduce",
+    "supports_attn_bwd_convert",
+    "supports_attn_bwd_prep",
 ]
 
 ATTN_BWD_ABI = "rocke.attn_bwd.v3"
@@ -137,6 +142,8 @@ class AttnBwdAuxSpec:
     name: str = "rocke_attn_bwd"
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         if self.head_size not in _HEAD_SIZES:
             raise ValueError(f"head_size must be one of {_HEAD_SIZES}")
         if self.dtype not in _DTYPES:
@@ -153,8 +160,6 @@ class AttnBwdAuxSpec:
             raise ValueError("rows_per_cta must be positive")
         if self.convert_vec not in CONVERT_VECS:
             raise ValueError(f"convert_vec must be one of {CONVERT_VECS}")
-        if not isinstance(self.worklist, bool):
-            raise ValueError(f"worklist must be a bool, got {self.worklist!r}")
         if self.worklist and (self.seq_mode != "thd" or self.kv_target != "contiguous"):
             raise ValueError(
                 "worklist=True needs seq_mode='thd' and kv_target='contiguous'"
@@ -607,12 +612,45 @@ def _worklist_role(b, a, threads: int) -> None:
         worklist_store_count(b, a["WORKLIST"], outer.results[0])
 
 
+def _prep_checks(spec: AttnBwdAuxSpec, arch: str) -> int:
+    """The prep builder's checks, before any IR; its rows per CTA."""
+    _check_arch(arch)
+    _check_vec8(spec, "prep")
+    return attn_bwd_aux_rows_per_cta(spec, arch=arch)
+
+
+def _convert_checks(spec: AttnBwdAuxSpec, arch: str) -> int:
+    """The convert and reduce builders' checks, before any IR; their rows per CTA."""
+    _check_arch(arch)
+    if spec.worklist:
+        raise ValueError("worklist=True applies to the prep kernel only")
+    return attn_bwd_aux_rows_per_cta(spec, arch=arch)
+
+
+def supports_attn_bwd_prep(spec: AttnBwdAuxSpec, *, arch: str) -> tuple[bool, str]:
+    """``(ok, reason)``: whether :func:`build_attn_bwd_prep` builds ``spec``
+    on ``arch``."""
+    try:
+        _prep_checks(spec, arch)
+    except ValueError as exc:
+        return False, str(exc)
+    return True, ""
+
+
+def supports_attn_bwd_convert(spec: AttnBwdAuxSpec, *, arch: str) -> tuple[bool, str]:
+    """``(ok, reason)``: whether :func:`build_attn_bwd_convert` builds ``spec``
+    on ``arch``."""
+    try:
+        _convert_checks(spec, arch)
+    except ValueError as exc:
+        return False, str(exc)
+    return True, ""
+
+
 def build_attn_bwd_prep(spec: AttnBwdAuxSpec, *, arch: str) -> KernelDef:
     """q-side stats (lse2, Dsum) and dQ-workspace zero, plus the kv-zero role
     and, with ``spec.worklist``, the work-list role."""
-    _check_arch(arch)
-    _check_vec8(spec, "prep")
-    rows = attn_bwd_aux_rows_per_cta(spec, arch=arch)
+    rows = _prep_checks(spec, arch)
     b = IRBuilder(spec.kernel_name("prep"))
     b.fence_barriers = BWD_BARRIER_FENCE
     a = _declare(b, "prep", spec)
@@ -677,10 +715,7 @@ def build_attn_bwd_reduce(spec: AttnBwdAuxSpec, *, arch: str) -> KernelDef:
 
 
 def _build_convert(spec: AttnBwdAuxSpec, arch: str, stage: str) -> KernelDef:
-    _check_arch(arch)
-    if spec.worklist:
-        raise ValueError("worklist=True applies to the prep kernel only")
-    rows = attn_bwd_aux_rows_per_cta(spec, arch=arch)
+    rows = _convert_checks(spec, arch)
     b = IRBuilder(spec.kernel_name(stage))
     b.fence_barriers = BWD_BARRIER_FENCE
     a = _declare(b, stage, spec)

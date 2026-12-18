@@ -3,42 +3,46 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
-#include <algorithm>
-#include <exception>
-#include <filesystem>
+#include <iostream>
 #include <string>
-#include <vector>
 
 #include <gtest/gtest.h>
 
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
-#include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
-#include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
-#include <hipdnn_plugin_sdk/ingestor/GenericEngine.hpp>
-#include <hipdnn_plugin_sdk/ingestor/MakeEngine.hpp>
 
+#include "ShippedEnginePredictorSources.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/EnginePredictorCensus.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
-#include "tests/engines/kernel_ingestor_engine/packs/ModelBindingTestSupport.hpp"
 
 /**
  * @file TestShippedEnginePredictors.cpp
- * @brief Census of every engine-prediction (L1) model the shard ships, whatever the engine:
- *        each one bound for the census architecture loads, and each one this architecture's
- *        engine would serve records the selector revision this build computes for it.
+ * @brief Census of every engine-prediction (L1) model the shard ships, for every
+ *        kernel-ingestor engine whatever its family: each one bound for the census
+ *        architecture, or under `default`, loads and records the selector revision this build
+ *        computes for its engine.
  *
  * GenericEngine refuses an L1 trained against another selector revision (PredictionStatus::
- * UNAVAILABLE) with one log line, and selection then ranks the engine in static order as if
- * no model shipped. The revision digests every ranker, pack kernel and native symbol, so
- * any of those moving -- a retrained L2, a recompiled code object, a merge from another
- * branch -- does this silently. This suite fails the build instead, and writes this build's
- * selector so the change can be found and the model re-stamped (`uhd_gen restamp`) or
- * retrained.
+ * UNAVAILABLE) with one log line, and selection then ranks the engine as if no model
+ * shipped. The revision digests every ranker, pack kernel and native symbol, so a retrained
+ * L2, a recompiled code object or a source change does this silently. This suite fails the
+ * build instead, for every engine the build packs: FlyDSL, rocKE when it is enabled, and
+ * any family added later, with no list to keep in step. A change to an engine that moves its
+ * revision must therefore retrain or restamp that engine's L1s in the same change (by hand,
+ * until the engine has its own restamp tool); the failure names the model, what its
+ * provenance shows moved, this build's selector document and both fixes
+ * (ModelBindingTestSupport.hpp, describeRevisionMismatch).
  *
- * A shard carries its UED's models for every architecture, but each architecture's selector
- * is its own shard's (its packs are that architecture's), so a model is held to this shard's
- * revision only under the census architecture's key or `default`, the keys this shard's
- * engine serves; the other architectures' entries check theirs.
+ * The ASM SDPA engine's L1s are not descriptor sets; TestAsmSdpaEngine holds them to its own
+ * revision.
+ *
+ * The census holds every trained L1 the product root binds for this architecture to being
+ * checked: an engine the product pack ships for it whose descriptor set is missing from the
+ * shard fails. Engines it does not pack (rocKE with HIPKERNELPROVIDER_ENABLE_ROCKE off, for
+ * one) cannot be checked here and are listed as a NOTE, so a run says which shipped models
+ * it did not cover. Both tables are generated at configure time
+ * (ShippedEnginePredictorSources.hpp): the bindings from the product root's UEDs, and what
+ * the pack ships from the packer's own answer. The rules are in EnginePredictorCensus.hpp.
  *
  * A bound model the packed tree lacks (its `model.bin` never pulled) is judged as
  * ModelBindingTestSupport.hpp describes.
@@ -48,121 +52,22 @@ namespace
 
 using namespace hip_kernel_provider::kernel_ingestor_engine;
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
-namespace ingestor = hipdnn_plugin_sdk::ingestor;
+namespace sources = shipped_engine_predictor_sources;
 
-constexpr const char* ROLE = "L1 predict_engine";
-
-/// The architecture this census entry reads the shard of.
-std::string censusArch()
+TEST(TestShippedEnginePredictors, EveryEnginePredictorThisShardShipsMatchesThisBuild)
 {
-    return hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
-}
-
-/// Where a mismatched engine's selector is written: the directory the runtime writes to
-/// when one is set, so both builds' files land side by side, else a per-arch temporary one.
-std::filesystem::path selectorDumpDir()
-{
-    const auto configured = hipdnn_data_sdk::utilities::getEnv(ingestor::SELECTOR_DUMP_DIR_ENV);
-    if(!configured.empty())
-    {
-        return configured;
-    }
-    return std::filesystem::temp_directory_path() / "hipdnn-selectors" / censusArch();
-}
-
-TEST(TestShippedEnginePredictors, EveryBoundEnginePredictorForThisArchLoads)
-{
-    const auto arch = censusArch();
+    const auto arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
     ASSERT_FALSE(arch.empty()) << "a census entry names its architecture";
 
-    for(const auto& set : discoverDescriptorSets())
-    {
-        const auto ids = boundIds(set.engine.predictEngine, arch);
-        if(ids.empty() || !packedTreeObligesLoad(ids, ROLE))
-        {
-            continue;
-        }
-        bool loaded = false;
-        for(const auto& [metric, byArch] : set.enginePredictionsByMetric)
-        {
-            const auto* model = findModel(set.enginePredictionsByMetric, metric, arch);
-            if(model == nullptr)
-            {
-                continue;
-            }
-            loaded = true;
-            EXPECT_NE(std::find(ids.begin(),
-                                ids.end(),
-                                hipdnn_flatbuffers_sdk::utilities::formatUuid(model->id)),
-                      ids.end())
-                << "engine '" << set.engine.name << "': the loaded " << metric << " " << ROLE
-                << " model for " << arch << " is not one its UED binds";
-            expectModelArtifactPresent(*model, ROLE);
-        }
-        EXPECT_TRUE(loaded) << "engine '" << set.engine.name << "' binds " << ids.size() << " "
-                            << arch << " " << ROLE
-                            << " model(s), but none survived the loader's pre-flight; the "
-                               "engine reports no prediction";
-    }
-}
-
-TEST(TestShippedEnginePredictors, EveryServedEnginePredictorMatchesThisBuildsSelector)
-{
-    const auto arch = censusArch();
-    ASSERT_FALSE(arch.empty()) << "a census entry names its architecture";
-
-    for(const auto& set : discoverDescriptorSets())
-    {
-        if(set.enginePredictionsByMetric.empty())
-        {
-            continue;
-        }
-        // The same call makeEngine() makes, on the same loaded set.
-        const auto revision = ingestor::engineSelectorRevision(set);
-        std::string written;
-        for(const auto& [metric, byArch] : set.enginePredictionsByMetric)
-        {
-            for(const auto& [archKey, model] : byArch)
-            {
-                if(archKey != arch && archKey != "default")
-                {
-                    continue;
-                }
-                if(model.trainedAgainstSelectorRevision == revision)
-                {
-                    continue;
-                }
-                if(written.empty())
-                {
-                    try
-                    {
-                        written = ingestor::writeEngineSelector(set, selectorDumpDir()).string();
-                    }
-                    catch(const std::exception& error)
-                    {
-                        written = std::string("(not written: ") + error.what() + ")";
-                    }
-                }
-                ADD_FAILURE()
-                    << "engine '" << set.engine.name << "' " << metric << "/" << archKey << " "
-                    << ROLE << " model " << hipdnn_flatbuffers_sdk::utilities::formatUuid(model.id)
-                    << " (in " << model.baseDir.string() << ") records selector revision "
-                    << model.trainedAgainstSelectorRevision << ", but this build computes "
-                    << revision
-                    << ". GenericEngine refuses it and ranks the engine without an estimate.\n"
-                    << "This build's selector: " << written << "\n"
-                    << "Write the training build's with " << ingestor::SELECTOR_DUMP_DIR_ENV
-                    << "=<dir> and compare. If only kernel source paths moved, or the engine's "
-                       "measured labels did not, re-stamp:\n"
-                    << "  python -m uhd_gen restamp <model .uhd.json> --selector-before "
-                       "<training build's selector> --selector-after "
-                    << written
-                    << " [--rows-before <L1 corpus at the old revision> --rows-after <L1 "
-                       "corpus at the new revision>] --write\n"
-                    << "Otherwise retrain the L1 against this build.";
-            }
-        }
-    }
+    const auto compared
+        = expectEveryShippedEnginePredictorMatchesThisBuild(discoverDescriptorSets(),
+                                                            arch,
+                                                            sources::BINDINGS,
+                                                            sources::SHIPPED,
+                                                            sources::SHIPPED_KNOWN);
+    std::cout << "[  NOTE    ] compared the selector revision of " << compared
+              << " trained L1 model(s) on " << arch << "; selector documents are in "
+              << HKP_SELECTOR_DUMP_DIR << "\n";
 }
 
 } // namespace

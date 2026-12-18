@@ -357,6 +357,11 @@ struct Device
     int memoryBusWidth = 256;
     int memoryClockRate = 1000;
     size_t sharedMemPerBlock = 65536;
+    int clockRate = 2100000;
+    int l2CacheSize = 4194304;
+    int regsPerBlock = 32768;
+    int xcdCount = 8;
+    int physicalMultiProcessorCount = 128;
 };
 
 void addTensor(GraphT& graph, int64_t uid, std::vector<int64_t> dims, std::vector<int64_t> strides)

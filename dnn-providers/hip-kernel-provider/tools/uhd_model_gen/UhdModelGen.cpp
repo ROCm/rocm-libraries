@@ -8,6 +8,7 @@
 /// drift from the signature. Output must be byte-identical run to run, or the build
 /// re-triggers everything downstream.
 
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/FeatureExtractor.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
 
@@ -87,7 +88,8 @@ void writeModel(const std::filesystem::path& path, const std::string& featuresHa
 }
 
 /// The `trained_against` record for the descriptor set whose `default` catalog ranker
-/// names this UHD.
+/// names this UHD, at the feature semantics revision this build computes: the loader refuses
+/// a model recorded against another.
 nlohmann::json snapshotProvenance(const std::vector<std::filesystem::path>& roots)
 {
     using namespace hipdnn_plugin_sdk::ingestor;
@@ -115,7 +117,9 @@ nlohmann::json snapshotProvenance(const std::vector<std::filesystem::path>& root
         }
         return {{"ued", dependency(set.engine)},
                 {"kmd", dependency(set.schema)},
-                {"umd", std::move(matchers)}};
+                {"umd", std::move(matchers)},
+                {"feature_semantics_revision",
+                 hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
     }
     throw std::runtime_error(
         "Model fixture UED did not resolve from the supplied descriptor roots");

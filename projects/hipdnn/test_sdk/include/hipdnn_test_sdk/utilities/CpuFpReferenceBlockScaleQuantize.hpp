@@ -16,7 +16,8 @@ public:
     // ============================================================================
     //  Supported data types for block scale quantization:
     //
-    //  Input (X) / Output (Y) types:
+    //  Input (X) / Output (Y) types (X may also be double, so a plan with a double compute type
+    //  can convert X to it):
     //      FP32, FP16, BF16,
     //      fp4_e2m1, fp6_e2m3, fp6_e3m2,
     //      fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz,
@@ -43,6 +44,10 @@ public:
                              std::is_same<T, int8_t>,
                              std::is_same<T, uint8_t>,
                              std::is_same<T, int32_t>>;
+
+    template <typename T>
+    static constexpr auto IS_VALID_INPUT_TYPE_V
+        = IS_VALID_IO_TYPE_V<T> || std::is_same_v<T, double>;
 
     template <typename T>
     static constexpr auto IS_VALID_SCALE_TYPE_V
@@ -72,7 +77,7 @@ public:
                          std::optional<int64_t> axis = std::nullopt)
     {
         // Validate allowed data types
-        static_assert(IS_VALID_IO_TYPE_V<XDataType>,
+        static_assert(IS_VALID_INPUT_TYPE_V<XDataType>,
                       "BlockScaleQuantize does not support this input data type.");
         static_assert(IS_VALID_IO_TYPE_V<YDataType>,
                       "BlockScaleQuantize does not support this output data type.");
@@ -143,7 +148,7 @@ public:
                 }
             });
 
-        auto quantizeFunc = [&](const std::vector<int64_t>& scaleIndices) {
+        const auto quantizeFunc = [&](const std::vector<int64_t>& scaleIndices) {
             const auto blockStart = scaleIndices[targetAxis] * blockSize;
             const auto blockEnd = std::min(blockStart + blockSize, xDims[targetAxis]);
 
@@ -205,7 +210,7 @@ public:
             }
         };
 
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(quantizeFunc, scale.dims());
         parallelFunc(std::thread::hardware_concurrency());
 

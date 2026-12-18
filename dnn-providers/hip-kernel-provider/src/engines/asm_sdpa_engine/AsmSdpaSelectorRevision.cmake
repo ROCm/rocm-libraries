@@ -13,6 +13,27 @@ include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/HkpSourceDigest.cmake")
 # inputs: a missing input lets a stale model silently pick the wrong engine; an extra one
 # expires models for unrelated changes.
 #
+# Retraining. Any edit to an input, a comment or a clang-tidy fix included, moves the
+# revision and expires both shipped models (descriptors/predict_engine/<arch>/): the loader
+# refuses them, and ShippedL1ModelsRecordTheRevisionThisBuildComputes in
+# src/tests/engines/asm_sdpa_engine/TestAsmSdpaEngine.cpp fails the build. The change that
+# moves the revision retrains both, with the hipDNN UHD pipeline, for each of gfx942
+# (MI300X) and gfx950 (MI355X):
+#   1. Measure at the new revision: collect a corpus of ASM_SDPA_ENGINE on that SKU
+#      (uhd-collect), or carry the previous revision's rows forward (uhd-dataset-carry-
+#      forward) where re-measured graphs show the change moved no timing.
+#   2. Train with role predict_engine, metric tflops and the architecture's id from
+#      AsmSdpaEngine::L1_MODEL_IDS (uhd-generate; locally, `uhd_gen generate ... --uhd-id
+#      <id>`), so the compiled-in id still binds, then validate it on that SKU
+#      (uhd-validate).
+#   3. Apply the model's packet, which writes asm_sdpa_engine_tflops.uhd.json and .bin
+#      under descriptors/predict_engine/<arch>/.
+# A change that provably leaves every kernel choice alone may instead re-stamp both models:
+# `python -m uhd_gen restamp` (uhd_gen README, "Re-stamping an L1 model") compares the
+# selector dumps of the two commits (written by hkp_source_digest's MANIFEST), refuses a
+# changed code object, CSV or codegen.py, and needs the engine's L1 corpora at both
+# revisions to agree for any other input. When it refuses, it says what to do instead.
+#
 # CONFIGURE_DEPENDS makes every input a configure dependency so an edit or a new kernel
 # reconfigures. Test fixture trees omit it: they are rewritten on each configure.
 # MANIFEST writes the selector dump of these inputs (HkpSourceDigest.cmake).
@@ -41,6 +62,15 @@ function(hkp_asm_sdpa_revision _out_revision _engine_dir)
     set(_sources
         # Turns the CSVs into the config tables the builders search.
         asm/asm_kernels/codegen.py
+        # Reads each kernel's max_flat_workgroup_size out of its code object for codegen.py;
+        # the forward builder declines a config whose launch block exceeds it.
+        asm/asm_kernels/co_metadata.py
+        # Which build of a gfx942 forward kernel runs: the MI300 or the MI308 one
+        # (getFwdKernelTocKey).
+        asm/AsmKernelPath.hpp
+        # The backward dq_acc layout and the 32-bit offset checks that choose between pssk
+        # = 0 and pssk = 1 kernels and gate backward applicability; the workspace size.
+        plans/SdpaKernelUtils.hpp
         # Applicability and the (arch, dtype, head dims, mask, mode, bf16 rounding) ->
         # kernel lookup.
         plans/SdpaFwdPlanBuilder.cpp
@@ -65,9 +95,8 @@ function(hkp_asm_sdpa_revision _out_revision _engine_dir)
         asm/SdpaBwdKernelArgs.hpp
         asm/SgprPadding.hpp)
     # Not inputs:
-    #  - AsmKernelPath.hpp, AsmKpackArchive.hpp, SdpaModuleCache.hpp, SdpaKernelUtils.hpp
-    #    (load and launch plumbing), pack.py (it packs the same .co bytes hashed above), and
-    #    CMakeLists.txt.
+    #  - AsmKpackArchive.hpp and SdpaModuleCache.hpp (they load the kernel the inputs above
+    #    chose), pack.py (it packs the same .co bytes hashed above), and CMakeLists.txt.
     #  - AsmSdpaEngine.cpp and AsmSdpaEngine.hpp. They hold the engine details and behavior
     #    notes, the L1 binding, the prediction plumbing (which asks the builders whether
     #    they serve a graph), the workspace-limit decline, and the dispatch to the first

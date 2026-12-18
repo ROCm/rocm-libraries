@@ -163,6 +163,25 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT AsmSdpaEngine::getPredic
     hipdnnEnginePredictionKind_t kind,
     bool evaluate) const
 {
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+    const DeviceQuery device = [&handle]() -> const hipdnn_plugin_sdk::PredictionDevice& {
+        return hipdnn_plugin_sdk::heuristics::predictionDeviceProperties(handle.getStream());
+    };
+#else
+    // Without the ingestor getPredictionOn answers UNAVAILABLE before it asks for a device.
+    const DeviceQuery device;
+#endif
+    return getPredictionOn(handle, graph, config, kind, evaluate, device);
+}
+
+hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT AsmSdpaEngine::getPredictionOn(
+    Handle& handle,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IEngineConfig& config,
+    hipdnnEnginePredictionKind_t kind,
+    bool evaluate,
+    const DeviceQuery& deviceOf) const
+{
     using namespace hipdnn_flatbuffers_sdk::data_objects;
     EnginePredictionT result;
     result.engine_id = id();
@@ -189,13 +208,13 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT AsmSdpaEngine::getPredic
             result.reason = "ASM SDPA serves no plan for this graph";
             return result;
         }
-        const auto& device = hipdnn_plugin_sdk::heuristics::predictionDevice(handle.getStream());
+        const auto& device = deviceOf();
         const auto features = hipdnn_plugin_sdk::heuristics::engineFeatures(graph, config, device);
         return _l1Models.predict(id(),
                                  engineName(),
                                  SELECTOR_REVISION,
                                  result.metric,
-                                 device.gcnArchName,
+                                 device.properties.gcnArchName,
                                  features,
                                  evaluate);
     }
@@ -210,6 +229,7 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT AsmSdpaEngine::getPredic
     static_cast<void>(handle);
     static_cast<void>(graph);
     static_cast<void>(evaluate);
+    static_cast<void>(deviceOf);
     result.reason = "UHD engine prediction requires a build with HIPDNN_ENABLE_KERNEL_INGESTOR";
     return result;
 #endif

@@ -12,8 +12,8 @@
 # dependencies are the engine's files, not at configure time: it copies the tree twice and
 # runs the recipe once per probe, each run hashing every kernel.
 
-# A -P script starts with no policy set; take the project's minimum so CMP0053 is NEW and the
-# `@` escape below holds (under the OLD policy every run warns and the escape does nothing).
+# A -P script starts with every policy unset; without this CMP0053 is OLD, the @ escape
+# below does nothing, and every run warns.
 cmake_minimum_required(VERSION 3.25.2)
 
 foreach(_required ENGINE_DIR WORK_DIR OUTPUT)
@@ -80,7 +80,8 @@ function(_probe _change _rel _must_expire)
 endfunction()
 # Every selection input of either direction.
 foreach(_source IN ITEMS
-        asm/asm_kernels/codegen.py
+        asm/asm_kernels/codegen.py asm/asm_kernels/co_metadata.py
+        asm/AsmKernelPath.hpp plans/SdpaKernelUtils.hpp
         plans/SdpaFwdPlanBuilder.cpp plans/SdpaFwdPlanBuilder.hpp
         plans/SdpaBwdPlanBuilder.cpp plans/SdpaBwdPlanBuilder.hpp
         plans/SdpaPlanUtils.hpp
@@ -106,6 +107,9 @@ _probe(EDIT asm/asm_kernels/README.md false)
 # builders, not it, choose the kernel.
 _probe(EDIT AsmSdpaEngine.cpp false)
 _probe(EDIT AsmSdpaEngine.hpp false)
+# Loading plumbing: it fetches the kernel the inputs chose.
+_probe(EDIT asm/AsmKpackArchive.hpp false)
+_probe(EDIT plans/SdpaModuleCache.hpp false)
 file(REMOVE_RECURSE "${WORK_DIR}")
 
 string(CONCAT _text

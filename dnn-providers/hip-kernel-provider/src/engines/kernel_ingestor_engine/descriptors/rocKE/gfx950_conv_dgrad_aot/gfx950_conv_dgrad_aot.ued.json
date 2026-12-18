@@ -63,5 +63,10 @@
     "waves_per_eu",
     "xcd_tiles",
     "stage_rows"
-  ]
+  ],
+  "predict_engine": {
+    "gfx950": [
+      "e983625d-d063-4a26-8127-ba4203655b63"
+    ]
+  }
 }
