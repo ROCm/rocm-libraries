@@ -364,7 +364,8 @@ INSTANTIATE_TEST_SUITE_P(checkin_lapack,
 
 INSTANTIATE_TEST_SUITE_P(weekly_lapack,
                          GEBD2_LARGE_BATCH,
-                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(large_n_size_range)));
+                         Combine(ValuesIn(large_batch_matrix_size_range),
+                                 ValuesIn(large_batch_n_size_range)));
 
 INSTANTIATE_TEST_SUITE_P(weekly_lapack,
                          GEBRD_LARGE_BATCH,
