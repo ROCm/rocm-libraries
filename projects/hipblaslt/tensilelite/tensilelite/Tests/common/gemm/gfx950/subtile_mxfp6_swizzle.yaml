@@ -2,9 +2,16 @@
 # SPDX-License-Identifier: MIT
 
 # MXFP6 TN through UseSubtileImpl on gfx950 with A pre-shuffled, then A and B,
-# then B alone, in E2M3; then E3M2 and the E2M3/E3M2 mixes, and bf16 output.
-# Each tile is read on its own, so any macro tile works, including non-power-of-2
-# ones; a pre-shuffled side must be a multiple of 16 and K of DepthU.
+# then B alone, in E2M3; then E3M2 and the E2M3/E3M2 mixes, and bf16 output;
+# then all of these at DepthU 512. Pre-shuffled tiles are copied in 1 KB
+# chunks of paired tiles, the last round of chunks starting early when the
+# waves do not divide them, so any macro tile works, including non-power-of-2
+# ones; a pre-shuffled side must be a multiple of 16. At DepthU 512 with PGR1
+# a pre-shuffled operand is held in LDS as a two-slot K-step ring and a
+# canonical one as single-buffered cacheline images; PGR0 and PGR2 (MT64x128
+# only; larger tiles overflow LDS) keep per-K-step images. Below DepthU 512, K
+# is a multiple of DepthU; with AssertSummationElementMultiple 128 a DepthU 512
+# kernel also takes the rest of K in a tail of one to three K steps.
 
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
@@ -219,3 +226,299 @@ BenchmarkProblems:
       Batched: True
       SwizzleTensorA: True
     - *swizzle_types_fork
+
+  # DepthU 512, K three whole 128 B cachelines per row. A is pre-shuffled;
+  # B canonical, then pre-shuffled, under PGR0, PGR1 and PGR2.
+  -
+    - # pre-shuffled A, canonical B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - &du512_fork
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - Groups:
+          - - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 4,  1, 2], PrefetchGlobalRead: 1}   # MT64x128 wg1x2
+            - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 4,  1, 2], PrefetchGlobalRead: 2}
+            - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 4,  1, 2], PrefetchGlobalRead: 0}
+            - {MatrixInstruction: [16, 16, 128, 1,  1, 6, 4,  2, 2], PrefetchGlobalRead: 1}   # MT192x128 wg2x2
+            - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 6,  2, 2], PrefetchGlobalRead: 1}   # MT128x192 wg2x2
+        - PrefetchLocalRead: [0, 1]
+        - DepthU: [512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - AssertSummationElementMultiple: [128]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 128, 1, 1536]
+          - Exact: [256, 128, 1, 2048]
+          - Exact: [512, 256, 1, 2560]
+          - Exact: [256, 512, 1, 4096]
+          - Exact: [256, 256, 1, 128]   # K % 512 = 128
+          - Exact: [256, 256, 1, 384]   # K % 512 = 384
+          - Exact: [256, 128, 1, 640]   # K % 512 = 128
+          - Exact: [512, 256, 1, 1408]   # K % 512 = 384
+          - Exact: [256, 512, 1, 2304]   # K % 512 = 256
+
+  -
+    - # pre-shuffled A and B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+      SwizzleTensorB: True
+
+    - <<: *du512_fork
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [256, 256, 1, 1536]
+          - Exact: [256, 256, 1, 2048]
+          - Exact: [512, 256, 1, 2560]
+          - Exact: [256, 512, 1, 4096]
+          - Exact: [256, 256, 1, 128]   # K % 512 = 128
+          - Exact: [256, 256, 1, 384]   # K % 512 = 384
+          - Exact: [256, 256, 1, 640]   # K % 512 = 128
+          - Exact: [512, 256, 1, 1408]   # K % 512 = 384
+          - Exact: [256, 512, 1, 2304]   # K % 512 = 256
+
+  # DepthU 512, PGR1 only: canonical A, E3M2 data and bf16 output.
+  -
+    - # canonical A, pre-shuffled B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorB: True
+    - &du512_pgr1_fork
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 4, 4,  1, 2]   # MT64x128 wg1x2
+          - [16, 16, 128, 1,  1, 6, 4,  2, 2]   # MT192x128 wg2x2
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - AssertSummationElementMultiple: [128]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [384, 256, 1, 1024]
+          - Exact: [384, 256, 1, 640]   # K % 512 = 128
+          - Exact: [768, 512, 1, 1408]   # K % 512 = 384
+
+  -
+    - # E3M2 A x E2M3 B, canonical B
+      OperationType: GEMM
+      DataType: F6
+      MacDataTypeA: B6
+      MacDataTypeB: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+    - *du512_pgr1_fork
+
+  -
+    - # E3M2, pre-shuffled B
+      OperationType: GEMM
+      DataType: B6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+      SwizzleTensorB: True
+    - *du512_pgr1_fork
+
+  -
+    - # E3M2 A x E2M3 B, pre-shuffled B
+      OperationType: GEMM
+      DataType: F6
+      MacDataTypeA: B6
+      MacDataTypeB: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+      SwizzleTensorB: True
+    - *du512_pgr1_fork
+
+  -
+    - # E2M3, bf16 D, canonical B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: B
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+    - *du512_pgr1_fork
+
+  # DepthU 512 at MT256x256, PGR1: M and N not a multiple of the tile,
+  # batches, E3M2 data and E2M3 A with E3M2 B, with and without a K tail. A
+  # is pre-shuffled; B canonical, and pre-shuffled in the last problem type.
+  -
+    - # E2M3
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+    - &du512_mt256_fork
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 8, 8,  2, 2]   # MT256x256 wg2x2
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        # 128: a tail for K that is not a whole DepthU; 32 is raised to the
+        # DepthU, so no tail.
+        - AssertSummationElementMultiple: [32, 128]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 128, 1, 512]
+          - Exact: [512, 384, 1, 640]
+          - Exact: [256, 640, 1, 1024]
+          - Exact: [768, 896, 1, 1408]
+          - Exact: [512, 384, 2, 1152]
+          - Exact: [256, 256, 3, 512]
+          - Exact: [512, 640, 1, 4224]
+          - Exact: [512, 256, 2, 896]
+          - Exact: [400, 384, 1, 1024]   # M % 256 = 144
+          - Exact: [784, 640, 2, 1152]   # M % 256 = 16
+          - Exact: [256, 256, 1, 128]   # K % 512 = 128
+          - Exact: [256, 256, 1, 384]   # K % 512 = 384
+          - Exact: [512, 512, 1, 1280]   # K % 512 = 256
+          - Exact: [512, 512, 1, 4096]
+
+  -
+    - # E3M2
+      OperationType: GEMM
+      DataType: B6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+    - *du512_mt256_fork
+  -
+    - # E2M3 A x E3M2 B
+      OperationType: GEMM
+      DataType: B6
+      MacDataTypeA: F6
+      MacDataTypeB: B6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+    - *du512_mt256_fork
+  -
+    - # E2M3, pre-shuffled B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+      SwizzleTensorB: True
+    - *du512_mt256_fork

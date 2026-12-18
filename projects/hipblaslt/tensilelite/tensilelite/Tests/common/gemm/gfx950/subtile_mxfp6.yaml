@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: MIT
 
 # MXFP6 TN through UseSubtileImpl on gfx950: E2M3, E3M2, and each mix of the
-# two.  K must be a multiple of DepthU: the fp6 subtile path has no tail loop
-# yet.
+# two. Below DepthU 512 the fp6 subtile path has no tail loop, so K is a
+# multiple of DepthU. At DepthU 512 with PGR1 each operand is held in LDS as
+# single-buffered cacheline images (PGR0 and PGR2 keep per-K-step images), and
+# with AssertSummationElementMultiple 128 the rest of K is a tail of one to
+# three K steps.
 
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
@@ -189,3 +192,45 @@ BenchmarkProblems:
           - Exact: [128, 128, 1, 1024]  # several K iterations
           - Exact: [200, 136, 1, 1024]  # M,N edges
           - Exact: [656, 400, 2, 2048]  # M,N edges over several MT320x64 tiles, batched
+
+  # DepthU 512, K three whole 128 B cachelines per row, under PGR0, PGR1 and
+  # PGR2.
+  -
+    - # canonical A and B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - Groups:
+          - - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 4,  1, 2], PrefetchGlobalRead: 1}   # MT64x128 wg1x2
+            - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 6,  2, 2], PrefetchGlobalRead: 1}   # MT128x192 wg2x2
+            - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 4,  1, 2], PrefetchGlobalRead: 0}
+            - {MatrixInstruction: [16, 16, 128, 1,  1, 4, 4,  1, 2], PrefetchGlobalRead: 2}
+        - PrefetchLocalRead: [1]
+        - DepthU: [512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - AssertSummationElementMultiple: [128]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 1024]
+          - Exact: [200, 136, 1, 512]
+          - Exact: [256, 256, 1, 640]   # K % 512 = 128
+          - Exact: [320, 200, 1, 1408]   # K % 512 = 384
+          - Exact: [72, 328, 1, 2304]   # K % 512 = 256

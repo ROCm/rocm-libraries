@@ -12082,8 +12082,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
-        requiredUnalignedSgprVar.append("SwapA")
-        requiredUnalignedSgprVar.append("SwapB")
+        requiredUnalignedSgprVar += ["Swap%s" % ti.tc for ti in (self.states.a.tileInfo, self.states.b.tileInfo)
+                                     if not ti.singleLdsBuffer]
         if kernel["ProblemType"]["MXBlockA"]:
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
