@@ -202,6 +202,23 @@ rocke_library_pytest_entry(rocke_library_conv_exhaustive_pytest
   LABELS ckc python conv host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
+# L1 of the conv evidence ladder: every instance of every conv catalog, for
+# every arch, builds, compiles and fits its static budgets (LDS within the
+# arch's capacity, no spill or scratch beyond the loaded compiler's recorded
+# allowance, a workgroup resident per compute unit); one item per instance,
+# about 3,200 compiles. Scheduled CI only (the comprehensive tier). Linux only,
+# as the other entries that need the compiler tools.
+if(WIN32)
+  message(STATUS "rocKE: rocke_library_conv_instance_health_pytest not registered on Windows (compiler tools)")
+else()
+  rocke_library_pytest_entry(rocke_library_conv_instance_health_pytest
+    WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
+    TESTS test_conv_instance_health.py
+    ARGUMENTS -v -rs --timeout=300
+    LABELS ckc python conv host comprehensive full
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+endif()
+
 # Library host unit tests that belong to no operator family: the shared
 # dispatch helpers (rocke.dispatch.core), the benchmarks' early-stop rule and
 # the occupancy calibration tool's parse/compare logic. No GPU, no compiler.
