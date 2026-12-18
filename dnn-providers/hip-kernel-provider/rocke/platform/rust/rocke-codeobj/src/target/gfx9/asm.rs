@@ -378,8 +378,26 @@ fn lane_mask_source(inst: &MInst) -> Result<(), CompileError> {
     }
 }
 
+/// The `scf.index_switch` computed jump (`mir::JUMP_TABLE`) on the SGPR pair `p` it defines, reading the byte offset
+/// `t`: `s_getpc_b64 s[p:p+1]` (getpc returns the address A of the next word), `s_add_u32` and `s_addc_u32` of `t`,
+/// `s_setpc_b64`. The entries follow the jump, so the lowering's offset `4 * i + 12` lands on entry i. Clobbers SCC.
+fn jump_table(inst: &MInst, out: &mut Vec<u32>) -> Result<(), CompileError> {
+    let (Some(&Opnd::P(Phys::S(p), 2)), Some(&Opnd::P(Phys::S(t), 1))) = (inst.defs.first(), inst.uses.first()) else {
+        return Err(bad("a jump table needs an SGPR pair to write and an SGPR offset to read"));
+    };
+    let lo = |s: u16| Opnd::P(Phys::S(s), 1);
+    out.push(0xbe80_1c00 | (p as u32) << 16);
+    encode(&MInst::new(Opc::SAddU32, [lo(p)], [lo(p), lo(t)]), out)?;
+    encode(&MInst::new(Opc::SAddcU32, [lo(p + 1)], [lo(p + 1), Opnd::Imm(0)]), out)?;
+    out.push(0xbe80_1d00 | p as u32);
+    Ok(())
+}
+
 /// Encodes one instruction into `out`.
 pub fn encode(inst: &MInst, out: &mut Vec<u32>) -> Result<(), CompileError> {
+    if inst.op == JUMP_TABLE {
+        return jump_table(inst, out);
+    }
     lane_mask_source(inst)?;
     let op = inst.op;
     let name = || t::mnemonic(op).unwrap_or("?");
@@ -852,17 +870,21 @@ pub fn encode_words(inst: &MInst) -> Result<Vec<u32>, CompileError> {
     Ok(out)
 }
 
-/// Encodes all blocks: the words, the word offset of each block (and the
-/// end), and each branch's word offset and target block.
-fn encode_blocks(f: &MFunc) -> Result<(Vec<u32>, Vec<u32>, Vec<(usize, usize)>), CompileError> {
+/// Encodes all blocks: the words, the word offset of each block (and the end), and each branch's word offset, target
+/// block, and whether it is a jump-table entry (one word, which relaxation never grows).
+fn encode_blocks(f: &MFunc) -> Result<(Vec<u32>, Vec<u32>, Vec<(usize, usize, bool)>), CompileError> {
     let mut words = Vec::with_capacity(f.blocks.iter().map(|b| 2 * b.insts.len()).sum());
     let mut block_word = Vec::with_capacity(f.blocks.len() + 1);
     let mut branches = Vec::new();
-    for block in &f.blocks {
+    let mut entry = vec![false; f.blocks.len()];
+    for last in f.blocks.iter().filter_map(|b| b.insts.last()).filter(|i| i.op == JUMP_TABLE) {
+        entry[last.imm as usize..(last.imm + last.mods as i64) as usize].fill(true);
+    }
+    for (b, block) in f.blocks.iter().enumerate() {
         block_word.push(words.len() as u32);
         for inst in &block.insts {
-            if inst.is_branch() {
-                branches.push((words.len(), inst.imm as usize));
+            if inst.is_branch() && inst.op != JUMP_TABLE {
+                branches.push((words.len(), inst.imm as usize, entry[b]));
             }
             encode(inst, &mut words)?;
         }
@@ -906,9 +928,9 @@ pub fn assemble_relaxed(f: &MFunc, spare: Option<u16>) -> Result<(Vec<u8>, bool)
     let (words, block_word, branches) = encode_blocks(f)?;
     let near = |from: i64, to: i64| (-32768..32768).contains(&(to - (from + 1)));
     let mut far = vec![false; branches.len()];
-    if branches.iter().all(|&(at, target)| near(at as i64, block_word[target] as i64)) {
+    if branches.iter().all(|&(at, target, _)| near(at as i64, block_word[target] as i64)) {
         let mut words = words;
-        for (at, target) in branches {
+        for (at, target, _) in branches {
             let delta = branch_delta(&block_word, at, target)?;
             words[at] = words[at] & 0xffff_0000 | (delta as u32 & 0xffff);
         }
@@ -922,12 +944,15 @@ pub fn assemble_relaxed(f: &MFunc, spare: Option<u16>) -> Result<(Vec<u8>, bool)
     let extra = |at: usize| if words[at] >> 16 & 0x7f == 0x2 { 5 } else { 6 };
     // The new word offset of original word `w`, with the relaxed branches before it grown.
     let moved = |far: &[bool], w: usize| -> i64 {
-        w as i64 + branches.iter().zip(far).filter(|((at, _), f)| **f && *at < w).map(|((at, _), _)| extra(*at) as i64).sum::<i64>()
+        w as i64 + branches.iter().zip(far).filter(|((at, _, _), f)| **f && *at < w).map(|((at, _, _), _)| extra(*at) as i64).sum::<i64>()
     };
     loop {
         let mut changed = false;
-        for (i, &(at, target)) in branches.iter().enumerate() {
+        for (i, &(at, target, table)) in branches.iter().enumerate() {
             if !far[i] && !near(moved(&far, at), moved(&far, block_word[target] as usize)) {
+                if table {
+                    return Err(bad("a jump-table entry is out of branch range"));
+                }
                 far[i] = true;
                 changed = true;
             }
@@ -938,7 +963,7 @@ pub fn assemble_relaxed(f: &MFunc, spare: Option<u16>) -> Result<(Vec<u8>, bool)
     }
     let mut out: Vec<u32> = Vec::with_capacity(words.len() + 8 * far.iter().filter(|f| **f).count());
     let mut next = 0usize;
-    for (i, &(at, target)) in branches.iter().enumerate() {
+    for (i, &(at, target, _)) in branches.iter().enumerate() {
         out.extend_from_slice(&words[next..at]);
         next = at + 1;
         let (here, to) = (out.len() as i64, moved(&far, block_word[target] as usize));
@@ -1447,5 +1472,47 @@ mod tests {
         for &(code, _, name) in &t::VCMP {
             assert_eq!(t::info(Opc::VCmp(code)).map(|i| i.flags), Some(Opc::VCmp(code).flags()), "{name}");
         }
+    }
+}
+
+/// The `scf.index_switch` computed jump: its four words, then one `s_branch` word per entry, never relaxed.
+#[cfg(test)]
+mod jump_table_tests {
+    use super::*;
+
+    fn s(r: u16, n: u8) -> Opnd {
+        Opnd::P(Phys::S(r), n)
+    }
+
+    fn block(insts: Vec<MInst>) -> MBlock {
+        MBlock { insts, loop_depth: 0 }
+    }
+
+    /// Block 0 jumps through two entries (blocks 1 and 2) to block 4, the end; block 3 holds `gap` `s_nop`s between
+    /// the entries and the end.
+    fn two_entries(gap: usize) -> MFunc {
+        let jump = MInst::new(JUMP_TABLE, [s(4, 2)], [s(6, 1)]).with_imm(1).with_mods(2);
+        let entry = || block(vec![MInst::new(Opc::SBranch, [], []).with_imm(4)]);
+        let nops = block(vec![MInst::new(Opc::SNop, [], []); gap]);
+        let end = block(vec![MInst::new(Opc::SEndpgm, [], [])]);
+        MFunc { blocks: vec![block(vec![jump]), entry(), entry(), nops, end], ..MFunc::default() }
+    }
+
+    #[test]
+    fn the_pseudo_encodes_getpc_add_addc_setpc_and_the_entries_follow() {
+        let (code, relaxed) = assemble_relaxed(&two_entries(0), Some(64)).unwrap();
+        assert!(!relaxed);
+        let w: Vec<u32> = code.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        // getpc s[4:5]; s_add_u32 s4, s4, s6; s_addc_u32 s5, s5, 0; s_setpc_b64 s[4:5]
+        assert_eq!(w[..4], [0xbe84_1c00, 0x8004_0604, 0x8205_8005, 0xbe80_1d04]);
+        // Entry 0 (word 4) and entry 1 (word 5) branch to the end block (word 6): one word each.
+        assert_eq!(w[4..7], [0xbf82_0001, 0xbf82_0000, 0xbf81_0000]);
+    }
+
+    #[test]
+    fn an_entry_past_the_branch_range_is_refused_rather_than_relaxed() {
+        let f = two_entries(40_000);
+        let err = assemble_relaxed(&f, Some(64)).err().expect("the entry cannot grow");
+        assert!(err.message.contains("jump-table entry"), "{}", err.message);
     }
 }

@@ -638,6 +638,12 @@ inst   VCvtScalef32PkBf16Fp4 v_cvt_scalef32_pk_bf16_fp4 VOP3 0x251 opc=gfx9 flag
 # `tile.l2_touch_drain`'s hold on the L2-touch destinations: up to four register uses that keep them allocated to
 # here (a fence, so nothing moves the hold up), dropped after allocation (target/gfx9/mod.rs `finish`).
 inst   KeepAlive         KEEP_ALIVE                PSEUDO  0x00   opc=gfx9 flags=FENCE unit=PSEUDO lat=pseudo
+# `scf.index_switch`'s computed jump (target/gfx9/asm.rs `encode`): the uniform index T = 4 * i + 12 in an SGPR. It
+# writes the pair `sdst` as `s_getpc_b64`, `s_add_u32`/`s_addc_u32` of T, `s_setpc_b64`: getpc returns the address
+# A of the add, so the setpc lands on A + 12 + 4 * i, the table entry i that follows the pseudo (one `s_branch` per
+# index). The pseudo is a branch to the first entry (imm, a block), with the entry count in mods; no instruction
+# moves across it.
+inst   SJumpTable        JUMP_TABLE                PSEUDO  0x00   opc=gfx9 flags=BRANCH|FENCE|EARLY d=sdst:s2 u=ssrc0:ss1 imm=label unit=PSEUDO lat=pseudo
 # `v_add_u32_dpp`: a v_mov_b32_dpp folded into the add that reads it (lever `dppcombine`, target/gfx9/dpp.rs):
 # source 0 through the DPP control in imm (bits 31:8 of the DPP word, as VMovB32Dpp), vsrc1 a VGPR.
 inst   VAddU32Dpp        v_add_u32                 VOP2    0x34   opc=gfx9 flags=VALU d=vdst:v1 u=src0:v1,vsrc1:v1 imm=dpp16 imp=use:exec unit=VALU lat=valu form=dpp16

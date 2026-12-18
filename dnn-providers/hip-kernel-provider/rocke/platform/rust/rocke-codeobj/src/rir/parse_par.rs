@@ -443,7 +443,7 @@ pub(super) fn scan_chunk<'s>(
             block_args: Vec::new(),
             loc: scanned.loc,
         };
-        let regions = expected_regions(op.kind);
+        let regions = expected_regions(&op);
         if structured != (regions > 0) {
             return None;
         }

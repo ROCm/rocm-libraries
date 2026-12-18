@@ -14,7 +14,7 @@
 use crate::rir::mir::{Fmt, Opc};
 
 /// FNV-1a 64 of the description (line endings as LF) this file was generated from.
-pub const DESCRIPTION_DIGEST: u64 = 0xcf496b7147502b5c;
+pub const DESCRIPTION_DIGEST: u64 = 0xe75af6de639c6674;
 
 // ----- operand codes -----
 
@@ -492,7 +492,7 @@ impl EncVop3pMai {
 // ----- per-opcode facts -----
 
 /// The opcodes with a gfx950 row, in description order (the `VCmp` family excluded).
-pub const ALL: [Opc; 334] = [
+pub const ALL: [Opc; 335] = [
     Opc::SMovB32, Opc::SMovB64, Opc::SNotB32, Opc::SNotB64, Opc::SAndSaveexecB64, Opc::SAddU32,
     Opc::SSubU32, Opc::SAddI32, Opc::SSubI32, Opc::SAddcU32, Opc::SSubbU32, Opc::SLshlB32,
     Opc::SLshlB64, Opc::SLshrB32, Opc::SLshrB64, Opc::SAshrI32, Opc::SAshrI64, Opc::SLshl1AddU32,
@@ -542,13 +542,13 @@ pub const ALL: [Opc; 334] = [
     Opc::Gfx9(Gfx9Op::DsReadB64TrB16), Opc::Gfx9(Gfx9Op::DsReadB64TrB8), Opc::Gfx9(Gfx9Op::VCvtF32Fp8), Opc::Gfx9(Gfx9Op::VCvtF32Bf8), Opc::Gfx9(Gfx9Op::VCvtPkF32Fp8), Opc::Gfx9(Gfx9Op::VCvtPkF32Bf8),
     Opc::Gfx9(Gfx9Op::VCvtPkFp8F32), Opc::Gfx9(Gfx9Op::VCvtPkBf8F32), Opc::Gfx9(Gfx9Op::GAtomicPkAddF16), Opc::Gfx9(Gfx9Op::GAtomicPkAddBf16), Opc::Gfx9(Gfx9Op::GAtomicPkAddF16Rtn), Opc::Gfx9(Gfx9Op::GAtomicPkAddBf16Rtn),
     Opc::Gfx9(Gfx9Op::SGetregB32), Opc::Gfx9(Gfx9Op::SSleep), Opc::Gfx9(Gfx9Op::SMemrealtime), Opc::Gfx9(Gfx9Op::GAtomicAddX2), Opc::Gfx9(Gfx9Op::GAtomicAddX2Rtn), Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf16Fp4),
-    Opc::Gfx9(Gfx9Op::KeepAlive), Opc::Gfx9(Gfx9Op::VAddU32Dpp), Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp8F32), Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf8F32), Opc::Gfx9(Gfx9Op::VMfmaScale16x16x128F8f6f4), Opc::Gfx9(Gfx9Op::VMaximum3F32),
-    Opc::Gfx9(Gfx9Op::VBitop3B32), Opc::Gfx9(Gfx9Op::VBfiB32), Opc::Gfx9(Gfx9Op::SBufLoadB32), Opc::Gfx9(Gfx9Op::SDcacheInv), Opc::Gfx9(Gfx9Op::VMovB32DppOld), Opc::Gfx9(Gfx9Op::VMaxU32DppOld),
-    Opc::Gfx9(Gfx9Op::VCvtF64F32), Opc::Gfx9(Gfx9Op::VCvtF32F64), Opc::Gfx9(Gfx9Op::VRsqF64), Opc::Gfx9(Gfx9Op::VSqrtF32), Opc::Gfx9(Gfx9Op::VBcntU32B32), Opc::Gfx9(Gfx9Op::SFf1I32B32),
-    Opc::Gfx9(Gfx9Op::SMemtime), Opc::Gfx9(Gfx9Op::DsOrB32Raw), Opc::Gfx9(Gfx9Op::DsWriteB32Raw), Opc::Gfx9(Gfx9Op::DsReadB32Raw), Opc::Gfx9(Gfx9Op::DsLoad2addrB32), Opc::Gfx9(Gfx9Op::VAddF32Dpp),
-    Opc::Gfx9(Gfx9Op::VMulF32Dpp), Opc::Gfx9(Gfx9Op::VMaxF32Dpp), Opc::Gfx9(Gfx9Op::VMaxU32Dpp), Opc::Gfx9(Gfx9Op::WaitRelease), Opc::Gfx9(Gfx9Op::VMaxI32Dpp), Opc::Gfx9(Gfx9Op::VMinI32Dpp),
-    Opc::Gfx9(Gfx9Op::VMinU32Dpp), Opc::Gfx9(Gfx9Op::VMin3I32), Opc::Gfx9(Gfx9Op::VMin3U32), Opc::Gfx9(Gfx9Op::VMax3I32), Opc::Gfx9(Gfx9Op::VMax3U32), Opc::Gfx9(Gfx9Op::VMed3U32),
-    Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp4F32), Opc::Gfx9(Gfx9Op::DsReadB96), Opc::Gfx9(Gfx9Op::DsReadB96TrB6), Opc::Gfx9(Gfx9Op::DsReadB64TrB4),
+    Opc::Gfx9(Gfx9Op::KeepAlive), Opc::Gfx9(Gfx9Op::SJumpTable), Opc::Gfx9(Gfx9Op::VAddU32Dpp), Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp8F32), Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf8F32), Opc::Gfx9(Gfx9Op::VMfmaScale16x16x128F8f6f4),
+    Opc::Gfx9(Gfx9Op::VMaximum3F32), Opc::Gfx9(Gfx9Op::VBitop3B32), Opc::Gfx9(Gfx9Op::VBfiB32), Opc::Gfx9(Gfx9Op::SBufLoadB32), Opc::Gfx9(Gfx9Op::SDcacheInv), Opc::Gfx9(Gfx9Op::VMovB32DppOld),
+    Opc::Gfx9(Gfx9Op::VMaxU32DppOld), Opc::Gfx9(Gfx9Op::VCvtF64F32), Opc::Gfx9(Gfx9Op::VCvtF32F64), Opc::Gfx9(Gfx9Op::VRsqF64), Opc::Gfx9(Gfx9Op::VSqrtF32), Opc::Gfx9(Gfx9Op::VBcntU32B32),
+    Opc::Gfx9(Gfx9Op::SFf1I32B32), Opc::Gfx9(Gfx9Op::SMemtime), Opc::Gfx9(Gfx9Op::DsOrB32Raw), Opc::Gfx9(Gfx9Op::DsWriteB32Raw), Opc::Gfx9(Gfx9Op::DsReadB32Raw), Opc::Gfx9(Gfx9Op::DsLoad2addrB32),
+    Opc::Gfx9(Gfx9Op::VAddF32Dpp), Opc::Gfx9(Gfx9Op::VMulF32Dpp), Opc::Gfx9(Gfx9Op::VMaxF32Dpp), Opc::Gfx9(Gfx9Op::VMaxU32Dpp), Opc::Gfx9(Gfx9Op::WaitRelease), Opc::Gfx9(Gfx9Op::VMaxI32Dpp),
+    Opc::Gfx9(Gfx9Op::VMinI32Dpp), Opc::Gfx9(Gfx9Op::VMinU32Dpp), Opc::Gfx9(Gfx9Op::VMin3I32), Opc::Gfx9(Gfx9Op::VMin3U32), Opc::Gfx9(Gfx9Op::VMax3I32), Opc::Gfx9(Gfx9Op::VMax3U32),
+    Opc::Gfx9(Gfx9Op::VMed3U32), Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp4F32), Opc::Gfx9(Gfx9Op::DsReadB96), Opc::Gfx9(Gfx9Op::DsReadB96TrB6), Opc::Gfx9(Gfx9Op::DsReadB64TrB4),
 ];
 
 /// gfx950 mnemonic of an opcode.
@@ -840,6 +840,7 @@ pub fn mnemonic(op: Opc) -> Option<&'static str> {
         Opc::Gfx9(Gfx9Op::GAtomicAddX2) | Opc::Gfx9(Gfx9Op::GAtomicAddX2Rtn) => Some("global_atomic_add_x2"),
         Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf16Fp4) => Some("v_cvt_scalef32_pk_bf16_fp4"),
         Opc::Gfx9(Gfx9Op::KeepAlive) => Some("KEEP_ALIVE"),
+        Opc::Gfx9(Gfx9Op::SJumpTable) => Some("JUMP_TABLE"),
         Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp8F32) => Some("v_cvt_scalef32_pk_fp8_f32"),
         Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf8F32) => Some("v_cvt_scalef32_pk_bf8_f32"),
         Opc::Gfx9(Gfx9Op::VMfmaScale16x16x128F8f6f4) => Some("v_mfma_scale_f32_16x16x128_f8f6f4"),
@@ -985,7 +986,7 @@ pub fn unit(op: Opc) -> Unit {
         | Opc::Gfx9(Gfx9Op::GAtomicPkAddBf16Rtn) | Opc::Gfx9(Gfx9Op::GAtomicAddX2)
         | Opc::Gfx9(Gfx9Op::GAtomicAddX2Rtn) => Unit::Vmem,
         Opc::Copy | Opc::ImplicitDef | Opc::PackF16 | Opc::SchedBarrier | Opc::Gfx9(Gfx9Op::KeepAlive)
-        | Opc::Gfx9(Gfx9Op::WaitRelease) => Unit::Pseudo,
+        | Opc::Gfx9(Gfx9Op::SJumpTable) | Opc::Gfx9(Gfx9Op::WaitRelease) => Unit::Pseudo,
         Opc::VCmp(_) => Unit::Valu,
         #[allow(unreachable_patterns)]
         _ => Unit::Pseudo,
@@ -1179,7 +1180,7 @@ pub fn lat(op: Opc) -> Lat {
         | Opc::BufStoreD16HiB16 | Opc::Gfx9(Gfx9Op::GAtomicPkAddF16) | Opc::Gfx9(Gfx9Op::GAtomicPkAddBf16)
         | Opc::Gfx9(Gfx9Op::GAtomicAddX2) => Lat::VmemStore,
         Opc::Copy | Opc::ImplicitDef | Opc::SchedBarrier | Opc::Gfx9(Gfx9Op::KeepAlive)
-        | Opc::Gfx9(Gfx9Op::WaitRelease) => Lat::Pseudo,
+        | Opc::Gfx9(Gfx9Op::SJumpTable) | Opc::Gfx9(Gfx9Op::WaitRelease) => Lat::Pseudo,
         Opc::PackF16 => Lat::PseudoValu,
         Opc::Gfx9(Gfx9Op::BufferInv) | Opc::Gfx9(Gfx9Op::BufferWbl2) => Lat::Cache,
         Opc::Gfx9(Gfx9Op::VMfma16x16x32Bf16) | Opc::Gfx9(Gfx9Op::VMfma16x16x32F16)
@@ -1285,7 +1286,7 @@ pub struct Info {
 
 /// `Info` of each opcode in `ALL` order, then the compare family's fields that do not
 /// depend on its code.
-static INFO: [Info; 335] = [
+static INFO: [Info; 336] = [
     Info { code: 0x000, vop3: 0x000, flags: 0x00000, fmt: Fmt::Sop1, form: Form::Plain, table: true },
     Info { code: 0x001, vop3: 0x001, flags: 0x00000, fmt: Fmt::Sop1, form: Form::B64, table: true },
     Info { code: 0x004, vop3: 0x004, flags: 0x00001, fmt: Fmt::Sop1, form: Form::Plain, table: true },
@@ -1581,6 +1582,7 @@ static INFO: [Info; 335] = [
     Info { code: 0x062, vop3: 0x062, flags: 0x00060, fmt: Fmt::Global, form: Form::Plain, table: true },
     Info { code: 0x251, vop3: 0x251, flags: 0x00010, fmt: Fmt::Vop3, form: Form::Plain, table: true },
     Info { code: 0x000, vop3: 0x000, flags: 0x40000, fmt: Fmt::Pseudo, form: Form::Plain, table: false },
+    Info { code: 0x000, vop3: 0x000, flags: 0x60200, fmt: Fmt::Pseudo, form: Form::Plain, table: false },
     Info { code: 0x034, vop3: 0x134, flags: 0x00010, fmt: Fmt::Vop2, form: Form::Dpp16, table: true },
     Info { code: 0x235, vop3: 0x235, flags: 0x01010, fmt: Fmt::Vop3, form: Form::Plain, table: true },
     Info { code: 0x236, vop3: 0x236, flags: 0x01010, fmt: Fmt::Vop3, form: Form::Plain, table: true },
@@ -1922,46 +1924,47 @@ fn index(op: Opc) -> Option<usize> {
         Opc::Gfx9(Gfx9Op::GAtomicAddX2Rtn) => Some(292),
         Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf16Fp4) => Some(293),
         Opc::Gfx9(Gfx9Op::KeepAlive) => Some(294),
-        Opc::Gfx9(Gfx9Op::VAddU32Dpp) => Some(295),
-        Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp8F32) => Some(296),
-        Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf8F32) => Some(297),
-        Opc::Gfx9(Gfx9Op::VMfmaScale16x16x128F8f6f4) => Some(298),
-        Opc::Gfx9(Gfx9Op::VMaximum3F32) => Some(299),
-        Opc::Gfx9(Gfx9Op::VBitop3B32) => Some(300),
-        Opc::Gfx9(Gfx9Op::VBfiB32) => Some(301),
-        Opc::Gfx9(Gfx9Op::SBufLoadB32) => Some(302),
-        Opc::Gfx9(Gfx9Op::SDcacheInv) => Some(303),
-        Opc::Gfx9(Gfx9Op::VMovB32DppOld) => Some(304),
-        Opc::Gfx9(Gfx9Op::VMaxU32DppOld) => Some(305),
-        Opc::Gfx9(Gfx9Op::VCvtF64F32) => Some(306),
-        Opc::Gfx9(Gfx9Op::VCvtF32F64) => Some(307),
-        Opc::Gfx9(Gfx9Op::VRsqF64) => Some(308),
-        Opc::Gfx9(Gfx9Op::VSqrtF32) => Some(309),
-        Opc::Gfx9(Gfx9Op::VBcntU32B32) => Some(310),
-        Opc::Gfx9(Gfx9Op::SFf1I32B32) => Some(311),
-        Opc::Gfx9(Gfx9Op::SMemtime) => Some(312),
-        Opc::Gfx9(Gfx9Op::DsOrB32Raw) => Some(313),
-        Opc::Gfx9(Gfx9Op::DsWriteB32Raw) => Some(314),
-        Opc::Gfx9(Gfx9Op::DsReadB32Raw) => Some(315),
-        Opc::Gfx9(Gfx9Op::DsLoad2addrB32) => Some(316),
-        Opc::Gfx9(Gfx9Op::VAddF32Dpp) => Some(317),
-        Opc::Gfx9(Gfx9Op::VMulF32Dpp) => Some(318),
-        Opc::Gfx9(Gfx9Op::VMaxF32Dpp) => Some(319),
-        Opc::Gfx9(Gfx9Op::VMaxU32Dpp) => Some(320),
-        Opc::Gfx9(Gfx9Op::WaitRelease) => Some(321),
-        Opc::Gfx9(Gfx9Op::VMaxI32Dpp) => Some(322),
-        Opc::Gfx9(Gfx9Op::VMinI32Dpp) => Some(323),
-        Opc::Gfx9(Gfx9Op::VMinU32Dpp) => Some(324),
-        Opc::Gfx9(Gfx9Op::VMin3I32) => Some(325),
-        Opc::Gfx9(Gfx9Op::VMin3U32) => Some(326),
-        Opc::Gfx9(Gfx9Op::VMax3I32) => Some(327),
-        Opc::Gfx9(Gfx9Op::VMax3U32) => Some(328),
-        Opc::Gfx9(Gfx9Op::VMed3U32) => Some(329),
-        Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp4F32) => Some(330),
-        Opc::Gfx9(Gfx9Op::DsReadB96) => Some(331),
-        Opc::Gfx9(Gfx9Op::DsReadB96TrB6) => Some(332),
-        Opc::Gfx9(Gfx9Op::DsReadB64TrB4) => Some(333),
-        Opc::VCmp(_) => Some(334),
+        Opc::Gfx9(Gfx9Op::SJumpTable) => Some(295),
+        Opc::Gfx9(Gfx9Op::VAddU32Dpp) => Some(296),
+        Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp8F32) => Some(297),
+        Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf8F32) => Some(298),
+        Opc::Gfx9(Gfx9Op::VMfmaScale16x16x128F8f6f4) => Some(299),
+        Opc::Gfx9(Gfx9Op::VMaximum3F32) => Some(300),
+        Opc::Gfx9(Gfx9Op::VBitop3B32) => Some(301),
+        Opc::Gfx9(Gfx9Op::VBfiB32) => Some(302),
+        Opc::Gfx9(Gfx9Op::SBufLoadB32) => Some(303),
+        Opc::Gfx9(Gfx9Op::SDcacheInv) => Some(304),
+        Opc::Gfx9(Gfx9Op::VMovB32DppOld) => Some(305),
+        Opc::Gfx9(Gfx9Op::VMaxU32DppOld) => Some(306),
+        Opc::Gfx9(Gfx9Op::VCvtF64F32) => Some(307),
+        Opc::Gfx9(Gfx9Op::VCvtF32F64) => Some(308),
+        Opc::Gfx9(Gfx9Op::VRsqF64) => Some(309),
+        Opc::Gfx9(Gfx9Op::VSqrtF32) => Some(310),
+        Opc::Gfx9(Gfx9Op::VBcntU32B32) => Some(311),
+        Opc::Gfx9(Gfx9Op::SFf1I32B32) => Some(312),
+        Opc::Gfx9(Gfx9Op::SMemtime) => Some(313),
+        Opc::Gfx9(Gfx9Op::DsOrB32Raw) => Some(314),
+        Opc::Gfx9(Gfx9Op::DsWriteB32Raw) => Some(315),
+        Opc::Gfx9(Gfx9Op::DsReadB32Raw) => Some(316),
+        Opc::Gfx9(Gfx9Op::DsLoad2addrB32) => Some(317),
+        Opc::Gfx9(Gfx9Op::VAddF32Dpp) => Some(318),
+        Opc::Gfx9(Gfx9Op::VMulF32Dpp) => Some(319),
+        Opc::Gfx9(Gfx9Op::VMaxF32Dpp) => Some(320),
+        Opc::Gfx9(Gfx9Op::VMaxU32Dpp) => Some(321),
+        Opc::Gfx9(Gfx9Op::WaitRelease) => Some(322),
+        Opc::Gfx9(Gfx9Op::VMaxI32Dpp) => Some(323),
+        Opc::Gfx9(Gfx9Op::VMinI32Dpp) => Some(324),
+        Opc::Gfx9(Gfx9Op::VMinU32Dpp) => Some(325),
+        Opc::Gfx9(Gfx9Op::VMin3I32) => Some(326),
+        Opc::Gfx9(Gfx9Op::VMin3U32) => Some(327),
+        Opc::Gfx9(Gfx9Op::VMax3I32) => Some(328),
+        Opc::Gfx9(Gfx9Op::VMax3U32) => Some(329),
+        Opc::Gfx9(Gfx9Op::VMed3U32) => Some(330),
+        Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp4F32) => Some(331),
+        Opc::Gfx9(Gfx9Op::DsReadB96) => Some(332),
+        Opc::Gfx9(Gfx9Op::DsReadB96TrB6) => Some(333),
+        Opc::Gfx9(Gfx9Op::DsReadB64TrB4) => Some(334),
+        Opc::VCmp(_) => Some(335),
         #[allow(unreachable_patterns)]
         _ => None,
     }
@@ -2105,6 +2108,8 @@ pub enum Gfx9Op {
     VCvtScalef32PkBf16Fp4,
     /// KEEP_ALIVE
     KeepAlive,
+    /// JUMP_TABLE
+    SJumpTable,
     /// v_add_u32
     VAddU32Dpp,
     /// v_cvt_scalef32_pk_fp8_f32
@@ -2187,7 +2192,7 @@ pub enum Gfx9Op {
 
 impl Gfx9Op {
     /// Every one of them, in description order.
-    pub const ALL: [Gfx9Op; 99] = [
+    pub const ALL: [Gfx9Op; 100] = [
         Gfx9Op::VPkFmaF32, Gfx9Op::VPkMulF32, Gfx9Op::VPkAddF32, Gfx9Op::VPkMovB32, Gfx9Op::VMovB64,
         Gfx9Op::VLshlAddU64, Gfx9Op::VCvtPkF16F32, Gfx9Op::VCvtPkBf16F32, Gfx9Op::VPermlane16SwapB32, Gfx9Op::VPermlane32SwapB32,
         Gfx9Op::BufferInv, Gfx9Op::BufferWbl2, Gfx9Op::VAccvgprReadB32, Gfx9Op::VAccvgprWriteB32, Gfx9Op::VAccvgprMovB32,
@@ -2200,14 +2205,14 @@ impl Gfx9Op {
         Gfx9Op::VCvtPkF32Fp8, Gfx9Op::VCvtPkF32Bf8, Gfx9Op::VCvtPkFp8F32, Gfx9Op::VCvtPkBf8F32, Gfx9Op::GAtomicPkAddF16,
         Gfx9Op::GAtomicPkAddBf16, Gfx9Op::GAtomicPkAddF16Rtn, Gfx9Op::GAtomicPkAddBf16Rtn, Gfx9Op::SGetregB32, Gfx9Op::SSleep,
         Gfx9Op::SMemrealtime, Gfx9Op::GAtomicAddX2, Gfx9Op::GAtomicAddX2Rtn, Gfx9Op::VCvtScalef32PkBf16Fp4, Gfx9Op::KeepAlive,
-        Gfx9Op::VAddU32Dpp, Gfx9Op::VCvtScalef32PkFp8F32, Gfx9Op::VCvtScalef32PkBf8F32, Gfx9Op::VMfmaScale16x16x128F8f6f4, Gfx9Op::VMaximum3F32,
-        Gfx9Op::VBitop3B32, Gfx9Op::VBfiB32, Gfx9Op::SBufLoadB32, Gfx9Op::SDcacheInv, Gfx9Op::VMovB32DppOld,
-        Gfx9Op::VMaxU32DppOld, Gfx9Op::VCvtF64F32, Gfx9Op::VCvtF32F64, Gfx9Op::VRsqF64, Gfx9Op::VSqrtF32,
-        Gfx9Op::VBcntU32B32, Gfx9Op::SFf1I32B32, Gfx9Op::SMemtime, Gfx9Op::DsOrB32Raw, Gfx9Op::DsWriteB32Raw,
-        Gfx9Op::DsReadB32Raw, Gfx9Op::DsLoad2addrB32, Gfx9Op::VAddF32Dpp, Gfx9Op::VMulF32Dpp, Gfx9Op::VMaxF32Dpp,
-        Gfx9Op::VMaxU32Dpp, Gfx9Op::WaitRelease, Gfx9Op::VMaxI32Dpp, Gfx9Op::VMinI32Dpp, Gfx9Op::VMinU32Dpp,
-        Gfx9Op::VMin3I32, Gfx9Op::VMin3U32, Gfx9Op::VMax3I32, Gfx9Op::VMax3U32, Gfx9Op::VMed3U32,
-        Gfx9Op::VCvtScalef32PkFp4F32, Gfx9Op::DsReadB96, Gfx9Op::DsReadB96TrB6, Gfx9Op::DsReadB64TrB4,
+        Gfx9Op::SJumpTable, Gfx9Op::VAddU32Dpp, Gfx9Op::VCvtScalef32PkFp8F32, Gfx9Op::VCvtScalef32PkBf8F32, Gfx9Op::VMfmaScale16x16x128F8f6f4,
+        Gfx9Op::VMaximum3F32, Gfx9Op::VBitop3B32, Gfx9Op::VBfiB32, Gfx9Op::SBufLoadB32, Gfx9Op::SDcacheInv,
+        Gfx9Op::VMovB32DppOld, Gfx9Op::VMaxU32DppOld, Gfx9Op::VCvtF64F32, Gfx9Op::VCvtF32F64, Gfx9Op::VRsqF64,
+        Gfx9Op::VSqrtF32, Gfx9Op::VBcntU32B32, Gfx9Op::SFf1I32B32, Gfx9Op::SMemtime, Gfx9Op::DsOrB32Raw,
+        Gfx9Op::DsWriteB32Raw, Gfx9Op::DsReadB32Raw, Gfx9Op::DsLoad2addrB32, Gfx9Op::VAddF32Dpp, Gfx9Op::VMulF32Dpp,
+        Gfx9Op::VMaxF32Dpp, Gfx9Op::VMaxU32Dpp, Gfx9Op::WaitRelease, Gfx9Op::VMaxI32Dpp, Gfx9Op::VMinI32Dpp,
+        Gfx9Op::VMinU32Dpp, Gfx9Op::VMin3I32, Gfx9Op::VMin3U32, Gfx9Op::VMax3I32, Gfx9Op::VMax3U32,
+        Gfx9Op::VMed3U32, Gfx9Op::VCvtScalef32PkFp4F32, Gfx9Op::DsReadB96, Gfx9Op::DsReadB96TrB6, Gfx9Op::DsReadB64TrB4,
     ];
 
     /// The shared flags (`Opc::flags`).
@@ -2274,6 +2279,7 @@ impl Gfx9Op {
             Gfx9Op::GAtomicAddX2Rtn => 0x00060,
             Gfx9Op::VCvtScalef32PkBf16Fp4 => 0x00010,
             Gfx9Op::KeepAlive => 0x40000,
+            Gfx9Op::SJumpTable => 0x60200,
             Gfx9Op::VAddU32Dpp => 0x00010,
             Gfx9Op::VCvtScalef32PkFp8F32 => 0x01010,
             Gfx9Op::VCvtScalef32PkBf8F32 => 0x01010,
@@ -2379,6 +2385,7 @@ impl Gfx9Op {
             Gfx9Op::GAtomicAddX2Rtn => "global_atomic_add_x2",
             Gfx9Op::VCvtScalef32PkBf16Fp4 => "v_cvt_scalef32_pk_bf16_fp4",
             Gfx9Op::KeepAlive => "KEEP_ALIVE",
+            Gfx9Op::SJumpTable => "JUMP_TABLE",
             Gfx9Op::VAddU32Dpp => "v_add_u32",
             Gfx9Op::VCvtScalef32PkFp8F32 => "v_cvt_scalef32_pk_fp8_f32",
             Gfx9Op::VCvtScalef32PkBf8F32 => "v_cvt_scalef32_pk_bf8_f32",
@@ -3264,84 +3271,90 @@ const SIG_120: Sig = Sig {
     mods: 0x3100,
 };
 const SIG_121: Sig = Sig {
+    defs: &[Operand { role: Role::Sdst, class: Class::S, dwords: 2 }],
+    uses: &[Operand { role: Role::Ssrc0, class: Class::Ss, dwords: 1 }],
+    imm: Imm::Label,
+    mods: 0x0,
+};
+const SIG_122: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 1 }],
     uses: &[Operand { role: Role::Src0, class: Class::V, dwords: 1 }, Operand { role: Role::Vsrc1, class: Class::V, dwords: 1 }],
     imm: Imm::Dpp16,
     mods: 0x0,
 };
-const SIG_122: Sig = Sig {
+const SIG_123: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 1 }],
     uses: &[Operand { role: Role::Src0, class: Class::Vs, dwords: 1 }, Operand { role: Role::Src1, class: Class::Vs, dwords: 1 }, Operand { role: Role::Src2, class: Class::Vs, dwords: 1 }, Operand { role: Role::Old, class: Class::V, dwords: 1 }],
     imm: Imm::None,
     mods: 0x80,
 };
-const SIG_123: Sig = Sig {
+const SIG_124: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::Av, dwords: 4 }],
     uses: &[Operand { role: Role::Src0, class: Class::Av, dwords: 8 }, Operand { role: Role::Src1, class: Class::Av, dwords: 8 }, Operand { role: Role::Src2, class: Class::Avi, dwords: 4 }, Operand { role: Role::ScaleA, class: Class::V, dwords: 1 }, Operand { role: Role::ScaleB, class: Class::V, dwords: 1 }],
     imm: Imm::Mai,
     mods: 0x0,
 };
-const SIG_124: Sig = Sig {
+const SIG_125: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 1 }],
     uses: &[Operand { role: Role::Src0, class: Class::Vs, dwords: 1 }, Operand { role: Role::Src1, class: Class::Vs, dwords: 1 }, Operand { role: Role::Src2, class: Class::Vs, dwords: 1 }],
     imm: Imm::None,
     mods: 0x700007,
 };
-const SIG_125: Sig = Sig {
+const SIG_126: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 1 }],
     uses: &[Operand { role: Role::Src0, class: Class::Vs, dwords: 1 }, Operand { role: Role::Src1, class: Class::Vs, dwords: 1 }, Operand { role: Role::Src2, class: Class::Vs, dwords: 1 }],
     imm: Imm::Bitop3,
     mods: 0x0,
 };
-const SIG_126: Sig = Sig {
+const SIG_127: Sig = Sig {
     defs: &[Operand { role: Role::Sdata, class: Class::S, dwords: 1 }],
     uses: &[Operand { role: Role::Sbase, class: Class::S, dwords: 4 }],
     imm: Imm::Soff21,
     mods: 0x1000,
 };
-const SIG_127: Sig = Sig {
+const SIG_128: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 1 }],
     uses: &[Operand { role: Role::Src0, class: Class::V, dwords: 1 }, Operand { role: Role::Old, class: Class::V, dwords: 1 }],
     imm: Imm::Dpp16,
     mods: 0x0,
 };
-const SIG_128: Sig = Sig {
+const SIG_129: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 1 }],
     uses: &[Operand { role: Role::Src0, class: Class::V, dwords: 1 }, Operand { role: Role::Vsrc1, class: Class::V, dwords: 1 }, Operand { role: Role::Old, class: Class::V, dwords: 1 }],
     imm: Imm::Dpp16,
     mods: 0x0,
 };
-const SIG_129: Sig = Sig {
+const SIG_130: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 2 }],
     uses: &[Operand { role: Role::Src0, class: Class::Vs, dwords: 1 }],
     imm: Imm::None,
     mods: 0x7,
 };
-const SIG_130: Sig = Sig {
+const SIG_131: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 1 }],
     uses: &[Operand { role: Role::Src0, class: Class::Vs, dwords: 2 }],
     imm: Imm::None,
     mods: 0x7,
 };
-const SIG_131: Sig = Sig {
+const SIG_132: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 2 }],
     uses: &[Operand { role: Role::Addr, class: Class::V, dwords: 1 }],
     imm: Imm::Off2x8,
     mods: 0x0,
 };
-const SIG_132: Sig = Sig {
+const SIG_133: Sig = Sig {
     defs: &[Operand { role: Role::Vdst, class: Class::V, dwords: 3 }],
     uses: &[Operand { role: Role::Addr, class: Class::V, dwords: 1 }],
     imm: Imm::Off16,
     mods: 0x0,
 };
-const SIG_133: Sig = Sig {
+const SIG_134: Sig = Sig {
     defs: &[Operand { role: Role::Sdst, class: Class::S, dwords: 2 }],
     uses: &[Operand { role: Role::Src0, class: Class::Vs, dwords: 1 }, Operand { role: Role::Src1, class: Class::Vs, dwords: 1 }],
     imm: Imm::None,
     mods: 0x7,
 };
-const SIG_134: Sig = Sig {
+const SIG_135: Sig = Sig {
     defs: &[Operand { role: Role::Sdst, class: Class::S, dwords: 2 }],
     uses: &[Operand { role: Role::Src0, class: Class::Vs, dwords: 2 }, Operand { role: Role::Src1, class: Class::Vs, dwords: 2 }],
     imm: Imm::None,
@@ -3352,8 +3365,8 @@ const SIG_134: Sig = Sig {
 #[inline]
 pub fn signature(op: Opc) -> Option<&'static Sig> {
     match op {
-        Opc::VCmp(c) if VCMP64.contains(&c) => Some(&SIG_134),
-        Opc::VCmp(_) => Some(&SIG_133),
+        Opc::VCmp(c) if VCMP64.contains(&c) => Some(&SIG_135),
+        Opc::VCmp(_) => Some(&SIG_134),
         Opc::SMovB32 | Opc::SNotB32 | Opc::Gfx9(Gfx9Op::SFf1I32B32) => Some(&SIG_0),
         Opc::SMovB64 | Opc::SNotB64 => Some(&SIG_1),
         Opc::SAndSaveexecB64 => Some(&SIG_2),
@@ -3497,20 +3510,21 @@ pub fn signature(op: Opc) -> Option<&'static Sig> {
         Opc::Gfx9(Gfx9Op::SMemrealtime) | Opc::Gfx9(Gfx9Op::SMemtime) => Some(&SIG_118),
         Opc::Gfx9(Gfx9Op::GAtomicAddX2) => Some(&SIG_119),
         Opc::Gfx9(Gfx9Op::GAtomicAddX2Rtn) => Some(&SIG_120),
+        Opc::Gfx9(Gfx9Op::SJumpTable) => Some(&SIG_121),
         Opc::Gfx9(Gfx9Op::VAddU32Dpp) | Opc::Gfx9(Gfx9Op::VAddF32Dpp) | Opc::Gfx9(Gfx9Op::VMulF32Dpp)
         | Opc::Gfx9(Gfx9Op::VMaxF32Dpp) | Opc::Gfx9(Gfx9Op::VMaxU32Dpp) | Opc::Gfx9(Gfx9Op::VMaxI32Dpp)
-        | Opc::Gfx9(Gfx9Op::VMinI32Dpp) | Opc::Gfx9(Gfx9Op::VMinU32Dpp) => Some(&SIG_121),
-        Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp8F32) | Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf8F32) => Some(&SIG_122),
-        Opc::Gfx9(Gfx9Op::VMfmaScale16x16x128F8f6f4) => Some(&SIG_123),
-        Opc::Gfx9(Gfx9Op::VMaximum3F32) => Some(&SIG_124),
-        Opc::Gfx9(Gfx9Op::VBitop3B32) => Some(&SIG_125),
-        Opc::Gfx9(Gfx9Op::SBufLoadB32) => Some(&SIG_126),
-        Opc::Gfx9(Gfx9Op::VMovB32DppOld) => Some(&SIG_127),
-        Opc::Gfx9(Gfx9Op::VMaxU32DppOld) => Some(&SIG_128),
-        Opc::Gfx9(Gfx9Op::VCvtF64F32) => Some(&SIG_129),
-        Opc::Gfx9(Gfx9Op::VCvtF32F64) => Some(&SIG_130),
-        Opc::Gfx9(Gfx9Op::DsLoad2addrB32) => Some(&SIG_131),
-        Opc::Gfx9(Gfx9Op::DsReadB96) | Opc::Gfx9(Gfx9Op::DsReadB96TrB6) => Some(&SIG_132),
+        | Opc::Gfx9(Gfx9Op::VMinI32Dpp) | Opc::Gfx9(Gfx9Op::VMinU32Dpp) => Some(&SIG_122),
+        Opc::Gfx9(Gfx9Op::VCvtScalef32PkFp8F32) | Opc::Gfx9(Gfx9Op::VCvtScalef32PkBf8F32) => Some(&SIG_123),
+        Opc::Gfx9(Gfx9Op::VMfmaScale16x16x128F8f6f4) => Some(&SIG_124),
+        Opc::Gfx9(Gfx9Op::VMaximum3F32) => Some(&SIG_125),
+        Opc::Gfx9(Gfx9Op::VBitop3B32) => Some(&SIG_126),
+        Opc::Gfx9(Gfx9Op::SBufLoadB32) => Some(&SIG_127),
+        Opc::Gfx9(Gfx9Op::VMovB32DppOld) => Some(&SIG_128),
+        Opc::Gfx9(Gfx9Op::VMaxU32DppOld) => Some(&SIG_129),
+        Opc::Gfx9(Gfx9Op::VCvtF64F32) => Some(&SIG_130),
+        Opc::Gfx9(Gfx9Op::VCvtF32F64) => Some(&SIG_131),
+        Opc::Gfx9(Gfx9Op::DsLoad2addrB32) => Some(&SIG_132),
+        Opc::Gfx9(Gfx9Op::DsReadB96) | Opc::Gfx9(Gfx9Op::DsReadB96TrB6) => Some(&SIG_133),
         #[allow(unreachable_patterns)]
         _ => None,
     }

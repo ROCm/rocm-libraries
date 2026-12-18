@@ -2134,6 +2134,7 @@ impl<'a> Isel<'a> {
             GlobalAtomicAdd => return Err(unsupported("memref.global_atomic_add survived legalization")),
             For => self.for_op(op)?,
             If | IfElse => self.if_op(op)?,
+            IndexSwitch => self.index_switch_op(op)?,
             Yield => {}
             Return => self.return_op(),
             other => return Err(unsupported(format!("op {other:?} has no direct lowering"))),
@@ -5698,6 +5699,55 @@ impl<'a> Isel<'a> {
         Ok(())
     }
 
+    /// `scf.index_switch`: a uniform index selects one region by a computed jump. The index is clamped to the last
+    /// table entry (the default region, else the last case), and the byte offset 4 * i + 12 of entry i goes into an
+    /// SGPR. The `SJumpTable` pseudo (`target/gfx9/asm.rs`: `s_getpc_b64`, `s_add_u32` and `s_addc_u32` of that
+    /// offset, `s_setpc_b64`) jumps to entry i, which follows it: one `s_branch` block per index, each to its region.
+    /// The regions yield into result registers as the branches of an `scf.if_else` do; the last one falls through to
+    /// the join.
+    fn index_switch_op(&mut self, op: &Op) -> Result<(), CompileError> {
+        if self.t.target != Target::Gfx950 {
+            return Err(unsupported("scf.index_switch on a target other than gfx950"));
+        }
+        let index = op.operands[0];
+        if !self.uni(index) {
+            return Err(unsupported("an scf.index_switch with a divergent index"));
+        }
+        let (cases, default) = op.index_switch_cases().ok_or_else(|| unsupported("scf.index_switch without num_cases"))?;
+        let entries = cases + default as usize;
+        let results = self.if_results(op, true);
+        let idx = self.w(index)?;
+        let clamped = self.sreg(1);
+        self.salu(Opc::SMinU32, [r(clamped)], [idx, Opnd::Imm((entries - 1) as u32)]);
+        // 4 * i + 12: the table starts 12 bytes after getpc's return address (the add, addc and setpc of the pseudo).
+        let offset = self.sreg(1);
+        self.salu(Opc::SLshl2AddU32, [r(offset)], [r(clamped), Opnd::Imm(12)]);
+        let pc = self.sreg(2);
+        let first = self.cur + 1;
+        self.emit(MInst::new(JUMP_TABLE, [r(pc)], [r(offset)]).with_imm(first as i64).with_mods(entries as u32));
+        let mut entry_blocks = Vec::with_capacity(entries);
+        for _ in 0..entries {
+            entry_blocks.push(self.new_block());
+            self.emit(MInst::new(Opc::SBranch, [], []));
+        }
+        let mut to_join = Vec::with_capacity(cases);
+        for (i, region) in op.regions.iter().enumerate() {
+            let block = self.new_block();
+            self.f.blocks[entry_blocks[i]].insts[0].imm = block as i64;
+            self.if_branch(region, &results)?;
+            if i + 1 < op.regions.len() {
+                self.emit(MInst::new(Opc::SBranch, [], []));
+                to_join.push((self.cur, self.f.blocks[self.cur].insts.len() - 1));
+            }
+        }
+        let join = self.new_block();
+        for (block, at) in to_join {
+            self.f.blocks[block].insts[at].imm = join as i64;
+        }
+        self.set_results(op, &results);
+        Ok(())
+    }
+
     /// Registers for the results of the `scf.if_else` `op`, carried as `scf.for` iteration arguments are: an SGPR
     /// for each uniform result when `uniform` (the condition is uniform), a VGPR otherwise.
     fn if_results(&mut self, op: &Op, uniform: bool) -> Vec<(VRef, Val)> {
@@ -5825,7 +5875,7 @@ fn returns_under_divergence(kernel: &Kernel, uniform: &[bool]) -> bool {
         for op in &region.ops {
             let inner = divergent
                 || match op.kind {
-                    OpKind::If | OpKind::IfElse => !op.operands.first().is_some_and(uni),
+                    OpKind::If | OpKind::IfElse | OpKind::IndexSwitch => !op.operands.first().is_some_and(uni),
                     OpKind::For => !op.operands.get(..3).is_some_and(|b| b.iter().all(uni)),
                     _ => false,
                 };
@@ -5897,6 +5947,7 @@ fn has_side_effects(kind: OpKind) -> bool {
         kind,
         For | If
             | IfElse
+            | IndexSwitch
             | Yield
             | Return
             | GlobalStore
@@ -8601,5 +8652,128 @@ mod if_results_tests {
                     scf.if ( %c )\n      region @then {\n        scf.yield ( %two )\n      }\n    %r : f32 = arith.fadd ( %two, %two )\n";
         let (kind, message) = rejected(body);
         assert_eq!(kind, "ROCKE_DIRECT_MALFORMED", "{message}");
+    }
+}
+
+/// `scf.index_switch` on gfx950: a computed jump through a table of `s_branch` entries, one per index.
+#[cfg(test)]
+mod index_switch_tests {
+    use crate::target::Target;
+
+    /// A one-wave kernel storing the f32 `%r` that `body` defines at `tid`. `%n` is a uniform i32 kernel argument.
+    fn kernel(body: &str) -> String {
+        format!(
+            "ckdsl.ir v1\nkernel @ijump {{\n  attrs {{ max_workgroup_size = i:64 }}\n  params {{\n    %Y : ptr<f32,global>\n    \
+             %X : ptr<f32,global>\n    %n : i32\n  }}\n  region @entry {{\n    \
+             %tid : i32 = gpu.thread_id (  ) {{ axis = s:\"x\" }}\n    \
+             %c1 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:1 }}\n    \
+             %two : f32 = arith.constant (  ) {{ ity = s:\"f32\", value = f:2.0 }}\n{body}    \
+             memref.global_store_typed ( %Y, %tid, %r ) {{ align = i:4, elem_type = s:\"f32\" }}\n    cf.return (  )\n  }}\n}}\n"
+        )
+    }
+
+    /// The index `index` selects `cases` regions (region i yields i + 1.0), plus a default yielding 0.0 when `default`.
+    fn switch(index: &str, cases: usize, default: bool) -> String {
+        // The serializer's form (`ck.dsl.ir/v1`, `ir_serialize.serialize`): attributes sorted by key, `default`
+        // always present, regions labelled `case<i>` and `default`.
+        let mut text = format!("    %r : f32 = scf.index_switch ( {index} ) {{ default = b:{default}, num_cases = i:{cases} }}\n");
+        let regions = cases + default as usize;
+        for i in 0..regions {
+            let value = if i < cases { i as f32 + 1.0 } else { 0.0 };
+            let label = if i < cases { format!("case{i}") } else { "default".to_string() };
+            text += &format!(
+                "      region @{label} {{\n        %v{i} : f32 = arith.constant (  ) {{ ity = s:\"f32\", value = f:{value:?} }}\n        scf.yield ( %v{i} )\n      }}\n"
+            );
+        }
+        text
+    }
+
+    fn listing(text: &str) -> String {
+        super::super::compile_any_target(text, Target::Gfx950).unwrap_or_else(|e| panic!("{e}\n{text}")).listing()
+    }
+
+    fn rejected(text: &str) -> (&'static str, String) {
+        match super::super::compile_any_target(text, Target::Gfx950) {
+            Ok(_) => panic!("accepted:\n{text}"),
+            Err(e) => (e.kind, e.message),
+        }
+    }
+
+    /// The `s_branch` lines right after the computed jump (listed as `JUMP_TABLE`): the table's entries.
+    fn table(listing: &str) -> Vec<String> {
+        let lines: Vec<&str> = listing.lines().map(str::trim_start).collect();
+        let jump = lines.iter().position(|l| l.starts_with("JUMP_TABLE")).expect(listing);
+        let entries = lines[jump + 1..].iter().filter(|l| !(l.starts_with("bb") && l.ends_with(':')));
+        entries.take_while(|l| l.starts_with("s_branch")).map(|l| l.to_string()).collect()
+    }
+
+    const MASKED: &str = "    %m : i32 = arith.and ( %n, %c3 )\n";
+
+    #[test]
+    fn k_way_switch_is_a_jump_through_k_entries() {
+        for k in [2, 4, 16] {
+            let body = format!("    %c3 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:15 }}\n{MASKED}{}", switch("%m", k, false));
+            let l = listing(&kernel(&body));
+            assert_eq!(l.lines().filter(|x| x.trim_start().starts_with("JUMP_TABLE")).count(), 1, "{l}");
+            assert_eq!(table(&l).len(), k, "k = {k}\n{l}");
+        }
+    }
+
+    #[test]
+    fn default_region_is_one_more_entry() {
+        let body = format!("    %c3 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:15 }}\n{MASKED}{}", switch("%m", 2, true));
+        let l = listing(&kernel(&body));
+        assert_eq!(table(&l).len(), 3, "{l}");
+    }
+
+    #[test]
+    fn index_is_clamped_to_the_table() {
+        // The uniform index is bounded by the table: one s_min_u32 before the offset is formed.
+        let body = format!("    %c3 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:15 }}\n{MASKED}{}", switch("%m", 4, false));
+        let l = listing(&kernel(&body));
+        let before_jump = &l[..l.find("JUMP_TABLE").expect(&l)];
+        assert!(before_jump.contains("s_min_u32"), "{l}");
+    }
+
+    #[test]
+    fn divergent_index_is_refused() {
+        let body = format!("    %c3 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:3 }}\n    %k : i32 = arith.and ( %tid, %c3 )\n{}", switch("%k", 2, false));
+        let (kind, message) = rejected(&kernel(&body));
+        assert_eq!(kind, "ROCKE_DIRECT_UNSUPPORTED", "{message}");
+        assert!(message.contains("divergent index"), "{message}");
+    }
+
+    #[test]
+    fn switch_inside_a_loop_loops_back_after_the_join() {
+        // Each trip selects by the (uniform) induction variable and accumulates the selected value.
+        let body = format!(
+            "    %c0 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:0 }}\n    \
+             %c3 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:3 }}\n    \
+             %z : f32 = arith.constant (  ) {{ ity = s:\"f32\", value = f:0.0 }}\n    \
+             %r : f32 = scf.for ( %c0, %n, %c1, %z ) {{ iter_args = l:[ {{ name = s:\"%acc\", type = s:\"f32\" }} ], \
+             iv = s:\"%i\", iv_type = s:\"i32\", num_iter_args = i:1, unroll = b:false }}\n      region @body {{\n        \
+             %m : i32 = arith.and ( %i, %c3 )\n{}        %a2 : f32 = arith.fadd ( %acc, %s )\n        scf.yield ( %a2 )\n      }}\n",
+            switch("%m", 4, false).replace("%r :", "%s :")
+        );
+        let l = listing(&kernel(&body));
+        assert_eq!(table(&l).len(), 4, "{l}");
+        assert!(l.contains("s_cbranch_scc") || l.contains("s_branch"), "{l}");
+    }
+
+    #[test]
+    fn a_load_into_one_case_is_waited_for_after_the_join() {
+        // Only case 0 has a load outstanding at the join: the merged waitcnt state must still wait before the store.
+        let body = format!(
+            "    %c3 : i32 = arith.constant (  ) {{ ity = s:\"i32\", value = i:3 }}\n{MASKED}    \
+             %r : f32 = scf.index_switch ( %m ) {{ default = b:false, num_cases = i:2 }}\n      \
+             region @case0 {{\n        %x : f32 = memref.global_load_typed ( %X, %tid ) {{ align = i:4, elem_type = s:\"f32\" }}\n        scf.yield ( %x )\n      }}\n      \
+             region @case1 {{\n        scf.yield ( %two )\n      }}\n"
+        );
+        let l = listing(&kernel(&body));
+        let jump = l.find("JUMP_TABLE").expect(&l);
+        let load = l[jump..].find("global_load").map(|at| at + jump);
+        assert!(load.is_some(), "{l}");
+        let after_load = &l[load.unwrap()..];
+        assert!(after_load.contains("s_waitcnt"), "{l}");
     }
 }

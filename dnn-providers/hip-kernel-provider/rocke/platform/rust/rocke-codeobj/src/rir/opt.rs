@@ -743,7 +743,7 @@ impl<'k> Simplifier<'k> {
                 continue;
             };
             match op.kind {
-                OpKind::For | OpKind::If | OpKind::IfElse => {
+                OpKind::For | OpKind::If | OpKind::IfElse | OpKind::IndexSwitch => {
                     let inner = (op.kind == OpKind::For).then(|| op.block_args.first().copied()).flatten();
                     stack.extend(op.regions.iter().map(|r| (r.ops.iter(), inner)));
                 }
@@ -826,6 +826,12 @@ impl<'k> Simplifier<'k> {
                     self.clobber_lds();
                 }
                 self.step = Step::Enter(op, vec![body], Finish::Push);
+                Ok(())
+            }
+            // A runtime index selects its region at run time: every region is simplified, none is spliced.
+            OpKind::IndexSwitch => {
+                let regions = std::mem::take(&mut op.regions);
+                self.step = Step::Enter(op, regions, Finish::Push);
                 Ok(())
             }
             OpKind::If | OpKind::IfElse => {
@@ -2295,7 +2301,7 @@ fn dce_region(body: &mut Region, uses: &mut [u32]) -> bool {
             top.next -= 1;
             let i = top.next;
             let op = &top.region.ops[i];
-            let deciding = matches!(op.kind, OpKind::For | OpKind::If | OpKind::IfElse);
+            let deciding = matches!(op.kind, OpKind::For | OpKind::If | OpKind::IfElse | OpKind::IndexSwitch);
             if !deciding {
                 let removable = match op.kind {
                     OpKind::Yield | OpKind::Return => false,

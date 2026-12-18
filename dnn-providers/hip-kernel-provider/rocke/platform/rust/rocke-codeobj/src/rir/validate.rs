@@ -123,7 +123,7 @@ pub fn kernel(kernel: &Kernel) -> Result<(), CompileError> {
             let is_loop = op.kind == OpKind::For;
             let inner = if is_loop {
                 Body::Loop
-            } else if op.kind == OpKind::IfElse && !op.results.is_empty() {
+            } else if matches!(op.kind, OpKind::IfElse | OpKind::IndexSwitch) && !op.results.is_empty() {
                 Body::Value
             } else {
                 Body::Plain
@@ -383,15 +383,30 @@ impl Checker<'_> {
                     }
                 }
             }
-            If | IfElse => {
-                if o != 1 || (op.kind == If && r != 0) {
-                    return Err(malformed(format!(
-                        "{:?} with {r} result(s) and {o} operand(s); an scf.if takes no results, an scf.if_else takes 1 operand",
-                        op.kind
-                    )));
-                }
-                if *types[0] != Type::Scalar(Scalar::I1) {
-                    return Err(malformed("scf.if condition must be i1"));
+            If | IfElse | IndexSwitch => {
+                if op.kind == IndexSwitch {
+                    let (cases, default) = op
+                        .index_switch_cases()
+                        .ok_or_else(|| malformed("scf.index_switch needs num_cases, an integer of at least 1"))?;
+                    if o != 1 || *types[0] != Type::Scalar(Scalar::I32) {
+                        return Err(malformed("scf.index_switch takes one i32 index"));
+                    }
+                    if op.regions.len() != cases + default as usize {
+                        return Err(malformed(format!(
+                            "scf.index_switch with {cases} case(s) and default {default} has {} region(s)",
+                            op.regions.len()
+                        )));
+                    }
+                } else {
+                    if o != 1 || (op.kind == If && r != 0) {
+                        return Err(malformed(format!(
+                            "{:?} with {r} result(s) and {o} operand(s); an scf.if takes no results, an scf.if_else takes 1 operand",
+                            op.kind
+                        )));
+                    }
+                    if *types[0] != Type::Scalar(Scalar::I1) {
+                        return Err(malformed("scf.if condition must be i1"));
+                    }
                 }
                 // Each branch of an scf.if_else with results ends in a yield of one value per result, of its type.
                 for region in &op.regions {
