@@ -348,8 +348,9 @@ public:
             }
         }
 
-        // Reject if any operand is pass-by-value, baked or runtime; the plan reads every operand
-        // from a device buffer.
+        // Reject if any operand is pass-by-value (baked or runtime). Declining baked pass-by-value
+        // scalars alongside runtime ones is temporary pending PR #17692's scalar-staging support,
+        // after which this check narrows back to anyOperandIsRuntimePassByValue.
         return !anyOperandIsPassByValue(tensorMap, operandUids);
     }
 

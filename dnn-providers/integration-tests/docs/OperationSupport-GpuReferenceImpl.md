@@ -272,7 +272,7 @@ compute is FP32 or FP64.
 | Arithmetic | Every unary mode except `LOGICAL_NOT` and `GEN_INDEX`; every binary mode except `CMP_*` and `LOGICAL_*` (the backward modes are binary) | `in0`, `in1` (binary) and the output each any pointwise float storage type, in any combination. Or, for `RELU_FWD`, `ADD`, `SUB`, `MUL`, `MAX_OP` and `MIN_OP` only, all INT32 | Wide. FP16 or BFP16 only for every binary mode and for the unary modes `IDENTITY`, `ABS`, `NEG`, `RELU_FWD`, `SIGMOID_FWD`, `TANH_FWD`, `SWISH_FWD`, `EXP`, `RECIPROCAL`, `GELU_APPROX_TANH_FWD`, `ELU_FWD` and `SOFTPLUS_FWD`. INT32 data: wide only |
 | Comparison | `CMP_EQ`, `CMP_NEQ`, `CMP_GT`, `CMP_GE`, `CMP_LT`, `CMP_LE` | Two inputs of any pointwise float storage type, in any combination, or two INT32 inputs, which compare exactly as integers. The output is BOOLEAN. An INT32 input beside a float one is declined | FP32, FP64, FP16 or BFP16 for float inputs; wide for INT32 inputs |
 | Logical | `LOGICAL_AND`, `LOGICAL_OR`, `LOGICAL_NOT` | BOOLEAN in and out | Not used, but the rule still requires one of FP32, FP64, FP16, BFP16 |
-| Index | `GEN_INDEX` | An INT32 output. The input is never read; it may be a pointwise float storage type, INT32 or UNSET (the frontend's placeholder input has no data type) | Not used, but one of FP32, FP64, FP16, BFP16 or INT32 |
+| Index | `GEN_INDEX` | An INT32 output. The input is never read; it may be a pointwise float storage type or INT32 | Not used, but one of FP32, FP64, FP16, BFP16 or INT32 |
 | Select | `BINARY_SELECT` | `in0`, `in1` and the output one type (a pointwise float storage type, INT32 or BOOLEAN); BOOLEAN mask in `in2` | Not used, but the rule still requires one of FP32, FP64, FP16, BFP16 |
 
 Notes:
@@ -283,8 +283,8 @@ Notes:
   or FP64 only (`acceptsNarrowCompute` in `PointwiseRules.hpp`). The shared rule applies the limit to both
   references: a node that names FP16 or BFP16 compute for one is declined under the `GRAPH` policy and runs in
   FP32 under the default one.
-- The comparison modes compare two INT32 inputs as 64-bit integers, not through the compute type, and a
-  comparison with a NaN is false, as on the CPU.
+- The comparison modes compare two INT32 inputs as 64-bit integers, not through the compute type; ordered
+  and equality comparisons with a NaN are false while `CMP_NEQ` with a NaN is true (IEEE-754), as on the CPU.
 - `GEN_INDEX` writes each element's index along `axis_tensor_uid` as INT32. The kernel does not check the axis, so
   the plan builder declines a node whose axis is missing or outside `0..rank-1` of the output, as the CPU reference
   does, and `GpuReferencePointwise::computeGenIndex` throws for such an axis and for a rank above 5.

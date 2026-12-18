@@ -19,14 +19,27 @@ template <>
 __forceinline__ __device__ int
     impl<int>(COMPUTE_TYPE val, COMPUTE_TYPE minValue, COMPUTE_TYPE maxValue)
 {
-    int range = static_cast<int>(abs(maxValue - minValue));
-    int out = static_cast<int>(val - minValue) % range;
-    return out + (out < 0 ? range : 0) + static_cast<int>(minValue);
+    if(minValue == maxValue)
+    {
+        return static_cast<int>(minValue);
+    }
+
+    const long long lo = static_cast<long long>(minValue <= maxValue ? minValue : maxValue);
+    const long long hi = static_cast<long long>(minValue <= maxValue ? maxValue : minValue);
+    const unsigned long long range = static_cast<unsigned long long>(hi - lo) + 1ULL;
+    const unsigned long long uval
+        = static_cast<unsigned long long>(static_cast<unsigned int>(static_cast<int>(val)));
+    return static_cast<int>(lo + static_cast<long long>(uval % range));
 }
 
 template <>
-__forceinline__ __device__ bool impl<bool>(COMPUTE_TYPE val, COMPUTE_TYPE, COMPUTE_TYPE)
+__forceinline__ __device__ bool
+    impl<bool>(COMPUTE_TYPE val, COMPUTE_TYPE minValue, COMPUTE_TYPE maxValue)
 {
+    if(minValue == maxValue)
+    {
+        return static_cast<bool>(minValue);
+    }
     return val >= 0.5;
 }
 

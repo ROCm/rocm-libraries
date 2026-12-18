@@ -122,7 +122,7 @@ struct UnaryOp<POINTWISE_UNARY_OP_GELU_FWD, ComputeType, OutputType>
 {
     __device__ UnaryOp(float, float, float, float, float, float) {}
 
-    static constexpr ComputeType s_kSqrt2 = ComputeType{1.4142135623731};
+    static constexpr ComputeType s_kSqrt2 = static_cast<ComputeType>(math::K_SQRT_2);
 
     template <typename X>
     static __forceinline__ __device__ OutputType impl(const X& x)
@@ -141,8 +141,8 @@ struct UnaryOp<POINTWISE_UNARY_OP_GELU_APPROX_TANH_FWD, ComputeType, OutputType>
 {
     __device__ UnaryOp(float, float, float, float, float, float) {}
 
-    static constexpr ComputeType s_kCoeff = ComputeType{0.044715};
-    static constexpr ComputeType s_kSqrt2OverPi = ComputeType{0.797884561258723};
+    static constexpr ComputeType s_kCoeff = static_cast<ComputeType>(math::K_GELU_TANH_COEFF);
+    static constexpr ComputeType s_kSqrt2OverPi = static_cast<ComputeType>(math::K_SQRT_2_OVER_PI);
 
     template <typename X>
     static __forceinline__ __device__ OutputType impl(const X& x)

@@ -71,7 +71,7 @@ __device__ constexpr inline float fp8OcpE4m3ToFloat(unsigned char bits)
 // --- FP8 E4M3 FNUZ device decode ---
 // Bit-exact with hipdnn_data_sdk::types::fp8_e4m3_fnuz: bias 8, no infinity, no negative zero,
 // the single NaN at 0x80. Normals are (8 + m) * 2^(e - 11), subnormals m * 2^-10.
-__device__ inline float fp8FnuzE4m3ToFloat(unsigned char bits)
+__device__ constexpr inline float fp8FnuzE4m3ToFloat(unsigned char bits)
 {
     if(bits == 0x80u)
     {
@@ -106,7 +106,7 @@ __device__ constexpr inline float fp8OcpE5m2ToFloat(unsigned char bits)
     return negative ? -mag : mag;
 }
 
-__device__ inline float fp8FnuzE5m2ToFloat(unsigned char bits)
+__device__ constexpr inline float fp8FnuzE5m2ToFloat(unsigned char bits)
 {
     if(bits == 0x80u)
     {
@@ -262,6 +262,14 @@ struct GpuRefFp8 // NOLINT(readability-identifier-naming)
     }
     __device__ GpuRefFp8 operator-() const
     {
+        constexpr bool FNUZ = FORMAT == GPU_REF_FP8_E4M3_FNUZ || FORMAT == GPU_REF_FP8_E5M2_FNUZ;
+        if constexpr(FNUZ)
+        {
+            if(data == 0x00u || data == 0x80u)
+            {
+                return GpuRefFp8{data};
+            }
+        }
         constexpr unsigned char SIGN_BIT = 0x80u;
         const unsigned char newData = data ^ SIGN_BIT;
         return GpuRefFp8{newData};

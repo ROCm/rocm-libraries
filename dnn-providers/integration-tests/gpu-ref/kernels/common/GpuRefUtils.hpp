@@ -61,6 +61,11 @@ struct NumericLimits<gpu_ref::GpuRefFp8E5M2>
 namespace math
 {
 
+constexpr double K_SQRT_2 = 1.4142135623730951;
+constexpr double K_SQRT_2_OVER_PI = 0.7978845608028654;
+constexpr double K_INV_SQRT_2_PI = 0.3989422804014327;
+constexpr double K_GELU_TANH_COEFF = 0.044715;
+
 // Double
 
 static __forceinline__ __device__ double exp(double x)
@@ -81,11 +86,6 @@ static __forceinline__ __device__ double log(double x)
 static __forceinline__ __device__ double sin(double x)
 {
     return ::sin(x);
-}
-
-static __forceinline__ __device__ double cos(double x)
-{
-    return ::cos(x);
 }
 
 static __forceinline__ __device__ double tan(double x)
@@ -140,11 +140,6 @@ static __forceinline__ __device__ float sin(float x)
     return sinf(x);
 }
 
-static __forceinline__ __device__ float cos(float x)
-{
-    return cosf(x);
-}
-
 static __forceinline__ __device__ float tan(float x)
 {
     return tanf(x);
@@ -195,11 +190,6 @@ static __forceinline__ __device__ _Float16 log(_Float16 x)
 static __forceinline__ __device__ _Float16 sin(_Float16 x)
 {
     return __ocml_sin_f16(x);
-}
-
-static __forceinline__ __device__ _Float16 cos(_Float16 x)
-{
-    return __ocml_cos_f16(x);
 }
 
 static __forceinline__ __device__ _Float16 tan(_Float16 x)
@@ -254,11 +244,6 @@ static __forceinline__ __device__ __bf16 sin(__bf16 x)
     return static_cast<__bf16>(sin(static_cast<float>(x)));
 }
 
-static __forceinline__ __device__ __bf16 cos(__bf16 x)
-{
-    return static_cast<__bf16>(cos(static_cast<float>(x)));
-}
-
 static __forceinline__ __device__ __bf16 tan(__bf16 x)
 {
     return static_cast<__bf16>(tan(static_cast<float>(x)));
@@ -309,11 +294,6 @@ static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 log(gpu_ref::GpuRefFp8E
 static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 sin(gpu_ref::GpuRefFp8E4M3 x)
 {
     return static_cast<gpu_ref::GpuRefFp8E4M3>(sin(static_cast<float>(x)));
-}
-
-static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 cos(gpu_ref::GpuRefFp8E4M3 x)
-{
-    return static_cast<gpu_ref::GpuRefFp8E4M3>(cos(static_cast<float>(x)));
 }
 
 static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 tan(gpu_ref::GpuRefFp8E4M3 x)
@@ -368,11 +348,6 @@ static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 sin(gpu_ref::GpuRefFp8E
     return static_cast<gpu_ref::GpuRefFp8E5M2>(sin(static_cast<float>(x)));
 }
 
-static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 cos(gpu_ref::GpuRefFp8E5M2 x)
-{
-    return static_cast<gpu_ref::GpuRefFp8E5M2>(cos(static_cast<float>(x)));
-}
-
 static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 tan(gpu_ref::GpuRefFp8E5M2 x)
 {
     return static_cast<gpu_ref::GpuRefFp8E5M2>(tan(static_cast<float>(x)));
@@ -423,11 +398,6 @@ static __forceinline__ __device__ int log(int x)
 static __forceinline__ __device__ int sin(int x)
 {
     return static_cast<int>(sin(static_cast<double>(x)));
-}
-
-static __forceinline__ __device__ int cos(int x)
-{
-    return static_cast<int>(cos(static_cast<double>(x)));
 }
 
 static __forceinline__ __device__ int tan(int x)

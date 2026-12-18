@@ -45,9 +45,8 @@ const std::set<NodeAttributes>& cpuSupportedOps()
 // per-op-shape and grows only as plan builders are written.
 //
 // PointwiseAttributes is in the set because the GPU reference implements every pointwise mode
-// the CPU one does, which also lets Convolution Forward + Pointwise bundles run on the GPU lane
-// instead of reporting OUTSIDE_OP_SET. TestPointwiseReferenceParity requires the entry exactly
-// while that holds.
+// the CPU one does, so it covers pointwise graphs once golden outputs exist.
+// TestPointwiseReferenceParity requires the entry while that holds.
 const std::set<NodeAttributes>& gpuSupportedOps()
 {
     static const std::set<NodeAttributes> s_ops = {

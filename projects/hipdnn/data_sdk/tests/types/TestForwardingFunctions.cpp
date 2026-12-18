@@ -502,6 +502,7 @@ TEST_F(TestForwardingFunctions, MixedTypeOverloadResolution)
 TEST_F(TestForwardingFunctions, ExactLargeSqrt)
 {
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int64_t{94906265LL} * 94906265LL - 1), 94906264LL);
+    EXPECT_EQ(hipdnn_data_sdk::types::sqrt(94906265LL * 94906265LL - 1), 94906264LL);
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(int64_t{94906265LL} * 94906265LL), 94906265LL);
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(std::numeric_limits<int64_t>::max()), 3037000499LL);
 }
@@ -514,6 +515,8 @@ TEST_F(TestForwardingFunctions, ExactLargePow)
     EXPECT_EQ(hipdnn_data_sdk::types::pow(int64_t{2}, int64_t{63}),
               std::numeric_limits<int64_t>::max());
     EXPECT_EQ(hipdnn_data_sdk::types::pow(int64_t{2}, int64_t{40}), int64_t{1} << 40);
+    EXPECT_EQ(hipdnn_data_sdk::types::pow(int64_t{2}, 40LL), int64_t{1} << 40);
+    EXPECT_EQ(hipdnn_data_sdk::types::max(int64_t{1}, 2LL), 2);
 }
 
 TEST_F(TestForwardingFunctions, ExactLargeFmod)

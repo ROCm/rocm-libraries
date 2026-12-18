@@ -307,7 +307,7 @@ struct BinaryOp<POINTWISE_BINARY_OP_CMP_LT, ComputeType, OutputType>
     }
 };
 
-// OutputType is bool; any comparison with NaN is false, as on the CPU.
+// OutputType is bool; any comparison with NaN is true (IEEE-754), as on the CPU.
 template <typename ComputeType, typename OutputType>
 struct BinaryOp<POINTWISE_BINARY_OP_CMP_NEQ, ComputeType, OutputType>
 {
@@ -380,7 +380,7 @@ struct BinaryOp<POINTWISE_BINARY_OP_GELU_BWD, ComputeType, OutputType>
 {
     __device__ BinaryOp(float, float, float, float, float, float) {}
 
-    static constexpr ComputeType s_kInvSqrt2Pi = static_cast<ComputeType>(0.3989422804014327);
+    static constexpr ComputeType s_kInvSqrt2Pi = static_cast<ComputeType>(math::K_INV_SQRT_2_PI);
 
     template <typename Dy, typename X>
     static __forceinline__ __device__ OutputType impl(const Dy& dy, const X& x)
@@ -391,7 +391,7 @@ struct BinaryOp<POINTWISE_BINARY_OP_GELU_BWD, ComputeType, OutputType>
         // erfc is evaluated in double, as on the CPU.
         ComputeType cdf = static_cast<ComputeType>(0.5)
                           * static_cast<ComputeType>(
-                              math::erfc(-static_cast<double>(xCompute) / math::sqrt(2.0)));
+                              math::erfc(-static_cast<double>(xCompute) / math::K_SQRT_2));
         ComputeType pdf
             = math::exp(static_cast<ComputeType>(-0.5) * xCompute * xCompute) * s_kInvSqrt2Pi;
         return safeConvert<OutputType>(dyCompute * (cdf + xCompute * pdf));
@@ -403,8 +403,8 @@ struct BinaryOp<POINTWISE_BINARY_OP_GELU_APPROX_TANH_BWD, ComputeType, OutputTyp
 {
     __device__ BinaryOp(float, float, float, float, float, float) {}
 
-    static constexpr ComputeType s_kSqrt2OverPi = static_cast<ComputeType>(0.7978845608028654);
-    static constexpr ComputeType s_kCoeff = static_cast<ComputeType>(0.044715);
+    static constexpr ComputeType s_kSqrt2OverPi = static_cast<ComputeType>(math::K_SQRT_2_OVER_PI);
+    static constexpr ComputeType s_kCoeff = static_cast<ComputeType>(math::K_GELU_TANH_COEFF);
 
     template <typename Dy, typename X>
     static __forceinline__ __device__ OutputType impl(const Dy& dy, const X& x)
@@ -444,6 +444,11 @@ struct BinaryOp<POINTWISE_BINARY_OP_SWISH_BWD, ComputeType, OutputType>
 
         ComputeType sigmoidVal = static_cast<ComputeType>(1.0)
                                  / (static_cast<ComputeType>(1.0) + math::exp(-_beta * xCompute));
+        if(sigmoidVal == static_cast<ComputeType>(0.0)
+           || sigmoidVal == static_cast<ComputeType>(1.0))
+        {
+            return safeConvert<OutputType>(dyCompute * sigmoidVal);
+        }
         ComputeType localGradient
             = sigmoidVal
               + _beta * xCompute * sigmoidVal * (static_cast<ComputeType>(1.0) - sigmoidVal);

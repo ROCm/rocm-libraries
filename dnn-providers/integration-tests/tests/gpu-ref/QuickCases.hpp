@@ -6,8 +6,8 @@
 #include <vector>
 
 // The Quick tier of hipdnn_gpu_ref_tests (see test_categories_gpu_ref.yaml) runs one fp32 case
-// per kernel family, so that `ctest -L quick` compiles and launches every GPU reference kernel
-// entry point once and compares it against the CPU reference.
+// per covered kernel family and compares it against the CPU reference (pointwise Quick covers
+// unary and binary kernels, while ternary BINARY_SELECT and GEN_INDEX are covered in standard).
 //
 // A parameterized suite instantiates Quick with the first case of its small catalog
 // (quickCase). The Standard instantiation of the same fixture runs the small catalog again,

@@ -340,7 +340,7 @@ void expectRoundingPointMagnitudeToLeaveOutTheMeans(GraphSpec spec)
 }
 
 // RELU_BWD, SIGMOID_BWD and TANH_BWD are priced behind a dgrad; no output of the other five was
-// calibrated (the GPU reference lacks them), so they keep the per-op default.
+// calibrated, so they keep the per-op default.
 const std::vector<PointwiseMode> PRICED_BACKWARD_ACTIVATIONS
     = {PointwiseMode::RELU_BWD, PointwiseMode::SIGMOID_BWD, PointwiseMode::TANH_BWD};
 
