@@ -679,7 +679,8 @@ _AOT_ALGORITHM_OF_VARIANT = {v: a for a, v in AOT_DIRECT_ALGORITHMS.items()}
 #: and ``waves_per_eu`` 0 stand for rocKE's ``None``. ``group_merge`` is the
 #: grouped LDS-halo kernel's groups per workgroup (an implicit-GEMM instance
 #: carries its own merge degree in the same field), ``split_c`` the non-grouped
-#: kernel's channel split.
+#: kernel's channel split, ``runtime_pad`` whether it reads its padding from the
+#: kernargs (``p_pH`` / ``p_pW``) instead of baking it.
 _AOT_DIRECT_KNOB_DEFAULTS = {
     "block_h": 0,
     "unroll_rows": 0,
@@ -700,6 +701,7 @@ _AOT_DIRECT_KNOB_DEFAULTS = {
     "waves_per_eu": 0,
     "group_merge": 1,
     "split_c": 1,
+    "runtime_pad": 0,
     "prefetch_rows": 0,
     "w_fold": 0,
 }
@@ -761,19 +763,25 @@ AOT_DIRECT_KNOBS = {
 _AOT_DIRECT_CONSTANT_KNOBS = {DIRECT_VARIANT_GROUPED_HALO: {"grouped": True}}
 #: Knobs a variant's identity spells only off their default, the field that
 #: carries each and that default: the direct sweep writes ``split_c`` into a
-#: non-grouped identity only for a split-C kernel.
-_AOT_DIRECT_OPTIONAL_KNOBS = {DIRECT_VARIANT_NONGROUPED: {"split_c": ("split_c", 1)}}
+#: non-grouped identity only for a split-C kernel, and ``runtime_pad`` (true) only
+#: for a kernel that reads its padding from kernargs.
+_AOT_DIRECT_OPTIONAL_KNOBS = {
+    DIRECT_VARIANT_NONGROUPED: {
+        "split_c": ("split_c", 1),
+        "runtime_pad": ("runtime_pad", 0),
+    }
+}
 #: Fields a variant states beyond its knobs: the grouped kernel's compiled
 #: channel counts and its row tile, which the direct sweep leaves at
 #: DirectConvSpec's default (see :func:`aot_direct_grouped_block_h`), and the
 #: non-grouped kernel's split degree.
 _AOT_DIRECT_EXTRA_FIELDS = {
     DIRECT_VARIANT_GROUPED: ("cpg", "kpg", "block_h"),
-    DIRECT_VARIANT_NONGROUPED: ("split_c",),
+    DIRECT_VARIANT_NONGROUPED: ("split_c", "runtime_pad"),
     DIRECT_VARIANT_WIN: ("cpg", "kpg"),
 }
 #: Knobs rocKE spells as a bool, and as None: the descriptor holds an int.
-_AOT_DIRECT_BOOL_KNOBS = ("unroll_rows", "double_buffer")
+_AOT_DIRECT_BOOL_KNOBS = ("unroll_rows", "double_buffer", "runtime_pad")
 _AOT_DIRECT_NONE_KNOBS = {"iglp": -1, "waves_per_eu": 0}
 #: Direct fields appended after the implicit-GEMM ones. An implicit-GEMM
 #: instance leaves each at this value (the KMD default), so its descriptor and
@@ -885,7 +893,11 @@ def aot_direct_fields_from_knobs(variant: str, knobs: dict) -> dict:
             value = int(value)
         values[field_name] = value
     for key, (field_name, default) in optional.items():
-        values[field_name] = knobs.get(key, default)
+        value = knobs.get(key, default)
+        if key in knobs and field_name in _AOT_DIRECT_BOOL_KNOBS:
+            require_bool(key, value, what="aot_direct_fields_from_knobs")
+            value = int(value)
+        values[field_name] = value
     return values
 
 
@@ -1004,6 +1016,7 @@ class Gfx950ConvFwdAotSpec:
     waves_per_eu: int = 0
     group_merge: int = 1
     split_c: int = 1
+    runtime_pad: int = 0
     prefetch_rows: int = 0
     w_fold: int = 0
 
@@ -1023,6 +1036,12 @@ class Gfx950ConvFwdAotSpec:
         """A split-C non-grouped direct instance: two launches, the conv pass
         into an fp32 workspace and ``direct_split_reduce``."""
         return self.is_direct and self.split_c > 1
+
+    @property
+    def is_runtime_pad(self) -> bool:
+        """A non-grouped direct instance that reads its padding from the
+        ``p_pH`` / ``p_pW`` kernargs; its ``pad_h``/``pad_w`` are 0 and not baked."""
+        return self.is_direct and self.runtime_pad == 1
 
     @property
     def algorithm(self) -> str:
@@ -1157,8 +1176,10 @@ class Gfx950ConvFwdAotSpec:
         knobs.update(_AOT_DIRECT_CONSTANT_KNOBS.get(self.direct_variant, {}))
         optional = _AOT_DIRECT_OPTIONAL_KNOBS.get(self.direct_variant, {})
         for key, (field_name, default) in optional.items():
-            if getattr(self, field_name) != default:
-                knobs[key] = getattr(self, field_name)
+            value = getattr(self, field_name)
+            if value != default:
+                is_bool = field_name in _AOT_DIRECT_BOOL_KNOBS
+                knobs[key] = bool(value) if is_bool else value
         return knobs
 
     def rocke_direct_spec(self, problem: _direct.DirectConvProblem):
@@ -1304,7 +1325,9 @@ class Gfx950ConvFwdAotSpec:
 
     def launch_signature(self) -> list[dict]:
         if self.is_direct:
-            return conv_direct_args_signature(self.dtype)
+            return conv_direct_args_signature(
+                self.dtype, runtime_pad=self.is_runtime_pad
+            )
         return conv_args_signature(self.dtype)
 
     def launch_values(
@@ -1511,6 +1534,11 @@ def _aot_direct_error(spec: Gfx950ConvFwdAotSpec) -> str:
         return "the direct depthwise kernels compile one stride and one padding"
     if spec.filter_h != spec.filter_w:
         return "the direct sweep builds square filters only"
+    if spec.is_split_c and spec.is_runtime_pad:
+        return (
+            "a split-C direct instance is not packaged with runtime_pad (its two "
+            "launches are packaged on baked padding)"
+        )
     if spec.direct_variant not in _DIRECT_VARIANTS:
         return _aot_direct_knob_error(spec)
     for name, default in _AOT_DIRECT_KNOB_DEFAULTS.items():
@@ -1804,12 +1832,17 @@ def _aot_direct_serves(
     variant = spec.direct_variant
     if problem.sH != problem.sW or problem.pH != problem.pW:
         return False, "the direct kernels compile one stride and one padding"
-    for label, baked, actual in (
+    compiled = [
         ("filter", (spec.filter_h, spec.filter_w), (problem.Y, problem.X)),
         ("stride", (spec.stride_h, spec.stride_w), (problem.sH, problem.sW)),
-        ("padding", (spec.pad_h, spec.pad_w), (problem.pH, problem.pW)),
-        ("dilation", (spec.dilation_h, spec.dilation_w), (problem.dH, problem.dW)),
-    ):
+    ]
+    if not spec.is_runtime_pad:
+        # A runtime-pad binary reads the padding from kernargs: any padding serves.
+        compiled.append(("padding", (spec.pad_h, spec.pad_w), (problem.pH, problem.pW)))
+    compiled.append(
+        ("dilation", (spec.dilation_h, spec.dilation_w), (problem.dH, problem.dW))
+    )
+    for label, baked, actual in compiled:
         if baked != actual:
             return (
                 False,

@@ -1580,7 +1580,28 @@ def test_direct_knobs_round_trip_rockes_spelling():
         "waves_per_eu": 0,
         # Spelled only off its default, by a split-C kernel.
         "split_c": 1,
+        "runtime_pad": 0,
     }
+    # runtime_pad is spelled true only by a kernel that reads its padding from kernargs.
+    assert (
+        aot_direct_fields_from_knobs(
+            "nongrouped",
+            {
+                "tile_h": 8,
+                "tile_w": 32,
+                "tile_k": 64,
+                "ck": 16,
+                "waves_m": 2,
+                "waves_n": 2,
+                "atom": "32x32x16",
+                "swizzle_wgm": 8,
+                "iglp": None,
+                "waves_per_eu": None,
+                "runtime_pad": True,
+            },
+        )["runtime_pad"]
+        == 1
+    )
     unsplit = {
         "tile_h": 8, "tile_w": 32, "tile_k": 64, "ck": 16, "waves_m": 2,
         "waves_n": 2, "atom": "32x32x16", "swizzle_wgm": 8, "iglp": None,
