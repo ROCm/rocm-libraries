@@ -206,6 +206,29 @@ Expected<MathSequence> scalarStaticIsEdgeTileFromOffsetUInt31(MathReg tmp, MathR
                     true);
 }
 
+Expected<MathSequence> scalarStaticIsEdgeTileUInt32(MathReg tmp, MathReg wg, MathReg size,
+                                                    uint32_t macroTile) {
+    if (macroTile == 0) return error("scalarStaticIsEdgeTileUInt32: macroTile must not be 0");
+    if (tmp == wg || tmp == size)
+        return error("scalarStaticIsEdgeTileUInt32: tmp must not be wg or size");
+    if (macroTile == 1)
+        return MathSequence{step(logical::SCmpGeU32, std::nullopt, {Op::Reg(wg), Op::Reg(size)},
+                                 "edge tile: wg >= size")};
+    if (std::has_single_bit(macroTile))
+        return MathSequence{
+            step(logical::SLShiftRightB32, tmp, {Op::Reg(size), Op::Imm(log2u(macroTile))},
+                 "size / MT"),
+            step(logical::SCmpGeU32, std::nullopt, {Op::Reg(wg), Op::Reg(tmp)},
+                 "edge tile: wg >= size / MT"),
+        };
+    return MathSequence{
+        step(logical::SMulI32, tmp, {Op::Reg(wg), Op::Imm(macroTile)}, "wg * MT"),
+        step(logical::SSubU32, tmp, {Op::Reg(size), Op::Reg(tmp)}, "size - wg * MT"),
+        step(logical::SCmpLtU32, std::nullopt, {Op::Reg(tmp), Op::Imm(macroTile)},
+             "edge tile: size - wg * MT < MT"),
+    };
+}
+
 Expected<MathSequence> scalarEvenSplitStart(MathReg dst, MathReg q, MathReg r, MathReg g,
                                             MathReg tmp) {
     if (dst == r || dst == g || tmp == dst)

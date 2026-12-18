@@ -17,6 +17,7 @@ import functools
 import random
 import shutil
 import struct
+import types
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
@@ -42,6 +43,7 @@ from tensilelite.Common import log2
 from tensilelite.Common.MxScaleLayout import mxSegmentSplit
 from tensilelite.Components import TDMSplit as _tdm_split
 from tensilelite.Components.TileDecode import udiv32, udiv32Reciprocal, udiv32WithReciprocal
+from rocisa.functions import scalarStaticIsEdgeTileUInt32
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly, _tdmPadDivideTmp
 from tensilelite.Lowering.lds_geometry import seg_component_fold
 
@@ -1615,3 +1617,168 @@ def test_descriptor_lds_offset_in_a_gfx1250_kernel():
         assert b and p and s % b == 0, (tc, s, b, p)
         expect.append((s + s // b * p, state["LdsOffset%s" % tc]))
     assert sorted(found) == sorted(expect)
+
+
+# scalarStaticIsEdgeTileUInt32: SCC = workgroup wg holds an edge tile of M or N, which may be any
+# u32. Older targets print KernelWriterAssembly.checkIsEdge's remainder test, whose last compare
+# (remCompare) comes from KernelWriterAssembly.getSCMPKInstruction.
+_ZERO = 5  # the SGPR getSCMPKInstruction checks out for its 0 where s_cmpk is missing
+
+
+class _SgprPool:
+    """getSCMPKInstruction's SGPR pool: every check-out is _ZERO; the calls are logged."""
+
+    def __init__(self):
+        self.log = []
+
+    def checkOut(self, n, tag="", preventOverflow=True):
+        self.log.append(("out", n, tag, preventOverflow))
+        return _ZERO
+
+    def checkIn(self, idx):
+        self.log.append(("in", idx))
+
+
+class _Writer:
+    """The part of a KernelWriterAssembly getSCMPKInstruction reads, for the current kernel ISA."""
+
+    getSCMPKInstruction = KernelWriterAssembly.getSCMPKInstruction
+
+    def __init__(self):
+        self.states = types.SimpleNamespace(asmCaps=rocIsa.getInstance().getAsmCaps())
+        self.sgprPool = _SgprPool()
+
+
+@_cached
+def _edge32_prog(isa, mt):
+    _target(isa)
+    remCompare = _Writer().getSCMPKInstruction("GTU32", TMP, 0, comment="rem > 0")
+    return Program(scalarStaticIsEdgeTileUInt32(ContinuousRegister(TMP, 4), S("WG"), S("NWG"), S("Size"),
+                                                mt, "wg0 >= nwg0-1 ?", remCompare))
+
+
+def edge32_emitted(isa, wg, size, mt, nwg=None):
+    """(SCC, registers); nwg defaults to ceil(size / mt)."""
+    nwg = -(-size // mt) if nwg is None else nwg
+    out = _edge32_prog(isa, mt).run({"sWG": wg, "sNWG": nwg & M32, "sSize": size})
+    return out["scc"] == 1, out
+
+
+def _edge32_today(wg, nwg, size, mt):
+    """checkIsEdge today: rem = size % mt (today's divide), rem if wg >= nwg-1 else 0, rem > 0."""
+    rem = _divide_today(size, mt)[1]
+    return (rem if wg >= add(M32, nwg) else 0) > 0
+
+
+_EDGE32_MTS = (1, 16, 96, 128, 256, 320, 3, 7, 48, 272)
+
+
+def _edge32_inputs(mt, seed):
+    """(size, nwg, wgs): 0, 1, MT-1, MT, MT+1, k*MT-1, k*MT, k*MT+1 near 0, 2^31 and 2^32 - 1,
+    2^31 +- 1, 2^32 - MT, 2^32 - 1 and random sizes; wg in {0, 1, 2, nwg/2, nwg-2, nwg-1} and
+    random below nwg."""
+    rng = random.Random(seed * 1009 + mt)
+    sizes = {0, 1, mt - 1, mt, mt + 1, _INT_MAX, 1 << 31, (1 << 31) + 1, (1 << 32) - mt, M32}
+    for top in (2, 3, (1 << 31) // mt, M32 // mt):
+        sizes |= {k * mt + o for k in (top - 1, top, top + 1) for o in (-1, 0, 1)}
+    sizes |= {rng.getrandbits(32) for _ in range(40)}
+    for size in sorted(s for s in sizes if 0 <= s <= M32):
+        nwg = -(-size // mt)
+        wgs = {0, 1, 2, nwg // 2, nwg - 2, nwg - 1} | {rng.randrange(nwg) for _ in range(3) if nwg}
+        yield size, nwg, sorted(wg for wg in wgs if 0 <= wg < nwg)
+
+
+def test_edge_tile_uint32_sequences():
+    """gfx1250: 2^k is s_lshr_b32 + s_cmp_ge_u32 (1 is one compare), other MT s_mul_i32,
+    s_sub_u32, s_cmp_lt_u32; gfx950 prints checkIsEdge's remainder test."""
+    cmp = ["s_cmpk_gt_u32"] if has_scmpk() else ["s_mov_b32", "s_cmp_gt_u32"]
+    tail = ["s_add_u32", "s_cmp_ge_u32", "s_cselect_b32"] + cmp
+    magic = ["s_mul_hi_u32", "s_mul_i32", "s_lshr_b64", "s_mov_b32", "s_mul_i32", "s_sub_u32"]
+    expect = {16: (["s_lshr_b32", "s_cmp_ge_u32"], ["s_and_b32"] + tail),
+              1: (["s_cmp_ge_u32"], ["s_and_b32"] + tail),
+              96: (["s_mul_i32", "s_sub_u32", "s_cmp_lt_u32"], magic + tail),
+              320: (["s_mul_i32", "s_sub_u32", "s_cmp_lt_u32"], magic + tail)}
+    for mt, (new, old) in expect.items():
+        assert _edge32_prog(NEW, mt).opcodes() == new, mt
+        assert _edge32_prog(OLD, mt).opcodes() == old, mt
+
+
+def test_edge_tile_uint32_exact_on_gfx1250():
+    """gfx1250 equals (wg+1)*MT > size for every tested u32 size and wg < nwg; a power of two
+    for any wg, past the grid and at 2^32 - 1 too."""
+    for mt in _EDGE32_MTS + (0x7FFFFFFF, 0x80000001, M32 - 4, 1 << 31):
+        pow2 = mt & (mt - 1) == 0
+        for size, nwg, wgs in _edge32_inputs(mt, 1):
+            for wg in wgs + ([nwg, nwg + 1, M32] if pow2 else []):
+                if wg > M32:
+                    continue
+                edge, out = edge32_emitted(NEW, wg, size, mt)
+                assert edge == ((wg + 1) * mt > size), (wg, size, mt)
+                assert (out["sWG"], out["sSize"]) == (wg, size)
+
+
+def test_edge_tile_uint32_on_gfx950_is_todays_test():
+    """gfx950 is checkIsEdge's test: its model for every input and, given ceil(size / MT) as nwg,
+    exact for every u32 size. Today's magic remainder is wrong above its limit, but only rem != 0
+    is read and that stays right: a wrong quotient is one too high and turns 0 < r < MT into
+    r - MT, never 0, and a multiple of MT below 2^32 takes no wrong quotient."""
+    wrong_rem = 0
+    for mt in _EDGE32_MTS:
+        for size, nwg, wgs in _edge32_inputs(mt, 2):
+            for wg in wgs:
+                edge, out = edge32_emitted(OLD, wg, size, mt)
+                assert edge == _edge32_today(wg, nwg, size, mt) == ((wg + 1) * mt > size), (wg, size, mt)
+                if wg == nwg - 1 and out["s%u" % TMP] != size % mt:
+                    wrong_rem += 1
+                    assert out["s%u" % TMP] == _divide_today(size, mt)[1] != 0, (size, mt)
+    assert wrong_rem
+
+
+def test_edge_tile_on_gfx950_with_todays_workgroup_count():
+    """Today's limit on gfx950 is the workgroup count: MT 320, M = 67,109,119 (the last tile has
+    319 rows). calculateWG's count is 209,717 for 209,716, so workgroup 209,715 holds the last
+    tile and gfx950 takes it as no edge. gfx1250 reads no count and takes it as an edge."""
+    mt, size, last = 320, 67_109_119, 209_715
+    nwg_today = ceil_u32_emitted(OLD, size, mt)
+    assert nwg_today == 209_717 and -(-size // mt) == last + 1
+    edge, out = edge32_emitted(OLD, last, size, mt, nwg_today)
+    assert not edge and out["s%u" % TMP] == 0
+    assert edge32_emitted(OLD, last, size, mt)[0]  # with the exact count it is one
+    assert edge32_emitted(NEW, last, size, mt, nwg_today)[0]
+
+
+def test_edge_tile_uint31_wraps_where_uint32_does_not():
+    """M = 2^32 - 15, MT 16: workgroup 2^28 - 1 holds one row. UInt31's (wg+1)*MT wraps to 0 and
+    says no edge on gfx1250; UInt32 says edge on both targets."""
+    size, wg = M32 - 14, (1 << 28) - 1
+    assert -(-size // 16) == wg + 1
+    assert not edge_emitted(NEW, wg, size, 16)
+    assert edge32_emitted(NEW, wg, size, 16)[0] and edge32_emitted(OLD, wg, size, 16)[0]
+    assert not edge32_emitted(NEW, wg - 1, size, 16)[0]
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+def test_edge_tile_uint32_generation_time_checks(isa):
+    """macroTile 0, scratch that is too small or holds an operand; today's int limit on gfx950."""
+    _target(isa)
+    rc = _Writer().getSCMPKInstruction("GTU32", TMP, 0, comment="rem > 0")
+    tmp1, tmp2, tmp4 = (ContinuousRegister(TMP, n) for n in (1, 2, 4))
+
+    def edge(tmp, mt, wg="WG", nwg="NWG", size="Size"):
+        return scalarStaticIsEdgeTileUInt32(tmp, S(wg), S(nwg), S(size), mt, "c", rc)
+
+    with pytest.raises(TypeError):  # unsigned
+        edge(tmp4, -16)
+    for make in (lambda: edge(tmp4, 0), lambda: edge(tmp1, 16), lambda: edge(tmp2, 96),
+                 lambda: edge(tmp4, 16, wg=TMP), lambda: edge(tmp4, 96, nwg=TMP + 3),
+                 lambda: edge(tmp4, 16, size=TMP + 1)):
+        with pytest.raises(RuntimeError):
+            make()
+            pytest.fail("accepted a bad call")
+    assert edge(tmp2, 16) is not None and edge(tmp4, 96) is not None
+    if isa == OLD:
+        with pytest.raises(RuntimeError, match=r"below 2\^31"):
+            edge(tmp4, 1 << 31)
+    else:
+        assert edge(tmp4, 1 << 31) is not None and edge(tmp4, M32) is not None
+

@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 
 #include "stinkytofu/codegen/ScalarMath.hpp"
 
@@ -33,7 +34,7 @@ enum : MathReg { Q, N, R, G, T, W, S };
 constexpr uint32_t M32 = 0xFFFFFFFFu;
 
 // Runs a sequence on 32-bit registers, SCC as the ISA sets it; register handles are indices.
-uint32_t run(const MathSequence& seq, std::vector<uint32_t>& regs) {
+uint32_t run(const MathSequence& seq, std::vector<uint32_t>& regs, bool* sccOut = nullptr) {
     bool scc = false;
     for (const auto& s : seq) {
         auto src = [&](size_t i) -> uint64_t {
@@ -74,11 +75,15 @@ uint32_t run(const MathSequence& seq, std::vector<uint32_t>& regs) {
             case logical::SCmpLtU32:
                 scc = src(0) < src(1);
                 break;
+            case logical::SCmpGeU32:
+                scc = src(0) >= src(1);
+                break;
             default:
                 ADD_FAILURE() << "not modelled: " << logical::getOpcodeName(s.opcode);
         }
         if (s.dst) regs.at(*s.dst) = static_cast<uint32_t>(v);
     }
+    if (sccOut) *sccOut = scc;
     return regs.at(Q);
 }
 
@@ -352,6 +357,75 @@ TEST(ScalarMathTest, EdgeTileChecks) {
     EXPECT_FALSE(scalarStaticIsEdgeTileFromOffsetUInt31(T, W, S, 0));
     EXPECT_FALSE(scalarStaticIsEdgeTileFromOffsetUInt31(S, W, S, 16));
     EXPECT_TRUE(scalarStaticIsEdgeTileUInt31(W, W, S, 16));  // tmp may be wg
+}
+
+TEST(ScalarMathTest, EdgeTileUInt32) {
+    auto pow2 = scalarStaticIsEdgeTileUInt32(T, W, S, 256);
+    ASSERT_TRUE(pow2);
+    ASSERT_EQ(pow2->size(), 2u);
+    expectStep((*pow2)[0], logical::SLShiftRightB32, T, {Op::Reg(S), Op::Imm(8)});
+    expectStep((*pow2)[1], logical::SCmpGeU32, std::nullopt, {Op::Reg(W), Op::Reg(T)});
+    auto other = scalarStaticIsEdgeTileUInt32(T, W, S, 96);
+    ASSERT_TRUE(other);
+    ASSERT_EQ(other->size(), 3u);
+    expectStep((*other)[0], logical::SMulI32, T, {Op::Reg(W), Op::Imm(96)});
+    expectStep((*other)[1], logical::SSubU32, T, {Op::Reg(S), Op::Reg(T)});
+    expectStep((*other)[2], logical::SCmpLtU32, std::nullopt, {Op::Reg(T), Op::Imm(96)});
+    auto one = scalarStaticIsEdgeTileUInt32(T, W, S, 1);
+    ASSERT_TRUE(one);
+    ASSERT_EQ(one->size(), 1u);
+    expectStep((*one)[0], logical::SCmpGeU32, std::nullopt, {Op::Reg(W), Op::Reg(S)});
+
+    EXPECT_FALSE(scalarStaticIsEdgeTileUInt32(T, W, S, 0));
+    for (uint32_t mt : {1u, 16u, 96u}) {
+        EXPECT_FALSE(scalarStaticIsEdgeTileUInt32(W, W, S, mt)) << mt;  // tmp is wg
+        EXPECT_FALSE(scalarStaticIsEdgeTileUInt32(S, W, S, mt)) << mt;  // tmp is size
+    }
+}
+
+// SCC == ((wg + 1) * MT > size) for wg < ceil(size / MT), any 32-bit size; for a power of two
+// any wg. 2^32 - 15 with MT 16: the last wg is 2^28 - 1, where (wg + 1) * MT wraps to 0.
+TEST(ScalarMathTest, EdgeTileUInt32IsExact) {
+    uint64_t rng = 4;
+    auto edge = [](const MathSequence& seq, uint32_t wg, uint32_t size) {
+        std::vector<uint32_t> regs{0, 0, 0, 0, 0xDEAD, wg, size};
+        bool scc = false;
+        run(seq, regs, &scc);
+        EXPECT_EQ(regs[W], wg);
+        EXPECT_EQ(regs[S], size);
+        return scc;
+    };
+    for (uint32_t mt : wideDivisors()) {
+        auto seq = scalarStaticIsEdgeTileUInt32(T, W, S, mt);
+        ASSERT_TRUE(seq) << mt;
+        const bool pow2 = std::has_single_bit(mt);
+        auto sizes = numerators(mt, rng);
+        for (uint64_t s : {uint64_t(1) << 31, (uint64_t(1) << 32) - mt, uint64_t(M32)})
+            for (int64_t o : {-1, 0, 1})
+                if (int64_t v = int64_t(s) + o; v >= 0 && v <= int64_t(M32))
+                    sizes.push_back(uint32_t(v));
+        for (uint32_t size : sizes) {
+            const uint64_t nwg = (uint64_t(size) + mt - 1) / mt;
+            std::vector<uint64_t> wgs{0, 1, 2, nwg / 2, nwg - 2, nwg - 1};
+            rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+            if (nwg) wgs.push_back((rng >> 32) % nwg);
+            if (pow2) wgs.insert(wgs.end(), {nwg, nwg + 1, M32});
+            for (uint64_t wg : wgs) {
+                if (wg > M32 || (wg >= nwg && !pow2)) continue;
+                const bool want = (unsigned __int128)(wg + 1) * mt > size;
+                ASSERT_EQ(edge(*seq, uint32_t(wg), size), want)
+                    << "wg " << wg << " size " << size << " MT " << mt;
+            }
+        }
+    }
+    auto d16 = scalarStaticIsEdgeTileUInt32(T, W, S, 16);
+    ASSERT_TRUE(d16);
+    EXPECT_TRUE(edge(*d16, 0x0FFFFFFF, M32 - 14));
+    EXPECT_FALSE(edge(*d16, 0x0FFFFFFE, M32 - 14));
+    // Past the grid the general form does not hold: MT 96, size 32, wg 2 wraps size - wg * MT.
+    auto d96 = scalarStaticIsEdgeTileUInt32(T, W, S, 96);
+    ASSERT_TRUE(d96);
+    EXPECT_FALSE(edge(*d96, 2, 32));
 }
 
 TEST(ScalarMathTest, EvenSplit) {

@@ -1108,6 +1108,21 @@ namespace rocisa
         const std::shared_ptr<RegisterContainer>& sizeReg,
         int                                       macroTile);
 
+    // SCC = (wg + 1) * macroTile > size; UInt32: exact for every 32-bit size and wg <
+    // ceil(size / macroTile). Old targets keep KernelWriterAssembly.checkIsEdge's test, exact
+    // when nwg = ceil(size / macroTile): rem = size % macroTile ; wg >= nwg-1 ? rem : 0
+    // (lastWgComment on that compare) ; remCompare, the caller's SCC = rem > 0 with rem in
+    // tmpSgprRes.idx; macroTile < 2^31. tmpSgprRes: 2 SGPRs, 4 when macroTile is not a power
+    // of two; none of them may be wg, nwg or size. Clobbers SCC.
+    std::shared_ptr<Module>
+        scalarStaticIsEdgeTileUInt32(const ContinuousRegister&                 tmpSgprRes,
+                                     const std::shared_ptr<RegisterContainer>& wgReg,
+                                     const std::shared_ptr<RegisterContainer>& nwgReg,
+                                     const std::shared_ptr<RegisterContainer>& sizeReg,
+                                     uint32_t                                  macroTile,
+                                     const std::string&                        lastWgComment,
+                                     const std::shared_ptr<Module>&            remCompare);
+
     // dst = q*g + min(g, r): first item of group g when q = N / G, r = N % G. Exact mod
     // 2^32. dst may be q, not r or g; tmp must not be q, r, g or dst. Clobbers SCC.
     std::shared_ptr<Module> scalarEvenSplitStart(const std::shared_ptr<RegisterContainer>& dstReg,

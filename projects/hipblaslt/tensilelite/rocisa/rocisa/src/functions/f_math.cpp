@@ -434,6 +434,9 @@ namespace rocisa
                 case stinkytofu::logical::SCmpLtU32:
                     module->addT<SCmpLtU32>(src(0), src(1), s.comment);
                     break;
+                case stinkytofu::logical::SCmpGeU32:
+                    module->addT<SCmpGeU32>(src(0), src(1), s.comment);
+                    break;
                 case stinkytofu::logical::VAndB32:
                     module->addT<VAndB32>(dst, src(0), src(1), s.comment);
                     break;
@@ -624,6 +627,47 @@ namespace rocisa
                         nwgReg,
                         sizeReg,
                         macroTile);
+    }
+
+    std::shared_ptr<Module>
+        scalarStaticIsEdgeTileUInt32(const ContinuousRegister&      tmpSgprRes,
+                                     const RC&                      wgReg,
+                                     const RC&                      nwgReg,
+                                     const RC&                      sizeReg,
+                                     uint32_t                       macroTile,
+                                     const std::string&             lastWgComment,
+                                     const std::shared_ptr<Module>& remCompare)
+    {
+        const char* fn = "scalarStaticIsEdgeTileUInt32";
+        MathRegs    regs;
+        auto        tmp = regs(sgpr(tmpSgprRes.idx));
+        auto        seq = checked(
+            stm::scalarStaticIsEdgeTileUInt32(tmp, regs(wgReg), regs(sizeReg), macroTile));
+        bool pow2 = (macroTile & (macroTile - 1)) == 0;
+        if(tmpSgprRes.size < (pow2 ? 2 : 4))
+            throw std::runtime_error(std::string(fn) + ": tmpSgprRes needs " + (pow2 ? "2" : "4")
+                                     + " SGPRs");
+        for(int i = 0; i < tmpSgprRes.size; ++i)
+            checkDistinct(fn,
+                          "tmpSgprRes must not hold wg, nwg or size",
+                          sgpr(tmpSgprRes.idx + i),
+                          {wgReg, nwgReg, sizeReg});
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs);
+        // Today: KernelWriterAssembly.checkIsEdge, the divide and remCompare nested as there.
+        auto module = std::make_shared<Module>(fn);
+        int  rem = tmpSgprRes.idx, last = tmpSgprRes.idx + 1;
+        module->add(scalarStaticDivideAndRemainder(last,
+                                                   rem,
+                                                   sizeReg,
+                                                   todayDivisor(fn, macroTile),
+                                                   ContinuousRegister(tmpSgprRes.idx + 2, 2),
+                                                   2));
+        module->addT<SAddU32>(sgpr(last), std::string("-0x1"), nwgReg);
+        module->addT<SCmpGeU32>(wgReg, sgpr(last), lastWgComment);
+        module->addT<SCSelectB32>(sgpr(rem), sgpr(rem), 0, "set rem");
+        module->add(remCompare);
+        return module;
     }
 
     std::shared_ptr<Module> scalarEvenSplitStart(
@@ -1251,6 +1295,15 @@ void math_func(nb::module_ m)
           nb::arg("nwgReg"),
           nb::arg("sizeReg"),
           nb::arg("macroTile"));
+    m.def("scalarStaticIsEdgeTileUInt32",
+          &rocisa::scalarStaticIsEdgeTileUInt32,
+          nb::arg("tmpSgprRes"),
+          nb::arg("wgReg"),
+          nb::arg("nwgReg"),
+          nb::arg("sizeReg"),
+          nb::arg("macroTile"),
+          nb::arg("lastWgComment"),
+          nb::arg("remCompare"));
     m.def("scalarEvenSplitStart",
           &rocisa::scalarEvenSplitStart,
           nb::arg("dstReg"),

@@ -90,6 +90,14 @@ STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticIsEdgeTileFromOffsetUInt31(
                                                                                 MathReg size,
                                                                                 uint32_t macroTile);
 
+/// SCC = (wg + 1) * macroTile > size, exact for every 32-bit size and wg < ceil(size /
+/// macroTile). A power of two 2^k is wg >= size >> k (exact for every wg); otherwise
+/// size - wg * macroTile < macroTile, where wg * macroTile < size cannot wrap. tmp must not be
+/// wg or size.
+STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticIsEdgeTileUInt32(MathReg tmp, MathReg wg,
+                                                                      MathReg size,
+                                                                      uint32_t macroTile);
+
 /// First item of group g when N items are split over G groups, q = N / G, r = N % G:
 /// dst = q*g + min(g, r), exact mod 2^32. dst may be q, not r or g; tmp must not be dst.
 STINKYTOFU_EXPORT Expected<MathSequence> scalarEvenSplitStart(MathReg dst, MathReg q, MathReg r,
