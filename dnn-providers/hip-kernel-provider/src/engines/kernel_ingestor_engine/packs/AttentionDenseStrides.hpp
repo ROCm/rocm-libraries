@@ -109,8 +109,9 @@ enum class DenseStrideReason
     OPERAND,
     /// The head-dim stride is not 1.
     HEAD_DIM_STRIDE,
-    /// A stride of an axis of extent > 1 is not positive, not a multiple of 8 elements, or a
-    /// token stride is below the head size.
+    /// A stride of an axis of extent > 1 is negative, zero on a non-broadcast axis (token or any
+    /// stepped axis of O), not a multiple of 8 elements, or a token stride is below the head
+    /// size.
     STRIDE_ALIGNMENT,
     /// The operand's view overlaps itself.
     OVERLAP,
@@ -584,12 +585,14 @@ namespace dense_strides_detail
 /// is past every stride, so a further axis then overlaps. Not sdpa_graph::elementsDoNotOverlap:
 /// that one also declines when the last axis's span passes int64_t, and this one is pinned to
 /// rocKE's predicate by the shared vectors file (such a tensor is declined here by SIZE_LIMIT).
-inline bool overlapFree(const std::vector<int64_t>& dims, const std::vector<int64_t>& strides)
+inline bool overlapFree(const std::vector<int64_t>& dims,
+                        const std::vector<int64_t>& strides,
+                        bool allowZeroStride = false)
 {
     std::vector<std::pair<int64_t, int64_t>> axes;
     for(std::size_t axis = 0; axis < dims.size(); ++axis)
     {
-        if(dims.at(axis) > 1)
+        if(dims.at(axis) > 1 && (!allowZeroStride || strides.at(axis) > 0))
         {
             axes.emplace_back(strides.at(axis), dims.at(axis));
         }
@@ -618,10 +621,11 @@ inline bool overlapFree(const std::vector<int64_t>& dims, const std::vector<int6
  * O:
  *  - OPERAND: rank 4, dims equal to the problem's (B, H, S, D), not virtual, no ragged offset;
  *  - HEAD_DIM_STRIDE: the head-dim stride is exactly 1;
- *  - STRIDE_ALIGNMENT: on every axis of extent > 1 the stride is positive and a multiple of
- *    DENSE_STRIDE_MULTIPLE elements, and the token stride is at least the head size (zero and
- *    negative strides are declined);
- *  - OVERLAP: no operand overlaps itself;
+ *  - STRIDE_ALIGNMENT: on every axis of extent > 1 the stride is positive (or 0 on batch or
+ *    head of Q, K, and V for read-only broadcast) and a multiple of DENSE_STRIDE_MULTIPLE
+ *    elements, and the token stride is at least the head size (negative strides, zero token
+ *    strides, and zero strides on O are declined);
+ *  - OVERLAP: no operand overlaps itself over its non-zero-stride axes (all axes for O);
  *  - POINTER_ALIGNMENT: the base is a multiple of DENSE_POINTER_ALIGN bytes;
  *  - SIZE_LIMIT: every canonical stride is below 2^31, the slab offsets fit (denseKvSlabFits,
  *    denseQoSlabFits), and the operand's span (denseOperandSpanBytes: the byte offset of the
@@ -701,7 +705,8 @@ inline DenseStrideVerdict denseStridesAdmit(const DenseStrideProblem& problem,
             }
             const std::string where
                 = role + " " + std::string(AXES.at(axis)) + " stride " + std::to_string(stride);
-            if(stride <= 0)
+            const bool canBroadcast = tensor != 3 && axis < 2;
+            if(stride < 0 || (stride == 0 && !canBroadcast))
             {
                 return decline(DenseStrideReason::STRIDE_ALIGNMENT,
                                where + " is not positive (extent " + std::to_string(extent) + ")");
@@ -722,7 +727,8 @@ inline DenseStrideVerdict denseStridesAdmit(const DenseStrideProblem& problem,
     for(std::size_t tensor = 0; tensor < 4; ++tensor)
     {
         const auto& operand = operands.at(tensor);
-        if(!dense_strides_detail::overlapFree(operand.dims, operand.strides))
+        if(!dense_strides_detail::overlapFree(
+               operand.dims, operand.strides, /*allowZeroStride=*/tensor != 3))
         {
             return decline(DenseStrideReason::OVERLAP,
                            std::string(ROLES.at(tensor)) + " dims " + tupleText(operand.dims)

@@ -51,7 +51,7 @@ const char VECTORS_JSON[] = {
 
 /// The rows of the vectors file. Update with the file: it pins that none was dropped on the way
 /// in, which no per-row check can see.
-constexpr std::size_t VECTOR_CASE_COUNT = 110;
+constexpr std::size_t VECTOR_CASE_COUNT = 119;
 
 /// One row of the vectors file.
 struct VectorCase
