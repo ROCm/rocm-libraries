@@ -79,10 +79,12 @@ from .tailor_bwd import bwd_band_fields
 from .target import detected_arch, is_rdna, resolve_target
 
 __all__ = [
+    "BaselineInputs",
     "Buffer",
     "DirectionRun",
     "LogicalShapes",
     "NotRunnable",
+    "baseline_inputs",
     "bwd_buffers",
     "default_tolerance",
     "error_stats",
@@ -1757,6 +1759,91 @@ def _given_tensors(
         if value is None:
             raise ValueError(f"tensors[{name!r}]: None (leave it out for random data)")
     return dict(tensors)
+
+
+@dataclass(frozen=True)
+class BaselineInputs:
+    """The logical inputs :func:`run` launches one direction of ``spec`` with,
+    for another implementation (a benchmark baseline) to run on the same data.
+
+    ``arrays`` are float32 host arrays in the logical layout (see the module
+    table), each already rounded to its storage type (``dtypes``): ``q`` /
+    ``k`` / ``v``, ``sinks`` and ``alibi_slopes`` when the spec has them, and
+    ``do`` for ``bwd``. ``band`` is the mask as :func:`reference_band`'s
+    ``left_bound`` / ``right_bound`` / ``top_left``; ``softcap`` is ``None``
+    without one. :meth:`reference_fwd` is the float64 forward reference the
+    ``check`` of :func:`run` compares against.
+    """
+
+    spec: AttentionSpec | RequestDoc = field(repr=False)
+    direction: str
+    shapes: LogicalShapes
+    arrays: Mapping[str, np.ndarray] = field(repr=False)
+    dtypes: Mapping[str, str]
+    scale: float
+    softcap: float | None
+    band: Mapping[str, Any]
+    seed: int
+
+    def reference_fwd(self) -> tuple[np.ndarray, np.ndarray]:
+        """Float64 ``(O, LSE)`` in the logical layout (LSE ``-inf`` padded)."""
+        o, lse = _reference_fwd(
+            self.spec, self.shapes, self.arrays, self.scale, band=dict(self.band)
+        )
+        return (
+            self.shapes.from_tokens(np.asarray(o, np.float64), "out"),
+            self.shapes.lse_from_tokens(np.asarray(lse, np.float64)),
+        )
+
+
+def baseline_inputs(
+    spec: AttentionSpec | RequestDoc,
+    direction: str,
+    *,
+    arch: str | None = None,
+    num_cus: int | None = None,
+    seed: int | None = None,
+) -> BaselineInputs:
+    """The :class:`BaselineInputs` of ``run(spec, directions=[direction],
+    seed=seed)``: the same random draw, storage rounding, scale and mask band.
+    Needs no device."""
+    if direction not in spec.directions:
+        raise SpecError("directions", f"{direction!r}: the spec has no such block")
+    if seed is None:
+        seed = spec.inputs.seed if spec.inputs and spec.inputs.seed is not None else 0
+    shapes = (
+        request_shapes(spec) if isinstance(spec, RequestDoc) else logical_shapes(spec)
+    )
+    tailored = tailor(spec, arch=arch, num_cus=num_cus)[direction]
+    dtype = _doc_dtype(spec)
+    if direction == "fwd":
+        kv_type = _kv_dtype(spec, tailored.request)
+        dtypes = {"q": dtype, "k": kv_type, "v": kv_type}
+        if _doc_sinks(spec):
+            dtypes["sinks"] = dtype
+        arrays = _inputs(shapes, {}, dtypes, seed=seed)
+        if _doc_alibi(spec):
+            arrays["alibi_slopes"] = _slopes(shapes, {})
+            dtypes["alibi_slopes"] = "fp32"
+    else:  # run()'s backward draw: seed + 1, every input in the spec's dtype
+        dtypes = {"q": dtype, "k": dtype, "v": dtype, "do": dtype}
+        arrays = _inputs(shapes, {}, dtypes, seed=seed + 1)
+    band = (
+        request_reference_band(tailored)
+        if isinstance(spec, RequestDoc)
+        else reference_band(spec)
+    )
+    return BaselineInputs(
+        spec=spec,
+        direction=direction,
+        shapes=shapes,
+        arrays=arrays,
+        dtypes=dtypes,
+        scale=float(tailored.scale),
+        softcap=_doc_softcap(spec),
+        band=dict(band),
+        seed=int(seed),
+    )
 
 
 def _check_device(

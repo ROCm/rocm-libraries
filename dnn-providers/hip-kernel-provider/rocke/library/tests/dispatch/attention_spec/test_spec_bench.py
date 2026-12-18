@@ -264,6 +264,79 @@ def test_baseline_lanes_and_shared_seed(monkeypatch, fake_baselines):
     assert sys.modules[fake_baselines].FAST.last_kw["seed"] == 77
 
 
+def _baseline_opts(fake_baselines):
+    return B.Options(**{**_OPTS.__dict__, "baselines": (f"{fake_baselines}:FAST",)})
+
+
+def test_baselines_get_the_rocke_lanes_inputs(monkeypatch, fake_baselines):
+    import dispatch.attention_spec.run as R
+    import numpy as np
+
+    monkeypatch.setattr(R, "run", _fake_run(us=10.0))
+    job = _job(inputs={"seed": 5}, sinks=True)
+    B.bench_one(job, _baseline_opts(fake_baselines))
+    got = sys.modules[fake_baselines].FAST.last_kw["inputs"]
+    want = R.baseline_inputs(job.spec, "fwd", arch="gfx950", num_cus=256, seed=5)
+    assert isinstance(got, R.BaselineInputs) and got.seed == 5
+    assert set(got.arrays) == {"q", "k", "v", "sinks"}
+    for name in got.arrays:
+        np.testing.assert_array_equal(got.arrays[name], want.arrays[name])
+    assert got.band == want.band and got.scale == want.scale
+
+
+def test_baselines_run_when_the_rocke_lane_fails(monkeypatch, fake_baselines):
+    import dispatch.attention_spec.run as R
+
+    def broken(spec, **kw):
+        raise RuntimeError("launch failed")
+
+    monkeypatch.setattr(R, "run", broken)
+    row = B.bench_one(_job(), _baseline_opts(fake_baselines))
+    assert (row["status"], row["detail"]) == ("error", "exception")
+    lane = row["baselines"]["fast"]
+    assert lane["status"] == "ok" and lane["us"] == 5.0 and lane["speedup"] is None
+
+
+def test_a_sweep_runs_baselines_once_per_spec(monkeypatch, fake_baselines):
+    import dispatch.attention_spec.run as R
+
+    monkeypatch.setattr(R, "run", _fake_run(us=10.0))
+    spec = load_spec(EXAMPLES / "bwd_dense.json")
+    jobs = B._expand_sweep(
+        [B.Job("x", spec, "bwd")], arch="gfx950", num_cus=256,
+        sweep_level="production", tuning_sample=0, seed=0, candidate_prefix="",
+    )  # fmt: skip
+    assert len(jobs) >= 2
+    assert [j.run_baselines for j in jobs] == [True] + [False] * (len(jobs) - 1)
+    rows = [B.bench_one(j, _baseline_opts(fake_baselines)) for j in jobs[:2]]
+    assert rows[0]["baselines"] and not rows[1]["baselines"]
+    payload = json.loads(B._child_payload(jobs[1], _OPTS))
+    assert payload["run_baselines"] is False
+
+
+def test_summary_shares_a_specs_lanes_with_its_fastest_configuration():
+    rows = [
+        {**_row("a", 10.0), "baselines": {"b": {"us": 20.0, "speedup": 2.0}}},
+        _row("a", 4.0),  # the fastest configuration ran no baseline
+    ]
+    report = B.summary(rows)
+    assert report["geomean_speedup"]["b"] == pytest.approx(5.0)
+    assert report["wins"]["b"] == {"wins": 1, "losses": 0, "compared": 1}
+
+
+def test_baselines_path_goes_on_the_import_path(monkeypatch, tmp_path, fake_baselines):
+    monkeypatch.setattr(
+        B, "run_jobs", lambda jobs, o, **k: [_row(j.name, 1.0) for j in jobs]
+    )
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    f = str(EXAMPLES / "train_step.json")
+    argv = [f, "--arch", "gfx950", "--baseline", f"{fake_baselines}:FAST"]
+    assert B.main([*argv, "--baselines-path", str(tmp_path)]) == 0
+    assert str(tmp_path) in sys.path
+    assert B.BASELINES_PATH.name == "scripts"
+    assert (B.BASELINES_PATH / "attention_baselines" / "__init__.py").is_file()
+
+
 def test_load_baselines_rejects_bad_paths(fake_baselines):
     for bad in ("nocolon", ":FAST", f"{fake_baselines}:"):
         with pytest.raises(ValueError, match="module:attr"):

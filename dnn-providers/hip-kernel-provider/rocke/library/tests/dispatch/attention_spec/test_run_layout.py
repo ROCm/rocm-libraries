@@ -19,6 +19,7 @@ from rocke.numeric.storage import round_to
 
 from dispatch.attention_spec import load_spec
 from dispatch.attention_spec import run as R
+from dispatch.attention_spec.spec import SpecError
 from dispatch.attention_spec.tailor import tailor
 from dispatch.attention_spec.tailor_bwd import bwd_strides
 
@@ -1169,3 +1170,56 @@ class TestAlibi:
         assert R._given_tensors(_spec(alibi=True), {"fwd"}, {"alibi_slopes": [0.1]})
         with pytest.raises(ValueError, match="alibi_slopes"):
             R._given_tensors(_spec(), {"fwd"}, {"alibi_slopes": [0.1]})
+
+
+# ------------------------------------------------------------ baseline inputs
+
+
+class TestBaselineInputs:
+    """``baseline_inputs`` is the draw ``run`` launches with, so a benchmark
+    baseline times and checks the same data."""
+
+    def _spec(self, **body):
+        return load_spec(
+            {"schema_version": 1, "dtype": "bf16", "batch": 2, "heads": {"q": 4, "kv": 2},
+             "seq_len": {"q": 8, "kv": 12}, "head_dim": 16, "fwd": {}, **body}
+        )  # fmt: skip
+
+    def test_forward_is_runs_draw(self):
+        spec = self._spec(sinks=True, alibi=True, mask={"type": "causal"})
+        got = R.baseline_inputs(spec, "fwd", arch="gfx950", num_cus=256, seed=9)
+        shapes = R.logical_shapes(spec)
+        want = R._inputs(shapes, {}, {"q": "bf16", "k": "bf16", "v": "bf16",
+                                      "sinks": "bf16"}, seed=9)  # fmt: skip
+        for name, values in want.items():
+            np.testing.assert_array_equal(got.arrays[name], values)
+        np.testing.assert_array_equal(got.arrays["alibi_slopes"], R.alibi_slopes(4))
+        assert got.band == R.reference_band(spec) and got.softcap is None
+
+    def test_fp8_kv_is_rounded_to_the_arch_encoding(self):
+        spec = self._spec(fp8={"kv": True})
+        assert R.baseline_inputs(spec, "fwd", arch="gfx942", num_cus=304).dtypes[
+            "k"
+        ] == ("fp8e4m3fnuz")
+        assert R.baseline_inputs(spec, "fwd", arch="gfx950", num_cus=256).dtypes[
+            "k"
+        ] == ("fp8e4m3")
+
+    def test_backward_draws_with_the_next_seed(self):
+        spec = self._spec(bwd={})
+        got = R.baseline_inputs(spec, "bwd", arch="gfx950", num_cus=256, seed=3)
+        want = R._inputs(R.logical_shapes(spec), {},
+                         {n: "bf16" for n in ("q", "k", "v", "do")}, seed=4)  # fmt: skip
+        for name, values in want.items():
+            np.testing.assert_array_equal(got.arrays[name], values)
+
+    def test_reference_is_logical(self):
+        spec = self._spec(mask={"type": "causal"})
+        got = R.baseline_inputs(spec, "fwd", arch="gfx950", num_cus=256)
+        o, lse = got.reference_fwd()
+        assert o.shape == (2, 8, 4, 16) and lse.shape == (2, 4, 8)
+        assert np.isfinite(o).all()
+
+    def test_a_missing_block_is_refused(self):
+        with pytest.raises(SpecError):
+            R.baseline_inputs(self._spec(), "bwd", arch="gfx950")

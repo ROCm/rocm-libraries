@@ -5,18 +5,25 @@
 
 A baseline is any object with a ``name``, ``supports(spec, direction, arch)``
 returning ``(ok, reason)``, and ``run(spec, direction, *, arch, iters, warmup,
-batches, seed, check)`` returning a :class:`BaselineResult`. The harness loads
-them by import path (``--baseline package.module:attr``); ``attr`` is a
+batches, seed, check, inputs)`` returning a :class:`BaselineResult`. ``inputs``
+is the :class:`dispatch.attention_spec.run.BaselineInputs` of the row: the
+logical arrays the rocKE lane launched with (same seed and storage rounding),
+the scale, mask band and softcap, and the float64 reference
+(``inputs.reference_fwd()``) a ``check`` compares against. The harness loads
+baselines by import path (``--baseline package.module:attr``); ``attr`` is a
 baseline, a list of them, or a zero-argument callable returning either.
 
-The harness runs a baseline in the same isolated child as the rocKE run of
-that spec, after it, and reports it as a lane of the row (``us``, ``tflops``,
-``spread_pct``, ``max_abs``, ``mean_err``, ``rms_err``, ``status``) with the
-rocKE speedup over it.
+The harness runs a row's baselines in the same isolated child as its rocKE
+run, after it, whether or not the rocKE run succeeded, and reports each as a
+lane of the row (``us``, ``tflops``, ``spread_pct``, ``max_abs``,
+``mean_err``, ``rms_err``, ``status``) with the rocKE speedup over it. A sweep
+runs them once per spec and direction (on its first configuration); the
+summary compares each spec's fastest configuration against them.
 
-No baseline ships in this tree: rocKE does not use torch (TESTING.md, "No
-torch"), and torch-based reference / alternative runners depend on it. External
-runners plug in here by import path.
+rocKE does not use torch (TESTING.md, "No torch"), so the torch / AITER /
+FlyDSL baselines live outside ``rocke/``, in
+``hip-kernel-provider/scripts/attention_baselines`` (on the import path by
+default; ``--baselines-path`` names another directory).
 """
 
 from __future__ import annotations
@@ -70,6 +77,7 @@ class Baseline(Protocol):
         batches: int,
         seed: int,
         check: bool,
+        inputs: Any,
     ) -> BaselineResult: ...
 
 

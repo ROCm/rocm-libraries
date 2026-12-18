@@ -107,5 +107,24 @@ Form A entries only). History rows are uniquely keyed by
 | `baselines` | dict of lane dicts | Optional external baseline lanes with `speedup = baseline.us / row.us` |
 
 Baselines plug in with `--baseline module:attr`
-([`common/attention_baselines.py`](../common/attention_baselines.py)). None ships
-here, because rocKE does not use torch.
+([`common/attention_baselines.py`](../common/attention_baselines.py)). Each runs on
+the inputs the rocKE lane ran on (`dispatch.attention_spec.run.baseline_inputs`),
+is timed the same way, and with `--check` is compared to the same reference; it
+runs even when the rocKE lane fails, and once per spec in a sweep. rocKE does not
+use torch, so the torch / AITER / FlyDSL baselines live outside `rocke/`, in
+[`hip-kernel-provider/scripts/attention_baselines`](../../../../scripts/attention_baselines/__init__.py),
+which the harness puts on the import path (`--baselines-path` names another):
+
+```
+rocke-attention-bench benchmarks/specs/decode_gfx950.json \
+    --baseline attention_baselines.aiter_ua:UA \
+    --baseline attention_baselines.torch_sdpa:FLASH \
+    --baseline attention_baselines.flydsl:FLYDSL      # FLYDSL_PATH=<ROCm/FlyDSL checkout>
+```
+
+| Baseline | What | Runs |
+|---|---|---|
+| `aiter_ua:UA`, `aiter_ua:UA_2D` | AITER Triton `unified_attention` (paged KV; `UA_2D` forces its 2D kernel) | forward; causal / causal window, bottom-right |
+| `torch_sdpa:FLASH` | torch SDPA, flash backend | forward and backward; fixed-length, no softcap / sinks / ALiBi / window |
+| `flydsl:FLYDSL` | ROCm/FlyDSL flash attention | gfx942 / gfx950 forward; D 64 / 128, causal or none |
+| `flydsl_gfx1250:FLYDSL` | AITER's FlyDSL `flash_attn_varlen_d192_gfx1250` | gfx1250 forward; bf16, D 192 / 128 |

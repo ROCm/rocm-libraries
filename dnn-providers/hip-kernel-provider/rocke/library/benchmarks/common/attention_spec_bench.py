@@ -33,8 +33,9 @@ as it finishes. Lane fields: ``status`` (``ok`` / ``na`` / ``error``), ``us``,
 ``mode``, ``is_shipped``, ``flops_model``; ``detail`` says why a row is ``na``
 or ``error`` (``declined``, ``not_implemented``, ``mismatch``, ``exception``,
 ``timeout``, ``crash``). Baselines (``--baseline module:attr``, see
-:mod:`benchmarks.common.attention_baselines`) add a lane each, with the rocKE
-speedup over it. A geomean summary ends the run.
+:mod:`benchmarks.common.attention_baselines`; ``hip-kernel-provider/scripts/
+attention_baselines`` has AITER, torch SDPA and FlyDSL ones) add a lane each on
+the same inputs, with the rocKE speedup over it. A geomean summary ends the run.
 
 Selection: ``--id`` / ``--label`` filter, ``--stride N`` keeps every Nth
 selected spec, ``--limit N`` the first N rows. ``--set PATH=VALUE`` overrides a
@@ -104,6 +105,8 @@ DIRECTIONS = ("fwd", "bwd")
 EXIT_NOTHING_TIMED = 3
 SWEEP_TUNING_SAMPLE = 256  # --tuning-sample in a sweep when not given
 LIBRARY_ROOT = Path(__file__).resolve().parents[2]
+# hip-kernel-provider/scripts: the attention_baselines package (torch, AITER, FlyDSL).
+BASELINES_PATH = LIBRARY_ROOT.parents[1] / "scripts"
 PLATFORM_PYTHON = LIBRARY_ROOT.parent / "platform" / "python"
 FWD_FLOPS_MODEL = "2*Hq*(Dqk+Dv)*pairs"
 BWD_FLOPS_MODEL = "2*Hq*(3*Dqk+2*Dv)*pairs"
@@ -150,6 +153,7 @@ class Job:
     is_shipped: bool | None = None
     declined_reason: str | None = None
     num_cus: int | None = None  # one value of a --num-cus list; None: the options'
+    run_baselines: bool = True  # a sweep runs them on one configuration per spec
 
     def run_spec(self) -> SpecOrRequest:
         if self.pins is None:
@@ -371,7 +375,10 @@ def _expand_sweep(
             limit=limit,
         )
         if offered:
-            expanded.extend(offered)
+            expanded.append(offered[0])
+            expanded.extend(
+                dataclasses.replace(j, run_baselines=False) for j in offered[1:]
+            )
         else:
             expanded.append(
                 dataclasses.replace(job, declined_reason="no configuration offered")
@@ -647,10 +654,22 @@ def _lane(row_us, result, flops: float) -> dict[str, Any]:
 
 
 def _baseline_lanes(job, row, opts, flops, seed: int) -> dict[str, Any]:
+    """One lane per baseline, each run on the inputs the rocKE lane ran on
+    (:func:`dispatch.attention_spec.run.baseline_inputs`, built once)."""
     from benchmarks.common.attention_baselines import BaselineResult, load_baselines
+    from dispatch.attention_spec.run import baseline_inputs
 
     lanes = {}
-    spec, arch = job.run_spec(), row["target"]["arch"]
+    spec, arch = job.spec, row["target"]["arch"]
+    shared: dict[str, Any] = {}
+
+    def inputs():
+        if "value" not in shared:
+            shared["value"] = baseline_inputs(
+                spec, job.direction, arch=arch, num_cus=opts.num_cus, seed=seed
+            )
+        return shared["value"]
+
     for baseline in load_baselines(opts.baselines):
         try:
             ok, why = baseline.supports(spec, job.direction, arch)
@@ -660,7 +679,7 @@ def _baseline_lanes(job, row, opts, flops, seed: int) -> dict[str, Any]:
                 result = baseline.run(
                     spec, job.direction, arch=arch, iters=opts.iters,
                     warmup=opts.warmup, batches=opts.batches,
-                    seed=seed, check=opts.check,
+                    seed=seed, check=opts.check, inputs=inputs(),
                 )  # fmt: skip
         except Exception as exc:  # a baseline's failure is its lane's, not the row's
             result = BaselineResult(
@@ -671,16 +690,25 @@ def _baseline_lanes(job, row, opts, flops, seed: int) -> dict[str, Any]:
 
 
 def bench_one(job: Job, opts: Options) -> dict[str, Any]:
-    """Run ``job`` in this process; one row."""
-    from dispatch.attention_spec.run import run
-
+    """Run ``job`` in this process; one row. Its baselines run whatever the
+    rocKE lane's outcome (unless a sweep runs them on another configuration)."""
     opts = _job_options(job, opts)
     row = _row_skeleton(job, opts)
-    if job.declined_reason is not None:
-        row.update(status="na", detail="declined", reason=job.declined_reason)
-        return row
     flops = spec_attention_flops(job.spec, job.direction)
     seed = _effective_seed(job.spec, opts)
+    _rocke_lane(job, opts, row, flops, seed)
+    if opts.baselines and job.run_baselines:
+        row["baselines"] = _baseline_lanes(job, row, opts, flops, seed)
+    return row
+
+
+def _rocke_lane(job: Job, opts: Options, row: dict[str, Any], flops, seed) -> None:
+    """Fill ``row`` with the rocKE run of ``job``."""
+    from dispatch.attention_spec.run import run
+
+    if job.declined_reason is not None:
+        row.update(status="na", detail="declined", reason=job.declined_reason)
+        return
     try:
         results = run(
             job.run_spec(),
@@ -695,10 +723,10 @@ def bench_one(job: Job, opts: Options) -> dict[str, Any]:
         )
     except SpecError as exc:
         row.update(status="na", detail="declined", reason=str(exc))
-        return row
+        return
     except NotImplementedError as exc:
         row.update(status="na", detail="not_implemented", reason=str(exc))
-        return row
+        return
     except Exception as exc:
         row.update(
             status="error",
@@ -706,7 +734,7 @@ def bench_one(job: Job, opts: Options) -> dict[str, Any]:
             reason=f"{type(exc).__name__}: {exc}",
             traceback=traceback.format_exc(limit=8),
         )
-        return row
+        return
     res = results[job.direction]
     tolerance = dict(res.tolerance)
     problems = list(res.problems)
@@ -736,9 +764,6 @@ def bench_one(job: Job, opts: Options) -> dict[str, Any]:
             else f"max_abs {dict(res.max_abs)} > {tolerance}"
         )
         row.update(status="error", detail="mismatch", reason=reason)
-    if opts.baselines:
-        row["baselines"] = _baseline_lanes(job, row, opts, flops, seed)
-    return row
 
 
 # ------------------------------------------------------------ isolation
@@ -755,6 +780,7 @@ def _child_payload(job: Job, opts: Options) -> str:
             "is_shipped": job.is_shipped,
             "declined_reason": job.declined_reason,
             "num_cus": job.num_cus,
+            "run_baselines": job.run_baselines,
             "options": opts.to_json(),
         }
     )
@@ -773,6 +799,7 @@ def _child_main() -> int:
         payload.get("is_shipped"),
         payload.get("declined_reason"),
         payload.get("num_cus"),
+        payload.get("run_baselines", True),
     )
     row = bench_one(job, Options(**options))
     sys.stdout.write("\n" + json.dumps(row) + "\n")
@@ -947,6 +974,29 @@ def _lane_stats(best: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _share_lanes(
+    rows: Sequence[Mapping[str, Any]], best: dict[tuple[str, str], Mapping[str, Any]]
+) -> None:
+    """Give each best row the baseline lanes its spec's baselines ran in (a
+    sweep runs them on one configuration), the speedup taken over its own time."""
+    lanes_of: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for row in rows:
+        if row.get("baselines"):
+            lanes_of.setdefault((row["name"], row["direction"]), row["baselines"])
+    for key, row in best.items():
+        lanes = lanes_of.get(key)
+        if row.get("baselines") or not lanes:
+            continue
+        shared = {}
+        for name, lane in lanes.items():
+            us = lane.get("us")
+            shared[name] = {
+                **lane,
+                "speedup": us / row["us"] if us and row["us"] else None,
+            }
+        best[key] = {**row, "baselines": shared}
+
+
 def summary(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -983,6 +1033,7 @@ def summary(
         shipped_rows = [r for r in pool if r.get("is_shipped") is True]
         if shipped_rows:
             shipped[key] = min(shipped_rows, key=lambda r: r["us"])
+    _share_lanes(rows, best)
     stats = _lane_stats(list(best.values()))
     best_g = stats["geomean_tflops"]
     shipped_g = geomean(r.get("tflops") for r in shipped.values()) if shipped else None
@@ -1211,6 +1262,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--baseline", action="append", default=[], help="baseline module:attr"
     )
+    p.add_argument(
+        "--baselines-path",
+        default=str(BASELINES_PATH),
+        help="directory put on the import path for --baseline "
+        "(default: hip-kernel-provider/scripts, the attention_baselines package)",
+    )
     p.add_argument("--gpus", help="N or a comma list of device ids (isolated only)")
     p.add_argument(
         "--timeout",
@@ -1368,6 +1425,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _list_only(jobs, opts, args.json, unconverted=unconverted)
     if opts.baselines:
         from benchmarks.common.attention_baselines import load_baselines
+
+        if args.baselines_path and args.baselines_path not in sys.path:
+            sys.path.insert(0, args.baselines_path)  # children inherit sys.path
 
         load_baselines(opts.baselines)  # fail fast on a bad path
     timeout = 600.0 if args.timeout is None else (args.timeout or None)
