@@ -702,6 +702,7 @@ class TileInfo:
     self.isCachelineImages = False
     self.kRingSlots = 0
     self.fp6Paired = False
+    self.fp6PairKSteps = 1     # K steps a paired slot holds (_initFp6Pairs)
     self.grAddrVgpr = None     # per-load GR address VGPR (SubtileGREmit.emitSingleBufferLoad)
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
@@ -795,31 +796,53 @@ class TileInfo:
                               for c in range(OPERAND_READS)]
       self.numLRPerSubtile = len(self.cachelineLRReps)
       self.numGRTotal = int(self.localSubtileGrid[0] * self.numCachelines / self.loadRatioGR)
-    if self.isPreShuffled:
+    else:
       self._initFp6Pairs()
     if usesKRing(self.isPreShuffled, self.depthU, pgr):
       self.kRingSlots = 2
 
   def _initFp6Pairs(self):
-    """A pre-shuffled K step is filled in 1 KB chunks, one load each with no
-    overlap: tiles in pairs, each pair 3 chunks, the two tiles' images in turn.
-    Chunk c goes to c KB of the K step's slot, and in round i wave w copies
-    chunk fp6PairedRoundStart(i) + w (SubtileGREmit).  A last round that is not
+    """Fill fp6 tiles in 1 KB chunks, one load each with no overlap, two
+    1536 B tile images being 3 chunks.  A slot holds fp6PairKSteps K steps:
+
+      pre-shuffled  one K step; a pair of tiles is their two images in turn.
+      canonical     two K steps; each tile's two K-step images in turn, so a
+                    tile is 3 chunks and the slot its tiles in turn.
+
+    Chunk c goes to c KB of its slot, and in round i wave w copies chunk
+    fp6PairedRoundStart(i) + w (SubtileGREmit).  A last round that is not
     every wave's starts early and repeats chunks of the round before, so the
     slot is just its chunks.
 
-    Pairs need single-tile subtiles and an even tile count, which AB_B6 and
-    the even MIWaveTile that MX subtile kernels require guarantee.
+    Pre-shuffled pairs need single-tile subtiles and an even tile count,
+    which AB_B6 and the even MIWaveTile that MX subtile kernels require
+    guarantee.  Canonical pairs need single-tile subtiles and an even K-step
+    count; otherwise, or where pairing saves a wave no loads, each tile's K
+    step is two overlapping loads (ldsLoadBackoff).
     """
     tiles = int(self.globalSubtileGrid[0])
+    numKSteps = int(self.localSubtileGrid[1])
     loadBytes = self.waveSize * self.loadWidthGR
-    assert tuple(self.subtileShape) == (1, 1) and tiles % 2 == 0 \
-        and 2 * SWIZZLE_FP6_BLOCK_BYTES == 3 * loadBytes, \
-        "%s: pre-shuffled fp6 needs pairs of single-tile subtiles" % self.tc
+    singleTiles = tuple(self.subtileShape) == (1, 1) and 2 * SWIZZLE_FP6_BLOCK_BYTES == 3 * loadBytes
+    if self.isPreShuffled:
+      assert singleTiles and tiles % 2 == 0, \
+          "%s: pre-shuffled fp6 needs pairs of single-tile subtiles" % self.tc
+      kSteps, chunks = 1, tiles // 2 * 3
+    else:
+      if not singleTiles or numKSteps % 2:
+        return
+      kSteps, chunks = 2, tiles * 3
+    rounds = -(-chunks // self.numWaves)
+    numSlots = numKSteps // kSteps
+    if not self.isPreShuffled and rounds * numSlots >= self.numGRTotal:
+      return
     self.fp6Paired = True
-    self.fp6PairedChunks = tiles // 2 * 3
-    self.fp6PairedRounds = -(-self.fp6PairedChunks // self.numWaves)
-    self.numGRTotal = self.fp6PairedRounds * int(self.localSubtileGrid[1])
+    self.fp6PairKSteps = kSteps
+    # Global bytes between a tile's K steps.
+    self.fp6KStepBytes = SWIZZLE_FP6_BLOCK_BYTES if self.isPreShuffled else int(self.mmaTileShape[1] * self.globalBpe)
+    self.fp6PairedChunks = chunks
+    self.fp6PairedRounds = rounds
+    self.numGRTotal = rounds * numSlots
     self.fp6PairedSlotBytes = max(self.fp6PairedChunks, self.numWaves) * loadBytes
 
   def fp6PairedRoundStart(self, i):
@@ -833,8 +856,10 @@ class TileInfo:
     if self.isCachelineImages:
       return int(sId0 * self.ldsSubtileSize + sId1 * self.cachelineImageBytes)
     if self.fp6Paired:
-      slot = sId1 % self.kRingSlots if self.kRingSlots else sId1
-      return int(sId0 * self.ldsSubtileSize + slot * self.fp6PairedSlotBytes)
+      slot, k = divmod(sId1, self.fp6PairKSteps)
+      if self.kRingSlots:
+        slot %= self.kRingSlots
+      return int((sId0 * self.fp6PairKSteps + k) * self.ldsSubtileSize + slot * self.fp6PairedSlotBytes)
     return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
 
   def ldsLoadOffset(self, i):
@@ -1625,11 +1650,11 @@ def mainLoop(writer, kernel):
     grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=tiB.localMMATileGrid[1])
   else:
     grBGran = ReadGranularity(mn=grMNB, k=grKB) if tiB.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNB, k=grKB)
-  # A paired pre-shuffled fp6 operand copies a K step of every tile in one atom per wave.
+  # A paired fp6 operand copies a slot of every tile in one atom per wave.
   if tiA.fp6Paired:
-    grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=1)
+    grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=tiA.fp6PairKSteps)
   if tiB.fp6Paired:
-    grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=1)
+    grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=tiB.fp6PairKSteps)
   # Cacheline images load by cacheline rather than by K step.
   if tiA.isCachelineImages:
     grAGran = CachelineReadGranularity(mn=grAGran.mn, k=1, imageKRanges=tuple(tiA.cachelineKRanges))

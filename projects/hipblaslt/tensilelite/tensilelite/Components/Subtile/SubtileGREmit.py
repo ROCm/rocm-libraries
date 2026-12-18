@@ -306,9 +306,9 @@ def _deallocGROffsetRegs_TLU0(tag, tile, ti, writer, kernel):
     ti.grAddrVgpr = None
 
 
-def _fp6PairedKStepInImmediate(sId1):
+def _fp6PairedKStepInImmediate(ti, sId1):
   """Whether K step sId1's global offset fits the 12-bit load immediate."""
-  return sId1 * SWIZZLE_FP6_BLOCK_BYTES <= SWIZZLE_DTL_OFFSET12_MAX
+  return sId1 * ti.fp6KStepBytes <= SWIZZLE_DTL_OFFSET12_MAX
 
 
 def _allocGROffsetRegsFp6Paired(tile, ti, writer):
@@ -317,7 +317,7 @@ def _allocGROffsetRegsFp6Paired(tile, ti, writer):
   tile.sharedVgprGROffset = [writer.vgprPool.checkOut(1, tag="_allocGROffsetRegsFp6Paired")
                              for _ in range(ti.fp6PairedRounds)]
   ti.grAddrVgpr = (writer.vgprPool.checkOut(1, tag="_allocGROffsetRegs_grAddrVgpr")
-                   if not _fp6PairedKStepInImmediate(int(ti.localSubtileGrid[1]) - 1) else None)
+                   if not _fp6PairedKStepInImmediate(ti, int(ti.localSubtileGrid[1]) - ti.fp6PairKSteps) else None)
   ti.localSubtilesRegister = []
 
 
@@ -962,6 +962,74 @@ def _grComputeOffsetsPreShuffledFp6Paired(module, writer, kernel, tileInfo, lane
   writer.vgprPool.checkIn(v)
   writer.sgprPool.checkIn(panelBytes)
 
+
+def _grComputeOffsetsFp6RowsPaired(module, writer, kernel, tileInfo, laneId, waveId):
+  """Per-lane GR offsets of a canonical (K-contiguous) fp6 operand copied in
+  chunks (TileInfo.fp6Paired), one VGPR per load of the wave's atom.
+
+  A slot is two K steps of each tile in turn, each a packed 1536 B image of
+  96 chunks of 16 B (_grComputeOffsetsFp6Rows), so lane L of load i of wave w
+  fills chunk q = 64 * (w + fp6PairedRoundStart(i)) + L of the slot: image
+  u = q / 96, of tile u / 2 and K step u % 2; row in tile r = (q % 96) / 6 and
+  slot q % 6, which for rows 8-15 holds the row's chunk (slot + 3) % 6.  The
+  SRD starts at the macro tile's first row, so with kBytes a K step's bytes
+
+      offset = (16 * tile + r) * stride + kBytes * (u % 2) + 16 * chunk
+
+  The slot's first K step is added per load (_emitFp6PairedLoads).
+  """
+  tc = tileInfo.tc
+  strideRef = "StrideA0I" if tc == 'A' else "StrideB1J"
+  numWaves = tileInfo.numWaves
+  rowsPerTile = int(tileInfo.mmaTileShape[0])
+  chunkBytes = tileInfo.loadWidthGR
+  chunksPerRow = int(tileInfo.mmaTileShape[1] * tileInfo.globalBpe) // chunkBytes
+  wavesize = kernel["WavefrontSize"]
+  chunksPerTile = rowsPerTile * chunksPerRow
+  kBytes = tileInfo.fp6KStepBytes
+  assert chunkBytes == 16 and wavesize == 64 and rowsPerTile == 16 and chunksPerRow == 6
+  assert tileInfo.fp6PairKSteps == 2
+  # q / 96 as ((q >> 5) * 171) >> 9, exact for q >> 5 below 512
+  assert ((tileInfo.fp6PairedRounds * numWaves * wavesize) >> 5) < 512
+  v = writer.vgprPool.checkOut(5, tag="_grComputeOffsetsFp6RowsPaired")
+  q, tile, r, tmp, kOff = range(v, v + 5)
+  module.addComment0("%s: fp6 packed-row paired GR offsets" % tc)
+  for i, dst in enumerate(tileInfo.sharedVgprGROffset):
+    module.add(VAddU32(dst=vgpr(q), src0=tileInfo.fp6PairedRoundStart(i), src1=vgpr(waveId),
+                       comment="%s: load %u chunk" % (tc, i)))
+    module.add(VMadU32U24(dst=vgpr(q), src0=wavesize, src1=vgpr(q), src2=vgpr(laneId),
+                          comment="%s: 16 B chunk in the slot" % tc))
+    module.add(VLShiftRightB32(dst=vgpr(tile), shiftHex=hex(5), src=vgpr(q), comment=""))
+    module.add(VMulU32U24(dst=vgpr(tile), src0=171, src1=vgpr(tile), comment=""))
+    module.add(VLShiftRightB32(dst=vgpr(tile), shiftHex=hex(9), src=vgpr(tile), comment="%s: image = q / 96" % tc))
+    module.add(VMulU32U24(dst=vgpr(tmp), src0=chunksPerTile, src1=vgpr(tile), comment=""))
+    module.add(VSubU32(dst=vgpr(q), src0=vgpr(q), src1=vgpr(tmp), comment="%s: chunk in image" % tc))
+    module.add(VAndB32(dst=vgpr(kOff), src0=1, src1=vgpr(tile), comment="%s: K step in the pair" % tc))
+    module.add(VMulU32U24(dst=vgpr(kOff), src0=kBytes, src1=vgpr(kOff), comment="%s: its global bytes" % tc))
+    module.add(VLShiftRightB32(dst=vgpr(tile), shiftHex=hex(1), src=vgpr(tile), comment="%s: tile = image / 2" % tc))
+    # row in tile = chunk / 6, exact as (chunk * 43) >> 8 below 128
+    module.add(VMulU32U24(dst=vgpr(r), src0=43, src1=vgpr(q), comment=""))
+    module.add(VLShiftRightB32(dst=vgpr(r), shiftHex=hex(8), src=vgpr(r), comment="%s: row in tile" % tc))
+    # slot = chunk - 6 * row; chunk in row = (slot + 3 * (row / 8)) % 6
+    module.add(VMulU32U24(dst=vgpr(tmp), src0=chunksPerRow, src1=vgpr(r), comment=""))
+    module.add(VSubU32(dst=vgpr(q), src0=vgpr(q), src1=vgpr(tmp), comment="%s: LDS slot in row" % tc))
+    module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(3), src=vgpr(r), comment="%s: rows 8-15" % tc))
+    module.add(VMadU32U24(dst=vgpr(q), src0=chunksPerRow // 2, src1=vgpr(tmp), src2=vgpr(q),
+                          comment="%s: rotated" % tc))
+    # the sum is at most 8, and >= 6 iff (sum + 2) >> 3
+    module.add(VAddU32(dst=vgpr(tmp), src0=2, src1=vgpr(q), comment=""))
+    module.add(VLShiftRightB32(dst=vgpr(tmp), shiftHex=hex(3), src=vgpr(tmp), comment="%s: wrapped" % tc))
+    module.add(VMulU32U24(dst=vgpr(tmp), src0=chunksPerRow, src1=vgpr(tmp), comment=""))
+    module.add(VSubU32(dst=vgpr(q), src0=vgpr(q), src1=vgpr(tmp), comment="%s: chunk" % tc))
+    module.add(VLShiftLeftB32(dst=vgpr(q), shiftHex=hex(4), src=vgpr(q), comment="%s: chunk * 16" % tc))
+    module.add(VAddU32(dst=vgpr(q), src0=vgpr(kOff), src1=vgpr(q), comment="%s: + K step" % tc))
+    module.add(VMadU32U24(dst=vgpr(r), src0=rowsPerTile, src1=vgpr(tile), src2=vgpr(r), comment="%s: row" % tc))
+    module.add(VMulLOU32(dst=vgpr(dst), src0=sgpr(strideRef), src1=vgpr(r), comment="%s: row * stride" % tc))
+    _emitFp6GlobalBytes(module, dst, dst, "%s: row*stride" % tc)
+    module.add(VAddU32(dst=vgpr(dst), src0=vgpr(dst), src1=vgpr(q), comment="%s: load %u GR offset" % (tc, i)))
+  writer.vgprPool.checkIn(v)
+
+
 def _grComputeOffsetsFp6Rows(module, writer, kernel, tileInfo, laneId, rowOffset):
   """Per-lane GR offsets of a canonical (K-contiguous) fp6 operand.
 
@@ -1228,8 +1296,11 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoA, waveId, rowOffsetA, forGlobal=True)
   _grComputeRowPartition_legacy(module, kernel, writer, tileInfoB, waveId, rowOffsetB, forGlobal=True)
   for tile, colId, rowOff in ((tileInfoA, colIdA, rowOffsetA), (tileInfoB, colIdB, rowOffsetB)):
-    if tile.fp6Paired:
+    if tile.fp6Paired and tile.isPreShuffledFp6:
       _grComputeOffsetsPreShuffledFp6Paired(module, writer, kernel, tile, laneId, waveId)
+      continue
+    if tile.fp6Paired:
+      _grComputeOffsetsFp6RowsPaired(module, writer, kernel, tile, laneId, waveId)
       continue
     if tile.isCachelineImages:
       _grComputeOffsetsFp6Cachelines(module, writer, kernel, tile, laneId, rowOff)
@@ -1243,7 +1314,7 @@ def _graTileAssignment_legacy(writer, kernel, useSwizzling=True):
 
   writer.vgprPool.checkIn(tmpVgpr)
   for tile in (tileInfoA, tileInfoB):
-    if not tile.isPreShuffledFp6:
+    if not tile.isPreShuffledFp6 and not tile.fp6Paired:
       _grComputeSubtileOffsets_legacy(writer, module, tile)
   return module
 
@@ -1870,17 +1941,18 @@ def _addPreShuffleCorrectionToGROffsets(module, writer, kernel, tile, rowOffset)
 # Subroutine to generate GR load code
 #
 def _emitFp6PairedLoads(tileInfo, kernel, sId1):
-  """The wave's loads of K step sId1 into its ring slot (TileInfo.fp6Paired):
-  load i fills chunk waveId + fp6PairedRoundStart(i), at that many KB into the slot
-  (the wave's KB is in LocalWriteBase).  The K step's global offset rides in
-  the load immediate, or past it in the address VGPR.
+  """The wave's loads of the slot starting at K step sId1 (TileInfo.fp6Paired):
+  load i fills chunk waveId + fp6PairedRoundStart(i), at that many KB into
+  the slot (the wave's KB is in LocalWriteBase).  The K step's global offset rides in the
+  load immediate, or past it in the address VGPR.
   """
   module = Module()
   tc = tileInfo.tc
+  assert sId1 % tileInfo.fp6PairKSteps == 0
   loadBytes = tileInfo.waveSize * tileInfo.loadWidthGR
   base = tileInfo.ldsSubtileOffset(0, sId1)
-  offsetK = sId1 * SWIZZLE_FP6_BLOCK_BYTES
-  inImmediate = _fp6PairedKStepInImmediate(sId1)
+  offsetK = sId1 * tileInfo.fp6KStepBytes
+  inImmediate = _fp6PairedKStepInImmediate(tileInfo, sId1)
   writeBase = sgpr("LocalWriteBaseAddr%s" % tc)
   for i, voff in enumerate(tileInfo.sharedVgprGROffset):
     m0Offset = base + tileInfo.fp6PairedRoundStart(i) * loadBytes
