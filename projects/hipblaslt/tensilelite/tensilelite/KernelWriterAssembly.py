@@ -84,13 +84,13 @@ from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGat
     emitFusedA2ADirectPrologue
 from .Components.Subtile import SubtileModTileStore
 from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
-from .Components.Signature import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
+from .Components.FusedA2ALayout import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
     FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_SEND, FUSED_A2A_LINE_BYTES, FUSED_A2A_MAX_RANKS, \
-    FUSED_A2A_TAIL_COPY_BYTES, PEER_GROUP_BYTES, fusedA2AKernArgLayout
+    FUSED_A2A_TAIL_COPY_BYTES, fusedA2AKernArgLayout
 from .Components.SdmaPacketEmitter import ATOMIC_PACKET_DWORDS, COPY_DW_DST, COPY_DW_SRC, \
     COPY_PACKET_DWORDS, SIGNAL_DW_ADDR, SdmaPacketEmitter
 from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagPtr, OFF_queueBuf, \
-    SdmaRingEmitter, peerLoad
+    PEER_GROUP_BYTES, SdmaRingEmitter, peerLoad
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide

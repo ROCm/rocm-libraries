@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from tensilelite.Components.Signature import FUSED_A2A_MAX_RANKS, FUSED_A2A_OUTBOUND_OFFSET
+from tensilelite.Components.FusedA2ALayout import FUSED_A2A_MAX_RANKS, FUSED_A2A_OUTBOUND_OFFSET
 from tensilelite.KernelWriterCommWait import KernelWriterCommWait
 
 pytestmark = pytest.mark.unit
