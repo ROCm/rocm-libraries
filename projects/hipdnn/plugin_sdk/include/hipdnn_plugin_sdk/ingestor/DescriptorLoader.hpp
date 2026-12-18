@@ -1419,8 +1419,10 @@ inline bool isLaunchName(std::string_view name)
 }
 
 /// The `sources` map of a multi-launch UKD: at least two entries, each a launch name
-/// mapped to a complete `kpack` kernel source, or to a `jitkc` one (a descriptor and
-/// optionally that launch's knobs, compiled at plan build). One entry says what
+/// mapped to a complete `kpack` kernel source. A `jitkc` launch is refused here: the
+/// provider compiles a `jitkc` source only as a kernel's single `kernel_source`, so a
+/// multi-launch kernel of `jitkc` launches would load and then fail at plan build (each
+/// such launch is its own UKD until the adapter serves launches). One entry says what
 /// `kernel_source` says, so it is refused rather than accepted as a second spelling of one
 /// fact. Entries may share a library and toc_key (one module, several kernels) and may even
 /// name the same symbol: a kernel run twice with different arguments is one entry per launch.
@@ -1455,11 +1457,18 @@ inline std::map<std::string, KernelSource> parseKernelSources(const nlohmann::js
         entryWhere += name;
         entryWhere += '\'';
         auto source = parseKernelSource(item.value(), entryWhere);
-        if(source.kind != KernelSourceKind::KPACK && source.kind != KernelSourceKind::JITKC)
+        if(source.kind == KernelSourceKind::JITKC)
         {
             fail(entryWhere
-                 + " must be a 'kpack' or 'jitkc' kernel source: the launches of one kernel "
-                   "are packed code objects or compiled at plan build");
+                 + " is a 'jitkc' kernel source, which a multi-launch kernel cannot hold: a "
+                   "'jitkc' source is compiled only as a kernel's single 'kernel_source'; give "
+                   "each jitkc launch a kernel of its own");
+        }
+        if(source.kind != KernelSourceKind::KPACK)
+        {
+            fail(entryWhere
+                 + " must be a 'kpack' kernel source: the launches of one kernel are packed "
+                   "code objects");
         }
         sources.emplace(name, std::move(source));
     }

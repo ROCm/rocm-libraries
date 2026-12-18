@@ -44,9 +44,10 @@ of these that the UKD has:
 3. the UKD's metadata without the `jitkc_*` fields. Fields the descriptor does not declare as knobs (graph-matching
    facts a KMD may add) are skipped.
 
-The compile cache key uses the same vector. Each launch of a multi-launch UKD (`sources`, such as a split-KV kernel
-and its reduce) may be a `jitkc` source with its own descriptor and its own `knobs`. The descriptor must resolve
-inside the descriptor tree it was loaded from; a path that leaves the tree is refused.
+The compile cache key uses the same vector. A `jitkc` source is a kernel's single `kernel_source`: the descriptor
+loader refuses a multi-launch UKD (`sources`) with a `jitkc` launch, because the provider compiles and launches one
+jitkc kernel per UKD. Give each launch a UKD of its own. The descriptor must resolve inside the descriptor tree it
+was loaded from; a path that leaves the tree is refused.
 
 ## What `jitkc hipdnn` generates
 

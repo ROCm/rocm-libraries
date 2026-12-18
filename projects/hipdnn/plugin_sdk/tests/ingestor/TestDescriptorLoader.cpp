@@ -2433,6 +2433,13 @@ INSTANTIATE_TEST_SUITE_P(
                                  {"source_file", "Kernel.cpp"},
                                  {"entry_point", "Entry"}};
                       }},
+        // A `jitkc` source is compiled only as a kernel's single `kernel_source`: as a launch
+        // it would load and then fail at plan build.
+        ViolationCase{"launch_is_a_jitkc_source",
+                      [](Documents& documents) {
+                          spellAsMultiLaunch(documents).at("sources")["merge"]
+                              = {{"kind", "jitkc"}, {"descriptor", "merge.jitkcd.json"}};
+                      }},
         ViolationCase{"launch_signature_is_missing",
                       [](Documents& documents) {
                           spellAsMultiLaunch(documents).at("sources").at("merge").erase(
@@ -6302,8 +6309,9 @@ TEST(TestDescriptorLoader, CarriesAJitkcSourcesDescriptor)
     EXPECT_TRUE(source.knobs.empty());
 }
 
-/// Each launch of a multi-launch kernel may be a `jitkc` source with its own knobs.
-TEST(TestDescriptorLoader, AcceptsJitkcLaunchesInAMultiLaunchKernel)
+/// A multi-launch kernel of `jitkc` launches is refused at load, naming why: the provider
+/// compiles a `jitkc` source only as a kernel's single `kernel_source`.
+TEST(TestDescriptorLoader, RefusesJitkcLaunchesInAMultiLaunchKernel)
 {
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("jitkc_multi_launch"));
     auto documents = makeSetDocuments('1', "test:jitkc_multi_launch");
@@ -6320,15 +6328,7 @@ TEST(TestDescriptorLoader, AcceptsJitkcLaunchesInAMultiLaunchKernel)
 
     const auto sets = loadFrom(dir.path());
 
-    ASSERT_EQ(sets.size(), 1u);
-    const auto& sources = sets.front().packs.front().kernels.front().sources;
-    ASSERT_EQ(sources.size(), 2u);
-    EXPECT_EQ(sources.at("segment").kind, KernelSourceKind::JITKC);
-    EXPECT_EQ(sources.at("segment").sourceFile, "segment.jitkcd.json");
-    EXPECT_EQ(sources.at("reduce").kind, KernelSourceKind::JITKC);
-    EXPECT_EQ(sources.at("reduce").sourceFile, "reduce.jitkcd.json");
-    EXPECT_EQ(sources.at("reduce").knobs.at("emit_lse"), MetadataValue{false});
-    EXPECT_EQ(sources.at("segment").knobs.size(), 1u);
+    EXPECT_TRUE(sets.empty());
 }
 
 /// Same shape in a standalone `.ukd.json`, whose version the FILE_TYPES gate reads: UKD 1.1
