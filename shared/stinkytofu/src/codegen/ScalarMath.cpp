@@ -290,4 +290,39 @@ Expected<MathSequence> vectorStaticAlignDown(MathReg dst, MathReg src, uint32_t 
                              "align down to " + std::to_string(alignment))};
 }
 
+Expected<MathSequence> scalarHigh16(MathReg dst, MathReg src) {
+    return MathSequence{
+        step(logical::SLShiftRightB32, dst, {Op::Reg(src), Op::Imm(16)}, "high 16 bits")};
+}
+
+Expected<MathSequence> scalarStaticRemainderUInt32(MathReg dst, MathReg n, uint32_t divisor) {
+    if (!std::has_single_bit(divisor))
+        return error("scalarStaticRemainderUInt32: divisor must be a power of two, got " +
+                     std::to_string(divisor));
+    const std::string c = "n % " + std::to_string(divisor);
+    if (divisor == 1) return MathSequence{step(logical::SMovB32, dst, {Op::Imm(0)}, c)};
+    return MathSequence{step(logical::SAndB32, dst, {Op::Reg(n), Op::Imm(divisor - 1)}, c)};
+}
+
+Expected<MathSequence> scalarStaticEvenSplitCount(MathReg dst, MathReg n, MathReg g,
+                                                  uint32_t groups, MathReg tmp) {
+    if (!std::has_single_bit(groups))
+        return error("scalarStaticEvenSplitCount: groups must be a power of two, got " +
+                     std::to_string(groups));
+    // n % 1 is 0, so g < 0 never adds.
+    if (groups == 1)
+        return dst == n ? MathSequence{}
+                        : MathSequence{step(logical::SMovB32, dst, {Op::Reg(n)}, "count = n")};
+    if (dst == n || dst == g || tmp == dst || tmp == n || tmp == g)
+        return error("scalarStaticEvenSplitCount: dst must not be n or g, and tmp not dst, n or g");
+    const std::string d = std::to_string(groups);
+    return MathSequence{
+        step(logical::SLShiftRightB32, dst, {Op::Reg(n), Op::Imm(log2u(groups))}, "n / " + d),
+        step(logical::SAndB32, tmp, {Op::Reg(n), Op::Imm(groups - 1)}, "n % " + d),
+        step(logical::SCmpLtU32, std::nullopt, {Op::Reg(g), Op::Reg(tmp)}, "g < n % " + d),
+        step(logical::SAddCU32, dst, {Op::Reg(dst), Op::Imm(0)},
+             "count = n / " + d + " + (g < n % " + d + ")"),
+    };
+}
+
 }  // namespace stinkytofu::codegen

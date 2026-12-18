@@ -1156,9 +1156,40 @@ namespace rocisa
         const std::string&                        comment,
         const std::optional<ContinuousRegister>&  divideTmpSgprRes = std::nullopt);
 
-    // VGPR dst = src & ~(alignment - 1), alignment a power of two. tmpSgpr: 1 SGPR.
+    // VGPR dst = (src / divisor) * multiplier, which `today` (the call site's own sequence)
+    // computes on every target. Where StinkyTofu runs and multiplier == divisor, a power of
+    // two, this is src & ~(divisor - 1), one v_and_b32; otherwise `today` is returned.
     std::shared_ptr<Module> vectorStaticAlignDown(const std::shared_ptr<RegisterContainer>& dstReg,
                                                   const std::shared_ptr<RegisterContainer>& srcReg,
-                                                  int alignment,
-                                                  const std::shared_ptr<RegisterContainer>& tmpSgpr);
+                                                  int                            divisor,
+                                                  int                            multiplier,
+                                                  const std::shared_ptr<Module>& today);
+
+    // dst = src >> 16, the high half of a packed pair. Old targets keep today's
+    // s_and_b32 dst, src, 0xffff0000 (with comment) ; s_lshr_b32 dst, dst, 0x10. dst may be
+    // src. Clobbers SCC.
+    std::shared_ptr<Module> scalarHigh16(const std::shared_ptr<RegisterContainer>& dstReg,
+                                         const std::shared_ptr<RegisterContainer>& srcReg,
+                                         const std::string&                        comment = "");
+
+    // dst = n % divisor, divisor a power of two; UInt32: exact for every n. Old targets keep
+    // today's n - ((n >> k) << k), the comment on the subtract. dst must not be n. Clobbers
+    // SCC.
+    std::shared_ptr<Module>
+        scalarStaticRemainderUInt32(const std::shared_ptr<RegisterContainer>& dstReg,
+                                    const std::shared_ptr<RegisterContainer>& nReg,
+                                    uint32_t                                  divisor,
+                                    const std::string&                        comment = "");
+
+    // dst = n / groups + (g < n % groups): items of group g when n items are dealt round
+    // robin over `groups` groups, a power of two. Exact for every n and g. Old targets keep
+    // the per-queue count of DynamicWorkQueue's fetch, the comment on the remainder. dst
+    // must not be n or g; tmp must not be dst, n or g. Clobbers SCC and tmp.
+    std::shared_ptr<Module>
+        scalarStaticEvenSplitCount(const std::shared_ptr<RegisterContainer>& dstReg,
+                                   const std::shared_ptr<RegisterContainer>& nReg,
+                                   const std::shared_ptr<RegisterContainer>& gReg,
+                                   uint32_t                                  groups,
+                                   const std::shared_ptr<RegisterContainer>& tmpReg,
+                                   const std::string&                        comment = "");
 } // namespace rocisa

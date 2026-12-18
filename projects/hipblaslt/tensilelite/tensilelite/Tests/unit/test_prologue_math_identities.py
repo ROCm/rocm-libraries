@@ -31,13 +31,16 @@ from rocisa.code import KernelBody, Module, RegSet
 from rocisa.container import ContinuousRegister, sgpr, vgpr
 from rocisa.enum import RegisterType
 from rocisa.functions import (isStinkyTofuTarget, scalarEvenSplitCount, scalarEvenSplitStart,
-                              scalarStaticCeilDivideUInt31, scalarStaticCeilDivideUInt32,
-                              scalarStaticDivideAndRemainder, scalarStaticDivideUInt32,
+                              scalarHigh16, scalarStaticCeilDivideUInt31,
+                              scalarStaticCeilDivideUInt32, scalarStaticDivideAndRemainder,
+                              scalarStaticDivideUInt32, scalarStaticEvenSplitCount,
                               scalarStaticIsEdgeTileFromOffsetUInt31, scalarStaticIsEdgeTileUInt31,
-                              scalarStaticPaddedOffset, scalarUInt32DivideAndRemainder,
-                              vectorStaticAlignDown)
+                              scalarStaticPaddedOffset, scalarStaticRemainderUInt32,
+                              scalarUInt32DivideAndRemainder, vectorStaticAlignDown,
+                              vectorStaticDivide)
 from rocisa.instruction import (SAddCU32, SAddU32, SAndB32, SCMovB32, SCSelectB32, SCmpGtU32,
-                                SCmpLtU32, SLShiftRightB32, SMovB32, SMulI32)
+                                SCmpLtU32, SLShiftLeftB32, SLShiftRightB32, SMovB32, SMulI32,
+                                SSubU32, VAddU32, VLShiftRightB32, VMovB32, VMulLOU32)
 from rocisa.register import RegisterPool
 from tensilelite.Common import log2
 from tensilelite.Common.MxScaleLayout import mxSegmentSplit
@@ -174,8 +177,13 @@ def _padded_any_prog(isa, s, b, p, c):
 
 @_cached
 def _align_prog(isa, alignment):
+    """(X / alignment) * alignment; today's sequence is one shift, a stride move and a multiply."""
     _target(isa)
-    return Program(vectorStaticAlignDown(V("Y"), V("X"), alignment, S("T")))
+    today = Module("today")
+    today.add(VLShiftRightB32(dst=V("Y"), shiftHex=alignment.bit_length() - 1, src=V("X")))
+    today.add(SMovB32(dst=S("T"), src=alignment))
+    today.add(VMulLOU32(dst=V("Y"), src0=S("T"), src1=V("Y")))
+    return Program(vectorStaticAlignDown(V("Y"), V("X"), alignment, alignment, today))
 
 
 @_cached
@@ -411,9 +419,10 @@ def test_generation_time_checks(isa):
         scalarStaticCeilDivideUInt32(S("Q"), S("N"), 0, S("R"), tmp2)
     with pytest.raises(TypeError):  # the UInt32 divisor is unsigned
         scalarStaticCeilDivideUInt32(S("Q"), S("N"), -4, S("R"), tmp2)
-    for alignment in (0, -128, 3, 96):
-        with pytest.raises(RuntimeError, match="power of two|negative"):
-            vectorStaticAlignDown(V("Y"), V("X"), alignment, S("T"))
+    today = Module("today")
+    for divisor, multiplier in ((0, 0), (-128, -128), (3, 3), (96, 96), (128, 256), (256, 128)):
+        # No mask: not a power of two, or the multiply does not undo the divide.
+        assert vectorStaticAlignDown(V("Y"), V("X"), divisor, multiplier, today) is today
     for pad_block in (3, 96, 1536):  # also where S % B == 0: old targets divide anyway
         with pytest.raises(RuntimeError, match="divideTmpSgprRes"):
             scalarStaticPaddedOffset(S("O"), S("W"), 3072, pad_block, 16, 0, S("T"), _WOFFSET)
@@ -2010,3 +2019,52 @@ def test_check_is_edge_site_runs(isa):
                     regs = {"sSize" + "IJ"[d]: size, "sWorkGroup%u" % d: wg,
                             "sNumWorkGroups%u" % d: nwg & M32}
                     assert (prog.run(regs)["scc"] == 1) == ((wg + 1) * mt > size), (isa, d, wg, size, mt)
+
+
+# scalarHigh16, scalarStaticRemainderUInt32 and scalarStaticEvenSplitCount on both targets.
+@pytest.mark.parametrize("isa", TARGETS)
+def test_high16_remainder_split_count_both_expansions(isa):
+    """x >> 16, n % 2^k and n / 2^k + (g < n % 2^k) on both targets for any u32 operands;
+    gfx1250 is one instruction for each but the count over more than one group."""
+    _target(isa)
+    new = isa == NEW
+    high = Program(scalarHigh16(S("D"), S("X"), "c"))
+    in_place = Program(scalarHigh16(S("X"), S("X")))
+    assert high.opcodes() == (["s_lshr_b32"] if new else ["s_and_b32", "s_lshr_b32"])
+    for x in [(h << 16) | lo for h in (0, 1, 0x7FFF, 0x8000, 0xFFFF) for lo in (0, 1, 0xFFFF)] + _U32:
+        out = high.run({"sX": x})
+        assert (out["sD"], out["scc"]) == (x >> 16, int(x >> 16 != 0)), x
+        assert in_place.run({"sX": x})["sX"] == x >> 16, x
+    rng = random.Random(16)
+    for k in (0, 1, 3, 7, 16, 31):
+        n = 1 << k
+        rem = Program(scalarStaticRemainderUInt32(S("D"), S("N"), n))
+        count = Program(scalarStaticEvenSplitCount(S("D"), S("N"), S("G"), n, S("T")))
+        assert rem.opcodes() == ((["s_mov_b32"] if k == 0 else ["s_and_b32"]) if new else
+                                 ["s_lshr_b32", "s_lshl_b32", "s_sub_u32"])
+        assert count.opcodes() == (
+            (["s_mov_b32"] if k == 0 else ["s_lshr_b32", "s_and_b32", "s_cmp_lt_u32", "s_addc_u32"])
+            if new else ["s_lshr_b32", "s_lshl_b32", "s_sub_u32", "s_cmp_lt_u32", "s_cselect_b32",
+                         "s_add_u32"])
+        for _ in range(2000):
+            v, g = (rng.choice(_EDGES) if rng.random() < 0.3 else rng.getrandbits(32) for _ in range(2))
+            assert rem.run({"sN": v})["sD"] == v % n, (v, n)
+            assert count.run({"sN": v, "sG": g})["sD"] == v // n + (g < v % n), (v, g, n)
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+def test_high16_remainder_split_count_generation_time_checks(isa):
+    """Non-power-of-two divisors and aliasing that one of the expansions cannot take are refused."""
+    _target(isa)
+    bad = [lambda d=d: scalarStaticRemainderUInt32(S("Q"), S("N"), d) for d in (0, 3, 96)]
+    bad += [lambda d=d: scalarStaticEvenSplitCount(S("D"), S("N"), S("G"), d, S("T")) for d in (0, 3, 96)]
+    bad += [lambda: scalarStaticRemainderUInt32(S("N"), S("N"), 8),
+            lambda: scalarStaticEvenSplitCount(S("N"), S("N"), S("G"), 1, S("T")),
+            lambda: scalarStaticEvenSplitCount(S("G"), S("N"), S("G"), 8, S("T"))]
+    bad += [lambda t=t: scalarStaticEvenSplitCount(S("D"), S("N"), S("G"), 8, S(t)) for t in ("D", "N", "G")]
+    for i, make in enumerate(bad):
+        with pytest.raises(RuntimeError):
+            make()
+            pytest.fail("accepted bad call %d" % i)
+    with pytest.raises(TypeError):  # the divisor is unsigned
+        scalarStaticRemainderUInt32(S("Q"), S("N"), -8)

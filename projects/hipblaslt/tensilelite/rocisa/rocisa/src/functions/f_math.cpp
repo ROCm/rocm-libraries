@@ -783,24 +783,94 @@ namespace rocisa
         return module;
     }
 
-    std::shared_ptr<Module> vectorStaticAlignDown(const RC& dstReg,
-                                                  const RC& srcReg,
-                                                  int       alignment,
-                                                  const RC& tmpSgpr)
+    std::shared_ptr<Module> vectorStaticAlignDown(const RC&                      dstReg,
+                                                  const RC&                      srcReg,
+                                                  int                            divisor,
+                                                  int                            multiplier,
+                                                  const std::shared_ptr<Module>& today)
     {
-        const char* fn = "vectorStaticAlignDown";
+        // The multiply undoes the divide: StinkyTofu's mask, when divisor is a power of two.
+        if(multiplier == divisor && divisor > 0 && isStinkyTofuTarget())
+        {
+            MathRegs regs;
+            if(auto seq = stm::vectorStaticAlignDown(
+                   regs(dstReg), regs(srcReg), static_cast<uint32_t>(divisor)))
+                return replay("vectorStaticAlignDown", *seq, regs);
+        }
+        return today;
+    }
+
+    namespace
+    {
+        // log2 of a divisor StinkyTofu has checked to be a power of two.
+        int log2Of(uint32_t powerOfTwo)
+        {
+            int k = 0;
+            while((powerOfTwo >> k) > 1)
+                ++k;
+            return k;
+        }
+    } // namespace
+
+    std::shared_ptr<Module>
+        scalarHigh16(const RC& dstReg, const RC& srcReg, const std::string& comment)
+    {
+        const char* fn = "scalarHigh16";
         MathRegs    regs;
-        auto        seq = checked(stm::vectorStaticAlignDown(
-            regs(dstReg), regs(srcReg), nonNegative(fn, "alignment", alignment)));
+        auto        seq = checked(stm::scalarHigh16(regs(dstReg), regs(srcReg)));
         if(isStinkyTofuTarget())
             return replay(fn, seq, regs);
-        // Today: the LSU offset of KernelWriterAssembly's local-read final offsets, with its
-        // two right shifts as one.
+        // Today: KernelWriterAssembly's StaggerU restore.
         auto module = std::make_shared<Module>(fn);
-        module->addT<VLShiftRightB32>(
-            dstReg, static_cast<int>(std::log2(alignment)), srcReg, "LSU offset: Get LSU wave_id");
-        module->addT<SMovB32>(tmpSgpr, alignment, "LSU offset: stride");
-        module->addT<VMulLOU32>(dstReg, tmpSgpr, dstReg, "LSU offset: lsuoffset = wave_id*stride");
+        module->addT<SAndB32>(dstReg, srcReg, std::string("0xffff0000"), comment);
+        module->addT<SLShiftRightB32>(dstReg, std::string("0x10"), dstReg);
+        return module;
+    }
+
+    std::shared_ptr<Module> scalarStaticRemainderUInt32(const RC&          dstReg,
+                                                        const RC&          nReg,
+                                                        uint32_t           divisor,
+                                                        const std::string& comment)
+    {
+        const char* fn = "scalarStaticRemainderUInt32";
+        MathRegs    regs;
+        auto seq = checked(stm::scalarStaticRemainderUInt32(regs(dstReg), regs(nReg), divisor));
+        checkDistinct(fn, "dst must not be n", dstReg, {nReg});
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs);
+        // Today: WorkAssignment.emitQueueIndex.
+        const int k      = log2Of(divisor);
+        auto      module = std::make_shared<Module>(fn);
+        module->addT<SLShiftRightB32>(dstReg, k, nReg);
+        module->addT<SLShiftLeftB32>(dstReg, k, dstReg);
+        module->addT<SSubU32>(dstReg, nReg, dstReg, comment);
+        return module;
+    }
+
+    std::shared_ptr<Module> scalarStaticEvenSplitCount(const RC&          dstReg,
+                                                       const RC&          nReg,
+                                                       const RC&          gReg,
+                                                       uint32_t           groups,
+                                                       const RC&          tmpReg,
+                                                       const std::string& comment)
+    {
+        const char* fn = "scalarStaticEvenSplitCount";
+        MathRegs    regs;
+        auto        seq = checked(stm::scalarStaticEvenSplitCount(
+            regs(dstReg), regs(nReg), regs(gReg), groups, regs(tmpReg)));
+        checkDistinct(fn, "dst must not be n or g", dstReg, {nReg, gReg});
+        checkDistinct(fn, "tmp must not be dst, n or g", tmpReg, {dstReg, nReg, gReg});
+        if(isStinkyTofuTarget())
+            return replay(fn, seq, regs);
+        // Today: tiles and workgroups per queue in DynamicWorkQueue.fetchAndBroadcast.
+        const int k      = log2Of(groups);
+        auto      module = std::make_shared<Module>(fn);
+        module->addT<SLShiftRightB32>(dstReg, k, nReg);
+        module->addT<SLShiftLeftB32>(tmpReg, k, dstReg);
+        module->addT<SSubU32>(tmpReg, nReg, tmpReg, comment);
+        module->addT<SCmpLtU32>(gReg, tmpReg, "Check if queue gets an extra tile");
+        module->addT<SCSelectB32>(tmpReg, 1, 0);
+        module->addT<SAddU32>(dstReg, dstReg, tmpReg);
         return module;
     }
 } // namespace rocisa
@@ -1334,7 +1404,27 @@ void math_func(nb::module_ m)
           &rocisa::vectorStaticAlignDown,
           nb::arg("dstReg"),
           nb::arg("srcReg"),
-          nb::arg("alignment"),
-          nb::arg("tmpSgpr"));
+          nb::arg("divisor"),
+          nb::arg("multiplier"),
+          nb::arg("today"));
+    m.def("scalarHigh16",
+          &rocisa::scalarHigh16,
+          nb::arg("dstReg"),
+          nb::arg("srcReg"),
+          nb::arg("comment") = "");
+    m.def("scalarStaticRemainderUInt32",
+          &rocisa::scalarStaticRemainderUInt32,
+          nb::arg("dstReg"),
+          nb::arg("nReg"),
+          nb::arg("divisor"),
+          nb::arg("comment") = "");
+    m.def("scalarStaticEvenSplitCount",
+          &rocisa::scalarStaticEvenSplitCount,
+          nb::arg("dstReg"),
+          nb::arg("nReg"),
+          nb::arg("gReg"),
+          nb::arg("groups"),
+          nb::arg("tmpReg"),
+          nb::arg("comment") = "");
 }
 

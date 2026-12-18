@@ -534,3 +534,75 @@ TEST(ScalarMathTest, AlignDown) {
     expectStep((*seq)[0], logical::VAndB32, Q, {Op::Imm(0xFFFFFF80), Op::Reg(N)});
     for (uint32_t a : {0u, 3u, 96u}) EXPECT_FALSE(vectorStaticAlignDown(Q, N, a)) << a;
 }
+
+TEST(ScalarMathTest, High16) {
+    auto seq = scalarHigh16(Q, N);
+    ASSERT_TRUE(seq);
+    ASSERT_EQ(seq->size(), 1u);
+    expectStep((*seq)[0], logical::SLShiftRightB32, Q, {Op::Reg(N), Op::Imm(16)});
+    uint64_t rng = 11;
+    for (uint32_t n : numerators(65536, rng)) {
+        std::vector<uint32_t> regs(S + 1, 0);
+        regs[N] = n;
+        EXPECT_EQ(run(*seq, regs), (n & 0xFFFF0000u) >> 16) << n;
+    }
+}
+
+TEST(ScalarMathTest, StaticRemainderUInt32) {
+    auto one = scalarStaticRemainderUInt32(Q, N, 1);
+    ASSERT_TRUE(one);
+    ASSERT_EQ(one->size(), 1u);
+    expectStep((*one)[0], logical::SMovB32, Q, {Op::Imm(0)});
+    auto eight = scalarStaticRemainderUInt32(Q, N, 8);
+    ASSERT_TRUE(eight);
+    ASSERT_EQ(eight->size(), 1u);
+    expectStep((*eight)[0], logical::SAndB32, Q, {Op::Reg(N), Op::Imm(7)});
+    EXPECT_TRUE(scalarStaticRemainderUInt32(N, N, 8));  // in place
+    for (uint32_t d : {0u, 3u, 96u}) EXPECT_FALSE(scalarStaticRemainderUInt32(Q, N, d)) << d;
+    uint64_t rng = 12;
+    for (unsigned k = 0; k < 32; ++k) {
+        const uint32_t d = 1u << k;
+        auto seq = scalarStaticRemainderUInt32(Q, N, d);
+        ASSERT_TRUE(seq);
+        for (uint32_t n : numerators(d, rng)) {
+            std::vector<uint32_t> regs(S + 1, 0);
+            regs[N] = n;
+            EXPECT_EQ(run(*seq, regs), n % d) << n << " % " << d;
+        }
+    }
+}
+
+TEST(ScalarMathTest, StaticEvenSplitCount) {
+    auto one = scalarStaticEvenSplitCount(Q, N, G, 1, T);
+    ASSERT_TRUE(one);
+    ASSERT_EQ(one->size(), 1u);
+    expectStep((*one)[0], logical::SMovB32, Q, {Op::Reg(N)});
+    auto inPlace = scalarStaticEvenSplitCount(N, N, G, 1, T);
+    ASSERT_TRUE(inPlace);
+    EXPECT_TRUE(inPlace->empty());
+    auto eight = scalarStaticEvenSplitCount(Q, N, G, 8, T);
+    ASSERT_TRUE(eight);
+    ASSERT_EQ(eight->size(), 4u);
+    expectStep((*eight)[0], logical::SLShiftRightB32, Q, {Op::Reg(N), Op::Imm(3)});
+    expectStep((*eight)[1], logical::SAndB32, T, {Op::Reg(N), Op::Imm(7)});
+    expectStep((*eight)[2], logical::SCmpLtU32, std::nullopt, {Op::Reg(G), Op::Reg(T)});
+    expectStep((*eight)[3], logical::SAddCU32, Q, {Op::Reg(Q), Op::Imm(0)});
+    for (uint32_t d : {0u, 3u, 96u}) EXPECT_FALSE(scalarStaticEvenSplitCount(Q, N, G, d, T)) << d;
+    EXPECT_FALSE(scalarStaticEvenSplitCount(N, N, G, 8, T));  // dst is n
+    EXPECT_FALSE(scalarStaticEvenSplitCount(G, N, G, 8, T));  // dst is g
+    for (MathReg t : {Q, N, G}) EXPECT_FALSE(scalarStaticEvenSplitCount(Q, N, G, 8, t)) << t;
+    uint64_t rng = 13;
+    for (unsigned k = 0; k < 32; ++k) {
+        const uint32_t groups = 1u << k;
+        auto seq = scalarStaticEvenSplitCount(Q, N, G, groups, T);
+        ASSERT_TRUE(seq);
+        for (uint32_t n : numerators(groups, rng))
+            for (uint32_t g : {0u, 1u, groups - 1, groups, n % groups, M32}) {
+                std::vector<uint32_t> regs(S + 1, 0);
+                regs[N] = n;
+                regs[G] = g;
+                EXPECT_EQ(run(*seq, regs), n / groups + (g < n % groups ? 1u : 0u))
+                    << n << " " << g << " " << groups;
+            }
+    }
+}

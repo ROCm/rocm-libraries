@@ -119,4 +119,20 @@ STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticPaddedOffset(
 STINKYTOFU_EXPORT Expected<MathSequence> vectorStaticAlignDown(MathReg dst, MathReg src,
                                                                uint32_t alignment);
 
+/// dst = src >> 16, the high half of a packed pair. Any register may alias.
+STINKYTOFU_EXPORT Expected<MathSequence> scalarHigh16(MathReg dst, MathReg src);
+
+/// dst = n % divisor, exact for every 32-bit n; divisor is a power of two. 1 is a move of 0,
+/// otherwise one s_and_b32. Any register may alias.
+STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticRemainderUInt32(MathReg dst, MathReg n,
+                                                                     uint32_t divisor);
+
+/// Item count of group g when n items are dealt round robin over `groups` groups, a power of
+/// two: dst = n / groups + (g < n % groups), exact for every 32-bit n and g. One group is a
+/// move of n (nothing when dst is n); otherwise s_lshr_b32, s_and_b32, s_cmp_lt_u32,
+/// s_addc_u32, with tmp not dst, n or g, and dst not n or g.
+STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticEvenSplitCount(MathReg dst, MathReg n,
+                                                                    MathReg g, uint32_t groups,
+                                                                    MathReg tmp);
+
 }  // namespace stinkytofu::codegen
