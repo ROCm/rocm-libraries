@@ -1492,9 +1492,11 @@ class GlobalWriteBatchWriter:
           # `overrideAfterPrimerRows=_emitOverrideRows` so the AFTER-primer
           # encodes the NEXT EMITTING elt's rowInc (look-ahead). Non-CLS:
           # `elementIdx` is unused and `_emitOverrideRows`==0 means no override.
-          loadC = self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows)
-          loadC = self._maskSubtileCLoad(loadC, element)
-          (loadInputCode if self.kernel["GroupLoadStore"] else module).add(loadC)
+          if self.kernel["GroupLoadStore"]:
+            loadInputCode.add(self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows))
+          else:
+            module.add(self._maskSubtileCLoad(
+              self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows), element))
           self.loadedDataBeta[dataBeta] = ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.ss.cfg.gwvw / 16)
           self.loadsBetaIssued += ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.gwvw / 16)
       self.betaLoadIssued.append(len(self.loadedDataBeta) * ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.ss.cfg.gwvw / 16))
@@ -3323,13 +3325,13 @@ class GlobalWriteBatchWriter:
     descriptor is unbounded, so a lane of a partial block would read past the end of C. The D
     store masks the same lanes. A fully out-of-range block may get a full or a partial mask
     here (an M-OOB block wraps to a full mask; an N-OOB block gets the partial-N mask, e.g.
-    SubtileNGuard=5 at blockIdxN=1 enables columns 0-4). This is safe for kernels without
-    GroupLoadStore because the SrdC gating above already zeroes its num_records. With
-    GroupLoadStore the gating is emitted into the main module while the loads go into
-    loadInputCode, so each grouped load sees the last element's gating.
+    SubtileNGuard=5 at blockIdxN=1 enables columns 0-4). This is safe because the SrdC
+    gating above already zeroes its num_records, and the load stays in the same module,
+    right after that gating.
 
     The over-read is only validated by a hardware guard-page test on gfx950, so other
-    architectures keep the unmasked load.
+    architectures keep the unmasked load. The caller does not use this for GroupLoadStore,
+    whose loads are emitted apart from the per-block SrdC gating that this mask relies on.
     """
     states = self.parentWriter.states
     if (self.edge or not _isGfx950(self.kernel) or not self.kernel.get("UseSubtileImpl")

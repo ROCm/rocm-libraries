@@ -133,8 +133,6 @@ def _partial_n(problem_index, **kwargs):
 
 @pytest.mark.parametrize("emit_args", [
     pytest.param(dict(seed=GSU_SEED, forks=_GSU_FORKS), id="fp8_fp32_dest"),
-    pytest.param(dict(seed=GSU_SEED, forks=_GSU_FORKS, added_forks={"GroupLoadStore": True}),
-                 id="fp8_fp32_dest_group_load_store"),
     pytest.param(dict(seed=GSU_SEED, forks={**_GSU_FORKS, "TileProcessingStrategy": "StreamK"}),
                  id="fp8_fp32_dest_streamk"),
     pytest.param(dict(seed=GSU_SEED,
@@ -162,6 +160,12 @@ def test_non_edge_c_loads_are_masked(emit_args, tmp_path):
         f"{len(sites)} mask sites for {len(non_edge)} non-edge C loads"
     for site in sites:
         _check_wrapped(lines, site)
+
+
+def test_group_load_store_c_loads_are_not_masked(tmp_path):
+    lines = _emit(tmp_path, seed=GSU_SEED, forks=_GSU_FORKS, added_forks={"GroupLoadStore": True})
+    assert any(not load.edge for load in _c_loads(lines)), "no non-edge C load found"
+    assert not _mask_sites(lines)
 
 
 def test_non_subtile_c_loads_are_not_masked(tmp_path):
