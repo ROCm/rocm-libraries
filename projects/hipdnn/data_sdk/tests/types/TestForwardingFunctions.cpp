@@ -541,14 +541,14 @@ TEST_F(TestForwardingFunctions, ExactLargeFma)
 // ============================================================================
 
 template <typename T>
-class TestIntForwardingFunctions : public ::testing::Test
+class IntForwardingFunctions : public ::testing::Test
 {
 };
 
 using SignedIntTypes = ::testing::Types<int32_t, int64_t>;
-TYPED_TEST_SUITE(TestIntForwardingFunctions, SignedIntTypes, );
+TYPED_TEST_SUITE(IntForwardingFunctions, SignedIntTypes, );
 
-TYPED_TEST(TestIntForwardingFunctions, Abs)
+TYPED_TEST(IntForwardingFunctions, Abs)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::abs(T{-1000}), T{1000});
@@ -556,7 +556,7 @@ TYPED_TEST(TestIntForwardingFunctions, Abs)
     EXPECT_EQ(hipdnn_data_sdk::types::abs(T{0}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, AbsOfMinimumIsUnchanged)
+TYPED_TEST(IntForwardingFunctions, AbsOfMinimumIsUnchanged)
 {
     using T = TypeParam;
     constexpr T MINIMUM = std::numeric_limits<T>::min();
@@ -565,7 +565,7 @@ TYPED_TEST(TestIntForwardingFunctions, AbsOfMinimumIsUnchanged)
               std::numeric_limits<T>::max());
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Fabs)
+TYPED_TEST(IntForwardingFunctions, Fabs)
 {
     using T = TypeParam;
     constexpr T MINIMUM = std::numeric_limits<T>::min();
@@ -577,7 +577,7 @@ TYPED_TEST(TestIntForwardingFunctions, Fabs)
               std::numeric_limits<T>::max());
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Isnan)
+TYPED_TEST(IntForwardingFunctions, Isnan)
 {
     using T = TypeParam;
     EXPECT_FALSE(hipdnn_data_sdk::types::isnan(T{0}));
@@ -585,7 +585,7 @@ TYPED_TEST(TestIntForwardingFunctions, Isnan)
     EXPECT_FALSE(hipdnn_data_sdk::types::isnan(std::numeric_limits<T>::max()));
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Isinf)
+TYPED_TEST(IntForwardingFunctions, Isinf)
 {
     using T = TypeParam;
     EXPECT_FALSE(hipdnn_data_sdk::types::isinf(T{0}));
@@ -593,7 +593,7 @@ TYPED_TEST(TestIntForwardingFunctions, Isinf)
     EXPECT_FALSE(hipdnn_data_sdk::types::isinf(std::numeric_limits<T>::max()));
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Signbit)
+TYPED_TEST(IntForwardingFunctions, Signbit)
 {
     using T = TypeParam;
     EXPECT_TRUE(hipdnn_data_sdk::types::signbit(T{-1}));
@@ -602,7 +602,7 @@ TYPED_TEST(TestIntForwardingFunctions, Signbit)
     EXPECT_FALSE(hipdnn_data_sdk::types::signbit(T{0}));
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Isfinite)
+TYPED_TEST(IntForwardingFunctions, Isfinite)
 {
     using T = TypeParam;
     EXPECT_TRUE(hipdnn_data_sdk::types::isfinite(T{0}));
@@ -610,7 +610,7 @@ TYPED_TEST(TestIntForwardingFunctions, Isfinite)
     EXPECT_TRUE(hipdnn_data_sdk::types::isfinite(std::numeric_limits<T>::max()));
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Copysign)
+TYPED_TEST(IntForwardingFunctions, Copysign)
 {
     using T = TypeParam;
     constexpr T K_MIN = std::numeric_limits<T>::min();
@@ -624,7 +624,7 @@ TYPED_TEST(TestIntForwardingFunctions, Copysign)
     EXPECT_EQ(hipdnn_data_sdk::types::copysign(K_MIN, T{-1}), K_MIN);
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Max)
+TYPED_TEST(IntForwardingFunctions, Max)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::max(T{-100}, T{100}), T{100});
@@ -634,7 +634,7 @@ TYPED_TEST(TestIntForwardingFunctions, Max)
         std::numeric_limits<T>::max());
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Min)
+TYPED_TEST(IntForwardingFunctions, Min)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::min(T{-100}, T{100}), T{-100});
@@ -644,21 +644,21 @@ TYPED_TEST(TestIntForwardingFunctions, Min)
         std::numeric_limits<T>::min());
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Fmax)
+TYPED_TEST(IntForwardingFunctions, Fmax)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::fmax(T{-100}, T{100}), T{100});
     EXPECT_EQ(hipdnn_data_sdk::types::fmax(T{100}, T{-100}), T{100});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Fmin)
+TYPED_TEST(IntForwardingFunctions, Fmin)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::fmin(T{-100}, T{100}), T{-100});
     EXPECT_EQ(hipdnn_data_sdk::types::fmin(T{100}, T{-100}), T{-100});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Floor)
+TYPED_TEST(IntForwardingFunctions, Floor)
 {
     using T = TypeParam;
     constexpr T K_LARGE = std::numeric_limits<T>::max();
@@ -667,7 +667,7 @@ TYPED_TEST(TestIntForwardingFunctions, Floor)
     EXPECT_EQ(hipdnn_data_sdk::types::floor(K_LARGE), K_LARGE);
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Ceil)
+TYPED_TEST(IntForwardingFunctions, Ceil)
 {
     using T = TypeParam;
     constexpr T K_LARGE = std::numeric_limits<T>::max();
@@ -676,7 +676,7 @@ TYPED_TEST(TestIntForwardingFunctions, Ceil)
     EXPECT_EQ(hipdnn_data_sdk::types::ceil(K_LARGE), K_LARGE);
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Round)
+TYPED_TEST(IntForwardingFunctions, Round)
 {
     using T = TypeParam;
     constexpr T K_LARGE = std::numeric_limits<T>::max();
@@ -685,7 +685,7 @@ TYPED_TEST(TestIntForwardingFunctions, Round)
     EXPECT_EQ(hipdnn_data_sdk::types::round(K_LARGE), K_LARGE);
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Trunc)
+TYPED_TEST(IntForwardingFunctions, Trunc)
 {
     using T = TypeParam;
     constexpr T K_LARGE = std::numeric_limits<T>::max();
@@ -694,7 +694,7 @@ TYPED_TEST(TestIntForwardingFunctions, Trunc)
     EXPECT_EQ(hipdnn_data_sdk::types::trunc(K_LARGE), K_LARGE);
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Exp)
+TYPED_TEST(IntForwardingFunctions, Exp)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::exp(T{0}), T{1});
@@ -704,7 +704,7 @@ TYPED_TEST(TestIntForwardingFunctions, Exp)
     EXPECT_EQ(hipdnn_data_sdk::types::exp(T{100}), std::numeric_limits<T>::max());
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Exp2)
+TYPED_TEST(IntForwardingFunctions, Exp2)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::exp2(T{0}), T{1});
@@ -714,7 +714,7 @@ TYPED_TEST(TestIntForwardingFunctions, Exp2)
     EXPECT_EQ(hipdnn_data_sdk::types::exp2(T{100}), std::numeric_limits<T>::max());
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Log)
+TYPED_TEST(IntForwardingFunctions, Log)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::log(T{1}), T{0});
@@ -724,7 +724,7 @@ TYPED_TEST(TestIntForwardingFunctions, Log)
     EXPECT_EQ(hipdnn_data_sdk::types::log(T{-5}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Log2)
+TYPED_TEST(IntForwardingFunctions, Log2)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::log2(T{1}), T{0});
@@ -734,7 +734,7 @@ TYPED_TEST(TestIntForwardingFunctions, Log2)
     EXPECT_EQ(hipdnn_data_sdk::types::log2(T{-5}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Log10)
+TYPED_TEST(IntForwardingFunctions, Log10)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::log10(T{1}), T{0});
@@ -744,7 +744,7 @@ TYPED_TEST(TestIntForwardingFunctions, Log10)
     EXPECT_EQ(hipdnn_data_sdk::types::log10(T{-5}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Sqrt)
+TYPED_TEST(IntForwardingFunctions, Sqrt)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(T{16}), T{4});
@@ -752,7 +752,7 @@ TYPED_TEST(TestIntForwardingFunctions, Sqrt)
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(T{0}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, SqrtOfNegativeIsZero)
+TYPED_TEST(IntForwardingFunctions, SqrtOfNegativeIsZero)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(T{-1}), T{0});
@@ -760,7 +760,7 @@ TYPED_TEST(TestIntForwardingFunctions, SqrtOfNegativeIsZero)
     EXPECT_EQ(hipdnn_data_sdk::types::sqrt(std::numeric_limits<T>::min()), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Rsqrt)
+TYPED_TEST(IntForwardingFunctions, Rsqrt)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::rsqrt(T{1}), T{1});
@@ -770,7 +770,7 @@ TYPED_TEST(TestIntForwardingFunctions, Rsqrt)
     EXPECT_EQ(hipdnn_data_sdk::types::rsqrt(T{-1}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Pow)
+TYPED_TEST(IntForwardingFunctions, Pow)
 {
     using T = TypeParam;
     constexpr T K_MIN = std::numeric_limits<T>::min();
@@ -794,7 +794,7 @@ TYPED_TEST(TestIntForwardingFunctions, Pow)
     EXPECT_EQ(hipdnn_data_sdk::types::pow(K_MIN, T{1}), K_MIN);
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Sin)
+TYPED_TEST(IntForwardingFunctions, Sin)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::sin(T{0}), T{0});
@@ -802,7 +802,7 @@ TYPED_TEST(TestIntForwardingFunctions, Sin)
     EXPECT_EQ(hipdnn_data_sdk::types::sin(T{-1}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Cos)
+TYPED_TEST(IntForwardingFunctions, Cos)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::cos(T{0}), T{1});
@@ -810,7 +810,7 @@ TYPED_TEST(TestIntForwardingFunctions, Cos)
     EXPECT_EQ(hipdnn_data_sdk::types::cos(T{-1}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Tan)
+TYPED_TEST(IntForwardingFunctions, Tan)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::tan(T{0}), T{0});
@@ -819,7 +819,7 @@ TYPED_TEST(TestIntForwardingFunctions, Tan)
     EXPECT_EQ(hipdnn_data_sdk::types::tan(T{2}), T{-2});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Asin)
+TYPED_TEST(IntForwardingFunctions, Asin)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::asin(T{0}), T{0});
@@ -829,7 +829,7 @@ TYPED_TEST(TestIntForwardingFunctions, Asin)
     EXPECT_EQ(hipdnn_data_sdk::types::asin(T{-2}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Acos)
+TYPED_TEST(IntForwardingFunctions, Acos)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::acos(T{1}), T{0});
@@ -839,7 +839,7 @@ TYPED_TEST(TestIntForwardingFunctions, Acos)
     EXPECT_EQ(hipdnn_data_sdk::types::acos(T{-2}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Atan)
+TYPED_TEST(IntForwardingFunctions, Atan)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::atan(T{0}), T{0});
@@ -850,7 +850,7 @@ TYPED_TEST(TestIntForwardingFunctions, Atan)
     EXPECT_EQ(hipdnn_data_sdk::types::atan(T{-1000}), T{-1});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Sinh)
+TYPED_TEST(IntForwardingFunctions, Sinh)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::sinh(T{0}), T{0});
@@ -860,7 +860,7 @@ TYPED_TEST(TestIntForwardingFunctions, Sinh)
     EXPECT_EQ(hipdnn_data_sdk::types::sinh(T{-100}), std::numeric_limits<T>::min());
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Cosh)
+TYPED_TEST(IntForwardingFunctions, Cosh)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::cosh(T{0}), T{1});
@@ -870,7 +870,7 @@ TYPED_TEST(TestIntForwardingFunctions, Cosh)
     EXPECT_EQ(hipdnn_data_sdk::types::cosh(T{-100}), std::numeric_limits<T>::max());
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Tanh)
+TYPED_TEST(IntForwardingFunctions, Tanh)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::tanh(T{0}), T{0});
@@ -880,7 +880,7 @@ TYPED_TEST(TestIntForwardingFunctions, Tanh)
     EXPECT_EQ(hipdnn_data_sdk::types::tanh(T{-20}), T{-1});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Erf)
+TYPED_TEST(IntForwardingFunctions, Erf)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::erf(T{0}), T{0});
@@ -891,7 +891,7 @@ TYPED_TEST(TestIntForwardingFunctions, Erf)
     EXPECT_EQ(hipdnn_data_sdk::types::erf(T{-10}), T{-1});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Fmod)
+TYPED_TEST(IntForwardingFunctions, Fmod)
 {
     using T = TypeParam;
     EXPECT_EQ(hipdnn_data_sdk::types::fmod(T{5}, T{2}), T{1});
@@ -903,7 +903,7 @@ TYPED_TEST(TestIntForwardingFunctions, Fmod)
     EXPECT_EQ(hipdnn_data_sdk::types::fmod(std::numeric_limits<T>::min(), T{-1}), T{0});
 }
 
-TYPED_TEST(TestIntForwardingFunctions, Fma)
+TYPED_TEST(IntForwardingFunctions, Fma)
 {
     using T = TypeParam;
     constexpr T K_MIN = std::numeric_limits<T>::min();

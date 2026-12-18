@@ -484,7 +484,7 @@ TEST(TestGpuPointwiseNarrowComputeParityDevice, PrecisionAgreesWithCpu)
 
     using hipdnn_test_sdk::utilities::ReferenceComputePolicy;
     const std::vector<int64_t> dims = {2, 3, 4, 4};
-    const size_t count = 2U * 3U * 4U * 4U;
+    const size_t count = size_t{2} * size_t{3} * size_t{4} * size_t{4};
     const auto graph = pointwiseGraph(PointwiseMode::ADD, {F, F, NONE, F, H}, dims, dims);
     auto* buffer = graph.GetBufferPointer();
     const size_t size = graph.GetSize();
@@ -500,9 +500,10 @@ TEST(TestGpuPointwiseNarrowComputeParityDevice, PrecisionAgreesWithCpu)
     std::vector<float> gpuOutHost(count, 0.0f);
 
     const size_t bytes = count * sizeof(float);
-    hipdnn_data_sdk::utilities::Workspace<> in0Dev(bytes);
-    hipdnn_data_sdk::utilities::Workspace<> in1Dev(bytes);
-    hipdnn_data_sdk::utilities::Workspace<> outDev(bytes);
+    const hipdnn_data_sdk::utilities::Workspace<> in0Dev(bytes);
+    const hipdnn_data_sdk::utilities::Workspace<> in1Dev(bytes);
+    const hipdnn_data_sdk::utilities::Workspace<> outDev(bytes);
+
     ASSERT_EQ(hipMemcpy(in0Dev.get(), in0Host.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
     ASSERT_EQ(hipMemcpy(in1Dev.get(), in1Host.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
     ASSERT_EQ(hipMemset(outDev.get(), 0, bytes), hipSuccess);
