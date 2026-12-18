@@ -43,6 +43,7 @@ from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorUI
                         sMagicDiv, vectorStaticMultiply, \
                         vectorStaticMultiplyAdd, scalarStaticMultiply64, BranchIfZero, BranchIfNotZero, DSInit, \
                         ArgumentLoader, scalarMultiplyBpe, scalarMultiply64Bpe, vectorMultiplyBpe, vectorMultiply64Bpe
+from rocisa.functions import vectorStaticAlignDown
 from rocisa.enum import InstType, SelectBit, CacheScope, HighBitSel, TemporalHint, NonVolatile
 from rocisa.macro import MacroVMagicDiv, PseudoRandomGenerator
 from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
@@ -8471,20 +8472,26 @@ class KernelWriterAssembly(KernelWriter):
       mxScaleFormat  = kernel.get("MXScaleFormat", "NoSwizzle")
       isMxSwizzled   = ("MXS" in tc) and mxScaleFormat in ("InMemorySwizzle", "HostPreSwizzle")
 
-      # generate instruction
-      module.add(vectorStaticDivide(wave_id, "Serial", kernel["WavefrontSize"], tmpVgprRes))
-      module.add(vectorStaticDivide(wave_id, wave_id, numWavesPerLsu, tmpVgprRes, comment="LSU offset: Get LSU wave_id"))
+      # generate instruction: lsuoffset = (Serial / (WavefrontSize*numWavesPerLsu)) * stride,
+      # today's sequence in lsuOffset; vectorStaticAlignDown may replace it with one mask.
+      lsuOffset = Module("LSU offset")
+      lsuOffset.add(vectorStaticDivide(wave_id, "Serial", kernel["WavefrontSize"], tmpVgprRes))
+      lsuOffset.add(vectorStaticDivide(wave_id, wave_id, numWavesPerLsu, tmpVgprRes, comment="LSU offset: Get LSU wave_id"))
       with self.allocTmpSgpr(1, tag="lraFinalOffset_tmpSgprInfo") as tmpSgprInfo:
         tmpSgpr = tmpSgprInfo.idx
         if umlds == False or isMxSwizzled:
           mtLabel = tc if "MXS" in tc else str(tile01)
-          module.add(SMovB32(dst=sgpr(tmpSgpr), src=mtAddPad*lsuStride, \
+          lsuOffsetStride = mtAddPad*lsuStride
+          lsuOffset.add(SMovB32(dst=sgpr(tmpSgpr), src=lsuOffsetStride, \
             comment="LSU offset: stride = lsuStride(%u)*(MT%s(%u) + PAD%s(%u))" % (lsuStride, mtLabel, mtForLsu, mtLabel, LdsPad)))
         else:
-          module.add(SMovB32(dst=sgpr(tmpSgpr), src=lsuStride, \
+          lsuOffsetStride = lsuStride
+          lsuOffset.add(SMovB32(dst=sgpr(tmpSgpr), src=lsuOffsetStride, \
             comment="LSU offset: stride = lsuStride(%u) when umlds==True" % (lsuStride)))
-        module.add(VMulLOU32(dst=vgpr(wave_id), src0=sgpr(tmpSgpr), src1=vgpr(wave_id), \
+        lsuOffset.add(VMulLOU32(dst=vgpr(wave_id), src0=sgpr(tmpSgpr), src1=vgpr(wave_id), \
           comment="LSU offset: lsuoffset = wave_id*lsuStride*(MT%u+PAD)"%tile01))
+      module.appendModule(vectorStaticAlignDown(vgpr(wave_id), vgpr("Serial"), kernel["WavefrontSize"] * numWavesPerLsu,
+                                                lsuOffsetStride, lsuOffset))
 
       # final offset
       finalVgpr = "LocalReadAddr%s"%tc

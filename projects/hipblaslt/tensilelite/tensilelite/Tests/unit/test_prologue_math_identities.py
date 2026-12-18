@@ -1199,7 +1199,9 @@ def test_calculate_wg_counts_on_gfx1250():
 
 
 def _item_types(module):
-    return [type(i).__name__ for i in module.items()]
+    """The types of the direct items and of the flattened items."""
+    return ([type(i).__name__ for i in module.items()],
+            [type(i).__name__ for i in module.flatitems()])
 
 
 # A2, A2b sites: KernelWriterAssembly.calculateLoopNumIterOffsetGsu (start) and
@@ -2068,3 +2070,133 @@ def test_high16_remainder_split_count_generation_time_checks(isa):
             pytest.fail("accepted bad call %d" % i)
     with pytest.raises(TypeError):  # the divisor is unsigned
         scalarStaticRemainderUInt32(S("Q"), S("N"), -8)
+
+
+# Switched call sites. Each *_today copies a site before its switch, *_now after it; targets
+# without StinkyTofu must print the same text with the same module nesting, also after the
+# kernel pass that places s_delay_alu (gfx11, gfx120x).
+_DELAY_ISAS = [(9, 5, 0), (11, 0, 0), (12, 0, 0)]
+
+
+def _check_old_targets(isa, today_fn, now_fn, params):
+    _target(isa)
+    for p in params:
+        today, now = Module("site"), Module("site")
+        today_fn(today, p)
+        now_fn(now, p)
+        assert str(now) == str(today), p
+        assert _item_types(now) == _item_types(today), p
+
+
+def _delay_pass_text(isa, frame, build):
+    """build(module) between a write of its inputs and a read of its results, after the kernel
+    pass that places s_delay_alu. frame: (register symbols, before(), after())."""
+    names, before, after = frame
+    _target(isa)
+    site = Module("site")
+    for i, (kind, name) in enumerate(names):
+        site.add(RegSet(kind, ("vgpr" if kind == "v" else "sgpr") + name, 20 + i))
+    for inst in before():
+        site.add(inst)
+    build(site)
+    for inst in after():
+        site.add(inst)
+    body = Module("body")
+    body.add(site)
+    kb = KernelBody("k")
+    kb.setGprs(totalVgprs=64, totalAgprs=0, totalSgprs=64)
+    kb.addBody(body)
+    opt = rocIsaPassOption()
+    opt.insertDelayAlu = True
+    opt.getCycles = False
+    rocIsaPass(kb, opt)
+    return str(body)
+
+
+def _check_delay_alu(isa, frame, today_fn, now_fn, params):
+    has_delay = bool(_target(isa).getAsmCaps().get("s_delay_alu", 0))
+    todays = []
+    for p in params:
+        todays.append(_delay_pass_text(isa, frame, lambda m: today_fn(m, p)))
+        assert _delay_pass_text(isa, frame, lambda m: now_fn(m, p)) == todays[-1], p
+    assert any("s_delay_alu" in t for t in todays) == has_delay
+
+
+# A8: lraFinalOffset's LSU offset. wave_id v5, tmpVgprRes v[6:7], the tmp SGPR s40. Cases:
+# (WavefrontSize, numWavesPerLsu, lsuStride, umlds, MT, PAD); the stride is lsuStride with
+# umlds, else (MT + PAD) * lsuStride. The mask applies when the stride is WavefrontSize *
+# numWavesPerLsu, a power of two.
+_LRA_WAVE, _LRA_TMPV = 5, ContinuousRegister(6, 2)
+_LRA_CASES = [(32, 4, 128, True, 0, 0), (32, 1, 32, True, 0, 0), (64, 4, 256, True, 0, 0),
+              (32, 1, 1, False, 32, 0), (64, 1, 16, False, 4, 0), (32, 2, 32, True, 0, 0),
+              (32, 4, 32, False, 32, 0), (32, 4, 8, False, 17, 4), (32, 3, 96, True, 0, 0)]
+_LRA_FRAME = ([("v", "Serial")], lambda: [VMovB32(dst=vgpr("Serial"), src=3)],
+              lambda: [VAddU32(dst=vgpr(9), src0=vgpr(_LRA_WAVE), src1=vgpr(8))])
+
+
+def _lra_stride(case):
+    _, _, lsu_stride, umlds, mt, pad = case
+    return lsu_stride if umlds else (mt + pad) * lsu_stride
+
+
+def _lra_folds(case):
+    d = case[0] * case[1]
+    return _lra_stride(case) == d and d & (d - 1) == 0
+
+
+def _lra_body(module, case, tile01=0):
+    wf, nw, lsuStride, umlds, mtForLsu, LdsPad = case
+    tmpSgpr, wave_id, tmpVgprRes = TMP, _LRA_WAVE, _LRA_TMPV
+    module.add(vectorStaticDivide(wave_id, "Serial", wf, tmpVgprRes))
+    module.add(vectorStaticDivide(wave_id, wave_id, nw, tmpVgprRes, comment="LSU offset: Get LSU wave_id"))
+    if umlds == False:
+        mtLabel = str(tile01)
+        module.add(SMovB32(dst=sgpr(tmpSgpr), src=(mtForLsu + LdsPad)*lsuStride, \
+          comment="LSU offset: stride = lsuStride(%u)*(MT%s(%u) + PAD%s(%u))" % (lsuStride, mtLabel, mtForLsu, mtLabel, LdsPad)))
+    else:
+        module.add(SMovB32(dst=sgpr(tmpSgpr), src=lsuStride, \
+          comment="LSU offset: stride = lsuStride(%u) when umlds==True" % (lsuStride)))
+    module.add(VMulLOU32(dst=vgpr(wave_id), src0=sgpr(tmpSgpr), src1=vgpr(wave_id), \
+      comment="LSU offset: lsuoffset = wave_id*lsuStride*(MT%u+PAD)"%tile01))
+
+
+def _lra_today(module, case):
+    _lra_body(module, case)
+
+
+def _lra_now(module, case):
+    lsuOffset = Module("LSU offset")
+    _lra_body(lsuOffset, case)
+    module.appendModule(vectorStaticAlignDown(vgpr(_LRA_WAVE), vgpr("Serial"), case[0] * case[1],
+                                              _lra_stride(case), lsuOffset))
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_a8_lra_lsu_offset_text_unchanged_on_old_targets(isa):
+    _check_old_targets(isa, _lra_today, _lra_now, _LRA_CASES)
+
+
+@pytest.mark.parametrize("isa", _DELAY_ISAS)
+def test_a8_lra_lsu_offset_delay_alu_unchanged(isa):
+    _check_delay_alu(isa, _LRA_FRAME, _lra_today, _lra_now, _LRA_CASES)
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+def test_a8_lra_lsu_offset_both_targets(isa):
+    """gfx1250: one v_and_b32 when the stride undoes the divide, today's sequence otherwise;
+    gfx950: today's sequence. Both equal (Serial / (WavefrontSize*numWavesPerLsu)) * stride."""
+    _target(isa)
+    tids = list(range(4096)) + _U32
+    for case in _LRA_CASES:
+        today, now = Module("t"), Module("n")
+        _lra_today(today, case)
+        _lra_now(now, case)
+        if isa == NEW and _lra_folds(case):
+            assert Program(now).opcodes() == ["v_and_b32"], case
+        else:
+            assert str(now) == str(today), case
+        if case[1] & (case[1] - 1):
+            continue  # a magic divide; the interpreter has no v_mul_hi_u32
+        prog, d, stride = Program(now), case[0] * case[1], _lra_stride(case)
+        for tid in tids:
+            assert prog.run({"vSerial": tid})["v5"] == mul(tid // d, stride), (case, tid)
