@@ -53,12 +53,12 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
   SCBranchSCC1, SCBranchVCCNZ, SCBranchVCCZ, SCMovB32, SCSelectB32, SCSelectB64, SCmpEQI32, \
   SCmpEQU32, SCmpEQU64, SCmpGeI32, SCmpGeU32, SCmpGtI32, SCmpGtU32, SCmpKEQU32, \
   SCmpKGeU32, SCmpKGtU32, SCmpKLGU32, SCmpLeI32, SCmpLeU32, SCmpLgU32, SCmpLtU32, SCmpLtI32, \
-  SEndpgm, SFf1B32, SGetRegB32, SLShiftLeft2AddU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, \
+  SEndpgm, SFf1B32, SGetRegB32, SLShiftLeft2AddU32, SLShiftLeft3AddU32, SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, \
   SLShiftRightB64, SLoadB32, SLoadB64, SLoadB128, SMFMAInstruction, SMemLoadInstruction, SMaxI32, SMaxU32, SMinI32, \
   SMinU32, SMovB32, SMovB64, SMulHIU32, SMulI32, SNop, SOrB32, SOrB64, SOrSaveExecB32, \
   SOrSaveExecB64, SSExtI16toI32, SSetMask, SSetPCB64, SSetRegIMM32B32, SSetPrior, SSleep, SSubBU32, SSubI32, SSubU32, SSubU64, SSetVgprMsb,\
   SWaitCnt, SWaitAlu, SXorB32, VAShiftRightI32, VAccvgprReadB32, VAccvgprWrite, VAccvgprWriteB32, \
-  VAdd3U32, VAddCCOU32, VAddCOU32, VAddF32, VAddF64, VAddLShiftLeftU32, VAddU32, VAndB32, \
+  VAdd3U32, VAddCCOU32, VAddCOU32, VAddF32, VAddF64, VAddLShiftLeftU32, VAddU32, VAndB32, VAndOrB32, \
   VBfeU32, VBfiB32, VSwapB32, VCmpEQI32, VCmpEQU32, VCmpGEI32, VCmpGEU32, VCmpGtU32, VCmpGTI32, VCmpLeI32, VCmpLtI32, \
   VCmpLtU32, VCmpNeU64, VCmpUF32, VCmpXEqU32, VCmpXGtU32, VCmpXLtU64, VCndMaskB32, VCvtF16toF32, VCvtI32toF32, \
   VCvtF32toF16, VCvtFP8toF32, VCvtInstruction, VCvtPkF32toBF16, VCvtPkF32toBF8, \
@@ -94,6 +94,7 @@ from .Components.SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagP
 from .KernelWriterModules import *
 from .AsmMemoryHelpers import dsStore, dsLoad, _vgprOffset
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide
+from .GirContract import girTagTensorLoads, girTagBranch, girTdmLoadTiles, GIR_SINGLE_TILE_GUARD
 from .Components.TDMFuse import TDM_SCALE_TENSORS, tdmFusePaired, tdmFusedGroups, tdmGroupPartner, \
                                 tdmGroupWaveRanges, \
                                 tdmPairedSwapMask, \
@@ -122,6 +123,7 @@ from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, D
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
+from .Common import GroupedNativeArgs
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
 from .Common.Utilities import complexWmmaSplitSupported as _complexWmmaSplitSupported
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
@@ -1324,7 +1326,7 @@ class KernelWriterAssembly(KernelWriter):
       valid = True
       if width < blockWidth:
         valid = False
-      
+
       if ((width / blockWidth) != floor(width / blockWidth)):
         valid = False
 
@@ -2162,7 +2164,7 @@ class KernelWriterAssembly(KernelWriter):
       _save = tailFoldRegionKSave(self, kernel, _tc)
       if _save:
         module.add(self.defineSgpr(_save, 1))
-        
+
     if kernel["enableTDMMetadata"]:
       module.add(self.defineSgpr("tdmMetadataGroup0", 4, 4))
       module.add(self.defineSgpr("tdmMetadataGroup1", 8, 4))
@@ -2827,7 +2829,7 @@ class KernelWriterAssembly(KernelWriter):
       macroAndSetImplClassic()
     else:
       macroAndSetVgprImplSubtile()
-      
+
     ########################################
     # SGPR Macros
     ########################################
@@ -2955,7 +2957,7 @@ class KernelWriterAssembly(KernelWriter):
       srdUpperValue = SrdUpperValue(self.states.version)
       module.addComment2("Bits 127:96 of SRD.\n" + srdUpperValue.desc())
       module.add(ValueSet("Srd127_96", srdUpperValue.getValue(), format=1))
-    
+
     if ((kernel["GlobalSplitU"] == -1 or kernel["GlobalSplitU"] > 0) and (kernel["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel" or kernel["AdaptiveGemmGSUA"] == 1)):
       module.addComment0("MT offset for 64b address (=MT0*MT1*bpeC)")
       reductionOffset = int(kernel["MacroTile0"]*kernel["MacroTile1"]*self.states.bpeCinternal)
@@ -3430,6 +3432,8 @@ class KernelWriterAssembly(KernelWriter):
       msg = "decoupled PGR thick-wait not covered in the emitted assembly"
     elif self.states.overflowedResources == 12:
       msg = "tail LDS reset has one block stride and a divergent pair has two"
+    elif self.states.overflowedResources == 13:
+      msg = "3 LDS buffers need the GIR frame contract, which does not cover this kernel"
     else:
       msg = "unknown"
 
@@ -3585,7 +3589,7 @@ class KernelWriterAssembly(KernelWriter):
                 sgprIdx: int = tmpSgprRes.idx
                 module.add(SMovB64(dst=sgpr(sgprIdx, 2), src=sgpr("AddressC", 2)))
                 module.add(SLoadB64(dst=sgpr("AddressC", 2), base=sgpr(sgprIdx, 2), soffset=sgpr(tmpSgpr), comment="load global buffer C address"))
-            else:            
+            else:
               module.add(SLoadB64(dst=sgpr("AddressC", 2), base=sgpr("AddressC",2), soffset=sgpr(tmpSgpr), comment="load global buffer C address"))
 
         module.add(endCheckLabel)
@@ -3609,7 +3613,7 @@ class KernelWriterAssembly(KernelWriter):
             module.add(SMovB64(dst=sgpr(sgprIdx, 2), src=sgpr("AddressA", 2)))
             module.add(SLoadB64(dst=sgpr("AddressA", 2), base=sgpr(sgprIdx, 2), soffset=sgpr(tmpSgpr), comment="load global buffer A address"))
             module.add(SMovB64(dst=sgpr(sgprIdx, 2), src=sgpr("AddressB", 2)))
-            module.add(SLoadB64(dst=sgpr("AddressB", 2), base=sgpr(sgprIdx, 2), soffset=sgpr(tmpSgpr), comment="load global buffer B address"))          
+            module.add(SLoadB64(dst=sgpr("AddressB", 2), base=sgpr(sgprIdx, 2), soffset=sgpr(tmpSgpr), comment="load global buffer B address"))
         else:
           module.add(SLoadB64(dst=sgpr("AddressA", 2), base=sgpr("AddressA",2), soffset=sgpr(tmpSgpr), comment="load global buffer A address"))
           module.add(SLoadB64(dst=sgpr("AddressB", 2), base=sgpr("AddressB",2), soffset=sgpr(tmpSgpr), comment="load global buffer B address"))
@@ -3791,7 +3795,7 @@ class KernelWriterAssembly(KernelWriter):
     if self.states.mxsa.numVgprLocalReadAddr > 0:
       module.add(self.lraSwapAddressesForDTLPad(kernel, tPA["MX"]))
       module.add(self.lraAddressesInitFor3LDSBlk(kernel, tPA["MX"], False, True))
-      
+
     if self.states.b.numVgprLocalReadAddr > 0:
       module.add(self.lraSwapAddressesForDTLPad(kernel, tPB))
       module.add(self.lraAddressesInitFor3LDSBlk(kernel, tPB, False, True))
@@ -4084,19 +4088,19 @@ class KernelWriterAssembly(KernelWriter):
       and mt0 & (mt0 - 1) == 0 and mt1 & (mt1 - 1) == 0 \
       and not gsuPerGemmCode
 
-  def groupedGemmWaveSearchChunks(self, kernel, maxChunksPerLoad=6) -> int:
+  def groupedGemmWaveSearchChunks(self, kernel, maxChunksPerLoad=6, hdrDwords=4) -> int:
     """
     Chunks of 64 gemm headers to load per round trip: the largest count whose
-    4 header VGPRs per chunk and 5 scratch VGPRs fit without lowering the
-    kernel's occupancy, or 0 if not even one chunk fits.
+    hdrDwords header VGPRs per chunk and 5 scratch VGPRs fit without lowering
+    the kernel's occupancy, or 0 if not even one chunk fits.
     """
     vgprBudget, _ = self.getMaxRegsForOccupancy(kernel["NumThreads"], self.vgprPool.size(), self.sgprPool.size(),
                                                 self.getLdsSize(kernel), self.agprPool.size(), self.states.doubleVgpr)
     return next((u for u in range(maxChunksPerLoad, 0, -1)
-                 if self.vgprPool.availableBlockMaxVgpr(vgprBudget, 4 * u + 5, 4) >= 4 * u + 5), 0)
+                 if self.vgprPool.availableBlockMaxVgpr(vgprBudget, hdrDwords * u + 5, hdrDwords) >= hdrDwords * u + 5), 0)
 
   def groupedGemmWaveSearch(self, kernel, sgprNumsOfGemm, tmpSgpr, tmpSgprM, sgprChunk, sgprStride, labelFound,
-                            U) -> Module:
+                            U, native=None, shadow=None, wide=False) -> Module:
     """
     Find the gemm that owns WorkGroup0, 64 gemms per chunk: each lane loads the
     (M, N, B, K) header of one gemm, the wave prefix-sums the tile counts and
@@ -4108,6 +4112,15 @@ class KernelWriterAssembly(KernelWriter):
     prefix, LoopCounter (sgprChunk) = gemm index + 1. Workgroups past the last
     tile end here (see groupedSurplusEarlyExit), otherwise they resolve to the
     last gemm, as in the linear search.
+
+    native, for the native grouped arguments, holds a (base, stride, offset)
+    triple each for M and N, base and stride SGPRs and offset a constant: a lane
+    reads the dword at base + gemm index * stride + offset, a 32-bit or uniform
+    value, or with wide the 64-bit value there, stride 8 or uniform. A gemm whose
+    M or N is negative or at least 2^32 reads as 0 x 0, as packGroupedRecords makes
+    it. B is 1 and SizesSum is left to the caller. shadow, if given, runs while
+    the first chunk's headers load, once per load round; it must not touch the
+    search's registers.
     """
     module = Module("GroupedGemm wave search")
     sgprBase  = tmpSgpr.idx
@@ -4117,16 +4130,24 @@ class KernelWriterAssembly(KernelWriter):
     sgprAddrM = tmpSgpr.idx + 6
     sgprAccum = tmpSgpr.idx + 7
     sgprNumWG0 = sgprScr
+    # Native: the lanes whose M and N fit, and with wide the masks of their high dwords
+    # until the hit.
+    sgprFits = sgprBase
+    sgprHiMasks = (sgprLane, sgprAddrM)
     rowEnds = [tmpSgprM + i for i in range(4)]
 
-    vHdr = self.vgprPool.checkOutAligned(4 * U + 5, 4, tag="ggWaveSearch")
-    vLane, vOff, vTiles, vPre, vRow = [vHdr + 4 * U + i for i in range(5)]
+    hdrDwords = 2 if native and not wide else 4
+    # Header dwords of M and N: wide native headers are (M, N) as 64-bit values.
+    posM, posN = 0, 2 if wide else 1
+    vHdr = self.vgprPool.checkOutAligned(hdrDwords * U + 5, hdrDwords, tag="ggWaveSearch")
+    vLane, vOff, vTiles, vPre, vRow = [vHdr + hdrDwords * U + i for i in range(5)]
 
-    labelLoop      = Label("GG_WaveSearch_Loop", "")
-    labelLoadsDone = Label("GG_WaveSearch_LoadsDone", "")
-    labelHit    = [Label("GG_WaveSearch_Hit%u" % u, "") for u in range(U)]
-    labelLast   = [Label("GG_WaveSearch_Last%u" % u, "") for u in range(U)]
-    labelSelect = [Label("GG_WaveSearch_Select%u" % u, "") for u in range(U)]
+    prefix = "GG_WaveSearch" if not native else "GG_NativeSearch64" if wide else "GG_NativeSearch"
+    labelLoop      = Label(prefix + "_Loop", "")
+    labelLoadsDone = Label(prefix + "_LoadsDone", "")
+    labelHit    = [Label(prefix + "_Hit%u" % u, "") for u in range(U)]
+    labelLast   = [Label(prefix + "_Last%u" % u, "") for u in range(U)]
+    labelSelect = [Label(prefix + "_Select%u" % u, "") for u in range(U)]
 
     def gemmIndex(u):
       module.add(VAddU32(dst=vgpr(vOff), src0=sgpr(sgprChunk), src1=vgpr(vLane), comment="gemm index"))
@@ -4136,6 +4157,11 @@ class KernelWriterAssembly(KernelWriter):
 
     module.addComment1("Grouped Gemm:: wave-parallel search, 64 gemms per chunk, %u chunks per load" % U)
     module.add(SWaitCnt(kmcnt=0))
+    if wide:
+      # The high dword of a uniform value is the next slot's low dword.
+      for i, (_, stride, _) in enumerate(native):
+        module.add(SCmpEQU32(src0=sgpr(stride), src1=8))
+        module.add(SCSelectB32(dst=sgpr(sgprHiMasks[i]), src0=-1, src1=0, comment="%s: high dword mask" % "MN"[i]))
     module.add(VAndB32(dst=vgpr(vLane), src0=63, src1=vgpr("Serial"), comment="lane id"))
     module.add(SMovB32(dst=sgpr(sgprChunk), src=0, comment="first gemm of the load"))
     module.add(SMovB32(dst=sgpr(sgprAccum), src=0, comment="tiles before the chunk"))
@@ -4147,29 +4173,56 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SCBranchSCC1(labelName=labelLoadsDone.getLabelName()))
       gemmIndex(u)
       module.add(VCndMaskB32(dst=vgpr(vOff), src0=0, src1=vgpr(vOff), src2=sgpr(sgprCmp, 2), comment="out-of-range lanes read gemm 0"))
-      module.add(VMulLOU32(dst=vgpr(vOff), src0=vgpr(vOff), src1=sgpr(sgprStride), comment="gemm index * arg stride"))
-      module.add(VAddU32(dst=vgpr(vOff), src0=sgpr(sgprAddrM), src1=vgpr(vOff), comment="+ offset of the first gemm"))
-      module.add(GlobalLoadB128(dst=vgpr(vHdr + 4 * u, 4), vaddr=vgpr(vOff), saddr=sgpr(sgprBase, 2),
-                                modifier=GLOBALModifiers(offset=0), comment="chunk %u: load M, N, B, K" % u))
+      if native:
+        # N first: its address goes to vPre, which is free until the scan.
+        for i, vAddr in ((1, vPre), (0, vOff)):
+          base, stride, offset = native[i]
+          module.add(VMulLOU32(dst=vgpr(vAddr), src0=vgpr(vOff), src1=sgpr(stride), comment="gemm index * element size"))
+          load, dwords = (GlobalLoadB64, 2) if wide else (GlobalLoadB32, 1)
+          module.add(load(dst=vgpr(vHdr + hdrDwords * u + (posN if i else posM), dwords), vaddr=vgpr(vAddr),
+                          saddr=sgpr(base, 2), modifier=GLOBALModifiers(offset=offset),
+                          comment="chunk %u: load %s" % (u, "MN"[i])))
+      else:
+        module.add(VMulLOU32(dst=vgpr(vOff), src0=vgpr(vOff), src1=sgpr(sgprStride), comment="gemm index * arg stride"))
+        module.add(VAddU32(dst=vgpr(vOff), src0=sgpr(sgprAddrM), src1=vgpr(vOff), comment="+ offset of the first gemm"))
+        module.add(GlobalLoadB128(dst=vgpr(vHdr + 4 * u, 4), vaddr=vgpr(vOff), saddr=sgpr(sgprBase, 2),
+                                  modifier=GLOBALModifiers(offset=0), comment="chunk %u: load M, N, B, K" % u))
+      if u == 0 and shadow is not None:
+        module.add(shadow)
     module.add(labelLoadsDone)
     module.add(SWaitCnt(vlcnt=0))
 
     for u in range(U):
-      hdr = vHdr + 4 * u
+      hdr = vHdr + hdrDwords * u
       module.addComment0("chunk %u" % u)
       gemmIndex(u)
-      # Divide before rounding up: adding MT - 1 to a uint32 dimension can wrap.
-      for dst, remainder, size, tile in ((vTiles, vRow, hdr, kernel["MacroTile0"]),
-                                         (vRow, vOff, hdr + 1, kernel["MacroTile1"])):
-        module.add(VLShiftRightB32(dst=vgpr(dst), shiftHex=log2(tile), src=vgpr(size)))
-        module.add(VAndB32(dst=vgpr(remainder), src0=tile - 1, src1=vgpr(size)))
-        module.add(VCmpLtU32(dst=VCC(), src0=0, src1=vgpr(remainder)))
-        module.add(VAddCCOU32(dst=vgpr(dst), dst1=VCC(), src0=vgpr(dst), src1=0, src2=VCC(), comment="ceil(size / MT)"))
+      if wide:
+        module.add(VAndB32(dst=vgpr(vPre), src0=sgpr(sgprHiMasks[0]), src1=vgpr(hdr + posM + 1)))
+        module.add(VAndOrB32(dst=vgpr(vPre), src0=vgpr(hdr + posN + 1), src1=sgpr(sgprHiMasks[1]), src2=vgpr(vPre)))
+        module.add(VCmpEQU32(dst=sgpr(sgprFits, 2), src0=0, src1=vgpr(vPre), comment="M and N below 2^32?"))
+      elif native:
+        module.add(VOrB32(dst=vgpr(vPre), src0=vgpr(hdr + posM), src1=vgpr(hdr + posN)))
+        module.add(VCmpLeI32(dst=sgpr(sgprFits, 2), src0=0, src1=vgpr(vPre), comment="M and N not negative?"))
+      for dst, remainder, size, tile in ((vTiles, vRow, hdr + posM, kernel["MacroTile0"]),
+                                         (vRow, vOff, hdr + posN, kernel["MacroTile1"])):
+        if native and not wide:
+          # Sizes that fit are below 2^31, so adding MT - 1 cannot wrap.
+          module.add(VAddU32(dst=vgpr(dst), src0=tile - 1, src1=vgpr(size)))
+          module.add(VLShiftRightB32(dst=vgpr(dst), shiftHex=log2(tile), src=vgpr(dst), comment="ceil(size / MT)"))
+        else:
+          # Divide before rounding up: adding MT - 1 to a uint32 dimension can wrap.
+          module.add(VLShiftRightB32(dst=vgpr(dst), shiftHex=log2(tile), src=vgpr(size)))
+          module.add(VAndB32(dst=vgpr(remainder), src0=tile - 1, src1=vgpr(size)))
+          module.add(VCmpLtU32(dst=VCC(), src0=0, src1=vgpr(remainder)))
+          module.add(VAddCCOU32(dst=vgpr(dst), dst1=VCC(), src0=vgpr(dst), src1=0, src2=VCC(), comment="ceil(size / MT)"))
       module.add(VMulLOU32(dst=vgpr(vTiles), src0=vgpr(vTiles), src1=vgpr(vRow)))
-      module.add(VMulLOU32(dst=vgpr(vTiles), src0=vgpr(vTiles), src1=vgpr(hdr + 2), comment="* batch"))
+      if not native:
+        module.add(VMulLOU32(dst=vgpr(vTiles), src0=vgpr(vTiles), src1=vgpr(hdr + 2), comment="* batch"))
       if kernel["GlobalSplitU"] != 0:
         module.add(SAndB32(dst=sgpr(sgprScr), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
         module.add(VMulLOU32(dst=vgpr(vTiles), src0=vgpr(vTiles), src1=sgpr(sgprScr), comment="* GSU"))
+      if native:
+        module.add(SAndB64(dst=sgpr(sgprCmp, 2), src0=sgpr(sgprCmp, 2), src1=sgpr(sgprFits, 2), comment="and M and N fit"))
       module.add(VCndMaskB32(dst=vgpr(vTiles), src0=0, src1=vgpr(vTiles), src2=sgpr(sgprCmp, 2), comment="out-of-range lanes own no tiles"))
 
       module.addComment0("inclusive scan within each row of 16 lanes")
@@ -4205,7 +4258,7 @@ class KernelWriterAssembly(KernelWriter):
 
     surplusExit = self.groupedSurplusEarlyExit(kernel)
     for u in range(U):
-      hdr = vHdr + 4 * u
+      hdr = vHdr + hdrDwords * u
       module.add(labelLast[u])
       if surplusExit:
         module.add(SEndpgm(comment="past the last tile of every gemm: no work"))
@@ -4220,8 +4273,15 @@ class KernelWriterAssembly(KernelWriter):
       module.add(SCmpEQI32(src0=sgpr(sgprLane), src1=-1))
       module.add(SCSelectB32(dst=sgpr(sgprLane), src0=sgpr(sgprScr), src1=sgpr(sgprLane)))
       module.add(labelSelect[u])
-      for i in range(4):
-        module.add(VReadlaneB32(dst=sgpr(tmpSgprM + i), src0=vgpr(hdr + i), src1=sgpr(sgprLane)))
+      for i, pos in enumerate((posM, posN) if native else range(hdrDwords)):
+        module.add(VReadlaneB32(dst=sgpr(tmpSgprM + i), src0=vgpr(hdr + pos), src1=sgpr(sgprLane)))
+      if native:
+        module.add(SMovB32(dst=sgpr(tmpSgprM + 2), src=1, comment="batch"))
+        if not surplusExit:
+          module.add(SLShiftRightB64(dst=sgpr(sgprCmp, 2), shiftHex=sgpr(sgprLane), src=sgpr(sgprFits, 2)))
+          module.add(SBitcmp1B32(src0=sgpr(sgprCmp), src1=0, comment="M and N fit?"))
+          for i in range(2):
+            module.add(SCSelectB32(dst=sgpr(tmpSgprM + i), src0=sgpr(tmpSgprM + i), src1=0, comment="else 0 x 0"))
       module.add(VReadlaneB32(dst=sgpr(sgprNumWG0), src0=vgpr(vTiles), src1=sgpr(sgprLane), comment="tiles of the gemm"))
       module.add(VReadlaneB32(dst=sgpr(sgprAccum), src0=vgpr(vPre), src1=sgpr(sgprLane), comment="inclusive tile prefix"))
       module.add(SAddU32(dst=sgpr(sgprChunk), src0=sgpr(sgprChunk), src1=sgpr(sgprLane)))
@@ -4230,6 +4290,261 @@ class KernelWriterAssembly(KernelWriter):
       module.add(SBranch(labelName=labelFound.getLabelName()))
 
     self.vgprPool.checkIn(vHdr)
+    return module
+
+  def groupedGemmNativeSearch(self, kernel, sgprNumsOfGemm, tmpSgpr, tmpSgprM, sgprChunk, labelFound, native,
+                              shadow=None, chunks=None) -> Module:
+    """
+    groupedGemmWaveSearch on the native M and N, wide if either is an array of
+    64-bit values: stride 8 in native. shadow, if given, makes the shadow module of
+    each search. chunks is the (32-bit, wide) chunk counts; by default the most that
+    keep the kernel's occupancy, at least 1.
+    """
+    if chunks is None:
+      chunks = tuple(self.groupedGemmWaveSearchChunks(kernel, hdrDwords=h) or 1 for h in (2, 4))
+    sgprScr = tmpSgpr.idx + 4
+    labelWide = Label("GG_NativeSearch64_Entry", "")
+    module = Module("GroupedGemm native search")
+    module.add(SOrB32(dst=sgpr(sgprScr), src0=sgpr(native[0][1]), src1=sgpr(native[1][1])))
+    module.add(SBitcmp1B32(src0=sgpr(sgprScr), src1=3, comment="64-bit sizes?"))
+    module.add(SCBranchSCC1(labelName=labelWide.getLabelName()))
+    for wide, U in zip((False, True), chunks):
+      if wide:
+        module.add(labelWide)
+      module.add(self.groupedGemmWaveSearch(kernel, sgprNumsOfGemm, tmpSgpr, tmpSgprM, sgprChunk, None, labelFound, U,
+                                            native=native, shadow=shadow() if shadow else None, wide=wide))
+    return module
+
+  def groupedNativeArgsEnabled(self, kernel) -> bool:
+    return kernel["InternalSupportParams"].get("SupportGroupedNativeArgs", False)
+
+  # Where the prologue puts the M and N slots for the native wave search; the found
+  # gemm's pointers replace them, on the record path too.
+  groupedNativeSearchSlots = (("AddressA", GroupedNativeArgs.SLOT_M), ("AddressB", GroupedNativeArgs.SLOT_N))
+
+  def groupedGemmNativeArgs(self, kernel, sgprNumsOfGemm, tmpSgpr, tmpSgprM, sgprChunk, labelTail) -> Module:
+    """
+    Native grouped arguments (Common/GroupedNativeArgs.py), entered with
+    KernArgAddress at the kernarg segment and the M and N slots where
+    groupedNativeSearchSlots says. While the wave search waits for its loads, the
+    other slots are loaded, alpha and beta read, and the strides set as if K and the
+    leading dimensions were uniform, as they usually are: then the found gemm only
+    loads its pointers. Otherwise it reads its sizes and scalars itself, and ends
+    without output if K or a leading dimension is negative or at least 2^32, as
+    with its 0 x 0 record in the pack. Lanes take no part: each VALU instruction in
+    this prologue costs about three SALU ones. The strides follow from the sizes as
+    in packGroupedRecords (hipBLASLt rocblaslt_grouped_matmul.cpp), but for the batch
+    strides: they only multiply the batch index and the batch count minus one, both
+    0 here. KernArgAddress then moves to the pseudo-record, so the code from
+    labelTail on reads the copied tail.
+    """
+    assert self.groupedGemmWaveSearchSupported(kernel)
+    pt = kernel["ProblemType"]
+    mx = bool(pt["MXBlockA"])
+    useBeta = pt["UseBeta"]
+    transA, transB = pt["TransposeA"], pt["TransposeB"]
+    GNA = GroupedNativeArgs
+    st = self.states
+    for t in (st.a, st.b, st.c, st.d) + ((st.mxsa, st.mxsb) if mx else ()):
+      assert t.numSgprStrides == 2
+    assert st.rpga == 2 and st.numSgprAlpha == 1 and (st.numSgprBeta == 1 or not useBeta)
+    assert st.userArgsInfo.totalSize == GNA.recordSize(mx)
+    assert not (st.preloadScaleA or st.preloadScaleB)
+    assert not st.archCaps["EnableXnackReplay"], "scalar loads below overwrite their own base"
+
+    def kernArg():
+      return sgpr("KernArgAddress", 2)
+
+    module = Module("GroupedGemm native args")
+    module.addComment1("Grouped Gemm: native arguments, one 8-byte slot per input at kernarg %u" % GNA.NATIVE_BASE)
+    module.add(SAndN2B32(dst=sgpr(sgprNumsOfGemm), src0=sgpr(sgprNumsOfGemm), src1=hex(1 << GNA.NATIVE_FLAG_BIT),
+                         comment="clear the native flag"))
+
+    # MX scale strides: the padded K blocks where K is the rows of the scale tensor,
+    # else the padded free dimension.
+    mxKRows = [s for s, kIsRows in (("StridesMXSA", transA), ("StridesMXSB", not transB)) if kIsRows] if mx else []
+    mxFree = [(s, size) for s, size, kIsRows in (("StridesMXSA", tmpSgprM, transA),
+                                                 ("StridesMXSB", tmpSgprM + 1, not transB)) if not kIsRows] if mx else []
+
+    with self.allocTmpSgpr(27 if transA else 29, 4, tag="ggNativeArgs") as slots:
+      # Size slots stay as loaded until the found gemm resolves them; a slot pair
+      # loaded with s_load_dwordx4 starts 4-aligned. The rows of a transposed A are K.
+      t = slots.idx
+      sAlpha, sBeta, sK = t, t + 2, t + 4
+      sARows = None if transA else t + 6
+      u = t + (6 if transA else 8)
+      sPtrA, sPtrB, sLdA, sLdB, sLdC, sLdD, sBRows, sCRows = range(u, u + 16, 2)
+      sMSize, sNSize, sMx, sFlag, sTmp = range(u + 16, u + 21)
+
+      (sM, _), (sN, _) = self.groupedNativeSearchSlots
+      for desc, size in ((sM, sMSize), (sN, sNSize)):
+        module.add(SAndB32(dst=sgpr(size), src0=3, src1=sgpr(desc), comment="0: uniform, 1 or 2: array"))
+        module.add(SCSelectB64(dst=sgpr(desc, 2), src0=sgpr(desc, 2), src1=kernArg(), comment="base"))
+        module.add(SAndN2B32(dst=sgpr(desc), src0=sgpr(desc), src1=3, comment="global loads use address bits 1:0"))
+        module.add(SLShiftLeftB32(dst=sgpr(size), shiftHex=2, src=sgpr(size), comment="element size"))
+
+      # (value, its slot pair, slot)
+      scalars = [("Alpha", sAlpha, GNA.SLOT_ALPHA)] + ([("Beta", sBeta, GNA.SLOT_BETA)] if useBeta else [])
+      lds = [("StridesA", sLdA, GNA.SLOT_LDA), ("StridesB", sLdB, GNA.SLOT_LDB),
+             ("StridesC", sLdC, GNA.SLOT_LDC), ("StridesD", sLdD, GNA.SLOT_LDD)]
+      # (pointer, its slot until the found gemm's load, slot); AddressA and AddressB
+      # hold the search's slots.
+      pointers = [("AddressA", sPtrA, GNA.SLOT_A), ("AddressB", sPtrB, GNA.SLOT_B),
+                  ("AddressC", "AddressC", GNA.SLOT_C), ("AddressD", "AddressD", GNA.SLOT_D)]
+      if mx:
+        pointers += [("AddressMXSA", "AddressMXSA", GNA.SLOT_MXSA), ("AddressMXSB", "AddressMXSB", GNA.SLOT_MXSB)]
+      loads = [(SLoadB128 if useBeta else SLoadB64, sAlpha, 4 if useBeta else 2, GNA.SLOT_ALPHA),
+               (SLoadB64 if transA else SLoadB128, sK, 2 if transA else 4, GNA.SLOT_K)] \
+        + [(SLoadB64, pair, 2, slot) for _, pair, slot in lds] \
+        + [(SLoadB64, sBRows, 2, GNA.SLOT_B_ROWS), (SLoadB64, sCRows, 2, GNA.SLOT_C_ROWS)] \
+        + [(SLoadB64, held, 2, slot) for _, held, slot in pointers]
+
+      def slotLoads():
+        shadow = Module("GroupedGemm native slots")
+        shadow.addComment0("the other slots, while the headers load")
+        for load, dst, dwords, slot in loads:
+          shadow.add(load(dst=sgpr(dst, dwords), base=kernArg(), soffset=hex(GNA.slotOffset(slot))))
+        if mx:
+          shadow.add(SLoadB32(dst=sgpr(sMx), base=kernArg(), soffset=hex(GNA.valueOffset(GNA.SLOT_MX_PARAMS)),
+                              comment="MX parameters"))
+        shadow.add(SWaitCnt(kmcnt=0))
+        shadow.addComment0("flag what the found gemm must read itself: size arrays, K = 0, per-gemm scalars")
+        shadow.add(SCmpEQU64(src0=sgpr(sK, 2), src1=0, comment="uniform K = 0?"))
+        shadow.add(SCSelectB32(dst=sgpr(sFlag), src0=1, src1=sgpr(sK), comment="bits 31:0 of an array slot are nonzero"))
+        for _, pair, _ in lds:
+          shadow.add(SOrB32(dst=sgpr(sFlag), src0=sgpr(sFlag), src1=sgpr(pair)))
+        if useBeta:
+          shadow.add(SOrB32(dst=sgpr(sTmp), src0=sgpr(sAlpha), src1=sgpr(sBeta)))
+        shadow.add(SAndB32(dst=sgpr(sTmp), src0=2, src1=sgpr(sTmp if useBeta else sAlpha), comment="per-gemm scalars?"))
+        shadow.add(SOrB32(dst=sgpr(sFlag), src0=sgpr(sFlag), src1=sgpr(sTmp)))
+        shadow.addComment0("alpha and beta unless per gemm, and the strides of uniform sizes")
+        for dst, pair, slot in scalars:
+          shadow.add(SAndB32(dst=sgpr(sTmp), src0=3, src1=sgpr(pair), comment="0: uniform"))
+          shadow.add(SCSelectB64(dst=sgpr(pair, 2), src0=sgpr(pair, 2), src1=kernArg(), comment="base"))
+          shadow.add(SLoadB32(dst=sgpr(dst), base=sgpr(pair, 2), soffset=hex(GNA.valueOffset(slot))))
+        for strides, pair, _ in lds:
+          shadow.add(SMovB32(dst=sgpr(strides), src=sgpr(pair + 1), comment="uniform ld"))
+        shadow.add(self.groupedNativeMXKBlocks(sK + 1, sMx, sTmp, mxKRows))
+        return shadow
+
+      labelFound = Label("GG_Native_FOUND", "")
+      search = ((sM, sMSize, GNA.valueOffset(GNA.SLOT_M)), (sN, sNSize, GNA.valueOffset(GNA.SLOT_N)))
+      module.add(self.groupedGemmNativeSearch(kernel, sgprNumsOfGemm, tmpSgpr, tmpSgprM, sgprChunk, labelFound, search,
+                                              shadow=slotLoads))
+
+      # The search leaves the tiles of the gemm in tmpSgpr + 4 and the inclusive tile
+      # prefix in tmpSgpr + 7.
+      sWgLeft, sG4, sG8, sOff, sRowsD, sRows = [tmpSgpr.idx + i for i in range(6)]
+      labelPerGemm = Label("GG_Native_PerGemm", "")
+      labelArgsEnd = Label("GG_Native_ArgsEnd", "")
+      module.addComment1("Grouped Gemm: native arguments of the found gemm")
+      module.add(labelFound)
+      module.add(SSubU32(dst=sgpr(sWgLeft), src0=sgpr(tmpSgpr.idx + 7), src1=sgpr(tmpSgpr.idx + 4), comment="tiles before the gemm"))
+      module.add(SSubU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(sWgLeft)))
+      module.add(SLShiftLeft3AddU32(dst=sgpr(sG8), src0=sgpr(sgprChunk), src1=-8, comment="gemm index * 8"))
+      for name, held, _ in pointers:
+        module.add(SLoadB64(dst=sgpr(name, 2), base=sgpr(held, 2), soffset=sgpr(sG8)))
+      if mxFree:
+        module.add(SBfeU32(dst=sgpr(sOff), src0=sgpr(sMx), src1=hex(0x80008), comment="free multiple - 1"))
+        for strides, size in mxFree:
+          module.add(SAddU32(dst=sgpr(strides), src0=sgpr(size), src1=sgpr(sOff)))
+          module.add(SAndN2B32(dst=sgpr(strides), src0=sgpr(strides), src1=sgpr(sOff), comment="padded free dimension"))
+      module.add(SMovB32(dst=sgpr("SizesSum"), src=sgpr(sK + 1), comment="uniform K"))
+      module.add(SCmpLgU32(src0=sgpr(sFlag), src1=0))
+      module.add(SCBranchSCC1(labelName=labelPerGemm.getLabelName(), comment="sizes or scalars per gemm, or K = 0"))
+      module.add(labelArgsEnd)
+      module.add(SAddU32(dst=sgpr("KernArgAddress"), src0=sgpr("KernArgAddress"), src1=hex(GNA.pseudoRecordOffset(mx)),
+                         comment="pseudo-record: its tail is the copied record tail"))
+      module.add(SAddCU32(dst=sgpr("KernArgAddress+1"), src0=sgpr("KernArgAddress+1"), src1=0))
+      module.add(SBranch(labelName=labelTail.getLabelName()))
+
+      module.addComment1("Grouped Gemm: sizes and scalars of the found gemm")
+      module.add(labelPerGemm)
+      module.add(SLShiftLeft2AddU32(dst=sgpr(sG4), src0=sgpr(sgprChunk), src1=-4, comment="gemm index * 4"))
+      # (bits 31:0, slot pair, slot). Bits 63:32 land in the second SGPR of the pair: the
+      # high dword of a 64-bit value, else the value again, which the shift count kept in
+      # the first SGPR sign-extends. The rows go to the pointer slots, which the pointer
+      # loads have read.
+      aRows = ("SizesSum", sK) if transA else (sPtrA, sARows)
+      bRows, cRows = (sPtrA + 1, sBRows), (sPtrB, sCRows)
+      sizes = [("SizesSum", sK, GNA.SLOT_K)] + ([(*aRows, GNA.SLOT_A_ROWS)] if not transA else []) + lds \
+        + [(*bRows, GNA.SLOT_B_ROWS), (*cRows, GNA.SLOT_C_ROWS)]
+      for lo, pair, slot in sizes:
+        module.add(SAndB32(dst=sgpr(sOff), src0=3, src1=sgpr(pair), comment="0: uniform, 1 or 2: array"))
+        module.add(SCSelectB64(dst=sgpr(pair, 2), src0=sgpr(pair, 2), src1=kernArg(), comment="base"))
+        module.add(SMulI32(dst=sgpr(sTmp), src0=sgpr(sG4), src1=sgpr(sOff), comment="gemm * element size"))
+        module.add(SLoadB32(dst=sgpr(lo), base=sgpr(pair, 2), soffset=sgpr(sTmp),
+                            smem=SMEMModifiers(offset=GNA.valueOffset(slot))))
+        module.add(SLShiftRightB32(dst=sgpr(sOff), shiftHex=1, src=sgpr(sOff), comment="1: 64-bit"))
+        module.add(SLShiftLeft2AddU32(dst=sgpr(sTmp), src0=sgpr(sOff), src1=sgpr(sTmp)))
+        module.add(SLoadB32(dst=sgpr(pair + 1), base=sgpr(pair, 2), soffset=sgpr(sTmp),
+                            smem=SMEMModifiers(offset=GNA.valueOffset(slot))))
+        module.add(SCmpEQU32(src0=sgpr(sOff), src1=0))
+        module.add(SCSelectB32(dst=sgpr(pair), src0=31, src1=0))
+      for dst, pair, slot in scalars:
+        labelDone = Label("GG_Native_%sDone" % dst, "")
+        module.add(SBitcmp1B32(src0=sgpr(pair), src1=1, comment="per-gemm pointers?"))
+        module.add(SCBranchSCC0(labelName=labelDone.getLabelName()))
+        module.add(SLoadB64(dst=sgpr(pair, 2), base=sgpr(pair, 2), soffset=sgpr(sG8),
+                            smem=SMEMModifiers(offset=GNA.valueOffset(slot)), comment="the gemm's pointer"))
+        module.add(SWaitCnt(kmcnt=0, comment="also the shadow's load of the value"))
+        module.add(SLoadB32(dst=sgpr(dst), base=sgpr(pair, 2), soffset=0))
+        module.add(labelDone)
+      module.add(SMaxU32(dst=sgpr(sRowsD), src0=sgpr(tmpSgprM), src1=1))
+      module.add(SWaitCnt(kmcnt=0, comment="values of the found gemm"))
+      for _, pair, _ in sizes:
+        module.add(SAShiftRightI32(dst=sgpr(pair + 1), shiftHex=sgpr(pair), src=sgpr(pair + 1), comment="bits 63:32"))
+
+      module.addComment0("leading dimensions as packGroupedRecords derives them: 0 means packed, the rows or 1")
+      sBad = tmpSgpr.idx + 6
+      labelSkip = Label("GG_Native_Skip", "")
+      module.add(SMovB32(dst=sgpr(sBad), src=sgpr(sK + 1), comment="K"))
+      for strides, ld, rows in (("StridesD", sLdD, None), ("StridesC", sLdC, cRows), ("StridesA", sLdA, aRows),
+                                ("StridesB", sLdB, bRows)):
+        if rows is None:
+          packed = (sgpr(sRowsD), 0)
+        else:
+          rowsLo, rowsPair = rows
+          module.add(SCmpLtI32(src0=sgpr(rowsPair + 1), src1=0, comment="rows < 0?"))
+          module.add(SCSelectB32(dst=sgpr(sRows), src0=1, src1=sgpr(rowsLo)))
+          module.add(SCSelectB32(dst=sgpr(sTmp), src0=0, src1=sgpr(rowsPair + 1)))
+          module.add(SMaxU32(dst=sgpr(sRows), src0=sgpr(sRows), src1=1))
+          packed = (sgpr(sRows), sgpr(sTmp))
+        module.add(SOrB32(dst=sgpr(sOff), src0=sgpr(strides), src1=sgpr(ld + 1), comment="ld = 0?"))
+        module.add(SCSelectB32(dst=sgpr(strides), src0=sgpr(strides), src1=packed[0], comment="%s ld" % strides))
+        module.add(SCSelectB32(dst=sgpr(ld + 1), src0=sgpr(ld + 1), src1=packed[1]))
+        module.add(SOrB32(dst=sgpr(sBad), src0=sgpr(sBad), src1=sgpr(ld + 1)))
+      module.add(SCmpLgU32(src0=sgpr(sBad), src1=0))
+      module.add(SCBranchSCC1(labelName=labelSkip.getLabelName(), comment="K or an ld negative or at least 2^32"))
+      module.add(SCmpEQU32(src0=sgpr("SizesSum"), src1=0))
+      module.add(SCSelectB32(dst=sgpr("Alpha"), src0=0, src1=sgpr("Alpha"), comment="K = 0: D = beta * C"))
+      module.add(self.groupedNativeMXKBlocks("SizesSum", sMx, sOff, mxKRows))
+      module.add(SBranch(labelName=labelArgsEnd.getLabelName()))
+      module.add(labelSkip)
+      module.add(SEndpgm(comment="no output, as the 0 x 0 record of packGroupedRecords"))
+    return module
+
+  def groupedNativeMXKBlocks(self, k, sMx, sTmp, strides) -> Module:
+    """Set each of strides to the MX scale stride of the K in SGPR k, where K is the rows
+    of the scale tensor, as packGroupedRecords derives it: the scale blocks over K,
+    rounded up to the K block multiple. sMx holds the MX parameters
+    (Common/GroupedNativeArgs.py). It divides before it rounds, so no K below 2^32 wraps."""
+    module = Module("GroupedGemm native MX K blocks")
+    if not strides:
+      return module
+    first = strides[0]
+    module.add(SLShiftRightB32(dst=sgpr(first), shiftHex=sgpr(sMx), src=sgpr(k),
+                               comment="K / K elements per scale; the shift reads bits 4:0"))
+    module.add(SLShiftLeftB32(dst=sgpr(sTmp), shiftHex=sgpr(sMx), src=sgpr(first)))
+    module.add(SCmpLgU32(src0=sgpr(sTmp), src1=sgpr(k), comment="a partial scale block?"))
+    module.add(SAddCU32(dst=sgpr(first), src0=sgpr(first), src1=0, comment="scale blocks"))
+    module.add(SLShiftRightB32(dst=sgpr(sTmp), shiftHex=16, src=sgpr(sMx),
+                               comment="K elements per scale * K block multiple - 1"))
+    module.add(SLShiftRightB32(dst=sgpr(sTmp), shiftHex=sgpr(sMx), src=sgpr(sTmp), comment="K block multiple - 1"))
+    module.add(SAddU32(dst=sgpr(first), src0=sgpr(first), src1=sgpr(sTmp)))
+    module.add(SAndN2B32(dst=sgpr(first), src0=sgpr(first), src1=sgpr(sTmp), comment="padded K blocks"))
+    for s in strides[1:]:
+      module.add(SMovB32(dst=sgpr(s), src=sgpr(first)))
     return module
 
   def groupedSurplusEarlyExit(self, kernel):
@@ -4307,7 +4622,7 @@ class KernelWriterAssembly(KernelWriter):
         commonArgs.add(self.argLoader.loadKernArg("WGM", "KernArgAddress", 8, dword=1))
         commonArgs.addComment1("Load num of WGs")
         commonArgs.add(self.argLoader.loadKernArg(tmpSgprNumWorkGroups, "KernArgAddress", 12, dword=1))
-        
+
         ########################################
         # load ws/ user args
         hbmArgs = Module("load HBM arguments")
@@ -4340,9 +4655,9 @@ class KernelWriterAssembly(KernelWriter):
         labelLoadEnd = Label("LoadArgsEnd", comment="")
         # Routing General Batched GEMM to Strided Batched GEMM path
         Bypass_ArgType3_to_ArgType0_Instance1 = Label("Bypass_ArgType3_to_ArgType0_Instance1", comment="")
-        moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(3), comment="Is kernel argType == 3")) 
-        moduleArgs.add(SCBranchSCC1(labelName=Bypass_ArgType3_to_ArgType0_Instance1.getLabelName()))     
-        moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(0), comment="Is kernel args"))      
+        moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(3), comment="Is kernel argType == 3"))
+        moduleArgs.add(SCBranchSCC1(labelName=Bypass_ArgType3_to_ArgType0_Instance1.getLabelName()))
+        moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(0), comment="Is kernel args"))
         moduleArgs.add(SCBranchSCC0(labelName=labelHBM.getLabelName()))
         moduleArgs.add(Bypass_ArgType3_to_ArgType0_Instance1)
         moduleArgs.add(SAddU32(dst=sgpr("KernArgAddress"), src0=sgpr("KernArgAddress"), src1=hex(self.states.userArgsInfo.commonArgsSize), comment="Shift common args"))
@@ -4355,7 +4670,19 @@ class KernelWriterAssembly(KernelWriter):
           moduleArgs.add(SWaitCnt(kmcnt=0, comment="preload"))
         moduleArgs.add(SBranch(labelName=labelLoadEnd.getLabelName()))
         moduleArgs.add(labelHBM)
+        labelNativeKeep = Label("NativeArgs_KeepKernArgAddress", comment="")
+        labelArgsWait = Label("HBMArgs_Wait", comment="")
+        if self.groupedNativeArgsEnabled(kernel):
+          moduleArgs.add(SBitcmp1B32(src0=sgpr(sgprNumsOfGemm), src1=GroupedNativeArgs.NATIVE_FLAG_BIT, comment="native grouped args?"))
+          moduleArgs.add(SCBranchSCC1(labelName=labelNativeKeep.getLabelName(), comment="they are in the kernarg segment"))
         moduleArgs.addModuleAsFlatItems(deepcopy(hbmArgs))
+        if self.groupedNativeArgsEnabled(kernel):
+          moduleArgs.add(SBranch(labelName=labelArgsWait.getLabelName()))
+          moduleArgs.add(labelNativeKeep)
+          for name, slot in self.groupedNativeSearchSlots:
+            moduleArgs.add(SLoadB64(dst=sgpr(name, 2), base=sgpr("KernArgAddress", 2),
+                                    soffset=hex(GroupedNativeArgs.slotOffset(slot)), comment="native slot for the search"))
+          moduleArgs.add(labelArgsWait)
         moduleArgs.add(SWaitCnt(kmcnt=0, comment="wait for args to load"))
         moduleArgs.add(labelLoadEnd)
 
@@ -4395,7 +4722,7 @@ class KernelWriterAssembly(KernelWriter):
         moduleArgs.add(SMovB32(dst=sgpr(sgprPackedArgs), src=sgpr(preloadSgprStartIdx+1), comment="Preload internal args"))
         # Routing the General Batched GEMM to Strided Batched GEMM path
         Bypass_ArgType3_to_ArgType0_Instance2 = Label("Bypass_ArgType3_to_ArgType0_Instance2", comment="")
-        moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(3), comment="Is kernel argType == 3")) 
+        moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(3), comment="Is kernel argType == 3"))
         moduleArgs.add(SCBranchSCC1(labelName=Bypass_ArgType3_to_ArgType0_Instance2.getLabelName()))
         moduleArgs.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=(0), comment="Is kernel args"))
         preloadLabelHBM = Label("Preload_HBMArgs", comment="")
@@ -4418,7 +4745,16 @@ class KernelWriterAssembly(KernelWriter):
             i += 1
         moduleArgs.add(SBranch(labelName=perloadLabelLoadEnd.getLabelName()))
         moduleArgs.add(preloadLabelHBM)
-        moduleArgs.add(SMovB64(dst=sgpr("KernArgAddress", 2), src=sgpr(preloadSgprStartIdx+4, 2), comment="Load address of kernel arguments"))
+        if self.groupedNativeArgsEnabled(kernel):
+          moduleArgs.add(SBitcmp1B32(src0=sgpr(sgprNumsOfGemm), src1=GroupedNativeArgs.NATIVE_FLAG_BIT, comment="native grouped args?"))
+          moduleArgs.add(SCSelectB64(dst=sgpr("KernArgAddress", 2), src0=sgpr("KernArgAddress", 2), src1=sgpr(preloadSgprStartIdx+4, 2),
+                                     comment="address of kernel arguments; native ones are in the kernarg segment"))
+          for name, slot in self.groupedNativeSearchSlots:
+            dword = GroupedNativeArgs.slotOffset(slot) // 4
+            assert dword + 2 <= self.states.numSgprPreload and (preloadSgprStartIdx + dword) % 2 == 0
+            moduleArgs.add(SMovB64(dst=sgpr(name, 2), src=sgpr(preloadSgprStartIdx + dword, 2), comment="native slot for the search"))
+        else:
+          moduleArgs.add(SMovB64(dst=sgpr("KernArgAddress", 2), src=sgpr(preloadSgprStartIdx+4, 2), comment="Load address of kernel arguments"))
         moduleArgs.add(perloadLabelLoadEnd)
         moduleArgs.add(SMovB32(dst=sgpr("WGM"), src=sgpr(preloadSgprStartIdx+2), comment="Preload internal args2"))
         moduleArgs.add(SMovB32(dst=sgpr(tmpSgprNumWorkGroups), src=sgpr(preloadSgprStartIdx+3), comment="Load num of WGs"))
@@ -4627,7 +4963,7 @@ class KernelWriterAssembly(KernelWriter):
       def waitForArgsToLoad():
         # numSgprPreload spans the common args header, argLoader offsets start past it.
         preloadedArgs = max(0, self.states.numSgprPreload - self.states.userArgsInfo.commonArgsNum)
-        pendingBytes = self.argLoader.getOffset() - preloadedArgs * self.states.bpr        
+        pendingBytes = self.argLoader.getOffset() - preloadedArgs * self.states.bpr
         if kernel["ProblemType"]["GroupedGemm"]:
           # ArgType 1 and 2 reload the found gemm's args after the gemm search.
           moduleWg.add(SWaitCnt(kmcnt=0, comment="wait for grouped gemm kern args"))
@@ -4670,7 +5006,7 @@ class KernelWriterAssembly(KernelWriter):
                                                      divisor=kernel["MacroTile1"], tmpSgprRes=tmpSgprRes, doRemainder=1))
         # If remainder > 0, increment NumWorkGroups1 (ceiling division)
         moduleWg.add(SCmpGtU32(src0=sgpr(rReg), src1=0, comment="Check if remainder > 0"))
-        moduleWg.add(SAddCU32(dst=sgpr("NumWorkGroups1"), src0=sgpr("NumWorkGroups1"), src1=0, comment="Increment if remainder > 0"))                                                     
+        moduleWg.add(SAddCU32(dst=sgpr("NumWorkGroups1"), src0=sgpr("NumWorkGroups1"), src1=0, comment="Increment if remainder > 0"))
         self.sgprPool.checkIn(tmpSgpr)
         self.sgprPool.checkIn(rReg)
 
@@ -4733,7 +5069,7 @@ class KernelWriterAssembly(KernelWriter):
       # General Batched GEMM Routed to Strided Batched GEMM path
       ArgType3_Routed_To_ArgType0 = Label(label="ArgType3_Routed_To_ArgType0", comment="")
       module.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=3))
-      module.add(SCBranchSCC1(labelName=ArgType3_Routed_To_ArgType0.getLabelName()))      
+      module.add(SCBranchSCC1(labelName=ArgType3_Routed_To_ArgType0.getLabelName()))
       module.add(SCmpEQU32(src0=sgpr(sgprArgType), src1=0))
       self.sgprPool.checkIn(sgprArgType)
       sgprArgType = None # Cannot be used after this point
@@ -4778,6 +5114,14 @@ class KernelWriterAssembly(KernelWriter):
         tmpSgprAccumTiles = tmpSgpr.idx + 7
         tmpSgprLoopCounter = self.sgprs["NumWorkGroups0"]
         tmpSgprArgOffsett = self.sgprs["NumWorkGroups1"]
+
+        labelNativeTail = Label(label="GG_Native_RecordTail", comment="")
+        if self.groupedNativeArgsEnabled(kernel):
+          labelNotNative = Label(label="GG_NotNative", comment="")
+          module.add(SBitcmp1B32(src0=sgpr(sgprNumsOfGemm), src1=GroupedNativeArgs.NATIVE_FLAG_BIT, comment="native grouped args?"))
+          module.add(SCBranchSCC0(labelName=labelNotNative.getLabelName()))
+          module.add(self.groupedGemmNativeArgs(kernel, sgprNumsOfGemm, tmpSgpr, tmpSgprM, tmpSgprLoopCounter, labelNativeTail))
+          module.add(labelNotNative)
 
         # offset KernArgAddress to address of M
         extValidLabel    = Label(label="IsExternalValid", comment="")
@@ -4999,6 +5343,10 @@ class KernelWriterAssembly(KernelWriter):
               sgprOffset += self.states.userArgsInfo.scaleASize
           self.externalArgLoader.setOffset(offset)
           module.add(moduleExternalArgs)
+          if self.groupedNativeArgsEnabled(kernel):
+            assert self.externalArgLoader.getOffset() == \
+              GroupedNativeArgs.recordTailOffset(bool(kernel["ProblemType"]["MXBlockA"]))
+            module.add(labelNativeTail)
           module.add(extLabelEnd)
 
       # Update label
@@ -6817,7 +7165,7 @@ class KernelWriterAssembly(KernelWriter):
             module.add(SCBranchSCC0(labelName=stridedBatchedGemmLoad.getLabelName()))
           else:
             module.add(SBranch(labelName=stridedBatchedGemmLoad.getLabelName()))
-          moduleLoadGeneralBatch.add(SMulI32(dst=sgpr(stmp+0), src0=8, src1=sgpr("WorkGroup2"), comment="Compute Offset into Pointer Array"))             
+          moduleLoadGeneralBatch.add(SMulI32(dst=sgpr(stmp+0), src0=8, src1=sgpr("WorkGroup2"), comment="Compute Offset into Pointer Array"))
           if not wroteTileStart:
             moduleLoadStridedBatch.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(stride), sgpr("WorkGroup2"), comment="Stride*WG"))
             wroteTileStart = True
@@ -6827,7 +7175,7 @@ class KernelWriterAssembly(KernelWriter):
             moduleLoadStridedBatch.add(SAddCU32(dst=sgpr(tileStart+1), src0=sgpr(tileStart+1), src1=sgpr(stmp+1), comment="accum wg term to tilestart"))
           wg+=1
     moduleLoadGeneralBatch.add(SCmpEQU32(src0=sgpr("SizesSum"), src1=hex(0), comment="Don't dereference Pointer array if SizesSum == 0"))
-    moduleLoadGeneralBatch.add(SCBranchSCC1(labelName=stridedBatchedGemmLoad_End.getLabelName()))          
+    moduleLoadGeneralBatch.add(SCBranchSCC1(labelName=stridedBatchedGemmLoad_End.getLabelName()))
     moduleLoadGeneralBatch.add(SAddU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr("Address%s+0"%tc), comment="Offsetting to the location [Lower half of address]"))
     moduleLoadGeneralBatch.add(SAddCU32(dst=sgpr(stmp+1), src0=sgpr("Address%s+1"%tc), src1=0, comment="Offsetting to the location [Higher half of address]"))
     moduleLoadGeneralBatch.add(SLoadB64(dst=sgpr("Srd%s"%tc, 2), base=sgpr(stmp, 2), soffset=0, comment="Load the Matrix Address in the Pointer Array"))
@@ -6848,7 +7196,7 @@ class KernelWriterAssembly(KernelWriter):
     if self.states.groOffsetInMacroTile and ((tc == "A" and not kernel["enableTDMA"]) or (tc == "B" and not kernel["enableTDMB"])):
       prePad1 = int(self.states.srdShiftLeft[tc] * tP["bpeGR"]) # leave room in case we have to pointer shift
       moduleLoadGeneralBatch.add(SSubU32(dst=sgpr("Srd%s+0"%tc), src0=sgpr("Srd%s+0"%tc), src1=prePad1, comment="pre-pad to make room for possible pointer shift"))
-      moduleLoadGeneralBatch.add(SSubBU32(dst=sgpr("Srd%s+1"%tc), src0=sgpr("Srd%s+1"%tc), src1=0, comment="pre-pad to make room for possible pointer shift"))                     
+      moduleLoadGeneralBatch.add(SSubBU32(dst=sgpr("Srd%s+1"%tc), src0=sgpr("Srd%s+1"%tc), src1=0, comment="pre-pad to make room for possible pointer shift"))
 
     # Add the tile start to the SRD
     if wroteTileStart:
@@ -6857,11 +7205,11 @@ class KernelWriterAssembly(KernelWriter):
       moduleLoadStridedBatch.add(SAddCU32(dst=sgpr("Srd%s+1"%tc), src0=sgpr("Address%s+1"%tc), src1=sgpr(tileStart+1), comment="SRD base = Address+ tileStart1"))
       moduleLoadGeneralBatch.add(scalarMultiply64Bpe(tileStart, tileStart, tP["bpeGR"], stmp, "tileStart"))
       moduleLoadGeneralBatch.add(SAddU32(dst=sgpr("Srd%s+0"%tc), src0=sgpr(tileStart+0), src1=sgpr("Srd%s+0"%tc), comment="SRD base = Address+ tileStart0"))
-      moduleLoadGeneralBatch.add(SAddCU32(dst=sgpr("Srd%s+1"%tc), src0=sgpr(tileStart+1), src1=sgpr("Srd%s+1"%tc), comment="SRD base = Address+ tileStart1"))      
+      moduleLoadGeneralBatch.add(SAddCU32(dst=sgpr("Srd%s+1"%tc), src0=sgpr(tileStart+1), src1=sgpr("Srd%s+1"%tc), comment="SRD base = Address+ tileStart1"))
     else:
-      moduleLoadStridedBatch.add(SMovB64(dst=sgpr("Srd%s"%tc, 2), src=sgpr("Address%s"%tc, 2), comment="init SRD base address"))         
+      moduleLoadStridedBatch.add(SMovB64(dst=sgpr("Srd%s"%tc, 2), src=sgpr("Address%s"%tc, 2), comment="init SRD base address"))
     moduleLoadGeneralBatch.add(SBranch(labelName = stridedBatchedGemmLoad_End.getLabelName()))
-    moduleLoadGeneralBatch.add(stridedBatchedGemmLoad)                     
+    moduleLoadGeneralBatch.add(stridedBatchedGemmLoad)
 
     module.add(moduleLoadGeneralBatch) # Logic for General Batched GEMM comes first
     module.add(moduleLoadStridedBatch) # Logic for Strided Batched GEMM comes second
@@ -12528,19 +12876,30 @@ class KernelWriterAssembly(KernelWriter):
               src1=hex(1), \
               comment="LoopCounter%s == 1 (PGR>=2, not Suppress: single-loop -> toPGR1)"%(loopChar) ))
           toPGR1 = Label.getFormatting(self.rapGetName(peel_entry_label()))
+          # Taken exactly when the prologue skipped its second load (same counter test).
+          singleTile = {GIR_SINGLE_TILE_GUARD: [1]}
+          severalTiles = {GIR_SINGLE_TILE_GUARD: [0]}
           if self._needsSingleLoopPGRSync(kernel):
             continueLabel = Label(self.labels.getUniqueNamePrefix("AfterSingleLoopPGRSync"), "")
-            module.add(SCBranchSCC0(
+            skipSync = SCBranchSCC0(
                 labelName=continueLabel.getLabelName(),
-                comment="more than 1 loop, skip single-loop PGR synchronization"))
+                comment="more than 1 loop, skip single-loop PGR synchronization")
+            girTagBranch(self, skipSync, continueLabel.getLabelName(),
+                         requires=severalTiles, fallthroughRequires=singleTile)
+            module.add(skipSync)
             module.add(self._wait(
                 kernel, tPA, tPB, 0, -1, -1,
                 "wait for single-loop PGR TDM loads"))
             module.add(self._pgrEscapeBarrier(kernel, "single-loop PGR bypass sync"))
-            module.add(SBranch(labelName=toPGR1, comment="single-loop PGR sync done, toPGR1"))
+            skipToPGR1 = SBranch(labelName=toPGR1, comment="single-loop PGR sync done, toPGR1")
+            girTagBranch(self, skipToPGR1, toPGR1)
+            module.add(skipToPGR1)
             module.add(continueLabel)
           else:
-            module.add(SCBranchSCC1(labelName=toPGR1, comment="PGR=2 but only 1 loop, toPGR1"))
+            skipToPGR1 = SCBranchSCC1(labelName=toPGR1, comment="PGR=2 but only 1 loop, toPGR1")
+            girTagBranch(self, skipToPGR1, toPGR1, requires=singleTile,
+                         fallthroughRequires=severalTiles)
+            module.add(skipToPGR1)
         if kernel["PrefetchGlobalRead"] >= 3:
           # early exit 1 (2<=loopCounter<=PGR-1) to second NGLL (no need GR Inc)
           endCounter = kernel["PrefetchGlobalRead"]-1
@@ -12587,11 +12946,15 @@ class KernelWriterAssembly(KernelWriter):
                     comment="enter Loop%s, skip loop-skip PGR synchronization"%loopChar))
           module.add(self._wait(kernel, tPA, tPB, 0, -1, -1, "wait for prefetched PGR TDM loads"))
           module.add(self._pgrEscapeBarrier(kernel, "loop-skip PGR bypass sync"))
-          module.add(SBranch(labelName=jumpLabel.getLabelName(), comment="do not enter Loop%s"%loopChar))
+          skipLoop = SBranch(labelName=jumpLabel.getLabelName(), comment="do not enter Loop%s"%loopChar)
+          girTagBranch(self, skipLoop, jumpLabel.getLabelName())
+          module.add(skipLoop)
           module.add(continueLabel)
         else:
-          module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), \
-                    comment="do not enter Loop%s"%loopChar ))
+          skipLoop = SCBranchSCC1(labelName=jumpLabel.getLabelName(), \
+                    comment="do not enter Loop%s"%loopChar )
+          girTagBranch(self, skipLoop, jumpLabel.getLabelName())
+          module.add(skipLoop)
 
       # A one-trip loop has no preceding closeLoop.  Prefetch the next
       # persistent tile before entering its sole/final trip.
@@ -12846,7 +13209,9 @@ class KernelWriterAssembly(KernelWriter):
         module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), comment="exit Loop%s"%loopChar ))
     else: #finalLoop:
       if jumpNeeded and not rapNoBackEdge:
-        module.add(finalJump(labelName=loopLabelBegin.getLabelName(), comment="restart Loop%s"%(loopChar)))
+        backEdge = finalJump(labelName=loopLabelBegin.getLabelName(), comment="restart Loop%s"%(loopChar))
+        girTagBranch(self, backEdge, loopLabelBegin.getLabelName())
+        module.add(backEdge)
 
       if not tailLoop and loopIdx == self.states.unrollIdx:
         oddIterPreCode = Module()
@@ -13317,7 +13682,7 @@ class KernelWriterAssembly(KernelWriter):
       if self.states.b.startVgprLocalReadAddr > self.states.lastVgprForReads:
         vsize = self.states.b.startVgprLocalReadAddr + self.states.b.numVgprLocalReadAddr - vbegin
       if self.states.m.startVgprLocalReadAddr > self.states.lastVgprForReads:
-        vsize = self.states.m.startVgprLocalReadAddr + self.states.m.numVgprLocalReadAddr - vbegin        
+        vsize = self.states.m.startVgprLocalReadAddr + self.states.m.numVgprLocalReadAddr - vbegin
       self.vgprPool.add(vbegin, vsize, "endSummation")
       module.addComment0("endSummation: add vgpr [%u...%u) to pool" % \
                         (vbegin, vbegin+vsize))
@@ -16819,8 +17184,10 @@ class KernelWriterAssembly(KernelWriter):
       if not rapTdmDead:
         imod.middle.add(self.rapNullResidentTdmDescriptor(kernel, "tdmAGroup0+0"))
       if self.tdmIssuesOwnLoad(kernel, "A") and not rapTdmDead:
-        imod.middle.add(comp.issueLoad("tdmAGroup0", "tdmAGroup1", tdmAGroup2, tdmAGroup3,
-                                       tensor=self.tdmLoadModifiers(kernel, tc)))
+        loadA = comp.issueLoad("tdmAGroup0", "tdmAGroup1", tdmAGroup2, tdmAGroup3,
+                               tensor=self.tdmLoadModifiers(kernel, tc))
+        girTagTensorLoads(self, loadA, girTdmLoadTiles(kernel, "A"), comp.mem_token)
+        imod.middle.add(loadA)
       self._addTdmStashedIssuesAfter(imod.middle, kernel, "A", comp)
       # TODO: Embed metadata TDM issueLoad here (mirrors non-TDM pattern where globalReadBody(tP["tpsMetadata"])
       # is called after globalReadBody(tP) for the sparse tensor). This would allow _splitTdmLoad in SIA.py
@@ -16912,8 +17279,10 @@ class KernelWriterAssembly(KernelWriter):
         if not rapTdmDead:
           imod.middle.add(self.rapNullResidentTdmDescriptor(kernel, "tdmMXSAGroup0+0"))
         if self.tdmIssuesOwnLoad(kernel, "MXSA") and not rapTdmDead:
-          imod.middle.add(comp.issueLoad("tdmMXSAGroup0", "tdmMXSAGroup1", None, None,
-                                         tensor=self.tdmLoadModifiers(kernel, tc)))
+          loadMXSA = comp.issueLoad("tdmMXSAGroup0", "tdmMXSAGroup1", None, None,
+                                    tensor=self.tdmLoadModifiers(kernel, tc))
+          girTagTensorLoads(self, loadMXSA, girTdmLoadTiles(kernel, "MXSA"), comp.mem_token)
+          imod.middle.add(loadMXSA)
       return imod
 
     if tc == "Metadata" and kernel["enableTDMMetadata"]:
@@ -16924,7 +17293,7 @@ class KernelWriterAssembly(KernelWriter):
       # is issued unconditionally on every wave and moves nothing on the odd ones.
       imod.add(comp.issueLoad("tdmMetadataGroup0", "tdmMetadataGroup1", None, None,
                               tensor=self.tdmLoadModifiers(kernel, tc)))
-      return imod 
+      return imod
 
     if tc == "B" and kernel["enableTDMB"]:
       # An independently owned B set issues on every wave AND walks its own regions; returning
@@ -16938,8 +17307,10 @@ class KernelWriterAssembly(KernelWriter):
         isIterB = kernel.get("_TDMIterateModeB", False)
         tdmBGroup2 = "tdmBGroup2" if isIterB else None
         tdmBGroup3 = "tdmBGroup3" if isIterB else None
-        imod.middle.add(comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
-                                       tensor=self.tdmLoadModifiers(kernel, tc)))
+        loadB = comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
+                               tensor=self.tdmLoadModifiers(kernel, tc))
+        girTagTensorLoads(self, loadB, girTdmLoadTiles(kernel, "B"), comp.mem_token)
+        imod.middle.add(loadB)
         self._addTdmStashedIssuesAfter(imod.middle, kernel, "B", comp)
         return imod
       # A descriptor SET issues ONE load, by the member that owns it.  `numWaves == 1` is that
@@ -16973,8 +17344,10 @@ class KernelWriterAssembly(KernelWriter):
         isIterB = tdmGirIsIter(self, kernel, "B")
         tdmBGroup2 = "tdmBGroup2" if isIterB else None
         tdmBGroup3 = "tdmBGroup3" if isIterB else None
-        imod.middle.add(comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
-                                       tensor=self.tdmLoadModifiers(kernel, tc)))
+        loadB = comp.issueLoad("tdmBGroup0", "tdmBGroup1", tdmBGroup2, tdmBGroup3,
+                               tensor=self.tdmLoadModifiers(kernel, tc))
+        girTagTensorLoads(self, loadB, girTdmLoadTiles(kernel, "B"), comp.mem_token)
+        imod.middle.add(loadB)
         # TODO: Embed metadata TDM issueLoad here (mirrors non-TDM pattern where globalReadBody(tP["tpsMetadata"])
         # is called after globalReadBody(tP) for the sparse tensor). This would allow _splitTdmLoad in SIA.py
         # to extract and defer both B and metadata TDM loads together, eliminating the separate globalReadMetadata
@@ -17052,8 +17425,10 @@ class KernelWriterAssembly(KernelWriter):
               imod.middle.add(self.papTdmSetTailLdsBank(kernel, ldsAddrSgprName, tailBankSgpr))
           else:
             imod.middle.add(self.tdmResetTailLdsBuffer(kernel, ldsAddrSgprName))
-        imod.middle.add(comp.issueLoad("tdmMXSBGroup0", "tdmMXSBGroup1", None, None,
-                                       tensor=self.tdmLoadModifiers(kernel, tc)))
+        loadMXSB = comp.issueLoad("tdmMXSBGroup0", "tdmMXSBGroup1", None, None,
+                                  tensor=self.tdmLoadModifiers(kernel, tc))
+        girTagTensorLoads(self, loadMXSB, girTdmLoadTiles(kernel, "MXSB"), comp.mem_token)
+        imod.middle.add(loadMXSB)
       return imod
 
     # sizeK % LOCAL_DEPTHU
@@ -17646,7 +18021,7 @@ class KernelWriterAssembly(KernelWriter):
           src0Val = getSrc0Val(tc)
           numLwa = self.states.m.numVgprLocalWriteAddr
           localWriteSwapXOR(tc, src0Val, numLwa)
-              
+
     return module
 
   ##############################################################################
@@ -17800,7 +18175,7 @@ class KernelWriterAssembly(KernelWriter):
         src0=(i * self.states.regCaps["maxLDSConstOffset"]), \
         src1=vgpr("LocalWriteAddr%s"%tc), \
         comment="Final Offset Plus %uK"%((i * self.states.regCaps["maxLDSConstOffset"]) / 1024)))
-            
+
     return module
 
   ##############################################################################
@@ -20831,7 +21206,7 @@ class KernelWriterAssembly(KernelWriter):
         module.add(processingComponent.initializeSrdAddressFlagsCheck(GeneralBatchedGemmSrdInitiation))
       else:
         module.add(SBranch(labelName=GeneralBatchedGemmSrdInitiation.getLabelName(), comment="General Batched GEMM, Srd initialized to 0"))
-    module.add(RegularSrdInitialization)      
+    module.add(RegularSrdInitialization)
     module.add(SMovB64(dst=sgpr("Srd%s+0"%ch, 2), src=sgpr("Address%s+0"%ch, 2), comment="init SRD base address" ))
     module.add(SBranch(labelName=GeneralBatchedGemmSrdInitiation_End.getLabelName()))
     module.add(GeneralBatchedGemmSrdInitiation)
@@ -21785,7 +22160,7 @@ class KernelWriterAssembly(KernelWriter):
           isBetaLongBranch = True
         with self.allocTmpSgpr(3 if isBetaLongBranch else 1, tag="checkBetaBranchExceeds_tmpSgprInfo") as tmpSgprInfo:
           module.add(self.checkIsBetaZero(kernel, tmpSgprInfo, writeLabels[1][globalWriteMode]["Label"], isBetaLongBranch, posNeg=1))
-    
+
     return module
 
   ##############################################################################
@@ -22680,7 +23055,7 @@ class KernelWriterAssembly(KernelWriter):
     (keeps the copy small). Beta alone is not worth a copy: the beta==0 tree is already it.
     """
     pt = kernel["ProblemType"]
-    if not kernel["CompactLoopStore"] or not (gsuLimit > 1 or gsuBackup == 1):
+    if not kernel["CompactLoopStore"] or not (gsuLimit > 1 or gsuBackup == 1 or isPersistentDataParallel(kernel)):
       return None
     if kernel.get("UseSubtileImpl") or self.states.subtileFusedFullTileStore:
       return None
@@ -25255,7 +25630,10 @@ class KernelWriterAssembly(KernelWriter):
     if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       return self.a2aPrefetchSegment(kernel, tPA, tPB, idxPgr, skipPGRn)
     imod.add(SCmpEQU32(src0=loopCounter, src1=hex(idxPgr), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
-    imod.add(SCBranchSCC1(labelName=skipPGRn.getLabelName(), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
+    skipLoad = SCBranchSCC1(labelName=skipPGRn.getLabelName(), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr))
+    if kernel["PrefetchGlobalRead"] == 2 and idxPgr == 1:
+      girTagBranch(self, skipLoad, skipPGRn.getLabelName(), sets={GIR_SINGLE_TILE_GUARD: 1})
+    imod.add(skipLoad)
     return imod
 
   def closePrefetchGlobalRead2orMore(self, kernel, tensorParametersA, tensorParametersB, idxPgr):
@@ -28430,12 +28808,12 @@ class KernelWriterAssembly(KernelWriter):
       tile0 = mxTdmTile0(sizeTile1, mxUnit, mxTile, numComp, kSplit)
       if kSplit:
         # K-splitting: enough k_groups to divide among wave components
-        mod.add(comp.setTensorTile0(descSgprName(1), tile0, self, sizeShifter))
-        mod.add(comp.setTensorTile1(descSgprName(1), numMxKGroups // numComp // dim1Divisor, self))
+        mxTile1 = numMxKGroups // numComp // dim1Divisor
       else:
         # M/N-splitting: split the tile dimension and retain all K-groups.
-        mod.add(comp.setTensorTile0(descSgprName(1), tile0, self, sizeShifter))
-        mod.add(comp.setTensorTile1(descSgprName(1), numMxKGroups // dim1Divisor, self))
+        mxTile1 = numMxKGroups // dim1Divisor
+      mod.add(comp.setTensorTile0(descSgprName(1), tile0, self, sizeShifter))
+      mod.add(comp.setTensorTile1(descSgprName(1), mxTile1, self))
       if mxTile > 1:
         # 1D stride0 = Size (K-row pitch). 2D compresses M/N by MXBlockFree, so
         # the same field is Size/MXBlockFree. Tile0 e8s in a row are packed
@@ -28446,6 +28824,13 @@ class KernelWriterAssembly(KernelWriter):
         mod.add(comp.setTensorStride0(descSgprName(1), sizeRefName(ti), int(log2(mxTile)), False))
       else:
         mod.add(comp.setTensorStride0(descSgprName(1), sizeRefName(ti), ceil(log2(mxUnit)), True))
+      if mxTile1 == 1:
+        # One row per issue never steps by the stride, but a stride below tile_dim0 (a problem whose
+        # M or N is smaller than the MacroTile, e.g. M=16 under MT=32) is a descriptor the TDM spec
+        # does not define, and it lists no tile_dim1 == 1 exception. Raise it to the tile width.
+        mod.add(SMaxU32(dst=sgpr(f"{descSgprName(1)}+5"), src0=sgpr(f"{descSgprName(1)}+5"),
+                        src1=tile0 >> sizeShifter,
+                        comment=f"stride0 >= tile0({tile0 >> sizeShifter}): tile1 is 1, so it is never stepped"))
     else:
       is6bit = dtype.is6bitFloat()
       if is6bit:
@@ -28671,7 +29056,9 @@ class KernelWriterAssembly(KernelWriter):
             mod.add(self.papTdmSetTailLdsBank(kernel, ldsAddrSgprName, tmpSgprRes.idx))
         else:
           mod.add(self.tdmResetTailLdsBuffer(kernel, ldsAddrSgprName))
-      mod.add(self._tdmStashedIssue(kernel, tP, comp))
+      issue = self._tdmStashedIssue(kernel, tP, comp)
+      girTagTensorLoads(self, issue, girTdmLoadTiles(kernel, tc), comp.mem_token)
+      mod.add(issue)
     return mod
 
   def _tdmStashedIssue(self, kernel, tP, comp) -> Module:
@@ -30546,12 +30933,18 @@ class KernelWriterAssembly(KernelWriter):
         mod.add((SCBranchSCC1 if secondIsOdd else SCBranchSCC0)(
             lbls[1].getLabelName(),
             "Jump to %s if wId is %s" % (names[1], "odd" if secondIsOdd else "even")))
-        _arm(0, tdmWaveComponents(kernel, names[0])[0], lambda: mod.add(SLShiftRightB32(
-            sgpr(waveOfstSgprIdx), 1, sgpr(waveIdSgprIdx), "wOffset=wId // 2")))
+        def _compSlice(name):
+          # The same component id the descriptor setup uses: (wId - offset) >> shift, which is
+          # wId // 2 for a plain parity run and folds in the repeat of a strided scale.
+          _numComp, _shift, _offset = tdmWaveComponents(kernel, name)
+          return _numComp, lambda: mod.add(self.tdmEmitWaveCompId(
+              waveOfstSgprIdx, _shift, waveIdSgprIdx, f"wOffset={name} compId", _offset))
+        _numComp0, _slice0 = _compSlice(names[0])
+        _arm(0, _numComp0, _slice0)
         mod.add(SBranch(end.getLabelName()))
         mod.add(lbls[1])
-        _arm(1, tdmWaveComponents(kernel, names[1])[0], lambda: mod.add(SLShiftRightB32(
-            sgpr(waveOfstSgprIdx), 1, sgpr(waveIdSgprIdx), "wOffset=wId // 2")))
+        _numComp1, _slice1 = _compSlice(names[1])
+        _arm(1, _numComp1, _slice1)
         mod.add(end)
         return mod
 
@@ -30604,7 +30997,7 @@ class KernelWriterAssembly(KernelWriter):
       self.states.b.startVgprGL2PrefetchRow = vgprIdx
       vgprIdx += tPB["gl2nl"]
     return vgprIdx
-  
+
   def gl2PrefetchTpList(self, kernel, tPA, tPB):
     """The tensors the GL2 prefetch warms L2 for.
 
@@ -30645,7 +31038,7 @@ class KernelWriterAssembly(KernelWriter):
         mod.add(comp.setIncrement(self, kernel, tp))
         mod.add(comp.calculateStartAddr(self, kernel, tp, gsuIterSgpr))
     return mod
-  
+
   def gl2PrefetchIssueLoad(self, kernel, tPA, tPB, tcs=None) -> Module:
     mod = Module("GL2 Prefetch Issue Load")
     mod.addComment("GL2 Prefetch Issue Load")
@@ -30678,7 +31071,7 @@ class KernelWriterAssembly(KernelWriter):
         continue
       mod.add(comp.incrementAddr(self, kernel, tp))
     return mod
-  
+
   def gl2PrefetchSkipPGR(self, kernel, tPA, tPB) -> Module:
     mod = Module("GL2 Prefetch Skip PGR")
     mod.addComment("GL2 Prefetch Skip PGR")
