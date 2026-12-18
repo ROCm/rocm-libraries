@@ -169,11 +169,19 @@ def setMembers(kernel, tc):
 
 def dropTokens(code):
     """Strip every token from `code`, a module or a list of items: under GIR frame mode Own, the
-    GIR action data names the storage instead."""
+    GIR action data names the storage instead. Returns how many instructions held a token; only
+    an instruction holds one, and anything else holding one would keep it past the strip."""
+    from rocisa.instruction import Instruction
+    stripped = 0
     for item in (code.flatitems() if hasattr(code, "flatitems") else code):
-        setter = getattr(item, "setMemToken", None)
-        if callable(setter):
-            setter(None)
+        if isinstance(item, Instruction):
+            if item.getMemToken() is not None:
+                item.setMemToken(None)
+                stripped += 1
+        elif getattr(item, "getMemToken", None) is not None and item.getMemToken() is not None:
+            raise GirFrameCheckError("a %s holds a memory token the GIR token strip cannot clear"
+                                     % type(item).__name__)
+    return stripped
 
 
 def _instructions(item, kinds):
