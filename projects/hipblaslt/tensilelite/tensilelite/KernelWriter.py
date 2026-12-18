@@ -8353,6 +8353,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         kernel["EnableMatrixInstruction"], miInputPerThreadB,
         kernel["UseF32XEmulation"], isMfmaXf32, isCMS,
         self.states.asmCaps["HasWMMA_V3"])
+    # gfx11 (WMMA_V1, no ECC-half) 8/16-bit operands from M/N-major LDS: each operand register holds consecutive K
+    # values of one tile row, which the VectorWidth=1 path fills with sub-dword loads (16-bit: ds_load_u16 /
+    # ds_load_u16_d16_hi, no pack). A wider read would hold VectorWidth tile rows of one K, which nothing on gfx11
+    # regroups (the WMMA took them as K values), and the gfx12 v_perm pack needs a staging register per K (32 more
+    # VGPRs on a 128x128 f16 tile): read one row per load instead, as with LDS transpose above (LocalRead issues
+    # VectorWidth separate reads, one per row of a VW group). Only the epilogue sees VectorWidth > 1.
+    if self.states.asmCaps["HasWMMA_V1"] and not self.states.archCaps["HasEccHalf"]:
+      if kernel["ProblemType"]["MacDataTypeA"].numBytes() in (1, 2) and not kernel["UnrollMajorLDSA"]:
+        self.states.lrvwTileA = 1
+      if kernel["ProblemType"]["MacDataTypeB"].numBytes() in (1, 2) and not kernel["UnrollMajorLDSB"]:
+        self.states.lrvwTileB = 1
 
     if kernel["ProblemType"]["MXBlockA"]:
       if ((self.states.asmCaps["HasWMMA_V3"] and kernel["MXScaleFormat"] == "InMemorySwizzle")

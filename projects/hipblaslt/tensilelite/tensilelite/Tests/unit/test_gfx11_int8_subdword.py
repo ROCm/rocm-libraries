@@ -7,7 +7,9 @@
 - the pack buffer that rebuilds int8 WMMA operands from M/N-major LDS needs one region per block on gfx11 (bytes 1 and 3
   share one temp), not 4/bpe - 1 = 3: the 128x128x16 4-wave int8 NT tile overflowed 256 VGPRs (277) before;
 - 16-bit operands need no pack region at all on gfx11 (both halves load straight into the operand register): the
-  128x128x16 4-wave f16/bf16 NT tile overflowed 256 VGPRs (289) before.
+  128x128x16 4-wave f16/bf16 NT tile overflowed 256 VGPRs (289) before;
+- with VectorWidthA > 1 (wide C stores) the operands are still read one tile row per load: a wider read put
+  VectorWidth tile rows of one K into an operand register, which the WMMA took as K values (wrong results).
 
 CPU-only: the kernels are emitted, not run.
 """
@@ -127,3 +129,37 @@ def test_num_pack_data_regs(hasWmmaV1, hasEccHalf, bpeDS, expected):
 
     writer = SimpleNamespace(states=SimpleNamespace(asmCaps={"HasWMMA_V1": hasWmmaV1}, archCaps={"HasEccHalf": hasEccHalf}))
     assert KernelWriter._numPackDataRegs(writer, {"bpeDS": bpeDS}) == expected
+
+
+@pytest.mark.parametrize("dataType, computeType, destType, grvw, loadOp, bpe", [
+    ("H", "S", "H", (8, 8), "ds_load_u16", 2),
+    ("B", "S", "B", (8, 8), "ds_load_u16", 2),
+    ("I8", "I", "I", (16, 16), "ds_load_u8", 1),
+], ids=["f16", "bf16", "int8"])
+@pytest.mark.parametrize("vw", [2, 4])
+def test_gfx11_nt_wide_store_reads_one_row_per_load(gp_gfx1151, gfx1151_iim, assembler, capsys, dataType, computeType,
+                                                    destType, grvw, loadOp, bpe, vw):
+    """VectorWidthA > 1 on the Tensile-like 128x128x16 4-wave NT tile: A is still read one tile row per load (no
+    dword read of VectorWidth rows into an operand register, no v_perm regrouping), the VW rows of a group sit bpe bytes
+    apart in LDS, and the tile still fits 256 VGPRs."""
+    from emit_test_helpers import emit_asm
+
+    params = _int8NTParams(gfx1151_iim, [4, 4], [2, 2], [32, 4, 1], 16, grvw, PrefetchGlobalRead=1, ScheduleIterAlg=1,
+                           LdsPadA=0, LdsPadB=0, VectorWidthA=vw, **{"1LDSBuffer": 0})
+    params["ProblemType"] = dict(params["ProblemType"], DataType=dataType, DestDataType=destType, ComputeDataType=computeType)
+    sol, asm = emit_asm(gfx1151_iim, assembler, params)
+    out = capsys.readouterr().out
+    assert sol.get("Valid"), out
+    assert "overflowed max VGPRS" not in out, out
+    assert int(re.search(r"\.amdhsa_next_free_vgpr\s+(\d+)", asm).group(1)) <= 256
+    loop = _mainLoop(asm)
+    reads = re.findall(r"(ds_load_\w+) v\[vgprValuA_X0_I0(?:_D\d+)?\+(\d+)\], v\[vgprLocalReadAddrA\+0\] offset:(\d+)", loop)
+    assert reads, "no A local reads in the main loop"
+    assert all(op.startswith(loadOp) for op, _, _ in reads), sorted({op for op, _, _ in reads})
+    assert "v_perm_b32" not in loop
+    # the first read of each MI block (K = 0): block b of a VW group reads row b, bpe * b bytes after block 0
+    regsPerBlock = 8 if bpe == 2 else 4
+    first = {}
+    for _, reg, offset in reads:
+        first.setdefault(int(reg) // regsPerBlock, int(offset))
+    assert [first[b] - first[0] for b in range(vw)] == [bpe * b for b in range(vw)], first
