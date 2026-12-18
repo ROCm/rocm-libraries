@@ -102,10 +102,11 @@ void run_channel_permute(const TestConfig& cfg, const ChannelPermuteParams& op) 
     // Pure reordering, so bit-exact. HOST_I8toI8_PKD3 can fail because the HOST I8 packed kernel
     // reads out of bounds for a few elements; do not loosen the tolerance to hide it.
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roi.data(), XYWH, 0.0));
-    if (op.tight)
+    if (op.tight) {
         EXPECT_EQ(
             std::memcmp(actual.data() + count, dstInit.data() + count, guardElems * sizeof(T)), 0)
             << "dst written past its end";
+    }
 }
 
 // Padded cases over the standard grid, plus tight HOST U8 cases for the PLN3->PKD3 store helper:
