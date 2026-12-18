@@ -15,6 +15,7 @@ from ..Common import log2, clusterEnabled, persistentSpatialCluster
 from ..Common.DebugInstrMask import keepInstrComment
 from rocisa.enum import CacheScope
 from rocisa.functions import scalarUInt32DivideAndRemainder, scalarStaticDivideAndRemainder
+from rocisa.functions import scalarStaticEvenSplitCount, scalarStaticRemainderUInt32
 from ..ExecutionPolicy import hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, isStreamKSpatialCluster
 
 @dataclass(frozen=True)
@@ -503,10 +504,8 @@ class WorkAssignment(Component):
             module.add(SAndB32(dst=sgpr(sQueueIdx), src0=sgpr(partition.launch_rank), src1=hex(numQueuesMask),
                                comment="queue = rawWG %% numQueues (dense round-robin => home-WG count == distribute(skGrid,q))"))
         else:
-            module.add(SLShiftRightB32(dst=sgpr(sQueueIdx), src=sgpr(partition.launch_rank), shiftHex=wsLog2Queues))
-            module.add(SLShiftLeftB32(dst=sgpr(sQueueIdx), src=sgpr(sQueueIdx), shiftHex=wsLog2Queues))
-            module.add(SSubU32(dst=sgpr(sQueueIdx), src0=sgpr(partition.launch_rank), src1=sgpr(sQueueIdx),
-                               comment="Default queue index"))
+            module.appendModule(scalarStaticRemainderUInt32(sgpr(sQueueIdx), sgpr(partition.launch_rank),
+                                                            1 << wsLog2Queues, "Default queue index"))
         return module
 
 
@@ -699,26 +698,18 @@ class WorkAssignment(Component):
         module.add(SAddU32(dst=sgpr(sAddress+0), src0=sgpr(sAddress+0), src1=sgpr(partition.address + "+0")))
         module.add(SAddCU32(dst=sgpr(sAddress+1), src0=0, src1=sgpr(partition.address + "+1")))
 
-        # Tiles in queue
+        # Tiles in queue: TotalItems split over the queues, round robin
         sTilesInQueue = writer.sgprPool.checkOut(1, "tilesInQueue", preventOverflow=preventOverflow)
-        module.add(SLShiftRightB32(dst=sgpr(sTilesInQueue), src=sgpr(partition.total_items), shiftHex=wsLog2Queues))
         sRemainder = writer.sgprPool.checkOut(1, "remainder tiles", preventOverflow=preventOverflow)
-        module.add(SLShiftLeftB32(dst=sgpr(sRemainder), src=sgpr(sTilesInQueue), shiftHex=wsLog2Queues))
-        module.add(SSubU32(dst=sgpr(sRemainder), src0=sgpr(partition.total_items), src1=sgpr(sRemainder), comment="Remainder tiles"))
-        module.add(SCmpLtU32(src0=sgpr(sQueueIdx), src1=sgpr(sRemainder), comment="Check if queue gets an extra tile"))
-        module.add(SCSelectB32(dst=sgpr(sRemainder), src0=1, src1=0))
-        module.add(SAddU32(dst=sgpr(sTilesInQueue), src0=sgpr(sTilesInQueue), src1=sgpr(sRemainder)))
+        module.appendModule(scalarStaticEvenSplitCount(sgpr(sTilesInQueue), sgpr(partition.total_items), sgpr(sQueueIdx),
+                                                       1 << wsLog2Queues, sgpr(sRemainder), "Remainder tiles"))
         writer.sgprPool.checkIn(sRemainder)
 
         # Workgroups in queue
         sWorkgroupsInQueue = writer.sgprPool.checkOut(1, "workgroupsInQueue", preventOverflow=preventOverflow)
-        module.add(SLShiftRightB32(dst=sgpr(sWorkgroupsInQueue), src=sgpr(partition.grid), shiftHex=wsLog2Queues))
         sRemainder = writer.sgprPool.checkOut(1, "remainder workgroups", preventOverflow=preventOverflow)
-        module.add(SLShiftLeftB32(dst=sgpr(sRemainder), src=sgpr(sWorkgroupsInQueue), shiftHex=wsLog2Queues))
-        module.add(SSubU32(dst=sgpr(sRemainder), src0=sgpr(partition.grid), src1=sgpr(sRemainder), comment="Remainder workgroups"))
-        module.add(SCmpLtU32(src0=sgpr(sQueueIdx), src1=sgpr(sRemainder), comment="Check if queue gets an extra tile"))
-        module.add(SCSelectB32(dst=sgpr(sRemainder), src0=1, src1=0))
-        module.add(SAddU32(dst=sgpr(sWorkgroupsInQueue), src0=sgpr(sWorkgroupsInQueue), src1=sgpr(sRemainder)))
+        module.appendModule(scalarStaticEvenSplitCount(sgpr(sWorkgroupsInQueue), sgpr(partition.grid), sgpr(sQueueIdx),
+                                                       1 << wsLog2Queues, sgpr(sRemainder), "Remainder workgroups"))
         writer.sgprPool.checkIn(sRemainder)
 
         # Fetch next work item index

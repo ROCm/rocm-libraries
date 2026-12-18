@@ -2238,3 +2238,81 @@ def test_a11_staggeru_both_targets(isa):
     assert prog.opcodes() == (["s_lshr_b32"] if isa == NEW else ["s_and_b32", "s_lshr_b32"])
     for x in [(h << 16) | lo for h in range(0, 1 << 16, 257) for lo in (0, 1, 0xFFFF)] + _U32:
         assert prog.run({"s41": x})["sStaggerU"] == x >> 16, x
+
+
+# A6: emitQueueIndex (count-preserving branch, a nested module) and the tiles and workgroups per
+# queue of fetchAndBroadcast, with the SGPRs the pool hands out (queue s12, tiles s13, its
+# remainder s16, then workgroups s16 and its remainder s17).
+_RANK, _TOTAL, _GRID = "PersistentWorkGroupIndex", "TotalItems", "SKGrid"
+_QUEUE_FRAME = ([("s", _RANK), ("s", _TOTAL), ("s", _GRID)], lambda: [SMovB32(dst=sgpr(_RANK), src=5)],
+                lambda: [SAddU32(dst=sgpr(42), src0=sgpr(13), src1=sgpr(16))])
+
+
+def _queue_today(module, log2q):
+    sQueueIdx, wsLog2Queues = 12, log2q
+    qi = Module("StreamK queue index")
+    qi.add(SLShiftRightB32(dst=sgpr(sQueueIdx), src=sgpr(_RANK), shiftHex=wsLog2Queues))
+    qi.add(SLShiftLeftB32(dst=sgpr(sQueueIdx), src=sgpr(sQueueIdx), shiftHex=wsLog2Queues))
+    qi.add(SSubU32(dst=sgpr(sQueueIdx), src0=sgpr(_RANK), src1=sgpr(sQueueIdx),
+                   comment="Default queue index"))
+    module.add(qi)
+    sTilesInQueue, sRemainder = 13, 16
+    module.add(SLShiftRightB32(dst=sgpr(sTilesInQueue), src=sgpr(_TOTAL), shiftHex=wsLog2Queues))
+    module.add(SLShiftLeftB32(dst=sgpr(sRemainder), src=sgpr(sTilesInQueue), shiftHex=wsLog2Queues))
+    module.add(SSubU32(dst=sgpr(sRemainder), src0=sgpr(_TOTAL), src1=sgpr(sRemainder), comment="Remainder tiles"))
+    module.add(SCmpLtU32(src0=sgpr(sQueueIdx), src1=sgpr(sRemainder), comment="Check if queue gets an extra tile"))
+    module.add(SCSelectB32(dst=sgpr(sRemainder), src0=1, src1=0))
+    module.add(SAddU32(dst=sgpr(sTilesInQueue), src0=sgpr(sTilesInQueue), src1=sgpr(sRemainder)))
+    sWorkgroupsInQueue, sRemainder = 16, 17
+    module.add(SLShiftRightB32(dst=sgpr(sWorkgroupsInQueue), src=sgpr(_GRID), shiftHex=wsLog2Queues))
+    module.add(SLShiftLeftB32(dst=sgpr(sRemainder), src=sgpr(sWorkgroupsInQueue), shiftHex=wsLog2Queues))
+    module.add(SSubU32(dst=sgpr(sRemainder), src0=sgpr(_GRID), src1=sgpr(sRemainder), comment="Remainder workgroups"))
+    module.add(SCmpLtU32(src0=sgpr(sQueueIdx), src1=sgpr(sRemainder), comment="Check if queue gets an extra tile"))
+    module.add(SCSelectB32(dst=sgpr(sRemainder), src0=1, src1=0))
+    module.add(SAddU32(dst=sgpr(sWorkgroupsInQueue), src0=sgpr(sWorkgroupsInQueue), src1=sgpr(sRemainder)))
+
+
+def _queue_now(module, log2q):
+    sQueueIdx, wsLog2Queues = 12, log2q
+    qi = Module("StreamK queue index")
+    qi.appendModule(scalarStaticRemainderUInt32(sgpr(sQueueIdx), sgpr(_RANK),
+                                                1 << wsLog2Queues, "Default queue index"))
+    module.add(qi)
+    sTilesInQueue, sRemainder = 13, 16
+    module.appendModule(scalarStaticEvenSplitCount(sgpr(sTilesInQueue), sgpr(_TOTAL), sgpr(sQueueIdx),
+                                                   1 << wsLog2Queues, sgpr(sRemainder), "Remainder tiles"))
+    sWorkgroupsInQueue, sRemainder = 16, 17
+    module.appendModule(scalarStaticEvenSplitCount(sgpr(sWorkgroupsInQueue), sgpr(_GRID), sgpr(sQueueIdx),
+                                                   1 << wsLog2Queues, sgpr(sRemainder), "Remainder workgroups"))
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_a6_queue_text_unchanged_on_old_targets(isa):
+    _check_old_targets(isa, _queue_today, _queue_now, [0, 1, 3])
+
+
+@pytest.mark.parametrize("isa", _DELAY_ISAS)
+def test_a6_queue_delay_alu_unchanged(isa):
+    _check_delay_alu(isa, _QUEUE_FRAME, _queue_today, _queue_now, [0, 3])
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+def test_a6_queue_both_targets(isa):
+    """queue = rank % 2^L, tiles and workgroups = n / 2^L + (queue < n % 2^L) on both targets for
+    any u32 rank, TotalItems and SKGrid; gfx1250 with one queue (L = 0) is three moves."""
+    _target(isa)
+    rng = random.Random(66)
+    for log2q in (0, 1, 3, 31):
+        site = Module("s")
+        _queue_now(site, log2q)
+        prog = Program(site)
+        if isa == NEW and log2q == 0:
+            assert prog.opcodes() == ["s_mov_b32"] * 3
+        n = 1 << log2q
+        for _ in range(3000):
+            rank, total, grid = (rng.choice(_EDGES) if rng.random() < 0.3 else rng.getrandbits(32)
+                                 for _ in range(3))
+            out = prog.run({"s" + _RANK: rank, "s" + _TOTAL: total, "s" + _GRID: grid})
+            q = rank % n
+            assert (out["s12"], out["s13"], out["s16"]) == (
+                q, total // n + (q < total % n), grid // n + (q < grid % n)), (rank, total, grid, n)
