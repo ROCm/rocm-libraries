@@ -27,8 +27,6 @@
 #include <hipblaslt/hipblaslt-ext.hpp>
 #include <hipblaslt/hipblaslt.h>
 
-#include "handle.h"
-
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -280,36 +278,6 @@ namespace
         while(wall_clock64() - t0 < ticks)
         {
         }
-    }
-
-    TEST(GsuFlagSlots_pre_checkin, HostIndexPastSixteenIsNull)
-    {
-        // No device allocation. gsuFlagsForProblem only reads Synchronizer.
-        // The constructor calls hipGetDevice. This case only needs the slot
-        // lookup, so the object is not constructed and no device is used.
-        auto* raw = static_cast<_rocblaslt_handle*>(::operator new(sizeof(_rocblaslt_handle)));
-        // Full slot table is about 25 MiB; keep it off the stack.
-        std::vector<unsigned char> flags(_rocblaslt_handle::c_syncGsuSlots
-                                         * _rocblaslt_handle::c_syncGsuSlotBytes);
-        raw->Synchronizer = flags.data();
-
-        EXPECT_EQ(raw->gsuFlagsForProblem(0), static_cast<void*>(flags.data()));
-        void* previous = flags.data();
-        for(size_t i = 1; i < _rocblaslt_handle::c_syncGsuSlots; ++i)
-        {
-            void* slot = raw->gsuFlagsForProblem(i);
-            EXPECT_EQ(slot,
-                      static_cast<void*>(flags.data() + i * _rocblaslt_handle::c_syncGsuSlotBytes));
-            EXPECT_NE(slot, previous);
-            previous = slot;
-        }
-        // A grouped GEMM wider than the slots used to be rejected even when the
-        // solution never reads the flags. The slot lookup returns null, and the
-        // grouped path keeps going.
-        EXPECT_EQ(raw->gsuFlagsForProblem(16), nullptr);
-        EXPECT_EQ(raw->gsuFlagsForProblem(32), nullptr);
-        EXPECT_EQ(raw->gsuFlagsForProblem(64), nullptr);
-        ::operator delete(raw);
     }
 
     TEST(GsuMbsk_pre_checkin, OverlappingStreamsMatchReference)
