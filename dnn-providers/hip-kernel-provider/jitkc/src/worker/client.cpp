@@ -3,6 +3,7 @@
 #include "worker/client.h"
 
 #include "core/env.h"
+#include "core/immortal.h"
 #include "core/input_limits.h"
 #include "core/sanitizers.h"
 #include "core/secure_env.h"
@@ -15,7 +16,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <deque>
+#include <list>
 #include <map>
 #include <unordered_map>
 
@@ -98,14 +99,40 @@ struct ArtifactCache
 {
     std::mutex m;
     std::unordered_map<std::string, std::shared_ptr<const Artifact>> map;
-    std::deque<std::string> order; // insertion order, for eviction
+    std::list<std::string> order; // insertion order, for eviction (an empty list holds no heap)
     size_t bytes = 0;
 };
+// Never destroyed (hosts may compile during exit), emptied when the library unloads (core/immortal.h).
+Immortal<ArtifactCache> gArtCache;
 ArtifactCache& artCache()
 {
-    static auto* s_c = new ArtifactCache; // never destroyed: hosts may compile during exit
-    return *s_c;
+    return gArtCache.get();
 }
+
+// The pools sharedPool() hands out, by configuration (weak: a pool ends with its last context).
+struct PoolRegistry
+{
+    std::mutex m;
+    std::map<std::string, std::weak_ptr<Pool>> pools;
+};
+Immortal<PoolRegistry> gPools;
+
+void releaseClientCaches()
+{
+    if(ArtifactCache* c = gArtCache.created())
+    {
+        const std::lock_guard<std::mutex> l(c->m);
+        c->map = {}; // assigning frees the buckets too; clear() keeps them
+        c->order.clear();
+        c->bytes = 0;
+    }
+    if(PoolRegistry* r = gPools.created())
+    {
+        const std::lock_guard<std::mutex> l(r->m);
+        r->pools.clear();
+    }
+}
+const ReleaseAtUnload gReleaseClientCaches(&releaseClientCaches);
 size_t artBytes(const Artifact& a)
 {
     return a.codeObject.size() + a.metadataJson.size() + 256;
@@ -217,8 +244,6 @@ Config withEnvironment(Config c, bool secure)
 
 std::shared_ptr<Pool> sharedPool(const Config& c)
 {
-    static std::mutex s_m;
-    static auto* s_pools = new std::map<std::string, std::weak_ptr<Pool>>; // never destroyed
     const std::string key = c.workerPath + "|" + std::to_string(c.poolSize) + "|"
                             + std::to_string(c.deadlineMs) + "|" + std::to_string(c.startupMs) + "|"
                             + std::to_string(c.memoryCapBytes);
@@ -226,13 +251,14 @@ std::shared_ptr<Pool> sharedPool(const Config& c)
     {
         return std::make_shared<Pool>(c);
     }
-    const std::lock_guard<std::mutex> l(s_m);
-    if(auto p = (*s_pools)[key].lock())
+    PoolRegistry& r = gPools.get();
+    const std::lock_guard<std::mutex> l(r.m);
+    if(auto p = r.pools[key].lock())
     {
         return p;
     }
     auto p = std::make_shared<Pool>(c);
-    (*s_pools)[key] = p;
+    r.pools[key] = p;
     return p;
 }
 

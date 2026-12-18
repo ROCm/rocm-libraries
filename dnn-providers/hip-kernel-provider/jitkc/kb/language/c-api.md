@@ -79,7 +79,7 @@ naming params you did not set). API version 5 adds two calls that evaluate the d
 `jitkcKernelResolveJson(k, kn, target, a, &json, &diag)` returns `{"let": {..}, "tensors": {param: {"dims", "strides"}}}`,
 and `jitkcKernelBindJson(k, kn, target, problem_json, &json, &diag)` returns the kernel's runtime names for one problem
 of its operation (`{"op", "values": {name: value}}`; pointer params as the tensor role they read; a false `require` is
-`JITKC_STATUS_UNSUPPORTED`). A value naming an absent param or role is `null`; both strings live until the next call on `k`. Destroy with `jitkcArgsDestroy`, `jitkcArtifactDestroy`, `jitkcKnobsDestroy`,
+`JITKC_STATUS_UNSUPPORTED`). A value naming an absent param or role is `null`; each string lives until the calling thread's next call of the same function on `k` (thread-safe on one `k`). Destroy with `jitkcArgsDestroy`, `jitkcArtifactDestroy`, `jitkcKnobsDestroy`,
 `jitkcKernelDestroy`, `jitkcContextDestroy`; `hipModuleUnload` the module.
 
 Minimal standalone hosts (no CMake): `kb/gpu/probes/*/host.cpp`, built with the `g++` line in `kb/gpu/probes/README.md`.

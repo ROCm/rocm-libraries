@@ -1104,10 +1104,99 @@ void checkArtifactDigest(const Res& r)
           diag.c_str());
 }
 
+// jitkcKernel{Modules,Resolve,Bind}Json on one kernel from several threads: each thread's string stays
+// intact while other threads call, and concurrent calls agree with a single-threaded call.
+void checkKernelStringsThreadSafe(jitkcContext_t* ctx)
+{
+    jitkcKernel_t* k = nullptr;
+    jitkcDiag_t* d = nullptr;
+    if(jitkcKernelLoadFile(ctx, desc("rownorm/rownorm.jitkcd.json").c_str(), &k, &d)
+       != JITKC_STATUS_SUCCESS)
+    {
+        CHECK(false, "load rownorm: %s", d != nullptr ? jitkcDiagMessage(d) : "");
+        jitkcDiagDestroy(d);
+        return;
+    }
+    const auto resolve = [&](int64_t rows) -> std::pair<const char*, std::string> {
+        jitkcArgs_t* args = nullptr;
+        jitkcArgsCreate(&args);
+        jitkcArgsSetInt(args, "rows", rows);
+        jitkcArgsSetInt(args, "cols", 64);
+        const char* out = nullptr;
+        const jitkcStatus_t st = jitkcKernelResolveJson(k, nullptr, "gfx1151", args, &out, nullptr);
+        jitkcArgsDestroy(args);
+        return {out, st == JITKC_STATUS_SUCCESS && out != nullptr ? out : ""};
+    };
+    const auto bind = [&](int64_t rows) -> std::string {
+        const std::string problem = R"({"rows": )" + std::to_string(rows) + R"(, "cols": 64})";
+        const char* out = nullptr;
+        return jitkcKernelBindJson(k, nullptr, "gfx1151", problem.c_str(), &out, nullptr)
+                           == JITKC_STATUS_SUCCESS
+                       && out != nullptr
+                   ? out
+                   : "";
+    };
+    const auto modules = [&]() -> std::string {
+        const char* out = nullptr;
+        return jitkcKernelModulesJson(ctx, k, &out, nullptr) == JITKC_STATUS_SUCCESS
+                       && out != nullptr
+                   ? out
+                   : "";
+    };
+
+    // 1. A string this thread holds survives another thread's call with another problem.
+    const auto [mine, mineText] = resolve(4);
+    CHECK(!mineText.empty(), "resolve failed");
+    std::string otherText;
+    std::thread([&] { otherText = resolve(5).second; }).join();
+    CHECK(mine != nullptr && std::string(mine) == mineText && otherText != mineText,
+          "another thread's jitkcKernelResolveJson changed this thread's string: %s",
+          mine != nullptr ? mine : "(null)");
+
+    // 2. Many threads at once, every function: each result equals the single-threaded one.
+    std::map<int64_t, std::string> wantResolve;
+    std::map<int64_t, std::string> wantBind;
+    for(int64_t rows = 1; rows <= 8; ++rows)
+    {
+        wantResolve[rows] = resolve(rows).second;
+        wantBind[rows] = bind(rows);
+    }
+    const std::string wantModules = modules();
+    CHECK(!wantBind[1].empty() && !wantModules.empty(), "bind or modules failed");
+    std::atomic<int> bad{0};
+    std::vector<std::thread> threads;
+    for(int t = 0; t < 8; ++t)
+    {
+        threads.emplace_back([&, t] {
+            for(int i = 0; i < 200; ++i)
+            {
+                const int64_t rows = 1 + (t + i) % 8;
+                const auto [p, text] = resolve(rows);
+                const std::string b = bind(rows);
+                const std::string m = modules();
+                // The resolve string is re-read after the other calls: they must not have touched it.
+                if(text != wantResolve.at(rows) || std::string(p) != text || b != wantBind.at(rows)
+                   || m != wantModules)
+                {
+                    ++bad;
+                }
+            }
+        });
+    }
+    for(std::thread& th : threads)
+    {
+        th.join();
+    }
+    CHECK(
+        bad == 0, "%d concurrent calls returned another thread's or a damaged string", bad.load());
+    jitkcKernelDestroy(k);
+}
+
 int testApiChecks()
 {
     std::printf("== api_checks\n");
     jitkcContext_t* ctx = makeCtx({});
+    checkKernelStringsThreadSafe(ctx);
     const Res r = compileDesc(ctx, desc("rownorm/rownorm.jitkcd.json"), "gfx1151");
     CHECK(r.st == JITKC_STATUS_SUCCESS, "compile: %s", r.diag.c_str());
     if(r.st == JITKC_STATUS_SUCCESS)

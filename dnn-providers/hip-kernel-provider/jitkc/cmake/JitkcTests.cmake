@@ -296,6 +296,17 @@ if(JITKC_BUILD_TESTS)
   endforeach()
   jitkc_linux_only_test(jitkc_worker_env "reads the worker's /proc/<pid>/environ" jitkc_test_worker env ${_K})
   set_tests_properties(jitkc_worker_env PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
+  # Load/unload cycles of libjitkc leave no heap behind (src/core/immortal.h): dlopens the library, so it links
+  # nothing of jitkc.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(jitkc_test_unload ${_B}/tests/worker/test_unload.cpp)
+    target_include_directories(jitkc_test_unload PRIVATE ${_B}/include)
+    target_link_libraries(jitkc_test_unload PRIVATE ${CMAKE_DL_LIBS})
+    add_dependencies(jitkc_test_unload jitkc jitkc-worker)
+  endif()
+  jitkc_linux_only_test(jitkc_worker_unload "dlopen/dlclose and glibc's mallinfo2" jitkc_test_unload
+                        $<TARGET_FILE:jitkc> ${_K}/rownorm/rownorm.jitkcd.json $<TARGET_FILE:jitkc-worker>)
+  set_tests_properties(jitkc_worker_unload PROPERTIES LABELS "nogpu;worker" TIMEOUT 300)
   # The fault-injecting worker the suite starts besides jitkc-worker (JITKC_WORKER_PATH, below); both default to
   # jitkc_test_worker's own directory.
   foreach(m api_checks faults gating unavailable fds junk secure_env cache shared hostdeath dll_dirs equivalence concurrency env)

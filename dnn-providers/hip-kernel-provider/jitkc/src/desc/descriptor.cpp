@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "desc/descriptor.h"
 
+#include "core/immortal.h"
 #include "core/input_limits.h"
 #include "core/portable_math.h"
 
@@ -218,14 +219,35 @@ Expr::Env withLetTexts(
     return withParsedLets(std::move(base), parseLetTexts(lets));
 }
 
+namespace
+{
+
+struct ExprCache
+{
+    std::mutex m;
+    std::unordered_map<std::string, std::shared_ptr<const Expr>> map;
+};
+// Never destroyed (descriptors may be evaluated during exit), emptied when the library unloads
+// (core/immortal.h).
+Immortal<ExprCache> gExprCache;
+void releaseExprCache()
+{
+    if(ExprCache* c = gExprCache.created())
+    {
+        const std::lock_guard<std::mutex> l(c->m);
+        c->map = {}; // assigning frees the buckets too; clear() keeps them
+    }
+}
+const ReleaseAtUnload gReleaseExprCache(&releaseExprCache);
+
+} // namespace
+
 std::shared_ptr<const Expr> parseCached(const std::string& text, std::string& err)
 {
-    static std::mutex s_mutex;
-    static auto* s_cache
-        = new std::unordered_map<std::string, std::shared_ptr<const Expr>>; // never freed
+    ExprCache& c = gExprCache.get();
     {
-        const std::lock_guard<std::mutex> l(s_mutex);
-        if(const auto it = s_cache->find(text); it != s_cache->end())
+        const std::lock_guard<std::mutex> l(c.m);
+        if(const auto it = c.map.find(text); it != c.map.end())
         {
             return it->second;
         }
@@ -236,12 +258,12 @@ std::shared_ptr<const Expr> parseCached(const std::string& text, std::string& er
         return nullptr;
     }
     auto p = std::make_shared<const Expr>(std::move(*e));
-    const std::lock_guard<std::mutex> l(s_mutex);
-    if(s_cache->size() > 65536)
+    const std::lock_guard<std::mutex> l(c.m);
+    if(c.map.size() > 65536)
     {
-        s_cache->clear(); // a bound for long-lived processes that load many descriptors
+        c.map.clear(); // a bound for long-lived processes that load many descriptors
     }
-    s_cache->emplace(text, p);
+    c.map.emplace(text, p);
     return p;
 }
 

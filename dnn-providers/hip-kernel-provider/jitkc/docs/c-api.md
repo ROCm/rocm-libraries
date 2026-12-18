@@ -207,7 +207,8 @@ A value whose expression names a parameter (or role) that was not given is `null
 what it has: resolve with the problem's sizes before binding strides, or bind with `kn == NULL` to learn the knobs
 a problem determines (an `op.bind` entry on a semantic knob such as `causal`) before setting them. Pointer
 parameters bind to the name of the tensor role they read. A `require` condition of the binding that does not hold
-for the problem is `JITKC_STATUS_UNSUPPORTED`. Both strings live until the next call on the kernel.
+for the problem is `JITKC_STATUS_UNSUPPORTED`. Each string lives until the calling thread's next call of the same
+function on the kernel, or `jitkcKernelDestroy`.
 
 ## 4. Compiling, with an optional fusion request
 
@@ -415,9 +416,16 @@ counters show it as a cache hit. `jitkcArtifactCacheClear()` empties the cache.
 - Any number of threads may call `jitkcCompile` through one context, and may share loaded `jitkcKernel_t` handles
   while doing so. Concurrent compiles give the same bytes as one thread; the robustness tests check this.
 - Give each thread its own `jitkcKnobs_t` and `jitkcArgs_t` while it modifies them.
-- Calls that return a string owned by an object (`jitkcKernelModulesJson`, `jitkcContextWorkerStatsJson`)
-  overwrite that string on the next call on the same object; do not make them concurrently on one object.
+- `jitkcKernelModulesJson`, `jitkcKernelResolveJson` and `jitkcKernelBindJson` may be called concurrently on one
+  kernel: each thread gets a string of its own, which lives until that thread's next call of the same function on
+  the kernel, or `jitkcKernelDestroy`.
+- `jitkcContextWorkerStatsJson` overwrites its string on the next call on the same context; do not make it
+  concurrently on one context.
 - The log callback, the negative cache, the artifact cache and the module cache of `jitkcLaunch` are process-wide.
+  They are released when the library is unloaded, so a host that unloads and loads it again (a hipDNN plugin under
+  `HIPDNN_PLUGIN_UNLOAD_EAGER`) does not grow with each cycle; HIP modules `jitkcLaunch` loaded stay with the HIP
+  runtime. The caches are never destroyed while the library is loaded, so a thread may still compile or launch
+  while the process exits.
 - Any number of threads may call `jitkcLaunch` and `jitkcArtifactPrepare` on one artifact.
 
 A written thread-safety contract for every handle is planned together with a library version (SOVERSION) and an

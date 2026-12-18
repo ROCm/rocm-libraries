@@ -6,6 +6,7 @@
 #include "api_internal.h"
 #include "core/compiler.h"
 #include "core/env.h"
+#include "core/immortal.h"
 #include "core/input_limits.h"
 #include "core/line_endings.h"
 #include "core/portable_math.h"
@@ -24,6 +25,8 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <thread>
+#include <utility>
 
 using json = nlohmann::json;
 
@@ -50,9 +53,28 @@ struct JitkcKernel
     std::string kernelText;
     std::string schema;
     std::string baseDir; // directory of the descriptor file; empty when loaded from memory
-    mutable std::string modulesJson; // last jitkcKernelModulesJson result
-    mutable std::string resolveJson; // last jitkcKernelResolveJson result
-    mutable std::string bindJson; // last jitkcKernelBindJson result
+
+    // The strings jitkcKernel{Modules,Resolve,Bind}Json return: one per (function, calling thread), so
+    // concurrent calls on one kernel never race, and a call on one thread never moves or frees the string
+    // another thread is reading. A thread's string lives until its next call of the same function on this
+    // kernel, or jitkcKernelDestroy. Node-based map: an insert moves no other entry.
+    enum class Text
+    {
+        MODULES,
+        RESOLVE,
+        BIND
+    };
+    const char* keep(Text which, std::string text) const
+    {
+        const std::lock_guard<std::mutex> lock(textsMutex);
+        std::string& slot = texts[{which, std::this_thread::get_id()}];
+        slot = std::move(text);
+        return slot.c_str();
+    }
+
+private:
+    mutable std::mutex textsMutex;
+    mutable std::map<std::pair<Text, std::thread::id>, std::string> texts;
 };
 struct JitkcKnobs
 {
@@ -1152,11 +1174,11 @@ jitkcStatus_t jitkcKernelModulesJson(jitkcContext_t* ctx,
         {
             missing.push_back({{"name", name}, {"searched", where}});
         }
-        k->modulesJson = json{{"modules", mods},
-                              {"missing", missing},
-                              {"std_version", set.usesStd() ? json(set.stdVersion) : json(nullptr)}}
-                             .dump();
-        *out = k->modulesJson.c_str();
+        *out = k->keep(jitkcKernel_t::Text::MODULES,
+                       json{{"modules", mods},
+                            {"missing", missing},
+                            {"std_version", set.usesStd() ? json(set.stdVersion) : json(nullptr)}}
+                           .dump());
         return JITKC_STATUS_SUCCESS;
     }
     catch(const std::exception& e)
@@ -1915,8 +1937,8 @@ jitkcStatus_t jitkcKernelResolveJson(const jitkcKernel_t* k,
             }
             tensors[p.name] = {{"dims", dims}, {"strides", strides}};
         }
-        k->resolveJson = json{{"let", lets}, {"tensors", tensors}}.dump();
-        *out = k->resolveJson.c_str();
+        *out = k->keep(jitkcKernel_t::Text::RESOLVE,
+                       json{{"let", lets}, {"tensors", tensors}}.dump());
         return JITKC_STATUS_SUCCESS;
     }
     catch(const std::exception& e)
@@ -2137,8 +2159,8 @@ jitkcStatus_t jitkcKernelBindJson(const jitkcKernel_t* k,
                                 + " only when: " + r.text());
             }
         }
-        k->bindJson = json{{"op", k->desc.op->name}, {"values", values}}.dump();
-        *out = k->bindJson.c_str();
+        *out = k->keep(jitkcKernel_t::Text::BIND,
+                       json{{"op", k->desc.op->name}, {"values", values}}.dump());
         return JITKC_STATUS_SUCCESS;
     }
     catch(const std::exception& e)
@@ -2428,11 +2450,22 @@ struct ModuleCache
     std::mutex m;
     std::map<std::string, void*> functions; // key -> hipFunction_t
 };
+// Never destroyed (a launch may run during exit), emptied when the library unloads (core/immortal.h). The HIP
+// modules stay loaded: the HIP runtime owns them, and may itself be gone by then.
+jitkc::Immortal<ModuleCache> gModuleCache;
 ModuleCache& moduleCache()
 {
-    static auto* s_c = new ModuleCache; // never destroyed: modules outlive static destruction order
-    return *s_c;
+    return gModuleCache.get();
 }
+void releaseModuleCache()
+{
+    if(ModuleCache* c = gModuleCache.created())
+    {
+        const std::lock_guard<std::mutex> g(c->m);
+        c->functions.clear();
+    }
+}
+const jitkc::ReleaseAtUnload gReleaseModuleCache(&releaseModuleCache);
 
 std::string moduleKey(const jitkc::Artifact& a, int device)
 {

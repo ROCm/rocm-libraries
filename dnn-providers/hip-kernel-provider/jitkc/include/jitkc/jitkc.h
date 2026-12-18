@@ -194,8 +194,10 @@ JITKC_API const char* jitkcKernelSchemaJson(const jitkcKernel_t* k);
 /* The modules the kernel imports (transitively, every string-literal jitkc.import), resolved as a
  * compile in `ctx` resolves them: {"modules":[{"name","path","bundle_path"}],"missing":[{"name",
  * "searched"}]}. bundle_path is where the module goes in a bundle directory "jitkc_modules" beside a
- * descriptor ("std/wmma.lua"); the compiler searches such a bundle last. The string lives until the
- * next call on `k` or jitkcKernelDestroy. */
+ * descriptor ("std/wmma.lua"); the compiler searches such a bundle last. The string belongs to `k` and the
+ * calling thread: it lives until this thread's next jitkcKernelModulesJson call on `k`, or
+ * jitkcKernelDestroy. Thread-safe: several threads may call it (and jitkcKernelResolveJson,
+ * jitkcKernelBindJson) on one kernel at once; each gets a string of its own. */
 JITKC_API jitkcStatus_t jitkcKernelModulesJson(jitkcContext_t* ctx,
                                                const jitkcKernel_t* k,
                                                const char** out,
@@ -329,8 +331,8 @@ JITKC_API jitkcStatus_t jitkcKernelCheckArgs(const jitkcKernel_t* k,
  * row-major strides where the descriptor gives none) for a knob assignment (defaults for knobs not set;
  * domains and constraints are checked) and runtime values: {"let": {name: value}, "tensors": {param:
  * {"dims": [...], "strides": [...]}}}. A value whose expression names a param absent from args is null,
- * so a caller can resolve with the values it has. The string lives until the next call on `k` or
- * jitkcKernelDestroy. */
+ * so a caller can resolve with the values it has. The string lives until this thread's next
+ * jitkcKernelResolveJson call on `k`, or jitkcKernelDestroy (thread-safe, as jitkcKernelModulesJson). */
 JITKC_API jitkcStatus_t jitkcKernelResolveJson(const jitkcKernel_t* k,
                                                const jitkcKnobs_t* kn,
                                                const char* target,
@@ -345,8 +347,8 @@ JITKC_API jitkcStatus_t jitkcKernelResolveJson(const jitkcKernel_t* k,
  * field absent from bind with a role of its own name; and pointer params as the name of the tensor role they
  * read.
  * An entry naming a role absent from the problem is null. A false op.require is JITKC_STATUS_UNSUPPORTED.
- * A descriptor without "op" is JITKC_STATUS_INVALID_ARGUMENT. The string lives until the next call on `k`
- * or jitkcKernelDestroy. */
+ * A descriptor without "op" is JITKC_STATUS_INVALID_ARGUMENT. The string lives until this thread's next
+ * jitkcKernelBindJson call on `k`, or jitkcKernelDestroy (thread-safe, as jitkcKernelModulesJson). */
 JITKC_API jitkcStatus_t jitkcKernelBindJson(const jitkcKernel_t* k,
                                             const jitkcKnobs_t* kn,
                                             const char* target,
