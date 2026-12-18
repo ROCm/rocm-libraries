@@ -419,7 +419,7 @@ static inline RppStatus emboss_host_tensor_impl(T* srcPtrImage, RpptDescPtr srcD
                         }
                         if constexpr (std::is_same<T, Rpp32f>::value ||
                                       std::is_same<T, Rpp16f>::value)
-                            rpp_pixel_check_0to1(pResult, 6);
+                            rpp_pixel_check_0to1(&pResult[channelStride], 2);
                         // In each pass, convolution filter is applied 14 times
                         increment_row_ptrs(srcPtrTemp[c], kernelSize, 14);
                     }
@@ -684,7 +684,7 @@ static inline RppStatus emboss_host_tensor_impl(T* srcPtrImage, RpptDescPtr srcD
                                                       pRow[rowIndex + 1], &pFilter[filterIndex]);
                         if constexpr (std::is_same<T, Rpp32f>::value ||
                                       std::is_same<T, Rpp16f>::value)
-                            rpp_pixel_check_0to1(pResultPln, 3);
+                            rpp_pixel_check_0to1(&pResultPln[c], 1);
                         // In each pass, convolution filter is applied 8 times
                         increment_row_ptrs(srcPtrTemp[c], kernelSize, 8);
                     }
@@ -1404,7 +1404,7 @@ static inline RppStatus emboss_host_tensor_impl(T* srcPtrImage, RpptDescPtr srcD
                                                       &pFilter[filterIndex]);
                         if constexpr (std::is_same<T, Rpp32f>::value ||
                                       std::is_same<T, Rpp16f>::value)
-                            rpp_pixel_check_0to1(pResultPln, 3);
+                            rpp_pixel_check_0to1(&pResultPln[c], 1);
                         // In each pass, convolution filter is applied 8 times
                         increment_row_ptrs(srcPtrTemp[c], kernelSize, 8);
                     }
