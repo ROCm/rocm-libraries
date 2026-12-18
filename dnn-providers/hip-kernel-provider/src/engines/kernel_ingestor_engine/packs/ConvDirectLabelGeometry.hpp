@@ -213,6 +213,9 @@ inline std::optional<Instance> parseInstance(std::string_view text)
              && r.integer("out_h", s.outH) && r.integer("out_w", s.outW)
              && r.integer("tiles_per_block", s.tilesPerBlock);
         r.compileOnly("prefetch");
+        r.compileOnly("patch");
+        r.compileOnly("nt");
+        r.compileOnly("quad");
     }
     else if(s.label.direction == "fwd" && a == "direct_fwd_smallk_mfma")
     {

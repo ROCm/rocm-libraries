@@ -122,6 +122,18 @@ class FwdSmallcMfmaSpec:
     # registers before the current tile's compute and stores, so they are in
     # flight meanwhile (the window load otherwise stalls each tile in turn).
     prefetch: bool = False
+    # Non-overlapping patches (stride == filter, no padding; the patch-embed
+    # stem): no LDS window. Every lane loads its im2col fragment straight
+    # from global memory (8-byte loads: a patch row is contiguous) and the
+    # weight rows are permuted so a lane owns 8 consecutive output channels
+    # (one 16-byte store per tile pair). Default off: the label of every
+    # existing instance is unchanged.
+    patch: bool = False
+    # patch only: ``nt`` writes the output with the non-temporal store aux;
+    # ``quad`` makes a lane own 16 consecutive output channels (two 16-byte
+    # stores) instead of 8.
+    nt: bool = False
+    quad: bool = False
     wave_size: int = 64
 
     @property
@@ -174,7 +186,7 @@ class FwdSmallcMfmaSpec:
         return self.waves_k * self.waves_p * self.wave_size
 
     def lds_bytes(self) -> int:
-        return 2 * self.win_elems
+        return 0 if self.patch else 2 * self.win_elems
 
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
@@ -194,6 +206,9 @@ class FwdSmallcMfmaSpec:
             f"ow{self.out_w}",
             f"tb{self.tiles_per_block}",
             "pf" if self.prefetch else "",
+            "pt" if self.patch else "",
+            "nt" if self.nt else "",
+            "qd" if self.quad else "",
             flags={"bf16": p.dtype == "bf16"},
         )
 
@@ -236,6 +251,15 @@ def fwd_smallc_mfma_reason(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> str
         return "tiles_per_block must be >= 1"
     if spec.prefetch and spec.tiles_per_block < 2:
         return "prefetch needs tiles_per_block >= 2 (a next tile to prefetch)"
+    if spec.patch:
+        if not (p.stride == p.KH == p.KW and p.PAD == 0 and p.PAD_W == 0):
+            return "patch mode needs stride == filter and no padding"
+        if spec.nc % 8 or (p.KW * p.cpg) % 4:
+            return f"patch mode needs KH*KW*C % 8 == 0 and KW*C % 4 == 0 (got {spec.nc})"
+        if spec.tiles_k % (4 if spec.quad else 2) or p.kpg % (16 if spec.quad else 8):
+            return "patch mode needs tiles_k % 2 (quad: 4) == 0 and K % 8 (quad: 16) == 0"
+    elif spec.nt or spec.quad:
+        return "nt / quad are patch-mode fields"
     if spec.out_h < 1 or spec.out_w < 1:
         return f"out tile {spec.out_h}x{spec.out_w} must be at least 1x1"
     if spec.out_h * spec.out_w != spec.block_p:
@@ -269,6 +293,9 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
     why = fwd_smallc_mfma_reason(spec, arch)
     if why is not None:
         raise ValueError(f"invalid FwdSmallcMfmaSpec for {arch}: {why}")
+
+    if spec.patch:
+        return _build_fwd_smallc_patch(spec)
 
     p = spec.problem
     KH, KW, S, PAD, C = p.KH, p.KW, p.stride, p.PAD, p.cpg
@@ -530,6 +557,228 @@ def build_fwd_smallc_mfma(spec: FwdSmallcMfmaSpec, arch: str = "gfx950") -> Kern
             b.sync_lds_only()
         with b.scf_if(b.cmp_lt(tile, n_tiles)):
             _tile(tile)
+    return b.kernel
+
+
+def _build_fwd_smallc_patch(spec: FwdSmallcMfmaSpec) -> KernelDef:
+    """The ``patch`` form of :func:`build_fwd_smallc_mfma` (see the spec)."""
+    p = spec.problem
+    S, C, NC = p.stride, p.cpg, spec.nc
+    STEPS = spec.steps
+    io_type = _io_type(p.dtype)
+    WAVE, WK = spec.wave_size, spec.waves_k
+    TM, TN = spec.tiles_k, spec.tiles_p
+    THREADS, BK = spec.threads_per_block, spec.block_k
+    TOH, TOW = spec.out_h, spec.out_w
+    T = spec.tiles_per_block
+
+    b = IRBuilder(spec.kernel_name())
+    b.kernel.attrs["max_workgroup_size"] = THREADS
+    params = emit_direct_params(b, direction="fwd", io_type=io_type)
+    A, Bp, D = params["A"], params["B"], params["D"]
+
+    c0 = b.const_i32(0)
+    c4 = b.const_i32(4)
+    c8 = b.const_i32(8)
+    c16 = b.const_i32(16)
+    c_K = params["p_total_k"]
+    c_Ho, c_Wo = params["p_Ho"], params["p_Wo"]
+
+    tid = b.thread_id_x()
+    wave_id = b.div(tid, b.const_i32(WAVE))
+    lane = b.mod(tid, b.const_i32(WAVE))
+    l16 = b.mod(lane, c16)
+    lgrp = b.div(lane, c16)
+    wave_k = b.mod(wave_id, b.const_i32(WK))
+    wave_p = b.div(wave_id, b.const_i32(WK))
+
+    n_ht = b.div(b.add(c_Ho, b.const_i32(TOH - 1)), b.const_i32(TOH))
+    n_wt = b.div(b.add(c_Wo, b.const_i32(TOW - 1)), b.const_i32(TOW))
+    n_tiles = b.mul(b.mul(params["p_N"], n_ht), n_wt)
+    k_blk = b.mul(b.block_id_y(), b.const_i32(BK))
+
+    a_rsrc = b.buffer_rsrc(
+        A, b.land(b.add_nuw(params["A_bytes"], b.const_i32(3)), b.const_i32(-4))
+    )
+    b_rsrc = b.buffer_rsrc(Bp, params["B_bytes"])
+    d_rsrc = b.buffer_rsrc(D, params["D_bytes"])
+    c_sent = b.const_i32(_OOB_OFFSET)
+    bf16 = p.dtype == "bf16"
+    G = 4 if spec.quad else 2  # tiles whose accumulators share a lane's channel run
+    ST_AUX = 2 if spec.nt else 0  # store aux: non-temporal
+
+    def _ld(rsrc, voff, dwords):
+        return (
+            b.buffer_load_vN_bf16(rsrc, voff, c0, dwords)
+            if bf16
+            else b.buffer_load_vN_f16(rsrc, voff, c0, dwords)
+        )
+
+    # ---- weights: A fragments (row = the lane's output channel, permuted so
+    # the accumulators of a tile pair hold 8 consecutive channels per lane).
+    lane_j0 = b.mul(lgrp, c8)
+    a_frags = []
+    for m in range(TM):
+        # channel of row l16 of global tile gm = wave_k * TM + m:
+        # 16 * G * (gm // G) + 4 * G * (l16 // 4) + 4 * (gm % G) + l16 % 4
+        grp = b.add(b.mul(wave_k, b.const_i32(TM // G)), b.const_i32(m // G))
+        k = b.add(
+            k_blk,
+            b.add(
+                b.add(
+                    b.mul(grp, b.const_i32(16 * G)),
+                    b.mul(b.div(l16, c4), b.const_i32(4 * G)),
+                ),
+                b.add(b.const_i32(4 * (m % G)), b.mod(l16, c4)),
+            ),
+        )
+        k_ok = b.cmp_lt(k, c_K)
+        per_step = []
+        for t in range(STEPS):
+            j = b.add(lane_j0, b.const_i32(t * _MFMA_K))
+            ok = b.land(k_ok, b.cmp_lt(j, b.const_i32(NC)))
+            voff = b.select(
+                ok, b.mul(b.add(b.mul(k, b.const_i32(NC)), j), b.const_i32(2)), c_sent
+            )
+            per_step.append(_ld(b_rsrc, voff, 4))
+        a_frags.append(per_step)
+
+    # ---- the input offset (elements) of each 4-element piece of a fragment,
+    # relative to the patch's first element; None-able pieces are masked.
+    kwc = b.const_i32(p.KW * C)
+    piece_off, piece_ok = [], []
+    for t in range(STEPS):
+        po, pk = [], []
+        for g in range(2):
+            j = b.add(lane_j0, b.const_i32(t * _MFMA_K + 4 * g))
+            r = b.div(j, kwc)
+            sc = b.mod(j, kwc)
+            po.append(b.add(b.mul(r, params["p_A_stride_hi"]), sc))
+            pk.append(b.cmp_lt(j, b.const_i32(NC)))
+        piece_off.append(po)
+        piece_ok.append(pk)
+
+    lane_px = []
+    for tn in range(TN):
+        q = b.add(
+            b.mul(b.add(b.mul(wave_p, b.const_i32(TN)), b.const_i32(tn)), c16), l16
+        )
+        lane_px.append((b.div(q, b.const_i32(TOW)), b.mod(q, b.const_i32(TOW))))
+
+    def _geom(tile: Value) -> dict:
+        tw = b.mod(tile, n_wt)
+        rest = b.div(tile, n_wt)
+        th = b.mod(rest, n_ht)
+        n_img = b.div(rest, n_ht)
+        return dict(
+            tile_ok=b.cmp_lt(tile, n_tiles),
+            n_img=n_img,
+            oh0=b.mul(th, b.const_i32(TOH)),
+            ow0=b.mul(tw, b.const_i32(TOW)),
+        )
+
+    def _px(g: dict, tn: int) -> tuple:
+        ty, tx = lane_px[tn]
+        oh = b.add(g["oh0"], ty)
+        ow = b.add(g["ow0"], tx)
+        ok = b.land(g["tile_ok"], b.land(b.cmp_lt(oh, c_Ho), b.cmp_lt(ow, c_Wo)))
+        return oh, ow, ok
+
+    def _load(g: dict) -> list:
+        """Every fragment piece of the tile: 8-byte loads, zero where masked."""
+        out = []
+        for tn in range(TN):
+            oh, ow, ok = _px(g, tn)
+            base = b.add(
+                b.add(
+                    b.mul(g["n_img"], params["p_A_stride_n"]),
+                    b.mul(b.mul(oh, b.const_i32(S)), params["p_A_stride_hi"]),
+                ),
+                b.mul(b.mul(ow, b.const_i32(S)), params["p_A_stride_wi"]),
+            )
+            per_t = []
+            for t in range(STEPS):
+                pcs = []
+                for gg in range(2):
+                    okp = b.land(ok, piece_ok[t][gg])
+                    voff = b.select(
+                        okp,
+                        b.mul(b.add(base, piece_off[t][gg]), b.const_i32(2)),
+                        c_sent,
+                    )
+                    pcs.append(_ld(a_rsrc, voff, 2))
+                per_t.append(pcs)
+            out.append(per_t)
+        return out
+
+    def _compute_store(g: dict, loads: list) -> None:
+        accs = [b.zero_vec_f32(4) for _ in range(TM * TN)]
+        for tn in range(TN):
+            for t in range(STEPS):
+                lo, hi = loads[tn][t]
+                elems = [b.vec_extract(lo, i) for i in range(4)] + [
+                    b.vec_extract(hi, i) for i in range(4)
+                ]
+                bf = b.vec_pack(elems, io_type)
+                for m in range(TM):
+                    idx = m * TN + tn
+                    accs[idx] = _mfma(
+                        b, p.dtype, "16x16x32", a_frags[m][t], bf, accs[idx]
+                    )
+        for tn in range(TN):
+            oh, ow, ok = _px(g, tn)
+            px_off = b.add(
+                b.add(
+                    b.mul(g["n_img"], params["p_D_stride_n"]),
+                    b.mul(oh, params["p_D_stride_ho"]),
+                ),
+                b.mul(ow, params["p_D_stride_wo"]),
+            )
+            for grp_i in range(TM // G):
+                ch = b.add(
+                    k_blk,
+                    b.add(
+                        b.mul(
+                            b.add(
+                                b.mul(wave_k, b.const_i32(TM)),
+                                b.const_i32(G * grp_i),
+                            ),
+                            c16,
+                        ),
+                        b.mul(lgrp, b.const_i32(4 * G)),
+                    ),
+                )
+                for h in range(G // 2):
+                    lo = _trunc_f32(b, p.dtype, accs[(G * grp_i + 2 * h) * TN + tn])
+                    hi = _trunc_f32(b, p.dtype, accs[(G * grp_i + 2 * h + 1) * TN + tn])
+                    vec = b.vec_pack(
+                        [b.vec_extract(lo, i) for i in range(4)]
+                        + [b.vec_extract(hi, i) for i in range(4)],
+                        io_type,
+                    )
+                    chh = b.add(ch, b.const_i32(8 * h))
+                    okc = b.land(ok, b.cmp_lt(chh, c_K))
+                    voff = b.select(
+                        okc, b.mul(b.add(px_off, chh), b.const_i32(2)), c_sent
+                    )
+                    if bf16:
+                        b.buffer_store_vN_bf16(d_rsrc, voff, c0, vec, 4, cachepolicy=ST_AUX)
+                    else:
+                        b.buffer_store_vN_f16(d_rsrc, voff, c0, vec, 4, cachepolicy=ST_AUX)
+
+    first = b.mul(b.block_id_x(), b.const_i32(T))
+    tiles = [b.add(first, b.const_i32(t)) if t else first for t in range(T)]
+    geoms = [_geom(tl) for tl in tiles]
+    if spec.prefetch:
+        loads = _load(geoms[0])
+        for t in range(T):
+            cur = loads
+            if t + 1 < T:
+                loads = _load(geoms[t + 1])
+            _compute_store(geoms[t], cur)
+    else:
+        for t in range(T):
+            _compute_store(geoms[t], _load(geoms[t]))
     return b.kernel
 
 
