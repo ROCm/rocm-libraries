@@ -107,8 +107,20 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
 
 `golden.py check BUILD ROOT...` (ctest `jitkc_kernels_budgets` and `jitkc_ported_budgets` for the kernel trees,
 `jitkc_resource_budgets` for the test kernels, `golden.py budgets` in `jitkc_std_budgets` for the std self-tests; all
-`nogpu`) does three things. Only budgets and ISA rules can fail.
-None needs a GPU.
+`nogpu`) does three things: budgets and ISA rules (gates) and a change report (information only). None needs a GPU.
+
+- **What else fails.** A compile is either measured or a decline: the CLI's status `unsupported`, from the
+  descriptor's constraints or the generator's `jitkc.require`. Any other failed compile (a worker crash, an internal
+  or LLVM error, no JIT) fails, and so do: a kernel x target the recorded statistics show compiling that now
+  declines (record an intended change with `golden.py update`); a kernel that compiles on none of its checked
+  targets; a run that checks no kernel x target; a `--kernels` name no descriptor has; a compile record without a
+  resource key, or a budget on a value it does not have; an ISA listing with no kernel body; and a
+  `<kernel>.test.json` that `kb/tools/kernel_policy.py` rejects. With `--vectors`, a `jitkc enumerate` failure and a
+  kernel x target whose every checked vector declines fail too. `--exclude <dir name>` skips a negative suite
+  (`jitkc_std_budgets` skips `tests/std/negative`).
+- **Targets.** The default targets (gfx1151, gfx11-generic, gfx942, gfx950), plus every target a kernel's
+  `<kernel>.test.json` names exactly in a budget or rule, so a rule for another target (valu_gemm's gfx1201 rules)
+  runs. `--targets` replaces the list.
 
 - **Budgets: the gate.** Budgets are hand-written statements of what a kernel must keep.
   - The default for every kernel × target is `scratch_bytes <= 0`, `vgpr_spill <= 0`, `sgpr_spill_lanes <= 0` and
@@ -127,8 +139,8 @@ None needs a GPU.
     per kernel and target: every value of every knob at least once, then a seeded random fill (`--seed`). Use it
     on a catalog before shipping it, since a spilling vector away from the defaults passes `check`. ctest
     `jitkc_catalog_budgets` runs a sample over the test kernels.
-  - `kb/tools/kernel_policy.py` validates the default (part of `jitkc_check_kb`) and every kernel test file of a kernel
-    tree (`B/tools/check_kernel_tree.py`).
+  - `kb/tools/kernel_policy.py` validates the default and every kernel test file under `B/tests` and the kernel
+    trees (part of `jitkc_check_kb`), and `golden.py` validates each test file it reads.
   - A budget failure names the kernel, the target, the value, the limit and the toolchain.
   - Budgets hold on every supported LLVM (23 and 24). A pinned value is the largest value among them, and its `why`
     gives each LLVM's value. An overrun on a newer LLVM needs a root cause before any limit moves: a legitimate
@@ -164,15 +176,16 @@ None needs a GPU.
   - isa_stats finds a loop by its backward branch to an llc `Loop Header` label; a loop whose latch is laid out
     before its header (LLVM does this after some rotations) is not found, and an `each_loop` rule then fails with
     "none to check": make the rule's `where` match the kernel's real loops.
-- **Change report: information only.** `B/<kernel dir>/<kernel>.golden.json` (written by `golden.py update BUILD ROOT`) records,
-  for each target (gfx1151, gfx11-generic, gfx942, gfx950) at descriptor-default knobs:
+- **Change report: information only.** `B/<kernel dir>/<kernel>.golden.json` (written by `golden.py update BUILD ROOT`,
+  which writes nothing when a compile fails) records, for each checked target at descriptor-default knobs:
   - the resources: VGPR/SGPR/AGPR, LDS, scratch, spills, occupancy;
   - the instruction counts (totals, plus each innermost loop) from `jitkc compile --emit isa` and `isa_stats.py`;
   - the unsupported reason, for a target the defaults do not compile for;
   - the toolchain.
 
   `check` prints every difference per field (`resources.vgpr: 116 -> 120 (+4)`, `loop[0].matrix: 8 -> 6 (-2)`), so a
-  reviewer can see what a change did to generated code. A difference never fails the check: it cannot tell an
+  reviewer can see what a change did to generated code. A difference in these statistics never fails the check (a
+  target that stops compiling does, above): it cannot tell an
   intended change from a regression, and failing on every change produces false alarms that teach people to
   re-record without looking. If a value matters, write it as a budget with a reason.
 - **Do not add snapshot gates.** Exact-match checks of compiler output (hashes of IR or ISA, recorded instruction

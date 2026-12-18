@@ -407,7 +407,7 @@ The tools that close the loop sit beside it:
 | Run, check and time one variant, with no test harness | `tools/jitkc-tools run` |
 | See what the compiler built | `jitkc compile --emit bir,llvm,isa`, `kb/tools/isa_stats.py` (also `--diff`) |
 | Record a measurement with its method and verdict | `kb/tools/perf_record.py` |
-| Keep stated resource properties, and show what a change did to generated code | `tools/golden.py`: hand-written budgets fail (a default plus each kernel's own); changes in resources and instruction counts are reported, never failed |
+| Keep stated resource properties, and show what a change did to generated code | `tools/golden.py`: hand-written budgets fail (a default plus each kernel's own), and so does a compile that fails without declining; changes in resources and instruction counts are reported, never failed |
 | Predict LDS bank conflicts before measuring | `kb/tools/jitkc_lds.py` |
 | Keep the knowledge base true to the code | `kb/tools/check_kb.py`, `check_reference.py`, `std_index.py` (the `kb` test label) |
 

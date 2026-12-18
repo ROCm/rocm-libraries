@@ -776,10 +776,14 @@ def golden_failures(build):
             text=True,
             env=env,
         )
-    got = json.loads(r.stdout or "{}").get("unsupported", "")
+    res = json.loads(r.stdout or "{}")
+    got = res.get("error", "")
     check(
-        "JIT unavailable" in got and not got.startswith("{"),
-        "golden.py measure without a worker names the reason (%r)" % got,
+        "JIT unavailable" in got
+        and not got.startswith("{")
+        and "unsupported" not in res,
+        "golden.py measure without a worker is an error, not a decline, and names the reason (%r)"
+        % res,
     )
 
 

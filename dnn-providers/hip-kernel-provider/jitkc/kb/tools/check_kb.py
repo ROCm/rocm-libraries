@@ -106,7 +106,22 @@ def main():
             "tolerance table copies",
             run([os.path.join(KB, "tools", "gen_tolerances.py"), "--check"]),
         ),
-        ("kernel test files", run([os.path.join(KB, "tools", "kernel_policy.py")])),
+        (
+            "kernel test files",
+            run(
+                # every tree with <kernel>.test.json files: jitkc's own test kernels and the
+                # kernel trees that are present
+                [
+                    os.path.join(KB, "tools", "kernel_policy.py"),
+                    os.path.join(B, "tests"),
+                ]
+                + [
+                    os.path.join(B, d)
+                    for d in KERNEL_TREES
+                    if os.path.isdir(os.path.join(B, d))
+                ]
+            ),
+        ),
         ("repository paths in the KB", check_paths()),
         ("machine-local paths", check_local_paths()),
         ("AGENTS.md tool table", check_tool_table()),

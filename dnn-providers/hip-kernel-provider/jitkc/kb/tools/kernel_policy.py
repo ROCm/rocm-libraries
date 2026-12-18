@@ -293,6 +293,11 @@ def main(roots=None):
                 % (SUFFIX, sorted(extra))
             )
     files = test_files(roots)
+    missing = [r for r in roots if not os.path.isdir(r)]
+    if missing:
+        errs.append("no such kernel tree: %s" % ", ".join(missing))
+    elif roots and not files:
+        errs.append("no <kernel>%s under %s" % (SUFFIX, ", ".join(roots)))
     for f in files:
         errs += check_test_file(f)
     for e in errs:

@@ -5,16 +5,32 @@
 kernel tree. No GPU.
 
   golden.py check  BUILD ROOT... [--targets gfx1151,gfx942,gfx950] [--kernels a,b] [-j N]   budgets + ISA rules + change report;
-                                                                                             exit 1 on a budget or rule failure only
+                                                                                             exit 1 on a failure (below)
   golden.py update BUILD ROOT... [...]                                                       refresh the recorded statistics the report compares against
-  golden.py budgets BUILD ROOT...                                                            budgets and ISA rules only (no report)
+  golden.py budgets BUILD ROOT... [--exclude negative]                                       budgets and ISA rules only (no report)
   golden.py budgets BUILD ROOT... --vectors all|sample:N [--seed S]                         budgets over the knob vectors
                                                                                              jitkc enumerate lists per target
                                                                                              (sample: every value of every knob
                                                                                              at least once, then a seeded fill)
 
 BUILD is a jitkc build directory or an install prefix. The kernels are every descriptor under the ROOTs
-(recursively).
+(recursively). Without --targets, each kernel is checked on the default targets plus every target its
+`<kernel>.test.json` names explicitly (not by glob), so no rule goes unchecked.
+
+What fails (exit 1), besides budgets and ISA rules:
+- a compile that fails for any reason but a decline (status `unsupported`: the descriptor's constraints or the
+  generator's `jitkc.require`): a worker crash, an internal or LLVM error, no JIT. A decline is recorded, never
+  measured;
+- in `check`, a kernel x target the recorded statistics show compiling that now declines (record an intended
+  change with `update`);
+- a kernel that compiles on none of its checked targets; no kernel x target checked; a `--kernels` name that
+  matches no descriptor;
+- a compile record without one of the resource keys, a budget on a value the record does not have, and an ISA
+  listing with no kernel body;
+- a `<kernel>.test.json` that kb/tools/kernel_policy.py rejects;
+- with `--vectors`: a `jitkc enumerate` failure, a vector whose compile fails for any reason but a decline, and a
+  kernel x target whose every checked vector declines. A target the kernel declines entirely enumerates no
+  vectors (not an error).
 
 - **Budgets** (hand-written, the only gate): properties someone decided a kernel must keep, e.g.
   `scratch_bytes <= 0`, `vgpr_spill <= 0`, `occupancy >= 8`. The default (kb/policy/budgets.json: no scratch, no
@@ -29,11 +45,12 @@ BUILD is a jitkc build directory or an install prefix. The kernels are every des
   `why`). E.g. "at least 4 v_mfma per loop", "no accvgpr copies in the hot loop", "no 32-bit LDS reads". A failure
   names the kernel, target, rule, observed value and toolchain. Not applied to `--vectors` (other knob vectors have
   other loops).
-- **Change report** (information only, never fails): <kernel>.golden.json beside the descriptor records, per kernel x target at
+- **Change report** (information only): <kernel>.golden.json beside the descriptor records, per kernel x target at
   descriptor-default knobs, the resources (VGPR/SGPR/AGPR, LDS, scratch, spills, occupancy) and instruction counts
   (totals and per innermost loop) from `jitkc compile --emit isa` + kb/tools/isa_stats.py. `check` prints what changed
-  so reviewers can see the effect of a change on generated code. A change is not a failure: it cannot tell an
-  intended change from a regression. If a value matters, make it a budget.
+  so reviewers can see the effect of a change on generated code. A change in these statistics is not a failure: it
+  cannot tell an intended change from a regression. If a value matters, make it a budget. A kernel x target that
+  stops compiling is a failure (above).
 
 The toolchain id (SDK version + clang/LLVM revision; no paths) is recorded with the statistics; when they differ
 from this build's toolchain, the report says so.
@@ -74,6 +91,8 @@ COUNT_KEYS = re.compile(
     r"(global|buffer|flat|scratch|lds)\.\w+\.\w+)$"
 )
 SCHEMA = "jitkc.golden/v0"
+# Directory names --exclude skips under the roots (e.g. a negative suite: kernels that must fail to compile).
+EXCLUDE = set()
 
 
 # ------------------------------------------------------------------------------------------- toolchain
@@ -135,7 +154,8 @@ def descriptors(roots, kernels=None):
     out = []
     paths = []
     for root in roots:
-        for d, _, files in os.walk(root):
+        for d, dirs, files in os.walk(root):
+            dirs[:] = [x for x in dirs if x not in EXCLUDE]
             paths += [os.path.join(d, f) for f in files if f.endswith(".jitkcd.json")]
     named = [(json.load(open(d))["name"], d) for d in sorted(paths)]
     count = {}
@@ -178,8 +198,38 @@ def compile_failure(info, stderr, rc):
     return " ".join(text.split())[:300]
 
 
+def unmatched_kernels(roots, kernels):
+    """The --kernels names no descriptor under the roots has (a renamed kernel must not drop out silently)."""
+    if not kernels:
+        return []
+    have = {n.split("[", 1)[0] for n, _ in descriptors(roots)}
+    return sorted(set(kernels) - have)
+
+
+def kernel_targets(desc, targets, explicit):
+    """The targets a kernel is checked on: `targets`, plus (unless --targets was given) every target its
+    <kernel>.test.json names exactly in a budget or ISA rule, so a rule for a target outside the defaults runs.
+    """
+    out = list(targets)
+    if explicit:
+        return out
+    t = kernel_policy.kernel(desc)
+    for e in t.get("budgets", []) + t.get("isa", []):
+        name = e.get("target", "*")
+        if not any(c in name for c in "*?[") and name not in out:
+            out.append(name)
+    return out
+
+
+def test_file_errors(desc):
+    """kernel_policy's errors for the kernel's <kernel>.test.json ([] when it has none)."""
+    path = kernel_policy.test_file(desc)
+    return kernel_policy.check_test_file(path) if os.path.exists(path) else []
+
+
 def measure(build, desc, target, tmp, knobs=None, isa=False):
-    """One kernel x target at default knobs (or `knobs`) -> {resources, totals, loops} or {unsupported: reason}.
+    """One kernel x target at default knobs (or `knobs`) -> {resources, totals, loops}, {unsupported: reason} (a
+    decline: the CLI's status "unsupported") or {error: reason} (any other failure: never a decline).
     isa: also "_isa", isa_stats with instruction text (for check_isa)."""
     name = os.path.basename(desc)[: -len(".jitkcd.json")]
     prefix = os.path.join(tmp, "%s.%s" % (name, target))
@@ -201,15 +251,24 @@ def measure(build, desc, target, tmp, knobs=None, isa=False):
     )
     info = compile_result(r.stdout)
     if r.returncode != 0 or not info.get("ok"):
-        return {"unsupported": compile_failure(info, r.stderr, r.returncode)}
+        why = compile_failure(info, r.stderr, r.returncode)
+        return (
+            {"unsupported": why}
+            if info.get("status") == "unsupported"
+            else {"error": why}
+        )
     res = info.get("resources", {})
+    missing = [key for key in RESOURCE_KEYS if key not in res]
+    if missing:
+        return {"error": "the compile record has no %s" % ", ".join(missing)}
     stats = isa_stats.parse(prefix + ".s")
-    k = (
-        next(iter(stats.values()))
-        if stats
-        else {"resources": {}, "totals": {}, "inner_loops": []}
-    )
-    out = {"resources": {key: res.get(key, 0) for key in RESOURCE_KEYS}}
+    if not stats:
+        return {
+            "error": "no kernel body in the ISA listing (%s.s)"
+            % os.path.basename(prefix)
+        }
+    k = next(iter(stats.values()))
+    out = {"resources": {key: res[key] for key in RESOURCE_KEYS}}
     occ = k["resources"].get("occupancy_waves_per_simd")
     if occ is not None:
         out["resources"]["occupancy"] = occ
@@ -228,9 +287,13 @@ def measure(build, desc, target, tmp, knobs=None, isa=False):
     return out
 
 
-def measure_all(build, roots, targets, kernels, jobs):
+def measure_all(build, roots, targets, kernels, jobs, explicit=False):
     with tempfile.TemporaryDirectory(prefix="jitkc-golden-") as tmp:
-        work = [(n, d, t) for n, d in descriptors(roots, kernels) for t in targets]
+        work = [
+            (n, d, t)
+            for n, d in descriptors(roots, kernels)
+            for t in kernel_targets(d, targets, explicit)
+        ]
         with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
             futs = {
                 (n, t): ex.submit(measure, build, d, t, tmp, None, True)
@@ -249,6 +312,10 @@ def check_budget(kernel, target, resources, budget, tc):
     for key, lim in budget.items():
         v = resources.get(key)
         if v is None:
+            out.append(
+                "BUDGET %s on %s: no %s in the compile record to check the budget against [toolchain %s]"
+                % (kernel, target, key, tc)
+            )
             continue
         if "max" in lim and v > lim["max"]:
             out.append(
@@ -381,8 +448,24 @@ def golden_path(desc):
 
 
 def cmd_update(a, tc):
-    data = measure_all(a.build, a.roots, a.targets, a.kernels, a.jobs)
+    data = measure_all(
+        a.build, a.roots, a.targets, a.kernels, a.jobs, a.explicit_targets
+    )
     desc_of = dict(descriptors(a.roots, a.kernels))
+    errors = [
+        "COMPILE %s on %s: %s" % (kernel, target, e["error"])
+        for kernel, per in sorted(data.items())
+        for target, e in sorted(per.items())
+        if "error" in e
+    ]
+    if errors or not data:
+        for line in errors:
+            print(line)
+        print(
+            "golden: nothing written: %s"
+            % ("compile failures" if errors else "no kernel selected")
+        )
+        return 1
     for kernel, per in sorted(data.items()):
         gp = golden_path(desc_of[kernel])
         old = json.load(open(gp)) if os.path.exists(gp) else {"targets": {}}
@@ -411,11 +494,21 @@ def cmd_update(a, tc):
 
 
 def cmd_check(a, tc, drift=True):
-    data = measure_all(a.build, a.roots, a.targets, a.kernels, a.jobs)
+    data = measure_all(
+        a.build, a.roots, a.targets, a.kernels, a.jobs, a.explicit_targets
+    )
     desc_of = dict(descriptors(a.roots, a.kernels))
     fails, drifts, n = [], [], 0
     gold_tc = None
     for kernel, per in sorted(data.items()):
+        fails += [
+            "POLICY %s: %s" % (kernel, e) for e in test_file_errors(desc_of[kernel])
+        ]
+        if not any("resources" in e or "error" in e for e in per.values()):
+            fails.append(
+                "SUPPORT %s: compiles on none of the checked targets (%s)"
+                % (kernel, ", ".join(sorted(per)))
+            )
         gp = golden_path(desc_of[kernel])
         gold = json.load(open(gp)) if os.path.exists(gp) else None
         if gold:
@@ -428,6 +521,12 @@ def cmd_check(a, tc, drift=True):
         # every target gets its budgets and ISA rules, also for a kernel with no recorded statistics
         for target, new in sorted(per.items()):
             n += 1
+            if "error" in new:
+                fails.append(
+                    "COMPILE %s on %s: %s (not a decline) [toolchain %s]"
+                    % (kernel, target, new["error"], toolchain_str(tc))
+                )
+                continue
             if "resources" in new:
                 fails += check_budget(
                     kernel,
@@ -446,6 +545,13 @@ def cmd_check(a, tc, drift=True):
             if not drift or gold is None:
                 continue
             old = gold["targets"].get(target)
+            if old is not None and "unsupported" not in old and "unsupported" in new:
+                fails.append(
+                    "SUPPORT %s on %s: compiled in the recorded statistics, now declines: %s (an intended change: "
+                    "golden.py update) [toolchain %s]"
+                    % (kernel, target, new["unsupported"], toolchain_str(tc))
+                )
+                continue
             if old is None:
                 drifts.append(
                     "CHANGED %s on %s: no recorded statistics for this target"
@@ -469,8 +575,11 @@ def cmd_check(a, tc, drift=True):
         print(
             "The changes above are information only. To record the new values: golden.py update BUILD ROOT...."
         )
+    if n == 0:
+        fails.append("golden: no kernel x target checked (no descriptor selected)")
+        print(fails[-1])
     print(
-        "golden: %d kernel x target checked; %d budget / ISA rule failures; %d changed (information only) [toolchain %s]"
+        "golden: %d kernel x target checked; %d failures; %d changed (information only) [toolchain %s]"
         % (n, len(fails), len(drifts), toolchain_str(tc))
     )
     return 1 if fails else 0
@@ -524,19 +633,32 @@ def cmd_catalog_budgets(a, tc):
     fails, n, skipped, lines = [], 0, 0, []
     with tempfile.TemporaryDirectory(prefix="jitkc-golden-") as tmp:
         for kernel, desc in descriptors(a.roots, a.kernels):
+            fails += ["POLICY %s: %s" % (kernel, e) for e in test_file_errors(desc)]
             for target in a.targets:
                 try:
                     vectors = enumerate_vectors(a.build, desc, target)
                 except RuntimeError as e:
-                    lines.append("SKIP %s on %s: %s" % (kernel, target, e))
+                    fails.append("ENUMERATE %s on %s: %s" % (kernel, target, e))
                     continue
                 pick = stratified(vectors, sample, a.seed)
-                bad = 0
+                bad = declined = 0
                 for i in pick:
                     res = measure(a.build, desc, target, tmp, vectors[i])
                     n += 1
+                    if "error" in res:
+                        fails.append(
+                            "COMPILE %s %s on %s: %s (not a decline) [toolchain %s]"
+                            % (
+                                kernel,
+                                json.dumps(vectors[i], sort_keys=True),
+                                target,
+                                res["error"],
+                                toolchain_str(tc),
+                            )
+                        )
+                        continue
                     if "resources" not in res:
-                        skipped += 1  # declined by the generator (jitkc.require): not a shipped vector
+                        declined += 1  # declined by the generator (jitkc.require): not a shipped vector
                         continue
                     f = check_budget(
                         "%s %s" % (kernel, json.dumps(vectors[i], sort_keys=True)),
@@ -547,10 +669,18 @@ def cmd_catalog_budgets(a, tc):
                     )
                     bad += bool(f)
                     fails += f
+                skipped += declined
+                if pick and declined == len(pick):
+                    fails.append(
+                        "SUPPORT %s on %s: every one of the %d checked vectors declines, yet enumerate lists them"
+                        % (kernel, target, len(pick))
+                    )
                 lines.append(
-                    "%s on %s: %d of %d vectors checked, %d over budget"
-                    % (kernel, target, len(pick), len(vectors), bad)
+                    "%s on %s: %d of %d vectors checked, %d declined, %d over budget"
+                    % (kernel, target, len(pick), len(vectors), declined, bad)
                 )
+    if n == 0:
+        fails.append("golden budgets: no kernel x target x vector checked")
     for line in lines + fails:
         print(line)
     print(
@@ -576,8 +706,15 @@ def main():
         "--rocm",
         help="the SDK jitkc links (default: the build's CMakeCache, else $ROCM_PATH)",
     )
-    p.add_argument("--targets", default=",".join(DEFAULT_TARGETS))
+    p.add_argument(
+        "--targets", default=None, help="default: %s" % ",".join(DEFAULT_TARGETS)
+    )
     p.add_argument("--kernels", default="")
+    p.add_argument(
+        "--exclude",
+        default="",
+        help="directory names to skip under the roots, comma-separated (e.g. a negative suite)",
+    )
     p.add_argument("-j", "--jobs", type=int, default=1)
     p.add_argument(
         "--vectors",
@@ -594,8 +731,14 @@ def main():
     if a.vectors != "defaults" and a.cmd != "budgets":
         p.error("--vectors applies to golden.py budgets")
     a.roots = [os.path.abspath(r) for r in a.roots]
-    a.targets = [t for t in a.targets.split(",") if t]
+    EXCLUDE.update(x for x in a.exclude.split(",") if x)
+    a.explicit_targets = a.targets is not None
+    a.targets = [t for t in (a.targets or ",".join(DEFAULT_TARGETS)).split(",") if t]
     a.kernels = set(k for k in a.kernels.split(",") if k) or None
+    unmatched = unmatched_kernels(a.roots, a.kernels)
+    if unmatched:
+        print("golden: --kernels names no descriptor has: %s" % ", ".join(unmatched))
+        return 1
     tc = toolchain(a.build, a.rocm)
     if a.cmd == "update":
         return cmd_update(a, tc)
