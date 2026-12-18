@@ -11584,9 +11584,12 @@ TEST(TestFlydslSdpaRdnaPackedBatchStride, IsNeverReadOnAPackedOperand)
             }
         }
     }
-    // A dense operand's batch stride places its batches: zero or negative declines.
+    // Dense read-only inputs allow zero batch stride (broadcast), while negative strides decline;
+    // dense outputs (output, stats) decline both zero and negative batch strides.
     for(const auto& [name, edit] : operands)
     {
+        const bool isOutput
+            = std::string_view(name) == "output" || std::string_view(name) == "stats";
         SdpaGraphSpec dense;
         dense.stats = SdpaStats::LSE;
         for(const auto* engine : RDNA_FAMILY_ENGINES)
@@ -11597,9 +11600,10 @@ TEST(TestFlydslSdpaRdnaPackedBatchStride, IsNeverReadOnAPackedOperand)
         {
             auto spec = dense;
             edit(spec, stride);
+            const bool expectAccepted = !isOutput && stride == 0;
             for(const auto* engine : RDNA_FAMILY_ENGINES)
             {
-                EXPECT_FALSE(engineServes(*engine, spec))
+                EXPECT_EQ(engineServes(*engine, spec), expectAccepted)
                     << engine->engineName << " " << name << " " << stride;
             }
         }
@@ -12208,6 +12212,65 @@ TEST(TestFlydslSdpaRdnaGraphMatch, ServesCuSeqLenFormsOnPrefillAndAiwAndDeclines
     std::array<int32_t, 2> dummy = {0, 0};
     EXPECT_EQ(flydsl_sdpa::queryLengthsArgument(dummy.data(), 7, 7, /*queryCumulative=*/true),
               dummy.data());
+}
+
+TEST(TestFlydslSdpaRdnaZeroStrideBroadcast, AcceptsInputsAndDeclinesOutputsAndSequence)
+{
+    const auto matchesWithStrides = [](std::vector<int64_t> qStrides,
+                                       std::vector<int64_t> kStrides,
+                                       std::vector<int64_t> vStrides,
+                                       std::vector<int64_t> oStrides) {
+        SdpaGraphSpec spec;
+        spec.batch = 2;
+        spec.heads = 4;
+        spec.kvHeads = 2;
+        spec.seqLenQ = 16;
+        spec.seqLenKv = 16;
+        spec.headDim = 64;
+        const auto buffer = buildFlydslSdpaRdnaGraph(spec);
+        const auto graph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID)
+            {
+                tensor->strides = std::move(qStrides);
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID)
+            {
+                tensor->strides = std::move(kStrides);
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_V_UID)
+            {
+                tensor->strides = std::move(vStrides);
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_O_UID)
+            {
+                tensor->strides = std::move(oStrides);
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+        const GraphFixture fixture(std::move(builder));
+        for(const auto* engine : RDNA_FAMILY_ENGINES)
+        {
+            if(!matchesGraph(*engine, fixture.context()).has_value())
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const std::vector<int64_t> qDense{4096, 1024, 64, 1};
+    const std::vector<int64_t> kvDense{2048, 1024, 64, 1};
+    EXPECT_TRUE(matchesWithStrides({0, 0, 64, 1}, {0, 0, 64, 1}, {0, 0, 64, 1}, qDense));
+    EXPECT_FALSE(matchesWithStrides({4096, 1024, 0, 1}, kvDense, kvDense, qDense));
+    EXPECT_FALSE(matchesWithStrides(qDense, {2048, 1024, 0, 1}, kvDense, qDense));
+    EXPECT_FALSE(matchesWithStrides(qDense, kvDense, {2048, 1024, 0, 1}, qDense));
+    EXPECT_FALSE(matchesWithStrides(qDense, kvDense, kvDense, {0, 1024, 64, 1}));
+    EXPECT_FALSE(matchesWithStrides(qDense, kvDense, kvDense, {4096, 0, 64, 1}));
+    EXPECT_FALSE(matchesWithStrides({4096, -1, 64, 1}, kvDense, kvDense, qDense));
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

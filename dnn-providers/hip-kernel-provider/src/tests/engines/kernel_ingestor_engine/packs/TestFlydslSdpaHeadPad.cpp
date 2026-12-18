@@ -3660,6 +3660,68 @@ TEST(TestFlydslSdpaHeadPad,
     EXPECT_EQ(capturedMulQ, spec.heads * 40);
 }
 
+TEST(TestFlydslSdpaHeadPad, BroadcastInputsCopyableWhileOutputsAndPackedDecline)
+{
+    auto spec = compactSpec(7);
+    spec.batch = 2;
+    spec.heads = 2;
+    spec.kvHeads = 2;
+    spec.seqLenQ = 4;
+    spec.seqLenKv = 4;
+
+    {
+        SCOPED_TRACE("Dense Q/K/V with batch and head broadcast");
+        const GraphFixture fixture(withTensorEdit(
+            spec, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& q) { q.strides = {0, 0, 7, 1}; }));
+        const auto context = fixture.context();
+        EXPECT_TRUE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID), true));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("Dense K/V with batch and head broadcast");
+        auto kvSpec = spec;
+        kvSpec.keyBatchStride = 0;
+        kvSpec.valueBatchStride = 0;
+        const GraphFixture fixture(
+            withTensorEdit(kvSpec, FLYDSL_SDPA_RDNA_K_UID, [](TensorAttributesT& k) {
+                k.strides = {0, 0, 7, 1};
+            }));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+    }
+    {
+        SCOPED_TRACE("SEQ_AXIS zero stride declines");
+        const GraphFixture fixture(withTensorEdit(
+            spec, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& q) { q.strides = {14, 7, 0, 1}; }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID), true));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("Output broadcast declines");
+        const GraphFixture fixture(withTensorEdit(
+            spec, FLYDSL_SDPA_RDNA_O_UID, [](TensorAttributesT& o) { o.strides = {0, 28, 7, 1}; }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(
+            flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_O_UID), false));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("Packed tensor with HEAD_AXIS zero stride declines");
+        auto packed = compactSpec(7);
+        packed.batch = 2;
+        packed.heads = 2;
+        packed.kvHeads = 2;
+        flydsl_sdpa_rdna::testing::setPacked(packed, {3, 2}, {3, 2});
+        const GraphFixture fixture(
+            withTensorEdit(packed, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& q) {
+                q.strides = {0, 0, 14, 1};
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID), true));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+}
+
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 

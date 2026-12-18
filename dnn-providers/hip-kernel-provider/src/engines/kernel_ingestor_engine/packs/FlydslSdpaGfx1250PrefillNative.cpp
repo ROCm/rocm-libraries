@@ -192,6 +192,13 @@ bool prefillTensorsFit(const MatchContext& context,
                        const data_objects::TensorAttributes& v,
                        const data_objects::TensorAttributes& o)
 {
+    // QManagerV2 programs stride_q_head into a 3-D TDM hardware descriptor, where a 0 head
+    // stride cannot step multiple heads; decline so those graphs fall back to non-TDM
+    // flydsl_sdpa_gfx1250.
+    if(q.dims()->Get(HEAD_AXIS) > 1 && q.strides()->Get(HEAD_AXIS) == 0)
+    {
+        return false;
+    }
     // TDM rows are 16-byte aligned. Physical BHSD/BSHD, packed QKV and
     // independent noncompact row pitches are otherwise retained.
     for(const auto* tensor : {&q, &k, &v, &o})

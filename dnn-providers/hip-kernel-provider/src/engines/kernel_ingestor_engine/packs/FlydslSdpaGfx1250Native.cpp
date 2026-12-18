@@ -195,29 +195,38 @@ bool matchesDirectFp32Wmma(const MatchContext& context,
     {
         return false;
     }
-    const auto validTensor
-        = [&](const data_objects::TensorAttributes& t, int64_t heads, int64_t seq, int64_t width) {
-              const std::array<int64_t, 4> dims{p.batch, heads, seq, width};
-              if(t.data_type() != p.dataType || !t.dims() || !t.strides()
-                 || t.dims()->size() != dims.size() || t.strides()->size() != dims.size()
-                 || !std::equal(t.dims()->begin(), t.dims()->end(), dims.begin(), dims.end())
-                 || t.strides()->Get(HEAD_DIM_AXIS) != 1 || !declaresAlignment(t, VECTOR_BYTES))
-              {
-                  return false;
-              }
-              for(const auto axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
-              {
-                  if(dims[static_cast<size_t>(axis)] > 1 && t.strides()->Get(axis) <= 0)
-                  {
-                      return false;
-                  }
-              }
-              return flydsl_sdpa_gfx1250::tensorSpanFits(t);
-          };
-    return validTensor(q, p.numHeads, p.seqLenQ, p.headDim)
-           && validTensor(o, p.numHeads, p.seqLenQ, p.headDimV)
-           && validTensor(k, p.numKvHeads, p.seqLenKv, p.headDim)
-           && validTensor(v, p.numVHeads, p.seqLenKv, p.headDimV)
+    const auto validTensor = [&](const data_objects::TensorAttributes& t,
+                                 int64_t heads,
+                                 int64_t seq,
+                                 int64_t width,
+                                 bool allowBroadcast) {
+        const std::array<int64_t, 4> dims{p.batch, heads, seq, width};
+        if(t.data_type() != p.dataType || !t.dims() || !t.strides()
+           || t.dims()->size() != dims.size() || t.strides()->size() != dims.size()
+           || !std::equal(t.dims()->begin(), t.dims()->end(), dims.begin(), dims.end())
+           || t.strides()->Get(HEAD_DIM_AXIS) != 1 || !declaresAlignment(t, VECTOR_BYTES))
+        {
+            return false;
+        }
+        for(const auto axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
+        {
+            if(dims[static_cast<size_t>(axis)] > 1)
+            {
+                const int64_t stride = t.strides()->Get(axis);
+                const bool broadcastAxis
+                    = allowBroadcast && (axis == BATCH_AXIS || axis == HEAD_AXIS);
+                if(stride < 0 || (stride == 0 && !broadcastAxis))
+                {
+                    return false;
+                }
+            }
+        }
+        return flydsl_sdpa_gfx1250::tensorSpanFits(t);
+    };
+    return validTensor(q, p.numHeads, p.seqLenQ, p.headDim, true)
+           && validTensor(o, p.numHeads, p.seqLenQ, p.headDimV, false)
+           && validTensor(k, p.numKvHeads, p.seqLenKv, p.headDim, true)
+           && validTensor(v, p.numVHeads, p.seqLenKv, p.headDimV, true)
            && candidateGrid(p, *tile).has_value();
 }
 

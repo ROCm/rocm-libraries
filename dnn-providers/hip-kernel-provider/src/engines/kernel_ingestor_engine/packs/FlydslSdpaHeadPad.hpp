@@ -305,7 +305,8 @@ inline bool headPadOperandCumulative(const HeadPadLengths& lengths,
  *        for one token. A packed tensor's batch stride is not read: its sequences start at their
  *        table entries.
  */
-inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
+inline bool headPadCopyable(const data_objects::TensorAttributes& tensor,
+                            bool allowBroadcast = false)
 {
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
@@ -320,6 +321,7 @@ inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
     const int64_t maxStride = std::numeric_limits<int64_t>::max() / *units;
     int64_t last = 0;
     const bool packed = tensor.ragged_offset_tensor_uid().has_value();
+    const bool broadcastAllowed = allowBroadcast && !packed;
     for(uint32_t axis = 0; axis < SDPA_RANK; ++axis)
     {
         const int64_t extent = dims->Get(axis);
@@ -336,6 +338,10 @@ inline bool headPadCopyable(const data_objects::TensorAttributes& tensor)
             continue;
         }
         const int64_t stride = strides->Get(axis);
+        if(stride == 0 && broadcastAllowed && (axis == BATCH_AXIS || axis == HEAD_AXIS))
+        {
+            continue;
+        }
         const auto reach = checkedProduct({extent - 1, stride});
         if(stride <= 0 || stride > maxStride || !reach.has_value()
            || *reach > std::numeric_limits<int64_t>::max() - last)
@@ -512,7 +518,8 @@ inline std::shared_ptr<const HeadPadGraph> buildHeadPadGraph(const MatchContext&
     for(const int64_t uid : {qUid, kUid, vUid, oUid})
     {
         const auto* tensor = findTensor(context, uid);
-        if(tensor == nullptr || !headPadCopyable(*tensor))
+        const bool allowBroadcast = uid != oUid;
+        if(tensor == nullptr || !headPadCopyable(*tensor, allowBroadcast))
         {
             return nullptr;
         }

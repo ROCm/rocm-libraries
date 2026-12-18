@@ -386,9 +386,11 @@ inline std::optional<OperandStrides> servableStrides(const data_objects::TensorA
                                                      int64_t batch,
                                                      int64_t heads,
                                                      int64_t sequence,
-                                                     int64_t headDim)
+                                                     int64_t headDim,
+                                                     bool allowBroadcast = false)
 {
     const bool packed = tensor.ragged_offset_tensor_uid().has_value();
+    const bool broadcastAllowed = allowBroadcast && !packed;
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
     if(dims == nullptr || strides == nullptr || dims->size() != SDPA_RANK
@@ -408,6 +410,10 @@ inline std::optional<OperandStrides> servableStrides(const data_objects::TensorA
             return axis == SEQ_AXIS ? headDim : 0;
         }
         const int64_t stride = strides->Get(axis);
+        if(stride == 0 && broadcastAllowed && (axis == BATCH_AXIS || axis == HEAD_AXIS))
+        {
+            return 0;
+        }
         if(stride <= 0 || stride % VECTOR_ELEMENTS != 0 || stride > INT32_LIMIT)
         {
             return std::nullopt;
@@ -454,14 +460,14 @@ inline std::optional<ViewStrides> viewStridesFor(const data_objects::TensorAttri
                                                  const data_objects::TensorAttributes& o,
                                                  const SdpaProblem& problem)
 {
-    const auto qStrides
-        = servableStrides(q, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDim);
-    const auto oStrides
-        = servableStrides(o, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDimV);
-    const auto kStrides
-        = servableStrides(k, problem.batch, problem.numKvHeads, problem.seqLenKv, problem.headDim);
-    const auto vStrides
-        = servableStrides(v, problem.batch, problem.numVHeads, problem.seqLenKv, problem.headDimV);
+    const auto qStrides = servableStrides(
+        q, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDim, true);
+    const auto oStrides = servableStrides(
+        o, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDimV, false);
+    const auto kStrides = servableStrides(
+        k, problem.batch, problem.numKvHeads, problem.seqLenKv, problem.headDim, true);
+    const auto vStrides = servableStrides(
+        v, problem.batch, problem.numVHeads, problem.seqLenKv, problem.headDimV, true);
     if(!qStrides.has_value() || !oStrides.has_value() || !kStrides.has_value()
        || !vStrides.has_value())
     {
@@ -1623,10 +1629,10 @@ inline bool reachesWithin32Bits(const MatchContext& context,
     {
         return false;
     }
-    const auto qStrides
-        = servableStrides(*q, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDim);
-    const auto oStrides
-        = servableStrides(*o, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDimV);
+    const auto qStrides = servableStrides(
+        *q, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDim, true);
+    const auto oStrides = servableStrides(
+        *o, problem.batch, problem.numHeads, problem.seqLenQ, problem.headDimV, false);
     if(!qStrides.has_value() || !oStrides.has_value())
     {
         return false;

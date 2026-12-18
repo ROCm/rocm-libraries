@@ -246,7 +246,8 @@ enum class ScaleSource : int64_t
  * bounds-checked range the kernel builds from it. A unit-extent axis is exempt; its index
  * is always 0.
  */
-inline bool isServableOperand(const data_objects::TensorAttributes& tensor)
+inline bool isServableOperand(const data_objects::TensorAttributes& tensor,
+                              bool allowBroadcast = false)
 {
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
@@ -256,16 +257,24 @@ inline bool isServableOperand(const data_objects::TensorAttributes& tensor)
         return false;
     }
 
+    const bool ragged = isRaggedTensor(tensor);
+    const bool broadcastAllowed = allowBroadcast && !ragged;
     for(flatbuffers::uoffset_t axis = 0; axis < SDPA_RANK; ++axis)
     {
         if(dims->Get(axis) <= 0 || dims->Get(axis) > INT32_LIMIT)
         {
             return false;
         }
-        if(dims->Get(axis) > 1 && strides->Get(axis) <= 0
-           && (axis != BATCH_AXIS || !isRaggedTensor(tensor)))
+        const int64_t stride = strides->Get(axis);
+        const bool stepped = dims->Get(axis) > 1 && (axis != BATCH_AXIS || !ragged);
+        if(stepped)
         {
-            return false;
+            const bool broadcastAxis
+                = broadcastAllowed && (axis == BATCH_AXIS || axis == HEAD_AXIS);
+            if(stride < 0 || (stride == 0 && !broadcastAxis))
+            {
+                return false;
+            }
         }
     }
 
@@ -617,8 +626,8 @@ inline std::optional<BoundTokens> flydslSdpaRdnaGraphMatchesFor(const MatchConte
     {
         return std::nullopt;
     }
-    if(!isServableOperand(*q) || !isServableOperand(*k) || !isServableOperand(*v)
-       || !isServableOperand(*o))
+    if(!isServableOperand(*q, true) || !isServableOperand(*k, true) || !isServableOperand(*v, true)
+       || !isServableOperand(*o, false))
     {
         return std::nullopt;
     }

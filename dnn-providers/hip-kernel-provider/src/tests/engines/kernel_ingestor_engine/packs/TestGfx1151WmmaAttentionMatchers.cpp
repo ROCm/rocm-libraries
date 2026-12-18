@@ -115,8 +115,11 @@ struct GraphSpec
     bool sinks = false;
     // Declared device-pointer alignment in bytes, by tensor uid (16 when absent).
     std::map<int64_t, int64_t> alignment;
-    // Overrides the dense strides this spec would otherwise compute for O / the LSE,
-    // for cases that must change only that one operand's strides.
+    // Overrides the dense strides this spec would otherwise compute for an operand or the LSE,
+    // for cases that must change only that one tensor's strides.
+    std::optional<std::vector<int64_t>> qStrides;
+    std::optional<std::vector<int64_t>> kStrides;
+    std::optional<std::vector<int64_t>> vStrides;
     std::optional<std::vector<int64_t>> oStrides;
     std::optional<std::vector<int64_t>> lseStrides;
     // Further SDPA attributes (sequence lengths, FP8, dropout and other features).
@@ -163,10 +166,12 @@ flatbuffers::FlatBufferBuilder buildSdpaGraph(const GraphSpec& spec)
     const std::vector<int64_t> oDims{spec.batch, spec.queryHeads, spec.queryLength, oHeadSize};
     const std::vector<int64_t> lseDims{spec.batch, spec.queryHeads, spec.queryLength, 1};
 
-    const auto qStrides
-        = denseStrides(spec.bhsd, spec.queryHeads, spec.queryLength, spec.headSize, spec.qRowPad);
-    const auto kStrides = denseStrides(spec.bhsd, spec.kvHeads, spec.kvLength, spec.headSize);
-    const auto vStrides = denseStrides(spec.bhsd, vHeads, spec.kvLength, vHeadSize);
+    const auto qStrides = spec.qStrides.value_or(
+        denseStrides(spec.bhsd, spec.queryHeads, spec.queryLength, spec.headSize, spec.qRowPad));
+    const auto kStrides = spec.kStrides.value_or(
+        denseStrides(spec.bhsd, spec.kvHeads, spec.kvLength, spec.headSize));
+    const auto vStrides
+        = spec.vStrides.value_or(denseStrides(spec.bhsd, vHeads, spec.kvLength, vHeadSize));
     const auto oStrides = spec.oStrides.value_or(
         denseStrides(spec.bhsd, spec.queryHeads, spec.queryLength, oHeadSize));
     const auto lseStrides
@@ -1875,6 +1880,102 @@ TEST(TestGfx1151WmmaAttentionMatchers, ComputeDataTypeMustBeServedByFloatAccumul
         spec.computeDataType = computeType;
         EXPECT_FALSE(matchGraph(spec).has_value()) << data_objects::EnumNameDataType(computeType);
     }
+}
+
+TEST(TestGfx1151WmmaAttentionMatchers, ZeroStrideBroadcastRulesForDenseAndPaged)
+{
+    // Dense Q, K, V accept batch and head zero-stride broadcast; SEQ_AXIS=0, O/LSE broadcast,
+    // and negative strides decline.
+    {
+        auto spec = GraphSpec{};
+        spec.qStrides = std::vector<int64_t>{0, 0, spec.headSize, 1};
+        spec.kStrides = std::vector<int64_t>{0, 0, spec.headSize, 1};
+        spec.vStrides = std::vector<int64_t>{0, 0, spec.headSize, 1};
+        EXPECT_TRUE(matchGraph(spec).has_value());
+    }
+    {
+        auto spec = GraphSpec{};
+        spec.qStrides = std::vector<int64_t>{0, 0, 0, 1};
+        EXPECT_FALSE(matchGraph(spec).has_value());
+    }
+    {
+        auto spec = GraphSpec{};
+        spec.oStrides = std::vector<int64_t>{0, 33 * 96, 96, 1};
+        EXPECT_FALSE(matchGraph(spec).has_value());
+    }
+    {
+        auto spec = GraphSpec{};
+        spec.lseStrides = std::vector<int64_t>{0, 33, 1, 1};
+        EXPECT_FALSE(matchGraph(spec).has_value());
+    }
+
+    // Paged path: dense Q accepts batch/head broadcast, while paged K/V containers decline
+    // stride_0 == 0 (num_blocks axis).
+    const auto matchPaged = [](std::vector<int64_t> qStrides, std::vector<int64_t> kStrides) {
+        flatbuffers::FlatBufferBuilder builder;
+        const std::vector<int64_t> qDims{2, 8, 1, 128};
+        const std::vector<int64_t> cacheDims{64, 2, 16, 128};
+        const std::vector<int64_t> cacheStrides{2 * 16 * 128, 16 * 128, 128, 1};
+        const std::vector<int64_t> oStrides{8 * 128, 128, 8 * 128, 1};
+        const std::vector<int64_t> tableDims{2, 1, 8, 1};
+        const std::vector<int64_t> tableStrides{8, 8, 1, 1};
+        const std::vector<int64_t> seqLenDims{2, 1, 1, 1};
+        const std::vector<int64_t> seqLenStrides{1, 1, 1, 1};
+        const auto makeTensor = [&](int64_t uid,
+                                    data_objects::DataType dtype,
+                                    const std::vector<int64_t>& dims,
+                                    const std::vector<int64_t>& strides) {
+            return data_objects::CreateTensorAttributesDirect(builder,
+                                                              uid,
+                                                              nullptr,
+                                                              dtype,
+                                                              &strides,
+                                                              &dims,
+                                                              false,
+                                                              data_objects::TensorValue::NONE,
+                                                              0,
+                                                              false,
+                                                              ::flatbuffers::nullopt,
+                                                              16);
+        };
+        const std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors{
+            makeTensor(Q_UID, data_objects::DataType::BFLOAT16, qDims, qStrides),
+            makeTensor(K_UID, data_objects::DataType::BFLOAT16, cacheDims, kStrides),
+            makeTensor(V_UID, data_objects::DataType::BFLOAT16, cacheDims, cacheStrides),
+            makeTensor(O_UID, data_objects::DataType::BFLOAT16, qDims, oStrides),
+            makeTensor(10, data_objects::DataType::INT32, tableDims, tableStrides),
+            makeTensor(11, data_objects::DataType::INT32, seqLenDims, seqLenStrides),
+            makeTensor(12, data_objects::DataType::INT32, seqLenDims, seqLenStrides),
+        };
+        data_objects::SdpaAttributesBuilder attr(builder);
+        attr.add_q_tensor_uid(Q_UID);
+        attr.add_k_tensor_uid(K_UID);
+        attr.add_v_tensor_uid(V_UID);
+        attr.add_o_tensor_uid(O_UID);
+        attr.add_page_table_k_tensor_uid(10);
+        attr.add_page_table_v_tensor_uid(10);
+        attr.add_seq_len_q_tensor_uid(11);
+        attr.add_seq_len_kv_tensor_uid(12);
+        attr.add_max_seq_len_kv(128);
+        attr.add_attn_scale_value(0.125F);
+        attr.add_implementation(data_objects::AttentionImplementation::AUTO);
+        attr.add_mma_core_mode(data_objects::DataType::FLOAT);
+        const std::vector<flatbuffers::Offset<data_objects::Node>> nodes{
+            data_objects::CreateNodeDirect(builder,
+                                           "sdpa",
+                                           data_objects::DataType::FLOAT,
+                                           data_objects::NodeAttributes::SdpaAttributes,
+                                           attr.Finish().Union()),
+        };
+        builder.Finish(data_objects::CreateGraphDirect(
+            builder, "sdpa_paged_broadcast", data_objects::DataType::FLOAT, &tensors, &nodes));
+        const GraphFixture fixture(std::move(builder), testDeviceProperties());
+        return matchesGraph(PREFILL_ENGINE_NAME, fixture.context()).has_value();
+    };
+
+    const std::vector<int64_t> validCache{2 * 16 * 128, 16 * 128, 128, 1};
+    EXPECT_TRUE(matchPaged({0, 0, 8 * 128, 1}, validCache));
+    EXPECT_FALSE(matchPaged({8 * 128, 128, 8 * 128, 1}, {0, 16 * 128, 128, 1}));
 }
 
 } // namespace

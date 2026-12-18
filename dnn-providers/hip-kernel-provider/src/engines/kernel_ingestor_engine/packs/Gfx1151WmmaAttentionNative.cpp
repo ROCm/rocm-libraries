@@ -342,7 +342,7 @@ bool fitsI32(int64_t value)
     return value >= std::numeric_limits<int32_t>::min() && value <= I32_MAX;
 }
 
-bool isWellFormedOperand(const data_objects::TensorAttributes& tensor)
+bool isWellFormedOperand(const data_objects::TensorAttributes& tensor, bool allowBroadcast = false)
 {
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
@@ -374,7 +374,12 @@ bool isWellFormedOperand(const data_objects::TensorAttributes& tensor)
     {
         if(dims->Get(i) > 1)
         {
-            active[count++] = {strides->Get(i), dims->Get(i)};
+            const int64_t stride = strides->Get(i);
+            if(allowBroadcast && stride == 0 && (i == BATCH_AXIS || i == HEAD_AXIS))
+            {
+                continue;
+            }
+            active[count++] = {stride, dims->Get(i)};
         }
     }
     std::sort(active.begin(), active.begin() + static_cast<std::ptrdiff_t>(count));
@@ -1268,9 +1273,9 @@ std::optional<BoundTokens>
             return std::nullopt;
         }
     }
-    else if(!isWellFormedOperand(*q) || !isWellFormedOperand(*o) || !hasRowRoomForTailStores(*o)
-            || !addressFitsI32(*q, 2) || !addressFitsI32(*o, 2) || !hasAlignedRows(*q)
-            || !hasAlignedRows(*o))
+    else if(!isWellFormedOperand(*q, true) || !isWellFormedOperand(*o, false)
+            || !hasRowRoomForTailStores(*o) || !addressFitsI32(*q, 2) || !addressFitsI32(*o, 2)
+            || !hasAlignedRows(*q) || !hasAlignedRows(*o))
     {
         return std::nullopt;
     }
@@ -1537,8 +1542,9 @@ std::optional<BoundTokens> graphMatchesFor(std::string_view engine, const MatchC
     const auto* k = findTensor(context, attributes.k_tensor_uid());
     const auto* v = findTensor(context, attributes.v_tensor_uid());
     const auto* o = findTensor(context, attributes.o_tensor_uid());
-    if(q == nullptr || k == nullptr || v == nullptr || o == nullptr || !isWellFormedOperand(*q)
-       || !isWellFormedOperand(*k) || !isWellFormedOperand(*v) || !isWellFormedOperand(*o)
+    if(q == nullptr || k == nullptr || v == nullptr || o == nullptr
+       || !isWellFormedOperand(*q, true) || !isWellFormedOperand(*k, true)
+       || !isWellFormedOperand(*v, true) || !isWellFormedOperand(*o, false)
        || (engine == PREFILL_ENGINE_NAME && !hasRowRoomForTailStores(*o)))
     {
         return std::nullopt;
