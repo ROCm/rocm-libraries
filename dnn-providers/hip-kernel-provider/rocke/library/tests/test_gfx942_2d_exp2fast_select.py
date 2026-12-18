@@ -59,7 +59,6 @@ def _dec(hq, hkv, d, bs, dtype, *, n=8, k=256):
 
 # One representative problem per adopted body, in the order of the table.
 _ON = {
-    "bf16-d128-b16-regp-nw1": _p(32, 32, 128, 16, "bf16", 512),
     "bf16-d128-b16-regp-nw2": _p(32, 8, 128, 16, "bf16", 512),
     "bf16-d128-b64-regp-nw2": _p(32, 8, 128, 64, "bf16", 512),
     "bf16-d128-b64-sinks": _p(32, 8, 128, 64, "bf16", 1024, sinks=True),
@@ -97,6 +96,8 @@ _OFF = {
     "bf16-d128-b64-wide-k1buf": _p(32, 8, 128, 64, "bf16", 1024),
     "bf16-d128-b64-regp-nw1": _p(32, 32, 128, 64, "bf16", 512),
     "bf16-d128-b64-regp-nw1-g4": _dec(32, 8, 128, 64, "bf16"),
+    # Ahead on the LLVM 22 sweep, behind on the pinned CI compiler (LLVM 24).
+    "bf16-d128-b16-regp-nw1": _p(32, 32, 128, 16, "bf16", 512),
     "fp16-d64-b16-sinks-window-nw4": _p(
         64, 8, 64, 16, "fp16", 1024, window=128, sinks=True
     ),
