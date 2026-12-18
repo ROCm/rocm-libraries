@@ -159,20 +159,6 @@ extern "C" void hipsparselt_test_signal_handler(int sig)
         return;
     }
 
-#ifndef WIN32
-    // If this is an alarm timeout, we abort
-    if(sig == SIGALRM)
-    {
-        static constexpr char msg[]
-            = "\nAborting tests due to an alarm timeout.\n\n"
-              "This could be due to a deadlock caused by mutexes being left locked\n"
-              "after a previous test's signal was caught and partially recovered from.\n";
-        // We must use write() because it's async-signal-safe and other IO might be blocked
-        write(STDERR_FILENO, msg, sizeof(msg) - 1);
-        hipsparselt_abort();
-    }
-#endif
-
     // Jump back to the handler code after setting handler.signal
     // Note: This bypasses stack unwinding, and may lead to memory leaks, but
     // it is better than crashing.
@@ -194,8 +180,8 @@ void hipsparselt_test_sigaction()
     sigfillset(&act.sa_mask);
     act.sa_handler = hipsparselt_test_signal_handler;
 
-    // Catch SIGALRM and synchronous signals
-    for(int sig : {SIGALRM, SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV})
+    // Catch synchronous signals
+    for(int sig : {SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV})
         sigaction(sig, &act, nullptr);
 #else
     for(int sig : {SIGABRT, SIGFPE, SIGILL, SIGINT, SIGSEGV, SIGTERM})
@@ -203,32 +189,8 @@ void hipsparselt_test_sigaction()
 #endif
 }
 
-// ROCM_TEST_TIMEOUT_MULTIPLIER: how many times slower than a GPU this runner is (a GPU
-// emulator sets it, e.g. 5), so the default watchdog below stretches with ctest's own
-// limits (shared/ctest/README.md). Same rule as the installed ctest files: a positive
-// integer of up to 4 digits with no leading zero; anything else, or unset, means 1.
-static unsigned rocm_test_timeout_multiplier()
-{
-    const char* env = getenv("ROCM_TEST_TIMEOUT_MULTIPLIER");
-    if(!env || env[0] < '1' || env[0] > '9' || strlen(env) > 4
-       || strspn(env, "0123456789") != strlen(env))
-        return 1;
-    return static_cast<unsigned>(atoi(env));
-}
-
-static const unsigned test_timeout = [] {
-    // Number of seconds each test is allowed to take before all testing is killed.
-    // HIPSPARSELT_TEST_TIMEOUT overrides this as an absolute value; otherwise the default is
-    // multiplied by ROCM_TEST_TIMEOUT_MULTIPLIER.
-    constexpr unsigned TEST_TIMEOUT = 600;
-    unsigned           timeout;
-    const char*        env = getenv("HIPSPARSELT_TEST_TIMEOUT");
-    return env && sscanf(env, "%u", &timeout) == 1 ? timeout
-                                                   : TEST_TIMEOUT * rocm_test_timeout_multiplier();
-}();
-
 // Lambda wrapper which detects signals and exceptions in an invokable function
-void catch_signals_and_exceptions_as_failures(std::function<void()> test, bool set_alarm)
+void catch_signals_and_exceptions_as_failures(std::function<void()> test, bool /*set_alarm*/)
 {
     // Save the current handler (to allow nested calls to this function)
     auto old_handler = t_handler;
@@ -251,11 +213,6 @@ void catch_signals_and_exceptions_as_failures(std::function<void()> test, bool s
 #endif
     else
     {
-#ifndef WIN32
-        // Alarm to detect deadlocks or hangs
-        if(set_alarm)
-            alarm(test_timeout);
-#endif
         // Enable the signal handler
         t_handler.enabled = true;
 
@@ -274,11 +231,6 @@ void catch_signals_and_exceptions_as_failures(std::function<void()> test, bool s
         }
     }
 
-#ifndef WIN32
-    // Cancel the alarm if it was set
-    if(set_alarm)
-        alarm(0);
-#endif
     // Restore the previous handler
     t_handler = old_handler;
 }

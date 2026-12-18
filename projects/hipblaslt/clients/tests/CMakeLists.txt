@@ -1,6 +1,12 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(gtest_supervisor_dir "${ROCM_LIBRARIES_ROOT}/shared/gtest-supervisor")
+    target_sources(hipblaslt-test PRIVATE "${gtest_supervisor_dir}/gtest_supervisor.cpp")
+    target_include_directories(hipblaslt-test PRIVATE "${gtest_supervisor_dir}")
+endif()
+
 add_subdirectory(src)
 add_subdirectory(unit)
 add_subdirectory(c_headers)
