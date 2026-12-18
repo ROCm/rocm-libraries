@@ -862,7 +862,8 @@ inline bool hasHeadPadKernel(const KernelDefinition& attention)
  */
 template <std::optional<BoundTokens> (*GRAPH_MATCH)(const MatchContext&),
           bool (*KERNEL_MATCH)(const MatchContext&, const BoundTokens&, const KernelDefinition&),
-          double (*SCORE)(const MatchContext&, const BoundTokens&, const KernelDefinition&)>
+          double (*SCORE)(const MatchContext&, const BoundTokens&, const KernelDefinition&),
+          bool (*USE_ORIGINAL)(const KernelDefinition&) = nullptr>
 struct HeadPadMatchers
 {
     static std::optional<BoundTokens> graphMatches(const MatchContext& context)
@@ -872,11 +873,14 @@ struct HeadPadMatchers
             return GRAPH_MATCH(context);
         }
         const auto padded = headPadGraph(context);
-        if(padded == nullptr)
+        if(padded != nullptr)
         {
-            return std::nullopt;
+            if(auto paddedBound = GRAPH_MATCH(padded->contextFor(context)); paddedBound.has_value())
+            {
+                return paddedBound;
+            }
         }
-        return GRAPH_MATCH(padded->contextFor(context));
+        return USE_ORIGINAL != nullptr ? GRAPH_MATCH(context) : std::nullopt;
     }
 
     /// A padded graph also needs the copy's object in the candidate's shard.
@@ -888,9 +892,23 @@ struct HeadPadMatchers
         {
             return KERNEL_MATCH(context, bound, kernel);
         }
+        if(USE_ORIGINAL != nullptr && USE_ORIGINAL(kernel))
+        {
+            const auto origBound = GRAPH_MATCH(context);
+            return origBound.has_value() && KERNEL_MATCH(context, *origBound, kernel);
+        }
         const auto padded = headPadGraph(context);
-        return padded != nullptr && hasHeadPadKernel(kernel)
-               && KERNEL_MATCH(padded->contextFor(context), bound, kernel);
+        if(padded == nullptr || !hasHeadPadKernel(kernel))
+        {
+            return false;
+        }
+        const auto paddedContext = padded->contextFor(context);
+        if(USE_ORIGINAL != nullptr)
+        {
+            const auto paddedBound = GRAPH_MATCH(paddedContext);
+            return paddedBound.has_value() && KERNEL_MATCH(paddedContext, *paddedBound, kernel);
+        }
+        return KERNEL_MATCH(paddedContext, bound, kernel);
     }
 
     static double
@@ -899,6 +917,11 @@ struct HeadPadMatchers
         if(!needsHeadPad(context))
         {
             return SCORE(context, bound, kernel);
+        }
+        if(USE_ORIGINAL != nullptr && USE_ORIGINAL(kernel))
+        {
+            const auto origBound = GRAPH_MATCH(context);
+            return SCORE(context, origBound.has_value() ? *origBound : bound, kernel);
         }
         const auto padded = headPadGraph(context);
         if(padded == nullptr)
@@ -1070,7 +1093,9 @@ inline HeadPadPlan
         result.paddedUnits = static_cast<int32_t>(metrics->paddedUnits);
         result.strideBatch = stride(BATCH_AXIS);
         result.strideHead = stride(HEAD_AXIS);
-        result.strideSequence = stride(SEQ_AXIS);
+        // Packed copies index the global token, not the local sequence row.
+        result.strideSequence
+            = result.rowOffset == NO_SEQ_LEN ? stride(SEQ_AXIS) : strides->Get(SEQ_AXIS) * units;
         result.padded
             = HeadPadLayout{layout.batch * units, layout.head * units, layout.sequence * units};
         result.bytes = metrics->bytes;
@@ -1238,10 +1263,21 @@ class HeadPadDispatchHandler : public IKernelDispatchHandler<Handle>
 public:
     /// @param inner, @param kpackLoader Must outlive this handler; all are process-lifetime.
     HeadPadDispatchHandler(const IKernelDispatchHandler<Handle>& inner,
-                           const compilation::KpackKernelLoader& kpackLoader)
+                           const compilation::KpackKernelLoader& kpackLoader,
+                           bool (*useOriginal)(const KernelDefinition&) = nullptr,
+                           std::optional<BoundTokens> (*graphMatch)(const MatchContext&) = nullptr)
         : _inner(inner)
         , _kpackLoader(kpackLoader)
+        , _useOriginal(useOriginal)
+        , _graphMatch(graphMatch)
     {
+        if((_useOriginal == nullptr) != (_graphMatch == nullptr))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                "HeadPadDispatchHandler requires useOriginal and graphMatch to be provided "
+                "together");
+        }
     }
 
     std::set<std::string> launchNames() const override
@@ -1257,10 +1293,21 @@ public:
         {
             return _inner.workspaceBytes(context, bound, kernel);
         }
+        if(_useOriginal != nullptr && _useOriginal(kernel))
+        {
+            std::optional<BoundTokens> origStorage;
+            return _inner.workspaceBytes(
+                context, *selectBound(context, &bound, origStorage, "original"), kernel);
+        }
         const auto padded = requirePadded(context);
+        const auto paddedContext = padded->contextFor(context);
+        std::optional<BoundTokens> paddedStorage;
         return headPadPlan(context,
                            *padded,
-                           _inner.workspaceBytes(padded->contextFor(context), bound, kernel))
+                           _inner.workspaceBytes(
+                               paddedContext,
+                               *selectBound(paddedContext, &bound, paddedStorage, "padded"),
+                               kernel))
             .totalBytes;
     }
 
@@ -1272,12 +1319,20 @@ public:
         {
             return _inner.prepare(context, bound, kernel);
         }
+        if(_useOriginal != nullptr && _useOriginal(kernel))
+        {
+            std::optional<BoundTokens> origStorage;
+            return _inner.prepare(
+                context, *selectBound(context, &bound, origStorage, "original"), kernel);
+        }
         const auto padded = requirePadded(context);
         const auto paddedContext = padded->contextFor(context);
-        auto inner = _inner.prepare(paddedContext, bound, kernel);
-        auto plan
-            = headPadPlan(context, *padded, _inner.workspaceBytes(paddedContext, bound, kernel));
-
+        std::optional<BoundTokens> paddedStorage;
+        const BoundTokens& effectiveBound
+            = *selectBound(paddedContext, &bound, paddedStorage, "padded");
+        auto inner = _inner.prepare(paddedContext, effectiveBound, kernel);
+        auto plan = headPadPlan(
+            context, *padded, _inner.workspaceBytes(paddedContext, effectiveBound, kernel));
         const auto helper = helperKernel(
             kernel,
             std::string(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName)),
@@ -1463,8 +1518,29 @@ private:
         return padded;
     }
 
+    const BoundTokens* selectBound(const MatchContext& targetContext,
+                                   const BoundTokens* incomingBound,
+                                   std::optional<BoundTokens>& storage,
+                                   const char* role) const
+    {
+        if(_useOriginal == nullptr || _graphMatch == nullptr)
+        {
+            return incomingBound;
+        }
+        storage = _graphMatch(targetContext);
+        if(!storage.has_value())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                std::string("flydsl_sdpa head pad: graph does not match the ") + role + " kernel");
+        }
+        return &(*storage);
+    }
+
     const IKernelDispatchHandler<Handle>& _inner;
     const compilation::KpackKernelLoader& _kpackLoader;
+    bool (*_useOriginal)(const KernelDefinition&);
+    std::optional<BoundTokens> (*_graphMatch)(const MatchContext&);
 };
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::flydsl_sdpa
