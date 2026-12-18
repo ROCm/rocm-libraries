@@ -108,9 +108,7 @@ namespace rocsparse
 
         if(mat->format != rocsparse_format_csr)
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-            // LCOV_EXCL_STOP
         }
 
         switch(stage)
@@ -255,9 +253,7 @@ namespace rocsparse
         case rocsparse_datatype_f16_r:
         case rocsparse_datatype_bf16_r:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-            // LCOV_EXCL_STOP
         }
         }
         // LCOV_EXCL_START
@@ -332,7 +328,6 @@ try
 
     // Check if descriptors are initialized
     // Basically this never happens, but I let it here.
-    // LCOV_EXCL_START
     if(mat->init == false || x->init == false || y->init == false)
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_initialized);
@@ -341,7 +336,6 @@ try
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
     }
-    // LCOV_EXCL_STOP
 
     // Check for matching types while we do not support mixed precision computation
     if(compute_type != mat->data_type || //

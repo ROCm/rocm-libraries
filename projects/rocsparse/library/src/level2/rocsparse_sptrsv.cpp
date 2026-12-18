@@ -412,9 +412,7 @@ try
         case rocsparse_format_sell:
         case rocsparse_format_coo_aos:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-            // LCOV_EXCL_STOP
         }
         }
 
@@ -488,13 +486,11 @@ namespace rocsparse
             case rocsparse_format_sell:
             case rocsparse_format_coo_aos:
             {
-                // LCOV_EXCL_START
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
             }
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         }
-            // LCOV_EXCL_STOP
 
         case rocsparse_sptrsv_stage_compute:
         {
@@ -829,11 +825,9 @@ namespace rocsparse
             case rocsparse_format_sell:
             case rocsparse_format_coo_aos:
             {
-                // LCOV_EXCL_START
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
             }
-            // LCOV_EXCL_STOP
         }
         case rocsparse_sptrsv_stage_compute:
         {
@@ -917,9 +911,7 @@ namespace rocsparse
                 case rocsparse_format_bell:
                 case rocsparse_format_sell:
                 {
-                    // LCOV_EXCL_START
                     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-                    // LCOV_EXCL_STOP
                 }
                 }
             }

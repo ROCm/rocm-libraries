@@ -366,9 +366,7 @@ rocsparse_status rocsparse::ellsv_solve(rocsparse_handle            handle,
 
     if(launch == nullptr)
     {
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-        // LCOV_EXCL_STOP
     }
 
     RETURN_IF_ROCSPARSE_ERROR(launch(handle,

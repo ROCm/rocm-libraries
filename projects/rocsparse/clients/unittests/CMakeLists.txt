@@ -500,6 +500,15 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   # header, called by nothing in the library and hidden in librocsparse
   # (AISPARSE-921).
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_internal_spmat_print.cpp
+  # GEBSRMV row-block-dim leaf TUs for unit_test_device_lcov_level2.cpp.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_1.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_2.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_3.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_4.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_5_8.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_9_12.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_13_16.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_17_inf.cpp
 )
 
 # Keep f32 subnormals in convert_array, as library/CMakeLists.txt does for the library.

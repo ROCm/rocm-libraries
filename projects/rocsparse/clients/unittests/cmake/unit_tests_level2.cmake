@@ -27,6 +27,7 @@
 # Included from clients/unittests/CMakeLists.txt.
 
 list(APPEND ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
+  unit_test_device_lcov_level2.cpp
   unit_test_device_level2_bsr.cpp
   unit_test_device_level2_bsrsv.cpp
   unit_test_device_level2_csrcolor.cpp
