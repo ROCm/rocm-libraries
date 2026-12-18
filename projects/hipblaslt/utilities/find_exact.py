@@ -35,6 +35,7 @@ except ImportError:
         "You must install PyYAML to use TensileLite (to parse config files). See http://pyyaml.org/wiki/PyYAML for installation instructions."
 
 from dataclasses import dataclass, field
+from pathlib import Path
 try:
     from tqdm import tqdm
 except ImportError:
@@ -59,6 +60,8 @@ globalParameters["WorkingDir"]["Bench"] = "0_Bench"
 globalParameters["WorkingDir"]["LogicYaml"] = "1_LogicYaml"
 globalParameters["WorkingDir"]["GridYaml"] = "2_GridYaml"
 globalParameters["MatchTablePath"] = "/device-library/MatchTable.yaml"
+globalParameters["MatchTableOverride"] = None
+globalParameters["Arch"] = None
 
 defaultBenchOptions = {"ProblemType": {
     "TransposeA": False,
@@ -363,9 +366,36 @@ def fetchDataFromLogic(yamlFilePath, folderPath, infoList, logicType="Equality")
     writeYAML(yamlFileName, data, explicit_start=False, explicit_end=False)
     return str1
 
+def resolveMatchTablePath(buildDir, arch=None, matchTablePath=None):
+    """Resolve MatchTable*.yaml for a single- or multi-group hipBLASLt build."""
+    if matchTablePath:
+        return matchTablePath
+    defaultPath = buildDir + globalParameters["MatchTablePath"]
+    tableDir = Path(defaultPath).parent
+    if not tableDir.is_dir() or not any(tableDir.glob("MatchTable_*.yaml")):
+        return defaultPath
+    targetArch = arch.strip() if arch and arch.strip() else None
+    if targetArch is None:
+        try:
+            from tensilelite.GpuArch import detect_gpu_arch
+            targetArch = detect_gpu_arch()
+        except ImportError:
+            targetArch = None
+    if targetArch:
+        base = targetArch.split("[")[0].split(":")[0].strip().lower()
+        candidate = tableDir / f"MatchTable_{base}.yaml"
+        if candidate.is_file():
+            return str(candidate)
+    return defaultPath
+
+
 def CreateExact(config):
     print("Creating exact logic")
-    tableFile = globalParameters["BuildDir"] + globalParameters["MatchTablePath"]
+    tableFile = resolveMatchTablePath(
+        globalParameters["BuildDir"],
+        arch=globalParameters.get("Arch"),
+        matchTablePath=globalParameters.get("MatchTableOverride"),
+    )
     print("--Reading matching table: %s"%tableFile)
     tableData = readYaml(tableFile)
     print("--Reading bench files")
@@ -436,7 +466,11 @@ def UpdateGrid(config):
     # 4. Run the size with the exact solution index again to see if the perf is higher.
     # 5. Replace the point if the perf is higher.
     print("Updating grid logic")
-    tableFile = globalParameters["BuildDir"] + globalParameters["MatchTablePath"]
+    tableFile = resolveMatchTablePath(
+        globalParameters["BuildDir"],
+        arch=globalParameters.get("Arch"),
+        matchTablePath=globalParameters.get("MatchTableOverride"),
+    )
     print("--Reading matching table: %s"%tableFile)
     tableData = readYaml(tableFile)
     print("--Reading bench files")
@@ -628,10 +662,16 @@ if __name__ == "__main__":
             help="Path to hipblaslt build_path (build/release)")
     argParser.add_argument("output_path", type=os.path.realpath, \
             help="Path to conduct benchmark and write output files")
+    argParser.add_argument("--arch", default=None,
+            help="Target GPU architecture (e.g. gfx1250-strict) for selecting MatchTable*.yaml")
+    argParser.add_argument("--match-table", dest="match_table", type=os.path.realpath, default=None,
+            help="Explicit path to MatchTable*.yaml (overrides automatic selection)")
     args = argParser.parse_args()
 
     # Update global parameters
     globalParameters["BuildDir"] = args.build_path
+    globalParameters["Arch"] = args.arch
+    globalParameters["MatchTableOverride"] = args.match_table
     globalParameters["WorkingDir"]["RootDir"] = ensurePath(args.output_path)
     globalParameters["WorkingDir"]["Bench"] = ensurePath(os.path.abspath(globalParameters["WorkingDir"]["RootDir"] + "/" + globalParameters["WorkingDir"]["Bench"]))
     globalParameters["WorkingDir"]["LogicYaml"] = ensurePath(os.path.abspath(globalParameters["WorkingDir"]["RootDir"] + "/" + globalParameters["WorkingDir"]["LogicYaml"]))

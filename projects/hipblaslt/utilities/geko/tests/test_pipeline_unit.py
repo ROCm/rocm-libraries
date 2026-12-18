@@ -416,7 +416,13 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
     winners = summary.copy()
     winners["solutionIdx"] = 0
 
-    monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
+    summarize_called = {}
+
+    def _fake_summarize(*_a, **kwargs):
+        summarize_called["match_table_path"] = kwargs.get("match_table_path")
+        return summary, summary
+
+    monkeypatch.setattr(pipeline.bench.log, "summarize", _fake_summarize)
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
     monkeypatch.setattr(pipeline.search, "run", lambda *_a, **_k: winners)
 
@@ -472,6 +478,7 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
     assert created["src"] == src_lib
     assert created["out"] == workdir / "ref_build"
     assert (workdir / "ref_matchtable.yaml").is_file()
+    assert summarize_called["match_table_path"] == workdir / "ref_matchtable.yaml"
     assert extracted["match_table"] == workdir / "ref_matchtable.yaml"
     assert analyze_called["ref_custom_lib_dir"] == workdir / "ref_build"
 

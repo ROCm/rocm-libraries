@@ -29,9 +29,8 @@ from pathlib import Path
 from typing import Sequence, List, Tuple, Optional
 
 from geko.constants import LOG_FIELDS, GEMM_LOG_FIELDS, GEMM_FIELDS
-from geko.bench.utils import ensure_scale_columns
+from geko.bench.utils import ensure_scale_columns, resolve_match_table_path, update_lib_source
 from geko import bench
-from geko.bench.utils import update_lib_source
 from geko.utils import parse_devices
 
 
@@ -604,6 +603,8 @@ def summarize(
     custom_lib_dir: str | Path | None = None,
     force_benchmark: bool = False,
     adaptive: bool = True,
+    match_table_path: str | Path | None = None,
+    arch: str | None = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Analyze and summarize GEMM operations from hipBLASLt log file.
 
@@ -643,6 +644,11 @@ def summarize(
             keep_thr is 0. Defaults to False.
         adaptive (bool, optional): Whether to benchmark with adaptive timing,
             see update. Defaults to True.
+        match_table_path (str | Path | None, optional): Explicit MatchTable*.yaml
+            path for ``lib_source`` attribution (overrides automatic resolution).
+            Defaults to None.
+        arch (str | None, optional): Target GPU architecture hint used when
+            resolving ``MatchTable*.yaml`` for multi-group builds. Defaults to None.
 
     Returns:
         Tuple[pd.DataFrame, pd.DataFrame]: DataFrames with summarized and unique GEMM operations, filtered by threshold
@@ -697,8 +703,12 @@ def summarize(
             )
 
         # add lib_source column
-        match_table_path = Path(hipblaslt_path / "build/release/device-library/MatchTable.yaml")
-        summary_df = update_lib_source(summary_df, match_table_path)
+        resolved_match_table = (
+            Path(match_table_path)
+            if match_table_path is not None
+            else resolve_match_table_path(hipblaslt_path, arch=arch)
+        )
+        summary_df = update_lib_source(summary_df, resolved_match_table)
 
         summary_df["call_count"] = pd.DataFrame(data)["call_count"] if "call_count" in data[0] else 1
         summary_df["total (us)"] = summary_df["call_count"] * summary_df["us"]

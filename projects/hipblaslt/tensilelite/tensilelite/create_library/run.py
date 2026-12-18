@@ -148,9 +148,11 @@ def _baseArchs(archs: Collection[str]) -> List[str]:
     return sorted({baseArchName(a) for a in archs})
 
 
-# Set on the children of a fan-out. Only they share their scratch parent with a
-# run they must not disturb, so only they have to leave siblings alone; every
-# other run owns build_tmp outright and clears it as it always did.
+# Set on the children of a group build. They share both the scratch parent
+# (so each child removes only its own subdirectory) and the working directory
+# (so a stepping child suffixes its MatchTable rather than clobbering the base
+# group's MatchTable.yaml). Every other run owns build_tmp outright and writes
+# plain MatchTable.yaml.
 _GROUP_BUILD_ENV = "TENSILE_GROUP_BUILD"
 # Fixed seed for the kernel-order shuffle in writeSolutionsAndKernelsTCL: the
 # order is arbitrary but must be the same on every run of the same inputs.
@@ -165,6 +167,22 @@ def buildTmpRoot(outputPath: Union[str, Path]) -> Path:
     resolve to somewhere rmtree must never reach.
     """
     return Path(outputPath) / "build_tmp"
+
+
+def _steppingArchs(archs: Collection[str]) -> List[str]:
+    """Known stepping base names in ``archs``, sorted for determinism.
+
+    Only names the architecture table knows are returned. A spec is otherwise
+    free text -- gfxToIsa reads the leading gfx digits and ignores the rest --
+    so "gfx1250/.." would parse as a stepping without the table check.
+    """
+    return sorted(
+        {
+            baseArchName(a)
+            for a in archs
+            if baseArchName(a) in architectureMap and steppingArchOf(a) is not None
+        }
+    )
 
 
 def buildTmpDir(outputPath: Union[str, Path], archs: Collection[str]) -> Path:
@@ -185,17 +203,35 @@ def buildTmpDir(outputPath: Union[str, Path], archs: Collection[str]) -> Path:
     otherwise free text -- gfxToIsa reads the leading gfx digits and ignores the
     rest -- so "gfx1250/.." would smuggle a segment into a name handed to rmtree.
     """
-    steppings = sorted(
-        {
-            baseArchName(a)
-            for a in archs
-            if baseArchName(a) in architectureMap and steppingArchOf(a) is not None
-        }
-    )
+    steppings = _steppingArchs(archs)
     # A stem can be empty (Path("/").stem), and "<root>" / "" is <root> itself --
     # a run would then take the shared parent as its own scratch directory.
     stem = Path(outputPath).stem.upper() or "SCRATCH"
     return buildTmpRoot(outputPath) / (f"{stem}-{steppings[0]}" if steppings else stem)
+
+
+def matchTableName(archs: Collection[str]) -> str:
+    """Filename stem (without ``.yaml``) for the MatchTable this run writes.
+
+    Solo runs always write ``MatchTable`` so single-architecture tuning
+    workflows (``find_exact.py``, ``geko``) find ``MatchTable.yaml`` at the
+    expected path even for a stepping. Group-build children share a working
+    directory and each re-indexes its solutions from 0, so a stepping group
+    suffixes its table with the stepping name to avoid overwriting the base
+    group's ``MatchTable.yaml``.
+    """
+    if not os.environ.get(_GROUP_BUILD_ENV):
+        return "MatchTable"
+    steppings = _steppingArchs(archs)
+    if not steppings:
+        return "MatchTable"
+    return f"MatchTable_{steppings[0]}"
+
+
+def _removeStaleMatchTables() -> None:
+    """Remove stale suffixed MatchTable_*.yaml files from the working directory."""
+    for stale in Path.cwd().glob("MatchTable_*.yaml"):
+        stale.unlink(missing_ok=True)
 
 
 def removeScratch(outputPath: Union[str, Path], buildTmpPath: Path) -> bool:
@@ -1673,7 +1709,9 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
         for _, masterLibrary in masterLibraries.items():
             for _, _, s in libraryIter(masterLibrary):
                 matchTable[s.index] = [s.srcName, s.libraryLogicIndex]
-        LibraryIO.write("MatchTable", matchTable)
+        if not os.environ.get(_GROUP_BUILD_ENV):
+            _removeStaleMatchTables()
+        LibraryIO.write(matchTableName(archs), matchTable)
 
     fallbackAdded = "fallback" in masterLibraries.keys()
     if fallbackAdded:
@@ -1958,6 +1996,8 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     # takes the one path below, unchanged.
     groups = isaCollisionFreeGroups(archs)
     if len(groups) > 1:
+        if arguments["GenSolTable"]:
+            _removeStaleMatchTables()
         _buildGroupsSeparately(groups, arguments["CpuThreads"], argv)
         return
 
