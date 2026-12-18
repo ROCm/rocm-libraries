@@ -181,6 +181,22 @@ def test_prefetch_local_read_below_loop_iters(depthU, prefetchLocalRead, rejecte
         assert reason is None
 
 
+@pytest.mark.parametrize("depthU, localSplitU", [(256, 4), (128, 2), (64, 1)])
+def test_zero_loop_iters_is_left_to_the_loop_iters_reject(depthU, localSplitU):
+    # DepthU / LocalSplitU below MatrixInstK leaves no unroll iteration; the derivation
+    # rejects that for every kernel, so this check must not divide by it.
+    assert divergentPairUnsupportedReason(
+        _divergentSolution(DepthU=depthU, LocalSplitU=localSplitU)) is None
+
+
+def test_solution_rejects_zero_loop_iters_with_a_divergent_pair(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=0, DepthU=64,
+                       PrefetchGlobalRead=2, PrefetchGlobalReadA=1, PrefetchGlobalReadB=2)
+    assert sol.get("Valid") is False, out
+    assert "LoopIters need to greater than 0" in out, out
+
+
 @pytest.mark.parametrize("pgr, expected", [
     (5, [(5, 5), (4, 4), (3, 3), (2, 2), (2, 1), (1, 2)]),
     (2, [(2, 2), (2, 1), (1, 2)]),
