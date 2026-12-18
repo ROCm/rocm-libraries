@@ -94,8 +94,9 @@ constexpr int64_t REDUCE_TILE_N = 64;
 
 /// One backward-weight problem as the engine matches it. dY is [N, Ho, Wo, K] NHWK, X is
 /// [N, Hi, Wi, C] NHWC and dW is [K, Y, X, C / groups] KYXC (A = dY, B = X, D = dW). Unlike
-/// dgrad/fwd, wgrad runs the problem exactly as the graph states it -- no width-folding
-/// patch embedding -- so there is no separate "launched" view.
+/// dgrad/fwd, wgrad runs the problem as the graph states it, except that an implicit-GEMM
+/// instance the graph's problem refuses may run a non-overlapping patch problem's patch view
+/// (patchView: the same bytes, plan.launched records it).
 struct Problem
 {
     int64_t n;
@@ -2014,6 +2015,40 @@ inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const Ao
 /// once from ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K at its entry point and passes it here, as
 /// the Python dispatcher's ConvGroupedRequest.allow_16bit_atomic_split_k carries it; tests
 /// pass it directly.
+/// The patch view of a non-overlapping patch problem (filter == stride, no padding, no
+/// dilation, ungrouped, Hi == Ho * Y and Wi == Wo * X): the same bytes read as a stride-1
+/// problem with one dY row per image -- N' = N * Ho images of Y rows and Wo columns, X * C
+/// channels per pixel, a Y x 1 filter. dY [N, Ho, Wo, K] is [N * Ho, 1, Wo, K], X
+/// [N, Ho * Y, Wo * X, C] is [N * Ho, Y, Wo, X * C], and dW [K, Y, X, C] is [K, Y, 1, X * C],
+/// so the plan's kernargs address the graph's own tensors. Its channel run is X * C wide, so an
+/// implicit-GEMM instance whose B vector does not divide C (C = 3 patch embeddings) can serve it.
+inline std::optional<Problem> patchView(const Problem& p)
+{
+    if(p.groups != 1 || p.x < 2 || p.strideH != p.y || p.strideW != p.x || p.padH != 0
+       || p.padW != 0 || p.dilationH != 1 || p.dilationW != 1 || p.hi % p.y != 0
+       || p.wi % p.x != 0)
+    {
+        return std::nullopt;
+    }
+    const auto ho = p.hi / p.y;
+    const auto wo = p.wi / p.x;
+    const auto images = boundedProduct({p.n, ho});
+    const auto channels = boundedProduct({p.x, p.c});
+    if(!images || !channels)
+    {
+        return std::nullopt;
+    }
+    Problem view{};
+    view.n = *images;
+    view.hi = p.y;
+    view.wi = wo;
+    view.c = *channels;
+    view.k = p.k;
+    view.y = p.y;
+    view.x = 1;
+    return view;
+}
+
 inline std::optional<Plan>
     instancePlan(const Problem& p, const AotInstance& instance, bool allowAtomic16BitSplitK)
 {
@@ -2026,7 +2061,17 @@ inline std::optional<Plan>
         {
             return std::nullopt;
         }
-        return implicitPlan(p, *instance.implicit, allowAtomic16BitSplitK);
+        auto plan = implicitPlan(p, *instance.implicit, allowAtomic16BitSplitK);
+        // Only an instance the graph's own problem refuses runs the patch view (never the
+        // ws-store twins): every plan the graph's problem admits stays as it was.
+        if(!plan && !instance.implicit->wsStore)
+        {
+            if(const auto view = patchView(p))
+            {
+                plan = implicitPlan(*view, *instance.implicit, allowAtomic16BitSplitK);
+            }
+        }
+        return plan;
     }
     if(instance.direct)
     {
