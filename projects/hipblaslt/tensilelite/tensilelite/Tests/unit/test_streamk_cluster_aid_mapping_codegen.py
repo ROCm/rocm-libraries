@@ -7,7 +7,9 @@ the X XCCs of the compute partition, and worker w takes the w-th range of the fl
 iteration space. Each cluster reads its XCC once, in the prologue, and takes the worker
 l that ClusterAIDRemap's numbering gives it (clusterAIDSplit): AID0's clusters take
 workers [0, B), AID1's [B, Nc), so each AID works on one contiguous part of the
-iteration space. The emitted code is run here, for every cluster of a launch, by a
+iteration space. The whole blocks ahead of the StreamK section are split the same way:
+AID0's workers walk the first h of them with a stride of B, AID1's the rest with a
+stride of Nc - B. The emitted code is run here, for every cluster of a launch, by a
 small interpreter of its instructions, so the checks are on the arithmetic the kernel
 performs rather than on its text.
 """
@@ -28,7 +30,8 @@ pytestmark = pytest.mark.unit
 _ARCHS = ("gfx1250", "gfx1250-strict")
 _CLUSTERS = ((2, 2), (4, 1))
 _WORKER = "s[sgprWorkGroup0]"
-_WORKER_END = "label_StreamKClusterAIDWorkerEnd:"
+_SECTIONS = "label_StreamKClusterAIDSections:"
+_LAST = "// end of this worker's whole blocks"
 _MASK = 0xFFFFFFFF
 
 
@@ -69,11 +72,19 @@ def _parked(src):
 
 
 def _worker_block(src):
-    """The worker numbering: from the comment that opens it to its end label."""
+    """The worker numbering and its whole-block section: from the comment that opens it
+    to the store of the section end."""
     lines = src.splitlines()
     opener = lines.index("/* number cluster workers by AID: one contiguous range of the workers per GL2 */")
-    block = _code("\n".join(lines[opener + 1:]))
-    return block[:block.index(_WORKER_END) + 1]
+    last = next(i for i in range(opener, len(lines)) if lines[i].endswith(_LAST))
+    return _code("\n".join(lines[opener + 1:last + 1]))
+
+
+def _between(code, first, last):
+    """code[first .. last], both given as the start of a line; last is the first match after first."""
+    begin = next(i for i, line in enumerate(code) if line.startswith(first))
+    end = next(i for i in range(begin, len(code)) if code[i].startswith(last))
+    return code[begin:end + 1]
 
 
 
@@ -167,15 +178,27 @@ def _xcc(c, start, xccs):
     return (c + start) % xccs
 
 
-def _workers(block, src, clusters, start, xccs, aids=2):
-    """Hardware cluster -> (xcc, worker) for one launch of Nc = clusters."""
-    nc = _parked(src)["skGrid"]
+def _launch(src, clusters, blocks, skTiles, cluster):
+    """Kernel arguments of a launch: Nc clusters over a row of blocks, one batch."""
+    parked = _parked(src)
+    cs, ck = cluster
+    consts = {"s[sgprNumWorkGroups0]": blocks * cs, "s[sgprNumWorkGroups1]": ck, "s[sgprSizesFree+2]": 1}
+    return consts, {parked["skGrid"]: clusters, parked["skTiles"]: skTiles}
+
+
+def _workers(block, src, clusters, start, xccs, aids=2, blocks=None, skTiles=0, cluster=(2, 2)):
+    """Hardware cluster -> (xcc, registers after the prologue) for one launch of Nc = clusters."""
+    consts, vgprs = _launch(src, clusters, clusters if blocks is None else blocks, skTiles, cluster)
     out = {}
     for c in range(clusters):
         xcc = _xcc(c, start, xccs)
-        regs = _run(block, {_WORKER: c, "s[sgprWGM]": _internal_args1(aids, xccs)}, xcc, {nc: clusters})
-        out[c] = (xcc, regs[_WORKER])
+        regs = {**consts, _WORKER: c, "s[sgprWGM]": _internal_args1(aids, xccs)}
+        out[c] = (xcc, _run(block, regs, xcc, vgprs))
     return out
+
+
+def _ranks(workers):
+    return {c: (xcc, regs[_WORKER]) for c, (xcc, regs) in workers.items()}
 
 
 @pytest.mark.parametrize("arch", _ARCHS)
@@ -195,7 +218,7 @@ def test_worker_is_numbered_once_in_the_prologue(emit, arch, cluster):
     code = _code(src)
     messages = [i for i, line in enumerate(code) if line.startswith("s_sendmsg_rtn_b32")]
     assert len(messages) == 1, base
-    end = code.index(_WORKER_END)
+    end = code.index(_SECTIONS)
     # After the cluster fold, before the worker is saved as the persistent rank, and
     # ahead of the persistent loop and the first load.
     fold = next(i for i, line in enumerate(code) if line.startswith("s_lshr_b32 " + _WORKER + ", " + _WORKER))
@@ -215,7 +238,7 @@ def test_workers_form_one_contiguous_range_per_aid(emit, cluster):
         aid0 = (xccs + 1) // 2
         for clusters in (1, 5, 8, 16, 30, 40, 129):
             for start in range(xccs):
-                workers = _workers(block, src, clusters, start, xccs)
+                workers = _ranks(_workers(block, src, clusters, start, xccs))
                 ranks = [rank for _, rank in workers.values()]
                 assert sorted(ranks) == list(range(clusters)), (xccs, clusters, start)
                 split = sum(xcc < aid0 for xcc, _ in workers.values())
@@ -232,7 +255,7 @@ def test_other_partitions_keep_the_hardware_order(emit, aids, xccs):
     _, src = emit()
     block = _worker_block(src)
     for clusters in (8, 12):
-        workers = _workers(block, src, clusters, 3, xccs or 8, aids)
+        workers = _ranks(_workers(block, src, clusters, 3, xccs or 8, aids))
         assert [rank for _, rank in workers.values()] == list(range(clusters))
 
 
@@ -246,7 +269,7 @@ def test_cluster_barriers_and_registers_are_unchanged(emit, arch, cluster):
     block = _worker_block(src)
     assert not any(line.startswith("s_barrier") for line in block)
     branches = [line.split()[-1] for line in block if line.startswith(("s_branch", "s_cbranch"))]
-    assert branches == [_WORKER_END[:-1]]
+    assert branches == [_SECTIONS[:-1]]
     # The kernel keeps the barriers of the kernel without the mapping, in the same order.
     barriers = [line for line in _code(src) if line.startswith("s_barrier")]
     assert barriers == [line for line in _code(plain) if line.startswith("s_barrier")]
@@ -255,13 +278,94 @@ def test_cluster_barriers_and_registers_are_unchanged(emit, arch, cluster):
     def counts(source):
         return [int(re.search(r"^\s*\.%sgpr_count:\s*(\d+)" % reg, source, re.M).group(1)) for reg in "sv"]
 
-    assert counts(src) == counts(plain)
+    # The stride and end of the worker's whole blocks are parked in two VGPRs, as the
+    # other persistent StreamK values are on gfx1250.
+    (sgprs, vgprs), (plainSgprs, plainVgprs) = counts(src), counts(plain)
+    assert sgprs == plainSgprs
+    assert plainVgprs <= vgprs <= plainVgprs + 2
+
+
+def _host_splits(clusters):
+    """(blocks, skTiles) of the host's two-tile splits for Nc = clusters: none when only
+    whole blocks are scheduled, one grid of StreamK blocks when the grid divides the
+    blocks, and the remainder on top otherwise. The whole-block section is either empty
+    or at least the grid."""
+    return ((clusters, 0), (clusters + 3, 0), (5 * clusters + 7, 0), (3 * clusters, clusters),
+            (4 * clusters + 5, clusters + 5), (7 * clusters + 1, clusters + 1), (clusters + 2, clusters + 2))
+
+
+def _walk(src, cluster, clusters, blocks, skTiles, start, xccs, aids=2):
+    """Every worker's whole blocks: hardware cluster -> (xcc, worker, [blocks]).
+
+    Runs the worker numbering, the tree-reduction partition setup for the first block and
+    the static cursor update for every later one.
+    """
+    code = _code(src)
+    block = _worker_block(src)
+    setup = _between(code, "label_SK_SplitInit:", "s_cbranch_scc1 label_SK_InitDone")
+    update = _between(code, "label_SK_SplitUpdate:", "s_cbranch_scc1 label_SK_UpdateDone")
+    cursor = "s[sgprPersistentIteration]"
+    nextCursor = next(line.split()[1].rstrip(",") for line in update
+                      if line.startswith("s_add_u32") and line.endswith(cursor))
+    parked = _parked(src)
+    iters = 5
+    consts, vgprs = _launch(src, clusters, blocks, skTiles, cluster)
+    vgprs[parked["ItersPerTile"]] = iters
+    dpTiles = blocks - skTiles
+    out = {}
+    for c, (xcc, regs) in _workers(_worker_block(src), src, clusters, start, xccs, aids,
+                                   blocks, skTiles, cluster).items():
+        # The worker and its section bounds as the prologue left them.
+        state = {**vgprs, parked["WorkGroup0"]: regs[_WORKER]}
+        state.update({reg: value for reg, value in regs.items() if reg.startswith("v") and reg[1:].isdigit()})
+        first = _run(setup, {**consts, cursor: regs[cursor]}, vgprs=state)
+        seq = []
+        if first["scc"]:
+            at = first[cursor]
+            while True:
+                assert at % iters == 0 and at // iters < dpTiles, (clusters, blocks, skTiles, c)
+                seq.append(at // iters)
+                stepped = _run(update, {**consts, cursor: at}, vgprs=state)
+                if not stepped["scc"]:
+                    break
+                at = stepped[nextCursor]
+        out[c] = (xcc, regs[_WORKER], seq)
+    return out
+
+
+@pytest.mark.parametrize("cluster", _CLUSTERS)
+def test_whole_block_section_is_split_between_the_aids(emit, cluster):
+    _, src = emit(cluster=cluster)
+    for xccs, starts in ((8, (0, 3, 6)), (6, (0, 5))):
+        aid0 = (xccs + 1) // 2
+        for clusters in (8, 16, 30):
+            for blocks, skTiles in _host_splits(clusters):
+                dpTiles = blocks - skTiles
+                for start in starts:
+                    owners = _walk(src, cluster, clusters, blocks, skTiles, start, xccs)
+                    split = sum(xcc < aid0 for xcc, _, _ in owners.values())
+                    h = dpTiles // clusters * split + min(dpTiles % clusters, split)
+                    visits = sorted(b for _, _, seq in owners.values() for b in seq)
+                    assert visits == list(range(dpTiles)), (xccs, clusters, blocks, skTiles, start)
+                    for xcc, rank, seq in owners.values():
+                        # One part per AID, and as many blocks as the plain walk gives the worker.
+                        assert all((b >= h) == (xcc >= aid0) for b in seq), (xccs, clusters, blocks, start)
+                        assert len(seq) == len(range(rank, dpTiles, clusters))
+
+
+@pytest.mark.parametrize("aids", [1, 0])
+def test_other_partitions_keep_the_plain_whole_block_walk(emit, aids):
+    _, src = emit()
+    for clusters, blocks, skTiles in ((12, 31, 7), (8, 9, 0), (16, 48, 16)):
+        for c, (_, rank, seq) in _walk(src, (2, 2), clusters, blocks, skTiles, 3, 8, aids).items():
+            assert rank == c and seq == list(range(c, blocks - skTiles, clusters))
 
 
 def test_disabled_mapping_emits_nothing(emit):
     src = emit(mapping=-1)[1]
     assert "s_sendmsg_rtn_b32" not in src
-    assert _WORKER_END not in src
+    assert _SECTIONS not in src
+    assert "end of this worker's part of the DP section" not in src
 
 
 def test_persistent_kernel_without_a_cluster_is_unchanged(tmp_path):
@@ -318,5 +422,5 @@ def test_gpu_config_kernels_number_their_workers(group, kernels):
     assert len(results) == kernels
     for base, src, err in results:
         assert err == 0, base
-        assert _WORKER_END in src, base
+        assert _SECTIONS in src, base
         assert_assembles(src, base)
