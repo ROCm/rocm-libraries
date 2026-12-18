@@ -4629,6 +4629,34 @@ bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& pr
                && (isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType)));
 }
 
+rocblaslt_status validateFp8InputEncoding(rocblaslt_handle                   handle,
+                                          const RocblasltContractionProblem& prob)
+{
+    const auto isFnuz
+        = [](hipDataType type) { return type == HIP_R_8F_E4M3_FNUZ || type == HIP_R_8F_E5M2_FNUZ; };
+    if(!isFnuz(prob.a_type) && !isFnuz(prob.b_type))
+        return rocblaslt_status_success;
+
+    const bool gfx950 = std::string_view(handle->properties.gcnArchName).substr(0, 6) == "gfx950";
+    // gfx950 has no FNUZ MX kernels, including in the TensileLite library.
+    if(gfx950 && (isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType)))
+        return rocblaslt_status_not_supported;
+
+    // Check the original types before rocRoller folds FNUZ and OCP into the same kernel key.
+    if(useRocRoller(handle, prob)
+#ifdef HIPBLASLT_USE_ROCROLLER
+       && rocRollerUsesOcpFp8(handle)
+#else
+       // Checked-in gfx950 kernels already require exact types. Return the same
+       // status as the JIT build when forcing this backend with FNUZ.
+       && gfx950
+#endif
+    )
+        return rocblaslt_status_not_supported;
+
+    return rocblaslt_status_success;
+}
+
 namespace
 {
     /**
@@ -7516,7 +7544,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     return status;
 }
 
-rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
+rocblaslt_status gemmCreate(rocblaslt_handle                   handle,
+                            RocblasltContractionProblem const& problem,
                             std::shared_ptr<void>&             gemmData,
                             size_t&                            gemmCount)
 {
@@ -7541,6 +7570,10 @@ rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
             log_error(__func__, "invalid data pointer");
             return rocblaslt_status_invalid_pointer;
         }
+        if(auto status = validateFp8InputEncoding(handle, problem);
+           status != rocblaslt_status_success)
+            return status;
+
         gemmCount = 1;
 
         // Building the key queries the device, and this runs on every gemm
@@ -9435,6 +9468,12 @@ rocblaslt_status getAllSolutions(RocblasltContractionProblem&                   
                                  size_t                                          maxWorkSpaceBytes,
                                  TensileLite::SolutionLibrarySearchType          searchType)
 {
+    if(auto status = validateFp8InputEncoding(handle, prob); status != rocblaslt_status_success)
+    {
+        heuristicResults.clear();
+        return status;
+    }
+
 #ifdef HIPBLASLT_USE_ROCROLLER
     if(useRocRoller(handle, prob))
         return getAllSolutionsRocRoller(prob, handle, heuristicResults, maxWorkSpaceBytes);

@@ -33,7 +33,9 @@ from hip import hip  # type: ignore (pyright doesn't detect hip-python correctly
 import warnings
 from dataclasses import dataclass
 import confgen.parse
+import confgen.generate
 import pathlib
+import re
 
 """
 The following base class is used when implementing the tuning for new algorithms
@@ -117,16 +119,19 @@ class TunerArgs:
     """Maximum number of function evaluations for the tuning strategy
     """
 
-    strategy: str = "dual_annealing"
-    """Tuning strategy to use (e.g. "dual_annealing", "brute_force").
+    strategy: str = "brute_force"
+    """Tuning strategy to use (e.g. "brute_force", "dual_annealing"). Tuners whose
+    search space is too large to enumerate override this in _get_default_args.
     """
 
     output_dir: str = "../output"
     """Directory path to store tuning results and metadata.
     """
 
-    exclude_default_config: bool = False
-    """Whether to also test default configurations.
+    tune_baseline: str = "current"
+    """Which existing configs to also benchmark: "current" (the config the library
+    picks for this arch), "fallback" (the config of the generic target), "both" or
+    "skip".
     """
 
     save_metadata: bool = False
@@ -174,12 +179,23 @@ class BaseTuner(ABC):
             self.device_properties: hip.hipDeviceProp_t = hip.hipDeviceProp_t()
             (_, self.device_properties) = hip.hipGetDeviceProperties(self.device_id)
             self.arch_name = self.device_properties.gcnArchName.split(":")[0]
+            # Detect the GPU like the library does, so configs are generated for the
+            # right GPU without --map-gfx.
+            device_name = self.device_properties.name
+            if isinstance(device_name, bytes):
+                device_name = device_name.decode(errors="ignore")
+            with open(
+                f"{BASE_DIR}/../rocprim/include/rocprim/device/config_types.hpp"
+            ) as f:
+                gpu_names = confgen.parse.parse_gpu_names(f.read())
+            self.gpu_name = confgen.parse.gpu_from_device_name(device_name, gpu_names)
         else:
             assert (
                 args.arch_name
             ), "Simulation mode requires --arch-name to be specified"
             self.arch_name = args.arch_name
-        self.exclude_default_config = args.exclude_default_config
+            self.gpu_name = "generic"
+        self.tune_baseline = args.tune_baseline
         self.max_fevals = args.max_fevals
         self.save_metadata = args.save_metadata
         self.strategy = args.strategy
@@ -188,13 +204,13 @@ class BaseTuner(ABC):
             json.loads(args.param_overrides) if args.param_overrides else {}
         )
 
-        if not self.exclude_default_config:
-            with open(
-                f"{BASE_DIR}/../rocprim/include/rocprim/device/detail/config/{self.algo_full_name}.hpp"
-            ) as f:
-                self.existing_config = confgen.parse.parse_lines(f.readlines())
+        if self.tune_baseline != "skip":
+            (self.existing_config, self.fallback_target) = self._read_config_header(
+                self.algo_full_name
+            )
         else:
             self.existing_config = None
+            self.fallback_target = None
 
     @classmethod
     @abstractmethod
@@ -211,6 +227,7 @@ class BaseTuner(ABC):
                 default_max_feval=defaults.max_fevals,
                 default_output_dir=defaults.output_dir,
                 default_strategy=defaults.strategy,
+                default_tune_baseline=defaults.tune_baseline,
             )
             .parse_args()
             ._get_kwargs()
@@ -262,88 +279,121 @@ class BaseTuner(ABC):
         # p["time"] is measured in ms/GiB
         return {"GiB/s": lambda p: (1000.0 / p["time"])}
 
-    def _run_default_config(
-        self, tune_kernel_args: Dict, types: Dict[str, Any]
-    ) -> None:
-        """Runs the default configuration if enabled."""
-        if self.exclude_default_config or self.simulation_mode:
-            return
-
-        target_arch = self.arch_name
-        if self.arch_name is None:
-            warnings.warn(f"Could not detect current architecture!")
-            return
-
-        if self.existing_config is None:
-            return
-
-        # TODO: tuner currently does not have enough information to completely
-        # derive the full target specifier. For now just assume there is only one GPU
-        # per arch.
-        targets = [
-            t for t in self.existing_config.keys() if dict(t)["arch"] == target_arch
-        ]
-        target = None
-        if len(targets) > 0:
-            target = targets[0]
-        if len(targets) > 1:
-            warnings.warn(
-                f"More than one default config for current target {target_arch} found, picking {targets[0]}"
-            )
-        if target is None:
-            warnings.warn(
-                f"No appropiate default config for current target {target_arch}!"
-            )
-            return
-
-        arch_config = self.existing_config[target]
-
-        # Get first matching config
-        config = next(
-            (
-                c
-                for c in arch_config
-                if all(str(c.get(k, "empty_type")) == str(v) for k, v in types.items())
-            ),
-            None,
+    @staticmethod
+    def _read_config_header(algo_full_name: str) -> tuple[Dict, Optional[frozenset]]:
+        """Returns the parsed configs of a config header in rocPRIM, and the target its
+        generic target forwards to (see confgen.parse.parse_fallback_target)."""
+        with open(
+            f"{BASE_DIR}/../rocprim/include/rocprim/device/detail/config/{algo_full_name}.hpp"
+        ) as f:
+            header = f.read()
+        return (
+            confgen.parse.parse_lines(header.splitlines()),
+            confgen.parse.parse_fallback_target(header),
         )
-        if config is None:
-            warnings.warn(f"No existing configuration found for types '{types}'")
-            return
 
-        # Get the base tuning archs and force set the range of the tune parameters
-        # to the single-element lists 'default_tune_params'. We also change the
-        # strategy to bruteforce and clear any set strategy options.
-
-        # This contains the key-values of the existing config.
-        default_tune_params = {
-            k: [v] for k, v in config.items() if k not in set(types.keys())
+    def _get_target_info(self) -> Dict[str, str]:
+        """Returns the target being tuned, as in the TARGET comments of config headers."""
+        return {
+            "gen": confgen.generate.derive_gen(self.arch_name),
+            "arch": self.arch_name,
+            "gpu": self.gpu_name,
+            "rep": "amdgcn",
         }
 
-        # The required keys contain all the keys a matching pre-existing config needs.
-        required_keys = self._get_tune_params(types).keys()
+    def _get_baseline_targets(self) -> Dict[str, frozenset]:
+        """Returns the targets selected by --tune-baseline, whose configs the library
+        uses on the current arch: 'current' is the target most_common_config() picks
+        (config_types.hpp), and 'fallback' is the target the generic target forwards to
+        (usually gfx908). They are the same target when the header has no entry for
+        this arch or generation."""
+        targets = {}
+        if self.tune_baseline in ("fallback", "both"):
+            if self.fallback_target is not None:
+                targets["fallback"] = self.fallback_target
+            else:
+                warnings.warn(
+                    "The generic target returns the base config, which has no values to "
+                    "benchmark. Skipping the fallback baseline."
+                )
+        if self.tune_baseline not in ("current", "both"):
+            return targets
 
-        # If any required key is not in the pre-existing config, then we need to warn the user
-        # and skip running the default case.
-        if any(
-            (not required_key in default_tune_params) for required_key in required_keys
-        ):
-            warnings.warn(
-                "Existing default configuration does not match tunable parameters."
-            )
-            return
-
-        tune_kernel_args = self._get_base_tune_kernel_args(types).copy()
-        tune_kernel_args.update(
-            {
-                "tune_params": default_tune_params,
-                "strategy": "brute_force",
-                "strategy_options": {},
-            }
+        current = confgen.parse.select_target(
+            self.existing_config.keys(), self._get_target_info()
         )
+        if current is None:
+            current = self.fallback_target
+        if current is not None:
+            targets["current"] = current
+        return targets
 
-        print(f"Found existing configuration: {default_tune_params}")
-        kernel_tuner.tune_kernel(**tune_kernel_args)
+    def _run_baseline_configs(self, types: Dict[str, Any]) -> Dict[str, Dict]:
+        """Benchmarks the configs the library uses on the current arch today (see
+        _get_baseline_targets), so the config generator can keep them when the tuned
+        winner isn't clearly faster. Returns the baselines that were found."""
+        if (
+            self.tune_baseline == "skip"
+            or self.simulation_mode
+            or self.existing_config is None
+        ):
+            return {}
+
+        if self.arch_name is None:
+            warnings.warn(f"Could not detect current architecture!")
+            return {}
+
+        required_keys = list(self._get_tune_params(types).keys())
+        baselines = {}
+        for name, target in self._get_baseline_targets().items():
+            # Get first matching config
+            config = next(
+                (
+                    c
+                    for c in self.existing_config.get(target, [])
+                    if all(
+                        str(c.get(k, "empty_type")) == str(v) for k, v in types.items()
+                    )
+                ),
+                None,
+            )
+            target_arch = dict(target)["arch"]
+            if config is None:
+                warnings.warn(
+                    f"No {name} configuration ({target_arch}) found for types '{types}'"
+                )
+                continue
+
+            # If any tunable parameter is not in the existing config, we can't run it.
+            if any(k not in config for k in required_keys):
+                warnings.warn(
+                    f"The {name} configuration ({target_arch}) does not match the tunable parameters."
+                )
+                continue
+
+            params = {k: config[k] for k in required_keys}
+            baselines[name] = {"target": dict(target), "config": params}
+            if any(b["config"] == params for n, b in baselines.items() if n != name):
+                # Same config as the other baseline, it's already in the cache.
+                continue
+
+            # Force the tune parameters to the existing config, and run it with
+            # bruteforce. The library already builds this config, so the restrictions
+            # of the search grid don't apply to it.
+            tune_kernel_args = self._get_base_tune_kernel_args(types)
+            tune_kernel_args.update(
+                {
+                    "tune_params": {k: [v] for k, v in params.items()},
+                    "strategy": "brute_force",
+                    "strategy_options": {},
+                    "restrictions": None,
+                }
+            )
+
+            print(f"Benchmarking {name} configuration ({target_arch}): {params}")
+            kernel_tuner.tune_kernel(**tune_kernel_args)
+
+        return baselines
 
     def tune_type(
         self,
@@ -352,6 +402,7 @@ class BaseTuner(ABC):
         """Performs auto-tuning for a specific type combination."""
         print(f"\nTuning for {' '.join([str(x) for x in types.values()])}")
         print(f"Using size: {self.bytes_size} bytes")
+        self._get_case_results_dir(types).mkdir(parents=True, exist_ok=True)
         strategy_print_message = (
             f"Using strategy: {self.strategy if self.strategy else 'brute_force'}"
         )
@@ -364,11 +415,11 @@ class BaseTuner(ABC):
             tune_kernel_args = self._get_base_tune_kernel_args(types)
             # Run main tuning
             results, _ = kernel_tuner.tune_kernel(**tune_kernel_args)
-            # Run default config if enabled
-            self._run_default_config(tune_kernel_args, types)
+            # Run the configs the library currently uses, if enabled
+            baselines = self._run_baseline_configs(types)
 
             cache_file_path = self._get_cache_file_path(types)
-            self._save_output(cache_file_path, types, results)
+            self._save_output(cache_file_path, types, results, baselines)
 
         except Exception as e:
             print(f"Failed tuning for {' '.join([str(x) for x in types.values()])}")
@@ -436,6 +487,7 @@ class BaseTuner(ABC):
             "algo_type": self.algo_type,
             "algo_name": self.algo_name,
             "config": config,
+            "case_results_dir": str(self._get_case_results_dir(types).resolve()),
             **types,
         }
 
@@ -493,11 +545,54 @@ class BaseTuner(ABC):
         """Return the path of the cache file"""
         return self.output_dir / self._get_cache_file_name(types)
 
+    @staticmethod
+    def _write_cache_annotation(cache_file: str | pathlib.Path, name: str, value: Any):
+        """Adds a top-level entry for the config generator to a cache file. It's inserted
+        as a single line (replacing the one from an earlier run), so the rest of kernel
+        tuner's cache file stays as it wrote it."""
+        with open(cache_file, "r") as f:
+            content = f.read()
+        content = re.sub(rf'^"{name}": .*,\n', "", content, flags=re.M)
+        new_content = "{\n" + f'"{name}": {json.dumps(value)},'
+        new_content += content.lstrip()[1:]
+        with open(cache_file, "w") as f:
+            f.write(new_content)
+
+    def _find_noise_timeouts(
+        self, cache_file: str | pathlib.Path, types: Dict[str, Any]
+    ) -> List[str]:
+        """Returns the cache keys of the configs whose per-case results (written by the
+        wrapper, see _get_case_results_dir) show primbench's noise timeout."""
+        with open(cache_file, "r") as f:
+            cache = json.load(f)["cache"]
+        keys = list(self._get_tune_params(types).keys())
+        case_results_dir = self._get_case_results_dir(types)
+        noise_timeouts = []
+        for cache_key, entry in cache.items():
+            # Same file names as the wrapper: <name>=<value>_..._size<bytes>.json
+            prefix = "_".join(f"{k}={entry.get(k)}" for k in keys)
+            path = case_results_dir / f"{prefix}_size{self.bytes_size}.json"
+            if not path.exists():
+                continue
+            with open(path, "r") as f:
+                specializations = json.load(f).get("specializations", [])
+            if any(s.get("noise_timeout") for s in specializations):
+                noise_timeouts.append(cache_key)
+        return noise_timeouts
+
+    def _get_case_results_dir(self, types: Dict[str, Any]) -> Path:
+        """Return the directory for the per-case primbench JSON of each candidate.
+        The cache only stores the combined score, so selection rules that need each
+        case (worst case against develop) read these."""
+        cache_name = self._get_cache_file_name(types).removesuffix("_cache.json")
+        return self.output_dir / "cases" / cache_name
+
     def _save_output(
         self,
         cache_file: str | pathlib.Path,
         types: Dict[str, Any],
         results: List | object | Any | None = None,
+        baselines: Optional[Dict[str, Dict]] = None,
     ):
         """Save tuning results and metadata to files."""
         if self.simulation_mode:
@@ -527,6 +622,25 @@ class BaseTuner(ABC):
             with open(cache_file, "w") as f:
                 f.write(new_content)
 
+        if not self.simulation_mode:
+            # Record the GPU, so the config generator doesn't need --map-gfx.
+            if self.gpu_name != "generic":
+                self._write_cache_annotation(cache_file, "gpu", self.gpu_name)
+
+            # Record which cache entries are the baselines, for the config generator.
+            if baselines is not None:
+                self._write_cache_annotation(cache_file, "baselines", baselines)
+
+            # Record the configs that hit the noise timeout, so the config generator
+            # drops them.
+            noise_timeouts = self._find_noise_timeouts(cache_file, types)
+            if noise_timeouts:
+                print(
+                    f"Dropping {len(noise_timeouts)} config(s) that hit the noise "
+                    f"timeout: {noise_timeouts}"
+                )
+            self._write_cache_annotation(cache_file, "noise_timeouts", noise_timeouts)
+
         if self.save_metadata:
             store_metadata_file(str(cache_file).replace("cache", "metadata"))
 
@@ -535,6 +649,9 @@ class BaseTuner(ABC):
         monorepo_dir = (pathlib.Path(BASE_DIR) / "../../../../..").resolve()
         rocprim_dir = (pathlib.Path(BASE_DIR) / "..").resolve()
         return [
+            # Match the Release build of the benchmarks (rocPRIM's default build type).
+            "-O3",
+            "-DNDEBUG",
             "-fPIC",
             "-std=c++17",
             f"-I{rocprim_dir / 'rocprim/include'}",
