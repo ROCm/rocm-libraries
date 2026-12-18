@@ -2011,9 +2011,23 @@ namespace rocisa
             return std::make_shared<SNop>(*this);
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {waitState};
+            return 1;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(waitState);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -2379,9 +2393,24 @@ namespace rocisa
             return std::make_shared<_SWaitCnt>(*this);
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {lgkmcnt, vmcnt};
+            return 2;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(lgkmcnt);
+            visit(vmcnt);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -2452,9 +2481,23 @@ namespace rocisa
             return std::make_shared<_SWaitCntVscnt>(*this);
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {vscnt};
+            return 1;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(vscnt);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override

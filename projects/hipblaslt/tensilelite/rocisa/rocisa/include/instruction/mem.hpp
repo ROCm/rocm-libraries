@@ -184,9 +184,24 @@ namespace rocisa
         {
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {dst, vaddr};
+            return 2;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(dst);
+            visit(vaddr);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -246,9 +261,25 @@ namespace rocisa
         {
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {dst, vaddr, saddr};
+            return 3;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(dst);
+            visit(vaddr);
+            visit(saddr);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -320,9 +351,26 @@ namespace rocisa
         {
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {dst, vaddr, saddr, soffset};
+            return 4;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(dst);
+            visit(vaddr);
+            visit(saddr);
+            visit(soffset);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -509,9 +557,25 @@ namespace rocisa
         {
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {dst, base, soffset};
+            return 3;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(dst);
+            visit(base);
+            visit(soffset);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -589,9 +653,25 @@ namespace rocisa
         {
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {srcData, base, soffset};
+            return 3;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(srcData);
+            visit(base);
+            visit(soffset);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -646,9 +726,24 @@ namespace rocisa
         {
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {vaddr, srcData};
+            return 2;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(vaddr);
+            visit(srcData);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -712,9 +807,26 @@ namespace rocisa
         {
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {srcData, vaddr, saddr, soffset};
+            return 4;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(srcData);
+            visit(vaddr);
+            visit(saddr);
+            visit(soffset);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -811,9 +923,24 @@ namespace rocisa
         {
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {dst, srcs};
+            return 2;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(dst);
+            visit(srcs);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -909,9 +1036,25 @@ namespace rocisa
         }
 
         // TODO: Not returning ds
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {dstAddr, src0, src1};
+            return 3;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(dstAddr);
+            visit(src0);
+            visit(src1);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -2261,9 +2404,25 @@ namespace rocisa
         {
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {vaddr, srcData, saddr};
+            return 3;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(vaddr);
+            visit(srcData);
+            visit(saddr);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override

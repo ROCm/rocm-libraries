@@ -213,9 +213,23 @@ namespace rocisa
             return std::make_shared<SSetPCB64>(*this);
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {srcs};
+            return 1;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(srcs);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
@@ -266,9 +280,24 @@ namespace rocisa
             return std::make_shared<SSwapPCB64>(*this);
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            return {dst, srcs};
+            return 2;
+        }
+
+        template <typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(dst);
+            visit(srcs);
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override

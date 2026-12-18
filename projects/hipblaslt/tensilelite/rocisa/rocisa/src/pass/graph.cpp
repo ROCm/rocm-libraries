@@ -24,9 +24,12 @@
 #include "instruction/branch.hpp"
 #include "instruction/common.hpp"
 #include "instruction/mem.hpp"
+#include "instruction/mfma.hpp"
 #include "pass.hpp"
 
+#include <cstddef>
 #include <optional>
+#include <type_traits>
 #include <typeinfo>
 
 namespace rocisa
@@ -44,15 +47,34 @@ namespace rocisa
             return container ? _regParam(*container) : nullptr;
         }
 
-        // CommonInstruction subclasses share the base getParams() implementation.
-        template <typename Visitor>
-        void _visitRegParams(const CommonInstruction& inst, Visitor&& visit)
+        RegisterContainer* _regParam(const std::shared_ptr<RegisterContainer>& param)
+        {
+            return param.get();
+        }
+
+        RegisterContainer* _regParam(int)
+        {
+            return nullptr;
+        }
+
+        RegisterContainer* _regParam(std::nullptr_t)
+        {
+            return nullptr;
+        }
+
+        // These families keep the direct traversal and final getParams() in operand order.
+        template <typename Inst, typename Visitor>
+        void _visitDirectRegParams(const Inst& inst, Visitor&& visit)
         {
             bool firstOfMultiple = inst.getParamCount() > 1;
-            inst.forEachParam([&](const auto& param) {
+            auto visitParam = [&](const auto& param) {
                 visit(_regParam(param), firstOfMultiple);
                 firstOfMultiple = false;
-            });
+            };
+            if constexpr(std::is_same_v<Inst, MFMAInstruction>)
+                inst.template forEachParam<false>(visitParam);
+            else
+                inst.forEachParam(visitParam);
         }
 
         template <typename Visitor>
@@ -64,6 +86,84 @@ namespace rocisa
                 visit(_regParam(param), firstOfMultiple);
                 firstOfMultiple = false;
             }
+        }
+
+        template <typename... Branches>
+        bool _hasLabelOnlyParams(const BranchInstruction& inst)
+        {
+            static_assert((std::is_same_v<decltype(&Branches::getParams),
+                                          decltype(&BranchInstruction::getParams)>
+                           && ...));
+            return ((typeid(inst) == typeid(Branches)) || ...);
+        }
+
+        template <typename Visitor>
+        void _visitRegParams(const CommonInstruction& inst, Visitor&& visit)
+        {
+            _visitDirectRegParams(inst, visit);
+        }
+
+        template <typename Visitor>
+        void _visitRegParams(const ReadWriteInstruction& inst, Visitor&& visit)
+        {
+            if(auto read = dynamic_cast<const MUBUFReadInstruction*>(&inst))
+                return _visitDirectRegParams(*read, visit);
+            if(auto store = dynamic_cast<const MUBUFStoreInstruction*>(&inst))
+                return _visitDirectRegParams(*store, visit);
+            if(auto load = dynamic_cast<const DSLoadInstruction*>(&inst))
+                return _visitDirectRegParams(*load, visit);
+            if(auto store = dynamic_cast<const DSStoreInstruction*>(&inst))
+                return _visitDirectRegParams(*store, visit);
+            if(auto load = dynamic_cast<const SMemLoadInstruction*>(&inst))
+                return _visitDirectRegParams(*load, visit);
+            if(auto store = dynamic_cast<const SMemStoreInstruction*>(&inst))
+                return _visitDirectRegParams(*store, visit);
+            if(auto read = dynamic_cast<const FLATReadInstruction*>(&inst))
+                return _visitDirectRegParams(*read, visit);
+            if(auto store = dynamic_cast<const FLATStoreInstruction*>(&inst))
+                return _visitDirectRegParams(*store, visit);
+            if(auto load = dynamic_cast<const GLOBALLoadInstruction*>(&inst))
+                return _visitDirectRegParams(*load, visit);
+            if(auto store = dynamic_cast<const GLOBALStoreInstruction*>(&inst))
+                return _visitDirectRegParams(*store, visit);
+            _visitRegParams(inst.getParams(), visit);
+        }
+
+        template <typename Visitor>
+        void _visitRegParams(const Instruction& inst, Visitor&& visit)
+        {
+            if(auto common = dynamic_cast<const CommonInstruction*>(&inst))
+                return _visitRegParams(*common, visit);
+            if(auto mem = dynamic_cast<const ReadWriteInstruction*>(&inst))
+                return _visitRegParams(*mem, visit);
+            if(auto mfma = dynamic_cast<const MFMAInstruction*>(&inst))
+                return _visitDirectRegParams(*mfma, visit);
+            if(auto wait = dynamic_cast<const _SWaitCnt*>(&inst))
+                return _visitDirectRegParams(*wait, visit);
+            if(auto wait = dynamic_cast<const _SWaitCntVscnt*>(&inst))
+                return _visitDirectRegParams(*wait, visit);
+            if(auto nop = dynamic_cast<const SNop*>(&inst))
+                return _visitDirectRegParams(*nop, visit);
+            if(auto branch = dynamic_cast<const BranchInstruction*>(&inst))
+            {
+                if(auto swapPc = dynamic_cast<const SSwapPCB64*>(branch))
+                    return _visitDirectRegParams(*swapPc, visit);
+                if(auto setPc = dynamic_cast<const SSetPCB64*>(branch))
+                    return _visitDirectRegParams(*setPc, visit);
+
+                // Exact types keep the virtual fallback available to new branch variants.
+                if(_hasLabelOnlyParams<BranchInstruction,
+                                       SBranch,
+                                       SCBranchSCC0,
+                                       SCBranchSCC1,
+                                       SAddPCI64_SIMM,
+                                       SCBranchVCCNZ,
+                                       SCBranchVCCZ,
+                                       SCBranchExecZ,
+                                       SCBranchExecNZ>(*branch))
+                    return;
+            }
+            _visitRegParams(inst.getParams(), visit);
         }
     } // namespace
 
@@ -79,27 +179,23 @@ namespace rocisa
         }
     }
 
-    void _convertTextVariablesToRegisters(std::shared_ptr<Module>               module,
-                                          std::unordered_map<std::string, int>& assignmentDict)
+    static void _convertTextVariablesToRegisters(const Module&                         module,
+                                                 std::unordered_map<std::string, int>& assignmentDict)
     {
-        for(auto item : module->items())
+        for(const auto& item : module.items())
         {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            if(auto subModule = dynamic_cast<const Module*>(item.get()))
             {
-                _convertTextVariablesToRegisters(subModule, assignmentDict);
+                _convertTextVariablesToRegisters(*subModule, assignmentDict);
             }
-            else if(auto inst = std::dynamic_pointer_cast<Instruction>(item))
+            else if(auto inst = dynamic_cast<const Instruction*>(item.get()))
             {
-                auto resolve = [&](RegisterContainer* reg, bool) {
+                _visitRegParams(*inst, [&](RegisterContainer* reg, bool) {
                     if(reg)
                         _setName2RegNum(reg, assignmentDict);
-                };
-                if(auto common = dynamic_cast<const CommonInstruction*>(inst.get()))
-                    _visitRegParams(*common, resolve);
-                else
-                    _visitRegParams(inst->getParams(), resolve);
+                });
             }
-            else if(auto regSet = std::dynamic_pointer_cast<RegSet>(item))
+            else if(auto regSet = dynamic_cast<const RegSet*>(item.get()))
             {
                 int num = 0;
                 if(regSet->ref)
@@ -118,21 +214,19 @@ namespace rocisa
     void convertTextVariablesToRegisters(std::shared_ptr<Module> module)
     {
         std::unordered_map<std::string, int> assignmentDict;
-        _convertTextVariablesToRegisters(module, assignmentDict);
+        _convertTextVariablesToRegisters(*module, assignmentDict);
     }
 
     // Classification used by _removeDuplicateAssignmentGPR, in its check order.
-    Graph::Kind _classifyItem(const std::shared_ptr<Item>& item)
+    static Graph::Kind _classifyItem(const Item* item)
     {
-        if(std::dynamic_pointer_cast<BranchInstruction>(item)
-           || std::dynamic_pointer_cast<Label>(item)
-           || std::dynamic_pointer_cast<MacroInstruction>(item)
-           || std::dynamic_pointer_cast<_SWaitCnt>(item)
-           || std::dynamic_pointer_cast<_SWaitCntVscnt>(item))
+        if(dynamic_cast<const BranchInstruction*>(item) || dynamic_cast<const Label*>(item)
+           || dynamic_cast<const MacroInstruction*>(item) || dynamic_cast<const _SWaitCnt*>(item)
+           || dynamic_cast<const _SWaitCntVscnt*>(item))
             return Graph::Kind::Reset;
-        if(std::dynamic_pointer_cast<SMovB32>(item))
+        if(dynamic_cast<const SMovB32*>(item))
             return Graph::Kind::SMov;
-        if(std::dynamic_pointer_cast<Instruction>(item))
+        if(dynamic_cast<const Instruction*>(item))
             return Graph::Kind::Instr;
         return Graph::Kind::Other;
     }
@@ -154,16 +248,16 @@ namespace rocisa
         graph.sgpr[i].push_back({item, graph.barrierSeq, kind, noOpt, dstHit});
     }
 
-    template <typename Params>
+    template <typename Inst>
     static void _addRegToGraph(const std::shared_ptr<Item>& item,
-                               const Params&               params,
+                               const Inst&                 inst,
                                Graph&                      graph,
                                bool                        noOpt)
     {
         bool                     classified = false;
         Graph::Kind              kind       = Graph::Kind::Other;
         const RegisterContainer* dst        = nullptr;
-        _visitRegParams(params, [&](RegisterContainer* regContainer, bool firstOfMultiple) {
+        _visitRegParams(inst, [&](RegisterContainer* regContainer, bool firstOfMultiple) {
             // The first operand is a destination candidate only when there is another operand.
             if(firstOfMultiple)
                 dst = _asSgpr(regContainer);
@@ -199,7 +293,7 @@ namespace rocisa
             {
                 if(!classified)
                 {
-                    kind       = noOpt ? Graph::Kind::Reset : _classifyItem(item);
+                    kind       = noOpt ? Graph::Kind::Reset : _classifyItem(&inst);
                     classified = true;
                 }
                 for(int i = lo; i < hi; ++i)
@@ -225,37 +319,36 @@ namespace rocisa
         });
     }
 
-    void _recordGraph(std::shared_ptr<Module> module, Graph& graph)
+    static void _recordGraph(const Module& module, Graph& graph)
     {
-        for(const auto& item : module->items())
+        for(const auto& item : module.items())
         {
-            if(auto subModule = std::dynamic_pointer_cast<Module>(item))
+            const auto* node = item.get();
+            if(auto subModule = dynamic_cast<const Module*>(node))
             {
-                _recordGraph(subModule, graph);
+                _recordGraph(*subModule, graph);
             }
-            else if(auto common = dynamic_cast<const CommonInstruction*>(item.get()))
+            else if(auto common = dynamic_cast<const CommonInstruction*>(node))
             {
-                _addRegToGraph(item, *common, graph, module->isNoOpt());
+                _addRegToGraph(item, *common, graph, module.isNoOpt());
             }
-            else if(std::dynamic_pointer_cast<ReadWriteInstruction>(item)
-                    || std::dynamic_pointer_cast<MacroInstruction>(item))
+            else if(auto mem = dynamic_cast<const ReadWriteInstruction*>(node))
             {
-                auto inst = std::dynamic_pointer_cast<Instruction>(item);
-                _addRegToGraph(item, inst->getParams(), graph, module->isNoOpt());
+                _addRegToGraph(item, *mem, graph, module.isNoOpt());
             }
-            else if(std::dynamic_pointer_cast<BranchInstruction>(item)
-                    || std::dynamic_pointer_cast<Label>(item)
-                    || std::dynamic_pointer_cast<_SWaitCnt>(item)
-                    || std::dynamic_pointer_cast<_SWaitCntVscnt>(item)
-                    || std::dynamic_pointer_cast<SEndpgm>(item)
-                    || std::dynamic_pointer_cast<SBarrier>(item)
-                    || std::dynamic_pointer_cast<SNop>(item)
-                    || std::dynamic_pointer_cast<SSleep>(item))
+            else if(auto macro = dynamic_cast<const MacroInstruction*>(node))
+            {
+                _addRegToGraph(item, *macro, graph, module.isNoOpt());
+            }
+            else if(dynamic_cast<const BranchInstruction*>(node) || dynamic_cast<const Label*>(node)
+                    || dynamic_cast<const _SWaitCnt*>(node) || dynamic_cast<const _SWaitCntVscnt*>(node)
+                    || dynamic_cast<const SEndpgm*>(node) || dynamic_cast<const SBarrier*>(node)
+                    || dynamic_cast<const SNop*>(node) || dynamic_cast<const SSleep*>(node))
             {
                 // Barriers apply to every sgpr.  Resetting ones are recorded
                 // via resetsBefore; others only matter if they write an sgpr,
                 // in which case they are pushed into every list as before.
-                auto kind  = _classifyItem(item);
+                auto kind  = _classifyItem(node);
                 bool reset = kind == Graph::Kind::Reset;
                 if(kind == Graph::Kind::SMov)
                 {
@@ -264,11 +357,14 @@ namespace rocisa
                 }
                 else if(kind == Graph::Kind::Instr)
                 {
-                    const auto params = std::dynamic_pointer_cast<Instruction>(item)->getParams();
-                    const auto* dst = params.size() > 1 ? _asSgpr(_regParam(params.front())) : nullptr;
-                    if(dst)
-                        for(size_t i = 0; i < graph.sgpr.size(); ++i)
-                            _pushSgprEntry(graph, i, item, kind, false, dst);
+                    _visitRegParams(static_cast<const Instruction&>(*node),
+                                    [&](RegisterContainer* reg, bool firstOfMultiple) {
+                                        if(!firstOfMultiple)
+                                            return;
+                                        if(const auto* dst = _asSgpr(reg))
+                                            for(size_t i = 0; i < graph.sgpr.size(); ++i)
+                                                _pushSgprEntry(graph, i, item, kind, false, dst);
+                                    });
                 }
                 graph.barrierSeq++;
                 graph.resetsBefore.push_back(graph.resetsBefore.back() + (reset ? 1 : 0));
@@ -282,7 +378,7 @@ namespace rocisa
         graph.vgprSize = vgprMax;
         graph.sgpr     = std::vector<std::vector<Graph::Entry>>(sgprMax);
         graph.mgprSize = 1;
-        _recordGraph(module, graph);
+        _recordGraph(*module, graph);
         return graph;
     }
 

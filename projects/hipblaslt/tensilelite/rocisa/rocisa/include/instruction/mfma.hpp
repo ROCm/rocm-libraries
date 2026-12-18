@@ -243,11 +243,43 @@ namespace rocisa
             }
         }
 
-        std::vector<InstructionInput> getParams() const override
+        size_t getParamCount() const
         {
-            std::string negStr
-                = !neg ? "" : (capOrDefault(getAsmCaps(), "HasWMMA_V1") ? " neg_lo:[1,1,1]" : " neg_lo:[1,1]");
-            return {acc, a, b, acc2.has_value() ? acc2.value() : InstructionInput(acc2_imm), negStr};
+            return 5;
+        }
+
+        template <bool IncludeNegModifier = true, typename Visitor>
+        void forEachParam(Visitor&& visit) const
+        {
+            visit(acc);
+            visit(a);
+            visit(b);
+            if(acc2)
+                visit(*acc2);
+            else
+                visit(acc2_imm);
+
+            if constexpr(IncludeNegModifier)
+            {
+                const char* negStr = !neg ? ""
+                                     : capOrDefault(getAsmCaps(), "HasWMMA_V1")
+                                         ? " neg_lo:[1,1,1]"
+                                         : " neg_lo:[1,1]";
+                visit(negStr);
+            }
+            else
+            {
+                // Register visitors still see the fifth slot without formatting it.
+                visit(nullptr);
+            }
+        }
+
+        std::vector<InstructionInput> getParams() const final
+        {
+            std::vector<InstructionInput> params;
+            params.reserve(getParamCount());
+            forEachParam([&](const auto& param) { params.emplace_back(param); });
+            return params;
         }
 
         std::vector<InstructionInput> getDstParams() const override
