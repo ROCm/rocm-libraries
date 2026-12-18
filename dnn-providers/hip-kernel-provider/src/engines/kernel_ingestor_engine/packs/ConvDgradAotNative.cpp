@@ -1615,6 +1615,77 @@ std::vector<TableChunk> tableChunks(const dgrad::Plan& plan)
     return chunks;
 }
 
+/// The plan's record tables in a device buffer the plan owns: the tables depend on the
+/// problem's shape alone, so they are written once at plan build and read by every launch,
+/// which then needs no upload kernel. The buffer is allocated and filled with this thread's
+/// capture mode relaxed, so another thread's global-mode stream capture stays valid. A
+/// failed allocation or copy leaves the table empty and launch() falls back to writing the
+/// tables into the caller's workspace.
+class DeviceTable
+{
+public:
+    DeviceTable(const std::vector<TableChunk>& chunks, int64_t bytes)
+    {
+        if(chunks.empty() || bytes <= 0 || hipGetDevice(&_device) != hipSuccess)
+        {
+            return;
+        }
+        std::vector<int32_t> image(static_cast<size_t>(bytes) / sizeof(int32_t), 0);
+        for(const auto& chunk : chunks)
+        {
+            std::copy_n(chunk.chunk.words,
+                        chunk.words,
+                        image.begin()
+                            + static_cast<std::ptrdiff_t>(chunk.offset)
+                                  / static_cast<std::ptrdiff_t>(sizeof(int32_t)));
+        }
+        hipStreamCaptureMode mode = hipStreamCaptureModeRelaxed;
+        (void)hipThreadExchangeStreamCaptureMode(&mode);
+        void* device = nullptr;
+        if(hipMalloc(&device, static_cast<size_t>(bytes)) == hipSuccess)
+        {
+            if(hipMemcpy(device, image.data(), static_cast<size_t>(bytes), hipMemcpyHostToDevice)
+               == hipSuccess)
+            {
+                _ptr = device;
+            }
+            else
+            {
+                (void)hipFree(device);
+            }
+        }
+        (void)hipThreadExchangeStreamCaptureMode(&mode);
+    }
+    ~DeviceTable()
+    {
+        if(_ptr != nullptr)
+        {
+            hipStreamCaptureMode mode = hipStreamCaptureModeRelaxed;
+            (void)hipThreadExchangeStreamCaptureMode(&mode);
+            (void)hipFree(_ptr);
+            (void)hipThreadExchangeStreamCaptureMode(&mode);
+        }
+    }
+    DeviceTable(const DeviceTable&) = delete;
+    DeviceTable& operator=(const DeviceTable&) = delete;
+
+    /// The table's device address, or nullptr when it is absent or the current device is
+    /// not the one it was built on.
+    char* get() const
+    {
+        int device = -1;
+        if(_ptr == nullptr || hipGetDevice(&device) != hipSuccess || device != _device)
+        {
+            return nullptr;
+        }
+        return static_cast<char*>(_ptr);
+    }
+
+private:
+    void* _ptr = nullptr;
+    int _device = -1;
+};
+
 class PreparedConvDgrad : public PreparedDispatch
 {
 public:
@@ -1690,6 +1761,26 @@ public:
     {
         _prep = std::move(prep);
     }
+    /// Builds the plan-owned table buffer (see DeviceTable) for a plan whose table is not
+    /// written by the merged prep launch.
+    void buildDeviceTable()
+    {
+        if(_tables.empty() || (_prep && _prep->plan.tableTask >= 0))
+        {
+            return;
+        }
+        for(const auto& region : _workspaces)
+        {
+            if(region.name == dgrad::Buffer::SUB_GEMM)
+            {
+                _deviceTable = std::make_shared<DeviceTable>(_tables, region.bytes);
+            }
+        }
+    }
+    const DeviceTable* deviceTable() const
+    {
+        return _deviceTable.get();
+    }
     /// The split-C fold and dX's output transpose as one launch, when fused (the last
     /// step is then not launched).
     const std::optional<conv_nchw::PreparedTail>& tail() const
@@ -1709,6 +1800,7 @@ private:
     std::vector<dgrad::Workspace> _workspaces;
     std::optional<IngestorKernelCode> _tableUpload;
     std::vector<TableChunk> _tables;
+    std::shared_ptr<DeviceTable> _deviceTable;
     bool _zeroDx;
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
@@ -2439,6 +2531,7 @@ public:
                                                                  std::move(transposes));
         dgradPrepared->setPrep(std::move(prep));
         dgradPrepared->setTail(std::move(tail));
+        dgradPrepared->buildDeviceTable();
         return dgradPrepared;
     }
 
@@ -2560,6 +2653,12 @@ public:
         if(const auto& chunks = dgradPrepared.tables(); !chunks.empty() && tableMerged)
         {
             tables = region(dgrad::Buffer::SUB_GEMM).first;
+        }
+        else if(!chunks.empty() && dgradPrepared.deviceTable() != nullptr
+                && dgradPrepared.deviceTable()->get() != nullptr)
+        {
+            // The plan's own copy of the tables: no upload launch.
+            tables = dgradPrepared.deviceTable()->get();
         }
         else if(!chunks.empty())
         {
