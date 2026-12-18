@@ -3,6 +3,7 @@
 """The one writer of LDS memory tokens: its tables, its cursors, its entry points and the storage
 check."""
 
+import copy
 import types
 
 import pytest
@@ -10,7 +11,8 @@ from rocisa.code import Module, TextBlock
 from rocisa.container import DSModifiers, MemTokenData, vgpr
 from rocisa.instruction import DSLoadB64, DSStoreB32, SBarrier, SNop
 
-from tensilelite.Components.GirFrame import Recorder
+from tensilelite.Common.GlobalParameters import globalParameters
+from tensilelite.Components.GirFrame import Families, Recorder
 
 pytestmark = pytest.mark.unit
 
@@ -238,6 +240,128 @@ def test_only_a_split_operand_carries_the_tokens_of_its_halves(split, tc, accept
         else:
             with pytest.raises(Recorder.GirFrameCheckError):
                 recorder.ldsAccess(_ds_read(), Recorder.operand(tc), Recorder.READ, tokens)
+
+
+def recorded(**overrides):
+    """A recorder whose kernel is described to StinkyTofu, inside the analysed region."""
+    states = installed(**overrides)
+    states.kernel.update(NumThreads=256, WavefrontSize=32, ProblemType={})
+    states.girRecording = True
+    recorder = Recorder.GirFrameRecorder(states)
+    recorder.beginRegion()
+    return states, recorder
+
+
+def test_an_access_that_names_no_storage_is_refused_inside_the_region():
+    """The LDS no-op atomics name no storage. Each is emitted before the persistent loop, in the
+    tile handoff, in the work-item mailbox or in the epilogue, all outside the region StinkyTofu
+    analyses; one inside it could not be described."""
+    _, recorder = recorded()
+    store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    with pytest.raises(Recorder.GirFrameCheckError, match="names no storage"):
+        recorder.ldsAccess(store, None, Recorder.WRITE, [0])
+    recorder.endRegion()
+    assert recorder.ldsAccess(store, None, Recorder.WRITE, [0]).getGirActionData() is None
+
+
+def test_a_kernel_outside_observe_or_the_recorded_families_gets_no_action_data():
+    states = installed()
+    assert not states.girRecording
+    recorder = Recorder.GirFrameRecorder(states)
+    recorder.beginRegion()
+    read = recorder.ldsAccess(_ds_read(), Recorder.operand("A"), Recorder.READ, [0])
+    assert read.getGirActionData() is None and recorder.actions.records == {}
+
+
+def test_a_kernel_of_a_recorded_family_is_recorded_in_observe_alone(monkeypatch):
+    tdm2 = {"enableTDMA": True, "enableTDMB": True, "PrefetchGlobalRead": 2, "NumLdsBlk": 2,
+            "ProblemType": {}}
+    assert not Recorder.recordsKernel(tdm2)
+    monkeypatch.setattr(Recorder, "RECORDED_FAMILIES", frozenset({Families.TDM2_PGR2}))
+    assert not Recorder.recordsKernel(tdm2)
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "observe")
+    assert Recorder.recordsKernel(tdm2)
+    assert not Recorder.recordsKernel(dict(tdm2, PrefetchGlobalRead=1))
+    assert installed(**tdm2).girRecording
+    monkeypatch.setitem(globalParameters, "StinkyTofuGirFrameMode", "off")
+    assert not Recorder.recordsKernel(tdm2)
+
+
+def test_an_access_names_its_slot_and_a_storage_over_buffer_zero_names_every_operand():
+    states, recorder = recorded()
+    Recorder.LdsCursor(states).swapRead()
+    read = recorder.ldsAccess(_ds_read(), Recorder.operand("B"), Recorder.READ, [1])
+    data = read.getGirActionData()
+    assert (data["action_id"], data["anchor_action"], data["kind"]) == (0, 0, 1)
+    assert [(a["operand"], a["absolute"], a["is_write"], a["ring"], a["cross_agent"])
+            for a in data["accesses"]] == [(1, 1, False, 2, True)]
+    store = DSStoreB32(dstAddr=vgpr(4), src=vgpr(5), ds=DSModifiers(offset=0), comment="")
+    recorder.ldsAccess(store, Recorder.EPILOGUE_LDS, Recorder.WRITE)
+    assert [(a["operand"], a["absolute"], a["is_write"]) for a in store.getGirActionData()["accesses"]] \
+        == [(0, 0, True), (1, 0, True)]
+    assert recorder.actions.records == {0: Recorder.ActionRecord(Recorder.ACCESS, "read", True),
+                                        1: Recorder.ActionRecord(Recorder.ACCESS, "write", False)}
+
+
+def test_the_tdm_components_put_the_action_data_on_what_they_issue():
+    import tensilelite.Component  # noqa: F401  the package imports the TDM components this way
+    from rocisa.instruction import GirActionKind
+    from tensilelite.Components.TensorDataMover import TensorDataMoverLoad, TensorDataMoverStore
+    _, recorder = recorded()
+    load = TensorDataMoverLoad()
+    recorder.tdmIssue(load, Recorder.operand("A"), [0])
+    (fill,) = load.issueLoad("tdmAGroup0", "tdmAGroup1", None, None).flatitems()
+    data = fill.getGirActionData()
+    assert data["kind"] == GirActionKind.Tensor.value
+    assert [(a["operand"], a["absolute"], a["is_write"]) for a in data["accesses"]] == [(0, 0, True)]
+    recorder.tdmIssue(load, Recorder.operand("A"), [0], girTokens=(3,))
+    (unnamed,) = load.issueLoad("tdmAGroup0", "tdmAGroup1", None, None).flatitems()
+    assert unnamed.getGirActionData() is None
+    store = recorder.tdmStore(TensorDataMoverStore())
+    (drain,) = store.issueStore("g0", "g1").flatitems()
+    (cLoad,) = store.issueLoad("g0", "g1").flatitems()
+    assert cLoad.getGirActionData()["kind"] == GirActionKind.Tensor.value
+    assert drain.getGirActionData()["kind"] == GirActionKind.Other.value
+    assert recorder.actions.records[drain.getGirActionData()["action_id"]] \
+        == Recorder.ActionRecord(Recorder.OTHER)
+
+
+def test_a_swap_marks_its_instructions_and_names_the_operands_it_moves(monkeypatch):
+    states, recorder = recorded()
+    module = Module("swap")
+    module.add(SNop(0, ""))
+    module.add(SNop(0, ""))
+    recorder.swap(module, "B", Recorder.READ_STREAM)
+    assert {inst.getGirActionData()["action_id"] for inst in module.flatitems()} == {0}
+    assert recorder.actions.records[0] == Recorder.ActionRecord(Recorder.SWAP, "read", True, ("B",))
+    monkeypatch.setattr(Recorder, "tdmFusedGroups", lambda k: (("A", "MXSA"),))
+    monkeypatch.setattr(Recorder, "tdmStashedMembers", lambda k: ("MXSB",))
+    assert Recorder.setMembers(states.kernel, "A") == ("A", "MXSA")
+    assert Recorder.setMembers(states.kernel, "MXSB") == ("MXSB",)
+    recorder.swap(Module("internal swap"), "A", Recorder.TENSOR_STREAM)
+    assert list(recorder.actions.records) == [0]
+
+
+def test_nothing_is_described_outside_the_region_and_a_snapshot_leaves_the_ids_running():
+    """AdaptiveGemmNTAB and RAP restore a snapshot of `states` before they emit code again and keep
+    both copies, so the second copy's actions take new ids from the writer's action log."""
+    states, _ = recorded()
+    writer = types.SimpleNamespace(states=states, girActions=Recorder.ActionLog())
+
+    def read():
+        return Recorder.recorderOf(writer).ldsAccess(_ds_read(), Recorder.operand("A"),
+                                                     Recorder.READ, [0])
+
+    read()
+    snapshot = copy.deepcopy(states.__dict__)
+    first = read()
+    states.__dict__.clear()
+    states.__dict__.update(copy.deepcopy(snapshot))
+    again = read()
+    assert (first.getGirActionData()["action_id"], again.getGirActionData()["action_id"]) == (1, 2)
+    assert list(writer.girActions.records) == [0, 1, 2]
+    Recorder.recorderOf(writer).endRegion()
+    assert read().getGirActionData() is None
 
 
 def test_the_check_is_off_unless_asked_for(monkeypatch):
