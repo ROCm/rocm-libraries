@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Emitted gfx950 MXFP6 subtile kernels: how tiles are copied to LDS.
 
-A 16x128 fp6 tile is 1536 B, its rows packed at 96 B.  A 64-lane load copies
-1 KB, so a canonical tile is two loads, the second placed 512 B in so both
-stay inside the tile (ldsLoadBackoff); where they overlap they copy the same
-bytes.  Pre-shuffled tiles are copied in pairs, 1 KB chunks of two tiles.
+A 16x128 fp6 tile is 1536 B per K step, its rows packed at 96 B.  A 64-lane
+load copies 1 KB, so a canonical tile's two K steps, 3 KB, are three loads
+with no overlap: a slot holds each tile's two K-step images in turn, and the
+waves share its chunks, a last round that is not every wave's starting early.
+Pre-shuffled tiles are copied in pairs, 1 KB chunks of two tiles.
 """
 
 import re
@@ -19,6 +20,7 @@ pytestmark = pytest.mark.unit
 _MT32x32 = [16, 16, 128, 1, 1, 2, 2, 1, 1]    # one wave, 2 tiles per operand
 _MT64x64 = [16, 16, 128, 1, 1, 2, 2, 2, 2]    # 2x2 waves
 _MT320x64 = [16, 16, 128, 1, 1, 10, 2, 2, 2]  # 2x2 waves, 20 tiles of A
+_MT96x128 = [16, 16, 128, 1, 1, 6, 2, 1, 4]   # 1x4 waves, 6 tiles of A: 18 chunks over 4 waves
 
 
 def _ldsDests(src, tc):
@@ -39,21 +41,41 @@ def _ldsDests(src, tc):
     return dests
 
 
-def test_tile_copies_as_two_overlapping_loads(gp_gfx950, gfx950_iim, assembler):
-    # Without prefetch the kernel copies each of DepthU 256's two K steps once.
+def _paired(src, tc):
+    return "%s: fp6 packed-row paired GR offsets" % tc in src
+
+
+def test_tile_k_steps_copy_as_three_loads(gp_gfx950, gfx950_iim, assembler):
+    # Without prefetch the kernel copies the DepthU once: one wave, 2 tiles,
+    # 6 chunks at 0, 1, ... 5 KB.
     src = emit(gfx950_iim, assembler, _MT32x32, PrefetchGlobalRead=0, PrefetchLocalRead=0)
     for tc in "AB":
-        assert "%s: fp6 packed-row GR offsets" % tc in src
-        # K step k's tiles at 3 KB * k; a tile's loads at +0 and +512.
-        assert sorted(_ldsDests(src, tc)) == [3072 * k + 1536 * t + 512 * i
-                                              for k in (0, 1) for t in (0, 1) for i in (0, 1)]
+        assert _paired(src, tc)
+        assert sorted(_ldsDests(src, tc)) == [1024 * c for c in range(6)]
+
+
+def test_uneven_last_round_starts_early(gp_gfx950, gfx950_iim, assembler):
+    # 18 chunks over 4 waves: rounds at 0, 4, 8 and 12 KB, then the last at
+    # chunk 18 - 4 = 14 rather than 16, repeating chunks 14 and 15.
+    src = emit(gfx950_iim, assembler, _MT96x128, PrefetchGlobalRead=0, PrefetchLocalRead=0)
+    assert _paired(src, "A")
+    assert _ldsDests(src, "A") == [1024 * c for c in (0, 4, 8, 12, 14)]
+
+
+def test_pairs_without_a_load_saving(gp_gfx950, gfx950_iim, assembler):
+    # MT32x128 in 1x4 waves: A's 2 tiles are 6 chunks over 4 waves, two
+    # loads a wave, its rounds at chunks 0 and 6 - 4 = 2.
+    src = emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 2, 2, 1, 4],
+               PrefetchGlobalRead=0, PrefetchLocalRead=0)
+    assert _paired(src, "A") and _paired(src, "B")
+    assert _ldsDests(src, "A") == [0, 2048]
 
 
 @pytest.mark.parametrize("mi", [_MT32x32, _MT64x64, _MT320x64])
-def test_prefetched_kernels_emit(gp_gfx950, gfx950_iim, assembler, mi):
+def test_prefetched_kernels_pair(gp_gfx950, gfx950_iim, assembler, mi):
     src = emit(gfx950_iim, assembler, mi)
     for tc in "AB":
-        assert "%s: fp6 packed-row GR offsets" % tc in src
+        assert _paired(src, tc)
 
 
 @pytest.mark.parametrize("problem,cbsz,blgp", [
@@ -66,7 +88,7 @@ def test_e3m2_and_mixed_types(gp_gfx950, gfx950_iim, assembler, problem, cbsz, b
     # E3M2 shares E2M3's 6-bit layout, so its tiles copy and read the same
     # way; only the MFMA's A and B formats (cbsz, blgp) follow each operand.
     src = emit(gfx950_iim, assembler, _MT64x64, problem=problem)
-    assert "A: fp6 packed-row GR offsets" in src and "B: fp6 packed-row GR offsets" in src
+    assert _paired(src, "A") and _paired(src, "B")
     formats = set(re.findall(r"v_mfma_scale_f32_16x16x128_f8f6f4 .* cbsz:(\d) blgp:(\d)", src))
     assert formats == {(str(cbsz), str(blgp))}
 
