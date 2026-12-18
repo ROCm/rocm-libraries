@@ -104,8 +104,8 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
         if(errno != ENOENT)
         {
             const int err = errno;
-            MIOPEN_LOG_W("Failed to stat directory '" << cur << "': "
-                                                      << std::system_category().message(err));
+            MIOPEN_LOG_W("Failed to stat directory '"
+                         << cur << "': " << std::system_category().message(err));
             return false;
         }
         to_create.push_back(cur);
@@ -118,8 +118,8 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
         if(::mkdir(path.c_str(), 0700) != 0 && errno != EEXIST)
         {
             const int err = errno;
-            MIOPEN_LOG_E("Failed to create directory '" << path << "': "
-                                                        << std::system_category().message(err));
+            MIOPEN_LOG_E("Failed to create directory '"
+                         << path << "': " << std::system_category().message(err));
             return false;
         }
     }
@@ -129,8 +129,8 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
         if(fd < 0)
         {
             const int err = errno;
-            MIOPEN_LOG_E("Failed to open directory '" << comp << "': "
-                                                      << std::system_category().message(err));
+            MIOPEN_LOG_E("Failed to open directory '"
+                         << comp << "': " << std::system_category().message(err));
             return false;
         }
         struct stat st
@@ -139,8 +139,8 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
         if(::fstat(fd, &st) != 0)
         {
             const int err = errno;
-            MIOPEN_LOG_E("Failed to fstat directory '" << comp << "': "
-                                                       << std::system_category().message(err));
+            MIOPEN_LOG_E("Failed to fstat directory '"
+                         << comp << "': " << std::system_category().message(err));
             ::close(fd);
             return false;
         }
@@ -161,8 +161,8 @@ bool EnsureSecureDirectory(const fs::path& dir, bool enforce_strict_perms)
             if(::fchmod(fd, 0700) != 0)
             {
                 const int err = errno;
-                MIOPEN_LOG_E("Failed to fchmod directory '" << comp << "': "
-                                                            << std::system_category().message(err));
+                MIOPEN_LOG_E("Failed to fchmod directory '"
+                             << comp << "': " << std::system_category().message(err));
                 ::close(fd);
                 return false;
             }
@@ -218,8 +218,8 @@ bool VerifySecureFile(const fs::path& file)
         if(errno == ENOENT)
             return true;
         const int err = errno;
-        MIOPEN_LOG_W("Failed to lstat file '" << file << "': "
-                                              << std::system_category().message(err));
+        MIOPEN_LOG_W("Failed to lstat file '" << file
+                                              << "': " << std::system_category().message(err));
         return false;
     }
     if(!S_ISREG(st.st_mode))
@@ -246,7 +246,9 @@ int OpenSecureFile(const fs::path& file, int flags, mode_t mode)
     if(fd == -1)
         return -1;
 
-    struct stat st{};
+    struct stat st
+    {
+    };
     if(::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid())
     {
         ::close(fd);

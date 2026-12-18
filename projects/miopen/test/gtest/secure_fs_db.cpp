@@ -9,8 +9,8 @@
 #include <miopen/secure_fs.hpp>
 
 #include <fstream>
-#include <ostream>
 #include <iomanip>
+#include <ostream>
 #include <random>
 #include <sstream>
 #include <string>
@@ -21,12 +21,17 @@
 #endif
 
 namespace {
+struct DummyDbKey
+{
+    std::string key;
+    void Serialize(std::ostream& s) const { s << key; }
+};
+
 struct DummyDbValue
 {
     std::string val;
     void Serialize(std::ostream& s) const { s << val; }
 };
-
 class CPU_SecureFsDb_NONE : public ::testing::TestWithParam<int>
 {
 protected:
@@ -83,9 +88,9 @@ TEST_P(CPU_SecureFsDb_NONE, RejectsSymlinkInPlainTextDbAndVerifySecureFile)
     EXPECT_FALSE(miopen::VerifySecureFile(link_path));
 
     miopen::PlainTextDb db(miopen::DbKinds::FindDb, link_path, false);
-    EXPECT_FALSE(db.FindRecord("key").has_value());
+    EXPECT_FALSE(db.FindRecord(DummyDbKey{"key"}).has_value());
 
-    miopen::DbRecord rec(miopen::DbKinds::FindDb, "key");
+    miopen::DbRecord rec(miopen::DbKinds::FindDb, DummyDbKey{"key"});
     rec.SetValues("id", DummyDbValue{"123"});
     EXPECT_FALSE(db.StoreRecord(rec));
 }
@@ -96,18 +101,18 @@ TEST_P(CPU_SecureFsDb_NONE, PlainTextDbStoreUpdateFindRoundTrip)
     const auto db_path = temp_dir_ / "test.fdb.txt";
     miopen::PlainTextDb db(miopen::DbKinds::FindDb, db_path, false);
 
-    miopen::DbRecord rec1(miopen::DbKinds::FindDb, "problem1");
+    miopen::DbRecord rec1(miopen::DbKinds::FindDb, DummyDbKey{"problem1"});
     rec1.SetValues("solverA", DummyDbValue{"1"});
     ASSERT_TRUE(db.StoreRecord(rec1));
 
-    auto found1 = db.FindRecord("problem1");
+    auto found1 = db.FindRecord(DummyDbKey{"problem1"});
     ASSERT_TRUE(found1.has_value());
 
-    miopen::DbRecord rec2(miopen::DbKinds::FindDb, "problem1");
+    miopen::DbRecord rec2(miopen::DbKinds::FindDb, DummyDbKey{"problem1"});
     rec2.SetValues("solverB", DummyDbValue{"2"});
     ASSERT_TRUE(db.StoreRecord(rec2));
 
-    auto found2 = db.FindRecord("problem1");
+    auto found2 = db.FindRecord(DummyDbKey{"problem1"});
     ASSERT_TRUE(found2.has_value());
 }
 
