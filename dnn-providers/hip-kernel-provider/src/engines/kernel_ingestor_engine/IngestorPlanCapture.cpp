@@ -151,6 +151,21 @@ CapturedStage captureStage(const GenericPlan<Handle>& plan, const std::string& s
         }
     }
 
+    // A launch of a serializable kind may still run code compiled in this process: a jitkc kpack
+    // entry runs JIT-compiled for a fused plan or another target. Its bytes are not in the archive
+    // the save would name, so the plan is refused as incompatible, whatever the handler reports.
+    for(const auto& launch : launches)
+    {
+        if(launch.code != nullptr && !launch.code->exposesCodeObject())
+        {
+            serialization::refuseIngestorPlanSave(
+                IngestorPlanRefusal::INCOMPATIBLE,
+                subject
+                    + " runs code compiled in this process (a fused or JIT-compiled kernel), "
+                      "whose bytes saving cannot store");
+        }
+    }
+
     auto inputs = handler.saveLaunchInputs(plan.prepared());
     if(!inputs.has_value())
     {

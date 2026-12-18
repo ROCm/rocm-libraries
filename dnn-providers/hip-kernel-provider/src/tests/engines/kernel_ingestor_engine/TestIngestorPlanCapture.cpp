@@ -171,6 +171,22 @@ TEST(TestIngestorPlanCapture, RefusesARestoredPlan)
     EXPECT_EQ(message.find(NO_WINNER_PHRASE), std::string::npos) << message;
 }
 
+// A kpack kernel whose code was compiled in this process (a jitkc entry JIT-compiled for a fused
+// plan) exposes no code bytes. Saving refuses it as incompatible, even from a handler that reports
+// supportsSaving(), rather than failing inside readCodeObject() with INTERNAL_ERROR.
+TEST(TestIngestorPlanCapture, RefusesAPlanCompiledInProcess)
+{
+    packs::MultiKernelStubHandler::Config config;
+    config.alias = "hipkernel.capture_test.in_process.dispatch.v1";
+    config.tag = "stub";
+    config.compiledInProcess = true;
+    const packs::RegisteredStubHandler stub(config);
+    ASSERT_TRUE(stub.handler.supportsSaving());
+    const auto plan = makeStubPlan(stub.handler, packs::stubKernel(0x07, KernelSourceKind::KPACK));
+
+    expectSaveRefusal(*plan, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, "compiled in this process");
+}
+
 // Saving accepts only kpack kernels: embedded_source kernels have no recorded argument
 // signature, and their code bytes are not exposed. When either fact changes, change this
 // test together with the gate.

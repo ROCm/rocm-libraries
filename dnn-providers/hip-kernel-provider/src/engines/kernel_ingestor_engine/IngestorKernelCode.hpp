@@ -293,6 +293,14 @@ public:
     ///         code does not expose its bytes.
     IngestorCodeObject readCodeObject() const;
 
+    /// Whether readCodeObject() has bytes to read: the code came from an archive whose coordinates
+    /// were retained. False for code compiled in this process (embedded source, a JIT-compiled
+    /// jitkc kernel), which a save refuses as incompatible rather than reading.
+    bool exposesCodeObject() const
+    {
+        return _source.has_value() && !_source->archive.empty();
+    }
+
     virtual ~IngestorKernelCode() = default;
 
     IngestorKernelCode(const IngestorKernelCode&) = delete;
