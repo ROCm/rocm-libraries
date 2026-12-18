@@ -35,9 +35,9 @@ from rocisa.functions import (isStinkyTofuTarget, scalarEvenSplitCount, scalarEv
                               scalarStaticCeilDivideUInt32, scalarStaticDivideAndRemainder,
                               scalarStaticDivideUInt32, scalarStaticEvenSplitCount,
                               scalarStaticIsEdgeTileFromOffsetUInt31, scalarStaticIsEdgeTileUInt31,
-                              scalarStaticPaddedOffset, scalarStaticRemainderUInt32,
-                              scalarUInt32DivideAndRemainder, vectorStaticAlignDown,
-                              vectorStaticDivide)
+                              scalarStaticPaddedOffset, scalarStaticQueueSelect,
+                              scalarStaticRemainderUInt32, scalarUInt32DivideAndRemainder,
+                              vectorStaticAlignDown, vectorStaticDivide)
 from rocisa.instruction import (SAddCU32, SAddU32, SAndB32, SCMovB32, SCSelectB32, SCmpGtU32,
                                 SCmpLtU32, SLShiftLeftB32, SLShiftRightB32, SMovB32, SMulI32,
                                 SSubU32, VAddU32, VLShiftRightB32, VMovB32, VMulLOU32)
@@ -2316,6 +2316,88 @@ def test_a6_queue_both_targets(isa):
             q = rank % n
             assert (out["s12"], out["s13"], out["s16"]) == (
                 q, total // n + (q < total % n), grid // n + (q < grid % n)), (rank, total, grid, n)
+
+
+# A6b: the queue select of fetchAndBroadcast around its atomic, with the SGPRs the pool hands out
+# (queue s12, address s[14:15], tiles s13 and its remainder s16, workgroups s16 and its remainder
+# s17, the bound and the item s17).
+_ADDR = "AddressFlags"
+_BASE = ("s[sgprAddressFlags+0]", "s[sgprAddressFlags+1]")
+
+
+def _select_parts(log2q):
+    """fetchAndBroadcast's sequences around its atomic through scalarStaticQueueSelect."""
+    sQueueIdx, wsLog2Queues, wsCacheLineLog2, sAddress = 12, log2q, 7, 14
+    select = Module("StreamK queue select")
+    qi = Module("StreamK queue index")
+    qi.appendModule(scalarStaticRemainderUInt32(sgpr(sQueueIdx), sgpr(_RANK),
+                                                1 << wsLog2Queues, "Default queue index"))
+    select.add(qi)
+    select.add(SLShiftLeftB32(dst=sgpr(sAddress), src=sgpr(sQueueIdx), shiftHex=wsCacheLineLog2, comment="Stride queues to different cache lines"))
+    select.add(SAddU32(dst=sgpr(sAddress+0), src0=sgpr(sAddress+0), src1=sgpr(_ADDR + "+0")))
+    select.add(SAddCU32(dst=sgpr(sAddress+1), src0=0, src1=sgpr(_ADDR + "+1")))
+    sTilesInQueue, sRemainder = 13, 16
+    select.appendModule(scalarStaticEvenSplitCount(sgpr(sTilesInQueue), sgpr(_TOTAL), sgpr(sQueueIdx),
+                                                   1 << wsLog2Queues, sgpr(sRemainder), "Remainder tiles"))
+    sWorkgroupsInQueue, sRemainder = 16, 17
+    select.appendModule(scalarStaticEvenSplitCount(sgpr(sWorkgroupsInQueue), sgpr(_GRID), sgpr(sQueueIdx),
+                                                   1 << wsLog2Queues, sgpr(sRemainder), "Remainder workgroups"))
+    sWorkItemIdx = 17
+    select.add(SAddU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sTilesInQueue), src1=sgpr(sWorkgroupsInQueue), comment="Queue reset"))
+    select.add(SSubU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sWorkItemIdx), src1=1))
+    item = Module("StreamK queue item")
+    item.add(SLShiftLeftB32(dst=sgpr(sWorkItemIdx), src=sgpr(sWorkItemIdx), shiftHex=wsLog2Queues))
+    item.add(SAddU32(dst=sgpr(sWorkItemIdx), src0=sgpr(sWorkItemIdx), src1=sgpr(sQueueIdx)))
+    return scalarStaticQueueSelect(select, sgpr(sAddress, 2), item, sgpr(_ADDR, 2), sgpr(sWorkItemIdx),
+                                   sgpr(_TOTAL), sgpr(_GRID), 1 << wsLog2Queues)
+
+
+@pytest.mark.parametrize("isa", TARGETS)
+def test_a6b_queue_select_both_targets(isa):
+    """The atomic reads base + (rank % n) * 128, the wrap bound is q's tiles + q's workgroups - 1
+    and a fetched count c becomes item c * n + q, for n = 1, 2, 8 queues and any u32 rank,
+    TotalItems, SKGrid, base and c. gfx1250 with one queue reads no queue index (the interpreter
+    raises on an unset register) and the atomic reads the base."""
+    _target(isa)
+    rng = random.Random(68)
+    for log2q in (0, 1, 3):
+        select, address, item = _select_parts(log2q)
+        sel, it, n = Program(select), Program(item), 1 << log2q
+        folded = isa == NEW and n == 1
+        assert str(address) == ("s[sgprAddressFlags:sgprAddressFlags+1]" if folded else "s[14:15]")
+        for _ in range(3000):
+            rank, total, grid, lo, hi, count = (rng.choice(_EDGES) if rng.random() < 0.3 else rng.getrandbits(32)
+                                                for _ in range(6))
+            out = sel.run({"s" + _RANK: rank, "s" + _TOTAL: total, "s" + _GRID: grid, _BASE[0]: lo, _BASE[1]: hi})
+            q, base = rank % n, lo | hi << 32
+            at = base if folded else out["s14"] | out["s15"] << 32
+            assert at == (base + (q << 7)) % (1 << 64), (rank, base, n)
+            assert out["s17"] == (total // n + (q < total % n) + grid // n + (q < grid % n) - 1) & M32, (
+                rank, total, grid, n)
+            out["s17"] = count
+            assert it.run(out)["s17"] == (count * n + q) & M32, (rank, count, n)
+
+
+def test_a6b_one_queue_gfx1250_is_the_bound_alone():
+    """gfx1250, one queue: no queue index, address arithmetic, copy of TotalItems or SKGrid, or
+    item arithmetic; the bound is the only register written."""
+    _target(NEW)
+    select, address, item = _select_parts(0)
+    lines = [line.split("//")[0].strip() for line in str(select).splitlines()]
+    assert [line for line in lines if line] == ["s_add_u32 s17, s[sgprTotalItems], s[sgprSKGrid]",
+                                                "s_sub_u32 s17, s17, 1"]
+    assert item.items() == [] and str(address) == "s[sgprAddressFlags:sgprAddressFlags+1]"
+    regs = {"s" + _TOTAL: 5, "s" + _GRID: 3}
+    assert Program(select).run(regs) == {**regs, "s17": 7, "scc": 0}
+
+
+def test_a6b_queue_select_rejects_queue_counts():
+    for isa in TARGETS:
+        _target(isa)
+        for queues in (0, 3, 6):
+            with pytest.raises(RuntimeError, match="power of two"):
+                scalarStaticQueueSelect(Module("s"), sgpr(14, 2), Module("i"), sgpr(_ADDR, 2), sgpr(17),
+                                        sgpr(_TOTAL), sgpr(_GRID), queues)
 
 
 # A13: KernelWriterAssembly.shiftSrd with just the writer state it reads.

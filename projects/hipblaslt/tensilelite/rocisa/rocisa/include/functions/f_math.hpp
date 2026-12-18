@@ -34,6 +34,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 
 namespace {
@@ -1192,4 +1193,21 @@ namespace rocisa
                                    uint32_t                                  groups,
                                    const std::shared_ptr<RegisterContainer>& tmpReg,
                                    const std::string&                        comment = "");
+
+    // Queue select of a dynamic work-queue fetch over `queues` round-robin queues, a power of
+    // two; workgroup rank fetches from queue q = rank % queues. The caller's `select` sets
+    // address = base + q * stride and bound = the wrap bound of q's counter (its items + its
+    // workgroups - 1), the atomic fetches a count c from the returned address into bound, and
+    // the caller's `item` makes bound the item c * queues + q. Returns (select, address, item).
+    // Where StinkyTofu runs with one queue, q is 0 for every rank: returns StinkyTofu's
+    // bound = total + grid - 1, base and an empty item; q, address and the counts are not set.
+    std::tuple<std::shared_ptr<Module>, std::shared_ptr<RegisterContainer>, std::shared_ptr<Module>>
+        scalarStaticQueueSelect(const std::shared_ptr<Module>&            select,
+                                const std::shared_ptr<RegisterContainer>& addressReg,
+                                const std::shared_ptr<Module>&            item,
+                                const std::shared_ptr<RegisterContainer>& baseReg,
+                                const std::shared_ptr<RegisterContainer>& boundReg,
+                                const std::shared_ptr<RegisterContainer>& totalReg,
+                                const std::shared_ptr<RegisterContainer>& gridReg,
+                                uint32_t                                  queues);
 } // namespace rocisa

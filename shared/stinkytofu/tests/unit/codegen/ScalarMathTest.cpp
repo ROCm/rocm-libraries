@@ -606,3 +606,27 @@ TEST(ScalarMathTest, StaticEvenSplitCount) {
             }
     }
 }
+
+TEST(ScalarMathTest, StaticQueueSelect) {
+    auto one = scalarStaticQueueSelect(Q, N, W, 1);
+    ASSERT_TRUE(one);
+    ASSERT_EQ(one->size(), 2u);
+    expectStep((*one)[0], logical::SAddU32, Q, {Op::Reg(N), Op::Reg(W)});
+    expectStep((*one)[1], logical::SSubU32, Q, {Op::Reg(Q), Op::Imm(1)});
+    for (uint32_t q : {0u, 2u, 3u, 8u}) EXPECT_FALSE(scalarStaticQueueSelect(Q, N, W, q)) << q;
+    uint64_t rng = 14;
+    for (MathReg dst : {Q, N, W}) {  // dst may be total or grid
+        auto seq = scalarStaticQueueSelect(dst, N, W, 1);
+        ASSERT_TRUE(seq);
+        for (uint32_t total : numerators(1, rng))
+            for (uint32_t grid : {0u, 1u, 2u, 0x7FFFFFFFu, M32 - 1, M32, total}) {
+                std::vector<uint32_t> regs(S + 1, 0);
+                regs[N] = total;
+                regs[W] = grid;
+                auto expected = regs;
+                expected[dst] = total + grid - 1u;  // and nothing else, no queue index
+                run(*seq, regs);
+                EXPECT_EQ(regs, expected) << total << " " << grid;
+            }
+    }
+}

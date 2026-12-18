@@ -28,6 +28,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
 
 namespace rocisa
 {
@@ -873,6 +874,31 @@ namespace rocisa
         module->addT<SAddU32>(dstReg, dstReg, tmpReg);
         return module;
     }
+
+    std::tuple<std::shared_ptr<Module>, RC, std::shared_ptr<Module>>
+        scalarStaticQueueSelect(const std::shared_ptr<Module>& select,
+                                const RC&                      addressReg,
+                                const std::shared_ptr<Module>& item,
+                                const RC&                      baseReg,
+                                const RC&                      boundReg,
+                                const RC&                      totalReg,
+                                const RC&                      gridReg,
+                                uint32_t                       queues)
+    {
+        const char* fn = "scalarStaticQueueSelect";
+        if(queues == 0 || (queues & (queues - 1)) != 0)
+            throw std::runtime_error(std::string(fn) + ": queues must be a power of two, got "
+                                     + std::to_string(queues));
+        // StinkyTofu has a sequence for one queue only; more queues keep the caller's.
+        if(isStinkyTofuTarget())
+        {
+            MathRegs regs;
+            if(auto seq = stm::scalarStaticQueueSelect(
+                   regs(boundReg), regs(totalReg), regs(gridReg), queues))
+                return {replay(fn, *seq, regs), baseReg, std::make_shared<Module>(fn)};
+        }
+        return {select, addressReg, item};
+    }
 } // namespace rocisa
 void math_func(nb::module_ m)
 {
@@ -1426,5 +1452,15 @@ void math_func(nb::module_ m)
           nb::arg("groups"),
           nb::arg("tmpReg"),
           nb::arg("comment") = "");
+    m.def("scalarStaticQueueSelect",
+          &rocisa::scalarStaticQueueSelect,
+          nb::arg("select"),
+          nb::arg("addressReg"),
+          nb::arg("item"),
+          nb::arg("baseReg"),
+          nb::arg("boundReg"),
+          nb::arg("totalReg"),
+          nb::arg("gridReg"),
+          nb::arg("queues"));
 }
 

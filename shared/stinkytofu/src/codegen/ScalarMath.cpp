@@ -325,4 +325,15 @@ Expected<MathSequence> scalarStaticEvenSplitCount(MathReg dst, MathReg n, MathRe
     };
 }
 
+Expected<MathSequence> scalarStaticQueueSelect(MathReg dst, MathReg total, MathReg grid,
+                                               uint32_t queues) {
+    if (queues != 1)
+        return error("scalarStaticQueueSelect: " + std::to_string(queues) +
+                     " queues read the queue index, which this sequence does not compute");
+    return MathSequence{
+        step(logical::SAddU32, dst, {Op::Reg(total), Op::Reg(grid)}, "items + workgroups"),
+        step(logical::SSubU32, dst, {Op::Reg(dst), Op::Imm(1)}, "queue wrap bound"),
+    };
+}
+
 }  // namespace stinkytofu::codegen

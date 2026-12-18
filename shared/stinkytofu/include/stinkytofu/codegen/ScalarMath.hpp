@@ -135,4 +135,13 @@ STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticEvenSplitCount(MathReg dst,
                                                                     MathReg g, uint32_t groups,
                                                                     MathReg tmp);
 
+/// Queue select of a work-queue fetch: `total` items and `grid` workgroups are dealt round robin
+/// over `queues` queues, workgroup rank fetches from queue q = rank % queues at base + q * stride,
+/// q's counter wraps at its items + its workgroups - 1, and fetched count c is item c * queues + q.
+/// With one queue q is 0 for every rank: the address is base, the item is c, and the wrap bound is
+/// dst = total + grid - 1, s_add_u32 and s_sub_u32. Any register may alias. More queues read q,
+/// which this sequence does not compute: an error.
+STINKYTOFU_EXPORT Expected<MathSequence> scalarStaticQueueSelect(MathReg dst, MathReg total,
+                                                                 MathReg grid, uint32_t queues);
+
 }  // namespace stinkytofu::codegen
