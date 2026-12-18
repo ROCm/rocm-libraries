@@ -2025,6 +2025,30 @@ def _tiled_cast_plan(
     )
 
 
+def _patch_view(problem: Gfx950ConvWgradProblem) -> Gfx950ConvWgradProblem | None:
+    """The patch view of a non-overlapping patch problem (filter == stride, no
+    padding, no dilation, ungrouped, Hi == Ho * Y, Wi == Wo * X): the same bytes
+    read as a stride-1 problem with one dY row per image -- ``N * Ho`` images of
+    ``Y`` rows and ``Wo`` columns, ``X * C`` channels per pixel, a ``Y x 1``
+    filter (dW ``[K, Y, X, C]`` is ``[K, Y, 1, X * C]``). Its channel run is
+    ``X * C`` wide, so an implicit-GEMM instance whose B vector does not divide
+    C (C = 3 patch embeddings) can serve it. ``None`` when it does not apply."""
+    p = problem
+    if (
+        p.groups != 1
+        or p.X < 2
+        or (p.sH, p.sW) != (p.Y, p.X)
+        or (p.pH, p.pW) != (0, 0)
+        or (p.dH, p.dW) != (1, 1)
+        or p.Hi % p.Y
+        or p.Wi % p.X
+    ):
+        return None
+    return replace(
+        p, N=p.N * (p.Hi // p.Y), Hi=p.Y, Wi=p.Wi // p.X, C=p.X * p.C, X=1, sH=1, sW=1
+    )
+
+
 def gfx950_conv_wgrad_aot_plan(
     spec: Gfx950ConvWgradAotSpec,
     problem: Gfx950ConvWgradProblem,
@@ -2074,9 +2098,20 @@ def gfx950_conv_wgrad_aot_plan(
     try:
         if spec.is_direct:
             return _direct_plan(spec, problem)
-        return _implicit_plan(
+        plan, why = _implicit_plan(
             spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
         )
+        ws_store = spec.two_stage == TWO_STAGE_WS_STORE
+        view = None if plan is not None or ws_store else _patch_view(problem)
+        if view is not None and not _problem_error(view):
+            # An instance the graph's problem refuses runs the patch view (the
+            # same bytes); every plan the graph's problem admits stays as it was.
+            view_plan, _ = _implicit_plan(
+                spec, view, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
+            )
+            if view_plan is not None:
+                return view_plan, "ok"
+        return plan, why
     except ValueError as exc:
         # rocKE's refusal type (the split-K resolver, a spec constructor):
         # anything else is a bug and propagates.
