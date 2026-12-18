@@ -21,7 +21,7 @@
 ################################################################################
 
 
-from ..ExecutionPolicy import isPersistent, isPersistentDataParallel
+from ..ExecutionPolicy import isPersistent, isPersistentDataParallel, isStreamKSpatialCluster
 from rocisa.code import Module, Label, ValueSet
 from rocisa.instruction import SSendMsgRtnB32
 from rocisa.container import vgpr, sgpr, SMEMModifiers, replaceHolder, EXEC,\
@@ -65,6 +65,18 @@ def persistentClusterAIDRemap(kernel):
             and kernel["ProblemType"]["FusedA2A"] != "GemmA2A"
             and not cs & (cs - 1) and not ck & (ck - 1))
 
+def streamKClusterAIDRemap(kernel):
+    """True when a persistent StreamK kernel with spatial clusters numbers its workers by AID.
+
+    The logical worker of a hardware cluster picks its range of the flat iteration space,
+    so StreamKClusterAIDWorker renumbers the workers once, in the prologue, instead of
+    remapping tiles as ClusterAIDRemap does. SpaceFillingAlgo and GemmA2A kernels keep
+    their own tile order and are not remapped, as for DataParallel.
+    """
+    return (isStreamKSpatialCluster(kernel) and kernel["ClusterAIDMapping"] == -2
+            and not len(kernel["SpaceFillingAlgo"])
+            and kernel["ProblemType"]["FusedA2A"] != "GemmA2A")
+
 def loadClusterXCC(module, dst):
     """dst = Virtual_XCC_ID of the XCC this wave runs on."""
     module.add(SSendMsgRtnB32(dst=sgpr(dst), src=135, comment="MSG_RTN_GET_SE_AID_ID, [19:16] = Virtual_XCC_ID"))
@@ -103,6 +115,44 @@ def loadClusterAIDStart(writer, kernel, sgprCluster, sgprInternalArgs1="WGM"):
         module.add(SAddU32(dst=sgpr("ClusterAIDStart"), src0=sgpr("ClusterAIDStart"), src1=sgpr(sQ)))
         module.add(SSubU32(dst=sgpr("ClusterAIDStart"), src0=sgpr("ClusterAIDStart"), src1=sgpr(sR),
                            comment="s = (xcc - worker cluster) % X"))
+    return module
+
+def StreamKClusterAIDWorker(writer, kernel, sgprWorker="WorkGroup0", sgprInternalArgs1="WGM"):
+    """Renumber the StreamK worker of this hardware cluster so that each AID's workers are contiguous.
+
+    A static StreamK launch is one row of Nc hardware clusters, and worker w takes the w-th
+    range of the flat iteration space. Numbering the clusters as ClusterAIDRemap numbers a
+    dispatched cluster grid (clusterAIDSplit) gives AID0's clusters workers [0, B) and
+    AID1's [B, Nc), so each AID works on one contiguous part of the iteration space: of the
+    StreamK section, and of the blocks under parallel reduction. The XCC is read from the
+    hardware, once, since a worker never moves. Every peer of a cluster runs on the same
+    XCC and computes the same worker, and the numbering is a bijection for any Nc, so the
+    fixup partners, flags and workspace slots, all derived from the worker, stay consistent.
+    Like ClusterAIDRemap it relies on strict round-robin dispatch of the clusters over the
+    XCCs. Without two AIDs in the partition (internalArgs1[31:22]) the worker is kept.
+    """
+    module = Module("StreamKClusterAIDWorker")
+    if not streamKClusterAIDRemap(kernel):
+        return module
+    module.addComment1("number cluster workers by AID: one contiguous range of the workers per GL2")
+    labelEnd = Label(writer.labels.getNameInc("StreamKClusterAIDWorkerEnd"), "")
+    # Single registers, so they can take the prologue's holes.
+    with writer.allocTmpSgprList(nums=[1] * 6, tag="StreamKClusterAIDWorker") as tmp:
+        sB, sT, sP, sS, sJ, sR = (t.idx for t in tmp)
+        tmpVgpr = writer.vgprPool.checkOutAligned(4, 2, "StreamKClusterAIDWorker_div")
+        tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
+
+        def divide(q, d, div, r):
+            return scalarUInt24DivideAndRemainder(qReg=q, dReg=d, divReg=div, rReg=r, tmpVgprRes=tmpVgprRes,
+                                                  wavewidth=kernel["WavefrontSize"], doRemainder=True)
+
+        if writer.isPersistentConstantsToVgprEnabled(kernel, "skGrid"):
+            module.add(writer.readbackPersistentConst(kernel, sB, "skGrid"))
+        else:
+            module.add(SMovB32(dst=sgpr(sB), src=sgpr("skGrid"), comment="Nc"))
+        clusterAIDSplit(module, divide, sgprInternalArgs1, labelEnd, sgprWorker, sB, sT, sP, sS, sJ, sR)
+        writer.vgprPool.checkIn(tmpVgpr)
+    module.add(labelEnd)
     return module
 
 def scalarUInt24DivideAndRemainderPair(qReg, dReg, divReg, rReg, tmpVgprRes, wavewidth, doRemainder=True, doQuotient=True):
@@ -491,6 +541,73 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
 
     return module
 
+def clusterAIDSplit(module, divide, sgprInternalArgs1, labelSkip, sL, sB, sT, sP, sS, sJ, sR, sgprStart=None):
+    """Number cluster c of Nc so that each AID takes one contiguous range: AID0 [0, B), AID1 [B, Nc).
+
+    The arithmetic of ClusterAIDRemap, which describes it: with X XCCs in the partition
+    and P = ceil(X/2) of them on AID0, l = A on AID0 and B + c - A on AID1. In: sL = c,
+    sB = Nc. Out: sL = l, sB = B. sT, sP, sS, sJ and sR are scratch; sR holds c % X and
+    then P. divide(q, d, div, r) emits an unsigned 24-bit sgpr divide in which q may
+    alias d and r may alias div. Without two AIDs in the partition it branches to
+    labelSkip with sL and sB unchanged.
+
+    With sgprStart the cluster takes xcc = (s + c) % X from the starting XCC s held there
+    (loadClusterAIDStart); otherwise it reads xcc from the hardware and s = (xcc - c) % X.
+    """
+    sQ = sR
+    module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(22), src=sgpr(sgprInternalArgs1), comment="AIDs in the partition [31:22]"))
+    module.add(SCmpEQU32(src0=sgpr(sT), src1=2, comment="two AIDs?"))
+    module.add(SCBranchSCC0(labelName=labelSkip.getLabelName()))
+    loadClusterNumXCC(module, sS, sgprInternalArgs1)
+    module.add(divide(sJ, sL, sS, sR))
+
+    # ---- XCC this cluster runs on, s, sJ = (s + c) // X, and P ----
+    # s + c = (c // X)*X + s + c % X with s + c % X < 2X, and (s + c) % X = xcc.
+    if sgprStart is not None:
+        sgprS = sgprStart
+        module.add(SAddU32(dst=sgpr(sP), src0=sgpr(sgprS), src1=sgpr(sR), comment="s + c % X"))
+        module.add(SSubU32(dst=sgpr(sR), src0=sgpr(sP), src1=sgpr(sS)))
+        module.add(SCmpGeU32(src0=sgpr(sP), src1=sgpr(sS), comment="s + c % X >= X?"))
+        module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sR), src1=sgpr(sP), comment="xcc = (s + c) % X"))
+        module.add(SAddCU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=0, comment="(s + c) // X"))
+        module.add(SAddU32(dst=sgpr(sQ), src0=sgpr(sS), src1=1))
+    else:
+        sgprS = sT
+        loadClusterXCC(module, sP)
+        module.add(SCmpLtU32(src0=sgpr(sP), src1=sgpr(sR), comment="xcc < c % X?"))
+        module.add(SCSelectB32(dst=sgpr(sS), src0=sgpr(sS), src1=0))
+        module.add(SAddCU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=0, comment="(s + c) // X"))
+        module.add(SAddU32(dst=sgpr(sT), src0=sgpr(sS), src1=sgpr(sP)))
+        module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sR), comment="s = (xcc - c) % X"))
+        # X is reloaded rather than held across s
+        loadClusterNumXCC(module, sQ, sgprInternalArgs1)
+        module.add(SAddU32(dst=sgpr(sQ), src0=sgpr(sQ), src1=1))
+    module.add(SLShiftRightB32(dst=sgpr(sQ), shiftHex=hex(1), src=sgpr(sQ), comment="P = ceil(X / 2) XCCs on AID0"))
+
+    # ---- l: AID0 takes [0, B), AID1 [B, Nc), each in dispatch order ----
+    # c is folded in first so it is not held: G = aid ? c - f(s + c) : f(s + c), then
+    #   l = G + f(s + Nc) on AID1 (= B + c - A),  G - f(s) on AID0 (= A).
+    # aid = xcc >= P, i.e. min(xcc, P) == P.
+    module.add(SMinU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sQ), comment="min(xcc, P)"))
+    module.add(SMulI32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sQ)))
+    module.add(SAddU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sP), comment="f(s + c)"))
+    module.add(SSubU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sJ), comment="c - f(s + c)"))
+    module.add(SCmpEQU32(src0=sgpr(sP), src1=sgpr(sQ), comment="on AID1?"))
+    module.add(SCSelectB32(dst=sgpr(sJ), src0=sgpr(sL), src1=sgpr(sJ), comment="G"))
+    module.add(SAddU32(dst=sgpr(sB), src0=sgpr(sgprS), src1=sgpr(sB), comment="s + Nc"))
+    module.add(SMinU32(dst=sgpr(sT), src0=sgpr(sgprS), src1=sgpr(sQ), comment="f(s) = AID0 slots below s"))
+    if sgprStart is None:
+        loadClusterNumXCC(module, sS, sgprInternalArgs1)
+    module.add(divide(sB, sB, sS, sS))
+    module.add(SMinU32(dst=sgpr(sS), src0=sgpr(sS), src1=sgpr(sQ)))
+    module.add(SMulI32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sQ)))
+    module.add(SAddU32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sS), comment="f(s + Nc)"))
+    module.add(SSubU32(dst=sgpr(sS), src0=0, src1=sgpr(sT), comment="-f(s)"))
+    module.add(SCmpEQU32(src0=sgpr(sP), src1=sgpr(sQ), comment="on AID1?"))
+    module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sB), src1=sgpr(sS)))
+    module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sJ), comment="l = aid ? B + c - A : A"))
+    module.add(SSubU32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sT), comment="B = AID0 clusters"))
+
 def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
     """Permute cluster ids so each AID's GL2 serves one contiguous part of the cluster grid.
 
@@ -569,9 +686,9 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
     # X and WGM are only known at runtime, so all 7 are always allocated.
     with writer.allocTmpSgpr(7, alignment=1, tag="ClusterAIDRemap") as tmp:
         sCx, sCy, sB, sL, sT, sP, sS = range(tmp.idx, tmp.idx + 7)
-        # While l is computed Cx / Cy are dead once c and Nc are known: sJ takes Cx's register,
-        # sR (c % X) Cy's, and sQ (P) takes sR's once c % X is consumed.
-        sJ, sR, sQ = sCx, sCy, sCy
+        # While l is computed (clusterAIDSplit) Cx / Cy are dead once c and Nc are known: sJ
+        # takes Cx's register, and sR (c % X, then P) Cy's.
+        sJ, sR = sCx, sCy
 
         tmpVgpr = writer.vgprPool.checkOutAligned(4, 2, "ClusterAIDRemap_div")
         tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
@@ -608,58 +725,8 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
         module.add(SAndB32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=hex(ck - 1), comment="peer y"))
 
         # ---- AIDs and XCCs of the partition; without two AIDs keep l = c, B = Nc ----
-        module.add(SLShiftRightB32(dst=sgpr(sT), shiftHex=hex(22), src=sgpr(sgprInternalArgs1), comment="AIDs in the partition [31:22]"))
-        module.add(SCmpEQU32(src0=sgpr(sT), src1=2, comment="two AIDs?"))
-        module.add(SCBranchSCC0(labelName=labelSplitDim.getLabelName()))
-        loadClusterNumXCC(module, sS, sgprInternalArgs1)
-        module.add(divide(sJ, sL, sS, sR))
-
-        # ---- XCC this cluster runs on, s, sJ = (s + c) // X, and P ----
-        # s + c = (c // X)*X + s + c % X with s + c % X < 2X, and (s + c) % X = xcc.
-        if persistentDP:
-            sgprS = "ClusterAIDStart"
-            module.add(SAddU32(dst=sgpr(sP), src0=sgpr(sgprS), src1=sgpr(sR), comment="s + c % X"))
-            module.add(SSubU32(dst=sgpr(sR), src0=sgpr(sP), src1=sgpr(sS)))
-            module.add(SCmpGeU32(src0=sgpr(sP), src1=sgpr(sS), comment="s + c % X >= X?"))
-            module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sR), src1=sgpr(sP), comment="xcc = (s + c) % X"))
-            module.add(SAddCU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=0, comment="(s + c) // X"))
-            module.add(SAddU32(dst=sgpr(sQ), src0=sgpr(sS), src1=1))
-        else:
-            sgprS = sT
-            loadClusterXCC(module, sP)
-            module.add(SCmpLtU32(src0=sgpr(sP), src1=sgpr(sR), comment="xcc < c % X?"))
-            module.add(SCSelectB32(dst=sgpr(sS), src0=sgpr(sS), src1=0))
-            module.add(SAddCU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=0, comment="(s + c) // X"))
-            module.add(SAddU32(dst=sgpr(sT), src0=sgpr(sS), src1=sgpr(sP)))
-            module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sR), comment="s = (xcc - c) % X"))
-            # X is reloaded rather than held across s
-            loadClusterNumXCC(module, sQ, sgprInternalArgs1)
-            module.add(SAddU32(dst=sgpr(sQ), src0=sgpr(sQ), src1=1))
-        module.add(SLShiftRightB32(dst=sgpr(sQ), shiftHex=hex(1), src=sgpr(sQ), comment="P = ceil(X / 2) XCCs on AID0"))
-
-        # ---- l: AID0 takes [0, B), AID1 [B, Nc), each in dispatch order ----
-        # c is folded in first so it is not held: G = aid ? c - f(s + c) : f(s + c), then
-        #   l = G + f(s + Nc) on AID1 (= B + c - A),  G - f(s) on AID0 (= A).
-        # aid = xcc >= P, i.e. min(xcc, P) == P.
-        module.add(SMinU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sQ), comment="min(xcc, P)"))
-        module.add(SMulI32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sQ)))
-        module.add(SAddU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sP), comment="f(s + c)"))
-        module.add(SSubU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sJ), comment="c - f(s + c)"))
-        module.add(SCmpEQU32(src0=sgpr(sP), src1=sgpr(sQ), comment="on AID1?"))
-        module.add(SCSelectB32(dst=sgpr(sJ), src0=sgpr(sL), src1=sgpr(sJ), comment="G"))
-        module.add(SAddU32(dst=sgpr(sB), src0=sgpr(sgprS), src1=sgpr(sB), comment="s + Nc"))
-        module.add(SMinU32(dst=sgpr(sT), src0=sgpr(sgprS), src1=sgpr(sQ), comment="f(s) = AID0 slots below s"))
-        if not persistentDP:
-            loadClusterNumXCC(module, sS, sgprInternalArgs1)
-        module.add(divide(sB, sB, sS, sS))
-        module.add(SMinU32(dst=sgpr(sS), src0=sgpr(sS), src1=sgpr(sQ)))
-        module.add(SMulI32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sQ)))
-        module.add(SAddU32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sS), comment="f(s + Nc)"))
-        module.add(SSubU32(dst=sgpr(sS), src0=0, src1=sgpr(sT), comment="-f(s)"))
-        module.add(SCmpEQU32(src0=sgpr(sP), src1=sgpr(sQ), comment="on AID1?"))
-        module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sB), src1=sgpr(sS)))
-        module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sJ), comment="l = aid ? B + c - A : A"))
-        module.add(SSubU32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sT), comment="B = AID0 clusters"))
+        clusterAIDSplit(module, divide, sgprInternalArgs1, labelSplitDim, sL, sB, sT, sP, sS, sJ, sR,
+                        sgprStart="ClusterAIDStart" if persistentDP else None)
 
         # ---- choose the split dim (split N along cy, split M along cx) ----
         module.add(labelSplitDim)

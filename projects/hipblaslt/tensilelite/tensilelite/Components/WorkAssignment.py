@@ -837,6 +837,8 @@ class StaticGrid(WorkAssignment):
                                    comment="physical peer = peerY * Cs + peerX"))
                 module.add(SLShiftRightB32(dst=sgpr("WorkGroup0"), src=sgpr("WorkGroup0"), shiftHex=log2(cs),
                                            comment="logical StreamK worker = hardware cluster"))
+            from .WorkGroupMappingAlgos import StreamKClusterAIDWorker
+            module.add(StreamKClusterAIDWorker(writer, kernel))
         elif persistentSpatialCluster(kernel):
             cs, ck = kernel["ClusterDim"]
             with writer.allocTmpSgpr(1, tag="ClusterDPFold") as tRes:

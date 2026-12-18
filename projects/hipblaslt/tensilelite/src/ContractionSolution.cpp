@@ -2019,9 +2019,11 @@ namespace TensileLite
 
                 // Cluster kernels skip WGMXCC, so ClusterAIDRemap reads the partition's XCC
                 // count from bits 21:16 and its AID count from bits 31:22 instead; any AID
-                // count but 2 (0 = unknown) makes it skip the AID split.
+                // count but 2 (0 = unknown) makes it skip the AID split. StreamK spatial
+                // cluster kernels read the same fields to number their workers by AID.
                 if(sizeMapping.clusterDim.x * sizeMapping.clusterDim.y > 1
-                   && (!sizeMapping.isPersistent() || sizeMapping.isPersistentDataParallel()))
+                   && (!sizeMapping.isPersistent() || sizeMapping.isPersistentDataParallel()
+                       || usesStreamKSpatialCluster()))
                 {
                     uint32_t    numXCC    = 0;
                     uint32_t    numAID    = 0;
