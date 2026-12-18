@@ -165,246 +165,80 @@
     WorkGroupMapping: 8
     WorkGroupMappingXCC: 1
     WorkGroupReduction: false
-  - 1LDSBuffer: 0
-    ActivationAlt: false
-    ActivationFuncCall: true
-    ActivationFused: true
-    AssertFree0ElementMultiple: 1
-    AssertFree1ElementMultiple: 1
-    AssertSummationElementMultiple: 1
-    BufferLoad: true
-    BufferStore: true
-    ClusterLocalRead: 0
-    ConvertAfterDS: false
-    DepthU: 8
-    DirectToLds: 0
-    DirectToVgprSparseMetadata: false
-    EnableMatrixInstruction: false
-    ExpandPointerSwap: true
-    ForceDisableShadowInit: false
-    GlobalReadPerMfma: 1.0
-    GlobalReadVectorWidthA: 1
-    GlobalReadVectorWidthB: 1
-    GlobalSplitU: 1
-    GlobalSplitUAlgorithm: MultipleBuffer
-    GlobalSplitUCoalesced: false
-    GroupLoadStore: false
-    ISA: [11, 0, 3]
-    InnerUnroll: 1
-    InterleaveAlpha: 0
-    InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: true, UseUniversalArgs: true}
-    KernelLanguage: Assembly
-    LdsBlockSizePerPadA: 0
-    LdsBlockSizePerPadB: 0
-    LdsBlockSizePerPadMetadata: 0
-    LdsPadA: 1
-    LdsPadB: 0
-    LdsPadMetadata: 0
-    LocalReadVectorWidth: 1
-    LocalWritePerMfma: -1
-    MIArchVgpr: false
-    MIWaveTileMetadata: 0
-    MagicDivAlg: 2
-    MatrixInstruction: []
-    MaxOccupancy: 64
-    NoReject: false
-    NonTemporal: -1
-    NonTemporalA: 0
-    NonTemporalB: 0
-    NonTemporalC: 0
-    NonTemporalD: 0
-    NonTemporalE: 0
-    NonTemporalMetadata: 0
-    NumElementsPerBatchStore: 0
-    NumLoadsCoalescedA: 1
-    NumLoadsCoalescedB: 1
-    OptNoLoadLoop: 1
-    PrefetchGlobalRead: 1
-    PrefetchLocalRead: 0
-    PreloadKernArgs: false
-    ScheduleGlobalRead: 1
-    ScheduleIterAlg: 1
-    ScheduleLocalWrite: 1
-    SolutionIndex: 1
-    SolutionUID: 0ubQmrDxyQZO
-    SourceSwap: false
-    StaggerU: 32
-    StaggerUMapping: 1
-    StaggerUStride: 256
-    StorePriorityOpt: false
-    StoreRemapVectorWidth: 0
-    StoreSyncOpt: 0
-    StoreVectorWidth: 1
-    SuppressNoLoadLoop: false
-    ThreadTile: [4, 4]
-    TransposeLDS: 0
-    TransposeLDSMetadata: 1
-    Use64bShadowLimit: true
-    UseInstOffsetForGRO: 0
-    UseSgprForGRO: -1
-    Valid: true
-    VectorStore: -1
-    VectorWidthA: 1
-    VectorWidthB: 1
-    WaveSeparateGlobalReadA: 0
-    WaveSeparateGlobalReadB: 0
-    WaveSeparateGlobalReadMetadata: 0
-    WavefrontSize: 64
-    WorkGroup: [8, 8, 1]
-    WorkGroupMapping: 4
-    WorkGroupMappingXCC: 1
-    WorkGroupReduction: false
-  - 1LDSBuffer: 0
-    ActivationAlt: false
-    ActivationFuncCall: true
-    ActivationFused: true
-    AssertFree0ElementMultiple: 1
-    AssertFree1ElementMultiple: 1
-    AssertSummationElementMultiple: 1
-    BufferLoad: true
-    BufferStore: true
-    ClusterLocalRead: 0
-    ConvertAfterDS: false
-    DepthU: 8
-    DirectToLds: 0
-    DirectToVgprSparseMetadata: false
-    EnableMatrixInstruction: false
-    ExpandPointerSwap: true
-    ForceDisableShadowInit: false
-    GlobalReadPerMfma: 1.0
-    GlobalReadVectorWidthA: 1
-    GlobalReadVectorWidthB: 1
-    GlobalSplitU: 1
-    GlobalSplitUAlgorithm: MultipleBuffer
-    GlobalSplitUCoalesced: false
-    GroupLoadStore: false
-    ISA: [11, 0, 3]
-    InnerUnroll: 1
-    InterleaveAlpha: 0
-    InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: true, UseUniversalArgs: true}
-    KernelLanguage: Assembly
-    LdsBlockSizePerPadA: 0
-    LdsBlockSizePerPadB: 0
-    LdsBlockSizePerPadMetadata: 0
-    LdsPadA: 2
-    LdsPadB: 1
-    LdsPadMetadata: 0
-    LocalReadVectorWidth: 1
-    LocalWritePerMfma: -1
-    MIArchVgpr: false
-    MIWaveTileMetadata: 0
-    MagicDivAlg: 2
-    MatrixInstruction: []
-    MaxOccupancy: 64
-    NoReject: false
-    NonTemporal: -1
-    NonTemporalA: 0
-    NonTemporalB: 0
-    NonTemporalC: 0
-    NonTemporalD: 0
-    NonTemporalE: 0
-    NonTemporalMetadata: 0
-    NumElementsPerBatchStore: 0
-    NumLoadsCoalescedA: 1
-    NumLoadsCoalescedB: 1
-    OptNoLoadLoop: 1
-    PrefetchGlobalRead: 1
-    PrefetchLocalRead: 0
-    PreloadKernArgs: false
-    ScheduleGlobalRead: 1
-    ScheduleIterAlg: 1
-    ScheduleLocalWrite: 1
-    SolutionIndex: 2
-    SolutionUID: 0ubQmrDyCsVL
-    SourceSwap: false
-    StaggerU: 32
-    StaggerUMapping: 1
-    StaggerUStride: 256
-    StorePriorityOpt: false
-    StoreRemapVectorWidth: 0
-    StoreSyncOpt: 0
-    StoreVectorWidth: 1
-    SuppressNoLoadLoop: false
-    ThreadTile: [4, 4]
-    TransposeLDS: 0
-    TransposeLDSMetadata: 1
-    Use64bShadowLimit: true
-    UseInstOffsetForGRO: 0
-    UseSgprForGRO: -1
-    Valid: true
-    VectorStore: -1
-    VectorWidthA: 1
-    VectorWidthB: 1
-    WaveSeparateGlobalReadA: 0
-    WaveSeparateGlobalReadB: 0
-    WaveSeparateGlobalReadMetadata: 0
-    WavefrontSize: 64
-    WorkGroup: [8, 8, 1]
-    WorkGroupMapping: 8
-    WorkGroupMappingXCC: 1
-    WorkGroupReduction: false
 - [2, 3, 0, 1]
-- - - [512, 352, 1, 768]
+- - - [512, 160, 1, 3584]
     - [0, 0.0]
-  - - [512, 448, 1, 512]
-    - [1, 0.0]
-  - - [640, 320, 1, 768]
+  - - [512, 160, 1, 4096]
     - [0, 0.0]
-  - - [640, 352, 1, 768]
+  - - [512, 224, 1, 3584]
     - [0, 0.0]
-  - - [640, 384, 1, 512]
+  - - [512, 224, 1, 4096]
     - [0, 0.0]
-  - - [640, 512, 1, 512]
+  - - [512, 256, 1, 3584]
     - [0, 0.0]
-  - - [768, 160, 1, 768]
+  - - [768, 160, 1, 3072]
     - [0, 0.0]
-  - - [768, 192, 1, 768]
+  - - [768, 192, 1, 3072]
     - [0, 0.0]
-  - - [768, 288, 1, 512]
-    - [1, 0.0]
-  - - [768, 320, 1, 768]
+  - - [768, 224, 1, 3072]
     - [0, 0.0]
-  - - [768, 416, 1, 512]
+  - - [1024, 32, 1, 5120]
     - [0, 0.0]
-  - - [768, 416, 1, 768]
+  - - [1024, 64, 1, 3584]
     - [0, 0.0]
-  - - [768, 448, 1, 512]
+  - - [1024, 64, 1, 4096]
     - [0, 0.0]
-  - - [768, 448, 1, 768]
+  - - [1024, 64, 1, 5120]
     - [0, 0.0]
-  - - [768, 480, 1, 768]
-    - [0, 0.0]
-  - - [768, 512, 1, 512]
-    - [0, 0.0]
-  - - [768, 544, 1, 768]
-    - [0, 0.0]
-  - - [768, 576, 1, 768]
-    - [0, 0.0]
-  - - [768, 672, 1, 768]
-    - [0, 0.0]
-  - - [768, 704, 1, 768]
-    - [0, 0.0]
-  - - [768, 800, 1, 768]
-    - [0, 0.0]
-  - - [896, 128, 1, 768]
-    - [0, 0.0]
-  - - [896, 352, 1, 512]
-    - [0, 0.0]
-  - - [896, 384, 1, 512]
-    - [0, 0.0]
-  - - [896, 512, 1, 512]
-    - [2, 0.0]
-  - - [1024, 288, 1, 512]
-    - [0, 0.0]
-  - - [1024, 320, 1, 512]
-    - [0, 0.0]
-  - - [1024, 352, 1, 512]
+  - - [1024, 320, 1, 2048]
     - [0, 0.0]
   - - [1024, 384, 1, 512]
     - [0, 0.0]
-  - - [1024, 416, 1, 512]
+  - - [1024, 448, 1, 2048]
     - [0, 0.0]
-  - - [1024, 448, 1, 512]
+  - - [1024, 512, 1, 1024]
+    - [0, 0.0]
+  - - [1280, 64, 1, 5120]
+    - [0, 0.0]
+  - - [1280, 448, 1, 1280]
+    - [0, 0.0]
+  - - [1536, 320, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 448, 1, 1536]
+    - [0, 0.0]
+  - - [1536, 1536, 1, 1536]
+    - [0, 0.0]
+  - - [2048, 32, 1, 8192]
+    - [0, 0.0]
+  - - [2048, 48, 1, 8192]
+    - [0, 0.0]
+  - - [2048, 64, 1, 8192]
+    - [0, 0.0]
+  - - [2048, 320, 1, 1024]
+    - [0, 0.0]
+  - - [2048, 448, 1, 512]
+    - [0, 0.0]
+  - - [2048, 448, 1, 1024]
+    - [0, 0.0]
+  - - [2048, 512, 1, 1024]
+    - [0, 0.0]
+  - - [2048, 1024, 1, 512]
+    - [0, 0.0]
+  - - [3072, 320, 1, 768]
+    - [0, 0.0]
+  - - [3072, 512, 1, 768]
+    - [0, 0.0]
+  - - [3584, 48, 1, 3584]
+    - [0, 0.0]
+  - - [3584, 64, 1, 3584]
+    - [0, 0.0]
+  - - [4096, 48, 1, 4096]
+    - [0, 0.0]
+  - - [4096, 64, 1, 4096]
+    - [0, 0.0]
+  - - [4096, 320, 1, 1024]
+    - [0, 0.0]
+  - - [8192, 64, 1, 2048]
     - [0, 0.0]
 - null
 - null
