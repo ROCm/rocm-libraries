@@ -2,12 +2,12 @@
 
 This root holds the descriptors the provider **ships**. Its sibling `test_descriptors/`
 stages into the build tree for the unit and integration binaries and is installed only
-under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE and hip bundles below, plus
-`FlyDSL/<op>/` bundles.
+under `HIPKERNELPROVIDER_ENABLE_TESTS`. The production root is organized by the
+producer that builds the kernels, not by operation or GPU architecture.
 
 | Bundle | Engine | Native pack |
 |---|---|---|
-| [`hip/standalone_pointwise/`](hip/standalone_pointwise/README.md) | `hipkernel:StandalonePointwise` | `packs/StandalonePointwiseNative.cpp` |
+| [`hip/standalone_pointwise/`](hip/standalone_pointwise/README.md) | `hipkernel:StandalonePointwise` | `packs/StandalonePointwiseV2Native.cpp` (v1 retained for saved plans) |
 | `rocKE/gfx950_attention_dense/` | `hipkernel:Gfx950AttentionDense` | `packs/Gfx950AttentionDenseNative.cpp` |
 | `rocKE/gfx950_attention_unified_2d/` | `hipkernel:Gfx950AttentionUnified2D` | `packs/Gfx950AttentionUnified2DNative.cpp` |
 | `rocKE/gfx950_attention_unified_3d/` | `hipkernel:Gfx950AttentionUnified3D` | `packs/Gfx950AttentionUnified3DNative.cpp` |

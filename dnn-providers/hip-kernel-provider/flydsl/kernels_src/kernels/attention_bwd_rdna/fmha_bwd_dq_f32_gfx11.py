@@ -56,6 +56,7 @@ from types import SimpleNamespace as _WireArgs
 
 
 from kernels.attention_bwd_cdna import fmha_common_gfx1201 as fmha
+from kernels.attention_bwd_rdna import fmha_common_gfx11 as cmn
 from kernels.attention_bwd_rdna.fmha_common_gfx11 import _if_then
 from kernels.attention_bwd_rdna.fmha_tuning_bwd_dq_f32_gfx11 import (
     BwdDqF32KnobsGfx11,
@@ -146,6 +147,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
     LPT = CAUSAL and knobs.lpt_tile_order
     DUMP = knobs.dump
     PHILOX = Philox.for_arch(knobs.arch)
+    IS_GFX12 = knobs.arch.startswith("gfx12")
     fastmath = fmha.FastMath(knobs.fp_mode)
     # Exponent chain of a bias object: contract only. No `nnan`/`ninf` (a -inf bias entry must reach exp2) and no `reassoc` (it would let the
     # compiler undo "combine in natural units, scale by log2 e last").
@@ -474,7 +476,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
 
             # (1) S = Q.K^T and dP = dO.V^T over the head dim, slab by slab
             for c in range_constexpr(NCH):
-                gpu.barrier()
+                cmn.lds_barrier(IS_GFX12)
                 stage(q_p, q_base, q_sseq, start_q, BM, seqlen_q, qk_lim, O_Q, c)
                 stage(do_p, do_base, do_sseq, start_q, BM, seqlen_q, vo_lim, O_DO, c)
                 if const_expr(CAUSAL):
@@ -505,7 +507,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
                 else:
                     stage(k_p, k_base, k_sseq, kv0_i32, BN, seqlen_k, qk_lim, O_K, c)
                     stage(v_p, v_base, v_sseq, kv0_i32, BN, seqlen_k, vo_lim, O_V, c)
-                gpu.barrier()
+                cmn.lds_barrier(IS_GFX12)
                 for i in range_constexpr(NPAIR):
                     qm = pair_m[i] * fx.Int32(DCP)
                     kn = pair_n[i] * fx.Int32(DCP)
@@ -612,7 +614,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
             # (3) owner accumulators += dS . K over the kv tile, slab by slab
             new = list(accs)
             for c in range_constexpr(NCH):
-                gpu.barrier()
+                cmn.lds_barrier(IS_GFX12)
                 if const_expr(CAUSAL):
                     stage(
                         k_p,
@@ -628,7 +630,7 @@ def build_fmha_bwd_dq_f32_gfx11_module_primary(meta, knobs, runtime_axes=()):
                     )
                 else:
                     stage(k_p, k_base, k_sseq, kv0_i32, BN, seqlen_k, qk_lim, O_K, c)
-                gpu.barrier()
+                cmn.lds_barrier(IS_GFX12)
                 for m in range_constexpr(BN):
                     dsv = lds_ld(O_DS + own_row * fx.Int32(BN) + fx.Int32(m))
                     for j in range_constexpr(J):
