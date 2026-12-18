@@ -1255,3 +1255,13 @@ rocke_library_pytest_entry(rocke_library_conv_gfx950_wip_gpu_pytest GPU
   ARGUMENTS -v -rs
   LABELS ckc python conv gpu comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+
+# Every record of the grouped-conv instance catalogs launched on its own small
+# admitted shapes and compared with the float64 reference, one item per
+# instance (builders.common.conv_instances). Scheduled CI only (the
+# comprehensive tier); an instance of another arch than the GPU skips.
+rocke_library_pytest_entry(rocke_library_conv_instance_gpu_pytest GPU
+  TESTS test_conv_instance_numeric.py
+  ARGUMENTS -v -rs
+  LABELS ckc python conv gpu comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})

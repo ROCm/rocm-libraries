@@ -994,6 +994,13 @@ PENDING: tuple[PendingTest, ...] = (
         whole_file=True,
     ),
     _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_instance_numeric.py",
+        "it builds and launches every conv catalog instance: it runs only in "
+        "rocke_library_conv_instance_gpu_pytest, a comprehensive-tier entry",
+        _LIBRARY,
+        whole_file=True,
+    ),
+    _SCHEDULED_TIERS.waiting(
         "library/tests/test_attention_tiled_cache_key.py",
         "the invariant sweep runs only in "
         "rocke_library_attention_cache_key_sweep_pytest, a comprehensive-tier entry",
