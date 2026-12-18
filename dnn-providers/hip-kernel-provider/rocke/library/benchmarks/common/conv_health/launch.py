@@ -33,6 +33,7 @@ import argparse
 import dataclasses
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -213,18 +214,51 @@ def library_root(tree: Path | None = None) -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def sdk_bin_dir() -> Path | None:
+    """The ``bin`` directory of the ROCm Python SDK this interpreter uses
+    (TheRock's ``_rocm_sdk_core``), when it ships ``rocprofv3``.
+
+    A profiler has to match the HIP runtime and COMGR the launcher loads: in
+    an SDK environment the system ``rocprofv3`` puts its own ROCm libraries
+    in front of the SDK's, and the launcher can no longer load COMGR.
+    """
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("_rocm_sdk_core")
+    except (ImportError, ValueError):
+        return None
+    for loc in (spec.submodule_search_locations or []) if spec else []:
+        bin_dir = Path(loc) / "bin"
+        if (bin_dir / "rocprofv3").is_file():
+            return bin_dir
+    return None
+
+
 def launcher_env(tree: Path | None = None, **extra: str) -> dict[str, str]:
     """The environment a launcher of ``tree`` runs in: its ``platform/python``
-    and ``library`` first on ``PYTHONPATH``."""
+    and ``library`` first on ``PYTHONPATH``, and the SDK's ``rocprofv3``
+    (:func:`sdk_bin_dir`) first on ``PATH`` when there is one."""
     lib = library_root(tree)
     paths = [str(lib.parent / "platform" / "python"), str(lib)]
     env = dict(os.environ)
     if env.get("PYTHONPATH"):
         paths.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(paths)
+    sdk_bin = sdk_bin_dir()
+    if sdk_bin is not None:
+        env["PATH"] = os.pathsep.join([str(sdk_bin), env.get("PATH", "")])
     env.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
     env.update(extra)
     return env
+
+
+def profiler() -> str | None:
+    """The ``rocprofv3`` a measurement runs: the SDK's, else ``PATH``'s."""
+    sdk_bin = sdk_bin_dir()
+    if sdk_bin is not None:
+        return str(sdk_bin / "rocprofv3")
+    return shutil.which("rocprofv3")
 
 
 def launch_command(
