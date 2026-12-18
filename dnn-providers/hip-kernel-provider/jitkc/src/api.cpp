@@ -1579,6 +1579,20 @@ jitkcStatus_t jitkcArtifactLoad(const void* codeObject,
         }
         const auto* p = static_cast<const uint8_t*>(codeObject);
         a->a.codeObject.assign(p, p + size);
+        // The metadata's digest (code_object.fnv1a64, written by every compile) pairs it with the bytes it
+        // describes: a damaged or swapped code object is refused here, not launched with the wrong layout.
+        // An integrity check, not authentication. Metadata without one (hand-written) loads unchecked.
+        if(!a->a.codeObjectDigest.empty()
+           && jitkc::codeObjectDigest(a->a.codeObject) != a->a.codeObjectDigest)
+        {
+            return fail(diag,
+                        JITKC_STATUS_INVALID_ARGUMENT,
+                        "artifact: the code object's FNV-1a digest "
+                            + jitkc::codeObjectDigest(a->a.codeObject)
+                            + " does not match the metadata's code_object.fnv1a64 "
+                            + a->a.codeObjectDigest + " (" + std::to_string(size)
+                            + " bytes): the code object is not the one the metadata describes");
+        }
         *out = a.release();
         return JITKC_STATUS_SUCCESS;
     }

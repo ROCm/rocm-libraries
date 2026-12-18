@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <filesystem>
 #include <mutex>
 #include <type_traits>
 #include <vector>
@@ -58,10 +59,55 @@ void* findLoaded(const char* name)
     const std::wstring w = toWidePath(name);
     return w.empty() ? nullptr : reinterpret_cast<void*>(::GetModuleHandleW(w.c_str()));
 }
+// Never LoadLibraryW on a bare name: its search includes the current directory and PATH, where anyone may
+// plant a DLL of that name. An absolute path loads that file (its own dependencies from its directory and
+// the safe default directories). A bare name loads from the safe default directories (the application's
+// directory, System32 where the AMD driver installs the runtime, AddDllDirectory directories), then from
+// <root>\bin for each absolute HIP_PATH, ROCM_PATH and JITKC_ROCM_PATH. A relative path is refused.
 void* load(const char* name)
 {
     const std::wstring w = toWidePath(name);
-    return w.empty() ? nullptr : reinterpret_cast<void*>(::LoadLibraryW(w.c_str()));
+    if(w.empty())
+    {
+        return nullptr;
+    }
+    constexpr DWORD BESIDE = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+    const std::filesystem::path p(w);
+    if(p.is_absolute())
+    {
+        return reinterpret_cast<void*>(::LoadLibraryExW(w.c_str(), nullptr, BESIDE));
+    }
+    if(p.has_root_name() || p.has_root_directory() || p.has_parent_path())
+    {
+        ::SetLastError(ERROR_BAD_PATHNAME);
+        return nullptr;
+    }
+    if(HMODULE h = ::LoadLibraryExW(w.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))
+    {
+        return reinterpret_cast<void*>(h);
+    }
+    const DWORD notFound = ::GetLastError();
+    for(const char* var : {"HIP_PATH", "ROCM_PATH", "JITKC_ROCM_PATH"})
+    {
+        const auto root = jitkc::getEnv(var);
+        const std::wstring wroot = root ? toWidePath(root->c_str()) : std::wstring{};
+        if(wroot.empty() || !std::filesystem::path(wroot).is_absolute())
+        {
+            continue;
+        }
+        const std::filesystem::path full = std::filesystem::path(wroot) / L"bin" / p;
+        std::error_code ec;
+        if(!std::filesystem::is_regular_file(full, ec))
+        {
+            continue;
+        }
+        if(HMODULE h = ::LoadLibraryExW(full.c_str(), nullptr, BESIDE))
+        {
+            return reinterpret_cast<void*>(h);
+        }
+    }
+    ::SetLastError(notFound);
+    return nullptr;
 }
 void* symbol(void* lib, const char* name)
 {

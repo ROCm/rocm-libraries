@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Compile-worker tests. CPU only; every compile goes through the C API.
 //
+//   jitkc_test_worker api_checks  <kernels-dir>   C API checks on a compiled artifact (digest on load)
 //   jitkc_test_worker faults      <kernels-dir>   every fault class: host survives, class + diagnostic,
 //                                                log line, negative cache, next compile on a new worker
 //   jitkc_test_worker gating      <kernels-dir>   production worker / unarmed test worker refuse faults
@@ -1063,6 +1064,57 @@ int testCache()
     CHECK(s3["requests"] == 3, "after clear: %s", s3.dump().c_str());
     jitkcContextDestroy(a);
     jitkcContextDestroy(b);
+    return 0;
+}
+
+// ---- C API checks that need a compiled artifact or a loaded kernel, no GPU ------------------------
+
+// jitkcArtifactLoad refuses a code object whose digest is not the metadata's.
+void checkArtifactDigest(const Res& r)
+{
+    const auto load
+        = [&](const std::vector<uint8_t>& co, const std::string& md, std::string& diag) {
+              jitkcArtifact_t* a = nullptr;
+              jitkcDiag_t* d = nullptr;
+              const jitkcStatus_t st = jitkcArtifactLoad(co.data(), co.size(), md.c_str(), &a, &d);
+              diag = (d != nullptr) ? jitkcDiagMessage(d) : "";
+              jitkcDiagDestroy(d);
+              jitkcArtifactDestroy(a);
+              return st;
+          };
+    std::string diag;
+    CHECK(load(r.co, r.md, diag) == JITKC_STATUS_SUCCESS,
+          "intact artifact must load: %s",
+          diag.c_str());
+    std::vector<uint8_t> tampered = r.co;
+    tampered[tampered.size() / 2] ^= 0x01;
+    CHECK(load(tampered, r.md, diag) == JITKC_STATUS_INVALID_ARGUMENT
+              && diag.find("fnv1a64") != std::string::npos,
+          "a code object with one flipped bit must be refused: %s",
+          diag.c_str());
+    std::vector<uint8_t> shorter(r.co.begin(), r.co.end() - 1);
+    CHECK(load(shorter, r.md, diag) == JITKC_STATUS_INVALID_ARGUMENT,
+          "a truncated code object must be refused: %s",
+          diag.c_str());
+    // Hand-written metadata without a digest loads unchecked (the documented contract).
+    json md = json::parse(r.md);
+    md["code_object"].erase("fnv1a64");
+    CHECK(load(tampered, md.dump(), diag) == JITKC_STATUS_SUCCESS,
+          "metadata without a digest must load: %s",
+          diag.c_str());
+}
+
+int testApiChecks()
+{
+    std::printf("== api_checks\n");
+    jitkcContext_t* ctx = makeCtx({});
+    const Res r = compileDesc(ctx, desc("rownorm/rownorm.jitkcd.json"), "gfx1151");
+    CHECK(r.st == JITKC_STATUS_SUCCESS, "compile: %s", r.diag.c_str());
+    if(r.st == JITKC_STATUS_SUCCESS)
+    {
+        checkArtifactDigest(r);
+    }
+    jitkcContextDestroy(ctx);
     return 0;
 }
 
@@ -2307,7 +2359,8 @@ int run(int argc, char** argv)
         std::fprintf(
             stderr,
             "usage: jitkc_test_worker "
-            "{faults|gating|equivalence|concurrency|unavailable|hostdeath|fds|junk|env|secure_env|"
+            "{api_checks|faults|gating|equivalence|concurrency|unavailable|hostdeath|fds|junk|env|"
+            "secure_env|"
             "cache|shared|dll_dirs|overhead|all} "
             "<kernels-dir> [args]\n");
         return 2;
@@ -2339,7 +2392,8 @@ int run(int argc, char** argv)
     }
     const bool all = cmd == "all";
     // A mode name that matches no test runs nothing; it must not report "0 failure(s)".
-    static const std::array<const char*, 14> MODES = {"faults",
+    static const std::array<const char*, 15> MODES = {"api_checks",
+                                                      "faults",
                                                       "gating",
                                                       "unavailable",
                                                       "fds",
@@ -2362,6 +2416,10 @@ int run(int argc, char** argv)
         }
         std::fprintf(stderr, "\n");
         return 2;
+    }
+    if(all || cmd == "api_checks")
+    {
+        testApiChecks();
     }
     if(all || cmd == "faults")
     {

@@ -43,9 +43,12 @@ code:
   imports std (transitively) against another major fails closed (`unsupported`, before any jkl runs); without
   the field it compiles against the current major with a metadata warning. `std/VERSION` (and
   `std.version`'s `VERSION_STRING`) is the library semver.
-- Extra roots: descriptor `"module_paths": ["../common"]`; C API `jitkcContextOptions_t.modulePaths` /
-  `modulePathCount`; `jitkc --module-path DIR` (repeatable). A relative descriptor root needs the kernel to
-  be loaded with `jitkcKernelLoadFile` (a descriptor loaded from memory has no directory).
+- Extra roots: descriptor `"module_paths": ["common"]`; C API `jitkcContextOptions_t.modulePaths` /
+  `modulePathCount`; `jitkc --module-path DIR` (repeatable). A descriptor root stays inside the descriptor's
+  directory, as `"kernel"` does: an absolute path, a drive or a `..` component is a parse error. Roots
+  elsewhere (a directory shared by several descriptors) come from the host: context module paths or
+  `--module-path`. A descriptor root needs the kernel to be loaded with `jitkcKernelLoadFile` (a descriptor
+  loaded from memory has no directory).
 - Names are dotted identifiers (`[A-Za-z_][A-Za-z0-9_]*`, separated by `.`); no paths, no `..`.
 
 ## Key, metadata, diagnostics

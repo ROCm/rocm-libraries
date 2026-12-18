@@ -26,7 +26,7 @@ key. A kernel's test policy (its own tolerance rows and resource budgets) lives 
 | `launch` | no | `workgroup`, `grid`, `dynamic_lds` expressions |
 | `fusion` | no | prologue/epilogue hook points (fusion.md) |
 | `hipdnn` | no | engine name and escape-hatch symbols for `jitkc hipdnn` |
-| `module_paths` | no | directories (relative to the descriptor) searched for non-std `jitkc.import` names, before the context's roots (modules.md) |
+| `module_paths` | no | directories inside the descriptor's directory (relative; no absolute path, drive or `..`) searched for non-std `jitkc.import` names, before the context's roots (modules.md) |
 | `catalog` | no | the exact variant list per arch (below) |
 | `let` | no | named values `{name: expression}` every descriptor expression may read (below) |
 | `op` | no | the operation the kernel computes and how its params follow from the operation's roles (below) |

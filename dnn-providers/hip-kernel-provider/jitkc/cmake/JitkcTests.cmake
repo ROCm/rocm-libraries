@@ -290,7 +290,7 @@ if(JITKC_BUILD_TESTS)
                                         ${CMAKE_BINARY_DIR}/ctest-cmake-aot ${_ninja})
     set_tests_properties(jitkc_cmake_aot PROPERTIES LABELS "nogpu;slow" TIMEOUT 1800)
   endif()
-  foreach(m faults gating unavailable fds junk secure_env cache shared hostdeath dll_dirs equivalence concurrency)
+  foreach(m api_checks faults gating unavailable fds junk secure_env cache shared hostdeath dll_dirs equivalence concurrency)
     add_test(NAME jitkc_worker_${m} COMMAND jitkc_test_worker ${m} ${_K})
     set_tests_properties(jitkc_worker_${m} PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
   endforeach()
@@ -298,7 +298,7 @@ if(JITKC_BUILD_TESTS)
   set_tests_properties(jitkc_worker_env PROPERTIES LABELS "nogpu;worker" TIMEOUT 900)
   # The fault-injecting worker the suite starts besides jitkc-worker (JITKC_WORKER_PATH, below); both default to
   # jitkc_test_worker's own directory.
-  foreach(m faults gating unavailable fds junk secure_env cache shared hostdeath dll_dirs equivalence concurrency env)
+  foreach(m api_checks faults gating unavailable fds junk secure_env cache shared hostdeath dll_dirs equivalence concurrency env)
     set_property(TEST jitkc_worker_${m} APPEND PROPERTY ENVIRONMENT
                  "JITKC_WORKER_TESTFAULTS_PATH=$<TARGET_FILE:jitkc-worker-testfaults>")
   endforeach()

@@ -298,7 +298,10 @@ JITKC_API const char* jitkcArtifactMetadataJson(const jitkcArtifact_t* a);
 JITKC_API const char* jitkcArtifactKey(const jitkcArtifact_t* a);
 /* "bir", "llvm" or "isa"; NULL if not emitted. */
 JITKC_API const char* jitkcArtifactText(const jitkcArtifact_t* a, const char* what);
-/* Loads a previously written artifact (code object + metadata JSON). */
+/* Loads a previously written artifact (code object + metadata JSON). When the metadata carries
+ * code_object.fnv1a64 (every compile writes it), the code object's digest must equal it, else
+ * JITKC_STATUS_INVALID_ARGUMENT: the bytes are not the ones the metadata describes. The digest is an
+ * integrity check against damaged or swapped files, not authentication. */
 JITKC_API jitkcStatus_t jitkcArtifactLoad(const void* codeObject,
                                           size_t size,
                                           const char* metadataJson,

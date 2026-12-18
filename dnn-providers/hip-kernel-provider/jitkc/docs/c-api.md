@@ -329,8 +329,11 @@ streams and does not synchronize: it returns once the launch is enqueued, and yo
   &d)` before the capture; captured launches then only enqueue the kernel, with the arguments recorded by value.
   A launch during capture of an artifact not prepared for the device returns a diagnostic saying so.
 - **The HIP runtime** is loaded on the first `jitkcLaunch` or `jitkcArtifactPrepare`: the copy your process
-  already has, else `libamdhip64.so` (`amdhip64_N.dll` on Windows) by its standard names. `JITKC_HIP_RUNTIME`
-  names the one library to use (ignored in secure execution on Linux, like `JITKC_WORKER_PATH`). If it cannot be
+  already has, else `libamdhip64.so` (`amdhip64_N.dll` on Windows) by its standard names. On Windows a name is
+  never looked up in the current directory or `PATH`: it loads from the application's directory, System32 and
+  `AddDllDirectory` directories, then `<root>\bin` of an absolute `HIP_PATH`, `ROCM_PATH` or `JITKC_ROCM_PATH`.
+  `JITKC_HIP_RUNTIME` names the one library to use, a bare name or an absolute path (a relative path is refused;
+  the variable is ignored in secure execution on Linux, like `JITKC_WORKER_PATH`). If it cannot be
   loaded, or a HIP call fails, the status is `JITKC_STATUS_RUNTIME_ERROR` and the diagnostic names the call and
   HIP's message.
 

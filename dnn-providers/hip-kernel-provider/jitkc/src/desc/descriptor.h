@@ -174,6 +174,10 @@ Expr::Env withLetTexts(
     Expr::Env base,
     const std::shared_ptr<const std::vector<std::pair<std::string, std::string>>>& lets);
 
+// True when `path` names a place inside the directory it is relative to, on every platform: not empty, no
+// root ('/' or '\' first), no drive ("C:"), no '..' component ('/' and '\' both separate components).
+bool isContainedRelativePath(const std::string& path);
+
 // Parses descriptor JSON. Returns empty string on success.
 std::string parseDescriptor(const std::string& text, Descriptor& d);
 

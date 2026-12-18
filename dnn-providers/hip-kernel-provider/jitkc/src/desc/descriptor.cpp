@@ -120,6 +120,33 @@ Expr::Env letEnv(Expr::Env base, Lookup lookup, bool memo = true)
 
 } // namespace
 
+bool isContainedRelativePath(const std::string& path)
+{
+    if(path.empty() || path[0] == '/' || path[0] == '\\')
+    {
+        return false;
+    }
+    if(path.size() >= 2 && path[1] == ':')
+    {
+        return false; // a drive: "C:x" is relative to that drive's current directory
+    }
+    size_t start = 0;
+    while(start <= path.size())
+    {
+        size_t end = path.find_first_of("/\\", start);
+        if(end == std::string::npos)
+        {
+            end = path.size();
+        }
+        if(path.compare(start, end - start, "..") == 0)
+        {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
+}
+
 Expr::Env Descriptor::withLets(Expr::Env base, bool memo) const
 {
     if(lets.empty())
@@ -1105,7 +1132,17 @@ static std::string parseDescriptorJson(const std::string& text, Descriptor& d)
             {
                 return "descriptor: module_paths entries must be non-empty strings";
             }
-            d.modulePaths.push_back(p.get<std::string>());
+            // The rule "kernel" follows: a root stays inside the descriptor's directory, so a descriptor
+            // cannot make the compiler read files elsewhere. Roots outside it come from the host (context
+            // module paths, jitkc --module-path).
+            const std::string& s = p.get_ref<const std::string&>();
+            if(!isContainedRelativePath(s))
+            {
+                return "descriptor: module_paths entry '" + s
+                       + "' must be a relative path inside the descriptor's directory (no absolute "
+                         "path, drive or '..'); pass other roots as context module paths";
+            }
+            d.modulePaths.push_back(s);
         }
     }
 

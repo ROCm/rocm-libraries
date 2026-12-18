@@ -564,6 +564,26 @@ def check_modules(build, tmp, check, expect):
         mod("ok", "gfx1151", "--module-path", os.path.join(work, "modules"), desc=d2),
         True,
     )
+    # A descriptor's module root stays inside its directory, as "kernel" does; the same root given
+    # by the host (--module-path, above) is fine.
+    for i, bad in enumerate(
+        [
+            "../" + os.path.basename(work) + "/modules",
+            os.path.join(work, "modules"),
+            "modules/../modules",
+            "C:modules",
+        ]
+    ):
+        d3 = os.path.join(work, "mod_escape%d.jitkcd.json" % i)
+        json.dump(dict(dj, module_paths=[bad]), open(d3, "w", newline="\n"))
+        expect(
+            "modules: module_paths '%s' refused" % bad,
+            mod("ok", "gfx1151", desc=d3),
+            False,
+            None,
+            "module_paths entry",
+            "must be a relative path inside the descriptor's directory",
+        )
     std2 = os.path.join(tmp, "std2")
     shutil.copytree(os.path.join(ROOT, "std"), std2)
     j = mod("wmma", "gfx1151", "--std-dir", std2)
