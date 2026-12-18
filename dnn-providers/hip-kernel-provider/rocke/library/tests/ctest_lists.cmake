@@ -236,6 +236,17 @@ rocke_library_pytest_entry(rocke_library_host_pytest
   LABELS ckc python host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
+# The conv block benchmark tooling (benchmarks/common/conv_blocks): every block
+# calls the shared helpers it names, the LDS floor's addresses are conflict free
+# in the arch LDS model, the references and the verdict rules. No GPU, no
+# compiler, under a second. Scheduled CI only (the comprehensive tier) until its
+# time is recorded for both operating systems.
+rocke_library_pytest_entry(rocke_library_conv_blocks_tooling_pytest
+  TESTS test_conv_blocks_tooling.py
+  ARGUMENTS -v -rs --timeout=30
+  LABELS ckc python conv host comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
 # The forward AOT-packaging cross-check gets its own entry: it samples far more of
 # the sweep's identity space than the other conv files above, so its slowest cases
 # (building and comparing IR for a sampled instance) exceed the shared entry's
