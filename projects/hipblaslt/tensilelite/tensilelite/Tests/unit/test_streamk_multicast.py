@@ -364,7 +364,7 @@ def test_cluster_flags_and_workspace_address_the_same_physical_peer():
 
     writer = _SKWriter()
     writer.states.bpeCinternal = 4
-    writer.shiftSrd = lambda _: Module("No base shift")
+    writer.shiftSrd = lambda _, **kwargs: Module("No base shift")
     items = list(component.computeWorkspaceSrd(writer, kernel, sgpr("Producer")).flatitems())
     shift, peer, low, high, add, carry = items[-6:]
     assert [type(i) for i in (shift, peer, low, high, add, carry)] == [

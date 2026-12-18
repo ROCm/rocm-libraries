@@ -2316,3 +2316,39 @@ def test_a6_queue_both_targets(isa):
             q = rank % n
             assert (out["s12"], out["s13"], out["s16"]) == (
                 q, total // n + (q < total % n), grid // n + (q < grid % n)), (rank, total, grid, n)
+
+
+# A13: KernelWriterAssembly.shiftSrd with just the writer state it reads.
+class _SrdWriter:
+    def __init__(self, version):
+        import types
+        from tensilelite.KernelWriterAssembly import KernelWriterAssembly as kwa
+        self.states = types.SimpleNamespace(version=version)
+        for name in ("shiftSrd", "shiftSrdByIdx", "_shiftSrdImpl"):
+            setattr(self, name, getattr(kwa, name).__get__(self))
+
+    def allocTmpSgpr(self, size, alignment=1, tag=""):
+        import contextlib
+        return contextlib.nullcontext(ContinuousRegister(TMP, size))
+
+
+def test_a13_srd_shift_folds_a_known_buffer_oob():
+    """gfx125x: with Srd+2 known to be BufferOOB (low 7 bits 0) the num_records shift is
+    s_and_b32 + s_lshr_b32 and leaves Srd+1, Srd+2 and SCC as today's five instructions do."""
+    from tensilelite.Common.Constants import BUFFER_OOB as oob
+    w = _SrdWriter((12, 5, 0))
+    assert oob == 0xFFFFF000
+    folded, today = Program(w.shiftSrd("D", numRecords=oob)), Program(w.shiftSrd("D"))
+    assert folded.opcodes() == ["s_and_b32", "s_lshr_b32"] and len(today) == 5
+    for lo in _EDGES + _RANDOM:
+        regs = {"s[sgprSrdD+1]": lo, "s[sgprSrdD+2]": oob}
+        a, b = folded.run(regs), today.run(regs)
+        assert (a["s[sgprSrdD+1]"], a["s[sgprSrdD+2]"], a["scc"]) == (
+            b["s[sgprSrdD+1]"], b["s[sgprSrdD+2]"], b["scc"]) == (lo & 0x1FFFFFF, oob >> 7, 1), lo
+    # Low bits not 0: today's sequence.
+    assert str(w.shiftSrd("D", numRecords=0xFFFFFFFF)) == str(w.shiftSrd("D"))
+    assert str(w.shiftSrdByIdx(8, numRecords=oob)) == str(w.shiftSrd("D", numRecords=oob)).replace(
+        "s[sgprSrdD+1]", "s9").replace("s[sgprSrdD+2]", "s10")
+    for isa in _OLD_ISAS:  # emitted for gfx125x only
+        old = _SrdWriter(isa)
+        assert str(old.shiftSrd("D", numRecords=oob)) == str(old.shiftSrd("D")) == ""

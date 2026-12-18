@@ -126,6 +126,7 @@ from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
+from .Common.Constants import BUFFER_OOB
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common import GroupedNativeArgs
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
@@ -2960,7 +2961,7 @@ class KernelWriterAssembly(KernelWriter):
       # Use 2^31 for BufferOOB behavior.
       # set BufferOOB to NumRecords field of SRD.
       # if thread is OOB, we can invalid it by setting vOffset to BufferOOB
-      module.add(ValueSet("BufferOOB", 0xfffff000, format=1))
+      module.add(ValueSet("BufferOOB", BUFFER_OOB, format=1))
       # Set BufferOOB to 0xfffff000 instead of 0xffffffff (reserving 4KB) to prevent
       # overflows from instruction offsets (max 4095) during memory access.
 
@@ -20000,7 +20001,7 @@ class KernelWriterAssembly(KernelWriter):
     self.sgprPool.checkIn(tmpsgpr2)
     self.sgprPool.checkIn(tmpsgpr3)
 
-    module.add(self.shiftSrd("TD"))
+    module.add(self.shiftSrd("TD", numRecords=BUFFER_OOB))  # SrdTD+2 is BufferOOB from above
 
     return module
 
@@ -21155,23 +21156,28 @@ class KernelWriterAssembly(KernelWriter):
     return module
 
   ##############################################################################
-  def shiftSrd(self, tc) -> Module:
-    return self._shiftSrdImpl(sgprLo=sgpr("Srd%s+1"%tc), sgprHi=sgpr("Srd%s+2"%tc))
+  # numRecords: the value Srd+2 holds, when the caller knows it at generation time.
+  def shiftSrd(self, tc, numRecords=None) -> Module:
+    return self._shiftSrdImpl(sgprLo=sgpr("Srd%s+1"%tc), sgprHi=sgpr("Srd%s+2"%tc), numRecords=numRecords)
 
-  def shiftSrdByIdx(self, srdIdx) -> Module:
-    return self._shiftSrdImpl(sgprLo=sgpr(srdIdx+1), sgprHi=sgpr(srdIdx+2))
+  def shiftSrdByIdx(self, srdIdx, numRecords=None) -> Module:
+    return self._shiftSrdImpl(sgprLo=sgpr(srdIdx+1), sgprHi=sgpr(srdIdx+2), numRecords=numRecords)
 
-  def _shiftSrdImpl(self, sgprLo, sgprHi) -> Module:
+  def _shiftSrdImpl(self, sgprLo, sgprHi, numRecords=None) -> Module:
     module = Module("shiftSrd")
     if self.states.version[:2] == (12, 5):
       with self.allocTmpSgpr(1, tag="shiftSrd_tmpSgprRes") as stmpRes:
         # gfx125x encodes low record-count bits in Srd+1, so this must run
         # after the final Srd+2 limit value is known.
         module.addComment("Shift num records for gfx125x")
-        module.add(SAndB32(sgpr(stmpRes.idx), sgprHi, 0x7F))
-        module.add(SLShiftLeftB32(sgpr(stmpRes.idx), 25, sgpr(stmpRes.idx)))
-        module.add(SAndB32(sgprLo, sgprLo, 0x1FFFFFF))
-        module.add(SOrB32(sgprLo, sgprLo, sgpr(stmpRes.idx)))
+        if numRecords is not None and numRecords & 0x7F == 0:
+          # The low record-count bits are known to be 0: Srd+1[31:25] becomes 0.
+          module.add(SAndB32(sgprLo, sgprLo, 0x1FFFFFF))
+        else:
+          module.add(SAndB32(sgpr(stmpRes.idx), sgprHi, 0x7F))
+          module.add(SLShiftLeftB32(sgpr(stmpRes.idx), 25, sgpr(stmpRes.idx)))
+          module.add(SAndB32(sgprLo, sgprLo, 0x1FFFFFF))
+          module.add(SOrB32(sgprLo, sgprLo, sgpr(stmpRes.idx)))
         module.add(SLShiftRightB32(sgprHi, 7, sgprHi))
     return module
 
@@ -21230,7 +21236,7 @@ class KernelWriterAssembly(KernelWriter):
     module.add(GeneralBatchedGemmSrdInitiation_End)
     module.add(SMovB32(dst=sgpr("Srd%s+2"%ch), src="BufferOOB"))
     module.add(SMovB32(dst=sgpr("Srd%s+3"%ch), src="Srd127_96", comment="Set bits 127_96 in post-loop SRD"))
-    module.add(self.shiftSrd(ch))
+    module.add(self.shiftSrd(ch, numRecords=BUFFER_OOB))
     module.addSpaceLine()
     return module
 

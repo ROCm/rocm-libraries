@@ -41,6 +41,9 @@ pytestmark = pytest.mark.unit
 
 
 class _FlagWriter:
+    shiftSrdByIdx = KernelWriterAssembly.shiftSrdByIdx
+    _shiftSrdImpl = KernelWriterAssembly._shiftSrdImpl
+
     def __init__(self, isa, wave):
         compiler = validateToolchain(ToolchainDefaults.CXX_COMPILER)
         ri = rocIsa.getInstance()

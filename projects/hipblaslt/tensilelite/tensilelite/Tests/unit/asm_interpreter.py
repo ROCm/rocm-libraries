@@ -55,6 +55,7 @@ _OPS = {
     "s_lshl_b32": (2, True, False, lambda a, b: _nz((a << (b & 31)) & M32)),
     "s_lshr_b32": (2, True, False, lambda a, b: _nz(a >> (b & 31))),
     "s_and_b32": (2, True, False, lambda a, b: _nz(a & b)),
+    "s_or_b32": (2, True, False, lambda a, b: _nz(a | b)),
     "s_min_u32": (2, True, False, lambda a, b: (min(a, b), a < b)),
     "s_lshr_b64": (2, True, False, lambda a, b: (a >> (b & 63), a >> (b & 63) != 0)),
     "s_cselect_b32": (2, True, True, lambda a, b, c: (a if c else b, KEEP)),

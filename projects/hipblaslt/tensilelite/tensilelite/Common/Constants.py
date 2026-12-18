@@ -24,6 +24,9 @@ MAX_FILENAME_LENGTH: int = 64
 SDMA_COPY_FIELD_BITS_GFX9: tuple = (19, 14)
 SDMA_COPY_FIELD_BITS_GFX1250: tuple = (16, 16)
 
+# The BufferOOB symbol of the kernels: num_records of an SRD with no size limit.
+BUFFER_OOB: int = 0xFFFFF000
+
 # Characters to use for GEMM naming, e.g., C[ij]=Sum[k] A[ik]*B[jk]
 INDEX_CHARS: str = "IJKLMNOPQRSTUVWXYZ"
 
