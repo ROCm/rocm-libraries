@@ -394,6 +394,36 @@ TYPED_TEST(matrix_csr, inverse_diagonal_without_stored_entries_is_all_ones)
     EXPECT_EQ(values_of(*inv), std::vector<T>(3, 1));
 }
 
+#ifdef SUPPORT_COMPLEX
+namespace
+{
+    template <typename P>
+    class complex_matrix_csr : public matrix_csr<P>
+    {
+    };
+}
+
+TYPED_TEST_SUITE(complex_matrix_csr, WithBackends<ComplexTypes>, TypedName);
+
+TYPED_TEST(complex_matrix_csr, inverse_diagonal_distinguishes_imaginary_missing_and_zero_entries)
+{
+    using T = typename TypeParam::value_type;
+    Csr<T> ref(3);
+    ref.add(0, T(0, 2));
+    ref.end_row();
+    ref.add(0, T(1, 1));
+    ref.end_row();
+    ref.add(2, T(0));
+    ref.end_row();
+
+    auto A = this->make(ref);
+    ASSERT_NE(A, nullptr);
+    auto inv = make_vector(TypeParam::backend, std::vector<T>(3, T(-7)));
+    ASSERT_TRUE(A->ExtractInverseDiagonal(inv.get()));
+    EXPECT_EQ(values_of(*inv), (std::vector<T>{T(0, -0.5), T(1), T(1)}));
+}
+#endif
+
 TYPED_TEST(matrix_csr, extract_triangular_parts)
 {
     using T          = typename TypeParam::value_type;

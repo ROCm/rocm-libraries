@@ -1203,6 +1203,7 @@ TYPED_TEST(preconditioners, jacobi_and_tns_treat_missing_and_stored_zero_diagona
     // For TNS, cover K = I - L + L^2 also when L^2 or L itself has no entries.
     const std::vector<std::pair<std::string, Csr<T>>> cases = {
         {"one zero", from_dense<T>(3, 3, {2, -1, 0, -1, 1, -1, 0, -1, 4})},
+        {"empty middle row", from_dense<T>(3, 3, {2, 0, -1, 0, 1, 0, -1, 0, 4})},
         {"zero diagonal", from_dense<T>(2, 2, {1, -1, -1, 1})},
         {"upper triangular", from_dense<T>(2, 2, {1, 1, 0, 2})},
         {"zero matrix", from_dense<T>(2, 2, {1, 0, 0, 1})},
@@ -2015,6 +2016,47 @@ TYPED_TEST(preconditioners, tns_applies_the_truncated_neumann_series)
         p.SetOperator(*A);
         p.Build();
         expect_near(apply(p, *A, r), truncated_neumann(ref, r), scaled_tol<T>(1e-14));
+    }
+}
+
+TYPED_TEST(preconditioners, tns_keeps_both_lower_entries_with_descending_dia_offsets)
+{
+    using T = typename TypeParam::value_type;
+    // The last row has no diagonal and its two lower entries arrive in column order 1, 0.
+    const std::vector<T> dense = {1, 0, 1, 0, 1, 2, 1, 2, 0};
+    const int            n = 3, ndiag = 5;
+    int*                 offset = nullptr;
+    T*                   val    = nullptr;
+    rocalution::allocate_host(ndiag, &offset);
+    rocalution::allocate_host(n * ndiag, &val);
+    for(int d = 0; d < ndiag; ++d)
+    {
+        offset[d] = n - 1 - d;
+        for(int i = 0; i < n; ++i)
+        {
+            const int j    = i + offset[d];
+            val[d * n + i] = j >= 0 && j < n ? dense[i * n + j] : T(0);
+        }
+    }
+
+    Matrix<T> A;
+    A.SetDataPtrDIA(&offset, &val, "descending", n * ndiag, n, n, ndiag);
+    if(this->backend() == Backend::Accelerator)
+    {
+        A.MoveToAccelerator();
+    }
+
+    // Dinv = I and L^2 = 0, so applying (I - L)^T (I - L) to e_2 gives [-1, -2, 1].
+    const std::vector<T> r = {0, 0, 1};
+    for(bool implicit : {true, false})
+    {
+        SCOPED_TRACE(implicit ? "implicit" : "explicit");
+        rocalution::TNS<Matrix<T>, Vector<T>, T> p;
+        p.Set(implicit);
+        p.SetOperator(A);
+        p.Build();
+        EXPECT_EQ(apply(p, A, r), (std::vector<T>{-1, -2, 1}));
+        EXPECT_EQ(A.GetFormat(), rocalution::DIA);
     }
 }
 
