@@ -265,8 +265,22 @@ namespace
                       rocsparse_status_success);
         }
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        const auto guard_intact = [&]() {
+            if(c.guard_tail == 0)
+                return true;
+            const std::vector<char> b = buffer.host();
+            return std::count(b.begin() + bsz, b.begin() + bsz + c.guard_tail, guard)
+                   == static_cast<std::ptrdiff_t>(c.guard_tail);
+        };
+        ASSERT_TRUE(guard_intact()) << "nnz stage wrote past the " << bsz << " byte buffer";
         const int64_t nnzb_C = c.device ? nnzb_dev.host()[0] : nnzb_host;
         ASSERT_EQ(nnzb_C, want.nnzb());
+        // The compute stage fills each row of C up to the offsets of the nnz stage, and a
+        // wrong interior offset can hang it, so they are checked first.
+        std::vector<rocsparse_int> want_ptr;
+        for(int64_t p : want.ptr)
+            want_ptr.push_back(static_cast<rocsparse_int>(p + c.base_C));
+        ASSERT_EQ(pC.host(), want_ptr) << "C row pointer after the nnz stage";
 
         DevBuf<rocsparse_int> iC(static_cast<size_t>(nnzb_C));
         DevBuf<T>             vC(static_cast<size_t>(nnzb_C * bd * bd));
@@ -342,13 +356,7 @@ namespace
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
 
         expect_bsr_equal<T>(pC.host(), iC.host(), vC.host(), want, c.dir, c.base_C, !c.bsr);
-        if(c.guard_tail > 0)
-        {
-            const std::vector<char> b = buffer.host();
-            EXPECT_EQ(std::count(b.begin() + bsz, b.begin() + bsz + c.guard_tail, guard),
-                      static_cast<std::ptrdiff_t>(c.guard_tail))
-                << "written past the " << bsz << " byte buffer";
-        }
+        EXPECT_TRUE(guard_intact()) << "written past the " << bsz << " byte buffer";
     }
 
     template <typename T>
