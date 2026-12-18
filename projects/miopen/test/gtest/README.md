@@ -46,12 +46,13 @@ exactly that `StaticFDBSync` param ran and opened the named SystemDB:
 | `gfx110X-all` | `gfx1100` | 96 | `gfx1100_48` | `gfx110060` |
 | `gfx110X-all` | `gfx1101` | 54 | `gfx1101_27` | `gfx110136` |
 | `gfx110X-all` | `gfx1102` | 32 | `gfx1102_0` | `gfx110220` |
+| `gfx1150` | `gfx1150` | 16 | `gfx1150_8` | `gfx115010` |
 | `gfx120X-all` | `gfx1200` | 32 | `gfx1200_0` | `gfx120020` |
 | `gfx120X-all` | `gfx1201` | 64 | `gfx1201_32` | `gfx120140` |
 | `gfx125X-dcgpu` | `gfx1250` | 256 | `gfx1250_256` | `gfx1250100` |
 
 The CU column is the physical CU count that the SystemDB name encodes. HIP reports
-WGPs on gfx11 and gfx12, so the gfx1100, gfx1101 and gfx1201 params carry half of it. The
+WGPs on gfx11 and gfx12, so the gfx1100, gfx1101, gfx1150 and gfx1201 params carry half of it. The
 `gfx1102_0` and `gfx1200_0` params do not identify a SystemDB at all, which is
 why the runner also compares the basename of the find-db that `db_sync.cpp` prints for the run.
 

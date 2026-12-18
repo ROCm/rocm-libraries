@@ -375,6 +375,7 @@ inline std::vector<std::string> enrolledKnobs(const std::string& slot)
                 "gqa_pack",
                 "block_threads",
                 "block_kv",
+                "bwd_policy",
                 "split_q"};
     }
     return {"head_dim",
@@ -390,6 +391,7 @@ inline std::vector<std::string> enrolledKnobs(const std::string& slot)
             "store_db",
             "bias_stage",
             "block_threads",
+            "bwd_policy",
             "split_kv"};
 }
 
