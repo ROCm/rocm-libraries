@@ -59,7 +59,7 @@ std::vector<rocfft_brick_t> rocfft_field_t::type_bricks(std::vector<rocfft_brick
                                           "the requested array type and precision");
         }
         if(!has_array_type)
-            layout.array_type = array_type;
+            layout.set_array_type(array_type);
         if(!has_precision)
             layout.set_precision(precision);
     }
@@ -102,6 +102,11 @@ rocfft_field_t::rocfft_field_t(std::vector<rocfft_brick_t> field_bricks)
         {
             throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
                                         + " requires dimensionally-consistent bricks");
+        }
+        if(brick.layout.embedding != ref.embedding)
+        {
+            throw std::invalid_argument(ROCFFT_CURRENT_FUNCTION
+                                        + " requires bricks with consistent embeddings");
         }
         const auto brick_upper = brick.layout.upper();
         for(size_t idx = 0; idx < brick_upper.size(); idx++)
@@ -261,17 +266,18 @@ std::optional<rocfft_field_t> rocfft_field_t::get_other_embarrassingly_parallel_
         }
         else
         {
-            // use default, packed contiguous layout for the other I/O
+            // use default, packed contiguous layout with zero offsets for the other I/O
             auto& layout = ret_bricks[brick_idx].layout;
+            layout.set_offsets({0, 0});
             switch(array_type)
             {
             case rocfft_array_type_real:
-                layout[0].upper   = layout[0].upper / 2 + 1;
-                layout.array_type = rocfft_array_type_hermitian_interleaved;
+                layout[0].upper = layout[0].upper / 2 + 1;
+                layout.set_array_type(rocfft_array_type_hermitian_interleaved);
                 break;
             case rocfft_array_type_hermitian_interleaved:
-                layout[0].upper   = 2 * (layout[0].upper - 1) + other_innermost_length_is_odd;
-                layout.array_type = rocfft_array_type_real;
+                layout[0].upper = 2 * (layout[0].upper - 1) + other_innermost_length_is_odd;
+                layout.set_array_type(rocfft_array_type_real);
                 break;
             default:
                 break; // complex array types are unchanged
@@ -307,4 +313,30 @@ rocfft_field_t rocfft_field_t::reinterpret_as(rocfft_array_type new_array_type) 
     for(const auto& brick : bricks)
         relabeled_bricks.emplace_back(brick.layout.reinterpret_as(new_array_type), brick.location);
     return rocfft_field_t(std::move(relabeled_bricks));
+}
+
+rocfft_field_t rocfft_field_t::get_field_for_len_axes(const std::set<size_t>& len_dims) const
+{
+    require_finalized();
+    std::vector<rocfft_brick_t> embedded_bricks;
+    embedded_bricks.reserve(bricks.size());
+    for(const auto& brick : bricks)
+        embedded_bricks.emplace_back(brick.layout.get_data_set_for_len_axes(len_dims),
+                                     brick.location);
+    // Except for real fields, views of fewer length axes are complex (see
+    // data_set_t::get_data_set_for_len_axes)
+    return rocfft_field_t(std::move(embedded_bricks));
+}
+
+rocfft_field_t rocfft_field_t::get_embedding_field() const
+{
+    require_finalized();
+    // bricks share the same embedding (enforced upon construction)
+    if(!bricks.front().layout.is_embedded())
+        return *this;
+    std::vector<rocfft_brick_t> embedding_bricks;
+    embedding_bricks.reserve(bricks.size());
+    for(const auto& brick : bricks)
+        embedding_bricks.emplace_back(brick.layout.get_embedding_data_set(), brick.location);
+    return rocfft_field_t(std::move(embedding_bricks));
 }

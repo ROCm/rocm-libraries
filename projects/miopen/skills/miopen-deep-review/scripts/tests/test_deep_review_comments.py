@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the miopen-deep-review skill's comments.py (hunk anchoring)."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -594,3 +595,42 @@ def test_general_removed_content_item_has_one_removed_anchor(comments, repo, tmp
     )
     general = draft(comments, ev).split("## General")[1]
     assert "- a.txt:8 (removed) (CORR-1," in general and "a.txt:2" not in general
+
+
+def test_draft_appends_hybrid_github_links_in_pr_mode_only(comments, repo, tmp_path):
+    _, _, head = repo
+    repo_url = "https://github.com/example/repo"
+    pr_url = f"{repo_url}/pull/42"
+    rows = [
+        ("CORR-1", "BLOCKING", "a.txt:5", "In-hunk bug.", "OPEN", "defect"),
+        ("CORR-2", "IMPORTANT", "a.txt:2", "Out-of-hunk bug.", "OPEN", "defect"),
+        ("CORR-3", "SUGGESTION", "./a.txt:5", "In-hunk suggestion.", "OPEN", "defect"),
+        ("CORR-4", "FUTURE WORK", "a.txt:1", "Out-of-hunk future.", "OPEN", "defect"),
+        ("CORR-5", "IMPORTANT", "$BASE:a.txt:8", "Removed line bug.", "OPEN", "defect"),
+    ]
+    ev_pr = build(tmp_path / "pr", repo, rows)
+    pin_pr = ev_pr / "r1" / "PIN.md"
+    pin_pr.write_text(f"Change: {pr_url}/files\n" + pin_pr.read_text())
+    out_pr = draft(comments, ev_pr)
+    digest = hashlib.sha256(b"a.txt").hexdigest()
+    assert f"### a.txt:5 ([diff]({pr_url}/files#diff-{digest}R5))" in out_pr
+    assert f"- a.txt:2 ([file]({repo_url}/blob/{head}/a.txt#L2))" in out_pr
+    assert f"- ./a.txt:5 ([diff]({pr_url}/files#diff-{digest}R5))" in out_pr
+    assert f"- a.txt:1 ([file]({repo_url}/blob/{head}/a.txt#L1))" in out_pr
+    assert "- a.txt:8 (removed) (CORR-5," in out_pr
+
+    ev_local = build(tmp_path / "local", repo, rows)
+    pin_local = ev_local / "r1" / "PIN.md"
+    pin_local.write_text("Change: branch:users/dev/feat\n" + pin_local.read_text())
+    out_local = draft(comments, ev_local)
+    assert "https://github.com/" not in out_local
+    assert "([diff]" not in out_local and "([file]" not in out_local
+
+
+def test_pr_anchor_link_edge_cases(comments):
+    pr_url = "https://github.com/example/repo/pull/42"
+    assert comments.pr_anchor_link(pr_url, "", "a.txt", 2, False) == ""
+    assert (
+        comments.pr_anchor_link(pr_url, "deadbeef", "./dir/a#1.txt", 7, False)
+        == " ([file](https://github.com/example/repo/blob/deadbeef/dir/a%231.txt#L7))"
+    )

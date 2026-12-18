@@ -351,6 +351,7 @@ std::map<std::string, int> initArchCaps(const IsaVersion& v, GfxArchID archID) {
     rv["RequiresXCntForVolatileVMEM"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
     rv["EnableXnackReplay"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
     rv["DefaultScopeIsCULocal"] = checkInList(v, {{12, 5, 0}, {12, 5, 1}});
+    rv["RequiresVNopAfterTensorOp"] = checkInList(v, {{12, 5, 0}});
 
     rv["LDSBankCount"] = 64;
     rv["LDSBankWidth"] = 4;

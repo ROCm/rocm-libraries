@@ -476,6 +476,8 @@ DEF_BATCH(.format = VGLOBAL_LOAD,
     GlobalLoadB32Inst, "global_load_b32", .logical = "GlobalLoadB32",
     GlobalLoadB64Inst, "global_load_b64", .logical = "GlobalLoadB64",
         .operand_fields = { {D0, .size=64} },
+    GlobalLoadB128Inst, "global_load_b128", .logical = "GlobalLoadB128",
+        .operand_fields = { {D0, .size=128} },
 )
 DEF_BATCH(.format = VGLOBAL_STORE,
     GlobalStoreB32Inst, "global_store_b32", .logical = "GlobalStoreB32",

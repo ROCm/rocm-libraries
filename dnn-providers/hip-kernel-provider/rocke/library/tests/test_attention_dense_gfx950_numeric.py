@@ -2286,6 +2286,28 @@ _BAND_CASES = [
     pytest.param(1050, 1000, 0, 64, False, True, id="lookahead-ragged-1050x1000"),
 ]
 
+# Right bounds that reach every key (R >= skv - 1, up to INT32_MAX). Dispatch serves
+# them on the non-causal body; the oracle still uses the requested band. Dispatch-only:
+# the spec itself rejects right_bound >= 2**30.
+_FOLDED_BAND_CASES = [
+    pytest.param(1024, 1024, 0, 1023, False, False, id="right-skv-minus-1-1024x1024"),
+    pytest.param(
+        512, 1024, 128, 1023, False, False, id="w128-right-skv-minus-1-512x1024"
+    ),
+    pytest.param(
+        1024,
+        1024,
+        128,
+        2**31 - 1,
+        True,
+        False,
+        id="persist-w128-right-intmax-1024x1024",
+    ),
+    pytest.param(
+        1000, 1050, 0, 2**31 - 1, False, True, id="ragged-right-intmax-1000x1050"
+    ),
+]
+
 
 # batch > 1 matters: a q-block that sits entirely past the keys must not read the next
 # batch's tokens, and with batch == 1 the over-read lands in zero-filled (out-of-range)
@@ -2344,7 +2366,9 @@ class TestDenseBandNumeric:
 
     @requires_gfx950_gpu
     @pytest.mark.gpu
-    @pytest.mark.parametrize("sq,skv,window,right,persistent,ragged", _BAND_CASES)
+    @pytest.mark.parametrize(
+        "sq,skv,window,right,persistent,ragged", _BAND_CASES + _FOLDED_BAND_CASES
+    )
     def test_dispatched_request_matches_band(
         self, sq, skv, window, right, persistent, ragged
     ):
@@ -2368,7 +2392,9 @@ class TestDenseBandNumeric:
         spec = attention_tuning_spec(
             req, "gfx950_dense_persist" if persistent else "gfx950_dense_grid"
         ).kernel_spec
-        assert spec.causal == (right >= 0) and spec.right_bound == max(right, 0)
+        folded = right >= skv - 1  # every key visible: served non-causally
+        causal = right >= 0 and not folded
+        assert spec.causal == causal and spec.right_bound == (right if causal else 0)
         assert spec.ragged == ragged and spec.persistent == persistent
         rng = np.random.default_rng(1)
         q = operand(rng, (_BAND_BATCH, sq, 4, 128), "bf16")
@@ -2813,6 +2839,68 @@ class TestDenseScalarKnobsNumeric:
             assert_close(lse_got[has_key], expected_lse[has_key], LSE_TOLERANCE)
             assert bool((lse_got[~has_key] == float("-inf")).all())
             assert same_bits(host_values(on_lse), host_values(off_lse))
+
+
+@requires_gfx950_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "dtype,causal", [("bf16", True), ("fp16", True), ("bf16", False)]
+)
+def test_dispatched_packed_single_sequence(dtype, causal):
+    """One packed sequence (``layout='ragged'``, ``batch=1``) dispatches to the dense
+    kernel, writes the bits the contiguous layout writes, and matches fp32 SDPA.
+
+    The packed tensors are ``[S, H, D]`` with an int32 ``[0, S]`` ``cu_seqlens``
+    pair; the binding views them as the one ``[1, S, H, D]`` row, so ``out`` is
+    written in place and equals the contiguous launch's.
+    """
+    from dispatch.attention import AttentionRequest, dispatch_attention
+
+    sq, hq, hkv, d = 2048, 32, 8, 128
+
+    def request(layout):
+        return AttentionRequest(
+            batch=1,
+            nhead_q=hq,
+            nhead_k=hkv,
+            seqlen_q=sq,
+            seqlen_k=sq,
+            hdim_q=d,
+            hdim_v=d,
+            arch="gfx950",
+            mask_type=1 if causal else 0,
+            dtype=dtype,
+            layout=layout,
+        )
+
+    packed = dispatch_attention(request("ragged"))
+    contiguous = dispatch_attention(request("dense"))
+    assert packed.candidate.name == contiguous.candidate.name
+    assert packed.spec.path == "dense"
+
+    rng = np.random.default_rng(7)
+    scale = 1.0 / math.sqrt(d)
+    q = operand(rng, (sq, hq, d), dtype)
+    k = operand(rng, (sq, hkv, d), dtype)
+    v = operand(rng, (sq, hkv, d), dtype)
+    cu = DeviceArray(np.array([0, sq], dtype=np.int32), "int32")
+
+    def rows(array):
+        return array.view((1, *array.shape))
+
+    out = filled((sq, hq, d), dtype)
+    packed.bind_torch(
+        {"q": q, "k": k, "v": v, "out": out, "cu_seqlens_q": cu, "cu_seqlens_k": cu},
+        scale=scale,
+    ).launch()
+    out_rows = filled((1, sq, hq, d), dtype)
+    contiguous.bind_torch(
+        {"q": rows(q), "k": rows(k), "v": rows(v), "out": out_rows}, scale=scale
+    ).launch()
+
+    assert same_bits(host_values(out), host_values(out_rows)[0])
+    ref = dense_reference(rows(q), rows(k), rows(v), scale, causal=causal)[0]
+    assert_close(out, ref[0], attention_tolerance(dtype))
 
 
 if __name__ == "__main__":

@@ -27,7 +27,8 @@ skills directory, for example `ln -s "$PWD/projects/miopen/skills/miopen-review"
 `git merge-base HEAD develop`. `ARG` that is a number, `#number` or a GitHub PR URL selects **PR
 mode** (`gh` takes either form). Anything else: ask, then stop.
 
-Gather in parallel: PR metadata (`gh pr view <PR> --json number,title,author,baseRefName,headRefName,url,additions,deletions,changedFiles,body`)
+Gather in parallel: PR metadata (`gh pr view <PR> --json number,title,author,baseRefName,headRefName,url,additions,deletions,changedFiles,body`,
+plus `gh api repos/<owner>/<repo>/pulls/<N> --jq '{base: .base.sha, head: .head.sha}'` for `<baseSha>` and `<headSha>`, where `<N>` is the numeric PR number)
 or the commit log, and the file-level summary. Stop and report if there is nothing to review or `gh`
 fails.
 
@@ -243,7 +244,7 @@ guess credentials, and do not acquire hardware on your own.
 Print it inline; write no file. Keep it scannable.
 
 ```
-*Review - <branch or PR #N: title>* (<head> -> <base>, +<add>/-<del>, <files> files)
+*Review - <branch or PR #N: title>* (<baseSha>...<headSha>, +<add>/-<del>, <files> files)
 Confirmed: X | Overstated: Y | Rejected: Z | Blind spots: B
 <1-2 sentences: the headline finding, or "no blockers">
 ```
@@ -252,7 +253,7 @@ Then a flat list, sorted by verdict (Confirmed, Overstated, Rejected) and severi
 finding per two lines:
 
 ```
-<icon> <SEVERITY> - <file:line> - <description> [reproduced|not reproduced|inconclusive|static]
+<icon> <SEVERITY> - `<file:line>` [([diff](...) | [file](...))] - <description> [reproduced|not reproduced|inconclusive|static]
        -> <one-line fix>
 ```
 
@@ -268,6 +269,19 @@ and recommended tier. These are review questions, not defects, unless the select
 required coverage or exceeds its budget.
 
 End with the level you used and why, and the deep-review recommendation from Step 0 if it applied.
+
+Always keep `path:line` plain (not wrapped in a link) so editors and terminals can open it locally.
+In PR mode, append a separate GitHub link right after `path:line` (local report and draft headers
+only, never inside posted comment bodies):
+- In-diff line: `([diff](https://github.com/<owner>/<repo>/pull/<N>/files#diff-<sha256(path)>R<line>))`
+  for head-side lines, or `...#diff-<sha256(path)>L<line>` for base-side/removed lines, where
+  `<sha256(path)>` is the SHA-256 hex digest of the unencoded repo-relative path (`printf '%s' "$path" | sha256sum`).
+- Out-of-diff line: `([file](https://github.com/<owner>/<repo>/blob/<headSha>/<encodedPath>#L<line>))`
+  for head-side lines, or `.../blob/<baseSha>/<encodedPath>#L<line>` for base-side lines, where
+  `<encodedPath>` percent-encodes each path segment (e.g. `urllib.parse.quote(path, safe="/")`) so
+  spaces, `#`, and parentheses stay valid in Markdown links.
+In local mode (no PR), emit plain `path:line` only (or `<mergeBaseSha>..<headSha>` in the header)—never
+emit GitHub URLs for unpushed commits.
 
 ## Step 6 - Draft comments (no posting)
 
@@ -312,13 +326,14 @@ instead of using the draft and posting steps below.
 - One top-level summary comment: overview, count of suggestions and which are verified, and a line stating
   the review was AI-assisted.
 
-Show each draft with a line in the format `<number>. <priority> · <path:line or General>`,
-separate from the body. Use `General` for the summary and other unanchored drafts.
-Keep surviving numbers stable when drafts are dropped or edited. The line is local
-review metadata, not part of the approved comment body.
+Show each draft with a line in the format `<number>. <priority> · <path:line or General>`
+(with the same `([diff](...))` suffix in PR mode when anchored), separate from the body. Use
+`General` for the summary and other unanchored drafts. Keep surviving numbers stable when drafts
+are dropped or edited. The line (including any `[diff]` link) is local review metadata, not part of
+the approved comment body.
 Start an Optional or Nit comment body with `Optional:` or `Nit:` before presenting
 it for approval. Keep that prefix when posting.
-For example:
+For example (local mode):
 
 ```text
 6. P2 · projects/miopen/src/kernels/MIOpenBatchNormBwdSpatial.cpp:485

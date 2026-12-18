@@ -128,7 +128,7 @@ there is no associated defect finding.>
 | # | Question | Recommendation |
 ## Fix list, in priority order
 ### 1. <theme, stated as the consequence>
-- **<one-line problem>** (`path:line`): consequence. Fix: <smallest change>.
+- **<one-line problem>** (`path:line` [([diff](...) | [file](...))]): consequence. Fix: <smallest change>.
 <test gaps: group by theme; name the surviving mutation and the test to add>
 ## Lower priority (<n> suggestions, <m> future work)
 <a few bullets batched by theme; `LEDGER.md` holds the full list>
@@ -140,6 +140,16 @@ there is no associated defect finding.>
 <`$EVIDENCE` paths: `LEDGER.md`, `r<N>/COMMENTS.md`, `r<N>/verify/`. Nothing posted.>
 ```
 
+Keep `path:line` plain so editors and terminals can open it locally. In PR mode, append a separate
+`([diff](https://github.com/<owner>/<repo>/pull/<pr>/files#diff-<sha256(path)>R<line>))` for
+head-side in-diff lines (or `...#diff-<sha256(path)>L<line>` for base-side/removed lines, where
+`<sha256(path)>` is the SHA-256 hex digest of the unencoded repo-relative path with no trailing
+newline, e.g. `printf '%s' "$path" | sha256sum`), or
+`([file](https://github.com/<owner>/<repo>/blob/<headSha>/<encodedPath>#L<line>))` for head-side
+out-of-diff lines (and `.../blob/<baseSha>/<encodedPath>#L<line>` for base-side lines), where
+`<encodedPath>` percent-encodes each path segment (e.g. `urllib.parse.quote(path, safe="/")`).
+In local mode (no PR), omit GitHub links.
+
 ## COMMENTS.md
 
 Local drafts for the user. `OPEN` findings of any tier, `UNVERIFIED` `BLOCKING` or
@@ -149,13 +159,16 @@ findings under `## General`, one item per finding, below a `**<tier>: <kind>**` 
 open questions under `## General` below `**Decision needed**`, with their options and
 recommendation.
 
-`comments.py draft` writes the first draft. A `BLOCKING` or `IMPORTANT` finding with an
-anchor inside a changed new-side hunk between `$BASE` and `$HEAD` gets one
-`### <path>:<line> (<ID>, <tier>)` entry (problem, consequence, smallest fix). The hunk
-ranges come from `-U0` `@@ +<start>,<count>` headers; a count of 0 is an empty range. A
-finding outside every hunk or about removed content (`$BASE:` anchors) goes under
-`## General` with one `path:line` anchor and its one-line claim. A `$HEAD:path:line`
-anchor counts as `path:line`. Pasted text carries no code fences, `$VAR`s, lane stems,
+`comments.py draft` writes the first draft from those ledger rows. A `BLOCKING` or
+`IMPORTANT` finding with an anchor inside a changed new-side hunk between `$BASE` and
+`$HEAD` gets one `### <path>:<line> (<ID>, <tier>)` entry (with a `([diff](...))` link in
+PR mode; problem, consequence, smallest fix). The hunk ranges come from `-U0`
+`@@ +<start>,<count>` headers; a count of 0 is an empty range. A finding outside every
+hunk or about removed content (`$BASE:` anchors) goes under `## General` with one
+`path:line` anchor (plus `([diff](...))` or `([file](...))` in PR mode for non-removed
+anchors, including `SUGGESTION` and `FUTURE WORK` items) and its one-line claim. A
+`$HEAD:path:line` anchor counts as `path:line`. Pasted text carries no code fences,
+`$VAR`s, lane stems,
 provisional IDs or `$EVIDENCE` paths. Edit the draft before the user sees it.
 
 ### Comment handoff JSON
