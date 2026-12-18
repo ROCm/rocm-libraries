@@ -51,6 +51,10 @@ test_categories:
       - "*DeviceBfp16.*"
       - "*DeviceFp32.*"
       - "*DeviceFp64.*"
+      # Quick BatchnormFwdInference golden-data cases run in standard instead of quick (both
+      # CpuRef and GpuRef) so quick stays within its time budget across all executors.
+      - "quick_BatchnormFwdInference_*_CpuRef.*"
+      - "quick_BatchnormFwdInference_*_GpuRef.*"
     labels:
       - "quick"
       - "standard"
@@ -62,6 +66,9 @@ test_categories:
     test_patterns:
       - "Standard*"
       - "standard_*"
+      # Moved from quick (both CpuRef and GpuRef excluded from quick and ffm-quick)
+      - "quick_BatchnormFwdInference_*_CpuRef.*"
+      - "quick_BatchnormFwdInference_*_GpuRef.*"
       # Tests that need a device: the suite name carries the marker `Device` (before a
       # trailing datatype, which the test-name rule requires to be last). Each compiles HipRTC
       # kernels (~0.4 s per kernel variant), which was most of the unit-test quick tier; the
@@ -136,6 +143,9 @@ test_categories:
       # that holds on hardware, not on FFM. Real-GPU lanes still run these
       # cases and the CpuRef lane still validates the same bundles on the host.
       - "quick_SdpaFwd_*_GpuRef.*"
+      # Quick BatchnormFwdInference golden-data cases run in standard only (both CpuRef and GpuRef)
+      - "quick_BatchnormFwdInference_*_CpuRef.*"
+      - "quick_BatchnormFwdInference_*_GpuRef.*"
     labels:
       - "ffm-quick"
       - "ffm-full"

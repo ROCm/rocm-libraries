@@ -222,7 +222,7 @@ TEST(TestGpuBatchnormFwdInfVariancePlanBuilder, IsApplicableReturnsFalseForWrong
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
-TEST(TestGpuBatchnormFwdInfVariancePlanBuilder, IsApplicableFalseWhenEpsilonIsRuntimePassByValue)
+TEST(TestGpuBatchnormFwdInfVariancePlanBuilder, IsApplicableTrueWhenEpsilonIsRuntimePassByValue)
 {
     const auto builder = createBatchnormWithVarianceGraphWithRuntimeEpsilon();
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
@@ -230,7 +230,102 @@ TEST(TestGpuBatchnormFwdInfVariancePlanBuilder, IsApplicableFalseWhenEpsilonIsRu
 
     const GpuBatchnormFwdInfVariancePlanBuilder patient;
 
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+}
+
+TEST(TestGpuBatchnormFwdInfVariancePlanBuilder, IsApplicableFalseWhenNonScalarOperandIsPassByValue)
+{
+    const auto baseBuilder
+        = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper baseGraph(
+        baseBuilder.GetBufferPointer(), baseBuilder.GetSize());
+    const auto* nodeAttrs
+        = baseGraph.getNode(0).attributes_as_BatchnormInferenceAttributesVarianceExt();
+    ASSERT_NE(nodeAttrs, nullptr);
+
+    const GpuBatchnormFwdInfVariancePlanBuilder patient;
+    ASSERT_TRUE(patient.isApplicable(baseGraph.getNode(0), baseGraph.getTensorMap()));
+
+    const std::vector<int64_t> nonScalarUids = {nodeAttrs->x_tensor_uid(),
+                                                nodeAttrs->scale_tensor_uid(),
+                                                nodeAttrs->bias_tensor_uid(),
+                                                nodeAttrs->mean_tensor_uid(),
+                                                nodeAttrs->variance_tensor_uid(),
+                                                nodeAttrs->y_tensor_uid()};
+
+    for(const int64_t uid : nonScalarUids)
+    {
+        const auto runtimeGraphT = UnPackGraph(baseBuilder.GetBufferPointer());
+        for(const auto& tensor : runtimeGraphT->tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->is_runtime_pass_by_value = true;
+            }
+        }
+        flatbuffers::FlatBufferBuilder runtimeBuilder;
+        runtimeBuilder.Finish(Graph::Pack(runtimeBuilder, runtimeGraphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper runtimeGraph(
+            runtimeBuilder.GetBufferPointer(), runtimeBuilder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(runtimeGraph.getNode(0), runtimeGraph.getTensorMap()))
+            << "uid " << uid;
+
+        const auto bakedGraphT = UnPackGraph(baseBuilder.GetBufferPointer());
+        for(const auto& tensor : bakedGraphT->tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->value.Set(Float32Value(1.0f));
+            }
+        }
+        flatbuffers::FlatBufferBuilder bakedBuilder;
+        bakedBuilder.Finish(Graph::Pack(bakedBuilder, bakedGraphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bakedGraph(
+            bakedBuilder.GetBufferPointer(), bakedBuilder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(bakedGraph.getNode(0), bakedGraph.getTensorMap()))
+            << "baked uid " << uid;
+    }
+}
+
+TEST(TestGpuBatchnormFwdInfVariancePlanBuilder, IsApplicableFalseWhenTensorIsRagged)
+{
+    const auto baseBuilder
+        = hipdnn_test_sdk::utilities::createValidBatchnormWithVarianceInferenceGraph();
+    const auto graphT = UnPackGraph(baseBuilder.GetBufferPointer());
+    ASSERT_FALSE(graphT->tensors.empty());
+    graphT->tensors[0]->ragged_offset_tensor_uid = graphT->tensors[0]->uid;
+
+    flatbuffers::FlatBufferBuilder raggedBuilder;
+    raggedBuilder.Finish(Graph::Pack(raggedBuilder, graphT.get()));
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper raggedGraph(
+        raggedBuilder.GetBufferPointer(), raggedBuilder.GetSize());
+
+    const GpuBatchnormFwdInfVariancePlanBuilder patient;
+    EXPECT_FALSE(patient.isApplicable(raggedGraph.getNode(0), raggedGraph.getTensorMap()));
+}
+
+TEST(TestGpuBatchnormFwdInfVariancePlanBuilder,
+     IsApplicableFalseWhenEpsilonIsUnsupportedRuntimePassByValueType)
+{
+    const auto baseBuilder = createBatchnormWithVarianceGraphWithRuntimeEpsilon();
+    const auto graphT = UnPackGraph(baseBuilder.GetBufferPointer());
+    for(const auto& tensor : graphT->tensors)
+    {
+        if(tensor->uid == 7)
+        {
+            tensor->data_type = DataType::INT8;
+            tensor->value = {};
+            tensor->is_runtime_pass_by_value = true;
+        }
+    }
+
+    flatbuffers::FlatBufferBuilder badEpsilonBuilder;
+    badEpsilonBuilder.Finish(Graph::Pack(badEpsilonBuilder, graphT.get()));
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper badEpsilonGraph(
+        badEpsilonBuilder.GetBufferPointer(), badEpsilonBuilder.GetSize());
+
+    const GpuBatchnormFwdInfVariancePlanBuilder patient;
+    EXPECT_FALSE(patient.isApplicable(badEpsilonGraph.getNode(0), badEpsilonGraph.getTensorMap()));
 }
 
 TEST(TestGpuBatchnormFwdInfVariancePlanBuilder,
@@ -448,6 +543,122 @@ TEST(TestGpuBatchnormFwdInfVariancePlanDevice, ExecutePlanWithDoubleEpsilon)
         TensorLayout::NHWC,
         batchnorm::getToleranceInferenceWithVariance<float>(),
         DataType::DOUBLE);
+}
+
+TEST(TestGpuBatchnormFwdInfVariancePlanDevice, ExecutePlanWithRuntimePassByValueEpsilon)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> dims = {2, 3, 4, 4};
+    const auto ioStrides = generateStrides(dims, TensorLayout::NCHW.strideOrder);
+    const auto perChannelDims = getDerivedShape(dims);
+    const auto perChannelStrides = generateStrides(perChannelDims, TensorLayout::NCHW.strideOrder);
+    const std::vector<int64_t> scalarDims = {1};
+
+    constexpr int64_t X_UID = 1;
+    constexpr int64_t Y_UID = 2;
+    constexpr int64_t SCALE_UID = 3;
+    constexpr int64_t BIAS_UID = 4;
+    constexpr int64_t MEAN_UID = 5;
+    constexpr int64_t VARIANCE_UID = 6;
+    constexpr int64_t EPSILON_UID = 7;
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, X_UID, "x", DataType::FLOAT, &ioStrides, &dims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, Y_UID, "y", DataType::FLOAT, &ioStrides, &dims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, SCALE_UID, "scale", DataType::FLOAT, &perChannelStrides, &perChannelDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, BIAS_UID, "bias", DataType::FLOAT, &perChannelStrides, &perChannelDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, MEAN_UID, "mean", DataType::FLOAT, &perChannelStrides, &perChannelDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, VARIANCE_UID, "variance", DataType::FLOAT, &perChannelStrides, &perChannelDims));
+    tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                   EPSILON_UID,
+                                                   "epsilon",
+                                                   DataType::FLOAT,
+                                                   &scalarDims,
+                                                   &scalarDims,
+                                                   false,
+                                                   TensorValue::NONE,
+                                                   0,
+                                                   true));
+
+    const auto attrs = CreateBatchnormInferenceAttributesVarianceExt(
+        builder, X_UID, MEAN_UID, VARIANCE_UID, SCALE_UID, BIAS_UID, Y_UID, EPSILON_UID);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "batchnormWithVariance_Node",
+                                     DataType::FLOAT,
+                                     NodeAttributes::BatchnormInferenceAttributesVarianceExt,
+                                     attrs.Union()));
+    const auto graphOffset = CreateGraphDirect(builder,
+                                               "batchnormWithVariance_Graph",
+                                               DataType::FLOAT,
+                                               DataType::FLOAT,
+                                               DataType::FLOAT,
+                                               &tensors,
+                                               &nodes);
+    builder.Finish(graphOffset);
+
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+    const GpuBatchnormFwdInfVariancePlanBuilder planBuilder;
+    ASSERT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const auto gpuPlan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> xTensor(dims, ioStrides);
+    Tensor<float> cpuY(dims, ioStrides);
+    Tensor<float> gpuY(dims, ioStrides);
+    Tensor<float> scaleTensor(perChannelDims, perChannelStrides);
+    Tensor<float> biasTensor(perChannelDims, perChannelStrides);
+    Tensor<float> meanTensor(perChannelDims, perChannelStrides);
+    Tensor<float> varianceTensor(perChannelDims, perChannelStrides);
+    float epsilonHost = 0.25f;
+
+    unsigned int seed = 101;
+    fillWithRandomValues(xTensor, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(scaleTensor, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(biasTensor, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(meanTensor, -0.5f, 0.5f, seed++);
+    fillWithRandomValues(varianceTensor, 0.1f, 1.0f, seed++);
+
+    std::unordered_map<int64_t, void*> gpuVariantPack;
+    gpuVariantPack[X_UID] = xTensor.rawDeviceData();
+    gpuVariantPack[Y_UID] = gpuY.rawDeviceData();
+    gpuVariantPack[SCALE_UID] = scaleTensor.rawDeviceData();
+    gpuVariantPack[BIAS_UID] = biasTensor.rawDeviceData();
+    gpuVariantPack[MEAN_UID] = meanTensor.rawDeviceData();
+    gpuVariantPack[VARIANCE_UID] = varianceTensor.rawDeviceData();
+    gpuVariantPack[EPSILON_UID] = &epsilonHost;
+
+    gpuPlan->execute(gpuVariantPack);
+    gpuY.markDeviceModified();
+
+    std::unordered_map<int64_t, void*> cpuVariantPack;
+    cpuVariantPack[X_UID] = xTensor.rawHostData();
+    cpuVariantPack[Y_UID] = cpuY.rawHostData();
+    cpuVariantPack[SCALE_UID] = scaleTensor.rawHostData();
+    cpuVariantPack[BIAS_UID] = biasTensor.rawHostData();
+    cpuVariantPack[MEAN_UID] = meanTensor.rawHostData();
+    cpuVariantPack[VARIANCE_UID] = varianceTensor.rawHostData();
+    cpuVariantPack[EPSILON_UID] = &epsilonHost;
+
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
+    cpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), cpuVariantPack);
+    cpuY.markHostModified();
+
+    const auto* cpuYData = static_cast<const float*>(cpuY.rawHostData());
+    const auto* gpuYData = static_cast<const float*>(gpuY.rawHostData());
+    const float tolerance = batchnorm::getToleranceInferenceWithVariance<float>();
+    for(size_t i = 0; i < cpuY.elementCount(); ++i)
+    {
+        EXPECT_NEAR(gpuYData[i], cpuYData[i], tolerance) << "Mismatch in y at index " << i;
+    }
 }
 
 // ============================================================================

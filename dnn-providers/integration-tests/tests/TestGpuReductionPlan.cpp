@@ -7,10 +7,16 @@
 #include <unordered_map>
 #include <vector>
 
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
+#include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
+#include <hipdnn_test_sdk/utilities/Seeds.hpp>
+#include <hipdnn_test_sdk/utilities/TestTolerances.hpp>
+#include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "RaggedGraphTestUtils.hpp"
+#include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/gpu-graph-executor/detail/GpuReductionPlan.hpp"
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -142,6 +148,164 @@ TEST(TestGpuReductionPlanBuilder, IsApplicableReturnsFalseForIncorrectReductionM
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
+TEST(TestGpuReductionPlanBuilder, IsApplicableAcceptsAllNineModesAndDeclinesUnset)
+{
+    const GpuReductionPlanBuilder patient;
+    const std::vector<ReductionMode> validModes = {ReductionMode::ADD,
+                                                   ReductionMode::MUL,
+                                                   ReductionMode::MIN_OP,
+                                                   ReductionMode::MAX_OP,
+                                                   ReductionMode::AMAX,
+                                                   ReductionMode::AVG,
+                                                   ReductionMode::NORM1,
+                                                   ReductionMode::NORM2,
+                                                   ReductionMode::MUL_NO_ZEROS};
+
+    for(const auto mode : validModes)
+    {
+        const auto spec
+            = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(mode, {2, 3, 4}, {2, 1, 4});
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+            << EnumNameReductionMode(mode);
+    }
+
+    const auto unsetSpec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+        ReductionMode::NOT_SET, {2, 3, 4}, {2, 1, 4});
+    const auto unsetBuilder = hipdnn_test_sdk::utilities::createReductionGraph(unsetSpec);
+    const auto unsetGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        unsetBuilder.GetBufferPointer(), unsetBuilder.GetSize());
+    EXPECT_FALSE(patient.isApplicable(unsetGraph.getNode(0), unsetGraph.getTensorMap()));
+}
+
+TEST(TestGpuReductionPlanBuilder, IsApplicableDeclinesInvalidShapesAndRanks)
+{
+    const GpuReductionPlanBuilder patient;
+
+    // Rank mismatch
+    {
+        const auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 3, 4}, {2, 3});
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Empty dims
+    {
+        const auto spec
+            = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(ReductionMode::ADD, {}, {});
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Zero dim
+    {
+        auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 3, 4}, {2, 1, 4});
+        spec.x.dims = {0, 3, 4};
+        spec.x.strides = {12, 4, 1};
+        spec.y.dims = {0, 1, 4};
+        spec.y.strides = {4, 4, 1};
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Output dim neither xDim nor 1
+    {
+        const auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 4, 4}, {2, 2, 4});
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // No reduced dim
+    {
+        const auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 3, 4}, {2, 3, 4});
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Missing strides
+    {
+        auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 3, 4}, {2, 1, 4});
+        spec.x.strides.reset();
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Mismatched strides rank
+    {
+        auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 3, 4}, {2, 1, 4});
+        spec.y.strides = {4, 1};
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestGpuReductionPlanBuilder, IsApplicableDeclinesPassByValueOperands)
+{
+    const GpuReductionPlanBuilder patient;
+
+    // Runtime PBV
+    {
+        auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 3}, {2, 1});
+        spec.x.isRuntimePassByValue = true;
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Baked PBV
+    {
+        auto spec = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+            ReductionMode::ADD, {2, 3}, {2, 1});
+        spec.y.bakedValue = 1.0f;
+        const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestGpuReductionPlanBuilder, IsApplicableAcceptsHighRank)
+{
+    const GpuReductionPlanBuilder patient;
+    const auto spec6 = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+        ReductionMode::ADD, {2, 2, 3, 2, 2, 4}, {2, 1, 3, 1, 2, 1});
+    const auto builder6 = hipdnn_test_sdk::utilities::createReductionGraph(spec6);
+    const auto graph6 = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder6.GetBufferPointer(), builder6.GetSize());
+    EXPECT_TRUE(patient.isApplicable(graph6.getNode(0), graph6.getTensorMap()));
+
+    const auto spec9 = hipdnn_test_sdk::utilities::ReductionGraphSpec::packed(
+        ReductionMode::MAX_OP, {2, 1, 2, 2, 3, 2, 2, 2, 2}, {2, 1, 1, 2, 1, 2, 2, 1, 2});
+    const auto builder9 = hipdnn_test_sdk::utilities::createReductionGraph(spec9);
+    const auto graph9 = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder9.GetBufferPointer(), builder9.GetSize());
+    EXPECT_TRUE(patient.isApplicable(graph9.getNode(0), graph9.getTensorMap()));
+}
+
 TEST(TestGpuReductionPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
 {
     const auto builder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
@@ -151,4 +315,50 @@ TEST(TestGpuReductionPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
     const GpuReductionPlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::invalid_argument);
+}
+
+TEST(TestGpuReductionPlanDeviceFp32, ExecutePlanRankSix)
+{
+    SKIP_IF_NO_DEVICES();
+
+    using hipdnn_test_sdk::utilities::ReductionGraphSpec;
+
+    const std::vector<int64_t> xDims = {2, 3, 2, 4, 2, 3};
+    const std::vector<int64_t> yDims = {2, 1, 2, 1, 2, 1};
+    const auto spec = ReductionGraphSpec::packed(ReductionMode::ADD, xDims, yDims);
+    const auto builder = hipdnn_test_sdk::utilities::createReductionGraph(spec);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuReductionPlanBuilder planBuilder;
+    ASSERT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const auto gpuPlan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+
+    hipdnn_data_sdk::utilities::Tensor<float> xTensor(xDims);
+    hipdnn_data_sdk::utilities::Tensor<float> yGpu(yDims);
+    hipdnn_data_sdk::utilities::Tensor<float> yCpu(yDims);
+
+    xTensor.fillWithRandomValues(-1.0f, 1.0f, hipdnn_test_sdk::utilities::getGlobalTestSeed());
+
+    std::unordered_map<int64_t, void*> gpuVariantPack;
+    gpuVariantPack[ReductionGraphSpec::X_UID] = xTensor.rawDeviceData();
+    gpuVariantPack[ReductionGraphSpec::Y_UID] = yGpu.rawDeviceData();
+    gpuPlan->execute(gpuVariantPack);
+    yGpu.markDeviceModified();
+
+    std::unordered_map<int64_t, void*> cpuVariantPack;
+    cpuVariantPack[ReductionGraphSpec::X_UID] = xTensor.rawHostData();
+    cpuVariantPack[ReductionGraphSpec::Y_UID] = yCpu.rawHostData();
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
+    cpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), cpuVariantPack);
+    yCpu.markHostModified();
+
+    const float* gpuHost = yGpu.memory().hostData();
+    const float* cpuHost = yCpu.memory().hostData();
+    for(size_t i = 0; i < yCpu.elementCount(); ++i)
+    {
+        EXPECT_NEAR(
+            gpuHost[i], cpuHost[i], hipdnn_test_sdk::utilities::reduction::getTolerance<float>())
+            << "Mismatch at index " << i;
+    }
 }

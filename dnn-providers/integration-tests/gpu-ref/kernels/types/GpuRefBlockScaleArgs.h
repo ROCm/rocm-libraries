@@ -16,12 +16,17 @@ struct BlockScaleQuantizeArgs
     double outputLowest;
     double outputMax;
     // NOLINTBEGIN(modernize-avoid-c-arrays)
-    long long xDims[5];
-    long long xStrides[5];
-    long long yStrides[5];
-    long long scaleDims[5];
-    long long scaleStrides[5];
+    long long xDims[8];
+    long long xStrides[8];
+    long long yStrides[8];
+    long long scaleDims[8];
+    long long scaleStrides[8];
     // NOLINTEND(modernize-avoid-c-arrays)
+    const long long* extXDims;
+    const long long* extXStrides;
+    const long long* extYStrides;
+    const long long* extScaleDims;
+    const long long* extScaleStrides;
 };
 
 struct BlockScaleDequantizeArgs
@@ -33,10 +38,23 @@ struct BlockScaleDequantizeArgs
     int nDim;
     int isNegativeScale;
     // NOLINTBEGIN(modernize-avoid-c-arrays)
-    long long xDims[5];
-    long long xStrides[5];
-    long long yStrides[5];
-    long long scaleStrides[5];
-    long long effectiveBlockSize[5];
+    long long xDims[8];
+    long long xStrides[8];
+    long long yStrides[8];
+    long long scaleStrides[8];
+    long long effectiveBlockSize[8];
     // NOLINTEND(modernize-avoid-c-arrays)
+    const long long* extXDims;
+    const long long* extXStrides;
+    const long long* extYStrides;
+    const long long* extScaleStrides;
+    const long long* extEffectiveBlockSize;
+};
+
+struct BlockScalePackSubByteArgs
+{
+    const unsigned char* unpacked;
+    unsigned char* packed;
+    long long elementSlots;
+    long long packedBytes;
 };

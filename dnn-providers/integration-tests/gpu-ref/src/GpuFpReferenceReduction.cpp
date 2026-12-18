@@ -6,10 +6,10 @@
 #include <hipdnn-gpu-ref/detail/GpuRefHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
+#include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
 
 #include <cstdint>
 #include <hip/hip_runtime.h>
-#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -73,37 +73,65 @@ void GpuFpReferenceReduction::launchReduction(
     }
     defines.emplace_back(std::string("-DMODE=") + std::to_string(static_cast<int>(reductionMode)));
 
+    const size_t numDims = inputDims.size();
+    if(numDims == 0 || outputDims.size() != numDims || inputStrides.size() != numDims
+       || outputStrides.size() != numDims)
+    {
+        throw std::invalid_argument(
+            "Reduction requires matching non-empty dimension and stride ranks");
+    }
+
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     const auto& kernel = compiler.getOrCompile("GpuRefReduction.cpp", defines, "ReductionRef");
 
     ReductionArgs args{};
     args.input = inputPtr;
     args.output = outputPtr;
-    std::memcpy(args.inputStrides, inputStrides.data(), inputStrides.size() * sizeof(int64_t));
-    std::memcpy(args.outputStrides, outputStrides.data(), outputStrides.size() * sizeof(int64_t));
+    args.numDims = static_cast<int>(numDims);
+
+    hipdnn_data_sdk::utilities::MigratableMemory<long long> extMetadata;
+    long long* inStridesDst = args.inputStrides;
+    long long* outStridesDst = args.outputStrides;
+    long long* outLogicalStridesDst = args.outputLogicalStrides;
+    long long* redAxesDst = args.reductionDomainAxes;
+    long long* redStridesDst = args.reductionDomainStride;
+
+    if(numDims > 8)
+    {
+        extMetadata.resize(5 * numDims);
+        long long* hostBuf = extMetadata.hostData();
+        inStridesDst = hostBuf + (0 * numDims);
+        outStridesDst = hostBuf + (1 * numDims);
+        outLogicalStridesDst = hostBuf + (2 * numDims);
+        redAxesDst = hostBuf + (3 * numDims);
+        redStridesDst = hostBuf + (4 * numDims);
+    }
+
+    for(size_t i = 0; i < numDims; ++i)
+    {
+        inStridesDst[i] = static_cast<long long>(inputStrides[i]);
+        outStridesDst[i] = static_cast<long long>(outputStrides[i]);
+    }
 
     // Compute the output logical strides for unflattening the output index in the kernel
-    for(size_t i = 0; i < outputDims.size(); ++i)
+    outLogicalStridesDst[numDims - 1] = 1;
+    for(size_t i = numDims - 1; i > 0; --i)
     {
-        args.outputLogicalStrides[i] = 1;
-        for(size_t j = i + 1; j < outputDims.size(); ++j)
-        {
-            args.outputLogicalStrides[i] *= static_cast<long long>(outputDims[j]);
-        }
+        outLogicalStridesDst[i - 1]
+            = outLogicalStridesDst[i] * static_cast<long long>(outputDims[i]);
     }
 
     // Compute the reduction domain axes, strides and size based on the input and output dimensions
-    // NOLINTBEGIN(modernize-avoid-c-arrays)
-    long long reductionDomainShape[5];
-    // NOLINTEND(modernize-avoid-c-arrays)
+    std::vector<long long> reductionDomainShape;
+    reductionDomainShape.reserve(numDims);
     long long reductionDomainSize = 1;
     long long reductionRank = 0;
-    for(size_t i = 0; i < outputDims.size(); ++i)
+    for(size_t i = 0; i < numDims; ++i)
     {
         if(outputDims[i] == 1 && inputDims[i] > 1)
         {
-            args.reductionDomainAxes[reductionRank] = static_cast<long long>(i);
-            reductionDomainShape[reductionRank] = static_cast<long long>(inputDims[i]);
+            redAxesDst[reductionRank] = static_cast<long long>(i);
+            reductionDomainShape.push_back(static_cast<long long>(inputDims[i]));
             reductionDomainSize *= static_cast<long long>(inputDims[i]);
             ++reductionRank;
         }
@@ -113,16 +141,36 @@ void GpuFpReferenceReduction::launchReduction(
 
     if(reductionRank > 0)
     {
-        args.reductionDomainStride[reductionRank - 1] = 1;
+        redStridesDst[reductionRank - 1] = 1;
         for(long long i = reductionRank - 2; i >= 0; --i)
         {
-            args.reductionDomainStride[i]
-                = args.reductionDomainStride[i + 1] * reductionDomainShape[i + 1];
+            redStridesDst[i]
+                = redStridesDst[i + 1] * reductionDomainShape[static_cast<size_t>(i) + 1];
         }
     }
 
+    if(numDims > 8)
+    {
+        extMetadata.markHostModified();
+        const auto* devPtr = static_cast<const long long*>(extMetadata.deviceData());
+        args.extInputStrides = devPtr + (0 * numDims);
+
+        args.extOutputStrides = devPtr + (1 * numDims);
+        args.extOutputLogicalStrides = devPtr + (2 * numDims);
+        args.extReductionDomainAxes = devPtr + (3 * numDims);
+        args.extReductionDomainStride = devPtr + (4 * numDims);
+    }
+
+    const int64_t outputCount = detail::elementCount(outputDims);
+    if(outputCount <= 0 || reductionDomainSize <= 0)
+    {
+        throw std::invalid_argument(
+            "Reduction requires positive output and reduction domain sizes");
+    }
+
+    args.outputCount = static_cast<long long>(outputCount);
     detail::launchKernel1d(
-        kernel.function(), detail::elementCount(outputDims), BLOCK_SIZE, &args, sizeof(args));
+        kernel.function(), detail::cappedGridBlocks(outputCount), BLOCK_SIZE, &args, sizeof(args));
 }
 
 } // namespace hipdnn_gpu_ref

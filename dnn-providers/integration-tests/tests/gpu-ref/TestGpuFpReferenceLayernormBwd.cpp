@@ -134,36 +134,287 @@ TEST(TestGpuLayernormBwdRefValidation, AcceptsValidParamsNormalizeDimFour5D)
 
 // --- validateConsistentDimensions() throw paths ---
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnInputRankTooSmall)
+TEST(TestGpuLayernormBwdRefValidation, ThrowsOnEmptyRank)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> dy({2, 4, 8});
-    Tensor<float> x({2, 4, 8});
-    Tensor<float> scale({1, 4, 8});
-    Tensor<float> dx({2, 4, 8});
-    Tensor<float> dscale({1, 4, 8});
-    Tensor<float> dbias({1, 4, 8});
+    Tensor<float> dy(std::vector<int64_t>{});
+    Tensor<float> x(std::vector<int64_t>{});
+    Tensor<float> scale(std::vector<int64_t>{});
+    Tensor<float> dx(std::vector<int64_t>{});
+    Tensor<float> dscale(std::vector<int64_t>{});
+    Tensor<float> dbias(std::vector<int64_t>{});
 
     EXPECT_THROW(
         (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 2)),
+            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 1)),
         std::invalid_argument);
 }
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnInputRankTooLarge)
+TEST(TestGpuLayernormBwdRefValidation, ThrowsOnNormalizedDimCountOutOfRange)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> dy({2, 4, 8, 8, 8, 8});
-    Tensor<float> x({2, 4, 8, 8, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8, 8, 8});
-    Tensor<float> dx({2, 4, 8, 8, 8, 8});
-    Tensor<float> dscale({1, 4, 8, 8, 8, 8});
-    Tensor<float> dbias({1, 4, 8, 8, 8, 8});
+    Tensor<float> dy({2, 4, 8, 8});
+    Tensor<float> x({2, 4, 8, 8});
+    Tensor<float> scale({1, 4, 8, 8});
+    Tensor<float> dx({2, 4, 8, 8});
+    Tensor<float> dscale({1, 4, 8, 8});
+    Tensor<float> dbias({1, 4, 8, 8});
 
+    EXPECT_THROW(
+        (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 0)),
+        std::invalid_argument);
     EXPECT_THROW(
         (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
             dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 5)),
         std::invalid_argument);
+}
+
+TEST(TestGpuLayernormBwdRefParity, MatchesCpuRef1DAnd2DAnd3DAnd6DAnd9D)
+{
+    SKIP_IF_NO_DEVICES();
+    const unsigned int seed = getGlobalTestSeed();
+
+    {
+        Tensor<float> dy({16});
+        Tensor<float> x({16});
+        Tensor<float> scale({16});
+        Tensor<float> dxCpu({16});
+        Tensor<float> dxGpu({16});
+        Tensor<float> dscaleCpu({16});
+        Tensor<float> dscaleGpu({16});
+        Tensor<float> dbiasCpu({16});
+        Tensor<float> dbiasGpu({16});
+        fillWithRandomValues(dy, -1.0f, 1.0f, seed);
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 1);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 2);
+        dy.memory().hostData();
+        x.memory().hostData();
+        scale.memory().hostData();
+
+        CpuFpReferenceLayernorm::bprop<float, float, float, float, float>(dy,
+                                                                          x,
+                                                                          scale,
+                                                                          dxCpu,
+                                                                          dscaleCpu,
+                                                                          dbiasCpu,
+                                                                          LAYERNORM_DEFAULT_EPSILON,
+                                                                          nullptr,
+                                                                          nullptr,
+                                                                          1);
+        GpuFpReferenceLayernorm::bprop<float, float, float, float, float>(dy,
+                                                                          x,
+                                                                          scale,
+                                                                          dxGpu,
+                                                                          dscaleGpu,
+                                                                          dbiasGpu,
+                                                                          LAYERNORM_DEFAULT_EPSILON,
+                                                                          nullptr,
+                                                                          nullptr,
+                                                                          1);
+        assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+        assertAllClose(dscaleCpu, dscaleGpu, getTolerance<float>());
+        assertAllClose(dbiasCpu, dbiasGpu, getTolerance<float>());
+    }
+
+    {
+        Tensor<float> dy({4, 12});
+        Tensor<float> x({4, 12});
+        Tensor<float> scale({12});
+        Tensor<float> dxCpu({4, 12});
+        Tensor<float> dxGpu({4, 12});
+        Tensor<float> dscaleCpu({12});
+        Tensor<float> dscaleGpu({12});
+        Tensor<float> dbiasCpu({12});
+        Tensor<float> dbiasGpu({12});
+        Tensor<float> mean({4});
+        Tensor<float> rstd({4});
+        fillWithRandomValues(dy, -1.0f, 1.0f, seed + 3);
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 4);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 5);
+        fillWithRandomValues(mean, -0.5f, 0.5f, seed + 6);
+        fillWithRandomValues(rstd, 0.5f, 1.5f, seed + 7);
+        dy.memory().hostData();
+        x.memory().hostData();
+        scale.memory().hostData();
+        mean.memory().hostData();
+        rstd.memory().hostData();
+
+        CpuFpReferenceLayernorm::bprop<float, float, float, float, float>(
+            dy, x, scale, dxCpu, dscaleCpu, dbiasCpu, LAYERNORM_DEFAULT_EPSILON, &mean, &rstd, 1);
+        GpuFpReferenceLayernorm::bprop<float, float, float, float, float>(
+            dy, x, scale, dxGpu, dscaleGpu, dbiasGpu, LAYERNORM_DEFAULT_EPSILON, &mean, &rstd, 1);
+        assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+        assertAllClose(dscaleCpu, dscaleGpu, getTolerance<float>());
+        assertAllClose(dbiasCpu, dbiasGpu, getTolerance<float>());
+    }
+
+    {
+        Tensor<float> dy({2, 4, 8});
+        Tensor<float> x({2, 4, 8});
+        Tensor<float> scale({1, 4, 8});
+        Tensor<float> dxCpu({2, 4, 8});
+        Tensor<float> dxGpu({2, 4, 8});
+        Tensor<float> dscaleCpu({1, 4, 8});
+        Tensor<float> dscaleGpu({1, 4, 8});
+        Tensor<float> dbiasCpu({1, 4, 8});
+        Tensor<float> dbiasGpu({1, 4, 8});
+        fillWithRandomValues(dy, -1.0f, 1.0f, seed + 8);
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 9);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 10);
+        dy.memory().hostData();
+        x.memory().hostData();
+        scale.memory().hostData();
+
+        CpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+            dy,
+            x,
+            scale,
+            dxCpu,
+            dscaleCpu,
+            dbiasCpu,
+            LAYERNORM_DEFAULT_EPSILON,
+            nullptr,
+            nullptr,
+            2);
+        GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+            dy,
+            x,
+            scale,
+            dxGpu,
+            dscaleGpu,
+            dbiasGpu,
+            LAYERNORM_DEFAULT_EPSILON,
+            nullptr,
+            nullptr,
+            2);
+        assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+        assertAllClose(dscaleCpu, dscaleGpu, getTolerance<float>());
+        assertAllClose(dbiasCpu, dbiasGpu, getTolerance<float>());
+    }
+
+    {
+        const std::vector<int64_t> dims = {2, 2, 2, 2, 3, 4};
+        const std::vector<int64_t> scaleDims = {1, 1, 2, 2, 3, 4};
+        Tensor<float> dy(dims);
+        Tensor<float> x(dims);
+        Tensor<float> scale(scaleDims);
+        Tensor<float> dxCpu(dims);
+        Tensor<float> dxGpu(dims);
+        Tensor<float> dscaleCpu(scaleDims);
+        Tensor<float> dscaleGpu(scaleDims);
+        Tensor<float> dbiasCpu(scaleDims);
+        Tensor<float> dbiasGpu(scaleDims);
+        fillWithRandomValues(dy, -1.0f, 1.0f, seed + 11);
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 12);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 13);
+        dy.memory().hostData();
+        x.memory().hostData();
+        scale.memory().hostData();
+
+        CpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+            dy,
+            x,
+            scale,
+            dxCpu,
+            dscaleCpu,
+            dbiasCpu,
+            LAYERNORM_DEFAULT_EPSILON,
+            nullptr,
+            nullptr,
+            4);
+        GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+            dy,
+            x,
+            scale,
+            dxGpu,
+            dscaleGpu,
+            dbiasGpu,
+            LAYERNORM_DEFAULT_EPSILON,
+            nullptr,
+            nullptr,
+            4);
+        assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+        assertAllClose(dscaleCpu, dscaleGpu, getTolerance<float>());
+        assertAllClose(dbiasCpu, dbiasGpu, getTolerance<float>());
+    }
+
+    {
+        const std::vector<int64_t> dims = {2, 1, 2, 1, 2, 1, 2, 1, 3};
+        const std::vector<int64_t> scaleDims = {1, 1, 1, 1, 1, 1, 1, 1, 3};
+        Tensor<float> dy(dims);
+        Tensor<float> x(dims);
+        Tensor<float> scale(scaleDims);
+        Tensor<float> dxCpu(dims);
+        Tensor<float> dxGpu(dims);
+        Tensor<float> dscaleCpu(scaleDims);
+        Tensor<float> dscaleGpu(scaleDims);
+        Tensor<float> dbiasCpu(scaleDims);
+        Tensor<float> dbiasGpu(scaleDims);
+        fillWithRandomValues(dy, -1.0f, 1.0f, seed + 14);
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 15);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 16);
+        dy.memory().hostData();
+        x.memory().hostData();
+        scale.memory().hostData();
+
+        CpuFpReferenceLayernorm::bprop<float, float, float, float, float>(dy,
+                                                                          x,
+                                                                          scale,
+                                                                          dxCpu,
+                                                                          dscaleCpu,
+                                                                          dbiasCpu,
+                                                                          LAYERNORM_DEFAULT_EPSILON,
+                                                                          nullptr,
+                                                                          nullptr,
+                                                                          1);
+        GpuFpReferenceLayernorm::bprop<float, float, float, float, float>(dy,
+                                                                          x,
+                                                                          scale,
+                                                                          dxGpu,
+                                                                          dscaleGpu,
+                                                                          dbiasGpu,
+                                                                          LAYERNORM_DEFAULT_EPSILON,
+                                                                          nullptr,
+                                                                          nullptr,
+                                                                          1);
+        assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+        assertAllClose(dscaleCpu, dscaleGpu, getTolerance<float>());
+        assertAllClose(dbiasCpu, dbiasGpu, getTolerance<float>());
+    }
+}
+
+TEST(TestGpuLayernormBwdRefParity, WeightsLargeInnerExceedsOuterTimesLocalSize)
+{
+    SKIP_IF_NO_DEVICES();
+    constexpr int64_t OUTER = 2;
+    constexpr int64_t INNER = 4096;
+    Tensor<float> dy({OUTER, INNER});
+    Tensor<float> x({OUTER, INNER});
+    Tensor<float> scale({INNER});
+    Tensor<float> dxCpu({OUTER, INNER});
+    Tensor<float> dxGpu({OUTER, INNER});
+    Tensor<float> dscaleCpu({INNER});
+    Tensor<float> dscaleGpu({INNER});
+    Tensor<float> dbiasCpu({INNER});
+    Tensor<float> dbiasGpu({INNER});
+
+    const unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(dy, -1.0f, 1.0f, seed);
+    fillWithRandomValues(x, -1.0f, 1.0f, seed + 1);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed + 2);
+    dy.memory().hostData();
+    x.memory().hostData();
+    scale.memory().hostData();
+
+    CpuFpReferenceLayernorm::bprop<float, float, float, float, float>(
+        dy, x, scale, dxCpu, dscaleCpu, dbiasCpu, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 1);
+    GpuFpReferenceLayernorm::bprop<float, float, float, float, float>(
+        dy, x, scale, dxGpu, dscaleGpu, dbiasGpu, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 1);
+
+    assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+    assertAllClose(dscaleCpu, dscaleGpu, getTolerance<float>());
+    assertAllClose(dbiasCpu, dbiasGpu, getTolerance<float>());
 }
 
 TEST(TestGpuLayernormBwdRefValidation, ThrowsOnScaleMismatch)
@@ -280,136 +531,284 @@ TEST(TestGpuLayernormBwdRefValidation, ThrowsOnNormalizedDimCountMismatch)
         std::invalid_argument);
 }
 
-// --- validateConsistentLayouts() throw paths ---
+// --- Non-packed, permuted, and independent-stride parity tests ---
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnInputLayoutNeitherChannelFirstNorLast)
+TEST(TestGpuLayernormBwdRefParity, MatchesCpuRefNonPackedAndPermutedStrides)
 {
     SKIP_IF_NO_DEVICES();
-    // Random strides that don't correspond to either channel-first or channel-last layout
-    Tensor<float> dy({2, 4, 8, 8}, std::vector<int64_t>{1, 2, 3, 4});
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8});
-    Tensor<float> dx({2, 4, 8, 8});
-    Tensor<float> dscale({1, 4, 8, 8});
-    Tensor<float> dbias({1, 4, 8, 8});
+    const std::vector<int64_t> dims = {2, 3, 4, 5};
+    const std::vector<int64_t> affineDims = {1, 1, 4, 5};
+    const std::vector<int64_t> statDims = {2, 3, 1, 1};
 
-    EXPECT_THROW(
-        (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)),
-        std::invalid_argument);
+    const std::vector<int64_t> dyStrides = generateStrides(dims, {2, 0, 3, 1});
+    const std::vector<int64_t> xStrides = {200, 50, 12, 2};
+    const std::vector<int64_t> dxStrides = generateStrides(dims, TensorLayout::NHWC.strideOrder);
+    const std::vector<int64_t> scaleStrides = {40, 40, 10, 2};
+    const std::vector<int64_t> dscaleStrides = generateStrides(affineDims, {2, 0, 3, 1});
+    const std::vector<int64_t> dbiasStrides = {40, 40, 10, 2};
+    const std::vector<int64_t> meanStrides = {9, 2, 1, 1};
+    const std::vector<int64_t> rstdStrides = {1, 4, 1, 1};
+
+    Tensor<float> dy(dims, dyStrides);
+    Tensor<float> x(dims, xStrides);
+    Tensor<float> scale(affineDims, scaleStrides);
+    Tensor<double> mean(statDims, meanStrides);
+    Tensor<double> rstd(statDims, rstdStrides);
+    Tensor<float> dxCpu(dims, dxStrides);
+    Tensor<float> dxGpu(dims, dxStrides);
+    Tensor<float> dscaleCpu(affineDims, dscaleStrides);
+    Tensor<float> dscaleGpu(affineDims, dscaleStrides);
+    Tensor<float> dbiasCpu(affineDims, dbiasStrides);
+    Tensor<float> dbiasGpu(affineDims, dbiasStrides);
+
+    const unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(dy, -1.0f, 1.0f, seed);
+    fillWithRandomValues(x, -1.0f, 1.0f, seed + 1);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed + 2);
+    fillWithRandomValues(mean, -0.5, 0.5, seed + 3);
+    fillWithRandomValues(rstd, 0.5, 1.5, seed + 4);
+    dy.memory().hostData();
+    x.memory().hostData();
+    scale.memory().hostData();
+    mean.memory().hostData();
+    rstd.memory().hostData();
+
+    CpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+        dy, x, scale, dxCpu, dscaleCpu, dbiasCpu, LAYERNORM_DEFAULT_EPSILON, &mean, &rstd, 2);
+    GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+        dy, x, scale, dxGpu, dscaleGpu, dbiasGpu, LAYERNORM_DEFAULT_EPSILON, &mean, &rstd, 2);
+
+    assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+    assertAllClose(dscaleCpu, dscaleGpu, getTolerance<float>());
+    assertAllClose(dbiasCpu, dbiasGpu, getTolerance<float>());
 }
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnOutputLayoutInconsistentWithInput)
+TEST(TestGpuLayernormBwdRefParity, MatchesCpuRefSplitRanksExceedingInlineCapacity)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> dy({2, 4, 8, 8});
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8});
-    Tensor<float> dx({2, 4, 8, 8}, TensorLayout::NHWC);
-    Tensor<float> dscale({1, 4, 8, 8});
-    Tensor<float> dbias({1, 4, 8, 8});
 
-    EXPECT_THROW(
-        (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)),
-        std::invalid_argument);
+    struct SplitRankCase
+    {
+        std::vector<int64_t> dims;
+        int64_t normalizedDimCount;
+    };
+
+    const std::vector<SplitRankCase> cases = {
+        {{2, 1, 2, 1, 2, 1, 2, 1, 2, 3}, 1}, // 9 + 1
+        {{3, 2, 1, 2, 1, 2, 1, 2, 1, 2}, 9}, // 1 + 9
+        {{2, 1, 2, 1, 2, 1, 2, 1, 2, 2, 3}, 2}, // 9 + 2
+        {{2, 3, 2, 1, 2, 1, 2, 1, 2, 1, 2}, 9}, // 2 + 9
+    };
+
+    const auto makeNonPackedStrides = [](const std::vector<int64_t>& shape) {
+        auto strides = generateStrides(shape);
+        for(auto& s : strides)
+        {
+            s *= 2;
+        }
+        if(!strides.empty())
+        {
+            strides[0] += 7;
+        }
+        return strides;
+    };
+
+    unsigned int seed = getGlobalTestSeed();
+    for(size_t idx = 0; idx < cases.size(); ++idx)
+    {
+        const auto& tc = cases[idx];
+        const size_t rank = tc.dims.size();
+        const size_t batchRank = rank - static_cast<size_t>(tc.normalizedDimCount);
+
+        std::vector<int64_t> affineDims(rank, 1);
+        std::vector<int64_t> statDims(rank, 1);
+        for(size_t i = 0; i < batchRank; ++i)
+        {
+            statDims[i] = tc.dims[i];
+        }
+        for(size_t i = batchRank; i < rank; ++i)
+        {
+            affineDims[i] = tc.dims[i];
+        }
+
+        const auto ioStrides = makeNonPackedStrides(tc.dims);
+        const auto affineStrides = makeNonPackedStrides(affineDims);
+        const auto statStrides = makeNonPackedStrides(statDims);
+
+        Tensor<float> dy(tc.dims, ioStrides);
+        Tensor<float> x(tc.dims, ioStrides);
+        Tensor<float> scale(affineDims, affineStrides);
+        Tensor<double> mean(statDims, statStrides);
+        Tensor<double> rstd(statDims, statStrides);
+        Tensor<float> dxCpu(tc.dims, ioStrides);
+        Tensor<float> dxGpu(tc.dims, ioStrides);
+        Tensor<float> dscaleCpu(affineDims, affineStrides);
+        Tensor<float> dscaleGpu(affineDims, affineStrides);
+        Tensor<float> dbiasCpu(affineDims, affineStrides);
+        Tensor<float> dbiasGpu(affineDims, affineStrides);
+
+        fillWithRandomValues(dy, -1.0f, 1.0f, seed);
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 1);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 2);
+        fillWithRandomValues(mean, -0.5, 0.5, seed + 3);
+        fillWithRandomValues(rstd, 0.5, 1.5, seed + 4);
+        seed += 5;
+        dy.memory().hostData();
+        x.memory().hostData();
+        scale.memory().hostData();
+        mean.memory().hostData();
+        rstd.memory().hostData();
+
+        const bool passStats = (idx % 2 == 0);
+        Tensor<double>* meanPtr = passStats ? &mean : nullptr;
+        Tensor<double>* rstdPtr = passStats ? &rstd : nullptr;
+
+        CpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+            dy,
+            x,
+            scale,
+            dxCpu,
+            dscaleCpu,
+            dbiasCpu,
+            LAYERNORM_DEFAULT_EPSILON,
+            meanPtr,
+            rstdPtr,
+            tc.normalizedDimCount);
+        GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+            dy,
+            x,
+            scale,
+            dxGpu,
+            dscaleGpu,
+            dbiasGpu,
+            LAYERNORM_DEFAULT_EPSILON,
+            meanPtr,
+            rstdPtr,
+            tc.normalizedDimCount);
+
+        assertAllClose(dxCpu, dxGpu, getTolerance<float>(), "dx");
+        assertAllClose(dscaleCpu, dscaleGpu, getTolerance<float>(), "dscale");
+        assertAllClose(dbiasCpu, dbiasGpu, getTolerance<float>(), "dbias");
+    }
 }
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnXLayoutInconsistentWithInput)
+TEST(TestGpuLayernormBwdRefParity, MatchesCpuRefBatchExceedingMaxGrid)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> dy({2, 4, 8, 8});
-    Tensor<float> x({2, 4, 8, 8}, TensorLayout::NHWC);
-    Tensor<float> scale({1, 4, 8, 8});
-    Tensor<float> dx({2, 4, 8, 8});
-    Tensor<float> dscale({1, 4, 8, 8});
-    Tensor<float> dbias({1, 4, 8, 8});
 
-    EXPECT_THROW(
-        (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)),
-        std::invalid_argument);
+    constexpr int64_t BATCH_COUNT = 65537;
+    Tensor<float> dy({BATCH_COUNT, 2});
+    Tensor<float> x({BATCH_COUNT, 2});
+    Tensor<float> scale({1, 2});
+    Tensor<float> dxCpu({BATCH_COUNT, 2});
+    Tensor<float> dxGpu({BATCH_COUNT, 2});
+    Tensor<float> dscaleCpu({1, 2});
+    Tensor<float> dscaleGpu({1, 2});
+    Tensor<float> dbiasCpu({1, 2});
+    Tensor<float> dbiasGpu({1, 2});
+
+    auto* dyHost = dy.memory().hostData();
+    auto* xHost = x.memory().hostData();
+    for(int64_t b = 0; b < BATCH_COUNT; ++b)
+    {
+        const float dyBase = static_cast<float>((b % 7) - 3) * 0.1f;
+        const float xBase = static_cast<float>((b % 11) - 5) * 0.1f;
+        dyHost[2 * b] = dyBase;
+        dyHost[(2 * b) + 1] = -dyBase + 0.2f;
+        xHost[2 * b] = xBase;
+        xHost[(2 * b) + 1] = xBase + 1.0f;
+    }
+    dy.memory().markHostModified();
+    x.memory().markHostModified();
+
+    auto* scaleHost = scale.memory().hostData();
+    scaleHost[0] = 1.25f;
+    scaleHost[1] = -0.75f;
+    scale.memory().markHostModified();
+
+    CpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+        dy, x, scale, dxCpu, dscaleCpu, dbiasCpu, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 1);
+    GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+        dy, x, scale, dxGpu, dscaleGpu, dbiasGpu, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 1);
+
+    assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+    assertAllClose(dscaleCpu, dscaleGpu, 1e-4f);
+    assertAllClose(dbiasCpu, dbiasGpu, 1e-4f);
 }
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnScaleLayoutInconsistentWithInput)
+TEST(TestGpuLayernormBwdRefParity, LargeOffsetAndLargeExtentMatchDoubleAccumulation)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> dy({2, 4, 8, 8});
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8}, TensorLayout::NHWC);
-    Tensor<float> dx({2, 4, 8, 8});
-    Tensor<float> dscale({1, 4, 8, 8});
-    Tensor<float> dbias({1, 4, 8, 8});
 
-    EXPECT_THROW(
-        (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)),
-        std::invalid_argument);
-}
+    constexpr double EPSILON = 1e-5;
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnDscaleLayoutInconsistentWithInput)
-{
-    SKIP_IF_NO_DEVICES();
-    Tensor<float> dy({2, 4, 8, 8});
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8});
-    Tensor<float> dx({2, 4, 8, 8});
-    Tensor<float> dscale({1, 4, 8, 8}, TensorLayout::NHWC);
-    Tensor<float> dbias({1, 4, 8, 8});
+    // Large-offset small-variance case where float-only accumulation collapses variance.
+    {
+        Tensor<float> dy({1, 2});
+        Tensor<float> x({1, 2});
+        Tensor<float> scale({1, 2});
+        Tensor<float> dxCpu({1, 2});
+        Tensor<float> dxGpu({1, 2});
+        Tensor<float> dscaleCpu({1, 2});
+        Tensor<float> dscaleGpu({1, 2});
+        Tensor<float> dbiasCpu({1, 2});
+        Tensor<float> dbiasGpu({1, 2});
 
-    EXPECT_THROW(
-        (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)),
-        std::invalid_argument);
-}
+        dy.setHostValue(1.0f, 0, 0);
+        dy.setHostValue(-0.5f, 0, 1);
+        x.setHostValue(100000.0f, 0, 0);
+        x.setHostValue(100000.0078125f, 0, 1);
+        scale.fillWithValue(1.0f);
+        dy.memory().hostData();
+        x.memory().hostData();
+        scale.memory().hostData();
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnDbiasLayoutInconsistentWithInput)
-{
-    SKIP_IF_NO_DEVICES();
-    Tensor<float> dy({2, 4, 8, 8});
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8});
-    Tensor<float> dx({2, 4, 8, 8});
-    Tensor<float> dscale({1, 4, 8, 8});
-    Tensor<float> dbias({1, 4, 8, 8}, TensorLayout::NHWC);
+        CpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+            dy, x, scale, dxCpu, dscaleCpu, dbiasCpu, EPSILON, nullptr, nullptr, 1);
+        GpuFpReferenceLayernorm::bprop<float, float, float, float, float>(
+            dy, x, scale, dxGpu, dscaleGpu, dbiasGpu, EPSILON, nullptr, nullptr, 1);
 
-    EXPECT_THROW(
-        (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)),
-        std::invalid_argument);
-}
+        assertAllClose(dxCpu, dxGpu, 1e-4f, "dx");
+        assertAllClose(dscaleCpu, dscaleGpu, 1e-4f, "dscale");
+        assertAllClose(dbiasCpu, dbiasGpu, 1e-4f, "dbias");
+    }
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnMeanLayoutInconsistentWithInput)
-{
-    SKIP_IF_NO_DEVICES();
-    Tensor<float> dy({2, 4, 8, 8});
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 1, 8, 8});
-    Tensor<float> dx({2, 4, 8, 8});
-    Tensor<float> dscale({1, 1, 8, 8});
-    Tensor<float> dbias({1, 1, 8, 8});
-    Tensor<double> mean({2, 4, 1, 1}, TensorLayout::NHWC);
-    Tensor<double> rstd({2, 4, 1, 1});
+    // Large-extent case (> 4096) with constant large offset + small deterministic oscillation.
+    {
+        constexpr int64_t BATCH = 2;
+        constexpr int64_t EXTENT = 16384;
+        Tensor<float> dy({BATCH, EXTENT});
+        Tensor<float> x({BATCH, EXTENT});
+        Tensor<float> scale({1, EXTENT});
+        Tensor<float> dxCpu({BATCH, EXTENT});
+        Tensor<float> dxGpu({BATCH, EXTENT});
+        Tensor<float> dscaleCpu({1, EXTENT});
+        Tensor<float> dscaleGpu({1, EXTENT});
+        Tensor<float> dbiasCpu({1, EXTENT});
+        Tensor<float> dbiasGpu({1, EXTENT});
 
-    EXPECT_THROW((GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-                     dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, &mean, &rstd, 2)),
-                 std::invalid_argument);
-}
+        for(int64_t r = 0; r < BATCH; ++r)
+        {
+            for(int64_t c = 0; c < EXTENT; ++c)
+            {
+                x.setHostValue(1000.0f + (((r + c) % 2 == 0) ? 0.015625f : -0.015625f), r, c);
+                dy.setHostValue(((r + c) % 3 == 0) ? 1.0f : -0.5f, r, c);
+            }
+        }
+        scale.fillWithValue(1.0f);
+        dy.memory().hostData();
+        x.memory().hostData();
+        scale.memory().hostData();
 
-TEST(TestGpuLayernormBwdRefValidation, ThrowsOnRstdLayoutInconsistentWithInput)
-{
-    Tensor<float> dy({2, 4, 8, 8});
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 1, 8, 8});
-    Tensor<float> dx({2, 4, 8, 8});
-    Tensor<float> dscale({1, 1, 8, 8});
-    Tensor<float> dbias({1, 1, 8, 8});
-    Tensor<double> mean({2, 4, 1, 1});
-    Tensor<double> rstd({2, 4, 1, 1}, TensorLayout::NHWC);
+        CpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
+            dy, x, scale, dxCpu, dscaleCpu, dbiasCpu, EPSILON, nullptr, nullptr, 1);
+        GpuFpReferenceLayernorm::bprop<float, float, float, float, float>(
+            dy, x, scale, dxGpu, dscaleGpu, dbiasGpu, EPSILON, nullptr, nullptr, 1);
 
-    EXPECT_THROW((GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-                     dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, &mean, &rstd, 2)),
-                 std::invalid_argument);
+        assertAllClose(dxCpu, dxGpu, 1e-4f, "dx");
+        assertAllClose(dscaleCpu, dscaleGpu, 1e-4f, "dscale");
+        assertAllClose(dbiasCpu, dbiasGpu, 1e-4f, "dbias");
+    }
 }
 
 // --- Mixed type tests ---
@@ -1003,23 +1402,6 @@ TEST(TestGpuLayernormBwdRefEdgeCaseValidation, DISABLED_OuterSizeAtMaxBlocksSucc
 
     EXPECT_NO_THROW((GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
         dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)));
-}
-
-TEST(TestGpuLayernormBwdRefEdgeCaseValidation, DISABLED_OuterSizeAboveMaxBlocksThrows)
-{
-    SKIP_IF_NO_DEVICES();
-    const int64_t outerSize = getMaxOuterSizeForCurrentDevice() + 1;
-    Tensor<float> dy({outerSize, 1, 1, 1});
-    Tensor<float> x({outerSize, 1, 1, 1});
-    Tensor<float> scale({1, 1, 1, 1});
-    Tensor<float> dx({outerSize, 1, 1, 1});
-    Tensor<float> dscale({1, 1, 1, 1});
-    Tensor<float> dbias({1, 1, 1, 1});
-
-    EXPECT_THROW(
-        (GpuFpReferenceLayernorm::bprop<float, float, float, double, double>(
-            dy, x, scale, dx, dscale, dbias, LAYERNORM_DEFAULT_EPSILON, nullptr, nullptr, 3)),
-        std::runtime_error);
 }
 
 TEST(TestGpuLayernormBwdRefEdgeCaseValidation, DISABLED_BeyondInt32InnerSizeIfMemoryAllows)

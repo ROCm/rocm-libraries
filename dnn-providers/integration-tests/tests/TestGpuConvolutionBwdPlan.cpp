@@ -7,6 +7,7 @@
 #include <functional>
 #include <numeric>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -78,7 +79,9 @@ void runBwdPlanExecuteVsCpuRef(const std::vector<int64_t>& dyDims,
                                const std::vector<int64_t>& padding,
                                const std::vector<int64_t>& stride,
                                const std::vector<int64_t>& dilation,
-                               const std::vector<int64_t>& postPaddingOverride = {})
+                               const std::vector<int64_t>& postPaddingOverride = {},
+                               ConvMode convMode = ConvMode::CROSS_CORRELATION,
+                               DataType computeEnum = DataType::FLOAT)
 {
     constexpr int64_t PLAN_DY_UID = 1;
     constexpr int64_t PLAN_W_UID = 2;
@@ -91,7 +94,8 @@ void runBwdPlanExecuteVsCpuRef(const std::vector<int64_t>& dyDims,
     // An empty override means symmetric padding.
     const auto& postPadding = postPaddingOverride.empty() ? padding : postPaddingOverride;
 
-    const auto graphBuilder
+    // NOLINTBEGIN(misc-const-correctness) mutated when non-default convMode/computeEnum requested
+    auto graphBuilder
         = createConvBwdGraphWithPadding(PLAN_DY_UID,
                                         PLAN_W_UID,
                                         PLAN_DX_UID,
@@ -107,9 +111,21 @@ void runBwdPlanExecuteVsCpuRef(const std::vector<int64_t>& dyDims,
                                         dilation,
                                         hipdnn_test_sdk::utilities::nativeTypeToDataType<DyType>(),
                                         hipdnn_test_sdk::utilities::nativeTypeToDataType<DxType>());
+    // NOLINTEND(misc-const-correctness)
 
     const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    if(convMode != ConvMode::CROSS_CORRELATION)
+    {
+        auto* attrs = const_cast<ConvolutionBwdAttributes*>(
+            graphWrap.getNode(0).attributes_as_ConvolutionBwdAttributes());
+        ASSERT_NE(attrs, nullptr);
+        ASSERT_TRUE(attrs->mutate_conv_mode(convMode));
+    }
+    if(computeEnum != DataType::FLOAT)
+    {
+        ASSERT_TRUE(const_cast<Node&>(graphWrap.getNode(0)).mutate_compute_data_type(computeEnum));
+    }
 
     const auto* nodeAttributes = graphWrap.getNode(0).attributes_as_ConvolutionBwdAttributes();
     const auto& tensorMap = graphWrap.getTensorMap();
@@ -121,7 +137,8 @@ void runBwdPlanExecuteVsCpuRef(const std::vector<int64_t>& dyDims,
                                        postPadding,
                                        stride,
                                        dilation,
-                                       ConvMode::CROSS_CORRELATION);
+                                       convMode,
+                                       computeEnum);
 
     GpuConvolutionBwdPlan patient(std::move(params));
 
@@ -181,10 +198,17 @@ void runBwdPlanExecuteVsCpuRef(const std::vector<int64_t>& dyDims,
     const auto* cpuResult = static_cast<const DxType*>(cpuDx.rawHostData());
     for(size_t i = 0; i < dxCount; ++i)
     {
-        EXPECT_NEAR(static_cast<float>(gpuDxData[i]),
-                    static_cast<float>(cpuResult[i]),
-                    hipdnn_test_sdk::utilities::conv::getToleranceBwd<DxType>())
-            << "Mismatch at index " << i;
+        if constexpr(std::is_integral_v<DxType>)
+        {
+            EXPECT_EQ(gpuDxData[i], cpuResult[i]) << "Mismatch at index " << i;
+        }
+        else
+        {
+            EXPECT_NEAR(static_cast<float>(gpuDxData[i]),
+                        static_cast<float>(cpuResult[i]),
+                        hipdnn_test_sdk::utilities::conv::getToleranceBwd<DxType>())
+                << "Mismatch at index " << i;
+        }
     }
 }
 
@@ -340,7 +364,7 @@ TEST(TestGpuConvolutionBwdPlanBuilder, IsApplicableFalseWhenTensorMissing)
     }
 }
 
-TEST(TestGpuConvolutionBwdPlanBuilder, IsNotApplicableForConvolutionMode)
+TEST(TestGpuConvolutionBwdPlanBuilder, IsApplicableAcceptsConvolutionAndDeclinesUnsetMode)
 {
     // NOLINTBEGIN(misc-const-correctness) written through const_cast below
     auto graphBuilder = createCustomConvBwdGraph();
@@ -352,13 +376,157 @@ TEST(TestGpuConvolutionBwdPlanBuilder, IsNotApplicableForConvolutionMode)
 
     EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
 
-    // The kernels are cross-correlation only, so true convolution must be rejected.
     auto* attributes = const_cast<ConvolutionBwdAttributes*>(
         graphWrap.getNode(0).attributes_as_ConvolutionBwdAttributes());
     ASSERT_NE(attributes, nullptr);
-    ASSERT_TRUE(attributes->mutate_conv_mode(ConvMode::CONVOLUTION));
 
+    ASSERT_TRUE(attributes->mutate_conv_mode(ConvMode::CONVOLUTION));
+    EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+
+    ASSERT_TRUE(attributes->mutate_conv_mode(ConvMode::UNSET));
     EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+}
+
+TEST(TestGpuConvolutionBwdPlanBuilder, IsApplicableAcceptsQuantizedAndRank6AndDeclinesInvalidShapes)
+{
+    const GpuConvolutionBwdPlanBuilder patient;
+
+    // Rank 6 accepted
+    {
+        const std::vector<int64_t> dxDims = {1, 2, 3, 3, 3, 3};
+        const std::vector<int64_t> wDims = {2, 2, 2, 2, 2, 2};
+        const std::vector<int64_t> dyDims = {1, 2, 2, 2, 2, 2};
+        const auto graphBuilder = createConvBwdGraph(DY_UID,
+                                                     W_UID,
+                                                     DX_UID,
+                                                     dyDims,
+                                                     wDims,
+                                                     dxDims,
+                                                     generateStrides(dyDims),
+                                                     generateStrides(wDims),
+                                                     generateStrides(dxDims),
+                                                     {0, 0, 0, 0},
+                                                     {1, 1, 1, 1},
+                                                     {1, 1, 1, 1},
+                                                     DataType::FLOAT);
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    }
+
+    // Quantized INT8 + INT32 accepted; INT64 declined
+    {
+        // NOLINTBEGIN(misc-const-correctness) written through const_cast below
+        auto graphBuilder = createCustomConvBwdGraph(DataType::INT8, DataType::INT32);
+        auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        // NOLINTEND(misc-const-correctness)
+        ASSERT_TRUE(
+            const_cast<Node&>(graphWrap.getNode(0)).mutate_compute_data_type(DataType::INT32));
+        EXPECT_TRUE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+
+        ASSERT_TRUE(const_cast<TensorAttributes*>(graphWrap.getTensorMap().at(DY_UID))
+                        ->mutate_data_type(DataType::INT64));
+        EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    }
+
+    // Bad group divisibility declined (dx[1]=4, w[1]=2 -> nGroups=2, w[0]=3)
+    {
+        const std::vector<int64_t> dxDims = {1, 4, 4, 4};
+        const std::vector<int64_t> wDims = {3, 2, 3, 3};
+        const std::vector<int64_t> dyDims = {1, 3, 2, 2};
+        const auto graphBuilder = createConvBwdGraph(DY_UID,
+                                                     W_UID,
+                                                     DX_UID,
+                                                     dyDims,
+                                                     wDims,
+                                                     dxDims,
+                                                     generateStrides(dyDims),
+                                                     generateStrides(wDims),
+                                                     generateStrides(dxDims),
+                                                     {0, 0},
+                                                     {1, 1},
+                                                     {1, 1},
+                                                     DataType::FLOAT);
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    }
+}
+
+TEST(TestGpuConvolutionBwdPlanBuilder, IsApplicableDeclinesElementCountOverflow)
+{
+    constexpr int64_t POW2_30 = int64_t{1} << 30;
+    const GpuConvolutionBwdPlanBuilder patient;
+
+    // dy overflows int64_t (dx and w fit).
+    {
+        const std::vector<int64_t> dxDims = {POW2_30, 1, POW2_30};
+        const std::vector<int64_t> wDims = {POW2_30, 1, 1};
+        const std::vector<int64_t> dyDims = {POW2_30, POW2_30, POW2_30};
+        const auto graphBuilder = createConvBwdGraph(DY_UID,
+                                                     W_UID,
+                                                     DX_UID,
+                                                     dyDims,
+                                                     wDims,
+                                                     dxDims,
+                                                     {1, 1, 1},
+                                                     {1, 1, 1},
+                                                     {POW2_30, POW2_30, 1},
+                                                     {0},
+                                                     {1},
+                                                     {1},
+                                                     DataType::FLOAT);
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    }
+
+    // dx overflows int64_t (w and dy fit).
+    {
+        const std::vector<int64_t> dxDims = {POW2_30, POW2_30, 32};
+        const std::vector<int64_t> wDims = {1, POW2_30, 1};
+        const std::vector<int64_t> dyDims = {POW2_30, 1, 32};
+        const auto graphBuilder = createConvBwdGraph(DY_UID,
+                                                     W_UID,
+                                                     DX_UID,
+                                                     dyDims,
+                                                     wDims,
+                                                     dxDims,
+                                                     {32, 32, 1},
+                                                     {POW2_30, 1, 1},
+                                                     {1, 1, 1},
+                                                     {0},
+                                                     {1},
+                                                     {1},
+                                                     DataType::FLOAT);
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    }
+
+    // w overflows int64_t (dx and dy fit).
+    {
+        const std::vector<int64_t> dxDims = {1, POW2_30, 32};
+        const std::vector<int64_t> wDims = {POW2_30, POW2_30, 32};
+        const std::vector<int64_t> dyDims = {1, POW2_30, 1};
+        const auto graphBuilder = createConvBwdGraph(DY_UID,
+                                                     W_UID,
+                                                     DX_UID,
+                                                     dyDims,
+                                                     wDims,
+                                                     dxDims,
+                                                     {POW2_30, 1, 1},
+                                                     {1, 1, 1},
+                                                     {POW2_30 * 32, 32, 1},
+                                                     {0},
+                                                     {1},
+                                                     {1},
+                                                     DataType::FLOAT);
+        const auto graphWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap()));
+    }
 }
 
 // ============================================================================
@@ -404,4 +572,49 @@ TEST(TestGpuConvolutionBwdPlanDevice, ExecutePlanAsymmetricPadding)
 
     runBwdPlanExecuteVsCpuRef<float, float, float>(
         {1, 3, 6, 5}, {3, 2, 3, 3}, {1, 2, 6, 6}, {2, 0}, {1, 1}, {1, 1}, {0, 1});
+}
+
+TEST(TestGpuConvolutionBwdPlanDevice, ExecutePlanConvolutionMode)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runBwdPlanExecuteVsCpuRef<float, float, float>({1, 4, 3, 4},
+                                                   {4, 2, 3, 2},
+                                                   {1, 2, 5, 5},
+                                                   {0, 0},
+                                                   {1, 1},
+                                                   {1, 1},
+                                                   {},
+                                                   ConvMode::CONVOLUTION,
+                                                   DataType::FLOAT);
+}
+
+TEST(TestGpuConvolutionBwdPlanDevice, ExecutePlanRank6)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runBwdPlanExecuteVsCpuRef<float, float, float>({1, 4, 2, 3, 2, 3},
+                                                   {4, 2, 2, 2, 2, 2},
+                                                   {1, 2, 3, 4, 3, 4},
+                                                   {0, 0, 0, 0},
+                                                   {1, 1, 1, 1},
+                                                   {1, 1, 1, 1},
+                                                   {},
+                                                   ConvMode::CONVOLUTION,
+                                                   DataType::FLOAT);
+}
+
+TEST(TestGpuConvolutionBwdPlanDevice, ExecutePlanQuantized)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runBwdPlanExecuteVsCpuRef<int8_t, int8_t, int32_t>({1, 2, 2, 2},
+                                                       {2, 2, 3, 3},
+                                                       {1, 2, 4, 4},
+                                                       {0, 0},
+                                                       {1, 1},
+                                                       {1, 1},
+                                                       {},
+                                                       ConvMode::CONVOLUTION,
+                                                       DataType::INT32);
 }

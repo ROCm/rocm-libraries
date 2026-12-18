@@ -95,8 +95,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToBf16.Correctness_1",
         "seed": 1
       }
@@ -195,8 +193,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToBf16.Correctness_2",
         "seed": 1
       }
@@ -295,8 +291,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToBf16.Correctness_3",
         "seed": 1
       }
@@ -409,8 +403,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToBf16.Correctness_4",
         "seed": 1
       }
@@ -509,8 +501,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToFp16.Correctness_1",
         "seed": 1
       }
@@ -609,8 +599,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToFp16.Correctness_3",
         "seed": 1
       }
@@ -709,8 +697,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToFp32.Correctness_2",
         "seed": 1
       }
@@ -809,8 +795,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToFp32.Correctness_3",
         "seed": 1
       }
@@ -937,8 +921,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToFp32.Correctness_5",
         "seed": 1
       }
@@ -1037,8 +1019,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M3ToBf16.Correctness_1",
         "seed": 1
       }
@@ -1137,8 +1117,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M3ToBf16.Correctness_3",
         "seed": 1
       }
@@ -1237,8 +1215,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M3ToFp16.Correctness_2",
         "seed": 1
       }
@@ -1337,8 +1313,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M3ToFp16.Correctness_3",
         "seed": 1
       }
@@ -1465,8 +1439,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M3ToFp16.Correctness_5",
         "seed": 1
       }
@@ -1565,8 +1537,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M3ToFp32.Correctness_1",
         "seed": 1
       }
@@ -1665,8 +1635,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M3ToFp32.Correctness_2",
         "seed": 1
       }
@@ -1765,8 +1733,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M3ToFp32.Correctness_3",
         "seed": 1
       }
@@ -1879,8 +1845,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M3ToFp32.Correctness_4",
         "seed": 1
       }
@@ -1979,8 +1943,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE3M2ToBf16.Correctness_2",
         "seed": 1
       }
@@ -2079,8 +2041,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE3M2ToBf16.Correctness_3",
         "seed": 1
       }
@@ -2207,8 +2167,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE3M2ToBf16.Correctness_5",
         "seed": 1
       }
@@ -2307,8 +2265,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE3M2ToFp16.Correctness_1",
         "seed": 1
       }
@@ -2407,8 +2363,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE3M2ToFp16.Correctness_2",
         "seed": 1
       }
@@ -2507,8 +2461,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE3M2ToFp16.Correctness_3",
         "seed": 1
       }
@@ -2621,8 +2573,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE3M2ToFp16.Correctness_4",
         "seed": 1
       }
@@ -2721,8 +2671,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE3M2ToFp32.Correctness_1",
         "seed": 1
       }
@@ -2821,8 +2769,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE3M2ToFp32.Correctness_3",
         "seed": 1
       }
@@ -2921,8 +2867,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE2M1E2M3ToFp16.Correctness_3",
         "seed": 1
       }
@@ -3021,8 +2965,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE2M1E4M3ToFp16.Correctness_3",
         "seed": 1
       }
@@ -3121,8 +3063,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE2M3E2M1ToFp16.Correctness_3",
         "seed": 1
       }
@@ -3221,8 +3161,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE2M3E3M2ToFp16.Correctness_3",
         "seed": 1
       }
@@ -3321,8 +3259,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE2M3E4M3ToFp16.Correctness_3",
         "seed": 1
       }
@@ -3421,8 +3357,6 @@
       "metadata": {
         "format_version": 1,
         "generator": "capture-bundles",
-        "no_gpu_reference": true,
-        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE4M3E2M1ToFp16.Correctness_3",
         "seed": 1
       }

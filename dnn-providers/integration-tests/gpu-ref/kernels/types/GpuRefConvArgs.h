@@ -47,6 +47,7 @@ struct ConvFwdArgs1d
     long long padW;
     long long groups;
     double alpha, beta;
+    int flipFilter;
 };
 
 struct ConvFwdArgs2d
@@ -65,6 +66,7 @@ struct ConvFwdArgs2d
     long long padH, padW;
     long long groups;
     double alpha, beta;
+    int flipFilter;
 };
 
 struct ConvFwdArgs3d
@@ -83,6 +85,7 @@ struct ConvFwdArgs3d
     long long padD, padH, padW;
     long long groups;
     double alpha, beta;
+    int flipFilter;
 };
 
 // --- Convolution backward data (dgrad) argument structs ---
@@ -104,6 +107,7 @@ struct ConvBwdArgs1d
     long long padW;
     long long groups;
     double alpha, beta;
+    int flipFilter;
 };
 
 struct ConvBwdArgs2d
@@ -122,6 +126,7 @@ struct ConvBwdArgs2d
     long long padH, padW;
     long long groups;
     double alpha, beta;
+    int flipFilter;
 };
 
 struct ConvBwdArgs3d
@@ -140,6 +145,7 @@ struct ConvBwdArgs3d
     long long padD, padH, padW;
     long long groups;
     double alpha, beta;
+    int flipFilter;
 };
 
 // --- Convolution backward weight (wgrad) argument structs ---
@@ -161,6 +167,7 @@ struct ConvWrwArgs1d
     long long padW;
     long long groups;
     double alpha, beta;
+    int flipFilter;
 };
 
 struct ConvWrwArgs2d
@@ -179,6 +186,7 @@ struct ConvWrwArgs2d
     long long padH, padW;
     long long groups;
     double alpha, beta;
+    int flipFilter;
 };
 
 struct ConvWrwArgs3d
@@ -197,6 +205,36 @@ struct ConvWrwArgs3d
     long long padD, padH, padW;
     long long groups;
     double alpha, beta;
+    int flipFilter;
+};
+
+// --- Generic N-dimensional convolution argument struct (rank >= 6 / 4D+ spatial) ---
+// meta layout: 9 contiguous blocks of nSpatialDims long longs:
+//   [0] xSpatialDims, [1] xSpatialStrides, [2] wSpatialDims, [3] wSpatialStrides,
+//   [4] ySpatialDims, [5] ySpatialStrides, [6] convStrides, [7] dilations, [8] prePaddings.
+struct ConvNdArgs
+{
+    const void* in0;
+    const void* in1;
+    void* out;
+    const long long* meta;
+    long long n;
+    long long cIn;
+    long long cOut;
+    long long nGroups;
+    long long xBatchStride;
+    long long xChannelStride;
+    long long wOutChannelStride;
+    long long wInChannelStride;
+    long long yBatchStride;
+    long long yChannelStride;
+    long long totalWorkItems;
+    long long outerSpatialCount;
+    long long innerSpatialCount;
+    double alpha;
+    double beta;
+    int nSpatialDims;
+    int flipFilter;
 };
 
 // NOLINTEND(misc-non-private-member-variables-in-classes,

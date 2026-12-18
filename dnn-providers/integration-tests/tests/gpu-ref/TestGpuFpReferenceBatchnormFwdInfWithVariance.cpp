@@ -1165,3 +1165,135 @@ INSTANTIATE_TEST_SUITE_P(
     TestGpuBatchnormFwdInfVarRef5DFp32,
     testing::Combine(testing::Values(TensorLayout::NCDHW, TensorLayout::NDHWC),
                      ::testing::ValuesIn(getBatchnormLargeStress5DTestCases())));
+
+TEST(TestGpuBatchnormFwdInfVar4DShapes, SpatialWidthOneNonCanonicalStrideNhwc)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> dims = {2, 4, 5, 1};
+    const std::vector<int64_t> strides = {20, 1, 4, 1};
+    const std::vector<int64_t> affineDims = {1, 4, 1, 1};
+    const auto affineStrides = generateStrides(affineDims, TensorLayout::NHWC.strideOrder);
+
+    Tensor<float> x(dims, strides);
+    Tensor<float> scale(affineDims, affineStrides);
+    Tensor<float> bias(affineDims, affineStrides);
+    Tensor<float> estMean(affineDims, affineStrides);
+    Tensor<float> variance(affineDims, affineStrides);
+    Tensor<float> yCpu(dims, strides);
+    Tensor<float> yGpu(dims, strides);
+
+    unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(x, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(bias, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(estMean, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(variance, 0.1f, 2.0f, seed++);
+
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+    estMean.memory().hostData();
+    variance.memory().hostData();
+
+    CpuFpReferenceBatchnorm::fwdInferenceWithVariance(x, scale, bias, estMean, variance, yCpu);
+    GpuFpReferenceBatchnorm::fwdInferenceWithVariance(x, scale, bias, estMean, variance, yGpu);
+
+    assertAllClose(yCpu, yGpu, getToleranceInferenceWithVariance<float>());
+}
+
+TEST(TestGpuBatchnormFwdInfVar5DShapes, SpatialWidthOneNonCanonicalStrideNdhwc)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> dims = {2, 3, 2, 4, 1};
+    const std::vector<int64_t> strides = {24, 1, 12, 3, 1};
+    const std::vector<int64_t> affineDims = {1, 3, 1, 1, 1};
+    const auto affineStrides = generateStrides(affineDims, TensorLayout::NDHWC.strideOrder);
+
+    Tensor<float> x(dims, strides);
+    Tensor<float> scale(affineDims, affineStrides);
+    Tensor<float> bias(affineDims, affineStrides);
+    Tensor<float> estMean(affineDims, affineStrides);
+    Tensor<float> variance(affineDims, affineStrides);
+    Tensor<float> yCpu(dims, strides);
+    Tensor<float> yGpu(dims, strides);
+
+    unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(x, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(bias, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(estMean, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(variance, 0.1f, 2.0f, seed++);
+
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+    estMean.memory().hostData();
+    variance.memory().hostData();
+
+    CpuFpReferenceBatchnorm::fwdInferenceWithVariance(x, scale, bias, estMean, variance, yCpu);
+    GpuFpReferenceBatchnorm::fwdInferenceWithVariance(x, scale, bias, estMean, variance, yGpu);
+
+    assertAllClose(yCpu, yGpu, getToleranceInferenceWithVariance<float>());
+}
+
+namespace
+{
+
+template <typename DataType>
+void runLargeMagnitudeInverseSqrtParityTest()
+{
+    const std::vector<int64_t> dims = {2, 4, 4, 4};
+    const std::vector<int64_t> affineDims = {1, 4, 1, 1};
+
+    Tensor<DataType> x(dims);
+    Tensor<DataType> scale(affineDims);
+    Tensor<DataType> bias(affineDims);
+    Tensor<DataType> estMean(affineDims);
+    Tensor<DataType> variance(affineDims);
+    Tensor<DataType> yCpu(dims);
+    Tensor<DataType> yGpu(dims);
+
+    unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(x, static_cast<DataType>(8.0f), static_cast<DataType>(24.0f), seed++);
+    fillWithRandomValues(scale, static_cast<DataType>(1.5f), static_cast<DataType>(3.0f), seed++);
+    fillWithRandomValues(bias, static_cast<DataType>(-2.0f), static_cast<DataType>(2.0f), seed++);
+    estMean.fillWithValue(static_cast<DataType>(0.25f));
+
+    // Include non-power-of-two variances where 1/sqrt vs rsqrt can differ at tie rounding.
+    variance.setHostValue(static_cast<DataType>(0.3f), 0, 0, 0, 0);
+    variance.setHostValue(static_cast<DataType>(1.5f), 0, 1, 0, 0);
+    variance.setHostValue(static_cast<DataType>(3.0f), 0, 2, 0, 0);
+    variance.setHostValue(static_cast<DataType>(7.0f), 0, 3, 0, 0);
+
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+    estMean.memory().hostData();
+    variance.memory().hostData();
+
+    constexpr double EPSILON = 1e-5;
+    CpuFpReferenceBatchnorm::
+        fwdInferenceWithVariance<DataType, DataType, DataType, DataType, DataType>(
+            x, scale, bias, estMean, variance, yCpu, EPSILON);
+    GpuFpReferenceBatchnorm::
+        fwdInferenceWithVariance<DataType, DataType, DataType, DataType, DataType>(
+            x, scale, bias, estMean, variance, yGpu, EPSILON);
+
+    assertAllClose(yCpu, yGpu, getToleranceInferenceWithVariance<DataType>());
+}
+
+} // namespace
+
+TEST(TestGpuBatchnormFwdInfVarRefLargeMagnitude, ParityMatchesCpuHalf)
+{
+    SKIP_IF_NO_DEVICES();
+    runLargeMagnitudeInverseSqrtParityTest<HalfType>();
+}
+
+TEST(TestGpuBatchnormFwdInfVarRefLargeMagnitude, ParityMatchesCpuBfloat16)
+{
+    SKIP_IF_NO_DEVICES();
+    runLargeMagnitudeInverseSqrtParityTest<BFloat16Type>();
+}

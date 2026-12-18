@@ -277,7 +277,7 @@ private:
             const auto& builder = _planRegistry.getPlanBuilder(key);
             return builder.isApplicable(node, tensorMap);
         }
-        catch(...)
+        catch(const CpuReferenceNotApplicableError&)
         {
             return false;
         }

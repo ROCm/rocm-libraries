@@ -32,6 +32,7 @@ const std::vector<DataType>& probedTypes()
                                                   DataType::BFLOAT16,
                                                   DataType::DOUBLE,
                                                   DataType::INT8,
+                                                  DataType::UINT8,
                                                   DataType::INT32,
                                                   DataType::FP8_E4M3,
                                                   DataType::BOOLEAN};

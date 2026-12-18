@@ -14,13 +14,21 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <type_traits>
 
 namespace hipdnn_gpu_ref
 {
 
 namespace
 {
+
+template <typename T>
+constexpr bool IS_FP8_V = std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3_fnuz>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2_fnuz>;
 
 double magnitudeFromBits(unsigned long long bits)
 {
@@ -33,10 +41,11 @@ double magnitudeFromBits(unsigned long long bits)
 
 template <class T>
 GpuFpReferenceRmsValidation<T>::GpuFpReferenceRmsValidation(float relativeTolerance)
-    // Rounded through T first, exactly as createRmsValidator() hands the CPU validator
-    // its tolerance: otherwise a bf16 threshold could differ by a few tenths of a
-    // percent between the two sites and flip a verdict right at the edge.
-    : _relativeTolerance(static_cast<double>(static_cast<T>(relativeTolerance)))
+    // For FP8 types, store the unrounded float tolerance directly so 8-bit quantization
+    // does not alter the RMS threshold; for float/half/bf16/double, round through T the
+    // same way createRmsValidator() hands the CPU validator its tolerance.
+    : _relativeTolerance(IS_FP8_V<T> ? static_cast<double>(relativeTolerance)
+                                     : static_cast<double>(static_cast<T>(relativeTolerance)))
 {
     if(!std::isfinite(_relativeTolerance) || _relativeTolerance < 0.0)
     {
@@ -71,7 +80,8 @@ bool GpuFpReferenceRmsValidation<T>::allClose(
     args.implementation = implementation.rawDeviceData();
     args.accumulators = static_cast<detail::RmsAccumulators*>(accumulators.deviceData());
     args.totalElements = totalElements;
-    detail::setStridedLayout(args, reference, implementation);
+    std::unique_ptr<hipdnn_data_sdk::utilities::MigratableMemory<long long>> extBuf;
+    detail::setStridedLayout(args, reference, implementation, extBuf);
 
     const auto defines = detail::buildValidatorDefines(detail::HipRtcTypeName<T>::VALUE, "double");
     auto& kernel = detail::GpuRefKernelCompiler::instance().getOrCompile(
@@ -114,5 +124,9 @@ template class GpuFpReferenceRmsValidation<float>;
 template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::half>;
 template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::bfloat16>;
 template class GpuFpReferenceRmsValidation<double>;
+template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::fp8_e4m3>;
+template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::fp8_e4m3_fnuz>;
+template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::fp8_e5m2>;
+template class GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::fp8_e5m2_fnuz>;
 
 } // namespace hipdnn_gpu_ref

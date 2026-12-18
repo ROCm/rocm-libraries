@@ -16,8 +16,9 @@
 #include <vector>
 
 #include <flatbuffers/flatbuffers.h>
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 
-#include "MatmulGraphTestUtils.hpp"
 #include "ReferenceGraphFixtures.hpp"
 #include "harness/bundle/BundleRegistration.hpp"
 #include "harness/bundle/IntegrationTestBundle.hpp"
@@ -25,7 +26,6 @@
 
 using hipdnn_integration_tests::ReferenceExecutorType;
 using namespace hipdnn_integration_tests::bundle;
-using hipdnn_integration_tests::bundle::fixtures::buildBatchnormGraph;
 using hipdnn_integration_tests::bundle::fixtures::buildSdpaGraph;
 
 // NOLINTBEGIN(readability-identifier-naming)
@@ -57,26 +57,76 @@ detail::LoadedBundle loaded(const std::string& suite,
     return bundle;
 }
 
-// Matmul is in neither reference's op set, so no lane can cover it.
-flatbuffers::DetachedBuffer buildMatmulGraph()
+// Pointwise is in the CPU op set only (outside the GPU op set).
+flatbuffers::DetachedBuffer buildPointwiseGraph()
 {
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    flatbuffers::FlatBufferBuilder builder;
+    const std::vector<int64_t> dims = {2, 3, 4, 5};
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 10, "in", DataType::FLOAT, &strides, &dims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 11, "out", DataType::FLOAT, &strides, &dims));
+
+    const auto pw = CreatePointwiseAttributes(builder,
+                                              PointwiseMode::RELU_FWD,
+                                              flatbuffers::nullopt,
+                                              flatbuffers::nullopt,
+                                              flatbuffers::nullopt,
+                                              flatbuffers::nullopt,
+                                              10,
+                                              flatbuffers::nullopt,
+                                              flatbuffers::nullopt,
+                                              11);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(
+        builder, "pw_node", DataType::FLOAT, NodeAttributes::PointwiseAttributes, pw.Union()));
+    const auto graph = CreateGraphDirect(builder,
+                                         "PointwiseGraph",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes);
+    builder.Finish(graph);
+    return builder.Release();
+}
+
+// CustomOp is in neither reference's op set, so no lane can cover it.
+flatbuffers::DetachedBuffer buildCustomOpGraph()
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    flatbuffers::FlatBufferBuilder builder;
     const std::vector<int64_t> dims = {4, 8, 2, 2};
-    const std::vector<int64_t> strides = {32, 4, 2, 1};
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    return hipdnn_integration_tests::test_utils::createMatmulGraph(10,
-                                                                   11,
-                                                                   12,
-                                                                   dims,
-                                                                   strides,
-                                                                   dims,
-                                                                   strides,
-                                                                   dims,
-                                                                   strides,
-                                                                   DataType::FLOAT,
-                                                                   DataType::FLOAT,
-                                                                   DataType::FLOAT,
-                                                                   DataType::FLOAT)
-        .Release();
+    const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 10, "in", DataType::FLOAT, &strides, &dims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 11, "out", DataType::FLOAT, &strides, &dims));
+
+    const std::vector<int64_t> inputUids = {10};
+    const std::vector<int64_t> outputUids = {11};
+    const std::vector<uint8_t> data;
+    const auto custom
+        = CreateCustomOpAttributesDirect(builder, "test.custom_op", &inputUids, &outputUids, &data);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "custom_op_node",
+                                     DataType::FLOAT,
+                                     NodeAttributes::CustomOpAttributes,
+                                     custom.Union()));
+    const auto graph = CreateGraphDirect(builder,
+                                         "CustomOpGraph",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes);
+    builder.Finish(graph);
+    return builder.Release();
 }
 
 // The live gap table may be empty, so the gap path runs against this one: a GPU gap the
@@ -115,23 +165,23 @@ class TestGoldenDataPlan : public ::testing::Test
 {
 protected:
     // One bundle for each way a lane can judge a bundle:
-    //   0 batchnorm            CPU validates; outside the GPU set
+    //   0 pointwise            CPU validates; outside the GPU set
     //   1 costly Sdpa          too costly for CPU; GPU validates
     //   2 ragged Sdpa          both validate (no gap entry)
     //   3 GPU-gap Sdpa         CPU validates; a known gap for GPU (fixtureGaps())
     //   4 no golden outputs    nothing to validate
-    //   5 matmul               outside both sets
+    //   5 custom op            outside both sets
     std::vector<detail::LoadedBundle> _bundles;
 
     void SetUp() override
     {
-        _bundles.push_back(loaded("quick_BatchnormFwdInference_x", "Small", buildBatchnormGraph()));
+        _bundles.push_back(loaded("quick_Pointwise_x", "Small", buildPointwiseGraph()));
         _bundles.push_back(loaded("quick_SdpaFwd_x", "Large", buildSdpaGraph(8192)));
         _bundles.push_back(loaded(
             "quick_SdpaFwd_bshd_bf16_hd128_causal_ragged_Small", "Small", buildSdpaGraph(256)));
         _bundles.push_back(loaded("quick_SdpaFwd_gpu_gap_Small", "Small", buildSdpaGraph(256)));
         _bundles.push_back(loaded("quick_SdpaFwd_y", "Small", buildSdpaGraph(256), false));
-        _bundles.push_back(loaded("quick_Matmul_x", "Small", buildMatmulGraph()));
+        _bundles.push_back(loaded("quick_CustomOp_x", "Small", buildCustomOpGraph()));
     }
 };
 
@@ -139,14 +189,14 @@ protected:
 
 // The common CI shape. The costly bundle is left to the GPU lane, which runs, so
 // the CPU lane registers nothing for it. Both lanes validate the ragged bundle; the GPU-gap
-// bundle is a known gap for the GPU lane, which asserts the decline. Only the matmul,
+// bundle is a known gap for the GPU lane, which asserts the decline. Only the custom op,
 // which no lane covers, fails.
 TEST_F(TestGoldenDataPlan, BothLanesWithADeviceCoverEachBundleOnceOrFailIt)
 {
     const auto plan = planGoldenDataValidation(_bundles, session(true, true, true));
 
     const std::vector<Planned> expected{
-        {PlannedKind::VALIDATE, "quick_BatchnormFwdInference_x_CpuRef", "Small"},
+        {PlannedKind::VALIDATE, "quick_Pointwise_x_CpuRef", "Small"},
         {PlannedKind::VALIDATE,
          "quick_SdpaFwd_bshd_bf16_hd128_causal_ragged_Small_CpuRef",
          "Small"},
@@ -156,7 +206,7 @@ TEST_F(TestGoldenDataPlan, BothLanesWithADeviceCoverEachBundleOnceOrFailIt)
          "quick_SdpaFwd_bshd_bf16_hd128_causal_ragged_Small_GpuRef",
          "Small"},
         {PlannedKind::EXPECT_DECLINE, "quick_SdpaFwd_gpu_gap_Small_GpuRef", "Small"},
-        {PlannedKind::FAIL, "quick_Matmul_x_Unvalidated", "Small"},
+        {PlannedKind::FAIL, "quick_CustomOp_x_Unvalidated", "Small"},
     };
     EXPECT_EQ(kindsAndNames(plan), expected);
 }
@@ -169,7 +219,7 @@ TEST_F(TestGoldenDataPlan, NoDeviceTurnsTheCostExclusionIntoASkipNamingTheGap)
     const auto plan = planGoldenDataValidation(_bundles, session(true, true, false));
 
     const std::vector<Planned> expected{
-        {PlannedKind::VALIDATE, "quick_BatchnormFwdInference_x_CpuRef", "Small"},
+        {PlannedKind::VALIDATE, "quick_Pointwise_x_CpuRef", "Small"},
         {PlannedKind::SKIP, "quick_SdpaFwd_x_CpuRef", "Large"},
         {PlannedKind::VALIDATE,
          "quick_SdpaFwd_bshd_bf16_hd128_causal_ragged_Small_CpuRef",
@@ -180,17 +230,17 @@ TEST_F(TestGoldenDataPlan, NoDeviceTurnsTheCostExclusionIntoASkipNamingTheGap)
          "quick_SdpaFwd_bshd_bf16_hd128_causal_ragged_Small_GpuRef",
          "Small"},
         {PlannedKind::EXPECT_DECLINE, "quick_SdpaFwd_gpu_gap_Small_GpuRef", "Small"},
-        {PlannedKind::FAIL, "quick_Matmul_x_Unvalidated", "Small"},
+        {PlannedKind::FAIL, "quick_CustomOp_x_Unvalidated", "Small"},
     };
     EXPECT_EQ(kindsAndNames(plan), expected);
 }
 
 // With one --reference the other lane is out of scope by the caller's choice, so
-// nothing is cross-checked: the matmul gets no _Unvalidated failure.
+// nothing is cross-checked: the custom op gets no _Unvalidated failure.
 TEST_F(TestGoldenDataPlan, ASingleLaneChecksNothingAcrossLanes)
 {
     const std::vector<Planned> cpuOnly{
-        {PlannedKind::VALIDATE, "quick_BatchnormFwdInference_x_CpuRef", "Small"},
+        {PlannedKind::VALIDATE, "quick_Pointwise_x_CpuRef", "Small"},
         {PlannedKind::SKIP, "quick_SdpaFwd_x_CpuRef", "Large"},
         {PlannedKind::VALIDATE,
          "quick_SdpaFwd_bshd_bf16_hd128_causal_ragged_Small_CpuRef",
@@ -275,8 +325,8 @@ TEST(TestGoldenDataPlanJudgeLane, EachBundleGetsTheVerdictItsLaneEarns)
          ReferenceExecutorType::CPU,
          LaneVerdict::NO_GOLDEN_OUTPUTS},
         {"op outside the reference's set",
-         graphBundle(buildBatchnormGraph(), true),
-         "quick_BatchnormFwdInference_x.Small",
+         graphBundle(buildPointwiseGraph(), true),
+         "quick_Pointwise_x.Small",
          ReferenceExecutorType::GPU,
          LaneVerdict::OUTSIDE_OP_SET},
         {"too costly for the CPU reference",
@@ -318,15 +368,15 @@ TEST(TestGoldenDataPlanJudgeLane, EachBundleGetsTheVerdictItsLaneEarns)
 // counts as accounted for: a deliberate opt-out is not an `_Unvalidated` failure.
 TEST(TestGoldenDataPlanDisabledLane, ADisabledLaneIsAVisibleSkipNotAnUnvalidatedFailure)
 {
-    const auto bundle = loaded("quick_BatchnormFwdInference_x", "Small", buildBatchnormGraph());
+    const auto bundle = loaded("quick_Pointwise_x", "Small", buildPointwiseGraph());
     bundle.bundle->metadata.noCpuReference = true;
 
     const auto plan = planGoldenDataValidation({bundle}, session(true, true, true));
 
-    // The GpuRef lane has no batchnorm plan, so nothing else could account for it.
+    // The GpuRef lane has no pointwise coverage, so nothing else could account for it.
     ASSERT_EQ(plan.tests.size(), 1u);
     EXPECT_EQ(plan.tests.front().kind, PlannedKind::SKIP);
-    EXPECT_EQ(plan.tests.front().suiteName, "quick_BatchnormFwdInference_x_CpuRef");
+    EXPECT_EQ(plan.tests.front().suiteName, "quick_Pointwise_x_CpuRef");
     EXPECT_NE(plan.tests.front().message.find("no_cpu_reference"), std::string::npos)
         << plan.tests.front().message;
     EXPECT_EQ(plan.lanes.at(0).disabledByMetadata, 1u);
@@ -363,11 +413,10 @@ TEST(TestGoldenDataPlanJudgeLane, ADisabledReferenceIsJudgedBeforeItsOpSetOrCost
     EXPECT_EQ(judgeLane(*costly, "quick_SdpaFwd_x.Small", ReferenceExecutorType::GPU),
               LaneVerdict::VALIDATE);
 
-    const auto outsideOpSet = graphBundle(buildBatchnormGraph(), true);
+    const auto outsideOpSet = graphBundle(buildPointwiseGraph(), true);
     outsideOpSet->metadata.noGpuReference = true;
-    EXPECT_EQ(
-        judgeLane(*outsideOpSet, "quick_BatchnormFwdInference_x.Small", ReferenceExecutorType::GPU),
-        LaneVerdict::DISABLED_BY_METADATA);
+    EXPECT_EQ(judgeLane(*outsideOpSet, "quick_Pointwise_x.Small", ReferenceExecutorType::GPU),
+              LaneVerdict::DISABLED_BY_METADATA);
 
     const auto gap = graphBundle(buildSdpaGraph(256), true);
     gap->metadata.noGpuReference = true;

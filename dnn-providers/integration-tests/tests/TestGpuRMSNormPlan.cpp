@@ -147,6 +147,151 @@ TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableAcceptsEpsilonTypeDifferentFromCo
     EXPECT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
+TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableTrueWhenEpsilonIsRuntimePassByValue)
+{
+    const auto baseBuilder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const auto graphT = UnPackGraph(baseBuilder.GetBufferPointer());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper baseGraph(
+        baseBuilder.GetBufferPointer(), baseBuilder.GetSize());
+    const auto* attrs = baseGraph.getNode(0).attributes_as_RMSNormAttributes();
+    ASSERT_NE(attrs, nullptr);
+
+    for(const auto& tensor : graphT->tensors)
+    {
+        if(tensor->uid == attrs->epsilon_tensor_uid())
+        {
+            tensor->value = {};
+            tensor->is_runtime_pass_by_value = true;
+        }
+    }
+
+    flatbuffers::FlatBufferBuilder pbvBuilder;
+    pbvBuilder.Finish(Graph::Pack(pbvBuilder, graphT.get()));
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper pbvGraph(
+        pbvBuilder.GetBufferPointer(), pbvBuilder.GetSize());
+
+    const GpuRMSNormFwdPlanBuilder planBuilder;
+    EXPECT_TRUE(planBuilder.isApplicable(pbvGraph.getNode(0), pbvGraph.getTensorMap()));
+}
+
+TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableFalseWhenEpsilonIsUnsupportedPassByValueType)
+{
+    const auto baseBuilder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const auto graphT = UnPackGraph(baseBuilder.GetBufferPointer());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper baseGraph(
+        baseBuilder.GetBufferPointer(), baseBuilder.GetSize());
+    const auto* attrs = baseGraph.getNode(0).attributes_as_RMSNormAttributes();
+    ASSERT_NE(attrs, nullptr);
+
+    for(const auto& tensor : graphT->tensors)
+    {
+        if(tensor->uid == attrs->epsilon_tensor_uid())
+        {
+            tensor->data_type = DataType::INT8;
+            tensor->value = {};
+            tensor->is_runtime_pass_by_value = true;
+        }
+    }
+
+    flatbuffers::FlatBufferBuilder badBuilder;
+    badBuilder.Finish(Graph::Pack(badBuilder, graphT.get()));
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper badGraph(
+        badBuilder.GetBufferPointer(), badBuilder.GetSize());
+
+    const GpuRMSNormFwdPlanBuilder planBuilder;
+    EXPECT_FALSE(planBuilder.isApplicable(badGraph.getNode(0), badGraph.getTensorMap()));
+}
+
+TEST(TestGpuRMSNormFwdPlanBuilder, IsApplicableFalseWhenNonScalarOperandIsPassByValue)
+{
+    const auto baseBuilder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper baseGraph(
+        baseBuilder.GetBufferPointer(), baseBuilder.GetSize());
+    const auto* attrs = baseGraph.getNode(0).attributes_as_RMSNormAttributes();
+    ASSERT_NE(attrs, nullptr);
+
+    const GpuRMSNormFwdPlanBuilder planBuilder;
+    for(const int64_t uid :
+        {attrs->x_tensor_uid(), attrs->scale_tensor_uid(), attrs->y_tensor_uid()})
+    {
+        const auto runtimeGraphT = UnPackGraph(baseBuilder.GetBufferPointer());
+        for(const auto& tensor : runtimeGraphT->tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->is_runtime_pass_by_value = true;
+            }
+        }
+        flatbuffers::FlatBufferBuilder runtimeBuilder;
+        runtimeBuilder.Finish(Graph::Pack(runtimeBuilder, runtimeGraphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper runtimeGraph(
+            runtimeBuilder.GetBufferPointer(), runtimeBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(runtimeGraph.getNode(0), runtimeGraph.getTensorMap()))
+            << "uid=" << uid;
+
+        const auto bakedGraphT = UnPackGraph(baseBuilder.GetBufferPointer());
+        for(const auto& tensor : bakedGraphT->tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->value.Set(Float32Value(1.0f));
+            }
+        }
+        flatbuffers::FlatBufferBuilder bakedBuilder;
+        bakedBuilder.Finish(Graph::Pack(bakedBuilder, bakedGraphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bakedGraph(
+            bakedBuilder.GetBufferPointer(), bakedBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(bakedGraph.getNode(0), bakedGraph.getTensorMap()))
+            << "baked uid=" << uid;
+    }
+}
+
+TEST(TestGpuRMSNormFwdPlanBuilder, IsNotApplicableForInvalidRankOrShapes)
+{
+    const auto baseBuilder = hipdnn_test_sdk::utilities::createValidRMSNormGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper baseGraph(
+        baseBuilder.GetBufferPointer(), baseBuilder.GetSize());
+    const auto* attrs = baseGraph.getNode(0).attributes_as_RMSNormAttributes();
+    ASSERT_NE(attrs, nullptr);
+
+    const GpuRMSNormFwdPlanBuilder planBuilder;
+
+    // Rank 1 input
+    {
+        const auto graphT = UnPackGraph(baseBuilder.GetBufferPointer());
+        for(const auto& tensor : graphT->tensors)
+        {
+            if(tensor->uid != attrs->epsilon_tensor_uid())
+            {
+                tensor->dims = {8};
+                tensor->strides = {1};
+            }
+        }
+        flatbuffers::FlatBufferBuilder b;
+        b.Finish(Graph::Pack(b, graphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper g(b.GetBufferPointer(),
+                                                                           b.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(g.getNode(0), g.getTensorMap()));
+    }
+
+    // Leading dim of scale != 1
+    {
+        const auto graphT = UnPackGraph(baseBuilder.GetBufferPointer());
+        for(const auto& tensor : graphT->tensors)
+        {
+            if(tensor->uid == attrs->scale_tensor_uid())
+            {
+                tensor->dims[0] = 2;
+            }
+        }
+        flatbuffers::FlatBufferBuilder b;
+        b.Finish(Graph::Pack(b, graphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper g(b.GetBufferPointer(),
+                                                                           b.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(g.getNode(0), g.getTensorMap()));
+    }
+}
+
 // =============================================================
 // Test GpuRMSNormBwdPlan
 // =============================================================
@@ -281,6 +426,41 @@ TEST(TestGpuRMSNormBwdPlanBuilder, BuildNodePlanSucceedsWithOptionalDbias)
     const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
     const bool result = dynamic_cast<GpuRMSNormBwdPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
+}
+
+TEST(TestGpuRMSNormBwdPlanBuilder, IsApplicableFalseWhenNonScalarOperandIsPassByValue)
+{
+    const auto baseBuilder = hipdnn_test_sdk::utilities::createValidRMSNormBwdGraph(
+        {150528, 50176, 224, 1}, {1, 3, 224, 224}, true);
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper baseGraph(
+        baseBuilder.GetBufferPointer(), baseBuilder.GetSize());
+    const auto* attrs = baseGraph.getNode(0).attributes_as_RMSNormBackwardAttributes();
+    ASSERT_NE(attrs, nullptr);
+
+    const GpuRMSNormBwdPlanBuilder planBuilder;
+    for(const int64_t uid : {attrs->dy_tensor_uid(),
+                             attrs->x_tensor_uid(),
+                             attrs->scale_tensor_uid(),
+                             attrs->inv_rms_tensor_uid(),
+                             attrs->dx_tensor_uid(),
+                             attrs->dscale_tensor_uid(),
+                             attrs->dbias_tensor_uid().value()})
+    {
+        const auto runtimeGraphT = UnPackGraph(baseBuilder.GetBufferPointer());
+        for(const auto& tensor : runtimeGraphT->tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->is_runtime_pass_by_value = true;
+            }
+        }
+        flatbuffers::FlatBufferBuilder runtimeBuilder;
+        runtimeBuilder.Finish(Graph::Pack(runtimeBuilder, runtimeGraphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper runtimeGraph(
+            runtimeBuilder.GetBufferPointer(), runtimeBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(runtimeGraph.getNode(0), runtimeGraph.getTensorMap()))
+            << "uid=" << uid;
+    }
 }
 
 namespace
@@ -646,4 +826,106 @@ TEST(TestGpuRMSNormBwdPlanDeviceFp32, ExecutePlanNhwc)
 
     runBwdPlanExecuteVsCpuRef<float, float, float, float, float>(
         {5, 4, 3, 2}, TensorLayout::NHWC, rmsnorm::getTolerance<float>());
+}
+
+TEST(TestGpuRMSNormFwdPlanDeviceFp32, ExecutePlanWithRuntimePassByValueEpsilon)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> ioDims = {2, 3, 4, 5};
+    const std::vector<int64_t> scaleDims = {1, 3, 4, 5};
+    const auto ioStrides = generateStrides(ioDims, TensorLayout::NCHW.strideOrder);
+    const auto scaleStrides = generateStrides(scaleDims, TensorLayout::NCHW.strideOrder);
+    const std::vector<int64_t> scalarDims = {1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 1, "x", DataType::FLOAT, &ioStrides, &ioDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 2, "y", DataType::FLOAT, &ioStrides, &ioDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, 3, "scale", DataType::FLOAT, &scaleStrides, &scaleDims));
+    tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                   4,
+                                                   "epsilon",
+                                                   DataType::FLOAT,
+                                                   &scalarDims,
+                                                   &scalarDims,
+                                                   false,
+                                                   TensorValue::NONE,
+                                                   0,
+                                                   true));
+
+    const auto attrs = CreateRMSNormAttributes(builder, 1, 3, 4, 2);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(
+        builder, "rmsnorm_fwd", DataType::FLOAT, NodeAttributes::RMSNormAttributes, attrs.Union()));
+    builder.Finish(CreateGraphDirect(builder,
+                                     "rmsnorm_fwd_pbv",
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     &tensors,
+                                     &nodes));
+
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        builder.GetBufferPointer(), builder.GetSize());
+    const GpuRMSNormFwdPlanBuilder planBuilder;
+    ASSERT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const auto gpuPlan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> xTensor(ioDims, ioStrides);
+    Tensor<float> scaleTensor(scaleDims, scaleStrides);
+    Tensor<float> cpuY(ioDims, ioStrides);
+    Tensor<float> gpuY(ioDims, ioStrides);
+    float epsilonHost = 0.05f;
+
+    fillWithRandomValues(xTensor, -1.0f, 1.0f, 101);
+    fillWithRandomValues(scaleTensor, -1.0f, 1.0f, 102);
+
+    std::unordered_map<int64_t, void*> gpuVariantPack;
+    gpuVariantPack[1] = xTensor.rawDeviceData();
+    gpuVariantPack[2] = gpuY.rawDeviceData();
+    gpuVariantPack[3] = scaleTensor.rawDeviceData();
+    gpuVariantPack[4] = &epsilonHost;
+    gpuPlan->execute(gpuVariantPack);
+    gpuY.markDeviceModified();
+
+    std::unordered_map<int64_t, void*> cpuVariantPack;
+    cpuVariantPack[1] = xTensor.rawHostData();
+    cpuVariantPack[2] = cpuY.rawHostData();
+    cpuVariantPack[3] = scaleTensor.rawHostData();
+    cpuVariantPack[4] = &epsilonHost;
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
+    cpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), cpuVariantPack);
+    cpuY.markHostModified();
+
+    const auto* cpuYData = static_cast<const float*>(cpuY.rawHostData());
+    const auto* gpuYData = static_cast<const float*>(gpuY.rawHostData());
+    const float tol = rmsnorm::getTolerance<float>();
+    for(size_t i = 0; i < cpuY.elementCount(); ++i)
+    {
+        EXPECT_NEAR(gpuYData[i], cpuYData[i], tol) << "index=" << i;
+    }
+}
+
+TEST(TestGpuRMSNormFwdPlanDeviceFp32, ExecutePlan2DAnd6D)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runFwdPlanExecuteVsCpuRef<float, float, float, float>(
+        {4, 16}, TensorLayout{"NC", {1, 0}}, rmsnorm::getTolerance<float>());
+    runFwdPlanExecuteVsCpuRef<float, float, float, float>(
+        {2, 2, 2, 2, 3, 4}, TensorLayout{"6D", {5, 4, 3, 2, 1, 0}}, rmsnorm::getTolerance<float>());
+}
+
+TEST(TestGpuRMSNormBwdPlanDeviceFp32, ExecutePlan2DAnd6D)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runBwdPlanExecuteVsCpuRef<float, float, float, float, float>(
+        {4, 16}, TensorLayout{"NC", {1, 0}}, rmsnorm::getTolerance<float>());
+    runBwdPlanExecuteVsCpuRef<float, float, float, float, float>(
+        {2, 2, 2, 2, 3, 4}, TensorLayout{"6D", {5, 4, 3, 2, 1, 0}}, rmsnorm::getTolerance<float>());
 }

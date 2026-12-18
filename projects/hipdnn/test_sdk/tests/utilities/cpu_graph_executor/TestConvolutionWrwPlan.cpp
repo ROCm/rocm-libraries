@@ -282,3 +282,108 @@ TEST(TestConvolutionWrwPlanBuilder, IsApplicableFollowsTheRule)
         ASSERT_TRUE(tensor->mutate_data_type(original));
     }
 }
+
+TEST(TestConvolutionWrwPlanBuilder, IsApplicableAcceptsAndDeclinesModesAndShapes)
+{
+    const std::vector<int64_t> xDims = {1, 4, 4, 4};
+    const std::vector<int64_t> dwDims = {4, 2, 3, 3};
+    const std::vector<int64_t> dyDims = {1, 4, 2, 2};
+    ConvolutionWrwTensorBundle<float> tensorBundle(xDims, dwDims, dyDims, 1, TensorLayout::NCHW);
+    auto graphTuple = buildConvolutionWrwGraph(tensorBundle, DataType::FLOAT, DataType::FLOAT);
+    auto [serializedGraph, serErr] = std::get<0>(graphTuple)->to_binary();
+    ASSERT_TRUE(serErr.is_good()) << serErr.get_message();
+
+    const ConvolutionWrwPlanBuilder patient;
+
+    {
+        auto convGraph = UnPackGraph(serializedGraph.data());
+        convGraph->nodes[0]->attributes.AsConvolutionWrwAttributes()->conv_mode
+            = ConvMode::CONVOLUTION;
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, convGraph.get()));
+        const GraphWrapper wrap(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_TRUE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    {
+        auto unsetGraph = UnPackGraph(serializedGraph.data());
+        unsetGraph->nodes[0]->attributes.AsConvolutionWrwAttributes()->conv_mode = ConvMode::UNSET;
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, unsetGraph.get()));
+        const GraphWrapper wrap(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    {
+        auto zeroGraph = UnPackGraph(serializedGraph.data());
+        zeroGraph->tensors[0]->dims[2] = 0;
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, zeroGraph.get()));
+        const GraphWrapper wrap(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    {
+        auto badGroupGraph = UnPackGraph(serializedGraph.data());
+        badGroupGraph->tensors[2]->dims[0] = 3; // dw[0] = 3, dy[1] = 3 -> nGroups = 2
+        badGroupGraph->tensors[0]->dims[1] = 3;
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, badGroupGraph.get()));
+        const GraphWrapper wrap(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    {
+        auto pbvGraph = UnPackGraph(serializedGraph.data());
+        pbvGraph->tensors[1]->is_runtime_pass_by_value = true;
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, pbvGraph.get()));
+        const GraphWrapper wrap(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    {
+        auto intGraph = UnPackGraph(serializedGraph.data());
+        intGraph->tensors[0]->data_type = DataType::INT8;
+        intGraph->tensors[1]->data_type = DataType::UINT8;
+        intGraph->tensors[2]->data_type = DataType::INT32;
+        intGraph->nodes[0]->compute_data_type = DataType::INT32;
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, intGraph.get()));
+        const GraphWrapper wrap(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_TRUE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+}
+
+TEST_F(TestConvolutionWrwPlan, ExecutePlanConvolutionModeAndQuantized)
+{
+    Tensor<uint8_t> x({1, 1, 1, 3});
+    Tensor<int32_t> dw({1, 1, 1, 2});
+    Tensor<int8_t> dy({1, 1, 1, 2});
+    x.setHostValue(uint8_t{1}, 0, 0, 0, 0);
+    x.setHostValue(uint8_t{2}, 0, 0, 0, 1);
+    x.setHostValue(uint8_t{3}, 0, 0, 0, 2);
+    dy.setHostValue(int8_t{4}, 0, 0, 0, 0);
+    dy.setHostValue(int8_t{-5}, 0, 0, 0, 1);
+
+    ConvolutionWrwParams params;
+    initTensorValues(params.xTensor, DataType::UINT8, x, 1);
+    initTensorValues(params.dwTensor, DataType::INT32, dw, 2);
+    initTensorValues(params.dyTensor, DataType::INT8, dy, 3);
+    params.stride = {1, 1};
+    params.dilation = {1, 1};
+    params.prePadding = {0, 0};
+    params.postPadding = {0, 0};
+    params.convMode = ConvMode::CONVOLUTION;
+    params.computeType = DataType::INT32;
+
+    ConvolutionWrwPlan patient(std::move(params));
+    const std::unordered_map<int64_t, void*> variantPack
+        = {{1, x.memory().hostData()}, {2, dw.memory().hostData()}, {3, dy.memory().hostData()}};
+    patient.execute(variantPack);
+
+    // ConvMode::CONVOLUTION: dw[0] = x[1]*dy[0] + x[2]*dy[1] = 2*4 + 3*(-5) = -7
+    // dw[1] = x[0]*dy[0] + x[1]*dy[1] = 1*4 + 2*(-5) = -6
+    EXPECT_EQ(dw.getHostValue(0, 0, 0, 0), -7);
+    EXPECT_EQ(dw.getHostValue(0, 0, 0, 1), -6);
+}

@@ -8,6 +8,8 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_test_sdk/utilities/ConvolutionValidation.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceConvolution.hpp>
 #include <hipdnn_test_sdk/utilities/ReferenceDataTypeRules.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
@@ -51,7 +53,8 @@ struct ConvolutionWrwParams
     std::vector<int64_t> postPadding;
     std::vector<int64_t> stride;
     std::vector<int64_t> dilation;
-    hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode;
+    hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+        = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION;
     hipdnn_flatbuffers_sdk::data_objects::DataType computeType
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
@@ -74,7 +77,7 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        visitComputeType(_params.computeType, [&](auto computeTag) {
+        visitConvComputeType(_params.computeType, [&](auto computeTag) {
             using ComputeType = decltype(computeTag);
 
             auto x = ComputeTypeTensor<ComputeType>::load(_params.xTensor,
@@ -91,7 +94,8 @@ public:
                                                                           _params.stride,
                                                                           _params.dilation,
                                                                           _params.prePadding,
-                                                                          _params.postPadding);
+                                                                          _params.postPadding,
+                                                                          _params.convMode);
 
             dw.store(_params.dwTensor, variantPack.at(_params.dwTensor.uid));
         });
@@ -128,7 +132,18 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return true;
+        const auto* xTensor = tensorMap.at(nodeAttributes->x_tensor_uid());
+        const auto* dwTensor = tensorMap.at(nodeAttributes->dw_tensor_uid());
+        const auto* dyTensor = tensorMap.at(nodeAttributes->dy_tensor_uid());
+        for(const auto* tensor : {xTensor, dwTensor, dyTensor})
+        {
+            if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor))
+            {
+                return false;
+            }
+        }
+
+        return utilities::checkConvolutionNodeParams(xTensor, dwTensor, dyTensor, *nodeAttributes);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>

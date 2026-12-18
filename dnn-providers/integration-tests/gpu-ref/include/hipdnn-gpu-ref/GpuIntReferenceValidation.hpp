@@ -5,6 +5,7 @@
 
 #include <hipdnn_test_sdk/utilities/ReferenceValidationInterface.hpp>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace hipdnn_gpu_ref
@@ -18,7 +19,7 @@ template <class T>
 class GpuIntReferenceValidation : public hipdnn_test_sdk::utilities::IReferenceValidation
 {
 public:
-    GpuIntReferenceValidation() = default;
+    explicit GpuIntReferenceValidation(size_t maxMismatchesToReport = 20);
     ~GpuIntReferenceValidation() override = default;
 
     // NOLINTNEXTLINE(portability-template-virtual-member-function) - explicit instantiation in .cpp
@@ -28,10 +29,14 @@ public:
 private:
     bool gpuExact(hipdnn_data_sdk::utilities::ITensor& reference,
                   hipdnn_data_sdk::utilities::ITensor& implementation) const;
+
+    size_t _maxMismatchesToReport;
 };
 
 extern template class GpuIntReferenceValidation<int8_t>;
 extern template class GpuIntReferenceValidation<uint8_t>;
 extern template class GpuIntReferenceValidation<int32_t>;
+extern template class GpuIntReferenceValidation<int64_t>;
+extern template class GpuIntReferenceValidation<bool>;
 
 } // namespace hipdnn_gpu_ref

@@ -173,6 +173,24 @@ inline std::optional<hipdnn_test_sdk::utilities::ReferenceComputePolicy>
     return policy;
 }
 
+// Returns a warning when bundle execution is enabled, HIPDNN_TEST_REFERENCE_EXECUTOR is
+// set, and neither --vm nor HIPDNN_TEST_VERIFICATION_MODE is set. Bundle tests ignore
+// HIPDNN_TEST_REFERENCE_EXECUTOR and are governed by verification mode instead.
+inline std::optional<std::string>
+    bundleReferenceExecutorWarning(bool allowBundles,
+                                   std::string_view referenceExecutorEnv,
+                                   bool hasCliVerificationMode,
+                                   std::string_view verificationModeEnv)
+{
+    if(allowBundles && !referenceExecutorEnv.empty() && !hasCliVerificationMode
+       && verificationModeEnv.empty())
+    {
+        return "Warning: HIPDNN_TEST_REFERENCE_EXECUTOR is set, but bundle tests ignore it and "
+               "use HIPDNN_TEST_VERIFICATION_MODE (--vm).";
+    }
+    return std::nullopt;
+}
+
 struct TestConfigOptions
 {
     std::optional<std::filesystem::path> articlePath;

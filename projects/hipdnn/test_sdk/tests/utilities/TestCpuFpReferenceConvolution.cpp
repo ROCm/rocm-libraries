@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
@@ -2612,4 +2613,417 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight3DInvalidOutputDim)
         (CpuFpReferenceConvolution::wgrad<float, float, float, float>(
             inputTensor, weightTensor, outputTensor, strides, dilations, prePadding, postPadding)),
         std::invalid_argument);
+}
+
+TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd1DAsymmetricPadding)
+{
+    // x=[1,1,4] -> [1, 2, 3, 4], w=[1,1,3] -> [1, 2, 3], prePad=1, postPad=0, stride=1 -> y=[1,1,3]
+    // y[0]: padded [0, 1, 2] . [1, 2, 3] = 8
+    // y[1]: [1, 2, 3] . [1, 2, 3] = 14
+    // y[2]: [2, 3, 4] . [1, 2, 3] = 20
+    Tensor<float> x({1, 1, 4});
+    Tensor<float> w({1, 1, 3});
+    Tensor<float> y({1, 1, 3});
+    for(int i = 0; i < 4; ++i)
+    {
+        x.setHostValue(static_cast<float>(i + 1), 0, 0, i);
+    }
+    for(int i = 0; i < 3; ++i)
+    {
+        w.setHostValue(static_cast<float>(i + 1), 0, 0, i);
+    }
+
+    CpuFpReferenceConvolution::fprop<float, float, float, float>(x, w, y, {1}, {1}, {1}, {0});
+
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 0), 8.0f);
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 1), 14.0f);
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 2), 20.0f);
+}
+
+TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DAsymmetricPaddingExactValues)
+{
+    Tensor<float> x({1, 1, 2, 3});
+    Tensor<float> w({1, 1, 2, 2});
+    Tensor<float> y({1, 1, 2, 2});
+
+    // x = [[1, 2, 3], [4, 5, 6]], w = [[1, 2], [3, 4]], prePad={1,0}, postPad={0,0} -> padded x rows: [[0,0,0],[1,2,3],[4,5,6]]
+    for(int i = 0; i < 6; ++i)
+    {
+        x.memory().hostData()[i] = static_cast<float>(i + 1);
+    }
+    for(int i = 0; i < 4; ++i)
+    {
+        w.memory().hostData()[i] = static_cast<float>(i + 1);
+    }
+
+    CpuFpReferenceConvolution::fprop<float, float, float, float>(
+        x, w, y, {1, 1}, {1, 1}, {1, 0}, {0, 0});
+
+    // row 0: [0,0;1,2].[1,2;3,4] = 11, [0,0;2,3].[1,2;3,4] = 18
+    // row 1: [1,2;4,5].[1,2;3,4] = 37, [2,3;5,6].[1,2;3,4] = 47
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 0, 0), 11.0f);
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 0, 1), 18.0f);
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 1, 0), 37.0f);
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 1, 1), 47.0f);
+}
+
+TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DAsymmetricPaddingExactValues)
+{
+    Tensor<float> x({1, 1, 2, 2, 2});
+    Tensor<float> w({1, 1, 2, 2, 2});
+    Tensor<float> y({1, 1, 2, 1, 1});
+    for(int i = 0; i < 8; ++i)
+    {
+        x.memory().hostData()[i] = static_cast<float>(i + 1);
+        w.memory().hostData()[i] = 1.0f;
+    }
+
+    // prePad={1,0,0}, postPad={0,0,0}
+    // d=0: only x[d=0] = 1+2+3+4 = 10
+    // d=1: x[d=0..1] = 1..8 = 36
+    CpuFpReferenceConvolution::fprop<float, float, float, float>(
+        x, w, y, {1, 1, 1}, {1, 1, 1}, {1, 0, 0}, {0, 0, 0});
+
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 0, 0, 0), 10.0f);
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 1, 0, 0), 36.0f);
+}
+
+TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdData1DAsymmetricPadding)
+{
+    // Transpose of ConvolutionFwd1DAsymmetricPadding:
+    // y[0] = 8, y[1] = 14, y[2] = 20 -> set dy=[1, 2, 3], w=[1, 2, 3], prePad={1}, postPad={0}
+    Tensor<float> dx({1, 1, 4});
+    Tensor<float> w({1, 1, 3});
+    Tensor<float> dy({1, 1, 3});
+    for(int i = 0; i < 3; ++i)
+    {
+        w.setHostValue(static_cast<float>(i + 1), 0, 0, i);
+        dy.setHostValue(static_cast<float>(i + 1), 0, 0, i);
+    }
+
+    CpuFpReferenceConvolution::dgrad<float, float, float, float>(dx, w, dy, {1}, {1}, {1}, {0});
+
+    // dx[0] = dy[0]*w[1] + dy[1]*w[0] = 1*2 + 2*1 = 4
+    // dx[1] = dy[0]*w[2] + dy[1]*w[1] + dy[2]*w[0] = 1*3 + 2*2 + 3*1 = 10
+    // dx[2] = dy[1]*w[2] + dy[2]*w[1] = 2*3 + 3*2 = 12
+    // dx[3] = dy[2]*w[2] = 3*3 = 9
+    EXPECT_FLOAT_EQ(dx.getHostValue(0, 0, 0), 4.0f);
+    EXPECT_FLOAT_EQ(dx.getHostValue(0, 0, 1), 10.0f);
+    EXPECT_FLOAT_EQ(dx.getHostValue(0, 0, 2), 12.0f);
+    EXPECT_FLOAT_EQ(dx.getHostValue(0, 0, 3), 9.0f);
+}
+
+TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionBwdWeight1DAsymmetricPadding)
+{
+    // x=[1, 2, 3, 4], dy=[1, 2, 3], prePad={1}, postPad={0}
+    // dw[0] = x[-1]*dy[0] + x[0]*dy[1] + x[1]*dy[2] = 0 + 1*2 + 2*3 = 8
+    // dw[1] = x[0]*dy[0] + x[1]*dy[1] + x[2]*dy[2] = 1*1 + 2*2 + 3*3 = 14
+    // dw[2] = x[1]*dy[0] + x[2]*dy[1] + x[3]*dy[2] = 2*1 + 3*2 + 4*3 = 20
+    Tensor<float> x({1, 1, 4});
+    Tensor<float> dw({1, 1, 3});
+    Tensor<float> dy({1, 1, 3});
+    for(int i = 0; i < 4; ++i)
+    {
+        x.setHostValue(static_cast<float>(i + 1), 0, 0, i);
+    }
+    for(int i = 0; i < 3; ++i)
+    {
+        dy.setHostValue(static_cast<float>(i + 1), 0, 0, i);
+    }
+
+    CpuFpReferenceConvolution::wgrad<float, float, float, float>(x, dw, dy, {1}, {1}, {1}, {0});
+
+    EXPECT_FLOAT_EQ(dw.getHostValue(0, 0, 0), 8.0f);
+    EXPECT_FLOAT_EQ(dw.getHostValue(0, 0, 1), 14.0f);
+    EXPECT_FLOAT_EQ(dw.getHostValue(0, 0, 2), 20.0f);
+}
+
+TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionModeExactValues1D)
+{
+    // x = [1, 2, 3, 4], w = [1, 2, 5], ConvMode::CONVOLUTION flips w to [5, 2, 1]
+    // y[0] = 1*5 + 2*2 + 3*1 = 12
+    // y[1] = 2*5 + 3*2 + 4*1 = 20
+    Tensor<float> x({1, 1, 4});
+    Tensor<float> w({1, 1, 3});
+    Tensor<float> y({1, 1, 2});
+    for(int i = 0; i < 4; ++i)
+    {
+        x.setHostValue(static_cast<float>(i + 1), 0, 0, i);
+    }
+    w.setHostValue(1.0f, 0, 0, 0);
+    w.setHostValue(2.0f, 0, 0, 1);
+    w.setHostValue(5.0f, 0, 0, 2);
+
+    CpuFpReferenceConvolution::fprop<float, float, float, float>(
+        x, w, y, {1}, {1}, {0}, ConvMode::CONVOLUTION);
+
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 0), 12.0f);
+    EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 1), 20.0f);
+}
+
+TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionModeAdjointIdentities)
+{
+    // Verify algebraic adjoint identities for ConvMode::CONVOLUTION with non-symmetric kernels,
+    // groups, strides, dilations, and asymmetric padding across 1D, 2D, and 3D:
+    //   <fprop(x, w), dy> == <x, dgrad(dy, w)> == <w, wgrad(x, dy)>
+    struct Case
+    {
+        std::vector<int64_t> xDims;
+        std::vector<int64_t> wDims;
+        std::vector<int64_t> yDims;
+        std::vector<int64_t> strides;
+        std::vector<int64_t> dilations;
+        std::vector<int64_t> prePad;
+        std::vector<int64_t> postPad;
+    };
+
+    const std::vector<Case> cases = {
+        {{2, 4, 9}, {6, 2, 3}, {2, 6, 4}, {2}, {2}, {1}, {2}},
+        {{2, 4, 6, 7}, {6, 2, 3, 2}, {2, 6, 3, 6}, {2, 1}, {1, 2}, {1, 0}, {0, 1}},
+
+        {{1, 2, 5, 5, 6},
+         {4, 2, 2, 3, 2},
+         {1, 4, 3, 3, 4},
+         {2, 1, 2},
+         {1, 2, 1},
+         {1, 1, 0},
+         {0, 1, 2}},
+    };
+
+    for(size_t caseIdx = 0; caseIdx < cases.size(); ++caseIdx)
+    {
+        SCOPED_TRACE(caseIdx);
+        const auto& c = cases[caseIdx];
+        Tensor<float> x(c.xDims);
+        Tensor<float> w(c.wDims);
+        Tensor<float> dy(c.yDims);
+        Tensor<float> y(c.yDims);
+        Tensor<float> dx(c.xDims);
+        Tensor<float> dw(c.wDims);
+
+        x.fillWithRandomValues(-1.0f, 1.0f, 100 + static_cast<unsigned>(caseIdx));
+        w.fillWithRandomValues(-1.0f, 1.0f, 200 + static_cast<unsigned>(caseIdx));
+        dy.fillWithRandomValues(-1.0f, 1.0f, 300 + static_cast<unsigned>(caseIdx));
+
+        CpuFpReferenceConvolution::fprop<float, float, float, double>(
+            x, w, y, c.strides, c.dilations, c.prePad, c.postPad, ConvMode::CONVOLUTION);
+        CpuFpReferenceConvolution::dgrad<float, float, float, double>(
+            dx, w, dy, c.strides, c.dilations, c.prePad, c.postPad, ConvMode::CONVOLUTION);
+        CpuFpReferenceConvolution::wgrad<float, float, float, double>(
+            x, dw, dy, c.strides, c.dilations, c.prePad, c.postPad, ConvMode::CONVOLUTION);
+
+        const auto dot = [](const Tensor<float>& a, const Tensor<float>& b) {
+            double sum = 0.0;
+            const auto* aPtr = a.memory().hostData();
+            const auto* bPtr = b.memory().hostData();
+            for(size_t i = 0; i < a.elementCount(); ++i)
+            {
+                sum += static_cast<double>(aPtr[i]) * static_cast<double>(bPtr[i]);
+            }
+            return sum;
+        };
+
+        const double fwdDot = dot(y, dy);
+        const double dgradDot = dot(x, dx);
+        const double wgradDot = dot(w, dw);
+
+        EXPECT_NEAR(fwdDot, dgradDot, 1e-4);
+        EXPECT_NEAR(fwdDot, wgradDot, 1e-4);
+    }
+}
+
+TEST(TestCpuFpReferenceConvolutionFp32, RejectsUnsetConvMode)
+{
+    Tensor<float> x({1, 1, 4, 4});
+    Tensor<float> w({1, 1, 3, 3});
+    Tensor<float> y({1, 1, 2, 2});
+
+    EXPECT_THROW((CpuFpReferenceConvolution::fprop<float, float, float, float>(
+                     x, w, y, {1, 1}, {1, 1}, {0, 0}, ConvMode::UNSET)),
+                 std::invalid_argument);
+    EXPECT_THROW((CpuFpReferenceConvolution::dgrad<float, float, float, float>(
+                     x, w, y, {1, 1}, {1, 1}, {0, 0}, ConvMode::UNSET)),
+                 std::invalid_argument);
+    EXPECT_THROW((CpuFpReferenceConvolution::wgrad<float, float, float, float>(
+                     x, w, y, {1, 1}, {1, 1}, {0, 0}, ConvMode::UNSET)),
+                 std::invalid_argument);
+}
+
+TEST(TestCpuFpReferenceConvolution, IsApplicableCoversAllDirectionsAndModes)
+{
+    const auto fwdCross = createValidConvFwdGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper fwdCrossWrap(
+        fwdCross.GetBufferPointer(), fwdCross.GetSize());
+    EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(fwdCrossWrap.getNode(0)));
+
+    const auto fwdConv = mutateGraph(fwdCross, [](GraphT& g) {
+        g.nodes[0]->attributes.AsConvolutionFwdAttributes()->conv_mode = ConvMode::CONVOLUTION;
+    });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper fwdConvWrap(
+        fwdConv.GetBufferPointer(), fwdConv.GetSize());
+    EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(fwdConvWrap.getNode(0)));
+
+    const auto fwdUnset = mutateGraph(fwdCross, [](GraphT& g) {
+        g.nodes[0]->attributes.AsConvolutionFwdAttributes()->conv_mode = ConvMode::UNSET;
+    });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper fwdUnsetWrap(
+        fwdUnset.GetBufferPointer(), fwdUnset.GetSize());
+    EXPECT_FALSE(CpuFpReferenceConvolution::isApplicable(fwdUnsetWrap.getNode(0)));
+
+    const auto bwdCross = createValidConvBwdGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bwdCrossWrap(
+        bwdCross.GetBufferPointer(), bwdCross.GetSize());
+    EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(bwdCrossWrap.getNode(0)));
+
+    const auto bwdConv = mutateGraph(bwdCross, [](GraphT& g) {
+        g.nodes[0]->attributes.AsConvolutionBwdAttributes()->conv_mode = ConvMode::CONVOLUTION;
+    });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bwdConvWrap(
+        bwdConv.GetBufferPointer(), bwdConv.GetSize());
+    EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(bwdConvWrap.getNode(0)));
+
+    const auto bwdUnset = mutateGraph(bwdCross, [](GraphT& g) {
+        g.nodes[0]->attributes.AsConvolutionBwdAttributes()->conv_mode = ConvMode::UNSET;
+    });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bwdUnsetWrap(
+        bwdUnset.GetBufferPointer(), bwdUnset.GetSize());
+    EXPECT_FALSE(CpuFpReferenceConvolution::isApplicable(bwdUnsetWrap.getNode(0)));
+
+    const auto wrwCross = createValidConvWrwGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrwCrossWrap(
+        wrwCross.GetBufferPointer(), wrwCross.GetSize());
+    EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(wrwCrossWrap.getNode(0)));
+
+    const auto wrwConv = mutateGraph(wrwCross, [](GraphT& g) {
+        g.nodes[0]->attributes.AsConvolutionWrwAttributes()->conv_mode = ConvMode::CONVOLUTION;
+    });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrwConvWrap(
+        wrwConv.GetBufferPointer(), wrwConv.GetSize());
+    EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(wrwConvWrap.getNode(0)));
+
+    const auto wrwUnset = mutateGraph(wrwCross, [](GraphT& g) {
+        g.nodes[0]->attributes.AsConvolutionWrwAttributes()->conv_mode = ConvMode::UNSET;
+    });
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrwUnsetWrap(
+        wrwUnset.GetBufferPointer(), wrwUnset.GetSize());
+    EXPECT_FALSE(CpuFpReferenceConvolution::isApplicable(wrwUnsetWrap.getNode(0)));
+}
+
+TEST(TestCpuFpReferenceConvolution, ValidationRejectsZeroDimAndGroupDivisibility)
+{
+    // Zero dimension in x, w, or y
+    EXPECT_FALSE(checkConvolutionParams(
+        {1, 1, 0, 4}, {1, 1, 1, 1}, {1, 1, 0, 4}, {1, 1}, {1, 1}, {0, 0}, {0, 0}));
+    EXPECT_FALSE(checkConvolutionParams(
+        {1, 1, 4, 4}, {1, 0, 3, 3}, {1, 1, 2, 2}, {1, 1}, {1, 1}, {0, 0}, {0, 0}));
+    EXPECT_FALSE(checkConvolutionParams(
+        {1, 1, 4, 4}, {1, 1, 3, 3}, {1, 1, 0, 2}, {1, 1}, {1, 1}, {0, 0}, {0, 0}));
+    EXPECT_THROW(validateConvolutionParams(
+                     {1, 0, 4, 4}, {1, 1, 3, 3}, {1, 1, 2, 2}, {1, 1}, {1, 1}, {0, 0}, {0, 0}),
+                 std::invalid_argument);
+
+    // Input channels not divisible by weight input channels (5 % 2 != 0)
+    EXPECT_FALSE(checkConvolutionParams(
+        {1, 5, 4, 4}, {2, 2, 3, 3}, {1, 2, 2, 2}, {1, 1}, {1, 1}, {0, 0}, {0, 0}));
+    EXPECT_THROW(validateConvolutionParams(
+                     {1, 5, 4, 4}, {2, 2, 3, 3}, {1, 2, 2, 2}, {1, 1}, {1, 1}, {0, 0}, {0, 0}),
+                 std::invalid_argument);
+
+    // Weight output channels not divisible by nGroups (nGroups = 4 / 2 = 2, w[0] = 3, 3 % 2 != 0)
+    EXPECT_FALSE(checkConvolutionParams(
+        {1, 4, 4, 4}, {3, 2, 3, 3}, {1, 3, 2, 2}, {1, 1}, {1, 1}, {0, 0}, {0, 0}));
+    EXPECT_THROW(validateConvolutionParams(
+                     {1, 4, 4, 4}, {3, 2, 3, 3}, {1, 3, 2, 2}, {1, 1}, {1, 1}, {0, 0}, {0, 0}),
+                 std::invalid_argument);
+
+    // Negative numerator in output dim check (paddedInput = 2 < kernelSize = 3, stride = 2 -> (-1/2)+1 would be 1)
+    EXPECT_FALSE(checkConvolutionParams(
+        {1, 1, 2, 2}, {1, 1, 3, 3}, {1, 1, 1, 1}, {2, 2}, {1, 1}, {0, 0}, {0, 0}));
+    EXPECT_THROW(validateConvolutionParams(
+                     {1, 1, 2, 2}, {1, 1, 3, 3}, {1, 1, 1, 1}, {2, 2}, {1, 1}, {0, 0}, {0, 0}),
+                 std::invalid_argument);
+}
+
+TEST(TestCpuFpReferenceConvolution, QuantizedUnsignedAndSignedAccumulation)
+{
+    Tensor<uint8_t> x({1, 1, 1, 4});
+    Tensor<int8_t> w({1, 1, 1, 3});
+    Tensor<int32_t> y({1, 1, 1, 2});
+    x.setHostValue(uint8_t{10}, 0, 0, 0, 0);
+    x.setHostValue(uint8_t{200}, 0, 0, 0, 1);
+    x.setHostValue(uint8_t{30}, 0, 0, 0, 2);
+    x.setHostValue(uint8_t{40}, 0, 0, 0, 3);
+    w.setHostValue(int8_t{-2}, 0, 0, 0, 0);
+    w.setHostValue(int8_t{3}, 0, 0, 0, 1);
+    w.setHostValue(int8_t{1}, 0, 0, 0, 2);
+
+    CpuFpReferenceConvolution::fprop<uint8_t, int8_t, int32_t, int32_t>(
+        x, w, y, {1, 1}, {1, 1}, {0, 0}, ConvMode::CONVOLUTION);
+
+    // Flipped w = [1, 3, -2]
+    // y[0] = 10*1 + 200*3 + 30*(-2) = 550
+    // y[1] = 200*1 + 30*3 + 40*(-2) = 210
+    EXPECT_EQ(y.getHostValue(0, 0, 0, 0), 550);
+    EXPECT_EQ(y.getHostValue(0, 0, 0, 1), 210);
+}
+
+TEST(TestCpuFpReferenceConvolution, QuantizedNarrowOutputAcrossAllDirections)
+{
+    // Forward: int8 x, uint8 w -> int8 y with int32 compute.
+    {
+        Tensor<int8_t> x({1, 1, 1, 4});
+        Tensor<uint8_t> w({1, 1, 1, 2});
+        Tensor<int8_t> y({1, 1, 1, 3});
+        x.setHostValue(int8_t{-64}, 0, 0, 0, 0);
+        x.setHostValue(int8_t{0}, 0, 0, 0, 1);
+        x.setHostValue(int8_t{63}, 0, 0, 0, 2);
+        x.setHostValue(int8_t{1}, 0, 0, 0, 3);
+        w.setHostValue(uint8_t{2}, 0, 0, 0, 0);
+        w.setHostValue(uint8_t{1}, 0, 0, 0, 1);
+
+        CpuFpReferenceConvolution::fprop<int8_t, uint8_t, int8_t, int32_t>(
+            x, w, y, {1, 1}, {1, 1}, {0, 0});
+
+        EXPECT_EQ(y.getHostValue(0, 0, 0, 0), int8_t{-128});
+        EXPECT_EQ(y.getHostValue(0, 0, 0, 1), int8_t{63});
+        EXPECT_EQ(y.getHostValue(0, 0, 0, 2), int8_t{127});
+    }
+
+    // Backward data: int8 dy, uint8 w -> int8 dx with int32 compute.
+    {
+        Tensor<int8_t> dy({1, 1, 1, 3});
+        Tensor<uint8_t> w({1, 1, 1, 2});
+        Tensor<int8_t> dx({1, 1, 1, 4});
+        dy.setHostValue(int8_t{-64}, 0, 0, 0, 0);
+        dy.setHostValue(int8_t{1}, 0, 0, 0, 1);
+        dy.setHostValue(int8_t{63}, 0, 0, 0, 2);
+        w.setHostValue(uint8_t{2}, 0, 0, 0, 0);
+        w.setHostValue(uint8_t{1}, 0, 0, 0, 1);
+
+        CpuFpReferenceConvolution::dgrad<int8_t, uint8_t, int8_t, int32_t>(
+            dx, w, dy, {1, 1}, {1, 1}, {0, 0});
+
+        EXPECT_EQ(dx.getHostValue(0, 0, 0, 0), int8_t{-128});
+        EXPECT_EQ(dx.getHostValue(0, 0, 0, 1), int8_t{-62});
+        EXPECT_EQ(dx.getHostValue(0, 0, 0, 2), int8_t{127});
+        EXPECT_EQ(dx.getHostValue(0, 0, 0, 3), int8_t{63});
+    }
+
+    // Backward weights: int8 x, uint8 dy -> int8 dw with int32 compute.
+    {
+        Tensor<int8_t> x({1, 1, 1, 3});
+        Tensor<uint8_t> dy({1, 1, 1, 2});
+        Tensor<int8_t> dw({1, 1, 1, 2});
+        x.setHostValue(int8_t{-64}, 0, 0, 0, 0);
+        x.setHostValue(int8_t{0}, 0, 0, 0, 1);
+        x.setHostValue(int8_t{127}, 0, 0, 0, 2);
+        dy.setHostValue(uint8_t{2}, 0, 0, 0, 0);
+        dy.setHostValue(uint8_t{1}, 0, 0, 0, 1);
+
+        CpuFpReferenceConvolution::wgrad<int8_t, int8_t, uint8_t, int32_t>(
+            x, dw, dy, {1, 1}, {1, 1}, {0, 0});
+
+        EXPECT_EQ(dw.getHostValue(0, 0, 0, 0), int8_t{-128});
+        EXPECT_EQ(dw.getHostValue(0, 0, 0, 1), int8_t{127});
+    }
 }

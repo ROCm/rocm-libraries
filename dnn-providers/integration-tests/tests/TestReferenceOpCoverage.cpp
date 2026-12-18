@@ -14,7 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include <flatbuffers/flatbuffers.h>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 
 #include "ReferenceGraphFixtures.hpp"
 #include "harness/bundle/BundleDiscovery.hpp"
@@ -109,17 +112,108 @@ TEST(TestReferenceOpCoverage, CpuCoversBatchnormInference)
     EXPECT_TRUE(uncoveredNodeTypes(ReferenceExecutorType::CPU, graph.data(), graph.size()).empty());
 }
 
-// The GPU reference has no batchnorm plan builder, so bundles using it are absent
-// from the GPU validation suite rather than skipped inside it.
-TEST(TestReferenceOpCoverage, DeviceReferenceDoesNotCoverBatchnormInference)
+// The CPU reference covers all 22 operations; the GPU reference covers the 21 non-Pointwise
+// operations (including Batchnorm) and leaves PointwiseAttributes and unsupported ops (e.g.
+// CustomOpAttributes) uncovered.
+TEST(TestReferenceOpCoverage,
+     DeviceCoversBatchnormAndAllNonPointwiseOpsExcludesPointwiseAndCustomOp)
 {
-    const auto graph = buildBatchnormGraph();
-    EXPECT_FALSE(referenceCoversGraph(ReferenceExecutorType::GPU, graph.data(), graph.size()));
+    const std::set<NodeAttributes> expectedGpuOps = {
+        NodeAttributes::BatchnormInferenceAttributes,
+        NodeAttributes::BatchnormInferenceAttributesVarianceExt,
+        NodeAttributes::BatchnormAttributes,
+        NodeAttributes::BatchnormBackwardAttributes,
+        NodeAttributes::BlockScaleQuantizeAttributes,
+        NodeAttributes::BlockScaleDequantizeAttributes,
+        NodeAttributes::ConvolutionFwdAttributes,
+        NodeAttributes::ConvolutionBwdAttributes,
+        NodeAttributes::ConvolutionWrwAttributes,
+        NodeAttributes::LayernormAttributes,
+        NodeAttributes::LayernormBackwardAttributes,
+        NodeAttributes::MatmulAttributes,
+        NodeAttributes::MoeGroupedMatmulAttributes,
+        NodeAttributes::MoeGroupedMatmulBwdAttributes,
+        NodeAttributes::ReductionAttributes,
+        NodeAttributes::ResampleFwdAttributes,
+        NodeAttributes::ResampleBwdAttributes,
+        NodeAttributes::RMSNormAttributes,
+        NodeAttributes::RMSNormBackwardAttributes,
+        NodeAttributes::SdpaAttributes,
+        NodeAttributes::SdpaBackwardAttributes,
+    };
+    std::set<NodeAttributes> expectedCpuOps = expectedGpuOps;
+    expectedCpuOps.insert(NodeAttributes::PointwiseAttributes);
 
-    const auto uncovered
-        = uncoveredNodeTypes(ReferenceExecutorType::GPU, graph.data(), graph.size());
-    ASSERT_EQ(uncovered.size(), 1u);
-    EXPECT_EQ(uncovered.front(), "BatchnormInferenceAttributes");
+    EXPECT_EQ(referenceSupportedOps(ReferenceExecutorType::CPU), expectedCpuOps);
+    EXPECT_EQ(referenceSupportedOps(ReferenceExecutorType::GPU), expectedGpuOps);
+
+    const auto batchnormGraph = buildBatchnormGraph();
+    EXPECT_TRUE(referenceCoversGraph(
+        ReferenceExecutorType::GPU, batchnormGraph.data(), batchnormGraph.size()));
+    EXPECT_TRUE(
+        uncoveredNodeTypes(ReferenceExecutorType::GPU, batchnormGraph.data(), batchnormGraph.size())
+            .empty());
+
+    const auto buildSingleNodeGraph = [](NodeAttributes attrType) {
+        using namespace hipdnn_flatbuffers_sdk::data_objects;
+        flatbuffers::FlatBufferBuilder builder;
+        const std::vector<int64_t> dims = {1, 2, 2, 2};
+        const auto strides = hipdnn_data_sdk::utilities::generateStrides(dims);
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, 1, "in", DataType::FLOAT, &strides, &dims));
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, 2, "out", DataType::FLOAT, &strides, &dims));
+
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        if(attrType == NodeAttributes::PointwiseAttributes)
+        {
+            const auto pw = CreatePointwiseAttributes(builder,
+                                                      PointwiseMode::RELU_FWD,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      1,
+                                                      flatbuffers::nullopt,
+                                                      flatbuffers::nullopt,
+                                                      2);
+            nodes.push_back(CreateNodeDirect(builder, "pw", DataType::FLOAT, attrType, pw.Union()));
+        }
+        else
+        {
+            const std::vector<int64_t> inputUids = {1};
+            const std::vector<int64_t> outputUids = {2};
+            const std::vector<uint8_t> data;
+            const auto custom = CreateCustomOpAttributesDirect(
+                builder, "test.custom_op", &inputUids, &outputUids, &data);
+            nodes.push_back(
+                CreateNodeDirect(builder, "custom", DataType::FLOAT, attrType, custom.Union()));
+        }
+        const auto graph = CreateGraphDirect(
+            builder, "g", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes);
+        builder.Finish(graph);
+        return builder.Release();
+    };
+
+    const auto pointwiseGraph = buildSingleNodeGraph(NodeAttributes::PointwiseAttributes);
+    EXPECT_TRUE(referenceCoversGraph(
+        ReferenceExecutorType::CPU, pointwiseGraph.data(), pointwiseGraph.size()));
+    EXPECT_FALSE(referenceCoversGraph(
+        ReferenceExecutorType::GPU, pointwiseGraph.data(), pointwiseGraph.size()));
+    const auto uncoveredPw = uncoveredNodeTypes(
+        ReferenceExecutorType::GPU, pointwiseGraph.data(), pointwiseGraph.size());
+    ASSERT_EQ(uncoveredPw.size(), 1u);
+    EXPECT_EQ(uncoveredPw.front(), "PointwiseAttributes");
+
+    const auto customGraph = buildSingleNodeGraph(NodeAttributes::CustomOpAttributes);
+    EXPECT_FALSE(
+        referenceCoversGraph(ReferenceExecutorType::CPU, customGraph.data(), customGraph.size()));
+    EXPECT_FALSE(
+        referenceCoversGraph(ReferenceExecutorType::GPU, customGraph.data(), customGraph.size()));
+    EXPECT_EQ(
+        referenceSupportedOps(ReferenceExecutorType::GPU).count(NodeAttributes::CustomOpAttributes),
+        0u);
 }
 
 // ---------------------------------------------------------------------------

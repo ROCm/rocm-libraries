@@ -21,6 +21,7 @@
 #include "GpuLayernormBwdPlan.hpp"
 #include "GpuLayernormFwdPlan.hpp"
 #include "GpuMatmulPlan.hpp"
+#include "GpuMoeGroupedMatmulPlan.hpp"
 #include "GpuPointwisePlan.hpp"
 #include "GpuRMSNormPlan.hpp"
 #include "GpuReductionPlan.hpp"
@@ -36,7 +37,7 @@ namespace hipdnn_integration_tests::gpu_graph_executor::detail
 // the operation alone selects the builder; the builder asks the operation's shared data-type rule
 // (hipdnn_test_sdk::utilities::reference_rules) whether it accepts the node. A new operation adds
 // one line to getPlanBuilders(). `variant` tells apart plans of one operation that the executor
-// picks by graph structure, not by data type (ragged SDPA). MoE grouped matmul has no GPU plan.
+// picks by graph structure, not by data type (ragged SDPA).
 enum class GpuPlanVariant : uint8_t
 {
     DEFAULT = 0,
@@ -103,6 +104,10 @@ struct GpuOperationSignatureKey
         add(NodeAttributes::LayernormBackwardAttributes,
             std::make_unique<GpuLayernormBwdPlanBuilder>());
         add(NodeAttributes::MatmulAttributes, std::make_unique<GpuMatmulPlanBuilder>());
+        add(NodeAttributes::MoeGroupedMatmulAttributes,
+            std::make_unique<GpuMoeGroupedMatmulPlanBuilder>());
+        add(NodeAttributes::MoeGroupedMatmulBwdAttributes,
+            std::make_unique<GpuMoeGroupedMatmulBwdPlanBuilder>());
         add(NodeAttributes::PointwiseAttributes, std::make_unique<GpuPointwisePlanBuilder>());
         add(NodeAttributes::ReductionAttributes, std::make_unique<GpuReductionPlanBuilder>());
         add(NodeAttributes::ResampleFwdAttributes, std::make_unique<GpuResampleFwdPlanBuilder>());

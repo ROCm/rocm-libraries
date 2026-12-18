@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "GpuBatchnormDeviceTensor.hpp"
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -70,8 +71,7 @@ public:
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
         const double epsilonValue
-            = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
-                _params.epsilonTensor, variantPack, "Epsilon");
+            = resolveDoubleScalarOperand(_params.epsilonTensor, variantPack, "Epsilon");
 
         hipdnn_gpu_ref::GpuFpReferenceBatchnorm::fwdInferenceWithVariance(
             _params.xTensor.data_type,
@@ -122,6 +122,13 @@ public:
             return false;
         }
 
+        CHECK_NO_RAGGED_TENSORS(tensorMap);
+
+        if(!isApplicableScalarOperand(tensorMap.at(nodeAttributes->epsilon_tensor_uid())))
+        {
+            return false;
+        }
+
         if(!gpuBatchnormFwdInfAcceptsShapes(tensorMap,
                                             nodeAttributes->x_tensor_uid(),
                                             nodeAttributes->scale_tensor_uid(),
@@ -133,14 +140,13 @@ public:
             return false;
         }
 
-        return !anyOperandIsRuntimePassByValue(tensorMap,
-                                               {nodeAttributes->x_tensor_uid(),
-                                                nodeAttributes->scale_tensor_uid(),
-                                                nodeAttributes->bias_tensor_uid(),
-                                                nodeAttributes->mean_tensor_uid(),
-                                                nodeAttributes->variance_tensor_uid(),
-                                                nodeAttributes->y_tensor_uid(),
-                                                nodeAttributes->epsilon_tensor_uid()});
+        return !anyNonScalarOperandIsPassByValue(tensorMap,
+                                                 {nodeAttributes->x_tensor_uid(),
+                                                  nodeAttributes->scale_tensor_uid(),
+                                                  nodeAttributes->bias_tensor_uid(),
+                                                  nodeAttributes->mean_tensor_uid(),
+                                                  nodeAttributes->variance_tensor_uid(),
+                                                  nodeAttributes->y_tensor_uid()});
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

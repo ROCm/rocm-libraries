@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceBlockScaleDequantize.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceBlockScaleQuantize.hpp>
@@ -494,6 +495,55 @@ TEST(TestCpuFpReferenceBlockScaleQuantizeValidation, ScaleDimMismatchNonDefaultA
 
     EXPECT_THROW(CpuFpReferenceBlockScaleQuantize::quantize(xTensor, yTensor, scaleTensor, 2, 0),
                  std::invalid_argument);
+}
+
+TEST(TestCpuFpReferenceBlockScaleQuantizeValidation, ScaleRankMismatchThrows)
+{
+    const Tensor<float> xTensor({2, 4});
+    Tensor<float> yTensor({2, 4});
+    Tensor<float> scaleTensor({2});
+
+    EXPECT_THROW(CpuFpReferenceBlockScaleQuantize::quantize(xTensor, yTensor, scaleTensor, 2),
+                 std::invalid_argument);
+}
+
+TEST(TestCpuFpReferenceBlockScaleQuantizeFp32, TransposePackedStridesSucceeds)
+{
+    const std::vector<int64_t> xDims{2, 4, 6};
+    const std::vector<int64_t> xStrides = generateStrides(xDims);
+    const int64_t axis = 1;
+    const std::vector<int64_t> scaleDims{2, 2, 6};
+    const auto yStrides = generateStridesWithPackedAxis(xStrides, xDims, xDims, axis);
+    const auto scaleStrides = generateStridesWithPackedAxis(xStrides, xDims, scaleDims, axis);
+
+    Tensor<float> xTensor(xDims, xStrides);
+    Tensor<int8_t> yPacked(xDims, yStrides);
+    Tensor<float> scalePacked(scaleDims, scaleStrides);
+    Tensor<int8_t> yDefault(xDims, xStrides);
+    Tensor<float> scaleDefault(scaleDims, generateStrides(scaleDims));
+
+    xTensor.fillWithRandomValues(-4.0f, 4.0f, 42);
+    CpuFpReferenceBlockScaleQuantize::quantize(xTensor, yPacked, scalePacked, 2, axis);
+    CpuFpReferenceBlockScaleQuantize::quantize(xTensor, yDefault, scaleDefault, 2, axis);
+
+    for(int64_t b = 0; b < xDims[0]; ++b)
+    {
+        for(int64_t c = 0; c < xDims[1]; ++c)
+        {
+            for(int64_t w = 0; w < xDims[2]; ++w)
+            {
+                EXPECT_EQ(yPacked.getHostValue(b, c, w), yDefault.getHostValue(b, c, w));
+            }
+        }
+        for(int64_t s = 0; s < scaleDims[1]; ++s)
+        {
+            for(int64_t w = 0; w < scaleDims[2]; ++w)
+            {
+                EXPECT_FLOAT_EQ(scalePacked.getHostValue(b, s, w),
+                                scaleDefault.getHostValue(b, s, w));
+            }
+        }
+    }
 }
 
 TEST(TestCpuFpReferenceBlockScaleQuantizeValidation, ThrowsOnNaNAndInfInput)

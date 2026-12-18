@@ -9,6 +9,9 @@
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/reference_rules/MatmulRules.hpp>
 
+#include <limits>
+
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -98,7 +101,7 @@ public:
         const std::vector<int64_t> operandUids = {nodeAttributes->a_tensor_uid(),
                                                   nodeAttributes->b_tensor_uid(),
                                                   nodeAttributes->c_tensor_uid()};
-        if(anyOperandIsRuntimePassByValue(tensorMap, operandUids))
+        if(anyNonScalarOperandIsPassByValue(tensorMap, operandUids))
         {
             return false;
         }
@@ -106,20 +109,30 @@ public:
         auto& aAttr = *tensorMap.at(nodeAttributes->a_tensor_uid());
         auto& bAttr = *tensorMap.at(nodeAttributes->b_tensor_uid());
         auto& cAttr = *tensorMap.at(nodeAttributes->c_tensor_uid());
-        if(aAttr.dims() == nullptr || bAttr.dims() == nullptr || cAttr.dims() == nullptr)
+        if(aAttr.dims() == nullptr || aAttr.strides() == nullptr || bAttr.dims() == nullptr
+           || bAttr.strides() == nullptr || cAttr.dims() == nullptr || cAttr.strides() == nullptr)
+        {
+            return false;
+        }
+        if(aAttr.dims()->size() != aAttr.strides()->size()
+           || bAttr.dims()->size() != bAttr.strides()->size()
+           || cAttr.dims()->size() != cAttr.strides()->size())
         {
             return false;
         }
         const std::vector<int64_t> aDims(aAttr.dims()->begin(), aAttr.dims()->end());
         const std::vector<int64_t> bDims(bAttr.dims()->begin(), bAttr.dims()->end());
         const std::vector<int64_t> cDims(cAttr.dims()->begin(), cAttr.dims()->end());
-        if(aDims.size() != bDims.size() || aDims.size() != cDims.size())
+        if(aDims.size() != bDims.size() || aDims.size() != cDims.size() || aDims.size() < 2)
         {
             return false;
         }
-        if(aDims.size() < 2 || aDims.size() > 5)
+        for(size_t i = 0; i < aDims.size(); ++i)
         {
-            return false;
+            if(aDims[i] <= 0 || bDims[i] <= 0 || cDims[i] <= 0)
+            {
+                return false;
+            }
         }
 
         if(!hipdnn_test_sdk::utilities::CpuFpReferenceMatmul::isBroadcastCompatible(
@@ -133,8 +146,26 @@ public:
             return false;
         }
 
-        return hipdnn_test_sdk::utilities::CpuFpReferenceMatmul::isMatrixDimensionsValid(
-            aDims, bDims, cDims);
+        if(!hipdnn_test_sdk::utilities::CpuFpReferenceMatmul::isMatrixDimensionsValid(
+               aDims, bDims, cDims))
+        {
+            return false;
+        }
+
+        int64_t totalBatches = 1;
+        for(size_t i = 0; i < cDims.size() - 2; ++i)
+        {
+            if(totalBatches > std::numeric_limits<int64_t>::max() / cDims[i])
+            {
+                return false;
+            }
+            totalBatches *= cDims[i];
+        }
+
+        const int64_t m = cDims[cDims.size() - 2];
+        const int64_t n = cDims[cDims.size() - 1];
+        return m <= std::numeric_limits<int64_t>::max() - 31
+               && n <= std::numeric_limits<int64_t>::max() - 31;
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

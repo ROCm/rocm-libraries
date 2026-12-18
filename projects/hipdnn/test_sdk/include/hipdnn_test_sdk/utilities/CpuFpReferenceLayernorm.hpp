@@ -122,7 +122,7 @@ public:
             batchExtents.push_back(1);
         }
 
-        const auto epsilonCompute = static_cast<ComputeDataType>(epsilon);
+        using AccumType = typename AccumTypeSelector<ComputeDataType>::Type;
 
         const XDataType* xBase = x.memory().hostData();
         YDataType* yBase = y.memory().hostData();
@@ -163,24 +163,24 @@ public:
                 batchIndices.data(), yStrides.data(), batchDimCount);
 
             // Pass 1: Welford's online algorithm for mean and variance
-            const auto [batchMean, invStd] = welfordMeanAndRstd<ComputeDataType>(
-                xBase + xBatchOffset, xNormOffsets, epsilonCompute);
+            const auto [batchMean, invStd]
+                = welfordMeanAndRstd<ComputeDataType>(xBase + xBatchOffset, xNormOffsets, epsilon);
 
             // Pass 2: normalize and apply scale/bias
             for(size_t element = 0; element < normElementCount; ++element)
             {
                 const auto xVal
-                    = static_cast<ComputeDataType>(xBase[xBatchOffset + xNormOffsets[element]]);
+                    = static_cast<AccumType>(xBase[xBatchOffset + xNormOffsets[element]]);
                 const auto xHat = (xVal - batchMean) * invStd;
 
-                ComputeDataType yVal = xHat;
+                AccumType yVal = xHat;
                 if(scaleBase != nullptr)
                 {
-                    yVal = static_cast<ComputeDataType>(scaleBase[scaleOffsets[element]]) * yVal;
+                    yVal = static_cast<AccumType>(scaleBase[scaleOffsets[element]]) * yVal;
                 }
                 if(biasBase != nullptr)
                 {
-                    yVal = yVal + static_cast<ComputeDataType>(biasBase[biasOffsets[element]]);
+                    yVal = yVal + static_cast<AccumType>(biasBase[biasOffsets[element]]);
                 }
 
                 yBase[yBatchOffset + yNormOffsets[element]] = static_cast<YDataType>(yVal);
@@ -319,7 +319,7 @@ public:
             batchExtents.push_back(1);
         }
 
-        const auto epsilonCompute = static_cast<ComputeDataType>(epsilon);
+        using AccumType = typename AccumTypeSelector<ComputeDataType>::Type;
 
         const DyDataType* dyBase = dy.memory().hostData();
         const DxDataType* xBase = x.memory().hostData();
@@ -361,8 +361,8 @@ public:
         // The statistics of every batch position, row-major over batchExtents: read from
         // mean/rstd when provided, recomputed from x otherwise. Pass 1 fills them and pass 2
         // reads them back in the order it walks the batch.
-        std::vector<ComputeDataType> batchMean(batchElementCount);
-        std::vector<ComputeDataType> batchRstd(batchElementCount);
+        std::vector<AccumType> batchMean(batchElementCount);
+        std::vector<AccumType> batchRstd(batchElementCount);
         const auto batchRowMajorStrides = hipdnn_data_sdk::utilities::generateStrides(batchExtents);
 
         // Pass 1: backward values
@@ -374,18 +374,20 @@ public:
             const int64_t dxBatchOffset = hipdnn_test_sdk::detail::flatOffset(
                 batchIndices.data(), dxStrides.data(), batchDimCount);
 
-            ComputeDataType meanVal;
-            ComputeDataType rstdVal;
+            AccumType meanVal;
+            AccumType rstdVal;
             if(meanBase == nullptr)
             {
-                std::tie(meanVal, rstdVal) = welfordMeanAndRstd<ComputeDataType>(
-                    xBase + xBatchOffset, xNormOffsets, epsilonCompute);
+                const auto [computedMean, computedRstd] = welfordMeanAndRstd<ComputeDataType>(
+                    xBase + xBatchOffset, xNormOffsets, epsilon);
+                meanVal = computedMean;
+                rstdVal = computedRstd;
             }
             else
             {
-                meanVal = static_cast<ComputeDataType>(meanBase[hipdnn_test_sdk::detail::flatOffset(
+                meanVal = static_cast<AccumType>(meanBase[hipdnn_test_sdk::detail::flatOffset(
                     batchIndices.data(), meanStrides, batchDimCount)]);
-                rstdVal = static_cast<ComputeDataType>(rstdBase[hipdnn_test_sdk::detail::flatOffset(
+                rstdVal = static_cast<AccumType>(rstdBase[hipdnn_test_sdk::detail::flatOffset(
                     batchIndices.data(), rstdStrides, batchDimCount)]);
             }
 
@@ -394,32 +396,30 @@ public:
             batchMean[statIdx] = meanVal;
             batchRstd[statIdx] = rstdVal;
 
-            auto sumDyScaleXc = static_cast<ComputeDataType>(0.0);
-            auto sumDyScale = static_cast<ComputeDataType>(0.0);
+            auto sumDyScaleXc = static_cast<AccumType>(0.0);
+            auto sumDyScale = static_cast<AccumType>(0.0);
             for(size_t element = 0; element < normElementCount; ++element)
             {
                 const auto dyVal
-                    = static_cast<ComputeDataType>(dyBase[dyBatchOffset + dyNormOffsets[element]]);
-                const auto scaleVal
-                    = static_cast<ComputeDataType>(scaleBase[scaleNormOffsets[element]]);
+                    = static_cast<AccumType>(dyBase[dyBatchOffset + dyNormOffsets[element]]);
+                const auto scaleVal = static_cast<AccumType>(scaleBase[scaleNormOffsets[element]]);
                 const auto xVal
-                    = static_cast<ComputeDataType>(xBase[xBatchOffset + xNormOffsets[element]]);
+                    = static_cast<AccumType>(xBase[xBatchOffset + xNormOffsets[element]]);
 
                 sumDyScaleXc += dyVal * scaleVal * (xVal - meanVal);
                 sumDyScale += dyVal * scaleVal;
             }
 
             const auto a = rstdVal * rstdVal * rstdVal * sumDyScaleXc
-                           / static_cast<ComputeDataType>(normalizedDimsSize);
-            const auto b = rstdVal * sumDyScale / static_cast<ComputeDataType>(normalizedDimsSize);
+                           / static_cast<AccumType>(normalizedDimsSize);
+            const auto b = rstdVal * sumDyScale / static_cast<AccumType>(normalizedDimsSize);
             for(size_t element = 0; element < normElementCount; ++element)
             {
                 const auto dyVal
-                    = static_cast<ComputeDataType>(dyBase[dyBatchOffset + dyNormOffsets[element]]);
-                const auto scaleVal
-                    = static_cast<ComputeDataType>(scaleBase[scaleNormOffsets[element]]);
+                    = static_cast<AccumType>(dyBase[dyBatchOffset + dyNormOffsets[element]]);
+                const auto scaleVal = static_cast<AccumType>(scaleBase[scaleNormOffsets[element]]);
                 const auto xVal
-                    = static_cast<ComputeDataType>(xBase[xBatchOffset + xNormOffsets[element]]);
+                    = static_cast<AccumType>(xBase[xBatchOffset + xNormOffsets[element]]);
                 const auto dxVal = rstdVal * dyVal * scaleVal - a * (xVal - meanVal) - b;
                 dxBase[dxBatchOffset + dxNormOffsets[element]] = static_cast<DxDataType>(dxVal);
             }
@@ -434,14 +434,14 @@ public:
             const int64_t xNormOffset = hipdnn_test_sdk::detail::flatOffset(
                 normIndices.data(), xStrides.data() + batchDimCount, normCount);
 
-            auto dscaleVal = static_cast<ComputeDataType>(0.0);
-            auto dbiasVal = static_cast<ComputeDataType>(0.0);
+            auto dscaleVal = static_cast<AccumType>(0.0);
+            auto dbiasVal = static_cast<AccumType>(0.0);
             for(size_t element = 0; element < batchElementCount; ++element)
             {
                 const auto dyVal
-                    = static_cast<ComputeDataType>(dyBase[dyNormOffset + dyBatchOffsets[element]]);
+                    = static_cast<AccumType>(dyBase[dyNormOffset + dyBatchOffsets[element]]);
                 const auto xVal
-                    = static_cast<ComputeDataType>(xBase[xNormOffset + xBatchOffsets[element]]);
+                    = static_cast<AccumType>(xBase[xNormOffset + xBatchOffsets[element]]);
                 dscaleVal += dyVal * (xVal - batchMean[element]) * batchRstd[element];
                 dbiasVal += dyVal;
             }
@@ -468,6 +468,15 @@ public:
     }
 
 private:
+    template <typename ComputeDataType>
+    struct AccumTypeSelector
+    {
+        using Type = std::conditional_t<std::is_same_v<ComputeDataType, float>
+                                            || std::is_same_v<ComputeDataType, double>,
+                                        double,
+                                        ComputeDataType>;
+    };
+
     static void validateNormalizedDimCount(const std::vector<int64_t>& dims,
                                            int64_t normalizedDimCount,
                                            const char* pass)
@@ -534,29 +543,35 @@ private:
     }
 
     // Welford's online mean and variance over one batch position's normalized elements.
-    // Returns {mean, 1 / sqrt(variance + epsilon)}.
+    // Returns {mean, 1 / sqrt(variance + epsilon)} in AccumType precision.
     template <class ComputeDataType, class XDataType>
-    static std::pair<ComputeDataType, ComputeDataType> welfordMeanAndRstd(
-        const XDataType* xBatch, const std::vector<int64_t>& xNormOffsets, ComputeDataType epsilon)
+    static std::pair<typename AccumTypeSelector<ComputeDataType>::Type,
+                     typename AccumTypeSelector<ComputeDataType>::Type>
+        welfordMeanAndRstd(const XDataType* xBatch,
+                           const std::vector<int64_t>& xNormOffsets,
+                           double epsilon)
     {
+        using AccumType = typename AccumTypeSelector<ComputeDataType>::Type;
+
         int64_t count = 0;
-        auto mean = static_cast<ComputeDataType>(0.0);
-        auto m2 = static_cast<ComputeDataType>(0.0);
+        auto mean = static_cast<AccumType>(0.0);
+        auto m2 = static_cast<AccumType>(0.0);
+        const auto epsilonAccum = static_cast<AccumType>(epsilon);
 
         for(const auto offset : xNormOffsets)
         {
-            const auto xVal = static_cast<ComputeDataType>(xBatch[offset]);
+            const auto xVal = static_cast<AccumType>(xBatch[offset]);
 
             count++;
             const auto delta = xVal - mean;
-            mean += delta / static_cast<ComputeDataType>(count);
+            mean += delta / static_cast<AccumType>(count);
             const auto delta2 = xVal - mean;
             m2 += delta * delta2;
         }
 
-        const auto variance = m2 / static_cast<ComputeDataType>(count);
+        const auto variance = m2 / static_cast<AccumType>(count);
         const auto rstd
-            = static_cast<ComputeDataType>(1.0) / hipdnn_data_sdk::types::sqrt(variance + epsilon);
+            = static_cast<AccumType>(1.0) / hipdnn_data_sdk::types::sqrt(variance + epsilonAccum);
         return {mean, rstd};
     }
 };

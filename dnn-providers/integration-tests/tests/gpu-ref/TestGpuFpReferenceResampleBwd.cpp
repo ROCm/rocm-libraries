@@ -250,21 +250,27 @@ TEST(TestGpuResampleBwdRefValidation, AcceptsValidParamsUnitWindowUnitStride)
 
 // --- validateInput() throw paths ---
 
+TEST(TestGpuResampleBwdRefValidation, AcceptsValidParams1DSpatial)
+{
+    SKIP_IF_NO_DEVICES();
+    Tensor<float> dy({2, 4, 4});
+    Tensor<float> dx({2, 4, 8});
+    Tensor<int32_t> index({2, 4, 4});
+
+    EXPECT_NO_THROW(GpuFpReferenceResample::backward<float>(
+        dy, dx, {0}, {0}, {2}, {2}, ResampleMode::MAXPOOL, PaddingMode::ZERO_PAD, &index));
+}
+
 TEST(TestGpuResampleBwdRefValidation, ThrowsOnInputRankTooSmall)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> dy({4, 4, 4});
-    Tensor<float> dx({4, 8, 8});
+    Tensor<float> dy({4, 4});
+    Tensor<float> dx({4, 8});
 
-    EXPECT_THROW(GpuFpReferenceResample::backward<float>(dy,
-                                                         dx,
-                                                         {0},
-                                                         {0},
-                                                         {2},
-                                                         {2},
-                                                         ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                                                         PaddingMode::ZERO_PAD),
-                 std::runtime_error);
+    EXPECT_THROW(
+        GpuFpReferenceResample::backward<float>(
+            dy, dx, {}, {}, {}, {}, ResampleMode::AVGPOOL_INCLUDE_PADDING, PaddingMode::ZERO_PAD),
+        std::runtime_error);
 }
 
 TEST(TestGpuResampleBwdRefValidation, ThrowsOnInputRankTooLarge)
@@ -335,64 +341,117 @@ TEST(TestGpuResampleBwdRefValidation, ThrowsOnChannelDimMismatch)
                  std::runtime_error);
 }
 
-TEST(TestGpuResampleBwdRefValidation, ThrowsOnIOTensorNeitherChannelFirstNorChannelLast)
+TEST(TestGpuResampleBwdRefArbitraryStride, NonStandardStridesMatchCpuRef)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> dy4D({2, 4, 4, 4});
-    Tensor<float> dx4D({2, 4, 8, 8}, std::vector<int64_t>{1, 2, 3, 4});
+    const unsigned int seed = getGlobalTestSeed();
 
-    EXPECT_THROW(GpuFpReferenceResample::backward<float>(dy4D,
-                                                         dx4D,
-                                                         {0, 0},
-                                                         {0, 0},
-                                                         {2, 2},
-                                                         {2, 2},
-                                                         ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                                                         PaddingMode::ZERO_PAD),
-                 std::invalid_argument);
+    // Non-standard (neither Nchw nor Nhwc) non-overlapping strides
+    Tensor<float> dy4D({2, 4, 4, 4}, std::vector<int64_t>{64, 16, 1, 4});
+    Tensor<float> dxCpu4D({2, 4, 8, 8}, std::vector<int64_t>{512, 128, 16, 2});
+    Tensor<float> dxGpu4D({2, 4, 8, 8}, std::vector<int64_t>{512, 128, 16, 2});
 
-    Tensor<float> dy({2, 4, 4, 4, 4}, std::vector<int64_t>{1, 2, 3, 4, 5});
-    Tensor<float> dx({2, 4, 8, 8, 8});
+    fillWithRandomValues(dy4D, -1.0f, 1.0f, seed);
+    dy4D.memory().hostData();
 
-    EXPECT_THROW(GpuFpReferenceResample::backward<float>(dy,
-                                                         dx,
-                                                         {0, 0, 0},
-                                                         {0, 0, 0},
-                                                         {2, 2, 2},
-                                                         {2, 2, 2},
-                                                         ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                                                         PaddingMode::NEG_INF_PAD),
-                 std::invalid_argument);
+    CpuFpReferenceResampleBwd::backward<float>(dy4D,
+                                               dxCpu4D,
+                                               {0, 0},
+                                               {0, 0},
+                                               {2, 2},
+                                               {2, 2},
+                                               ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                                               PaddingMode::ZERO_PAD);
+    GpuFpReferenceResample::backward<float>(dy4D,
+                                            dxGpu4D,
+                                            {0, 0},
+                                            {0, 0},
+                                            {2, 2},
+                                            {2, 2},
+                                            ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                                            PaddingMode::ZERO_PAD);
+    assertAllClose(dxCpu4D, dxGpu4D, getTolerance<float>());
+
+    Tensor<float> dy5D({2, 3, 3, 3, 3}, std::vector<int64_t>{81, 27, 1, 9, 3});
+    Tensor<float> dxCpu5D({2, 3, 6, 6, 6}, std::vector<int64_t>{1296, 432, 72, 12, 2});
+    Tensor<float> dxGpu5D({2, 3, 6, 6, 6}, std::vector<int64_t>{1296, 432, 72, 12, 2});
+
+    fillWithRandomValues(dy5D, -1.0f, 1.0f, seed + 1);
+    dy5D.memory().hostData();
+
+    CpuFpReferenceResampleBwd::backward<float>(dy5D,
+                                               dxCpu5D,
+                                               {0, 0, 0},
+                                               {0, 0, 0},
+                                               {2, 2, 2},
+                                               {2, 2, 2},
+                                               ResampleMode::AVGPOOL_INCLUDE_PADDING,
+                                               PaddingMode::ZERO_PAD);
+    GpuFpReferenceResample::backward<float>(dy5D,
+                                            dxGpu5D,
+                                            {0, 0, 0},
+                                            {0, 0, 0},
+                                            {2, 2, 2},
+                                            {2, 2, 2},
+                                            ResampleMode::AVGPOOL_INCLUDE_PADDING,
+                                            PaddingMode::ZERO_PAD);
+    assertAllClose(dxCpu5D, dxGpu5D, getTolerance<float>());
 }
 
-TEST(TestGpuResampleBwdRefValidation, ThrowsOnIOTensorLayoutsInconsistent)
+TEST(TestGpuResampleBwdRefArbitraryStride, MixedLayoutsMatchCpuRef)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> dy4D({2, 4, 4, 4}, TensorLayout::NCHW);
-    Tensor<float> dx4D({2, 4, 8, 8}, TensorLayout::NHWC);
+    const unsigned int seed = getGlobalTestSeed();
 
-    EXPECT_THROW(GpuFpReferenceResample::backward<float>(dy4D,
-                                                         dx4D,
-                                                         {0, 0},
-                                                         {0, 0},
-                                                         {2, 2},
-                                                         {2, 2},
-                                                         ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                                                         PaddingMode::ZERO_PAD),
-                 std::invalid_argument);
+    Tensor<float> dy4D({2, 4, 4, 4}, TensorLayout::NCHW);
+    Tensor<float> dxCpu4D({2, 4, 8, 8}, TensorLayout::NHWC);
+    Tensor<float> dxGpu4D({2, 4, 8, 8}, TensorLayout::NHWC);
+
+    fillWithRandomValues(dy4D, -1.0f, 1.0f, seed);
+    dy4D.memory().hostData();
+
+    CpuFpReferenceResampleBwd::backward<float>(dy4D,
+                                               dxCpu4D,
+                                               {0, 0},
+                                               {0, 0},
+                                               {2, 2},
+                                               {2, 2},
+                                               ResampleMode::AVGPOOL_INCLUDE_PADDING,
+                                               PaddingMode::ZERO_PAD);
+    GpuFpReferenceResample::backward<float>(dy4D,
+                                            dxGpu4D,
+                                            {0, 0},
+                                            {0, 0},
+                                            {2, 2},
+                                            {2, 2},
+                                            ResampleMode::AVGPOOL_INCLUDE_PADDING,
+                                            PaddingMode::ZERO_PAD);
+    assertAllClose(dxCpu4D, dxGpu4D, getTolerance<float>());
 
     Tensor<float> dy5D({2, 4, 4, 4, 4}, TensorLayout::NDHWC);
-    Tensor<float> dx5D({2, 4, 8, 8, 8}, TensorLayout::NCDHW);
+    Tensor<float> dxCpu5D({2, 4, 8, 8, 8}, TensorLayout::NCDHW);
+    Tensor<float> dxGpu5D({2, 4, 8, 8, 8}, TensorLayout::NCDHW);
 
-    EXPECT_THROW(GpuFpReferenceResample::backward<float>(dy5D,
-                                                         dx5D,
-                                                         {0, 0, 0},
-                                                         {0, 0, 0},
-                                                         {2, 2, 2},
-                                                         {2, 2, 2},
-                                                         ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                                                         PaddingMode::NEG_INF_PAD),
-                 std::invalid_argument);
+    fillWithRandomValues(dy5D, -1.0f, 1.0f, seed + 1);
+    dy5D.memory().hostData();
+
+    CpuFpReferenceResampleBwd::backward<float>(dy5D,
+                                               dxCpu5D,
+                                               {0, 0, 0},
+                                               {0, 0, 0},
+                                               {2, 2, 2},
+                                               {2, 2, 2},
+                                               ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                                               PaddingMode::ZERO_PAD);
+    GpuFpReferenceResample::backward<float>(dy5D,
+                                            dxGpu5D,
+                                            {0, 0, 0},
+                                            {0, 0, 0},
+                                            {2, 2, 2},
+                                            {2, 2, 2},
+                                            ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                                            PaddingMode::ZERO_PAD);
+    assertAllClose(dxCpu5D, dxGpu5D, getTolerance<float>());
 }
 
 TEST(TestGpuResampleBwdRefValidation, ThrowsOnSpatialParamRankMismatch4D)
@@ -652,23 +711,126 @@ TEST(TestGpuResampleBwdRefValidation, ThrowsOnIndexTensorShapeMismatch)
                  std::invalid_argument);
 }
 
-TEST(TestGpuResampleBwdRefValidation, ThrowsOnIndexTensorLayoutMismatch)
+TEST(TestGpuResampleBwdRefArbitraryStride, IndependentIndexStridesMatchCpuRef)
+{
+    SKIP_IF_NO_DEVICES();
+    const unsigned int seed = getGlobalTestSeed();
+
+    Tensor<float> dy({2, 4, 4, 4}, TensorLayout::NCHW);
+    Tensor<float> dxCpu({2, 4, 8, 8}, TensorLayout::NCHW);
+    Tensor<float> dxGpu({2, 4, 8, 8}, TensorLayout::NCHW);
+    Tensor<int32_t> index({2, 4, 4, 4}, TensorLayout::NHWC);
+
+    fillWithRandomValues(dy, -1.0f, 1.0f, seed);
+    dy.memory().hostData();
+
+    Tensor<float> x({2, 4, 8, 8}, TensorLayout::NCHW);
+    Tensor<float> y({2, 4, 4, 4}, TensorLayout::NCHW);
+    fillWithRandomValues(x, -1.0f, 1.0f, seed + 1);
+    x.memory().hostData();
+    GpuFpReferenceResample::forward<float>(x,
+                                           y,
+                                           {1, 0},
+                                           {0, 1},
+                                           {2, 2},
+                                           {3, 3},
+                                           ResampleMode::MAXPOOL,
+                                           PaddingMode::NEG_INF_PAD,
+                                           &index);
+    index.memory().hostData();
+
+    CpuFpReferenceResampleBwd::backward<float>(dy,
+                                               dxCpu,
+                                               {1, 0},
+                                               {0, 1},
+                                               {2, 2},
+                                               {3, 3},
+                                               ResampleMode::MAXPOOL,
+                                               PaddingMode::NEG_INF_PAD,
+                                               &index);
+    GpuFpReferenceResample::backward<float>(dy,
+                                            dxGpu,
+                                            {1, 0},
+                                            {0, 1},
+                                            {2, 2},
+                                            {3, 3},
+                                            ResampleMode::MAXPOOL,
+                                            PaddingMode::NEG_INF_PAD,
+                                            &index);
+
+    assertAllClose(dxCpu, dxGpu, getTolerance<float>());
+}
+
+TEST(TestGpuResampleBwdRefValidation, ThrowsOnPaddingSizeExceedsWindowSize)
 {
     SKIP_IF_NO_DEVICES();
     Tensor<float> dy({2, 4, 4, 4});
     Tensor<float> dx({2, 4, 8, 8});
-    Tensor<int32_t> index({2, 4, 4, 4}, TensorLayout::NHWC);
+    Tensor<int32_t> index({2, 4, 4, 4});
 
     EXPECT_THROW(GpuFpReferenceResample::backward<float>(dy,
                                                          dx,
-                                                         {0, 0},
+                                                         {3, 1},
                                                          {0, 0},
                                                          {2, 2},
                                                          {2, 2},
                                                          ResampleMode::MAXPOOL,
-                                                         PaddingMode::ZERO_PAD,
+                                                         PaddingMode::NEG_INF_PAD,
                                                          &index),
-                 std::invalid_argument);
+                 std::runtime_error);
+
+    EXPECT_THROW(GpuFpReferenceResample::backward<float>(dy,
+                                                         dx,
+                                                         {0, 0},
+                                                         {1, 3},
+                                                         {2, 2},
+                                                         {2, 2},
+                                                         ResampleMode::MAXPOOL,
+                                                         PaddingMode::NEG_INF_PAD,
+                                                         &index),
+                 std::runtime_error);
+}
+
+TEST(TestGpuResampleBwdRefOneDim, MatchesCpuRefAllModesAndLayouts)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto& layout : {TensorLayout::NCL, TensorLayout::NLC})
+    {
+        for(const auto mode : {ResampleMode::MAXPOOL,
+                               ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                               ResampleMode::AVGPOOL_INCLUDE_PADDING})
+        {
+            for(const auto paddingMode : {PaddingMode::ZERO_PAD, PaddingMode::NEG_INF_PAD})
+            {
+                runGpuVsCpuResampleBwd<float>(
+                    {2, 3, 5}, {2, 3, 9}, layout, {1}, {2}, {2}, {4}, mode, paddingMode);
+            }
+        }
+    }
+}
+
+TEST(TestGpuResampleBwdRefAsymmetricPad, MatchesCpuRefWhenPostPadExceedsDx)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto mode : {ResampleMode::MAXPOOL,
+                           ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                           ResampleMode::AVGPOOL_INCLUDE_PADDING})
+    {
+        for(const auto paddingMode : {PaddingMode::ZERO_PAD, PaddingMode::NEG_INF_PAD})
+        {
+            runGpuVsCpuResampleBwd<float>({2, 3, 2, 2},
+                                          {2, 3, 3, 4},
+                                          TensorLayout::NCHW,
+                                          {1, 0},
+                                          {2, 2},
+                                          {2, 2},
+                                          {3, 3},
+                                          mode,
+                                          paddingMode);
+        }
+    }
 }
 
 TEST(TestGpuResampleBwdRefValidation, ThrowsOnIndexTensorInputForAvgPool)

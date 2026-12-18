@@ -339,3 +339,316 @@ TEST(TestResampleFwdPlanBuilder, BuildNodePlan)
     EXPECT_THROW(planBuilder.buildNodePlan(reductionGraph, reductionGraph.getNode(0)),
                  std::runtime_error);
 }
+
+TEST(TestResampleFwdPlanBuilder, RejectsAvgPoolWithIndexTensor)
+{
+    const ResampleFwdPlanBuilder planBuilder;
+
+    for(const auto mode :
+        {ResampleMode::AVGPOOL_EXCLUDE_PADDING, ResampleMode::AVGPOOL_INCLUDE_PADDING})
+    {
+        const auto builder = createValidResampleFwdGraph(true, mode);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestResampleFwdPlanBuilder, ValidatesGenerateIndexConsistency)
+{
+    const ResampleFwdPlanBuilder planBuilder;
+
+    // generate_index = true with index present -> accepted for MAXPOOL, declined for AVGPOOL
+    {
+        auto spec = ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                                 {1, 2, 4, 4},
+                                                 {2, 2},
+                                                 {2, 2},
+                                                 {0, 0},
+                                                 DataType::FLOAT,
+                                                 DataType::INT32);
+        spec.generateIndex = true;
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // generate_index = false with index present -> declined
+    {
+        auto spec = ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                                 {1, 2, 4, 4},
+                                                 {2, 2},
+                                                 {2, 2},
+                                                 {0, 0},
+                                                 DataType::FLOAT,
+                                                 DataType::INT32);
+        spec.generateIndex = false;
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // generate_index = true without index -> declined for MAXPOOL and AVGPOOL
+    for(const auto mode : {ResampleMode::MAXPOOL, ResampleMode::AVGPOOL_EXCLUDE_PADDING})
+    {
+        auto spec = ResampleFwdGraphSpec::packed(
+            mode, {1, 2, 4, 4}, {2, 2}, {2, 2}, {0, 0}, DataType::FLOAT);
+        spec.generateIndex = true;
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // generate_index = std::nullopt with index present -> accepted for MAXPOOL
+    {
+        auto spec = ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                                 {1, 2, 4, 4},
+                                                 {2, 2},
+                                                 {2, 2},
+                                                 {0, 0},
+                                                 DataType::FLOAT,
+                                                 DataType::INT32);
+        spec.generateIndex = std::nullopt;
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // generate_index = false without index -> accepted for MAXPOOL and AVGPOOL
+    for(const auto mode : {ResampleMode::MAXPOOL, ResampleMode::AVGPOOL_INCLUDE_PADDING})
+    {
+        auto spec = ResampleFwdGraphSpec::packed(
+            mode, {1, 2, 4, 4}, {2, 2}, {2, 2}, {0, 0}, DataType::FLOAT);
+        spec.generateIndex = false;
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestResampleFwdPlanBuilder, RejectsInvalidGeometryAndAttributes)
+{
+    const ResampleFwdPlanBuilder planBuilder;
+
+    const auto checkDeclined = [&](auto&& mutator) {
+        auto spec = ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                                 {1, 2, 4, 4},
+                                                 {2, 2},
+                                                 {2, 2},
+                                                 {0, 0},
+                                                 DataType::FLOAT,
+                                                 DataType::INT32);
+        mutator(spec);
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    };
+
+    // Invalid post_padding (>= window, negative, wrong length)
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.postPadding = {2, 0}; });
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.postPadding = {-1, 0}; });
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.postPadding = {0}; });
+
+    // Invalid pre_padding
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.prePadding = {2, 0}; });
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.prePadding = {-1, 0}; });
+
+    // Non-positive stride / window
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.stride = {0, 2}; });
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.window = {0, 2}; });
+
+    // Output yDims mismatch
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.y.dims = {1, 2, 3, 2}; });
+
+    // Index dims mismatch
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.index->dims = {1, 2, 3, 2}; });
+
+    // Batch / channel mismatch
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.y.dims = {2, 2, 2, 2}; });
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.y.dims = {1, 3, 2, 2}; });
+
+    // Rank 2D and 6D rejected
+    checkDeclined([](ResampleFwdGraphSpec& s) {
+        s.x.dims = {1, 2};
+        s.x.strides = {2, 1};
+        s.y.dims = {1, 2};
+        s.y.strides = {2, 1};
+        s.index->dims = {1, 2};
+        s.index->strides = {2, 1};
+        s.prePadding = {};
+        s.postPadding = {};
+        s.stride = {};
+        s.window = {};
+    });
+    checkDeclined([](ResampleFwdGraphSpec& s) {
+        s = ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                         {1, 2, 4, 4, 4, 4},
+                                         {2, 2, 2, 2},
+                                         {2, 2, 2, 2},
+                                         {0, 0, 0, 0},
+                                         DataType::FLOAT,
+                                         DataType::INT32);
+    });
+
+    // Strides rank mismatch
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.x.strides = {16, 4, 1}; });
+    checkDeclined([](ResampleFwdGraphSpec& s) { s.index->strides = {4, 2, 1}; });
+}
+
+TEST(TestResampleFwdPlanBuilder, RejectsRaggedAndPassByValueTensors)
+{
+    const ResampleFwdPlanBuilder planBuilder;
+
+    {
+        auto spec = ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                                 {1, 2, 4, 4},
+                                                 {2, 2},
+                                                 {2, 2},
+                                                 {0, 0},
+                                                 DataType::FLOAT,
+                                                 DataType::INT32);
+        spec.x.raggedOffsetTensorUid = 99;
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    for(const int operand : {0, 1, 2})
+    {
+        auto spec = ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                                 {1, 2, 4, 4},
+                                                 {2, 2},
+                                                 {2, 2},
+                                                 {0, 0},
+                                                 DataType::FLOAT,
+                                                 DataType::INT32);
+        if(operand == 0)
+        {
+            spec.x.isRuntimePassByValue = true;
+        }
+        else if(operand == 1)
+        {
+            spec.y.isRuntimePassByValue = true;
+        }
+        else
+        {
+            spec.index->isRuntimePassByValue = true;
+        }
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestResampleFwdPlanBuilder, EnforcesSpatialElementLimitForMaxPoolingWithIndex)
+{
+    const ResampleFwdPlanBuilder planBuilder;
+
+    const auto check = [&](const std::vector<int64_t>& xDims,
+                           const std::vector<int64_t>& window,
+                           const std::vector<int64_t>& yDims,
+                           ResampleMode mode,
+                           bool withIndex,
+                           bool expectedApplicable) {
+        auto spec = ResampleFwdGraphSpec::packed(
+            mode,
+            xDims,
+            window,
+            std::vector<int64_t>(window.size(), 1),
+            std::vector<int64_t>(window.size(), 0),
+            DataType::FLOAT,
+            withIndex ? std::optional<DataType>(DataType::INT32) : std::nullopt);
+        spec.y.dims = yDims;
+        spec.y.strides = hipdnn_data_sdk::utilities::generateStrides(yDims);
+        if(withIndex)
+        {
+            spec.index->dims = yDims;
+            spec.index->strides = spec.y.strides;
+        }
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_EQ(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()),
+                  expectedApplicable);
+    };
+
+    check({1, 1, 2147483647}, {2147483647}, {1, 1, 1}, ResampleMode::MAXPOOL, true, true);
+    check({1, 1, 2147483648}, {2147483648}, {1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 65536, 32768}, {65536, 32768}, {1, 1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 2147483648}, {2147483648}, {1, 1, 1}, ResampleMode::MAXPOOL, false, true);
+    check({1, 1, 65536, 32768},
+          {65536, 32768},
+          {1, 1, 1, 1},
+          ResampleMode::AVGPOOL_INCLUDE_PADDING,
+          false,
+          true);
+}
+
+TEST(TestResampleFwdPlan, ExecuteOneDimensionalSpatialWithAsymmetricPadding)
+{
+    const ResampleFwdPlanBuilder planBuilder;
+
+    for(const auto mode : {ResampleMode::MAXPOOL, ResampleMode::AVGPOOL_INCLUDE_PADDING})
+    {
+        const bool withIndex = (mode == ResampleMode::MAXPOOL);
+        auto spec = ResampleFwdGraphSpec::packed(
+            mode,
+            {1, 2, 5},
+            {3},
+            {2},
+            {0},
+            DataType::FLOAT,
+            withIndex ? std::optional<DataType>(DataType::INT32) : std::nullopt);
+        spec.postPadding = {1};
+        // (5 + 0 + 1 - 3) / 2 + 1 = 2
+        spec.y.dims = {1, 2, 2};
+        spec.y.strides = {4, 2, 1};
+        if(withIndex)
+        {
+            spec.index->dims = {1, 2, 2};
+            spec.index->strides = {4, 2, 1};
+        }
+
+        const auto builder = createResampleFwdGraph(spec);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        ASSERT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+
+        const auto plan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+
+        Tensor<float> planX({1, 2, 5});
+        Tensor<float> planY({1, 2, 2});
+        Tensor<int32_t> planIndex({1, 2, 2});
+        Tensor<float> directX({1, 2, 5});
+        Tensor<float> directY({1, 2, 2});
+        Tensor<int32_t> directIndex({1, 2, 2});
+        fillSequential(planX);
+        fillSequential(directX);
+
+        std::unordered_map<int64_t, void*> variantPack{{1, planX.memory().hostData()},
+                                                       {2, planY.memory().hostData()}};
+        if(withIndex)
+        {
+            variantPack[3] = planIndex.memory().hostData();
+        }
+        plan->execute(variantPack);
+
+        CpuFpReferenceResampleFwd::forward<float, float, float, int32_t>(directX,
+                                                                         directY,
+                                                                         {0},
+                                                                         {1},
+                                                                         {2},
+                                                                         {3},
+                                                                         mode,
+                                                                         spec.paddingMode,
+                                                                         withIndex ? &directIndex
+                                                                                   : nullptr);
+
+        const CpuFpReferenceValidation<float> validator(0.0f, 0.0f);
+        EXPECT_TRUE(validator.allClose(directY, planY));
+        if(withIndex)
+        {
+            for(size_t i = 0; i < planIndex.elementCount(); ++i)
+            {
+                EXPECT_EQ(planIndex.memory().hostData()[i], directIndex.memory().hostData()[i]);
+            }
+        }
+    }
+}

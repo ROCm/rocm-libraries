@@ -95,14 +95,125 @@ TEST(TestGpuMatmulRefValidation, ThrowsOnInputRankTooSmall)
     EXPECT_THROW(GpuFpReferenceMatmul::matmul<float>(a, b, c), std::invalid_argument);
 }
 
-TEST(TestGpuMatmulRefValidation, ThrowsOnInputRankTooLarge)
+TEST(TestGpuMatmulRefValidation, AcceptsRankSixAndSevenMatchesCpu)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> a({2, 2, 2, 2, 2, 2});
-    Tensor<float> b({2, 2, 2, 2, 2, 2});
-    Tensor<float> c({2, 2, 2, 2, 2, 2});
 
-    EXPECT_THROW(GpuFpReferenceMatmul::matmul<float>(a, b, c), std::invalid_argument);
+    const unsigned int seed = getGlobalTestSeed();
+
+    // Rank 6 with batch broadcast
+    {
+        const std::vector<int64_t> aDims = {2, 1, 3, 2, 5, 7};
+        const std::vector<int64_t> bDims = {2, 3, 1, 2, 7, 4};
+        const std::vector<int64_t> cDims = {2, 3, 3, 2, 5, 4};
+        Tensor<float> a(aDims);
+        Tensor<float> b(bDims);
+        Tensor<float> cCpu(cDims);
+        Tensor<float> cGpu(cDims);
+        fillWithRandomValues(a, -1.0f, 1.0f, seed);
+        fillWithRandomValues(b, -1.0f, 1.0f, seed + 1);
+        a.memory().hostData();
+        b.memory().hostData();
+
+        CpuFpReferenceMatmul::matmul<float, float, float>(a, b, cCpu);
+        GpuFpReferenceMatmul::matmul<float, float, float>(a, b, cGpu);
+        assertAllClose(cCpu, cGpu, getTolerance<float>(), "C_rank6");
+    }
+
+    // Rank 7 with transposed / non-packed strides
+    {
+        const std::vector<int64_t> aDims = {2, 2, 1, 2, 2, 4, 6};
+        const std::vector<int64_t> bDims = {2, 1, 3, 2, 2, 6, 5};
+        const std::vector<int64_t> cDims = {2, 2, 3, 2, 2, 4, 5};
+        // Swap last two dims' strides on A and B, and permute batch strides on C
+        Tensor<float> a(aDims, {192, 96, 96, 48, 24, 1, 4});
+        Tensor<float> b(bDims, {360, 360, 120, 60, 30, 1, 6});
+        Tensor<float> cCpu(cDims, {480, 240, 20, 120, 60, 5, 1});
+        Tensor<float> cGpu(cDims, {480, 240, 20, 120, 60, 5, 1});
+        fillWithRandomValues(a, -1.0f, 1.0f, seed + 2);
+        fillWithRandomValues(b, -1.0f, 1.0f, seed + 3);
+        a.memory().hostData();
+        b.memory().hostData();
+
+        CpuFpReferenceMatmul::matmul<float, float, float>(a, b, cCpu);
+        GpuFpReferenceMatmul::matmul<float, float, float>(a, b, cGpu);
+        assertAllClose(cCpu, cGpu, getTolerance<float>(), "C_rank7");
+    }
+}
+
+TEST(TestGpuMatmulRefValidation, AcceptsLargeBatchGridStrideMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 256 * 257 = 65792 > 65535 (hardware 16-bit gridDim.z limit)
+    const std::vector<int64_t> aDims = {256, 257, 2, 3};
+    const std::vector<int64_t> bDims = {256, 1, 3, 2};
+    const std::vector<int64_t> cDims = {256, 257, 2, 2};
+
+    Tensor<float> a(aDims);
+    Tensor<float> b(bDims);
+    Tensor<float> cCpu(cDims);
+    Tensor<float> cGpu(cDims);
+
+    const unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(a, -1.0f, 1.0f, seed);
+    fillWithRandomValues(b, -1.0f, 1.0f, seed + 1);
+    a.memory().hostData();
+    b.memory().hostData();
+
+    CpuFpReferenceMatmul::matmul<float, float, float>(a, b, cCpu);
+    GpuFpReferenceMatmul::matmul<float, float, float>(a, b, cGpu);
+    assertAllClose(cCpu, cGpu, getTolerance<float>(), "C_large_batch");
+}
+
+TEST(TestGpuMatmulRefValidation, AcceptsLargeMExceedingMaxGridXMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 2097153 = 65536 * 32 + 1 -> 65537 M-tiles > 65535 gridDim.x hardware limit
+    constexpr int64_t M = 2097153;
+    Tensor<float> a({M, 1});
+    Tensor<float> b({1, 1});
+    Tensor<float> cCpu({M, 1});
+    Tensor<float> cGpu({M, 1});
+
+    auto* aHost = a.memory().hostData();
+    for(int64_t i = 0; i < M; ++i)
+    {
+        aHost[i] = static_cast<float>((i % 13) - 6) * 0.25f;
+    }
+    a.memory().markHostModified();
+    b.memory().hostData()[0] = 1.5f;
+    b.memory().markHostModified();
+
+    CpuFpReferenceMatmul::matmul<float, float, float>(a, b, cCpu);
+    GpuFpReferenceMatmul::matmul<float, float, float>(a, b, cGpu);
+    assertAllClose(cCpu, cGpu, getTolerance<float>(), "C_large_m");
+}
+
+TEST(TestGpuMatmulRefValidation, AcceptsLargeNExceedingMaxGridYMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 2097153 = 65536 * 32 + 1 -> 65537 N-tiles > 65535 gridDim.y hardware limit
+    constexpr int64_t N = 2097153;
+    Tensor<float> a({1, 1});
+    Tensor<float> b({1, N});
+    Tensor<float> cCpu({1, N});
+    Tensor<float> cGpu({1, N});
+
+    a.memory().hostData()[0] = 1.5f;
+    a.memory().markHostModified();
+    auto* bHost = b.memory().hostData();
+    for(int64_t i = 0; i < N; ++i)
+    {
+        bHost[i] = static_cast<float>((i % 13) - 6) * 0.25f;
+    }
+    b.memory().markHostModified();
+
+    CpuFpReferenceMatmul::matmul<float, float, float>(a, b, cCpu);
+    GpuFpReferenceMatmul::matmul<float, float, float>(a, b, cGpu);
+    assertAllClose(cCpu, cGpu, getTolerance<float>(), "C_large_n");
 }
 
 TEST(TestGpuMatmulRefValidation, ThrowsOnInputRankMismatch)

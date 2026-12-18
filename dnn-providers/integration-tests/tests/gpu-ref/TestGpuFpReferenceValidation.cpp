@@ -3,10 +3,15 @@
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
+#include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/PackedFp4Tensor.hpp>
+#include <hipdnn_data_sdk/utilities/PackedFp6Tensor.hpp>
 #include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
+#include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/SdkFrontendTypeConversions.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <hipdnn-gpu-ref/GpuFpReferenceCommon.hpp>
@@ -16,7 +21,9 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using namespace hipdnn_data_sdk::utilities;
@@ -473,7 +480,8 @@ TEST(TestGpuValidatorFactory, Int32ValidatorPassesMatchingData)
 
 TEST(TestGpuValidatorFactory, ThrowsOnUnsupportedType)
 {
-    ASSERT_THROW(createGpuAllCloseValidator(hipdnn_frontend::DataType::FP8_E4M3),
+    ASSERT_THROW(createGpuAllCloseValidator(hipdnn_frontend::DataType::INT4), std::runtime_error);
+    ASSERT_THROW(createGpuAllCloseValidator(hipdnn_frontend::DataType::NOT_SET),
                  std::runtime_error);
 }
 
@@ -1036,6 +1044,638 @@ TEST(TestGpuFpValidationStrided, HighDimensionStridedPasses)
 
     const GpuFpReferenceValidation<float> validator(0.0f, 0.0f);
     ASSERT_TRUE(validator.allClose(ref, impl));
+}
+
+// ============================================================================
+// Extended FP8 / MX / sub-byte parity with CPU (all 17 allClose dtypes)
+// ============================================================================
+
+template <typename T>
+class TestGpuFpExtendedValidation : public ::testing::Test
+{
+};
+
+using ExtendedFpTypes = ::testing::
+    Types<fp8_e4m3, fp8_e4m3_fnuz, fp8_e5m2, fp8_e5m2_fnuz, fp8_e8m0, fp4_e2m1, fp6_e2m3, fp6_e3m2>;
+TYPED_TEST_SUITE(TestGpuFpExtendedValidation, ExtendedFpTypes, );
+
+TYPED_TEST(TestGpuFpExtendedValidation, FactoryMatchesCpuOnPassAndFail)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto sdkType = nativeTypeToDataType<TypeParam>();
+    const auto feType = sdkToFrontendDataType(sdkType);
+
+    Tensor<TypeParam> ref({4, 3});
+    Tensor<TypeParam> impl({4, 3});
+    for(size_t i = 0; i < ref.elementCount(); ++i)
+    {
+        const float val = (i % 2 == 0) ? 1.0f : 2.0f;
+        ref.memory().hostData()[i] = static_cast<TypeParam>(val);
+        impl.memory().hostData()[i] = static_cast<TypeParam>(val);
+    }
+
+    const auto gpuValidator = createGpuAllCloseValidator(feType, 0.0f, 0.0f);
+    const auto cpuValidator = createAllCloseValidator(sdkType, 0.0f, 0.0f);
+    EXPECT_TRUE(gpuValidator->allClose(ref, impl));
+    EXPECT_TRUE(cpuValidator->allClose(ref, impl));
+
+    // Introduce a difference representable in every FP8/MX format (1.0 -> 4.0)
+    impl.memory().hostData()[5] = static_cast<TypeParam>(4.0f);
+    impl.markHostModified();
+    EXPECT_FALSE(gpuValidator->allClose(ref, impl));
+    EXPECT_FALSE(cpuValidator->allClose(ref, impl));
+}
+
+TEST(TestGpuPackedSubByteValidation, PackedAndMixedCompareIdenticallyToCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto checkSubByte = [](auto tag, const auto makePacked) {
+        using Elem = decltype(tag);
+        const auto sdkType = nativeTypeToDataType<Elem>();
+        const auto feType = sdkToFrontendDataType(sdkType);
+        const auto gpuValidator = createGpuAllCloseValidator(feType, 0.0f, 0.0f);
+        const auto cpuValidator = createAllCloseValidator(sdkType, 0.0f, 0.0f);
+
+        const std::vector<int64_t> dims = {2, 3, 2};
+        const std::vector<int64_t> rowMajorStrides = {6, 2, 1};
+        const std::vector<int64_t> nhwcStrides = {6, 1, 3};
+
+        auto packedRef = makePacked(dims, rowMajorStrides);
+        auto packedSame = makePacked(dims, rowMajorStrides);
+        Tensor<Elem> unpackedSame(dims, rowMajorStrides);
+        packedRef.fillTensorWithRandomValues(-3.0f, 3.0f, 55);
+        packedSame.fillTensorWithRandomValues(-3.0f, 3.0f, 55);
+        unpackedSame.fillTensorWithRandomValues(-3.0f, 3.0f, 55);
+
+        EXPECT_TRUE(gpuValidator->allClose(packedRef, packedSame));
+        EXPECT_TRUE(cpuValidator->allClose(packedRef, packedSame));
+        EXPECT_TRUE(gpuValidator->allClose(packedRef, unpackedSame));
+        EXPECT_TRUE(cpuValidator->allClose(packedRef, unpackedSame));
+        EXPECT_TRUE(gpuValidator->allClose(unpackedSame, packedRef));
+        EXPECT_TRUE(cpuValidator->allClose(unpackedSame, packedRef));
+
+        // Non-row-major dense layout (NHWC) vs matching NHWC unpacked and row-major unpacked
+        auto nhwcPacked = makePacked(dims, nhwcStrides);
+        Tensor<Elem> nhwcUnpacked(dims, nhwcStrides);
+        nhwcPacked.fillTensorWithRandomValues(-3.0f, 3.0f, 77);
+        nhwcUnpacked.fillTensorWithRandomValues(-3.0f, 3.0f, 77);
+        EXPECT_TRUE(gpuValidator->allClose(nhwcPacked, nhwcUnpacked));
+        EXPECT_TRUE(cpuValidator->allClose(nhwcPacked, nhwcUnpacked));
+
+        Tensor<Elem> rowMajorUnpacked(dims, rowMajorStrides);
+        iterateAlongDimensions(dims, [&](const std::vector<int64_t>& idx) {
+            rowMajorUnpacked.setHostValue(nhwcUnpacked.getHostValue(idx), idx);
+        });
+        EXPECT_TRUE(gpuValidator->allClose(nhwcPacked, rowMajorUnpacked));
+        EXPECT_TRUE(cpuValidator->allClose(nhwcPacked, rowMajorUnpacked));
+
+        // Single-element mismatch in packed vs unpacked
+        auto fixedPacked = makePacked(dims, rowMajorStrides);
+        Tensor<Elem> fixedUnpacked(dims, rowMajorStrides);
+        fixedPacked.fillTensorWithValue(1.0f);
+        fixedUnpacked.fillTensorWithValue(1.0f);
+        fixedUnpacked.setHostValue(static_cast<Elem>(4.0f), 1, 2, 1);
+
+        EXPECT_FALSE(gpuValidator->allClose(fixedPacked, fixedUnpacked));
+        EXPECT_FALSE(cpuValidator->allClose(fixedPacked, fixedUnpacked));
+        EXPECT_FALSE(gpuValidator->allClose(fixedUnpacked, fixedPacked));
+        EXPECT_FALSE(cpuValidator->allClose(fixedUnpacked, fixedPacked));
+    };
+
+    checkSubByte(fp4_e2m1{}, [](const auto& d, const auto& s) { return PackedFp4Tensor(d, s); });
+    checkSubByte(fp6_e2m3{},
+                 [](const auto& d, const auto& s) { return PackedFp6Tensor<fp6_e2m3>(d, s); });
+    checkSubByte(fp6_e3m2{},
+                 [](const auto& d, const auto& s) { return PackedFp6Tensor<fp6_e3m2>(d, s); });
+}
+
+// ============================================================================
+// Extended integer/bool validation (int64_t, bool)
+// ============================================================================
+
+template <typename T>
+class TestGpuIntExtendedValidation : public ::testing::Test
+{
+};
+
+using ExtendedIntTypes = ::testing::Types<int64_t, bool>;
+TYPED_TEST_SUITE(TestGpuIntExtendedValidation, ExtendedIntTypes, );
+
+TYPED_TEST(TestGpuIntExtendedValidation, FactoryMatchesCpuForExactAndStridedAndSentinels)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto sdkType = nativeTypeToDataType<TypeParam>();
+    const auto feType = sdkToFrontendDataType(sdkType);
+    const auto gpuValidator = createGpuAllCloseValidator(feType);
+    const auto cpuValidator = createAllCloseValidator(sdkType);
+
+    const std::vector<int64_t> dims = {2, 3};
+    const std::vector<int64_t> strides = {6, 1}; // non-packed gaps
+    Tensor<TypeParam> ref(dims, strides);
+    Tensor<TypeParam> impl(dims, strides);
+
+    for(int64_t r = 0; r < 2; ++r)
+    {
+        for(int64_t c = 0; c < 3; ++c)
+        {
+            const auto val = static_cast<TypeParam>((r + c) % 2 == 0 ? 1 : 0);
+            ref(r, c) = val;
+            impl(r, c) = val;
+        }
+    }
+    EXPECT_TRUE(gpuValidator->allClose(ref, impl));
+    EXPECT_TRUE(cpuValidator->allClose(ref, impl));
+
+    if constexpr(std::is_same_v<TypeParam, bool>)
+    {
+        // bool has no sentinel: true == true must pass
+        ref(1, 2) = true;
+        impl(1, 2) = true;
+        ref.markHostModified();
+        impl.markHostModified();
+        EXPECT_TRUE(gpuValidator->allClose(ref, impl));
+        EXPECT_TRUE(cpuValidator->allClose(ref, impl));
+
+        impl(1, 2) = false;
+        impl.markHostModified();
+        EXPECT_FALSE(gpuValidator->allClose(ref, impl));
+        EXPECT_FALSE(cpuValidator->allClose(ref, impl));
+    }
+    else
+    {
+        // int64_t extreme values and sentinel (INT64_MAX)
+        ref(0, 0) = std::numeric_limits<int64_t>::min();
+        impl(0, 0) = std::numeric_limits<int64_t>::min();
+        ref.markHostModified();
+        impl.markHostModified();
+        EXPECT_TRUE(gpuValidator->allClose(ref, impl));
+        EXPECT_TRUE(cpuValidator->allClose(ref, impl));
+
+        impl(0, 0) = 0;
+        impl.markHostModified();
+        EXPECT_FALSE(gpuValidator->allClose(ref, impl));
+        EXPECT_FALSE(cpuValidator->allClose(ref, impl));
+
+        ref(0, 0) = std::numeric_limits<int64_t>::max();
+        impl(0, 0) = std::numeric_limits<int64_t>::max();
+        ref.markHostModified();
+        impl.markHostModified();
+        EXPECT_FALSE(gpuValidator->allClose(ref, impl));
+        EXPECT_FALSE(cpuValidator->allClose(ref, impl));
+    }
+}
+
+// ============================================================================
+// Native GPU ALLCLOSE_MATCHING_INFINITIES
+// ============================================================================
+
+TEST(TestGpuMatchingInfinitiesValidation, HandlesInfinitiesNanAndTolerance)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto gpuValidator = createGpuAllCloseMatchingInfinitiesValidator(
+        hipdnn_frontend::DataType::FLOAT, 0.1f, 0.0f);
+    const auto cpuValidator = createAllCloseMatchingInfinitiesValidator(
+        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT, 0.1f, 0.0f);
+
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+
+    struct Case
+    {
+        float ref;
+        float impl;
+        bool expected;
+    };
+    const std::vector<Case> cases = {
+        {inf, inf, true},
+        {-inf, -inf, true},
+        {inf, -inf, false},
+        {-inf, inf, false},
+        {inf, 1e30f, false},
+        {1.0f, -inf, false},
+        {nan, nan, false},
+        {nan, 1.0f, false},
+        {1.0f, 1.05f, true},
+        {1.0f, 1.25f, false},
+    };
+
+    for(const auto& c : cases)
+    {
+        Tensor<float> ref({2});
+        Tensor<float> impl({2});
+        ref.memory().hostData()[0] = c.ref;
+        impl.memory().hostData()[0] = c.impl;
+        ref.memory().hostData()[1] = 1.0f;
+        impl.memory().hostData()[1] = 1.0f;
+        EXPECT_EQ(gpuValidator->allClose(ref, impl), c.expected);
+        EXPECT_EQ(cpuValidator->allClose(ref, impl), c.expected);
+    }
+
+    // FP8_E5M2 infinities
+    const auto fp8Gpu = createGpuAllCloseMatchingInfinitiesValidator(
+        hipdnn_frontend::DataType::FP8_E5M2, 0.0f, 0.0f);
+    Tensor<fp8_e5m2> fp8Ref({2});
+    Tensor<fp8_e5m2> fp8Impl({2});
+    fp8Ref.memory().hostData()[0] = std::numeric_limits<fp8_e5m2>::infinity();
+    fp8Impl.memory().hostData()[0] = std::numeric_limits<fp8_e5m2>::infinity();
+    fp8Ref.memory().hostData()[1] = -std::numeric_limits<fp8_e5m2>::infinity();
+    fp8Impl.memory().hostData()[1] = -std::numeric_limits<fp8_e5m2>::infinity();
+    EXPECT_TRUE(fp8Gpu->allClose(fp8Ref, fp8Impl));
+
+    fp8Impl.memory().hostData()[1] = std::numeric_limits<fp8_e5m2>::infinity();
+    fp8Impl.markHostModified();
+    EXPECT_FALSE(fp8Gpu->allClose(fp8Ref, fp8Impl));
+}
+
+TEST(TestGpuMatchingInfinitiesValidation, ThrowsForIntegralAndUnsetTypes)
+{
+    for(const auto dt : {hipdnn_frontend::DataType::INT8,
+                         hipdnn_frontend::DataType::UINT8,
+                         hipdnn_frontend::DataType::INT32,
+                         hipdnn_frontend::DataType::INT64,
+                         hipdnn_frontend::DataType::BOOLEAN,
+                         hipdnn_frontend::DataType::NOT_SET})
+    {
+        EXPECT_THROW(createGpuAllCloseMatchingInfinitiesValidator(dt, 0.0f, 0.0f),
+                     std::runtime_error);
+    }
+}
+
+// ============================================================================
+// Arbitrary strided rank > 8 (rank 9 and 10)
+// ============================================================================
+
+TEST(TestGpuStridedHighRankValidation, RankNineAndTenFloatingAndIntegralMatchCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> dims9 = {2, 1, 2, 1, 2, 1, 2, 1, 2};
+    const std::vector<int64_t> strides9 = {32, 16, 8, 8, 4, 4, 2, 2, 1};
+    {
+        Tensor<float> ref(dims9, strides9);
+        Tensor<float> impl(dims9, strides9);
+        ASSERT_FALSE(ref.isPacked());
+        ref.fillWithValue(1e20f);
+        impl.fillWithValue(-1e20f);
+
+        std::vector<int64_t> idx(9, 0);
+        for(size_t i = 0; i < ref.elementCount(); ++i)
+        {
+            const auto val = static_cast<float>(i) * 0.5f;
+            ref(idx) = val;
+            impl(idx) = val;
+            incrementIndices(idx, dims9);
+        }
+        const GpuFpReferenceValidation<float> gpu(0.0f, 0.0f);
+        const CpuFpReferenceValidation<float> cpu(0.0f, 0.0f);
+        EXPECT_TRUE(gpu.allClose(ref, impl));
+        EXPECT_TRUE(cpu.allClose(ref, impl));
+
+        impl(1, 0, 1, 0, 1, 0, 0, 0, 1) = 999.0f;
+        impl.markHostModified();
+        EXPECT_FALSE(gpu.allClose(ref, impl));
+        EXPECT_FALSE(cpu.allClose(ref, impl));
+    }
+
+    const std::vector<int64_t> dims10 = {2, 1, 2, 1, 2, 1, 2, 1, 2, 1};
+    const std::vector<int64_t> strides10 = {64, 32, 16, 16, 8, 8, 4, 4, 2, 1};
+    {
+        Tensor<int32_t> ref(dims10, strides10);
+        Tensor<int32_t> impl(dims10, strides10);
+        ASSERT_FALSE(ref.isPacked());
+        ref.fillWithValue(9999);
+        impl.fillWithValue(-9999);
+
+        std::vector<int64_t> idx(10, 0);
+        for(size_t i = 0; i < ref.elementCount(); ++i)
+        {
+            const auto val = static_cast<int32_t>(i);
+            ref(idx) = val;
+            impl(idx) = val;
+            incrementIndices(idx, dims10);
+        }
+        const GpuIntReferenceValidation<int32_t> gpu;
+        const CpuIntReferenceValidation<int32_t> cpu;
+        EXPECT_TRUE(gpu.allClose(ref, impl));
+        EXPECT_TRUE(cpu.allClose(ref, impl));
+
+        impl(1, 0, 0, 0, 1, 0, 1, 0, 1, 0) = -1;
+        impl.markHostModified();
+        EXPECT_FALSE(gpu.allClose(ref, impl));
+        EXPECT_FALSE(cpu.allClose(ref, impl));
+    }
+}
+
+// ============================================================================
+// Top-N mismatch diagnostics
+// ============================================================================
+
+namespace
+{
+
+class ScopedErrorLogCapture
+{
+public:
+    ScopedErrorLogCapture()
+        : _lock(captureMutex())
+        , _prevCallback(
+              hipdnn_data_sdk::logging::detail::getGlobalCallback().load(std::memory_order_acquire))
+        , _prevLevel(hipdnn_data_sdk::logging::getLogLevel())
+    {
+        activeMessages() = &_messages;
+        hipdnn_data_sdk::logging::setLogLevel(HIPDNN_SEV_ERROR);
+        hipdnn_data_sdk::logging::registerLoggingCallback(&callback);
+    }
+
+    ~ScopedErrorLogCapture()
+    {
+        hipdnn_data_sdk::logging::registerLoggingCallback(_prevCallback);
+        hipdnn_data_sdk::logging::setLogLevel(_prevLevel);
+        activeMessages() = nullptr;
+    }
+
+    ScopedErrorLogCapture(const ScopedErrorLogCapture&) = delete;
+    ScopedErrorLogCapture& operator=(const ScopedErrorLogCapture&) = delete;
+
+    const std::vector<std::string>& messages() const
+    {
+        return _messages;
+    }
+
+private:
+    static void callback(hipdnnSeverity_t severity, const char* message)
+    {
+        if(severity == HIPDNN_SEV_ERROR && message != nullptr && activeMessages() != nullptr)
+        {
+            activeMessages()->emplace_back(message);
+        }
+    }
+
+    static std::mutex& captureMutex()
+    {
+        static std::mutex s_mutex;
+        return s_mutex;
+    }
+
+    static std::vector<std::string>*& activeMessages()
+    {
+        static std::vector<std::string>* s_activeMessages = nullptr;
+        return s_activeMessages;
+    }
+
+    std::unique_lock<std::mutex> _lock;
+    hipdnnCallback_t _prevCallback;
+    hipdnnSeverity_t _prevLevel;
+    std::vector<std::string> _messages;
+};
+
+} // namespace
+
+TEST(TestGpuMismatchDiagnostics, PassingTensorsEmitZeroErrorLogs)
+{
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<float> ref({4, 4});
+    Tensor<float> impl({4, 4});
+    ref.fillWithValue(1.0f);
+    impl.fillWithValue(1.0f);
+
+    const ScopedErrorLogCapture capture;
+    const GpuFpReferenceValidation<float> validator(0.0f, 0.0f);
+    EXPECT_TRUE(validator.allClose(ref, impl));
+    EXPECT_TRUE(capture.messages().empty());
+}
+
+TEST(TestGpuMismatchDiagnostics, ZeroCapSuppressesErrorLogsOnFailure)
+{
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<float> ref({4});
+    Tensor<float> impl({4});
+    ref.fillWithValue(1.0f);
+    impl.fillWithValue(5.0f);
+
+    const ScopedErrorLogCapture capture;
+    const GpuFpReferenceValidation<float> fpValidator(
+        0.0f, 0.0f, MatchingInfinities::REJECTED, /*maxMismatchesToReport=*/0);
+    EXPECT_FALSE(fpValidator.allClose(ref, impl));
+    EXPECT_TRUE(capture.messages().empty());
+
+    Tensor<int32_t> iRef({4});
+    Tensor<int32_t> iImpl({4});
+    iRef.fillWithValue(1);
+    iImpl.fillWithValue(5);
+    const GpuIntReferenceValidation<int32_t> intValidator(/*maxMismatchesToReport=*/0);
+    EXPECT_FALSE(intValidator.allClose(iRef, iImpl));
+    EXPECT_TRUE(capture.messages().empty());
+}
+
+TEST(TestGpuMismatchDiagnostics, IndicesValuesOrderingAndTruncationAreLogged)
+{
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<float> ref({2, 4});
+    Tensor<float> impl({2, 4});
+    ref.fillWithValue(0.0f);
+    impl.fillWithValue(0.0f);
+
+    // 5 mismatches with distinct diffs:
+    // (0,1): diff=1.0, (0,3): diff=5.0, (1,0): diff=2.0, (1,2): diff=9.0, (1,3): diff=3.0
+    impl.setHostValue(1.0f, 0, 1);
+    impl.setHostValue(5.0f, 0, 3);
+    impl.setHostValue(2.0f, 1, 0);
+    impl.setHostValue(9.0f, 1, 2);
+    impl.setHostValue(3.0f, 1, 3);
+
+    const ScopedErrorLogCapture capture;
+    const GpuFpReferenceValidation<float> validator(
+        0.0f, 0.0f, MatchingInfinities::REJECTED, /*maxMismatchesToReport=*/3);
+    EXPECT_FALSE(validator.allClose(ref, impl));
+
+    const auto& msgs = capture.messages();
+    ASSERT_EQ(msgs.size(), 4u);
+    EXPECT_NE(msgs[0].find("[1, 2]"), std::string::npos) << msgs[0];
+    EXPECT_NE(msgs[0].find("absolute difference = 9"), std::string::npos) << msgs[0];
+    EXPECT_NE(msgs[1].find("[0, 3]"), std::string::npos) << msgs[1];
+    EXPECT_NE(msgs[1].find("absolute difference = 5"), std::string::npos) << msgs[1];
+    EXPECT_NE(msgs[2].find("[1, 3]"), std::string::npos) << msgs[2];
+    EXPECT_NE(msgs[2].find("absolute difference = 3"), std::string::npos) << msgs[2];
+    EXPECT_NE(msgs[3].find("Showing top 3 of 5 total mismatches."), std::string::npos) << msgs[3];
+}
+
+TEST(TestGpuMismatchDiagnostics, NanAndInfArePrioritizedAboveFiniteDifferences)
+{
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<float> ref({2, 2});
+    Tensor<float> impl({2, 2});
+    ref.fillWithValue(0.0f);
+    impl.fillWithValue(0.0f);
+
+    impl.setHostValue(1000.0f, 0, 0);
+    impl.setHostValue(std::numeric_limits<float>::quiet_NaN(), 1, 1);
+
+    const ScopedErrorLogCapture capture;
+    const GpuFpReferenceValidation<float> validator(
+        0.0f, 0.0f, MatchingInfinities::REJECTED, /*maxMismatchesToReport=*/1);
+    EXPECT_FALSE(validator.allClose(ref, impl));
+
+    const auto& msgs = capture.messages();
+    ASSERT_EQ(msgs.size(), 2u);
+    EXPECT_NE(msgs[0].find("NaN or Inf detected at indices [1, 1]"), std::string::npos) << msgs[0];
+    EXPECT_NE(msgs[1].find("Showing top 1 of 2 total mismatches."), std::string::npos) << msgs[1];
+}
+
+TEST(TestGpuMismatchDiagnostics, IntegralValueAndSentinelMismatchesAreLogged)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 64-bit signed extreme difference + sentinel
+    {
+        Tensor<int64_t> ref({2, 2});
+        Tensor<int64_t> impl({2, 2});
+        ref.fillWithValue(0);
+        impl.fillWithValue(0);
+
+        ref(0, 1) = std::numeric_limits<int64_t>::min();
+        impl(0, 1) = 1;
+        impl(1, 0) = std::numeric_limits<int64_t>::max(); // sentinel
+
+        const ScopedErrorLogCapture capture;
+        const GpuIntReferenceValidation<int64_t> validator(/*maxMismatchesToReport=*/5);
+        EXPECT_FALSE(validator.allClose(ref, impl));
+
+        const auto& msgs = capture.messages();
+        ASSERT_EQ(msgs.size(), 2u);
+        EXPECT_NE(msgs[0].find("Sentinel value detected at indices [1, 0]"), std::string::npos)
+            << msgs[0];
+        EXPECT_NE(msgs[1].find("Validation failed for integer values at indices [0, 1]"),
+                  std::string::npos)
+            << msgs[1];
+        EXPECT_NE(msgs[1].find("absolute difference = 9223372036854775809"), std::string::npos)
+            << msgs[1];
+    }
+
+    // Logical flag mismatch
+    {
+        Tensor<bool> ref({3});
+        Tensor<bool> impl({3});
+        ref.fillWithValue(false);
+        impl.fillWithValue(false);
+        impl(2) = true;
+
+        const ScopedErrorLogCapture capture;
+        const GpuIntReferenceValidation<bool> validator(/*maxMismatchesToReport=*/5);
+        EXPECT_FALSE(validator.allClose(ref, impl));
+
+        const auto& msgs = capture.messages();
+        ASSERT_EQ(msgs.size(), 1u);
+        EXPECT_NE(msgs[0].find("Validation failed for integer values at indices [2]"),
+                  std::string::npos)
+            << msgs[0];
+        EXPECT_NE(msgs[0].find("absolute difference = 1"), std::string::npos) << msgs[0];
+    }
+}
+
+TEST(TestGpuMismatchDiagnostics, HighRankStridedMismatchLogsExactCoordinates)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> dims9 = {2, 1, 2, 1, 2, 1, 2, 1, 2};
+    const std::vector<int64_t> strides9 = {32, 16, 8, 8, 4, 4, 2, 2, 1};
+    Tensor<float> ref(dims9, strides9);
+    Tensor<float> impl(dims9, strides9);
+    ref.fillWithValue(0.0f);
+    impl.fillWithValue(0.0f);
+
+    impl(1, 0, 1, 0, 0, 0, 1, 0, 1) = 7.5f;
+
+    const ScopedErrorLogCapture capture;
+    const GpuFpReferenceValidation<float> validator(0.0f, 0.0f);
+    EXPECT_FALSE(validator.allClose(ref, impl));
+
+    const auto& msgs = capture.messages();
+    ASSERT_EQ(msgs.size(), 1u);
+    EXPECT_NE(msgs[0].find("[1, 0, 1, 0, 0, 0, 1, 0, 1]"), std::string::npos) << msgs[0];
+}
+
+TEST(TestGpuMismatchDiagnostics, LargeTensorSurfacesWorstMismatchFromLastBlock)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 5000 elements (> 4096 record cap): every element differs by 1.0 except the final
+    // element (in the last block), which differs by 42.0.
+    constexpr int64_t N = 5000;
+    Tensor<float> ref({N});
+    Tensor<float> impl({N});
+    ref.fillWithValue(0.0f);
+    impl.fillWithValue(1.0f);
+    impl.setHostValue(42.0f, N - 1);
+
+    const ScopedErrorLogCapture capture;
+    const GpuFpReferenceValidation<float> validator(
+        0.0f, 0.0f, MatchingInfinities::REJECTED, /*maxMismatchesToReport=*/2);
+    EXPECT_FALSE(validator.allClose(ref, impl));
+
+    const auto& msgs = capture.messages();
+    ASSERT_EQ(msgs.size(), 3u);
+    EXPECT_NE(msgs[0].find("[4999]"), std::string::npos) << msgs[0];
+    EXPECT_NE(msgs[0].find("absolute difference = 42"), std::string::npos) << msgs[0];
+    EXPECT_NE(msgs[2].find("Showing top 2 of 5000 total mismatches."), std::string::npos)
+        << msgs[2];
+}
+
+TEST(TestGpuGridStrideValidation, ExactTailMismatchPastMaxGridBlocksIsDetected)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 16,777,217 > 65535 * 256 (16,776,960): final index is only reached on wrap iteration 2.
+    constexpr int64_t ELEMENT_COUNT = 16777217;
+    Tensor<int8_t> ref({ELEMENT_COUNT});
+    Tensor<int8_t> impl({ELEMENT_COUNT});
+    ref.fillWithValue(int8_t{1});
+    impl.fillWithValue(int8_t{1});
+
+    const GpuIntReferenceValidation<int8_t> validator(/*maxMismatchesToReport=*/5);
+    EXPECT_TRUE(validator.allClose(ref, impl));
+
+    impl.memory().hostData()[ELEMENT_COUNT - 1] = int8_t{7};
+    impl.markHostModified();
+
+    const ScopedErrorLogCapture capture;
+    EXPECT_FALSE(validator.allClose(ref, impl));
+    const auto& msgs = capture.messages();
+    ASSERT_FALSE(msgs.empty());
+    EXPECT_NE(msgs[0].find("[16777216]"), std::string::npos) << msgs[0];
+}
+
+TEST(TestGpuGridStrideValidation, AllCloseTailMismatchPastMaxGridBlocksIsDetected)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // 16,777,217 > 65535 * 256 (16,776,960): final index is only reached on wrap iteration 2.
+    constexpr int64_t ELEMENT_COUNT = 16777217;
+    Tensor<fp8_e4m3> ref({ELEMENT_COUNT});
+    Tensor<fp8_e4m3> impl({ELEMENT_COUNT});
+    ref.fillWithValue(fp8_e4m3(1.0f));
+    impl.fillWithValue(fp8_e4m3(1.0f));
+
+    const GpuFpReferenceValidation<fp8_e4m3> validator(
+        0.0f, 0.0f, MatchingInfinities::REJECTED, /*maxMismatchesToReport=*/5);
+    EXPECT_TRUE(validator.allClose(ref, impl));
+
+    impl.memory().hostData()[ELEMENT_COUNT - 1] = fp8_e4m3(4.0f);
+    impl.markHostModified();
+
+    const ScopedErrorLogCapture capture;
+    EXPECT_FALSE(validator.allClose(ref, impl));
+    const auto& msgs = capture.messages();
+    ASSERT_FALSE(msgs.empty());
+    EXPECT_NE(msgs[0].find("[16777216]"), std::string::npos) << msgs[0];
 }
 
 } // namespace

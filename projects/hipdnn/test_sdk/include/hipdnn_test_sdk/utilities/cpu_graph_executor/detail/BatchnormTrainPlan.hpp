@@ -268,6 +268,28 @@ public:
             return false;
         }
 
+        if(nodeAttributes->peer_stats_tensor_uid() != nullptr
+           && !nodeAttributes->peer_stats_tensor_uid()->empty())
+        {
+            return false;
+        }
+
+        // Saved statistics must either both be present or both be absent.
+        if(nodeAttributes->mean_tensor_uid().has_value()
+           != nodeAttributes->inv_variance_tensor_uid().has_value())
+        {
+            return false;
+        }
+
+        // Running statistics must either all four be present or all four be absent.
+        const bool hasPrevRunningMean = nodeAttributes->prev_running_mean_tensor_uid().has_value();
+        if(hasPrevRunningMean != nodeAttributes->prev_running_variance_tensor_uid().has_value()
+           || hasPrevRunningMean != nodeAttributes->next_running_mean_tensor_uid().has_value()
+           || hasPrevRunningMean != nodeAttributes->next_running_variance_tensor_uid().has_value())
+        {
+            return false;
+        }
+
         // Check required tensors
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->scale_tensor_uid());
@@ -275,38 +297,54 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->epsilon_tensor_uid());
 
-        // Every optional tensor the node names must be in the graph. The data types of these
-        // are checked by the rule below; momentum can be any type (it is cast to double during
+        // Non-scalar required operands must not be pass-by-value (epsilon and momentum ARE scalars
+        // and continue accepting pass-by-value).
+        for(const auto uid : {nodeAttributes->x_tensor_uid(),
+                              nodeAttributes->scale_tensor_uid(),
+                              nodeAttributes->bias_tensor_uid(),
+                              nodeAttributes->y_tensor_uid()})
+        {
+            if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensorMap.at(uid)))
+            {
+                return false;
+            }
+        }
+
+        // Every optional tensor the node names must be in the graph. Non-scalar optional operands
+        // must not be pass-by-value; momentum can be any type (it is cast to double during
         // extraction).
-        if(nodeAttributes->mean_tensor_uid().has_value())
+        if(const auto momentumUid = nodeAttributes->momentum_tensor_uid(); momentumUid.has_value())
         {
-            CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->mean_tensor_uid());
+            CHECK_TENSOR_EXISTS(tensorMap, *momentumUid);
         }
-        if(nodeAttributes->inv_variance_tensor_uid().has_value())
+        for(const auto& optUid : {nodeAttributes->mean_tensor_uid(),
+                                  nodeAttributes->inv_variance_tensor_uid(),
+                                  nodeAttributes->prev_running_mean_tensor_uid(),
+                                  nodeAttributes->prev_running_variance_tensor_uid(),
+                                  nodeAttributes->next_running_mean_tensor_uid(),
+                                  nodeAttributes->next_running_variance_tensor_uid()})
         {
-            CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_variance_tensor_uid());
+            if(optUid.has_value())
+            {
+                CHECK_TENSOR_EXISTS(tensorMap, *optUid);
+                if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensorMap.at(*optUid)))
+                {
+                    return false;
+                }
+            }
         }
-        if(nodeAttributes->momentum_tensor_uid().has_value())
+
+        const auto* xTensor = tensorMap.at(nodeAttributes->x_tensor_uid());
+        if(xTensor->dims() == nullptr || xTensor->dims()->size() < 2)
         {
-            CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->momentum_tensor_uid());
+            return false;
         }
-        if(nodeAttributes->prev_running_mean_tensor_uid().has_value())
+        for(const auto dim : *xTensor->dims())
         {
-            CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->prev_running_mean_tensor_uid());
-        }
-        if(nodeAttributes->prev_running_variance_tensor_uid().has_value())
-        {
-            CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap,
-                                         nodeAttributes->prev_running_variance_tensor_uid());
-        }
-        if(nodeAttributes->next_running_mean_tensor_uid().has_value())
-        {
-            CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap, nodeAttributes->next_running_mean_tensor_uid());
-        }
-        if(nodeAttributes->next_running_variance_tensor_uid().has_value())
-        {
-            CHECK_OPTIONAL_TENSOR_EXISTS(tensorMap,
-                                         nodeAttributes->next_running_variance_tensor_uid());
+            if(dim <= 0)
+            {
+                return false;
+            }
         }
 
         if(!utilities::reference_rules::acceptsBatchnormTrain(

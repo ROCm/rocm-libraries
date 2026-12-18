@@ -23,8 +23,6 @@ namespace hipdnn_gpu_ref
 class GpuFpReferenceBlockScale
 {
 public:
-    static constexpr size_t MAX_TENSOR_RANK = 5;
-
     static std::optional<std::string> checkQuantize(const std::vector<int64_t>& xDims,
                                                     const std::vector<int64_t>& yDims,
                                                     const std::vector<int64_t>& scaleDims,
@@ -85,7 +83,8 @@ public:
 
         const auto effectiveBlockSize = validateDequantizeArguments(
             x.dims(), y.dims(), scale.dims(), x.strides(), y.strides(), scale.strides(), blockSize);
-        const auto defines = buildDefines<XDataType, YDataType, ScaleDataType, ComputeDataType>();
+        const auto defines
+            = buildDefines<XDataType, YDataType, ScaleDataType, ComputeDataType>(false);
         launchDequantize(x.memory().deviceData(),
                          x.dims(),
                          x.strides(),
@@ -117,7 +116,8 @@ public:
                          const std::vector<int64_t>& yStrides,
                          const std::vector<int64_t>& scaleStrides,
                          int32_t blockSize,
-                         std::optional<int64_t> axis = std::nullopt);
+                         std::optional<int64_t> axis = std::nullopt,
+                         bool packedSubByte = false);
 
     static void dequantize(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
                            hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
@@ -133,7 +133,8 @@ public:
                            const std::vector<int64_t>& scaleStrides,
                            const std::vector<int64_t>& yStrides,
                            const std::vector<int32_t>& blockSize,
-                           bool isNegativeScale = false);
+                           bool isNegativeScale = false,
+                           bool packedSubByte = false);
 
 private:
     static void validateStrides(const std::vector<int64_t>& dims,
@@ -154,29 +155,25 @@ private:
     static constexpr bool IS_SUPPORTED_SCALE_TYPE
         = std::is_same_v<T, float> || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e8m0>;
 
-    // The typed entry points always define GPU_REF_USE_HIP_MX, whatever their types.
     template <typename XDataType,
               typename YDataType,
               typename ScaleDataType,
               typename ComputeDataType>
-    static std::vector<std::string> buildDefines()
+    static std::vector<std::string> buildDefines(std::optional<bool> xPacked = std::nullopt)
     {
         return buildDefines(detail::nativeTypeToDataType<XDataType>(),
                             detail::nativeTypeToDataType<YDataType>(),
                             detail::nativeTypeToDataType<ScaleDataType>(),
                             detail::nativeTypeToDataType<ComputeDataType>(),
-                            true);
+                            xPacked);
     }
 
-    // The defines from graph data types. GPU_REF_USE_HIP_MX (the HIP fp4/fp6/fp8-E8M0 headers) is
-    // defined when `alwaysUseHipMx` is set or a role uses one of those types, so a run-time typed
-    // graph without them compiles without the headers.
     static std::vector<std::string>
         buildDefines(hipdnn_flatbuffers_sdk::data_objects::DataType xType,
                      hipdnn_flatbuffers_sdk::data_objects::DataType yType,
                      hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
                      hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
-                     bool alwaysUseHipMx = false);
+                     std::optional<bool> xPacked = std::nullopt);
 
     // Checks the strides and dims of a quantize and returns its blocked axis.
     static int64_t validateQuantizeArguments(const std::vector<int64_t>& xDims,

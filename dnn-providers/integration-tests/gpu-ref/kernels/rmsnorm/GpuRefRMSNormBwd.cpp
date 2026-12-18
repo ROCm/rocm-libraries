@@ -5,12 +5,10 @@
 // Compiled via HipRTC with -DGRAD_OUTPUT_TYPE=<type> -DINPUT_TYPE=<type> -DSCALE_TYPE=<type>
 // -DGRAD_INPUT_TYPE=<type> -DCOMPUTE_TYPE=<type> -DLOCAL_SIZE=<value>, and optionally
 // -DINV_RMS_TYPE=<type> (the inverse RMS tensor's type; the compute type when not given).
-// In the RMSNormBwdData kernel, each thread block computes one normalization group
-// reducing over the innerSize elements in parallel across the threads to compute the
-// mean of dy * w * x and then computing the gradInput elements for the group using
-// the mean and invRms.
-// In the RMSNormBwdWeightBias kernel, each thread computes one element of the scale and bias
-// gradients, accumulating contributions across all outer groups and strides for that element.
+// In RMSNormBwdDataRef, each thread block handles normalization groups (leadCount) via a
+// grid-stride loop, reducing over redCount elements to compute mean(dy * w * x) and
+// computing gradInput. In RMSNormBwdWeightBiasRef, threads walk redCount via a grid-stride
+// loop, accumulating gradScale and optional gradBias across all leadCount positions.
 
 #include "GpuRefTypes.h"
 
@@ -20,8 +18,33 @@ using namespace gpu_ref;
 #define INV_RMS_TYPE COMPUTE_TYPE
 #endif
 
+namespace gpu_ref::detail
+{
+
+template <typename T>
+struct RMSNormAccumType
+{
+    using Type = T;
+};
+
+template <>
+struct RMSNormAccumType<float>
+{
+    using Type = double;
+};
+
+template <>
+struct RMSNormAccumType<double>
+{
+    using Type = double;
+};
+
+} // namespace gpu_ref::detail
+
 extern "C" __global__ void RMSNormBwdDataRef(RMSNormBwdArgs args)
 {
+    using AccumType = typename gpu_ref::detail::RMSNormAccumType<COMPUTE_TYPE>::Type;
+
     auto* gradOutput = static_cast<const GRAD_OUTPUT_TYPE*>(args.gradOutput);
     auto* input = static_cast<const INPUT_TYPE*>(args.input);
     auto* scale = static_cast<const SCALE_TYPE*>(args.scale);
@@ -29,65 +52,147 @@ extern "C" __global__ void RMSNormBwdDataRef(RMSNormBwdArgs args)
     auto* gradInput = static_cast<GRAD_INPUT_TYPE*>(args.gradInput);
 
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
-
-    // Each block handles one normalization group
-    const long long gid = static_cast<long long>(blockIdx.x);
     const long long lid = static_cast<long long>(threadIdx.x);
 
-    const long long innerSize = args.innerSize;
-    const long long stride = args.stride;
+    const bool useExt = (args.leadRank > 8 || args.redRank > 8);
+    const long long* lDims = useExt ? args.extLeadDims : args.leadDims;
+    const long long* rDims = useExt ? args.extRedDims : args.redDims;
+    const long long* dyLStrides
+        = useExt ? args.extGradOutputLeadStrides : args.gradOutputLeadStrides;
+    const long long* dyRStrides = useExt ? args.extGradOutputRedStrides : args.gradOutputRedStrides;
+    const long long* xLStrides = useExt ? args.extInputLeadStrides : args.inputLeadStrides;
+    const long long* xRStrides = useExt ? args.extInputRedStrides : args.inputRedStrides;
+    const long long* dxLStrides = useExt ? args.extGradInputLeadStrides : args.gradInputLeadStrides;
+    const long long* dxRStrides = useExt ? args.extGradInputRedStrides : args.gradInputRedStrides;
+    const long long* scaleRStrides = useExt ? args.extScaleRedStrides : args.scaleRedStrides;
+    const long long* invRmsLStrides = useExt ? args.extInvRmsLeadStrides : args.invRmsLeadStrides;
 
-    // Compute the outer and stride indices for this group
-    const long long o = gid / stride;
-    const long long s = gid % stride;
+    __shared__ AccumType ltmp[localSize];
 
-    __shared__ COMPUTE_TYPE ltmp[localSize];
-    COMPUTE_TYPE mean = static_cast<COMPUTE_TYPE>(0);
-
-    // Each thread accumulates a partial sum of dy * w * x over the innerSize elements
-    for(long long i = lid; i < innerSize; i += localSize)
+    for(long long leadIdx = static_cast<long long>(blockIdx.x); leadIdx < args.leadCount;
+        leadIdx += static_cast<long long>(gridDim.x))
     {
-        long long idx = o * innerSize * stride + i * stride + s;
-
-        COMPUTE_TYPE pdy = toAccum(gradOutput[idx]);
-        COMPUTE_TYPE px = toAccum(input[idx]);
-        COMPUTE_TYPE pw = toAccum(scale[i]);
-
-        mean += pdy * pw * px;
-    }
-
-    // Block reduction to compute the group mean of dy * w * x
-    ltmp[lid] = mean;
-    __syncthreads();
-    for(long long i = localSize >> 1; i > 0; i >>= 1)
-    {
-        if(lid < i)
+        long long dyLeadOffset = 0;
+        long long xLeadOffset = 0;
+        long long dxLeadOffset = 0;
+        long long invRmsOffset = 0;
+        if(args.leadRank == 1)
         {
-            ltmp[lid] += ltmp[lid + i];
+            dyLeadOffset = leadIdx * dyLStrides[0];
+            xLeadOffset = leadIdx * xLStrides[0];
+            dxLeadOffset = leadIdx * dxLStrides[0];
+            invRmsOffset = leadIdx * invRmsLStrides[0];
         }
+        else
+        {
+            long long rem = leadIdx;
+            for(int d = args.leadRank - 1; d >= 0; --d)
+            {
+                const long long dim = lDims[d];
+                const long long coord = rem % dim;
+                rem /= dim;
+                dyLeadOffset += coord * dyLStrides[d];
+                xLeadOffset += coord * xLStrides[d];
+                dxLeadOffset += coord * dxLStrides[d];
+                invRmsOffset += coord * invRmsLStrides[d];
+            }
+        }
+
+        AccumType sumDyXW = static_cast<AccumType>(0.0);
+        for(long long i = lid; i < args.redCount; i += localSize)
+        {
+            long long dyRedOffset = 0;
+            long long xRedOffset = 0;
+            long long scaleRedOffset = 0;
+            if(args.redRank == 1)
+            {
+                dyRedOffset = i * dyRStrides[0];
+                xRedOffset = i * xRStrides[0];
+                scaleRedOffset = i * scaleRStrides[0];
+            }
+            else
+            {
+                long long rem = i;
+                for(int d = args.redRank - 1; d >= 0; --d)
+                {
+                    const long long dim = rDims[d];
+                    const long long coord = rem % dim;
+                    rem /= dim;
+                    dyRedOffset += coord * dyRStrides[d];
+                    xRedOffset += coord * xRStrides[d];
+                    scaleRedOffset += coord * scaleRStrides[d];
+                }
+            }
+
+            const AccumType pdy
+                = static_cast<AccumType>(toAccum(gradOutput[dyLeadOffset + dyRedOffset]));
+            const AccumType px = static_cast<AccumType>(toAccum(input[xLeadOffset + xRedOffset]));
+            const AccumType pw = static_cast<AccumType>(toAccum(scale[scaleRedOffset]));
+
+            sumDyXW += pdy * pw * px;
+        }
+
+        ltmp[lid] = sumDyXW;
         __syncthreads();
-    }
 
-    mean = ltmp[0] / static_cast<COMPUTE_TYPE>(innerSize);
-    COMPUTE_TYPE prstd = toAccum(rstd[gid]);
+        for(long long s = localSize >> 1; s > 0; s >>= 1)
+        {
+            if(lid < s)
+            {
+                ltmp[lid] += ltmp[lid + s];
+            }
+            __syncthreads();
+        }
 
-    // Compute gradInput for each element using the group's invRms and mean
-    GRAD_INPUT_TYPE* tag = nullptr;
-    for(long long i = lid; i < innerSize; i += localSize)
-    {
-        long long idx = o * innerSize * stride + i * stride + s;
+        const AccumType meanDyXW = ltmp[0] / safeConvert<AccumType>(args.redCount);
+        const AccumType prstd = static_cast<AccumType>(toAccum(rstd[invRmsOffset]));
+        const AccumType prstdCube = prstd * prstd * prstd;
 
-        COMPUTE_TYPE pdy = toAccum(gradOutput[idx]);
-        COMPUTE_TYPE px = toAccum(input[idx]);
-        COMPUTE_TYPE pw = toAccum(scale[i]);
+        for(long long i = lid; i < args.redCount; i += localSize)
+        {
+            long long dyRedOffset = 0;
+            long long xRedOffset = 0;
+            long long dxRedOffset = 0;
+            long long scaleRedOffset = 0;
+            if(args.redRank == 1)
+            {
+                dyRedOffset = i * dyRStrides[0];
+                xRedOffset = i * xRStrides[0];
+                dxRedOffset = i * dxRStrides[0];
+                scaleRedOffset = i * scaleRStrides[0];
+            }
+            else
+            {
+                long long rem = i;
+                for(int d = args.redRank - 1; d >= 0; --d)
+                {
+                    const long long dim = rDims[d];
+                    const long long coord = rem % dim;
+                    rem /= dim;
+                    dyRedOffset += coord * dyRStrides[d];
+                    xRedOffset += coord * xRStrides[d];
+                    dxRedOffset += coord * dxRStrides[d];
+                    scaleRedOffset += coord * scaleRStrides[d];
+                }
+            }
 
-        COMPUTE_TYPE dxVal = (pdy * pw * prstd) - (mean * px * prstd * prstd * prstd);
-        gradInput[idx] = fromAccum(dxVal, tag);
+            const AccumType pdy
+                = static_cast<AccumType>(toAccum(gradOutput[dyLeadOffset + dyRedOffset]));
+            const AccumType px = static_cast<AccumType>(toAccum(input[xLeadOffset + xRedOffset]));
+            const AccumType pw = static_cast<AccumType>(toAccum(scale[scaleRedOffset]));
+
+            const AccumType dxVal = (pdy * pw * prstd) - (meanDyXW * px * prstdCube);
+            gradInput[dxLeadOffset + dxRedOffset] = safeConvert<GRAD_INPUT_TYPE>(dxVal);
+        }
+
+        __syncthreads();
     }
 }
 
 extern "C" __global__ void RMSNormBwdWeightBiasRef(RMSNormBwdArgs args)
 {
+    using AccumType = typename gpu_ref::detail::RMSNormAccumType<COMPUTE_TYPE>::Type;
+
     auto* gradOutput = static_cast<const GRAD_OUTPUT_TYPE*>(args.gradOutput);
     auto* input = static_cast<const INPUT_TYPE*>(args.input);
     auto* rstd = static_cast<const INV_RMS_TYPE*>(args.invRms);
@@ -95,44 +200,98 @@ extern "C" __global__ void RMSNormBwdWeightBiasRef(RMSNormBwdArgs args)
     auto* gradBias = static_cast<SCALE_TYPE*>(args.gradBias);
 
     constexpr long long localSize = static_cast<long long>(LOCAL_SIZE);
-
-    // Each thread handles one element of the scale and bias gradients,
-    // accumulating contributions across all outer groups and strides.
-    const long long tidx
+    const long long startIdx
         = static_cast<long long>(threadIdx.x) + static_cast<long long>(blockIdx.x) * localSize;
+    const long long gridStride = static_cast<long long>(gridDim.x) * localSize;
 
-    const long long innerSize = args.innerSize;
-    const long long outerSize = args.outerSize;
-    const long long stride = args.stride;
+    const bool useExt = (args.leadRank > 8 || args.redRank > 8);
+    const long long* lDims = useExt ? args.extLeadDims : args.leadDims;
+    const long long* rDims = useExt ? args.extRedDims : args.redDims;
+    const long long* dyLStrides
+        = useExt ? args.extGradOutputLeadStrides : args.gradOutputLeadStrides;
+    const long long* dyRStrides = useExt ? args.extGradOutputRedStrides : args.gradOutputRedStrides;
+    const long long* xLStrides = useExt ? args.extInputLeadStrides : args.inputLeadStrides;
+    const long long* xRStrides = useExt ? args.extInputRedStrides : args.inputRedStrides;
+    const long long* dscaleRStrides
+        = useExt ? args.extGradScaleRedStrides : args.gradScaleRedStrides;
+    const long long* dbiasRStrides = useExt ? args.extGradBiasRedStrides : args.gradBiasRedStrides;
+    const long long* invRmsLStrides = useExt ? args.extInvRmsLeadStrides : args.invRmsLeadStrides;
 
-    if(tidx >= innerSize)
+    for(long long redIdx = startIdx; redIdx < args.redCount; redIdx += gridStride)
     {
-        return;
-    }
-
-    COMPUTE_TYPE sumDw = static_cast<COMPUTE_TYPE>(0);
-    COMPUTE_TYPE sumDb = static_cast<COMPUTE_TYPE>(0);
-
-    // Accumulate gradScale and gradBias contributions across all outer groups and strides.
-    for(long long o = 0; o < outerSize; ++o)
-    {
-        for(long long s = 0; s < stride; ++s)
+        long long dyRedOffset = 0;
+        long long xRedOffset = 0;
+        long long dscaleOffset = 0;
+        long long dbiasOffset = 0;
+        if(args.redRank == 1)
         {
-            long long idx = o * innerSize * stride + tidx * stride + s;
+            dyRedOffset = redIdx * dyRStrides[0];
+            xRedOffset = redIdx * xRStrides[0];
+            dscaleOffset = redIdx * dscaleRStrides[0];
+            if(gradBias != nullptr)
+            {
+                dbiasOffset = redIdx * dbiasRStrides[0];
+            }
+        }
+        else
+        {
+            long long rem = redIdx;
+            for(int d = args.redRank - 1; d >= 0; --d)
+            {
+                const long long dim = rDims[d];
+                const long long coord = rem % dim;
+                rem /= dim;
+                dyRedOffset += coord * dyRStrides[d];
+                xRedOffset += coord * xRStrides[d];
+                dscaleOffset += coord * dscaleRStrides[d];
+                if(gradBias != nullptr)
+                {
+                    dbiasOffset += coord * dbiasRStrides[d];
+                }
+            }
+        }
 
-            COMPUTE_TYPE prstd = toAccum(rstd[o * stride + s]);
-            COMPUTE_TYPE pdy = toAccum(gradOutput[idx]);
-            COMPUTE_TYPE px = toAccum(input[idx]);
+        AccumType sumDw = static_cast<AccumType>(0.0);
+        AccumType sumDb = static_cast<AccumType>(0.0);
+
+        for(long long leadIdx = 0; leadIdx < args.leadCount; ++leadIdx)
+        {
+            long long dyLeadOffset = 0;
+            long long xLeadOffset = 0;
+            long long invRmsOffset = 0;
+            if(args.leadRank == 1)
+            {
+                dyLeadOffset = leadIdx * dyLStrides[0];
+                xLeadOffset = leadIdx * xLStrides[0];
+                invRmsOffset = leadIdx * invRmsLStrides[0];
+            }
+            else
+            {
+                long long rem = leadIdx;
+                for(int d = args.leadRank - 1; d >= 0; --d)
+                {
+                    const long long dim = lDims[d];
+                    const long long coord = rem % dim;
+                    rem /= dim;
+                    dyLeadOffset += coord * dyLStrides[d];
+                    xLeadOffset += coord * xLStrides[d];
+                    invRmsOffset += coord * invRmsLStrides[d];
+                }
+            }
+
+            const AccumType prstd = static_cast<AccumType>(toAccum(rstd[invRmsOffset]));
+            const AccumType pdy
+                = static_cast<AccumType>(toAccum(gradOutput[dyLeadOffset + dyRedOffset]));
+            const AccumType px = static_cast<AccumType>(toAccum(input[xLeadOffset + xRedOffset]));
 
             sumDw += pdy * px * prstd;
             sumDb += pdy;
         }
-    }
 
-    SCALE_TYPE* tag = nullptr;
-    gradScale[tidx] = fromAccum(sumDw, tag);
-    if(gradBias != nullptr)
-    {
-        gradBias[tidx] = fromAccum(sumDb, tag);
+        gradScale[dscaleOffset] = safeConvert<SCALE_TYPE>(sumDw);
+        if(gradBias != nullptr)
+        {
+            gradBias[dbiasOffset] = safeConvert<SCALE_TYPE>(sumDb);
+        }
     }
 }

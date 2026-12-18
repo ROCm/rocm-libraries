@@ -122,17 +122,33 @@ void visitComputeType(hipdnn_flatbuffers_sdk::data_objects::DataType type, F&& f
     }
 }
 
-/// A stored value as the compute type: static_cast for floating-point storage into float or
-/// double (what the storage-typed kernels did); through float into half or bfloat16 compute
-/// (exact for every narrower storage type); through double for integer and boolean storage.
+/// Calls `f(C{})` with the native convolution compute type: float, double, half, bfloat16 or
+/// int32_t.
+template <typename F>
+void visitConvComputeType(hipdnn_flatbuffers_sdk::data_objects::DataType type, F&& f)
+{
+    if(type == hipdnn_flatbuffers_sdk::data_objects::DataType::INT32)
+    {
+        f(int32_t{});
+        return;
+    }
+    visitComputeType(type, std::forward<F>(f));
+}
+
+/// A stored value as the compute type: exact static_cast when both are integral; static_cast
+/// for floating-point storage into float or double (what the storage-typed kernels did); through
+/// float into half or bfloat16 compute (exact for every narrower storage type); through double
+/// for integer and boolean storage into floating-point compute; through float for narrower
+/// floating-point storage into integer compute.
 template <typename ComputeType, typename StorageType>
 ComputeType loadAs(const StorageType& value)
 {
-    if constexpr(std::is_integral_v<StorageType>)
+    if constexpr(std::is_integral_v<StorageType> && !std::is_integral_v<ComputeType>)
     {
         return safeConvert<ComputeType>(static_cast<double>(value));
     }
-    else if constexpr(std::is_floating_point_v<ComputeType> || std::is_same_v<StorageType, float>)
+    else if constexpr(std::is_integral_v<StorageType> || std::is_floating_point_v<ComputeType>
+                      || std::is_same_v<StorageType, float>)
     {
         return static_cast<ComputeType>(value);
     }
@@ -144,19 +160,34 @@ ComputeType loadAs(const StorageType& value)
 
 /// A compute-type value as the storage type: safeConvert for floating-point storage (round to
 /// nearest even; fp8 saturates), truncation toward zero for integers, nonzero for BOOLEAN. A
-/// half or bfloat16 compute value goes through float, which holds it exactly.
+/// half or bfloat16 compute value goes through float, which holds it exactly. Integral compute
+/// types convert directly without a double round-trip.
 template <typename StorageType, typename ComputeType>
 StorageType storeAs(const ComputeType& value)
 {
     if constexpr(std::is_same_v<StorageType, bool>)
     {
-        return static_cast<double>(value) != 0.0;
+        if constexpr(std::is_integral_v<ComputeType>)
+        {
+            return value != ComputeType{0};
+        }
+        else
+        {
+            return static_cast<double>(value) != 0.0;
+        }
     }
     else if constexpr(std::is_integral_v<StorageType>)
     {
-        return static_cast<StorageType>(static_cast<double>(value));
+        if constexpr(std::is_integral_v<ComputeType>)
+        {
+            return static_cast<StorageType>(value);
+        }
+        else
+        {
+            return static_cast<StorageType>(static_cast<double>(value));
+        }
     }
-    else if constexpr(std::is_floating_point_v<ComputeType>)
+    else if constexpr(std::is_floating_point_v<ComputeType> || std::is_integral_v<ComputeType>)
     {
         return safeConvert<StorageType>(value);
     }

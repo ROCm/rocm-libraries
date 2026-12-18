@@ -62,11 +62,15 @@ constexpr float getToleranceInferenceWithVariance()
     }
     else if constexpr(std::is_same_v<T, half>)
     {
-        return 8e-4f;
+        // Half precision machine epsilon is 2^-10 (~9.77e-4); 2e-3 covers >= 1 half ULP
+        // across binades including |y| >= 8.
+        return 2e-3f;
     }
     else if constexpr(std::is_same_v<T, bfloat16>)
     {
-        return 7e-3f;
+        // bf16 machine epsilon is 2^-7 (~7.8125e-3); 8e-3 covers >= 1 bf16 ULP,
+        // consistent with getToleranceInference<bfloat16>().
+        return 8e-3f;
     }
     else
     {

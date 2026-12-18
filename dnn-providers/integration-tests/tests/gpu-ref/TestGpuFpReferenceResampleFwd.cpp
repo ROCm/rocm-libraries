@@ -206,15 +206,26 @@ TEST(TestGpuResampleFwdRefValidation, AcceptsValidParamsUnitWindowUnitStride)
 
 // --- validateInput() throw paths ---
 
+TEST(TestGpuResampleFwdRefValidation, AcceptsValidParams1DSpatial)
+{
+    SKIP_IF_NO_DEVICES();
+    Tensor<float> x({2, 4, 8});
+    Tensor<float> y({2, 4, 4});
+    Tensor<int32_t> index({2, 4, 4});
+
+    EXPECT_NO_THROW(GpuFpReferenceResample::forward<float>(
+        x, y, {0}, {0}, {2}, {2}, ResampleMode::MAXPOOL, PaddingMode::ZERO_PAD, &index));
+}
+
 TEST(TestGpuResampleFwdRefValidation, ThrowsOnInputRankTooSmall)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> x({4, 8, 8});
-    Tensor<float> y({4, 4, 4});
+    Tensor<float> x({4, 8});
+    Tensor<float> y({4, 4});
 
     EXPECT_THROW(
         GpuFpReferenceResample::forward<float>(
-            x, y, {0}, {0}, {2}, {2}, ResampleMode::AVGPOOL_INCLUDE_PADDING, PaddingMode::ZERO_PAD),
+            x, y, {}, {}, {}, {}, ResampleMode::AVGPOOL_INCLUDE_PADDING, PaddingMode::ZERO_PAD),
         std::runtime_error);
 }
 
@@ -281,54 +292,127 @@ TEST(TestGpuResampleFwdRefValidation, ThrowsOnChannelDimMismatch)
                  std::runtime_error);
 }
 
-TEST(TestGpuResampleFwdRefValidation, ThrowsOnIOTensorNeitherChannelFirstNorChannelLast)
+TEST(TestGpuResampleFwdRefArbitraryStride, NonStandardStridesMatchCpuRef)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> x4D({2, 4, 8, 8}, std::vector<int64_t>{1, 2, 3, 4});
-    Tensor<float> y4D({2, 4, 4, 4});
+    const unsigned int seed = getGlobalTestSeed();
 
-    EXPECT_THROW(
-        GpuFpReferenceResample::forward<float>(
-            x4D, y4D, {0, 0}, {0, 0}, {2, 2}, {2, 2}, ResampleMode::MAXPOOL, PaddingMode::ZERO_PAD),
-        std::invalid_argument);
+    // Non-standard (neither Nchw nor Nhwc) padded / transposed strides
+    Tensor<float> x4D({2, 4, 8, 8}, std::vector<int64_t>{512, 128, 16, 2});
+    Tensor<float> yCpu4D({2, 4, 4, 4}, std::vector<int64_t>{64, 16, 1, 4});
+    Tensor<float> yGpu4D({2, 4, 4, 4}, std::vector<int64_t>{64, 16, 1, 4});
+    Tensor<int32_t> indexCpu4D({2, 4, 4, 4}, std::vector<int64_t>{64, 16, 1, 4});
+    Tensor<int32_t> indexGpu4D({2, 4, 4, 4}, std::vector<int64_t>{64, 16, 1, 4});
 
-    Tensor<float> x({2, 4, 8, 8, 8});
-    Tensor<float> y({2, 4, 4, 4, 4}, std::vector<int64_t>{1, 2, 3, 4, 5});
+    fillWithRandomValues(x4D, -1.0f, 1.0f, seed);
+    x4D.memory().hostData();
 
-    EXPECT_THROW(GpuFpReferenceResample::forward<float>(x,
-                                                        y,
-                                                        {0, 0, 0},
-                                                        {0, 0, 0},
-                                                        {2, 2, 2},
-                                                        {2, 2, 2},
-                                                        ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                                                        PaddingMode::NEG_INF_PAD),
-                 std::invalid_argument);
+    CpuFpReferenceResampleFwd::forward<float, float, float, int32_t>(x4D,
+                                                                     yCpu4D,
+                                                                     {0, 0},
+                                                                     {0, 0},
+                                                                     {2, 2},
+                                                                     {2, 2},
+                                                                     ResampleMode::MAXPOOL,
+                                                                     PaddingMode::ZERO_PAD,
+                                                                     &indexCpu4D);
+    GpuFpReferenceResample::forward<float, float, float, int32_t>(x4D,
+                                                                  yGpu4D,
+                                                                  {0, 0},
+                                                                  {0, 0},
+                                                                  {2, 2},
+                                                                  {2, 2},
+                                                                  ResampleMode::MAXPOOL,
+                                                                  PaddingMode::ZERO_PAD,
+                                                                  &indexGpu4D);
+    assertAllClose(yCpu4D, yGpu4D, getTolerance<float>());
+    assertAllExact(indexCpu4D, indexGpu4D);
+
+    Tensor<float> x5D({2, 3, 6, 6, 6}, std::vector<int64_t>{1296, 432, 72, 12, 2});
+    Tensor<float> yCpu5D({2, 3, 3, 3, 3}, std::vector<int64_t>{81, 27, 1, 9, 3});
+    Tensor<float> yGpu5D({2, 3, 3, 3, 3}, std::vector<int64_t>{81, 27, 1, 9, 3});
+
+    fillWithRandomValues(x5D, -1.0f, 1.0f, seed + 1);
+    x5D.memory().hostData();
+
+    CpuFpReferenceResampleFwd::forward<float>(x5D,
+                                              yCpu5D,
+                                              {0, 0, 0},
+                                              {0, 0, 0},
+                                              {2, 2, 2},
+                                              {2, 2, 2},
+                                              ResampleMode::AVGPOOL_INCLUDE_PADDING,
+                                              PaddingMode::ZERO_PAD);
+    GpuFpReferenceResample::forward<float>(x5D,
+                                           yGpu5D,
+                                           {0, 0, 0},
+                                           {0, 0, 0},
+                                           {2, 2, 2},
+                                           {2, 2, 2},
+                                           ResampleMode::AVGPOOL_INCLUDE_PADDING,
+                                           PaddingMode::ZERO_PAD);
+    assertAllClose(yCpu5D, yGpu5D, getTolerance<float>());
 }
 
-TEST(TestGpuResampleFwdRefValidation, ThrowsOnIOTensorLayoutsInconsistent)
+TEST(TestGpuResampleFwdRefArbitraryStride, MixedLayoutsMatchCpuRef)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> x4D({2, 4, 8, 8}, TensorLayout::NCHW);
-    Tensor<float> y4D({2, 4, 4, 4}, TensorLayout::NHWC);
+    const unsigned int seed = getGlobalTestSeed();
 
-    EXPECT_THROW(
-        GpuFpReferenceResample::forward<float>(
-            x4D, y4D, {0, 0}, {0, 0}, {2, 2}, {2, 2}, ResampleMode::MAXPOOL, PaddingMode::ZERO_PAD),
-        std::invalid_argument);
+    Tensor<float> x4D({2, 4, 8, 8}, TensorLayout::NCHW);
+    Tensor<float> yCpu4D({2, 4, 4, 4}, TensorLayout::NHWC);
+    Tensor<float> yGpu4D({2, 4, 4, 4}, TensorLayout::NHWC);
+    Tensor<int32_t> indexCpu4D({2, 4, 4, 4}, TensorLayout::NHWC);
+    Tensor<int32_t> indexGpu4D({2, 4, 4, 4}, TensorLayout::NHWC);
+
+    fillWithRandomValues(x4D, -1.0f, 1.0f, seed);
+    x4D.memory().hostData();
+
+    CpuFpReferenceResampleFwd::forward<float, float, float, int32_t>(x4D,
+                                                                     yCpu4D,
+                                                                     {0, 0},
+                                                                     {0, 0},
+                                                                     {2, 2},
+                                                                     {2, 2},
+                                                                     ResampleMode::MAXPOOL,
+                                                                     PaddingMode::ZERO_PAD,
+                                                                     &indexCpu4D);
+    GpuFpReferenceResample::forward<float, float, float, int32_t>(x4D,
+                                                                  yGpu4D,
+                                                                  {0, 0},
+                                                                  {0, 0},
+                                                                  {2, 2},
+                                                                  {2, 2},
+                                                                  ResampleMode::MAXPOOL,
+                                                                  PaddingMode::ZERO_PAD,
+                                                                  &indexGpu4D);
+    assertAllClose(yCpu4D, yGpu4D, getTolerance<float>());
+    assertAllExact(indexCpu4D, indexGpu4D);
 
     Tensor<float> x5D({2, 4, 8, 8, 8}, TensorLayout::NDHWC);
-    Tensor<float> y5D({2, 4, 4, 4, 4}, TensorLayout::NCDHW);
+    Tensor<float> yCpu5D({2, 4, 4, 4, 4}, TensorLayout::NCDHW);
+    Tensor<float> yGpu5D({2, 4, 4, 4, 4}, TensorLayout::NCDHW);
 
-    EXPECT_THROW(GpuFpReferenceResample::forward<float>(x5D,
-                                                        y5D,
-                                                        {0, 0, 0},
-                                                        {0, 0, 0},
-                                                        {2, 2, 2},
-                                                        {2, 2, 2},
-                                                        ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                                                        PaddingMode::NEG_INF_PAD),
-                 std::invalid_argument);
+    fillWithRandomValues(x5D, -1.0f, 1.0f, seed + 1);
+    x5D.memory().hostData();
+
+    CpuFpReferenceResampleFwd::forward<float>(x5D,
+                                              yCpu5D,
+                                              {0, 0, 0},
+                                              {0, 0, 0},
+                                              {2, 2, 2},
+                                              {2, 2, 2},
+                                              ResampleMode::AVGPOOL_INCLUDE_PADDING,
+                                              PaddingMode::ZERO_PAD);
+    GpuFpReferenceResample::forward<float>(x5D,
+                                           yGpu5D,
+                                           {0, 0, 0},
+                                           {0, 0, 0},
+                                           {2, 2, 2},
+                                           {2, 2, 2},
+                                           ResampleMode::AVGPOOL_INCLUDE_PADDING,
+                                           PaddingMode::ZERO_PAD);
+    assertAllClose(yCpu5D, yGpu5D, getTolerance<float>());
 }
 
 TEST(TestGpuResampleFwdRefValidation, ThrowsOnSpatialParamRankMismatch4D)
@@ -536,23 +620,83 @@ TEST(TestGpuResampleFwdRefValidation, ThrowsOnIndexTensorShapeMismatch)
                  std::invalid_argument);
 }
 
-TEST(TestGpuResampleFwdRefValidation, ThrowsOnIndexTensorLayoutMismatch)
+TEST(TestGpuResampleFwdRefArbitraryStride, IndependentIndexStridesMatchCpuRef)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> y({2, 4, 4, 4});
-    Tensor<int32_t> index({2, 4, 4, 4}, TensorLayout::NHWC);
+    const unsigned int seed = getGlobalTestSeed();
 
-    EXPECT_THROW(GpuFpReferenceResample::forward<float>(x,
-                                                        y,
-                                                        {0, 0},
-                                                        {0, 0},
-                                                        {2, 2},
-                                                        {2, 2},
-                                                        ResampleMode::MAXPOOL,
-                                                        PaddingMode::ZERO_PAD,
-                                                        &index),
-                 std::invalid_argument);
+    Tensor<float> x({2, 4, 8, 8}, TensorLayout::NCHW);
+    Tensor<float> yCpu({2, 4, 4, 4}, TensorLayout::NCHW);
+    Tensor<float> yGpu({2, 4, 4, 4}, TensorLayout::NCHW);
+    Tensor<int32_t> indexCpu({2, 4, 4, 4}, TensorLayout::NHWC);
+    Tensor<int32_t> indexGpu({2, 4, 4, 4}, TensorLayout::NHWC);
+
+    fillWithRandomValues(x, -1.0f, 1.0f, seed);
+    x.memory().hostData();
+
+    CpuFpReferenceResampleFwd::forward<float, float, float, int32_t>(x,
+                                                                     yCpu,
+                                                                     {1, 0},
+                                                                     {0, 1},
+                                                                     {2, 2},
+                                                                     {3, 3},
+                                                                     ResampleMode::MAXPOOL,
+                                                                     PaddingMode::NEG_INF_PAD,
+                                                                     &indexCpu);
+    GpuFpReferenceResample::forward<float, float, float, int32_t>(x,
+                                                                  yGpu,
+                                                                  {1, 0},
+                                                                  {0, 1},
+                                                                  {2, 2},
+                                                                  {3, 3},
+                                                                  ResampleMode::MAXPOOL,
+                                                                  PaddingMode::NEG_INF_PAD,
+                                                                  &indexGpu);
+
+    assertAllClose(yCpu, yGpu, getTolerance<float>());
+    assertAllExact(indexCpu, indexGpu);
+}
+
+TEST(TestGpuResampleFwdRefOneDim, MatchesCpuRefAllModesAndLayouts)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto& layout : {TensorLayout::NCL, TensorLayout::NLC})
+    {
+        for(const auto mode : {ResampleMode::MAXPOOL,
+                               ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                               ResampleMode::AVGPOOL_INCLUDE_PADDING})
+        {
+            for(const auto paddingMode : {PaddingMode::ZERO_PAD, PaddingMode::NEG_INF_PAD})
+            {
+                runGpuVsCpuResampleFwd<float>(
+                    {2, 3, 9}, {2, 3, 5}, layout, {1}, {2}, {2}, {4}, mode, paddingMode);
+            }
+        }
+    }
+}
+
+TEST(TestGpuResampleFwdRefAsymmetricPad, MatchesCpuRefWhenPostPadExceedsInput)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto mode : {ResampleMode::MAXPOOL,
+                           ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                           ResampleMode::AVGPOOL_INCLUDE_PADDING})
+    {
+        for(const auto paddingMode : {PaddingMode::ZERO_PAD, PaddingMode::NEG_INF_PAD})
+        {
+            runGpuVsCpuResampleFwd<float>({2, 3, 3, 4},
+                                          {2, 3, 2, 2},
+                                          TensorLayout::NCHW,
+                                          {1, 0},
+                                          {2, 2},
+                                          {2, 2},
+                                          {3, 3},
+                                          mode,
+                                          paddingMode);
+        }
+    }
 }
 
 TEST(TestGpuResampleFwdRefValidation, ThrowsOnIndexTensorInputForAvgPool)

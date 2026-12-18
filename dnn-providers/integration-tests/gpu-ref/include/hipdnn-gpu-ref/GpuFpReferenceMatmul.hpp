@@ -22,7 +22,6 @@ inline std::vector<std::string>
                        hipdnn_flatbuffers_sdk::data_objects::DataType bType,
                        hipdnn_flatbuffers_sdk::data_objects::DataType cType,
                        hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
-                       size_t rank,
                        unsigned int tileSize)
 {
     std::vector<std::string> defines;
@@ -30,7 +29,6 @@ inline std::vector<std::string>
     defines.emplace_back(typeDefine("B_TYPE", bType));
     defines.emplace_back(typeDefine("C_TYPE", cType));
     defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
-    defines.emplace_back(std::string("-DMATMUL_BATCH_DIM_COUNT=") + std::to_string(rank - 2));
     defines.emplace_back(std::string("-DTILE_SIZE=") + std::to_string(tileSize));
     return defines;
 }
@@ -40,13 +38,12 @@ template <typename ADataType,
           typename CDataType,
           typename ComputeDataType,
           unsigned int TileSize>
-inline std::vector<std::string> buildMatmulDefines(size_t rank)
+inline std::vector<std::string> buildMatmulDefines()
 {
     return buildMatmulDefines(nativeTypeToDataType<ADataType>(),
                               nativeTypeToDataType<BDataType>(),
                               nativeTypeToDataType<CDataType>(),
                               nativeTypeToDataType<ComputeDataType>(),
-                              rank,
                               TileSize);
 }
 
@@ -64,8 +61,7 @@ public:
         validateMatmul<ADataType, BDataType, CDataType, ComputeDataType>(a, b, c);
 
         const auto defines = detail::
-            buildMatmulDefines<ADataType, BDataType, CDataType, ComputeDataType, TILE_SIZE>(
-                a.dims().size());
+            buildMatmulDefines<ADataType, BDataType, CDataType, ComputeDataType, TILE_SIZE>();
 
         matmulWithDefines(defines,
                           a.rawDeviceData(),
@@ -100,17 +96,16 @@ public:
     {
         validateConsistentDimensions(aDims, bDims, cDims);
 
-        matmulWithDefines(
-            detail::buildMatmulDefines(aType, bType, cType, computeType, aDims.size(), TILE_SIZE),
-            aPtr,
-            aDims,
-            aStrides,
-            bPtr,
-            bDims,
-            bStrides,
-            cPtr,
-            cDims,
-            cStrides);
+        matmulWithDefines(detail::buildMatmulDefines(aType, bType, cType, computeType, TILE_SIZE),
+                          aPtr,
+                          aDims,
+                          aStrides,
+                          bPtr,
+                          bDims,
+                          bStrides,
+                          cPtr,
+                          cDims,
+                          cStrides);
     }
 
 private:
@@ -163,10 +158,9 @@ private:
                 "Matmul requires A, B and C tensors to have the same rank.");
         }
 
-        if(aDims.size() < 2 || aDims.size() > 5)
+        if(aDims.size() < 2)
         {
-            throw std::invalid_argument(
-                "Matmul requires A, B and C tensor ranks to be 2, 3, 4 or 5.");
+            throw std::invalid_argument("Matmul requires A, B and C tensor ranks to be >= 2.");
         }
 
         for(size_t i = 0; i < aDims.size(); ++i)

@@ -66,11 +66,12 @@ using ExpectedTensorLookup = std::function<hipdnn_data_sdk::utilities::ITensor&(
 /// disagreements still fail, and finite elements are still graded by atol/rtol. It
 /// exists for an output whose correct value is infinite on both sides — an SDPA
 /// forward log-sum-exp row that is fully masked, whose reference and device values
-/// are both -inf and are both right. makeValidator() has no device implementation of it.
+/// are both -inf and are both right. Both host and device validators implement it
+/// natively across all 12 floating-point and MX data types (including FP8 and
+/// FP4/FP6/FP8_E8M0).
 ///
-/// compareTensor() grades a floating-point ALLCLOSE tensor as
-/// ALLCLOSE_MATCHING_INFINITIES on the host, and a FLOAT, HALF, BFLOAT16 or DOUBLE one
-/// also on the device.
+/// compareTensor() grades every floating-point and MX ALLCLOSE tensor as
+/// ALLCLOSE_MATCHING_INFINITIES on both the host and the device.
 ///
 /// Nothing selects RMS or ALLCLOSE_MATCHING_INFINITIES on its own: only an engine's
 /// TOML config can, via a [[validator_overrides]] entry naming the tensor.
@@ -124,10 +125,9 @@ using ToleranceLookup = std::function<ComparisonTolerance(
 /// describe a failure is an argument. The mismatch report is always built on the
 /// host, whichever site made the pass/fail call.
 ///
-/// A floating-point tensor graded by ALLCLOSE or ALLCLOSE_MATCHING_INFINITIES matches
-/// same-signed infinities on the host (see ValidatorKind). At the device site, a FLOAT,
-/// HALF, BFLOAT16 or DOUBLE tensor graded by either kind follows the same rule: a tensor
-/// that fails the device allclose is graded again on the host. A ragged tensor at the
+/// A floating-point or MX tensor graded by ALLCLOSE or ALLCLOSE_MATCHING_INFINITIES
+/// matches same-signed infinities natively on both the host and the device across all
+/// 12 floating-point and MX data types (see ValidatorKind). A ragged tensor at the
 /// device site is reported as not comparable.
 std::optional<TensorMismatch>
     compareTensor(int64_t uid,
@@ -179,12 +179,16 @@ struct ValidatorSelection
 
 /// Builds the validator `tolerance` selects for one output tensor, running at `site`.
 ///
-/// RMS and ALLCLOSE_MATCHING_INFINITIES are both implemented for FLOAT/HALF/BFLOAT16/
-/// DOUBLE only — RMS has no integer formulation, and an integer has no infinity to
-/// match — so a `tensors` glob one wildcard too wide can select either of them for an
-/// integer output. The TOML parser cannot catch that — a tensor's data type is not
-/// known until its graph is read — so it surfaces here as a named failure that says
-/// which glob over-matched, rather than as an exception unwinding out of the test body.
+/// ALLCLOSE_MATCHING_INFINITIES is implemented natively on both host and device for all
+/// 12 floating-point and MX data types (FLOAT, HALF, BFLOAT16, DOUBLE, all four FP8
+/// formats, FP8_E8M0, FP4_E2M1, FP6_E2M3, and FP6_E3M2). RMS is implemented natively on
+/// both host and device for all 8 floating-point types (FLOAT, HALF, BFLOAT16, DOUBLE,
+/// and all four FP8 formats). Neither is defined for integer or boolean outputs — RMS
+/// has no integer formulation, and an integer has no infinity to match — so a `tensors`
+/// glob one wildcard too wide can select either of them for an integer output. The TOML
+/// parser cannot catch that — a tensor's data type is not known until its graph is
+/// read — so it surfaces here as a named failure that says which glob over-matched,
+/// rather than as an exception unwinding out of the test body.
 ValidatorSelection makeValidator(hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
                                  const std::string& label,
                                  const ComparisonTolerance& tolerance,

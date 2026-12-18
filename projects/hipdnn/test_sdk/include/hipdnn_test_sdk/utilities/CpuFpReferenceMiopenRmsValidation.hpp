@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <cmath>
+#include <type_traits>
+
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/TensorView.hpp>
@@ -13,6 +16,17 @@
 
 namespace hipdnn_test_sdk::utilities
 {
+
+namespace rms_validation_detail
+{
+
+template <typename T>
+constexpr bool IS_FP8_V = std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e4m3_fnuz>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2>
+                          || std::is_same_v<T, hipdnn_data_sdk::types::fp8_e5m2_fnuz>;
+
+} // namespace rms_validation_detail
 
 // CPU validator that uses MIOpen RMS calculation for comparing tensor likes.
 // Can be used to replicate MIOpen's RMS tolerance checks in unit tests.
@@ -28,7 +42,17 @@ public:
     {
         using hipdnn_data_sdk::types::isinf;
         using hipdnn_data_sdk::types::isnan;
-        if(relativeTolerance < T{0.0} || isnan(relativeTolerance) || isinf(relativeTolerance))
+        if(_relativeTolerance < 0.0 || isnan(relativeTolerance) || isinf(relativeTolerance))
+        {
+            throw std::invalid_argument("Tolerance must be finite and non-negative");
+        }
+    }
+
+    template <typename U = T, std::enable_if_t<rms_validation_detail::IS_FP8_V<U>, int> = 0>
+    explicit CpuFpReferenceMiopenRmsValidation(float relativeTolerance)
+        : _relativeTolerance(static_cast<double>(relativeTolerance))
+    {
+        if(!std::isfinite(_relativeTolerance) || _relativeTolerance < 0.0)
         {
             throw std::invalid_argument("Tolerance must be finite and non-negative");
         }
@@ -95,8 +119,12 @@ public:
                 return;
             }
 
-            const auto refValue = static_cast<double>(refValueT);
-            const auto implValue = static_cast<double>(implValueT);
+            const double refValue = std::is_same_v<T, double>
+                                        ? static_cast<double>(refValueT)
+                                        : static_cast<double>(static_cast<float>(refValueT));
+            const double implValue = std::is_same_v<T, double>
+                                         ? static_cast<double>(implValueT)
+                                         : static_cast<double>(static_cast<float>(implValueT));
 
             const auto diff = refValue - implValue;
             const double diffSquared = diff * diff;
@@ -196,6 +224,20 @@ inline std::unique_ptr<hipdnn_test_sdk::utilities::IReferenceValidation>
     case hipdnn_flatbuffers_sdk::data_objects::DataType::DOUBLE:
         return std::make_unique<CpuFpReferenceMiopenRmsValidation<double>>(
             static_cast<double>(relativeTolerance));
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3:
+        return std::make_unique<
+            CpuFpReferenceMiopenRmsValidation<hipdnn_data_sdk::types::fp8_e4m3>>(relativeTolerance);
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E4M3_FNUZ:
+        return std::make_unique<
+            CpuFpReferenceMiopenRmsValidation<hipdnn_data_sdk::types::fp8_e4m3_fnuz>>(
+            relativeTolerance);
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E5M2:
+        return std::make_unique<
+            CpuFpReferenceMiopenRmsValidation<hipdnn_data_sdk::types::fp8_e5m2>>(relativeTolerance);
+    case hipdnn_flatbuffers_sdk::data_objects::DataType::FP8_E5M2_FNUZ:
+        return std::make_unique<
+            CpuFpReferenceMiopenRmsValidation<hipdnn_data_sdk::types::fp8_e5m2_fnuz>>(
+            relativeTolerance);
     default:
         throw std::runtime_error("Unsupported data type for RMS validator");
     }

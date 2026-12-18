@@ -36,6 +36,7 @@ struct ResampleFwdArgs
     long long xStrides[5];
     long long ySpatialDims[3];
     long long yStrides[5];
+    long long indexStrides[5];
     long long prePadding[3];
     long long stride[3];
     long long window[3];
@@ -53,6 +54,7 @@ struct ResampleBwdArgs
     // NOLINTBEGIN(modernize-avoid-c-arrays)
     long long dySpatialDims[3];
     long long dyStrides[5];
+    long long indexStrides[5];
     long long dxSpatialDims[3];
     long long dxStrides[5];
     long long prePadding[3];

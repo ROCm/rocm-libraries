@@ -130,7 +130,7 @@ void expectPlanMatchesReference(DataType storageType, DataType computeType, Resa
 
 TEST(TestResampleBwdPlan, ExecuteMatchesCpuReference)
 {
-    const auto builder = createValidResampleBwdGraph(true, ResampleMode::AVGPOOL_EXCLUDE_PADDING);
+    const auto builder = createValidResampleBwdGraph(false, ResampleMode::AVGPOOL_EXCLUDE_PADDING);
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
     const auto& node = graph.getNode(0);
     const auto& attributes = *node.attributes_as_ResampleBwdAttributes();
@@ -338,4 +338,238 @@ TEST(TestResampleBwdPlanBuilder, BuildNodePlan)
                                       reductionBuilder.GetSize());
     EXPECT_THROW(planBuilder.buildNodePlan(reductionGraph, reductionGraph.getNode(0)),
                  std::runtime_error);
+}
+
+TEST(TestResampleBwdPlanBuilder, RejectsAvgPoolWithIndexTensor)
+{
+    const ResampleBwdPlanBuilder planBuilder;
+
+    for(const auto mode :
+        {ResampleMode::AVGPOOL_EXCLUDE_PADDING, ResampleMode::AVGPOOL_INCLUDE_PADDING})
+    {
+        const auto builder = createValidResampleBwdGraph(true, mode);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestResampleBwdPlanBuilder, RejectsInvalidGeometryAndAttributes)
+{
+    const ResampleBwdPlanBuilder planBuilder;
+
+    const auto checkDeclined = [&](auto&& mutator) {
+        const auto source = createValidResampleBwdGraph(true, ResampleMode::MAXPOOL);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        mutator(*graphT);
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    };
+
+    // Invalid post_padding (>= window, negative, wrong length)
+    checkDeclined(
+        [](GraphT& g) { g.nodes[0]->attributes.AsResampleBwdAttributes()->post_padding = {2, 0}; });
+    checkDeclined([](GraphT& g) {
+        g.nodes[0]->attributes.AsResampleBwdAttributes()->post_padding = {-1, 0};
+    });
+    checkDeclined(
+        [](GraphT& g) { g.nodes[0]->attributes.AsResampleBwdAttributes()->post_padding = {0}; });
+
+    // Invalid pre_padding
+    checkDeclined(
+        [](GraphT& g) { g.nodes[0]->attributes.AsResampleBwdAttributes()->pre_padding = {2, 0}; });
+    checkDeclined(
+        [](GraphT& g) { g.nodes[0]->attributes.AsResampleBwdAttributes()->pre_padding = {-1, 0}; });
+
+    // Non-positive stride / window
+    checkDeclined(
+        [](GraphT& g) { g.nodes[0]->attributes.AsResampleBwdAttributes()->stride = {0, 2}; });
+    checkDeclined(
+        [](GraphT& g) { g.nodes[0]->attributes.AsResampleBwdAttributes()->window = {0, 2}; });
+
+    // dy / dx / index shape mismatch
+    checkDeclined([](GraphT& g) { g.tensors[0]->dims = {1, 1, 3, 2}; });
+    checkDeclined([](GraphT& g) { g.tensors[1]->dims = {1, 1, 6, 4}; });
+    checkDeclined([](GraphT& g) { g.tensors[2]->dims = {1, 1, 3, 2}; });
+
+    // Batch / channel mismatch
+    checkDeclined([](GraphT& g) { g.tensors[0]->dims = {2, 1, 2, 2}; });
+    checkDeclined([](GraphT& g) { g.tensors[0]->dims = {1, 3, 2, 2}; });
+
+    // Rank 2D and 6D rejected
+    checkDeclined([](GraphT& g) {
+        for(auto& t : g.tensors)
+        {
+            t->dims = {1, 1};
+            t->strides = {1, 1};
+        }
+        auto* attrs = g.nodes[0]->attributes.AsResampleBwdAttributes();
+        attrs->pre_padding.clear();
+        attrs->post_padding.clear();
+        attrs->stride.clear();
+        attrs->window.clear();
+    });
+    checkDeclined([](GraphT& g) {
+        g.tensors[0]->dims = {1, 1, 2, 2, 2, 2};
+        g.tensors[0]->strides = {16, 16, 8, 4, 2, 1};
+        g.tensors[1]->dims = {1, 1, 4, 4, 4, 4};
+        g.tensors[1]->strides = {256, 256, 64, 16, 4, 1};
+        g.tensors[2]->dims = {1, 1, 2, 2, 2, 2};
+        g.tensors[2]->strides = {16, 16, 8, 4, 2, 1};
+        auto* attrs = g.nodes[0]->attributes.AsResampleBwdAttributes();
+        attrs->pre_padding = {0, 0, 0, 0};
+        attrs->post_padding = {0, 0, 0, 0};
+        attrs->stride = {2, 2, 2, 2};
+        attrs->window = {2, 2, 2, 2};
+    });
+
+    // Strides rank mismatch
+    checkDeclined([](GraphT& g) { g.tensors[0]->strides = {4, 2, 1}; });
+    checkDeclined([](GraphT& g) { g.tensors[2]->strides = {4, 2, 1}; });
+}
+
+TEST(TestResampleBwdPlanBuilder, RejectsRaggedAndPassByValueTensors)
+{
+    const ResampleBwdPlanBuilder planBuilder;
+
+    {
+        const auto source = createValidResampleBwdGraph(true, ResampleMode::MAXPOOL);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        graphT->tensors[0]->ragged_offset_tensor_uid = 99;
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    for(const size_t idx : {0U, 1U, 2U})
+    {
+        const auto source = createValidResampleBwdGraph(true, ResampleMode::MAXPOOL);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        graphT->tensors[idx]->is_runtime_pass_by_value = true;
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestResampleBwdPlanBuilder, EnforcesSpatialElementLimitForMaxPoolingWithIndex)
+{
+    const ResampleBwdPlanBuilder planBuilder;
+
+    const auto check = [&](const std::vector<int64_t>& dxDims,
+                           const std::vector<int64_t>& window,
+                           const std::vector<int64_t>& dyDims,
+                           ResampleMode mode,
+                           bool withIndex,
+                           bool expectedApplicable) {
+        const auto source = createValidResampleBwdGraph(withIndex, mode);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        graphT->tensors[0]->dims = dyDims;
+        graphT->tensors[0]->strides = hipdnn_data_sdk::utilities::generateStrides(dyDims);
+        graphT->tensors[1]->dims = dxDims;
+        graphT->tensors[1]->strides = hipdnn_data_sdk::utilities::generateStrides(dxDims);
+        if(withIndex)
+        {
+            graphT->tensors[2]->dims = dyDims;
+            graphT->tensors[2]->strides = graphT->tensors[0]->strides;
+        }
+        auto* attrs = graphT->nodes[0]->attributes.AsResampleBwdAttributes();
+        attrs->pre_padding = std::vector<int64_t>(window.size(), 0);
+        attrs->post_padding = std::vector<int64_t>(window.size(), 0);
+        attrs->stride = std::vector<int64_t>(window.size(), 1);
+        attrs->window = window;
+
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_EQ(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()),
+                  expectedApplicable);
+    };
+
+    check({1, 1, 2147483647}, {2147483647}, {1, 1, 1}, ResampleMode::MAXPOOL, true, true);
+    check({1, 1, 2147483648}, {2147483648}, {1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 65536, 32768}, {65536, 32768}, {1, 1, 1, 1}, ResampleMode::MAXPOOL, true, false);
+    check({1, 1, 2147483648},
+          {2147483648},
+          {1, 1, 1},
+          ResampleMode::AVGPOOL_INCLUDE_PADDING,
+          false,
+          true);
+    check({1, 1, 65536, 32768},
+          {65536, 32768},
+          {1, 1, 1, 1},
+          ResampleMode::AVGPOOL_INCLUDE_PADDING,
+          false,
+          true);
+}
+
+TEST(TestResampleBwdPlan, ExecuteOneDimensionalSpatialWithAsymmetricPadding)
+{
+    const ResampleBwdPlanBuilder planBuilder;
+
+    for(const auto mode : {ResampleMode::MAXPOOL, ResampleMode::AVGPOOL_INCLUDE_PADDING})
+    {
+        const bool withIndex = (mode == ResampleMode::MAXPOOL);
+        const auto source = createValidResampleBwdGraph(withIndex, mode);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        graphT->tensors[0]->dims = {1, 2, 2};
+        graphT->tensors[0]->strides = {4, 2, 1};
+        graphT->tensors[1]->dims = {1, 2, 5};
+        graphT->tensors[1]->strides = {10, 5, 1};
+        if(withIndex)
+        {
+            graphT->tensors[2]->dims = {1, 2, 2};
+            graphT->tensors[2]->strides = {4, 2, 1};
+        }
+        auto* attrs = graphT->nodes[0]->attributes.AsResampleBwdAttributes();
+        attrs->pre_padding = {0};
+        attrs->post_padding = {1};
+        attrs->stride = {2};
+        attrs->window = {3};
+
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        ASSERT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+
+        const auto plan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+
+        Tensor<float> planDy({1, 2, 2});
+        Tensor<float> planDx({1, 2, 5});
+        Tensor<int32_t> index({1, 2, 2});
+        Tensor<float> directDy({1, 2, 2});
+        Tensor<float> directDx({1, 2, 5});
+        fillSequential(planDy);
+        fillSequential(directDy);
+        index.memory().hostData()[0] = 1;
+        index.memory().hostData()[1] = 4;
+        index.memory().hostData()[2] = 0;
+        index.memory().hostData()[3] = 3;
+        index.memory().markHostModified();
+
+        std::unordered_map<int64_t, void*> variantPack{{1, planDy.memory().hostData()},
+                                                       {2, planDx.memory().hostData()}};
+        if(withIndex)
+        {
+            variantPack[3] = index.memory().hostData();
+        }
+        plan->execute(variantPack);
+
+        CpuFpReferenceResampleBwd::backward<float, float, float, int32_t>(directDy,
+                                                                          directDx,
+                                                                          {0},
+                                                                          {1},
+                                                                          {2},
+                                                                          {3},
+                                                                          mode,
+                                                                          PaddingMode::ZERO_PAD,
+                                                                          withIndex ? &index
+                                                                                    : nullptr);
+
+        const CpuFpReferenceValidation<float> validator(0.0f, 0.0f);
+        EXPECT_TRUE(validator.allClose(directDx, planDx));
+    }
 }

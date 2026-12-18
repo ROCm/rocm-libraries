@@ -39,4 +39,11 @@ void launchKernelForElements(hipFunction_t function,
                              size_t argsSize,
                              int64_t blockSize = DEFAULT_BLOCK_SIZE);
 
+// Launches a grid-stride 1D kernel covering totalWorkItems with a capped grid size.
+void launchGridStride1d(hipFunction_t function,
+                        int64_t totalWorkItems,
+                        void* argsPtr,
+                        size_t argsSize,
+                        int64_t blockSize = DEFAULT_BLOCK_SIZE);
+
 } // namespace hipdnn_gpu_ref::detail

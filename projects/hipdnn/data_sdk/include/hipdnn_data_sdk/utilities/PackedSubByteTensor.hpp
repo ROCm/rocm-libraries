@@ -209,6 +209,11 @@ public:
         return true;
     }
 
+    size_t packedBitsPerElement() const override
+    {
+        return BitsPerElement;
+    }
+
     void markHostModified() override
     {
         _memory.markHostModified();

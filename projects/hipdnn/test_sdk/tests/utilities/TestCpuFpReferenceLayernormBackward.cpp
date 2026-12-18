@@ -1825,3 +1825,144 @@ TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropWholeTensorNormalizationRecom
     // above without exercising anything.
     EXPECT_NE(dxRecomputed.getHostValue(0), 0.0f);
 }
+
+namespace
+{
+
+template <typename XType>
+void runLargeExtentLayernormBwdTest(int64_t innerSize, double tolDx, double tolAffine)
+{
+    Tensor<XType> dy({1, innerSize});
+    Tensor<XType> x({1, innerSize});
+    Tensor<float> scale({innerSize});
+    Tensor<XType> dx({1, innerSize});
+    Tensor<float> dscale({innerSize});
+    Tensor<float> dbias({innerSize});
+
+    XType* dyPtr = dy.memory().hostData();
+    XType* xPtr = x.memory().hostData();
+    float* scalePtr = scale.memory().hostData();
+
+    int64_t count = 0;
+    double truthMean = 0.0;
+    double truthM2 = 0.0;
+    for(int64_t i = 0; i < innerSize; ++i)
+    {
+        const auto xVal = static_cast<XType>(100.0f + static_cast<float>((i % 13) - 6) * 0.25f);
+        const auto dyVal = static_cast<XType>(0.5f + static_cast<float>((i % 11) - 5) * 0.1f);
+        xPtr[i] = xVal;
+        dyPtr[i] = dyVal;
+        scalePtr[i] = 1.0f + static_cast<float>(i % 7) * 0.1f;
+
+        const auto xd = static_cast<double>(xVal);
+        ++count;
+        const double delta = xd - truthMean;
+        truthMean += delta / static_cast<double>(count);
+        const double delta2 = xd - truthMean;
+        truthM2 += delta * delta2;
+    }
+
+    const double epsilon = LAYERNORM_DEFAULT_EPSILON;
+    const double truthVar = truthM2 / static_cast<double>(innerSize);
+    const double truthRstd = 1.0 / std::sqrt(truthVar + epsilon);
+
+    double sumDyScaleXc = 0.0;
+    double sumDyScale = 0.0;
+    for(int64_t i = 0; i < innerSize; ++i)
+    {
+        const auto dyd = static_cast<double>(dyPtr[i]);
+        const auto xd = static_cast<double>(xPtr[i]);
+        const auto sd = static_cast<double>(scalePtr[i]);
+        sumDyScaleXc += dyd * sd * (xd - truthMean);
+        sumDyScale += dyd * sd;
+    }
+    const double a
+        = truthRstd * truthRstd * truthRstd * sumDyScaleXc / static_cast<double>(innerSize);
+    const double b = truthRstd * sumDyScale / static_cast<double>(innerSize);
+
+    CpuFpReferenceLayernorm::bprop<XType, float, XType, float, float>(
+        dy, x, scale, dx, dscale, dbias, epsilon, nullptr, nullptr, 1);
+
+    const XType* dxPtr = dx.memory().hostData();
+    const float* dscalePtr = dscale.memory().hostData();
+    const float* dbiasPtr = dbias.memory().hostData();
+
+    const int64_t step = std::max<int64_t>(1, innerSize / 64);
+    for(int64_t i = 0; i < innerSize; i += step)
+    {
+        const auto dyd = static_cast<double>(dyPtr[i]);
+        const auto xd = static_cast<double>(xPtr[i]);
+        const auto sd = static_cast<double>(scalePtr[i]);
+
+        const double expectedDx = truthRstd * dyd * sd - a * (xd - truthMean) - b;
+        const double expectedDscale = dyd * (xd - truthMean) * truthRstd;
+        const double expectedDbias = dyd;
+
+        EXPECT_NEAR(static_cast<double>(dxPtr[i]), expectedDx, tolDx) << "index=" << i;
+        EXPECT_NEAR(static_cast<double>(dscalePtr[i]), expectedDscale, tolAffine) << "index=" << i;
+        EXPECT_NEAR(static_cast<double>(dbiasPtr[i]), expectedDbias, tolAffine) << "index=" << i;
+    }
+}
+
+} // namespace
+
+TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropLargeExtent2Pow20MatchesDoubleTruth)
+{
+    runLargeExtentLayernormBwdTest<float>(int64_t{1} << 20, 1e-5, 1e-5);
+}
+
+TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropLargeExtent2Pow24MatchesDoubleTruth)
+{
+    runLargeExtentLayernormBwdTest<float>(int64_t{1} << 24, 1e-5, 1e-5);
+}
+
+TEST(TestCpuFpReferenceLayernormBackwardBfp16, BpropLargeExtent2Pow20MixedStatsMatchesDoubleTruth)
+{
+    runLargeExtentLayernormBwdTest<bfloat16>(int64_t{1} << 20, 2e-2, 2e-4);
+}
+
+TEST(TestCpuFpReferenceLayernormBackwardFp16, BpropLargeExtent2Pow24MixedStatsMatchesDoubleTruth)
+{
+    runLargeExtentLayernormBwdTest<half>(int64_t{1} << 24, 5e-3, 5e-4);
+}
+
+TEST(TestCpuFpReferenceLayernormBackwardFp32, BpropNearEqualLargeMeanUsesAccumulatedStats)
+{
+    Tensor<float> dy({1, 2});
+    Tensor<float> x({1, 2});
+    Tensor<float> scale({2});
+    Tensor<float> dx({1, 2});
+    Tensor<float> dscale({2});
+    Tensor<float> dbias({2});
+
+    dy.setHostValue(1.0f, 0, 0);
+    dy.setHostValue(2.0f, 0, 1);
+    x.setHostValue(100000.0f, 0, 0);
+    x.setHostValue(100000.0078125f, 0, 1);
+    scale.fillWithValue(1.0f);
+
+    constexpr double EPSILON = 1e-5;
+    const auto x0 = static_cast<double>(x.getHostValue(0, 0));
+    const auto x1 = static_cast<double>(x.getHostValue(0, 1));
+    const auto dy0 = static_cast<double>(dy.getHostValue(0, 0));
+    const auto dy1 = static_cast<double>(dy.getHostValue(0, 1));
+    const double truthMean = 0.5 * (x0 + x1);
+    const double xc0 = x0 - truthMean;
+    const double xc1 = x1 - truthMean;
+    const double truthVar = 0.5 * (xc0 * xc0 + xc1 * xc1);
+    const double truthRstd = 1.0 / std::sqrt(truthVar + EPSILON);
+    const double sumDyScaleXc = dy0 * xc0 + dy1 * xc1;
+    const double sumDyScale = dy0 + dy1;
+    const double a = truthRstd * truthRstd * truthRstd * sumDyScaleXc / 2.0;
+    const double b = truthRstd * sumDyScale / 2.0;
+
+    CpuFpReferenceLayernorm::bprop<float, float, float, float, float>(
+        dy, x, scale, dx, dscale, dbias, EPSILON, nullptr, nullptr, 1);
+
+    EXPECT_NEAR(dx.getHostValue(0, 0), static_cast<float>(truthRstd * dy0 - a * xc0 - b), 1e-4f);
+    EXPECT_NEAR(dx.getHostValue(0, 1), static_cast<float>(truthRstd * dy1 - a * xc1 - b), 1e-4f);
+    EXPECT_NEAR(dscale.getHostValue(0), static_cast<float>(dy0 * xc0 * truthRstd), 1e-4f);
+    EXPECT_NEAR(dscale.getHostValue(1), static_cast<float>(dy1 * xc1 * truthRstd), 1e-4f);
+    EXPECT_NEAR(dbias.getHostValue(0), static_cast<float>(dy0), 1e-4f);
+    EXPECT_NEAR(dbias.getHostValue(1), static_cast<float>(dy1), 1e-4f);
+}

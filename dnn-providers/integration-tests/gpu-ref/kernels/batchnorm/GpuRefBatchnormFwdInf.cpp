@@ -72,21 +72,21 @@ extern "C" __global__ void BatchnormFwdInfRef(BatchnormFwdInfArgs args)
 
 namespace gpu_ref::detail
 {
-__forceinline__ __device__ double rsqrt(double x)
+__forceinline__ __device__ double exactSqrt(double x)
 {
-    return ::rsqrt(x);
+    return ::sqrt(x);
 }
-__forceinline__ __device__ float rsqrt(float x)
+__forceinline__ __device__ float exactSqrt(float x)
 {
-    return rsqrtf(x);
+    return sqrtf(x);
 }
-__forceinline__ __device__ _Float16 rsqrt(_Float16 x)
+__forceinline__ __device__ _Float16 exactSqrt(_Float16 x)
 {
-    return hrsqrt(__half(x));
+    return static_cast<_Float16>(sqrtf(static_cast<float>(x)));
 }
-__forceinline__ __device__ __bf16 rsqrt(__bf16 x)
+__forceinline__ __device__ __bf16 exactSqrt(__bf16 x)
 {
-    return static_cast<__bf16>(rsqrtf(static_cast<float>(x)));
+    return static_cast<__bf16>(sqrtf(static_cast<float>(x)));
 }
 } // namespace gpu_ref::detail
 
@@ -104,6 +104,7 @@ extern "C" __global__ void BatchnormFwdInfWithVarRef(BatchnormFwdInfWithVarArgs 
     auto compEpsilon = toAccum(args.epsilon);
     auto* estVar = static_cast<const MEAN_VAR_TYPE*>(args.estVar);
     auto compVar = toAccum(estVar[tidx]);
-    auto compInvVar = gpu_ref::detail::rsqrt(compVar + compEpsilon);
+    const COMPUTE_TYPE compInvVar
+        = static_cast<COMPUTE_TYPE>(1.0) / gpu_ref::detail::exactSqrt(compVar + compEpsilon);
     batchnormFwdInfImpl(tidx, args.common, compInvVar);
 }

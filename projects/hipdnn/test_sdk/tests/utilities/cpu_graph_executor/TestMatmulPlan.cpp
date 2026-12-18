@@ -66,6 +66,80 @@ bool isApplicableTo(const MatmulPlanBuilder& builder,
     return builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap());
 }
 
+flatbuffers::FlatBufferBuilder buildRawMatmulShapeGraph(const std::vector<int64_t>& aDims,
+                                                        const std::vector<int64_t>& aStrides,
+                                                        const std::vector<int64_t>& bDims,
+                                                        const std::vector<int64_t>& bStrides,
+                                                        const std::vector<int64_t>& cDims,
+                                                        const std::vector<int64_t>& cStrides,
+                                                        bool aRuntimePbv = false,
+                                                        bool bBakedPbv = false,
+                                                        bool cRuntimePbv = false,
+                                                        bool omitAStrides = false)
+{
+    flatbuffers::FlatBufferBuilder builder;
+    const Float32Value bakedZero(0.0f);
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                   1,
+                                                   "a",
+                                                   DataType::FLOAT,
+                                                   omitAStrides ? nullptr : &aStrides,
+                                                   &aDims,
+                                                   false,
+                                                   TensorValue::NONE,
+                                                   flatbuffers::Offset<void>(),
+                                                   aRuntimePbv));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder,
+        2,
+        "b",
+        DataType::FLOAT,
+        &bStrides,
+        &bDims,
+        false,
+        bBakedPbv ? TensorValue::Float32Value : TensorValue::NONE,
+        bBakedPbv ? builder.CreateStruct(bakedZero).Union() : flatbuffers::Offset<void>(),
+        false));
+    tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                   3,
+                                                   "c",
+                                                   DataType::FLOAT,
+                                                   &cStrides,
+                                                   &cDims,
+                                                   false,
+                                                   TensorValue::NONE,
+                                                   flatbuffers::Offset<void>(),
+                                                   cRuntimePbv));
+    const auto attributes = CreateMatmulAttributes(builder, 1, 2, 3);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(
+        builder, "matmul", DataType::FLOAT, NodeAttributes::MatmulAttributes, attributes.Union()));
+    builder.Finish(CreateGraphDirect(builder,
+                                     "matmul_plan",
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     &tensors,
+                                     &nodes));
+    return builder;
+}
+
+bool isApplicableShape(const MatmulPlanBuilder& builder,
+                       const std::vector<int64_t>& aDims,
+                       const std::vector<int64_t>& bDims,
+                       const std::vector<int64_t>& cDims)
+{
+    const auto graph = buildRawMatmulShapeGraph(aDims,
+                                                generateStrides(aDims),
+                                                bDims,
+                                                generateStrides(bDims),
+                                                cDims,
+                                                generateStrides(cDims));
+    const GraphWrapper graphWrap(graph.GetBufferPointer(), graph.GetSize());
+    return builder.isApplicable(graphWrap.getNode(0), graphWrap.getTensorMap());
+}
+
 } // namespace
 
 class TestMatmulPlan : public ::testing::Test
@@ -329,4 +403,92 @@ TEST(TestMatmulPlanBuilder, PlanConstruction)
 
     const bool result = dynamic_cast<MatmulPlan*>(builtPlan.get()) != nullptr;
     EXPECT_TRUE(result);
+}
+
+TEST(TestMatmulPlanBuilder, IsApplicableAcceptsRankSix)
+{
+    const MatmulPlanBuilder patient;
+    EXPECT_TRUE(
+        isApplicableShape(patient, {2, 3, 1, 4, 3, 2}, {2, 1, 5, 4, 2, 5}, {2, 3, 5, 4, 3, 5}));
+}
+
+TEST(TestMatmulPlanBuilder, IsApplicableReturnsFalseForRankTooSmall)
+{
+    const MatmulPlanBuilder patient;
+    EXPECT_FALSE(isApplicableShape(patient, {2}, {2}, {2}));
+}
+
+TEST(TestMatmulPlanBuilder, IsApplicableReturnsFalseForRankMismatch)
+{
+    const MatmulPlanBuilder patient;
+    EXPECT_FALSE(isApplicableShape(patient, {2, 3}, {2, 3, 4}, {2, 2, 4}));
+    EXPECT_FALSE(isApplicableShape(patient, {2, 3, 4}, {4, 5}, {2, 3, 5}));
+    EXPECT_FALSE(isApplicableShape(patient, {2, 3, 4}, {2, 4, 5}, {3, 5}));
+}
+
+TEST(TestMatmulPlanBuilder, IsApplicableReturnsFalseForKMismatch)
+{
+    const MatmulPlanBuilder patient;
+    EXPECT_FALSE(isApplicableShape(patient, {2, 3, 5}, {2, 4, 6}, {2, 3, 6}));
+}
+
+TEST(TestMatmulPlanBuilder, IsApplicableReturnsFalseForBatchIncompatible)
+{
+    const MatmulPlanBuilder patient;
+    EXPECT_FALSE(isApplicableShape(patient, {4, 3, 2}, {5, 2, 4}, {5, 3, 4}));
+    EXPECT_FALSE(isApplicableShape(patient, {2, 3, 2}, {2, 2, 4}, {4, 3, 4}));
+}
+
+TEST(TestMatmulPlanBuilder, IsApplicableReturnsFalseForInvalidMN)
+{
+    const MatmulPlanBuilder patient;
+    EXPECT_FALSE(isApplicableShape(patient, {2, 3, 2}, {2, 2, 4}, {2, 5, 4}));
+    EXPECT_FALSE(isApplicableShape(patient, {2, 3, 2}, {2, 2, 4}, {2, 3, 5}));
+}
+
+TEST(TestMatmulPlanBuilder, IsApplicableReturnsFalseForZeroDim)
+{
+    const MatmulPlanBuilder patient;
+    const auto graphA = buildRawMatmulShapeGraph(
+        {0, 3, 2}, {6, 2, 1}, {2, 2, 4}, {8, 4, 1}, {2, 3, 4}, {12, 4, 1});
+    const GraphWrapper wrapA(graphA.GetBufferPointer(), graphA.GetSize());
+    EXPECT_FALSE(patient.isApplicable(wrapA.getNode(0), wrapA.getTensorMap()));
+
+    const auto graphM = buildRawMatmulShapeGraph(
+        {2, 0, 2}, {0, 2, 1}, {2, 2, 4}, {8, 4, 1}, {2, 0, 4}, {0, 4, 1});
+    const GraphWrapper wrapM(graphM.GetBufferPointer(), graphM.GetSize());
+    EXPECT_FALSE(patient.isApplicable(wrapM.getNode(0), wrapM.getTensorMap()));
+}
+
+TEST(TestMatmulPlanBuilder, IsApplicableReturnsFalseForMissingOrMismatchedStrides)
+{
+    const MatmulPlanBuilder patient;
+    const auto omitted = buildRawMatmulShapeGraph(
+        {2, 3}, {3, 1}, {3, 4}, {4, 1}, {2, 4}, {4, 1}, false, false, false, true);
+    const GraphWrapper wrapOmitted(omitted.GetBufferPointer(), omitted.GetSize());
+    EXPECT_FALSE(patient.isApplicable(wrapOmitted.getNode(0), wrapOmitted.getTensorMap()));
+
+    const auto mismatched
+        = buildRawMatmulShapeGraph({2, 3}, {3, 1}, {3, 4}, {4, 1, 1}, {2, 4}, {4, 1});
+    const GraphWrapper wrapMismatched(mismatched.GetBufferPointer(), mismatched.GetSize());
+    EXPECT_FALSE(patient.isApplicable(wrapMismatched.getNode(0), wrapMismatched.getTensorMap()));
+}
+
+TEST(TestMatmulPlanBuilder, IsApplicableReturnsFalseForPassByValueOperands)
+{
+    const MatmulPlanBuilder patient;
+    const auto graphA = buildRawMatmulShapeGraph(
+        {2, 3}, {3, 1}, {3, 4}, {4, 1}, {2, 4}, {4, 1}, true, false, false);
+    const GraphWrapper wrapA(graphA.GetBufferPointer(), graphA.GetSize());
+    EXPECT_FALSE(patient.isApplicable(wrapA.getNode(0), wrapA.getTensorMap()));
+
+    const auto graphB = buildRawMatmulShapeGraph(
+        {2, 3}, {3, 1}, {3, 4}, {4, 1}, {2, 4}, {4, 1}, false, true, false);
+    const GraphWrapper wrapB(graphB.GetBufferPointer(), graphB.GetSize());
+    EXPECT_FALSE(patient.isApplicable(wrapB.getNode(0), wrapB.getTensorMap()));
+
+    const auto graphC = buildRawMatmulShapeGraph(
+        {2, 3}, {3, 1}, {3, 4}, {4, 1}, {2, 4}, {4, 1}, false, false, true);
+    const GraphWrapper wrapC(graphC.GetBufferPointer(), graphC.GetSize());
+    EXPECT_FALSE(patient.isApplicable(wrapC.getNode(0), wrapC.getTensorMap()));
 }

@@ -8,7 +8,10 @@
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -18,6 +21,64 @@ namespace hipdnn_gpu_ref
 
 namespace detail
 {
+
+inline bool hasValidRMSNormDimsAndStrides(const std::vector<int64_t>* dims,
+                                          const std::vector<int64_t>* strides)
+{
+    if(dims == nullptr || strides == nullptr || dims->empty() || dims->size() != strides->size())
+    {
+        return false;
+    }
+    return std::all_of(dims->begin(), dims->end(), [](int64_t d) { return d > 0; });
+}
+
+inline size_t computeRMSNormReductionStart(const std::vector<int64_t>& inputDims,
+                                           const std::vector<int64_t>& scaleDims)
+{
+    const size_t rank = inputDims.size();
+    const auto [scaleMismatch, _]
+        = std::mismatch(scaleDims.rbegin(), scaleDims.rend(), inputDims.rbegin(), inputDims.rend());
+    const auto matchCount = static_cast<size_t>(std::distance(scaleDims.rbegin(), scaleMismatch));
+    return (matchCount >= rank) ? 1 : rank - matchCount;
+}
+
+inline bool isValidRMSNormAffineAndInvRmsDims(const std::vector<int64_t>& inputDims,
+                                              const std::vector<int64_t>& scaleDims,
+                                              const std::vector<int64_t>* invRmsDims)
+{
+    const size_t rank = inputDims.size();
+    if(rank < 2 || scaleDims.size() != rank)
+    {
+        return false;
+    }
+    const size_t reductionStart = computeRMSNormReductionStart(inputDims, scaleDims);
+    if(reductionStart >= rank)
+    {
+        return false;
+    }
+    if(!std::all_of(scaleDims.begin(),
+                    scaleDims.begin() + static_cast<std::ptrdiff_t>(reductionStart),
+                    [](int64_t d) { return d == 1; }))
+    {
+        return false;
+    }
+    if(invRmsDims != nullptr)
+    {
+        if(invRmsDims->size() != rank)
+        {
+            return false;
+        }
+        std::vector<int64_t> expectedInvRmsDims = inputDims;
+        std::fill(expectedInvRmsDims.begin() + static_cast<std::ptrdiff_t>(reductionStart),
+                  expectedInvRmsDims.end(),
+                  1);
+        if(*invRmsDims != expectedInvRmsDims)
+        {
+            return false;
+        }
+    }
+    return true;
+}
 
 // The kernel defines from graph data types. The kernels read and write the inverse RMS as
 // INV_RMS_TYPE, which defaults to the compute type, so the define is only added when the two
@@ -160,15 +221,20 @@ public:
                                                             ComputeDataType,
                                                             BLOCK_SIZE>(bias != nullptr);
 
+        static const std::vector<int64_t> s_emptyStrides;
         launchFprop(input.memory().deviceData(),
                     input.dims(),
                     input.strides(),
                     scale.memory().deviceData(),
                     scale.dims(),
+                    scale.strides(),
                     output.memory().deviceData(),
+                    output.strides(),
                     defines,
-                    invRms ? invRms->memory().deviceData() : nullptr,
-                    bias ? bias->memory().deviceData() : nullptr,
+                    invRms != nullptr ? invRms->memory().deviceData() : nullptr,
+                    invRms != nullptr ? invRms->strides() : s_emptyStrides,
+                    bias != nullptr ? bias->memory().deviceData() : nullptr,
+                    bias != nullptr ? bias->strides() : s_emptyStrides,
                     epsilon);
 
         output.memory().markDeviceModified();
@@ -205,27 +271,36 @@ public:
 
         // Launch backward data kernel
         launchDgrad(gradOutput.memory().deviceData(),
+                    gradOutput.strides(),
                     input.memory().deviceData(),
                     input.dims(),
                     input.strides(),
                     scale.memory().deviceData(),
                     scale.dims(),
+                    scale.strides(),
                     invRms.memory().deviceData(),
+                    invRms.strides(),
                     gradInput.memory().deviceData(),
+                    gradInput.strides(),
                     defines);
 
         gradInput.memory().markDeviceModified();
 
         // Launch backward weight/bias kernel
+        static const std::vector<int64_t> s_emptyStrides;
         launchWgrad(gradOutput.memory().deviceData(),
+                    gradOutput.strides(),
                     input.memory().deviceData(),
                     input.dims(),
                     input.strides(),
                     scale.dims(),
                     invRms.memory().deviceData(),
+                    invRms.strides(),
                     gradScale.memory().deviceData(),
+                    gradScale.strides(),
                     defines,
-                    gradBias ? gradBias->memory().deviceData() : nullptr);
+                    gradBias != nullptr ? gradBias->memory().deviceData() : nullptr,
+                    gradBias != nullptr ? gradBias->strides() : s_emptyStrides);
 
         gradScale.memory().markDeviceModified();
         if(gradBias != nullptr)
@@ -257,31 +332,21 @@ public:
     {
         requireType("bias", bias, scale.type);
 
-        std::vector<TensorProps> otherIOTensorProps;
-        otherIOTensorProps.emplace_back("output", output.dims, output.strides);
+        std::vector<TensorProps> ioTensorProps;
+        ioTensorProps.emplace_back("input", input.dims, input.strides);
+        ioTensorProps.emplace_back("output", output.dims, output.strides);
         std::vector<TensorProps> affineTensorProps;
         affineTensorProps.emplace_back("scale", scale.dims, scale.strides);
         if(bias != nullptr)
         {
             affineTensorProps.emplace_back("bias", bias->dims, bias->strides);
         }
-        validateConsistentDimensions(*input.dims,
-                                     otherIOTensorProps,
-                                     affineTensorProps,
-                                     invRms != nullptr ? invRms->dims : nullptr);
-
-        std::vector<TensorProps> otherTensorProps;
-        otherTensorProps.emplace_back("scale", scale.dims, scale.strides);
-        otherTensorProps.emplace_back("output", output.dims, output.strides);
-        if(invRms != nullptr)
-        {
-            otherTensorProps.emplace_back("invRms", invRms->dims, invRms->strides);
-        }
-        if(bias != nullptr)
-        {
-            otherTensorProps.emplace_back("bias", bias->dims, bias->strides);
-        }
-        validateConsistentLayouts(*input.dims, *input.strides, otherTensorProps);
+        const std::optional<TensorProps> invRmsProp
+            = invRms != nullptr
+                  ? std::make_optional<TensorProps>("invRms", invRms->dims, invRms->strides)
+                  : std::nullopt;
+        validateConsistentDimensions(
+            ioTensorProps, affineTensorProps, invRmsProp.has_value() ? &(*invRmsProp) : nullptr);
 
         const auto defines
             = detail::buildRMSNormFwdDefines(input.type,
@@ -292,15 +357,20 @@ public:
                                              BLOCK_SIZE,
                                              bias != nullptr);
 
+        static const std::vector<int64_t> s_emptyStrides;
         launchFprop(input.data,
                     *input.dims,
                     *input.strides,
                     scale.data,
                     *scale.dims,
+                    *scale.strides,
                     output.data,
+                    *output.strides,
                     defines,
                     invRms != nullptr ? invRms->data : nullptr,
+                    invRms != nullptr ? *invRms->strides : s_emptyStrides,
                     bias != nullptr ? bias->data : nullptr,
+                    bias != nullptr ? *bias->strides : s_emptyStrides,
                     epsilon);
     }
 
@@ -319,9 +389,10 @@ public:
         requireType("gradScale", &gradScale, scale.type);
         requireType("gradBias", gradBias, scale.type);
 
-        std::vector<TensorProps> otherIOTensorProps;
-        otherIOTensorProps.emplace_back("gradOutput", gradOutput.dims, gradOutput.strides);
-        otherIOTensorProps.emplace_back("gradInput", gradInput.dims, gradInput.strides);
+        std::vector<TensorProps> ioTensorProps;
+        ioTensorProps.emplace_back("input", input.dims, input.strides);
+        ioTensorProps.emplace_back("gradOutput", gradOutput.dims, gradOutput.strides);
+        ioTensorProps.emplace_back("gradInput", gradInput.dims, gradInput.strides);
         std::vector<TensorProps> affineTensorProps;
         affineTensorProps.emplace_back("scale", scale.dims, scale.strides);
         affineTensorProps.emplace_back("gradScale", gradScale.dims, gradScale.strides);
@@ -329,20 +400,8 @@ public:
         {
             affineTensorProps.emplace_back("gradBias", gradBias->dims, gradBias->strides);
         }
-        validateConsistentDimensions(
-            *input.dims, otherIOTensorProps, affineTensorProps, invRms.dims);
-
-        std::vector<TensorProps> otherTensorProps;
-        otherTensorProps.emplace_back("scale", scale.dims, scale.strides);
-        otherTensorProps.emplace_back("invRms", invRms.dims, invRms.strides);
-        otherTensorProps.emplace_back("gradOutput", gradOutput.dims, gradOutput.strides);
-        otherTensorProps.emplace_back("gradInput", gradInput.dims, gradInput.strides);
-        otherTensorProps.emplace_back("gradScale", gradScale.dims, gradScale.strides);
-        if(gradBias != nullptr)
-        {
-            otherTensorProps.emplace_back("gradBias", gradBias->dims, gradBias->strides);
-        }
-        validateConsistentLayouts(*input.dims, *input.strides, otherTensorProps);
+        const TensorProps invRmsProp("invRms", invRms.dims, invRms.strides);
+        validateConsistentDimensions(ioTensorProps, affineTensorProps, &invRmsProp);
 
         const auto defines = detail::buildRMSNormBwdDefines(gradOutput.type,
                                                             input.type,
@@ -354,25 +413,34 @@ public:
 
         // Launch backward data kernel
         launchDgrad(gradOutput.data,
+                    *gradOutput.strides,
                     input.data,
                     *input.dims,
                     *input.strides,
                     scale.data,
                     *scale.dims,
+                    *scale.strides,
                     invRms.data,
+                    *invRms.strides,
                     gradInput.data,
+                    *gradInput.strides,
                     defines);
 
         // Launch backward weight/bias kernel
+        static const std::vector<int64_t> s_emptyStrides;
         launchWgrad(gradOutput.data,
+                    *gradOutput.strides,
                     input.data,
                     *input.dims,
                     *input.strides,
                     *scale.dims,
                     invRms.data,
+                    *invRms.strides,
                     gradScale.data,
+                    *gradScale.strides,
                     defines,
-                    gradBias != nullptr ? gradBias->data : nullptr);
+                    gradBias != nullptr ? gradBias->data : nullptr,
+                    gradBias != nullptr ? *gradBias->strides : s_emptyStrides);
     }
 
 private:
@@ -384,25 +452,33 @@ private:
           || std::is_same_v<T, hipdnn_data_sdk::types::half>
           || std::is_same_v<T, hipdnn_data_sdk::types::bfloat16>;
 
-    static void validateConsistentDimensions(const std::vector<int64_t>& inputDims,
-                                             const std::vector<TensorProps>& otherIOTensorProps,
+    static void validateConsistentDimensions(const std::vector<TensorProps>& ioTensorProps,
                                              const std::vector<TensorProps>& affineTensorProps,
-                                             const std::vector<int64_t>* invRmsDims)
+                                             const TensorProps* invRmsProp)
     {
-        const auto nDims = inputDims.size();
-
-        // Validate input tensor rank
-        if(nDims < 3 || nDims > 5)
+        const TensorProps& inputProp = ioTensorProps.front();
+        if(!detail::hasValidRMSNormDimsAndStrides(inputProp.dims, inputProp.strides))
         {
-            throw std::invalid_argument("RMSNorm requires input tensor rank to be 3, 4, or 5.");
+            throw std::invalid_argument(
+                "RMSNorm requires input tensor to have positive dimensions and matching strides.");
         }
 
-        // Validate all other I/O tensors have the same rank and shape as the input tensor
-        for(const auto& [name, dims, strides] : otherIOTensorProps)
+        const auto& inputDims = *inputProp.dims;
+        const auto nDims = inputDims.size();
+
+        if(nDims < 2)
         {
-            if(dims == nullptr)
+            throw std::invalid_argument("RMSNorm requires input tensor rank to be at least 2.");
+        }
+
+        for(size_t i = 1; i < ioTensorProps.size(); ++i)
+        {
+            const auto& [name, dims, strides] = ioTensorProps[i];
+            if(!detail::hasValidRMSNormDimsAndStrides(dims, strides))
             {
-                continue;
+                throw std::invalid_argument("RMSNorm requires " + name
+                                            + " tensor to have positive dimensions and valid "
+                                              "strides.");
             }
             if(dims->size() != nDims)
             {
@@ -416,37 +492,31 @@ private:
             }
         }
 
-        // Validate all affine tensors have the same rank as the input tensor
-        for(const auto& [name, dims, strides] : affineTensorProps)
-        {
-            if(dims == nullptr)
-            {
-                continue;
-            }
-            if(dims->size() != nDims)
-            {
-                throw std::invalid_argument("RMSNorm requires " + name
-                                            + " tensor rank to be equal to the input tensor rank.");
-            }
-        }
-
-        // Find the first available affine tensor to use as the shape reference for the rest
         const TensorProps* refAffineTensorProp = nullptr;
         for(const auto& prop : affineTensorProps)
         {
-            if(prop.dims != nullptr)
+            if(!detail::hasValidRMSNormDimsAndStrides(prop.dims, prop.strides))
+            {
+                throw std::invalid_argument("RMSNorm requires " + prop.name
+                                            + " tensor to have positive dimensions and valid "
+                                              "strides.");
+            }
+            if(prop.dims->size() != nDims)
+            {
+                throw std::invalid_argument("RMSNorm requires " + prop.name
+                                            + " tensor rank to be equal to the input tensor rank.");
+            }
+            if(refAffineTensorProp == nullptr)
             {
                 refAffineTensorProp = &prop;
-                break;
             }
         }
 
-        // Validate all affine tensors have the same shape as the first affine tensor
         if(refAffineTensorProp != nullptr)
         {
             for(const auto& [name, dims, strides] : affineTensorProps)
             {
-                if(dims == nullptr || dims == refAffineTensorProp->dims)
+                if(dims == refAffineTensorProp->dims)
                 {
                     continue;
                 }
@@ -458,9 +528,13 @@ private:
                 }
             }
 
-            // Validate affine tensor dimensions have 1s in the leading dimensions
             const auto& affineDims = *refAffineTensorProp->dims;
-            const auto& normalizeDim = getNormalizeDim(inputDims, affineDims);
+            const auto normalizeDim = detail::computeRMSNormReductionStart(inputDims, affineDims);
+            if(normalizeDim >= nDims)
+            {
+                throw std::invalid_argument(
+                    "RMSNorm requires scale to have at least one trailing dim matching input.");
+            }
             if(!std::all_of(affineDims.begin(),
                             affineDims.begin()
                                 + static_cast<std::vector<int64_t>::difference_type>(normalizeDim),
@@ -470,76 +544,30 @@ private:
                                             "in the leading dimensions.");
             }
 
-            // Validate invRms dimensions are compatible with the input and affine tensor dimensions
-            if(invRmsDims != nullptr)
+            if(invRmsProp != nullptr)
             {
-                if(invRmsDims->size() != nDims)
+                if(!detail::hasValidRMSNormDimsAndStrides(invRmsProp->dims, invRmsProp->strides))
+                {
+                    throw std::invalid_argument(
+                        "RMSNorm requires invRms tensor to have positive dimensions and valid "
+                        "strides.");
+                }
+                if(invRmsProp->dims->size() != nDims)
                 {
                     throw std::invalid_argument("RMSNorm requires invRms tensor rank to be equal "
                                                 "to the input tensor rank.");
                 }
                 std::vector<int64_t> expectedInvRmsDims = inputDims;
-                for(size_t i = 0; i < expectedInvRmsDims.size(); ++i)
-                {
-                    if(affineDims[i] != 1)
-                    {
-                        expectedInvRmsDims[i] = 1;
-                    }
-                }
-                if(*invRmsDims != expectedInvRmsDims)
+                std::fill(expectedInvRmsDims.begin()
+                              + static_cast<std::vector<int64_t>::difference_type>(normalizeDim),
+                          expectedInvRmsDims.end(),
+                          1);
+                if(*invRmsProp->dims != expectedInvRmsDims)
                 {
                     throw std::invalid_argument("RMSNorm requires invRms tensor dimensions to be "
                                                 "derived from the input and "
                                                 "affine tensor dimensions.");
                 }
-            }
-        }
-    }
-
-    static void validateConsistentLayouts(const std::vector<int64_t>& inputDims,
-                                          const std::vector<int64_t>& inputStrides,
-                                          const std::vector<TensorProps>& otherTensorProps)
-    {
-        using hipdnn_data_sdk::utilities::TensorLayout;
-
-        const auto nDims = inputDims.size();
-        const auto inputStrideOrder = hipdnn_data_sdk::utilities::extractStrideOrder(inputStrides);
-
-        // Validate reference tensor layout
-        static const std::unordered_map<size_t, std::pair<TensorLayout, TensorLayout>>
-            s_validLayouts = {{3, {TensorLayout::NCL, TensorLayout::NLC}},
-                              {4, {TensorLayout::NCHW, TensorLayout::NHWC}},
-                              {5, {TensorLayout::NCDHW, TensorLayout::NDHWC}}};
-
-        const auto it = s_validLayouts.find(nDims);
-        if(it == s_validLayouts.end())
-        {
-            throw std::invalid_argument("RMSNorm requires input tensor rank to be 3, 4, or 5.");
-        }
-
-        const auto& [channelFirst, channelLast] = it->second;
-        if(inputStrideOrder != channelFirst.strideOrder
-           && inputStrideOrder != channelLast.strideOrder)
-        {
-            throw std::invalid_argument("RMSNorm requires " + std::to_string(nDims)
-                                        + "D input tensor to be in " + channelFirst.name + " or "
-                                        + channelLast.name + " layout.");
-        }
-
-        // Validate all other tensor layouts are consistent with the reference tensor layout
-        for(const auto& [name, dims, strides] : otherTensorProps)
-        {
-            if(dims == nullptr || strides == nullptr)
-            {
-                continue;
-            }
-
-            if(!hipdnn_data_sdk::utilities::isLayoutAgnostic(*dims)
-               && hipdnn_data_sdk::utilities::extractStrideOrder(*strides) != inputStrideOrder)
-            {
-                throw std::invalid_argument(
-                    "RMSNorm requires " + name
-                    + " tensor layout to be consistent with input tensor layout.");
             }
         }
     }
@@ -558,12 +586,12 @@ private:
         const auto& inputDims = input.dims();
         const auto& scaleDims = scale.dims();
         const auto& outputDims = output.dims();
-        const auto* invRmsDims = invRms ? &invRms->dims() : nullptr;
-        const auto* biasDims = bias ? &bias->dims() : nullptr;
+        const auto* invRmsDims = invRms != nullptr ? &invRms->dims() : nullptr;
+        const auto* biasDims = bias != nullptr ? &bias->dims() : nullptr;
 
-        // Validate tensor dimensions
-        std::vector<TensorProps> otherIOTensorProps;
-        otherIOTensorProps.emplace_back("output", &outputDims, &output.strides());
+        std::vector<TensorProps> ioTensorProps;
+        ioTensorProps.emplace_back("input", &inputDims, &input.strides());
+        ioTensorProps.emplace_back("output", &outputDims, &output.strides());
 
         std::vector<TensorProps> affineTensorProps;
         affineTensorProps.emplace_back("scale", &scaleDims, &scale.strides());
@@ -572,21 +600,12 @@ private:
             affineTensorProps.emplace_back("bias", biasDims, &bias->strides());
         }
 
-        validateConsistentDimensions(inputDims, otherIOTensorProps, affineTensorProps, invRmsDims);
-
-        // Validate tensor layouts
-        std::vector<TensorProps> otherTensorProps;
-        otherTensorProps.emplace_back("scale", &scaleDims, &scale.strides());
-        otherTensorProps.emplace_back("output", &outputDims, &output.strides());
-        if(invRmsDims != nullptr)
-        {
-            otherTensorProps.emplace_back("invRms", invRmsDims, &invRms->strides());
-        }
-        if(biasDims != nullptr)
-        {
-            otherTensorProps.emplace_back("bias", biasDims, &bias->strides());
-        }
-        validateConsistentLayouts(inputDims, input.strides(), otherTensorProps);
+        const std::optional<TensorProps> invRmsProp
+            = invRms != nullptr
+                  ? std::make_optional<TensorProps>("invRms", invRmsDims, &invRms->strides())
+                  : std::nullopt;
+        validateConsistentDimensions(
+            ioTensorProps, affineTensorProps, invRmsProp.has_value() ? &(*invRmsProp) : nullptr);
 
         // Validate data types
         static_assert(
@@ -623,12 +642,12 @@ private:
         const auto& gradOutputDims = gradOutput.dims();
         const auto& gradInputDims = gradInput.dims();
         const auto& gradScaleDims = gradScale.dims();
-        const auto* gradBiasDims = gradBias ? &gradBias->dims() : nullptr;
+        const auto* gradBiasDims = gradBias != nullptr ? &gradBias->dims() : nullptr;
 
-        // Validate tensor dimensions
-        std::vector<TensorProps> otherIOTensorProps;
-        otherIOTensorProps.emplace_back("gradOutput", &gradOutputDims, &gradOutput.strides());
-        otherIOTensorProps.emplace_back("gradInput", &gradInputDims, &gradInput.strides());
+        std::vector<TensorProps> ioTensorProps;
+        ioTensorProps.emplace_back("input", &inputDims, &input.strides());
+        ioTensorProps.emplace_back("gradOutput", &gradOutputDims, &gradOutput.strides());
+        ioTensorProps.emplace_back("gradInput", &gradInputDims, &gradInput.strides());
 
         std::vector<TensorProps> affineTensorProps;
         affineTensorProps.emplace_back("scale", &scaleDims, &scale.strides());
@@ -638,20 +657,8 @@ private:
             affineTensorProps.emplace_back("gradBias", gradBiasDims, &gradBias->strides());
         }
 
-        validateConsistentDimensions(inputDims, otherIOTensorProps, affineTensorProps, &invRmsDims);
-
-        // Validate tensor layouts
-        std::vector<TensorProps> otherTensorProps;
-        otherTensorProps.emplace_back("scale", &scaleDims, &scale.strides());
-        otherTensorProps.emplace_back("invRms", &invRmsDims, &invRms.strides());
-        otherTensorProps.emplace_back("gradOutput", &gradOutputDims, &gradOutput.strides());
-        otherTensorProps.emplace_back("gradInput", &gradInputDims, &gradInput.strides());
-        otherTensorProps.emplace_back("gradScale", &gradScaleDims, &gradScale.strides());
-        if(gradBiasDims != nullptr)
-        {
-            otherTensorProps.emplace_back("gradBias", gradBiasDims, &gradBias->strides());
-        }
-        validateConsistentLayouts(inputDims, input.strides(), otherTensorProps);
+        const TensorProps invRmsProp("invRms", &invRmsDims, &invRms.strides());
+        validateConsistentDimensions(ioTensorProps, affineTensorProps, &invRmsProp);
 
         // Validate data types
         static_assert(IS_SUPPORTED_DATA_TYPE<GradOutputDataType>,
@@ -671,101 +678,6 @@ private:
             "RMSNorm backward supports only double, float, half, and bfloat16 compute data types.");
     }
 
-    // --- Helpers ---
-
-    static bool isChannelLastLayout(const std::vector<int64_t>& strides)
-    {
-        if(strides.size() < 3)
-        {
-            throw std::invalid_argument(
-                "RMSNorm forward requires tensor rank to be at least 3 for layout validation.");
-        }
-
-        const auto strideOrder = hipdnn_data_sdk::utilities::extractStrideOrder(strides);
-        return strideOrder == hipdnn_data_sdk::utilities::TensorLayout::NLC.strideOrder
-               || strideOrder == hipdnn_data_sdk::utilities::TensorLayout::NHWC.strideOrder
-               || strideOrder == hipdnn_data_sdk::utilities::TensorLayout::NDHWC.strideOrder;
-    }
-
-    // normalizeDim marks the split point between outer dimensions and the inner
-    // dimensions over which normalization statistics (invVariance) are computed.
-    // Dimensions [0, ..., normalizeDim-1] are the outer dimensions, and dimensions
-    // [normalizeDim, ..., nDims-1] are the inner dimensions over which normalization
-    // is performed. It is found by matching the input and scale dimensions, starting
-    // from the right, and counting the number of trailing dimensions that match, then
-    // subtracting that count from the total number of dimensions in scaleDims.
-    // If all dimensions match, normalizeDim is set to 1, since there must be
-    // at least one normalization axis.
-    // Examples: 1. inputDims = [2, 4, 8, 8] and scaleDims = [1, 4, 8, 8], then normalizeDim = 4 - 3 = 1.
-    //           2. inputDims = [2, 4, 8, 8] and scaleDims = [1, 1, 8, 8], then normalizeDim = 4 - 2 = 2.
-    static size_t getNormalizeDim(const std::vector<int64_t>& inputDims,
-                                  const std::vector<int64_t>& scaleDims)
-    {
-        // Find number of trailing dims where scaleDims[i] == inputDims[i]
-        const auto [scaleMismatch, _] = std::mismatch(
-            scaleDims.rbegin(), scaleDims.rend(), inputDims.rbegin(), inputDims.rend());
-        const auto matchCount
-            = static_cast<size_t>(std::distance(scaleDims.rbegin(), scaleMismatch));
-
-        // Scale must have at least one normalization axis, so account for the
-        // case where input has a single batch and scale matches exactly.
-        const auto normalizeDim
-            = (matchCount == scaleDims.size()) ? 1 : scaleDims.size() - matchCount;
-        return static_cast<size_t>(normalizeDim);
-    }
-
-    // Computes the number of elements in the outer dimensions [0, ..., normalizeDim-1]
-    // of the input tensor i.e. number of independent groups that will be normalized separately.
-    // Channel size is not included in the outer size if there is a stride (channel-last layout)
-    // since the channel dimension is interleaved with the inner dimensions and hence not
-    // independent across the outer groups. The overall outer size is set during kernel launch
-    // to outerSize * stride to account for the interleaved channel dimension.
-    static int64_t
-        getOuterSize(const std::vector<int64_t>& inputDims, size_t normalizeDim, int64_t stride)
-    {
-        int64_t outerSize = 1;
-        for(size_t i = 0; i < normalizeDim; ++i)
-        {
-            // Add channel size only if there is no stride
-            if(i == 1 && stride != 1)
-            {
-                continue;
-            }
-            outerSize *= inputDims[i];
-        }
-        return outerSize;
-    }
-
-    // Computes the number of elements in the inner dimensions [normalizeDim, ..., nDims-1]
-    // of the input tensor i.e. number of elements over which normalization is performed.
-    static int64_t getInnerSize(const std::vector<int64_t>& inputDims, size_t normalizeDim)
-    {
-        int64_t innerSize = 1;
-        for(size_t i = normalizeDim; i < inputDims.size(); ++i)
-        {
-            innerSize *= inputDims[i];
-        }
-        return innerSize;
-    }
-
-    // Computes the memory stride separating consecutive elements in the trailing
-    // dimensions. The memory stride only matters when normalizeDim > 1 and the layout is
-    // channel-last, since the channel dim is then interleaved between trailing dims rather
-    // than being contiguous and hence the stride should be the size of the channel dimension
-    // to skip over the channel dim when iterating over the trailing elements.
-    static int64_t getStride(const std::vector<int64_t>& inputDims,
-                             const std::vector<int64_t>& inputStrides,
-                             size_t normalizeDim)
-    {
-        int64_t stride = 1;
-        const auto isLayoutNHWC = isChannelLastLayout(inputStrides);
-        if(normalizeDim > 1 && isLayoutNHWC)
-        {
-            stride = inputDims[1];
-        }
-        return stride;
-    }
-
     // --- Kernel launchers (defined in GpuFpReferenceRMSNorm.cpp) ---
 
     static void launchFprop(const void* inputPtr,
@@ -773,31 +685,43 @@ private:
                             const std::vector<int64_t>& inputStrides,
                             const void* scalePtr,
                             const std::vector<int64_t>& scaleDims,
+                            const std::vector<int64_t>& scaleStrides,
                             void* outputPtr,
+                            const std::vector<int64_t>& outputStrides,
                             const std::vector<std::string>& defines,
-                            void* invRmsPtr = nullptr,
-                            const void* biasPtr = nullptr,
+                            void* invRmsPtr,
+                            const std::vector<int64_t>& invRmsStrides,
+                            const void* biasPtr,
+                            const std::vector<int64_t>& biasStrides,
                             double epsilon = 1e-5);
 
     static void launchDgrad(const void* gradOutputPtr,
+                            const std::vector<int64_t>& gradOutputStrides,
                             const void* inputPtr,
                             const std::vector<int64_t>& inputDims,
                             const std::vector<int64_t>& inputStrides,
                             const void* scalePtr,
                             const std::vector<int64_t>& scaleDims,
+                            const std::vector<int64_t>& scaleStrides,
                             const void* invRmsPtr,
+                            const std::vector<int64_t>& invRmsStrides,
                             void* gradInputPtr,
+                            const std::vector<int64_t>& gradInputStrides,
                             const std::vector<std::string>& defines);
 
     static void launchWgrad(const void* gradOutputPtr,
+                            const std::vector<int64_t>& gradOutputStrides,
                             const void* inputPtr,
                             const std::vector<int64_t>& inputDims,
                             const std::vector<int64_t>& inputStrides,
                             const std::vector<int64_t>& scaleDims,
                             const void* invRmsPtr,
+                            const std::vector<int64_t>& invRmsStrides,
                             void* gradScalePtr,
+                            const std::vector<int64_t>& gradScaleStrides,
                             const std::vector<std::string>& defines,
-                            void* gradBiasPtr = nullptr);
+                            void* gradBiasPtr,
+                            const std::vector<int64_t>& gradBiasStrides);
 };
 
 } // namespace hipdnn_gpu_ref

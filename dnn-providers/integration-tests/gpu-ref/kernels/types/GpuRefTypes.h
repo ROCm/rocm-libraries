@@ -20,6 +20,7 @@
 #include "GpuRefConvArgs.h"
 #include "GpuRefLayernormArgs.h"
 #include "GpuRefMatmulArgs.h"
+#include "GpuRefMoeGroupedMatmulArgs.h"
 #include "GpuRefPointwiseArgs.h"
 #include "GpuRefRMSNormArgs.h"
 #include "GpuRefReductionArgs.h"
@@ -243,6 +244,376 @@ __device__ inline float roundScaleUp<float>(double value)
     return rounded;
 }
 
+// --- FP4 E2M1 (OCP MX) device decode/encode ---
+// Bit-exact with hipdnn_data_sdk::types::fp4_e2m1 (bias 1, no inf, NaN encodes to +0,
+// round-to-nearest-ties-to-even, saturating to +/-6.0).
+__device__ inline float fp4E2m1ToFloat(unsigned char code)
+{
+    // NOLINTNEXTLINE(modernize-avoid-c-arrays)
+    static constexpr float MAG[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
+    const float mag = MAG[code & 0x07u];
+    return ((code & 0x08u) != 0) ? -mag : mag;
+}
+
+__device__ inline unsigned char fp4E2m1FromFloat(float f)
+{
+    if(__builtin_isnan(f))
+    {
+        return 0x00u;
+    }
+    if(__builtin_isinf(f))
+    {
+        return (__builtin_signbit(f) != 0) ? 0x0Fu : 0x07u;
+    }
+    const unsigned int bits = __builtin_bit_cast(unsigned int, f);
+    const unsigned int sign = (bits >> 28) & 0x08u;
+    const unsigned int fp32Exp = (bits >> 23) & 0xFFu;
+    int exp = static_cast<int>(fp32Exp) - 127 + 1;
+    unsigned int mant = bits & 0x007FFFFFu;
+    if(exp > 3)
+    {
+        return static_cast<unsigned char>(sign | 0x07u);
+    }
+    if(fp32Exp == 0u && mant == 0u)
+    {
+        return static_cast<unsigned char>(sign);
+    }
+    if(exp <= 0)
+    {
+        mant |= 0x00800000u;
+        const unsigned int shift = static_cast<unsigned int>(1 - exp + 22);
+        if(shift > 24u)
+        {
+            return static_cast<unsigned char>(sign);
+        }
+        const unsigned int halfPoint = 1u << (shift - 1u);
+        const unsigned int remainder = mant & ((1u << shift) - 1u);
+        mant >>= shift;
+        if(remainder > halfPoint || (remainder == halfPoint && ((mant & 1u) != 0u)))
+        {
+            ++mant;
+            if(mant > 0x01u)
+            {
+                return static_cast<unsigned char>(sign | 0x02u);
+            }
+        }
+        return static_cast<unsigned char>(sign | (mant & 0x01u));
+    }
+    unsigned int fp4Mant = (mant >> 22) & 0x01u;
+    const unsigned int remainder = mant & 0x003FFFFFu;
+    if(remainder > 0x200000u || (remainder == 0x200000u && ((fp4Mant & 1u) != 0u)))
+    {
+        ++fp4Mant;
+        if(fp4Mant > 1u)
+        {
+            fp4Mant = 0u;
+            ++exp;
+            if(exp > 3)
+            {
+                return static_cast<unsigned char>(sign | 0x07u);
+            }
+        }
+    }
+    return static_cast<unsigned char>(sign | (static_cast<unsigned int>(exp) << 1) | fp4Mant);
+}
+
+struct GpuRefFp4E2M1 // NOLINT(readability-identifier-naming)
+{
+    unsigned char data;
+    GpuRefFp4E2M1() = default;
+    __device__ explicit GpuRefFp4E2M1(float f)
+        : data(fp4E2m1FromFloat(f))
+    {
+    }
+    __device__ explicit GpuRefFp4E2M1(double d)
+        : GpuRefFp4E2M1(static_cast<float>(d))
+    {
+    }
+    __device__ static constexpr GpuRefFp4E2M1 fromBits(unsigned char bits)
+    {
+        GpuRefFp4E2M1 val{};
+        val.data = bits & 0x0Fu;
+        return val;
+    }
+    __device__ operator float() const // NOLINT(google-explicit-constructor)
+    {
+        return fp4E2m1ToFloat(data);
+    }
+};
+
+// --- FP6 E2M3 (OCP MX) device decode/encode ---
+// Bit-exact with hipdnn_data_sdk::types::fp6_e2m3 (bias 1, no inf, NaN encodes to +0,
+// round-to-nearest-ties-to-even, saturating to +/-7.5).
+__device__ inline float fp6E2m3ToFloat(unsigned char code)
+{
+    // NOLINTNEXTLINE(modernize-avoid-c-arrays)
+    static constexpr float MAG[32]
+        = {0.0f,   0.125f, 0.25f,  0.375f, 0.5f,   0.625f, 0.75f, 0.875f, 1.0f,  1.125f, 1.25f,
+           1.375f, 1.5f,   1.625f, 1.75f,  1.875f, 2.0f,   2.25f, 2.5f,   2.75f, 3.0f,   3.25f,
+           3.5f,   3.75f,  4.0f,   4.5f,   5.0f,   5.5f,   6.0f,  6.5f,   7.0f,  7.5f};
+    const float mag = MAG[code & 0x1Fu];
+    return ((code & 0x20u) != 0) ? -mag : mag;
+}
+
+__device__ inline unsigned char fp6E2m3FromFloat(float f)
+{
+    if(__builtin_isnan(f))
+    {
+        return 0x00u;
+    }
+    if(__builtin_isinf(f))
+    {
+        return (__builtin_signbit(f) != 0) ? 0x3Fu : 0x1Fu;
+    }
+    const unsigned int bits = __builtin_bit_cast(unsigned int, f);
+    const unsigned int sign = (bits >> 26) & 0x20u;
+    const unsigned int fp32Exp = (bits >> 23) & 0xFFu;
+    int exp = static_cast<int>(fp32Exp) - 127 + 1;
+    unsigned int mant = bits & 0x007FFFFFu;
+    if(exp > 3)
+    {
+        return static_cast<unsigned char>(sign | 0x1Fu);
+    }
+    if(fp32Exp == 0u && mant == 0u)
+    {
+        return static_cast<unsigned char>(sign);
+    }
+    if(exp <= 0)
+    {
+        mant |= 0x00800000u;
+        const unsigned int shift = static_cast<unsigned int>(1 - exp + 20);
+        if(shift > 24u)
+        {
+            return static_cast<unsigned char>(sign);
+        }
+        const unsigned int halfPoint = 1u << (shift - 1u);
+        const unsigned int remainder = mant & ((1u << shift) - 1u);
+        mant >>= shift;
+        if(remainder > halfPoint || (remainder == halfPoint && ((mant & 1u) != 0u)))
+        {
+            ++mant;
+            if(mant > 0x07u)
+            {
+                return static_cast<unsigned char>(sign | 0x08u);
+            }
+        }
+        return static_cast<unsigned char>(sign | (mant & 0x07u));
+    }
+    unsigned int fp6Mant = (mant >> 20) & 0x07u;
+    const unsigned int remainder = mant & 0x000FFFFFu;
+    if(remainder > 0x80000u || (remainder == 0x80000u && ((fp6Mant & 1u) != 0u)))
+    {
+        ++fp6Mant;
+        if(fp6Mant > 7u)
+        {
+            fp6Mant = 0u;
+            ++exp;
+            if(exp > 3)
+            {
+                return static_cast<unsigned char>(sign | 0x1Fu);
+            }
+        }
+    }
+    return static_cast<unsigned char>(sign | (static_cast<unsigned int>(exp) << 3) | fp6Mant);
+}
+
+struct GpuRefFp6E2M3 // NOLINT(readability-identifier-naming)
+{
+    unsigned char data;
+    GpuRefFp6E2M3() = default;
+    __device__ explicit GpuRefFp6E2M3(float f)
+        : data(fp6E2m3FromFloat(f))
+    {
+    }
+    __device__ explicit GpuRefFp6E2M3(double d)
+        : GpuRefFp6E2M3(static_cast<float>(d))
+    {
+    }
+    __device__ static constexpr GpuRefFp6E2M3 fromBits(unsigned char bits)
+    {
+        GpuRefFp6E2M3 val{};
+        val.data = bits & 0x3Fu;
+        return val;
+    }
+    __device__ operator float() const // NOLINT(google-explicit-constructor)
+    {
+        return fp6E2m3ToFloat(data);
+    }
+};
+
+// --- FP6 E3M2 (OCP MX) device decode/encode ---
+// Bit-exact with hipdnn_data_sdk::types::fp6_e3m2 (bias 3, no inf, NaN encodes to +0,
+// round-to-nearest-ties-to-even, saturating to +/-28.0).
+__device__ inline float fp6E3m2ToFloat(unsigned char code)
+{
+    // NOLINTNEXTLINE(modernize-avoid-c-arrays)
+    static constexpr float MAG[32]
+        = {0.0f,   0.0625f, 0.125f, 0.1875f, 0.25f, 0.3125f, 0.375f, 0.4375f, 0.5f,  0.625f, 0.75f,
+           0.875f, 1.0f,    1.25f,  1.5f,    1.75f, 2.0f,    2.5f,   3.0f,    3.5f,  4.0f,   5.0f,
+           6.0f,   7.0f,    8.0f,   10.0f,   12.0f, 14.0f,   16.0f,  20.0f,   24.0f, 28.0f};
+    const float mag = MAG[code & 0x1Fu];
+    return ((code & 0x20u) != 0) ? -mag : mag;
+}
+
+__device__ inline unsigned char fp6E3m2FromFloat(float f)
+{
+    if(__builtin_isnan(f))
+    {
+        return 0x00u;
+    }
+    if(__builtin_isinf(f))
+    {
+        return (__builtin_signbit(f) != 0) ? 0x3Fu : 0x1Fu;
+    }
+    const unsigned int bits = __builtin_bit_cast(unsigned int, f);
+    const unsigned int sign = (bits >> 26) & 0x20u;
+    const unsigned int fp32Exp = (bits >> 23) & 0xFFu;
+    int exp = static_cast<int>(fp32Exp) - 127 + 3;
+    unsigned int mant = bits & 0x007FFFFFu;
+    if(exp > 7)
+    {
+        return static_cast<unsigned char>(sign | 0x1Fu);
+    }
+    if(fp32Exp == 0u && mant == 0u)
+    {
+        return static_cast<unsigned char>(sign);
+    }
+    if(exp <= 0)
+    {
+        mant |= 0x00800000u;
+        const unsigned int shift = static_cast<unsigned int>(1 - exp + 21);
+        if(shift > 24u)
+        {
+            return static_cast<unsigned char>(sign);
+        }
+        const unsigned int halfPoint = 1u << (shift - 1u);
+        const unsigned int remainder = mant & ((1u << shift) - 1u);
+        mant >>= shift;
+        if(remainder > halfPoint || (remainder == halfPoint && ((mant & 1u) != 0u)))
+        {
+            ++mant;
+            if(mant > 0x03u)
+            {
+                return static_cast<unsigned char>(sign | 0x04u);
+            }
+        }
+        return static_cast<unsigned char>(sign | (mant & 0x03u));
+    }
+    unsigned int fp6Mant = (mant >> 21) & 0x03u;
+    const unsigned int remainder = mant & 0x001FFFFFu;
+    if(remainder > 0x100000u || (remainder == 0x100000u && ((fp6Mant & 1u) != 0u)))
+    {
+        ++fp6Mant;
+        if(fp6Mant > 3u)
+        {
+            fp6Mant = 0u;
+            ++exp;
+            if(exp > 7)
+            {
+                return static_cast<unsigned char>(sign | 0x1Fu);
+            }
+        }
+    }
+    return static_cast<unsigned char>(sign | (static_cast<unsigned int>(exp) << 2) | fp6Mant);
+}
+
+struct GpuRefFp6E3M2 // NOLINT(readability-identifier-naming)
+{
+    unsigned char data;
+    GpuRefFp6E3M2() = default;
+    __device__ explicit GpuRefFp6E3M2(float f)
+        : data(fp6E3m2FromFloat(f))
+    {
+    }
+    __device__ explicit GpuRefFp6E3M2(double d)
+        : GpuRefFp6E3M2(static_cast<float>(d))
+    {
+    }
+    __device__ static constexpr GpuRefFp6E3M2 fromBits(unsigned char bits)
+    {
+        GpuRefFp6E3M2 val{};
+        val.data = bits & 0x3Fu;
+        return val;
+    }
+    __device__ operator float() const // NOLINT(google-explicit-constructor)
+    {
+        return fp6E3m2ToFloat(data);
+    }
+};
+
+// --- FP8 E8M0 (OCP MX scale) device decode/encode ---
+// Bit-exact with hipdnn_data_sdk::types::fp8_e8m0 (bias 127, NaN at 0xFF, 2^-127 at 0x00).
+__device__ inline float fp8E8m0ToFloat(unsigned char bits)
+{
+    if(bits == 0xFFu)
+    {
+        return __builtin_nanf("");
+    }
+    if(bits == 0u)
+    {
+        return 0x1p-127f;
+    }
+    const unsigned int floatBits = static_cast<unsigned int>(bits) << 23;
+    return __builtin_bit_cast(float, floatBits);
+}
+
+__device__ inline unsigned char fp8E8m0FromFloat(float f)
+{
+    if(__builtin_isnan(f))
+    {
+        return 0xFFu;
+    }
+    if(f <= 0.0f)
+    {
+        return 0x00u;
+    }
+    if(__builtin_isinf(f))
+    {
+        return 0xFEu;
+    }
+    const unsigned int bits = __builtin_bit_cast(unsigned int, f);
+    return static_cast<unsigned char>((bits >> 23) & 0xFFu);
+}
+
+struct GpuRefFp8E8M0 // NOLINT(readability-identifier-naming)
+{
+    unsigned char data;
+    GpuRefFp8E8M0() = default;
+    __device__ explicit GpuRefFp8E8M0(float f)
+        : data(fp8E8m0FromFloat(f))
+    {
+    }
+    __device__ explicit GpuRefFp8E8M0(double d)
+        : GpuRefFp8E8M0(static_cast<float>(d))
+    {
+    }
+    __device__ static constexpr GpuRefFp8E8M0 fromBits(unsigned char bits)
+    {
+        GpuRefFp8E8M0 val{};
+        val.data = bits;
+        return val;
+    }
+    __device__ operator float() const // NOLINT(google-explicit-constructor)
+    {
+        return fp8E8m0ToFloat(data);
+    }
+};
+
+template <>
+__device__ inline GpuRefFp8E8M0 roundScaleUp<GpuRefFp8E8M0>(double value)
+{
+    if(value > 0x1p127)
+    {
+        return GpuRefFp8E8M0::fromBits(0xFEu);
+    }
+    GpuRefFp8E8M0 rounded(value);
+    if(static_cast<double>(static_cast<float>(rounded)) < value && rounded.data < 0xFEu)
+    {
+        rounded = GpuRefFp8E8M0::fromBits(static_cast<unsigned char>(rounded.data + 1u));
+    }
+    return rounded;
+}
+
 #ifdef GPU_REF_USE_HIP_MX
 template <>
 __device__ inline __hip_fp8_e8m0 roundScaleUp<__hip_fp8_e8m0>(double value)
@@ -256,18 +627,140 @@ __device__ inline __hip_fp8_e8m0 roundScaleUp<__hip_fp8_e8m0>(double value)
 }
 #endif
 
+// --- LSB-first packed sub-byte element load helpers (matching PackedSubByteTensor) ---
+
+__device__ inline unsigned char loadPackedFp4Code(const unsigned char* buf, long long elemOffset)
+{
+    const long long byte = elemOffset >> 1;
+    const unsigned int shift = static_cast<unsigned int>((elemOffset & 1) << 2);
+    return static_cast<unsigned char>((buf[byte] >> shift) & 0x0Fu);
+}
+
+__device__ inline unsigned char loadPackedFp6Code(const unsigned char* buf, long long elemOffset)
+{
+    const long long bitOffset = elemOffset * 6;
+    const long long byte = bitOffset >> 3;
+    const unsigned int bit = static_cast<unsigned int>(bitOffset & 7);
+    const unsigned int low = static_cast<unsigned int>(buf[byte]) >> bit;
+    const unsigned int high
+        = (bit > 2u) ? (static_cast<unsigned int>(buf[byte + 1]) << (8u - bit)) : 0u;
+    return static_cast<unsigned char>((low | high) & 0x3Fu);
+}
+
+template <typename T, int PACKED>
+__device__ inline T loadSubByteElement(const void* rawPtr, long long elemOffset)
+{
+    if constexpr(PACKED != 0)
+    {
+        const auto* buf = static_cast<const unsigned char*>(rawPtr);
+        if constexpr(__is_same(T, GpuRefFp4E2M1))
+        {
+            return GpuRefFp4E2M1::fromBits(loadPackedFp4Code(buf, elemOffset));
+        }
+        else if constexpr(__is_same(T, GpuRefFp6E2M3))
+        {
+            return GpuRefFp6E2M3::fromBits(loadPackedFp6Code(buf, elemOffset));
+        }
+        else if constexpr(__is_same(T, GpuRefFp6E3M2))
+        {
+            return GpuRefFp6E3M2::fromBits(loadPackedFp6Code(buf, elemOffset));
+        }
+        else
+        {
+            return static_cast<const T*>(rawPtr)[elemOffset];
+        }
+    }
+    else
+    {
+        return static_cast<const T*>(rawPtr)[elemOffset];
+    }
+}
+
 // --- safeConvert ---
+
+template <typename T>
+struct IsGpuRefFp8
+{
+    static constexpr bool VALUE = false;
+};
+
+template <int FORMAT>
+struct IsGpuRefFp8<GpuRefFp8<FORMAT>>
+{
+    static constexpr bool VALUE = true;
+};
+
+template <typename T>
+struct IsGpuRefMx
+{
+    static constexpr bool VALUE = false;
+};
+
+template <>
+struct IsGpuRefMx<GpuRefFp4E2M1>
+{
+    static constexpr bool VALUE = true;
+};
+
+template <>
+struct IsGpuRefMx<GpuRefFp6E2M3>
+{
+    static constexpr bool VALUE = true;
+};
+
+template <>
+struct IsGpuRefMx<GpuRefFp6E3M2>
+{
+    static constexpr bool VALUE = true;
+};
+
+template <>
+struct IsGpuRefMx<GpuRefFp8E8M0>
+{
+    static constexpr bool VALUE = true;
+};
 
 template <typename TargetType, typename SourceType>
 __device__ inline TargetType safeConvert(SourceType value)
 {
-    if constexpr(__is_same(TargetType, __bf16) || __is_same(TargetType, _Float16))
+    if constexpr(__is_same(TargetType, SourceType))
+    {
+        return value;
+    }
+    else if constexpr(__is_same(TargetType, __bf16) || __is_same(TargetType, _Float16)
+                      || IsGpuRefFp8<TargetType>::VALUE || IsGpuRefMx<TargetType>::VALUE)
     {
         return static_cast<TargetType>(static_cast<float>(value));
+    }
+    else if constexpr(__is_same(TargetType, double)
+                      && (__is_same(SourceType, __bf16) || __is_same(SourceType, _Float16)
+                          || IsGpuRefFp8<SourceType>::VALUE || IsGpuRefMx<SourceType>::VALUE))
+    {
+        return static_cast<double>(static_cast<float>(value));
     }
     else
     {
         return static_cast<TargetType>(value);
+    }
+}
+
+// Writes convolution accumulator with optional alpha/beta scaling. When alpha == 1 && beta == 0,
+// converts directly from COMPUTE_TYPE so integer arithmetic does not round-trip through double.
+// When alpha != 1 || beta != 0, reads dst as double directly (without truncating through
+// COMPUTE_TYPE) and converts directly to OutType.
+template <typename OutType, typename AccType>
+__device__ inline void writeConvOutput(OutType& dst, AccType acc, double alpha, double beta)
+{
+    if(alpha == 1.0 && beta == 0.0)
+    {
+        dst = safeConvert<OutType>(acc);
+    }
+    else
+    {
+        const double scaledAcc = alpha * safeConvert<double>(acc);
+        const double result
+            = (beta == 0.0) ? scaledAcc : (scaledAcc + beta * safeConvert<double>(dst));
+        dst = safeConvert<OutType>(result);
     }
 }
 

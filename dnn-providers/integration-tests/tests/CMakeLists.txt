@@ -68,6 +68,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestGpuLayernormBwdPlan.cpp
     TestGpuLayernormFwdPlan.cpp
     TestGpuMatmulPlan.cpp
+    TestGpuMoeGroupedMatmulPlan.cpp
     TestGpuSdpaBwdPlan.cpp
     TestGpuSdpaFwdPlan.cpp
     TestGpuSdpaFwdPlanZeroDropout.cpp
@@ -169,6 +170,7 @@ add_executable(hipdnn_gpu_ref_tests
     gpu-ref/TestGpuFpReferenceLayernormBwd.cpp
     gpu-ref/TestGpuFpReferenceLayernormFwd.cpp
     gpu-ref/TestGpuFpReferenceMatmul.cpp
+    gpu-ref/TestGpuFpReferenceMoeGroupedMatmul.cpp
     gpu-ref/TestGpuFpReferenceWgrad.cpp
     gpu-ref/TestGpuFpReferenceReduction.cpp
     gpu-ref/TestGpuFpReferenceResampleBwd.cpp

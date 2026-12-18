@@ -356,3 +356,72 @@ TEST(TestBlockScaleDequantizePlanBuilder, InputTypesTakeTheirScaleTypes)
         EXPECT_FALSE(applicable(inputType, DataType::FP8_E8M0)) << inputType;
     }
 }
+
+TEST(TestBlockScaleDequantizePlanBuilder, InvalidMetadataAndOperandKindsAreNotApplicable)
+{
+    const BlockScaleDequantizePlanBuilder planBuilder;
+
+    const auto checkMutated = [&](const auto& mutateFn) {
+        const auto base = createValidBlockScaleDequantizeGraph();
+        const auto mutated = mutateGraph(base, mutateFn);
+        const GraphWrapper wrapper(mutated.GetBufferPointer(), mutated.GetSize());
+        return planBuilder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap());
+    };
+
+    // Baseline is applicable.
+    EXPECT_TRUE(checkMutated([](GraphT& /*g*/) {}));
+
+    // Padded scale (> ceil) is applicable.
+    EXPECT_TRUE(checkMutated([](GraphT& g) { g.tensors[1]->dims[3] += 2; }));
+
+    // Under-sized scale (< ceil) is not applicable.
+    EXPECT_FALSE(checkMutated([](GraphT& g) { g.tensors[1]->dims[3] -= 1; }));
+
+    // Empty, oversized, zero, and negative block_size are not applicable.
+    EXPECT_FALSE(checkMutated([](GraphT& g) {
+        g.nodes[0]->attributes.AsBlockScaleDequantizeAttributes()->block_size.clear();
+    }));
+    EXPECT_FALSE(checkMutated([](GraphT& g) {
+        g.nodes[0]->attributes.AsBlockScaleDequantizeAttributes()->block_size = {1, 1, 1, 1, 32};
+    }));
+    EXPECT_FALSE(checkMutated([](GraphT& g) {
+        g.nodes[0]->attributes.AsBlockScaleDequantizeAttributes()->block_size = {0};
+    }));
+    EXPECT_FALSE(checkMutated([](GraphT& g) {
+        g.nodes[0]->attributes.AsBlockScaleDequantizeAttributes()->block_size = {-4};
+    }));
+
+    // IO dims mismatch, scale rank mismatch, missing tensor UID.
+    EXPECT_FALSE(checkMutated([](GraphT& g) { g.tensors[2]->dims[3] -= 1; }));
+    EXPECT_FALSE(checkMutated([](GraphT& g) {
+        g.tensors[1]->dims.pop_back();
+        g.tensors[1]->strides.pop_back();
+    }));
+    EXPECT_FALSE(checkMutated([](GraphT& g) {
+        g.nodes[0]->attributes.AsBlockScaleDequantizeAttributes()->scale_tensor_uid = 9999;
+    }));
+
+    // Runtime PBV and baked PBV operands are not applicable.
+    for(size_t idx = 0; idx < 3; ++idx)
+    {
+        EXPECT_FALSE(
+            checkMutated([idx](GraphT& g) { g.tensors[idx]->is_runtime_pass_by_value = true; }));
+        EXPECT_FALSE(
+            checkMutated([idx](GraphT& g) { g.tensors[idx]->value.Set(Float32Value(1.0f)); }));
+    }
+
+    // Ragged tensor is not applicable.
+    const auto ragged = makeGraphWithRaggedTensor(createValidBlockScaleDequantizeGraph());
+    const GraphWrapper raggedWrapper(ragged.GetBufferPointer(), ragged.GetSize());
+    EXPECT_FALSE(planBuilder.isApplicable(raggedWrapper.getNode(0), raggedWrapper.getTensorMap()));
+}
+
+TEST(TestBlockScaleDequantizePlan, ExecutePlanPaddedScale)
+{
+    const auto base = createValidBlockScaleDequantizeGraph();
+    const auto builder = mutateGraph(base, [](GraphT& g) {
+        g.tensors[1]->dims = {2, 32, 32, 4};
+        g.tensors[1]->strides = {4096, 128, 4, 1};
+    });
+    expectPlanMatchesReference<float, float, float>(builder, fillRandomFloats, 1e-5f);
+}

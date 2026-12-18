@@ -1,6 +1,8 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <algorithm>
+#include <cmath>
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Constants.hpp>
@@ -1228,4 +1230,324 @@ TEST(TestCpuFpReferenceBatchnormFp32, BatchnormFwdTrainingNdhwc)
                                          0.1,
                                          &savedMean,
                                          &savedInvVariance);
+}
+
+TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeChannelExtentMatchesDouble)
+{
+    constexpr int64_t K_EXTENT = 1024;
+    const std::vector<int64_t> dims = {1, 1, K_EXTENT, K_EXTENT};
+    const std::vector<int64_t> channelDims = {1, 1};
+
+    Tensor<float> xFloat(dims);
+    Tensor<double> xDouble(dims);
+    Tensor<float> dyFloat(dims);
+    Tensor<double> dyDouble(dims);
+
+    Tensor<float> yFloat(dims);
+    Tensor<double> yDouble(dims);
+    Tensor<float> dxFloat(dims);
+    Tensor<double> dxDouble(dims);
+
+    Tensor<float> scaleFloat(channelDims);
+    Tensor<double> scaleDouble(channelDims);
+    Tensor<float> biasFloat(channelDims);
+    Tensor<double> biasDouble(channelDims);
+
+    Tensor<float> meanFloat(channelDims);
+    Tensor<double> meanDouble(channelDims);
+    Tensor<float> invVarFloat(channelDims);
+    Tensor<double> invVarDouble(channelDims);
+
+    Tensor<float> prevRunMeanFloat(channelDims);
+    Tensor<double> prevRunMeanDouble(channelDims);
+    Tensor<float> prevRunVarFloat(channelDims);
+    Tensor<double> prevRunVarDouble(channelDims);
+    Tensor<float> nextRunMeanFloat(channelDims);
+    Tensor<double> nextRunMeanDouble(channelDims);
+    Tensor<float> nextRunVarFloat(channelDims);
+    Tensor<double> nextRunVarDouble(channelDims);
+
+    Tensor<float> dscaleFloat(channelDims);
+    Tensor<double> dscaleDouble(channelDims);
+    Tensor<float> dbiasFloat(channelDims);
+    Tensor<double> dbiasDouble(channelDims);
+
+    for(int64_t h = 0; h < K_EXTENT; ++h)
+    {
+        for(int64_t w = 0; w < K_EXTENT; ++w)
+        {
+            const int64_t idx = (h * K_EXTENT) + w;
+            // Offset of 10.0 across 2^20 elements sums past 10^7, where naive float summation
+            // stops accumulating 0.01 increments.
+            const float xVal = 10.0f + static_cast<float>((idx % 17) - 8) * 0.01f;
+            const float dyVal = static_cast<float>((idx % 11) - 5) * 0.05f;
+            xFloat.setHostValue(xVal, 0, 0, h, w);
+            xDouble.setHostValue(static_cast<double>(xVal), 0, 0, h, w);
+            dyFloat.setHostValue(dyVal, 0, 0, h, w);
+            dyDouble.setHostValue(static_cast<double>(dyVal), 0, 0, h, w);
+        }
+    }
+
+    scaleFloat.setHostValue(1.5f, 0, 0);
+    scaleDouble.setHostValue(1.5, 0, 0);
+    biasFloat.setHostValue(-0.25f, 0, 0);
+    biasDouble.setHostValue(-0.25, 0, 0);
+    prevRunMeanFloat.setHostValue(0.5f, 0, 0);
+    prevRunMeanDouble.setHostValue(0.5, 0, 0);
+    prevRunVarFloat.setHostValue(1.2f, 0, 0);
+    prevRunVarDouble.setHostValue(1.2, 0, 0);
+
+    CpuFpReferenceBatchnorm::fwdTraining<float, float, float, float, float>(
+        xFloat,
+        scaleFloat,
+        biasFloat,
+        yFloat,
+        BATCHNORM_DEFAULT_EPSILON,
+        0.1,
+        &meanFloat,
+        &invVarFloat,
+        &prevRunMeanFloat,
+        &prevRunVarFloat,
+        &nextRunMeanFloat,
+        &nextRunVarFloat);
+
+    CpuFpReferenceBatchnorm::fwdTraining<double, double, double, double, double>(
+        xDouble,
+        scaleDouble,
+        biasDouble,
+        yDouble,
+        BATCHNORM_DEFAULT_EPSILON,
+        0.1,
+        &meanDouble,
+        &invVarDouble,
+        &prevRunMeanDouble,
+        &prevRunVarDouble,
+        &nextRunMeanDouble,
+        &nextRunVarDouble);
+
+    EXPECT_NEAR(
+        static_cast<double>(meanFloat.getHostValue(0, 0)), meanDouble.getHostValue(0, 0), 1e-5);
+    EXPECT_NEAR(
+        static_cast<double>(invVarFloat.getHostValue(0, 0)), invVarDouble.getHostValue(0, 0), 1e-4);
+    EXPECT_NEAR(static_cast<double>(nextRunMeanFloat.getHostValue(0, 0)),
+                nextRunMeanDouble.getHostValue(0, 0),
+                1e-5);
+    EXPECT_NEAR(static_cast<double>(nextRunVarFloat.getHostValue(0, 0)),
+                nextRunVarDouble.getHostValue(0, 0),
+                1e-5);
+
+    double maxYDiff = 0.0;
+    for(int64_t h = 0; h < K_EXTENT; ++h)
+    {
+        for(int64_t w = 0; w < K_EXTENT; ++w)
+        {
+            const double diff = std::abs(static_cast<double>(yFloat.getHostValue(0, 0, h, w))
+                                         - yDouble.getHostValue(0, 0, h, w));
+            maxYDiff = std::max(maxYDiff, diff);
+        }
+    }
+    EXPECT_LE(maxYDiff, 1e-4);
+
+    // Backward without saved stats exercises Welford in backward as well.
+    CpuFpReferenceBatchnorm::backward<float, float, float, float, float, float>(
+        dyFloat,
+        xFloat,
+        scaleFloat,
+        dxFloat,
+        dscaleFloat,
+        dbiasFloat,
+        nullptr,
+        nullptr,
+        BATCHNORM_DEFAULT_EPSILON);
+
+    CpuFpReferenceBatchnorm::backward<double, double, double, double, double, double>(
+        dyDouble,
+        xDouble,
+        scaleDouble,
+        dxDouble,
+        dscaleDouble,
+        dbiasDouble,
+        nullptr,
+        nullptr,
+        BATCHNORM_DEFAULT_EPSILON);
+
+    EXPECT_NEAR(
+        static_cast<double>(dscaleFloat.getHostValue(0, 0)), dscaleDouble.getHostValue(0, 0), 1e-4);
+    EXPECT_NEAR(
+        static_cast<double>(dbiasFloat.getHostValue(0, 0)), dbiasDouble.getHostValue(0, 0), 1e-4);
+
+    double maxDxDiff = 0.0;
+    for(int64_t h = 0; h < K_EXTENT; ++h)
+    {
+        for(int64_t w = 0; w < K_EXTENT; ++w)
+        {
+            const double diff = std::abs(static_cast<double>(dxFloat.getHostValue(0, 0, h, w))
+                                         - dxDouble.getHostValue(0, 0, h, w));
+            maxDxDiff = std::max(maxDxDiff, diff);
+        }
+    }
+    EXPECT_LE(maxDxDiff, 1e-3);
+}
+
+TEST(TestCpuFpReferenceBatchnormFp32, BatchnormWelfordLargeOffsetMatchesDouble)
+{
+    constexpr int64_t K_CHANNELS = 2;
+    constexpr int64_t K_SPATIAL = 32;
+    const std::vector<int64_t> dims = {1, K_CHANNELS, K_SPATIAL, K_SPATIAL};
+    const std::vector<int64_t> channelDims = {1, K_CHANNELS};
+
+    Tensor<float> xFloat(dims);
+    Tensor<double> xDouble(dims);
+    Tensor<float> dyFloat(dims);
+    Tensor<double> dyDouble(dims);
+
+    Tensor<float> yFloat(dims);
+    Tensor<double> yDouble(dims);
+    Tensor<float> dxFloat(dims);
+    Tensor<double> dxDouble(dims);
+
+    Tensor<float> scaleFloat(channelDims);
+    Tensor<double> scaleDouble(channelDims);
+    Tensor<float> biasFloat(channelDims);
+    Tensor<double> biasDouble(channelDims);
+
+    Tensor<float> meanFloat(channelDims);
+    Tensor<double> meanDouble(channelDims);
+    Tensor<float> invVarFloat(channelDims);
+    Tensor<double> invVarDouble(channelDims);
+
+    Tensor<float> prevRunMeanFloat(channelDims);
+    Tensor<double> prevRunMeanDouble(channelDims);
+    Tensor<float> prevRunVarFloat(channelDims);
+    Tensor<double> prevRunVarDouble(channelDims);
+    Tensor<float> nextRunMeanFloat(channelDims);
+    Tensor<double> nextRunMeanDouble(channelDims);
+    Tensor<float> nextRunVarFloat(channelDims);
+    Tensor<double> nextRunVarDouble(channelDims);
+
+    Tensor<float> dscaleFloat(channelDims);
+    Tensor<double> dscaleDouble(channelDims);
+    Tensor<float> dbiasFloat(channelDims);
+    Tensor<double> dbiasDouble(channelDims);
+
+    for(int64_t c = 0; c < K_CHANNELS; ++c)
+    {
+        const float offset = (c == 0) ? 1e5f : -1e5f;
+        const float scaleVal = (c == 0) ? 1.25f : 0.75f;
+        const float biasVal = (c == 0) ? 0.5f : -0.5f;
+        scaleFloat.setHostValue(scaleVal, 0, c);
+        scaleDouble.setHostValue(static_cast<double>(scaleVal), 0, c);
+        biasFloat.setHostValue(biasVal, 0, c);
+        biasDouble.setHostValue(static_cast<double>(biasVal), 0, c);
+        prevRunMeanFloat.setHostValue(offset * 0.5f, 0, c);
+        prevRunMeanDouble.setHostValue(static_cast<double>(offset * 0.5f), 0, c);
+        prevRunVarFloat.setHostValue(0.8f, 0, c);
+        prevRunVarDouble.setHostValue(0.8, 0, c);
+
+        for(int64_t h = 0; h < K_SPATIAL; ++h)
+        {
+            for(int64_t w = 0; w < K_SPATIAL; ++w)
+            {
+                const int64_t idx = (h * K_SPATIAL) + w;
+                const float delta = (c == 0) ? static_cast<float>((idx % 13) - 6) * 0.1f
+                                             : static_cast<float>((idx % 9) - 4) * 0.15f;
+                const float xVal = offset + delta;
+                const float dyVal = static_cast<float>((idx % 7) - 3) * 0.1f;
+
+                xFloat.setHostValue(xVal, 0, c, h, w);
+                xDouble.setHostValue(static_cast<double>(xVal), 0, c, h, w);
+                dyFloat.setHostValue(dyVal, 0, c, h, w);
+                dyDouble.setHostValue(static_cast<double>(dyVal), 0, c, h, w);
+            }
+        }
+    }
+
+    CpuFpReferenceBatchnorm::fwdTraining<float, float, float, float, float>(
+        xFloat,
+        scaleFloat,
+        biasFloat,
+        yFloat,
+        BATCHNORM_DEFAULT_EPSILON,
+        0.1,
+        &meanFloat,
+        &invVarFloat,
+        &prevRunMeanFloat,
+        &prevRunVarFloat,
+        &nextRunMeanFloat,
+        &nextRunVarFloat);
+
+    CpuFpReferenceBatchnorm::fwdTraining<double, double, double, double, double>(
+        xDouble,
+        scaleDouble,
+        biasDouble,
+        yDouble,
+        BATCHNORM_DEFAULT_EPSILON,
+        0.1,
+        &meanDouble,
+        &invVarDouble,
+        &prevRunMeanDouble,
+        &prevRunVarDouble,
+        &nextRunMeanDouble,
+        &nextRunVarDouble);
+
+    CpuFpReferenceBatchnorm::backward<float, float, float, float, float, float>(
+        dyFloat,
+        xFloat,
+        scaleFloat,
+        dxFloat,
+        dscaleFloat,
+        dbiasFloat,
+        nullptr,
+        nullptr,
+        BATCHNORM_DEFAULT_EPSILON);
+
+    CpuFpReferenceBatchnorm::backward<double, double, double, double, double, double>(
+        dyDouble,
+        xDouble,
+        scaleDouble,
+        dxDouble,
+        dscaleDouble,
+        dbiasDouble,
+        nullptr,
+        nullptr,
+        BATCHNORM_DEFAULT_EPSILON);
+
+    for(int64_t c = 0; c < K_CHANNELS; ++c)
+    {
+        // At magnitude 1e5, 1 float ULP is 2^-7 = 0.0078125.
+        EXPECT_NEAR(
+            static_cast<double>(meanFloat.getHostValue(0, c)), meanDouble.getHostValue(0, c), 1e-2);
+        EXPECT_NEAR(static_cast<double>(invVarFloat.getHostValue(0, c)),
+                    invVarDouble.getHostValue(0, c),
+                    1e-5);
+        EXPECT_NEAR(static_cast<double>(nextRunMeanFloat.getHostValue(0, c)),
+                    nextRunMeanDouble.getHostValue(0, c),
+                    1e-2);
+        EXPECT_NEAR(static_cast<double>(nextRunVarFloat.getHostValue(0, c)),
+                    nextRunVarDouble.getHostValue(0, c),
+                    1e-5);
+        EXPECT_NEAR(static_cast<double>(dscaleFloat.getHostValue(0, c)),
+                    dscaleDouble.getHostValue(0, c),
+                    1e-4);
+        EXPECT_NEAR(static_cast<double>(dbiasFloat.getHostValue(0, c)),
+                    dbiasDouble.getHostValue(0, c),
+                    1e-4);
+
+        double maxYDiff = 0.0;
+        double maxDxDiff = 0.0;
+        for(int64_t h = 0; h < K_SPATIAL; ++h)
+        {
+            for(int64_t w = 0; w < K_SPATIAL; ++w)
+            {
+                maxYDiff = std::max(maxYDiff,
+                                    std::abs(static_cast<double>(yFloat.getHostValue(0, c, h, w))
+                                             - yDouble.getHostValue(0, c, h, w)));
+                maxDxDiff = std::max(maxDxDiff,
+                                     std::abs(static_cast<double>(dxFloat.getHostValue(0, c, h, w))
+                                              - dxDouble.getHostValue(0, c, h, w)));
+            }
+        }
+        EXPECT_LE(maxYDiff, 1e-4);
+        EXPECT_LE(maxDxDiff, 1e-4);
+    }
 }

@@ -208,6 +208,109 @@ TEST(TestGpuResampleDataTypeParity, BwdBothExecutorsFollowRule)
     EXPECT_EQ(accepted, 5U * 5U * 2U * 4U);
 }
 
+TEST(TestGpuResampleDataTypeParity, BothExecutorsAgreeOnGeometryAndIndexApplicability)
+{
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
+    hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor gpuExecutor(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy::GRAPH);
+
+    const auto expectParity = [&](const flatbuffers::FlatBufferBuilder& builder, bool expected) {
+        EXPECT_EQ(cpuExecutor.isApplicable(builder.GetBufferPointer(), builder.GetSize()),
+                  expected);
+        EXPECT_EQ(gpuExecutor.isApplicable(builder.GetBufferPointer(), builder.GetSize()),
+                  expected);
+    };
+
+    // AVGPOOL with index declined on both
+    expectParity(resampleFwdGraph(DataType::FLOAT,
+                                  DataType::FLOAT,
+                                  DataType::INT32,
+                                  DataType::FLOAT,
+                                  ResampleMode::AVGPOOL_EXCLUDE_PADDING),
+                 false);
+    expectParity(resampleBwdGraph(DataType::FLOAT,
+                                  DataType::FLOAT,
+                                  DataType::INT32,
+                                  DataType::FLOAT,
+                                  ResampleMode::AVGPOOL_INCLUDE_PADDING),
+                 false);
+
+    // generate_index = false with index present declined on both
+    {
+        const auto base = resampleFwdGraph(DataType::FLOAT,
+                                           DataType::FLOAT,
+                                           DataType::INT32,
+                                           DataType::FLOAT,
+                                           ResampleMode::MAXPOOL);
+        const std::unique_ptr<GraphT> graphT(GetGraph(base.GetBufferPointer())->UnPack());
+        graphT->nodes[0]->attributes.AsResampleFwdAttributes()->generate_index = false;
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        expectParity(fbb, false);
+    }
+
+    // Invalid post_padding (>= window) declined on both
+    {
+        const auto base = resampleFwdGraph(DataType::FLOAT,
+                                           DataType::FLOAT,
+                                           DataType::UNSET,
+                                           DataType::FLOAT,
+                                           ResampleMode::AVGPOOL_EXCLUDE_PADDING);
+        const std::unique_ptr<GraphT> graphT(GetGraph(base.GetBufferPointer())->UnPack());
+        graphT->nodes[0]->attributes.AsResampleFwdAttributes()->post_padding = {3, 1};
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        expectParity(fbb, false);
+    }
+
+    // 1D spatial (rank 3) accepted on both (Fwd + Bwd)
+    {
+        const auto base = resampleFwdGraph(DataType::FLOAT,
+                                           DataType::FLOAT,
+                                           DataType::INT32,
+                                           DataType::FLOAT,
+                                           ResampleMode::MAXPOOL);
+        const std::unique_ptr<GraphT> graphT(GetGraph(base.GetBufferPointer())->UnPack());
+        graphT->tensors[0]->dims = {2, 3, 9};
+        graphT->tensors[0]->strides = {27, 9, 1};
+        graphT->tensors[1]->dims = {2, 3, 5};
+        graphT->tensors[1]->strides = {15, 5, 1};
+        graphT->tensors[2]->dims = {2, 3, 5};
+        graphT->tensors[2]->strides = {15, 5, 1};
+        auto* attrs = graphT->nodes[0]->attributes.AsResampleFwdAttributes();
+        attrs->pre_padding = {1};
+        attrs->post_padding = {1};
+        attrs->stride = {2};
+        attrs->window = {3};
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        expectParity(fbb, true);
+    }
+    {
+        const auto base = resampleBwdGraph(DataType::FLOAT,
+                                           DataType::FLOAT,
+                                           DataType::INT32,
+                                           DataType::FLOAT,
+                                           ResampleMode::MAXPOOL);
+        const std::unique_ptr<GraphT> graphT(GetGraph(base.GetBufferPointer())->UnPack());
+        graphT->tensors[0]->dims = {2, 3, 5};
+        graphT->tensors[0]->strides = {15, 5, 1};
+        graphT->tensors[1]->dims = {2, 3, 9};
+        graphT->tensors[1]->strides = {27, 9, 1};
+        graphT->tensors[2]->dims = {2, 3, 5};
+        graphT->tensors[2]->strides = {15, 5, 1};
+        auto* attrs = graphT->nodes[0]->attributes.AsResampleBwdAttributes();
+        attrs->pre_padding = {1};
+        attrs->post_padding = {1};
+        attrs->stride = {2};
+        attrs->window = {3};
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        expectParity(fbb, true);
+    }
+}
+
 namespace
 {
 

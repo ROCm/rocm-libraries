@@ -574,7 +574,9 @@ public:
 
     static void runResampleBwdTest(hipdnn_flatbuffers_sdk::data_objects::ResampleMode resampleMode)
     {
-        const auto builder = createValidResampleBwdGraph(true, resampleMode);
+        const bool useIndex
+            = (resampleMode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL);
+        const auto builder = createValidResampleBwdGraph(useIndex, resampleMode);
         const GraphWrapper graphWrapper(builder.GetBufferPointer(), builder.GetSize());
 
         Tensor<float> dyTensor({1, 1, 2, 2});
@@ -594,11 +596,10 @@ public:
         Tensor<int32_t> indexTensor({1, 1, 2, 2});
         Tensor<int32_t> directIndexTensor({1, 1, 2, 2});
 
-        const std::unordered_map<int64_t, void*> variantPack{{1, dyTensor.memory().hostData()},
-                                                             {2, dxTensor.memory().hostData()},
-                                                             {3, indexTensor.memory().hostData()}};
+        std::unordered_map<int64_t, void*> variantPack{{1, dyTensor.memory().hostData()},
+                                                       {2, dxTensor.memory().hostData()}};
 
-        if(resampleMode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
+        if(useIndex)
         {
             // maxpool indices with a 2x2 window on a 4x4 input of linear elements
             const std::vector<int32_t> sampleIndices = {5, 7, 13, 15};
@@ -610,6 +611,7 @@ public:
 
             indexTensor.memory().markHostModified();
             directIndexTensor.memory().markHostModified();
+            variantPack[3] = indexTensor.memory().hostData();
         }
 
         CpuReferenceGraphExecutor().execute(
@@ -622,7 +624,7 @@ public:
                                                    {2, 2},
                                                    resampleMode,
                                                    PaddingMode::ZERO_PAD,
-                                                   &directIndexTensor);
+                                                   useIndex ? &directIndexTensor : nullptr);
 
         const CpuFpReferenceValidation<float> validator(0.0f, 0.0f);
         EXPECT_TRUE(validator.allClose(directDxTensor, dxTensor));
@@ -1219,3 +1221,168 @@ TEST(TestCpuReferenceGraphExecutor, SdpaAllBFloat16)
     TestCpuReferenceGraphExecutor::runSdpaTest<bfloat16>(DataType::BFLOAT16);
 }
 #endif
+
+TEST(TestCpuReferenceGraphExecutor, MissingRequiredUidReturnsFalse)
+{
+    const std::vector<int64_t> xDims{1, 1, 2, 2};
+    const std::vector<int64_t> wDims{1, 1, 1, 1};
+    const std::vector<int64_t> yDims{1, 1, 2, 2};
+    const auto xStrides = generateStrides(xDims);
+    const auto wStrides = generateStrides(wDims);
+    const auto yStrides = generateStrides(yDims);
+    const std::vector<int64_t> padding{0, 0};
+    const std::vector<int64_t> stride{1, 1};
+    const std::vector<int64_t> dilation{1, 1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    // Omit required tensor UID 1 (x) from the graph's tensor table.
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 2, "w", DataType::FLOAT, &wStrides, &wDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 3, "y", DataType::FLOAT, &yStrides, &yDims));
+
+    const auto convAttrs = CreateConvolutionFwdAttributesDirect(
+        builder, 1, 2, 3, &padding, &padding, &stride, &dilation, ConvMode::CROSS_CORRELATION);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "conv_missing_x",
+                                     DataType::FLOAT,
+                                     NodeAttributes::ConvolutionFwdAttributes,
+                                     convAttrs.Union()));
+
+    const auto graph = CreateGraphDirect(builder,
+                                         "ConvMissingRequiredUid",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes);
+    builder.Finish(graph);
+
+    CpuReferenceGraphExecutor executor;
+    EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+}
+
+TEST(TestCpuReferenceGraphExecutor, MissingPresentOptionalUidReturnsFalse)
+{
+    const std::vector<int64_t> dims{2, 4};
+    const std::vector<int64_t> strides = generateStrides(dims);
+    const std::vector<int64_t> normDims{1, 4};
+    const std::vector<int64_t> normStrides = generateStrides(normDims);
+    const std::vector<int64_t> scalarDims{1};
+    const std::vector<int64_t> scalarStrides{1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 1, "x", DataType::FLOAT, &strides, &dims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, 2, "scale", DataType::FLOAT, &normStrides, &normDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 3, "bias", DataType::FLOAT, &normStrides, &normDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 4, "y", DataType::FLOAT, &strides, &dims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder,
+                                     5,
+                                     "epsilon",
+                                     DataType::FLOAT,
+                                     &scalarStrides,
+                                     &scalarDims,
+                                     false,
+                                     TensorValue::Float32Value,
+                                     builder.CreateStruct(Float32Value(1e-5f)).Union()));
+    // Node references optional mean_tensor_uid=99, which is omitted from tensors.
+
+    const auto lnAttrs = CreateLayernormAttributes(
+        builder, 1, 2, 3, 5, 4, 1, 99, flatbuffers::nullopt, NormFwdPhase::TRAINING);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "ln_missing_opt_mean",
+                                     DataType::FLOAT,
+                                     NodeAttributes::LayernormAttributes,
+                                     lnAttrs.Union()));
+
+    const auto graph = CreateGraphDirect(builder,
+                                         "LayernormMissingOptionalUid",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes);
+    builder.Finish(graph);
+
+    CpuReferenceGraphExecutor executor;
+    EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+}
+
+TEST(TestCpuReferenceGraphExecutor, UnsupportedOperationsReturnFalseAndExecuteThrows)
+{
+    const std::vector<int64_t> dims{4};
+    const std::vector<int64_t> strides{1};
+
+    {
+        flatbuffers::FlatBufferBuilder builder;
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, 1, "in", DataType::FLOAT, &strides, &dims));
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, 2, "out", DataType::FLOAT, &strides, &dims));
+        const std::vector<int64_t> inUids{1};
+        const std::vector<int64_t> outUids{2};
+        const std::vector<uint8_t> data;
+        const auto customAttrs
+            = CreateCustomOpAttributesDirect(builder, "custom.op", &inUids, &outUids, &data);
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        nodes.push_back(CreateNodeDirect(builder,
+                                         "custom_op",
+                                         DataType::FLOAT,
+                                         NodeAttributes::CustomOpAttributes,
+                                         customAttrs.Union()));
+        const auto graph = CreateGraphDirect(builder,
+                                             "CustomOpGraph",
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             &tensors,
+                                             &nodes);
+        builder.Finish(graph);
+
+        CpuReferenceGraphExecutor executor;
+        EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+        const std::unordered_map<int64_t, void*> emptyPack;
+        EXPECT_THROW(executor.execute(builder.GetBufferPointer(), builder.GetSize(), emptyPack),
+                     CpuReferenceNotApplicableError);
+    }
+
+    {
+        flatbuffers::FlatBufferBuilder builder;
+        const std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        const auto gdnAttrs = CreateGdnAttributes(builder);
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        nodes.push_back(CreateNodeDirect(
+            builder, "gdn_node", DataType::FLOAT, NodeAttributes::GdnAttributes, gdnAttrs.Union()));
+        const auto graph = CreateGraphDirect(builder,
+                                             "GdnGraph",
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             DataType::FLOAT,
+                                             &tensors,
+                                             &nodes);
+        builder.Finish(graph);
+
+        CpuReferenceGraphExecutor executor;
+        EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+        const std::unordered_map<int64_t, void*> emptyPack;
+        EXPECT_THROW(executor.execute(builder.GetBufferPointer(), builder.GetSize(), emptyPack),
+                     CpuReferenceNotApplicableError);
+    }
+}
+
+TEST(TestCpuReferenceGraphExecutor, CorruptGraphBufferPropagatesInvalidArgument)
+{
+    std::vector<uint8_t> garbage(64, 0xFF);
+    CpuReferenceGraphExecutor executor;
+    EXPECT_THROW(executor.isApplicable(garbage.data(), garbage.size()), std::invalid_argument);
+}

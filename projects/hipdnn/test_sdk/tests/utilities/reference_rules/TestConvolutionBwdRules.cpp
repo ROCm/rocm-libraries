@@ -47,30 +47,45 @@ std::set<TypeTuple> acceptedConvolutionBwdTuples()
 } // namespace
 
 // The set both references accept. A change here changes what the CPU and GPU references grade,
-// so it is a contract, not a detail: dy, w and dx each FLOAT, HALF, BFLOAT16 or one of the four
-// fp8 storage types, with FLOAT, DOUBLE, HALF or BFLOAT16 compute.
+// so it is a contract, not a detail: (1) dy, w and dx each FLOAT, DOUBLE, HALF, BFLOAT16 or one
+// of the four fp8 storage types, with FLOAT, DOUBLE, HALF or BFLOAT16 compute; or (2) INT8/UINT8
+// dy and w, INT32/INT8/FLOAT dx, with INT32 compute.
 TEST(TestConvolutionBwdRules, AcceptsExactlyTheReferenceSet)
 {
-    const std::array storage = {DataType::FLOAT,
-                                DataType::HALF,
-                                DataType::BFLOAT16,
-                                DataType::FP8_E4M3,
-                                DataType::FP8_E5M2,
-                                DataType::FP8_E4M3_FNUZ,
-                                DataType::FP8_E5M2_FNUZ};
-    const std::array compute
+    const std::array floatStorage = {DataType::FLOAT,
+                                     DataType::DOUBLE,
+                                     DataType::HALF,
+                                     DataType::BFLOAT16,
+                                     DataType::FP8_E4M3,
+                                     DataType::FP8_E5M2,
+                                     DataType::FP8_E4M3_FNUZ,
+                                     DataType::FP8_E5M2_FNUZ};
+    const std::array floatCompute
         = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16};
     std::set<TypeTuple> expected;
-    for(const auto dy : storage)
+    for(const auto dy : floatStorage)
     {
-        for(const auto w : storage)
+        for(const auto w : floatStorage)
         {
-            for(const auto dx : storage)
+            for(const auto dx : floatStorage)
             {
-                for(const auto c : compute)
+                for(const auto c : floatCompute)
                 {
                     expected.emplace(dy, w, dx, c);
                 }
+            }
+        }
+    }
+
+    const std::array intInputs = {DataType::INT8, DataType::UINT8};
+    const std::array intOutputs = {DataType::INT32, DataType::INT8, DataType::FLOAT};
+    for(const auto dy : intInputs)
+    {
+        for(const auto w : intInputs)
+        {
+            for(const auto dx : intOutputs)
+            {
+                expected.emplace(dy, w, dx, DataType::INT32);
             }
         }
     }
@@ -91,9 +106,13 @@ TEST(TestConvolutionBwdRules, KeepsEveryCombinationTheReferencesAcceptedBefore)
 
 TEST(TestConvolutionBwdRules, DeclinesRolesOutsideTheFamilies)
 {
-    const std::array outsideStorage
-        = {DataType::DOUBLE, DataType::INT8, DataType::INT32, DataType::BOOLEAN, DataType::UNSET};
-    for(const auto type : outsideStorage)
+    const std::array outsideFloatStorage = {DataType::INT8,
+                                            DataType::UINT8,
+                                            DataType::INT32,
+                                            DataType::INT64,
+                                            DataType::BOOLEAN,
+                                            DataType::UNSET};
+    for(const auto type : outsideFloatStorage)
     {
         EXPECT_FALSE(
             acceptsConvolutionBwd({type, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT}))
@@ -114,6 +133,16 @@ TEST(TestConvolutionBwdRules, DeclinesRolesOutsideTheFamilies)
             acceptsConvolutionBwd({DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, type}))
             << "compute " << type;
     }
+
+    // Invalid quantized INT32 combinations
+    EXPECT_FALSE(
+        acceptsConvolutionBwd({DataType::INT8, DataType::INT8, DataType::UINT8, DataType::INT32}));
+    EXPECT_FALSE(
+        acceptsConvolutionBwd({DataType::INT8, DataType::INT8, DataType::DOUBLE, DataType::INT32}));
+    EXPECT_FALSE(
+        acceptsConvolutionBwd({DataType::INT32, DataType::INT8, DataType::INT32, DataType::INT32}));
+    EXPECT_FALSE(
+        acceptsConvolutionBwd({DataType::INT8, DataType::INT32, DataType::INT32, DataType::INT32}));
 }
 
 TEST(TestConvolutionBwdRules, ConvolutionBwdDataTypesReadsEveryRole)

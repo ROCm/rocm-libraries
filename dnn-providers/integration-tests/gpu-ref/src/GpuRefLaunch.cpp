@@ -89,4 +89,24 @@ void launchKernelForElements(hipFunction_t function,
     launchKernel1d(function, gridSize, blockSize, argsPtr, argsSize);
 }
 
+void launchGridStride1d(hipFunction_t function,
+                        int64_t totalWorkItems,
+                        void* argsPtr,
+                        size_t argsSize,
+                        int64_t blockSize)
+{
+    if(blockSize <= 0)
+    {
+        throw std::runtime_error("block size must be positive");
+    }
+
+    if(totalWorkItems <= 0)
+    {
+        throw std::runtime_error("total work items must be positive");
+    }
+
+    const int64_t blocks = ((totalWorkItems - 1) / blockSize) + 1;
+    launchKernel1d(function, cappedGridBlocks(blocks), blockSize, argsPtr, argsSize);
+}
+
 } // namespace hipdnn_gpu_ref::detail

@@ -132,12 +132,15 @@ build/bin/hipdnn_integration_tests \
 
 #### HIP headers for GPU reference kernel compilation
 
-Block-scale GPU reference kernels need the HIP FP4/FP6/FP8 headers. The compiler
-checks `HIP_PATH/include`, then `ROCM_PATH/include`, then `../include` relative
-to the loaded hiprtc library's directory. On Windows, it identifies that DLL by
-its `hiprtcCompileProgram` export, not by the imported function's address in
-the test executable. No environment override is needed when the headers are
-installed alongside hiprtc in the usual ROCm layout.
+Block-scale and validator GPU reference kernels use self-contained device MX
+codecs in `GpuRefTypes.h`, so they do not require runtime HIP FP4/FP6/FP8
+headers by default. For kernels or tests that opt into the HIP headers with
+`-DGPU_REF_USE_HIP_MX`, the compiler checks `HIP_PATH/include`, then
+`ROCM_PATH/include`, then `../include` relative to the loaded hiprtc library's
+directory. On Windows, it identifies that DLL by its `hiprtcCompileProgram`
+export, not by the imported function's address in the test executable. No
+environment override is needed when the headers are installed alongside hiprtc
+in the usual ROCm layout.
 
 On Windows, environment lookups use the Win32 environment, matching the test
 SDK's setters rather than the C runtime's potentially stale environment copy.
@@ -698,16 +701,15 @@ reference, and on the host for a CPU reference or golden data.
 `--validator cpu|gpu` overrides this for the whole run. With `gpu`, the run
 needs a device even for golden or CPU-reference comparisons. Only the pass/fail
 decision moves. The host always builds the failure reports. A
-`[[validator_overrides]]` entry that uses `allclose_matching_infinities` has a
-host validator only in a C++ graph test. A comparison that resolves to the
-device therefore fails that tensor
+`[[validator_overrides]]` entry that uses `allclose_matching_infinities` runs
+natively on both the host and the device across all 12 floating-point and MX
+data types (`FLOAT`, `HALF`, `BFLOAT16`, `DOUBLE`, all four FP8 formats,
+`FP8_E8M0`, `FP4_E2M1`, `FP6_E2M3`, and `FP6_E3M2`) in both bundle tests and
+C++ graph tests
 ([details](file-formats.md#engine-test-config--configengine_nametoml)). In a
-bundle test, the `allclose` comparison of a floating-point output treats two
-infinities of the same sign as equal on the host; on the device this applies
-only to `FLOAT`, `HALF`, `BFLOAT16` and `DOUBLE` (an FP8 output is graded
-host-only, same as a C++ graph test), and a `DOUBLE` output that fails the
-device check only on double-precision drift is re-graded by the host's float
-arithmetic, as it already is at the host site. The
+bundle test, the `allclose` comparison of any floating-point or MX output treats
+two infinities of the same sign as equal natively on both the host and the
+device across all 12 floating-point and MX data types. The
 comparison of a ragged output, or of an output with `live_rows`, runs on the
 host under `auto` and `cpu`. The
 `hipdnn_golden_data_tests` binary replaces the retired `golden-check` mode.

@@ -25,18 +25,14 @@ using hipdnn_test_sdk::detail::safeTestTypeCast;
 
 TEST(TestCpuFpReferenceResampleBwd, RejectsUnsupportedRanks)
 {
-    // Rank < 4
-    const Tensor<float> dy3D({1, 2, 2});
-    Tensor<float> dx3D({1, 4, 4});
+    // Rank < 3
+    const Tensor<float> dy2D({1, 2});
+    Tensor<float> dx2D({1, 4});
 
-    EXPECT_THROW((CpuFpReferenceResampleBwd::backward<float>(dy3D,
-                                                             dx3D,
-                                                             {0},
-                                                             {1},
-                                                             {2},
-                                                             ResampleMode::AVGPOOL_INCLUDE_PADDING,
-                                                             PaddingMode::ZERO_PAD)),
-                 std::runtime_error);
+    EXPECT_THROW(
+        (CpuFpReferenceResampleBwd::backward<float>(
+            dy2D, dx2D, {}, {}, {}, ResampleMode::AVGPOOL_INCLUDE_PADDING, PaddingMode::ZERO_PAD)),
+        std::runtime_error);
 
     // Rank > 5
     const Tensor<float> dy6D({1, 1, 2, 2, 2, 2});
@@ -705,4 +701,97 @@ TEST(TestCpuFpReferenceResampleBwdBfloat16Half, MaxPool4DNchw)
             }
         }
     }
+}
+
+TEST(TestCpuFpReferenceResampleBwd, SupportsOneDimensionalSpatial)
+{
+    Tensor<float> dy({1, 2, 2});
+    Tensor<float> dx({1, 2, 4});
+    Tensor<int32_t> index({1, 2, 2});
+
+    fillValues(dy, {1.0f, 2.0f, 3.0f, 4.0f});
+    fillValues(index, {1.0f, 2.0f, 0.0f, 3.0f});
+
+    CpuFpReferenceResampleBwd::backward<float, float, float, int32_t>(
+        dy, dx, {0}, {1}, {2}, {3}, ResampleMode::MAXPOOL, PaddingMode::ZERO_PAD, &index);
+    expectTensorValues(dx, {0.0f, 1.0f, 2.0f, 0.0f, 3.0f, 0.0f, 0.0f, 4.0f});
+
+    CpuFpReferenceResampleBwd::backward<float, float, float>(
+        dy, dx, {0}, {1}, {2}, {3}, ResampleMode::AVGPOOL_EXCLUDE_PADDING, PaddingMode::ZERO_PAD);
+    expectTensorValues(dx, {1.0f / 3.0f, 1.0f / 3.0f, 4.0f / 3.0f, 1.0f, 1.0f, 1.0f, 3.0f, 2.0f});
+
+    CpuFpReferenceResampleBwd::backward<float, float, float>(
+        dy, dx, {1}, {1}, {2}, {3}, ResampleMode::AVGPOOL_INCLUDE_PADDING, PaddingMode::ZERO_PAD);
+    expectTensorValues(
+        dx,
+        {1.0f / 3.0f, 1.0f, 2.0f / 3.0f, 2.0f / 3.0f, 1.0f, 7.0f / 3.0f, 4.0f / 3.0f, 4.0f / 3.0f});
+}
+
+TEST(TestCpuFpReferenceResampleBwd, AsymmetricPreAndPostPadding)
+{
+    Tensor<float> dy({1, 1, 2, 2});
+    Tensor<float> dx({1, 1, 2, 3});
+    Tensor<int32_t> index({1, 1, 2, 2});
+
+    fillValues(dy, {6.0f, 2.0f, 3.0f, 4.0f});
+    fillValues(index, {2.0f, 2.0f, 3.0f, 5.0f});
+
+    CpuFpReferenceResampleBwd::backward<float, float, float, int32_t>(dy,
+                                                                      dx,
+                                                                      {1, 0},
+                                                                      {2, 2},
+                                                                      {2, 2},
+                                                                      {3, 3},
+                                                                      ResampleMode::MAXPOOL,
+                                                                      PaddingMode::NEG_INF_PAD,
+                                                                      &index);
+    expectTensorValues(dx, {0.0f, 0.0f, 8.0f, 3.0f, 0.0f, 4.0f});
+
+    CpuFpReferenceResampleBwd::backward<float, float, float>(dy,
+                                                             dx,
+                                                             {1, 0},
+                                                             {2, 2},
+                                                             {2, 2},
+                                                             {3, 3},
+                                                             ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                                                             PaddingMode::ZERO_PAD);
+    expectTensorValues(dx, {1.0f, 1.0f, 2.0f, 2.0f, 2.0f, 7.0f});
+
+    CpuFpReferenceResampleBwd::backward<float, float, float>(dy,
+                                                             dx,
+                                                             {1, 0},
+                                                             {2, 2},
+                                                             {2, 2},
+                                                             {3, 3},
+                                                             ResampleMode::AVGPOOL_INCLUDE_PADDING,
+                                                             PaddingMode::ZERO_PAD);
+    expectTensorValues(dx, {6.0f / 9.0f, 6.0f / 9.0f, 8.0f / 9.0f, 1.0f, 1.0f, 15.0f / 9.0f});
+}
+
+TEST(TestCpuFpReferenceResampleBwd, RejectsInvalidPostPaddingAndIndexForAvgPool)
+{
+    const Tensor<float> dy({1, 1, 2, 2});
+    Tensor<float> dx({1, 1, 4, 4});
+    const Tensor<int32_t> index({1, 1, 2, 2});
+
+    EXPECT_THROW((CpuFpReferenceResampleBwd::backward<float>(dy,
+                                                             dx,
+                                                             {0, 0},
+                                                             {2, 0},
+                                                             {2, 2},
+                                                             {2, 2},
+                                                             ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                                                             PaddingMode::ZERO_PAD)),
+                 std::runtime_error);
+
+    EXPECT_THROW((CpuFpReferenceResampleBwd::backward<float>(dy,
+                                                             dx,
+                                                             {0, 0},
+                                                             {0, 0},
+                                                             {2, 2},
+                                                             {2, 2},
+                                                             ResampleMode::AVGPOOL_EXCLUDE_PADDING,
+                                                             PaddingMode::ZERO_PAD,
+                                                             &index)),
+                 std::invalid_argument);
 }

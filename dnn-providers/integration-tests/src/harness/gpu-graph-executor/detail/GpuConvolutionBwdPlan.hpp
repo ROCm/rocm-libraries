@@ -9,10 +9,12 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
+#include <hipdnn_test_sdk/utilities/ConvolutionValidation.hpp>
 #include <hipdnn_test_sdk/utilities/ReferenceDataTypeRules.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -52,7 +54,8 @@ struct GpuConvolutionBwdPlanParams
     std::vector<int64_t> postPadding;
     std::vector<int64_t> stride;
     std::vector<int64_t> dilation;
-    hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode;
+    hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+        = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION;
     hipdnn_flatbuffers_sdk::data_objects::DataType computeType
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
@@ -85,7 +88,10 @@ public:
                                                          _params.stride,
                                                          _params.dilation,
                                                          _params.prePadding,
-                                                         _params.postPadding);
+                                                         _params.postPadding,
+                                                         1.0,
+                                                         0.0,
+                                                         _params.convMode);
     }
 
 private:
@@ -107,13 +113,6 @@ public:
             return false;
         }
 
-        // The kernels implement cross-correlation only; they do not flip the filter.
-        if(nodeAttributes->conv_mode()
-           != hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
-        {
-            return false;
-        }
-
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dy_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->w_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dx_tensor_uid());
@@ -127,10 +126,19 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return !anyOperandIsRuntimePassByValue(tensorMap,
-                                               {nodeAttributes->dy_tensor_uid(),
-                                                nodeAttributes->w_tensor_uid(),
-                                                nodeAttributes->dx_tensor_uid()});
+        if(anyNonScalarOperandIsPassByValue(tensorMap,
+                                            {nodeAttributes->dy_tensor_uid(),
+                                             nodeAttributes->w_tensor_uid(),
+                                             nodeAttributes->dx_tensor_uid()}))
+        {
+            return false;
+        }
+
+        return hipdnn_test_sdk::utilities::checkConvolutionNodeParams(
+            tensorMap.at(nodeAttributes->dx_tensor_uid()),
+            tensorMap.at(nodeAttributes->w_tensor_uid()),
+            tensorMap.at(nodeAttributes->dy_tensor_uid()),
+            *nodeAttributes);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

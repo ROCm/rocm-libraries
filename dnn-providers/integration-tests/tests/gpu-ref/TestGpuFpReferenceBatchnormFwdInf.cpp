@@ -1041,3 +1041,75 @@ INSTANTIATE_TEST_SUITE_P(
     TestGpuBatchnormFwdInfRef5DFp32,
     testing::Combine(testing::Values(TensorLayout::NCDHW, TensorLayout::NDHWC),
                      ::testing::ValuesIn(getBatchnormLargeStress5DTestCases())));
+
+TEST(TestGpuBatchnormFwdInf4DShapes, SpatialWidthOneNonCanonicalStrideNhwc)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> dims = {2, 4, 5, 1};
+    const std::vector<int64_t> strides = {20, 1, 4, 1};
+    const std::vector<int64_t> affineDims = {1, 4, 1, 1};
+    const auto affineStrides = generateStrides(affineDims, TensorLayout::NHWC.strideOrder);
+
+    Tensor<float> x(dims, strides);
+    Tensor<float> scale(affineDims, affineStrides);
+    Tensor<float> bias(affineDims, affineStrides);
+    Tensor<float> estMean(affineDims, affineStrides);
+    Tensor<float> invVar(affineDims, affineStrides);
+    Tensor<float> yCpu(dims, strides);
+    Tensor<float> yGpu(dims, strides);
+
+    unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(x, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(bias, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(estMean, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(invVar, 0.1f, 2.0f, seed++);
+
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+    estMean.memory().hostData();
+    invVar.memory().hostData();
+
+    CpuFpReferenceBatchnorm::fwdInference(x, scale, bias, estMean, invVar, yCpu);
+    GpuFpReferenceBatchnorm::fwdInference(x, scale, bias, estMean, invVar, yGpu);
+
+    assertAllClose(yCpu, yGpu, getToleranceInference<float>());
+}
+
+TEST(TestGpuBatchnormFwdInf5DShapes, SpatialWidthOneNonCanonicalStrideNdhwc)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> dims = {2, 3, 2, 4, 1};
+    const std::vector<int64_t> strides = {24, 1, 12, 3, 1};
+    const std::vector<int64_t> affineDims = {1, 3, 1, 1, 1};
+    const auto affineStrides = generateStrides(affineDims, TensorLayout::NDHWC.strideOrder);
+
+    Tensor<float> x(dims, strides);
+    Tensor<float> scale(affineDims, affineStrides);
+    Tensor<float> bias(affineDims, affineStrides);
+    Tensor<float> estMean(affineDims, affineStrides);
+    Tensor<float> invVar(affineDims, affineStrides);
+    Tensor<float> yCpu(dims, strides);
+    Tensor<float> yGpu(dims, strides);
+
+    unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(x, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(bias, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(estMean, -1.0f, 1.0f, seed++);
+    fillWithRandomValues(invVar, 0.1f, 2.0f, seed++);
+
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+    estMean.memory().hostData();
+    invVar.memory().hostData();
+
+    CpuFpReferenceBatchnorm::fwdInference(x, scale, bias, estMean, invVar, yCpu);
+    GpuFpReferenceBatchnorm::fwdInference(x, scale, bias, estMean, invVar, yGpu);
+
+    assertAllClose(yCpu, yGpu, getToleranceInference<float>());
+}

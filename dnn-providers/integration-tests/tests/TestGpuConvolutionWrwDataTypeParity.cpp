@@ -24,8 +24,12 @@ using hipdnn_test_sdk::utilities::reference_rules::acceptsConvolutionWrw;
 // (x, dy, dw, compute).
 TEST(TestGpuConvolutionWrwDataTypeParity, BothExecutorsFollowRule)
 {
+    auto probed = commonProbedTypes();
+    probed.push_back(DataType::UINT8);
+    probed.push_back(DataType::INT32);
+
     const auto accepted = expectExecutorsFollowRule(
-        {commonProbedTypes(), commonProbedTypes(), commonProbedTypes(), commonProbedTypes()},
+        {probed, probed, probed, probed},
         [](const TypeCombo& combo) {
             return createTypedConvWrwGraph(combo[0], combo[1], combo[2], combo[3]);
         },
@@ -33,9 +37,11 @@ TEST(TestGpuConvolutionWrwDataTypeParity, BothExecutorsFollowRule)
             return acceptsConvolutionWrw({combo[0], combo[1], combo[2], combo[3]});
         });
 
-    // The probe reaches the accepted set, not only declines: five storage types in each of
-    // three roles (FLOAT, HALF, BFLOAT16 and two fp8 types) and four compute types.
-    EXPECT_EQ(accepted, 5U * 5U * 5U * 4U);
+    // Float branch: six float storage types (FLOAT, DOUBLE, HALF, BFLOAT16 and two fp8 types)
+    // across three roles and four float compute types -> 6^3 * 4 = 864.
+    // Quantized branch: two int input types (INT8, UINT8) across two roles and three output
+    // types (INT32, INT8, FLOAT) with INT32 compute -> 2 * 2 * 3 = 12.
+    EXPECT_EQ(accepted, (6U * 6U * 6U * 4U) + (2U * 2U * 3U));
 }
 
 namespace
@@ -47,10 +53,34 @@ void expectWrwExecutorsAgree(DataType x, DataType dy, DataType dw, DataType comp
 {
     SCOPED_TRACE(describe({x, dy, dw, compute}));
     const auto graph = createTypedConvWrwGraph(x, dy, dw, compute);
-    const auto tolerance = convAgreementTolerance(dw, compute);
     AgreementOptions options;
-    options.atol = tolerance.atol;
-    options.rtol = tolerance.rtol;
+    if(compute == DataType::INT32)
+    {
+        options.atol = 0.0;
+        options.rtol = 0.0;
+        if(x == DataType::UINT8)
+        {
+            options.inputRanges[ConvWrwTypedUids::X] = {0.0, 5.0};
+        }
+        else
+        {
+            options.inputRanges[ConvWrwTypedUids::X] = {-3.0, 3.0};
+        }
+        if(dy == DataType::UINT8)
+        {
+            options.inputRanges[ConvWrwTypedUids::DY] = {0.0, 5.0};
+        }
+        else
+        {
+            options.inputRanges[ConvWrwTypedUids::DY] = {-3.0, 3.0};
+        }
+    }
+    else
+    {
+        const auto tolerance = convAgreementTolerance(dw, compute);
+        options.atol = tolerance.atol;
+        options.rtol = tolerance.rtol;
+    }
     expectExecutorsAgree(graph, {ConvWrwTypedUids::DW}, options);
 }
 
@@ -91,6 +121,14 @@ const std::vector<WrwAgreementCase> STANDARD_AGREEMENT_CASES = {
      DataType::HALF,
      DataType::FP8_E5M2_FNUZ,
      DataType::FLOAT},
+    {"Double_Double_Double_Double",
+     DataType::DOUBLE,
+     DataType::DOUBLE,
+     DataType::DOUBLE,
+     DataType::DOUBLE},
+    {"Int8_Uint8_Int32_Int32", DataType::INT8, DataType::UINT8, DataType::INT32, DataType::INT32},
+    {"Int8_Uint8_Int8_Int32", DataType::INT8, DataType::UINT8, DataType::INT8, DataType::INT32},
+    {"Uint8_Int8_Float_Int32", DataType::UINT8, DataType::INT8, DataType::FLOAT, DataType::INT32},
 };
 
 const std::vector<WrwAgreementCase> COMPREHENSIVE_AGREEMENT_CASES = {

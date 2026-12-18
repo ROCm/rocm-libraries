@@ -8,6 +8,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_test_sdk/utilities/BlockScaleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceBlockScaleQuantize.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/BlockScaleTypeVisitors.hpp>
@@ -54,6 +55,12 @@ struct BlockScaleQuantizeParams
 // scale is rounded up in the scale type, y is clamped to its own range, integers saturate), so y
 // and the scale are written through the typed reference in their own storage types, picked by a
 // run-time switch over the types the reference implements.
+//
+// Contract on BlockScaleQuantizeAttributes::transpose (cudnn-frontend@v1.24.0):
+// `attributes.transpose` is strictly a frontend infer_properties_node() stride-inference hint
+// (calling generateStridesWithPackedAxis on `y` and `scale`) and is never sent to or consumed by
+// backend engines. Both CPU and GPU references operate purely on the materialized `y` and `scale`
+// tensor strides.
 class BlockScaleQuantizePlan : public IGraphNodePlanExecutor
 {
 public:
@@ -125,7 +132,19 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return true;
+        const auto* xTensor = tensorMap.at(nodeAttributes->x_tensor_uid());
+        const auto* yTensor = tensorMap.at(nodeAttributes->y_tensor_uid());
+        const auto* scaleTensor = tensorMap.at(nodeAttributes->scale_tensor_uid());
+        for(const auto* tensor : {xTensor, yTensor, scaleTensor})
+        {
+            if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor))
+            {
+                return false;
+            }
+        }
+
+        return utilities::checkBlockScaleQuantizeNodeParams(
+            xTensor, yTensor, scaleTensor, *nodeAttributes);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>

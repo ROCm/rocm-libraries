@@ -605,3 +605,33 @@ TYPED_TEST(CpuFpReferenceMiopenRmsValidationRagged, FailsForRaggedAgainstDense)
     EXPECT_FALSE(refValidation.allClose(ragged, dense));
     EXPECT_FALSE(refValidation.allClose(dense, ragged));
 }
+
+// ============================================================================
+// FP8 RMS Validation with Unrounded Float Tolerance
+// ============================================================================
+
+TEST(TestCpuFpReferenceMiopenRmsValidationEightBit, FactoryPreservesUnroundedFloatTolerance)
+{
+    using DT = hipdnn_flatbuffers_sdk::data_objects::DataType;
+
+    // 42 elements of 1.0 except one element at 1.25 (both exact in all 4 FP8 formats).
+    // Relative RMS = 0.25 / (sqrt(42) * 1.25) ~= 0.030861.
+    // A 0.0305f threshold quantizes up to 0.03125 in FP8, which would falsely pass;
+    // preserving the unrounded float threshold rejects 0.0305f and accepts 0.0310f.
+    const auto check = [](DT dataType, auto tag) {
+        using Fp8 = decltype(tag);
+        Tensor<Fp8> ref({42});
+        Tensor<Fp8> impl({42});
+        ref.fillWithValue(Fp8(1.0f));
+        impl.fillWithValue(Fp8(1.0f));
+        impl.setHostValue(Fp8(1.25f), 0);
+
+        EXPECT_FALSE(createRmsValidator(dataType, 0.0305f)->allClose(ref, impl));
+        EXPECT_TRUE(createRmsValidator(dataType, 0.0310f)->allClose(ref, impl));
+    };
+
+    check(DT::FP8_E4M3, fp8_e4m3{});
+    check(DT::FP8_E4M3_FNUZ, fp8_e4m3_fnuz{});
+    check(DT::FP8_E5M2, fp8_e5m2{});
+    check(DT::FP8_E5M2_FNUZ, fp8_e5m2_fnuz{});
+}

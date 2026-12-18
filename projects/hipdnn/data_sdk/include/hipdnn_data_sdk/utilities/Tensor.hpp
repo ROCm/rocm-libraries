@@ -687,6 +687,14 @@ protected:
 #endif
         return index;
     }
+
+public:
+    /// Returns the number of bits per element when values are bit-packed (e.g. 4 for FP4,
+    /// 6 for FP6), or 0 for byte-addressable unpacked tensors.
+    virtual size_t packedBitsPerElement() const
+    {
+        return 0;
+    }
 };
 
 /// @brief A callable that fills underlying tensor memory with user defined values.

@@ -34,21 +34,21 @@ The following table lists all operations currently supported in the CPU Referenc
 |-----------|-----------|---------|----------------|-------|
 | BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; scale, bias and statistics channel-only (rank >= 2), read at `(0, c)` |
 | BatchNorm Forward Inference with Variance | Same as inference | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; scale, bias and statistics channel-only (rank >= 2), read at `(0, c)` |
-| BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; statistics, momentum and running statistics optional; scale, bias, statistics and running statistics channel-only (rank >= 2), indexed at `(0, c)` |
-| BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; saved statistics optional, as a pair; scale, its gradients and saved statistics channel-only (rank >= 2), indexed at `(0, c)` |
-| Convolution Backward Data | Float storage, each tensor independent | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `ConvolutionRules.hpp` |
-| Convolution Forward | Float storage, each tensor independent | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `ConvolutionRules.hpp` |
-| Convolution Backward Weights | Float storage, each tensor independent | NCHW, NHWC, NCDHW, NDHWC | CPU Reference | Rule: `ConvolutionRules.hpp` |
-| Matmul | Float storage, each tensor independent | Any rank >= 2 | CPU Reference | Rule: `MatmulRules.hpp`; batch dims broadcast; ragged tensors rejected |
-| MoE Grouped Matmul Forward | Float storage; INT32 routing tensors | Op-defined | CPU Reference | Rule: `MatmulRules.hpp`; ragged tensors rejected; CPU only |
-| MoE Grouped Matmul Backward | Float storage; INT32 `first_token_offset` | Op-defined | CPU Reference | Rule: `MatmulRules.hpp`; CPU only |
-| Layernorm Forward | Data: float storage; scale/bias, mean/inv-variance: FP32, FP16, BFP16 | All | CPU Reference | Rule: `LayernormRules.hpp`; normalizes the trailing `normalizedDimCount` dims; scale = bias; mean = inv-variance; mean/inv-variance outputs optional |
-| Layernorm Backward | Data: float storage; scale and its gradients, statistics: FP32, FP16, BFP16 | All | CPU Reference | Rule: `LayernormRules.hpp`; scale = dscale = dbias; mean = inv-variance; `mean` and `inv_variance` must be provided together or not at all |
-| RMSNorm Forward | Data: float storage; scale/bias: FP32, FP16, BFP16; inverse RMS in FP32, FP64, FP16 or BFP16 | All | CPU Reference | Rule: `RMSNormRules.hpp`; input rank >= 2; scale rank equals input rank; scale = bias; bias and inverse-RMS output optional |
-| RMSNorm Backward | Data: float storage; scale and its gradients: FP32, FP16, BFP16; inverse RMS in FP32, FP64, FP16 or BFP16 | All | CPU Reference | Rule: `RMSNormRules.hpp`; input rank >= 2; scale = dscale = dbias; requires the inverse-RMS tensor; dbias optional |
-| Reduction | Float storage, input and output independent | All | CPU Reference | Rule: `ReductionRules.hpp`; ragged tensors rejected; see [Reduction Modes](#reduction-modes) |
-| Resample Forward | Float storage, input and output independent; INT32 index | Op-defined | CPU Reference | Rule: `ResampleRules.hpp`; MAXPOOL / AVGPOOL modes only; optional index output |
-| Resample Backward | Float storage, input and output independent; INT32 index | Op-defined | CPU Reference | Rule: `ResampleRules.hpp`; same modes as forward; MAXPOOL requires the index tensor |
+| BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; `peer_stats` & partial saved/running stats declined; Welford `double` stability; statistics, momentum & running stats optional; scale, bias, statistics and running statistics channel-only (rank >= 2), indexed at `(0, c)` |
+| BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | Any rank >= 2 (N, C, then any spatial dims), stride-based | CPU Reference | Rule: `BatchnormRules.hpp`; `peer_stats` declined; Welford `double` stability; saved statistics optional, as a pair; scale, its gradients and saved statistics channel-only (rank >= 2), indexed at `(0, c)` |
+| Convolution Backward Data | Float storage + FP64, or INT8/UINT8 inputs with INT32/INT8/FLOAT output (INT32 compute), each tensor independent | NCHW, NHWC, NCDHW, NDHWC (stride-based) | CPU Reference | Rule: `ConvolutionRules.hpp`; `CROSS_CORRELATION` and `CONVOLUTION` (filter flip; `UNSET` declined); channel/group divisibility checks |
+| Convolution Forward | Same as Convolution Backward Data | NCHW, NHWC, NCDHW, NDHWC (stride-based) | CPU Reference | Rule: `ConvolutionRules.hpp`; `CROSS_CORRELATION` and `CONVOLUTION` (filter flip; `UNSET` declined); channel/group divisibility checks |
+| Convolution Backward Weights | Same as Convolution Backward Data | NCHW, NHWC, NCDHW, NDHWC (stride-based) | CPU Reference | Rule: `ConvolutionRules.hpp`; `CROSS_CORRELATION` and `CONVOLUTION` (filter flip; `UNSET` declined); channel/group divisibility checks |
+| Matmul | Float storage, each tensor independent | Any rank >= 2 | CPU Reference | Rule: `MatmulRules.hpp`; `isApplicable` shape/rank/broadcast/non-PBV validation; batch dims broadcast; ragged tensors rejected |
+| MoE Grouped Matmul Forward | Float storage; INT32 routing tensors | Op-defined | CPU Reference | Rule: `MatmulRules.hpp`; ragged tensors rejected; supported on both CPU and GPU |
+| MoE Grouped Matmul Backward | Float storage; INT32 `first_token_offset` | Op-defined | CPU Reference | Rule: `MatmulRules.hpp`; supported on both CPU and GPU |
+| Layernorm Forward | Data: float storage; scale/bias, mean/inv-variance: FP32, FP16, BFP16 | All | CPU Reference | Rule: `LayernormRules.hpp`; `double` accumulation stability for float/double compute; normalizes trailing `normalizedDimCount` dims; scale = bias; mean = inv-variance; mean/inv-variance optional |
+| Layernorm Backward | Data: float storage; scale and its gradients, statistics: FP32, FP16, BFP16 | All | CPU Reference | Rule: `LayernormRules.hpp`; `double` accumulation stability for float/double compute; scale = dscale = dbias; mean = inv-variance; `mean` and `inv_variance` must be provided together or not at all |
+| RMSNorm Forward | Data: float storage; scale/bias: FP32, FP16, BFP16; inverse RMS in FP32, FP64, FP16 or BFP16 | All | CPU Reference | Rule: `RMSNormRules.hpp`; `double` accumulation stability for float/double compute; input rank >= 2; scale rank equals input rank; scale = bias; bias and inverse-RMS output optional |
+| RMSNorm Backward | Data: float storage; scale and its gradients: FP32, FP16, BFP16; inverse RMS in FP32, FP64, FP16 or BFP16 | All | CPU Reference | Rule: `RMSNormRules.hpp`; `double` accumulation stability for float/double compute; input rank >= 2; scale = dscale = dbias; requires the inverse-RMS tensor; dbias optional |
+| Reduction | Float storage, input and output independent | All | CPU Reference | Rule: `ReductionRules.hpp`; `NOT_SET` declined in `isApplicable`; NaN propagation parity in `MIN_OP`/`MAX_OP`/`AMAX`; ragged tensors rejected; see [Reduction Modes](#reduction-modes) |
+| Resample Forward | Float storage, input and output independent; INT32 index | Op-defined | CPU Reference | Rule: `ResampleRules.hpp`; 1D/2D/3D spatial (rank 3–5); shared `ResampleValidation` (`post_padding`, `generate_index`, AVGPOOL index decline, ragged guard) |
+| Resample Backward | Float storage, input and output independent; INT32 index | Op-defined | CPU Reference | Rule: `ResampleRules.hpp`; 1D/2D/3D spatial (rank 3–5); shared `ResampleValidation` (`post_padding`, MAXPOOL index required, AVGPOOL index decline, ragged guard) |
 | SDPA Forward (dense) | Q = K = V one float storage type; O any | Op-defined | CPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaFwd`); see [SDPA Restrictions](#sdpa-restrictions) |
 | SDPA Forward (ragged) | Native: all BFP16, or FP8 E4M3 Q/K/V with BFP16 O; other types through the dense rewrite | Op-defined | CPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaRaggedFwd`); selected when a Q/K/V/O tensor carries a `ragged_offset`; see [SDPA Restrictions](#sdpa-restrictions) |
 | SDPA Backward | FP32, FP16, BFP16, each tensor independent | Op-defined | CPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaBwd`); see [SDPA Restrictions](#sdpa-restrictions) |
@@ -92,7 +92,7 @@ Terms used below:
 | Rule header | Operations | Accepted data types |
 |-------------|------------|---------------------|
 | `BatchnormRules.hpp` | BatchNorm forward inference, forward inference with variance, forward training, backward | The data tensors (`x`, `y`; backward `dy`, `x`, `dx`) are independent float storage types. The per-channel tensors (`scale`, `bias`; backward `scale`, `dscale`, `dbias`) are one type, FP32, FP16 or BFP16 (no FP8). The statistics tensors (`mean`, inverse variance or variance, and in training the running statistics) are one type, FP32, FP16 or BFP16, and need not equal the scale type. Compute type: FP32, FP64, FP16 or BFP16. `epsilon` and `momentum` are scalars read as double and can have any type. Optional roles: in training the batch statistics, `momentum` and the running statistics; in backward the saved statistics. An absent statistics tensor takes the type of the first statistics tensor the node does carry, else the scale's type |
-| `ConvolutionRules.hpp` | Convolution forward (`x`, `w`, `y`), backward data (`dy`, `w`, `dx`), backward weights (`x`, `dy`, `dw`) | Each tensor any float storage type, in any combination. Compute type: FP32, FP64, FP16 or BFP16. FP8 data is not scaled by the node; a graph scales with separate pointwise nodes |
+| `ConvolutionRules.hpp` | Convolution forward (`x`, `w`, `y`), backward data (`dy`, `w`, `dx`), backward weights (`x`, `dy`, `dw`) | Floating-point branch: each tensor any float storage type or FP64, in any combination, with FP32, FP64, FP16 or BFP16 compute. Quantized integer branch: INT8 or UINT8 inputs (`x`/`w`, `dy`/`w`, `x`/`dy`) with INT32, INT8 or FLOAT output and INT32 compute. FP8/INT8 data is not scaled by the node; a graph scales with separate pointwise nodes |
 | `MatmulRules.hpp` | Matmul (`a`, `b`, `c`) | Each tensor any float storage type, in any combination; the products accumulate in the compute type and `c` is that accumulator converted to its own type. Compute type: FP32, FP64, FP16 or BFP16 |
 | `MatmulRules.hpp` | MoE grouped matmul forward (`token`, `weight`, `output`) | Float storage types, in any combination, accumulated in the compute type. `first_token_offset` is INT32; `token_index` and `token_ks` are INT32 or absent. Which routing tensors a mode needs is the routing contract (`checkMoeGroupedMatmulRouting`), not a data-type rule |
 | `MatmulRules.hpp` | MoE grouped matmul backward (`doutput`, `token`, `dweight`) | Float storage types, in any combination, accumulated in the compute type; `first_token_offset` is INT32 |
@@ -242,9 +242,9 @@ The data types a pointwise node may carry, by mode class, are in
 
 **Data types.** `acceptsPointwise(mode, types)` in `PointwiseRules.hpp` dispatches on the mode's class
 (`pointwiseModeClass`). It has no per-tuple list: `in0`, `in1`, `in2`, the output and the compute type are
-each checked against a family. Pointwise operands may be FP64 (the only operation that takes FP64 tensors),
-so the pointwise float storage types are FP32, FP16, BFP16, FP64 and the four FP8 formats. "Wide" compute
-is FP32 or FP64.
+each checked against a family. Pointwise operands may be FP64 (alongside Convolution storage and RMSNorm
+`inv_rms`), so the pointwise float storage types are FP32, FP16, BFP16, FP64 and the four FP8 formats.
+"Wide" compute is FP32 or FP64.
 
 | Mode class | Modes | Operand and output types | Compute type |
 |------------|-------|--------------------------|--------------|
@@ -355,10 +355,13 @@ backward.
 
 ### Resample Modes
 
-Forward and backward accept `MAXPOOL`, `AVGPOOL_EXCLUDE_PADDING` and `AVGPOOL_INCLUDE_PADDING` with
-`NEG_INF_PAD` or `ZERO_PAD` padding. The rule's index role is either `UNSET` (no index tensor) or `INT32`
-(index tensor present); `ResampleRules.hpp` does not say whether a node needs one. That follows from the
-mode: backward `MAXPOOL` requires the index tensor.
+Forward and backward support 1D, 2D and 3D spatial tensors (rank 3 to 5) and accept `MAXPOOL`,
+`AVGPOOL_EXCLUDE_PADDING` and `AVGPOOL_INCLUDE_PADDING` with `NEG_INF_PAD` or `ZERO_PAD` padding. The
+rule's index role is either `UNSET` (no index tensor) or `INT32` (index tensor present); `ResampleRules.hpp`
+does not say whether a node needs one. Shared structural validation (`ResampleValidation.hpp`) enforces
+positive dimensions, `pre_padding` and `post_padding` bounds, `generate_index` consistency with
+`index_tensor_uid`, AVGPOOL-with-index rejection and ragged/pass-by-value rejection: backward `MAXPOOL`
+requires the index tensor, forward `MAXPOOL` indices are optional, and `AVGPOOL` accepts no index tensor.
 
 ### Block-Scale Quantization
 
@@ -376,23 +379,28 @@ BFP16 take an FP32 scale; an FP8 format takes an FP32 or an `FP8_E8M0` scale; FP
 (`isMxNarrowStorageType`). A scale type that cannot span the ratio of a block's largest magnitude to the output
 type's largest finite value, such as `FP8_E8M0` for an FP32 `y`, is not accepted.
 
+Shared validation (`BlockScaleValidation.hpp`) enforces positive block sizes, non-empty matching shapes and
+non-pass-by-value operands: quantize requires exact block-partition scale dimensions and defaults `axis`
+to the last dimension; dequantize accepts padded scale tensors (`scaleDims[d] >= ceil(xDims[d] / block)`).
+`BlockScaleQuantizeAttributes::transpose` is strictly a frontend stride-inference hint (`infer_properties_node`);
+both references operate on the materialized `y` and `scale` strides.
+
 ## Use in the Integration Tests
 
 The integration test project selects this implementation with `--verification-mode cpu` (or as the last
-step of the default `auto` chain). The harness only registers bundles for CPU validation when every
-node type in the graph is in its CPU-required set. That set is a subset of the operations above:
-BatchNorm (all four variants), Layernorm (forward/backward), RMSNorm (forward/backward), Pointwise, and
-SDPA forward and backward (see `ReferenceOpCoverage.cpp` in the integration test project). SDPA bundles are
+step of the default `auto` chain). The harness registers bundles for CPU validation when every node type
+in the graph is in `cpuSupportedOps()` (`ReferenceOpCoverage.cpp` in the integration test project), which
+covers all **22** operations matching `OperationSignatureKey::getPlanBuilders()` (BatchNorm all 4 variants,
+BlockScale quantize/dequantize, Convolution fwd/bwd/wrw, Layernorm fwd/bwd, Matmul, MoE Grouped Matmul
+fwd/bwd, Pointwise, Reduction, Resample fwd/bwd, RMSNorm fwd/bwd, and SDPA fwd/bwd). SDPA bundles are
 additionally limited to `quick`-tier bundles with a bounded working set, to keep CPU time down. See the
 [integration test docs](../../../dnn-providers/integration-tests/docs/running-tests.md#verification-modes)
 for the verification modes.
 
-A graph is covered only when every one of its nodes is in the set, so a fused graph such as Convolution
-Forward + Pointwise is outside it. Convolution Forward and Matmul are not in the CPU set on purpose: no
-golden-bearing bundle uses them, and the CPU lane has a cost gate only for SDPA. The GPU lane is the fast route
-for them. It covers Convolution Forward, and covers Convolution Forward + Pointwise once Pointwise joins its
-set, which `TestPointwiseReferenceParity` requires as soon as the GPU reference accepts every pointwise graph
-this one does.
+`gpuSupportedOps()` covers all **21** non-Pointwise operations, so the GPU lane runs those operations on
+device (including Convolution Forward and Matmul) while `PointwiseAttributes` remains CPU-only until the
+remaining pointwise modes and dimension caps close (`TestPointwiseReferenceParity` requires adding
+`PointwiseAttributes` once that gap closes).
 
 ## Legend
 
@@ -400,11 +408,13 @@ this one does.
 - **FP16**: Half-precision floating point (16-bit)
 - **BFP16**: Brain floating point (16-bit)
 - **FP32**: Single-precision floating point (32-bit)
-- **FP8 (E4M3, E5M2, E4M3_FNUZ, E8M0)**: 8-bit floating point; E8M0 is the exponent-only block scale type
-- **FP6 (E2M3, E3M2), FP4 (E2M1)**: Micro-scaling (MX) narrow floating point types, used by block-scale quantization only
-- **FP64**: Pointwise tensors; also a compute type for the operations whose rule lists it
-- **INT32**: Index tensors (resample), MoE routing tensors, `GEN_INDEX` outputs, SDPA `seq_len` and page tables, and the pointwise INT32 data, `CMP_*` and `BINARY_SELECT` operands
-- **BOOLEAN**: Comparison and logical outputs, and `BINARY_SELECT` masks
+- **FP8 (E4M3, E5M2, E4M3_FNUZ, E5M2_FNUZ, E8M0)**: 8-bit floating point; `FP8_E8M0` is the exponent-only block scale type
+- **FP6 (E2M3, E3M2), FP4 (E2M1)**: Micro-scaling (MX) narrow floating point types, used by block-scale quantization and validators (packed or unpacked)
+- **FP64**: Convolution, pointwise and RMSNorm `inv_rms` tensors, validators, and a compute type for the operations whose rule lists it
+- **INT8, UINT8**: Quantized convolution storage types (`INT8` also a quantized output) and validator types
+- **INT32**: Quantized convolution compute/output, index tensors (resample), MoE routing tensors, `GEN_INDEX` outputs, SDPA `seq_len` and page tables, and the pointwise INT32 data, `CMP_*` and `BINARY_SELECT` operands; also a validator type
+- **INT64**: Validator type (also SDPA `ragged_offset` in the dense rewrite)
+- **BOOLEAN**: Comparison and logical outputs, and `BINARY_SELECT` masks; also a validator type
 
 ### Layouts
 - **NCHW**: Batch, Channels, Height, Width (2D, channel-first)

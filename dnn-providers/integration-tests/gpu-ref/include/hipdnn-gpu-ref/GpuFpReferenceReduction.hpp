@@ -23,14 +23,12 @@ inline std::vector<std::string>
     buildReductionDefines(hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
                           hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
                           hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
-                          unsigned int localSize,
-                          unsigned int numDims)
+                          unsigned int localSize)
 {
     std::vector<std::string> defines;
     defines.emplace_back(typeDefine("INPUT_TYPE", inputType));
     defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
     defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
-    defines.emplace_back(std::string("-DNUM_DIMS=") + std::to_string(numDims));
     defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
     return defines;
 }
@@ -39,13 +37,12 @@ template <typename InputDataType,
           typename OutputDataType,
           typename ComputeDataType,
           unsigned int localSize>
-inline std::vector<std::string> buildReductionDefines(unsigned int numDims)
+inline std::vector<std::string> buildReductionDefines()
 {
     return buildReductionDefines(nativeTypeToDataType<InputDataType>(),
                                  nativeTypeToDataType<OutputDataType>(),
                                  nativeTypeToDataType<ComputeDataType>(),
-                                 localSize,
-                                 numDims);
+                                 localSize);
 }
 
 } // namespace detail
@@ -75,8 +72,7 @@ public:
             "Reduction supports only float, double, half, and bfloat16 compute data types");
 
         auto defines = detail::
-            buildReductionDefines<InputDataType, OutputDataType, ComputeDataType, BLOCK_SIZE>(
-                static_cast<unsigned int>(input.dims().size()));
+            buildReductionDefines<InputDataType, OutputDataType, ComputeDataType, BLOCK_SIZE>();
 
         launchReduction(mode,
                         input.memory().deviceData(),
@@ -106,11 +102,8 @@ public:
     {
         validateInput(inputDims, outputDims, mode);
 
-        auto defines = detail::buildReductionDefines(inputType,
-                                                     outputType,
-                                                     computeType,
-                                                     BLOCK_SIZE,
-                                                     static_cast<unsigned int>(inputDims.size()));
+        auto defines
+            = detail::buildReductionDefines(inputType, outputType, computeType, BLOCK_SIZE);
 
         launchReduction(
             mode, inputPtr, inputDims, inputStrides, outputPtr, outputDims, outputStrides, defines);
@@ -130,22 +123,21 @@ private:
                               hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode)
     {
         // Validate tensor dimensions
-        if(inputDims.size() != outputDims.size())
+        if(inputDims.empty() || inputDims.size() != outputDims.size())
         {
             throw std::invalid_argument(
-                "Reduction expects input and output to have the same rank (input rank="
+                "Reduction expects input and output to have the same rank >= 1 (input rank="
                 + std::to_string(inputDims.size())
                 + ", output rank=" + std::to_string(outputDims.size()) + ")");
-        }
-
-        if(inputDims.size() > 5)
-        {
-            throw std::invalid_argument("Reduction supports tensors with at most 5 dimensions");
         }
 
         bool hasReducedDim = false;
         for(size_t i = 0; i < inputDims.size(); ++i)
         {
+            if(inputDims[i] <= 0 || outputDims[i] <= 0)
+            {
+                throw std::invalid_argument("Reduction requires positive dimensions");
+            }
             if(outputDims[i] != inputDims[i] && outputDims[i] != 1)
             {
                 throw std::invalid_argument("Reduction output dim[" + std::to_string(i)

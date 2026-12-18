@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace hipdnn_test_sdk::utilities
@@ -141,6 +142,20 @@ public:
     }
 
 private:
+    template <class T>
+    static bool isNanValue(T val)
+    {
+        if constexpr(std::is_floating_point_v<T>)
+        {
+            return std::isnan(val);
+        }
+        else
+        {
+            using hipdnn_data_sdk::types::isnan;
+            return isnan(val);
+        }
+    }
+
     template <typename TX, typename TY>
     static void validateInput(const hipdnn_data_sdk::utilities::TensorBase<TX>& x,
                               const hipdnn_data_sdk::utilities::TensorBase<TY>& y)
@@ -148,16 +163,20 @@ private:
         const auto& xDims = x.dims();
         const auto& yDims = y.dims();
 
-        if(xDims.size() != yDims.size())
+        if(xDims.empty() || xDims.size() != yDims.size())
         {
-            throw std::invalid_argument("Reduction expects X and Y to have the same rank (X rank="
-                                        + std::to_string(xDims.size())
-                                        + ", Y rank=" + std::to_string(yDims.size()) + ")");
+            throw std::invalid_argument(
+                "Reduction expects X and Y to have the same rank >= 1 (X rank="
+                + std::to_string(xDims.size()) + ", Y rank=" + std::to_string(yDims.size()) + ")");
         }
 
         bool hasReducedDim = false;
         for(size_t i = 0; i < xDims.size(); ++i)
         {
+            if(xDims[i] <= 0 || yDims[i] <= 0)
+            {
+                throw std::invalid_argument("Reduction requires positive dimensions");
+            }
             if(yDims[i] != xDims[i] && yDims[i] != 1)
             {
                 throw std::invalid_argument("Reduction: Y dim[" + std::to_string(i)
@@ -193,9 +212,13 @@ private:
         case ReductionMode::MUL_NO_ZEROS:
             return static_cast<ComputeDataType>(1);
         case ReductionMode::MIN_OP:
-            return std::numeric_limits<ComputeDataType>::max();
+            return std::numeric_limits<ComputeDataType>::has_infinity
+                       ? std::numeric_limits<ComputeDataType>::infinity()
+                       : std::numeric_limits<ComputeDataType>::max();
         case ReductionMode::MAX_OP:
-            return std::numeric_limits<ComputeDataType>::lowest();
+            return std::numeric_limits<ComputeDataType>::has_infinity
+                       ? -std::numeric_limits<ComputeDataType>::infinity()
+                       : std::numeric_limits<ComputeDataType>::lowest();
         default:
             throw std::invalid_argument("Unsupported reduction mode for initAccumulator");
         }
@@ -219,12 +242,39 @@ private:
             acc *= val;
             break;
         case ReductionMode::MIN_OP:
+            if(isNanValue(acc))
+            {
+                break;
+            }
+            if(isNanValue(val))
+            {
+                acc = val;
+                break;
+            }
             acc = std::min(acc, val);
             break;
         case ReductionMode::MAX_OP:
+            if(isNanValue(acc))
+            {
+                break;
+            }
+            if(isNanValue(val))
+            {
+                acc = val;
+                break;
+            }
             acc = std::max(acc, val);
             break;
         case ReductionMode::AMAX:
+            if(isNanValue(acc))
+            {
+                break;
+            }
+            if(isNanValue(val))
+            {
+                acc = val;
+                break;
+            }
             acc = std::max(acc, abs(val));
             break;
         case ReductionMode::NORM1:

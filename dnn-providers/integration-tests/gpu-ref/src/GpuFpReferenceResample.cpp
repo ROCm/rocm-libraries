@@ -69,7 +69,8 @@ void GpuFpReferenceResample::launchForward(const void* xPtr,
                                            const ResampleSpatialParams& spatialParams,
                                            const ResampleModeParams& modeParams,
                                            std::vector<std::string>& defines,
-                                           void* indexPtr)
+                                           void* indexPtr,
+                                           const std::vector<int64_t>* indexStrides)
 {
     addModesToCompileDefines(defines, modeParams.resampleMode, modeParams.paddingMode);
     defines.emplace_back(std::string("-DSPATIAL_DIMS=") + std::to_string(xSpatialDims.size()));
@@ -85,6 +86,11 @@ void GpuFpReferenceResample::launchForward(const void* xPtr,
     std::memcpy(args.xStrides, xStrides.data(), xStrides.size() * sizeof(int64_t));
     std::memcpy(args.ySpatialDims, ySpatialDims.data(), ySpatialDims.size() * sizeof(int64_t));
     std::memcpy(args.yStrides, yStrides.data(), yStrides.size() * sizeof(int64_t));
+    if(indexPtr != nullptr && indexStrides != nullptr)
+    {
+        std::memcpy(
+            args.indexStrides, indexStrides->data(), indexStrides->size() * sizeof(int64_t));
+    }
     std::memcpy(args.prePadding,
                 spatialParams.prePadding.data(),
                 spatialParams.prePadding.size() * sizeof(int64_t));
@@ -99,11 +105,8 @@ void GpuFpReferenceResample::launchForward(const void* xPtr,
     args.n = static_cast<long long>(batchChannelDims[0]);
     args.c = static_cast<long long>(batchChannelDims[1]);
 
-    detail::launchKernel1d(kernel.function(),
-                           (outputElementCount + BLOCK_SIZE - 1) / BLOCK_SIZE,
-                           BLOCK_SIZE,
-                           &args,
-                           sizeof(args));
+    detail::launchGridStride1d(
+        kernel.function(), outputElementCount, &args, sizeof(args), BLOCK_SIZE);
 }
 
 void GpuFpReferenceResample::launchBackward(const void* dyPtr,
@@ -116,7 +119,8 @@ void GpuFpReferenceResample::launchBackward(const void* dyPtr,
                                             const ResampleSpatialParams& spatialParams,
                                             const ResampleModeParams& modeParams,
                                             std::vector<std::string>& defines,
-                                            const void* indexPtr)
+                                            const void* indexPtr,
+                                            const std::vector<int64_t>* indexStrides)
 {
     addModesToCompileDefines(defines, modeParams.resampleMode, modeParams.paddingMode);
     defines.emplace_back(std::string("-DSPATIAL_DIMS=") + std::to_string(dySpatialDims.size()));
@@ -130,6 +134,11 @@ void GpuFpReferenceResample::launchBackward(const void* dyPtr,
     args.index = indexPtr;
     std::memcpy(args.dySpatialDims, dySpatialDims.data(), dySpatialDims.size() * sizeof(int64_t));
     std::memcpy(args.dyStrides, dyStrides.data(), dyStrides.size() * sizeof(int64_t));
+    if(indexPtr != nullptr && indexStrides != nullptr)
+    {
+        std::memcpy(
+            args.indexStrides, indexStrides->data(), indexStrides->size() * sizeof(int64_t));
+    }
     std::memcpy(args.dxSpatialDims, dxSpatialDims.data(), dxSpatialDims.size() * sizeof(int64_t));
     std::memcpy(args.dxStrides, dxStrides.data(), dxStrides.size() * sizeof(int64_t));
     std::memcpy(args.prePadding,
@@ -146,11 +155,7 @@ void GpuFpReferenceResample::launchBackward(const void* dyPtr,
     args.n = static_cast<long long>(batchChannelDims[0]);
     args.c = static_cast<long long>(batchChannelDims[1]);
 
-    detail::launchKernel1d(kernel.function(),
-                           (numDxElements + BLOCK_SIZE - 1) / BLOCK_SIZE,
-                           BLOCK_SIZE,
-                           &args,
-                           sizeof(args));
+    detail::launchGridStride1d(kernel.function(), numDxElements, &args, sizeof(args), BLOCK_SIZE);
 }
 
 } // namespace hipdnn_gpu_ref

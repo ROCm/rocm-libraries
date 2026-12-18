@@ -3,6 +3,8 @@
 
 #include "GpuBatchnormFwdTrainRefTestFixture.hpp"
 #include "QuickCases.hpp"
+#include <cmath>
+#include <limits>
 
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_test_sdk::utilities;
@@ -577,3 +579,251 @@ INSTANTIATE_TEST_SUITE_P(
     TestGpuBatchnormFwdTrainRef5DFp32,
     testing::Combine(testing::Values(TensorLayout::NCDHW, TensorLayout::NDHWC),
                      ::testing::ValuesIn(getBatchnormLargeStress5DTestCases())));
+
+TEST(TestGpuBatchnormFwdTrainRefRunningStats, PreservesInfRunningMean)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> dims = {2, 2, 4, 4};
+    const std::vector<int64_t> affineDims = {1, 2, 1, 1};
+
+    Tensor<float> x(dims);
+    Tensor<float> scale(affineDims);
+    Tensor<float> bias(affineDims);
+    Tensor<float> yCpu(dims);
+    Tensor<float> yGpu(dims);
+    Tensor<float> meanCpu(affineDims);
+    Tensor<float> meanGpu(affineDims);
+    Tensor<float> invVarCpu(affineDims);
+    Tensor<float> invVarGpu(affineDims);
+    Tensor<float> prevRunMean(affineDims);
+    Tensor<float> prevRunVar(affineDims);
+    Tensor<float> nextRunMeanCpu(affineDims);
+    Tensor<float> nextRunMeanGpu(affineDims);
+    Tensor<float> nextRunVarCpu(affineDims);
+    Tensor<float> nextRunVarGpu(affineDims);
+
+    const auto seed = getGlobalTestSeed();
+    fillWithRandomValues(x, -1.0f, 1.0f, seed);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed + 1);
+    fillWithRandomValues(bias, -1.0f, 1.0f, seed + 2);
+    prevRunMean.setHostValue(std::numeric_limits<float>::infinity(), 0, 0, 0, 0);
+    prevRunMean.setHostValue(-std::numeric_limits<float>::infinity(), 0, 1, 0, 0);
+    prevRunVar.fillWithValue(1.0f);
+
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+    prevRunMean.memory().hostData();
+    prevRunVar.memory().hostData();
+
+    constexpr double EPSILON = 1e-5;
+    constexpr double MOMENTUM = 0.1;
+    CpuFpReferenceBatchnorm::fwdTraining<float, float, float, float, float>(x,
+                                                                            scale,
+                                                                            bias,
+                                                                            yCpu,
+                                                                            EPSILON,
+                                                                            MOMENTUM,
+                                                                            &meanCpu,
+                                                                            &invVarCpu,
+                                                                            &prevRunMean,
+                                                                            &prevRunVar,
+                                                                            &nextRunMeanCpu,
+                                                                            &nextRunVarCpu);
+    GpuFpReferenceBatchnorm::fwdTraining<float, float, float, float, float>(x,
+                                                                            scale,
+                                                                            bias,
+                                                                            yGpu,
+                                                                            EPSILON,
+                                                                            MOMENTUM,
+                                                                            &meanGpu,
+                                                                            &invVarGpu,
+                                                                            &prevRunMean,
+                                                                            &prevRunVar,
+                                                                            &nextRunMeanGpu,
+                                                                            &nextRunVarGpu);
+
+    assertAllClose(yCpu, yGpu, getToleranceTraining<float>());
+    assertAllClose(meanCpu, meanGpu, getToleranceTraining<float>());
+    assertAllClose(invVarCpu, invVarGpu, getToleranceTraining<float>());
+    assertAllClose(nextRunVarCpu, nextRunVarGpu, getToleranceTraining<float>());
+
+    nextRunMeanGpu.memory().hostData();
+    const float cpuPosInf = nextRunMeanCpu.getHostValue(0, 0, 0, 0);
+    const float gpuPosInf = nextRunMeanGpu.getHostValue(0, 0, 0, 0);
+    EXPECT_FALSE(std::isnan(cpuPosInf));
+    EXPECT_FALSE(std::isnan(gpuPosInf));
+    EXPECT_TRUE(std::isinf(cpuPosInf) && cpuPosInf > 0.0f);
+    EXPECT_TRUE(std::isinf(gpuPosInf) && gpuPosInf > 0.0f);
+
+    const float cpuNegInf = nextRunMeanCpu.getHostValue(0, 1, 0, 0);
+    const float gpuNegInf = nextRunMeanGpu.getHostValue(0, 1, 0, 0);
+    EXPECT_FALSE(std::isnan(cpuNegInf));
+    EXPECT_FALSE(std::isnan(gpuNegInf));
+    EXPECT_TRUE(std::isinf(cpuNegInf) && cpuNegInf < 0.0f);
+    EXPECT_TRUE(std::isinf(gpuNegInf) && gpuNegInf < 0.0f);
+}
+
+TEST(TestGpuBatchnormFwdTrainRefWelford, LargeOffsetMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t K_CHANNELS = 2;
+    constexpr int64_t K_SPATIAL = 32;
+    const std::vector<int64_t> dims = {1, K_CHANNELS, K_SPATIAL, K_SPATIAL};
+    const std::vector<int64_t> affineDims = {1, K_CHANNELS, 1, 1};
+
+    Tensor<float> x(dims);
+    Tensor<float> scale(affineDims);
+    Tensor<float> bias(affineDims);
+    Tensor<float> yCpu(dims);
+    Tensor<float> yGpu(dims);
+    Tensor<float> meanCpu(affineDims);
+    Tensor<float> meanGpu(affineDims);
+    Tensor<float> invVarCpu(affineDims);
+    Tensor<float> invVarGpu(affineDims);
+    Tensor<float> prevRunMean(affineDims);
+    Tensor<float> prevRunVar(affineDims);
+    Tensor<float> nextRunMeanCpu(affineDims);
+    Tensor<float> nextRunMeanGpu(affineDims);
+    Tensor<float> nextRunVarCpu(affineDims);
+    Tensor<float> nextRunVarGpu(affineDims);
+
+    for(int64_t c = 0; c < K_CHANNELS; ++c)
+    {
+        const float offset = (c == 0) ? 1e5f : -1e5f;
+        scale.setHostValue((c == 0) ? 1.25f : 0.75f, 0, c, 0, 0);
+        bias.setHostValue((c == 0) ? 0.5f : -0.5f, 0, c, 0, 0);
+        prevRunMean.setHostValue(offset * 0.5f, 0, c, 0, 0);
+        prevRunVar.setHostValue(0.8f, 0, c, 0, 0);
+
+        for(int64_t h = 0; h < K_SPATIAL; ++h)
+        {
+            for(int64_t w = 0; w < K_SPATIAL; ++w)
+            {
+                const int64_t idx = (h * K_SPATIAL) + w;
+                const float delta = (c == 0) ? static_cast<float>((idx % 13) - 6) * 0.1f
+                                             : static_cast<float>((idx % 9) - 4) * 0.15f;
+                x.setHostValue(offset + delta, 0, c, h, w);
+            }
+        }
+    }
+
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+    prevRunMean.memory().hostData();
+    prevRunVar.memory().hostData();
+
+    constexpr double EPSILON = 1e-5;
+    constexpr double MOMENTUM = 0.1;
+    CpuFpReferenceBatchnorm::fwdTraining<float, float, float, float, float>(x,
+                                                                            scale,
+                                                                            bias,
+                                                                            yCpu,
+                                                                            EPSILON,
+                                                                            MOMENTUM,
+                                                                            &meanCpu,
+                                                                            &invVarCpu,
+                                                                            &prevRunMean,
+                                                                            &prevRunVar,
+                                                                            &nextRunMeanCpu,
+                                                                            &nextRunVarCpu);
+    GpuFpReferenceBatchnorm::fwdTraining<float, float, float, float, float>(x,
+                                                                            scale,
+                                                                            bias,
+                                                                            yGpu,
+                                                                            EPSILON,
+                                                                            MOMENTUM,
+                                                                            &meanGpu,
+                                                                            &invVarGpu,
+                                                                            &prevRunMean,
+                                                                            &prevRunVar,
+                                                                            &nextRunMeanGpu,
+                                                                            &nextRunVarGpu);
+
+    assertAllClose(yCpu, yGpu, getToleranceTraining<float>());
+    assertAllClose(meanCpu, meanGpu, 1e-2f);
+    assertAllClose(invVarCpu, invVarGpu, 1e-5f);
+    assertAllClose(nextRunMeanCpu, nextRunMeanGpu, 1e-2f);
+    assertAllClose(nextRunVarCpu, nextRunVarGpu, getToleranceTraining<float>());
+}
+
+TEST(TestGpuBatchnormFwdTrainRefWelford, LargeChannelExtentMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    constexpr int64_t K_EXTENT = 1024;
+    const std::vector<int64_t> dims = {1, 1, K_EXTENT, K_EXTENT};
+    const std::vector<int64_t> affineDims = {1, 1, 1, 1};
+
+    Tensor<float> x(dims);
+    Tensor<float> scale(affineDims);
+    Tensor<float> bias(affineDims);
+    Tensor<float> yCpu(dims);
+    Tensor<float> yGpu(dims);
+    Tensor<float> meanCpu(affineDims);
+    Tensor<float> meanGpu(affineDims);
+    Tensor<float> invVarCpu(affineDims);
+    Tensor<float> invVarGpu(affineDims);
+    Tensor<float> prevRunMean(affineDims);
+    Tensor<float> prevRunVar(affineDims);
+    Tensor<float> nextRunMeanCpu(affineDims);
+    Tensor<float> nextRunMeanGpu(affineDims);
+    Tensor<float> nextRunVarCpu(affineDims);
+    Tensor<float> nextRunVarGpu(affineDims);
+
+    for(int64_t h = 0; h < K_EXTENT; ++h)
+    {
+        for(int64_t w = 0; w < K_EXTENT; ++w)
+        {
+            const int64_t idx = (h * K_EXTENT) + w;
+            x.setHostValue(10.0f + static_cast<float>((idx % 17) - 8) * 0.01f, 0, 0, h, w);
+        }
+    }
+
+    scale.setHostValue(1.5f, 0, 0, 0, 0);
+    bias.setHostValue(-0.25f, 0, 0, 0, 0);
+    prevRunMean.setHostValue(0.5f, 0, 0, 0, 0);
+    prevRunVar.setHostValue(1.2f, 0, 0, 0, 0);
+
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+    prevRunMean.memory().hostData();
+    prevRunVar.memory().hostData();
+
+    constexpr double EPSILON = 1e-5;
+    constexpr double MOMENTUM = 0.1;
+    CpuFpReferenceBatchnorm::fwdTraining<float, float, float, float, float>(x,
+                                                                            scale,
+                                                                            bias,
+                                                                            yCpu,
+                                                                            EPSILON,
+                                                                            MOMENTUM,
+                                                                            &meanCpu,
+                                                                            &invVarCpu,
+                                                                            &prevRunMean,
+                                                                            &prevRunVar,
+                                                                            &nextRunMeanCpu,
+                                                                            &nextRunVarCpu);
+    GpuFpReferenceBatchnorm::fwdTraining<float, float, float, float, float>(x,
+                                                                            scale,
+                                                                            bias,
+                                                                            yGpu,
+                                                                            EPSILON,
+                                                                            MOMENTUM,
+                                                                            &meanGpu,
+                                                                            &invVarGpu,
+                                                                            &prevRunMean,
+                                                                            &prevRunVar,
+                                                                            &nextRunMeanGpu,
+                                                                            &nextRunVarGpu);
+
+    assertAllClose(yCpu, yGpu, getToleranceTraining<float>());
+    assertAllClose(meanCpu, meanGpu, 1e-5f);
+    assertAllClose(invVarCpu, invVarGpu, 1e-4f);
+    assertAllClose(nextRunMeanCpu, nextRunMeanGpu, 1e-5f);
+    assertAllClose(nextRunVarCpu, nextRunVarGpu, 1e-5f);
+}

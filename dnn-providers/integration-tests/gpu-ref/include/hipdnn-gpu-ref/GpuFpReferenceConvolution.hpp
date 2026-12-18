@@ -7,6 +7,7 @@
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/convolution_common_generated.h>
 #include <hipdnn_test_sdk/utilities/ConvolutionValidation.hpp>
 
 #include <cstdint>
@@ -68,10 +69,12 @@ public:
                       const std::vector<int64_t>& padding,
                       double alpha = 1.0,
                       double beta = 0.0,
-                      bool useTf32 = false)
+                      bool useTf32 = false,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         fprop<XDataType, WDataType, YDataType, ComputeDataType>(
-            x, w, y, convStrides, dilations, padding, padding, alpha, beta, useTf32);
+            x, w, y, convStrides, dilations, padding, padding, alpha, beta, useTf32, convMode);
     }
 
     // TensorBase overload — asymmetric padding.
@@ -89,7 +92,9 @@ public:
                       const std::vector<int64_t>& postPadding,
                       double alpha = 1.0,
                       double beta = 0.0,
-                      bool useTf32 = false)
+                      bool useTf32 = false,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         fprop<XDataType, WDataType, YDataType, ComputeDataType>(x.memory().deviceData(),
                                                                 w.memory().deviceData(),
@@ -106,7 +111,8 @@ public:
                                                                 postPadding,
                                                                 alpha,
                                                                 beta,
-                                                                useTf32);
+                                                                useTf32,
+                                                                convMode);
         y.memory().markDeviceModified();
     }
 
@@ -132,7 +138,9 @@ public:
                       const std::vector<int64_t>& postPadding,
                       double alpha = 1.0,
                       double beta = 0.0,
-                      bool useTf32 = false)
+                      bool useTf32 = false,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         fpropWithDefines(detail::buildConvDefines(xType, wType, yType, computeType, useTf32),
                          xPtr,
@@ -149,7 +157,8 @@ public:
                          prePadding,
                          postPadding,
                          alpha,
-                         beta);
+                         beta,
+                         convMode);
     }
 
     // --- Backward data gradient (dgrad) ---
@@ -168,10 +177,12 @@ public:
                       const std::vector<int64_t>& dilations,
                       const std::vector<int64_t>& padding,
                       double alpha = 1.0,
-                      double beta = 0.0)
+                      double beta = 0.0,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         dgrad<DxDataType, WDataType, DyDataType, ComputeDataType>(
-            gradX, w, gradY, convStrides, dilations, padding, padding, alpha, beta);
+            gradX, w, gradY, convStrides, dilations, padding, padding, alpha, beta, convMode);
     }
 
     template <class DxDataType,
@@ -186,7 +197,9 @@ public:
                       const std::vector<int64_t>& prePadding,
                       const std::vector<int64_t>& postPadding,
                       double alpha = 1.0,
-                      double beta = 0.0)
+                      double beta = 0.0,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         dgradWithDefines(
             detail::buildConvDefines<DxDataType, WDataType, DyDataType, ComputeDataType>(),
@@ -204,7 +217,8 @@ public:
             prePadding,
             postPadding,
             alpha,
-            beta);
+            beta,
+            convMode);
 
         gradX.memory().markDeviceModified();
     }
@@ -230,7 +244,9 @@ public:
                       const std::vector<int64_t>& prePadding,
                       const std::vector<int64_t>& postPadding,
                       double alpha = 1.0,
-                      double beta = 0.0)
+                      double beta = 0.0,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         dgradWithDefines(detail::buildConvDefines(dxType, wType, dyType, computeType),
                          dxPtr,
@@ -247,7 +263,8 @@ public:
                          prePadding,
                          postPadding,
                          alpha,
-                         beta);
+                         beta,
+                         convMode);
     }
 
     // --- Backward weight gradient (wgrad) ---
@@ -266,10 +283,12 @@ public:
                       const std::vector<int64_t>& dilations,
                       const std::vector<int64_t>& padding,
                       double alpha = 1.0,
-                      double beta = 0.0)
+                      double beta = 0.0,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         wgrad<XDataType, DwDataType, DyDataType, ComputeDataType>(
-            x, gradW, gradY, convStrides, dilations, padding, padding, alpha, beta);
+            x, gradW, gradY, convStrides, dilations, padding, padding, alpha, beta, convMode);
     }
 
     template <class XDataType,
@@ -284,7 +303,9 @@ public:
                       const std::vector<int64_t>& prePadding,
                       const std::vector<int64_t>& postPadding,
                       double alpha = 1.0,
-                      double beta = 0.0)
+                      double beta = 0.0,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         wgradWithDefines(
             detail::buildConvDefines<XDataType, DwDataType, DyDataType, ComputeDataType>(),
@@ -302,7 +323,8 @@ public:
             prePadding,
             postPadding,
             alpha,
-            beta);
+            beta,
+            convMode);
 
         gradW.memory().markDeviceModified();
     }
@@ -328,7 +350,9 @@ public:
                       const std::vector<int64_t>& prePadding,
                       const std::vector<int64_t>& postPadding,
                       double alpha = 1.0,
-                      double beta = 0.0)
+                      double beta = 0.0,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         wgradWithDefines(detail::buildConvDefines(xType, dwType, dyType, computeType),
                          xPtr,
@@ -345,7 +369,8 @@ public:
                          prePadding,
                          postPadding,
                          alpha,
-                         beta);
+                         beta,
+                         convMode);
     }
 
 private:
@@ -370,7 +395,9 @@ private:
                       const std::vector<int64_t>& postPadding,
                       double alpha = 1.0,
                       double beta = 0.0,
-                      bool useTf32 = false)
+                      bool useTf32 = false,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         fpropWithDefines(
             detail::buildConvDefines<XDataType, WDataType, YDataType, ComputeDataType>(useTf32),
@@ -388,7 +415,8 @@ private:
             prePadding,
             postPadding,
             alpha,
-            beta);
+            beta,
+            convMode);
     }
 
     static void fpropWithDefines(const std::vector<std::string>& defines,
@@ -406,10 +434,14 @@ private:
                                  const std::vector<int64_t>& prePadding,
                                  const std::vector<int64_t>& postPadding,
                                  double alpha,
-                                 double beta)
+                                 double beta,
+                                 hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode)
     {
-        validateInput(xDims, wDims, yDims, convStrides, dilations, prePadding, postPadding);
+        validateInput(
+            xDims, wDims, yDims, convStrides, dilations, prePadding, postPadding, convMode);
 
+        const bool flipFilter
+            = (convMode == hipdnn_flatbuffers_sdk::data_objects::ConvMode::CONVOLUTION);
         const auto nDims = xDims.size();
 
         // Only prePadding is passed to the kernel. Post-padding is implicitly
@@ -430,7 +462,8 @@ private:
                           prePadding,
                           defines,
                           alpha,
-                          beta);
+                          beta,
+                          flipFilter);
         }
         else if(nDims == 4)
         {
@@ -448,7 +481,8 @@ private:
                           prePadding,
                           defines,
                           alpha,
-                          beta);
+                          beta,
+                          flipFilter);
         }
         else if(nDims == 5)
         {
@@ -466,13 +500,27 @@ private:
                           prePadding,
                           defines,
                           alpha,
-                          beta);
+                          beta,
+                          flipFilter);
         }
         else
         {
-            throw std::invalid_argument(
-                "GPU kernels support 1D/2D/3D convolutions (tensor rank 3/4/5), got rank "
-                + std::to_string(nDims));
+            launchFpropNd(xPtr,
+                          wPtr,
+                          yPtr,
+                          xDims,
+                          wDims,
+                          yDims,
+                          xStrides,
+                          wStrides,
+                          yStrides,
+                          convStrides,
+                          dilations,
+                          prePadding,
+                          defines,
+                          alpha,
+                          beta,
+                          flipFilter);
         }
     }
 
@@ -493,10 +541,14 @@ private:
                                  const std::vector<int64_t>& prePadding,
                                  const std::vector<int64_t>& postPadding,
                                  double alpha,
-                                 double beta)
+                                 double beta,
+                                 hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode)
     {
-        validateInput(dxDims, wDims, dyDims, convStrides, dilations, prePadding, postPadding);
+        validateInput(
+            dxDims, wDims, dyDims, convStrides, dilations, prePadding, postPadding, convMode);
 
+        const bool flipFilter
+            = (convMode == hipdnn_flatbuffers_sdk::data_objects::ConvMode::CONVOLUTION);
         const auto nDims = dxDims.size();
 
         // Only prePadding is passed to the kernel. Post-padding is implicitly
@@ -517,7 +569,8 @@ private:
                           prePadding,
                           defines,
                           alpha,
-                          beta);
+                          beta,
+                          flipFilter);
         }
         else if(nDims == 4)
         {
@@ -535,9 +588,10 @@ private:
                           prePadding,
                           defines,
                           alpha,
-                          beta);
+                          beta,
+                          flipFilter);
         }
-        else
+        else if(nDims == 5)
         {
             launchDgrad3d(dxPtr,
                           wPtr,
@@ -553,7 +607,27 @@ private:
                           prePadding,
                           defines,
                           alpha,
-                          beta);
+                          beta,
+                          flipFilter);
+        }
+        else
+        {
+            launchDgradNd(dxPtr,
+                          wPtr,
+                          dyPtr,
+                          dxDims,
+                          wDims,
+                          dyDims,
+                          dxStrides,
+                          wStrides,
+                          dyStrides,
+                          convStrides,
+                          dilations,
+                          prePadding,
+                          defines,
+                          alpha,
+                          beta,
+                          flipFilter);
         }
     }
 
@@ -572,10 +646,14 @@ private:
                                  const std::vector<int64_t>& prePadding,
                                  const std::vector<int64_t>& postPadding,
                                  double alpha,
-                                 double beta)
+                                 double beta,
+                                 hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode)
     {
-        validateInput(xDims, dwDims, dyDims, convStrides, dilations, prePadding, postPadding);
+        validateInput(
+            xDims, dwDims, dyDims, convStrides, dilations, prePadding, postPadding, convMode);
 
+        const bool flipFilter
+            = (convMode == hipdnn_flatbuffers_sdk::data_objects::ConvMode::CONVOLUTION);
         const auto nDims = xDims.size();
 
         // Only prePadding is passed to the kernel. Post-padding is implicitly
@@ -596,7 +674,8 @@ private:
                           prePadding,
                           defines,
                           alpha,
-                          beta);
+                          beta,
+                          flipFilter);
         }
         else if(nDims == 4)
         {
@@ -614,9 +693,10 @@ private:
                           prePadding,
                           defines,
                           alpha,
-                          beta);
+                          beta,
+                          flipFilter);
         }
-        else
+        else if(nDims == 5)
         {
             launchWgrad3d(xPtr,
                           dwPtr,
@@ -632,7 +712,27 @@ private:
                           prePadding,
                           defines,
                           alpha,
-                          beta);
+                          beta,
+                          flipFilter);
+        }
+        else
+        {
+            launchWgradNd(xPtr,
+                          dwPtr,
+                          dyPtr,
+                          xDims,
+                          dwDims,
+                          dyDims,
+                          xStrides,
+                          dwStrides,
+                          dyStrides,
+                          convStrides,
+                          dilations,
+                          prePadding,
+                          defines,
+                          alpha,
+                          beta,
+                          flipFilter);
         }
     }
 
@@ -644,15 +744,13 @@ private:
                               const std::vector<int64_t>& strides,
                               const std::vector<int64_t>& dilations,
                               const std::vector<int64_t>& prePadding,
-                              const std::vector<int64_t>& postPadding)
+                              const std::vector<int64_t>& postPadding,
+                              hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode)
     {
-        const auto nDims = xDims.size();
-
-        // GPU kernels only support 1D (3), 2D (4), and 3D (5) convolutions
-        if(nDims != 3 && nDims != 4 && nDims != 5)
+        if(!hipdnn_test_sdk::utilities::isSupportedConvMode(convMode))
         {
-            throw std::invalid_argument("Input tensor must have 3 dimensions (1D conv), "
-                                        "4 dimensions (2D conv), or 5 dimensions (3D conv)");
+            throw std::invalid_argument(
+                "Unsupported convolution mode (expected CROSS_CORRELATION or CONVOLUTION)");
         }
 
         hipdnn_test_sdk::utilities::validateConvolutionParams(
@@ -675,7 +773,8 @@ private:
                               const std::vector<int64_t>& padding,
                               const std::vector<std::string>& defines,
                               double alpha,
-                              double beta);
+                              double beta,
+                              bool flipFilter);
 
     static void launchFprop2d(const void* xPtr,
                               const void* wPtr,
@@ -691,7 +790,8 @@ private:
                               const std::vector<int64_t>& padding,
                               const std::vector<std::string>& defines,
                               double alpha,
-                              double beta);
+                              double beta,
+                              bool flipFilter);
 
     static void launchFprop3d(const void* xPtr,
                               const void* wPtr,
@@ -707,7 +807,25 @@ private:
                               const std::vector<int64_t>& padding,
                               const std::vector<std::string>& defines,
                               double alpha,
-                              double beta);
+                              double beta,
+                              bool flipFilter);
+
+    static void launchFpropNd(const void* xPtr,
+                              const void* wPtr,
+                              void* yPtr,
+                              const std::vector<int64_t>& xDims,
+                              const std::vector<int64_t>& wDims,
+                              const std::vector<int64_t>& yDims,
+                              const std::vector<int64_t>& xTensorStrides,
+                              const std::vector<int64_t>& wTensorStrides,
+                              const std::vector<int64_t>& yTensorStrides,
+                              const std::vector<int64_t>& convStrides,
+                              const std::vector<int64_t>& dilations,
+                              const std::vector<int64_t>& padding,
+                              const std::vector<std::string>& defines,
+                              double alpha,
+                              double beta,
+                              bool flipFilter);
 
     // --- Dgrad kernel launchers (defined in GpuFpReferenceConvolution.cpp) ---
 
@@ -725,7 +843,8 @@ private:
                               const std::vector<int64_t>& padding,
                               const std::vector<std::string>& defines,
                               double alpha,
-                              double beta);
+                              double beta,
+                              bool flipFilter);
 
     static void launchDgrad2d(void* dxPtr,
                               const void* wPtr,
@@ -741,7 +860,8 @@ private:
                               const std::vector<int64_t>& padding,
                               const std::vector<std::string>& defines,
                               double alpha,
-                              double beta);
+                              double beta,
+                              bool flipFilter);
 
     static void launchDgrad3d(void* dxPtr,
                               const void* wPtr,
@@ -757,7 +877,25 @@ private:
                               const std::vector<int64_t>& padding,
                               const std::vector<std::string>& defines,
                               double alpha,
-                              double beta);
+                              double beta,
+                              bool flipFilter);
+
+    static void launchDgradNd(void* dxPtr,
+                              const void* wPtr,
+                              const void* dyPtr,
+                              const std::vector<int64_t>& dxDims,
+                              const std::vector<int64_t>& wDims,
+                              const std::vector<int64_t>& dyDims,
+                              const std::vector<int64_t>& dxTensorStrides,
+                              const std::vector<int64_t>& wTensorStrides,
+                              const std::vector<int64_t>& dyTensorStrides,
+                              const std::vector<int64_t>& convStrides,
+                              const std::vector<int64_t>& dilations,
+                              const std::vector<int64_t>& padding,
+                              const std::vector<std::string>& defines,
+                              double alpha,
+                              double beta,
+                              bool flipFilter);
 
     // --- Wgrad kernel launchers (defined in GpuFpReferenceConvolution.cpp) ---
 
@@ -775,7 +913,8 @@ private:
                               const std::vector<int64_t>& padding,
                               const std::vector<std::string>& defines,
                               double alpha,
-                              double beta);
+                              double beta,
+                              bool flipFilter);
 
     static void launchWgrad2d(const void* xPtr,
                               void* dwPtr,
@@ -791,7 +930,8 @@ private:
                               const std::vector<int64_t>& padding,
                               const std::vector<std::string>& defines,
                               double alpha,
-                              double beta);
+                              double beta,
+                              bool flipFilter);
 
     static void launchWgrad3d(const void* xPtr,
                               void* dwPtr,
@@ -807,7 +947,25 @@ private:
                               const std::vector<int64_t>& padding,
                               const std::vector<std::string>& defines,
                               double alpha,
-                              double beta);
+                              double beta,
+                              bool flipFilter);
+
+    static void launchWgradNd(const void* xPtr,
+                              void* dwPtr,
+                              const void* dyPtr,
+                              const std::vector<int64_t>& xDims,
+                              const std::vector<int64_t>& dwDims,
+                              const std::vector<int64_t>& dyDims,
+                              const std::vector<int64_t>& xTensorStrides,
+                              const std::vector<int64_t>& dwTensorStrides,
+                              const std::vector<int64_t>& dyTensorStrides,
+                              const std::vector<int64_t>& convStrides,
+                              const std::vector<int64_t>& dilations,
+                              const std::vector<int64_t>& padding,
+                              const std::vector<std::string>& defines,
+                              double alpha,
+                              double beta,
+                              bool flipFilter);
 };
 
 } // namespace hipdnn_gpu_ref

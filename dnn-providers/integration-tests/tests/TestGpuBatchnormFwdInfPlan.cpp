@@ -372,6 +372,54 @@ TEST(TestGpuBatchnormFwdInfPlanBuilder, IsNotApplicableForTypesOutsideRule)
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
 }
 
+TEST(TestGpuBatchnormFwdInfPlanBuilder, IsApplicableFalseWhenTensorIsRagged)
+{
+    const auto baseBuilder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const auto graphT = UnPackGraph(baseBuilder.GetBufferPointer());
+    ASSERT_FALSE(graphT->tensors.empty());
+    graphT->tensors[0]->ragged_offset_tensor_uid = graphT->tensors[0]->uid;
+
+    flatbuffers::FlatBufferBuilder raggedBuilder;
+    raggedBuilder.Finish(Graph::Pack(raggedBuilder, graphT.get()));
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper raggedGraph(
+        raggedBuilder.GetBufferPointer(), raggedBuilder.GetSize());
+
+    const GpuBatchnormFwdInfPlanBuilder patient;
+    EXPECT_FALSE(patient.isApplicable(raggedGraph.getNode(0), raggedGraph.getTensorMap()));
+}
+
+TEST(TestGpuBatchnormFwdInfPlanBuilder, IsApplicableFalseWhenNonScalarOperandIsPassByValue)
+{
+    const auto baseBuilder = hipdnn_test_sdk::utilities::createValidBatchnormInferenceGraph();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper baseGraph(
+        baseBuilder.GetBufferPointer(), baseBuilder.GetSize());
+    const GpuBatchnormFwdInfPlanBuilder patient;
+    ASSERT_TRUE(patient.isApplicable(baseGraph.getNode(0), baseGraph.getTensorMap()));
+
+    // Runtime pass-by-value on any operand must be declined.
+    for(size_t i = 0; i < baseGraph.getTensorMap().size(); ++i)
+    {
+        const auto graphT = UnPackGraph(baseBuilder.GetBufferPointer());
+        graphT->tensors[i]->is_runtime_pass_by_value = true;
+        flatbuffers::FlatBufferBuilder pbvBuilder;
+        pbvBuilder.Finish(Graph::Pack(pbvBuilder, graphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper pbvGraph(
+            pbvBuilder.GetBufferPointer(), pbvBuilder.GetSize());
+
+        EXPECT_FALSE(patient.isApplicable(pbvGraph.getNode(0), pbvGraph.getTensorMap()));
+    }
+
+    // Baked pass-by-value value != NONE on a non-scalar operand must also be declined.
+    const auto bakedGraphT = UnPackGraph(baseBuilder.GetBufferPointer());
+    bakedGraphT->tensors[0]->value.Set(Float32Value(1.0f));
+    flatbuffers::FlatBufferBuilder bakedBuilder;
+    bakedBuilder.Finish(Graph::Pack(bakedBuilder, bakedGraphT.get()));
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bakedGraph(
+        bakedBuilder.GetBufferPointer(), bakedBuilder.GetSize());
+
+    EXPECT_FALSE(patient.isApplicable(bakedGraph.getNode(0), bakedGraph.getTensorMap()));
+}
+
 // ============================================================================
 // Rejection test: shapes the GPU reference cannot run
 // ============================================================================

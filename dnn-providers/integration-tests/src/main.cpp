@@ -601,6 +601,14 @@ int main(int argc, char** argv) noexcept
 
         hipdnn_integration_tests::TestConfig::initialize(std::move(opts));
         const auto& initializedConfig = hipdnn_integration_tests::TestConfig::get();
+        if(const auto warning = hipdnn_integration_tests::bundleReferenceExecutorWarning(
+               initializedConfig.allowBundles(),
+               hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_REFERENCE_EXECUTOR"),
+               verificationMode.has_value(),
+               hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_VERIFICATION_MODE")))
+        {
+            std::cerr << *warning << '\n';
+        }
 
         // Reconstruct argc/argv for GTest from remaining (unknown) args.
         // argv[0] (program name) must be first — GTest requires it.

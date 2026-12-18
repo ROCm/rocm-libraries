@@ -1135,3 +1135,12 @@ TEST(TestTensor, IteratesAUnitExtentTensorInIndexOrder)
         }
     }
 }
+
+TEST(TestTensor, PackedBitsPerElementReturnsZeroForUnpackedTensors)
+{
+    const Tensor<float> floatTensor({2, 3});
+    const Tensor<fp4_e2m1> unpackedSubByte({2, 3});
+
+    EXPECT_EQ(static_cast<const ITensor&>(floatTensor).packedBitsPerElement(), 0u);
+    EXPECT_EQ(static_cast<const ITensor&>(unpackedSubByte).packedBitsPerElement(), 0u);
+}

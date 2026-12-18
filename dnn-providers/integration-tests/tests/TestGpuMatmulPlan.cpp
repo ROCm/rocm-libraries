@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
@@ -192,11 +193,9 @@ TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForRankTooSmall)
     EXPECT_FALSE(isApplicableTo(dims, dims, dims));
 }
 
-TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForRankTooLarge)
+TEST(TestGpuMatmulPlanBuilder, IsApplicableAcceptsRankSix)
 {
-    const std::vector<int64_t> dims = {2, 3, 4, 8, 2, 2};
-
-    EXPECT_FALSE(isApplicableTo(dims, dims, dims));
+    EXPECT_TRUE(isApplicableTo({2, 3, 1, 4, 3, 2}, {2, 1, 5, 4, 2, 5}, {2, 3, 5, 4, 3, 5}));
 }
 
 TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForBatchIncompatible)
@@ -231,6 +230,84 @@ TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForNMismatch)
     EXPECT_FALSE(isApplicableTo(dims, dims, wrongDims));
 }
 
+TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForZeroDim)
+{
+    const GpuMatmulPlanBuilder planBuilder;
+    const auto graphBuilder = createMatmulGraph(A_UID,
+                                                B_UID,
+                                                C_UID,
+                                                {2, 0, 2},
+                                                {0, 2, 1},
+                                                {2, 2, 3},
+                                                {6, 3, 1},
+                                                {2, 0, 3},
+                                                {0, 3, 1},
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT);
+    const GraphWrapper graphWrapper(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    EXPECT_FALSE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
+}
+
+TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForMissingOrMismatchedStrides)
+{
+    const GpuMatmulPlanBuilder planBuilder;
+    const std::vector<int64_t> dims = {2, 3, 2};
+    const std::vector<int64_t> bDims = {2, 2, 3};
+    const std::vector<int64_t> cDims = {2, 3, 3};
+    const std::vector<int64_t> aStrides = {6, 2, 1};
+    const std::vector<int64_t> bStrides = {6, 3, 1};
+    const std::vector<int64_t> cStrides = {9, 3, 1};
+
+    // Missing strides on A
+    {
+        flatbuffers::FlatBufferBuilder builder;
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, A_UID, "a", DataType::FLOAT, nullptr, &dims));
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, B_UID, "b", DataType::FLOAT, &bStrides, &bDims));
+        tensors.push_back(
+            CreateTensorAttributesDirect(builder, C_UID, "c", DataType::FLOAT, &cStrides, &cDims));
+        const auto matmulAttrs = CreateMatmulAttributes(builder, A_UID, B_UID, C_UID);
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        nodes.push_back(CreateNodeDirect(builder,
+                                         "matmul",
+                                         DataType::FLOAT,
+                                         NodeAttributes::MatmulAttributes,
+                                         matmulAttrs.Union()));
+        builder.Finish(CreateGraphDirect(builder,
+                                         "matmul",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes));
+        const GraphWrapper wrap(builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // Mismatched stride length on B
+    {
+        const auto graphBuilder = createMatmulGraph(A_UID,
+                                                    B_UID,
+                                                    C_UID,
+                                                    dims,
+                                                    aStrides,
+                                                    bDims,
+                                                    {3, 1},
+                                                    cDims,
+                                                    cStrides,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT);
+        const GraphWrapper wrap(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+}
+
 TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForPassByValueTensors)
 {
     const std::vector<int64_t> dims = {4, 8, 2, 2};
@@ -243,6 +320,108 @@ TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForPassByValueTensors)
                                 DataType::FLOAT,
                                 DataType::FLOAT,
                                 true));
+}
+
+TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForBakedPassByValueTensors)
+{
+    const GpuMatmulPlanBuilder planBuilder;
+    const std::vector<int64_t> dims = {2, 2, 2};
+    const std::vector<int64_t> strides = {4, 2, 1};
+    flatbuffers::FlatBufferBuilder builder;
+    const Float32Value bakedZero(0.0f);
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                   A_UID,
+                                                   "a",
+                                                   DataType::FLOAT,
+                                                   &strides,
+                                                   &dims,
+                                                   false,
+                                                   TensorValue::Float32Value,
+                                                   builder.CreateStruct(bakedZero).Union()));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, B_UID, "b", DataType::FLOAT, &strides, &dims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, C_UID, "c", DataType::FLOAT, &strides, &dims));
+    const auto matmulAttrs = CreateMatmulAttributes(builder, A_UID, B_UID, C_UID);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(
+        builder, "matmul", DataType::FLOAT, NodeAttributes::MatmulAttributes, matmulAttrs.Union()));
+    builder.Finish(CreateGraphDirect(
+        builder, "matmul", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
+    const GraphWrapper wrap(builder.GetBufferPointer(), builder.GetSize());
+    EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+}
+
+TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForBatchProductOverflow)
+{
+    const GpuMatmulPlanBuilder planBuilder;
+    constexpr int64_t LARGE_BATCH = (std::numeric_limits<int64_t>::max() / 2) + 1;
+    const std::vector<int64_t> aDims = {2, LARGE_BATCH, 2, 2};
+    const std::vector<int64_t> bDims = {2, LARGE_BATCH, 2, 2};
+    const std::vector<int64_t> cDims = {2, LARGE_BATCH, 2, 2};
+    const std::vector<int64_t> dummyStrides = {1, 1, 1, 1};
+
+    const auto graphBuilder = createMatmulGraph(A_UID,
+                                                B_UID,
+                                                C_UID,
+                                                aDims,
+                                                dummyStrides,
+                                                bDims,
+                                                dummyStrides,
+                                                cDims,
+                                                dummyStrides,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT,
+                                                DataType::FLOAT);
+    const GraphWrapper wrap(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+}
+
+TEST(TestGpuMatmulPlanBuilder, IsApplicableReturnsFalseForMatrixDimensionsExceedingTilePaddingLimit)
+{
+    const GpuMatmulPlanBuilder planBuilder;
+    constexpr int64_t OVER_LIMIT = std::numeric_limits<int64_t>::max() - 30;
+    const std::vector<int64_t> dummyStrides = {1, 1, 1};
+
+    // M > INT64_MAX - 31
+    {
+        const auto graphBuilder = createMatmulGraph(A_UID,
+                                                    B_UID,
+                                                    C_UID,
+                                                    {1, OVER_LIMIT, 2},
+                                                    dummyStrides,
+                                                    {1, 2, 2},
+                                                    dummyStrides,
+                                                    {1, OVER_LIMIT, 2},
+                                                    dummyStrides,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT);
+        const GraphWrapper wrap(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
+
+    // N > INT64_MAX - 31
+    {
+        const auto graphBuilder = createMatmulGraph(A_UID,
+                                                    B_UID,
+                                                    C_UID,
+                                                    {1, 2, 2},
+                                                    dummyStrides,
+                                                    {1, 2, OVER_LIMIT},
+                                                    dummyStrides,
+                                                    {1, 2, OVER_LIMIT},
+                                                    dummyStrides,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT,
+                                                    DataType::FLOAT);
+        const GraphWrapper wrap(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()));
+    }
 }
 
 // ====================================================
@@ -415,6 +594,23 @@ TEST(TestGpuMatmulPlanPureDeviceFp16, ExecutePlanUnpacked)
                                                     {1, 9, 18, 256},
                                                     {750, 150, 1, 15},
                                                     matmul::getTolerance<half>());
+}
+
+TEST(TestGpuMatmulPlanPureDeviceFp32, ExecutePlanRankSix)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> aDims = {2, 3, 1, 2, 4, 5};
+    const std::vector<int64_t> bDims = {2, 1, 3, 2, 5, 3};
+    const std::vector<int64_t> cDims = {2, 3, 3, 2, 4, 3};
+
+    runPlanExecuteVsCpuRef<float, float, float, float>(aDims,
+                                                       bDims,
+                                                       cDims,
+                                                       generateStrides(aDims),
+                                                       generateStrides(bDims),
+                                                       generateStrides(cDims),
+                                                       matmul::getTolerance<float>());
 }
 
 } // namespace

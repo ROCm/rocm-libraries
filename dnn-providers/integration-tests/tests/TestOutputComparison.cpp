@@ -674,18 +674,23 @@ TEST_P(TestOutputComparisonSiteDevice, RmsFailureReportsItsThresholdNotAtolRtol)
 TEST(TestOutputComparison, EachSiteBuildsItsOwnValidator)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    const auto built = [](const ComparisonTolerance& tolerance, ValidationSite site) {
-        auto selection = makeValidator(DataType::FLOAT, "y_out", tolerance, site);
+    const auto built = [](DataType dt, const ComparisonTolerance& tolerance, ValidationSite site) {
+        auto selection = makeValidator(dt, "y_out", tolerance, site);
         EXPECT_TRUE(selection.error.empty()) << selection.error;
         return std::move(selection.validator);
     };
     const auto allClose = ComparisonTolerance::allClose(0.0f, 0.0f);
+    const auto matchingInf = ComparisonTolerance::allCloseMatchingInfinities(0.0f, 0.0f);
     const auto rms = ComparisonTolerance::rms(K_RMS_THRESHOLD);
 
-    const auto hostAllClose = built(allClose, ValidationSite::HOST);
-    const auto deviceAllClose = built(allClose, ValidationSite::DEVICE);
-    const auto hostRms = built(rms, ValidationSite::HOST);
-    const auto deviceRms = built(rms, ValidationSite::DEVICE);
+    const auto hostAllClose = built(DataType::FLOAT, allClose, ValidationSite::HOST);
+    const auto deviceAllClose = built(DataType::FLOAT, allClose, ValidationSite::DEVICE);
+    const auto hostMatchingInf = built(DataType::FLOAT, matchingInf, ValidationSite::HOST);
+    const auto deviceMatchingInf = built(DataType::FLOAT, matchingInf, ValidationSite::DEVICE);
+    const auto hostRms = built(DataType::FLOAT, rms, ValidationSite::HOST);
+    const auto deviceRms = built(DataType::FLOAT, rms, ValidationSite::DEVICE);
+    const auto hostFp8Rms = built(DataType::FP8_E4M3, rms, ValidationSite::HOST);
+    const auto deviceFp8Rms = built(DataType::FP8_E4M3, rms, ValidationSite::DEVICE);
 
     EXPECT_NE(dynamic_cast<const hipdnn_test_sdk::utilities::CpuFpReferenceValidation<float>*>(
                   hostAllClose.get()),
@@ -693,12 +698,26 @@ TEST(TestOutputComparison, EachSiteBuildsItsOwnValidator)
     EXPECT_NE(
         dynamic_cast<const hipdnn_gpu_ref::GpuFpReferenceValidation<float>*>(deviceAllClose.get()),
         nullptr);
+    EXPECT_NE(dynamic_cast<const hipdnn_test_sdk::utilities::CpuFpReferenceValidation<float>*>(
+                  hostMatchingInf.get()),
+              nullptr);
+    EXPECT_NE(dynamic_cast<const hipdnn_gpu_ref::GpuFpReferenceValidation<float>*>(
+                  deviceMatchingInf.get()),
+              nullptr);
     EXPECT_NE(
         dynamic_cast<const hipdnn_test_sdk::utilities::CpuFpReferenceMiopenRmsValidation<float>*>(
             hostRms.get()),
         nullptr);
     EXPECT_NE(
         dynamic_cast<const hipdnn_gpu_ref::GpuFpReferenceRmsValidation<float>*>(deviceRms.get()),
+        nullptr);
+    EXPECT_NE(dynamic_cast<const hipdnn_test_sdk::utilities::CpuFpReferenceMiopenRmsValidation<
+                  hipdnn_data_sdk::types::fp8_e4m3>*>(hostFp8Rms.get()),
+              nullptr);
+    EXPECT_NE(
+        dynamic_cast<
+            const hipdnn_gpu_ref::GpuFpReferenceRmsValidation<hipdnn_data_sdk::types::fp8_e4m3>*>(
+            deviceFp8Rms.get()),
         nullptr);
 }
 
@@ -1266,26 +1285,95 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesOnAnUnsupportedDataTypeIsRe
     EXPECT_NE(mismatch->report.find("Narrow that entry's 'tensors' glob"), std::string::npos);
 }
 
-// makeValidator() has no device validator for this kind. The C++ graph harness builds its
-// validators through it, so a device request is refused with a report.
-TEST(TestOutputComparison, AllcloseMatchingInfinitiesValidatorIsRefusedOnTheDevice)
+// makeValidator() builds native device validators for floating-point/MX types with
+// ALLCLOSE_MATCHING_INFINITIES and returns validatorNotApplicable for integer/boolean types.
+TEST(TestOutputComparison,
+     AllcloseMatchingInfinitiesValidatorWorksOnDeviceForFloatingPointAndRefusesIntegers)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
 
-    EXPECT_NE(
-        makeValidator(DataType::FLOAT, "y_out", exactMatchingInfinities(), ValidationSite::HOST)
-            .validator,
-        nullptr);
+    for(const auto fpType : {DataType::FLOAT, DataType::FP8_E5M2, DataType::FP4_E2M1})
+    {
+        const auto selection
+            = makeValidator(fpType, "y_out", exactMatchingInfinities(), ValidationSite::DEVICE);
+        EXPECT_NE(selection.validator, nullptr);
+        EXPECT_TRUE(selection.error.empty()) << selection.error;
+    }
 
-    const auto selection = makeValidator(
-        DataType::FLOAT, "y_out", exactMatchingInfinities(), ValidationSite::DEVICE);
-    EXPECT_EQ(selection.validator, nullptr);
-    EXPECT_NE(selection.error.find("allclose_matching_infinities"), std::string::npos)
-        << "the operator has to be told which validator could not be honoured";
-    EXPECT_NE(selection.error.find("--validator cpu"), std::string::npos)
-        << "and the one flag that makes the run grade on the host instead";
-    EXPECT_EQ(selection.error.find("does not support this data type"), std::string::npos)
-        << "the report must not blame the data type for a site refusal";
+    for(const auto intType : {DataType::INT32, DataType::INT64, DataType::BOOLEAN})
+    {
+        const auto selection
+            = makeValidator(intType, "counts", exactMatchingInfinities(), ValidationSite::DEVICE);
+        EXPECT_EQ(selection.validator, nullptr);
+        EXPECT_NE(selection.error.find("allclose_matching_infinities"), std::string::npos);
+        EXPECT_NE(selection.error.find("validator_overrides"), std::string::npos);
+        EXPECT_NE(selection.error.find("Narrow that entry's 'tensors' glob"), std::string::npos);
+    }
+}
+
+TEST(TestGpuOutputComparisonDevice, DeviceSiteNativeMatchingInfinitiesHandlesLowPrecisionInfinities)
+{
+    SKIP_IF_NO_DEVICES();
+
+    using hipdnn_data_sdk::types::fp8_e5m2;
+    const auto buffer = makeGraphBufferWithStatsType("fp8_e5m2");
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_STATS);
+
+    const auto uploadOnDevice = [](hipdnn_data_sdk::utilities::ITensor& tensor, fp8_e5m2 val) {
+        const std::vector<fp8_e5m2> values(tensor.elementCount(), val);
+        ASSERT_EQ(hipMemcpy(tensor.rawDeviceData(),
+                            values.data(),
+                            values.size() * sizeof(fp8_e5m2),
+                            hipMemcpyHostToDevice),
+                  hipSuccess);
+        tensor.markDeviceModified();
+    };
+
+    for(const fp8_e5m2 inf :
+        {std::numeric_limits<fp8_e5m2>::infinity(), -std::numeric_limits<fp8_e5m2>::infinity()})
+    {
+        const auto expected = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+        const auto actual = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+        expected->fillTensorWithValue(0.0f);
+        actual->fillTensorWithValue(0.0f);
+        ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*expected, inf));
+        ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*actual, inf));
+
+        EXPECT_FALSE(compareTensor(K_UID_STATS,
+                                   attrs,
+                                   *expected,
+                                   *actual,
+                                   exactMatchingInfinities(),
+                                   ValidationSite::DEVICE,
+                                   "b")
+                         .has_value());
+    }
+
+    const auto posInf = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    const auto negInf = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*posInf, std::numeric_limits<fp8_e5m2>::infinity()));
+    ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*negInf, -std::numeric_limits<fp8_e5m2>::infinity()));
+    EXPECT_TRUE(compareTensor(K_UID_STATS,
+                              attrs,
+                              *posInf,
+                              *negInf,
+                              exactMatchingInfinities(),
+                              ValidationSite::DEVICE,
+                              "b")
+                    .has_value());
+
+    const auto nanTensor = hipdnn_test_sdk::detail::createTensorFromAttribute(attrs);
+    ASSERT_NO_FATAL_FAILURE(uploadOnDevice(*nanTensor, std::numeric_limits<fp8_e5m2>::quiet_NaN()));
+    EXPECT_TRUE(compareTensor(K_UID_STATS,
+                              attrs,
+                              *nanTensor,
+                              *nanTensor,
+                              exactMatchingInfinities(),
+                              ValidationSite::DEVICE,
+                              "b")
+                    .has_value());
 }
 
 // Unlike RMS, this kind does not replace what decided the verdict: atol and rtol are
@@ -1313,6 +1401,33 @@ TEST(TestOutputComparison, AllcloseMatchingInfinitiesFailureStillReportsAtolRtol
     EXPECT_NE(mismatch->report.find("atol="), std::string::npos);
     EXPECT_EQ(mismatch->report.find("relative RMS"), std::string::npos)
         << "no threshold decided this failure; reporting one would name a check that did not run";
+}
+
+TEST(TestOutputComparison, AllcloseMatchingInfinitiesOmitsMatchingInfinitiesFromReport)
+{
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_B);
+
+    const float posInf = std::numeric_limits<float>::infinity();
+    const auto expected = floatTensor3(attrs, posInf, 2.0f, 3.0f);
+    const auto actual = floatTensor3(attrs, posInf, 2.5f, 3.0f);
+
+    const auto mismatch
+        = compareTensor(K_UID_B,
+                        attrs,
+                        *expected,
+                        *actual,
+                        ComparisonTolerance::allCloseMatchingInfinities(1e-3f, 1e-3f),
+                        ValidationSite::HOST,
+                        "b");
+
+    ASSERT_TRUE(mismatch.has_value());
+    EXPECT_NE(mismatch->report.find("Mismatched:     1"), std::string::npos) << mismatch->report;
+    EXPECT_EQ(mismatch->report.find("Mismatched:     2"), std::string::npos) << mismatch->report;
+    EXPECT_NE(mismatch->report.find("Max abs diff:   5.000000e-01"), std::string::npos)
+        << mismatch->report;
 }
 
 // Ragged Stats compare within one storage layout: [H,T] (L7a) and [T,H] (L7b) each match the
@@ -1982,6 +2097,28 @@ TEST(TestOutputComparison, LiveRowHostAllcloseMatchesOnlySameSignedInfinities)
     hipdnn_data_sdk::utilities::TensorView<float>(*actual).getHostValue({0, 1, 1, 0}) = K_NAN;
     EXPECT_EQ(compareStats(wrapper, expected, actual, statsLiveRows(lengths)).size(), 1u)
         << "a NaN in a live position of the actual output fails";
+}
+
+TEST(TestGpuOutputComparisonDevice, DeviceValidationFailureReportReadsActualDeviceValues)
+{
+    SKIP_IF_NO_DEVICES();
+    const auto buffer = makeGraphBuffer();
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper{buffer.data(),
+                                                                             buffer.size()};
+    const auto& attrs = *wrapper.getTensorMap().at(K_UID_A);
+
+    const auto expected = floatTensor(attrs, 1.0f);
+    const auto actual = floatTensor(attrs, 1.0f);
+    overwriteOnDevice(*expected, 2.0f);
+    overwriteOnDevice(*actual, 9.5f);
+
+    const auto mismatch = compareTensor(
+        K_UID_A, attrs, *expected, *actual, exact(), ValidationSite::DEVICE, "Bundle: device_diff");
+    ASSERT_TRUE(mismatch.has_value());
+    EXPECT_NE(mismatch->report.find("Max abs diff:   7.500000e+00"), std::string::npos)
+        << mismatch->report;
+    EXPECT_NE(mismatch->report.find("ref=2.000000e+00, impl=9.500000e+00"), std::string::npos)
+        << mismatch->report;
 }
 
 // NOLINTEND(readability-identifier-naming)

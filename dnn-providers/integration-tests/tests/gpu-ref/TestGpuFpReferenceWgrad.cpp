@@ -14,6 +14,7 @@
 using namespace gpu_conv_wgrad_ref_test;
 using namespace gpu_conv_ref_test;
 
+using hipdnn_flatbuffers_sdk::data_objects::ConvMode;
 using HalfType = hipdnn_data_sdk::types::half;
 using BFloat16Type = hipdnn_data_sdk::types::bfloat16;
 
@@ -214,6 +215,25 @@ TEST(TestGpuConvWrwRefValidation, ThrowsOnOutputDimValueMismatch)
                  std::invalid_argument);
 }
 
+TEST(TestGpuConvWrwRefValidation, ThrowsOnGroupDivisibilityAndUnsetConvMode)
+{
+    SKIP_IF_NO_DEVICES();
+    Tensor<float> xBad({1, 4, 4, 4});
+    Tensor<float> dwBad({3, 2, 3, 3});
+    Tensor<float> dyBad({1, 3, 2, 2});
+    EXPECT_THROW(GpuFpReferenceConvolution::wgrad<float>(
+                     xBad, dwBad, dyBad, Vec{1, 1}, Vec{1, 1}, Vec{0, 0}, Vec{0, 0}),
+                 std::invalid_argument);
+
+    Tensor<float> x({1, 1, 4, 4});
+    Tensor<float> dw({1, 1, 3, 3});
+    Tensor<float> dy({1, 1, 2, 2});
+    EXPECT_THROW(
+        GpuFpReferenceConvolution::wgrad<float>(
+            x, dw, dy, Vec{1, 1}, Vec{1, 1}, Vec{0, 0}, Vec{0, 0}, 1.0, 0.0, ConvMode::UNSET),
+        std::invalid_argument);
+}
+
 // ============================================================================
 // TestGpuConvWrwRefAsymPad — asymmetric (pre != post) padding tests
 // ============================================================================
@@ -237,6 +257,20 @@ TEST(TestGpuConvWrwRefAsymPadBfp16, MatchesCpuRef)
     SKIP_IF_NO_DEVICES();
     runGpuVsCpuConvWrw<BFloat16Type>(
         {1, 1, 3, 3}, {1, 1, 3, 3}, {1, 1, 2, 2}, {1, 1}, {1, 1}, {1, 0}, {0, 1}, 0.1f);
+}
+
+TEST(TestGpuConvWrwRefAsymPadFp32, MatchesCpuRef1dAnd3d)
+{
+    SKIP_IF_NO_DEVICES();
+    runGpuVsCpuConvWrw<float>({2, 2, 7}, {4, 2, 3}, {2, 4, 7}, {1}, {1}, {2}, {0}, 1e-5f);
+    runGpuVsCpuConvWrw<float>({1, 2, 4, 4, 4},
+                              {2, 2, 3, 2, 3},
+                              {1, 2, 3, 4, 4},
+                              {1, 1, 1},
+                              {1, 1, 1},
+                              {1, 0, 2},
+                              {0, 1, 0},
+                              1e-5f);
 }
 
 // ============================================================================
@@ -457,6 +491,106 @@ TEST(TestGpuConvWrwRefStridedFp32, NonPackedWithPadding)
         xTensor, dwGpu, dyTensor, {1, 1}, {1, 1}, {1, 1});
 
     assertAllClose(dwCpu, dwGpu, 1e-5f);
+}
+
+TEST(TestGpuConvWrwRefInt8, QuantizedAlphaBetaWithNarrowComputeToSinglePrecision)
+{
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<uint8_t> x({1, 1, 1, 3});
+    Tensor<float> dw({1, 1, 1, 2});
+    Tensor<int8_t> dy({1, 1, 1, 2});
+    x.setHostValue(uint8_t{1}, 0, 0, 0, 0);
+    x.setHostValue(uint8_t{2}, 0, 0, 0, 1);
+    x.setHostValue(uint8_t{3}, 0, 0, 0, 2);
+    dy.setHostValue(int8_t{1}, 0, 0, 0, 0);
+    dy.setHostValue(int8_t{2}, 0, 0, 0, 1);
+    dw.setHostValue(1.5f, 0, 0, 0, 0);
+    dw.setHostValue(2.5f, 0, 0, 0, 1);
+
+    GpuFpReferenceConvolution::wgrad<uint8_t, float, int8_t, int32_t>(
+        x, dw, dy, {1, 1}, {1, 1}, {0, 0}, 0.5, 0.25, ConvMode::CONVOLUTION);
+
+    // ConvMode::CONVOLUTION:
+    // acc[0] = x[1]*dy[0] + x[2]*dy[1] = 2*1 + 3*2 = 8 -> 0.5*8 + 0.25*1.5 = 4.375
+    // acc[1] = x[0]*dy[0] + x[1]*dy[1] = 1*1 + 2*2 = 5 -> 0.5*5 + 0.25*2.5 = 3.125
+    const auto* dwPtr = dw.memory().hostData();
+    EXPECT_NEAR(dwPtr[0], 4.375f, 1e-5f);
+    EXPECT_NEAR(dwPtr[1], 3.125f, 1e-5f);
+}
+
+TEST(TestGpuConvWrwRefFp64, MatchesCpuRef)
+{
+    SKIP_IF_NO_DEVICES();
+    runGpuVsCpuConvWrw<double, double>(
+        {2, 4, 4, 5}, {6, 2, 3, 2}, {2, 6, 2, 4}, {1, 1}, {1, 1}, {0, 0}, {0, 0}, 1e-12f);
+}
+
+TEST(TestGpuConvWrwRefConvMode, MatchesCpuRefAllSpatialRanks)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto runCase = [](const std::vector<int64_t>& xDims,
+                            const std::vector<int64_t>& wDims,
+                            const std::vector<int64_t>& dyDims,
+                            const std::vector<int64_t>& strides,
+                            const std::vector<int64_t>& dilations,
+                            const std::vector<int64_t>& prePad,
+                            const std::vector<int64_t>& postPad) {
+        Tensor<float> x(xDims);
+        Tensor<float> dy(dyDims);
+        Tensor<float> dwCpu(wDims);
+        Tensor<float> dwGpu(wDims);
+        fillWithRandomValues(x, -1.0f, 1.0f, 15);
+        fillWithRandomValues(dy, -1.0f, 1.0f, 26);
+        x.memory().hostData();
+        dy.memory().hostData();
+
+        CpuFpReferenceConvolution::wgrad<float, float, float, double>(
+            x, dwCpu, dy, strides, dilations, prePad, postPad, ConvMode::CONVOLUTION);
+        GpuFpReferenceConvolution::wgrad<float, float, float, double>(
+            x, dwGpu, dy, strides, dilations, prePad, postPad, 1.0, 0.0, ConvMode::CONVOLUTION);
+        assertAllClose(dwCpu, dwGpu, 1e-5f);
+    };
+
+    runCase({2, 4, 9}, {6, 2, 3}, {2, 6, 4}, {2}, {2}, {1}, {2});
+    runCase({2, 4, 6, 7}, {6, 2, 3, 2}, {2, 6, 3, 6}, {2, 1}, {1, 2}, {1, 0}, {0, 1});
+    runCase({1, 2, 5, 5, 6},
+            {4, 2, 2, 3, 2},
+            {1, 4, 3, 3, 4},
+            {2, 1, 2},
+            {1, 2, 1},
+            {1, 1, 0},
+            {0, 1, 2});
+}
+
+TEST(TestGpuConvWrwRefNd, MatchesCpuRefPackedAndNonPacked)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto mode : {ConvMode::CROSS_CORRELATION, ConvMode::CONVOLUTION})
+    {
+        const std::vector<int64_t> xDims = {2, 4, 4, 3, 4, 3};
+        const std::vector<int64_t> xStrides = {640, 160, 40, 13, 3, 1};
+        const std::vector<int64_t> dwDims = {6, 2, 2, 2, 3, 2};
+        const std::vector<int64_t> dyDims = {2, 6, 3, 2, 3, 2};
+        const std::vector<int64_t> dyStrides = {240, 38, 12, 6, 2, 1};
+
+        Tensor<float> x(xDims, xStrides);
+        Tensor<float> dy(dyDims, dyStrides);
+        Tensor<float> dwCpu(dwDims);
+        Tensor<float> dwGpu(dwDims);
+        fillWithRandomValues(x, -1.0f, 1.0f, 61);
+        fillWithRandomValues(dy, -1.0f, 1.0f, 62);
+        x.memory().hostData();
+        dy.memory().hostData();
+
+        CpuFpReferenceConvolution::wgrad<float, float, float, double>(
+            x, dwCpu, dy, {1, 1, 1, 1}, {1, 1, 1, 1}, {0, 0, 1, 0}, {0, 0, 0, 0}, mode);
+        GpuFpReferenceConvolution::wgrad<float, float, float, double>(
+            x, dwGpu, dy, {1, 1, 1, 1}, {1, 1, 1, 1}, {0, 0, 1, 0}, {0, 0, 0, 0}, 1.0, 0.0, mode);
+        assertAllClose(dwCpu, dwGpu, 1e-4f);
+    }
 }
 
 // ============================================================================

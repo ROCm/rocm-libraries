@@ -735,3 +735,123 @@ TEST(TestGpuLayernormDataTypeAgreementDevice, BwdQuantizedOperands)
                             DataType::FLOAT,
                             DataType::FLOAT);
 }
+
+TEST(TestGpuLayernormDataTypeAgreementDevice, FwdAndBwd2DAnd6DAndNonPacked)
+{
+    const std::vector<int64_t> dims2d = {4, 12};
+    const std::vector<int64_t> norm2d = {12};
+    const std::vector<int64_t> stat2d = {4};
+    const std::vector<int64_t> strides2d = {16, 1};
+    const std::vector<int64_t> normStrides2d = {1};
+    const std::vector<int64_t> statStrides2d = {2};
+
+    const auto fwd2d = createLayernormFwdGraph(X_UID,
+                                               Y_UID,
+                                               SCALE_UID,
+                                               BIAS_UID,
+                                               EPS_UID,
+                                               MEAN_UID,
+                                               INV_VARIANCE_UID,
+                                               dims2d,
+                                               dims2d,
+                                               norm2d,
+                                               norm2d,
+                                               stat2d,
+                                               stat2d,
+                                               strides2d,
+                                               strides2d,
+                                               normStrides2d,
+                                               normStrides2d,
+                                               statStrides2d,
+                                               statStrides2d,
+                                               LAYERNORM_DEFAULT_EPSILON,
+                                               1,
+                                               DataType::FLOAT,
+                                               DataType::FLOAT,
+                                               DataType::FLOAT,
+                                               DataType::FLOAT,
+                                               DataType::FLOAT,
+                                               DataType::FLOAT);
+    expectExecutorsAgree(fwd2d, {Y_UID, MEAN_UID, INV_VARIANCE_UID});
+
+    const std::vector<int64_t> dims6d = {2, 2, 2, 2, 3, 4};
+    const std::vector<int64_t> norm6d = {1, 1, 2, 2, 3, 4};
+    const std::vector<int64_t> stat6d = {2, 2, 1, 1, 1, 1};
+    const auto strides6d = generateStrides(dims6d, {2, 0, 4, 1, 5, 3});
+    const auto normStrides6d = generateStrides(norm6d);
+    const auto statStrides6d = generateStrides(stat6d);
+
+    const auto fwd6d = createLayernormFwdGraph(X_UID,
+                                               Y_UID,
+                                               SCALE_UID,
+                                               BIAS_UID,
+                                               EPS_UID,
+                                               MEAN_UID,
+                                               INV_VARIANCE_UID,
+                                               dims6d,
+                                               dims6d,
+                                               norm6d,
+                                               norm6d,
+                                               stat6d,
+                                               stat6d,
+                                               strides6d,
+                                               strides6d,
+                                               normStrides6d,
+                                               normStrides6d,
+                                               statStrides6d,
+                                               statStrides6d,
+                                               LAYERNORM_DEFAULT_EPSILON,
+                                               4,
+                                               DataType::HALF,
+                                               DataType::HALF,
+                                               DataType::FLOAT,
+                                               DataType::FLOAT,
+                                               DataType::FLOAT,
+                                               DataType::DOUBLE);
+    expectExecutorsAgree(fwd6d,
+                         {Y_UID, MEAN_UID, INV_VARIANCE_UID},
+                         agreementOptions({DataType::HALF, DataType::FLOAT}, DataType::FLOAT));
+
+    flatbuffers::FlatBufferBuilder bwd2dBuilder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> bwdTensors;
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwd2dBuilder, DY_UID, "dy", DataType::FLOAT, &strides2d, &dims2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwd2dBuilder, X_UID, "x", DataType::FLOAT, &strides2d, &dims2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwd2dBuilder, SCALE_UID, "scale", DataType::FLOAT, &normStrides2d, &norm2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwd2dBuilder, DX_UID, "dx", DataType::FLOAT, &strides2d, &dims2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwd2dBuilder, DSCALE_UID, "dscale", DataType::FLOAT, &normStrides2d, &norm2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwd2dBuilder, DBIAS_UID, "dbias", DataType::FLOAT, &normStrides2d, &norm2d));
+    bwdTensors.push_back(createScalarTensorAttributes(
+        bwd2dBuilder, EPS_UID, LAYERNORM_DEFAULT_EPSILON, DataType::FLOAT, "epsilon"));
+
+    const auto bwdAttrs = CreateLayernormBackwardAttributes(bwd2dBuilder,
+                                                            DY_UID,
+                                                            X_UID,
+                                                            SCALE_UID,
+                                                            flatbuffers::nullopt,
+                                                            flatbuffers::nullopt,
+                                                            EPS_UID,
+                                                            DX_UID,
+                                                            DSCALE_UID,
+                                                            DBIAS_UID,
+                                                            1);
+    std::vector<flatbuffers::Offset<Node>> bwdNodes;
+    bwdNodes.push_back(CreateNodeDirect(bwd2dBuilder,
+                                        "layernorm_bwd_2d",
+                                        DataType::FLOAT,
+                                        NodeAttributes::LayernormBackwardAttributes,
+                                        bwdAttrs.Union()));
+    bwd2dBuilder.Finish(CreateGraphDirect(bwd2dBuilder,
+                                          "layernorm_bwd_2d",
+                                          DataType::FLOAT,
+                                          DataType::FLOAT,
+                                          DataType::FLOAT,
+                                          &bwdTensors,
+                                          &bwdNodes));
+    expectExecutorsAgree(bwd2dBuilder, {DX_UID, DSCALE_UID, DBIAS_UID});
+}

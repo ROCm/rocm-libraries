@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/PackedFp4Tensor.hpp>
+#include <hipdnn_data_sdk/utilities/PackedFp6Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
@@ -1226,4 +1228,123 @@ TEST(TestCpuFpReferenceValidationFp8, FactoryComparesDecodedValues)
     };
     check(DataType::FP8_E4M3, fp8_e4m3{});
     check(DataType::FP8_E4M3_FNUZ, fp8_e4m3_fnuz{});
+}
+
+TEST(TestCpuFpReferenceValidationScaleFactor, FactoryComparesDecodedValues)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    Tensor<fp8_e8m0> ref({4});
+    Tensor<fp8_e8m0> impl({4});
+    for(int64_t i = 0; i < 4; ++i)
+    {
+        ref.setHostValue(fp8_e8m0(1.0f), i);
+        impl.setHostValue(fp8_e8m0(1.0f), i);
+    }
+
+    const auto validator = createAllCloseValidator(DataType::FP8_E8M0, 0.0f, 0.0f);
+    EXPECT_TRUE(validator->allClose(ref, impl));
+
+    impl.setHostValue(fp8_e8m0(2.0f), 2);
+    EXPECT_FALSE(validator->allClose(ref, impl));
+
+    impl.setHostValue(std::numeric_limits<fp8_e8m0>::quiet_NaN(), 2);
+    EXPECT_FALSE(validator->allClose(ref, impl));
+}
+
+TEST(TestCpuFpReferenceValidationFourBit, UnpackedPackedAndMixedCompareLogically)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    const std::vector<int64_t> dims = {2, 3, 2};
+    const std::vector<int64_t> strides = {6, 2, 1};
+    const std::vector<int64_t> nhwcStrides = {6, 1, 3};
+
+    PackedFp4Tensor packedRef(dims, strides);
+    PackedFp4Tensor packedSame(dims, strides);
+    Tensor<fp4_e2m1> unpackedSame(dims, strides);
+    packedRef.fillTensorWithRandomValues(-4.0f, 4.0f, 42);
+    packedSame.fillTensorWithRandomValues(-4.0f, 4.0f, 42);
+    unpackedSame.fillTensorWithRandomValues(-4.0f, 4.0f, 42);
+
+    const auto validator = createAllCloseValidator(DataType::FP4_E2M1, 0.0f, 0.0f);
+    EXPECT_TRUE(validator->allClose(packedRef, packedSame));
+    EXPECT_TRUE(validator->allClose(packedRef, unpackedSame));
+    EXPECT_TRUE(validator->allClose(unpackedSame, packedRef));
+
+    // Non-row-major dense layout must compare identically
+    PackedFp4Tensor nhwcPacked(dims, nhwcStrides);
+    Tensor<fp4_e2m1> nhwcUnpacked(dims, nhwcStrides);
+    nhwcPacked.fillTensorWithRandomValues(-4.0f, 4.0f, 77);
+    nhwcUnpacked.fillTensorWithRandomValues(-4.0f, 4.0f, 77);
+    EXPECT_TRUE(validator->allClose(nhwcPacked, nhwcUnpacked));
+
+    Tensor<fp4_e2m1> fixedUnpacked(dims);
+    PackedFp4Tensor fixedPacked(dims, strides);
+    fixedUnpacked.fillTensorWithValue(1.0f);
+    fixedPacked.fillTensorWithValue(1.0f);
+    fixedUnpacked.setHostValue(fp4_e2m1(3.0f), 1, 1, 1);
+    EXPECT_FALSE(validator->allClose(fixedPacked, fixedUnpacked));
+    EXPECT_FALSE(validator->allClose(fixedUnpacked, fixedPacked));
+}
+
+TEST(TestCpuFpReferenceValidationSixBit, UnpackedPackedAndMixedCompareLogically)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    const auto checkType = [](DataType dataType, auto tag) {
+        using Fp6 = decltype(tag);
+        const std::vector<int64_t> dims = {2, 5};
+        const std::vector<int64_t> strides = {5, 1};
+
+        PackedFp6Tensor<Fp6> packedRef(dims, strides);
+        PackedFp6Tensor<Fp6> packedSame(dims, strides);
+        Tensor<Fp6> unpackedSame(dims, strides);
+        packedRef.fillTensorWithRandomValues(-3.0f, 3.0f, 123);
+        packedSame.fillTensorWithRandomValues(-3.0f, 3.0f, 123);
+        unpackedSame.fillTensorWithRandomValues(-3.0f, 3.0f, 123);
+
+        const auto validator = createAllCloseValidator(dataType, 0.0f, 0.0f);
+        EXPECT_TRUE(validator->allClose(packedRef, packedSame));
+        EXPECT_TRUE(validator->allClose(packedRef, unpackedSame));
+        EXPECT_TRUE(validator->allClose(unpackedSame, packedRef));
+
+        PackedFp6Tensor<Fp6> fixedPacked(dims, strides);
+        Tensor<Fp6> fixedUnpacked(dims, strides);
+        fixedPacked.fillTensorWithValue(1.0f);
+        fixedUnpacked.fillTensorWithValue(1.0f);
+        fixedUnpacked.setHostValue(Fp6(2.5f), 1, 4);
+        EXPECT_FALSE(validator->allClose(fixedPacked, fixedUnpacked));
+        EXPECT_FALSE(validator->allClose(fixedUnpacked, fixedPacked));
+    };
+
+    checkType(DataType::FP6_E2M3, fp6_e2m3{});
+    checkType(DataType::FP6_E3M2, fp6_e3m2{});
+}
+
+TEST(TestCpuIntReferenceValidationWide, FactoryComparesValuesAndRejectsSentinelsAndMatchingInf)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    const auto validator = createAllCloseValidator(DataType::INT64, 1.0f, 1.0f);
+
+    Tensor<int64_t> ref({4});
+    Tensor<int64_t> impl({4});
+    ref.setHostValue(std::numeric_limits<int64_t>::min(), 0);
+    impl.setHostValue(std::numeric_limits<int64_t>::min(), 0);
+    ref.setHostValue(0, 1);
+    impl.setHostValue(0, 1);
+    ref.setHostValue(1234567890123LL, 2);
+    impl.setHostValue(1234567890123LL, 2);
+    ref.setHostValue(-42, 3);
+    impl.setHostValue(-42, 3);
+
+    EXPECT_TRUE(validator->allClose(ref, impl));
+
+    impl.setHostValue(1234567890124LL, 2);
+    EXPECT_FALSE(validator->allClose(ref, impl));
+
+    // Sentinel (INT64_MAX) fails even when both sides match
+    ref.setHostValue(std::numeric_limits<int64_t>::max(), 2);
+    impl.setHostValue(std::numeric_limits<int64_t>::max(), 2);
+    EXPECT_FALSE(validator->allClose(ref, impl));
+
+    EXPECT_THROW(createAllCloseMatchingInfinitiesValidator(DataType::INT64, 0.0f, 0.0f),
+                 std::runtime_error);
 }

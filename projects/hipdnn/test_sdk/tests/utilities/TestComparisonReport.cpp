@@ -5,6 +5,9 @@
 
 #include <gtest/gtest.h>
 
+#include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/PackedFp4Tensor.hpp>
+#include <hipdnn_data_sdk/utilities/PackedFp6Tensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/ComparisonReport.hpp>
 #include <optional>
@@ -186,10 +189,143 @@ TEST(TestComparisonDiffByDataTypeDispatch, UnsupportedTypeShowsMessage)
     Tensor<float> actual({2});
 
     std::ostringstream oss;
-    appendComparisonDiffByDataType(oss, DT::INT8, "w", ref, actual, 0.0f, 0.0f);
+    appendComparisonDiffByDataType(oss, DT::INT4, "w", ref, actual, 0.0f, 0.0f);
 
-    EXPECT_NE(oss.str().find("no element-wise diff available for data type: INT8"),
+    EXPECT_NE(oss.str().find("no element-wise diff available for data type: INT4"),
               std::string::npos);
+}
+
+TEST(TestComparisonDiffByDataTypeDispatch, SignedByteMismatchProducesSummary)
+{
+    Tensor<int8_t> ref({4});
+    Tensor<int8_t> actual({4});
+    ref.fillTensorWithValue(1);
+    actual.fillTensorWithValue(1);
+    actual.setHostValue(4, 2);
+
+    std::ostringstream oss;
+    appendComparisonDiffByDataType(oss, DT::INT8, "q", ref, actual, 0.0f, 0.0f);
+    const std::string output = oss.str();
+
+    EXPECT_NE(output.find("Total elements: 4"), std::string::npos);
+    EXPECT_TRUE(std::regex_search(output, std::regex(R"(Mismatched:\s+1\b)")));
+}
+
+TEST(TestComparisonDiffByDataTypeDispatch, WideSignedIntegerMismatchProducesSummary)
+{
+    Tensor<int64_t> ref({4});
+    Tensor<int64_t> actual({4});
+    ref.fillTensorWithValue(10);
+    actual.fillTensorWithValue(10);
+    actual.setHostValue(25, 3);
+
+    std::ostringstream oss;
+    appendComparisonDiffByDataType(oss, DT::INT64, "idx", ref, actual, 0.0f, 0.0f);
+    const std::string output = oss.str();
+
+    EXPECT_NE(output.find("Total elements: 4"), std::string::npos);
+    EXPECT_TRUE(std::regex_search(output, std::regex(R"(Mismatched:\s+1\b)")));
+}
+
+TEST(TestComparisonDiffByDataTypeDispatch, LogicalFlagMismatchProducesSummary)
+{
+    Tensor<bool> ref({4});
+    Tensor<bool> actual({4});
+    ref.fillTensorWithValue(0.0f);
+    actual.fillTensorWithValue(0.0f);
+    actual.setHostValue(true, 1);
+
+    std::ostringstream oss;
+    appendComparisonDiffByDataType(oss, DT::BOOLEAN, "mask", ref, actual, 0.0f, 0.0f);
+    const std::string output = oss.str();
+
+    EXPECT_NE(output.find("Total elements: 4"), std::string::npos);
+    EXPECT_TRUE(std::regex_search(output, std::regex(R"(Mismatched:\s+1\b)")));
+}
+
+TEST(TestComparisonDiffByDataTypeDispatch, EightBitFloatMismatchProducesSummary)
+{
+    using hipdnn_data_sdk::types::fp8_e4m3;
+    Tensor<fp8_e4m3> ref({4});
+    Tensor<fp8_e4m3> actual({4});
+    ref.fillTensorWithValue(1.0f);
+    actual.fillTensorWithValue(1.0f);
+    actual.setHostValue(fp8_e4m3(2.0f), 0);
+
+    std::ostringstream oss;
+    appendComparisonDiffByDataType(oss, DT::FP8_E4M3, "fp8", ref, actual, 0.0f, 0.0f);
+    const std::string output = oss.str();
+
+    EXPECT_NE(output.find("Total elements: 4"), std::string::npos);
+    EXPECT_TRUE(std::regex_search(output, std::regex(R"(Mismatched:\s+1\b)")));
+}
+
+TEST(TestComparisonDiffByDataTypeDispatch, ScaleFactorMismatchProducesSummary)
+{
+    using hipdnn_data_sdk::types::fp8_e8m0;
+    Tensor<fp8_e8m0> ref({4});
+    Tensor<fp8_e8m0> actual({4});
+    ref.fillTensorWithValue(1.0f);
+    actual.fillTensorWithValue(1.0f);
+    actual.setHostValue(fp8_e8m0(2.0f), 2);
+
+    std::ostringstream oss;
+    appendComparisonDiffByDataType(oss, DT::FP8_E8M0, "scale", ref, actual, 0.0f, 0.0f);
+    const std::string output = oss.str();
+
+    EXPECT_NE(output.find("Total elements: 4"), std::string::npos);
+    EXPECT_TRUE(std::regex_search(output, std::regex(R"(Mismatched:\s+1\b)")));
+}
+
+TEST(TestComparisonDiffByDataTypeDispatch, PackedFourBitMismatchProducesSummary)
+{
+    using hipdnn_data_sdk::types::fp4_e2m1;
+    PackedFp4Tensor ref({4}, {1});
+    Tensor<fp4_e2m1> actual({4});
+    ref.fillTensorWithValue(1.0f);
+    actual.fillTensorWithValue(1.0f);
+    actual.setHostValue(fp4_e2m1(3.0f), 2);
+
+    std::ostringstream oss;
+    appendComparisonDiffByDataType(oss, DT::FP4_E2M1, "p4", ref, actual, 0.0f, 0.0f);
+    const std::string output = oss.str();
+
+    EXPECT_NE(output.find("Total elements: 4"), std::string::npos);
+    EXPECT_TRUE(std::regex_search(output, std::regex(R"(Mismatched:\s+1\b)")));
+}
+
+TEST(TestComparisonDiffByDataTypeDispatch, PackedSixBitMismatchProducesSummary)
+{
+    using hipdnn_data_sdk::types::fp6_e2m3;
+    using hipdnn_data_sdk::types::fp6_e3m2;
+    {
+        PackedFp6Tensor<fp6_e2m3> ref({4}, {1});
+        Tensor<fp6_e2m3> actual({4});
+        ref.fillTensorWithValue(1.0f);
+        actual.fillTensorWithValue(1.0f);
+        actual.setHostValue(fp6_e2m3(2.5f), 1);
+
+        std::ostringstream oss;
+        appendComparisonDiffByDataType(oss, DT::FP6_E2M3, "p6_e2m3", ref, actual, 0.0f, 0.0f);
+        const std::string output = oss.str();
+
+        EXPECT_NE(output.find("Total elements: 4"), std::string::npos);
+        EXPECT_TRUE(std::regex_search(output, std::regex(R"(Mismatched:\s+1\b)")));
+    }
+    {
+        PackedFp6Tensor<fp6_e3m2> ref({4}, {1});
+        Tensor<fp6_e3m2> actual({4});
+        ref.fillTensorWithValue(1.0f);
+        actual.fillTensorWithValue(1.0f);
+        actual.setHostValue(fp6_e3m2(4.0f), 3);
+
+        std::ostringstream oss;
+        appendComparisonDiffByDataType(oss, DT::FP6_E3M2, "p6_e3m2", ref, actual, 0.0f, 0.0f);
+        const std::string output = oss.str();
+
+        EXPECT_NE(output.find("Total elements: 4"), std::string::npos);
+        EXPECT_TRUE(std::regex_search(output, std::regex(R"(Mismatched:\s+1\b)")));
+    }
 }
 
 // =================================================================================================

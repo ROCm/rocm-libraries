@@ -21,6 +21,34 @@ using namespace hipdnn_flatbuffers_sdk::data_objects;
 using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities;
 using namespace ::testing;
+namespace
+{
+
+template <typename Mutate>
+flatbuffers::FlatBufferBuilder mutateSerializedGraph(const std::vector<uint8_t>& serialized,
+                                                     Mutate&& mutate)
+{
+    const auto graph = UnPackGraph(serialized.data());
+    mutate(*graph);
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(CreateGraph(builder, graph.get()));
+    return builder;
+}
+
+std::vector<uint8_t> buildSerializedBwdGraph()
+{
+    const std::vector<int64_t> dims = {2, 3, 4, 4};
+    hipdnn_sdk_test_utils::BatchnormBwdTensorBundle<float, float, float> tensorBundle(
+        dims, 1, TensorLayout::NCHW);
+    auto graphTuple = hipdnn_sdk_test_utils::buildBatchnormBwdGraph(
+        tensorBundle, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, DataType::FLOAT);
+    auto [serialized, err] = std::get<0>(graphTuple)->to_binary();
+    EXPECT_TRUE(err.is_good()) << err.get_message();
+    return serialized;
+}
+
+} // namespace
+
 using namespace hipdnn_sdk_test_utils;
 
 class TestBatchnormBwdPlan : public ::testing::Test
@@ -300,4 +328,144 @@ TEST_F(TestBatchnormBwdPlan, ExecutePlanHalfStorageFloatComputeIsBitIdentical)
     EXPECT_TRUE(sameBytes(directTensorBundle.dxTensor, planTensorBundle.dxTensor));
     EXPECT_TRUE(sameBytes(directTensorBundle.dscaleTensor, planTensorBundle.dscaleTensor));
     EXPECT_TRUE(sameBytes(directTensorBundle.dbiasTensor, planTensorBundle.dbiasTensor));
+}
+
+TEST(TestBatchnormBwdPlanBuilder, IsApplicableReturnsFalseWhenPeerStatsNonEmpty)
+{
+    const auto base = buildSerializedBwdGraph();
+    const auto mutated = mutateSerializedGraph(base, [](GraphT& graph) {
+        auto* attrs = graph.nodes[0]->attributes.AsBatchnormBackwardAttributes();
+        ASSERT_NE(attrs, nullptr);
+        attrs->peer_stats_tensor_uid = {attrs->x_tensor_uid};
+    });
+    const GraphWrapper wrapper(mutated.GetBufferPointer(), mutated.GetSize());
+    const BatchnormBwdPlanBuilder patient;
+    EXPECT_FALSE(patient.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()));
+}
+
+TEST(TestBatchnormBwdPlanBuilder, IsApplicableReturnsFalseWhenSavedStatsPartial)
+{
+    const auto base = buildSerializedBwdGraph();
+    const BatchnormBwdPlanBuilder patient;
+
+    const auto missingMean = mutateSerializedGraph(base, [](GraphT& graph) {
+        auto* attrs = graph.nodes[0]->attributes.AsBatchnormBackwardAttributes();
+        ASSERT_NE(attrs, nullptr);
+        attrs->mean_tensor_uid = flatbuffers::nullopt;
+    });
+    const GraphWrapper missingMeanWrap(missingMean.GetBufferPointer(), missingMean.GetSize());
+    EXPECT_FALSE(patient.isApplicable(missingMeanWrap.getNode(0), missingMeanWrap.getTensorMap()));
+
+    const auto missingInvVar = mutateSerializedGraph(base, [](GraphT& graph) {
+        auto* attrs = graph.nodes[0]->attributes.AsBatchnormBackwardAttributes();
+        ASSERT_NE(attrs, nullptr);
+        attrs->inv_variance_tensor_uid = flatbuffers::nullopt;
+    });
+    const GraphWrapper missingInvVarWrap(missingInvVar.GetBufferPointer(), missingInvVar.GetSize());
+    EXPECT_FALSE(
+        patient.isApplicable(missingInvVarWrap.getNode(0), missingInvVarWrap.getTensorMap()));
+
+    const auto neitherSaved = mutateSerializedGraph(base, [](GraphT& graph) {
+        auto* attrs = graph.nodes[0]->attributes.AsBatchnormBackwardAttributes();
+        ASSERT_NE(attrs, nullptr);
+        attrs->mean_tensor_uid = flatbuffers::nullopt;
+        attrs->inv_variance_tensor_uid = flatbuffers::nullopt;
+    });
+    const GraphWrapper neitherSavedWrap(neitherSaved.GetBufferPointer(), neitherSaved.GetSize());
+    EXPECT_TRUE(patient.isApplicable(neitherSavedWrap.getNode(0), neitherSavedWrap.getTensorMap()));
+}
+
+TEST(TestBatchnormBwdPlanBuilder, IsApplicableReturnsFalseWhenNonScalarOperandIsPassByValue)
+{
+    const auto base = buildSerializedBwdGraph();
+    const GraphWrapper baseWrap(base.data(), base.size());
+    const auto* baseAttrs = baseWrap.getNode(0).attributes_as_BatchnormBackwardAttributes();
+    ASSERT_NE(baseAttrs, nullptr);
+    ASSERT_TRUE(baseAttrs->mean_tensor_uid().has_value());
+    ASSERT_TRUE(baseAttrs->inv_variance_tensor_uid().has_value());
+
+    const std::vector<int64_t> nonScalarUids = {
+        baseAttrs->dy_tensor_uid(),
+        baseAttrs->x_tensor_uid(),
+        baseAttrs->scale_tensor_uid(),
+        baseAttrs->dx_tensor_uid(),
+        baseAttrs->dscale_tensor_uid(),
+        baseAttrs->dbias_tensor_uid(),
+        baseAttrs->mean_tensor_uid().value(),
+        baseAttrs->inv_variance_tensor_uid().value(),
+    };
+
+    const BatchnormBwdPlanBuilder patient;
+    for(const int64_t uid : nonScalarUids)
+    {
+        const auto mutated = mutateSerializedGraph(base, [uid](GraphT& graph) {
+            for(auto& tensor : graph.tensors)
+            {
+                if(tensor->uid == uid)
+                {
+                    tensor->is_runtime_pass_by_value = true;
+                }
+            }
+        });
+        const GraphWrapper wrapper(mutated.GetBufferPointer(), mutated.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()))
+            << "Expected non-scalar uid " << uid << " PBV to be declined";
+    }
+
+    const auto bakedX = mutateSerializedGraph(base, [xUid = baseAttrs->x_tensor_uid()](GraphT& g) {
+        for(auto& tensor : g.tensors)
+        {
+            if(tensor->uid == xUid)
+            {
+                tensor->value.Set(Float32Value(1.0f));
+            }
+        }
+    });
+    const GraphWrapper bakedXWrap(bakedX.GetBufferPointer(), bakedX.GetSize());
+    EXPECT_FALSE(patient.isApplicable(bakedXWrap.getNode(0), bakedXWrap.getTensorMap()));
+}
+
+TEST(TestBatchnormBwdPlanBuilder, IsApplicableReturnsFalseWhenXDimsInvalid)
+{
+    const auto base = buildSerializedBwdGraph();
+    const BatchnormBwdPlanBuilder patient;
+
+    const std::vector<std::vector<int64_t>> invalidDimsList = {
+        {},
+        {4},
+        {0, 3, 4, 4},
+        {2, 0, 4, 4},
+        {2, 3, -1, 4},
+    };
+    for(const auto& invalidDims : invalidDimsList)
+    {
+        const auto mutated = mutateSerializedGraph(base, [&invalidDims](GraphT& graph) {
+            const auto xUid
+                = graph.nodes[0]->attributes.AsBatchnormBackwardAttributes()->x_tensor_uid;
+            for(auto& tensor : graph.tensors)
+            {
+                if(tensor->uid == xUid)
+                {
+                    tensor->dims = invalidDims;
+                }
+            }
+        });
+        const GraphWrapper wrapper(mutated.GetBufferPointer(), mutated.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()));
+    }
+
+    // Rank 2 with positive dims must remain applicable.
+    const auto valid2D = mutateSerializedGraph(base, [](GraphT& graph) {
+        const auto xUid = graph.nodes[0]->attributes.AsBatchnormBackwardAttributes()->x_tensor_uid;
+        for(auto& tensor : graph.tensors)
+        {
+            if(tensor->uid == xUid)
+            {
+                tensor->dims = {2, 3};
+                tensor->strides = {3, 1};
+            }
+        }
+    });
+    const GraphWrapper valid2DWrap(valid2D.GetBufferPointer(), valid2D.GetSize());
+    EXPECT_TRUE(patient.isApplicable(valid2DWrap.getNode(0), valid2DWrap.getTensorMap()));
 }

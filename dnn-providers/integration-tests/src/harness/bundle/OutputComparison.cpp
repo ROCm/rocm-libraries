@@ -45,31 +45,6 @@ std::string validatorNotApplicable(const std::string& label,
     return error.str();
 }
 
-/// The report a glob-selected validator produces when it has no implementation at the
-/// site the comparison runs on. Distinct from validatorNotApplicable because the data
-/// type is fine here and naming it would send the reader to the wrong config field.
-///
-/// makeValidator() has no device implementation of the kind, so it returns this report
-/// for a device-site request.
-std::string validatorNotApplicableAtSite(const std::string& label,
-                                         hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
-                                         const char* validatorName)
-{
-    std::ostringstream error;
-    error << "\nValidator override NOT APPLICABLE ON DEVICE\n"
-          << "  Tensor: " << label << "\n"
-          << "  Data type: " << hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(dataType)
-          << "\n"
-          << "  A [[validator_overrides]] entry in this engine's TOML config selected the\n  "
-          << validatorName
-          << " validator for this tensor, but it exists only as a host\n"
-             "  validator and this comparison runs on the device, where the reference left\n"
-             "  its output.\n"
-             "  Either narrow that entry's 'tensors' glob so it no longer matches this\n"
-             "  tensor, or force host validation for the run with --validator cpu.\n";
-    return error.str();
-}
-
 /// The report for a ragged output whose comparison resolved to the device. No device
 /// validator understands ragged layouts.
 std::string raggedNotSupportedOnDevice(const std::string& label)
@@ -96,7 +71,7 @@ std::string liveRowsNotSupportedOnDevice(const std::string& label)
     return error.str();
 }
 
-// The floating-point data types, whose host allclose validator can match infinities.
+// The floating-point data types, whose allclose validator can match infinities.
 bool isFloatingPoint(hipdnn_flatbuffers_sdk::data_objects::DataType dataType)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
@@ -110,41 +85,14 @@ bool isFloatingPoint(hipdnn_flatbuffers_sdk::data_objects::DataType dataType)
     case DataType::FP8_E5M2:
     case DataType::FP8_E4M3_FNUZ:
     case DataType::FP8_E5M2_FNUZ:
+    case DataType::FP8_E8M0:
+    case DataType::FP4_E2M1:
+    case DataType::FP6_E2M3:
+    case DataType::FP6_E3M2:
         return true;
     default:
         return false;
     }
-}
-
-// The floating-point data types that have a device allclose validator.
-bool hasDeviceAllClose(hipdnn_flatbuffers_sdk::data_objects::DataType dataType)
-{
-    using hipdnn_flatbuffers_sdk::data_objects::DataType;
-    return dataType == DataType::FLOAT || dataType == DataType::HALF
-           || dataType == DataType::BFLOAT16 || dataType == DataType::DOUBLE;
-}
-
-// Grades a floating-point allclose tensor at the device site so that same-signed
-// infinities match, as on the host. The device validator fails every infinity, so a
-// tensor that fails on the device is graded again on the host.
-bool deviceAllCloseMatchingInfinities(hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
-                                      const std::string& label,
-                                      hipdnn_data_sdk::utilities::ITensor& expected,
-                                      hipdnn_data_sdk::utilities::ITensor& actual,
-                                      ComparisonTolerance tolerance)
-{
-    tolerance.kind = ValidatorKind::ALLCLOSE;
-    if(makeValidator(dataType, label, tolerance, ValidationSite::DEVICE)
-           .validator->allClose(expected, actual))
-    {
-        return true;
-    }
-
-    expected.rawHostData();
-    actual.rawHostData();
-    tolerance.kind = ValidatorKind::ALLCLOSE_MATCHING_INFINITIES;
-    return makeValidator(dataType, label, tolerance, ValidationSite::HOST)
-        .validator->allClose(expected, actual);
 }
 
 } // namespace
@@ -208,15 +156,16 @@ ValidatorSelection makeValidator(hipdnn_flatbuffers_sdk::data_objects::DataType 
         }
 
     case ValidatorKind::ALLCLOSE_MATCHING_INFINITIES:
-        // There is no device implementation of this kind, so a DEVICE-site request is
-        // refused rather than served by the host validator.
-        if(site == ValidationSite::DEVICE)
-        {
-            return {nullptr,
-                    validatorNotApplicableAtSite(label, dataType, "allclose_matching_infinities")};
-        }
         try
         {
+            if(site == ValidationSite::DEVICE)
+            {
+                return {hipdnn_gpu_ref::createGpuAllCloseMatchingInfinitiesValidator(
+                            hipdnn_test_sdk::utilities::sdkToFrontendDataType(dataType),
+                            tolerance.atol,
+                            tolerance.rtol),
+                        {}};
+            }
             return {hipdnn_test_sdk::utilities::createAllCloseMatchingInfinitiesValidator(
                         dataType, tolerance.atol, tolerance.rtol),
                     {}};
@@ -262,10 +211,20 @@ std::string formatMismatchReport(int64_t uid,
         ctx.rmsThreshold = tolerance.rmsThreshold;
     }
 
+    // Copy device-resident data to the host once on the calling thread before
+    // computeTensorDiff reads elements from parallel worker threads.
+    expected.rawHostData();
+    actual.rawHostData();
+
     std::ostringstream report;
     report << hipdnn_test_sdk::utilities::formatComparisonHeader(ctx, expected);
     if(dataType != DataType::UNSET)
     {
+        const auto matchingInfinities
+            = tolerance.kind == ValidatorKind::ALLCLOSE_MATCHING_INFINITIES
+                  ? hipdnn_test_sdk::utilities::MatchingInfinities::ACCEPTED
+                  : hipdnn_test_sdk::utilities::MatchingInfinities::REJECTED;
+
         // Zero tolerances under RMS: the per-element budget is not what was checked, and a
         // full drift profile (max/mean abs diff, worst elements) is the useful diagnostic.
         hipdnn_test_sdk::utilities::appendComparisonDiffByDataType(report,
@@ -274,7 +233,8 @@ std::string formatMismatchReport(int64_t uid,
                                                                    expected,
                                                                    actual,
                                                                    useRms ? 0.0f : tolerance.atol,
-                                                                   useRms ? 0.0f : tolerance.rtol);
+                                                                   useRms ? 0.0f : tolerance.rtol,
+                                                                   matchingInfinities);
     }
     return report.str();
 }
@@ -303,23 +263,11 @@ std::optional<TensorMismatch>
         // reads the elements from many threads.
         expected.rawHostData();
         actual.rawHostData();
-        if(tolerance.kind == ValidatorKind::ALLCLOSE && isFloatingPoint(dataType))
-        {
-            tolerance.kind = ValidatorKind::ALLCLOSE_MATCHING_INFINITIES;
-        }
     }
-    else if(hasDeviceAllClose(dataType)
-            && (tolerance.kind == ValidatorKind::ALLCLOSE
-                || tolerance.kind == ValidatorKind::ALLCLOSE_MATCHING_INFINITIES))
+
+    if(tolerance.kind == ValidatorKind::ALLCLOSE && isFloatingPoint(dataType))
     {
-        if(deviceAllCloseMatchingInfinities(dataType, label, expected, actual, tolerance))
-        {
-            return std::nullopt;
-        }
-        return TensorMismatch{
-            uid,
-            label,
-            formatMismatchReport(uid, label, dataType, expected, actual, tolerance, contextLine)};
+        tolerance.kind = ValidatorKind::ALLCLOSE_MATCHING_INFINITIES;
     }
 
     auto selection = makeValidator(dataType, label, tolerance, site);

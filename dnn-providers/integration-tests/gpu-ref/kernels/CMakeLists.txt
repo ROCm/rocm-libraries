@@ -11,6 +11,8 @@ set(GPU_REF_KERNEL_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/layernorm/GpuRefLayernormBwd.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/layernorm/GpuRefLayernormFwd.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/matmul/GpuRefMatmul.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/moe/GpuRefMoeGroupedMatmulFwd.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/moe/GpuRefMoeGroupedMatmulBwd.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sdpa/GpuRefSdpaFwd.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sdpa/GpuRefSdpaBwd.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/sdpa/GpuRefSdpaCommon.hpp
@@ -35,6 +37,7 @@ set(GPU_REF_KERNEL_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/types/GpuRefConvArgs.h
     ${CMAKE_CURRENT_SOURCE_DIR}/types/GpuRefLayernormArgs.h
     ${CMAKE_CURRENT_SOURCE_DIR}/types/GpuRefMatmulArgs.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/types/GpuRefMoeGroupedMatmulArgs.h
     ${CMAKE_CURRENT_SOURCE_DIR}/types/GpuRefSdpaArgs.h
     ${CMAKE_CURRENT_SOURCE_DIR}/types/GpuRefReductionArgs.h
     ${CMAKE_CURRENT_SOURCE_DIR}/types/GpuRefResampleArgs.h

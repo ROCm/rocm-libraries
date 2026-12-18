@@ -26,19 +26,28 @@ struct ReductionArgs
     // IO tensors
     const void* input;
     void* output;
+    int numDims;
+    long long outputCount;
 
-    // Index flattening/unflattening metadata
+    // Index flattening/unflattening metadata (inline up to 8 dims)
     // NOLINTBEGIN(modernize-avoid-c-arrays)
-    long long inputStrides[5];
-    long long outputStrides[5];
-    long long outputLogicalStrides[5];
+    long long inputStrides[8];
+    long long outputStrides[8];
+    long long outputLogicalStrides[8];
     // NOLINTEND(modernize-avoid-c-arrays)
 
     // Reduction metadata
     long long reductionRank;
     long long reductionDomainSize;
     // NOLINTBEGIN(modernize-avoid-c-arrays)
-    long long reductionDomainAxes[5];
-    long long reductionDomainStride[5];
+    long long reductionDomainAxes[8];
+    long long reductionDomainStride[8];
     // NOLINTEND(modernize-avoid-c-arrays)
+
+    // Optional device metadata pointers when numDims > 8 (nullptr when numDims <= 8)
+    const long long* extInputStrides;
+    const long long* extOutputStrides;
+    const long long* extOutputLogicalStrides;
+    const long long* extReductionDomainAxes;
+    const long long* extReductionDomainStride;
 };

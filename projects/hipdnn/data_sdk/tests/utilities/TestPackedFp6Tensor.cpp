@@ -118,6 +118,14 @@ TEST(TestPackedFp6Tensor, PerElementHostAccessThrows)
     EXPECT_THROW(constTensor.hostDataOffsetFromIndex(0), std::logic_error);
 }
 
+TEST(TestPackedFp6Tensor, PackedBitsPerElementReturnsSix)
+{
+    const PackedFp6Tensor<fp6_e2m3> packedE2m3({2, 4}, {4, 1});
+    const PackedFp6Tensor<fp6_e3m2> packedE3m2({2, 4}, {4, 1});
+    EXPECT_EQ(static_cast<const ITensor&>(packedE2m3).packedBitsPerElement(), 6u);
+    EXPECT_EQ(static_cast<const ITensor&>(packedE3m2).packedBitsPerElement(), 6u);
+}
+
 // ---------------------------------------------------------------------------
 // Byte sizing
 // ---------------------------------------------------------------------------

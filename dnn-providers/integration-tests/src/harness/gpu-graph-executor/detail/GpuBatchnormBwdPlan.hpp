@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "GpuBatchnormDeviceTensor.hpp"
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -178,7 +179,7 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return !anyOperandIsRuntimePassByValue(tensorMap, tensorUids);
+        return !anyNonScalarOperandIsPassByValue(tensorMap, tensorUids);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

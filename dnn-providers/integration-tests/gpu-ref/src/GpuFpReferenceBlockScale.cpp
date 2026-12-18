@@ -3,11 +3,15 @@
 
 #include <hipdnn-gpu-ref/GpuFpReferenceBlockScale.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefHelpers.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
 #include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
+#include <hipdnn_test_sdk/utilities/BlockScaleValidation.hpp>
 
 #include <cstring>
+#include <hip/hip_runtime_api.h>
 #include <limits>
 #include <utility>
 
@@ -67,6 +71,35 @@ std::pair<double, double> outputRange(hipdnn_flatbuffers_sdk::data_objects::Data
             + hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(type));
     }
 }
+
+int subByteBitWidth(hipdnn_flatbuffers_sdk::data_objects::DataType type)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    switch(type)
+    {
+    case DataType::FP4_E2M1:
+        return 4;
+    case DataType::FP6_E2M3:
+    case DataType::FP6_E3M2:
+        return 6;
+    default:
+        return 0;
+    }
+}
+
+int64_t computeElementSpace(const std::vector<int64_t>& dims, const std::vector<int64_t>& strides)
+{
+    int64_t space = 1;
+    for(size_t axis = 0; axis < dims.size(); ++axis)
+    {
+        if(dims[axis] <= 0)
+        {
+            return 0;
+        }
+        space += (dims[axis] - 1) * strides[axis];
+    }
+    return space;
+}
 } // namespace
 
 std::optional<std::string>
@@ -76,26 +109,11 @@ std::optional<std::string>
                                             int32_t blockSize,
                                             std::optional<int64_t> axis)
 {
-    if(xDims.empty() || xDims.size() > MAX_TENSOR_RANK || xDims != yDims
-       || scaleDims.size() != xDims.size())
+    std::string error;
+    if(!hipdnn_test_sdk::utilities::checkBlockScaleQuantizeParams(
+           xDims, yDims, scaleDims, blockSize, axis, &error))
     {
-        return "BlockScaleQuantize requires matching non-empty IO dimensions of rank at most 5.";
-    }
-    if(blockSize <= 0)
-    {
-        return "BlockScaleQuantize requires a positive block size.";
-    }
-    const auto targetAxis = axis.value_or(static_cast<int64_t>(xDims.size()) - 1);
-    if(targetAxis < 0 || targetAxis >= static_cast<int64_t>(xDims.size()))
-    {
-        return "BlockScaleQuantize axis is out of bounds.";
-    }
-    auto expectedScaleDims = xDims;
-    expectedScaleDims[static_cast<size_t>(targetAxis)]
-        = (xDims[static_cast<size_t>(targetAxis)] + blockSize - 1) / blockSize;
-    if(scaleDims != expectedScaleDims)
-    {
-        return "BlockScaleQuantize scale dimensions do not match the input.";
+        return error;
     }
     return std::nullopt;
 }
@@ -118,27 +136,11 @@ std::optional<std::string>
                                               const std::vector<int64_t>& scaleDims,
                                               const std::vector<int32_t>& blockSize)
 {
-    if(xDims.empty() || xDims.size() > MAX_TENSOR_RANK || xDims != yDims
-       || scaleDims.size() != xDims.size() || blockSize.size() > xDims.size())
+    std::string error;
+    if(!hipdnn_test_sdk::utilities::checkBlockScaleDequantizeParams(
+           xDims, scaleDims, yDims, blockSize, &error))
     {
-        return "BlockScaleDequantize requires matching non-empty IO dimensions of rank at most 5.";
-    }
-    std::vector<int64_t> effectiveBlockSize(xDims.size(), 1);
-    const auto offset = xDims.size() - blockSize.size();
-    for(size_t i = 0; i < blockSize.size(); ++i)
-    {
-        if(blockSize[i] <= 0)
-        {
-            return "BlockScaleDequantize requires positive block sizes.";
-        }
-        effectiveBlockSize[offset + i] = blockSize[i];
-    }
-    for(size_t dim = 0; dim < xDims.size(); ++dim)
-    {
-        if(scaleDims[dim] != (xDims[dim] + effectiveBlockSize[dim] - 1) / effectiveBlockSize[dim])
-        {
-            return "BlockScaleDequantize scale dimensions do not match the input.";
-        }
+        return error;
     }
     return std::nullopt;
 }
@@ -157,7 +159,7 @@ std::vector<int64_t>
     const auto offset = xDims.size() - blockSize.size();
     for(size_t i = 0; i < blockSize.size(); ++i)
     {
-        effectiveBlockSize[offset + i] = blockSize[i];
+        effectiveBlockSize[offset + i] = static_cast<int64_t>(blockSize[i]);
     }
     return effectiveBlockSize;
 }
@@ -194,7 +196,8 @@ void GpuFpReferenceBlockScale::launchQuantize(const void* x,
     args.y = y;
     args.scale = scale;
     args.scaleElements = detail::elementCount(scaleDims);
-    args.nDim = static_cast<int>(xDims.size());
+    const size_t numDims = xDims.size();
+    args.nDim = static_cast<int>(numDims);
     args.axis = static_cast<int>(axis);
     args.blockSize = blockSize;
     args.outputLowest = outputLowest;
@@ -202,12 +205,43 @@ void GpuFpReferenceBlockScale::launchQuantize(const void* x,
     hipdnn_data_sdk::utilities::MigratableMemory<int> invalidInput(1);
     invalidInput.hostData()[0] = 0;
     args.invalidInput = static_cast<int*>(invalidInput.deviceData());
-    std::memcpy(args.xDims, xDims.data(), xDims.size() * sizeof(int64_t));
-    std::memcpy(args.xStrides, xStrides.data(), xStrides.size() * sizeof(int64_t));
-    std::memcpy(args.yStrides, yStrides.data(), yStrides.size() * sizeof(int64_t));
-    std::memcpy(args.scaleDims, scaleDims.data(), scaleDims.size() * sizeof(int64_t));
-    std::memcpy(args.scaleStrides, scaleStrides.data(), scaleStrides.size() * sizeof(int64_t));
-    detail::launchKernelForElements(kernel.function(), args.scaleElements, &args, sizeof(args));
+
+    hipdnn_data_sdk::utilities::MigratableMemory<long long> extMetadata;
+    long long* xDimsDst = args.xDims;
+    long long* xStridesDst = args.xStrides;
+    long long* yStridesDst = args.yStrides;
+    long long* scaleDimsDst = args.scaleDims;
+    long long* scaleStridesDst = args.scaleStrides;
+    if(numDims > 8)
+    {
+        extMetadata.resize(5 * numDims);
+        long long* hostBuf = extMetadata.hostData();
+        xDimsDst = hostBuf + (0 * numDims);
+        xStridesDst = hostBuf + (1 * numDims);
+        yStridesDst = hostBuf + (2 * numDims);
+        scaleDimsDst = hostBuf + (3 * numDims);
+        scaleStridesDst = hostBuf + (4 * numDims);
+    }
+    for(size_t i = 0; i < numDims; ++i)
+    {
+        xDimsDst[i] = static_cast<long long>(xDims[i]);
+        xStridesDst[i] = static_cast<long long>(xStrides[i]);
+        yStridesDst[i] = static_cast<long long>(yStrides[i]);
+        scaleDimsDst[i] = static_cast<long long>(scaleDims[i]);
+        scaleStridesDst[i] = static_cast<long long>(scaleStrides[i]);
+    }
+    if(numDims > 8)
+    {
+        extMetadata.markHostModified();
+        const auto* devPtr = static_cast<const long long*>(extMetadata.deviceData());
+        args.extXDims = devPtr + (0 * numDims);
+        args.extXStrides = devPtr + (1 * numDims);
+        args.extYStrides = devPtr + (2 * numDims);
+        args.extScaleDims = devPtr + (3 * numDims);
+        args.extScaleStrides = devPtr + (4 * numDims);
+    }
+
+    detail::launchGridStride1d(kernel.function(), args.scaleElements, &args, sizeof(args));
     invalidInput.markDeviceModified();
     if(invalidInput.hostData()[0] != 0)
     {
@@ -233,16 +267,46 @@ void GpuFpReferenceBlockScale::launchDequantize(const void* x,
     args.scale = scale;
     args.y = y;
     args.elements = detail::elementCount(xDims);
-    args.nDim = static_cast<int>(xDims.size());
+    const size_t numDims = xDims.size();
+    args.nDim = static_cast<int>(numDims);
     args.isNegativeScale = isNegativeScale ? 1 : 0;
-    std::memcpy(args.xDims, xDims.data(), xDims.size() * sizeof(int64_t));
-    std::memcpy(args.xStrides, xStrides.data(), xStrides.size() * sizeof(int64_t));
-    std::memcpy(args.yStrides, yStrides.data(), yStrides.size() * sizeof(int64_t));
-    std::memcpy(args.scaleStrides, scaleStrides.data(), scaleStrides.size() * sizeof(int64_t));
-    std::memcpy(args.effectiveBlockSize,
-                effectiveBlockSize.data(),
-                effectiveBlockSize.size() * sizeof(int64_t));
-    detail::launchKernelForElements(kernel.function(), args.elements, &args, sizeof(args));
+
+    hipdnn_data_sdk::utilities::MigratableMemory<long long> extMetadata;
+    long long* xDimsDst = args.xDims;
+    long long* xStridesDst = args.xStrides;
+    long long* yStridesDst = args.yStrides;
+    long long* scaleStridesDst = args.scaleStrides;
+    long long* effBlockSizeDst = args.effectiveBlockSize;
+    if(numDims > 8)
+    {
+        extMetadata.resize(5 * numDims);
+        long long* hostBuf = extMetadata.hostData();
+        xDimsDst = hostBuf + (0 * numDims);
+        xStridesDst = hostBuf + (1 * numDims);
+        yStridesDst = hostBuf + (2 * numDims);
+        scaleStridesDst = hostBuf + (3 * numDims);
+        effBlockSizeDst = hostBuf + (4 * numDims);
+    }
+    for(size_t i = 0; i < numDims; ++i)
+    {
+        xDimsDst[i] = static_cast<long long>(xDims[i]);
+        xStridesDst[i] = static_cast<long long>(xStrides[i]);
+        yStridesDst[i] = static_cast<long long>(yStrides[i]);
+        scaleStridesDst[i] = static_cast<long long>(scaleStrides[i]);
+        effBlockSizeDst[i] = static_cast<long long>(effectiveBlockSize[i]);
+    }
+    if(numDims > 8)
+    {
+        extMetadata.markHostModified();
+        const auto* devPtr = static_cast<const long long*>(extMetadata.deviceData());
+        args.extXDims = devPtr + (0 * numDims);
+        args.extXStrides = devPtr + (1 * numDims);
+        args.extYStrides = devPtr + (2 * numDims);
+        args.extScaleStrides = devPtr + (3 * numDims);
+        args.extEffectiveBlockSize = devPtr + (4 * numDims);
+    }
+
+    detail::launchGridStride1d(kernel.function(), args.elements, &args, sizeof(args));
 }
 
 std::vector<std::string> GpuFpReferenceBlockScale::buildDefines(
@@ -250,18 +314,17 @@ std::vector<std::string> GpuFpReferenceBlockScale::buildDefines(
     hipdnn_flatbuffers_sdk::data_objects::DataType yType,
     hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
     hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
-    bool alwaysUseHipMx)
+    std::optional<bool> xPacked)
 {
     std::vector<std::string> defines;
-    if(alwaysUseHipMx || detail::isHipMxType(xType) || detail::isHipMxType(yType)
-       || detail::isHipMxType(scaleType))
-    {
-        defines.emplace_back("-DGPU_REF_USE_HIP_MX");
-    }
     defines.emplace_back(detail::typeDefine("X_TYPE", xType));
     defines.emplace_back(detail::typeDefine("Y_TYPE", yType));
     defines.emplace_back(detail::typeDefine("SCALE_TYPE", scaleType));
     defines.emplace_back(detail::typeDefine("COMPUTE_TYPE", computeType));
+    if(xPacked.has_value())
+    {
+        defines.emplace_back(std::string("-DX_PACKED=") + (*xPacked ? "1" : "0"));
+    }
     return defines;
 }
 
@@ -311,15 +374,43 @@ void GpuFpReferenceBlockScale::quantize(hipdnn_flatbuffers_sdk::data_objects::Da
                                         const std::vector<int64_t>& yStrides,
                                         const std::vector<int64_t>& scaleStrides,
                                         int32_t blockSize,
-                                        std::optional<int64_t> axis)
+                                        std::optional<int64_t> axis,
+                                        bool packedSubByte)
 {
     const auto targetAxis = validateQuantizeArguments(
         xDims, yDims, scaleDims, xStrides, yStrides, scaleStrides, blockSize, axis);
     const auto [outputLowest, outputMax] = outputRange(yType);
+    const int bitsPerElement = packedSubByte ? subByteBitWidth(yType) : 0;
+    const auto defines = buildDefines(xType, yType, scaleType, computeType);
+
+    if(bitsPerElement == 0)
+    {
+        launchQuantize(x,
+                       xDims,
+                       xStrides,
+                       y,
+                       yStrides,
+                       scale,
+                       scaleDims,
+                       scaleStrides,
+                       blockSize,
+                       targetAxis,
+                       outputLowest,
+                       outputMax,
+                       defines);
+        return;
+    }
+
+    const int64_t elementSlots = computeElementSpace(yDims, yStrides);
+    const int64_t packedBytes = (elementSlots * static_cast<int64_t>(bitsPerElement) + 7) / 8;
+    const hipdnn_data_sdk::utilities::Workspace<> unpackedY(static_cast<size_t>(elementSlots));
+    detail::throwOnHipError(hipMemset(unpackedY.get(), 0, static_cast<size_t>(elementSlots)),
+                            "hipMemset failed for BlockScaleQuantize unpacked sub-byte workspace");
+
     launchQuantize(x,
                    xDims,
                    xStrides,
-                   y,
+                   unpackedY.get(),
                    yStrides,
                    scale,
                    scaleDims,
@@ -328,7 +419,22 @@ void GpuFpReferenceBlockScale::quantize(hipdnn_flatbuffers_sdk::data_objects::Da
                    targetAxis,
                    outputLowest,
                    outputMax,
-                   buildDefines(xType, yType, scaleType, computeType));
+                   defines);
+
+    const auto& packKernel = detail::GpuRefKernelCompiler::instance().getOrCompile(
+        "GpuRefBlockScaleQuantize.cpp",
+        {"-DX_TYPE=float",
+         "-DY_TYPE=float",
+         "-DSCALE_TYPE=float",
+         "-DCOMPUTE_TYPE=float",
+         std::string("-DPACK_BITS_PER_ELEMENT=") + std::to_string(bitsPerElement)},
+        "BlockScalePackSubByteRef");
+    BlockScalePackSubByteArgs packArgs{};
+    packArgs.unpacked = static_cast<const unsigned char*>(unpackedY.get());
+    packArgs.packed = static_cast<unsigned char*>(y);
+    packArgs.elementSlots = static_cast<long long>(elementSlots);
+    packArgs.packedBytes = static_cast<long long>(packedBytes);
+    detail::launchGridStride1d(packKernel.function(), packedBytes, &packArgs, sizeof(packArgs));
 }
 
 void GpuFpReferenceBlockScale::dequantize(
@@ -346,10 +452,12 @@ void GpuFpReferenceBlockScale::dequantize(
     const std::vector<int64_t>& scaleStrides,
     const std::vector<int64_t>& yStrides,
     const std::vector<int32_t>& blockSize,
-    bool isNegativeScale)
+    bool isNegativeScale,
+    bool packedSubByte)
 {
     const auto effectiveBlockSize = validateDequantizeArguments(
         xDims, yDims, scaleDims, xStrides, yStrides, scaleStrides, blockSize);
+    const bool usePackedX = packedSubByte && (subByteBitWidth(xType) > 0);
     launchDequantize(x,
                      xDims,
                      xStrides,
@@ -359,7 +467,7 @@ void GpuFpReferenceBlockScale::dequantize(
                      yStrides,
                      effectiveBlockSize,
                      isNegativeScale,
-                     buildDefines(xType, yType, scaleType, computeType));
+                     buildDefines(xType, yType, scaleType, computeType, usePackedX));
 }
 
 } // namespace hipdnn_gpu_ref

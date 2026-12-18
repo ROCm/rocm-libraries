@@ -5,6 +5,7 @@
 
 #include "hipdnn-gpu-ref/detail/GpuRefHipError.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <numeric>
@@ -12,6 +13,15 @@
 
 namespace hipdnn_gpu_ref::detail
 {
+
+// Upper bound on blocks per axis for grid-stride launches so gridDim * blockDim never
+// overflows uint32_t and gridDim stays within every GPU's maxGridSize per axis.
+inline constexpr int64_t MAX_GRID_STRIDE_BLOCKS = 65535;
+
+inline int64_t cappedGridBlocks(int64_t requestedBlocks)
+{
+    return std::min<int64_t>(requestedBlocks, MAX_GRID_STRIDE_BLOCKS);
+}
 
 inline int64_t elementCount(const std::vector<int64_t>& dims)
 {

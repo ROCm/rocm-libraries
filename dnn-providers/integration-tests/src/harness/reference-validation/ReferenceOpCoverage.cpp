@@ -14,14 +14,12 @@ namespace hipdnn_integration_tests::bundle
 namespace
 {
 
-// Ops the CPU reference is required to handle.
+// Ops the CPU reference is required to handle (all 22 ops matching
+// OperationSignatureKey::getPlanBuilders()).
 //
 // Keep this list honest: an entry here means bundles using that op are registered
 // for CPU validation and will turn red if the reference cannot run them. Do not add
 // an op speculatively.
-//
-// ConvolutionFwdAttributes and MatmulAttributes are absent although the CPU reference runs them:
-// no golden-bearing bundle uses either, and referenceShapeIsAffordable() only knows Sdpa.
 const std::set<NodeAttributes>& cpuSupportedOps()
 {
     static const std::set<NodeAttributes> s_ops = {
@@ -29,11 +27,22 @@ const std::set<NodeAttributes>& cpuSupportedOps()
         NodeAttributes::BatchnormInferenceAttributesVarianceExt,
         NodeAttributes::BatchnormAttributes,
         NodeAttributes::BatchnormBackwardAttributes,
+        NodeAttributes::BlockScaleQuantizeAttributes,
+        NodeAttributes::BlockScaleDequantizeAttributes,
+        NodeAttributes::ConvolutionFwdAttributes,
+        NodeAttributes::ConvolutionBwdAttributes,
+        NodeAttributes::ConvolutionWrwAttributes,
         NodeAttributes::LayernormAttributes,
         NodeAttributes::LayernormBackwardAttributes,
+        NodeAttributes::MatmulAttributes,
+        NodeAttributes::MoeGroupedMatmulAttributes,
+        NodeAttributes::MoeGroupedMatmulBwdAttributes,
+        NodeAttributes::PointwiseAttributes,
+        NodeAttributes::ReductionAttributes,
+        NodeAttributes::ResampleFwdAttributes,
+        NodeAttributes::ResampleBwdAttributes,
         NodeAttributes::RMSNormAttributes,
         NodeAttributes::RMSNormBackwardAttributes,
-        NodeAttributes::PointwiseAttributes,
         NodeAttributes::SdpaAttributes,
         NodeAttributes::SdpaBackwardAttributes,
     };
@@ -50,7 +59,25 @@ const std::set<NodeAttributes>& cpuSupportedOps()
 const std::set<NodeAttributes>& gpuSupportedOps()
 {
     static const std::set<NodeAttributes> s_ops = {
+        NodeAttributes::BatchnormInferenceAttributes,
+        NodeAttributes::BatchnormInferenceAttributesVarianceExt,
+        NodeAttributes::BatchnormAttributes,
+        NodeAttributes::BatchnormBackwardAttributes,
+        NodeAttributes::BlockScaleQuantizeAttributes,
+        NodeAttributes::BlockScaleDequantizeAttributes,
         NodeAttributes::ConvolutionFwdAttributes,
+        NodeAttributes::ConvolutionBwdAttributes,
+        NodeAttributes::ConvolutionWrwAttributes,
+        NodeAttributes::LayernormAttributes,
+        NodeAttributes::LayernormBackwardAttributes,
+        NodeAttributes::MatmulAttributes,
+        NodeAttributes::MoeGroupedMatmulAttributes,
+        NodeAttributes::MoeGroupedMatmulBwdAttributes,
+        NodeAttributes::ReductionAttributes,
+        NodeAttributes::ResampleFwdAttributes,
+        NodeAttributes::ResampleBwdAttributes,
+        NodeAttributes::RMSNormAttributes,
+        NodeAttributes::RMSNormBackwardAttributes,
         NodeAttributes::SdpaAttributes,
         NodeAttributes::SdpaBackwardAttributes,
     };

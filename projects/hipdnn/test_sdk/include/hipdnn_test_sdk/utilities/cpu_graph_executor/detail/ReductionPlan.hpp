@@ -99,9 +99,70 @@ public:
             return false;
         }
 
+        using hipdnn_flatbuffers_sdk::data_objects::ReductionMode;
+        switch(nodeAttributes->mode())
+        {
+        case ReductionMode::ADD:
+        case ReductionMode::AVG:
+        case ReductionMode::AMAX:
+        case ReductionMode::NORM1:
+        case ReductionMode::NORM2:
+        case ReductionMode::MUL:
+        case ReductionMode::MUL_NO_ZEROS:
+        case ReductionMode::MIN_OP:
+        case ReductionMode::MAX_OP:
+            break;
+        default:
+            return false;
+        }
+
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return true;
+        const auto* xAttr = tensorMap.at(nodeAttributes->in_tensor_uid());
+        const auto* yAttr = tensorMap.at(nodeAttributes->out_tensor_uid());
+        if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(xAttr)
+           || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(yAttr))
+        {
+            return false;
+        }
+
+        if(xAttr->dims() == nullptr || xAttr->strides() == nullptr || yAttr->dims() == nullptr
+           || yAttr->strides() == nullptr)
+        {
+            return false;
+        }
+
+        if(xAttr->dims()->size() != xAttr->strides()->size()
+           || yAttr->dims()->size() != yAttr->strides()->size())
+        {
+            return false;
+        }
+
+        if(xAttr->dims()->empty() || xAttr->dims()->size() != yAttr->dims()->size())
+        {
+            return false;
+        }
+
+        bool hasReducedDim = false;
+        for(flatbuffers::uoffset_t i = 0; i < xAttr->dims()->size(); ++i)
+        {
+            const int64_t xDim = xAttr->dims()->Get(i);
+            const int64_t yDim = yAttr->dims()->Get(i);
+            if(xDim <= 0 || yDim <= 0)
+            {
+                return false;
+            }
+            if(yDim != xDim && yDim != 1)
+            {
+                return false;
+            }
+            if(yDim == 1 && xDim > 1)
+            {
+                hasReducedDim = true;
+            }
+        }
+
+        return hasReducedDim;
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>

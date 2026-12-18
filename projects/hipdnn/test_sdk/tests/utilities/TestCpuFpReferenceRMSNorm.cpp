@@ -979,3 +979,156 @@ TEST(TestCpuFpReferenceRMSNormFp64, RMSNormBwdScaleNormAxis2)
         }
     }
 }
+
+namespace
+{
+
+template <typename XType>
+void runLargeExtentRMSNormFwdTest(int64_t innerSize,
+                                  bool constantInput,
+                                  double tolStat,
+                                  double tolOutput)
+{
+    Tensor<XType> x({1, innerSize});
+    Tensor<float> scale({1, innerSize});
+    Tensor<XType> y({1, innerSize});
+    Tensor<float> invRms({1, 1});
+
+    XType* xPtr = x.memory().hostData();
+    float* scalePtr = scale.memory().hostData();
+
+    double truthSumSq = 0.0;
+    for(int64_t i = 0; i < innerSize; ++i)
+    {
+        const auto xVal = constantInput
+                              ? static_cast<XType>(1.3f)
+                              : static_cast<XType>(1.0f + static_cast<float>(i % 13) * 0.1f);
+        xPtr[i] = xVal;
+        scalePtr[i] = constantInput ? 1.5f : (1.0f + static_cast<float>(i % 7) * 0.1f);
+        const auto xd = static_cast<double>(xVal);
+        truthSumSq += xd * xd;
+    }
+
+    const double epsilon = 1e-5;
+    const double truthMeanSq = truthSumSq / static_cast<double>(innerSize);
+    const double truthInvRms = 1.0 / std::sqrt(truthMeanSq + epsilon);
+
+    CpuFpReferenceRMSNorm::forward<XType, float, XType, float>(x, scale, y, epsilon, &invRms);
+
+    EXPECT_NEAR(static_cast<double>(invRms.getHostValue(0, 0)), truthInvRms, tolStat);
+
+    const XType* yPtr = y.memory().hostData();
+    const int64_t step = std::max<int64_t>(1, innerSize / 64);
+    for(int64_t i = 0; i < innerSize; i += step)
+    {
+        const double expectedY
+            = static_cast<double>(xPtr[i]) * truthInvRms * static_cast<double>(scalePtr[i]);
+        EXPECT_NEAR(static_cast<double>(yPtr[i]), expectedY, tolOutput) << "index=" << i;
+    }
+}
+
+template <typename XType>
+void runLargeExtentRMSNormBwdTest(int64_t innerSize,
+                                  bool constantInput,
+                                  double tolDx,
+                                  double tolDscale)
+{
+    Tensor<XType> dy({1, innerSize});
+    Tensor<XType> x({1, innerSize});
+    Tensor<float> scale({1, innerSize});
+    Tensor<float> invRms({1, 1});
+    Tensor<XType> dx({1, innerSize});
+    Tensor<float> dscale({1, innerSize});
+
+    XType* dyPtr = dy.memory().hostData();
+    XType* xPtr = x.memory().hostData();
+    float* scalePtr = scale.memory().hostData();
+
+    double truthSumSq = 0.0;
+    double truthSumDyXW = 0.0;
+    for(int64_t i = 0; i < innerSize; ++i)
+    {
+        const auto xVal = constantInput
+                              ? static_cast<XType>(1.3f)
+                              : static_cast<XType>(1.0f + static_cast<float>(i % 13) * 0.1f);
+        const auto dyVal = constantInput
+                               ? static_cast<XType>(0.7f)
+                               : static_cast<XType>(0.5f + static_cast<float>(i % 11) * 0.05f);
+        const float wVal = constantInput ? 1.5f : (1.0f + static_cast<float>(i % 7) * 0.1f);
+
+        xPtr[i] = xVal;
+        dyPtr[i] = dyVal;
+        scalePtr[i] = wVal;
+
+        const auto xd = static_cast<double>(xVal);
+        const auto dyd = static_cast<double>(dyVal);
+        const auto wd = static_cast<double>(wVal);
+        truthSumSq += xd * xd;
+        truthSumDyXW += dyd * wd * xd;
+    }
+
+    const double epsilon = 1e-5;
+    const double truthInvRms
+        = 1.0 / std::sqrt(truthSumSq / static_cast<double>(innerSize) + epsilon);
+    const auto invRmsF = static_cast<float>(truthInvRms);
+    invRms.setHostValue(invRmsF, 0, 0);
+
+    const auto rstdD = static_cast<double>(invRmsF);
+    const double rstdCubeD = rstdD * rstdD * rstdD;
+    const double meanDyXW = truthSumDyXW / static_cast<double>(innerSize);
+
+    CpuFpReferenceRMSNorm::backward<XType, XType, float, XType, float>(
+        dy, x, scale, invRms, dx, dscale);
+
+    const XType* dxPtr = dx.memory().hostData();
+    const float* dscalePtr = dscale.memory().hostData();
+    const int64_t step = std::max<int64_t>(1, innerSize / 64);
+    for(int64_t i = 0; i < innerSize; i += step)
+    {
+        const auto dyd = static_cast<double>(dyPtr[i]);
+        const auto xd = static_cast<double>(xPtr[i]);
+        const auto wd = static_cast<double>(scalePtr[i]);
+        const double expectedDx = (dyd * wd * rstdD) - (meanDyXW * xd * rstdCubeD);
+        const double expectedDscale = dyd * xd * rstdD;
+
+        EXPECT_NEAR(static_cast<double>(dxPtr[i]), expectedDx, tolDx) << "index=" << i;
+        EXPECT_NEAR(static_cast<double>(dscalePtr[i]), expectedDscale, tolDscale) << "index=" << i;
+    }
+}
+
+} // namespace
+
+TEST(TestCpuFpReferenceRMSNormFp32, FwdLargeExtent2Pow20ConstantInputMatchesDoubleTruth)
+{
+    runLargeExtentRMSNormFwdTest<float>(int64_t{1} << 20, true, 1e-6, 1e-5);
+}
+
+TEST(TestCpuFpReferenceRMSNormFp32, FwdLargeExtent2Pow24ConstantInputMatchesDoubleTruth)
+{
+    runLargeExtentRMSNormFwdTest<float>(int64_t{1} << 24, true, 1e-6, 1e-5);
+}
+
+TEST(TestCpuFpReferenceRMSNormFp32, FwdLargeExtent2Pow24VaryingInputMatchesDoubleTruth)
+{
+    runLargeExtentRMSNormFwdTest<float>(int64_t{1} << 24, false, 1e-6, 1e-5);
+}
+
+TEST(TestCpuFpReferenceRMSNormBfp16, FwdLargeExtent2Pow20MatchesDoubleTruth)
+{
+    runLargeExtentRMSNormFwdTest<bfloat16>(int64_t{1} << 20, true, 1e-6, 2e-2);
+}
+
+TEST(TestCpuFpReferenceRMSNormFp32, BwdLargeExtent2Pow20ConstantInputMatchesDoubleTruth)
+{
+    runLargeExtentRMSNormBwdTest<float>(int64_t{1} << 20, true, 1e-6, 1e-6);
+}
+
+TEST(TestCpuFpReferenceRMSNormFp32, BwdLargeExtent2Pow24ConstantInputMatchesDoubleTruth)
+{
+    runLargeExtentRMSNormBwdTest<float>(int64_t{1} << 24, true, 1e-6, 1e-6);
+}
+
+TEST(TestCpuFpReferenceRMSNormFp32, BwdLargeExtent2Pow24VaryingInputMatchesDoubleTruth)
+{
+    runLargeExtentRMSNormBwdTest<float>(int64_t{1} << 24, false, 1e-6, 1e-6);
+}
