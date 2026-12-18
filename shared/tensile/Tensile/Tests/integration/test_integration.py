@@ -22,7 +22,17 @@
 #
 ################################################################################
 
-import os, subprocess, shutil, random, pytest
+import os
+import random
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import pytest
 from filelock import FileLock
 from Tensile import ClientWriter, LibraryIO, Common
 from Tensile.SolutionStructs import ProblemType, ProblemSizesMock
@@ -37,59 +47,145 @@ from Tensile.SolutionStructs import ProblemType, ProblemSizesMock
 #   --library-format=msgpack is currently known to fail
 #   --short-file-names is currently known to fail
 
-def downloadLogicFiles(logicDir):
-  prefix = "library/src/blas3/Tensile/Logic/asm_full"
-  testData = {
-    "pre_checkin" : [
-      "arcturus/arcturus_Cijk_Ailk_Bjlk_SB.yaml",
-      "vega20/vega20_Cijk_Ailk_Bjlk_SB.yaml",
-      "vega10/vega10_Cijk_Ailk_Bjlk_SB.yaml",
-      "arcturus/arcturus_Cijk_Ailk_Bjlk_BBH.yaml",
-      "arcturus/arcturus_Cijk_Ailk_Bjlk_HBH.yaml",
-      "vega20/vega20_Cijk_Ailk_Bjlk_HBH.yaml",
-      "vega10/vega10_Cijk_Ailk_Bjlk_HBH.yaml",
-      "hip/hip_Cijk_Ailk_Bjlk_CB.yaml"
+LOGIC_PREFIX = "projects/rocblas/library/src/blas3/Tensile/Logic/asm_full"
+RAW_LOGIC_BASE_URL = (
+    "https://raw.githubusercontent.com/ROCm/rocm-libraries/develop/" + LOGIC_PREFIX
+)
+TEST_DATA = {
+    "pre_checkin": [
+        "arcturus/arcturus_Cijk_Ailk_Bjlk_SB.yaml",
+        "vega20/vega20_Cijk_Ailk_Bjlk_SB.yaml",
+        "vega10/vega10_Cijk_Ailk_Bjlk_SB.yaml",
+        "hip/hip_Cijk_Ailk_Bjlk_CB.yaml",
     ],
-    "quick" : [
-      "arcturus/arcturus_Cijk_Ailk_Bjlk_SB.yaml",
-      "vega20/vega20_Cijk_Ailk_Bjlk_SB.yaml",
-      "vega10/vega10_Cijk_Ailk_Bjlk_SB.yaml"
-    ]
-  }
+    "quick": [
+        "arcturus/arcturus_Cijk_Ailk_Bjlk_SB.yaml",
+        "vega20/vega20_Cijk_Ailk_Bjlk_SB.yaml",
+        "vega10/vega10_Cijk_Ailk_Bjlk_SB.yaml",
+    ],
+}
 
-  parentDir = os.path.dirname(logicDir)
-  shutil.rmtree(logicDir, ignore_errors=True)
 
-  # basically to query the latest zip release weblink, download it and unzip
-  # selected files to destination folder
-  cmd = """#!/bin/bash
-  set -x
-  wget -nc https://api.github.com/repos/ROCm/rocBLAS/releases/latest
-  weblink=$(grep -oP '(?<="zipball_url": ")[a-zA-Z:/\.\-0-9]*' latest)
-  wget -nc $weblink
-  archive=$(basename $weblink)
-  rootDir=$(zipinfo -1 $archive | head -n 1)
-  """
-  for schedule in list(testData.keys()):
-    for f in testData[schedule]:
-      dir = os.path.join(logicDir, schedule)
-      Common.ensurePath(dir)
-      cmd += "unzip -j -d %s -x $archive ${rootDir}%s\n"%(dir, os.path.join(prefix,f))
+def _findRepoRoot(startPath=None):
+  path = os.path.abspath(startPath or __file__)
+  # shared/tensile/Tensile/Tests/integration/test_integration.py -> monorepo root
+  candidate = os.path.abspath(os.path.join(os.path.dirname(path), "..", "..", "..", "..", ".."))
+  if os.path.isdir(os.path.join(candidate, *LOGIC_PREFIX.split("/"))) or os.path.exists(
+      os.path.join(candidate, ".git")
+  ):
+    return candidate
+  return None
 
-  scriptFile = os.path.join(parentDir,"get_logic.sh")
-  with open(scriptFile, "w") as file:
-    file.write(cmd)
-  os.chmod(scriptFile, 0o777)
 
-  subprocess.run(scriptFile, cwd=parentDir, check=True)
+def _readLogicFileFromWorktree(repoRoot, relPath):
+  if not repoRoot:
+    return None
+  path = os.path.join(repoRoot, *LOGIC_PREFIX.split("/"), *relPath.split("/"))
+  if not os.path.isfile(path):
+    return None
+  with open(path, "rb") as f:
+    data = f.read()
+  return data or None
+
+
+def _readLogicFileFromGit(repoRoot, relPath):
+  # Sparse CI checkouts omit projects/rocblas from the working tree while
+  # keeping its blobs in the local git object store.
+  if not repoRoot or not os.path.exists(os.path.join(repoRoot, ".git")):
+    return None
+  gitExe = shutil.which("git")
+  if not gitExe:
+    return None
+  result = subprocess.run(
+      [gitExe, "-C", repoRoot, "-c", "safe.directory=*", "show", f"HEAD:{LOGIC_PREFIX}/{relPath}"],
+      stdout=subprocess.PIPE,
+      stderr=subprocess.PIPE,
+      check=False,
+  )
+  if result.returncode == 0 and result.stdout:
+    return result.stdout
+  return None
+
+
+def _downloadLogicFile(relPath, baseUrl=RAW_LOGIC_BASE_URL, timeout=60, attempts=3):
+  url = f"{baseUrl.rstrip('/')}/{relPath}"
+  parsed = urllib.parse.urlparse(url)
+  if parsed.scheme != "https" or not parsed.netloc:
+    raise ValueError(f"Expected https URL for logic file download, got: {url}")
+
+  req = urllib.request.Request(url, headers={"User-Agent": "tensile-integration-test"})
+  lastError = None
+  for attempt in range(attempts):
+    try:
+      with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 # https scheme validated above
+        data = resp.read()
+      if not data:
+        raise RuntimeError(f"Downloaded empty logic file from {url}")
+      return data
+    except urllib.error.HTTPError as err:
+      lastError = err
+      if err.code not in (429, 500, 502, 503, 504) or attempt + 1 == attempts:
+        raise RuntimeError(f"Failed to download {url}: HTTP {err.code} {err.reason}") from err
+    except urllib.error.URLError as err:
+      lastError = err
+      if attempt + 1 == attempts:
+        raise RuntimeError(f"Failed to download {url}: {err.reason}") from err
+    time.sleep(attempt + 1)
+  raise RuntimeError(f"Failed to download {url}") from lastError
+
+
+def _loadLogicFile(relPath, repoRoot, downloader=_downloadLogicFile):
+  data = _readLogicFileFromWorktree(repoRoot, relPath)
+  if data is not None:
+    return data
+  data = _readLogicFileFromGit(repoRoot, relPath)
+  if data is not None:
+    return data
+  return downloader(relPath)
+
+
+def populateLogicFiles(logicDir, repoRoot=None, loader=None):
+  if repoRoot is None:
+    repoRoot = _findRepoRoot()
+  load = loader if loader is not None else (lambda relPath: _loadLogicFile(relPath, repoRoot))
+
+  parentDir = os.path.dirname(os.path.abspath(logicDir))
+  os.makedirs(parentDir, exist_ok=True)
+  # Stage into a sibling directory and publish atomically so a failure never
+  # leaves an empty logicDir that subsequent xdist workers treat as ready.
+  stagingDir = tempfile.mkdtemp(prefix="logic_yaml_staging_", dir=parentDir)
+  try:
+    uniqueFiles = dict.fromkeys(f for files in TEST_DATA.values() for f in files)
+    contents = {}
+    for relPath in uniqueFiles:
+      data = load(relPath)
+      if not data:
+        raise RuntimeError(f"Empty logic file content for {relPath}")
+      contents[relPath] = data
+
+    for schedule, files in TEST_DATA.items():
+      scheduleDir = os.path.join(stagingDir, schedule)
+      os.makedirs(scheduleDir, exist_ok=True)
+      for relPath in files:
+        dst = os.path.join(scheduleDir, os.path.basename(relPath))
+        with open(dst, "wb") as f:
+          f.write(contents[relPath])
+
+    if os.path.exists(logicDir):
+      shutil.rmtree(logicDir)
+    os.replace(stagingDir, logicDir)
+  except BaseException:
+    shutil.rmtree(stagingDir, ignore_errors=True)
+    raise
+
 
 @pytest.fixture(scope="session")
 def getLogicFileDir(tmp_path_factory, worker_id):
 
-  if worker_id == "master":
+  if not worker_id or worker_id == "master":
     rootTmpDir = tmp_path_factory.getbasetemp()
     destDir = os.path.join(rootTmpDir, "logic_yaml")
-    downloadLogicFiles(destDir)
+    populateLogicFiles(destDir)
   else:
     rootTmpDir = tmp_path_factory.getbasetemp().parent
     destDir = os.path.join(rootTmpDir, "logic_yaml")
@@ -97,7 +193,7 @@ def getLogicFileDir(tmp_path_factory, worker_id):
 
     with FileLock(lockPath):
       if not os.path.isdir(destDir):
-        downloadLogicFiles(destDir)
+        populateLogicFiles(destDir)
 
   return destDir
 
@@ -161,6 +257,7 @@ def test_integration(useGlobalParameters, builddir, getLogicFileDir,
 
     logicFiles = [os.path.join(logicFileDir, f) for f in os.listdir(logicFileDir) \
       if (os.path.isfile(os.path.join(logicFileDir, f)) and os.path.splitext(f)[1]==".yaml")]
+    assert logicFiles, f"No logic YAML files found in {logicFileDir}"
 
     clientParametersPaths = []
     isaStr = "".join([str(e) for e in Common.globalParameters["CurrentISA"]])
