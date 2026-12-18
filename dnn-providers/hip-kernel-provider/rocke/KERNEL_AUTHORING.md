@@ -465,7 +465,8 @@ algorithm.
    thousands of configs), **correctness-prune against an fp32 reference**, then
    time the survivors against the baseline you must beat. Use the live
    workbenches as the harness:
-   `benchmark_prefill2d_live.py` (best correct variant per shape/bucket) and
+   `rocke-attention-bench --mode sweep` (every registered configuration per
+   shape, `--check` against the reference) and
    `parity_unified_attention.py` for the apples-to-apples auto/2d/3d lanes
    ([library/builders/gfx950/attention/README.md](library/builders/gfx950/attention/README.md)).
 3. **Cover all shape cohorts, not one.** Run the full scenario sets

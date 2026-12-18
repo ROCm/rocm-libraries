@@ -473,9 +473,9 @@ candidate.sweep_space / sample_space
      ├─ iter_registered_attention_combos / dispatch_attention_all
      │    └─ attention_combo_sweep.py, dense_prefill_table_sweep.py,
      │       decode_table_sweep.py           (dense + unified tuning)
+     │    └─ rocke-attention-bench --mode sweep (--variants sweep in the
+     │                                        live prefill benchmarks)
      └─ attention_sweep_space                (unified 2D/3D specs only)
-          └─ attention_sweep.run_sweep       (--variants sweep in the live
-                                              prefill benchmarks)
 ```
 
 ### Extending the space

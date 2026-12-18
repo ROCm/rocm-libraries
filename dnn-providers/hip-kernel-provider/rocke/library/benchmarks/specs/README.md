@@ -18,7 +18,7 @@ rocke-attention-bench benchmarks/specs/decode_gfx950.json --num-cus 64,128,256 -
 | `decode_gfx942.json`, `decode_gfx950.json` | `<arch>/attention/decode/*shapes*.json` (excluding `mla_*`) | `decode_specs` |
 | `ua_prefill_gfx942.json`, `ua_prefill_gfx950.json` | `<arch>/attention/prefill/*.json` (UA trace records, excluding `mla_*`) | `ua_specs` |
 | `ua_prefill_gfx1250.json` | the arch-neutral `gfx950/attention/prefill/` sets (`aiter_ua_prefill_bench.json`, `gpt_oss_sink_prefill_shapes.json`), targeted at gfx1250 | `ua_specs` |
-| `dense_prefill_gfx942.json`, `dense_prefill_gfx950.json` | `benchmark_dense_prefill_live._configs` (every mode, gfx942's `swa` and `persistent` included), pinned to the dense kernels that script times (`persistent` pins the persistent grid on) | `dense_prefill_specs` |
+| `dense_prefill_gfx942.json`, `dense_prefill_gfx950.json` | the dense-prefill benchmarks' configurations (`attention_spec_convert._dense_configs`; every mode, gfx942's `swa` and `persistent` included), pinned to the dense kernels that script times (`persistent` pins the persistent grid on) | `dense_prefill_specs` |
 | `gfx1151_sdpa.json` | `gfx1151/attention/cases.py` | `gfx1151_specs` |
 
 The converters are in
@@ -42,6 +42,22 @@ The converter also reads `attention <json>` shape-list files
 ### Not covered yet
 
 - `mla_*` shape files: multi-head latent attention has its own spec/kernel family.
+
+### The per-arch scripts
+
+The per-arch attention benchmark scripts keep their paths and command lines as
+wrappers over the harness
+([`common/attention_legacy_cli.py`](../common/attention_legacy_cli.py)); without
+`--shapes` each runs its arch's list here. A flag with no harness equivalent is
+refused at any value other than its old default, naming the reason;
+`--bench-arg ARG` passes `ARG` to the harness.
+
+| Script | Runs | Notes |
+|---|---|---|
+| `<arch>/attention/decode/benchmark_decode_live.py` | `decode_<arch>.json` (or `--shapes`) with `--num-cus` = `--num-cus-sweep`, baselines `aiter_ua:UA`, `torch_sdpa:FLASH` (`--flydsl` adds FlyDSL) | `--dtype`, `--batch`, `--softcap`, `--alibi` edit every spec; `--qq-bias` and a non-default `--cap-blocks` are refused (no QQ bias in the spec; the harness sizes the paged pool) |
+| `<arch>/attention/prefill/benchmark_prefill2d_live.py` | `ua_prefill_<arch>.json` (or `--shapes`); each `--variants` entry is the variant's `expert` pin (`prefill2d_variant_pins`), `sweep` is `--mode sweep` with the `--sweep-*` flags; baselines `aiter_ua:UA_2D`, `torch_sdpa:FLASH` (gfx1250: `flydsl_gfx1250:FLYDSL`, plus `UA_2D` unless `--skip-triton`) | variants `r4_t32`, `combo_sw`, `combo_earlyv` have no registered configuration and are refused (`PREFILL2D_DROPPED_VARIANTS`); `--tol` is replaced by `--bench-arg=--check` |
+| `<arch>/attention/prefill/benchmark_dense_prefill_live.py` | `dense_prefill_specs` for `--mode` / `--dtype` / `--hq` / `--hkv` / `--d`, pinned as the committed list is; gfx950 `--bn`, `--waves-per-eu`, `--lds-k-group-pad`, `--num-persistent` become `--knob` pins | `--emit-shapes PATH` is `attention_spec_convert emit-shapes`; gfx942 `--mode varlen` still runs nothing (exit 3) |
+| `gfx1151/attention/benchmark_sdpa.py` | `gfx1151_sdpa.json` with `--check`; `--graph-count` launches per batch, `--repeats` batches | timed with ordinary launches, not HIP graph replays |
 
 ## The harness
 

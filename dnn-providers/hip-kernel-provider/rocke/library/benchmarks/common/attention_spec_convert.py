@@ -14,7 +14,7 @@ UA trace NDJSON           :func:`ua_specs` (vLLM / aiter ``unified_attention`` c
 decode shapes JSON        :func:`decode_specs` (the three ``decode_shapes.json`` forms)
 backward census           :func:`census_specs` (``sdpa_bwd_census/v1``)
 gfx1151 SDPA suite        :func:`gfx1151_specs` (``benchmarks/gfx1151/attention/cases.py``)
-dense-prefill sweep       :func:`dense_prefill_specs` (``benchmark_dense_prefill_live._configs``)
+dense-prefill sweep       :func:`dense_prefill_specs`; :func:`dense_shape_records` emits the trace
 shape-list ``attention``  :func:`shape_line_specs`; :func:`spec_to_shape_line` is the inverse
 ========================  ==========================================================
 
@@ -36,6 +36,7 @@ CLI::
 
     python -m benchmarks.common.attention_spec_convert shape-lines shapes.txt -o out.json
     python -m benchmarks.common.attention_spec_convert regenerate   # benchmarks/specs/
+    python -m benchmarks.common.attention_spec_convert emit-shapes --arch gfx950 -o s.jsonl
 
 ``benchmarks/specs/`` holds the lists converted from the in-tree sources
 (:func:`in_tree_spec_lists`); a test fails when one is stale.
@@ -44,7 +45,6 @@ CLI::
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import math
 import sys
@@ -413,7 +413,7 @@ _DECODE_REQUIRED = (
 def decode_records(paths: Iterable[str | Path]) -> list[tuple[str, dict[str, Any]]]:
     """``(item name, merged shape)`` from the decode benchmarks' three JSON forms:
     ``{"models": [{defaults, "shapes": [...]}]}``, ``{"meta": {...}, "shapes":
-    [...]}`` or a bare list (``benchmark_decode_live.load_decode_shapes``)."""
+    [...]}`` or a bare list (the decode benchmarks' older form)."""
     out = []
     for path in paths:
         path = Path(path)
@@ -646,20 +646,153 @@ def gfx1151_specs(
 # ------------------------------------------------------- dense-prefill sweep
 
 
-def _dense_configs(arch: str, mode: str, hq: int, hkv: int, d: int):
-    """``(mode, variant, label, q_lens, hq, hkv, causal, window)`` per config of the
-    arch's ``benchmark_dense_prefill_live._configs`` (the two arches' tuples differ)."""
-    module = importlib.import_module(
-        f"benchmarks.{arch}.attention.prefill.benchmark_dense_prefill_live"
-    )
-    for cfg in module._configs(mode, hq, hkv, d):
-        if isinstance(cfg[3], list):  # gfx950: (.., seqlens, hq, hkv, W, persistent)
-            m, variant, label, seqlens, h, hk, window, _persist = cfg
-            yield m, variant, label, list(seqlens), h, hk, True, window
-        else:  # gfx942: (.., S, B, hq, hkv, causal[, W])
-            m, variant, label, s, b, h, hk, causal = cfg[:8]
-            window = cfg[8] if len(cfg) > 8 else 0
-            yield m, variant, label, [s] * b, h, hk, causal, window
+# The configurations the dense-prefill benchmarks time, by arch and mode, as
+# ``(mode, variant, label, q_lens, hq, hkv, causal, window)``; every sequence
+# has as many keys as queries. The two arches' sweeps differ.
+
+
+def _gfx942_dense_configs(mode: str, hq: int, hkv: int) -> list[tuple]:
+    cfgs: list[tuple] = []
+    if mode in ("causal", "all"):
+        for s in (2048, 4096, 8192):
+            cfgs.append(("causal", "gqa_causal", f"S={s}", [s], hq, hkv, True, 0))
+        cfgs.append(
+            ("causal", "gqa_causal_b4", "S=2048 B=4", [2048] * 4, hq, hkv, True, 0)
+        )
+    if mode in ("mha", "all"):
+        for h in (16, 32):
+            for s in (2048, 4096):
+                cfgs.append(("mha", "mha", f"H={h} S={s}", [s], h, h, True, 0))
+    if mode in ("gqa", "all"):
+        # non-power-of-2 GQA groups (common serving shapes)
+        for q, kv in ((40, 8), (28, 4)):
+            cfgs.append(
+                ("gqa", "gqa_nonpow2", f"{q}/{kv} S=2048", [2048], q, kv, True, 0)
+            )
+    if mode in ("full", "all"):
+        for s in (2048, 4096):
+            cfgs.append(("full", "non_causal", f"S={s}", [s], hq, hkv, False, 0))
+    if mode == "swa":
+        # W == 0 is the full-causal baseline; no window past the sequence
+        for s in (2048, 4096, 8192):
+            for w in (0, 512, 1024, 2048):
+                if w <= s:
+                    tag = f"W={w}" if w else "full-causal"
+                    cfgs.append(
+                        ("swa", "gqa_swa", f"S={s} {tag}", [s], hq, hkv, True, w)
+                    )
+    if mode == "persistent":
+        # the causal cohort with the persistent grid forced on
+        for s in (2048, 4096, 8192):
+            cfgs.append(
+                ("persistent", "gqa_causal_persist", f"S={s}", [s], hq, hkv, True, 0)
+            )
+        cfgs.append(
+            (
+                "persistent",
+                "gqa_causal_persist_b4",
+                "S=2048 B=4",
+                [2048] * 4,
+                hq,
+                hkv,
+                True,
+                0,
+            )
+        )
+    return cfgs
+
+
+def _gfx950_dense_configs(mode: str, hq: int, hkv: int) -> list[tuple]:
+    cfgs: list[tuple] = []
+    if mode in ("causal", "all"):
+        for s in (2048, 4096, 8192):
+            cfgs.append(("causal", "gqa_causal", f"S={s}", [s], hq, hkv, True, 0))
+    if mode in ("mha", "all"):
+        for h in (16, 32):
+            for s in (4096, 8192):
+                cfgs.append(("mha", "mha", f"H={h} S={s}", [s], h, h, True, 0))
+    if mode in ("swa", "all"):
+        for s in (4096, 8192):
+            for w in (0, 512, 1024, 2048, 4096):
+                if w <= s:
+                    tag = f"W={w}" if w else "full-causal"
+                    cfgs.append(("swa", "swa", f"S={s} {tag}", [s], hq, hkv, True, w))
+    if mode in ("varlen", "all"):
+        batches = (
+            [2048, 2048, 2048, 2048],
+            [512, 1024, 2048, 4096],
+            [256, 512, 768, 1024, 1536, 2048],
+            [1024] * 8,
+        )
+        for lens in batches:
+            for w in (0, 1024):
+                tag = f"W={w}" if w else "full-causal"
+                label = f"B={len(lens)} total={sum(lens)} {tag}"
+                cfgs.append(("varlen", "varlen", label, list(lens), hq, hkv, True, w))
+    if mode in ("persistent", "all"):
+        for s in (2048, 4096, 8192):
+            cfgs.append(("persistent", "persistent", f"S={s}", [s], hq, hkv, True, 0))
+    return cfgs
+
+
+_DENSE_CONFIGS = {"gfx942": _gfx942_dense_configs, "gfx950": _gfx950_dense_configs}
+#: Each arch's dense-prefill modes. gfx942's ``all`` is causal, mha, gqa and full;
+#: gfx950's is every mode.
+DENSE_MODE_CHOICES = {
+    "gfx942": ("causal", "mha", "gqa", "full", "swa", "persistent", "all"),
+    "gfx950": ("causal", "mha", "swa", "varlen", "persistent", "all"),
+}
+
+
+def _dense_configs(arch: str, mode: str, hq: int, hkv: int, d: int = 128):
+    """``(mode, variant, label, q_lens, hq, hkv, causal, window)`` per dense-prefill
+    configuration ``arch`` times in ``mode`` (``d`` does not change the set)."""
+    del d
+    if arch not in _DENSE_CONFIGS:
+        raise ConversionError("dense-prefill", f"no dense-prefill sweep for {arch!r}")
+    return _DENSE_CONFIGS[arch](mode, hq, hkv)
+
+
+def dense_shape_records(
+    arch: str, *, dtype: str = "bf16", hq: int = 128, hkv: int = 8, d: int = 128
+) -> list[dict[str, Any]]:
+    """Every dense-prefill shape ``arch`` times, as rocKE benchmark-trace records:
+    the schema ``mine_shapes.py --rocke-bench`` reads. ``window_size`` is
+    ``[left, right]`` (``[-1, 0]`` causal, ``[W - 1, 0]`` a W-token window,
+    ``[-1, -1]`` none) and ``causal`` states the mask. The persistent mode
+    re-measures the causal cohort, so its rows repeat request shapes. A gfx950
+    batch of more than one sequence is packed (``varlen`` with its ``seqlens``);
+    gfx942 times equal-length batches as a dense ``num_seqs`` batch."""
+    if dtype not in ("bf16", "fp16"):
+        # The schema has one q_dtype and no KV-storage field: an fp8-K/V run
+        # cannot be written without losing that.
+        raise ConversionError("emit-shapes", f"dtype {dtype!r}: bf16 or fp16 only")
+    modes = [m for m in DENSE_MODE_CHOICES[arch] if m != "all"]
+    records = []
+    for mode in modes:
+        for _m, variant, label, lens, q, kv, causal, w in _dense_configs(
+            arch, mode, hq, hkv, d
+        ):
+            record = {
+                "model": "benchmark_dense_prefill_live",
+                "variant": f"{mode}/{variant}",
+                "label": label,
+                "num_seqs": len(lens),
+                "max_seqlen_q": max(lens),
+                "max_seqlen_k": max(lens),
+                "num_query_heads": q,
+                "num_kv_heads": kv,
+                "head_size": d,
+                "q_dtype": dtype,
+                "causal": causal,
+                "window_size": [w - 1, 0] if w else ([-1, 0] if causal else [-1, -1]),
+                "has_sinks": False,
+            }
+            if arch == "gfx950" and len(lens) > 1:
+                record["varlen"] = True
+                record["seqlens"] = list(lens)
+            records.append(record)
+    return records
 
 
 def dense_prefill_specs(
@@ -674,9 +807,10 @@ def dense_prefill_specs(
     target: Mapping[str, Any] | None = None,
     strict: bool = True,
 ) -> SpecList:
-    """The configs ``benchmark_dense_prefill_live.py`` sweeps on ``arch`` (gfx942 /
-    gfx950) in ``mode`` (one of its ``--mode`` values, or a comma list of
-    them), at that script's default heads / head size unless given. ``pins`` maps a mode to the ``expert`` block its specs carry, e.g.
+    """The dense-prefill configurations ``arch`` (gfx942 / gfx950) times in
+    ``mode`` (one of :data:`DENSE_MODE_CHOICES`, or a comma list of them), at
+    the default heads / head size unless given. ``dtype="fp8"`` is bf16 Q / O
+    with OCP FP8 K / V. ``pins`` maps a mode to the ``expert`` block its specs carry, e.g.
     ``{"persistent": {"algorithm": "attention_dense_persist"}}`` (the default
     pins none: the specs then run on whatever kernel production selects)."""
 
@@ -684,10 +818,12 @@ def dense_prefill_specs(
         m, variant, label, q_lens, h, hk, causal, window = cfg
         body: dict[str, Any] = {
             "schema_version": 1,
-            "dtype": dtype,
+            "dtype": "bf16" if dtype == "fp8" else dtype,
             "heads": {"q": h, "kv": hk},
             "head_dim": d,
         }
+        if dtype == "fp8":  # the gfx950 script's fp8: bf16 Q / O with FP8 K / V
+            body["fp8"] = _fp8_kv(f"{variant} {label}", False, arch)
         _shape(body, q_lens, q_lens)
         # Every dense-prefill sequence has q == kv, where top-left and
         # bottom-right coincide; pinned dense grid kernels use top-left.
@@ -713,9 +849,7 @@ def dense_prefill_specs(
         )
     return _spec_list(
         ((f"{c[1]} {c[2]}", lambda c=c: make(c)) for c in configs),
-        {
-            "source": f"benchmarks/{arch}/attention/prefill/benchmark_dense_prefill_live.py"
-        },
+        {"source": f"dense_prefill:{arch}"},
         target=target,
         strict=strict,
     )
@@ -1142,6 +1276,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--hkv", type=int, default=8)
     p.add_argument("--d", type=int, default=128)
     p.add_argument("--mode", default="all")
+    emit = sub.add_parser(
+        "emit-shapes",
+        help="write the dense-prefill shapes as JSONL for mine_shapes.py --rocke-bench",
+    )
+    emit.add_argument("--arch", required=True, choices=tuple(_DENSE_CONFIGS))
+    emit.add_argument("--dtype", default="bf16", choices=("bf16", "fp16"))
+    emit.add_argument("--hq", type=int, default=128)
+    emit.add_argument("--hkv", type=int, default=8)
+    emit.add_argument("--d", type=int, default=128)
+    emit.add_argument("-o", "--out", required=True, help="output JSONL file")
     regen = sub.add_parser(
         "regenerate", help=f"rewrite {SPECS_DIR.name}/ from the tree"
     )
@@ -1152,6 +1296,15 @@ def main(argv: list[str] | None = None) -> int:
         for name in stale:
             print(f"{'stale' if args.check else 'wrote'}: {name}", file=sys.stderr)
         return 1 if (stale and args.check) else 0
+    if args.source == "emit-shapes":
+        records = dense_shape_records(
+            args.arch, dtype=args.dtype, hq=args.hq, hkv=args.hkv, d=args.d
+        )
+        Path(args.out).write_text(
+            "".join(json.dumps(r) + "\n" for r in records), encoding="utf-8"
+        )
+        print(f"wrote {args.out}  ({len(records)} shapes)", file=sys.stderr)
+        return 0
 
     common = {
         "target": {"arch": args.target_arch} if args.target_arch else None,
