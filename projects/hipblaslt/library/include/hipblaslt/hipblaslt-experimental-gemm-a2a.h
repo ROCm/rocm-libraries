@@ -332,7 +332,9 @@ hipblasStatus_t
  *  \retval HIPBLAS_STATUS_INTERNAL_ERROR  the wait could not be launched.
  *
  *  On any other status than HIPBLAS_STATUS_SUCCESS, a pending deferred matmul stays pending and
- *  its channel stays unusable; call this again once the cause is fixed.
+ *  its channel stays unusable; call this again once the cause is fixed. If the capture that holds
+ *  the matmul was invalidated, capture this call into a new graph on the same stream and destroy
+ *  that graph without launching it; this frees the channel.
  */
 HIPBLASLT_EXPORT
 hipblasStatus_t hipblasLtExperimentalDeviceCommWait(hipblasLtHandle_t handle,
