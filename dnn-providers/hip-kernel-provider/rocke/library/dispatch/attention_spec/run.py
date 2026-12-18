@@ -51,8 +51,8 @@ is a :class:`SpecError` (``explain`` answers for any arch).
 
 Not run yet (:class:`NotRunnable`, a ``NotImplementedError`` naming the field;
 ``explain`` still reports them): ``alibi``, ``bias``, the ``packed_qkv`` /
-explicit-stride layouts, paged backward, FNUZ FP8 K / V, the RDNA WMMA kernels
-(their tensor packing has not run on RDNA hardware yet), forward candidates
+explicit-stride layouts, paged backward, the RDNA WMMA
+kernels' paged ``dense_q`` and ``seqused_q`` forms, forward candidates
 without a tensor builder here (gfx1250 WMMA, the strided-KV decode), a dense
 kernel on paged or bhsd tensors, and a varlen spec whose dense selection builds
 a non-varlen kernel spec. ``run`` checks every wanted direction for these
@@ -151,6 +151,71 @@ def _doc_dtype(spec: AttentionSpec | RequestDoc) -> str:
         assert spec.bwd is not None
         return spec.bwd.request.problem.dtype.lower()
     return spec.dtype
+
+
+def _doc_alibi(spec: AttentionSpec | RequestDoc) -> bool:
+    """Whether the forward adds ALiBi slopes (Form A ``alibi``, Form B
+    ``use_alibi``)."""
+    if isinstance(spec, RequestDoc):
+        return spec.fwd is not None and bool(spec.fwd.request.use_alibi)
+    return bool(spec.alibi)
+
+
+def alibi_slopes(heads: int) -> np.ndarray:
+    """The standard ALiBi slope per query head (Press et al. 2021): a geometric
+    schedule ``2^(-8 i / n)`` for a power-of-two head count ``n``, and for
+    other counts the nearest lower power's slopes then every other slope of
+    the next power's (the usual open-source extension). fp32 ``[heads]``."""
+
+    def power_of_two(n: int) -> list[float]:
+        start = 2.0 ** (-(2.0 ** -(math.log2(n) - 3)))
+        return [start ** (i + 1) for i in range(n)]
+
+    if heads <= 0:
+        raise ValueError(f"alibi_slopes: heads must be positive, got {heads}")
+    if math.log2(heads).is_integer():
+        slopes = power_of_two(heads)
+    else:
+        closest = 2 ** math.floor(math.log2(heads))
+        slopes = power_of_two(closest)
+        slopes += power_of_two(2 * closest)[0::2][: heads - closest]
+    return np.asarray(slopes, dtype=np.float32)
+
+
+def alibi_bias(
+    shapes: "LogicalShapes", slopes: np.ndarray, *, top_left: bool
+) -> np.ndarray:
+    """ALiBi as :func:`rocke.numeric.sdpa_reference`'s additive ``bias``
+    ``[B, Hq, max_q, max_kv]``: ``slope[h] * (key - ctx)`` with the sequence's
+    ``ctx = kv_len - q_len`` under a bottom-right mask and ``0`` otherwise, as
+    the RDNA kernels add it (positions are sequence-local; the term does not
+    depend on the query row)."""
+    keys = np.arange(shapes.max_kv, dtype=np.float64)
+    bias = np.zeros(
+        (shapes.batch, shapes.heads_q, shapes.max_q, shapes.max_kv), np.float64
+    )
+    for b in range(shapes.batch):
+        ctx = 0 if top_left else shapes.lens_kv[b] - shapes.lens_q[b]
+        bias[b] = (
+            np.asarray(slopes, np.float64)[:, None, None] * (keys - ctx)[None, None, :]
+        )
+    return bias
+
+
+def _slopes(shapes: "LogicalShapes", given: Mapping[str, Any]) -> np.ndarray:
+    """The ALiBi slopes ``[Hq]`` fp32: the caller's ``alibi_slopes``, else the
+    standard schedule (:func:`alibi_slopes`). Not random: the term grows with
+    the key position, so random slopes would swamp the scores."""
+    if given.get("alibi_slopes") is None:
+        return alibi_slopes(shapes.heads_q)
+    values = np.asarray(given["alibi_slopes"], dtype=np.float32)
+    if values.shape != (shapes.heads_q,):
+        raise ValueError(
+            f"tensors['alibi_slopes']: shape {values.shape}, want ({shapes.heads_q},)"
+        )
+    if not np.isfinite(values).all():
+        raise ValueError("tensors['alibi_slopes']: must be finite")
+    return values
 
 
 def _doc_sinks(spec: AttentionSpec | RequestDoc) -> bool:
@@ -268,21 +333,13 @@ def _decode(stored: np.ndarray, dtype: str) -> np.ndarray:
 
 
 def _kv_dtype(spec: AttentionSpec | RequestDoc, request) -> str:
-    """K / V storage type: the spec dtype, or OCP e4m3 for ``fp8.kv``.
-
-    FNUZ FP8 (gfx942) raises :class:`NotRunnable`: a torch-free
-    :class:`~rocke.runtime.DeviceArray` has no FNUZ element type yet
-    (``ArrayInfo``: only a torch tensor holds one).
-    """
+    """K / V storage type: the spec dtype, or for ``fp8.kv`` the FP8 encoding
+    the tailored request names (e4m3 FNUZ on gfx942, OCP e4m3 elsewhere), which
+    a :class:`~rocke.runtime.DeviceArray` holds as raw bytes."""
     dtype = _doc_dtype(spec)
     if not _doc_fp8(spec):
         return dtype
-    if request.fp8_fnuz:
-        raise NotRunnable(
-            f"fp8: run() cannot hold FNUZ FP8 K / V on {request.arch} yet "
-            "(DeviceArray has no FNUZ element type)"
-        )
-    return "fp8e4m3"
+    return "fp8e4m3fnuz" if request.fp8_fnuz else "fp8e4m3"
 
 
 # --------------------------------------------------------------------------
@@ -573,7 +630,6 @@ def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
         if spec.fwd is not None:
             fq = spec.fwd.request
             for field_name in (
-                "use_alibi",
                 "use_attn_bias",
                 "use_qq_bias",
                 "use_softcap",
@@ -608,11 +664,15 @@ def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
                         "explain() covers it"
                     )
         return
-    for name, on in (("alibi", spec.alibi), ("bias", spec.bias is not None)):
-        if on:
-            raise NotRunnable(
-                f"{name}: run() does not build {name} inputs yet; explain() covers it"
-            )
+    if spec.alibi and spec.bwd is not None:
+        raise NotRunnable(
+            "alibi: run() does not check an ALiBi backward yet (the reference "
+            "backward takes no bias); explain() covers it"
+        )
+    if spec.bias is not None:
+        raise NotRunnable(
+            "bias: run() does not build bias inputs yet; explain() covers it"
+        )
 
 
 def _inputs(
@@ -642,11 +702,11 @@ def _inputs(
 
 # The seed of the block table's shuffle: fixed, so K and V share one table.
 _TABLE_SEED = 0
-# The value of the pages no table slot names: finite in every K / V storage
-# type (FP8 e4m3 tops out at 448 and has no NaN encoding the rounding accepts),
-# and far outside the inputs (std 0.5), so a kernel that reads such a page
-# gives an output ``check`` fails.
-SPARE_PAGE_VALUE = 256.0
+# The value of the pages no table slot names: exact and finite in every K / V
+# storage type (OCP e4m3 tops out at 448 and e4m3 FNUZ at 240, and neither has
+# a NaN encoding the rounding accepts), and far outside the inputs (std 0.5),
+# so a kernel that reads such a page gives an output ``check`` fails.
+SPARE_PAGE_VALUE = 224.0
 
 
 def block_table(shapes: LogicalShapes, page: int) -> tuple[np.ndarray, int, int]:
@@ -788,14 +848,42 @@ def _ints(values, dtype: str = "i32", name: str = "index buffer") -> Buffer:
     return Buffer(wide.astype(np_dtype), dtype)
 
 
-def _fwd_abi(result, arch: str) -> str:
-    """Which buffer builder the dispatched forward candidate takes on ``arch``.
+_RDNA_ALGORITHMS = frozenset({"wmma_fmha_fwd_v2", "wmma_fmha_decode"})
 
-    The RDNA WMMA kernels raise :class:`NotRunnable`: their packing and launch
-    come back together once they have run on RDNA hardware."""
+
+def _rdna_abi(result) -> str:
+    """``"rdna_<layout>"`` for an RDNA WMMA selection (prefill or decode): the
+    resolved kernel spec's ``layout`` (dense / ragged / paged) is the tensor
+    form its binding validates (``bind_rdna_prefill_torch``)."""
+    candidate, spec = result.candidate, result.spec
+    layout = str(getattr(spec, "layout", "") or "")
+    if candidate.algorithm not in _RDNA_ALGORITHMS or layout not in (
+        "dense",
+        "ragged",
+        "paged",
+    ):
+        raise NotRunnable(
+            f"run(): no tensor builder for RDNA candidate {candidate.name!r} "
+            f"(layout {layout!r}) yet; explain() reports it"
+        )
+    for flag in ("dense_q", "seqused_q"):
+        if getattr(spec, flag, False):
+            raise NotRunnable(
+                f"run(): the RDNA {flag} tensor form of {candidate.name!r} is not "
+                "built yet; explain() reports it"
+            )
+    return f"rdna_{layout}"
+
+
+def _fwd_abi(result, arch: str) -> str:
+    """Which buffer builder the dispatched forward candidate takes on ``arch``:
+    ``unified_route`` / ``unified_tuned`` / ``dense`` on the band arches,
+    ``rdna_dense`` / ``rdna_ragged`` / ``rdna_paged`` on RDNA."""
     from dispatch.attention import UNIFIED_ALGORITHMS
 
     candidate = result.candidate
+    if is_rdna(arch):
+        return _rdna_abi(result)
     if candidate.algorithm in UNIFIED_ALGORITHMS:
         return "unified_route"
     path = str(getattr(result.spec, "path", "") or "")
@@ -803,11 +891,6 @@ def _fwd_abi(result, arch: str) -> str:
         return "unified_tuned"
     if path == "dense":
         return "dense"
-    if is_rdna(arch):
-        raise NotRunnable(
-            f"run(): the RDNA tensor packing for {candidate.name!r} has not run on "
-            "RDNA hardware yet; explain() reports it"
-        )
     raise NotRunnable(
         f"run(): no tensor builder for candidate {candidate.name!r} yet; "
         "explain() reports it"
@@ -837,30 +920,38 @@ def fwd_buffers(
     else:
         bufs["q"] = _float_buffer(logical["q"], q_type)
         bufs["out"] = _zeros(shapes.shape("out"), q_type)
-    if _is_unified(abi):
-        from dispatch.attention.common import attention_problem
+    if _is_unified(abi) or abi == "rdna_paged":
+        if abi == "rdna_paged":  # the RDNA request names its page size
+            page = int(request.kv_block_size)
+        else:
+            from dispatch.attention.common import attention_problem
 
-        page = int(attention_problem(request).block_size)
+            page = int(attention_problem(request).block_size)
         k_cache, table = paged_cache(shapes, logical["k"], "k", page)
         v_cache, _ = paged_cache(shapes, logical["v"], "v", page)
         bufs["k"] = _float_buffer(k_cache, kv_type)
         bufs["v"] = _float_buffer(v_cache, kv_type)
         bufs["block_table"] = _ints(table, name="block_table")
         bufs["seqused_k"] = _ints(shapes.lens_kv, name="seqused_k")
-    elif token_major:  # dense varlen
+    elif token_major:  # dense varlen, RDNA ragged
         bufs["k"] = _float_buffer(shapes.tokens(logical["k"], "k"), kv_type)
         bufs["v"] = _float_buffer(shapes.tokens(logical["v"], "v"), kv_type)
-        bufs["cu_seqlens_kv"] = _ints(shapes.cu_kv, name="cu_seqlens_kv")
+        cu_kv = "cu_seqlens_k" if abi == "rdna_ragged" else "cu_seqlens_kv"
+        bufs[cu_kv] = _ints(shapes.cu_kv, name=cu_kv)
     else:
         bufs["k"] = _float_buffer(logical["k"], kv_type)
         bufs["v"] = _float_buffer(logical["v"], kv_type)
     if lse:
         if token_major:
             bufs["lse"] = _zeros((sum(shapes.lens_q), shapes.heads_q, 1), "fp32")
+        elif abi == "rdna_dense":  # the RDNA binding's live-head [B, Hq, Sq]
+            bufs["lse"] = _zeros(shapes.shape("lse"), "fp32")
         else:  # dense: validate_dense_lse's [B, Hq, Sq, 1]
             bufs["lse"] = _zeros((*shapes.shape("lse"), 1), "fp32")
     if "sinks" in logical:
         bufs["sinks"] = _float_buffer(logical["sinks"], q_type)
+    if "alibi_slopes" in logical:  # [Hq] fp32, the kernels' slope operand
+        bufs["alibi_slopes"] = _float_buffer(logical["alibi_slopes"], "fp32")
     return bufs
 
 
@@ -891,8 +982,12 @@ def _is_unified(abi: str) -> bool:
 def _token_major(abi: str, shapes: LogicalShapes) -> bool:
     """Whether the kernel reads Q / O as packed ``[total, H, D]`` tokens and
     writes LSE as ``[total_q, Hq, 1]``: the unified kernels always, dense
-    kernels on varlen."""
-    return _is_unified(abi) or (abi == "dense" and bool(shapes.varlen))
+    kernels on varlen, the RDNA kernels on ragged and paged tensors."""
+    return (
+        _is_unified(abi)
+        or abi in ("rdna_ragged", "rdna_paged")
+        or (abi == "dense" and bool(shapes.varlen))
+    )
 
 
 def _fwd_outputs(abi, shapes, host: Mapping[str, np.ndarray]):
@@ -901,7 +996,8 @@ def _fwd_outputs(abi, shapes, host: Mapping[str, np.ndarray]):
     out = shapes.from_tokens(host["out"], "out") if token_major else host["out"]
     lse = host.get("lse")
     if lse is not None:
-        lse = lse[..., 0]  # every kernel writes a trailing unit dim
+        if abi != "rdna_dense":  # the others write a trailing unit dim
+            lse = lse[..., 0]
         if token_major:
             lse = shapes.lse_from_tokens(lse)
     return out, lse
@@ -1150,6 +1246,8 @@ def _run_fwd(
     if _doc_sinks(spec):
         names["sinks"] = q_type
     logical = _inputs(shapes, given, names, seed=seed)
+    if _doc_alibi(spec):
+        logical["alibi_slopes"] = _slopes(shapes, given)
     bufs = fwd_buffers(abi, spec, shapes, request, logical)
     arrays = {n: b.upload() for n, b in bufs.items()}
     scalars: dict[str, Any] = {"softmax_scale": float(tailored.scale)}
@@ -1392,9 +1490,9 @@ def request_reference_band(tailored: Tailored) -> dict[str, Any]:
         from dispatch.attention.common import Alignment
         from rocke.numeric.sdpa_reference import hipdnn_left_to_window
 
-        from .explain import _asked_band_for_request
+        from .explain import asked_band_for_request
 
-        band = _asked_band_for_request(req)
+        band = asked_band_for_request(req)
         return {
             "left_bound": hipdnn_left_to_window(
                 -1 if band.left_bound is None else band.left_bound
@@ -1426,6 +1524,12 @@ def _reference_fwd(spec, shapes, logical, scale, *, band=None):
     softcap = _doc_softcap(spec)
     if band is None:
         band = reference_band(spec)
+    slopes = logical.get("alibi_slopes")
+    bias = (
+        None
+        if slopes is None
+        else alibi_bias(shapes, slopes, top_left=bool(band["top_left"]))
+    )
     return sdpa_reference(
         shapes.tokens(logical["q"], "q"),
         shapes.tokens(logical["k"], "k"),
@@ -1435,6 +1539,7 @@ def _reference_fwd(spec, shapes, logical, scale, *, band=None):
         kv_offsets=shapes.cu_kv,
         softcap=0.0 if softcap is None else float(softcap),
         sinks=None if sinks is None else np.asarray(sinks, np.float64),
+        bias=bias,
         **band,
     )
 
@@ -1639,6 +1744,8 @@ def _given_tensors(
     allowed = {"q", "k", "v"}
     if _doc_sinks(spec):
         allowed.add("sinks")
+    if _doc_alibi(spec):
+        allowed.add("alibi_slopes")
     if "bwd" in directions:
         allowed |= {"do", "out", "lse"}
     for name, value in tensors.items():

@@ -95,17 +95,11 @@ class TestCell:
         assert features._cell("fwd", overrides, "gfx942") == features.FALLBACK_PIN
 
 
-_RDNA = ("gfx1151", "gfx1201")
-_FWD_LABELS = [label for label, _ in features.FWD_ROWS]
-
 # Each served cell run() cannot launch yet (the README's "Not run yet" list),
 # with the field its NotRunnable names. A cell that changes either way must be
 # added or removed here.
 EXPECTED_NOT_RUNNABLE = {
-    **{("fwd", label, arch): "RDNA" for label in _FWD_LABELS for arch in _RDNA},
-    **{("fwd", "ALiBi", arch): "alibi" for arch in _RDNA},
     **{("fwd", "additive bias", arch): "bias" for arch in features.ARCHES},
-    ("fwd", "FP8 K / V", "gfx942"): "FNUZ",
     ("bwd", "paged KV (page 16)", "gfx942"): "paged backward",
     ("bwd", "paged KV (page 16)", "gfx950"): "paged backward",
 }

@@ -487,7 +487,6 @@ class TestRunFormB:
     @pytest.mark.parametrize(
         "override, match",
         [
-            ({"use_alibi": True}, "use_alibi"),
             ({"use_attn_bias": True}, "use_attn_bias"),
             ({"use_qq_bias": True}, "use_qq_bias"),
             ({"use_softcap": True}, "use_softcap"),

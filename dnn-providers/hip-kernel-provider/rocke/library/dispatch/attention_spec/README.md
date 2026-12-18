@@ -392,15 +392,20 @@ LSE there is about 10, so its bound is about 0.11).
 
 `run` launches the forward through the same route production uses (unified
 2D / 3D with `backend="auto"`, as hipDNN's SDPA binding; dense and tuned
-unified kernels when `expert` pins one) and the general backward. A unified
+unified kernels when `expert` pins one; on RDNA the WMMA prefill / decode
+kernels through their own binding, on dense, ragged or paged tensors as the
+tailored request's `layout` says) and the general backward. An `alibi` forward
+takes the standard slope schedule (`run.alibi_slopes`), or the caller's
+`alibi_slopes` `[Hq]`, and the check adds `slope[h] * (key - ctx)` to the
+reference scores after softcap, with `ctx = kv_len - q_len` under a
+bottom-right mask and 0 otherwise, as the RDNA kernels do. A unified
 launch that takes the scalar fallback reports `path="scalar"` and
 `fallback=True`. On split-KV, `run` prepares the execution once and reuses its
 workspace across timed launches, so its time leaves out the per-launch
 workspace allocation hipDNN's SDPA binding still pays. Not run yet, with a
 `NotRunnable` (a `NotImplementedError`) naming the field (`explain` still
-answers): `alibi`, `bias`, `packed_qkv` and explicit strides, paged backward,
-FNUZ FP8 K/V (gfx942; `DeviceArray` has no FNUZ element type yet), the RDNA
-WMMA kernels (their packing has not run on RDNA hardware yet), the gfx1250
+answers): an ALiBi backward, `bias`, `packed_qkv` and explicit strides, paged backward,
+the RDNA WMMA kernels' paged `dense_q` and `seqused_q` tensor forms, the gfx1250
 WMMA and strided-decode candidates, a dense kernel on paged or bhsd tensors
 (`run` builds bshd and varlen tensors for dense kernels only), and a varlen
 spec whose dense selection builds a non-varlen kernel spec (a dispatch gap:

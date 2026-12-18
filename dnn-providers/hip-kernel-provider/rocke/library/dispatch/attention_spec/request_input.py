@@ -644,12 +644,12 @@ def _validate_bwd_runtime(problem, runtime: RequestRuntime | None) -> None:
 
 
 def _validate_fwd_request(req) -> None:
-    from dispatch.attention.common import _request_errors
+    from dispatch.attention.common import request_errors
 
     # When arch is left empty for later device / CLI fill, check all other
     # structural invariants against a placeholder arch and defer arch lookup.
     probe = dataclasses.replace(req, arch="gfx950") if not req.arch else req
-    errors = _request_errors(probe, allow_unequal_head_dims=True)
+    errors = request_errors(probe, allow_unequal_head_dims=True)
     if errors:
         raise SpecError(_fwd_error_path(errors[0]), errors[0])
 

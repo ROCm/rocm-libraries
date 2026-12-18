@@ -32,6 +32,7 @@ def _plain(value: Any) -> Any:
 
 
 __all__ = [
+    "asked_band_for_request",
     "explain",
     "explain_bwd",
     "explain_fwd",
@@ -293,7 +294,7 @@ def _computed_band(result):
     return computed_band(req)
 
 
-def _asked_band_for_request(req):
+def asked_band_for_request(req):
     """The mathematical band a Form B forward ``AttentionRequest`` asks for,
     without arch-specific kernel-gap rewrites (so e.g. ``NO_MASK`` on gfx942
     stays full attention and triggers the ``mask:`` refusal when unified
@@ -366,7 +367,7 @@ def _request_band_refusal(req, runtime: RequestRuntime | None, result) -> str | 
     """Same band check as :func:`_band_refusal`, using a Form B request's own band."""
     from dispatch.sdpa.bind_shared import band_text, keeps_band_keys
 
-    asked, band = _asked_band_for_request(req), _computed_band(result)
+    asked, band = asked_band_for_request(req), _computed_band(result)
     fixed_lengths = req.layout not in ("ragged", "paged") and not (
         runtime is not None and runtime.layout in ("ragged", "paged", "paged_varlen")
     )

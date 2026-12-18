@@ -200,7 +200,7 @@ def feature_table() -> str:
         "",
         "The table is what dispatch serves (`explain()`), not what `run()` can",
         "launch: `run()` refuses some served cells (`NotRunnable`; the README's",
-        '"Not run yet" list, e.g. ALiBi, bias, the RDNA kernels and gfx942 FP8 K / V).',
+        '"Not run yet" list, e.g. an additive bias).',
         "Ask `rocke-attention-spec explain FILE --arch ARCH` for the reason.",
         "",
         "## Forward",

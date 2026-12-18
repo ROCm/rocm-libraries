@@ -992,18 +992,32 @@ def _check_last_dim_contiguous(tensor, name: str) -> None:
         raise ValueError(f"{name} innermost dimension must be contiguous")
 
 
+def _rdna_device(tensor) -> str | None:
+    """The device an RDNA operand lives on (``None``: host memory).
+
+    A :class:`rocke.runtime.DeviceArray` (any described array) reports its HIP
+    ordinal through ``array_info``, as the unified binding reads it; a
+    torch-like tensor reports a ``device`` whose ``type`` is ``"cuda"``."""
+    from rocke.runtime.device_array import DescribedArray, array_info
+
+    if isinstance(tensor, DescribedArray):
+        ordinal = array_info(tensor).device
+        return None if ordinal is None else f"hip:{int(ordinal)}"
+    device = getattr(tensor, "device", None)
+    device_type = getattr(device, "type", str(device).split(":")[0])
+    return str(device) if str(device_type).lower() == "cuda" else None
+
+
 def _check_rdna_device(tensors: Mapping[str, Any]) -> None:
     present = {name: t for name, t in tensors.items() if t is not None}
     if not present:
         return
-    devices = {str(getattr(t, "device", None)) for t in present.values()}
+    devices = {_rdna_device(t) for t in present.values()}
     if len(devices) != 1:
         raise ValueError(
             f"all RDNA attention tensors must share one device, got {devices}"
         )
-    device = getattr(next(iter(present.values())), "device", None)
-    device_type = getattr(device, "type", str(device).split(":")[0])
-    if str(device_type).lower() != "cuda":
+    if devices == {None}:
         raise ValueError("RDNA attention tensors must be on a HIP/CUDA device")
 
 

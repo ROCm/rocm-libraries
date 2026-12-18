@@ -171,12 +171,12 @@ class TestPagedCache:
         assert len(spare) == 2
         assert (cache[spare] == R.SPARE_PAGE_VALUE).all()
 
-    @pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp8e4m3"])
+    @pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp8e4m3", "fp8e4m3fnuz"])
     def test_the_cache_encodes_in_every_kv_type(self, dtype):
         _s, _k, cache, _table = self._cache(page=4, **self.UNEVEN)
         R._encode(cache, dtype)
 
-    @pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp8e4m3"])
+    @pytest.mark.parametrize("dtype", ["bf16", "fp16", "fp8e4m3", "fp8e4m3fnuz"])
     def test_the_sentinel_survives_every_kv_type(self, dtype):
         """The spare pages' value is exact and finite in every K / V storage
         type, so a kernel that reads one reads the sentinel itself."""
@@ -405,11 +405,23 @@ class TestForwardBuffers:
         bufs = R.fwd_buffers("unified_route", spec, s, req, logical)
         assert bufs["lse"].host.shape == (48, 4, 1)
 
-    def test_fnuz_fp8_is_not_run_yet(self):
+    @pytest.mark.parametrize(
+        "arch, kv", [("gfx942", "fp8e4m3fnuz"), ("gfx950", "fp8e4m3")]
+    )
+    def test_fp8_kv_is_stored_in_the_arch_encoding(self, arch, kv):
         spec = _spec(fp8={"kv": True}, kv_cache={"paged": True})
-        req = tailor(spec, arch="gfx942")["fwd"].request
-        with pytest.raises(NotImplementedError, match="FNUZ"):
-            R._kv_dtype(spec, req)
+        req = tailor(spec, arch=arch)["fwd"].request
+        assert R._kv_dtype(spec, req) == kv
+
+    def test_fnuz_fp8_buffers_pass_the_unified_gate(self):
+        """gfx942's FP8 K / V cache is stored as e4m3 FNUZ bytes, the element
+        type the unified binding expects there."""
+        spec = _spec(fp8={"kv": True}, kv_cache={"paged": True, "page_size": 16})
+        req, s, logical = self._bufs(spec, "gfx942")
+        bufs = R.fwd_buffers("unified_route", spec, s, req, logical)
+        assert bufs["k"].dtype == bufs["v"].dtype == "fp8e4m3fnuz"
+        problem = R._unified_problem(req, sum(s.lens_q))
+        self._validate(problem, {n: _HostArray(b) for n, b in bufs.items()})
 
     def test_inputs_are_rounded_to_the_storage_type(self):
         spec = _spec()
@@ -492,15 +504,202 @@ class TestFwdAbiChoice:
         assert R._fwd_abi(r, "gfx950") == "dense"
 
     @pytest.mark.parametrize("arch", ["gfx1100", "gfx1151", "gfx1201"])
-    def test_rdna_is_not_run_until_verified_on_hardware(self, arch):
-        r = self._result("attention_rdna_wmma_decode", "wmma", SimpleNamespace())
-        with pytest.raises(R.NotRunnable, match="RDNA hardware"):
-            R._fwd_abi(r, arch)
+    @pytest.mark.parametrize("algorithm", ["wmma_fmha_fwd_v2", "wmma_fmha_decode"])
+    @pytest.mark.parametrize("layout", ["dense", "ragged", "paged"])
+    def test_rdna_abi_is_the_kernel_spec_layout(self, arch, algorithm, layout):
+        spec = SimpleNamespace(layout=layout, dense_q=False, seqused_q=False)
+        r = self._result("attention_rdna_wmma", algorithm, spec)
+        assert R._fwd_abi(r, arch) == f"rdna_{layout}"
+
+    @pytest.mark.parametrize("flag", ["dense_q", "seqused_q"])
+    def test_rdna_tensor_forms_run_does_not_build(self, flag):
+        spec = SimpleNamespace(layout="paged", **{flag: True})
+        r = self._result("attention_rdna_wmma_prefill", "wmma_fmha_fwd_v2", spec)
+        with pytest.raises(R.NotRunnable, match=flag):
+            R._fwd_abi(r, "gfx1151")
+
+    def test_an_unknown_rdna_candidate_is_not_run(self):
+        spec = SimpleNamespace(layout="dense")
+        r = self._result("attention_rdna_other", "other", spec)
+        with pytest.raises(R.NotRunnable, match="no tensor builder for RDNA"):
+            R._fwd_abi(r, "gfx1151")
 
     def test_anything_else_is_not_run_yet(self):
         r = self._result("attention_gfx1250_wmma", "wmma", SimpleNamespace())
         with pytest.raises(R.NotRunnable, match="no tensor builder.*gfx1250_wmma"):
             R._fwd_abi(r, "gfx1250")
+
+
+class _HostTensor(_HostArray):
+    """:class:`_HostArray` with the torch-like surface the RDNA bindings read
+    (``shape``, ``dtype``, ``stride()``, ``data_ptr()``), as a
+    :class:`rocke.runtime.DeviceArray` has."""
+
+    @property
+    def shape(self):
+        return self.info().shape
+
+    @property
+    def dtype(self):
+        return self.info().dtype
+
+    def stride(self, dim=None):
+        strides = self.info().strides
+        return strides if dim is None else strides[dim]
+
+    def data_ptr(self):
+        return self.info().data_ptr
+
+
+class TestRdnaBuffers:
+    """``run``'s RDNA packing passes the RDNA binding's own gate
+    (``_rdna_validate_and_collect``: shapes, dtypes, strides, alignment, the
+    page table and the device check) for each layout and kernel, and the mask
+    that gate hands the kernel is the band the reference computes."""
+
+    CASES = {
+        "decode_dense_causal": ({"mask": "causal"}, "rdna_dense"),
+        "decode_bhsd_lse": ({"layout": "bhsd", "fwd": {"lse": True}}, "rdna_dense"),
+        "decode_ragged_lse": (
+            {
+                "varlen": {"seq_lens_q": [3, 5], "seq_lens_kv": [7, 9]},
+                "fwd": {"lse": True},
+            },
+            "rdna_ragged",
+        ),
+        "decode_paged_lse": (
+            {
+                "seq_len": {"q": 1, "kv": 40},
+                "kv_cache": {"paged": True, "page_size": 16},
+                "fwd": {"lse": True},
+            },
+            "rdna_paged",
+        ),
+        "decode_paged_sinks": (
+            {
+                "seq_len": {"q": 1, "kv": 256},
+                "kv_cache": {"paged": True},
+                "sinks": True,
+            },
+            "rdna_paged",
+        ),
+        "prefill_dense_lse": (
+            {
+                "seq_len": {"q": 256, "kv": 256},
+                "mask": "causal",
+                "fwd": {"lse": True},
+            },
+            "rdna_dense",
+        ),
+        "prefill_ragged_lse": (
+            {
+                "varlen": {"seq_lens_q": [200, 300], "seq_lens_kv": [200, 300]},
+                "mask": "causal",
+                "fwd": {"lse": True},
+            },
+            "rdna_ragged",
+        ),
+        "prefill_paged_lse": (
+            {
+                "seq_len": {"q": 256, "kv": 512},
+                "kv_cache": {"paged": True, "page_size": 16},
+                "fwd": {"lse": True},
+            },
+            "rdna_paged",
+        ),
+        "prefill_window": (
+            {
+                "seq_len": {"q": 256, "kv": 256},
+                "mask": {"type": "sliding_window", "left": 8, "right": 4},
+            },
+            "rdna_dense",
+        ),
+        "prefill_fp8_kv": (
+            {"seq_len": {"q": 256, "kv": 256}, "fp8": {"kv": True}},
+            "rdna_dense",
+        ),
+        "prefill_alibi_causal": (
+            {"seq_len": {"q": 256, "kv": 384}, "mask": "causal", "alibi": True},
+            "rdna_dense",
+        ),
+        "decode_paged_alibi": (
+            {
+                "seq_len": {"q": 1, "kv": 256},
+                "kv_cache": {"paged": True},
+                "mask": "causal",
+                "alibi": True,
+            },
+            "rdna_paged",
+        ),
+    }
+
+    @staticmethod
+    def _packed(over):
+        from dispatch.attention import dispatch_attention
+
+        spec = _spec(**over)
+        req = tailor(spec, arch="gfx1151")["fwd"].request
+        result = dispatch_attention(req)
+        abi = R._fwd_abi(result, "gfx1151")
+        s = R.logical_shapes(spec)
+        kv = R._kv_dtype(spec, req)
+        names = {"q": spec.dtype, "k": kv, "v": kv}
+        if spec.sinks:
+            names["sinks"] = spec.dtype
+        logical = R._inputs(s, {}, names, seed=0)
+        if spec.alibi:
+            logical["alibi_slopes"] = R.alibi_slopes(s.heads_q)
+        bufs = R.fwd_buffers(abi, spec, s, req, logical)
+        return spec, req, result, abi, s, {n: _HostTensor(b) for n, b in bufs.items()}
+
+    @pytest.mark.parametrize("name", list(CASES))
+    def test_buffers_pass_the_rdna_binding_gate(self, name):
+        from dispatch.attention.bindings import _rdna_validate_and_collect
+
+        over, abi = self.CASES[name]
+        _, req, result, got, _, arrays = self._packed(over)
+        assert got == abi
+        values = _rdna_validate_and_collect(req, result.spec, arrays)
+        assert values["Q"] is arrays["q"] and values["O"] is arrays["out"]
+        if req.emit_lse:
+            assert values["LSE"] is arrays["lse"]
+        if req.use_alibi:
+            assert arrays["alibi_slopes"].dtype == "fp32"
+            assert arrays["alibi_slopes"].shape == (req.nhead_q,)
+
+    @pytest.mark.parametrize("name", list(CASES))
+    def test_the_kernel_mask_is_the_reference_band(self, name):
+        from dispatch.attention.gfx1151 import mask_arguments
+
+        spec, req, *_ = self._packed(self.CASES[name][0])
+        bottom_right, left, right = mask_arguments(req)
+        band = R.reference_band(spec)
+        assert (left, right) == (band["left_bound"], band["right_bound"])
+        if (left, right) != (-1, -1):  # alignment only matters with a bound
+            assert bottom_right == (not band["top_left"])
+
+    def test_a_host_array_fails_the_device_check(self):
+        """A host operand next to device ones is refused (the device check
+        reads a described array's ordinal; ``None`` is host memory)."""
+        from dispatch.attention.bindings import _rdna_validate_and_collect
+
+        _, req, result, _, _, arrays = self._packed(self.CASES["prefill_dense_lse"][0])
+
+        class _OnHost(_HostTensor):
+            def info(self):
+                return self._buf.info(data_ptr=self._ptr, device=None)
+
+        arrays["k"] = _OnHost(arrays["k"]._buf)
+        with pytest.raises(ValueError, match="share one device"):
+            _rdna_validate_and_collect(req, result.spec, arrays)
+
+    @pytest.mark.parametrize("name", ["prefill_dense_lse", "prefill_ragged_lse"])
+    def test_outputs_unpack_to_the_logical_shapes(self, name):
+        _, _, _, abi, s, arrays = self._packed(self.CASES[name][0])
+        host = {n: arrays[n].values() for n in ("out", "lse")}
+        out, lse = R._fwd_outputs(abi, s, host)
+        assert out.shape == s.shape("out")
+        assert lse.shape == s.shape("lse")
 
 
 class TestBackwardBuffers:
@@ -746,21 +945,25 @@ class TestMaxAbsError:
 
 class TestNotRunnable:
     @pytest.mark.parametrize(
-        "over, field", [({"alibi": True}, "alibi"), ({"bias": {}}, "bias")]
+        "over, field",
+        [
+            ({"bias": {}}, "bias"),
+            ({"alibi": True, "bwd": {}}, "alibi"),
+        ],
     )
     def test_features_without_inputs_raise(self, over, field):
         with pytest.raises(R.NotRunnable, match=field):
             R._not_runnable(_spec(**over))
 
-    @pytest.mark.parametrize(
-        "over, field", [({"alibi": True}, "alibi"), ({"bias": {}}, "bias")]
-    )
-    def test_the_forward_builder_refuses_them(self, over, field):
-        spec = _spec(**over)
+    def test_a_forward_alibi_is_runnable(self):
+        R._not_runnable(_spec(alibi=True))
+
+    def test_the_forward_builder_refuses_a_bias(self):
+        spec = _spec(bias={})
         req = tailor(spec, arch="gfx950")["fwd"].request
         s = R.logical_shapes(spec)
         logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
-        with pytest.raises(R.NotRunnable, match=field):
+        with pytest.raises(R.NotRunnable, match="bias"):
             R.fwd_buffers("unified_route", spec, s, req, logical)
 
     @pytest.mark.parametrize(
@@ -906,3 +1109,63 @@ class TestUnifiedRouteLaunch:
     def test_other_paths_launch_per_call(self, monkeypatch, path):
         calls = self._launch(monkeypatch, path)
         assert calls == {"prepare": 0, "run": 3, "launch": 0, "close": 0}
+
+
+class TestAlibi:
+    def test_power_of_two_heads_take_the_geometric_schedule(self):
+        np.testing.assert_allclose(
+            R.alibi_slopes(8), [2.0 ** -(i + 1) for i in range(8)], rtol=1e-7
+        )
+
+    def test_other_head_counts_extend_from_the_next_power(self):
+        slopes = R.alibi_slopes(12)
+        np.testing.assert_allclose(slopes[:8], R.alibi_slopes(8), rtol=1e-7)
+        np.testing.assert_allclose(slopes[8:], R.alibi_slopes(16)[0::2][:4], rtol=1e-7)
+        assert slopes.dtype == np.float32 and slopes.shape == (12,)
+
+    @pytest.mark.parametrize("top_left", [True, False])
+    def test_the_bias_is_slope_times_key_minus_context(self, top_left):
+        spec = _spec(varlen={"seq_lens_q": [3, 5], "seq_lens_kv": [7, 9]})
+        s = R.logical_shapes(spec)
+        slopes = R.alibi_slopes(s.heads_q)
+        bias = R.alibi_bias(s, slopes, top_left=top_left)
+        assert bias.shape == (2, s.heads_q, 5, 9)
+        for b, (q_len, kv_len) in enumerate(zip(s.lens_q, s.lens_kv)):
+            ctx = 0 if top_left else kv_len - q_len
+            for h in (0, s.heads_q - 1):
+                want = slopes[h] * (np.arange(9) - ctx)
+                for q in range(q_len):  # not a function of the query row
+                    np.testing.assert_allclose(bias[b, h, q], want)
+
+    def test_zero_slopes_leave_the_reference_unchanged(self):
+        spec = _spec(mask="causal")
+        s = R.logical_shapes(spec)
+        logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
+        plain = R._reference_fwd(spec, s, logical, 0.125)
+        zero = dict(logical, alibi_slopes=np.zeros(s.heads_q, np.float32))
+        with_zero = R._reference_fwd(spec, s, zero, 0.125)
+        np.testing.assert_array_equal(plain[0], with_zero[0])
+
+    def test_slopes_change_the_reference(self):
+        spec = _spec(mask="causal")
+        s = R.logical_shapes(spec)
+        logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
+        plain = R._reference_fwd(spec, s, logical, 0.125)
+        sloped = dict(logical, alibi_slopes=R.alibi_slopes(s.heads_q))
+        assert not np.allclose(plain[0], R._reference_fwd(spec, s, sloped, 0.125)[0])
+
+    def test_caller_slopes_are_checked(self):
+        s = R.logical_shapes(_spec(alibi=True))
+        good = np.linspace(0.1, 0.4, s.heads_q)
+        np.testing.assert_array_equal(
+            R._slopes(s, {"alibi_slopes": good}), good.astype(np.float32)
+        )
+        with pytest.raises(ValueError, match="shape"):
+            R._slopes(s, {"alibi_slopes": np.zeros(s.heads_q + 1)})
+        with pytest.raises(ValueError, match="finite"):
+            R._slopes(s, {"alibi_slopes": np.full(s.heads_q, np.nan)})
+
+    def test_slopes_are_a_given_tensor_only_with_alibi(self):
+        assert R._given_tensors(_spec(alibi=True), {"fwd"}, {"alibi_slopes": [0.1]})
+        with pytest.raises(ValueError, match="alibi_slopes"):
+            R._given_tensors(_spec(), {"fwd"}, {"alibi_slopes": [0.1]})

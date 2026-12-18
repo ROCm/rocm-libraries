@@ -23,9 +23,10 @@ where :data:`EXPECTED_SKIPS` lists it for the arch; anything else fails. On an
 arch the table does not list, every skip is allowed (its coverage is unknown).
 ``test_kernel_abis`` launches the packings the examples do not reach (FP8 K / V,
 bhsd, sinks, expert-pinned dense kernels with and without LSE, and pinned tuned
-unified kernels), per arch from :data:`ABI_CASES`: gfx950, and gfx942 (no FP8:
-gfx942's FNUZ K / V is not run yet). Only the gfx950 cases have run on
-silicon. No CI lane builds rocKE yet, so none runs this file; once CI builds
+unified kernels), per arch from :data:`ABI_CASES`: gfx950, gfx942 (FP8 K / V
+stored as e4m3 FNUZ), and the RDNA WMMA kernels on gfx1151 /
+gfx1150 (FP8 K / V, bhsd, sinks, ragged and paged prefill with LSE, two-sided
+and top-left windows, ALiBi under bottom-right and no mask). No CI lane builds rocKE yet, so none runs this file; once CI builds
 rocKE, the gfx942 pull-request lane runs the gfx942 cases (``TESTING.md``), and
 no pull-request lane tests gfx950.
 
@@ -74,6 +75,9 @@ EXAMPLES = (
 EXPECTED_SKIPS = {
     "gfx950": {"softcap_sinks": "no gfx950 forward kernel serves softcap"},
     "gfx942": {"softcap_sinks": "no gfx942 forward kernel serves softcap"},
+    # RDNA serves and runs every example (softcap and sinks included).
+    "gfx1151": {},
+    "gfx1150": {},
 }
 
 _SEQ_STEPS = (384, 512, 768, 1024)
@@ -313,6 +317,7 @@ ABI_CASES = {
          ("3d", "unified_tuning", "attention_gfx950_u3d_splitkv_seg128_t1xb")),
     ),
     "gfx942": (
+        ("fp8_kv_decode", {**_DECODE, "fp8": {"kv": True}}, None),
         ("bhsd_prefill", {"layout": "bhsd", **_LSE}, None),
         ("sinks_prefill", {"sinks": True}, None),
         ("sinks_decode", {**_DECODE, "sinks": True}, None),
@@ -327,7 +332,35 @@ ABI_CASES = {
          ("3d", "unified_tuning", "attention_gfx942_u3d_splitkv_seg128_t1xb")),
     ),
 }  # fmt: skip
+_RDNA_ABI = (
+    ("fp8_kv_prefill", {"fp8": {"kv": True}}, None),
+    ("fp8_kv_decode", {**_DECODE, "fp8": {"kv": True}}, None),
+    ("bhsd_prefill", {"layout": "bhsd", **_LSE}, None),
+    ("sinks_prefill", {"sinks": True}, None),
+    ("sinks_decode", {**_DECODE, "sinks": True}, None),
+    ("paged_prefill_lse",
+     {"seq_len": {"q": 256, "kv": 512}, "kv_cache": {"paged": True}, **_LSE}, None),
+    ("ragged_prefill_lse",
+     {"varlen": {"seq_lens_q": [200, 56], "seq_lens_kv": [200, 300]}, **_LSE}, None),
+    ("window_two_sided",
+     {"mask": {"type": "sliding_window", "left": 64, "right": 16}}, None),
+    ("causal_top_left",
+     {"seq_len": {"q": 128, "kv": 256}, "mask": {"type": "causal", "align": "top_left"}},
+     None),
+    ("alibi_prefill", {"seq_len": {"q": 256, "kv": 384}, "alibi": True}, None),
+    ("alibi_decode", {**_DECODE, "alibi": True}, None),
+    ("alibi_no_mask", {"mask": "none", "alibi": True}, None),
+)  # fmt: skip
+ABI_CASES["gfx1151"] = ABI_CASES["gfx1150"] = _RDNA_ABI
 _ABI = ABI_CASES.get(_ARCH, ())
+
+
+def _abi_body(overrides) -> dict:
+    """``_BASE`` with ``overrides``; a varlen case drops the fixed lengths."""
+    body = dict(_BASE, **overrides)
+    if "varlen" in overrides:
+        body.pop("batch"), body.pop("seq_len")
+    return body
 
 
 @pytest.mark.skipif(not _ABI, reason=f"no ABI cases for {_ARCH}")
@@ -337,7 +370,7 @@ def test_kernel_abis(name, overrides, expected):
     the kernel the case pins (a pin ``run`` ignored would fail here)."""
     from dispatch.attention_spec.run import run
 
-    spec = load_spec(dict(_BASE, **overrides))
+    spec = load_spec(_abi_body(overrides))
     results = run(spec, check=True)
     fwd = results["fwd"]
     if expected is not None:

@@ -573,6 +573,15 @@ def _request_errors(
     return errors
 
 
+def request_errors(
+    req: OperatorRequest, *, allow_unequal_head_dims: bool = False
+) -> list[str]:
+    """The structural errors of an attention request (empty when it is
+    well formed), for callers outside the candidate registry: the checks every
+    attention candidate's support runs first (:func:`_request_errors`)."""
+    return _request_errors(req, allow_unequal_head_dims=allow_unequal_head_dims)
+
+
 def _device_num_cus() -> "int | None":
     """Live device multiprocessor (CU) count, or None if unqueryable.
 
