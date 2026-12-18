@@ -261,6 +261,7 @@ struct Progress {
 // Keep the read end nonblocking, including after the child exits. A forked
 // helper may still hold the write end, so EOF does not indicate child exit.
 bool read_progress(int fd, std::string& pending, Progress* progress, bool& advanced) {
+    // test_long_progress_line sizes its filter event to this buffer.
     char buffer[8192];
     const auto size = read(fd, buffer, sizeof(buffer));
     if (size <= 0) {
