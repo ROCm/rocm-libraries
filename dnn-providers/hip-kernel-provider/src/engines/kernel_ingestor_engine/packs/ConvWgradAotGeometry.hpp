@@ -350,6 +350,9 @@ struct DirectInstance
     /// Label-carried kpad: the tile admits kpg below wave_k (ungrouped, waves_k 1); the MFMA
     /// M side runs padded and the epilogue stores the kpg real rows only.
     bool kpad = false;
+    /// Label-carried cw (with slab): the split count comes from cellWalkSplits on the
+    /// runtime shape (DirectWgradTiledSpec.cw), not from targetBlocks / tiles.
+    bool cw = false;
 
     // direct_wgrad_dw (DwWgradLdsSpec)
     int64_t lanesC = 8;
@@ -1362,6 +1365,30 @@ struct DirectGeometry
     int64_t foldChannels = 0;
 };
 
+/// cell_walk_splits (conv_direct_wgrad_tiled.py): the split count of a cw launch, the
+/// fewest rounds of @p slots x segment iterations per cell (ties: fewer splits), at most
+/// @p segIters and 16, with all slabs inside 2^25 fp32 elements. The kernel computes the same.
+inline int64_t cellWalkSplits(int64_t tiles, int64_t segIters, int64_t dwElems, int64_t slots)
+{
+    constexpr int64_t MAX_SPLITS = 16;
+    constexpr int64_t SLAB_ELEMS = int64_t{1} << 25;
+    const auto most = std::min({segIters,
+                                MAX_SPLITS,
+                                std::max<int64_t>(1, SLAB_ELEMS / std::max<int64_t>(dwElems, 1))});
+    int64_t best = 1;
+    auto bestCost = ceilDiv(tiles, slots) * segIters;
+    for(int64_t s = 2; s <= MAX_SPLITS; ++s)
+    {
+        const auto cost = ceilDiv(tiles * s, slots) * ceilDiv(segIters, s);
+        if(s <= most && cost < bestCost)
+        {
+            best = s;
+            bestCost = cost;
+        }
+    }
+    return best;
+}
+
 /// DirectWgradTiledSpec.launch_geometry (conv_direct_wgrad_tiled.py): not folded (atomic-adds
 /// into dW directly).
 inline std::optional<DirectGeometry>
@@ -1394,9 +1421,16 @@ inline std::optional<DirectGeometry>
     {
         nSplits = 1;
     }
-    else if(nChannelTiles <= 0)
+    else if(nChannelTiles <= 0 || i.targetBlocks <= 0)
     {
         return std::nullopt;
+    }
+    else if(i.cw)
+    {
+        nSplits = cellWalkSplits(nChannelTiles,
+                                 ceilDiv(nSegments, i.qGroups),
+                                 p.groups * g.kpg * p.y * p.x * g.cpg,
+                                 i.targetBlocks);
     }
     else
     {
@@ -2657,6 +2691,11 @@ inline std::optional<AotInstance>
     d.pk16 = labelFlag(instanceId, "pk16");
     d.slab = labelFlag(instanceId, "slab");
     d.kpad = labelFlag(instanceId, "kpad");
+    d.cw = labelFlag(instanceId, "cw");
+    if(d.cw && !d.slab)
+    {
+        return std::nullopt; // is_valid_wgrad_tiled_spec: cw needs slab
+    }
     if((d.pk16 || d.slab || d.kpad) && d.variant != DirectVariant::DIRECT_WGRAD_TILED)
     {
         return std::nullopt;

@@ -64,6 +64,29 @@ _WAVE = 64
 _BANKS = 64
 _HALF = 32
 
+# ``cw`` split planning: the most splits tried, and the slab scratch bound
+# (fp32 elements over all slabs, 128 MiB).
+CW_MAX_SPLITS = 16
+CW_SLAB_ELEMS = 1 << 25
+
+
+def cell_walk_splits(tiles: int, seg_iters: int, dw_elems: int, slots: int) -> int:
+    """Split count of a ``cw`` launch (the kernel computes the same).
+
+    ``tiles`` channel tiles x ``s`` splits are the cells; each cell runs
+    ``ceil(seg_iters / s)`` segment iterations and the cells run in
+    ``ceil(tiles * s / slots)`` rounds. The count with the fewest rounds x
+    iterations wins (ties: the fewer splits), at most ``seg_iters`` and
+    ``CW_MAX_SPLITS``, with every slab inside ``CW_SLAB_ELEMS``.
+    """
+    most = min(seg_iters, CW_MAX_SPLITS, max(1, CW_SLAB_ELEMS // max(dw_elems, 1)))
+    best, best_cost = 1, ceil_div(tiles, slots) * seg_iters
+    for s in range(2, CW_MAX_SPLITS + 1):
+        cost = ceil_div(tiles * s, slots) * ceil_div(seg_iters, s)
+        if s <= most and cost < best_cost:
+            best, best_cost = s, cost
+    return best
+
 
 @dataclass(frozen=True)
 class DirectWgradTiledSpec:
@@ -143,6 +166,14 @@ class DirectWgradTiledSpec:
     # reads the next pixels' channels (or zero past the tensor) into dW rows
     # the epilogue never stores, so the code is the plain tiled kernel's.
     kpad: bool = False
+    # WIP (slab only): the split count is planned from the runtime shape so
+    # the (channel tile, split) cells fill whole rounds of ``target_blocks``
+    # (the block slots of the device) instead of ``ceil(target_blocks /
+    # tiles)``: ``cell_walk_splits`` picks the split count with the fewest
+    # rounds x segments per cell, capped by the slab scratch. The cells keep
+    # the tile-fastest XCD-contiguous order of the grid decode, so the blocks
+    # of one XCD read the same rows for consecutive channel tiles.
+    cw: bool = False
 
     @property
     def wave_k(self) -> int:
@@ -273,6 +304,8 @@ class DirectWgradTiledSpec:
             flags["pps"] = True
         if self.kpad:
             flags["kp"] = True
+        if self.cw:
+            flags["cw"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -303,6 +336,14 @@ class DirectWgradTiledSpec:
         if self.one_split:
             return 1
         tiles = self.n_channel_tiles()
+        if self.cw:
+            p = self.problem
+            return cell_walk_splits(
+                tiles,
+                ceil_div(self.n_segments(), self.q_groups),
+                p.total_k * p.KH * p.KW * p.cpg,
+                self.target_blocks,
+            )
         if self.rows_per_seg:
             per_tile = ceil_div(self.target_blocks, tiles)
         else:
@@ -384,6 +425,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, f"accumulators need {spec.acc_vgprs()} VGPRs (> 192)"
     if spec.slab and (spec.one_split or spec.dw16 or spec.pk16):
         return False, "slab stores fp32 partials: not with one_split / dw16 / pk16"
+    if spec.cw and not spec.slab:
+        return False, "cw plans the split count: needs slab"
     if spec.row_tail and spec.rows_per_seg:
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
     if (
@@ -616,7 +659,27 @@ def build_direct_wgrad_tiled(
         per_tile = b.div(
             b.add(ci(spec.target_blocks), b.sub(n_ch_tiles, c1)), n_ch_tiles
         )
-    n_splits = c1 if spec.one_split else b.smin(seg_splits, per_tile)
+    if spec.cw:
+        # cell_walk_splits on the runtime shape (unrolled over the counts).
+        dw_elems = b.mul(b.mul(params["p_total_k"], ci(KH * KW)), c_cpg)
+        most = b.smin(
+            b.smin(seg_splits, ci(CW_MAX_SPLITS)),
+            b.smax(b.div(ci(CW_SLAB_ELEMS), b.smax(dw_elems, c1)), c1),
+        )
+        slots = ci(spec.target_blocks)
+
+        def rounds(s: int) -> Value:
+            return b.div(b.add(b.mul(n_ch_tiles, ci(s)), ci(spec.target_blocks - 1)), slots)
+
+        n_splits = c1
+        best_cost = b.mul(rounds(1), seg_splits)
+        for s in range(2, CW_MAX_SPLITS + 1):
+            cost = b.mul(rounds(s), b.div(b.add(seg_splits, ci(s - 1)), ci(s)))
+            take = b.land(b.cmp_le(ci(s), most), b.cmp_lt(cost, best_cost))
+            n_splits = b.select(take, ci(s), n_splits)
+            best_cost = b.select(take, cost, best_cost)
+    else:
+        n_splits = c1 if spec.one_split else b.smin(seg_splits, per_tile)
 
     # Dispatch deals block ids round-robin over 8 XCDs; renumber so each XCD
     # gets a contiguous run, i.e. the channel tiles of the same segments,
