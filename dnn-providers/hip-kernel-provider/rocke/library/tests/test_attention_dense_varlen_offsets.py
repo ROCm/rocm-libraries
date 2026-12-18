@@ -338,6 +338,20 @@ def test_launcher_rejects_a_last_kv_offset_past_the_kv_tokens_without_lse():
         )
 
 
+def test_launcher_refuses_a_bottom_right_query_longer_than_its_keys():
+    """The packed (non-paged) body shifts each diagonal by kv_len - q_len and
+    divides that shift by the tile size, which rounds a negative shift toward
+    zero: the row would see keys past its diagonal, so the launch is refused."""
+    with pytest.raises(ValueError, match="sequence 1: q_len=256 > kv_len=128"):
+        _launch(
+            _spec(seqlen_q=256, seqlen_kv=512, causal_bottom_right=True),
+            _offsets(256, 256),
+            _offsets(512, 128),
+            q_tokens=512,
+            kv_tokens=640,
+        )
+
+
 @pytest.mark.parametrize(
     "q_lengths", [(200, 256), (512, -256)], ids=["not-tile-aligned", "decreasing"]
 )
