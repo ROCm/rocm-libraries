@@ -33,7 +33,6 @@
 #include "rocsparse_check_matrix_gebsr.hpp"
 #include "rocsparse_determine_indextype.hpp"
 
-// LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_check_spmat_stage value_)
 {
@@ -73,7 +72,6 @@ const char* rocsparse::enum_utils::to_string(rocsparse_data_status data_status)
     }
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
-// LCOV_EXCL_STOP
 
 template <>
 bool rocsparse::enum_utils::is_invalid(rocsparse_check_spmat_stage value_)

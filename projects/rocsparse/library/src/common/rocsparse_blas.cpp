@@ -40,7 +40,6 @@ bool rocsparse::enum_utils::is_invalid(rocsparse::blas_impl value)
     return true;
 }
 
-// LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse::blas_impl value)
 {
@@ -56,7 +55,6 @@ const char* rocsparse::enum_utils::to_string(rocsparse::blas_impl value)
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 #undef case
 };
-// LCOV_EXCL_STOP
 
 rocsparse_status rocsparse::blas_create_handle(rocsparse::blas_handle* pblas_handle,
                                                rocsparse::blas_impl    blas_impl)
@@ -139,9 +137,7 @@ rocsparse_status rocsparse::blas_set_stream(rocsparse::blas_handle blas_handle, 
         return rocsparse_status_success;
     }
     }
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 }
 
 rocsparse_status rocsparse::blas_set_pointer_mode(rocsparse::blas_handle blas_handle,
@@ -163,9 +159,7 @@ rocsparse_status rocsparse::blas_set_pointer_mode(rocsparse::blas_handle blas_ha
         return rocsparse_status_success;
     }
     }
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 }
 
 rocsparse_status rocsparse::blas_gemm_ex(rocsparse::blas_handle   blas_handle,
@@ -231,7 +225,5 @@ rocsparse_status rocsparse::blas_gemm_ex(rocsparse::blas_handle   blas_handle,
         return rocsparse_status_success;
     }
     }
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 }

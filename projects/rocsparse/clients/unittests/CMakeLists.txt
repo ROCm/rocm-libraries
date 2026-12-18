@@ -519,6 +519,26 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_ell.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_coomm_analysis_impl.cpp
+  # Added for unit_test_device_lcov_other.cpp: hidden internal routines and
+  # enum_utils::to_string specializations.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/auxiliary/dnvec_copy_data/rocsparse_dnvec_copy_data.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/gtsv/rocsparse_gtsv_interleaved_batch.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_async_inplace.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_async_split.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_sync_split.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_sync_split_fusion.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_spmat.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_coo.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_csc.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_ell.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_gebsr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_coo_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_csc_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_csr_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_ell_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_gebsr_buffer_size.cpp
 )
 
 # Keep f32 subnormals in convert_array, as library/CMakeLists.txt does for the library.
@@ -584,6 +604,7 @@ target_include_directories(rocsparse-unit-test-device PRIVATE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/extra>
 )
 
 # hip::device provides the HIP device-compilation flags (-x hip, --offload-arch).

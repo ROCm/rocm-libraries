@@ -33,7 +33,6 @@
 #define TO_STR2(x) #x
 #define TO_STR(x) TO_STR2(x)
 
-// LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_status status)
 {
@@ -72,9 +71,7 @@ const char* rocsparse::enum_utils::to_string(rocsparse_status status)
     }
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
-// LCOV_EXCL_STOP
 
-// LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_pointer_mode value)
 {
@@ -89,9 +86,7 @@ const char* rocsparse::enum_utils::to_string(rocsparse_pointer_mode value)
     }
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
-// LCOV_EXCL_STOP
 
-// LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_spmat_attribute value)
 {
@@ -335,7 +330,6 @@ const char* rocsparse::enum_utils::to_string(rocsparse_format value_)
     }
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
-// LCOV_EXCL_STOP
 
 template <>
 bool rocsparse::enum_utils::is_invalid(rocsparse_spmat_attribute value)
