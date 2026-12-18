@@ -574,7 +574,9 @@ def run_files_under(roots):
 
 
 def runnable_under(roots):
-    """Descriptors under `roots` that jitkc-tools run can check: those naming an operation, and those with a run file."""
+    """Descriptors under `roots` that jitkc-tools run can check: those naming an operation, and those with a run file.
+    A descriptor that is not valid JSON is included too, so a run over it fails instead of leaving it out.
+    """
     out = set(run_files_under(roots))
     for root in roots:
         for d, _, files in os.walk(root):
@@ -585,5 +587,5 @@ def runnable_under(roots):
                         if "op" in json.load(open(p)):
                             out.add(p)
                     except ValueError:
-                        pass
+                        out.add(p)
     return sorted(out)

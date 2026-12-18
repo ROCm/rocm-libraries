@@ -7,7 +7,7 @@
   run_cases.py BUILD --dry-run ROOT... [--targets gfx1151,gfx942]
                                                     nogpu: every descriptor under the ROOTs that names an operation
                                                     (or has a <name>.run.py beside it) validates, compiles and
-                                                    binds on one of the targets
+                                                    binds on every target, or declines it
 
 BUILD is a jitkc build directory or an install prefix. Each CASES is a cases file or a directory; a directory stands for
 every per-kernel cases file (<name>.cases.json, beside <name>.jitkcd.json) under it, in path order. A cases file is a
@@ -19,7 +19,12 @@ where a per-kernel file may leave out "desc" (its own descriptor). Each case mus
 (target.wmma_layout) and is SKIP elsewhere. A case with "target" runs only on a target whose facts (the descriptor's
 target.* names, e.g. has_mfma, wave_size) equal each given value (or one of a list), and is SKIP elsewhere: a knob
 vector the descriptor's constraints allow only on some targets. `jitkc-tools run` takes the GPU lock itself, after
-validation and compile.
+validation and compile. A target jitkc does not know fails the run, and so does a run in which no case ran (none
+given, or every one SKIP).
+
+The dry run compiles every descriptor for every target. A decline (the C API status "unsupported": constraints or
+the generator's jitkc.require) is n/a; any other failure fails, and so do a descriptor that compiles on none of the
+targets and a root with no descriptor to run.
 """
 import argparse
 import json
@@ -45,11 +50,12 @@ def jitkc_tools_run(build, *args, timeout=900):
 
 
 def target_facts(build, target):
+    """The target's facts; None for a target jitkc does not know."""
     from jitkc_run import capi
 
     api = capi.Api(build)
     try:
-        return api.target_facts(target) or {}
+        return api.target_facts(target)
     finally:
         api.close()
 
@@ -91,13 +97,14 @@ def load_cases(cases_file):
 
 
 def gpu(build, cases_args, target):
-    fails = 0
-    facts = None
+    fails = ran = 0
+    facts = target_facts(build, target)
+    if facts is None:
+        print("FAIL: unknown target %r (not in jitkc's target table)" % target)
+        return 1
     cases = [c for f in cases_files(cases_args) for c in load_cases(f)]
     for c in cases:
         if "wmma_layout" in c:
-            if facts is None:
-                facts = target_facts(build, target)
             if not (
                 facts.get("has_wmma") and facts.get("wmma_layout") in c["wmma_layout"]
             ):
@@ -107,8 +114,6 @@ def gpu(build, cases_args, target):
                 )
                 continue
         if "target" in c:
-            if facts is None:
-                facts = target_facts(build, target)
             miss = [
                 "%s=%s" % (k, facts.get(k))
                 for k, v in sorted(c["target"].items())
@@ -150,6 +155,7 @@ def gpu(build, cases_args, target):
         )
         ok = code == 0 and rec.get("ok")
         fails += not ok
+        ran += 1
         print(
             "%s %s: %s%s (%.1f s, lock wait %s s) %s"
             % (
@@ -167,6 +173,9 @@ def gpu(build, cases_args, target):
                 ),
             )
         )
+    if ran == 0:
+        print("FAIL: no case ran (%d cases, all SKIP or none given)" % len(cases))
+        fails += 1
     return fails
 
 
@@ -174,20 +183,35 @@ def dry_run(build, roots, targets):
     from jitkc_run import ops
 
     fails = 0
-    for desc in ops.runnable_under(roots):
+    descs = ops.runnable_under(roots)
+    if not descs:
+        print("FAIL dry run: no descriptor to run under %s" % " ".join(roots))
+        return 1
+    for desc in descs:
         name = os.path.basename(desc)[: -len(".jitkcd.json")]
-        tried = []
+        passed = 0
         for t in targets:
             code, rec, dt = jitkc_tools_run(
                 build, "--target", t, desc, "--dry-run", timeout=300
             )
+            err = rec.get("error") or {}
             if code == 0 and rec.get("phase") == "compiled":
+                passed += 1
                 print("PASS dry run %s on %s (%.1f s)" % (name, t, dt))
-                break
-            tried.append("%s: %s" % (t, json.dumps(rec.get("error"))[:300]))
-        else:
+            elif err.get("status") == "unsupported":
+                print(
+                    "n/a  dry run %s on %s: declined (%s)"
+                    % (name, t, err.get("message", "")[:200])
+                )
+            else:
+                fails += 1
+                print(
+                    "FAIL dry run %s on %s: %s"
+                    % (name, t, json.dumps(err or rec.get("_stderr", ""))[:300])
+                )
+        if passed == 0:
             fails += 1
-            print("FAIL dry run %s: %s" % (name, "; ".join(tried)))
+            print("FAIL dry run %s: compiles on none of %s" % (name, ",".join(targets)))
     return fails
 
 

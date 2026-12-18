@@ -31,8 +31,15 @@ SCHEMA = "jitkc.run/v0"
 
 
 class RunError(RuntimeError):
-    def __init__(self, phase, stage, message):
-        self.phase, self.stage, self.message = phase, stage, message
+    """status: the C API status name ("unsupported" is a decline) when a C API call failed, else None."""
+
+    def __init__(self, phase, stage, message, status=None):
+        self.phase, self.stage, self.message, self.status = (
+            phase,
+            stage,
+            message,
+            status,
+        )
         super().__init__("%s/%s: %s" % (phase, stage, message))
 
 
@@ -129,7 +136,7 @@ class Plan:
         try:
             self.kern = self.api.load(a.descriptor)
         except capi.JitkcError as e:
-            raise RunError("validate", e.stage, e.message)
+            raise RunError("validate", e.stage, e.message, e.status)
         self.name = self.kern.schema["name"]
         r["kernel"] = self.name
         schema_knobs = {k["name"]: k for k in self.kern.schema["knobs"]}
@@ -226,7 +233,7 @@ class Plan:
             self.kn = self.kern.knobs(knobs)
             self.kern.check(self.kn, a.target)
         except capi.JitkcError as e:
-            raise RunError("validate", e.stage, e.message)
+            raise RunError("validate", e.stage, e.message, e.status)
         self.knobs = {
             n: knobs.get(n, k.get("default")) for n, k in schema_knobs.items()
         }
@@ -264,7 +271,7 @@ class Plan:
         try:
             self.kern.check_args(self.kn, a.target, self.scalars)
         except capi.JitkcError as e:
-            raise RunError("validate", e.stage, e.message)
+            raise RunError("validate", e.stage, e.message, e.status)
 
     def _problem_from(self, smoke, op_decl, schema_knobs, knobs):
         """Roles: the smoke problem, the caller's values, knobs the caller set that bind a role, then derived roles.
@@ -561,7 +568,7 @@ class Plan:
         try:
             return self.kern.resolve(self.kn, self.a.target, known)
         except capi.JitkcError as e:
-            raise RunError("validate", e.stage, e.message)
+            raise RunError("validate", e.stage, e.message, e.status)
 
     def _io(self, role, p):
         io = self.op.tensors.get(role, {}).get("io")
@@ -649,7 +656,7 @@ class Plan:
                 self.kn, a.target, fjson, emit=("isa",) if a.emit_isa else ()
             )
         except capi.JitkcError as e:
-            raise RunError("compile", e.stage, e.message)
+            raise RunError("compile", e.stage, e.message, e.status)
         r["compile_ms"] = round((time.monotonic() - t0) * 1e3, 1)
         r["key"] = self.art.key
         r["resources"] = self.art.meta.get("resources")
@@ -718,7 +725,7 @@ class Plan:
             try:
                 art.bind(fake, self._all_scalars())
             except capi.JitkcError as e:
-                raise RunError("compile", e.stage, e.message)
+                raise RunError("compile", e.stage, e.message, e.status)
         kargs, grid, block, lds = self.art.bind(fake, self._all_scalars())
         r["launch"] = {"grid": list(grid), "workgroup": list(block), "dynamic_lds": lds}
         if a.dry_run:
@@ -1061,13 +1068,20 @@ class Plan:
             m = oracle.relmax1(got, ref)
             entry.update(m)
             entry["n"] = nred
-            if budget:
+            if np.size(got) == 0:
+                # nothing compared: an output with no elements proves nothing about the kernel
+                entry["ok"] = False
+                entry["error"] = "no elements to compare"
+            elif budget:
                 entry["budget"] = budget.as_dict()
                 entry["ok"] = m["nonfinite"] == 0 and budget.ok(m["max_err"])
             else:
                 entry["ok"] = entry.get("bit_diffs", 1) == 0
             ok &= entry["ok"]
             res[n] = entry
+        if not res:
+            # every output's `when` false, or an operation that lists none: the run checked nothing
+            raise RunError("check", "oracle", "no output compared")
         r["check"] = {"oracle": self.check_kind, "metric": "relmax1", "outputs": res}
         r["ok"] = bool(ok)
         return self
@@ -1309,6 +1323,8 @@ def run(a):
         code = 0 if rec["ok"] else 1
     except RunError as e:
         rec["error"] = {"phase": e.phase, "stage": e.stage, "message": e.message}
+        if e.status:
+            rec["error"]["status"] = e.status
         code = 2 if e.phase in ("validate", "compile") else 3
     except (oracle.PolicyError, expr.ExprError, fz.FusionError, opsmod.OpError) as e:
         rec["error"] = {"phase": rec.get("phase"), "stage": "policy", "message": str(e)}
