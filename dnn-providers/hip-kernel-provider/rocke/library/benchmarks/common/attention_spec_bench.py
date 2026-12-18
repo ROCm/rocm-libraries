@@ -72,6 +72,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
+from rocke import assets
+
 from benchmarks.common.attention_flops import attended_pairs
 from dispatch.attention_spec.inputs import SpecOrRequest, load_input, load_inputs
 from dispatch.attention_spec.request_input import (
@@ -104,10 +106,10 @@ ROW_SCHEMA = "rocke_attention_bench/v1"
 DIRECTIONS = ("fwd", "bwd")
 EXIT_NOTHING_TIMED = 3
 SWEEP_TUNING_SAMPLE = 256  # --tuning-sample in a sweep when not given
-LIBRARY_ROOT = Path(__file__).resolve().parents[2]
+LIBRARY_ROOT = assets.library_root()
 # hip-kernel-provider/scripts: the attention_baselines package (torch, AITER, FlyDSL).
-BASELINES_PATH = LIBRARY_ROOT.parents[1] / "scripts"
-PLATFORM_PYTHON = LIBRARY_ROOT.parent / "platform" / "python"
+BASELINES_PATH = assets.provider_scripts_dir()
+PLATFORM_PYTHON = assets.package_parent()
 FWD_FLOPS_MODEL = "2*Hq*(Dqk+Dv)*pairs"
 BWD_FLOPS_MODEL = "2*Hq*(3*Dqk+2*Dv)*pairs"
 
@@ -172,11 +174,12 @@ def _matches(spec: SpecOrRequest, ids: Sequence[str], labels: Mapping[str, str])
 
 def apply_overrides(spec: SpecOrRequest, overrides: Mapping[str, Any]) -> SpecOrRequest:
     """``spec`` with each dotted ``PATH: value`` of ``overrides`` set in its JSON,
-    re-validated; :class:`SpecError` for a Form B request or an invalid result."""
+    re-validated; a Form B request is returned unchanged, and an invalid result
+    is a :class:`SpecError`."""
     if not overrides:
         return spec
-    if isinstance(spec, RequestDoc):
-        raise SpecError("--set", f"{spec.id}: overrides apply to Form A specs only")
+    if isinstance(spec, RequestDoc):  # a request has no spec JSON to edit
+        return spec
     doc = spec.to_json()
     for path, value in overrides.items():
         *parents, leaf = path.split(".")
@@ -1479,7 +1482,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         write_csv(rows, args.csv)
     if any(r["status"] == "error" for r in rows):
         return 1
-    if rows and not any(r["status"] == "ok" and r.get("us") is not None for r in rows):
+    # with --iters 0 (check only) a passing row has no time and still counts
+    measured = any(
+        r["status"] == "ok" and (args.iters <= 0 or r.get("us") is not None)
+        for r in rows
+    )
+    if rows and not measured:
         return EXIT_NOTHING_TIMED
     return 0
 

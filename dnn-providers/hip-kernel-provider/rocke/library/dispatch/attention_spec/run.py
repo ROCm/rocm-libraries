@@ -54,7 +54,8 @@ Not run yet (:class:`NotRunnable`, a ``NotImplementedError`` naming the field;
 takes one), a bias on a ragged batch, the RDNA WMMA kernels' paged
 ``dense_q`` and ``seqused_q`` forms, forward candidates without a tensor
 builder here (gfx1250 WMMA, the strided-KV decode), a dense kernel on paged,
-bhsd or explicitly strided tensors, a varlen spec whose dense selection builds
+bhsd or explicitly strided tensors, explicit strides on any other forward but
+the RDNA dense kernel's, a varlen spec whose dense selection builds
 a non-varlen kernel spec, and the Form B fields the request cannot generate
 data for (``use_qq_bias``, ``use_softcap``'s cap value). No forward kernel
 reads ``packed_qkv``, so ``explain`` declines that forward. ``run`` checks
@@ -1176,13 +1177,21 @@ def fwd_buffers(
 def _check_dense_tensors(
     abi: str, spec: AttentionSpec | RequestDoc, shapes: LogicalShapes
 ):
-    """:class:`NotRunnable` for tensors ``run`` does not build for a dense
-    kernel yet: a paged cache or bhsd (the request's layout is ``auto`` on the
-    band arches, so paging is read off the spec)."""
+    """:class:`NotRunnable` for forward tensors ``run`` does not build: a dense
+    kernel on a paged cache, bhsd or explicit strides (the request's layout is
+    ``auto`` on the band arches, so paging is read off the spec), and explicit
+    strides on any forward but the RDNA dense kernel's (the unified and RDNA
+    paged / ragged kernels read packed tokens or a paged cache)."""
     if abi == "dense" and (_doc_paged(spec) or shapes.layout != "bshd"):
         raise NotRunnable(
             "the dense kernels read bshd (or packed varlen) Q / K / V only, not "
             "a paged cache, bhsd or explicit strides"
+        )
+    if shapes.strides is not None and abi != "rdna_dense":
+        raise NotRunnable(
+            f"layout: the {abi} forward reads packed tokens or a paged cache, "
+            "not explicit strides (run builds them for the RDNA dense forward "
+            "and the backward); explain() covers it"
         )
 
 
@@ -1756,7 +1765,7 @@ def _run_bwd(
     base = workspace.data_ptr()
     ws_ptr = base + (-base) % WORKSPACE_ALIGN
     ptrs = {n: int(a.data_ptr()) for n, a in arrays.items()}
-    cache: dict = {}
+    kernel_cache: dict = {}
     launched: list = []
 
     def launch() -> None:
@@ -1766,7 +1775,7 @@ def _run_bwd(
             workspace=ws_ptr,
             workspace_size=ws_bytes,
             stream=0,
-            cache=cache,
+            cache=kernel_cache,
         )
 
     launch()
@@ -1777,8 +1786,8 @@ def _run_bwd(
         grads["dq"] = shapes.from_tokens(dq, "dq")
         for name in ("dk", "dv"):
             role = f"{name}_cache"
-            cache = _decode(_raw_view(arrays[role]), bufs[role].dtype)
-            grads[name] = unpage(shapes, cache, table, name)
+            pool = _decode(_raw_view(arrays[role]), bufs[role].dtype)
+            grads[name] = unpage(shapes, pool, table, name)
     else:
         for name in ("dq", "dk", "dv"):
             values = _decode(_raw_view(arrays[name]), bufs[name].dtype)

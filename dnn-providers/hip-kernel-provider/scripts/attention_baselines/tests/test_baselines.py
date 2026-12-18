@@ -90,6 +90,7 @@ def test_aiter_ua_supports(body, ok):
         (_DECODE, True),  # one query: bottom-right causal masks nothing
         ({"mask": {"type": "sliding_window", "left": 64}}, False),
         ({"varlen": {"seq_lens_q": [3, 5]}}, False),
+        ({"varlen": {"seq_lens_q": [4, 4]}}, False),  # token-major, even if equal
         ({"mask": _CAUSAL, "sinks": True}, False),
         ({"mask": _CAUSAL, "softcap": 30.0}, False),
     ],
@@ -113,6 +114,7 @@ def test_torch_sdpa_runs_the_backward():
         ({"mask": {"type": "sliding_window", "left": 64}}, "gfx950", False),
         ({"seq_len": {"q": 64, "kv": 128}, "mask": _TOP_LEFT}, "gfx950", False),
         ({"mask": _CAUSAL, "fp8": {"kv": True}}, "gfx950", False),
+        ({"mask": _CAUSAL, "scale": 0.05}, "gfx950", False),  # FlyDSL takes no scale
     ],
 )
 def test_flydsl_supports(body, arch, ok):

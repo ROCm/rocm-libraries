@@ -35,8 +35,8 @@ class TorchSdpa(I.TorchBaseline):
                 {}
                 if p is None
                 else {
-                    "varlen (unequal sequence lengths)": len(set(p.lens_q)) > 1
-                    or len(set(p.lens_kv)) > 1,
+                    # token-major [T, H, D] inputs; SDPA takes [B, H, S, D]
+                    "varlen": p.varlen,
                     "fp8 K / V": p.fp8_kv,
                     "softcap": p.softcap,
                     "sinks": p.sinks,

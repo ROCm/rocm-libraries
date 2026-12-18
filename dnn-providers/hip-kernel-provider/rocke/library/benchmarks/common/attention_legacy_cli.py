@@ -189,6 +189,11 @@ def decode_main(
         {
             "cap_blocks": (CAP_BLOCKS, _NO_POOL),
             "qq_bias": (False, "the attention spec cannot describe a QQ bias"),
+            "alibi": (
+                False,
+                f"no {arch} attention kernel takes ALiBi slopes (dispatch "
+                "declines it; the gfx1151 specs carry the ALiBi cases)",
+            ),
         },
     )
     if args.shapes:
@@ -203,8 +208,6 @@ def decode_main(
             spec["batch"] = args.batch
         if args.softcap:
             spec["softcap"] = args.softcap
-        if args.alibi:
-            spec["alibi"] = True
     options = [
         "--direction",
         "fwd",

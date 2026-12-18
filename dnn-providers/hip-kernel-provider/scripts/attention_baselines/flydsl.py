@@ -15,6 +15,8 @@ or windows.
 
 from __future__ import annotations
 
+import contextlib
+import math
 import os
 import sys
 from typing import Any
@@ -64,20 +66,21 @@ class _Modules:
         return cls.func
 
     @classmethod
-    def swap(cls, call):
-        """Run ``call`` with FlyDSL's ``kernels.*`` in ``sys.modules``."""
+    @contextlib.contextmanager
+    def active(cls):
+        """FlyDSL's ``kernels.*`` in ``sys.modules`` for the ``with`` body.
 
-        def wrapped():
-            rocke = {k: sys.modules.pop(k) for k in list(sys.modules) if _is_kernels(k)}
-            sys.modules.update(cls.flydsl)
-            try:
-                return call()
-            finally:
-                for k in [k for k in sys.modules if _is_kernels(k)]:
-                    del sys.modules[k]
-                sys.modules.update(rocke)
-
-        return wrapped
+        Entered once around the whole timed loop, not per launch, so the
+        ``sys.modules`` scans stay out of the time; the check runs outside
+        it, since it imports rocKE's ``kernels``."""
+        rocke = {k: sys.modules.pop(k) for k in list(sys.modules) if _is_kernels(k)}
+        sys.modules.update(cls.flydsl)
+        try:
+            yield
+        finally:
+            for k in [k for k in sys.modules if _is_kernels(k)]:
+                del sys.modules[k]
+            sys.modules.update(rocke)
 
 
 class FlyDsl(I.TorchBaseline):
@@ -90,6 +93,12 @@ class FlyDsl(I.TorchBaseline):
         if arch not in ("gfx942", "gfx950"):
             return False, f"{arch}: FlyDSL's flash attention targets gfx942 / gfx950"
         p = I.problem(spec)
+        if p is not None and not math.isclose(
+            spec.softmax_scale, p.d_qk**-0.5, rel_tol=1e-6
+        ):
+            # the legacy scripts passed no scale either; FlyDSL's default is
+            # 1/sqrt(head_dim)
+            return False, "a softmax scale other than 1/sqrt(head_dim)"
         ok, why = I.refuse(
             p,
             **(
@@ -144,10 +153,17 @@ class FlyDsl(I.TorchBaseline):
                 q, k, v, max_seqlen_kv=shapes.max_kv, **common
             )  # noqa: E731
             path = "dense"
-        return I.result(
-            _Modules.swap(call), kernel_name=f"flydsl.flash_attn[{path}]",
-            iters=iters, warmup=warmup, batches=batches, check=check,
-            inputs=inputs, out=out,
+        with _Modules.active():
+            call()
+        errors = {}
+        if check:
+            torch.cuda.synchronize()
+            errors = I.check_out(inputs, out)
+        with _Modules.active():
+            us, samples = I.time_us(call, iters=iters, warmup=warmup, batches=batches)
+        return BaselineResult(
+            status="ok", us=us, samples_us=samples,
+            kernel_name=f"flydsl.flash_attn[{path}]", **errors,
         )  # fmt: skip
 
 

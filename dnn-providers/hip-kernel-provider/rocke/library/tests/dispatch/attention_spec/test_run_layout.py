@@ -800,14 +800,16 @@ class TestExplicitStrides:
         for name, operand in (("q", "q"), ("k", "k"), ("v", "v"), ("out", "o")):
             assert bufs[name].view_strides == s.strides[operand], name
 
-    def test_unified_kernels_repack_to_tokens(self):
+    @pytest.mark.parametrize("abi", ["unified_route", "unified_tuned", "dense"])
+    def test_other_forwards_refuse_the_strides(self, abi):
+        """The unified forwards read packed tokens and the dense ones bshd: run
+        refuses rather than time a layout the kernel never read."""
         spec = _spec(layout=self.LAYOUT)
         req = tailor(spec, arch="gfx950")["fwd"].request
         s = R.logical_shapes(spec)
         logical = R._inputs(s, {}, {"q": "bf16", "k": "bf16", "v": "bf16"}, seed=0)
-        bufs = R.fwd_buffers("unified_route", spec, s, req, logical)
-        assert bufs["q"].host.shape == (2 * 24, 4, 64)
-        np.testing.assert_array_equal(bufs["q"].host[24 + 3, 2], logical["q"][1, 2, 3])
+        with pytest.raises(R.NotRunnable, match="strides"):
+            R.fwd_buffers(abi, spec, s, req, logical)
 
 
 class TestAdditiveBias:

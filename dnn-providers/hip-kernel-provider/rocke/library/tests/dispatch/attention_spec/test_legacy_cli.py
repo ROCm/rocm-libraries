@@ -92,16 +92,11 @@ def test_decode_defaults_run_the_committed_list_over_the_cu_sweep():
 def test_decode_overrides_edit_every_spec():
     h = _Harness()
     argv = ["--limit", "3", "--dtype", "fp16", "--batch", "4", "--softcap", "30"]
-    L.decode_main("gfx942", [*argv, "--alibi", "--flydsl"], run_bench=h)
+    L.decode_main("gfx942", [*argv, "--flydsl"], run_bench=h)
     doc, argv = h.only
     assert len(doc["specs"]) == 3
     for spec in doc["specs"]:
-        assert (spec["dtype"], spec["batch"], spec["softcap"], spec["alibi"]) == (
-            "fp16",
-            4,
-            30.0,
-            True,
-        )
+        assert (spec["dtype"], spec["batch"], spec["softcap"]) == ("fp16", 4, 30.0)
     assert L.FLYDSL in _option(argv, "--baseline")
     assert _option(argv, "--num-cus") == ["30,60,80,120"]
 
@@ -119,6 +114,7 @@ def test_decode_shapes_files_are_converted():
     [
         (["--cap-blocks", "1024"], "sizes the paged pool"),
         (["--qq-bias"], "QQ bias"),
+        (["--alibi"], "ALiBi"),
     ],
 )
 def test_decode_refuses_flags_without_an_equivalent(argv, reason, capsys):

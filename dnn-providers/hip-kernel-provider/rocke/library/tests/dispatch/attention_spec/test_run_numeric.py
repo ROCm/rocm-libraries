@@ -379,7 +379,7 @@ ABI_CASES = {
     "gfx950": (
         ("fp8_kv_decode", {**_DECODE, "fp8": {"kv": True}}, None),
         ("bhsd_prefill", {"layout": "bhsd", **_LSE}, None),
-        ("strided_train", {**_STRIDED, "bwd": {}}, None),
+        ("strided_train", {**_STRIDED, "fwd": None, "bwd": {}}, None),
         ("paged_train",
          {"seq_len": {"q": 256, "kv": 512}, "kv_cache": {"paged": True, "page_size": 64},
           "bwd": {}}, None),
@@ -408,7 +408,7 @@ ABI_CASES = {
     "gfx942": (
         ("fp8_kv_decode", {**_DECODE, "fp8": {"kv": True}}, None),
         ("bhsd_prefill", {"layout": "bhsd", **_LSE}, None),
-        ("strided_train", {**_STRIDED, "bwd": {}}, None),
+        ("strided_train", {**_STRIDED, "fwd": None, "bwd": {}}, None),
         ("paged_train",
          {"seq_len": {"q": 256, "kv": 512}, "kv_cache": {"paged": True, "page_size": 64},
           "bwd": {}}, None),
@@ -458,8 +458,9 @@ _ABI = ABI_CASES.get(_ARCH, ())
 
 
 def _abi_body(overrides) -> dict:
-    """``_BASE`` with ``overrides``; a varlen case drops the fixed lengths."""
-    body = dict(_BASE, **overrides)
+    """``_BASE`` with ``overrides`` (``None`` drops a key); a varlen case drops
+    the fixed lengths."""
+    body = {k: v for k, v in dict(_BASE, **overrides).items() if v is not None}
     if "varlen" in overrides:
         body.pop("batch"), body.pop("seq_len")
     return body
@@ -469,15 +470,18 @@ def _abi_body(overrides) -> dict:
 @pytest.mark.parametrize("name, overrides, expected", _ABI, ids=[c[0] for c in _ABI])
 def test_kernel_abis(name, overrides, expected):
     """Each tensor packing ``run`` builds matches the reference on silicon, on
-    the kernel the case pins (a pin ``run`` ignored would fail here)."""
+    the kernel the case pins (a pin ``run`` ignored would fail here), and its
+    launch can be timed (re-launched with the kernel cache the check filled)."""
     from dispatch.attention_spec.run import run
 
     spec = load_spec(_abi_body(overrides))
-    results = run(spec, check=True)
-    fwd = results["fwd"]
+    results = run(spec, check=True, iters=1, warmup=1)
+    for direction, res in results.items():
+        assert res.us is not None and res.us > 0, (name, direction)
+    fwd = results.get("fwd")
     if expected is not None:
         assert (fwd.path, fwd.algorithm, fwd.candidate) == expected, fwd
-    if spec.fwd.lse:
+    if spec.fwd is not None and spec.fwd.lse:
         assert "lse" in fwd.max_abs
     _assert_passed(name, results)
 

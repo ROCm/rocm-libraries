@@ -724,12 +724,12 @@ def test_overrides_set_spec_fields_and_revalidate():
         B.apply_overrides(spec, {"dtype": "int3"})
 
 
-def test_overrides_refuse_a_request_document():
+def test_overrides_leave_a_request_document_unchanged():
+    """A mixed list still runs: a Form B request has no spec JSON to edit."""
     from dispatch.attention_spec.inputs import load_input
 
     doc = load_input(EXAMPLES / "request_decode_paged.json")
-    with pytest.raises(SpecError, match="Form A"):
-        B.apply_overrides(doc, {"dtype": "fp16"})
+    assert B.apply_overrides(doc, {"dtype": "fp16"}) is doc
 
 
 def test_cli_set_knob_stride_and_num_cus(monkeypatch, tmp_path):
@@ -839,3 +839,13 @@ def test_sweep_tuning_sample_defaults_to_256(monkeypatch):
         3,
         "t",
     )
+
+
+def test_a_check_only_run_that_passes_exits_0(monkeypatch, tmp_path):
+    """``--iters 0`` times nothing by request: passing rows are not exit 3."""
+    f = _list_file(tmp_path, n=2)
+    monkeypatch.setattr(
+        B, "run_jobs", lambda jobs, o, **k: [_row(j.name, None) for j in jobs]
+    )
+    assert B.main([f, "--arch", "gfx950", "--iters", "0"]) == 0
+    assert B.main([f, "--arch", "gfx950"]) == B.EXIT_NOTHING_TIMED

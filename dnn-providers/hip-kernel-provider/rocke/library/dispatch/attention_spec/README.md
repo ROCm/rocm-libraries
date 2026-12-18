@@ -409,7 +409,10 @@ planners decline `BIAS_IN_BACKWARD`), a bias on a ragged batch (no per-sequence
 row / column origin), the RDNA WMMA kernels' paged `dense_q` and `seqused_q`
 tensor forms, the gfx1250 WMMA and strided-decode candidates, a dense kernel
 on paged, bhsd or explicitly strided tensors (`run` builds bshd and varlen
-tensors for dense kernels only), a varlen spec whose dense selection builds a
+tensors for dense kernels only), explicit strides on a forward other than the
+RDNA dense kernel's (the unified and RDNA paged / ragged forwards read packed
+tokens or a paged cache; the backward and the RDNA dense forward take the
+strides), a varlen spec whose dense selection builds a
 non-varlen kernel spec (a dispatch gap: the dense candidates admit a ragged
 request, and their runner then refuses the offsets), and Form B requests with
 `use_qq_bias` or `use_softcap` (the request carries no QQ bias and no cap
