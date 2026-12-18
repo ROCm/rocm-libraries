@@ -122,7 +122,9 @@ void run_normalize(const NdConfig& cfg, const NormalizeParams& p) {
         std::size_t wrongStdDev = 0;
         for (std::size_t i = 0; i < paramCount; ++i) {
             const double diff = std::abs(static_cast<double>(stdDev[i]) - goldenStdDev[i]);
-            if (diff > 1e-4 + 1e-3 * std::abs(static_cast<double>(goldenStdDev[i]))) ++wrongStdDev;
+            const double tolerance = 1e-4 + 1e-3 * std::abs(static_cast<double>(goldenStdDev[i]));
+            // Written so that a NaN on either side counts as a mismatch.
+            if (!(diff <= tolerance)) ++wrongStdDev;
         }
         EXPECT_EQ(wrongStdDev, 0u) << "stdDevTensor does not hold the computed stddev";
     }
