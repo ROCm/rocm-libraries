@@ -625,12 +625,17 @@ TEST_F(TestMiopenUnaryActivationPlanBuilder,
 }
 
 // ============================================================================
-// Abs and Identity (flat view; the applicability matrix is in TestMiopenUnaryActivationChecks)
+// WORKAROUND_ISSUE_16023 flat view (the applicability matrix is in
+// TestMiopenUnaryActivationChecks, the descriptors in TestMiopenUnaryActivationPlan)
 // ============================================================================
 
-TEST_F(TestMiopenUnaryActivationPlanBuilder, BuildPlanSucceedsForAbsAndIdentityRankFourGraph)
+TEST_F(TestMiopenUnaryActivationPlanBuilder, BuildPlanSucceedsForUnaryActivationRankFourGraph)
 {
-    for(const auto mode : {PointwiseMode::ABS, PointwiseMode::IDENTITY})
+    for(const auto mode : {PointwiseMode::RELU_FWD,
+                           PointwiseMode::SIGMOID_FWD,
+                           PointwiseMode::TANH_FWD,
+                           PointwiseMode::ABS,
+                           PointwiseMode::IDENTITY})
     {
         for(const auto dataType : {DataType::FLOAT, DataType::HALF})
         {

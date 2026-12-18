@@ -1,7 +1,15 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+// WORKAROUND_ISSUE_16023: MIOpen keys a packed activation problem on its shape fields run
+// together, so {8, 768} and {68, 9} share one key and the second problem can run the first
+// problem's cached kernel and write past its output. The provider runs every standalone unary
+// activation as one {1, 1, 1, N} view, whose key is unique per element count; this test is the
+// end-to-end guard for that view and is deleted with the workaround.
+
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -63,6 +71,19 @@ protected:
     hipdnnHandle_t _handle = nullptr;
     hipStream_t _stream = nullptr;
 };
+
+float expectedActivation(hipdnn_frontend::PointwiseMode mode, float x)
+{
+    switch(mode)
+    {
+    case hipdnn_frontend::PointwiseMode::SIGMOID_FWD:
+        return 1.0f / (1.0f + std::exp(-x));
+    case hipdnn_frontend::PointwiseMode::TANH_FWD:
+        return std::tanh(x);
+    default:
+        return std::max(x, 0.0f);
+    }
+}
 
 void buildUnaryGraph(hipdnnHandle_t handle,
                      hipdnn_frontend::PointwiseMode mode,
@@ -168,7 +189,7 @@ TEST_P(IntegrationGpuUnaryActivationCollision, GuardElementsIntactAfterColliding
 
     for(size_t i = 0; i < SECOND_COUNT; ++i)
     {
-        const float expected = (i % 2 == 0) ? 0.0f : 2.0f;
+        const float expected = expectedActivation(mode, hostX2[i]);
         ASSERT_NEAR(hostY2[i], expected, 1e-5f) << "at output index " << i;
     }
     for(size_t i = SECOND_COUNT; i < FIRST_COUNT; ++i)
@@ -179,7 +200,17 @@ TEST_P(IntegrationGpuUnaryActivationCollision, GuardElementsIntactAfterColliding
 
 INSTANTIATE_TEST_SUITE_P(Full,
                          IntegrationGpuUnaryActivationCollision,
-                         ::testing::Values(hipdnn_frontend::PointwiseMode::RELU_FWD),
-                         [](const ::testing::TestParamInfo<hipdnn_frontend::PointwiseMode>&) {
-                             return "ReluFwd";
+                         ::testing::Values(hipdnn_frontend::PointwiseMode::RELU_FWD,
+                                           hipdnn_frontend::PointwiseMode::SIGMOID_FWD,
+                                           hipdnn_frontend::PointwiseMode::TANH_FWD),
+                         [](const ::testing::TestParamInfo<hipdnn_frontend::PointwiseMode>& info) {
+                             switch(info.param)
+                             {
+                             case hipdnn_frontend::PointwiseMode::RELU_FWD:
+                                 return std::string{"ReluFwd"};
+                             case hipdnn_frontend::PointwiseMode::SIGMOID_FWD:
+                                 return std::string{"SigmoidFwd"};
+                             default:
+                                 return std::string{"TanhFwd"};
+                             }
                          });
