@@ -622,21 +622,6 @@ flatbuffers::FlatBufferBuilder biasAsFirstAddOperand(const flatbuffers::FlatBuff
     });
 }
 
-flatbuffers::FlatBufferBuilder cbaGraphWithOutputShape(const std::vector<int64_t>& dims,
-                                                       const std::vector<int64_t>& strides)
-{
-    return mutateGraph(cbaGraph(), [&](fb::GraphT& graph) {
-        for(const auto& tensor : graph.tensors)
-        {
-            if(tensor->name == "y_conv" || tensor->name == "y")
-            {
-                tensor->dims = dims;
-                tensor->strides = strides;
-            }
-        }
-    });
-}
-
 } // namespace
 
 TEST(TestMiopenConvApplicabilityChecks, AcceptsPerChannelBiasAndMatchingOutput)
@@ -1003,10 +988,59 @@ TEST(TestMiopenConvApplicabilityChecks, DeclinesOutputWithDifferentDimsThanConvo
 
 TEST(TestMiopenConvApplicabilityChecks, DeclinesOverflowingOutputDims)
 {
+    // The element count 2 * 2^62 = 2^63 does not fit; the strides themselves do.
     constexpr int64_t LARGE_W = 1LL << 60;
-    const auto builder
-        = cbaGraphWithOutputShape({2, 4, 1, LARGE_W}, {4 * LARGE_W, LARGE_W, LARGE_W, 1});
+    const auto builder = createValidConvFwdBiasActivGraph({4, 4, 4, 4},
+                                                          {64, 16, 4, 1},
+                                                          {4, 4, 1, 1},
+                                                          {4, 1, 1, 1},
+                                                          {2, 4, 1, LARGE_W},
+                                                          {4 * LARGE_W, LARGE_W, LARGE_W, 1});
     EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("overflow"));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, AcceptsOutputBelowOverflowLimit)
+{
+    // The element count 4 * 2^60 = 2^62 fits, and so does every packed stride.
+    constexpr int64_t LARGE_W = 1LL << 60;
+    const auto builder = createValidConvFwdBiasActivGraph({4, 4, 4, 4},
+                                                          {64, 16, 4, 1},
+                                                          {4, 4, 1, 1},
+                                                          {4, 1, 1, 1},
+                                                          {1, 4, 1, LARGE_W},
+                                                          {4 * LARGE_W, LARGE_W, LARGE_W, 1});
+    EXPECT_TRUE(layoutsSupported(builder));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, DeclinesOutputOverflowingAtAnInnerDimension)
+{
+    // The first inner product, H * W = 2^32 * 2^32, already exceeds INT64_MAX, so the decline
+    // must come from an iteration other than the last one.
+    constexpr int64_t LARGE = 1LL << 32;
+    const auto builder = createValidConvFwdBiasActivGraph({4, 4, 4, 4},
+                                                          {64, 16, 4, 1},
+                                                          {4, 4, 1, 1},
+                                                          {4, 1, 1, 1},
+                                                          {2, 2, LARGE, LARGE},
+                                                          {1LL << 62, 1LL << 61, LARGE, 1});
+    EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("overflow"));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, AcceptsPaddedOutputWithTiedUnitSpatialInputStrides)
+{
+    // N, H and W all sit at stride 4 on the unit-spatial input, so their order comes from the
+    // extent (N first) and then from the dimension index (H before W). The 1x1 input with a 3x3
+    // kernel and padding 2 yields a 3x3 output, whose H belongs at 9 and W at 3; the opposite
+    // index tie-break gives {27, 1, 3, 9}.
+    const auto builder = createValidConvFwdBiasActivGraph({2, 4, 1, 1},
+                                                          {4, 1, 4, 4},
+                                                          {3, 4, 1, 1},
+                                                          {4, 1, 1, 1},
+                                                          {2, 3, 3, 3},
+                                                          {27, 1, 9, 3},
+                                                          {2, 2},
+                                                          {2, 2});
+    EXPECT_TRUE(layoutsSupported(builder));
 }
 
 TEST(TestMiopenConvApplicabilityChecks, DetectsPassByValueTensors)
