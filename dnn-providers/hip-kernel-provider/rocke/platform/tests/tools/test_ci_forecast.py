@@ -1,0 +1,323 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The CI forecast reads the time check's failures, tells the branch's from the
+base's, and writes the fixes in the time check's own format.
+
+``rocke/tools/ci_forecast.py`` runs ``check_entry_times.py check`` and parses
+its ``FAIL`` lines, so the cases that parse take those lines from the check's
+own functions: a change to a message fails here, not in a forecast that
+silently reads it as an unknown finding. Everything else is pure host logic on
+synthetic data.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+from pathlib import Path
+
+import pytest
+from rocke.assets import platform_root
+from rocke.tests.ci_shard import ACTIVATION_FLAG, ShardKeyListing
+from rocke.tests.lanes import SOURCE_TREE, skip_until
+from rocke.tests.source_modules import load_entry_time_check, load_module_from_path
+
+TOOLS = Path(__file__).resolve().parent
+check = load_entry_time_check(TOOLS)
+_FORECAST_PATHS = (
+    platform_root().parent / "tools" / "ci_forecast.py",
+    TOOLS / "ci_forecast.py",
+)
+_FORECAST = next((path for path in _FORECAST_PATHS if path.is_file()), None)
+if check is None or _FORECAST is None:
+    skip_until(
+        SOURCE_TREE,
+        reason="rocke/tools/ci_forecast.py is absent from this platform-only tree",
+    )
+forecast = load_module_from_path("ci_forecast", _FORECAST)
+
+_, STANDARD = check.CI_TIERS
+SPLIT = [
+    "python",
+    "-m",
+    "pytest",
+    "-p",
+    "rocke.tests.ctest_shard",
+    ACTIVATION_FLAG,
+    "tests",
+]
+
+
+def _entry(name: str, labels=("standard",), command=None, **properties):
+    listed = [{"name": "LABELS", "value": list(labels)}]
+    listed += [{"name": key, "value": value} for key, value in properties.items()]
+    return {"name": name, "command": command or SPLIT, "properties": listed}
+
+
+def _fail_lines() -> list[str]:
+    """One ``FAIL`` line of each kind, as ``check`` prints it, made by the
+    check's own functions."""
+    entries = check.registered_entries(
+        [
+            _entry("rocke_grown"),
+            _entry("rocke_slow", TIMEOUT=5000.0),
+            _entry("rocke_untimed"),
+        ]
+    )
+    column = {
+        "linux": {
+            "sources": {"test data": ["rocke_grown", "rocke_slow"]},
+            "seconds": {"rocke_grown": 100.0, "rocke_slow": 2400.0},
+            "test_counts": {"rocke_grown": 3},
+        }
+    }
+    keys = {"rocke_grown": ShardKeyListing({f"t{i}": f"t{i}" for i in range(5)})}
+    verdicts = check.evaluate_tiers(entries, column, keys, tiers=[STANDARD])
+    breaches = check.tier_breaches(entries, column, verdicts, tiers=[STANDARD])
+    breaches += check.grown_entry_breaches(keys, column)
+    return [f"{number}: FAIL {breach}" for number, breach in enumerate(breaches, 1)]
+
+
+def test_every_fail_line_of_the_check_parses_into_a_typed_finding() -> None:
+    output = forecast.parse_check_output(
+        "113: linux standard (4 shard(s)): 1 / 2 / 3 / 4 s per shard, ...\n"
+        + "\n".join(_fail_lines())
+    )
+    kinds = {finding.kind for finding in output.findings}
+    assert "other" not in kinds, [f.text for f in output.findings if f.kind == "other"]
+    assert {
+        "grown_entry",
+        "untimed_entry",
+        "timeout_over_cap",
+        "entry_over_budget",
+        "shard_over_limit",
+    } <= kinds
+    [grown] = [f for f in output.findings if f.kind == "grown_entry"]
+    assert (grown.column, grown.entry, grown.collected, grown.recorded) == (
+        "linux",
+        "rocke_grown",
+        5,
+        3,
+    )
+    shard = next(f for f in output.findings if f.kind == "shard_over_limit")
+    assert shard.shard == 1 and shard.seconds > STANDARD.budget_seconds
+    assert len(output.projections) == 1
+
+
+def test_an_unknown_fail_line_is_kept_as_its_own_finding() -> None:
+    [finding] = forecast.parse_check_output("FAIL something new\n").findings
+    assert (finding.kind, finding.text) == ("other", "something new")
+
+
+def _grown(collected: int, recorded: int = 10, entry: str = "rocke_a"):
+    return forecast.Finding(
+        "grown_entry",
+        f"grown_entry:linux:{entry}",
+        "t",
+        column="linux",
+        entry=entry,
+        collected=collected,
+        recorded=recorded,
+    )
+
+
+def _shard(seconds: float):
+    return forecast.Finding(
+        "shard_over_limit",
+        "shard_over_limit:linux:standard:1",
+        "t",
+        column="linux",
+        tier="standard",
+        shard=1,
+        seconds=seconds,
+    )
+
+
+def _origins(classified) -> list[str]:
+    return [item.origin for item in classified]
+
+
+def test_without_a_change_every_finding_is_the_bases() -> None:
+    classified = forecast.classify([_grown(12), _shard(600)], [], "same")
+    assert _origins(classified) == ["base", "base"]
+
+
+def test_a_base_install_judges_by_how_bad_the_base_is() -> None:
+    base = [_grown(12), _shard(560)]
+    head = [_grown(12), _grown(14, entry="rocke_b"), _shard(560), _shard(580)]
+    assert _origins(forecast.classify(head[:3], base, "base-install")) == [
+        "base",
+        "introduced",
+        "base",
+    ]
+    assert _origins(forecast.classify([_grown(13)], base, "base-install")) == [
+        "introduced"
+    ]
+    assert _origins(forecast.classify([head[3]], base, "base-install")) == [
+        "introduced"
+    ]
+
+
+def test_the_approximation_judges_an_entry_by_what_the_change_touches() -> None:
+    touched = {"rocke_b": "the change edits its test file test_b.py"}
+    head = [_grown(12), _grown(12, entry="rocke_b"), _shard(560)]
+    classified = forecast.classify(head, [_shard(560)], "approximate", touched)
+    assert _origins(classified) == ["base", "introduced", "base"]
+    assert "test_b.py" in classified[1].basis
+    assert _origins(forecast.classify([_shard(570)], [_shard(560)], "approximate")) == [
+        "introduced"
+    ]
+    with pytest.raises(ValueError, match="mode="):
+        forecast.classify([], [], "guess")
+
+
+def test_the_scale_fix_writes_what_the_check_then_accepts() -> None:
+    times = {
+        "linux": {
+            "sources": {"CI run 1": ["rocke_a", "rocke_b"]},
+            "seconds": {"rocke_a": 10.0, "rocke_b": 3.0},
+            "test_counts": {"rocke_a": 100, "rocke_b": 7},
+            "tests_measured": ["rocke_a", "rocke_b"],
+        },
+        "windows": {"sources": {"w": ["rocke_a"]}, "seconds": {"rocke_a": 9.0}},
+    }
+    source = forecast.scale_source("linux", "abc1234", datetime.date(2026, 1, 2))
+    scaled = forecast.scaled_entry_times(
+        times, "linux", {"rocke_a": (100, 150)}, source, check.recorded_sources
+    )
+    linux = scaled["linux"]
+    assert linux["seconds"] == {"rocke_a": 15.0, "rocke_b": 3.0}
+    assert linux["test_counts"] == {"rocke_a": 150, "rocke_b": 7}
+    assert linux["sources"] == {"CI run 1": ["rocke_b"], source: ["rocke_a"]}
+    assert linux["tests_measured"] == ["rocke_b"]
+    assert "estimate, not a measurement" in source
+    assert scaled["windows"] == times["windows"]
+    assert times["linux"]["seconds"]["rocke_a"] == 10.0
+    assert check.source_breaches("linux", linux) == []
+    keys = {"rocke_a": ShardKeyListing({f"t{i}": "k" for i in range(150)})}
+    assert check.grown_entry_breaches(keys, {"linux": linux}) == []
+    with pytest.raises(ValueError, match="selects more tests"):
+        forecast.scaled_entry_times(
+            times, "linux", {"rocke_b": (7, 7)}, source, check.recorded_sources
+        )
+
+
+def test_the_fix_list_names_each_command_once() -> None:
+    findings = [_grown(12), _grown(13, entry="rocke_b"), _shard(600)]
+    lines = forecast.fix_list(findings, "tools/ci_forecast.py", "INSTALL", True)
+    assert lines[0] == (
+        "estimate now: python tools/ci_forecast.py --install INSTALL --fix scale "
+        "--include-base --entry rocke_a --entry rocke_b"
+    )
+    assert any(
+        "record-ci --pr <number> --entry rocke_a --entry rocke_b" in line
+        for line in lines
+    )
+    assert sum("cheaper" in line for line in lines) == 1
+    assert "--include-base" not in forecast.fix_list(findings, "t", "I", False)[0]
+
+
+def test_a_registration_change_touches_only_the_entry_it_names() -> None:
+    lines = ["  NAME rocke_pytest_other_x", "add_test(rocke_pytest_other python)"]
+    found = forecast.entry_names_in_lines(
+        ["rocke_pytest_other", "rocke_pytest", "rocke_pytest_other_x"], lines
+    )
+    assert sorted(found) == ["rocke_pytest_other", "rocke_pytest_other_x"]
+
+
+def test_an_installed_test_file_maps_back_to_its_source(tmp_path) -> None:
+    library = tmp_path / "library" / "tests" / "test_a.py"
+    platform = tmp_path / "platform" / "tests" / "tools" / "test_b.py"
+    for path in (library, platform):
+        path.parent.mkdir(parents=True)
+        path.write_text("")
+    assert (
+        forecast.installed_to_source("tests/library/tests/test_a.py", tmp_path)
+        == library
+    )
+    assert forecast.installed_to_source("tests/tools/test_b.py", tmp_path) == platform
+    assert forecast.installed_to_source("tests/tools/test_c.py", tmp_path) is None
+
+
+def test_ctest_failures_and_ci_shard_jobs_are_read_from_their_listings() -> None:
+    output = (
+        "90% tests passed, 2 tests failed out of 20\n\n"
+        "The following tests FAILED:\n"
+        "\t 12 - rocke_a (Failed)                  standard\n"
+        "\t 14 - rocke_b (Timeout)\n"
+        "Errors while running CTest\n"
+    )
+    assert forecast.failed_ctest_entries(output) == {
+        "rocke_a": "Failed",
+        "rocke_b": "Timeout",
+    }
+    prefix = "Test hipkernelprovider / Test hipkernelprovider"
+    jobs = [
+        {
+            "databaseId": 1,
+            "conclusion": "failure",
+            "name": f"Linux::release / Test gfx94X-dcgpu / {prefix} (shard 2/4) (gfx94X-dcgpu)",
+        },
+        {
+            "databaseId": 2,
+            "conclusion": "success",
+            "name": f"Linux::release / Test gfx950-dcgpu / {prefix} (shard 1/4) (gfx950-dcgpu)",
+        },
+        {
+            "databaseId": 3,
+            "conclusion": "cancelled",
+            "name": f"Windows::release / Test gfx110X-all / {prefix} (shard 1/4) (gfx110X-all)",
+        },
+        {
+            "databaseId": 4,
+            "conclusion": "success",
+            "name": f"Windows::release / Test gfx110X-all / {prefix} (shard 3/4) (gfx110X-all)",
+        },
+    ]
+    assert [(j.job, j.column, j.index) for j in forecast.shard_jobs(7, jobs)] == [
+        (1, "linux", 2),
+        (4, "windows", 3),
+    ]
+
+
+def test_the_report_has_its_three_sections_and_the_json_its_fields(tmp_path) -> None:
+    classified = forecast.classify([_grown(12)], [], "same")
+    text = forecast.render_report(classified, ["Windows"], ["head"], "t.py", "I")
+    assert "== Introduced by this branch: 0" in text
+    assert "== Already on the base: 1" in text
+    assert "== Cannot forecast\n- Windows" in text
+    record = forecast._finding_record(classified[0], "t.py", "I")
+    assert json.loads(json.dumps(record))["origin"] == "base"
+
+
+def test_only_a_registration_file_registers_an_entry() -> None:
+    diff = (
+        "diff --git a/r/tests/ctest_lists.cmake b/r/tests/ctest_lists.cmake\n"
+        "--- a/r/tests/ctest_lists.cmake\n+++ b/r/tests/ctest_lists.cmake\n"
+        "@@ -1 +1 @@\n-  NAME rocke_a\n+  NAME rocke_b\n"
+        "diff --git a/r/tests/test_x.py b/r/tests/test_x.py\n"
+        "+++ b/r/tests/test_x.py\n@@ -0,0 +1 @@\n+ENTRY = 'rocke_c'\n"
+    )
+    assert forecast.registration_lines(diff) == ["  NAME rocke_a", "  NAME rocke_b"]
+
+
+def test_a_ci_log_keeps_the_lines_the_record_reads() -> None:
+    stamp = "2026-01-01T00:00:00.0000000Z "
+    lines = [
+        "        Start   2: hip_kernel_provider_tests_standard_suite",
+        "2: [ RUN      ] Suite.Case",
+        "        Start 113: rocke_pytest_other",
+        "113: ===== 3 passed in 1.00s =====",
+        "  1/329 Test   #2: hip_kernel_provider_tests_standard_suite ...   Passed   1.00 sec",
+        "unrelated step output",
+    ]
+    kept = forecast.RockeLogFilter()
+    assert [kept.keeps(stamp + line) for line in lines] == [
+        True,
+        False,
+        True,
+        True,
+        True,
+        False,
+    ]
+    assert forecast.RockeLogFilter(["113"]).keeps(lines[3])
