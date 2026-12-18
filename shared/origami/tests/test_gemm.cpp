@@ -1133,6 +1133,35 @@ TEST_CASE("GEMM: occupancy only helps when the grid fills it", "[gemm][occupancy
   }
 }
 
+TEST_CASE("GEMM: gfx942 charges WG co-residency only on short K-loops", "[gemm][occupancy]") {
+  using defaults = origami::heuristic_defaults_t;
+  for (int gpu_arch : {942, 950}) {
+    DYNAMIC_SECTION("gfx" << gpu_arch) {
+      auto hardware = make_hardware(gpu_arch);
+      // One WG per CU on a full grid, with a 2x2 wave group filling every SIMD: L_compute is the
+      // MFMA time scaled only by the co-residency multiplier (1.5x when charged).
+      auto multiplier = [&](size_t k) {
+        auto config                   = make_config(256, 256, 64, 16, 16, 16, false, 1, 1, 0, 0, 0);
+        config.tensile().wave_group_m = 2;
+        config.tensile().wave_group_n = 2;
+        auto problem                  = make_problem(8192, 8192, k);
+        const origami::gemm::context_t ctx(problem, hardware, config);
+        REQUIRE(ctx.is_valid());
+        const auto t = origami::gemm::compute_tile_latency_terms(problem, hardware, config, ctx);
+        REQUIRE(t.wgs_per_cu == Approx(1.0));
+        return std::make_pair(t.k_iters, (t.L_compute - t.L_local_read) / t.L_mt_compute);
+      };
+      constexpr size_t max_iters = static_cast<size_t>(defaults::GFX942_PER_WAVE_MAX_K_ITERS);
+      for (size_t k : {size_t{2048}, 64 * max_iters, 64 * (max_iters + 1), size_t{65536}}) {
+        const auto [k_iters, mult] = multiplier(k);
+        const bool charged = gpu_arch != 942 || k_iters <= defaults::GFX942_PER_WAVE_MAX_K_ITERS;
+        INFO("K=" << k << " k_iters=" << k_iters);
+        REQUIRE(mult == Approx(charged ? 1.5 : 1.0));
+      }
+    }
+  }
+}
+
 TEST_CASE("GEMM: a problem narrower than one MFMA isn't charged twice for its padding",
           "[gemm][etp]") {
   for (int gpu_arch : test_architectures) {

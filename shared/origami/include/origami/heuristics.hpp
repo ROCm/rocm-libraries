@@ -76,6 +76,10 @@ struct heuristic_defaults_t {
 
   // Model tuning constants (relocated from gemm.cpp)
   static constexpr double TARGET_WG_SLOTS_PER_CU       = 2.0;
+  /// gfx942: the WG co-residency (per_wave_score) penalty applies only up to this many K-loop
+  /// iterations per WG.  Past it the main loop dominates and one-WG/CU large tiles measure fastest
+  /// on MI300X; at or below it a co-resident WG hides the prologue/epilogue.
+  static constexpr long GFX942_PER_WAVE_MAX_K_ITERS    = 64;
   static constexpr double K_ITER_LOOP_OVERHEAD         = 500.0;
   static constexpr double BATCHED_FILL_ITER_TARGET     = 4.0;
   static constexpr double BATCHED_FILL_PENALTY         = 4.0;

@@ -2842,8 +2842,21 @@ static double tile_latency_impl(const problem_t&      problem,
       ? std::clamp(wgs_per_cu * waves_per_wg / (heuristic_defaults_t::TARGET_WG_SLOTS_PER_CU * simds_per_cu), 0.0, 1.0)
       : std::clamp(wgs_per_cu / heuristic_defaults_t::TARGET_WG_SLOTS_PER_CU, 0.0, 1.0);
   constexpr double PER_WAVE_MIN_SCORE = 1.0 / 1.5;
+  // K-loop structure.  ISA splits K into floor(K/MT_K) full iters + a tail;
+  // split-K shards the full iters across WGs.
+  const long total_full_iters = static_cast<long>(K / MT_K);
+  const long k_iters          = (splitting_factor > 1)
+                                    ? static_cast<long>(math::safe_ceil_div(
+                                 static_cast<size_t>(total_full_iters), splitting_factor))
+                                    : total_full_iters;
+  // gfx942: a co-resident WG only pays off while prologue/epilogue dominate the tile.  On a long
+  // K-loop one-WG/CU large tiles are the fastest on MI300X, so the penalty applies only to short
+  // loops.
+  const bool skip_per_wave_penalty =
+      hardware.is_cdna5() || (hardware.arch == hardware_t::architecture_t::gfx942 &&
+                              k_iters > heuristic_defaults_t::GFX942_PER_WAVE_MAX_K_ITERS);
   const double per_wave_score =
-      hardware.is_cdna5() ? 1.0 : std::max(wg_score, PER_WAVE_MIN_SCORE);
+      skip_per_wave_penalty ? 1.0 : std::max(wg_score, PER_WAVE_MIN_SCORE);
 
   const double simds_busy = std::min(simds_per_cu, waves_per_wg * wgs_per_cu);
 
@@ -2876,14 +2889,8 @@ static double tile_latency_impl(const problem_t&      problem,
       L_cvt = compute_cvt_overhead_x1(problem, hardware, config);
   }
 
-  // K-loop structure.  ISA splits K into floor(K/MT_K) full iters + a tail;
-  // split-K shards the full iters across WGs.  The tail iter is charged to
-  // every WG (a uniform charge that models better than StreamK's per-tile tail).
-  const long total_full_iters = static_cast<long>(K / MT_K);
-  const long k_iters          = (splitting_factor > 1)
-                                    ? static_cast<long>(math::safe_ceil_div(
-                                 static_cast<size_t>(total_full_iters), splitting_factor))
-                                    : total_full_iters;
+  // K-loop structure (k_iters above).  The tail iter is charged to every WG
+  // (a uniform charge that models better than StreamK's per-tile tail).
   const long num_main_iters = std::max<long>(k_iters - pgr, 0);
   const long num_ngll_iters = (k_iters > 0 && pgr > 1)
       ? std::min<long>(pgr - 1, k_iters - 1) : 0;
