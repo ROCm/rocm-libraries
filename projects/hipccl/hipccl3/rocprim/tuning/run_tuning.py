@@ -67,15 +67,16 @@ def import_module_from_file(file_path: str, module_name: str) -> Optional[Module
 def get_available_algorithms() -> List[str]:
     """Return list of supported tuning algorithms."""
     exclude = {
-        'device_partition',
-        'device_select',
+        "device_partition",
+        "device_select",
     }
     out = []
-    for f in glob(f'{BASE_DIR}/tuner/tuning_*'):
-        algo_name = re.sub(r'^tuning_|\.py', '', os.path.basename(f))
+    for f in glob(f"{BASE_DIR}/tuner/tuning_*"):
+        algo_name = re.sub(r"^tuning_|\.py", "", os.path.basename(f))
         if algo_name not in exclude:
             out.append(algo_name)
     return sorted(out)
+
 
 def filter_algorithms(available_algos: List[str], pattern: str) -> List[str]:
     """Filter algorithms based on regex pattern."""
@@ -91,12 +92,14 @@ def run_tuning(
     algorithms: List[str],
     size: int | None = None,
     output_dir: str | None = None,
-    exclude_default_config: bool | None = None,
+    tune_baseline: str | None = None,
     max_fevals: int | None = None,
     strategy: str | None = None,
     simulation_mode: bool | None = False,
     arch_name: str | None = None,
     seed: int | None = None,
+    save_metadata: bool | None = None,
+    param_overrides: str | None = None,
 ) -> None:
     """Run tuning for specified algorithms."""
     current_dir = Path(__file__).parent
@@ -126,12 +129,14 @@ def run_tuning(
                         algo_full_name=algo,
                         size=size,
                         output_dir=output_dir,
-                        exclude_default_config=exclude_default_config,
+                        tune_baseline=tune_baseline,
                         max_fevals=max_fevals,
                         strategy=strategy,
                         simulation_mode=simulation_mode,
                         arch_name=arch_name,
                         seed=seed,
+                        save_metadata=save_metadata,
+                        param_overrides=param_overrides,
                     )
                     tuner = tuning_module.Tuner(args)
                     tuner.tune_all()
@@ -147,7 +152,11 @@ def run_tuning(
 class RunTuningParser(Parser):
     @classmethod
     def get_run_tuning_parser(cls):
-        parser = cls.get_parser()
+        # Leave --strategy and --max-fevals unset by default so each tuner's own
+        # defaults apply: brute_force for most algorithms, dual_annealing (with a
+        # larger evaluation budget) for those whose search space is too large to
+        # enumerate.
+        parser = cls.get_parser(default_max_feval=None, default_strategy=None)
         parser.description = "Run tuning for algorithms matching the specified regex"
         parser.add_argument(
             "--algo-regex",
@@ -198,15 +207,16 @@ def main():
         matched_algos,
         args.size,
         args.output_dir,
-        args.exclude_default_config,
+        args.tune_baseline,
         args.max_fevals,
         args.strategy,
         args.simulation_mode,
         args.arch_name,
         args.seed,
+        args.save_metadata,
+        args.param_overrides,
     )
 
 
 if __name__ == "__main__":
     main()
-    

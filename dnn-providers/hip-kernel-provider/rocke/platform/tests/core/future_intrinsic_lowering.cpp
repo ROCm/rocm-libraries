@@ -64,6 +64,17 @@ void expect_count(const std::string& ir, const char* needle, size_t want, int li
     }
 }
 
+/* The IR text without its target datalayout line, for comparing two lanes
+ * whose declarations agree but whose datalayouts do not. */
+std::string without_datalayout(const std::string& ir)
+{
+    const size_t start = ir.find("target datalayout = ");
+    if(start == std::string::npos)
+        return ir;
+    const size_t end = ir.find('\n', start);
+    return ir.substr(0, start) + (end == std::string::npos ? "" : ir.substr(end + 1));
+}
+
 #define EXPECT_IR(ir, needle) expect_contains((ir), (needle), __LINE__)
 #define EXPECT_IR_COUNT(ir, needle, n) expect_count((ir), (needle), (n), __LINE__)
 #define EXPECT_NO_IR(ir, needle)                   \
@@ -73,12 +84,14 @@ void expect_count(const std::string& ir, const char* needle, size_t want, int li
             fail("unexpected: " needle, __LINE__); \
     } while(0)
 
-/* Build a single-intrinsic kernel and return its lowered LLVM IR text. */
+/* Build a single-intrinsic kernel and return its lowered LLVM IR text. The
+ * default flavor is explicit: a host test must not need an installed COMGR to
+ * choose one. */
 template <typename BuildFn>
 std::string lower_one(const char* name,
                       BuildFn build,
                       const char* arch = "gfx950",
-                      rocke_llvm_flavor_t flavor = ROCKE_LLVM_FLAVOR_AUTO)
+                      rocke_llvm_flavor_t flavor = ROCKE_LLVM_FLAVOR_LLVM20)
 {
     rocke_ir_builder_t b;
     if(rocke_ir_builder_init(&b, name) != ROCKE_OK)
@@ -237,8 +250,11 @@ void case_scaled_mfma_shared_profile()
         = lower_one("scaled_mfma_profile", build, "gfx950", ROCKE_LLVM_FLAVOR_LLVM23);
     const std::string ir24
         = lower_one("scaled_mfma_profile", build, "gfx950", ROCKE_LLVM_FLAVOR_LLVM24);
-    if(ir24 != ir23)
-        fail("LLVM24 scaled-MFMA output differs from its shared LLVM23 profile", __LINE__);
+    /* The two lanes share the target-op declarations; only their datalayout
+     * lines differ (LLVM 24 no longer sizes address space 12). */
+    if(without_datalayout(ir24) != without_datalayout(ir23))
+        fail("LLVM24 scaled-MFMA output differs from LLVM23's outside the datalayout line",
+             __LINE__);
     EXPECT_IR(ir24,
               "declare <4 x float> "
               "@llvm.amdgcn.mfma.scale.f32.16x16x128.f8f6f4.v8i32.v8i32("
@@ -327,7 +343,7 @@ void case_quad_perm_hip()
     const std::string hip = lower_one_hip("qperm_hip", [](rocke_ir_builder_t* b) {
         rocke_b_quad_perm(b, rocke_b_const_i32(b, 1), 1, 0, 3, 2);
     });
-    EXPECT_IR(hip, "__builtin_amdgcn_update_dpp(c1, c1, 177, 15, 15, 1)");
+    EXPECT_IR(hip, "__builtin_amdgcn_update_dpp(c_1, c_1, 177, 15, 15, 1)");
 }
 
 void expect_quad_perm_rejected(const char* name, bool use_f32, int p0, int p1, int p2, int p3)
@@ -450,7 +466,7 @@ void expect_quad_perm_ctrl_rejected(int64_t ctrl)
         char err[ROCKE_ERR_MSG_CAP];
         err[0] = '\0';
         const rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
-            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err));
+            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll, err, sizeof(err));
         if(st != ROCKE_ERR_VALUE)
             fail("quad_perm LLVM lowering must reject out-of-range ctrl", __LINE__);
         std::free(ll);
@@ -532,12 +548,12 @@ void case_dpp_xor_hip()
         "dppx_hip_gfx9",
         [](rocke_ir_builder_t* b) { rocke_b_warp_shuffle_xor_dpp(b, rocke_b_const_i32(b, 1), 7); },
         "gfx942");
-    EXPECT_IR(gfx9, "__builtin_amdgcn_update_dpp(c1, c1, 321, 15, 15, 1)");
+    EXPECT_IR(gfx9, "__builtin_amdgcn_update_dpp(c_1, c_1, 321, 15, 15, 1)");
     const std::string rdna = lower_one_hip(
         "dppx_hip_rdna",
         [](rocke_ir_builder_t* b) { rocke_b_warp_shuffle_xor_dpp(b, rocke_b_const_i32(b, 1), 7); },
         "gfx1201");
-    EXPECT_IR(rdna, "__builtin_amdgcn_update_dpp(c1, c1, 359, 15, 15, 1)");
+    EXPECT_IR(rdna, "__builtin_amdgcn_update_dpp(c_1, c_1, 359, 15, 15, 1)");
 }
 
 /* f32 goes through i32: bitcast, one dpp_xor, bitcast back. */
@@ -591,7 +607,7 @@ void expect_dpp_xor_status(const char* arch, int mask, rocke_status_t want, int 
         char err[ROCKE_ERR_MSG_CAP];
         err[0] = '\0';
         const rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
-            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, arch, &ll, err, sizeof(err));
+            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, arch, &ll, err, sizeof(err));
         if(st != want)
         {
             snprintf(msg,
@@ -770,7 +786,7 @@ void expect_dpp_raw_rejected(rocke_opcode_t opcode,
         char err[ROCKE_ERR_MSG_CAP];
         err[0] = '\0';
         const rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
-            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err));
+            rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll, err, sizeof(err));
         if(st != want)
         {
             snprintf(msg, sizeof(msg), "LLVM lowering: status %d, want %d", (int)st, (int)want);
@@ -824,8 +840,12 @@ void case_dpp_ops_reject_untyped_raw_op()
         char* ll = nullptr;
         char err[ROCKE_ERR_MSG_CAP];
         err[0] = '\0';
-        if(rocke_lower_kernel_to_llvm_ex(
-               rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err))
+        if(rocke_lower_kernel_to_llvm_ex(rocke_ir_builder_kernel(&b),
+                                         ROCKE_LLVM_FLAVOR_LLVM20,
+                                         "gfx950",
+                                         &ll,
+                                         err,
+                                         sizeof(err))
            != ROCKE_OK)
             fail(err, __LINE__);
         std::free(ll);
@@ -1151,7 +1171,7 @@ void expect_flag_attr_rejected(rocke_opcode_t kind, const char* key, const char*
     char err[ROCKE_ERR_MSG_CAP];
     err[0] = '\0';
     const rocke_status_t lst = rocke_lower_kernel_to_llvm_ex(
-        rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err));
+        rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll, err, sizeof(err));
     if(lst != ROCKE_ERR_VALUE)
         fail("LLVM lowering must reject a missing/unknown flag/fence scope or ordering", __LINE__);
     char want[160];
@@ -1306,7 +1326,7 @@ void case_flag_ops_verify_and_llvm_arity()
     char err[ROCKE_ERR_MSG_CAP];
     err[0] = '\0';
     const rocke_status_t st = rocke_lower_kernel_to_llvm_ex(
-        rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll, err, sizeof(err));
+        rocke_ir_builder_kernel(&b), ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll, err, sizeof(err));
     if(st != ROCKE_ERR_VALUE || !strstr(err, "memref.global_flag_store expects three operands"))
         fail("LLVM lowering must reject a two-operand flag store", __LINE__);
     std::free(ll);
@@ -2623,6 +2643,80 @@ void case_gfx1250_tdm_i32_lds_address()
     expect_arg(tdm_readfirstlane_args(ir), 1, "%lds", __LINE__);
 }
 
+/* Mirrors test_i64_global_address_used_directly: an i64 address (from
+ * rocke_b_global_addr_of) is packed as is, with no ptrtoint. */
+void case_gfx1250_tdm_i64_global_address()
+{
+    const std::string ir = lower_one(
+        "i64_gaddr",
+        [](rocke_ir_builder_t* b) {
+            rocke_value_t* gaddr = rocke_b_param(b, "gaddr", rocke_i64(), nullptr);
+            rocke_value_t* lds = i32_param(b, "lds");
+            rocke_value_t* n = rocke_b_const_i32(b, 64);
+            rocke_value_t* g[5];
+            rocke_b_tdm_descriptor_2d(b, gaddr, lds, 4, n, n, n, 64, 1, 0, -1, 0, g);
+            rocke_b_tensor_load_to_lds(b, g[0], g[1], g[2], g[3], g[4], 0);
+        },
+        "gfx1250",
+        ROCKE_LLVM_FLAVOR_LLVM23);
+    EXPECT_NO_IR(ir, "ptrtoint");
+    EXPECT_IR(ir, "lshr i64 %gaddr, 32");
+    const std::string trunc = " = trunc i64 %gaddr to i32";
+    const size_t at = ir.find(trunc);
+    if(at == std::string::npos)
+    {
+        fail("no trunc of %gaddr", __LINE__);
+        return;
+    }
+    const size_t name = ir.rfind('%', at);
+    expect_arg(tdm_readfirstlane_args(ir), 2, ir.substr(name, at - name).c_str(), __LINE__);
+}
+
+/* Mirrors TestTdmPaddingEncode in test_gfx1250_tdm.py. */
+void case_gfx1250_tdm_encode_padding()
+{
+    struct Good
+    {
+        int interval_bytes, pad_bytes, interval, amount;
+    };
+    static const Good good[] = {
+        {8, 4, 0, 0},
+        {64, 4, 3, 0},
+        {1024, 4, 7, 0},
+        {64, 32, 3, 7},
+        {1024, 512, ROCKE_TDM_PAD_INTERVAL_MAX, ROCKE_TDM_PAD_AMOUNT_MAX},
+    };
+    for(const Good& g : good)
+    {
+        int interval = -1, amount = -1;
+        if(!rocke_encode_tdm_padding(g.interval_bytes, g.pad_bytes, &interval, &amount, nullptr, 0)
+           || interval != g.interval || amount != g.amount)
+            fail("encode_tdm_padding fields", __LINE__);
+    }
+    struct Bad
+    {
+        int interval_bytes, pad_bytes;
+        const char* message;
+    };
+    static const Bad bad[] = {
+        {64, 0, "needs a positive pad"},
+        {64, 2, "dword-granular"},
+        {12, 16, "power-of-two dword count"},
+        {2048, 16, "pad_interval 8 exceeds 7"},
+        {64, 1024, "pad_amount 255 exceeds 127"},
+    };
+    for(const Bad& c : bad)
+    {
+        char why[256] = {0};
+        int interval = 0, amount = 0;
+        if(rocke_encode_tdm_padding(
+               c.interval_bytes, c.pad_bytes, &interval, &amount, why, sizeof(why)))
+            fail("encode_tdm_padding accepted an inexpressible pad", __LINE__);
+        else if(strstr(why, c.message) == nullptr)
+            fail(why, __LINE__);
+    }
+}
+
 void case_gfx1250_tdm_group_types()
 {
     rocke_ir_builder_t b;
@@ -2851,6 +2945,88 @@ void case_trap()
     rocke_diags_free(diags, n);
     if(!saw)
         fail("verifier must reject a trap with a result", __LINE__);
+    rocke_ir_builder_free(&b);
+}
+
+/* ldexp: the C++ builder's op lowers to one call of llvm.ldexp.f32.i32,
+ * declared once, and to __builtin_ldexpf in HIP source; it is pure; the builder
+ * refuses an operand that is not an f32 value or an i32 exponent, and the
+ * verifier refuses a raw op of the wrong types, with the Python engine's texts
+ * (tests/core/test_ldexp.py). */
+void build_ldexp(rocke_ir_builder_t* b)
+{
+    rocke_value_t* x = rocke_b_param(b, "X", rocke_ptr_type(b, rocke_f32(), "global"), nullptr);
+    rocke_value_t* e = rocke_b_param(b, "E", rocke_ptr_type(b, rocke_i32(), "global"), nullptr);
+    rocke_value_t* y = rocke_b_param(b, "Y", rocke_ptr_type(b, rocke_f32(), "global"), nullptr);
+    rocke_value_t* t = rocke_b_thread_id_x(b);
+    rocke_value_t* v = rocke_b_ldexp(
+        b, rocke_b_global_load_f32(b, x, t, 4), rocke_b_global_load_i32(b, e, t, 4));
+    rocke_b_global_store(b, y, t, v, 4);
+}
+
+void case_ldexp()
+{
+    const std::string ir = lower_one("ldexp", build_ldexp, "gfx90a");
+    EXPECT_IR_COUNT(ir, " = call float @llvm.ldexp.f32.i32(float ", 1);
+    EXPECT_IR_COUNT(ir, "declare float @llvm.ldexp.f32.i32(float, i32)\n", 1);
+
+    const std::string hip = lower_one_hip("ldexp_hip", build_ldexp, "gfx90a");
+    EXPECT_IR_COUNT(hip, " = __builtin_ldexpf(", 1);
+
+    if(!rocke_opcode_is_pure(ROCKE_OP_MATH_LDEXP))
+        fail("math.ldexp must be pure", __LINE__);
+    if(std::string(rocke_opcode_name(ROCKE_OP_MATH_LDEXP)) != "math.ldexp")
+        fail("ROCKE_OP_MATH_LDEXP must be named math.ldexp", __LINE__);
+
+    /* The builder refuses an f32 exponent. */
+    {
+        rocke_ir_builder_t b;
+        rocke_ir_builder_init(&b, "ldexp_bad_exponent");
+        std::string err;
+        rocke_value_t* r = nullptr;
+        try
+        {
+            r = rocke_b_ldexp(&b, rocke_b_const_f32(&b, 1.0), rocke_b_const_f32(&b, 2.0));
+            if(rocke_ir_builder_status(&b) != ROCKE_OK)
+            {
+                const char* msg = rocke_ir_builder_error(&b);
+                err = msg ? msg : "(no message)";
+            }
+        }
+        catch(const std::exception& e)
+        {
+            err = e.what();
+        }
+        if(r != nullptr
+           || err.find("ldexp takes an f32 value and an i32 exponent and gives an f32, got f32, "
+                       "f32 -> f32")
+                  == std::string::npos)
+            fail("rocke_b_ldexp must refuse an f32 exponent", __LINE__);
+        rocke_ir_builder_free(&b);
+    }
+
+    /* A raw ldexp with an i32 value, past the builder: the verifier refuses it. */
+    rocke_ir_builder_t b;
+    rocke_ir_builder_init(&b, "ldexp_raw");
+    rocke_value_t* ops[] = {rocke_b_const_i32(&b, 1), rocke_b_const_i32(&b, 2)};
+    const rocke_type_t* result_types[] = {rocke_f32()};
+    rocke_b_op(
+        &b, ROCKE_OP_MATH_LDEXP, ops, 2, result_types, 1, nullptr, nullptr, 0, "ldexp", nullptr);
+    rocke_b_ret(&b);
+    rocke_diag_t* diags = nullptr;
+    size_t n = 0;
+    rocke_verify(rocke_ir_builder_kernel(&b), &diags, &n);
+    bool saw = false;
+    for(size_t i = 0; i < n; ++i)
+    {
+        const std::string m = diags[i].message ? diags[i].message : "";
+        saw |= m.find("ldexp takes an f32 value and an i32 exponent and gives an f32, got i32, "
+                      "i32 -> f32")
+               != std::string::npos;
+    }
+    rocke_diags_free(diags, n);
+    if(!saw)
+        fail("verifier must reject an ldexp of an i32 value", __LINE__);
     rocke_ir_builder_free(&b);
 }
 
@@ -4198,13 +4374,18 @@ void case_wmma_result_count()
             }
             else
             {
-                /* The integer WMMA is a matrix call, which names its op_id. */
+                /* Integer WMMA uses the named matrix-call diagnostic; the
+                 * float emitter retains its fixed-ABI preflight diagnostic. */
                 char expected[80];
-                snprintf(expected,
-                         sizeof(expected),
-                         "%s: expected exactly one result, got %d",
-                         integer ? "tile.wmma_i32_16x16x16_iu8" : "tile.mma",
-                         count);
+                if(integer)
+                    snprintf(expected,
+                             sizeof(expected),
+                             "tile.wmma_i32_16x16x16_iu8: expected exactly one result, got %d",
+                             count);
+                else
+                    snprintf(expected,
+                             sizeof(expected),
+                             "unscaled WMMA expects 3 operands and 1 result");
                 if(status != ROCKE_ERR_VALUE || out || strcmp(err, expected) != 0)
                     fail("malformed WMMA did not return its result-count error", __LINE__);
             }
@@ -4346,10 +4527,13 @@ const TestCase k_cases[] = {
     {"gfx1250_tdm_round_trip", case_gfx1250_tdm_round_trip},
     {"gfx1250_tdm_flag_words", case_gfx1250_tdm_flag_words},
     {"gfx1250_tdm_i32_lds_address", case_gfx1250_tdm_i32_lds_address},
+    {"gfx1250_tdm_i64_global_address", case_gfx1250_tdm_i64_global_address},
+    {"gfx1250_tdm_encode_padding", case_gfx1250_tdm_encode_padding},
     {"gfx1250_tdm_group_types", case_gfx1250_tdm_group_types},
     {"global_ptr_to_i64", case_global_ptr_to_i64},
     {"global_ptr_offset", case_global_ptr_offset},
     {"trap", case_trap},
+    {"ldexp", case_ldexp},
     {"gfx1250_tdm_gated", case_gfx1250_tdm_gated},
     {"gfx1250_tdm_builder_rejects", case_gfx1250_tdm_builder_rejects},
     {"gfx1250_tdm_purity", case_gfx1250_tdm_purity},

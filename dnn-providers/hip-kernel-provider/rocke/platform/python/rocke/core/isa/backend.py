@@ -10,7 +10,7 @@ emission, async copy, and LDS transpose reads — goes behind an
 
 Status (first milestone): for the CDNA targets wired up today (gfx942 / gfx950)
 the datalayout, triple, and the ``s_waitcnt`` *layout* are identical — this is
-hardware-verified for the base f16 GEMM path on both MI300X and MI350X. The
+hardware-verified for the base f16 GEMM path on both gfx942 and gfx950. The
 backend therefore selects the same shared constants for both, while exposing
 distinct classes (``Gfx950Backend`` vs ``Gfx9MfmaBackend``). The
 ``arch.vmcnt_bits`` fact is load-bearing: :meth:`ISABackend.encode_waitcnt`
@@ -27,16 +27,33 @@ import cycle (``lower_llvm`` imports :func:`backend_for` at module top).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Callable, Dict, Tuple, Union
 
 from ..arch import ArchTarget, known_arches, listed_arch_for
 from ..arch.wmma_scale import gfx1250_scaled_wmma
-from ..ir import I32, Op, VectorType
-from ..llvm_profile import _supports_llvm23_target_ops
-from .matrix_call_lowering import emit_matrix_call
+from ..ir import BF16, F16, F32, I32, I64, Op, VectorType
+from ..llvm_profile import supports_llvm23_target_ops
+from ..tf32 import tf32_mma_target_error
+from ..wmma import validate_unscaled_wmma
+from .matrix_call_lowering import emit_matrix_call, refuse_llvm23_matrix_op
 from .matrix_calls import MATRIX_CALLS
 from .matrix_operand_forms import f8f6f4_operand_form
 from .wmma_scale import ScaledWmmaLLVM
+
+# The op_ids of the two K=128 f8f6f4 IRBuilder methods, each mapped to the
+# catalog row of the same instruction. Their A and B formats are op attributes,
+# so no catalog row of their own can state them; the MMA catalog gate admits
+# them on a target whose catalog lists that row.
+# TODO: make these builder aliases that emit the per-format catalog op_ids,
+# then delete this table.
+BUILDER_ONLY_MMA_OP_IDS: Mapping[str, str] = MappingProxyType(
+    {
+        "mfma_scale_f32_16x16x128_f8f6f4": "mfma_f32_16x16x128_fp8",
+        "mfma_f32_16x16x128_fp4fp6fp8": "mfma_f32_16x16x128_fp8",
+    }
+)
 
 
 class ISABackend:
@@ -126,10 +143,10 @@ class ISABackend:
     def emit_mma(self, lowerer, op) -> None:
         """Lower a target-neutral ``tile.mma`` op.
 
-        The ``op_id`` attribute selects the concrete atom. An op_id listed in
+        The ``op_id`` attribute selects the concrete atom; the lowerer has
+        passed it through :meth:`require_mma_available`. An op_id listed in
         :data:`~rocke.core.isa.matrix_calls.MATRIX_CALLS` is lowered from its
-        call description, and refused on a target whose MMA catalog does not
-        list it. Every other op_id is rebuilt as the legacy ISA-named
+        call description. Every other op_id is rebuilt as the legacy ISA-named
         op (``tile.<op_id>``) and handed to :meth:`_emit_named_mma`, so the
         emitted text is **byte-identical** to the historical path.
         """
@@ -145,7 +162,6 @@ class ISABackend:
         )
         call = MATRIX_CALLS.get(op_id)
         if call is not None:
-            self._require_catalog_lists(op_id)
             emit_matrix_call(lowerer, named, call)
             return
         if gfx950_scaled_mfma(op_id) is not None:
@@ -156,10 +172,32 @@ class ISABackend:
             return
         self._emit_named_mma(lowerer, named)
 
-    def _require_catalog_lists(self, op_id: str) -> None:
-        """Refuse ``op_id`` unless this target's MMA catalog lists it -- the
-        rule the C++ engine applies too."""
-        if self.arch.mma.by_op_id(op_id) is None:
+    def require_mma_available(self, op_id: str) -> None:
+        """Refuse an MMA ``op_id`` this target cannot lower, before any handler emits.
+
+        Every MMA lowering route calls it: the LLVM and the HIP lowering, for a
+        ``tile.mma`` op and for an op named ``tile.<op_id>``
+        (:func:`~rocke.core.ir.named_mma_op_id`). A TF32 op_id the catalog does
+        not list gets the TF32 diagnostic, a ``ValueError`` naming the targets
+        that list it; any other op_id the catalog gate
+        (:meth:`require_catalog_lists`). The C++ engine runs the same two
+        checks, in the same order, with the same texts.
+        """
+        error = tf32_mma_target_error(op_id, self.arch)
+        if error:
+            raise ValueError(error)
+        self.require_catalog_lists(op_id)
+
+    def require_catalog_lists(self, op_id: str) -> None:
+        """Refuse ``op_id`` unless this target's MMA catalog lists it.
+
+        The catalog gate behind :meth:`require_mma_available`, and in front of
+        the catalog row a matrix call reads. An op_id in
+        :data:`BUILDER_ONLY_MMA_OP_IDS` passes where the catalog lists the row
+        it maps to.
+        """
+        listed_as = BUILDER_ONLY_MMA_OP_IDS.get(op_id, op_id)
+        if self.arch.mma.by_op_id(listed_as) is None:
             raise NotImplementedError(
                 f"tile.{op_id} is not available on {self.arch.gfx}: "
                 "its MMA catalog does not list it"
@@ -168,10 +206,9 @@ class ISABackend:
     def _emit_named_mma(self, lowerer, op) -> None:
         """Emit an MMA op named ``tile.<op_id>`` through its hand-written handler.
 
-        CDNA dispatches it to the lowerer's ``_op_tile_<op_id>`` method. A WMMA
-        ``op_id`` reaching a CDNA backend resolves to the WMMA handler, which
-        calls :meth:`emit_wmma` and correctly raises ``NotImplementedError``
-        (WMMA is an RDNA-only instruction). RDNA backends override this to route
+        CDNA dispatches it to the lowerer's ``_op_tile_<op_id>`` method; a WMMA
+        ``op_id`` never reaches it, because no CDNA catalog lists one and
+        :meth:`emit_mma` refuses it first. RDNA backends override this to route
         through :meth:`emit_wmma`.
         """
         lowerer.lower_op(op)
@@ -242,9 +279,9 @@ class ISABackend:
     def emit_scaled_wmma(self, lowerer, op) -> None:
         """Emit a SCALE/SCALE16 WMMA call for an MMA op named ``tile.<op_id>``.
 
-        The op lowers on any target whose MMA catalog lists its atom and is
-        refused on every other target -- the rule the C++ engine applies too.
-        The intrinsic comes from the resolved operand contract. A and B each
+        It is reached only for a target whose MMA catalog lists the atom: the
+        catalog gate refuses every other target. The intrinsic comes from the
+        resolved operand contract. A and B each
         reach their ``<16 x i32>`` register through the f8f6f4 form of their own
         matrix format (:func:`~rocke.core.isa.matrix_operand_forms.f8f6f4_operand_form`):
         the register words pass unchanged, 64 logical fp8 / bf8 values with one
@@ -254,29 +291,38 @@ class ISABackend:
         spec = gfx1250_scaled_wmma(op.name)
         if spec is None:
             raise NotImplementedError(f"unsupported scaled WMMA op {op.name!r}")
+        if not supports_llvm23_target_ops(lowerer._flavor):
+            refuse_llvm23_matrix_op(spec.op_id, lowerer._flavor)
         name = f"tile.{spec.op_id}"
-        self._require_catalog_lists(spec.op_id)
-        if not _supports_llvm23_target_ops(lowerer._flavor):
-            raise NotImplementedError(
-                f"{name} requires llvm23 (ROCm 7.13+), got {lowerer._flavor}"
-            )
-        if len(op.operands) != 5:
-            raise ValueError(f"{name} expects 5 operands, got {len(op.operands)}")
+        if len(op.operands) != 5 or len(op.results) != 1:
+            raise ValueError(f"{name} expects 5 operands and 1 result")
+        if op.operands[2].type != VectorType(F32, 8) or op.result.type != VectorType(
+            F32, 8
+        ):
+            raise ValueError("scaled WMMA requires src2 and dst to be vec<f32x8>")
         # Declarations describe physical signatures, independently of matrix encodings.
         signature = ScaledWmmaLLVM(spec)
         decl_key = signature.declaration_key
         intrinsic = signature.intrinsic
         scale_ty = signature.scale_type
         fmt0, fmt1 = spec.matrix_formats
+        register_a, register_b = signature.matrix_registers
+        forms = (
+            f8f6f4_operand_form(spec.atom.srcs[0].dtype, register_a),
+            f8f6f4_operand_form(spec.atom.srcs[1].dtype, register_b),
+        )
+        # The logical payload may be smaller than its physical register. Check
+        # both complete format contracts before either operand can emit IR.
+        for form, role in zip(forms, ("a", "b")):
+            form.check_operand(lowerer, op, role)
         _, _, c, a_scale, b_scale = op.operands
         if a_scale.type.name != scale_ty or b_scale.type.name != scale_ty:
             raise ValueError(
                 f"{name} expects {scale_ty} scale operands, got "
                 f"{a_scale.type.name}/{b_scale.type.name}"
             )
-        register_a, register_b = signature.matrix_registers
-        a = f8f6f4_operand_form(spec.atom.a_dtype, register_a).operand(lowerer, op, "a")
-        b = f8f6f4_operand_form(spec.atom.b_dtype, register_b).operand(lowerer, op, "b")
+        a = forms[0].operand(lowerer, op, "a")
+        b = forms[1].operand(lowerer, op, "b")
         lowerer._need(decl_key)
         lowerer._current().emit(
             f"  {op.result.name} = call <8 x float> @{intrinsic}("
@@ -293,7 +339,7 @@ class ISABackend:
 
 
 class Gfx950Backend(ISABackend):
-    """CDNA4 / MI350-MI355. 6-bit VMCNT, fp8/bf8/fp4 MFMA, ``ds_read_*_tr_*``,
+    """CDNA4. 6-bit VMCNT, fp8/bf8/fp4 MFMA, ``ds_read_*_tr_*``,
     160 KB LDS. This is the historical default; its output is the byte-identical
     baseline."""
 
@@ -398,7 +444,7 @@ _GFX1250_WMMA_FP8 = {
 
 
 class Gfx11RdnaBackend(ISABackend):
-    """RDNA3 / RDNA3.5 (gfx11, e.g. gfx1151 Strix Halo). **wave32**, **WMMA**
+    """RDNA3 / RDNA3.5 (gfx11, e.g. gfx1151). **wave32**, **WMMA**
     (no MFMA), and a distinct ``s_waitcnt`` layout from gfx9/10. Datalayout +
     triple are identical to CDNA on the ROCm releases we target (clang-verified
     on gfx1151), so those are inherited unchanged."""
@@ -412,7 +458,7 @@ class Gfx11RdnaBackend(ISABackend):
         encoding moved relative to gfx9). The CDNA value ``0x00027000`` makes
         every ``raw.ptr.buffer.load/store`` read 0 / drop on gfx11; this is
         the value that makes bounds-checked raw buffer access work on the
-        gfx1151 Strix Halo box."""
+        gfx1151 box."""
         return 0x31014000
 
     def _emit_named_mma(self, lowerer, op) -> None:
@@ -431,6 +477,13 @@ class Gfx11RdnaBackend(ISABackend):
                 f"known: {sorted(_RDNA_WMMA)}"
             )
         decl_key, intrinsic, ssa_elt, call_elt = spec
+        validate_unscaled_wmma(
+            op,
+            F32,
+            source_elem=F16 if ssa_elt == "half" else BF16,
+            source_count=16,
+            arch=self.arch,
+        )
         a, b, c = op.operands
         lowerer._need(decl_key)
         a_arg = lowerer._operand(a)
@@ -468,7 +521,7 @@ class Gfx11RdnaBackend(ISABackend):
 
 
 class Gfx12RdnaBackend(Gfx11RdnaBackend):
-    """RDNA4 (gfx12, e.g. gfx1201 Navi 48). **wave32**, **WMMA** with the gfx12
+    """RDNA4 (gfx12, e.g. gfx1201). **wave32**, **WMMA** with the gfx12
     fragment ABI: A/B operands are ``<8 x ...>`` per lane (the RDNA3/3.5
     cross-half duplication was removed) and the accumulator is column-distributed.
     Datalayout / triple / buffer SRD word3 / s_waitcnt layout are inherited from
@@ -484,6 +537,13 @@ class Gfx12RdnaBackend(Gfx11RdnaBackend):
                 f"known: {sorted(_RDNA_GFX12_WMMA)}"
             )
         decl_key, intrinsic, ssa_elt, call_elt = spec
+        validate_unscaled_wmma(
+            op,
+            F32,
+            source_elem=F16 if ssa_elt == "half" else BF16,
+            source_count=8,
+            arch=self.arch,
+        )
         a, b, c = op.operands
         lowerer._need(decl_key)
         a_arg = lowerer._operand(a)
@@ -597,6 +657,13 @@ class Gfx1250Backend(Gfx12RdnaBackend):
                 f"known: {sorted(_GFX1250_WMMA) + sorted(_GFX1250_WMMA_FP8) + sorted(scaled_ops)}"
             )
         decl_key, intrinsic, elt = spec
+        validate_unscaled_wmma(
+            op,
+            F32,
+            source_elem=F16 if elt == "half" else BF16,
+            source_count=16,
+            arch=self.arch,
+        )
         a, b, c = op.operands
         lowerer._need(decl_key)
         a_arg = lowerer._operand(a)
@@ -620,6 +687,7 @@ class Gfx1250Backend(Gfx12RdnaBackend):
         reuse immediates pinned to 0 (plain unscaled MMA).
         """
         decl_key, intrinsic = spec
+        validate_unscaled_wmma(op, F32, source_elem=I32, source_count=8, arch=self.arch)
         c = op.operands[2]
         lowerer._need(decl_key)
         a_arg = lowerer._mma_operand(op, "a", VectorType(I32, 8))

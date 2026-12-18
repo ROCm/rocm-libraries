@@ -1,13 +1,15 @@
 # Unified paged attention on gfx950, from the math up
 
 This file explains *what* the CK DSL `unified_attention` kernels compute and
-*why* they are shaped the way they are on CDNA (gfx950, MI355X, wave64, MFMA).
+*why* they are shaped the way they are on CDNA (gfx950, wave64, MFMA).
 The [`README.md`](README.md) is the parity + optimization history; this file is
 the specification, the data layout, and the two kernel strategies (2D and 3D
 split-KV) the production dispatcher chooses between. §8 additionally documents the
-**dense prefill kernel** — a non-paged, compile-time-sized peak-TFLOPS sibling
-(persistent grid-stride + on-chip ragged support) for the contiguous
-`[B, S, H, d]` prefill regime.
+**dense prefill kernel** — a peak-TFLOPS sibling (persistent grid-stride + on-chip
+ragged support) for the `[B, S, H, d]` prefill regime, with a single-sequence paged
+K/V mode. Most of its grid and persistent bodies read Q/K/V/O as strided views;
+the [launch-time strides contract](../../../../platform/dsl_docs/instances/attention.md#launch-time-strides)
+lists the bodies that take packed tensors only.
 
 > The harness in this folder benchmarks against AITER's Triton
 > `unified_attention`; the CK DSL kernels mirror that Triton reference 1:1 in
@@ -331,7 +333,7 @@ geometry* for it, driven entirely by the occupancy (WG/CU) the shape can sustain
   story that reversed the old d128-prefill loss vs flash; it now **wins ≈1.10x
   over torch SDPA flash** (1.36x S1024 → 0.95x at the S4096 holdout) but
   **still trails Triton's 2D kernel (~0.55-0.60x)** — see the README cohort
-  section. Only same-session ratios are load-bearing (±25-30% auto-clock).
+  section. Only same-session ratios are load-bearing (auto-clock swings widely).
 - **Single-batch d64 long prefill**: same combo but **`num_warps=4`,
   `tile_size = 128`** (8·block_size) — d64 is wide-KV-loop-bound, so it wants the
   wider tile and more warps rather than the d128 LDS lever.
@@ -463,20 +465,26 @@ mul-hi **magic division** so a compile-time constant divisor folds to a
 ## 8. The dense prefill kernel — peak-TFLOPS sibling (`attention_dense.py`)
 
 The 2D/3D kernels above serve the *paged, varlen* deployment layout. Dense
-prefill (a contiguous `[B, S, H, d]` batch, no page table, self-attention
+prefill (a `[B, S, H, d]` batch, no page table, self-attention
 $S_q = S_k$) is a different regime: the shape is known up front and there is no
 paging indirection to hide, so a dedicated kernel
 (`kernels/gfx950/attention_dense.py`) trades generality for **peak MFMA
 throughput**. It computes the exact same streaming-softmax core (§2) but bakes
-the shape into the kernel and reshapes the schedule around a 256-row query tile.
+the tile geometry (and, in the sub-modes below, the shape) into the kernel and
+reshapes the schedule around a 256-row query tile.
 
-- **Compile-time-sized ABI.** `batch / seqlen / heads / head_size / causal /
-  dtype` are constants baked at build time (dense, statically-sized). The only
-  runtime args are the `q/k/v/o` pointers and the `f32` softmax scale $\tau$.
-  The scale is supported in $[2^{-64}, 2^4]$: `run_attention_dense_torch` raises
-  `ValueError` for a NaN or infinite scale and `NotImplementedError` for a
-  finite one outside the range (including $\tau \le 0$), and the hipDNN matcher
-  declines such graphs. The range is a chosen safety margin for the default
+- **Launch-time ABI.** `head_size / causal / dtype` are constants baked at build
+  time. On the aligned path `batch / seqlen_q / seqlen_kv / num_query_heads /
+  num_kv_heads` are runtime `i32` arguments (the persistent grid adds a
+  fast-division pair per work-decode divisor); the sub-modes that bake the shape
+  keep it as constants. Every kernel takes the `q/k/v/o` pointers, the `f32`
+  softmax scale $\tau$, and, last, the twelve `i32` launch-time strides of Q/K/V/O
+  ([contract](../../../../platform/dsl_docs/instances/attention.md#launch-time-strides)).
+  The supported scale range is `DENSE_MIN_SCALE`..`DENSE_MAX_SCALE` in
+  `kernels/common/attention_dense_spec.py`: `check_dense_scale` there makes
+  `run_attention_dense_torch` raise `ValueError` for a NaN or infinite scale and
+  `NotImplementedError` for a finite one outside the range (including
+  $\tau \le 0$), and the hipDNN matcher declines such graphs. The range is a chosen safety margin for the default
   grid's exp2 argument (§8.1), not a hardware limit. `block_n`
   (KV tile), `waves_per_eu`, and the persistent knobs are the tuning parameters;
   every algorithmic lever below is always-on.
@@ -495,7 +503,7 @@ the shape into the kernel and reshapes the schedule around a 256-row query tile.
 | **CK-1 transposed PV** | $P$ feeds the PV MFMA in its native QK-output layout via a half-local V load (`pv32_v_load_paired`); the cross-half P-relayout shuffle is gone (~96 `ds_bpermute` removed). | +35% |
 | **LDS bank-conflict pad on K** (`[NBUF, BN, D+8]`) | kills the 8-way conflict on the QK K-reads. | +80% (base win) |
 | **LDS V pad** (`+32`) | the transposed PV read (`ds_read_b64_tr_b16`) has a stricter bank pattern than K; a `+32` V-row pad fully clears its conflicts. | +~5% |
-| **native `exp2_fast`** (`v_exp_f32`, no overflow guard — softmax arg bounded: at most the lazy threshold, plus, in the default grid, the rounding residue of $m_2 = \mathrm{fl}(\max \tilde s \cdot \kappa)$ that the single-rounding fma exposes: at most half an ulp of $\max \tilde s \cdot \kappa$, which is ≤ 1 for scale ≤ $2^4$ and \|raw score\| ≤ $10^6$. Nothing bounds the raw score, so beyond that the residue keeps growing, and at pre-softmax logits of about $2\times10^8$ (fp16 $P$) to $1.5\times10^9$ (any dtype) the default grid's output becomes inf/NaN — a known, accepted limitation; see the note at `_MAX_SCALE` in the kernel) | one instruction per exp. | faster |
+| **native `exp2_fast`** (`v_exp_f32`, no overflow guard — softmax arg bounded: at most the lazy threshold, plus, in the default grid, the rounding residue of $m_2 = \mathrm{fl}(\max \tilde s \cdot \kappa)$ that the single-rounding fma exposes: at most half an ulp of $\max \tilde s \cdot \kappa$, which is ≤ 1 for scale ≤ $2^4$ and \|raw score\| ≤ $10^6$. Nothing bounds the raw score, so beyond that the residue keeps growing, and at pre-softmax logits of about $2\times10^8$ (fp16 $P$) to $1.5\times10^9$ (any dtype) the default grid's output becomes inf/NaN — a known, accepted limitation; see the scale-range note above `_EMPTY_ROW_MAX_GRID` in the kernel) | one instruction per exp. | faster |
 | **depth-1 cluster** | fuses the exp2 into the PV-MFMA loop so the softmax VALU/TRANS co-executes in the MFMA shadow (`sched_group_barrier` names the DS_READ/MFMA/VALU/TRANS population per step; the VALU count is an upper bound when the compiler packs the exp-argument FMAs). The default grid computes the argument as one $\mathrm{fma}(\tilde s, \kappa, -m_2)$ on raw scores; the persistent grid as $s_2 - m_2$ on scores scaled after the MFMA. | — |
 | **partial-vmcnt software prefetch** | per-tile K/V DMA drains to a *partial* `vmcnt` (keeps the freshest V prefetch in flight across the barrier) instead of a full `vmcnt(0)` serialize. | raises MfmaUtil |
 | **PV-only `s_setprio`** | the PV MFMA cluster is bracketed at raised priority so it wins issue slots; paired with the prefetch. | +3.5% |
@@ -522,7 +530,7 @@ Same tiling and MFMA/LDS schedule, different outer work assignment:
   scalar setup + K/V-prime cold-start (~4.5 tile-equivalents) is paid once **per
   query block**.
 - **Persistent (grid-stride)** — a 1-D grid of `num_persistent` long-lived CTAs
-  (256 = exactly one 8-wave block per CU on MI355X's 256 CUs at 2 waves/SIMD).
+  (256 = exactly one 8-wave block per CU on gfx950's 256 CUs at 2 waves/SIMD).
   Each CTA grid-strides over the flattened work-item space
   $W = ⌈S_q/256⌉ \cdot H_q \cdot B$, so the fixed per-CTA cold-start is amortized
   once **per CU** instead of once per query block. The tile pipeline (LDS
@@ -583,8 +591,8 @@ at least as long cuts nothing off and counts as plain causal.
 Measurements, L2 counters and the orders ruled out are in the
 [dense attention thread-block mapping case study](../../../../platform/dsl_docs/architecture/attention_thread_block_mapping_case_study.md).
 
-**Measured (MI355X, bf16, D=128, causal, $S = 8192$, 128/8 GQA, 0 spill, err
-≈1.46e-3).** Absolute MI355X TFLOPS swing **±25–30% with auto-clock**, so only
+**Measured (gfx950, bf16, D=128, causal, $S = 8192$, 128/8 GQA, 0 spill, err
+≈1.46e-3).** Absolute gfx950 TFLOPS swing **widely with auto-clock**, so only
 **same-session ratios are load-bearing**; the numbers below are one representative
 session, each pinned to its config (grid / decode / V-pad / lazy):
 
@@ -662,6 +670,10 @@ dense default-vs-persistent grid.
   kernels are `kernels/gfx950/attention_tiled_2d.py`,
   `kernels/gfx950/attention_tiled_3d.py`, and `kernels/common/attention_unified.py`
   (the dispatcher and shared spec); the dense prefill kernel (§8) is
-  `kernels/gfx950/attention_dense.py`, gated by the `attention_dense` family of
-  the platform parity harness (IR-SHA, in CI via `rocke_golden_static`) plus
-  `tests/test_attention_ir_cpp_parity.py` (C++/Python byte-identity).
+  `kernels/gfx950/attention_dense.py`. Its native twin lives in
+  `library/cpp/instances/gfx950/attention_dense*.cpp`. The
+  `attention_dense_gfx950` paired emitters compare **construction** of whole
+  kernels: ordinary and persistent, including wide DMA, paging, split KV,
+  FP8 KV and shape-baked ragged cases. `test_attention_ir_cpp_parity.py`
+  separately checks **lowering** from Python-built IR; `rocke_golden_static`
+  pins representative Python output. Neither comparison measures GPU numerics.

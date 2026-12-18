@@ -3,7 +3,9 @@
 
 """Body of the split dQ kernel of the attention backward (Q-parallel, no atomics).
 
-Family glue for the backward kernels (Python-only, no C++ twin; packs pin
+Family glue for the backward kernels (C++ twin:
+``helper_rocke.instances.common._attention_bwd_dqbody.h``, byte-identical by
+``tests/parity/attention_bwd_dq_emit``; the packs still pin
 ``ROCKE_BACKEND=python``). The second orientation of the backward tile step:
 one CTA owns ``kM0`` query rows (of one query head, or of ``G`` query heads
 that share one K head and one V head, packed onto the rows) and walks the
@@ -373,7 +375,7 @@ class BwdDqGeometry:
                 )
             check_tr16_coords(self.b4_coords)
         # one query column per lane in every C fragment (per-column stats)
-        for lane in eval_layout(self.g0t.op.c_layout()):
+        for lane in eval_layout(self.g0t.op.dst_layout()):
             if len({c for _r, c in lane}) != 1:
                 raise ValueError(
                     f"{self.g0t.op.op_id}: a C fragment spans several columns per "
@@ -701,7 +703,7 @@ class BwdDqStep:
         g4t = g.g4t
         d, m0 = g.head_size, g.k_m0
         out = self.lds.out
-        n = g4t.op.c_frag_len
+        n = g4t.op.dst.frag_len
         for fm in range(g4t.frags_m):
             for fn in range(g4t.frags_n):
                 frag = dq[fm][fn]

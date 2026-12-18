@@ -36,7 +36,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 from . import _flydsl_env as env
@@ -48,7 +47,7 @@ from ._codeobject import (
     kernel_names,
     verify_arch,
 )
-from ._extract_hsaco import hsaco_from_dump
+from ._extract_hsaco import hsaco_from_compiled
 from ._instances import (
     SDPA_CDNA_FAMILY_CONSTANTS,
     SDPA_CDNA_TIERS,
@@ -121,6 +120,12 @@ _PARAMS = {
         ("stride_kv_h", "i32"),
         ("stride_bias_b", "i32"),
         ("stride_bias_h", "i32"),
+        ("window_lo", "i32"),
+        ("stride_v_n", "i32"),
+        ("stride_v_b", "i32"),
+        ("stride_v_h", "i32"),
+        ("sink_stride", "i32"),
+        ("sink_on", "i32"),
     ),
     "generic": (
         ("Q", "tensor"),
@@ -130,10 +135,13 @@ _PARAMS = {
         ("LSE", "tensor"),
         ("seq_len", "i32"),
         ("seq_len_kv", "i32"),
-        ("CuSeqQ", "tensor"),
-        ("CuSeqKv", "tensor"),
+        # Upstream's cu_seqlens and page-table stride slots, which the dense objects
+        # read as a padded launch's per-batch lengths and its varlen flags
+        # (vendored-kernel modification 32).
+        ("SeqLenQ", "tensor"),
+        ("SeqLenKv", "tensor"),
         ("BlockTable", "tensor"),
-        ("block_table_stride", "i32"),
+        ("varlen_flags", "i32"),
         ("sm_scale", "f32"),
         ("num_heads_q", "i32"),
         ("num_heads_kv", "i32"),
@@ -166,6 +174,31 @@ _PARAMS = {
         ("stride_lse_b", "i32"),
         ("stride_lse_h", "i32"),
         ("stride_lse_n", "i32"),
+        # The bias's key stride and element type, read by a strided bias build only
+        # (vendored-kernel modification 31).
+        ("stride_bias_k", "i32"),
+        ("bias_f32", "i32"),
+        # Packed sequences' row offsets and the dropout arguments: the Philox seed and
+        # offset, the offset's by-value part (two words), the keep threshold and the
+        # scale (vendored-kernel modification 32).
+        ("RowOffQ", "tensor"),
+        ("RowOffK", "tensor"),
+        ("DropoutSeed", "tensor"),
+        ("DropoutOffset", "tensor"),
+        ("dropout_offset2_lo", "i32"),
+        ("dropout_offset2_hi", "i32"),
+        ("idropout_p", "i32"),
+        ("dropout_scale", "f32"),
+        # V's own group size, Hq / Hv (vendored-kernel modification 42).
+        ("v_group", "i32"),
+        ("RowOffV", "tensor"),
+        ("RowOffO", "tensor"),
+        ("RowOffLse", "tensor"),
+        ("mul_q", "i32"),
+        ("mul_k", "i32"),
+        ("mul_v", "i32"),
+        ("mul_o", "i32"),
+        ("mul_lse", "i32"),
     ),
 }
 
@@ -188,6 +221,11 @@ _MERGE_PARAMS = (
     ("stride_lse_b", "i32"),
     ("stride_lse_h", "i32"),
     ("stride_lse_n", "i32"),
+    # A padded launch's per-batch query lengths, packed sequences' row offsets, and the
+    # varlen flags (vendored-kernel modification 32).
+    ("SeqLenQ", "tensor"),
+    ("RowOffQ", "tensor"),
+    ("varlen_flags", "i32"),
 )
 
 # Launch geometry the native dispatch handler reproduces (the launchers'
@@ -197,19 +235,61 @@ _GRID_RULE = {
     "dualwave": "heads_by_qblocks_by_batch",
     "generic": "batch_x_qtiles_x_heads",
 }
-# Threads per workgroup: the dual-wave kernel's is fixed at 512 (two waves of 64
-# per 32 query rows); the generic kernel runs block_m / 64 * 128 threads.
+# Threads per workgroup: the dual-wave kernel runs a wave of 64 per 32 query rows (512 on
+# its 256-row tile, 256 on head_dim 256's 128-row one); the generic kernel runs
+# block_m / 64 * 128 threads.
 _BLOCK_THREADS = {
-    "dualwave": lambda block_m: 512,
+    "dualwave": lambda block_m: block_m * 2,
     "generic": lambda block_m: block_m * 2,
 }
+
+
+def _is_d512_m16(knobs: dict, dtype: str = "") -> bool:
+    return (
+        dtype != "f32"
+        and knobs["kernel"] == "generic"
+        and knobs["head_dim"] == 512
+        and int(knobs.get("head_dim_v", 512)) == 512
+        and int(knobs.get("dv_split", 1)) == 1
+        and knobs["block_m"] in (32, 64)
+        and knobs.get("block_n", 64) == 32
+        and not knobs.get("split_kv", 0)
+        and not knobs.get("qk_mask", 0)
+        and not knobs.get("has_bias", 0)
+        and not knobs.get("has_sink", 0)
+        and not knobs.get("has_dropout", 0)
+        and not knobs.get("pack_gqa", 0)
+    )
+
+
+def _expected_threads(knobs: dict, dtype: str = "") -> int:
+    if _is_d512_m16(knobs, dtype):
+        return (knobs["block_m"] // 16) * 64
+    return _BLOCK_THREADS[knobs["kernel"]](knobs["block_m"])
+
 
 # LLVM options added to the generic kernel's own, per (arch, head_dim), recorded per
 # object as `llvm_options`. On gfx942 at head_dim 64 the register-pressure trackers
 # keep the objects under the occupancy step (three waves per SIMD) the runtime
 # strides otherwise push them past; at 128 they cut registers but schedule the loop
-# measurably worse, so they apply only where they were measured to help.
-_GENERIC_LLVM_OPTIONS = {("gfx942", 64): {"amdgpu-use-amdgpu-trackers": True}}
+# measurably worse, so they apply only where they were measured to help. On gfx90a at
+# head_dim 160, disabling machine LICM keeps every instance at 0 VGPR spills.
+_GENERIC_LLVM_OPTIONS = {
+    ("gfx942", 64): {"amdgpu-use-amdgpu-trackers": True},
+    ("gfx90a", 160): {"disable-machine-licm": True},
+}
+
+# The same trackers on gfx942's bf16 head_dim 128 non-causal 128-row objects without
+# a mask, bias, dropout or key alignment (the model shape's tile; a sink is fine), by
+# (arch, dtype, head_dim, block_m, causal, qk_mask, has_bias, has_dropout, kv_align).
+# The rounded bf16 P pack (vendored modification 46) flipped their register
+# allocation (AGPRs 30 -> 4, SGPRs 58 -> 106 with 2 spilled): 5-9% slower on every
+# measured shape; with the trackers they fit 256 registers and run 3% faster than
+# before the pack. The masked, 64- and 256-row and key-aligned siblings measured
+# slower with them, and keep the default.
+_GENERIC_TRACKER_OBJECTS = {
+    ("gfx942", "bf16", 128, 128, 0, 0, 0, 0, 0),
+}
 
 # The generic kernel's switch for its KV global prefetch (the `kv_gpfetch` knob).
 _KV_GPFETCH_ENV = "FLYDSL_FLASH_ATTN_FUNC_ENABLE_KV_GPFETCH"
@@ -237,23 +317,128 @@ def _lds_pads(instance: Instance, arch: str) -> dict:
     """The generic kernel's LDS padding for @p instance, or {} for upstream's."""
     if instance.knobs["kernel"] != "generic":
         return {}
-    return dict(_GENERIC_LDS_PADS.get((arch, instance.knobs["head_dim"]), {}))
+    knobs = instance.knobs
+    if instance.dtype == "f32":
+        if (
+            knobs["head_dim"] == 64
+            and knobs["block_m"] == 128
+            and not knobs.get("qk_mask")
+        ):
+            return {"k_pad": 0, "vt_pad": 0}
+        return {}
+    if (
+        arch == "gfx90a"
+        and knobs["head_dim"] == 128
+        and knobs["block_m"] == 128
+        and knobs.get("block_n", 64) == 64
+        and knobs["kv_gpfetch"] == 0
+        and knobs["causal"] == 0
+        and not knobs.get("qk_mask")
+        and not knobs.get("has_bias")
+        and not knobs.get("has_dropout")
+        and not knobs.get("has_sink")
+    ):
+        return {"k_pad": 0, "vt_pad": 0}
+    if arch in ("gfx942", "gfx90a"):
+        if (
+            knobs["head_dim"] == 512
+            and int(knobs.get("dv_split", 1)) == 2
+            and knobs.get("k_chunk") == 256
+        ) or (
+            knobs["head_dim"] == 384
+            and int(knobs.get("dv_split", 1)) == 1
+            and knobs.get("k_chunk") == 128
+        ):
+            return {"k_pad": 0, "vt_pad": 0}
+    # A tile that stages K in column chunks or V in column slices holds upstream's padded
+    # rows within the 64 KiB: it keeps them.
+    if knobs.get("k_chunk") or int(knobs.get("dv_split", 1)) > 1:
+        return {}
+    return dict(_GENERIC_LDS_PADS.get((arch, knobs["head_dim"]), {}))
+
+
+def _q_stream(instance: Instance, arch: str) -> dict:
+    if instance.knobs["kernel"] != "generic" or instance.dtype == "f32":
+        return {}
+    knobs = instance.knobs
+    if (
+        knobs["head_dim"] == 512
+        and knobs["block_m"] == 128
+        and not knobs.get("bias_kstrided", 0)
+    ):
+        return {"q_stream": False}
+    if knobs["head_dim"] == 384 and arch == "gfx950" and knobs["causal"] == 0:
+        return {"q_stream": False}
+    return {}
+
+
+def _enable_dma(instance: Instance, arch: str) -> dict:
+    if instance.knobs["kernel"] != "generic" or instance.dtype == "f32":
+        return {}
+    knobs = instance.knobs
+    if (
+        knobs.get("qk_mask", 0)
+        or knobs.get("head_dim_v", knobs["head_dim"]) != knobs["head_dim"]
+    ):
+        return {}
+    if arch == "gfx950":
+        if (
+            not knobs.get("split_kv", 0)
+            and knobs["block_m"] == 128
+            and knobs["head_dim"] in (32, 512)
+        ):
+            return {"enable_dma": True}
+        if (
+            knobs.get("split_kv", 0)
+            and knobs["block_m"] == 64
+            and knobs["head_dim"] == 64
+            and not knobs.get("has_bias", 0)
+            and not knobs.get("has_dropout", 0)
+        ):
+            return {"enable_dma": True}
+    return {}
 
 
 def _llvm_options(instance: Instance, arch: str) -> dict:
     """The LLVM options this pack adds to the kernel's own for @p instance."""
-    if instance.knobs["kernel"] != "generic":
+    # Measured on the 16-bit objects only; f32's tiles were chosen without them.
+    if instance.knobs["kernel"] != "generic" or instance.dtype == "f32":
         return {}
-    return dict(_GENERIC_LLVM_OPTIONS.get((arch, instance.knobs["head_dim"]), {}))
+    knobs = instance.knobs
+    if (
+        arch,
+        instance.dtype,
+        knobs["head_dim"],
+        knobs["block_m"],
+        knobs["causal"],
+        knobs.get("qk_mask", 0),
+        knobs.get("has_bias", 0),
+        knobs.get("has_dropout", 0),
+        knobs.get("kv_align", 0),
+    ) in _GENERIC_TRACKER_OBJECTS:
+        return {"amdgpu-use-amdgpu-trackers": True}
+    opts = dict(_GENERIC_LLVM_OPTIONS.get((arch, knobs["head_dim"]), {}))
+    if (
+        arch == "gfx942"
+        and instance.dtype == "bf16"
+        and knobs["head_dim"] == 64
+        and knobs["causal"] == 0
+        and knobs.get("has_bias", 0) == 1
+        and knobs.get("bias_kstrided", 0) == 1
+        and knobs.get("has_dropout", 0) == 1
+    ):
+        opts["disable-machine-licm"] = True
+    return opts
 
 
-def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
+def _build_one(instance: Instance, arch: str) -> bytes:
     """Compile one instance; return its code object."""
     import torch  # noqa: PLC0415  (after prepare(); meta tensors only)
 
     knobs = instance.knobs
-    env.set_dump_dir(dump_dir)
-    dtype = {"bf16": torch.bfloat16, "f16": torch.float16}[instance.dtype]
+    dtype = {"bf16": torch.bfloat16, "f16": torch.float16, "f32": torch.float32}[
+        instance.dtype
+    ]
     heads, kv_heads, head_dim = _TRACE_HEADS, _TRACE_KV_HEADS, knobs["head_dim"]
     q = torch.empty(
         _TRACE_BATCH, _TRACE_SEQ, heads, head_dim, dtype=dtype, device="meta"
@@ -284,11 +469,36 @@ def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
             num_kv_heads=kv_heads,
             return_lse=True,
             has_bias=has_bias,
-            # Built to handle any diagonal -- q-blocks no key reaches, and a diagonal
+            has_sink=bool(knobs.get("has_sink", 0)),
             # tile the pipeline would otherwise skip masking -- unless the object is
             # the offset-0 one (`any_diagonal` 0), which the matcher holds to that.
             cross_seqlen=bool(knobs["causal"]) and bool(knobs["any_diagonal"]),
             dualwave_swp_setprio=bool(knobs["setprio"]),
+            # 32 query rows per wave: 4 waves for bm=128, 8 waves for bm=256.
+            num_waves=knobs["block_m"] // 32,
+            qk_mask=bool(knobs.get("qk_mask", 0)),
+            **(
+                {"waves_per_eu": knobs["waves_per_eu"]} if knobs["waves_per_eu"] else {}
+            ),
+        )
+    elif _is_d512_m16(knobs, instance.dtype):
+        from kernels.attention_cdna.flash_attn_d512 import (  # noqa: PLC0415
+            build_flash_attn_d512_module,
+        )
+
+        launch = build_flash_attn_d512_module(
+            heads,
+            512,
+            causal=bool(knobs["causal"]),
+            dtype_str=instance.dtype,
+            num_kv_heads=kv_heads,
+            block_m=knobs["block_m"],
+            gpu_arch=arch,
+            kv_aligned=bool(knobs["kv_align"]),
+            extra_llvm_options=_llvm_options(instance, arch),
+            **(
+                {"waves_per_eu": knobs["waves_per_eu"]} if knobs["waves_per_eu"] else {}
+            ),
         )
     else:
         from kernels.attention_cdna.flash_attn_generic import (  # noqa: PLC0415
@@ -300,6 +510,7 @@ def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
             os.environ[_KV_GPFETCH_ENV] = "0"
         else:
             os.environ.pop(_KV_GPFETCH_ENV, None)
+        bn = knobs.get("block_n", 64)
         launch = build_flash_attn_func_module(
             heads,
             head_dim,
@@ -307,6 +518,8 @@ def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
             dtype_str=instance.dtype,
             num_kv_heads=kv_heads,
             block_m=knobs["block_m"],
+            block_n=32 if bn == 32 else None,
+            path_tag="N128" if bn == 128 else "auto",
             flat_work_group_size=_BLOCK_THREADS["generic"](knobs["block_m"]),
             # Always explicit: left unset, the launcher picks the variant by the
             # tracing length, and one that skips the KV tail mask is wrong at any
@@ -323,7 +536,12 @@ def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
             dv_split=int(knobs.get("dv_split", 1)),
             k_chunk=knobs.get("k_chunk") or None,
             has_sink=bool(knobs.get("has_sink", 0)),
+            bias_kstrided=bool(knobs.get("bias_kstrided", 0)),
+            has_dropout=bool(knobs.get("has_dropout", 0)),
+            v_mask=bool(knobs.get("v_mask", 0)),
             **_lds_pads(instance, arch),
+            **_q_stream(instance, arch),
+            **_enable_dma(instance, arch),
             **(
                 {"waves_per_eu": knobs["waves_per_eu"]} if knobs["waves_per_eu"] else {}
             ),
@@ -334,11 +552,13 @@ def _build_one(instance: Instance, dump_dir: Path, arch: str) -> bytes:
         bias = torch.empty(
             _TRACE_BATCH, heads, _TRACE_SEQ, _TRACE_SEQ, dtype=dtype, device="meta"
         )
-        launch(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse, bias=bias)
+        cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse, bias=bias)
+    elif knobs["kernel"] == "dualwave" and knobs.get("has_sink"):
+        sink = torch.empty(1, heads, 1, 1, dtype=torch.float32, device="meta")
+        cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse, sink=sink)
     else:
-        launch(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse)
-    blob, _ = hsaco_from_dump(dump_dir)
-    return blob
+        cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse)
+    return hsaco_from_compiled(cf, instance.name)
 
 
 def _max_flat_workgroup_size(blob: bytes, where: str, symbol: str) -> int:
@@ -369,8 +589,17 @@ _SPILL_ALLOWANCE: dict[tuple[str, str, int, int, int], int] = {
 }
 
 
+# The f32 objects' (vendored-kernel modification 35), keyed by (arch, head_dim, block_m,
+# causal): each was timed against the tile that does not spill.
+_F32_SPILL_ALLOWANCE: dict[tuple[str, int, int, int], int] = {}
+
+
 def _spill_allowance(instance: Instance, arch: str) -> int:
     knobs = instance.knobs
+    if instance.dtype == "f32":
+        return _F32_SPILL_ALLOWANCE.get(
+            (arch, knobs["head_dim"], knobs["block_m"], knobs["causal"]), 0
+        )
     return _SPILL_ALLOWANCE.get(
         (arch, knobs["kernel"], knobs["head_dim"], knobs["block_m"], knobs["has_bias"]),
         0,
@@ -407,7 +636,7 @@ def _verify(
         raise GeneratorError(
             f"{where}: kernarg segment is {described['kernarg_segment_size']} bytes, expected {size}"
         )
-    threads = _BLOCK_THREADS[kernel](instance.knobs["block_m"])
+    threads = _expected_threads(instance.knobs, instance.dtype)
     if _max_flat_workgroup_size(blob, where, described["symbol"]) != threads:
         raise GeneratorError(
             f"{where}: built for {_max_flat_workgroup_size(blob, where, described["symbol"])} threads per "
@@ -433,20 +662,19 @@ def _as_built(op: str, instance: Instance) -> Instance:
 
 def _compile(task: tuple) -> bytes:
     """One instance's code object, in a ``_parallel`` worker or this process."""
-    op, arch, shipped, keep_ir = task
+    op, arch, shipped = task
     instance = _as_built(op, shipped)
-    with tempfile.TemporaryDirectory(prefix=f"flydsl-{shipped.name}-") as tmp:
-        dump_dir = Path(keep_ir) / shipped.name if keep_ir else Path(tmp)
-        try:
-            return _build_one(instance, dump_dir, arch)
-        except Exception as exc:
-            raise GeneratorError(f"{shipped.name}: {exc}") from exc
+    try:
+        return _build_one(instance, arch)
+    except Exception as exc:
+        raise GeneratorError(f"{shipped.name}: {exc}") from exc
 
 
 def generate(
     op: str, arch: str, out_root: Path, keep_ir: Path | None = None
 ) -> Path | None:
     """Build every instance of @p op for @p arch; None when the op has none there."""
+    del keep_ir
     instances = instances_for(op, arch)
     if not instances:
         print(f"{op} has no instances for {arch}; nothing to build")
@@ -465,7 +693,7 @@ def generate(
     records: list[dict] = []
     blobs = compile_all(
         _compile,
-        [(op, arch, shipped, keep_ir) for shipped in instances],
+        [(op, arch, shipped) for shipped in instances],
         arch,
         lambda task: task[2].name,
     )
@@ -512,7 +740,7 @@ def generate(
             )
         record.update(
             {
-                "block": [_BLOCK_THREADS[kernel](instance.knobs["block_m"]), 1, 1],
+                "block": [_expected_threads(instance.knobs, instance.dtype), 1, 1],
                 "grid_rule": _GRID_RULE[kernel],
                 "args": arg_records(names, described["signature"]),
                 "file": filename,
@@ -556,12 +784,6 @@ def run(op: str, description: str, argv: list[str] | None = None) -> int:
         default=env.CONTENT_DIR,
         help=f"FlyDSL content root to write <op>/<arch>/ under (default: {env.CONTENT_DIR})",
     )
-    parser.add_argument(
-        "--keep-ir",
-        type=Path,
-        default=None,
-        help="keep each instance's IR dump under this directory (debugging)",
-    )
     args = parser.parse_args(argv)
 
     # Refused before compiling: these kernels are CDNA MFMA code.
@@ -574,7 +796,7 @@ def run(op: str, description: str, argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        generate(op, args.arch, args.out_dir, args.keep_ir)
+        generate(op, args.arch, args.out_dir)
     except (GeneratorError, env.FlydslEnvError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

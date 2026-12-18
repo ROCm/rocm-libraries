@@ -110,8 +110,13 @@ class _SKWriter:
             unrollIdx=0,
             indexChars=["I", "J", "K", "L", "M"],
             persistentConstVgprs={},
-            a=SimpleNamespace(tileInfo=SimpleNamespace(depthUBytes=256)),
-            b=SimpleNamespace(tileInfo=SimpleNamespace(depthUBytes=256)),
+            # loopDepthUBytes is the whole iteration's K extent and depthUBytes
+            # the owning LocalSplitU group's; they coincide at LocalSplitU=1,
+            # which is what this stub models.
+            a=SimpleNamespace(tileInfo=SimpleNamespace(depthUBytes=256,
+                                                       loopDepthUBytes=256)),
+            b=SimpleNamespace(tileInfo=SimpleNamespace(depthUBytes=256,
+                                                       loopDepthUBytes=256)),
         )
         self._next_tmp = 90
 
@@ -597,7 +602,7 @@ def _emit_static_kernel_asm(gfx1250_iim, assembler, capsys, dp_only):
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
     from tensilelite.SolutionStructs.Solution import Solution
-    from tensilelite.TensileCreateLibrary.Run import (
+    from tensilelite.create_library.run import (
         generateKernelObjectsFromSolutions,
         processKernelSource,
     )

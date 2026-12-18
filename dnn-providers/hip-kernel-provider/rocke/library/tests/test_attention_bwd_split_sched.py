@@ -386,7 +386,7 @@ def test_split_counts_drop_the_g4_terms():
         assert len(a4) == 4 and len(s3) == 3
         assert [s.stage for s in s3] == list(SPLIT_STAGES)
         assert s3[0] == a4[0]
-        tile = at._frags("g0")[0] * at._frags("g0")[1] * at.c_frag_len
+        tile = at._frags("g0")[0] * at._frags("g0")[1] * at.dst_frag_len
         drop = 0 if pt == "lds" else tile
         assert s3[1].ds_write == a4[1].ds_write - drop
         kt = at._frags("g4")[1] * at._frags("g4")[2] * at._transposed_reads("g4")
@@ -633,36 +633,23 @@ def test_resource_gate_per_split_value(point, pair, var):
     RESOURCE_REFUSED, is not legal for it)."""
     arch, cfg, d, body = point
     pytest.importorskip("rocke.runtime.comgr")
+    from ._attention_bwd_resources import require_gate_tools
+
+    require_gate_tools(arch)  # before any kernel is built
     from kernels.common.attention_bwd import attn_bwd_arch_facts
 
-    from ._attention_bwd_resources import (
-        GATE_FLAVOR,
-        comgr_is_production,
-        comgr_version,
-        current_flavor,
-        evaluate_resource_gate,
-        find_objdump,
-        pin_production_comgr,
-    )
+    from ._attention_bwd_resources import evaluate_resource_gate, gate_findings
 
     spec, k = _kernel(arch, cfg, d, var, "", body, *pair)
     if spec is None:
         pytest.skip(f"{var} with {body} {pair} is not legal on {arch} {cfg} d{d}")
-    pin_production_comgr()  # torch's bundled comgr, by path; torch not imported
-    if find_objdump() is None:
-        pytest.skip("llvm-objdump not found (needed for the q-loop AGPR copy rule)")
-    flavor, comgr = current_flavor(), comgr_version()
-    if flavor != GATE_FLAVOR or not comgr_is_production(comgr):
-        pytest.skip(f"resource gate needs {GATE_FLAVOR} + production comgr")
     facts = attn_bwd_arch_facts(arch)
     r = validate_attn_bwd_spec(spec, arch)
     res = evaluate_resource_gate(
         _compile(k, arch).hsaco, arch=arch,
         lds_capacity_bytes=facts.lds_capacity_bytes, spec=r,
     )  # fmt: skip
-    if not res.valid:
-        pytest.skip(f"gate not valid here ({res.flavor}, {res.comgr})")
-    bad = tuple(res.failures) + tuple(res.warnings)
+    bad = gate_findings(res, __file__)
     if res.resources.lds_bytes > lds_plan(r, arch).total_bytes:
         bad += ("LDS above the plan",)
     assert not bad, (bad, res.resources.arch_vgpr, res.resources.sgpr, r.kernel_name())

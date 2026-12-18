@@ -27,13 +27,16 @@ import pytest
 from pack_helpers import _restem_uuid_ids
 from hkp_pack.descriptors import load_flat_input
 from hkp_pack.errors import HkpPackError
+from hkp_pack.graph_pattern import DEFAULT_OP_SCHEMA_REGISTRY, OP_SCHEMA_REGISTRY_ENV
 from hkp_pack.hip_compile import hip_variant_key
 from hkp_pack import pipeline
 from hkp_pack.pipeline import (
+    UNPULLED_RECORD,
     ArchResult,
     _agreement_inputs,
     compile_intermediate,
     offered_engines,
+    offered_engines_by_arch,
     shipped_engines,
 )
 from hkp_pack.provenance_sidecar import PACKED_MARKER
@@ -47,11 +50,34 @@ from pack_helpers import (
     _load_kpack,
     _nest,
     _read,
-    _run,
     _silent,
     read_shipped,
     run_pipeline,
 )
+
+
+def _run(
+    source_root,
+    tmp_path,
+    hip_compiler,
+    rocm_kpack_dir,
+    arches,
+    hip_path=None,
+    device_lib_path=None,
+    source_label=None,
+):
+    """Pack one root. Overrides pack_helpers._run with hip_compiler API."""
+    return run_pipeline(
+        source_root=source_root,
+        arches=list(arches),
+        out_root=tmp_path / "out",
+        hip_compiler=hip_compiler,
+        rocm_kpack_dir=rocm_kpack_dir,
+        inter_root=tmp_path / "inter",
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
+        source_label=source_label,
+    )
 
 
 def _rename_ids(folder, stem, new_stem):
@@ -134,6 +160,24 @@ def test_duplicate_id_across_folders_rejected(tmp_path, empty_arch_fixture):
 
 
 @pytest.mark.quick
+def test_kdp_duplicate_json_key_names_the_key_and_the_file(
+    tmp_path, empty_arch_fixture
+):
+    # Stricter than the runtime, which keeps the last occurrence in a KDP. Both
+    # values of the duplicated key are valid, so only the duplicate can fail.
+    root = tmp_path / "root"
+    folder = _nest(root, "hip", empty_arch_fixture)
+    kdp = folder / "solo.kdp.json"
+    text = kdp.read_text(encoding="utf-8")
+    duplicated = text.replace('"name": ', '"name": "Solo pack (first)", "name": ', 1)
+    assert duplicated != text
+    kdp.write_text(duplicated, encoding="utf-8")
+
+    with pytest.raises(HkpPackError, match="solo.kdp.json has duplicate key 'name'"):
+        load_flat_input(root, GENERIC_TARGETS)
+
+
+@pytest.mark.quick
 def test_a_hidden_folder_is_skipped_and_logged(tmp_path, empty_arch_fixture):
     """A dot-prefixed folder is passed over, and every file it holds is named.
 
@@ -185,12 +229,25 @@ def test_a_non_descriptor_json_is_skipped_and_logged(tmp_path, empty_arch_fixtur
 
 # --- B. Path-preserving output (real compile) -------------------------------
 def test_output_mirrors_authored_subpath(
-    tmp_path, empty_arch_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    empty_arch_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     root = tmp_path / "root"
     _nest(root, "hip/solo_add", empty_arch_fixture)
 
-    _run(root, tmp_path, hipcc, rocm_kpack_dir, [ARCH])
+    _run(
+        root,
+        tmp_path,
+        hip_compiler,
+        rocm_kpack_dir,
+        [ARCH],
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
+    )
     out = tmp_path / "out" / ARCH
 
     # The authored subpath is carried through verbatim...
@@ -201,7 +258,12 @@ def test_output_mirrors_authored_subpath(
 
 
 def test_hip_source_resolves_relative_to_its_descriptor(
-    tmp_path, empty_arch_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    empty_arch_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     """Two folders, same source relpath and build, different .cpp bytes.
 
@@ -225,7 +287,15 @@ def test_hip_source_resolves_relative_to_its_descriptor(
     cpp_b.write_text(mutated, encoding="utf-8")
     assert (a / "PointwiseAdd.cpp").read_bytes() != cpp_b.read_bytes()
 
-    _run(root, tmp_path, hipcc, rocm_kpack_dir, [ARCH])
+    _run(
+        root,
+        tmp_path,
+        hip_compiler,
+        rocm_kpack_dir,
+        [ARCH],
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
+    )
     out = tmp_path / "out" / ARCH
     ukd_a = _read(out / "hip" / "a" / "solo.kdp.json")["kernelDescriptors"][0]
     ukd_b = _read(out / "hip" / "b" / "solob.kdp.json")["kernelDescriptors"][0]
@@ -259,7 +329,7 @@ def test_missing_descriptor_local_source_is_an_error(tmp_path, empty_arch_fixtur
 
     with pytest.raises(HkpPackError, match="source not found"):
         compile_hip_variant(
-            "hipcc-not-invoked",
+            "compiler-not-invoked",
             root,
             "hip/a",
             "PointwiseAdd.cpp",
@@ -279,7 +349,7 @@ def test_source_escaping_the_root_is_rejected(tmp_path, empty_arch_fixture):
 
     with pytest.raises(HkpPackError, match="escapes the source root"):
         compile_hip_variant(
-            "hipcc-not-invoked",
+            "compiler-not-invoked",
             root,
             "hip/a",
             "../../../outside.cpp",
@@ -290,7 +360,12 @@ def test_source_escaping_the_root_is_rejected(tmp_path, empty_arch_fixture):
 
 
 def test_variant_key_is_location_independent(
-    tmp_path, empty_arch_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    empty_arch_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     # The key hashes the ROOT-RELATIVE source path and the build — never the
     # absolute path and never a root ordinal — so the same tree packs to the
@@ -310,9 +385,11 @@ def test_variant_key_is_location_independent(
             source_root=root,
             arches=[ARCH],
             out_root=parent / "out",
-            hipcc=hipcc,
+            hip_compiler=hip_compiler,
             rocm_kpack_dir=rocm_kpack_dir,
             inter_root=parent / "inter",
+            hip_path=hip_path,
+            device_lib_path=device_lib_path,
         )
         ukd = _read(parent / "out" / ARCH / "hip" / "solo_add" / "solo.kdp.json")[
             "kernelDescriptors"
@@ -349,7 +426,12 @@ def test_flat_layout_keys_on_source_alone(empty_arch_fixture):
 
 # --- C. Child folders sharing one arch's output (real compile) --------------
 def test_same_filename_in_two_folders_both_ship(
-    tmp_path, empty_arch_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    empty_arch_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     """The packed half of the same-filename case: loading keeps both, and so must
     writing the shard. An output keyed on filename alone writes one folder's
@@ -362,7 +444,15 @@ def test_same_filename_in_two_folders_both_ship(
     for src in sorted(b.glob("solob.*")):
         src.rename(b / src.name.replace("solob.", "solo.", 1))
 
-    _run(root, tmp_path, hipcc, rocm_kpack_dir, [ARCH])
+    _run(
+        root,
+        tmp_path,
+        hip_compiler,
+        rocm_kpack_dir,
+        [ARCH],
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
+    )
 
     out = tmp_path / "out" / ARCH
     authored = sorted(p.name for p in empty_arch_fixture.glob("solo.*.json"))
@@ -373,7 +463,13 @@ def test_same_filename_in_two_folders_both_ship(
 
 
 def test_non_hkp_failure_still_leaves_no_partial_tree(
-    tmp_path, main_fixture, hipcc, rocm_kpack_dir, monkeypatch
+    tmp_path,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
+    monkeypatch,
 ):
     """Staging must protect the output even when no cleanup handler runs.
 
@@ -403,9 +499,11 @@ def test_non_hkp_failure_still_leaves_no_partial_tree(
             source_root=root,
             arches=[ARCH],
             out_root=out_root,
-            hipcc=hipcc,
+            hip_compiler=hip_compiler,
             rocm_kpack_dir=rocm_kpack_dir,
             inter_root=tmp_path / "inter",
+            hip_path=hip_path,
+            device_lib_path=device_lib_path,
         )
 
     # The shipped path must not exist. A staging directory may survive -- it is
@@ -418,7 +516,13 @@ def test_non_hkp_failure_still_leaves_no_partial_tree(
 
 # --- D. Per-arch atomicity and isolation ------------------------------------
 def test_failed_arch_leaves_no_partial_tree(
-    tmp_path, main_fixture, hipcc, rocm_kpack_dir, monkeypatch
+    tmp_path,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
+    monkeypatch,
 ):
     """A failing arch must leave NO directory behind, not an empty one.
 
@@ -452,9 +556,11 @@ def test_failed_arch_leaves_no_partial_tree(
             source_root=root,
             arches=["gfx942", "gfx950"],
             out_root=out_root,
-            hipcc=hipcc,
+            hip_compiler=hip_compiler,
             rocm_kpack_dir=rocm_kpack_dir,
             inter_root=tmp_path / "inter",
+            hip_path=hip_path,
+            device_lib_path=device_lib_path,
         )
 
     # The good arch survived...
@@ -467,7 +573,13 @@ def test_failed_arch_leaves_no_partial_tree(
 
 
 def test_failed_arch_removes_its_previous_good_output(
-    tmp_path, main_fixture, hipcc, rocm_kpack_dir, monkeypatch
+    tmp_path,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
+    monkeypatch,
 ):
     """A re-pack that fails must delete the shard its last good run wrote.
 
@@ -491,9 +603,11 @@ def test_failed_arch_removes_its_previous_good_output(
         source_root=root,
         arches=[ARCH],
         out_root=out_root,
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
     )
     good_shard = out_root / ARCH
     assert good_shard.is_dir() and any(good_shard.rglob("*.kpack"))
@@ -508,9 +622,11 @@ def test_failed_arch_removes_its_previous_good_output(
             source_root=root,
             arches=[ARCH],
             out_root=out_root,
-            hipcc=hipcc,
+            hip_compiler=hip_compiler,
             rocm_kpack_dir=rocm_kpack_dir,
             inter_root=tmp_path / "inter",
+            hip_path=hip_path,
+            device_lib_path=device_lib_path,
         )
 
     assert (
@@ -519,7 +635,13 @@ def test_failed_arch_removes_its_previous_good_output(
 
 
 def test_failure_names_every_failed_arch(
-    tmp_path, main_fixture, hipcc, rocm_kpack_dir, monkeypatch
+    tmp_path,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
+    monkeypatch,
 ):
     """Exit non-zero listing which arches failed -- a silent 0 would hide it."""
     from hkp_pack import pipeline
@@ -537,9 +659,11 @@ def test_failure_names_every_failed_arch(
             source_root=root,
             arches=["gfx942", "gfx950"],
             out_root=tmp_path / "out",
-            hipcc=hipcc,
+            hip_compiler=hip_compiler,
             rocm_kpack_dir=rocm_kpack_dir,
             inter_root=tmp_path / "inter",
+            hip_path=hip_path,
+            device_lib_path=device_lib_path,
         )
 
     message = str(exc.value)
@@ -568,7 +692,13 @@ def test_example_tree_is_self_consistent():
     assert "hip/pointwise_add" in rel_dirs
 
 
-def test_example_hip_tree_packs_end_to_end(tmp_path, hipcc, rocm_kpack_dir):
+def test_example_hip_tree_packs_end_to_end(
+    tmp_path,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
+):
     """The example tree's hip subtree must drive the hip producer end to end.
 
     Packing the real committed tree -- not a fixture -- is what keeps it honest:
@@ -578,7 +708,15 @@ def test_example_hip_tree_packs_end_to_end(tmp_path, hipcc, rocm_kpack_dir):
     root = tmp_path / "root"
     shutil.copytree(EXAMPLE_ROOT / "hip", root / "hip")
 
-    results = _run(root, tmp_path, hipcc, rocm_kpack_dir, [ARCH])
+    results = _run(
+        root,
+        tmp_path,
+        hip_compiler,
+        rocm_kpack_dir,
+        [ARCH],
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
+    )
     assert not results[ARCH].skipped
 
     out = tmp_path / "out" / ARCH
@@ -605,16 +743,21 @@ def test_example_hip_tree_packs_end_to_end(tmp_path, hipcc, rocm_kpack_dir):
 
 
 # --- F. Toolchain provenance ------------------------------------------------
-def test_provenance_records_the_hipcc_that_built_each_kernel(
-    tmp_path, main_fixture, hipcc, rocm_kpack_dir
+def test_provenance_records_the_toolchain_that_built_each_kernel(
+    tmp_path,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     """Authored fields say what was asked for; this says what answered.
 
     Without it two builds of byte-identical descriptors are indistinguishable
-    after the fact, even though a hipcc change may be the whole difference
+    after the fact, even though a compiler change may be the whole difference
     between them. The wheel stamp is supplied so a rocKE field could appear: a
-    hip kernel must carry the hipcc record and nothing from the rocKE toolchain
-    or the rocKE provenance shape.
+    hip kernel must carry the hip_version record and nothing from the rocKE
+    toolchain or the rocKE provenance shape.
     """
     from hkp_pack import toolchain
 
@@ -625,14 +768,16 @@ def test_provenance_records_the_hipcc_that_built_each_kernel(
         source_root=main_fixture,
         arches=[ARCH],
         out_root=tmp_path / "out",
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
         rocke_wheel_stamp=stamp,
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
     )
 
-    expected = toolchain.hipcc_version(hipcc)
-    assert expected, "the hipcc under test reports no version to record"
+    expected = toolchain.hip_version(hip_path)
+    assert expected, "the hip compiler under test reports no version to record"
     out = tmp_path / "out" / ARCH
     shipped = [
         ukd
@@ -644,7 +789,7 @@ def test_provenance_records_the_hipcc_that_built_each_kernel(
     for ukd in shipped:
         prov = ukd["provenance"]
         assert prov["origin_kind"] == "hip"
-        assert prov["hipcc_version"] == expected, ukd["id"]
+        assert prov["hip_version"] == expected, ukd["id"]
         leaked = {
             "comgr_path",
             "comgr_rocm_version",
@@ -670,12 +815,12 @@ def test_wheel_digest_absent_stamp_is_not_fatal(tmp_path):
 
 
 @pytest.mark.quick
-def test_hipcc_version_probe_is_best_effort():
+def test_hip_version_probe_is_best_effort():
     from hkp_pack import toolchain
 
-    toolchain.hipcc_version.cache_clear()
-    assert toolchain.hipcc_version(None) is None
-    assert toolchain.hipcc_version("/nonexistent/hipcc") is None
+    toolchain.hip_version.cache_clear()
+    assert toolchain.hip_version(None) is None
+    assert toolchain.hip_version("/nonexistent/path") is None
 
 
 # --- G. The library field, resolved the way the runtime resolves it ---------
@@ -723,7 +868,12 @@ def _assert_runtime_would_load(descriptor_path, library, tree_root):
 
 
 def test_library_resolves_from_a_nested_descriptor(
-    tmp_path, main_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     """A packed UKD's `library` must resolve against ITS OWN directory.
 
@@ -740,9 +890,11 @@ def test_library_resolves_from_a_nested_descriptor(
         source_root=root,
         arches=[ARCH],
         out_root=tmp_path / "out",
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
     )
 
     out = tmp_path / "out" / ARCH
@@ -760,7 +912,12 @@ def test_library_resolves_from_a_nested_descriptor(
 
 
 def test_library_resolves_for_a_flat_descriptor(
-    tmp_path, empty_arch_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    empty_arch_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     root = tmp_path / "root"
     shutil.copytree(empty_arch_fixture, root)
@@ -769,9 +926,11 @@ def test_library_resolves_for_a_flat_descriptor(
         source_root=root,
         arches=[ARCH],
         out_root=tmp_path / "out",
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
     )
 
     out = tmp_path / "out" / ARCH
@@ -885,6 +1044,25 @@ def test_example_tree_field_shape_matches_the_runtime_fixture():
         )
 
 
+def _named_native_symbols(path, doc):
+    """Return the native symbols a descriptor names, read from the naming fields.
+
+    A UED names one only in the `native` arm of `graph_match`. A `nodes` pattern
+    names no native symbol.
+    """
+    kind = path.name.split(".")[-2]
+    if kind == "ued":
+        native = (doc.get("graph_match") or {}).get("native")
+        return {native} if native else set()
+    if kind == "umd":
+        return {doc["match_symbol"]}
+    if kind == "udd":
+        return {doc["dispatch_symbol"]}
+    if kind == "uhd" and doc.get("kind") == "native":
+        return {doc["payload"]}
+    return set()
+
+
 @pytest.mark.quick
 def test_example_tree_native_symbols_are_registered():
     """Symbols the descriptors name must exist in a compiled native pack.
@@ -905,20 +1083,34 @@ def test_example_tree_native_symbols_are_registered():
         registered.update(re.findall(r'"(hipkernel\.[\w.]+)"', cpp.read_text()))
     assert registered, "no native symbols found; the scan is broken, not the tree"
 
-    named = set()
+    named = {}
     for path in _descriptor_files(EXAMPLE_ROOT):
-        doc = json.dumps(_read(path))
-        named.update(re.findall(r'"(hipkernel\.[\w.]+)"', doc))
+        for symbol in _named_native_symbols(path, _read(path)):
+            named.setdefault(symbol, set()).add(path.name)
+    # Every example engine uses the native arm, so no UED symbol at all means the
+    # walk is broken.
+    assert any(
+        name.endswith(".ued.json") for names in named.values() for name in names
+    ), "no UED names a native graph_match; the walk is broken, not the tree"
 
-    unknown = named - registered
+    unknown = {
+        symbol: sorted(names)
+        for symbol, names in named.items()
+        if symbol not in registered
+    }
     assert not unknown, (
-        f"example descriptors name unregistered native symbols {sorted(unknown)}; "
+        f"example descriptors name unregistered native symbols {unknown}; "
         f"registered: {sorted(registered)}"
     )
 
 
 def test_library_resolves_for_a_nested_standalone_ukd(
-    tmp_path, main_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     """The standalone-UKD branch of the library rule.
 
@@ -933,9 +1125,11 @@ def test_library_resolves_for_a_nested_standalone_ukd(
         source_root=root,
         arches=[ARCH],
         out_root=tmp_path / "out",
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
     )
 
     out = tmp_path / "out" / ARCH
@@ -951,7 +1145,12 @@ def test_library_resolves_for_a_nested_standalone_ukd(
 
 
 def test_standalone_ukd_anchors_on_its_own_dir_not_the_kdps(
-    tmp_path, main_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     """A standalone UKD in a different folder from the KDP that references it.
 
@@ -984,9 +1183,11 @@ def test_standalone_ukd_anchors_on_its_own_dir_not_the_kdps(
         source_root=root,
         arches=[ARCH],
         out_root=tmp_path / "out",
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
     )
 
     out = tmp_path / "out" / ARCH
@@ -1040,6 +1241,79 @@ def test_generic_descriptors_are_validated_against_the_loader_schema(
 
     with pytest.raises(HkpPackError, match=expected):
         load_flat_input(root, GENERIC_TARGETS)
+
+
+def _empty_arch_pattern_root(tmp_path, empty_arch_fixture, embedded=False):
+    """The empty-arch fixture, its UED matching by a `nodes` pattern. An `embedded`
+    root compiles nothing, so a full pack never runs the HIP compiler."""
+    root = tmp_path / "root"
+    folder = _nest(root, "hip", empty_arch_fixture)
+    if embedded:
+        _make_embedded(folder)
+    path = folder / "solo.ued.json"
+    document = _read(path)
+    document["graph_match"] = {
+        "nodes": [
+            {
+                "kind": "op",
+                "id": "pointwise",
+                "op": "pointwise",
+                "operands": {"in_0": "$input_a", "in_1": "$input_b"},
+                "results": {"out_0": "$output"},
+            }
+        ]
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return root
+
+
+# `hkp_pack.py --op-schema-registry ""` must mean "not given", not the current
+# directory.
+@pytest.mark.quick
+def test_an_empty_registry_argument_falls_back_to_the_repo_registry(
+    tmp_path, empty_arch_fixture, monkeypatch
+):
+    root = _empty_arch_pattern_root(tmp_path, empty_arch_fixture)
+    monkeypatch.delenv(OP_SCHEMA_REGISTRY_ENV, raising=False)
+
+    load_flat_input(root, GENERIC_TARGETS, op_schema_registry="")
+
+
+@pytest.mark.quick
+def test_an_empty_registry_argument_falls_back_to_the_environment(
+    tmp_path, empty_arch_fixture, monkeypatch
+):
+    root = _empty_arch_pattern_root(tmp_path, empty_arch_fixture)
+    missing = tmp_path / "absent" / "op_schema_registry.json"
+    monkeypatch.setenv(OP_SCHEMA_REGISTRY_ENV, str(missing))
+
+    with pytest.raises(HkpPackError, match="cannot read op-schema registry") as exc:
+        load_flat_input(root, GENERIC_TARGETS, op_schema_registry="")
+    assert str(missing) in str(exc.value)
+
+
+@pytest.mark.quick
+def test_ued_publication_body_keeps_extensions(tmp_path, empty_arch_fixture):
+    root = tmp_path / "root"
+    folder = _nest(root, "hip", empty_arch_fixture)
+    path = folder / "solo.ued.json"
+    document = _read(path)
+    document.update(
+        graph_match={
+            "native": "hipkernel.pointwise.graph_match",
+            "x-producer": {"input_a": "tensor"},
+        },
+        knobs=[],
+        behavior_notes=["runtime_compilation"],
+        numerical_notes=["tensor_core"],
+        provenance={"producer": "test"},
+        _internal=7,
+    )
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    flat = load_flat_input(root, GENERIC_TARGETS)
+    ued = next(d for d in flat.descriptors if d.path == path)
+    assert ued.doc == document
 
 
 @pytest.mark.quick
@@ -1195,7 +1469,12 @@ def test_example_tree_ids_do_not_collide_with_other_shipped_trees():
 
 
 def test_a_model_uhds_artifact_reaches_the_shipped_tree(
-    tmp_path, main_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     """The model a UHD names ships in the arch output, not only the intermediate."""
     root = tmp_path / "root"
@@ -1233,7 +1512,15 @@ def test_a_model_uhds_artifact_reaches_the_shipped_tree(
     )
     (dest / "shared_model.bin").write_bytes(b"HGBM-arch")
 
-    _run(root, tmp_path, hipcc, rocm_kpack_dir, [ARCH])
+    _run(
+        root,
+        tmp_path,
+        hip_compiler,
+        rocm_kpack_dir,
+        [ARCH],
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
+    )
 
     shipped = tmp_path / "out" / ARCH / "hip" / "pointwise"
     assert (shipped / "shared.uhd.json").is_file(), "the UHD itself must ship"
@@ -1349,7 +1636,9 @@ def test_a_kind_no_producer_handles_fails_the_compile(
     flat = load_flat_input(root, GENERIC_TARGETS)
 
     with pytest.raises(HkpPackError) as excinfo:
-        compile_intermediate(flat, root, ARCH, "hipcc-not-invoked", tmp_path / "inter")
+        compile_intermediate(
+            flat, root, ARCH, "compiler-not-invoked", tmp_path / "inter"
+        )
 
     message = str(excinfo.value)
     assert f"kernel_source has unsupported kind '{kind}'" in message
@@ -1383,7 +1672,7 @@ def test_a_passthrough_kind_carries_no_specialization_obligation(
     assert _agreement_inputs(flat, ARCH) == ({}, {})
 
     inter = compile_intermediate(
-        flat, root, ARCH, "hipcc-not-invoked", tmp_path / "inter"
+        flat, root, ARCH, "compiler-not-invoked", tmp_path / "inter"
     )
     [entry] = inter.kdps[0].entries
     assert entry.doc["kernel_source"] == _EMBEDDED_SOURCE
@@ -1402,7 +1691,9 @@ def test_a_compiling_kind_without_a_contract_is_still_refused(
     flat = load_flat_input(root, GENERIC_TARGETS)
 
     with pytest.raises(HkpPackError, match="missing/invalid specialization_contract"):
-        compile_intermediate(flat, root, ARCH, "hipcc-not-invoked", tmp_path / "inter")
+        compile_intermediate(
+            flat, root, ARCH, "compiler-not-invoked", tmp_path / "inter"
+        )
 
 
 @pytest.mark.quick
@@ -1565,12 +1856,12 @@ def _add_sharing_embedded_kdp(folder):
 
 
 def _pack_embedded(root, tmp_path, rocm_kpack_dir, arches, log=print, out="out"):
-    """Pack a root that compiles nothing, so hipcc must never be invoked."""
+    """Pack a root that compiles nothing, so the compiler must never be invoked."""
     return run_pipeline(
         source_root=root,
         arches=list(arches),
         out_root=tmp_path / out,
-        hipcc="hipcc-not-invoked",
+        hip_compiler="compiler-not-invoked",
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / f"inter-{out}",
         source_label=_LABEL,
@@ -1671,6 +1962,24 @@ def test_embedded_source_generics_are_identical_across_shards(
     """
     root = _embedded_root(tmp_path, empty_arch_fixture)
     authored = root / "pointwise"
+    ued_path = authored / "solo.ued.json"
+    ued = _read(ued_path)
+    # A declarative pattern is validated and shipped byte for byte, like any other
+    # generic.
+    ued["graph_match"] = {
+        "nodes": [
+            {
+                "kind": "op",
+                "id": "pointwise",
+                "op": "pointwise",
+                "operands": {"in_0": "$input_a", "in_1": "$input_b"},
+                "results": {"out_0": "$output"},
+            }
+        ],
+        "x-producer": {"build": "coherent"},
+    }
+    # Use unusual spacing to catch JSON rewriting.
+    ued_path.write_text(json.dumps(ued, indent=4) + "\n\n", encoding="utf-8")
 
     _pack_embedded(root, tmp_path, rocm_kpack_dir, [ARCH, OTHER_ARCH])
 
@@ -1753,7 +2062,13 @@ def test_standalone_passthrough_two_kdps_share_is_emitted_once(
 
 
 def test_mixed_hip_and_embedded_source_root_packs_in_one_invocation(
-    tmp_path, empty_arch_fixture, main_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    empty_arch_fixture,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     """One invocation over a root holding both dialects.
 
@@ -1764,7 +2079,16 @@ def test_mixed_hip_and_embedded_source_root_packs_in_one_invocation(
     _nest(root, "hip/pointwise", main_fixture)
     _make_embedded(_nest(root, "embedded/pointwise", empty_arch_fixture))
 
-    _run(root, tmp_path, hipcc, rocm_kpack_dir, [ARCH], source_label=_LABEL)
+    _run(
+        root,
+        tmp_path,
+        hip_compiler,
+        rocm_kpack_dir,
+        [ARCH],
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
+        source_label=_LABEL,
+    )
 
     out = tmp_path / "out" / ARCH
     assert (out / "kpack" / f"hip_kernel_provider_{ARCH}.kpack").is_file()
@@ -1780,7 +2104,13 @@ def test_mixed_hip_and_embedded_source_root_packs_in_one_invocation(
 
 
 def test_every_directory_holding_a_packed_descriptor_holds_the_marker(
-    tmp_path, empty_arch_fixture, main_fixture, hipcc, rocm_kpack_dir
+    tmp_path,
+    empty_arch_fixture,
+    main_fixture,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
 ):
     """A reader takes a descriptor as packed only from the marker in its own
     directory, so the compiled and the pass-through halves both need one, and
@@ -1789,7 +2119,16 @@ def test_every_directory_holding_a_packed_descriptor_holds_the_marker(
     _nest(root, "hip/pointwise", main_fixture)
     _make_embedded(_nest(root, "embedded/pointwise", empty_arch_fixture))
 
-    _run(root, tmp_path, hipcc, rocm_kpack_dir, [ARCH], source_label=_LABEL)
+    _run(
+        root,
+        tmp_path,
+        hip_compiler,
+        rocm_kpack_dir,
+        [ARCH],
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
+        source_label=_LABEL,
+    )
 
     out = tmp_path / "out" / ARCH
     holding = {
@@ -1882,7 +2221,7 @@ def test_packing_without_a_source_label_is_refused(
             source_root=root,
             arches=[ARCH],
             out_root=tmp_path / "out",
-            hipcc="hipcc-not-invoked",
+            hip_compiler="compiler-not-invoked",
             rocm_kpack_dir=rocm_kpack_dir,
             inter_root=tmp_path / "inter",
         )
@@ -1907,7 +2246,7 @@ def test_a_root_that_prunes_for_every_arch_packs_nothing_cleanly(
     _nest(root, "hip/pointwise", empty_arch_fixture)
 
     results = _run(
-        root, tmp_path, "hipcc-not-invoked", rocm_kpack_dir, ["gfx90a", "gfx1100"]
+        root, tmp_path, "compiler-not-invoked", rocm_kpack_dir, ["gfx90a", "gfx1100"]
     )
 
     assert all(r.skipped for r in results.values())
@@ -1932,7 +2271,7 @@ def test_a_shard_that_selected_a_compiling_ukd_but_wrote_no_archive_fails(
     monkeypatch.setattr(pipeline, "pack_arch", pack_nothing)
 
     with pytest.raises(HkpPackError, match="wrote descriptors but no archive"):
-        _run(root, tmp_path, "hipcc-not-invoked", rocm_kpack_dir, ["gfx942"])
+        _run(root, tmp_path, "compiler-not-invoked", rocm_kpack_dir, ["gfx942"])
 
 
 @pytest.mark.quick
@@ -1955,8 +2294,8 @@ def test_a_passthrough_only_root_passes_with_no_archive(
 
 # --- L. The build's filters through the real command line --------------------
 def _hkp_pack_cli(root, tmp_path, arch, rocm_kpack_dir, *flags):
-    """`tools/hkp_pack.py` as the build launches it. The hipcc is a name nothing
-    can run: every root here compiles nothing."""
+    """`tools/hkp_pack.py` as the build launches it. The compiler is a name
+    nothing can run: every root here compiles nothing."""
     argv = [
         sys.executable,
         str(PACKAGING / "tools" / "hkp_pack.py"),
@@ -1966,8 +2305,8 @@ def _hkp_pack_cli(root, tmp_path, arch, rocm_kpack_dir, *flags):
         str(tmp_path / "out"),
         "--arches",
         arch,
-        "--hipcc",
-        "hipcc-not-invoked",
+        "--hip-compiler",
+        "compiler-not-invoked",
         "--generic-targets-json",
         str(GENERIC_TARGETS_JSON),
         "--inter-root",
@@ -2007,12 +2346,136 @@ def test_the_excluded_folder_flag_keeps_a_family_out_of_the_shipped_tree(
     assert not (shipped / "rocKE").exists()
 
 
+_UNPULLED_UHD_ID = "133a8b19-8e34-4f74-86d6-b6495a6483f3"
+
+
+def _root_with_model(tmp_path, fixture, *, pulled=False):
+    """An embedded KDP (so an arch shard ships) beside a model UHD. With `pulled` False
+    the model file was never pulled: only its `.dvc` pointer exists."""
+    root = _embedded_root(tmp_path, fixture, arch=[ARCH])
+    # Bound for ARCH, so the UED reaches the model UHD and it ships when it can.
+    ued_path = root / "pointwise" / "solo.ued.json"
+    ued = _read(ued_path)
+    ued["sort_kernel_catalog"][ARCH] = _UNPULLED_UHD_ID
+    ued_path.write_text(json.dumps(ued, indent=2) + "\n", encoding="utf-8")
+    folder = root / "rocKE" / "bundle"
+    folder.mkdir(parents=True)
+    if pulled:
+        (folder / "model.bin").write_bytes(b"model")
+    else:
+        (folder / "model.bin.dvc").write_text("outs:\n- size: 9\n", encoding="utf-8")
+    (folder / "heuristic.uhd.json").write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "id": _UNPULLED_UHD_ID,
+                "name": "Trained heuristic",
+                "adapter": "tree_data",
+                "features_signature": ["$kernel.tile_m"],
+                "features_hash": "sha256:" + "0" * 16,
+                "trained_against": {"selector_revision": "hkp-2026.09"},
+                "objective": "max",
+                "tree_data": {"artifact": "model.bin"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return root
+
+
+@pytest.mark.quick
+def test_the_command_packs_an_unpulled_model_without_it_and_warns(
+    tmp_path, empty_arch_fixture, rocm_kpack_dir
+):
+    root = _root_with_model(tmp_path, empty_arch_fixture)
+
+    result = _hkp_pack_cli(root, tmp_path, ARCH, rocm_kpack_dir)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "warning: not shipping UHD heuristic.uhd.json" in result.stdout
+    assert (
+        tmp_path / "out" / ARCH / "pointwise"
+    ).is_dir(), "the premise: a shard ships"
+    assert not list((tmp_path / "out").rglob("model.bin"))
+    shipped_uhds = (tmp_path / "out").rglob("*.uhd.json")
+    assert [p for p in shipped_uhds if _UNPULLED_UHD_ID in p.read_text()] == []
+
+
+@pytest.mark.quick
+def test_the_command_records_the_unpulled_model_in_the_packed_tree(
+    tmp_path, empty_arch_fixture, rocm_kpack_dir
+):
+    """The record names the UHD the pack left out, with source-relative paths, so a
+    census can accept its absence only when the pack did it on purpose."""
+    root = _root_with_model(tmp_path, empty_arch_fixture)
+
+    result = _hkp_pack_cli(root, tmp_path, ARCH, rocm_kpack_dir)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = tmp_path / "out" / ARCH / UNPULLED_RECORD
+    assert json.loads(record.read_text(encoding="utf-8")) == {
+        "version": "1.0",
+        "unpulled_models": [
+            {
+                "uhd_id": _UNPULLED_UHD_ID,
+                "uhd": "rocKE/bundle/heuristic.uhd.json",
+                "pointer": "rocKE/bundle/model.bin.dvc",
+            }
+        ],
+    }
+    # Not a `.json`: the loader warns about a .json that names no descriptor type.
+    assert record.suffix != ".json"
+
+
+@pytest.mark.quick
+def test_the_command_writes_no_record_when_the_model_is_pulled(
+    tmp_path, empty_arch_fixture, rocm_kpack_dir
+):
+    root = _root_with_model(tmp_path, empty_arch_fixture, pulled=True)
+
+    result = _hkp_pack_cli(root, tmp_path, ARCH, rocm_kpack_dir)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert list((tmp_path / "out").rglob("heuristic.uhd.json")), "the UHD ships"
+    assert list((tmp_path / "out").rglob("model.bin")), "the model ships"
+    assert not list((tmp_path / "out").rglob(UNPULLED_RECORD))
+
+
+@pytest.mark.quick
+def test_the_command_writes_no_record_for_a_root_with_no_model(
+    tmp_path, empty_arch_fixture, rocm_kpack_dir
+):
+    root = _embedded_root(tmp_path, empty_arch_fixture, arch=[ARCH])
+
+    result = _hkp_pack_cli(root, tmp_path, ARCH, rocm_kpack_dir)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        tmp_path / "out" / ARCH / "pointwise"
+    ).is_dir(), "the premise: a shard ships"
+    assert not list((tmp_path / "out").rglob(UNPULLED_RECORD))
+
+
+@pytest.mark.quick
+def test_the_require_dvc_flag_fails_the_command_on_an_unpulled_model(
+    tmp_path, empty_arch_fixture, rocm_kpack_dir
+):
+    root = _root_with_model(tmp_path, empty_arch_fixture)
+
+    result = _hkp_pack_cli(root, tmp_path, ARCH, rocm_kpack_dir, "--require-dvc")
+
+    assert result.returncode != 0
+    assert "payload source not found: model.bin" in result.stderr
+    assert "dvc pull -r ingestor" in result.stderr
+    assert not list((tmp_path / "out").rglob(UNPULLED_RECORD))
+
+
 @pytest.mark.quick
 def test_the_disabled_kind_flag_leaves_a_rocke_only_root_with_nothing_to_pack(
     tmp_path, rocke_fixture, rocm_kpack_dir
 ):
     """A build with no rocKE producer packs a rocKE-only root as nothing, and says
-    so; no hipcc or rocke is reached."""
+    so; no compiler or rocke is reached."""
     root = tmp_path / "root"
     _nest(root, "rocKE/attention", rocke_fixture)
 
@@ -2038,6 +2501,35 @@ def test_a_misspelled_disabled_kind_fails_the_command_naming_it(
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert "rokce" in result.stderr
+
+
+@pytest.mark.quick
+def test_the_registry_flag_wins_over_the_environment_registry(
+    tmp_path, empty_arch_fixture, rocm_kpack_dir, monkeypatch
+):
+    """`--op-schema-registry` reaches the UED check and wins over
+    HKP_OP_SCHEMA_REGISTRY. The pattern's opcode resolves exactly when the flag's
+    registry declares it, whatever the environment's registry declares."""
+    root = _empty_arch_pattern_root(tmp_path, empty_arch_fixture, embedded=True)
+    ops = json.loads(DEFAULT_OP_SCHEMA_REGISTRY.read_text(encoding="utf-8"))["ops"]
+    declares = tmp_path / "declares.json"
+    declares.write_text(json.dumps({"ops": {"pointwise": ops["pointwise"]}}))
+    lacks = tmp_path / "lacks.json"
+    lacks.write_text(json.dumps({"ops": {"convolution": ops["convolution"]}}))
+
+    monkeypatch.setenv(OP_SCHEMA_REGISTRY_ENV, str(lacks))
+    accepted = _hkp_pack_cli(
+        root, tmp_path, ARCH, rocm_kpack_dir, "--op-schema-registry", str(declares)
+    )
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+
+    shutil.rmtree(tmp_path / "out", ignore_errors=True)
+    monkeypatch.setenv(OP_SCHEMA_REGISTRY_ENV, str(declares))
+    refused = _hkp_pack_cli(
+        root, tmp_path, ARCH, rocm_kpack_dir, "--op-schema-registry", str(lacks)
+    )
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert "opcode 'pointwise' is not in the op-schema registry" in refused.stderr
 
 
 def _separate_kdps_root(tmp_path, fixture):
@@ -2188,7 +2680,7 @@ def test_a_kdp_left_with_no_enabled_kind_does_not_ship(
         source_root=root,
         arches=[ROCKE_ARCH],
         out_root=tmp_path / "out",
-        hipcc="hipcc-not-invoked",
+        hip_compiler="compiler-not-invoked",
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
         disabled_kinds=("rocke",),
@@ -2216,6 +2708,32 @@ def test_an_excluded_folder_is_never_read(tmp_path, main_fixture):
     )
     assert not any("rocKE" in k.path.parts for k in flat.kdps())
     assert flat.kdps()
+
+
+@pytest.mark.quick
+def test_an_excluded_bundle_path_is_never_read(tmp_path, main_fixture):
+    """A `/`-separated entry excludes one bundle (a bundle whose DVC outputs were
+    not pulled, so what git holds of it may name a missing descriptor), matched
+    case-insensitively; a sibling that merely shares its name as a prefix is still
+    read."""
+    root = tmp_path / "root"
+    _nest(root, "hip/pointwise", main_fixture)
+    for bundle in ("unpulled", "unpulled2"):
+        folder = root / "rocKE" / bundle
+        folder.mkdir(parents=True)
+        (folder / "broken.kdp.json").write_text("{", encoding="utf-8")
+
+    with pytest.raises(HkpPackError, match="malformed"):
+        load_flat_input(
+            root, GENERIC_TARGETS, log=_silent, exclude_folders=("rocKE/unpulled",)
+        )
+    (root / "rocKE" / "unpulled2" / "broken.kdp.json").unlink()
+    logged = []
+    flat = load_flat_input(
+        root, GENERIC_TARGETS, log=logged.append, exclude_folders=("rocke/UNPULLED/",)
+    )
+    assert flat.kdps()
+    assert "excluding folder rocKE/unpulled/" in logged
 
 
 @pytest.mark.quick
@@ -2280,3 +2798,26 @@ def test_offered_engines_ignores_the_build_arches_but_honours_the_filters(
     assert offered_engines(load_flat_input(root, GENERIC_TARGETS, log=_silent)) == [
         "test_fixture:solo"
     ]
+
+
+@pytest.mark.quick
+def test_offered_engines_by_arch_is_each_shards_answer_for_every_named_arch(
+    tmp_path, rocke_fixture
+):
+    """A test binary built once for every target reads this table, so each entry must be
+    what a build packing that arch would ship, whatever arches this build packs, and the
+    filters still apply."""
+    root = tmp_path / "root"
+    shutil.copytree(rocke_fixture, root)
+    flat = load_flat_input(root, GENERIC_TARGETS, log=_silent)
+    by_arch = offered_engines_by_arch(flat)
+    members = {m for g in GENERIC_TARGETS.names() for m in GENERIC_TARGETS.members(g)}
+    assert ROCKE_ARCH in by_arch and members <= by_arch.keys()
+    for arch in by_arch:
+        assert by_arch[arch] == shipped_engines(flat, [arch])[arch], arch
+    assert by_arch[ROCKE_ARCH] == ["test_fixture:attention"]
+
+    disabled = load_flat_input(
+        root, GENERIC_TARGETS, log=_silent, disabled_kinds=("rocke",)
+    )
+    assert not any(offered_engines_by_arch(disabled).values())

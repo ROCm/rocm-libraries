@@ -13,7 +13,9 @@ import math
 from dataclasses import dataclass, replace
 from typing import Any, Dict, Mapping, Optional, Tuple
 
+from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
 from rocke.dispatch.core import TorchBinding
+from rocke.helpers.spec import require_bool
 
 
 def _shape(tensor, name: str) -> tuple[int, ...]:
@@ -38,24 +40,6 @@ def _dtype_kind(tensor, name: str) -> str:
     if "int32" in value or value.endswith("i32"):
         return "int32"
     raise ValueError(f"{name} has unsupported dtype {getattr(tensor, 'dtype', None)!r}")
-
-
-def _require_contiguous(tensor, name: str) -> None:
-    predicate = getattr(tensor, "is_contiguous", None)
-    if not callable(predicate) or not bool(predicate()):
-        raise ValueError(f"{name} must be contiguous")
-
-
-def _tolist(tensor, name: str):
-    value = tensor
-    for method in ("detach", "cpu"):
-        fn = getattr(value, method, None)
-        if callable(fn):
-            value = fn()
-    fn = getattr(value, "tolist", None)
-    if not callable(fn):
-        raise ValueError(f"{name} must support tolist() for validation")
-    return fn()
 
 
 def validate_tuning_attention_contract(request, problem, spec) -> None:
@@ -88,6 +72,11 @@ def validate_tuning_attention_contract(request, problem, spec) -> None:
             f"request.emit_lse={bool(request.emit_lse)} disagrees with "
             f"problem.emit_lse={problem.emit_lse}"
         )
+    if bool(request.use_attn_bias) != problem.use_additive_bias:
+        raise ValueError(
+            f"request.use_attn_bias={bool(request.use_attn_bias)} disagrees with "
+            f"problem.use_additive_bias={problem.use_additive_bias}"
+        )
 
     kernel_spec = spec.kernel_spec
     for name, expected in (
@@ -103,6 +92,14 @@ def validate_tuning_attention_contract(request, problem, spec) -> None:
                 f"kernel_spec.{name}={getattr(kernel_spec, name)!r} disagrees "
                 f"with problem value {expected!r}"
             )
+    # The kernel declares the bias params iff its spec has the flag, and the
+    # launcher packs them iff the problem does; kernargs are positional.
+    spec_bias = bool(getattr(kernel_spec, "use_additive_bias", False))
+    if spec_bias != problem.use_additive_bias:
+        raise ValueError(
+            f"kernel_spec.use_additive_bias={spec_bias} disagrees with "
+            f"problem.use_additive_bias={problem.use_additive_bias}"
+        )
     expected_kv_dtype = "fp8e4m3" if problem.use_fp8 else None
     if kernel_spec.kv_storage_dtype != expected_kv_dtype:
         raise ValueError("kernel spec K/V storage dtype disagrees with problem")
@@ -138,6 +135,8 @@ def validate_tuning_attention_tensors(
     ``validate_contents=False`` skips device-to-host metadata checks for trusted
     graph/hot paths, but structural shape/dtype/layout checks remain mandatory.
     Returns the physical K/V block count used to refresh address-width state.
+    Each tensor is anything :func:`rocke.runtime.device_array.array_info`
+    describes (a torch tensor or a ``DeviceArray``).
     """
     required = (
         "q",
@@ -152,10 +151,9 @@ def validate_tuning_attention_tensors(
     if missing:
         raise ValueError("missing attention tensors: " + ", ".join(missing))
 
-    q, k, v, out = (tensors[name] for name in ("q", "k", "v", "out"))
-    cu = tensors["cu_seqlens_q"]
-    used = tensors["seqused_k"]
-    table = tensors["block_table"]
+    from rocke.runtime.device_array import array_info, host_values
+
+    info = {name: array_info(tensors[name]) for name in required}
 
     q_shape = (
         int(problem.total_q),
@@ -167,12 +165,12 @@ def validate_tuning_attention_tensors(
         int(problem.num_kv_heads),
         int(problem.head_size),
     )
-    if _shape(q, "q") != q_shape:
-        raise ValueError(f"q shape must be {q_shape}, got {_shape(q, 'q')}")
-    if _shape(out, "out") != q_shape:
-        raise ValueError(f"out shape must be {q_shape}, got {_shape(out, 'out')}")
-    k_shape = _shape(k, "k")
-    v_shape = _shape(v, "v")
+    if info["q"].shape != q_shape:
+        raise ValueError(f"q shape must be {q_shape}, got {info['q'].shape}")
+    if info["out"].shape != q_shape:
+        raise ValueError(f"out shape must be {q_shape}, got {info['out'].shape}")
+    k_shape = info["k"].shape
+    v_shape = info["v"].shape
     if len(k_shape) != 4 or k_shape[1:] != kv_tail:
         raise ValueError(f"k shape must be [blocks, {kv_tail}], got {k_shape}")
     if v_shape != k_shape:
@@ -181,38 +179,34 @@ def validate_tuning_attention_tensors(
     if num_blocks <= 0:
         raise ValueError("paged K/V cache must contain at least one physical block")
 
-    q_kind = "bf16" if str(problem.dtype).lower() == "bf16" else "fp16"
-    kv_kind = (
-        "fp8_fnuz"
+    q_dtype = "bf16" if str(problem.dtype).lower() == "bf16" else "fp16"
+    kv_dtype = (
+        "fp8e4m3fnuz"
         if problem.use_fp8 and problem.fp8_fnuz
-        else "fp8" if problem.use_fp8 else q_kind
+        else "fp8e4m3" if problem.use_fp8 else q_dtype
     )
-    for tensor, name, expected in (
-        (q, "q", q_kind),
-        (out, "out", q_kind),
-        (k, "k", kv_kind),
-        (v, "v", kv_kind),
-        (cu, "cu_seqlens_q", "int32"),
-        (used, "seqused_k", "int32"),
-        (table, "block_table", "int32"),
+    for name, expected in (
+        ("q", q_dtype),
+        ("out", q_dtype),
+        ("k", kv_dtype),
+        ("v", kv_dtype),
+        ("cu_seqlens_q", "i32"),
+        ("seqused_k", "i32"),
+        ("block_table", "i32"),
     ):
-        actual = _dtype_kind(tensor, name)
-        if actual != expected:
-            raise ValueError(f"{name} dtype must be {expected}, got {actual}")
-        if name != "block_table":
-            _require_contiguous(tensor, name)
+        if info[name].dtype != expected:
+            raise ValueError(f"{name} dtype must be {expected}, got {info[name].dtype}")
+        if name != "block_table" and not info[name].is_contiguous():
+            raise ValueError(f"{name} must be contiguous")
 
-    device_values = [
-        getattr(tensor, "device", None) for tensor in (q, k, v, out, cu, used, table)
-    ]
-    devices = {str(device) for device in device_values}
+    devices = {item.device for item in info.values()}
     if len(devices) != 1:
         raise ValueError(f"all attention tensors must share one device, got {devices}")
-    device_type = getattr(device_values[0], "type", str(device_values[0]).split(":")[0])
-    if str(device_type).lower() != "cuda":
+    if devices == {None}:
         raise ValueError("explicit attention tensors must be on a HIP/CUDA device")
 
-    table_shape = _shape(table, "block_table")
+    table = info["block_table"]
+    table_shape = table.shape
     if len(table_shape) != 2 or table_shape[0] != int(problem.num_seqs):
         raise ValueError(
             "block_table shape must be "
@@ -220,24 +214,29 @@ def validate_tuning_attention_tensors(
         )
     if table_shape[1] <= 0:
         raise ValueError("block_table must have at least one block column")
-    stride = getattr(table, "stride", None)
-    if not callable(stride):
-        raise ValueError("block_table must expose strides")
-    inner_stride = int(stride(1))
-    row_stride = int(stride(0))
+    # The kernels bound a sequence's table reads by its own entry count, which stays inside
+    # its row when every row can hold max_seqlen_k tokens and seqused_k <= max_seqlen_k. The
+    # width is checked from shapes, so also with validate_contents=False; seqused_k is then
+    # the caller's contract.
+    if table_shape[1] * int(problem.block_size) < int(problem.max_seqlen_k):
+        raise ValueError(
+            f"block_table has {table_shape[1]} columns of {problem.block_size} tokens, "
+            f"fewer than max_seqlen_k={problem.max_seqlen_k}"
+        )
+    row_stride, inner_stride = table.strides
     if inner_stride != 1:
         raise ValueError("block_table innermost stride must be 1")
     if row_stride < table_shape[1] or row_stride > 0x7FFF_FFFF:
         raise ValueError("block_table row stride must be non-overlapping and fit int32")
-    if _shape(cu, "cu_seqlens_q") != (int(problem.num_seqs) + 1,):
+    if info["cu_seqlens_q"].shape != (int(problem.num_seqs) + 1,):
         raise ValueError("cu_seqlens_q must have shape [num_seqs + 1]")
-    if _shape(used, "seqused_k") != (int(problem.num_seqs),):
+    if info["seqused_k"].shape != (int(problem.num_seqs),):
         raise ValueError("seqused_k must have shape [num_seqs]")
 
     if validate_contents:
-        cu_values = [int(v) for v in _tolist(cu, "cu_seqlens_q")]
-        used_values = [int(v) for v in _tolist(used, "seqused_k")]
-        table_values = _tolist(table, "block_table")
+        cu_values = host_values(tensors["cu_seqlens_q"]).tolist()
+        used_values = host_values(tensors["seqused_k"]).tolist()
+        table_values = host_values(tensors["block_table"]).tolist()
         if (
             cu_values[0] != 0
             or cu_values[-1] != int(problem.total_q)
@@ -257,11 +256,6 @@ def validate_tuning_attention_tensors(
                     f"seqused_k[{seq}]={kv_len} is outside [0, {problem.max_seqlen_k}]"
                 )
             pages = (kv_len + int(problem.block_size) - 1) // int(problem.block_size)
-            if pages > table_shape[1]:
-                raise ValueError(
-                    f"block_table row {seq} has {table_shape[1]} entries but "
-                    f"seqused_k requires {pages}"
-                )
             row = table_values[seq]
             if len(row) != table_shape[1]:
                 raise ValueError(
@@ -281,11 +275,46 @@ def validate_tuning_attention_tensors(
 # Declared runner contracts. Inferring them with inspect.signature drops
 # arguments the runner does not list and launches a different kernel.
 _DENSE_OPTIONAL_INPUTS = {
-    "gfx942": frozenset({"cu_seqlens_q", "cu_seqlens_kv", "sinks", "lse"}),
+    "gfx942": frozenset(
+        {
+            "cu_seqlens_q",
+            "cu_seqlens_kv",
+            "block_tables",
+            "kv_lens",
+            "sinks",
+            "lse",
+            "additive_bias",
+        }
+    ),
     "gfx950": frozenset(
-        {"cu_seqlens_q", "cu_seqlens_kv", "block_tables", "kv_lens", "sinks", "lse"}
+        {
+            "cu_seqlens_q",
+            "cu_seqlens_kv",
+            "block_tables",
+            "kv_lens",
+            "sinks",
+            "lse",
+            "additive_bias",
+        }
     ),
 }
+
+
+_DENSE_SCALAR_OPTIONS = frozenset({"scale", "stream"})
+_DENSE_LAUNCH_OPTIONS = _DENSE_SCALAR_OPTIONS.union(*_DENSE_OPTIONAL_INPUTS.values())
+_DENSE_BIND_OPTIONS = _DENSE_SCALAR_OPTIONS | {"unsafe_skip_paged_value_validation"}
+# Taken only by an fp8 KV spec: on any other spec a scale would be dropped silently.
+_DENSE_FP8_SCALE_OPTIONS = frozenset({"k_scale", "v_scale"})
+
+
+def _refuse_unknown_keywords(where: str, got: Mapping[str, Any], allowed) -> None:
+    # Refused, not ignored: an option of another call or binding, or a misspelled
+    # keyword, would otherwise be dropped silently.
+    if unknown := got.keys() - allowed:
+        raise TypeError(
+            f"dense attention {where} got unexpected keyword(s) "
+            f"{', '.join(sorted(unknown))}; it takes {', '.join(sorted(allowed))}"
+        )
 
 
 def _dense_runner(arch: str):
@@ -298,6 +327,78 @@ def _dense_runner(arch: str):
     return run_attention_dense_torch
 
 
+def _resolve_fp8_scale(name: str, kwargs: Mapping[str, Any], label: str) -> float:
+    """One per-tensor fp8 dequant scale, resolved to a float at bind time.
+
+    Every fp8 binding reads its scales through here, so one rule holds at every
+    entry point: a scale is a bind kwarg. It is a scalar, not an input tensor,
+    so it is not sourced from the ``tensors`` mapping even where that mapping
+    happens to carry the name.
+
+    Resolving at bind time host-syncs a device-tensor scale once, not on every
+    launch, which keeps graph capture intact. The missing-scale rule itself lives
+    in ``require_fp8_kv_scale`` beside ``require_ocp_fp8_kv``, so this binding
+    and the runner refuse with one wording.
+    """
+    from kernels.common.attention_dense_spec import require_fp8_kv_scale
+
+    return require_fp8_kv_scale(name, kwargs.get(name), label)
+
+
+def _dense_views_of_packed_sequence(request, tensors: Mapping[str, Any]) -> dict:
+    """The tensors of a ``layout='ragged'`` request for one sequence, as the
+    ``[1, S, H, D]`` views the dense kernels read.
+
+    A packed request addresses its tokens through ``cu_seqlens``: ``q`` / ``out``
+    are ``[seqlen_q, Hq, D]``, ``k`` / ``v`` ``[seqlen_k, Hkv, D]``, and
+    ``cu_seqlens_q`` / ``cu_seqlens_k`` the int32 ``[0, seqlen]`` pair of the
+    one sequence. The views share the caller's storage (no copy, so ``out`` is
+    written in place). The ``cu_seqlens`` only described the packing and are
+    dropped: the dense runner takes none for one sequence. Their values are read
+    here, at bind time, so a launch in a captured graph stays free of host syncs.
+    """
+    from rocke.runtime.device_array import host_values, strided_view
+
+    names = ("q", "k", "v", "out", "cu_seqlens_q", "cu_seqlens_k")
+    missing = [name for name in names if tensors.get(name) is None]
+    if missing:
+        raise ValueError(
+            "layout='ragged' on a dense kernel needs tensors " + ", ".join(missing)
+        )
+    batch = int(request.batch)
+    if batch != 1:
+        raise ValueError(
+            f"layout='ragged' runs on a dense kernel as one sequence, not batch={batch}"
+        )
+    lengths = {"q": int(request.seqlen_q), "out": int(request.seqlen_q)}
+    lengths.update(k=int(request.seqlen_k), v=int(request.seqlen_k))
+    for name, rows in lengths.items():
+        shape = _shape(tensors[name], name)
+        if len(shape) != 3 or shape[0] != rows:
+            raise ValueError(
+                f"{name} must be the packed [{rows}, heads, head_size] sequence, "
+                f"got {shape}"
+            )
+    for name, rows in (("cu_seqlens_q", lengths["q"]), ("cu_seqlens_k", lengths["k"])):
+        cu = tensors[name]
+        if _dtype_kind(cu, name) != "int32":
+            raise ValueError(f"{name} dtype must be int32")
+        if _shape(cu, name) != (2,):
+            raise ValueError(f"{name} must have shape [2] for one sequence")
+        if [int(v) for v in host_values(cu).tolist()] != [0, rows]:
+            raise ValueError(f"{name} must be [0, {rows}] for one sequence")
+    views = {
+        key: value
+        for key, value in tensors.items()
+        if key not in ("cu_seqlens_q", "cu_seqlens_k", "cu_seqlens_kv")
+    }
+    for name in ("q", "k", "v", "out"):
+        t = tensors[name]
+        shape, strides = tuple(t.shape), tuple(t.stride())
+        views[name] = strided_view(t, (1, *shape), (shape[0] * strides[0], *strides))
+    return views
+
+
 def bind_dense_attention_torch(
     request, tuning_spec, tensors: Mapping[str, Any], **kwargs
 ) -> TorchBinding:
@@ -305,16 +406,52 @@ def bind_dense_attention_torch(
 
     Grid and block come from the spec, the same values the candidate reports.
     An ``emit_lse`` spec also needs ``tensors["lse"]``: a caller-owned FP32
-    buffer the kernel fills in place (the runner validates it).
+    buffer the kernel fills in place (the runner validates it). An additive-bias
+    spec needs ``tensors["attn_bias"]``, the fp32 ``[B|1, Hq|1, Sq|1, Skv]`` bias
+    (the runner derives its strides). For a paged spec,
+    ``unsafe_skip_paged_value_validation=True`` skips the runner's synchronized
+    block-table/kv_lens value checks (graph capture, hot paths), as for the
+    unified binding; the structural checks stay. Only for callers that guarantee
+    ``kv_lens[i] == seqlen_kv`` and in-range block ids: the kernel trusts both.
+
+    A ``layout='ragged'`` request (one packed sequence, see
+    :func:`_dense_views_of_packed_sequence`) takes packed ``q`` / ``k`` / ``v`` /
+    ``out`` and the ``cu_seqlens_q`` / ``cu_seqlens_k`` pair, and is bound to
+    their ``[1, S, H, D]`` views.
     """
+    fp8_scales = (
+        _DENSE_FP8_SCALE_OPTIONS
+        if getattr(tuning_spec.kernel_spec, "kv_storage_dtype", None) is not None
+        else frozenset()
+    )
+    _refuse_unknown_keywords("bind_torch()", kwargs, _DENSE_BIND_OPTIONS | fp8_scales)
+    if str(getattr(request, "layout", "")).strip().lower() == "ragged":
+        tensors = _dense_views_of_packed_sequence(request, tensors)
     run = _dense_runner(str(getattr(request, "arch", "")))
+    if tuning_spec.kernel_spec.paged:
+        tuning_spec = tuning_spec.with_num_kv_blocks(int(tensors["k"].shape[0]))
     spec = tuning_spec.kernel_spec
+    if getattr(spec, "kv_storage_dtype", None) == "fp8e4m3":
+        from kernels.common.attention_dense_spec import require_ocp_fp8_kv
+
+        require_ocp_fp8_kv((name, tensors[name]) for name in ("k", "v"))
     scale = kwargs.get("scale")
     if scale is None:
         scale = 1.0 / math.sqrt(int(getattr(request, "hdim_q", spec.head_size)))
     stream = kwargs.get("stream", 0)
+    unsafe_skip = kwargs.get("unsafe_skip_paged_value_validation", False)
+    require_bool(
+        "unsafe_skip_paged_value_validation",
+        unsafe_skip,
+        what="bind_dense_attention_torch",
+    )
+    bind_k_scale = bind_v_scale = None
+    if getattr(spec, "kv_storage_dtype", None) is not None:
+        bind_k_scale = _resolve_fp8_scale("k_scale", kwargs, "fp8 dense")
+        bind_v_scale = _resolve_fp8_scale("v_scale", kwargs, "fp8 dense")
 
     def launch(**_kw):
+        _refuse_unknown_keywords("launch()", _kw, _DENSE_LAUNCH_OPTIONS | fp8_scales)
         call = {
             "spec": spec,
             "q": tensors["q"],
@@ -325,6 +462,11 @@ def bind_dense_attention_torch(
             "stream": int(_kw.get("stream", stream)),
             "arch": str(request.arch),
         }
+        # fp8 KV dequant reads per-tensor k_scale/v_scale. Resolved at bind time
+        # above; a launch kwarg may still override (e.g. a sweep varying scale).
+        if bind_k_scale is not None:
+            call["k_scale"] = float(_kw.get("k_scale", bind_k_scale))
+            call["v_scale"] = float(_kw.get("v_scale", bind_v_scale))
         optional = {
             "cu_seqlens_q": _kw.get("cu_seqlens_q", tensors.get("cu_seqlens_q")),
             "cu_seqlens_kv": _kw.get("cu_seqlens_kv", tensors.get("cu_seqlens_kv")),
@@ -332,22 +474,73 @@ def bind_dense_attention_torch(
             "kv_lens": _kw.get("kv_lens", tensors.get("kv_lens")),
             "sinks": _kw.get("sinks", tensors.get("sinks")),
             "lse": _kw.get("lse", tensors.get("lse")),
+            "additive_bias": _kw.get("additive_bias", tensors.get("attn_bias")),
         }
         accepted = _DENSE_OPTIONAL_INPUTS[str(request.arch)]
         for name, value in optional.items():
             if value is None:
                 continue
             if name not in accepted:
+                shown = (
+                    "tensors['attn_bias']" if name == "additive_bias" else repr(name)
+                )
                 raise NotImplementedError(
-                    f"{request.arch} dense runner does not accept {name!r}"
+                    f"{request.arch} dense runner does not accept {shown}"
                 )
             call[name] = value
+        if spec.paged:
+            call["validate_paged"] = not unsafe_skip
         return run(**call)
 
     return TorchBinding(
         launch=launch,
         grid=tuple(tuning_spec.launch_grid()),
         block=tuple(tuning_spec.launch_block()),
+    )
+
+
+_ATTN_BIAS_STRIDE_NAMES = ("bias_stride_b", "bias_stride_h", "bias_stride_q")
+
+
+def _attn_bias_strides(
+    request, attn_bias, bias_strides: tuple[int, ...], element_bytes: int | None
+) -> tuple[int, ...]:
+    """Validate ``attn_bias`` as ``[B|1, H|1, Sq|1, Sk]`` with a unit key stride
+    and return its batch, head and query element strides (0 on a size-1,
+    broadcast dimension). ``bias_strides`` are its element strides, as the
+    caller reads them from its kind of array.
+
+    ``element_bytes`` bounds the tensor's byte extent to I32, for kernels that
+    address it in bytes; ``None`` skips that (the unified runner bounds its i32
+    element index and the storage itself)."""
+    bias_shape = _shape(attn_bias, "attn_bias")
+    if len(bias_shape) != 4:
+        raise ValueError(
+            f"attn_bias must be rank-4 [B|1, H|1, Sq|1, Sk], got {bias_shape}"
+        )
+    for axis, (extent, full, label) in enumerate(
+        (
+            (bias_shape[0], int(request.batch), "batch"),
+            (bias_shape[1], int(request.nhead_q), "head"),
+            (bias_shape[2], int(request.seqlen_q), "query"),
+        )
+    ):
+        if extent not in (1, full):
+            raise ValueError(
+                f"attn_bias dim {axis} ({label}) must be 1 or {full}, got {extent}"
+            )
+    if bias_shape[3] != int(request.seqlen_k):
+        raise ValueError(
+            f"attn_bias key dim must equal seqlen_k={int(request.seqlen_k)}, "
+            f"got {bias_shape[3]}"
+        )
+    if bias_shape[3] > 1 and bias_strides[3] != 1:
+        raise ValueError("attn_bias innermost (key) dimension must be contiguous")
+    if element_bytes is not None:
+        _check_byte_extent_i32(attn_bias, "attn_bias", element_bytes)
+    return tuple(
+        0 if bias_shape[axis] == 1 else _fits_i32(bias_strides[axis], key)
+        for axis, key in enumerate(_ATTN_BIAS_STRIDE_NAMES)
     )
 
 
@@ -360,13 +553,61 @@ _ADDITIVE_BIAS_INPUTS = (
 
 
 def _reject_additive_bias_inputs(inputs: Mapping[str, Any], where: str) -> None:
+    # The binding derives these from tensors["attn_bias"]; refuse them raw so a
+    # caller cannot pass strides that disagree with the bound tensor.
     supplied = [name for name in _ADDITIVE_BIAS_INPUTS if name in inputs]
     if supplied:
         raise ValueError(
-            "explicit tuning bindings do not support additive bias; got "
+            "explicit tuning bindings take the bias as tensors['attn_bias']; got "
             + ", ".join(supplied)
             + f" in {where}"
         )
+
+
+def _tuning_additive_bias(request, problem, tensors: Mapping[str, Any]) -> dict:
+    """``run_unified_attention_torch`` bias kwargs for ``tensors["attn_bias"]``,
+    which must be given exactly when the problem has additive bias.
+
+    The strides are derived from the tensor's shape, then checked by the
+    runner's own ``_validate_additive_bias`` (dtype, device, unit key stride,
+    i32 index, storage reach), so a bias that binds also launches."""
+    from kernels.common.attention_unified import _validate_additive_bias
+    from rocke.runtime.device_array import array_info
+
+    attn_bias = tensors.get("attn_bias")
+    if not problem.use_additive_bias:
+        if attn_bias is not None:
+            raise ValueError(
+                "tensors['attn_bias'] was given but the problem has no additive bias"
+            )
+        return {}
+    if attn_bias is None:
+        raise ValueError("an additive bias requires tensors['attn_bias']")
+    batch, head, query = _attn_bias_strides(
+        request, attn_bias, array_info(attn_bias).strides, None
+    )
+    q = tensors.get("q")
+    try:
+        _validate_additive_bias(
+            problem,
+            attn_bias,
+            batch,
+            head,
+            query,
+            None if q is None else array_info(q).device,
+        )
+    except (ValueError, NotImplementedError) as exc:
+        raise type(exc)(
+            f"tensors['attn_bias'] (strides {(batch, head, query)} derived from "
+            f"shape {_shape(attn_bias, 'attn_bias')}) is refused by the unified kernels: "
+            f"{exc}"
+        ) from exc
+    return {
+        "additive_bias": attn_bias,
+        "additive_bias_batch_stride": batch,
+        "additive_bias_head_stride": head,
+        "additive_bias_sq_stride": query,
+    }
 
 
 def bind_tuning_attention_torch(
@@ -379,6 +620,14 @@ def bind_tuning_attention_torch(
     invariants externally may pass
     ``unsafe_skip_paged_value_validation=True`` to skip the synchronized value
     check; structural ABI validation is never skipped.
+
+    When the problem has an additive bias, ``tensors["attn_bias"]`` is
+    required: an f32 tensor shaped ``[B|1, H|1, Sq|1, Sk]`` with a unit
+    stride on the key dimension; its strides are derived (0 on a size-1
+    dimension) and passed through. Omitting it, or passing one when the
+    problem has no bias, raises ``ValueError``. The derived layout is checked
+    here by the runner's own bias validation, so a bias the launch would
+    refuse (e.g. past the kernels' i32 index) is refused at bind time.
     """
     from kernels.common.attention_unified import (
         UnifiedAttentionProblem,
@@ -399,19 +648,20 @@ def bind_tuning_attention_torch(
     validate_tuning_attention_contract(request, problem, spec)
     # The caller-owned LSE buffer must be bound exactly when the problem asks
     # for it, so misuse fails here and not at the first launch. Its shape,
-    # dtype, device and overlap are validated by the runner, which needs torch.
+    # dtype, device and overlap are validated by the runner.
     has_lse = tensors.get("lse") is not None
     if problem.emit_lse and not has_lse:
         raise ValueError("emit_lse=True requires tensors['lse']")
     if has_lse and not problem.emit_lse:
         raise ValueError("tensors['lse'] was given but emit_lse is off")
-    # Explicit specs are built without additive bias (the spec makers reject
-    # it), so refuse a bias-on problem or bias inputs here instead of launching
-    # a kernel that would silently ignore them.
-    if problem.use_additive_bias:
-        raise ValueError("explicit tuning bindings do not support additive bias")
     _reject_additive_bias_inputs(tensors, "tensors")
-    unsafe_skip = bool(kwargs.pop("unsafe_skip_paged_value_validation", False))
+    bias_kwargs = _tuning_additive_bias(request, problem, tensors)
+    unsafe_skip = kwargs.pop("unsafe_skip_paged_value_validation", False)
+    require_bool(
+        "unsafe_skip_paged_value_validation",
+        unsafe_skip,
+        what="bind_tuning_attention_torch",
+    )
     num_blocks = validate_tuning_attention_tensors(
         problem,
         tensors,
@@ -426,10 +676,17 @@ def bind_tuning_attention_torch(
     scale = kwargs.get("softmax_scale")
     if scale is None:
         scale = 1.0 / math.sqrt(int(problem.head_size))
-    # FP8 K/V dequant scales (per tensor); the runner defaults them to 1.0, so
-    # they must be forwarded or an FP8 cache is read unscaled.
-    k_scale = float(kwargs.get("k_scale", 1.0))
-    v_scale = float(kwargs.get("v_scale", 1.0))
+    if bool(getattr(problem, "use_fp8", False)):
+        # Resolve once: a device-tensor scale costs a host readback, so the
+        # non-fp8 capture below must not also run and then be overwritten.
+        bind_k_scale = _resolve_fp8_scale("k_scale", kwargs, "fp8 attention")
+        bind_v_scale = _resolve_fp8_scale("v_scale", kwargs, "fp8 attention")
+    else:
+        # Non-fp8 keeps the unconditional bind-time capture unchanged: the kernel
+        # only folds the scale in under fp8, but the strided decode path refuses a
+        # non-unit scale, and dropping the kwarg here would swallow that error.
+        bind_k_scale = float(kwargs.get("k_scale", 1.0))
+        bind_v_scale = float(kwargs.get("v_scale", 1.0))
 
     def launch(**_kw):
         _reject_additive_bias_inputs(_kw, "launch kwargs")
@@ -442,6 +699,8 @@ def bind_tuning_attention_torch(
             cu_seqlens_q=tensors["cu_seqlens_q"],
             seqused_k=tensors["seqused_k"],
             softmax_scale=float(_kw.get("softmax_scale", scale)),
+            k_scale=float(_kw.get("k_scale", bind_k_scale)),
+            v_scale=float(_kw.get("v_scale", bind_v_scale)),
             block_table=tensors["block_table"],
             softcap=float(_kw.get("softcap", tensors.get("softcap", 0.0))),
             sinks=_kw.get("sinks", tensors.get("sinks")),
@@ -449,10 +708,9 @@ def bind_tuning_attention_torch(
             qq_bias=_kw.get("qq_bias", tensors.get("qq_bias")),
             backend=backend,
             stream=int(_kw.get("stream", stream)),
-            k_scale=float(_kw.get("k_scale", k_scale)),
-            v_scale=float(_kw.get("v_scale", v_scale)),
             tuning_spec=spec,
             lse=_kw.get("lse", tensors.get("lse")),
+            **bias_kwargs,
         )
 
     return TorchBinding(
@@ -608,6 +866,8 @@ class _RdnaView:
     alibi: bool
     qq_bias: bool
     bias: Optional[str]  # None | "f32" | "q"
+    dense_q: bool = False  # paged prefill: batch-strided Q / O / LSE, no cu_seqlens_q
+    seqused_q: bool = False  # packed prefill: live query rows from seqused_q
 
 
 def _rdna_view(spec) -> _RdnaView:
@@ -641,6 +901,8 @@ def _rdna_view(spec) -> _RdnaView:
         alibi=spec.use_alibi,
         qq_bias=spec.use_qq_bias,
         bias=spec.bias,
+        dense_q=spec.dense_q,
+        seqused_q=spec.seqused_q,
     )
 
 
@@ -657,7 +919,8 @@ def _check_byte_extent_i32(tensor, name: str, element_bytes: int) -> None:
     The kernels form element offsets in I32 (``token * stride + head *
     stride``) and scale them to I32 byte offsets for buffer loads against a
     descriptor of at most 2 GiB, so the bound is on bytes, not elements.
-    Matches the native pack's ``addressFitsI32``.
+    Matches the native pack's ``addressFitsI32``. Paged prefill K / V use
+    :func:`_check_page_extent_i32` instead.
     """
     shape = _shape(tensor, name)
     stride = getattr(tensor, "stride", None)
@@ -672,6 +935,30 @@ def _check_byte_extent_i32(tensor, name: str, element_bytes: int) -> None:
             f"{name} spans {extent} bytes, which does not fit the I32 "
             "offset arithmetic of the RDNA attention kernels; split the tensor "
             "(e.g. per batch or per page range) before launching"
+        )
+
+
+def _check_page_extent_i32(tensor, name: str, element_bytes: int) -> None:
+    """Reject a paged K / V cache ``[num_blocks, page, H, D]`` whose page of
+    one head exceeds I32 bytes.
+
+    The prefill kernel steps to a head and to a page in 64 bits and addresses
+    the rows of that page from its base in I32 bytes, so the cache itself may
+    pass 2 GiB. Matches the native pack's ``pageFitsI32`` (the page count is
+    an I32 argument, checked as ``num_blocks``).
+    """
+    shape = _shape(tensor, name)
+    stride = getattr(tensor, "stride", None)
+    if not callable(stride):
+        raise ValueError(f"{name} must expose strides")
+    if any(int(extent) <= 0 for extent in shape):
+        return
+    highest = sum((int(shape[i]) - 1) * int(stride(i)) for i in (1, 3))
+    extent = (highest + 1) * int(element_bytes)
+    if extent > 0x7FFF_FFFF:
+        raise ValueError(
+            f"{name} spans {extent} bytes in one page of one head, which does "
+            "not fit the I32 offset arithmetic of the RDNA attention kernels"
         )
 
 
@@ -751,13 +1038,8 @@ def _check_storage(tensor, name: str, itemsize: int) -> None:
         raise ValueError(f"{name} innermost dimension must be contiguous")
     if int(tensor.data_ptr()) % itemsize:
         raise ValueError(f"{name} base address must be {itemsize}-byte aligned")
-    span = 1
-    for stride, extent in sorted(
-        (stride, extent) for stride, extent in zip(strides, shape) if extent > 1
-    ):
-        if stride < span:
-            raise ValueError(f"{name} strides overlap for shape {shape}: {strides}")
-        span += (extent - 1) * stride
+    if not sorted_strides_prove_disjoint(shape, strides):
+        raise ValueError(f"{name} strides overlap for shape {shape}: {strides}")
 
 
 def _dense_axis_order(request, q) -> tuple[int, int, str]:
@@ -854,9 +1136,10 @@ def _rdna_validate_and_collect(
         raise ValueError(
             "RDNA WMMA FP8 KV storage is OCP fp8e4m3 (not FNUZ); got fp8_fnuz for k"
         )
+    q_rank = 4 if layout == "dense" or view.dense_q else 3
     for name, tensor, rank in (
-        ("q", q, 4 if layout == "dense" else 3),
-        ("out", out, 4 if layout == "dense" else 3),
+        ("q", q, q_rank),
+        ("out", out, q_rank),
         ("k", k, 3 if layout == "ragged" else 4),
         ("v", v, 3 if layout == "ragged" else 4),
     ):
@@ -864,13 +1147,20 @@ def _rdna_validate_and_collect(
             raise ValueError(f"{name} must be rank-{rank} for {layout} layout")
     _check_rdna_device(tensors)
     kv_bytes = 1 if view.kv_fp8 else 2
-    for name, tensor, element_bytes in (
-        ("q", q, 2),
-        ("k", k, kv_bytes),
-        ("v", v, kv_bytes),
-        ("out", out, 2),
+    # The prefill kernel addresses paged K / V heads and pages in 64 bits; the
+    # decode kernel forms its head and per-row page offsets in I32, so its
+    # caches keep the whole-tensor cap.
+    paged_kv = layout == "paged" and not view.decode
+    for name, tensor, element_bytes, paged in (
+        ("q", q, 2, False),
+        ("k", k, kv_bytes, paged_kv),
+        ("v", v, kv_bytes, paged_kv),
+        ("out", out, 2, False),
     ):
-        _check_byte_extent_i32(tensor, name, element_bytes)
+        if paged:
+            _check_page_extent_i32(tensor, name, element_bytes)
+        else:
+            _check_byte_extent_i32(tensor, name, element_bytes)
         # 16-bit rows load as 16-byte vectors, FP8 K/V rows as 8-byte ones.
         _check_rows_aligned(
             tensor, name, element_bytes, 8 if element_bytes == 1 else 16
@@ -1001,31 +1291,50 @@ def _rdna_validate_and_collect(
             ("out", out, 2),
         ):
             _check_storage(tensor, name, itemsize)
+        batch = int(request.batch)
+        heads = int(request.nhead_q)
+        # A dense Q / O is [B, Sq, Hq, D] with batch strides; a packed one is
+        # [total_q, Hq, D] addressed through cu_seqlens_q.
+        lead = (batch,) if view.dense_q else ()
+        token_axis, head_axis = len(lead), len(lead) + 1
+        if view.dense_q:
+            if _shape(q, "q")[:2] != (batch, int(request.seqlen_q)):
+                raise ValueError(
+                    f"dense_q needs q [B, Sq, Hq, D] with B={batch} and "
+                    f"Sq={int(request.seqlen_q)}, got {_shape(q, 'q')}"
+                )
+            values["stride_q_batch"] = _fits_i32(q.stride(0), "stride_q_batch")
+            values["stride_o_batch"] = _fits_i32(out.stride(0), "stride_o_batch")
         values.update(
             {
-                "stride_q_token": _fits_i32(q.stride(0), "stride_q_token"),
-                "stride_q_head": _fits_i32(q.stride(1), "stride_q_head"),
-                "stride_o_token": _fits_i32(out.stride(0), "stride_o_token"),
-                "stride_o_head": _fits_i32(out.stride(1), "stride_o_head"),
+                "stride_q_token": _fits_i32(q.stride(token_axis), "stride_q_token"),
+                "stride_q_head": _fits_i32(q.stride(head_axis), "stride_q_head"),
+                "stride_o_token": _fits_i32(out.stride(token_axis), "stride_o_token"),
+                "stride_o_head": _fits_i32(out.stride(head_axis), "stride_o_head"),
             }
         )
         if bool(request.emit_lse):
             lse_shape = _shape(lse, "lse")
-            total_q = _shape(q, "q")[0]
-            heads = int(request.nhead_q)
+            rows = _shape(q, "q")[token_axis]
             if _dtype_kind(lse, "lse") != "fp32":
                 raise ValueError("lse dtype must be FP32")
-            if lse_shape == (heads, total_q):
-                lse_head_axis, lse_token_axis = 0, 1
-            elif lse_shape in ((total_q, heads), (total_q, heads, 1)):
-                lse_token_axis, lse_head_axis = 0, 1
+            if lse_shape == lead + (heads, rows):
+                lse_head_axis, lse_token_axis = len(lead), len(lead) + 1
+            elif lse_shape in (lead + (rows, heads), lead + (rows, heads, 1)):
+                lse_token_axis, lse_head_axis = len(lead), len(lead) + 1
             else:
-                raise ValueError(
-                    "lse must be packed [H,total_q], [total_q,H], or "
-                    f"[total_q,H,1], got {lse_shape}"
+                forms = (
+                    "[B,H,Sq], [B,Sq,H], or [B,Sq,H,1]"
+                    if view.dense_q
+                    else "packed [H,total_q], [total_q,H], or [total_q,H,1]"
                 )
+                raise ValueError(f"lse must be {forms}, got {lse_shape}")
             _check_storage(lse, "lse", 4)
             _check_byte_extent_i32(lse, "lse", 4)
+            if view.dense_q:
+                values["stride_lse_batch"] = _fits_i32(
+                    lse.stride(0), "stride_lse_batch"
+                )
             values["stride_lse_token"] = _fits_i32(
                 lse.stride(lse_token_axis), "stride_lse_token"
             )
@@ -1033,16 +1342,29 @@ def _rdna_validate_and_collect(
                 lse.stride(lse_head_axis), "stride_lse_head"
             )
 
-        cu_seqlens_q = tensors.get("cu_seqlens_q")
-        if cu_seqlens_q is None:
-            raise ValueError(f"{layout} layout requires tensors['cu_seqlens_q']")
-        batch = int(request.batch)
-        if _dtype_kind(cu_seqlens_q, "cu_seqlens_q") != "int32":
-            raise ValueError("cu_seqlens_q dtype must be int32")
-        if _shape(cu_seqlens_q, "cu_seqlens_q") != (batch + 1,):
-            raise ValueError(f"cu_seqlens_q must have shape [{batch + 1}]")
-        _check_last_dim_contiguous(cu_seqlens_q, "cu_seqlens_q")
-        values["cu_seqlens_q"] = cu_seqlens_q
+        if not view.dense_q:
+            cu_seqlens_q = tensors.get("cu_seqlens_q")
+            if cu_seqlens_q is None:
+                raise ValueError(f"{layout} layout requires tensors['cu_seqlens_q']")
+            if _dtype_kind(cu_seqlens_q, "cu_seqlens_q") != "int32":
+                raise ValueError("cu_seqlens_q dtype must be int32")
+            if _shape(cu_seqlens_q, "cu_seqlens_q") != (batch + 1,):
+                raise ValueError(f"cu_seqlens_q must have shape [{batch + 1}]")
+            _check_last_dim_contiguous(cu_seqlens_q, "cu_seqlens_q")
+            values["cu_seqlens_q"] = cu_seqlens_q
+        if view.seqused_q:
+            # Live query rows per sequence; with dense_q the kernel writes rows
+            # past them as padding (O = 0, LSE = -inf), with cu_seqlens_q it
+            # neither reads nor writes them.
+            seqused_q = tensors.get("seqused_q")
+            if seqused_q is None:
+                raise ValueError("seqused_q objects require tensors['seqused_q']")
+            if _dtype_kind(seqused_q, "seqused_q") != "int32":
+                raise ValueError("seqused_q dtype must be int32")
+            if _shape(seqused_q, "seqused_q") != (batch,):
+                raise ValueError(f"seqused_q must have shape [{batch}]")
+            _check_last_dim_contiguous(seqused_q, "seqused_q")
+            values["seqused_q"] = seqused_q
 
         if layout == "ragged":
             cu_seqlens_k = tensors.get("cu_seqlens_k")
@@ -1077,6 +1399,15 @@ def _rdna_validate_and_collect(
                 raise ValueError(
                     f"block_table shape must be [{batch}, max_pages], got {table_shape}"
                 )
+            # The kernels bound each sequence's key count by seqlen_k, so a
+            # seqlen_k past the table's pages would read another row's entries.
+            capacity = table_shape[1] * int(view.page_block_size)
+            if int(request.seqlen_k) > capacity:
+                raise ValueError(
+                    f"seqlen_k={int(request.seqlen_k)} exceeds the page table's "
+                    f"capacity of {capacity} keys ({table_shape[1]} pages of "
+                    f"{int(view.page_block_size)})"
+                )
             table_stride = getattr(block_table, "stride", None)
             if not callable(table_stride) or int(table_stride(1)) != 1:
                 raise ValueError("block_table innermost stride must be 1")
@@ -1088,10 +1419,17 @@ def _rdna_validate_and_collect(
                     f"k cache page length must be {view.page_block_size}, "
                     f"got {_shape(k, 'k')}"
                 )
+            # The prefill's dead key rows of a page smaller than a tile still
+            # load from page 0 (and discard the value), so its caches must hold
+            # at least one page.
+            if not view.decode and _shape(k, "k")[0] <= 0:
+                raise ValueError("paged k / v caches must hold at least one page")
             values.update(
                 {
                     "seqused_k": seqused_k,
                     "block_table": block_table,
+                    # One table maps both caches' pages.
+                    "block_table_v": block_table,
                     "block_table_stride": row_stride,
                     "stride_k_block": _fits_i32(k.stride(0), "stride_k_block"),
                     "stride_v_block": _fits_i32(v.stride(0), "stride_v_block"),
@@ -1110,14 +1448,18 @@ def _rdna_validate_and_collect(
         sinks = tensors.get("sinks")
         if sinks is None:
             raise ValueError("sinks require tensors['sinks']")
-        if _dtype_kind(sinks, "sinks") != q_kind:
-            raise ValueError(
-                f"sinks dtype must be {q_kind}, got {_dtype_kind(sinks, 'sinks')}"
-            )
+        sink_kind = _dtype_kind(sinks, "sinks")
+        # The prefill kernel reads f32 or Q-dtype sinks (sink_is_f32); the decode
+        # kernel reads the Q dtype only.
+        if sink_kind != q_kind and (view.decode or sink_kind != "fp32"):
+            allowed = q_kind if view.decode else f"{q_kind} or float32"
+            raise ValueError(f"sinks dtype must be {allowed}, got {sink_kind}")
         if _shape(sinks, "sinks") != (int(request.nhead_q),):
             raise ValueError(f"sinks must have shape [{request.nhead_q}]")
         _check_last_dim_contiguous(sinks, "sinks")
         values["sink_ptr"] = sinks
+        if not view.decode:
+            values["sink_is_f32"] = int(sink_kind == "fp32")
     if view.alibi:
         alibi = tensors.get("alibi_slopes")
         if alibi is None:
@@ -1154,39 +1496,14 @@ def _rdna_validate_and_collect(
                 f"attn_bias dtype must be {want_kind} for this object's "
                 f"{view.bias!r} bias, got {bias_kind}"
             )
-        bias_shape = _shape(attn_bias, "attn_bias")
-        if len(bias_shape) != 4:
-            raise ValueError(
-                f"attn_bias must be rank-4 [B|1, H|1, Sq|1, Sk], got {bias_shape}"
-            )
-        for axis, (extent, full, label) in enumerate(
-            (
-                (bias_shape[0], int(request.batch), "batch"),
-                (bias_shape[1], int(request.nhead_q), "head"),
-                (bias_shape[2], int(request.seqlen_q), "query"),
-            )
-        ):
-            if extent not in (1, full):
-                raise ValueError(
-                    f"attn_bias dim {axis} ({label}) must be 1 or {full}, got {extent}"
-                )
-        if bias_shape[3] != int(request.seqlen_k):
-            raise ValueError(
-                f"attn_bias key dim must equal seqlen_k={int(request.seqlen_k)}, "
-                f"got {bias_shape[3]}"
-            )
-        if bias_shape[3] > 1 and int(attn_bias.stride(3)) != 1:
-            raise ValueError("attn_bias innermost (key) dimension must be contiguous")
-        _check_byte_extent_i32(attn_bias, "attn_bias", 4 if bias_kind == "fp32" else 2)
+        strides = _attn_bias_strides(
+            request,
+            attn_bias,
+            tuple(int(s) for s in attn_bias.stride()),
+            4 if bias_kind == "fp32" else 2,
+        )
         values["attn_bias_ptr"] = attn_bias
-        for key, axis in (
-            ("bias_stride_b", 0),
-            ("bias_stride_h", 1),
-            ("bias_stride_q", 2),
-        ):
-            values[key] = (
-                0 if bias_shape[axis] == 1 else _fits_i32(attn_bias.stride(axis), key)
-            )
+        values.update(zip(_ATTN_BIAS_STRIDE_NAMES, strides))
     return values
 
 
@@ -1215,12 +1532,12 @@ def _rdna_scalars(view: _RdnaView, head_q: int, kwargs: Mapping[str, Any]):
         softcap = float(softcap)
         if not math.isfinite(softcap) or softcap <= 0:
             raise ValueError("softcap must be finite and positive")
-    if view.kv_fp8 and ("k_scale" not in kwargs or "v_scale" not in kwargs):
-        raise ValueError(
-            "FP8 K/V objects require explicit kwargs['k_scale'] and kwargs['v_scale']"
-        )
-    k_scale = float(kwargs.get("k_scale", 1.0))
-    v_scale = float(kwargs.get("v_scale", 1.0))
+    if view.kv_fp8:
+        k_scale = _resolve_fp8_scale("k_scale", kwargs, "RDNA WMMA fp8 attention")
+        v_scale = _resolve_fp8_scale("v_scale", kwargs, "RDNA WMMA fp8 attention")
+    else:
+        k_scale = float(kwargs.get("k_scale", 1.0))
+        v_scale = float(kwargs.get("v_scale", 1.0))
     stream_default = kwargs.get("stream", 0)
     fence_default = bool(kwargs.get("fence", True))
 
@@ -1253,10 +1570,16 @@ def bind_rdna_prefill_torch(
     strides, packed ragged/paged layouts, FP16/BF16, and OCP fp8e4m3 KV
     storage. Tensor keys are ``q``/``k``/``v``/``out`` plus caller-owned
     ``lse`` when ``request.emit_lse`` is true, layout metadata
-    (``cu_seqlens_q``/``cu_seqlens_k``/``seqused_k``/``block_table``) and the
-    enabled score inputs (``sinks``, ``alibi_slopes``, ``qq_bias``,
-    ``attn_bias``). LSE accepts live-head ``[B,H,S]`` / ``[H,total_q]``
-    layouts and layout-shaped forms.
+    (``cu_seqlens_q``/``cu_seqlens_k``/``seqused_k``/``block_table``, and
+    ``seqused_q`` for a ``seqused_q`` spec) and the enabled score inputs
+    (``sinks``, ``alibi_slopes``, ``qq_bias``, ``attn_bias``). LSE accepts
+    live-head ``[B,H,S]`` / ``[H,total_q]`` layouts and layout-shaped forms.
+
+    A paged ``dense_q`` spec takes a batch-strided ``[B, Sq, Hq, D]`` Q / O
+    (LSE ``[B,H,Sq]`` or ``[B,Sq,H(,1)]``) and no ``cu_seqlens_q``. With
+    ``seqused_q``, INT32 ``seqused_q[b]`` live rows of sequence ``b`` are
+    computed and its rows past them are written as O = 0, LSE = -inf. Paged
+    K / V caches may pass 2 GiB; one page of one head must fit I32 bytes.
 
     Head widths are the request's ``hdim_q``/``hdim_v``: multiples of 8 inside
     the object's buckets. Rows load as 16-byte vectors (8-byte for FP8 K/V),

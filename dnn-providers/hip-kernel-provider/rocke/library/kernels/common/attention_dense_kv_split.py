@@ -4,8 +4,8 @@
 """KV-segment split for the dense prefill bodies (gfx942 and gfx950).
 
 With ``kv_segments = S > 1`` each (query block, head, batch) work item is served
-by ``S`` CTAs, each over one contiguous chunk of the work item's KV tiles. A
-segment writes its unnormalized FP32 partial output plus its running max (log2
+by ``S`` workgroups, each over one contiguous chunk of the work item's KV tiles.
+A segment writes its unnormalized FP32 partial output plus its running max (log2
 domain) and denominator; the split-KV combine kernel of the unified tiled path
 merges the segments into the final output. The workspace layout is that combine
 kernel's: ``segm_output [B*Sq, Hq, S, D]`` and ``segm_max`` / ``segm_expsum``
@@ -38,37 +38,70 @@ def segment_extent(batch, seqlen_q, num_query_heads, head_size, segments) -> int
     )
 
 
-def max_kv_segments_for_extent(
-    batch, seqlen_q, num_query_heads, head_size, max_segments=MAX_KV_SEGMENTS
+def max_segments_for_extent(
+    rows, num_query_heads, head_size, max_segments, max_extent
 ) -> int:
-    """Largest power of two ``S <= max_segments`` whose workspace extent stays below
-    the 32-bit addressing limit (at least 1)."""
+    """Largest power of two ``S <= max_segments`` whose ``[rows, Hq, S, D]`` fp32
+    segment workspace holds at most ``max_extent`` elements (at least 1).
+
+    Shared with the split-KV 3D path (``_num_segments``), whose workspace has the
+    same layout with ``rows = total_q``. ``max_extent`` is the caller's, because
+    the two routes do not currently agree on it: the 3D route allows the extent
+    whose last index is ``INT32_MAX``, which is where the fault was measured,
+    and the dense route stays one element stricter pending a parity run of its
+    own kernel pair at that boundary.
+
+    At least 1 is always returned: a single segment that does not fit is the
+    caller's to refuse, since there is no smaller split to fall back to.
+    """
     s = 1
     while s * 2 <= max_segments and (
-        segment_extent(batch, seqlen_q, num_query_heads, head_size, s * 2) < INT32_LIMIT
+        int(rows) * int(num_query_heads) * (s * 2) * int(head_size) <= max_extent
     ):
         s *= 2
     return s
 
 
-def check_kv_segments(spec) -> tuple[bool, str]:
-    """Shared admission for ``spec.kv_segments``: the default grid only, without a
-    sliding window, sinks or LSE output (each would need its own segment rule)."""
-    s = spec.kv_segments
-    if type(s) is not int or not 1 <= s <= MAX_KV_SEGMENTS:
-        return False, f"kv_segments must be an int in [1, {MAX_KV_SEGMENTS}], got {s!r}"
-    if s > 1 and (
+def max_kv_segments_for_extent(
+    batch, seqlen_q, num_query_heads, head_size, max_segments=MAX_KV_SEGMENTS
+) -> int:
+    """Largest power of two ``S <= max_segments`` whose workspace extent stays below
+    the 32-bit addressing limit (at least 1)."""
+    return max_segments_for_extent(
+        int(batch) * int(seqlen_q),
+        num_query_heads,
+        head_size,
+        max_segments,
+        max_extent=INT32_LIMIT - 1,
+    )
+
+
+def kv_split_admits(spec) -> bool:
+    """Whether ``spec``'s grid and features admit ``kv_segments > 1``: the default
+    grid only, without a sliding window, sinks, LSE output or an additive bias
+    (each would need its own segment rule), ragged, varlen or paged."""
+    return not (
         spec.persistent
         or spec.sliding_window
         or spec.use_sinks
         or spec.emit_lse
+        # The gfx950 and gfx942 dense specs carry the field; the base spec does not.
+        or getattr(spec, "use_additive_bias", False)
         or spec.ragged
         or spec.varlen
         or spec.paged
-    ):
+    )
+
+
+def check_kv_segments(spec) -> tuple[bool, str]:
+    """Shared admission for ``spec.kv_segments`` (see :func:`kv_split_admits`)."""
+    s = spec.kv_segments
+    if type(s) is not int or not 1 <= s <= MAX_KV_SEGMENTS:
+        return False, f"kv_segments must be an int in [1, {MAX_KV_SEGMENTS}], got {s!r}"
+    if s > 1 and not kv_split_admits(spec):
         return False, (
             "kv_segments > 1 runs on the default grid only, without sliding window, "
-            "sinks, LSE output, ragged, varlen or paged"
+            "sinks, LSE output, additive bias, ragged, varlen or paged"
         )
     extent = segment_extent(
         spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size, s
@@ -146,17 +179,24 @@ def emit_segment_store(
         b.global_store(segm_l, ml_idx, denom, align=4)
 
 
-def allocate_segment_workspace(spec, device):
-    """FP32 workspace tensors keyed by :data:`SEGMENT_PARAMS`."""
-    import torch
+def allocate_segment_workspace(spec, like, allocator=None):
+    """FP32 workspace arrays keyed by :data:`SEGMENT_PARAMS`, of the same kind as
+    the caller's array ``like`` (see
+    :func:`rocke.runtime.device_array.device_workspace`), or, with ``allocator``,
+    whatever ``allocator(shape)`` returns for each shape (an FP32 buffer that has
+    ``data_ptr()``, e.g. a dry run's stand-in)."""
+    from rocke.runtime.device_array import device_workspace
 
     shape = (spec.batch * spec.seqlen_q, spec.num_query_heads, spec.kv_segments)
+    if allocator is None:
+
+        def allocator(extent):
+            return device_workspace(extent, "fp32", like=like)
+
     return {
-        "segm_output_ptr": torch.empty(
-            shape + (spec.head_size,), dtype=torch.float32, device=device
-        ),
-        "segm_max_ptr": torch.empty(shape, dtype=torch.float32, device=device),
-        "segm_expsum_ptr": torch.empty(shape, dtype=torch.float32, device=device),
+        "segm_output_ptr": allocator(shape + (spec.head_size,)),
+        "segm_max_ptr": allocator(shape),
+        "segm_expsum_ptr": allocator(shape),
     }
 
 
@@ -227,13 +267,11 @@ def launch_segment_combine(spec, arch: str, out, workspace, stream: int) -> None
             signature=signature,
         )
         _COMBINE_LAUNCHER_CACHE[key] = launcher
-    import torch
-
     vals = dict(workspace)
     vals.update(scalars)
     vals["output_ptr"] = out
-    # Unused by the combine body; any int32 buffer satisfies the ABI.
-    vals["seq_lens_ptr"] = workspace["segm_max_ptr"].view(torch.int32)
+    # Unused by the combine body; any device buffer satisfies the i32 pointer.
+    vals["seq_lens_ptr"] = workspace["segm_max_ptr"]
     launcher(
         vals,
         config=LaunchConfig(

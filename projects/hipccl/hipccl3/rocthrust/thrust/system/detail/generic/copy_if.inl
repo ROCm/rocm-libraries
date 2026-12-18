@@ -29,31 +29,23 @@
 #include <thrust/detail/internal_functional.h>
 #include <thrust/detail/temporary_array.h>
 #include <thrust/detail/type_traits.h>
-#include <thrust/distance.h>
 #include <thrust/functional.h>
-#include <thrust/iterator/detail/minimum_system.h>
 #include <thrust/iterator/iterator_traits.h>
 #include <thrust/scan.h>
 #include <thrust/scatter.h>
 #include <thrust/system/detail/generic/copy_if.h>
 #include <thrust/transform.h>
 
+#include _THRUST_STD_INCLUDE(__functional/operations.h)
+#include _THRUST_STD_INCLUDE(__iterator/distance.h)
+#include _THRUST_STD_INCLUDE(__type_traits/make_unsigned.h)
 #include _THRUST_STD_INCLUDE(limits)
 
-#if _THRUST_HAS_DEVICE_SYSTEM_STD
-#  include <limits>
-#endif
-
 THRUST_NAMESPACE_BEGIN
-namespace system
+namespace system::detail::generic
 {
 namespace detail
 {
-namespace generic
-{
-namespace detail
-{
-
 template <typename IndexType,
           typename DerivedPolicy,
           typename InputIterator1,
@@ -68,12 +60,12 @@ THRUST_HOST_DEVICE OutputIterator copy_if(
   OutputIterator result,
   Predicate pred)
 {
-  const auto n = static_cast<IndexType>(thrust::distance(first, last));
+  const auto n = static_cast<IndexType>(_THRUST_STD::distance(first, last));
 
   // compute {0,1} predicates
   thrust::detail::temporary_array<IndexType, DerivedPolicy> predicates(exec, n);
   thrust::transform(
-    exec, stencil, stencil + n, predicates.begin(), thrust::detail::predicate_to_integral<Predicate, IndexType>(pred));
+    exec, stencil, stencil + n, predicates.begin(), thrust::detail::predicate_to_integral<Predicate, IndexType>{pred});
 
   // scan {0,1} predicates
   thrust::detail::temporary_array<IndexType, DerivedPolicy> scatter_indices(exec, n);
@@ -83,7 +75,7 @@ THRUST_HOST_DEVICE OutputIterator copy_if(
     predicates.end(),
     scatter_indices.begin(),
     static_cast<IndexType>(0),
-    thrust::plus<IndexType>());
+    _THRUST_STD::plus<IndexType>());
 
   // scatter the true elements
   thrust::scatter_if(exec, first, last, scatter_indices.begin(), predicates.begin(), result);
@@ -93,7 +85,6 @@ THRUST_HOST_DEVICE OutputIterator copy_if(
 
   return result + output_size;
 }
-
 } // end namespace detail
 
 template <typename DerivedPolicy, typename InputIterator, typename OutputIterator, typename Predicate>
@@ -132,11 +123,11 @@ THRUST_HOST_DEVICE OutputIterator copy_if(
     return result;
   }
 
-  difference_type n = thrust::distance(first, last);
+  difference_type n = _THRUST_STD::distance(first, last);
 
   // create an unsigned version of n (we know n is positive from the comparison above)
   // to avoid a warning in the compare below
-  ::internal::make_unsigned_t<difference_type> unsigned_n(n);
+  _THRUST_STD::make_unsigned_t<difference_type> unsigned_n(n);
 
   // use 32-bit indices when possible (almost always)
   if (sizeof(difference_type) > sizeof(unsigned int) && unsigned_n > _THRUST_STD::numeric_limits<unsigned int>::max())
@@ -150,8 +141,5 @@ THRUST_HOST_DEVICE OutputIterator copy_if(
 
   return result;
 } // end copy_if()
-
-} // end namespace generic
-} // end namespace detail
-} // end namespace system
+} // namespace system::detail::generic
 THRUST_NAMESPACE_END

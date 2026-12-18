@@ -16,6 +16,8 @@ engines, as later changes add them.
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
 from rocke.core.arch import ArchTarget, known_arches
 from rocke.core.arch.mfma_scale import gfx950_scaled_mfma
@@ -39,7 +41,11 @@ from rocke.core.ir import (
     dtype_to_ir_type,
 )
 from rocke.core.isa import backend as isa_backend
-from rocke.core.isa.matrix_call_lowering import emit_matrix_call
+from rocke.core.isa.backend import BUILDER_ONLY_MMA_OP_IDS
+from rocke.core.isa.matrix_call_lowering import (
+    emit_matrix_call,
+    llvm23_matrix_op_refusal,
+)
 from rocke.core.isa.matrix_calls import (
     MATRIX_CALLS,
     Imm,
@@ -48,17 +54,55 @@ from rocke.core.isa.matrix_calls import (
     Signedness,
 )
 from rocke.core.isa.matrix_operand_forms import AsIs, EvenHalves, FlavorType, ZeroPadded
+from rocke.core.lower_hip import _GFX11_INTEGER_WMMA
+from rocke.core.lower_hip import _Lowerer as _HipLowerer
 from rocke.core.lower_llvm import (
     LLVM_FLAVOR_LLVM20,
     LLVM_FLAVOR_LLVM22,
     LLVM_FLAVOR_LLVM23,
     LLVM_FLAVORS,
-    ArchDomainWarning,
     _decls_for_flavor,
     _llvm_type,
     _Lowerer,
 )
+from rocke.core.tf32 import TF32_MMA
 from rocke.tests.engines import assert_both_engines_reject, lower_with_both_engines
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        AsIs(VectorType(I32, 8)),
+        ZeroPadded(VectorType(I32, 8), 4),
+        EvenHalves(VectorType(F16, 16)),
+    ],
+)
+@pytest.mark.parametrize("missing_value", [False, True])
+def test_forms_require_a_typed_operand_before_emission(form, missing_value):
+    kernel = IRBuilder("untyped_operand").kernel
+    lowerer = _Lowerer(kernel, arch="gfx1250", llvm_flavor="llvm24")
+    value = None if missing_value else Value("%a", None)
+    op = Op("tile.untyped", operands=[value])
+    with pytest.raises(ValueError) as error:
+        form.check_operand(lowerer, op, "a")
+    assert str(error.value) == "MMA operand a of 'untyped' must define an IR type"
+    assert lowerer._needs_intrin == {}
+    assert all(block.lines == [] for block in lowerer._blocks)
+
+
+@pytest.mark.parametrize(
+    "form", [AsIs(VectorType(I32, 8)), EvenHalves(VectorType(F16, 16))]
+)
+def test_forms_require_a_typed_result_before_emission(form):
+    kernel = IRBuilder("untyped_result").kernel
+    lowerer = _Lowerer(kernel, arch="gfx1250", llvm_flavor="llvm24")
+    op = Op("tile.untyped", results=[Value("%d", None)])
+    with pytest.raises(ValueError) as error:
+        form.check_result(lowerer, op)
+    assert str(error.value) == "MMA result of 'untyped' must define an IR type"
+    assert lowerer._needs_intrin == {}
+    assert all(block.lines == [] for block in lowerer._blocks)
+
 
 A, B, C = MatrixOperand.A, MatrixOperand.B, MatrixOperand.C
 
@@ -410,6 +454,53 @@ _EVEN_HALVES = MatrixCall(
 )
 
 
+@pytest.mark.parametrize("form", ["as_is", "padded", "even_halves"])
+@pytest.mark.parametrize("role", [0, 1, 2, 3])
+@pytest.mark.parametrize("flavor", LLVM_FLAVORS)
+def test_every_form_rejects_before_lowerer_state_changes(form, role, flavor):
+    if form == "as_is":
+        arch, op_id, call = "gfx1250", "wmma_gfx1250_f32_16x16x64_fp8_fp8", _FP8_WMMA
+        types = [
+            VectorType(I32, 8),
+            VectorType(I32, 8),
+            VectorType(F32, 8),
+            VectorType(F32, 8),
+        ]
+    elif form == "padded":
+        arch, op_id, call = "gfx950", "example", _PADDED
+        types = [
+            VectorType(I32, 4),
+            VectorType(I32, 8),
+            VectorType(F32, 4),
+            VectorType(F32, 4),
+        ]
+    else:
+        arch, op_id, call = "gfx1151", "wmma_f16_16x16x16_f16", _EVEN_HALVES
+        types = [
+            VectorType(F16, 16),
+            VectorType(F16, 16),
+            VectorType(F16, 8),
+            VectorType(F16, 8),
+        ]
+    types[role] = VectorType(I32, 1)
+    op = _mma_op(op_id, *types)
+    lowerer = _lowerer(arch, flavor)
+    before = (
+        dict(lowerer._decls),
+        dict(lowerer._needs_intrin),
+        lowerer._tmp_counter,
+        _emitted(lowerer),
+    )
+    with pytest.raises(ValueError):
+        emit_matrix_call(lowerer, op, call)
+    assert (
+        dict(lowerer._decls),
+        dict(lowerer._needs_intrin),
+        lowerer._tmp_counter,
+        _emitted(lowerer),
+    ) == before
+
+
 def test_even_halves_spreads_the_accumulator_and_gathers_the_result():
     lowerer = _lowerer("gfx1151")
     f16x16, f16x8 = VectorType(F16, 16), VectorType(F16, 8)
@@ -559,19 +650,21 @@ def test_a_signedness_flag_precedes_a_or_b_and_needs_an_integer_operand():
 
 def test_a_signedness_flag_is_refused_where_the_catalog_does_not_list_the_op():
     """The flag needs the target's row for the op_id; a target without one
-    refuses the call with the catalog error, before any flag is printed. (The
-    declaration it registers first draws the target's arch-domain warning.)"""
+    refuses the call before recording a declaration, warning or any IR."""
     call = MATRIX_CALLS["wmma_gfx12_i32_16x16x16_iu8"]
     i32x2, i32x8 = VectorType(I32, 2), VectorType(I32, 8)
     op = _mma_op("wmma_gfx12_i32_16x16x16_iu8", i32x2, i32x2, i32x8, i32x8)
-    with pytest.warns(
-        ArchDomainWarning, match=r"not available on gfx1151"
-    ), pytest.raises(
+    lowerer = _lowerer("gfx1151")
+    with warnings.catch_warnings(record=True) as caught, pytest.raises(
         NotImplementedError,
         match=r"^tile.wmma_gfx12_i32_16x16x16_iu8 is not available on gfx1151: "
         r"its MMA catalog does not list it$",
     ):
-        emit_matrix_call(_lowerer("gfx1151"), op, call)
+        warnings.simplefilter("always")
+        emit_matrix_call(lowerer, op, call)
+    assert caught == []
+    assert lowerer._needs_intrin == {}
+    assert _emitted(lowerer) == []
 
 
 def test_every_description_is_hashable():
@@ -610,20 +703,33 @@ def test_a_table_entry_must_match_the_hand_written_declaration_it_names():
 # ------------------------------------------------------- the table, entry by entry
 
 
-def _hand_written_op_ids() -> set[str]:
-    """Every op_id a hand-written handler lowers."""
-    handled = {
+def _named_mma_handler_op_ids(lowerer: type) -> set[str]:
+    """The MMA op_ids ``lowerer`` lowers through an ``_op_tile_<op_id>`` method."""
+    return {
         name.removeprefix("_op_tile_")
-        for name in dir(_Lowerer)
-        if name.startswith("_op_tile_")
+        for name in dir(lowerer)
+        if name.startswith(("_op_tile_mfma_", "_op_tile_wmma_"))
     }
-    for table in (
-        isa_backend._RDNA_WMMA,
-        isa_backend._RDNA_GFX12_WMMA,
-        isa_backend._GFX1250_WMMA,
-        isa_backend._GFX1250_WMMA_FP8,
-    ):
-        handled |= {name.removeprefix("tile.") for name in table}
+
+
+def _backend_table_op_ids() -> set[str]:
+    """The MMA op_ids the LLVM ISA backends lower from their own WMMA tables."""
+    return {
+        name.removeprefix("tile.")
+        for table in (
+            isa_backend._RDNA_WMMA,
+            isa_backend._RDNA_GFX12_WMMA,
+            isa_backend._GFX1250_WMMA,
+            isa_backend._GFX1250_WMMA_FP8,
+        )
+        for name in table
+    }
+
+
+def _hand_written_op_ids() -> set[str]:
+    """Every op_id the LLVM lowering lowers by hand: its named handlers, the
+    backend tables and the scaled MFMA / WMMA paths."""
+    handled = _named_mma_handler_op_ids(_Lowerer) | _backend_table_op_ids()
     for arch in known_arches():
         for op in ArchTarget.from_gfx(arch).mma.ops:
             if (
@@ -634,8 +740,85 @@ def _hand_written_op_ids() -> set[str]:
     return handled
 
 
+def _hand_written_named_op_ids() -> set[str]:
+    """The MMA op_ids either Python lowerer reaches through a hand-written
+    handler or table named for them, rather than through a MATRIX_CALLS row.
+    The HIP lowering has no table route, so every op_id it lowers is here."""
+    return (
+        _named_mma_handler_op_ids(_Lowerer)
+        | _backend_table_op_ids()
+        | _named_mma_handler_op_ids(_HipLowerer)
+        | set(_GFX11_INTEGER_WMMA)
+    )
+
+
+# The MMA op_ids the Python lowerers still lower through a hand-written handler
+# or table. This set only shrinks: an op_id that gains a handler fails until it
+# is described as a MATRIX_CALLS row instead, and an entry whose last handler is
+# gone must go. (The C++ handlers follow through the both-engine tests.)
+_STILL_HAND_WRITTEN = frozenset(
+    {
+        "mfma_f32_16x16x128_fp4fp6fp8",
+        "mfma_f32_16x16x128_fp8",
+        "mfma_f32_16x16x16_bf16",
+        "mfma_f32_16x16x16_f16",
+        "mfma_f32_16x16x32_bf16",
+        "mfma_f32_16x16x32_bf8",
+        "mfma_f32_16x16x32_f16",
+        "mfma_f32_16x16x32_fp8",
+        "mfma_f32_16x16x4_f32",
+        "mfma_f32_16x16x8_xf32",
+        "mfma_f32_32x32x16_bf16",
+        "mfma_f32_32x32x16_bf8",
+        "mfma_f32_32x32x16_f16",
+        "mfma_f32_32x32x16_fp8",
+        "mfma_f32_32x32x2_f32",
+        "mfma_f32_32x32x4_xf32",
+        "mfma_f32_32x32x8_bf16",
+        "mfma_f32_32x32x8_f16",
+        "mfma_f32_4x4x4_bf16",
+        "mfma_f32_4x4x4_f16",
+        "mfma_f64_16x16x4_f64",
+        "mfma_f64_4x4x4_f64",
+        "mfma_scale_f32_16x16x128_f8f6f4",
+        "wmma_f32_16x16x16_bf16",
+        "wmma_f32_16x16x16_f16",
+        "wmma_gfx1250_f32_16x16x128_fp8_fp8",
+        "wmma_gfx1250_f32_16x16x32_bf16",
+        "wmma_gfx1250_f32_16x16x32_f16",
+        "wmma_gfx1250_f32_16x16x64_bf8_bf8",
+        "wmma_gfx1250_f32_16x16x64_bf8_fp8",
+        "wmma_gfx1250_f32_16x16x64_fp8_bf8",
+        "wmma_gfx1250_f32_16x16x64_fp8_fp8",
+        "wmma_gfx12_f32_16x16x16_bf16",
+        "wmma_gfx12_f32_16x16x16_f16",
+        "wmma_i32_16x16x16_iu4",
+        "wmma_i32_16x16x16_iu4_i4_u4",
+        "wmma_i32_16x16x16_iu4_u4_i4",
+        "wmma_i32_16x16x16_iu4_u4_u4",
+        "wmma_i32_16x16x16_iu8",
+        "wmma_i32_16x16x16_iu8_i8_u8",
+        "wmma_i32_16x16x16_iu8_u8_i8",
+        "wmma_i32_16x16x16_iu8_u8_u8",
+    }
+)
+
+
 def test_an_op_id_has_a_call_description_or_a_handler_never_both():
+    """An op_id has one LLVM lowering; the Python lowerers' hand-written ones
+    only shrink; and every op_id a lowerer handles is an atom some target's
+    catalog lists (so the catalog gate can admit it), or a builder-only op_id
+    mapped to such a row."""
     assert sorted(set(MATRIX_CALLS) & _hand_written_op_ids()) == []
+    hand_written = _hand_written_named_op_ids()
+    assert sorted(hand_written - _STILL_HAND_WRITTEN) == [], "new hand-written handler"
+    assert sorted(_STILL_HAND_WRITTEN - hand_written) == [], "stale ratchet entry"
+    listed = {
+        op.op_id for arch in known_arches() for op in ArchTarget.from_gfx(arch).mma.ops
+    }
+    handled = set(MATRIX_CALLS) | _hand_written_op_ids() | hand_written | set(TF32_MMA)
+    assert sorted(handled - listed - set(BUILDER_ONLY_MMA_OP_IDS)) == []
+    assert set(BUILDER_ONLY_MMA_OP_IDS.values()) <= listed
 
 
 @pytest.mark.parametrize("flavor", LLVM_FLAVORS)
@@ -677,7 +860,9 @@ def _call_argument_types(text: str, intrinsic: str) -> list[str]:
 @pytest.mark.parametrize("op_id", sorted(MATRIX_CALLS))
 def test_every_entry_lowers_to_its_declaration_in_both_engines(op_id, flavor):
     """For every table entry: the module declares the derived text and the call
-    passes each argument as the type that declaration names."""
+    passes each argument as the type that declaration names. At a flavor the
+    entry does not lower at (``MatrixCall.lowers_at``), both engines refuse it
+    with the same message instead."""
     call = MATRIX_CALLS[op_id]
     arch = next(a for a in known_arches() if ArchTarget.from_gfx(a).mma.by_op_id(op_id))
     op = ArchTarget.from_gfx(arch).mma.by_op_id(op_id)
@@ -688,6 +873,15 @@ def test_every_entry_lowers_to_its_declaration_in_both_engines(op_id, flavor):
         *(_value_of(b, _operand_type(call.form(x), flavor)) for x in (A, B, C)),
     )
     b.global_store(out, b.thread_id_x(), b.vec_extract(result, 0))
+    if not call.lowers_at(flavor):
+        assert_both_engines_reject(
+            b.kernel,
+            arch,
+            NotImplementedError,
+            llvm23_matrix_op_refusal(op_id, flavor),
+            flavor,
+        )
+        return
     text = lower_with_both_engines(b.kernel, arch, flavor)
 
     assert call.declaration(flavor) in text.splitlines()

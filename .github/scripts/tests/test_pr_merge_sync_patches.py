@@ -2,12 +2,8 @@
 """
 Baseline unit tests for pr_merge_sync_patches.py.
 
-These tests document the CURRENT behavior of every testable function,
-including known-buggy behavior. Tests that capture a known bug are decorated
-with @pytest.mark.xfail(strict=True) and assert the DESIRED behavior.
-When a bug is fixed:
-  1. Remove the @pytest.mark.xfail decorator.
-  2. Run the suite — the test should now pass.
+These tests cover the mirror worker's destination validation, patch application,
+source metadata, provenance, and publication behavior.
 """
 
 import os
@@ -17,17 +13,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
-
-import pytest
+from unittest.mock import ANY, MagicMock, patch
 
 sys.path.insert(0, os.fspath(Path(__file__).parent.parent))
 
 import pr_merge_sync_patches as sut
 from repo_config_model import RepoEntry
-
-FIXTURES = Path(__file__).parent / "fixtures"
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -112,147 +103,63 @@ class GetSubtreeInfoTest(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0].name, "tensile")
 
-    @pytest.mark.xfail(
-        reason="BUG: when no subtrees match the config the caller silently exits 0 — no error is surfaced; after the fix this should raise or trigger a non-zero exit",
-        strict=True,
-    )
-    def test_unmatched_subtree_returns_empty_list(self):
-        with self.assertRaises(SystemExit):
+    def test_unmatched_subtree_fails_with_its_name(self):
+        with self.assertRaisesRegex(RuntimeError, "projects/doesnotexist"):
             sut.get_subtree_info(self.config, ["projects/doesnotexist"])
 
-    def test_unmatched_subtree_logs_warning(self):
-        with self.assertLogs("pr_merge_sync_patches", level="WARNING") as cm:
-            sut.get_subtree_info(self.config, ["projects/doesnotexist"])
-        self.assertTrue(any("doesnotexist" in msg for msg in cm.output))
-
-    def test_mix_of_matched_and_unmatched(self):
-        result = sut.get_subtree_info(
-            self.config, ["projects/rocblas", "projects/doesnotexist"]
-        )
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0].name, "rocblas")
+    def test_mix_of_matched_and_unmatched_fails_before_returning_matches(self):
+        with self.assertRaisesRegex(RuntimeError, "projects/doesnotexist"):
+            sut.get_subtree_info(
+                self.config, ["projects/rocblas", "projects/doesnotexist"]
+            )
 
     def test_empty_subtrees_list_returns_empty(self):
         result = sut.get_subtree_info(self.config, [])
         self.assertEqual(result, [])
 
-    def test_empty_config_returns_empty(self):
-        result = sut.get_subtree_info([], ["projects/rocblas"])
-        self.assertEqual(result, [])
+    def test_empty_config_rejects_requested_subtree(self):
+        with self.assertRaisesRegex(RuntimeError, "projects/rocblas"):
+            sut.get_subtree_info([], ["projects/rocblas"])
 
 
 # ---------------------------------------------------------------------------
-# _extract_commit_message_from_patch
+# _read_source_commit_message
 # ---------------------------------------------------------------------------
 
 
-class ExtractCommitMessageTest(unittest.TestCase):
-    """
-    Tests for _extract_commit_message_from_patch(patch_path: Path) -> str.
+class ReadSourceCommitMessageTest(unittest.TestCase):
 
-    Each test documents current behavior. Tests marked BUG capture
-    known bugs in commit-message extraction.
-
-    Fixtures (tests/fixtures/):
-      simple.patch          - clean [PATCH] prefix + (#42) PR ref, multi-line body,
-                              full diff section. The baseline happy-path input.
-      no_pr_ref.patch       - [PATCH] prefix with no (#NN) suffix. Confirms the
-                              PR-ref regex doesn't corrupt clean subjects.
-      multi_part.patch      - [PATCH 2/5] prefix. Exposes BUG: only the bare
-                              "[PATCH]" token is stripped; "[PATCH N/M]" leaks through.
-      mime_encoded.patch    - Subject encoded as =?UTF-8?q?...?=. Exposes BUG:
-                              no MIME decoding is performed.
-      folded_subject.patch  - Long subject folded across two lines (RFC 2822).
-                              Exposes BUG: only the first line is captured.
-      body_with_dashes.patch - Commit body contains a "---...---" visual separator.
-                              Exposes BUG: any line starting with "---" stops
-                              extraction, truncating the rest of the body.
-    """
-
-    def test_simple_patch_subject_and_body_are_present(self):
-        # Checks overall shape: subject is clean, body text is preserved.
-        # Individual properties (prefix stripping, PR-ref stripping, diff exclusion)
-        # are each covered by their own dedicated tests below.
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertTrue(result.startswith("Fix the off-by-one error"))
-        self.assertIn("loop bounds", result)
-        self.assertIn("Signed-off-by", result)
-
-    def test_simple_patch_does_not_include_diff_lines(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertNotIn("diff --git", result)
-        self.assertNotIn("@@", result)
-
-    def test_pr_ref_is_stripped_from_subject(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertNotIn("(#42)", result)
-
-    def test_patch_prefix_stripped_for_single_patch(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertFalse(result.startswith("[PATCH]"))
-
-    def test_no_pr_ref_leaves_subject_unchanged(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "no_pr_ref.patch")
-        self.assertTrue(result.startswith("Fix the thing without a PR ref"))
-
-    @pytest.mark.xfail(
-        reason="BUG: [PATCH N/M] prefixes are not stripped; only the literal '[PATCH]' token is matched so '[PATCH 2/5]' leaks through",
-        strict=True,
-    )
-    def test_multi_part_patch_prefix_is_NOT_stripped(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "multi_part.patch")
-        self.assertFalse(result.startswith("[PATCH"))
-
-    @pytest.mark.xfail(
-        reason="BUG: MIME-encoded words (=?UTF-8?q?...?=) in the Subject line are left as raw encoded text; the current code performs no MIME decoding",
-        strict=True,
-    )
-    def test_mime_encoded_subject_is_NOT_decoded(self):
-        result = sut._extract_commit_message_from_patch(FIXTURES / "mime_encoded.patch")
-        self.assertNotIn("=?UTF-8?q?", result)
-        self.assertIn("mémoire", result)
-
-    @pytest.mark.xfail(
-        reason="BUG: when git folds a long Subject across multiple lines (RFC 2822) the current code reads only the first line; the continuation is picked up as body text instead of being joined into the subject",
-        strict=True,
-    )
-    def test_folded_subject_continuation_is_included_verbatim(self):
-        result = sut._extract_commit_message_from_patch(
-            FIXTURES / "folded_subject.patch"
-        )
-        self.assertIn("across two lines", result.splitlines()[0])
-
-    def test_body_stops_at_patch_separator(self):
-        # The "---" line that separates the commit message from the stat/diff
-        # should NOT appear in the extracted message.
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        # The separator itself should not appear.
-        self.assertNotIn("\n---\n", result)
-
-    @pytest.mark.xfail(
-        reason="BUG: any line starting with '---' is treated as the patch separator and stops extraction, truncating legitimate body content that contains visual separator lines",
-        strict=True,
-    )
-    def test_body_stops_at_first_line_starting_with_dashes(self):
-        result = sut._extract_commit_message_from_patch(
-            FIXTURES / "body_with_dashes.patch"
-        )
-        self.assertIn("second paragraph", result)
-
-    def test_patch_with_no_subject_line_returns_empty_string(self):
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".patch", delete=False) as f:
-            f.write(
-                "From: Someone <s@example.com>\nDate: Mon, 18 Aug 2026 10:00:00 -0400\n\nBody\n---\n"
+    def test_reads_lossless_message_and_strips_only_trailing_pr_reference(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            make_git_repo(repo)
+            message = (
+                "feat: preserve a deliberately long naïve source subject without "
+                "mail-header folding or MIME encoding (#42)\n\n"
+                "First paragraph.\n\n"
+                "--- visual separator ---\n\n"
+                "Second paragraph.\n\n"
+                "Co-authored-by: Contributor <contributor@example.com>\n"
             )
-            tmp = Path(f.name)
-        self.addCleanup(tmp.unlink)
-        result = sut._extract_commit_message_from_patch(tmp)
-        self.assertEqual(result, "")
+            self.assertGreater(len(message.splitlines()[0]), 76)
+            message_file = repo / "message.txt"
+            message_file.write_text(message, encoding="utf-8")
+            _git(["commit", "--allow-empty", "-F", str(message_file)], cwd=repo)
+            merge_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
 
-    def test_returns_stripped_string(self):
-        # Leading/trailing whitespace should be stripped from the final result.
-        result = sut._extract_commit_message_from_patch(FIXTURES / "simple.patch")
-        self.assertEqual(result, result.strip())
+            result = sut._read_source_commit_message(merge_sha, repo)
+
+        self.assertEqual(
+            result,
+            message.replace(" (#42)\n", "\n", 1).rstrip(),
+        )
+
+    def test_subject_without_pr_reference_is_unchanged(self):
+        with patch.object(sut, "_run_git", return_value="subject\n\nbody"):
+            result = sut._read_source_commit_message("abc1234")
+        self.assertEqual(result, "subject\n\nbody")
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +187,6 @@ class FormatCommitMessageTest(unittest.TestCase):
             "ROCm/rocm-libraries", 1, "a" * 40, "My message"
         )
         lines = result.splitlines()
-        # annotation line, blank line, original message
         self.assertEqual(lines[1], "")
         self.assertEqual(lines[2], "My message")
 
@@ -297,6 +203,18 @@ class FormatCommitMessageTest(unittest.TestCase):
             "ROCm/rocm-libraries", 1234, "a" * 40, "msg"
         )
         self.assertIn("#1234", result)
+
+
+class AuthenticatedRemoteTest(unittest.TestCase):
+
+    def test_missing_token_has_actionable_error(self):
+        env = {key: value for key, value in os.environ.items() if key != "GH_TOKEN"}
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            sut, "_run_git"
+        ) as run_git:
+            with self.assertRaisesRegex(RuntimeError, "GH_TOKEN.*not set"):
+                sut._set_authenticated_remote(Path("/tmp/repo"), "ROCm/rocblas")
+        run_git.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -524,15 +442,18 @@ class ApplyPatchTest(unittest.TestCase):
         self.repo = Path(self._tmpdir.name) / "repo"
         self.repo.mkdir()
         make_git_repo(self.repo)
-        make_initial_commit(self.repo, "file.txt", "line1\nline2\nline3\n")
+        base_content = "".join(f"line{i}\n" for i in range(1, 10))
+        make_initial_commit(self.repo, "file.txt", base_content)
 
         patch_repo = Path(self._tmpdir.name) / "patch_repo"
         patch_repo.mkdir()
         make_git_repo(patch_repo)
-        make_initial_commit(patch_repo, "file.txt", "line1\nline2\nline3\n")
-        (patch_repo / "file.txt").write_text("line1\nline2 modified\nline3\n")
+        make_initial_commit(patch_repo, "file.txt", base_content)
+        (patch_repo / "file.txt").write_text(
+            base_content.replace("line5\n", "line5 modified\n")
+        )
         _git(["add", "file.txt"], cwd=patch_repo)
-        _git(["commit", "-m", "modify line2"], cwd=patch_repo)
+        _git(["commit", "-m", "modify line5"], cwd=patch_repo)
 
         self.patch_file = Path(self._tmpdir.name) / "change.patch"
         subprocess.run(
@@ -545,26 +466,150 @@ class ApplyPatchTest(unittest.TestCase):
         self._tmpdir.cleanup()
 
     def test_clean_patch_applied_successfully(self):
-        sut._apply_patch(self.repo, self.patch_file)
-        content = (self.repo / "file.txt").read_text()
-        self.assertIn("line2 modified", content)
-
-    @pytest.mark.xfail(
-        reason="BUG: applying a patch a second time raises RuntimeError; there is no already-synced guard and no --3way flag so it errors out instead of being a no-op",
-        strict=True,
-    )
-    def test_applying_same_patch_twice_raises(self):
-        sut._apply_patch(self.repo, self.patch_file)
-        _git(["add", "."], cwd=self.repo)
-        _git(["commit", "-m", "apply patch"], cwd=self.repo)
-
-        sut._apply_patch(self.repo, self.patch_file)  # should be a no-op, not raise
-
-    def test_patch_failure_raises_runtime_error(self):
-        # Corrupt the working tree so the patch cannot apply cleanly.
-        (self.repo / "file.txt").write_text("completely different content\n")
-        with self.assertRaises(RuntimeError):
+        with patch.object(sut, "_run_git", wraps=sut._run_git) as run_git:
             sut._apply_patch(self.repo, self.patch_file)
+
+        expected = "".join(
+            "line5 modified\n" if i == 5 else f"line{i}\n" for i in range(1, 10)
+        )
+        self.assertEqual((self.repo / "file.txt").read_text(), expected)
+        self.assertEqual(
+            [call.args[0] for call in run_git.call_args_list],
+            [["apply", str(self.patch_file)]],
+        )
+
+    def test_drifted_context_uses_three_way_fallback(self):
+        # Change context that the patch does not modify. Strict application fails,
+        # while the common base blobs let --3way merge both independent edits.
+        drifted_content = "".join(
+            "line2 drifted\n" if i == 2 else f"line{i}\n" for i in range(1, 10)
+        )
+        (self.repo / "file.txt").write_text(drifted_content)
+        _git(["add", "file.txt"], cwd=self.repo)
+        _git(["commit", "-m", "drift patch context"], cwd=self.repo)
+
+        with patch.object(sut, "_run_git", wraps=sut._run_git) as run_git:
+            sut._apply_patch(self.repo, self.patch_file)
+
+        expected = drifted_content.replace("line5\n", "line5 modified\n")
+        self.assertEqual((self.repo / "file.txt").read_text(), expected)
+        self.assertEqual(
+            [call.args[0] for call in run_git.call_args_list],
+            [
+                ["apply", str(self.patch_file)],
+                ["apply", "--3way", str(self.patch_file)],
+            ],
+        )
+
+    def test_already_present_patch_records_empty_provenance_commit(self):
+        sut._apply_patch(self.repo, self.patch_file)
+        sut._stage_changes(self.repo)
+        sut._commit_changes(
+            self.repo, "first sync", "Original Author", "author@example.com"
+        )
+
+        sut._apply_patch(self.repo, self.patch_file)
+        sut._stage_changes(self.repo)
+        self.assertFalse(sut._has_staged_changes(self.repo))
+
+        sut._commit_changes(
+            self.repo,
+            "provenance for existing content",
+            "Original Author",
+            "author@example.com",
+            allow_empty=True,
+        )
+        subject = subprocess.check_output(
+            ["git", "log", "-1", "--format=%s"], cwd=self.repo, text=True
+        ).strip()
+        self.assertEqual(subject, "provenance for existing content")
+
+    def test_patch_failure_reports_both_attempts(self):
+        # Change the same line as the patch, making the three-way merge conflict.
+        conflicting_content = "".join(
+            "conflicting line5\n" if i == 5 else f"line{i}\n" for i in range(1, 10)
+        )
+        (self.repo / "file.txt").write_text(conflicting_content)
+        _git(["add", "file.txt"], cwd=self.repo)
+        _git(["commit", "-m", "conflict with patch"], cwd=self.repo)
+
+        with self.assertRaises(RuntimeError) as raised:
+            sut._apply_patch(self.repo, self.patch_file)
+
+        message = str(raised.exception)
+        self.assertIn("Strict apply failure:", message)
+        self.assertIn(f"git apply {self.patch_file}", message)
+        self.assertIn("Three-way apply failure:", message)
+        self.assertIn(f"git apply --3way {self.patch_file}", message)
+
+
+# ---------------------------------------------------------------------------
+# _is_already_synced — provenance-log guard
+# ---------------------------------------------------------------------------
+
+
+class AlreadySyncedTest(unittest.TestCase):
+
+    MONOREPO = "ROCm/rocm-libraries"
+    PR = 42
+    MERGE_SHA = "abc1234def567890"
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmpdir.name)
+        make_git_repo(self.repo)
+        make_initial_commit(self.repo)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def _commit_message(self, subject: str, body: str | None = None) -> None:
+        args = ["commit", "--allow-empty", "-m", subject]
+        if body is not None:
+            args.extend(["-m", body])
+        _git(args, cwd=self.repo)
+
+    def _is_synced(
+        self,
+        *,
+        monorepo: str = MONOREPO,
+        pr: int = PR,
+        merge_sha: str = MERGE_SHA,
+    ) -> bool:
+        return sut._is_already_synced(self.repo, monorepo, pr, merge_sha)
+
+    def test_formatted_provenance_is_detected_below_head(self):
+        message = sut._format_commit_message(
+            self.MONOREPO, self.PR, self.MERGE_SHA, "Original subject"
+        )
+        self._commit_message(message)
+        self._commit_message("later unrelated commit")
+
+        self.assertTrue(self._is_synced())
+
+    def test_different_pr_is_not_detected(self):
+        marker = sut._sync_annotation(self.MONOREPO, self.PR - 1, self.MERGE_SHA)
+        self._commit_message(marker)
+
+        self.assertFalse(self._is_synced())
+
+    def test_different_monorepo_is_not_detected(self):
+        marker = sut._sync_annotation("ROCm/another-repo", self.PR, self.MERGE_SHA)
+        self._commit_message(marker)
+
+        self.assertFalse(self._is_synced())
+
+    def test_different_merge_sha_is_not_detected(self):
+        marker = sut._sync_annotation(self.MONOREPO, self.PR, "def5678abc1234")
+        self._commit_message(marker)
+
+        self.assertFalse(self._is_synced())
+
+    def test_marker_quoted_only_in_body_is_not_detected(self):
+        marker = sut._sync_annotation(self.MONOREPO, self.PR, self.MERGE_SHA)
+        self._commit_message("ordinary commit", f"Diagnostic output quoted {marker}")
+
+        self.assertFalse(self._is_synced())
 
 
 # ---------------------------------------------------------------------------
@@ -760,33 +805,99 @@ class PushChangesTest(unittest.TestCase):
 
 class ApplyPatchToSubrepoTest(unittest.TestCase):
 
-    def test_dry_run_skips_all_git_operations(self):
-        """In dry-run mode the function must log and return without cloning."""
+    def test_dry_run_inspects_provenance_then_skips_mutating_git_operations(self):
         with patch.object(sut, "_clone_subrepo") as mock_clone, patch.object(
+            sut, "_is_already_synced", return_value=False
+        ) as already_synced, patch.object(
             sut, "_apply_patch"
-        ) as mock_apply, patch.object(sut, "_push_changes") as mock_push:
+        ) as mock_apply, patch.object(
+            sut, "_push_changes"
+        ) as mock_push:
             sut.apply_patch_to_subrepo(
                 entry=make_entry("rocblas"),
                 monorepo_url="ROCm/rocm-libraries",
                 monorepo_pr=1,
-                patch_path=FIXTURES / "simple.patch",
+                patch_path=Path("/tmp/test.patch"),
                 author_name="Jane Doe",
                 author_email="jane@example.com",
                 merge_sha="abc1234",
+                original_commit_msg="Original source message",
                 dry_run=True,
             )
-        # The production code clones before checking --dry-run, so _clone_subrepo
-        # is called even in dry-run mode. If that changes, update this assertion.
         mock_clone.assert_called_once()
+        already_synced.assert_called_once_with(ANY, "ROCm/rocm-libraries", 1, "abc1234")
         mock_apply.assert_not_called()
         mock_push.assert_not_called()
+
+    def test_already_synced_pr_skips_apply_commit_and_push(self):
+        with patch.object(sut, "_clone_subrepo"), patch.object(
+            sut, "_is_already_synced", return_value=True
+        ) as already_synced, patch.object(
+            sut, "_apply_patch"
+        ) as mock_apply, patch.object(
+            sut, "_commit_changes"
+        ) as mock_commit, patch.object(
+            sut, "_push_changes"
+        ) as mock_push:
+            sut.apply_patch_to_subrepo(
+                entry=make_entry("rocblas"),
+                monorepo_url="ROCm/rocm-libraries",
+                monorepo_pr=99,
+                patch_path=Path("/tmp/test.patch"),
+                author_name="Jane Doe",
+                author_email="jane@example.com",
+                merge_sha="abc1234",
+                original_commit_msg="Original source message",
+                dry_run=False,
+            )
+
+        already_synced.assert_called_once_with(
+            ANY, "ROCm/rocm-libraries", 99, "abc1234"
+        )
+        mock_apply.assert_not_called()
+        mock_commit.assert_not_called()
+        mock_push.assert_not_called()
+
+    def test_content_without_provenance_records_empty_commit(self):
+        with patch.object(sut, "_clone_subrepo"), patch.object(
+            sut, "_is_already_synced", return_value=False
+        ), patch.object(sut, "_configure_git_user"), patch.object(
+            sut, "_apply_patch"
+        ), patch.object(
+            sut, "_stage_changes"
+        ), patch.object(
+            sut, "_has_staged_changes", return_value=False
+        ), patch.object(
+            sut, "_commit_changes"
+        ) as mock_commit, patch.object(
+            sut, "_set_authenticated_remote"
+        ), patch.object(
+            sut, "_push_changes"
+        ):
+            sut.apply_patch_to_subrepo(
+                entry=make_entry("rocblas"),
+                monorepo_url="ROCm/rocm-libraries",
+                monorepo_pr=99,
+                patch_path=Path("/tmp/test.patch"),
+                author_name="Jane Doe",
+                author_email="jane@example.com",
+                merge_sha="abc1234",
+                original_commit_msg="Original source message",
+                dry_run=False,
+            )
+
+        self.assertTrue(mock_commit.call_args.kwargs["allow_empty"])
 
     def test_non_dry_run_commits_and_pushes(self):
         """The full pipeline runs commit and push exactly once."""
         with patch.object(sut, "_clone_subrepo"), patch.object(
-            sut, "_configure_git_user"
-        ), patch.object(sut, "_apply_patch"), patch.object(
+            sut, "_is_already_synced", return_value=False
+        ), patch.object(sut, "_configure_git_user"), patch.object(
+            sut, "_apply_patch"
+        ), patch.object(
             sut, "_stage_changes"
+        ), patch.object(
+            sut, "_has_staged_changes", return_value=True
         ), patch.object(
             sut, "_commit_changes"
         ) as mock_commit, patch.object(
@@ -798,14 +909,61 @@ class ApplyPatchToSubrepoTest(unittest.TestCase):
                 entry=make_entry("rocblas"),
                 monorepo_url="ROCm/rocm-libraries",
                 monorepo_pr=99,
-                patch_path=FIXTURES / "simple.patch",
+                patch_path=Path("/tmp/test.patch"),
                 author_name="Jane Doe",
                 author_email="jane@example.com",
                 merge_sha="abc1234",
+                original_commit_msg="Original source message",
                 dry_run=False,
             )
         mock_commit.assert_called_once()
+        self.assertFalse(mock_commit.call_args.kwargs["allow_empty"])
         mock_push.assert_called_once()
+
+
+class SyncPullRequestTest(unittest.TestCase):
+
+    def test_rejects_commit_that_does_not_match_planned_push_sha(self):
+        client = MagicMock()
+        client.get_squash_merge_commit.return_value = "actual"
+        with self.assertRaisesRegex(RuntimeError, "expected expected"):
+            sut.sync_pull_request(
+                client,
+                [make_entry("rocblas")],
+                "ROCm/rocm-libraries",
+                42,
+                ["projects/rocblas"],
+                expected_merge_sha="expected",
+            )
+
+    def test_resolves_author_once_then_processes_requested_subtrees(self):
+        client = MagicMock()
+        client.get_squash_merge_commit.return_value = "abc1234"
+        config = [make_entry("rocblas"), make_entry("hipcub")]
+        with patch.object(
+            sut, "_read_source_commit_message", return_value="Original source message"
+        ) as source_message, patch.object(
+            sut, "resolve_patch_author", return_value=("Author", "author@example.com")
+        ) as author, patch.object(
+            sut, "generate_patch"
+        ), patch.object(
+            sut, "apply_patch_to_subrepo"
+        ) as apply:
+            sut.sync_pull_request(
+                client,
+                config,
+                "ROCm/rocm-libraries",
+                42,
+                ["projects/rocblas", "projects/hipcub"],
+                expected_merge_sha="abc1234",
+                dry_run=True,
+            )
+
+        source_message.assert_called_once_with("abc1234")
+        author.assert_called_once_with(client, "ROCm/rocm-libraries", 42)
+        self.assertEqual(apply.call_count, 2)
+        for call in apply.call_args_list:
+            self.assertEqual(call.args[-2], "Original source message")
 
 
 if __name__ == "__main__":

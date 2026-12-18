@@ -13,6 +13,7 @@ from rocke.core.codegen_policy import (
     SchedulerStrategy,
     apply_codegen_policy,
     codegen_policy_for_kernel,
+    scheduler_strategy_reason,
 )
 from rocke.core.ir import IRBuilder
 from rocke.core.ir_serialize import parse, serialize
@@ -20,7 +21,7 @@ from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
 from rocke.helpers.autotune import AutotuneConfig
 from rocke.helpers.compile import (
     _comgr_options_for_kernel,
-    compile_kernel_via_hipcc,
+    compile_kernel_via_hip,
 )
 
 
@@ -57,10 +58,21 @@ class TestCodegenPolicy(unittest.TestCase):
                 )
 
     def test_invalid_scheduler_strategies_are_rejected(self):
-        for value in ("", "default", "ITERATIVE-ILP", 1, True, object()):
+        """The ValueError text, word for word: the C++ engine's
+        rocke_scheduler_strategy_reason writes the same text, so a change
+        here must be made there too."""
+        for value in ("", "default", "ITERATIVE-ILP", "it's", 1, True, object()):
             with self.subTest(value=value):
-                with self.assertRaises(ValueError):
+                with self.assertRaises(ValueError) as ctx:
                     CodegenPolicy(scheduler_strategy=value)
+                self.assertEqual(
+                    str(ctx.exception),
+                    f"unsupported scheduler_strategy {value!r}; expected one of: "
+                    "iterative-ilp, iterative-maxocc, iterative-minreg, max-ilp, "
+                    "max-memory-clause, or None",
+                )
+                self.assertEqual(scheduler_strategy_reason(value), str(ctx.exception))
+        self.assertIsNone(scheduler_strategy_reason(None))
 
     def test_apply_and_remove_policy(self):
         kernel = _kernel()
@@ -139,11 +151,11 @@ class TestCodegenPolicy(unittest.TestCase):
         apply_codegen_policy(kernel, CodegenPolicy(scheduler_strategy="max-ilp"))
         self.assertEqual(_comgr_options_for_kernel(kernel), ["-O3"])
 
-    def test_hipcc_rejects_a_policy_it_cannot_honor(self):
+    def test_hip_compiler_rejects_a_policy_it_cannot_honor(self):
         kernel = _kernel()
         apply_codegen_policy(kernel, CodegenPolicy(scheduler_strategy="max-ilp"))
         with self.assertRaisesRegex(ValueError, "does not support scheduler_strategy"):
-            compile_kernel_via_hipcc(kernel)
+            compile_kernel_via_hip(kernel)
 
     def test_autotune_extra_carries_policy_without_api_change(self):
         policy = CodegenPolicy(scheduler_strategy="iterative-maxocc")

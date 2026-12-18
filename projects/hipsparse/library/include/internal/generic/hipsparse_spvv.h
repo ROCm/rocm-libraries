@@ -54,11 +54,13 @@ extern "C" {
 *  computeType         floating point precision for the SpVV computation.
 *  @param[out]
 *  pBufferSizeInBytes  number of bytes of the temporary storage buffer.
+*                      \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p vecX, \p vecY, \p result, or 
-*          \p pBufferSizeInBytes is nullptr.
+*          \p pBufferSizeInBytes is nullptr, or \p opX or \p computeType is not a valid value of its
+*          enumeration type.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p computeType is currently not supported.
 */
 HIPSPARSE_EXPORT
@@ -152,7 +154,8 @@ hipsparseStatus_t hipsparseSpVV_bufferSize(hipsparseHandle_t     handle,
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p vecX, \p vecY, \p result, or \p externalBuffer
-*               pointer is invalid.
+*               pointer is invalid, or \p opX or \p computeType is not a valid value of its
+*               enumeration type.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p computeType is currently not
 *               supported.
 */

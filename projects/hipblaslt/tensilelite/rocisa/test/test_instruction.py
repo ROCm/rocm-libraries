@@ -463,6 +463,8 @@ def test_instruction_vmax_f16_true16():
     ])
     assembler = shutil.which("amdclang++", path=search_path) or "amdclang++"
     ri = rocisa.rocIsa.getInstance()
+    prev = ri.getKernel()
+    prev_isa, prev_wavefront = tuple(prev.isa), prev.wavefrontSize
     ri.init(isa, assembler, False)
     ri.setKernel(isa, 32)
     assert ri.getArchCaps()["NoSDWA"], "expected NoSDWA cap for gfx11"
@@ -470,7 +472,7 @@ def test_instruction_vmax_f16_true16():
     try:
         low = HighBitSel.LOW
 
-        # abs() source (the activation-clamp shape from AMaxGenerator.max_per_data).
+        # abs() source (the activation-clamp shape from amax_generator.AMaxKernelGenerator.max_per_data).
         inst = VMaxF16(t16(vgpr("Output"), low), t16(vgpr("Output"), low),
                        t16(vgpr("Value+0", isAbs=True), low))
         s = str(inst)
@@ -493,9 +495,310 @@ def test_instruction_vmax_f16_true16():
             s2,
         ), f"merge clamp not in true16 form: {s2!r}"
     finally:
-        legacy = (9, 4, 2)
-        ri.init(legacy, assembler, False)
-        ri.setKernel(legacy, 64)
+        # Restore whatever ISA was active before, not a fixed one: later modules
+        # (e.g. test_container.py on gfx90a) depend on the ISA they configured.
+        restore_isa, restore_wavefront = (
+            (prev_isa, prev_wavefront) if prev_isa != (0, 0, 0) else ((9, 4, 2), 64))
+        ri.init(restore_isa, assembler, False)
+        ri.setKernel(restore_isa, restore_wavefront)
+
+
+# ---------------------------------------------------------------------------
+# MFMAInstruction.negAcc: accumulator-only negate (dst = a*b - acc2).
+# ---------------------------------------------------------------------------
+#
+# gfx1251 complex low-precision kernels emit pairs of WMMAs that negate only
+# the accumulator input, printed as the " neg_lo:[0,0,1]" modifier. Two things
+# are pinned here: an instruction with negAcc unset prints no accumulator-negate
+# modifier, leaving its other modifiers as they are, and the modifier lands
+# after the matrix_a_reuse / matrix_b_reuse hints. The assembler accepts neg_lo
+# only after those hints.
+
+_WMMA_ISA = (12, 5, 1)
+_WMMA_BASE = "v_wmma_f32_16x16x32_f16 v[0:7], v[8:15], v[16:23], v[0:7]"
+_NEG_ACC = " neg_lo:[0,0,1]"
+
+
+def _wmma_assembler():
+    import os
+    import shutil
+
+    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
+    search_path = os.pathsep.join([
+        os.path.join(rocm_path, "bin"),
+        os.path.join(rocm_path, "lib", "llvm", "bin"),
+    ])
+    return shutil.which("amdclang++", path=search_path) or "amdclang++"
+
+
+@pytest.fixture
+def wmma_gfx1251():
+    """Bind gfx1251 for one test and yield the assembler path.
+
+    The expected strings below are the gfx1251 WMMA spellings, so the test is
+    skipped when the assembler found does not know that target (rocisa then
+    probes every WMMA cap as 0 and prints a different mnemonic).
+    """
+    assembler = _wmma_assembler()
+    ri = rocisa.rocIsa.getInstance()
+    previous = ri.getKernel()
+    previous_indices = dict(ri.getVgprIdx())
+    previous_msb = ri.getVgprMsb()
+    ri.init(_WMMA_ISA, assembler, False)
+    ri.setKernel(_WMMA_ISA, 32)
+    try:
+        if not ri.getAsmCaps()["HasWMMA_V3"]:
+            pytest.skip(f"{assembler} does not assemble gfx1251 WMMA")
+        yield assembler
+    finally:
+        # Hand back the kernel, VGPR index map and MSB that were bound when the
+        # test started; setKernel alone resets the last two.
+        ri.setKernel(tuple(previous.isa), previous.wavefrontSize)
+        for name, index in previous_indices.items():
+            ri.setVgprIdx(name, index)
+        ri.setVgprMsb(previous_msb)
+
+
+def _wmma_f16(**kwargs):
+    from rocisa.enum import InstType
+    from rocisa.instruction import MFMAInstruction
+
+    return MFMAInstruction(instType=InstType.INST_F16, accType=InstType.INST_F32,
+                           variant=[16, 16, 32, 1], mfma1k=False,
+                           acc=vgpr(0, 8), a=vgpr(8, 8), b=vgpr(16, 8), acc2=vgpr(0, 8),
+                           **kwargs)
+
+
+# (constructor kwargs, text printed after the operands when negAcc is unset)
+_WMMA_DEFAULT_CASES = [
+    ({}, ""),
+    ({"reuseA": True}, " matrix_a_reuse"),
+    ({"reuseB": True}, " matrix_b_reuse"),
+    ({"reuseA": True, "reuseB": True}, " matrix_a_reuse matrix_b_reuse"),
+    ({"neg": True}, " neg_lo:[1,1]"),
+    # The operand negate keeps its position ahead of the reuse hints. This string
+    # is pinned as text only: the assembler rejects neg_lo before a reuse hint.
+    ({"neg": True, "reuseA": True, "reuseB": True}, " neg_lo:[1,1] matrix_a_reuse matrix_b_reuse"),
+    ({"comment": "c"}, " // c"),
+]
+
+# (constructor kwargs, text printed after the operands when negAcc is set)
+_WMMA_NEG_ACC_CASES = [
+    ({}, _NEG_ACC),
+    ({"reuseA": True}, " matrix_a_reuse" + _NEG_ACC),
+    ({"reuseB": True}, " matrix_b_reuse" + _NEG_ACC),
+    ({"reuseA": True, "reuseB": True}, " matrix_a_reuse matrix_b_reuse" + _NEG_ACC),
+    ({"comment": "c"}, _NEG_ACC + " // c"),
+]
+
+
+@pytest.mark.parametrize("kwargs, suffix", _WMMA_DEFAULT_CASES)
+def test_mfma_neg_acc_defaults_off_and_keeps_text(wmma_gfx1251, kwargs, suffix):
+    inst = _wmma_f16(**kwargs)
+    assert inst.negAcc is False
+    assert str(inst) == _WMMA_BASE + suffix + "\n"
+    assert _NEG_ACC not in str(inst)
+
+
+@pytest.mark.parametrize("kwargs, suffix", _WMMA_NEG_ACC_CASES)
+def test_mfma_neg_acc_modifier_follows_reuse_hints(wmma_gfx1251, kwargs, suffix):
+    inst = _wmma_f16(**kwargs)
+    before = str(inst)
+    inst.negAcc = True
+    assert inst.negAcc is True
+    text = str(inst)
+    assert text == _WMMA_BASE + suffix + "\n"
+
+    code = text.split(" //")[0].rstrip("\n")
+    assert code.endswith(_NEG_ACC)
+    assert text.count("neg_lo") == 1
+    for hint in ("matrix_a_reuse", "matrix_b_reuse"):
+        if hint in before:
+            assert code.index(hint) < code.index("neg_lo"), text
+
+    # Clearing the flag restores the text printed without it exactly.
+    inst.negAcc = False
+    assert str(inst) == before
+
+
+@pytest.mark.parametrize("kwargs", [c[0] for c in _WMMA_NEG_ACC_CASES])
+def test_mfma_neg_acc_text_assembles(wmma_gfx1251, kwargs, tmp_path):
+    # The assembler rejects neg_lo ahead of a reuse hint, e.g.
+    # " neg_lo:[0,0,1] matrix_a_reuse"; only the order rocisa prints for the
+    # accumulator negate is valid, so feed the printed text straight to it.
+    import subprocess
+
+    inst = _wmma_f16(**kwargs)
+    inst.negAcc = True
+    src = tmp_path / "wmma.s"
+    src.write_text(str(inst))
+    proc = subprocess.run(
+        [wmma_gfx1251, "-x", "assembler", "-target", "amdgcn-amd-amdhsa", "-mcpu=gfx1251",
+         "-c", str(src), "-o", str(tmp_path / "wmma.o")],
+        capture_output=True, text=True)
+    assert proc.returncode == 0, f"{str(inst)!r} rejected:\n{proc.stderr}"
+
+
+def _wmma_iu8(**kwargs):
+    from rocisa.enum import InstType
+    from rocisa.instruction import MFMAInstruction
+
+    return MFMAInstruction(instType=InstType.INST_U8, accType=InstType.INST_I32,
+                           variant=[16, 16, 64, 1], mfma1k=False,
+                           acc=vgpr(0, 8), a=vgpr(8, 8), b=vgpr(16, 8), acc2=vgpr(0, 8),
+                           **kwargs)
+
+
+# negAcc is printed only on a WMMA with an f16, bf16 or f32 accumulator and
+# never together with neg. On gfx1251 the assembler rejects the operand bits on
+# those forms and accepts them on the integer form (see the next test).
+@pytest.mark.parametrize("make, kwargs", [
+    (_wmma_f16, {"neg": True}),
+    (_wmma_f16, {"neg": True, "reuseA": True, "reuseB": True}),
+    (_wmma_iu8, {}),
+    (_wmma_iu8, {"neg": True}),
+])
+def test_mfma_neg_acc_rejects_unencodable_request(wmma_gfx1251, make, kwargs):
+    inst = make(**kwargs)
+    text = str(inst)  # prints while negAcc is unset
+    inst.negAcc = True
+    with pytest.raises(RuntimeError, match="negAcc"):
+        str(inst)
+    with pytest.raises(RuntimeError, match="negAcc"):
+        inst.getParams()
+    inst.negAcc = False
+    assert str(inst) == text
+
+
+def test_mfma_operand_neg_text_assembles_on_integer_form(wmma_gfx1251, tmp_path):
+    import subprocess
+
+    inst = _wmma_iu8(neg=True)
+    assert str(inst).rstrip("\n").endswith(" neg_lo:[1,1]"), str(inst)
+    src = tmp_path / "wmma.s"
+    src.write_text(str(inst))
+    proc = subprocess.run(
+        [wmma_gfx1251, "-x", "assembler", "-target", "amdgcn-amd-amdhsa", "-mcpu=gfx1251",
+         "-c", str(src), "-o", str(tmp_path / "wmma.o")],
+        capture_output=True, text=True)
+    assert proc.returncode == 0, f"{str(inst)!r} rejected:\n{proc.stderr}"
+
+
+def test_mfma_neg_acc_survives_copy(wmma_gfx1251):
+    import copy
+
+    from rocisa.code import Module
+
+    inst = _wmma_f16(reuseA=True, reuseB=True)
+    inst.negAcc = True
+    expected = str(inst)
+
+    clone = copy.deepcopy(inst)
+    assert clone.negAcc is True
+    assert str(clone) == expected
+
+    # The copy owns its flag.
+    inst.negAcc = False
+    assert clone.negAcc is True
+    assert str(clone) == expected
+    assert copy.deepcopy(inst).negAcc is False
+
+    # Instructions are copied when a Module is, e.g. for a second loop body.
+    module = Module("pair")
+    module.add(clone)
+    module.add(_wmma_f16(reuseA=True, reuseB=True))
+    module_copy = copy.deepcopy(module)
+    assert str(module_copy) == str(module)
+    assert [i.negAcc for i in module_copy.items()] == [True, False]
+
+
+@pytest.mark.parametrize("kwargs, neg_acc, modifier", [
+    ({}, False, ""),
+    ({"neg": True}, False, " neg_lo:[1,1]"),
+    ({}, True, _NEG_ACC),
+    ({"reuseA": True, "reuseB": True}, True, _NEG_ACC),
+])
+def test_mfma_neg_acc_params_match_text(wmma_gfx1251, kwargs, neg_acc, modifier):
+    inst = _wmma_f16(**kwargs)
+    inst.negAcc = neg_acc
+    params = inst.getParams()
+    assert [str(p) for p in params[:4]] == ["v[0:7]", "v[8:15]", "v[16:23]", "v[0:7]"]
+    assert params[4] == modifier
+
+    # str() prints the same operands and the same modifier, once each.
+    text = str(inst)
+    assert text.startswith(_WMMA_BASE)
+    tail = text[len(_WMMA_BASE):]
+    assert tail.count("neg_lo") == (1 if modifier else 0)
+    assert modifier in tail
+
+
+def _lower_wmma_lines(instructions, via_logical):
+    """Lower the instructions through StinkyTofu and return the emitted WMMA
+    lines without their comments."""
+    from rocisa.code import Module, SignatureBase
+
+    if not rocisa.isSupportedByStinkyTofu(_WMMA_ISA):
+        pytest.skip("gfx1251 not registered in StinkyTofu BackendRegistry")
+    mod = Module("neg_acc")
+    for inst in instructions:
+        mod.add(inst)
+    mod.setParent()
+    sig = SignatureBase(kernelName="neg_acc", kernArgsVersion=1, codeObjectVersion="4",
+                        groupSegmentSize=0, sgprWorkGroup=(1, 1, 0), vgprWorkItem=0,
+                        flatWorkGroupSize=32, numSgprPreload=0)
+    st = rocisa.toStinkyTofuModule(mod, _WMMA_ISA, "neg_acc", signature=sig,
+                                   options={"OptLevel": 0, "LowerViaLogicalIR": via_logical})
+    st.runOptimizationPipeline()
+    return [line.split("//")[0].strip() for line in st.emitAssembly().splitlines()
+            if line.strip().startswith("v_wmma")]
+
+
+def _neg_lo_tokens(text):
+    import re
+
+    return re.findall(r"neg_lo:\[[\d,]*\]", text)
+
+
+@pytest.mark.parametrize("via_logical", [True, False], ids=["logical", "direct"])
+def test_mfma_neg_acc_survives_stinkytofu_lowering(wmma_gfx1251, via_logical):
+    """Kernels are printed by StinkyTofu, not by rocisa: both lowering paths
+    must keep the accumulator negate and print it after the reuse hints, which
+    StinkyTofu sets itself on an instruction followed by one with the same A/B."""
+    negated = _wmma_f16()
+    negated.negAcc = True
+    last = _wmma_f16()
+    last.negAcc = True
+    lines = _lower_wmma_lines([negated, _wmma_f16(), last], via_logical)
+    assert len(lines) == 3
+    assert lines[0] == _WMMA_BASE + " matrix_a_reuse matrix_b_reuse" + _NEG_ACC
+    assert lines[1].startswith(_WMMA_BASE) and "neg_lo" not in lines[1]
+    assert lines[2] == _WMMA_BASE + _NEG_ACC
+
+
+@pytest.mark.parametrize("via_logical", [True, False], ids=["logical", "direct"])
+def test_mfma_neg_modifier_matches_rocisa_after_stinkytofu_lowering(wmma_gfx1251, via_logical):
+    """With the operand negate requested, both lowering paths emit the neg_lo
+    modifier rocisa prints."""
+    inst = _wmma_f16(neg=True)
+    expected = _neg_lo_tokens(str(inst))
+    assert expected == ["neg_lo:[1,1]"]
+    lines = _lower_wmma_lines([inst], via_logical)
+    assert len(lines) == 1
+    assert lines[0].startswith(_WMMA_BASE)
+    assert _neg_lo_tokens(lines[0]) == expected
+
+
+@pytest.mark.parametrize("via_logical", [True, False], ids=["logical", "direct"])
+@pytest.mark.parametrize("make, kwargs", [(_wmma_f16, {"neg": True}), (_wmma_iu8, {})],
+                         ids=["with_neg", "integer_acc"])
+def test_mfma_neg_acc_unencodable_request_fails_stinkytofu_lowering(wmma_gfx1251, via_logical,
+                                                                    make, kwargs):
+    """Both lowering paths refuse what rocisa refuses to print."""
+    inst = make(**kwargs)
+    inst.negAcc = True
+    with pytest.raises(RuntimeError, match="negAcc"):
+        _lower_wmma_lines([inst], via_logical)
 
 
 if __name__ == "__main__":
@@ -507,3 +810,47 @@ if __name__ == "__main__":
     test_instruction_global_wb()
     test_instruction_global_inv()
     test_instruction_scalar_float()
+
+
+def test_instruction_literal_operands():
+    from rocisa.instruction import VAndOrB32, VPermB32
+
+    insts = [
+        (VAndOrB32(dst=vgpr(1), src0=vgpr(2), src1=sgpr(3), src2="0x64006400"),
+         "v_and_or_b32 v1, v2, s3, 0x64006400"),
+        (VPermB32(dst=vgpr(1), src0=vgpr(2), src1=vgpr(3), src2="0x07060302"),
+         "v_perm_b32 v1, v2, v3, 0x07060302"),
+    ]
+    for inst, text in insts:
+        assert str(inst).startswith(text)
+        assert str(deepcopy(inst)) == str(inst)
+
+
+# Pinned to ISAs with fused v_lshl_or_b32; the lowered v_lshlrev_b32 + v_or_b32
+# path is only reachable on gfx803, whose ISA init would add ~1.5s.
+@pytest.mark.parametrize("isa, wavefront", [((9, 4, 2), 64), ((11, 5, 1), 32)],
+                         ids=["gfx942", "gfx1151"])
+def test_instruction_literal_operand_lshl_or(isa, wavefront):
+    import os
+    import shutil
+    from rocisa.instruction import VLShiftLeftOrB32
+
+    rocm_path = os.environ.get("ROCM_PATH", "/opt/rocm")
+    search_path = os.pathsep.join([
+        os.path.join(rocm_path, "bin"),
+        os.path.join(rocm_path, "lib", "llvm", "bin"),
+    ])
+    assembler = shutil.which("amdclang++", path=search_path) or "amdclang++"
+    ri = rocisa.rocIsa.getInstance()
+    prev = ri.getKernel()
+    ri.init(isa, assembler, False)
+    ri.setKernel(isa, wavefront)
+    try:
+        if not ri.getAsmCaps().get("HasLshlOr", 0):
+            pytest.skip(f"assembler does not report HasLshlOr for {rocisa.isaToGfx(isa)}")
+        inst = VLShiftLeftOrB32(dst=vgpr(1), shiftHex=16, src0=vgpr(2), src1="0x80008000")
+        lines = [l.split("//")[0].strip() for l in str(inst).splitlines() if l.strip()]
+        assert lines == ["v_lshl_or_b32 v1, v2, 16, 0x80008000"]
+        assert str(deepcopy(inst)) == str(inst)
+    finally:
+        ri.setKernel(tuple(prev.isa), prev.wavefrontSize)

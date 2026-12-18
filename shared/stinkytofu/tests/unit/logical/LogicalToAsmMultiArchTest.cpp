@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -12,9 +13,12 @@
 #include <vector>
 
 #include "TestHelpers.hpp"
+#include "stinkytofu/Config/Config.h"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
 #include "stinkytofu/ir/logical/LogicalOpcode.hpp"
+#include "stinkytofu/support/Casting.hpp"
+#include "stinkytofu/transforms/asm/SetMatrixReusePass.hpp"
 #include "stinkytofu/transforms/logical/CompositeInstructionLoweringPass.hpp"
 #include "stinkytofu/transforms/logical/ToStinkyAsmPass.hpp"
 
@@ -542,6 +546,22 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return FlatAtomicCmpswapB32(vgpr(0), vgpr(1), vgpr(2));
         case logical::GlobalAtomicIncU32Saddr:
             return GlobalAtomicIncU32Saddr(vgpr(0), vgpr(1), vgpr(2), sgpr(0, 2));
+        case logical::GlobalAtomicCmpswapB64Saddr:
+            return GlobalAtomicCmpswapB64Saddr(vgpr(0, 2), vgpr(2), vgpr(4, 4), sgpr(0, 2));
+        case logical::GlobalAtomicMaxU64Saddr:
+            return GlobalAtomicMaxU64Saddr(vgpr(0, 2), vgpr(2), vgpr(4, 2), sgpr(0, 2));
+        case logical::GlobalLoadB32:
+            return GlobalLoadB32(vgpr(0), vgpr(1), sgpr(0, 2));
+        case logical::GlobalLoadB64:
+            return GlobalLoadB64(vgpr(0, 2), vgpr(2), sgpr(0, 2));
+        case logical::GlobalLoadB128:
+            return GlobalLoadB128(vgpr(0, 4), vgpr(4), sgpr(0, 2));
+        case logical::GlobalStoreB32:
+            return GlobalStoreB32(vgpr(0), vgpr(1), sgpr(0, 2));
+        case logical::GlobalStoreB64:
+            return GlobalStoreB64(vgpr(0), vgpr(2, 2), sgpr(0, 2));
+        case logical::GlobalStoreB128:
+            return GlobalStoreB128(vgpr(0), vgpr(4, 4), sgpr(0, 2));
         case logical::FlatAtomicDecU32:
             return FlatAtomicDecU32(vgpr(0), vgpr(1), vgpr(2));
         case logical::SAbsI32:
@@ -697,6 +717,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return SMFMA("bf16", "f32", 16, 16, 32, 1, false, sgpr(0), sgpr(1), sgpr(2), sgpr(3));
         case logical::TensorLoadToLds:
             return TensorLoadToLds(vgpr(0), vgpr(1));
+        case logical::TensorStoreFromLds:
+            return TensorStoreFromLds(vgpr(0), vgpr(1));
         case logical::Label:
             return Label("test_label");
         case logical::IntrinsicCall:
@@ -805,6 +827,14 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::BufferAtomicAddF32, "buffer_atomic_add_f32"},
     {logical::BufferAtomicPkAddBF16, "buffer_atomic_pk_add_bf16"},
     {logical::GlobalAtomicIncU32Saddr, "global_atomic_inc_u32"},
+    {logical::GlobalAtomicCmpswapB64Saddr, "global_atomic_cmpswap_b64"},
+    {logical::GlobalAtomicMaxU64Saddr, "global_atomic_max_u64"},
+    {logical::GlobalLoadB32, "global_load_b32"},
+    {logical::GlobalLoadB64, "global_load_b64"},
+    {logical::GlobalLoadB128, "global_load_b128"},
+    {logical::GlobalStoreB32, "global_store_b32"},
+    {logical::GlobalStoreB64, "global_store_b64"},
+    {logical::GlobalStoreB128, "global_store_b128"},
     {logical::DSLoadB32, "ds_load_b32"},
     {logical::DSLoadB64, "ds_load_b64"},
     {logical::SLoadB32, "s_load_b32"},
@@ -1148,8 +1178,6 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
         logical::BufferStoreD16B16,
         logical::FlatStoreD16B16,
         logical::DSLoadB16,
-        logical::DSLoadD16HIU8,
-        logical::DSLoadD16HIU16,
         logical::DSStoreU16,
         logical::DSStoreB256,
     };
@@ -1163,7 +1191,7 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
         {logical::DSLoadB96TrB6, {{12, 5, 0}}},   {logical::DSLoadB64TrB4, {{12, 5, 0}}},
         {logical::DSLoadB64TrB8, {{12, 5, 0}}},   {logical::DSLoadB128TrB16, {{12, 5, 0}}},
         {logical::DSLoadB192, {{12, 5, 0}}},      {logical::DSStoreB192, {{12, 5, 0}}},
-        {logical::DSStoreB256, {{12, 5, 0}}},
+        {logical::DSStoreB256, {{12, 5, 0}}},     {logical::TensorStoreFromLds, {{12, 5, 0}}},
     };
 
     std::cout << "Testing " << testedOpcodes.size() << " instructions on " << archs.size()
@@ -1273,34 +1301,43 @@ TEST(LogicalToAsmComprehensive, SBarrierPreservesExplicitSemantics) {
         {true, true, true, {GFX::s_barrier_wait}, -3},
     };
 
-    for (const BarrierCase& testCase : cases) {
-        Function func("kernel");
-        BasicBlock* bb = func.createBasicBlock("test");
-        bb->appendIR(static_cast<IRBase*>(
-            SBarrier(testCase.separate, testCase.wait, testCase.clusterBarrier, "barrier")));
+    for (int tensorcnt : {-1, 0, 2, 63}) {
+        for (const BarrierCase& testCase : cases) {
+            Function func("kernel");
+            BasicBlock* bb = func.createBasicBlock("test");
+            bb->appendIR(static_cast<IRBase*>(SBarrier(
+                testCase.separate, testCase.wait, testCase.clusterBarrier, "barrier", tensorcnt)));
 
-        PassManager pm;
-        GemmTileConfig config;
-        config.arch = {12, 5, 0};
-        pm.setGemmTileConfig(config);
-        pm.addPass(createToStinkyAsmPass());
-        pm.run(func);
+            PassManager pm;
+            GemmTileConfig config;
+            config.arch = {12, 5, 0};
+            pm.setGemmTileConfig(config);
+            pm.addPass(createToStinkyAsmPass());
+            pm.run(func);
 
-        std::vector<StinkyInstruction*> lowered;
-        for (BasicBlock& block : func)
-            for (IRBase& ir : block)
-                if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) lowered.push_back(inst);
+            std::vector<StinkyInstruction*> lowered;
+            for (BasicBlock& block : func)
+                for (IRBase& ir : block)
+                    if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) lowered.push_back(inst);
 
-        ASSERT_EQ(lowered.size(), testCase.expectedOpcodes.size());
-        for (size_t i = 0; i < lowered.size(); ++i) {
-            EXPECT_EQ(lowered[i]->getUnifiedOpcode(), testCase.expectedOpcodes[i]);
-            ASSERT_EQ(lowered[i]->getSrcRegs().size(), size_t{1});
-            const StinkyRegister& src = lowered[i]->getSrcRegs()[0];
-            ASSERT_EQ(src.dataType, StinkyRegister::Type::LiteralInt);
-            EXPECT_EQ(src.getLiteralInt(), testCase.expectedId);
+            ASSERT_EQ(lowered.size(), testCase.expectedOpcodes.size());
+            for (size_t i = 0; i < lowered.size(); ++i) {
+                EXPECT_EQ(lowered[i]->getUnifiedOpcode(), testCase.expectedOpcodes[i]);
+                ASSERT_EQ(lowered[i]->getSrcRegs().size(), size_t{1});
+                const StinkyRegister& src = lowered[i]->getSrcRegs()[0];
+                ASSERT_EQ(src.dataType, StinkyRegister::Type::LiteralInt);
+                EXPECT_EQ(src.getLiteralInt(), testCase.expectedId);
+                const auto* count = lowered[i]->getModifier<SWaitTensorCntData>();
+                if (i == 0 && tensorcnt >= 0) {
+                    ASSERT_NE(count, nullptr);
+                    EXPECT_EQ(count->tlcnt, tensorcnt);
+                } else {
+                    EXPECT_EQ(count, nullptr);
+                }
+            }
+            ASSERT_NE(lowered.back()->getModifier<CommentData>(), nullptr);
+            EXPECT_EQ(lowered.back()->getModifier<CommentData>()->comment, "barrier");
         }
-        ASSERT_NE(lowered.back()->getModifier<CommentData>(), nullptr);
-        EXPECT_EQ(lowered.back()->getModifier<CommentData>()->comment, "barrier");
     }
 }
 
@@ -1316,6 +1353,7 @@ TEST(LogicalToAsmComprehensive, Gfx1250SpecificInstructions) {
     // Architecture-specific instructions for gfx1250
     std::map<logical::Opcode, std::string> gfx1250Instructions = {
         {logical::TensorLoadToLds, "tensor_load_to_lds"},
+        {logical::TensorStoreFromLds, "tensor_store_from_lds"},
         // Add more gfx1250-specific instructions here as they are discovered
     };
 
@@ -1430,6 +1468,36 @@ TEST(LogicalToAsmComprehensive, Gfx1250SpecificInstructions) {
         if (numSrcs == 4) {
             std::cout << "  ? TensorLoadToLds with 4 sources (optional) works correctly\n";
         }
+    }
+}
+
+TEST(LogicalToAsmMetadata, CompleteGirActionSurvivesBarrierSplit) {
+    Function function("gir_barrier");
+    BasicBlock* block = function.createBasicBlock("entry");
+    LogicalInstruction* barrier = SBarrier();
+    const GirActionData action{
+        17, 9, GirActionKind::Other, {GirAccessData{false, 3, 2, 1, -1, -1, true}}};
+    barrier->giraction = action;
+    block->appendIR(barrier);
+
+    PassManager passes;
+    GemmTileConfig config;
+    config.arch = {12, 5, 0};
+    passes.setGemmTileConfig(config);
+    passes.addPass(createToStinkyAsmPass());
+    passes.run(function);
+
+    std::vector<StinkyInstruction*> halves;
+    for (IRBase& ir : *block)
+        if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) halves.push_back(inst);
+    ASSERT_EQ(halves.size(), 2u);
+    for (StinkyInstruction* half : halves) {
+        const GirActionData* actual = half->getModifier<GirActionData>();
+        ASSERT_NE(actual, nullptr);
+        EXPECT_EQ(actual->actionId, action.actionId);
+        EXPECT_EQ(actual->anchorAction, action.anchorAction);
+        EXPECT_EQ(actual->kind, action.kind);
+        EXPECT_EQ(actual->accesses, action.accesses);
     }
 }
 
@@ -1638,6 +1706,167 @@ TEST(LogicalToAsmComprehensive, MfmaInstructionLowering) {
                   << " MFMA lowering tests passed\n";
     }
 }
+
+/**
+ * MFMA negate modifiers: MFMAData.neg sets the A/B bits, MFMAData.negAcc sets
+ * only the accumulator bit. The two are exclusive (see MfmaNegAccRejected).
+ */
+TEST(LogicalToAsmComprehensive, MfmaNegateModifierLowering) {
+    struct NegTestCase {
+        bool neg;
+        bool negAcc;
+        std::array<uint8_t, 3> expectedNegLo;
+        uint8_t expectedNumSrcs;
+    };
+
+    std::vector<NegTestCase> testCases = {
+        {false, false, {0, 0, 0}, 0},
+        {true, false, {1, 1, 0}, 2},
+        {false, true, {0, 0, 1}, 3},
+    };
+
+    for (const auto& testCase : testCases) {
+        SCOPED_TRACE("neg=" + std::to_string(testCase.neg) +
+                     " negAcc=" + std::to_string(testCase.negAcc));
+
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 0};
+        pm.setGemmTileConfig(config);
+
+        LogicalInstruction* mfmaInst = MFMA("bf16", "f32", 16, 16, 32, 1, false,
+                                            vgpr(0),   // acc
+                                            vgpr(4),   // a
+                                            vgpr(8));  // b
+        ASSERT_NE(mfmaInst->asMFMA(), nullptr);
+        mfmaInst->asMFMA()->neg = testCase.neg;
+        mfmaInst->asMFMA()->negAcc = testCase.negAcc;
+
+        bb->appendIR(static_cast<IRBase*>(mfmaInst));
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.run(func);
+
+        std::vector<StinkyInstruction*> lowered;
+        for (BasicBlock& block : func)
+            for (IRBase& ir : block)
+                if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) lowered.push_back(inst);
+
+        ASSERT_EQ(lowered.size(), size_t{1});
+        ASSERT_NE(lowered[0]->getHwInstDesc(), nullptr);
+        EXPECT_EQ(std::string(lowered[0]->getHwInstDesc()->mnemonic), "v_wmma_f32_16x16x32_bf16");
+
+        const MFMAModifiers* mod = lowered[0]->getModifier<MFMAModifiers>();
+        ASSERT_NE(mod, nullptr);
+        EXPECT_EQ(mod->negBits.numSrcs, testCase.expectedNumSrcs);
+        EXPECT_EQ(mod->negBits.negLo, testCase.expectedNegLo);
+        EXPECT_FALSE(mod->negBits.hasNegHi());
+    }
+}
+
+/**
+ * negAcc is refused together with neg and on an accumulator other than f16,
+ * bf16 or f32; the lowering aborts instead of dropping one of the two.
+ */
+TEST(LogicalToAsmComprehensiveDeathTest, MfmaNegAccRejected) {
+    auto lower = [](const std::string& instType, const std::string& accType, int k, bool neg) {
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 0};
+        pm.setGemmTileConfig(config);
+
+        LogicalInstruction* mfmaInst =
+            MFMA(instType, accType, 16, 16, k, 1, false, vgpr(0), vgpr(4), vgpr(8));
+        mfmaInst->asMFMA()->neg = neg;
+        mfmaInst->asMFMA()->negAcc = true;
+        bb->appendIR(static_cast<IRBase*>(mfmaInst));
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.run(func);
+    };
+
+    EXPECT_DEATH(lower("bf16", "f32", 32, true), "negAcc cannot be combined with neg");
+    EXPECT_DEATH(lower("iu8", "i32", 64, false),
+                 "negAcc needs a WMMA with an f16, bf16 or f32 accumulator");
+}
+
+#ifdef STINKYTOFU_ARCH_GFX1251
+/**
+ * gfx1251 lowers an f64 MFMA to v_wmma_f64_16x16x4_f64, and SetMatrixReusePass
+ * never sets reuse on it. A bf16 pair with the same operands shows the pass
+ * does set reuse on gfx1251 otherwise.
+ */
+TEST(LogicalToAsmComprehensive, Gfx1251F64WmmaLoweringSkipsMatrixReuse) {
+    struct ReuseCase {
+        std::string instType;
+        std::string accType;
+        int k;
+        std::string expectedMnemonic;
+        bool expectReuse;
+    };
+
+    const std::vector<ReuseCase> cases = {
+        {"f64", "f64", 4, "v_wmma_f64_16x16x4_f64", false},
+        {"bf16", "f32", 32, "v_wmma_f32_16x16x32_bf16", true},
+    };
+
+    for (const auto& testCase : cases) {
+        SCOPED_TRACE(testCase.expectedMnemonic);
+
+        Function func("kernel");
+        BasicBlock* bb = func.createBasicBlock("test");
+
+        PassManager pm;
+        GemmTileConfig config;
+        config.arch = {12, 5, 1};
+        pm.setGemmTileConfig(config);
+
+        // Two WMMAs on the same A and B, so reuse would apply to the first.
+        for (int acc : {0, 16}) {
+            LogicalInstruction* mfmaInst =
+                MFMA(testCase.instType, testCase.accType, 16, 16, testCase.k, 1, false,
+                     vgpr(acc, 16), vgpr(32, 8), vgpr(40, 8));
+            mfmaInst->asMFMA()->reuseA = true;
+            mfmaInst->asMFMA()->reuseB = true;
+            bb->appendIR(static_cast<IRBase*>(mfmaInst));
+        }
+
+        pm.addPass(createCompositeInstructionLoweringPass());
+        pm.addPass(createToStinkyAsmPass());
+        pm.addPass(createSetMatrixReusePass());
+        pm.run(func);
+
+        std::vector<StinkyInstruction*> lowered;
+        for (BasicBlock& block : func)
+            for (IRBase& ir : block)
+                if (auto* inst = dyn_cast<StinkyInstruction>(&ir)) lowered.push_back(inst);
+
+        ASSERT_EQ(lowered.size(), size_t{2});
+        for (StinkyInstruction* inst : lowered) {
+            ASSERT_NE(inst->getHwInstDesc(), nullptr);
+            EXPECT_EQ(std::string(inst->getHwInstDesc()->mnemonic), testCase.expectedMnemonic);
+        }
+
+        const MFMAModifiers* first = lowered[0]->getModifier<MFMAModifiers>();
+        ASSERT_NE(first, nullptr);
+        EXPECT_EQ(first->reuseA, testCase.expectReuse);
+        EXPECT_EQ(first->reuseB, testCase.expectReuse);
+
+        const MFMAModifiers* last = lowered[1]->getModifier<MFMAModifiers>();
+        ASSERT_NE(last, nullptr);
+        EXPECT_FALSE(last->reuseA);
+        EXPECT_FALSE(last->reuseB);
+    }
+}
+#endif
 
 // ==============================================================================
 // SMFMA (Sparse MFMA) Instruction Lowering Test

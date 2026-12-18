@@ -198,7 +198,7 @@ namespace rocsparse
                     if(match)
                     {
                         // Tell all other threads about the matching index
-                        J m = rocsparse::shfl(q, match - 1);
+                        I m = rocsparse::shfl(q, match - 1);
 
                         // Load BSR block from row k into shared memory
                         for(J p = threadIdx.x; p < block_dim; p += DIMX)
@@ -269,14 +269,12 @@ namespace rocsparse
                             sdata1[bi][bi] = diag;
                         }
                     }
-                    else
+
+                    // A pivot that is still zero after the optional boost is a numerical zero.
+                    if(diag == static_cast<T>(0))
                     {
-                        // Check for numeric pivot
-                        if(diag == static_cast<T>(0))
-                        {
-                            pivot = true;
-                            continue;
-                        }
+                        pivot = true;
+                        continue;
                     }
 
                     for(J bk = bi + 1 + threadIdx.x; bk < block_dim; bk += DIMX)

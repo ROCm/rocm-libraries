@@ -32,6 +32,7 @@
 #include "hipsparse_arguments.hpp"
 #include "hipsparse_graph.hpp"
 #include "hipsparse_local_dnmat.hpp"
+#include "hipsparse_local_spmat.hpp"
 #include "hipsparse_test_unique_ptr.hpp"
 #include "unit.hpp"
 #include "utility.hpp"
@@ -49,12 +50,13 @@ template <typename I, typename J, typename T>
 void testing_spmm_bsr_bad_arg(const Arguments& argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12080)
-    int64_t              mb         = 10;
-    int64_t              kb         = 10;
-    int64_t              n          = 10;
-    int64_t              nnzb       = 10;
-    int64_t              blockDim   = 2;
-    int64_t              safe_size  = 100;
+    const int64_t        mb         = 1;
+    const int64_t        kb         = 1;
+    const int64_t        n          = 2;
+    const int64_t        nnzb       = 1;
+    const int64_t        blockDim   = 2;
+    const int64_t        strideB    = kb * blockDim * n;
+    const int64_t        strideC    = mb * blockDim * n;
     T                    alpha      = make_DataType<T>(0.6);
     T                    beta       = make_DataType<T>(0.2);
     hipsparseOperation_t transA     = HIPSPARSE_OPERATION_NON_TRANSPOSE;
@@ -62,18 +64,21 @@ void testing_spmm_bsr_bad_arg(const Arguments& argus)
     hipsparseOrder_t     order      = HIPSPARSE_ORDER_COL;
     hipsparseOrder_t     blockOrder = HIPSPARSE_ORDER_ROW;
     hipsparseIndexBase_t idxBase    = HIPSPARSE_INDEX_BASE_ZERO;
-    hipsparseIndexType_t idxType    = HIPSPARSE_INDEX_32I;
     hipDataType          dataType   = getDataType<T>();
     hipsparseSpMMAlg_t   alg        = HIPSPARSE_SPMM_BSR_ALG1;
 
     hipsparseLocalHandle_t handle;
 
-    auto dptr_managed = hipsparse_unique_ptr{device_malloc(sizeof(I) * safe_size), device_free};
-    auto dcol_managed = hipsparse_unique_ptr{device_malloc(sizeof(J) * safe_size), device_free};
-    auto dval_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dB_managed   = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dC_managed   = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(sizeof(char) * safe_size), device_free};
+    const size_t bytesA = sizeof(T) * nnzb * blockDim * blockDim;
+    const size_t bytesB = sizeof(T) * 2 * strideB;
+    const size_t bytesC = sizeof(T) * 2 * strideC;
+
+    auto dptr_managed = hipsparse_unique_ptr{device_malloc(sizeof(I) * (mb + 1)), device_free};
+    auto dcol_managed = hipsparse_unique_ptr{device_malloc(sizeof(J) * nnzb), device_free};
+    auto dval_managed = hipsparse_unique_ptr{device_malloc(bytesA), device_free};
+    auto dB_managed   = hipsparse_unique_ptr{device_malloc(bytesB), device_free};
+    auto dC_managed   = hipsparse_unique_ptr{device_malloc(bytesC), device_free};
+    auto dbuf_managed = hipsparse_unique_ptr{device_malloc(1), device_free};
 
     I*    dptr = (I*)dptr_managed.get();
     J*    dcol = (J*)dcol_managed.get();
@@ -82,27 +87,22 @@ void testing_spmm_bsr_bad_arg(const Arguments& argus)
     T*    dC   = (T*)dC_managed.get();
     void* dbuf = (void*)dbuf_managed.get();
 
-    // SpMM structures
-    hipsparseSpMatDescr_t matA;
-
-    size_t bsize;
+    size_t bsize = 0;
 
     // Create BSR sparse matrix descriptor (mb x kb blocks for op(A) = A).
-    verify_hipsparse_status_success(hipsparseCreateBsr(&matA,
-                                                       mb,
-                                                       kb,
-                                                       nnzb,
-                                                       blockDim,
-                                                       blockDim,
-                                                       dptr,
-                                                       dcol,
-                                                       dval,
-                                                       idxType,
-                                                       idxType,
-                                                       idxBase,
-                                                       dataType,
-                                                       blockOrder),
-                                    "success");
+    hipsparseLocalBsr   matA(mb,
+                           kb,
+                           nnzb,
+                           blockDim,
+                           blockDim,
+                           dptr,
+                           dcol,
+                           dval,
+                           getIndexType<I>(),
+                           getIndexType<J>(),
+                           idxBase,
+                           dataType,
+                           blockOrder);
     hipsparseLocalDnMat matB(kb * blockDim, n, kb * blockDim, dB, dataType, order);
     hipsparseLocalDnMat matC(mb * blockDim, n, mb * blockDim, dC, dataType, order);
 
@@ -182,8 +182,49 @@ void testing_spmm_bsr_bad_arg(const Arguments& argus)
             handle, transA, transB, &alpha, matA, matB, &beta, nullptr, dataType, alg, dbuf),
         "Error: matC is nullptr");
 
-    // Destruct
-    verify_hipsparse_status_success(hipsparseDestroySpMat(matA), "success");
+#if !defined(CUDART_VERSION)
+    // Keep the single BSR block and both dense batches valid even if compute runs.
+    const I hptr[] = {0, 1};
+    CHECK_HIP_ERROR(hipMemcpy(dptr, hptr, sizeof(hptr), hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemset(dcol, 0, sizeof(J) * nnzb));
+    CHECK_HIP_ERROR(hipMemset(dval, 0, bytesA));
+    CHECK_HIP_ERROR(hipMemset(dB, 0, bytesB));
+    CHECK_HIP_ERROR(hipMemset(dC, 0, bytesC));
+
+    auto check_batched = [&](int batchA, int batchB, int batchC) {
+#ifdef GOOGLE_TEST
+        SCOPED_TRACE(::testing::Message()
+                     << "batch_count(A,B,C)=(" << batchA << "," << batchB << "," << batchC << ")");
+#endif
+        CHECK_HIPSPARSE_ERROR(hipsparseSpMatSetStridedBatch(matA, batchA));
+        CHECK_HIPSPARSE_ERROR(
+            hipsparseDnMatSetStridedBatch(matB, batchB, batchB == 1 ? 0 : strideB));
+        CHECK_HIPSPARSE_ERROR(
+            hipsparseDnMatSetStridedBatch(matC, batchC, batchC == 1 ? 0 : strideC));
+
+        const auto buffer_status = hipsparseSpMM_bufferSize(
+            handle, transA, transB, &alpha, matA, matB, &beta, matC, dataType, alg, &bsize);
+        EXPECT_HIPSPARSE_STATUS(buffer_status, HIPSPARSE_STATUS_NOT_SUPPORTED);
+
+        const auto preprocess_status = hipsparseSpMM_preprocess(
+            handle, transA, transB, &alpha, matA, matB, &beta, matC, dataType, alg, dbuf);
+        EXPECT_HIPSPARSE_STATUS(preprocess_status, HIPSPARSE_STATUS_NOT_SUPPORTED);
+
+        const auto compute_status = hipsparseSpMM(
+            handle, transA, transB, &alpha, matA, matB, &beta, matC, dataType, alg, dbuf);
+        EXPECT_HIPSPARSE_STATUS(compute_status, HIPSPARSE_STATUS_NOT_SUPPORTED);
+    };
+
+    // The ROCm backend rejects all three SpMM batch modes for BSR.
+    check_batched(1, 2, 2);
+    check_batched(2, 1, 2);
+    check_batched(2, 2, 2);
+
+    // Isolate each descriptor so another batch count cannot mask a missing setter.
+    check_batched(2, 1, 1);
+    check_batched(1, 2, 1);
+    check_batched(1, 1, 2);
+#endif
 #endif
 }
 
@@ -334,21 +375,19 @@ void testing_spmm_bsr(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
     // Create BSR matrix
-    hipsparseSpMatDescr_t matA;
-    CHECK_HIPSPARSE_ERROR(hipsparseCreateBsr(&matA,
-                                             A_mb,
-                                             A_nb,
-                                             nnzb_A,
-                                             blockDim,
-                                             blockDim,
-                                             dbsr_row_ptr,
-                                             dbsr_col_ind,
-                                             dbsr_val,
-                                             typeI,
-                                             typeJ,
-                                             idx_base,
-                                             typeT,
-                                             blockOrder));
+    hipsparseLocalBsr matA(A_mb,
+                           A_nb,
+                           nnzb_A,
+                           blockDim,
+                           blockDim,
+                           dbsr_row_ptr,
+                           dbsr_col_ind,
+                           dbsr_val,
+                           typeI,
+                           typeJ,
+                           idx_base,
+                           typeT,
+                           blockOrder);
 
     // Create dense matrices
     hipsparseLocalDnMat matB(B_m, B_n, ldb, dB, typeT, orderB);
@@ -487,8 +526,6 @@ void testing_spmm_bsr(Arguments argus)
                             display_key_t::time_ms,
                             get_gpu_time_msec(gpu_time_used));
     }
-
-    CHECK_HIPSPARSE_ERROR(hipsparseDestroySpMat(matA));
 #endif
 }
 

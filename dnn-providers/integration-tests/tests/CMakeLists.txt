@@ -28,6 +28,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     ../src/harness/bundle/VariantPackBuilder.cpp
     ../src/harness/gpu-graph-executor/GpuReferenceGraphExecutor.cpp
     ../src/harness/input-init/FillInputs.cpp
+    ../src/harness/input-init/ResampleBackwardInputs.cpp
     ../src/harness/input-init/SdpaBackwardInputs.cpp
     ../src/harness/reference-validation/BundleReferenceValidationHarness.cpp
     ../src/harness/reference-validation/GoldenDataPlan.cpp
@@ -43,44 +44,61 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestTestSettings.cpp
     TestTomlGuards.cpp
     TestGpuReferenceGraphExecutor.cpp
+    TestGpuBatchnormBwdPlan.cpp
+    TestGpuBlockScalePlan.cpp
     TestGpuBatchnormFwdTrainPlan.cpp
-    TestGpuBatchnormFwdTrainSignatureKey.cpp
-    TestGpuConvolutionFwdSignatureKey.cpp
+    TestGpuConvolutionBwdPlan.cpp
+    TestGpuReferenceDataTypeParity.cpp
+    TestGpuBatchnormDataTypeParity.cpp
+    TestGpuBlockScaleDataTypeParity.cpp
+    TestGpuConvolutionBwdDataTypeParity.cpp
+    TestGpuConvolutionWrwDataTypeParity.cpp
+    TestGpuLayernormDataTypeParity.cpp
+    TestGpuMatmulDataTypeParity.cpp
+    TestGpuPointwiseDataTypeParity.cpp
+    TestGpuRMSNormDataTypeParity.cpp
+    TestGpuReductionDataTypeParity.cpp
+    TestGpuResampleDataTypeParity.cpp
+    TestGpuSdpaDataTypeParity.cpp
+    TestGpuReferenceLowPrecisionStorage.cpp
+    TestGpuReferenceComputePolicy.cpp
+    TestGpuPointwisePlan.cpp
     TestGpuConvolutionFwdPlan.cpp
-    TestGpuLayernormBwdSignatureKey.cpp
+    TestGpuConvolutionWrwPlan.cpp
     TestGpuLayernormBwdPlan.cpp
-    TestGpuLayernormFwdSignatureKey.cpp
     TestGpuLayernormFwdPlan.cpp
-    TestGpuMatmulSignatureKey.cpp
     TestGpuMatmulPlan.cpp
-    TestGpuSdpaFwdSignatureKey.cpp
     TestGpuSdpaBwdPlan.cpp
     TestGpuSdpaFwdPlan.cpp
+    TestGpuSdpaFwdPlanZeroDropout.cpp
+    $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:TestGpuSdpaFwdPlanVllmForm.cpp>
+    $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:TestGpuSdpaFwdPlanSeqLenKvOnly.cpp>
     TestGpuSdpaPagedFwdPlan.cpp
     TestGpuRaggedSdpaDensify.cpp
     TestGpuRaggedSdpaMapping.cpp
-    TestGpuReductionSignatureKey.cpp
     TestGpuReductionPlan.cpp
-    TestGpuResampleSignatureKey.cpp
     TestGpuResamplePlan.cpp
-    TestGpuRMSNormSignatureKey.cpp
     TestGpuRMSNormPlan.cpp
-    TestGpuSdpaRaggedFwdSignatureKey.cpp
     TestGpuSdpaRaggedFwdPlan.cpp
-    TestGpuBatchnormFwdInfSignatureKey.cpp
     TestGpuBatchnormFwdInfPlan.cpp
-    TestGpuBatchnormFwdInfVarianceSignatureKey.cpp
     TestGpuBatchnormFwdInfVariancePlan.cpp
     TestGpuPlanRegistrySignatureKey.cpp
+    TestGpuFusedOperationsGraphExecutor.cpp
     TestReferenceGraphExecutorFactory.cpp
     TestBundleDiscovery.cpp
     TestGTestFilter.cpp
     TestVerificationPaths.cpp
     TestBundleVerificationHarness.cpp
+    TestGraphVerificationHarness.cpp
     TestBenchmark.cpp
+    TestCapture.cpp
+    TestCrossThreadCapture.cpp
     TestInputFillRecipes.cpp
     TestFillInputs.cpp
     TestToleranceResolver.cpp
+    TestConvBwdDynamicTolerance.cpp
+    TestConvFwdDynamicTolerance.cpp
+    TestConvFwdToleranceGrading.cpp
     TestVerificationModePaths.cpp
     TestVerifierTally.cpp
     TestExpectedRejection.cpp
@@ -103,6 +121,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestGraphSession.cpp
     TestOutputComparison.cpp
     TestRngDumpHandoff.cpp
+    TestArchVerificationGate.cpp
 )
 
 target_include_directories(hipdnn_integration_tests_unit_tests
@@ -140,6 +159,7 @@ add_unit_test_target(hipdnn_integration_tests_unit_tests ${CMAKE_CURRENT_BINARY_
 
 add_executable(hipdnn_gpu_ref_tests
     gpu-ref/main.cpp
+    gpu-ref/TestGpuFpReferenceBlockScale.cpp
     gpu-ref/TestGpuFpReferencePointwise.cpp
     gpu-ref/TestGpuFpReferenceConvolution.cpp
     gpu-ref/TestGpuFpReferenceSdpa.cpp

@@ -55,11 +55,17 @@ extern "C" {
 *  @param[out]
 *  buffer_size  number of bytes of the temporary storage buffer.
 *  @param[out]
-*  error        error descriptor created if the returned status is not \ref rocsparse_status_success. A null pointer can be passed if an error descriptor is not required.
+*  error        error descriptor, reserved for future use. A null pointer can be passed.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval rocsparse_status_invalid_pointer \p mat_A, \p mat_B, \p descr, or \p buffer_size pointer is invalid.
+*  \retval rocsparse_status_not_implemented a batched matrix is passed, the formats of \p mat_A,
+*          \p mat_B and \p mat_C differ, the format is not \ref rocsparse_format_csr at an
+*          analysis stage, the data type of \p mat_A, \p mat_B or \p mat_C differs from
+*          \ref rocsparse_spgeam_input_compute_datatype, or
+*          \ref rocsparse_spgeam_input_operation_A or \ref rocsparse_spgeam_input_operation_B
+*          is \ref rocsparse_operation_transpose or \ref rocsparse_operation_conjugate_transpose.
 */
 ROCSPARSE_EXPORT
 rocsparse_status rocsparse_spgeam_buffer_size(rocsparse_handle            handle,
@@ -190,11 +196,17 @@ rocsparse_status rocsparse_spgeam_buffer_size(rocsparse_handle            handle
 *  @param[in]
 *  temp_buffer  temporary storage buffer allocated by the user.
 *  @param[out]
-*  error        error descriptor created if the returned status is not \ref rocsparse_status_success. A null pointer can be passed if an error descriptor is not required.
+*  error        error descriptor, reserved for future use. A null pointer can be passed.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval rocsparse_status_invalid_pointer \p mat_A, \p mat_B, \p mat_C, \p descr, or \p buffer_size pointer is invalid.
+*  \retval rocsparse_status_not_implemented a batched matrix is passed, the formats of \p mat_A,
+*          \p mat_B and \p mat_C differ, the format is not \ref rocsparse_format_csr, the data
+*          type of \p mat_A, \p mat_B or \p mat_C differs from
+*          \ref rocsparse_spgeam_input_compute_datatype, or
+*          \ref rocsparse_spgeam_input_operation_A or \ref rocsparse_spgeam_input_operation_B
+*          is \ref rocsparse_operation_transpose or \ref rocsparse_operation_conjugate_transpose.
 *
 *  \par First Example
 *  \snippet example_rocsparse_spgeam_1.cpp doc example

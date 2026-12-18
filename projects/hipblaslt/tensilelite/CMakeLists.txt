@@ -47,8 +47,8 @@ cmake_dependent_option(TENSILELITE_ENABLE_MXDATAGENERATOR
 set(BUILD_SHARED_LIBS "${TENSILELITE_BUILD_SHARED_LIBS}")
 
 if(TENSILELITE_STANDALONE)
-    if(TENSILELITE_ENABLE_CLIENT OR TENSILELITE_BUILD_TESTING OR TENSILELITE_ENABLE_AUTOBUILD OR BUILD_TESTING)
-        message(FATAL_ERROR "The TensileLite client, tests, and autobuild scripts require the hipBLASLt build.")
+    if(TENSILELITE_ENABLE_CLIENT OR TENSILELITE_BUILD_TESTING OR BUILD_TESTING)
+        message(FATAL_ERROR "The TensileLite client and tests require the hipBLASLt build.")
     endif()
 
     find_package(hip REQUIRED)
@@ -104,8 +104,10 @@ set(TENSILELITE_HOST_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/KernelLanguageTypes.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/MLFeatures.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/MLPNet.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/OrigamiOLC.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/PerformanceMetricTypes.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/ScalarValueTypes.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/StreamK.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/TensorDescriptor.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/TensorOps.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/Tensile.cpp"
@@ -115,14 +117,13 @@ set(TENSILELITE_HOST_SOURCES
 )
 set(TENSILELITE_HOST_MSGPACK_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/msgpack/MessagePack.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/msgpack/SolutionState.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/msgpack/Writing.cpp"
 )
 
 add_subdirectory(rocisa)
-
-if(TENSILELITE_ENABLE_AUTOBUILD)
-    list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-    include(tensilelite_auto_build)
+if(COMMAND hipblaslt_install_generator_support)
+    hipblaslt_install_generator_support()
 endif()
 
 if(TENSILELITE_ENABLE_HOST)
@@ -143,7 +144,7 @@ if(TENSILELITE_ENABLE_HOST)
         target_link_options(tensilelite-host PRIVATE "LINKER:--exclude-libs,ALL")
     endif()
 
-    target_compile_features(tensilelite-host PUBLIC cxx_std_17)
+    target_compile_features(tensilelite-host PUBLIC cxx_std_20)
 
     include(GenerateExportHeader)
     generate_export_header(tensilelite-host
@@ -229,6 +230,11 @@ if(TENSILELITE_ENABLE_HOST)
     " HIP_HAS_CLUSTER_LAUNCH)
     if(HIP_HAS_CLUSTER_LAUNCH)
         target_compile_definitions(tensilelite-host PRIVATE HIP_HAS_CLUSTER_LAUNCH)
+    else()
+        message(WARNING
+            "HIP cluster launch API (hipLaunchAttributeClusterDimension) not available: "
+            "kernels with ClusterDim > 1 will fail to launch. See the CMake configure log "
+            "entry for HIP_HAS_CLUSTER_LAUNCH for the reason.")
     endif()
 
     if(TENSILELITE_ENABLE_COVERAGE)
@@ -284,6 +290,14 @@ if(TENSILELITE_ENABLE_HOST)
     if(TENSILELITE_BUILD_SHARED_LIBS AND NOT WIN32)
         set_property(TARGET tensilelite-host PROPERTY
             INSTALL_RPATH "$ORIGIN;$ORIGIN/../llvm/lib")
+    endif()
+
+    # Build-time check of the OLC models against the kernel library just built
+    # (device-library/CMakeLists.txt runs it per arch).
+    if(ORIGAMI_ENABLE_OLC)
+        add_executable(origami-olc-library-check
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/origami_olc_library_check.cpp")
+        target_link_libraries(origami-olc-library-check PRIVATE tensilelite-host)
     endif()
 
     if(TENSILELITE_ENABLE_CLIENT)

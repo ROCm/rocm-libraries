@@ -131,7 +131,7 @@ hipCUB performance testing is getting reworked to use `Primbench` instead of `Go
 
 
 ## Coverage
-* **Tooling:** `BUILD_CODE_COVERAGE=ON` (clang) compiles with `-g -O0 -fprofile-instr-generate -fcoverage-mapping`; `llvm-profdata` + `llvm-cov` (from `${ROCM_PATH}/llvm/bin`) produce HTML/LCOV reports via the `coverage_analysis` and `coverage` build targets. Test files are excluded (`--ignore-filename-regex="test_*"`). Codecov config lives at the `rocm-libraries` monorepo level.
+* **Tooling:** `HIPCUB_ENABLE_COVERAGE=ON` (clang) compiles with `-g -O0 -fprofile-instr-generate -fcoverage-mapping`; `llvm-profdata` + `llvm-cov` (from `${ROCM_PATH}/llvm/bin`) produce HTML/LCOV reports via the `coverage_analysis` and `coverage` build targets. Test files are excluded (`--ignore-filename-regex="test_*"`). Codecov config lives at the `rocm-libraries` monorepo level.
 * **Target:** long-term > 95% (phased, aspirational). Because hipCUB is a wrapper, meaningful primitive coverage is measured under rocPRIM.
 * **Scope / limitations:** instrumentation is host-side and clang-only; device-code coverage is not measured. Windows coverage is not tracked separately.
 
@@ -167,6 +167,7 @@ GPU targets come from the top-level `CMakeLists.txt` default `GPU_TARGETS`/`AMDG
 | gfx908 / gfx906 | Full | Nightly / Release | |
 | gfx103x / gfx11xx (incl. gfx1151) | Full | PR / Nightly | |
 | gfx120x / gfx1250 | Partial | Nightly | Newer targets in default list |
+| gfx1251 | Build default only | None | In the default target list; no CI target builds or runs it |
 
 **Explicitly not guaranteed:** the NVIDIA/CUB backend path is not routinely validated in this repo's CI; multi-GPU validation is opportunistic (depends on host GPU count via CTest resource allocation) and not a formal gate; non-listed gfx targets are not validated; Windows coverage is thinner than Linux.
 

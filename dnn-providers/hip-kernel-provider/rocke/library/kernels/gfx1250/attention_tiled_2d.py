@@ -29,6 +29,7 @@ from rocke.helpers.attention import (
     binary_search_seq_idx,
     binary_search_seq_idx_iters,
 )
+from rocke.helpers.spec import require_annotated_bool_fields
 from ._wmma_attention_common import (
     BLOCK_M as _BLOCK_M,
     HEAD_SIZE as _HEAD_SIZE,
@@ -80,6 +81,8 @@ class UnifiedAttention2DTiledSpec:
     use_register_p: bool = False
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         ok, why = supports_tiled_2d(
             head_size=self.head_size,
             block_size=self.block_size,
@@ -266,7 +269,7 @@ def _declare_params(b: IRBuilder):
     softcap = b.param("softcap", F32)
     num_seqs = b.param("num_seqs", I32)
     block_table_stride = b.param("block_table_stride", I32)
-    qq_bias_stride_0 = b.param("qq_bias_stride_0", I32)
+    qq_bias_stride_0 = b.param("qq_bias_stride0", I32)
     return locals()
 
 
@@ -418,7 +421,7 @@ def build_unified_attention_2d_tiled(
         else:
             m_inits.append(neg_inf)
     l_inits = [one_f for _ in range(c_frag)]
-    acc_inits = [b.zero_vec_f32(c_frag) for _ in range(HD // _WMMA_N)]
+    acc_inits = [b.zero_vec_f32(op.srcs[2].frag_len) for _ in range(HD // _WMMA_N)]
 
     iter_args = []
     for r in range(c_frag):
@@ -489,7 +492,7 @@ def build_unified_attention_2d_tiled(
             kv_dtype=FP8E4M3,
             k_scale=k_scale,
             dtype=dtype,
-            c_frag=c_frag,
+            src2_frag=op.srcs[2].frag_len,
             phys_block=phys_block,
         )
 

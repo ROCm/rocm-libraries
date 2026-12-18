@@ -16,6 +16,7 @@
 #include "generic_memory_space_atomic.hpp"
 #include "data_cache_prefetch.hpp"
 #include "amd_tdm.hpp"
+#include "ck/utility/amd_wave_ballot.hpp"
 
 #if __clang_major__ >= 23
 #pragma clang diagnostic push
@@ -76,8 +77,12 @@ struct DynamicBuffer
 
     __host__ __device__ constexpr T& operator()(IndexType i) { return p_data_[i]; }
 
+    // UseOobOffsetTrick: for global buffer loads, zero invalid elements by moving their offset
+    // out of the buffer range instead of selecting after the load, so the load does not have to
+    // complete before its result is masked.
     template <typename X,
-              bool DoTranspose               = false,
+              bool DoTranspose       = false,
+              bool UseOobOffsetTrick = CK_EXPERIMENTAL_USE_BUFFER_LOAD_OOB_CHECK_OFFSET_TRICK,
               typename enable_if<is_same<typename scalar_type<remove_cvref_t<X>>::type,
                                          typename scalar_type<remove_cvref_t<T>>::type>::value ||
                                      !is_native_type<X>(),
@@ -107,7 +112,8 @@ struct DynamicBuffer
             {
                 return amd_buffer_load_invalid_element_return_zero<remove_cvref_t<T>,
                                                                    t_per_x,
-                                                                   coherence>(
+                                                                   coherence,
+                                                                   UseOobOffsetTrick>(
                     p_data_, i, is_valid_element, element_space_size_ / PackedSize);
             }
             else
@@ -132,7 +138,7 @@ struct DynamicBuffer
         }
         else if constexpr(GetAddressSpace() == AddressSpaceEnum::Lds && DoTranspose)
         {
-#ifdef __gfx125__
+#if defined(__gfx125__) || defined(__gfx950__)
             return amd_lds_load_transpose_to_vgpr(p_data_ + i);
 #else
             static_assert(!DoTranspose, "load-with-transpose only supported on gfx12+");
@@ -263,14 +269,17 @@ struct DynamicBuffer
                                                             element_space_size_ / PackedSize);
     }
 
+    // is_valid_element is either a per-lane bool or a wave lane mask (lane_mask_t, one bit per
+    // lane, the same for all the lanes of the wave). The lane mask needs UseFullAssembly.
     template <typename DstBuffer,
               index_t NumElemsPerThread,
               index_t static_dst_offset,
-              bool UseFullAssembly = false>
+              bool UseFullAssembly = false,
+              typename ValidType   = bool>
     __host__ __device__ void AsyncCopyToLds(DstBuffer& dst_buf,
                                             IndexType src_offset,
                                             IndexType dst_offset,
-                                            bool is_valid_element) const
+                                            ValidType is_valid_element) const
     {
         // Copy data from global to LDS memory using direct loads.
         static_assert(GetAddressSpace() == AddressSpaceEnum::Global,
@@ -279,9 +288,21 @@ struct DynamicBuffer
                       "Destination data must be stored in an LDS memory buffer.");
         static_assert(is_same_v<remove_cvref_t<typename DstBuffer::type>, remove_cvref_t<T>>,
                       "Source and destination buffer must have the same data type.");
+        static_assert(is_same_v<ValidType, bool> || is_same_v<ValidType, lane_mask_t>,
+                      "The validity must be a bool or a lane mask.");
 
         auto p_uniform_ptr = amd_wave_read_first_lane(p_data_);
-        if constexpr(!UseFullAssembly)
+        if constexpr(is_same_v<ValidType, lane_mask_t>)
+        {
+            static_assert(UseFullAssembly, "A lane mask needs the full assembly implementation.");
+            amd_async_load_global_to_lds_assembly_mask<remove_cvref_t<typename DstBuffer::type>,
+                                                       NumElemsPerThread,
+                                                       static_dst_offset,
+                                                       true,
+                                                       coherence>(
+                p_uniform_ptr, src_offset, dst_buf.p_data_, dst_offset, is_valid_element);
+        }
+        else if constexpr(!UseFullAssembly)
         {
             amd_async_load_global_to_lds<remove_cvref_t<typename DstBuffer::type>,
                                          NumElemsPerThread,
@@ -322,6 +343,33 @@ struct DynamicBuffer
                 tensor_dims,
                 global_strides,
                 box_dims,
+                tdm_config);
+
+        amd_tensor_load_to_lds<coherence>(tdm_desc);
+    }
+
+    // TDM gather: loads 8 rows (32-bit row indices) of a 2D tensor into LDS, see
+    // MakeTDMGatherDescriptorPack.
+    template <typename DstBuffer, typename TDMConfig>
+    __device__ void TdmGatherCopyToLds(DstBuffer& dst_buf,
+                                       IndexType src_offset,
+                                       IndexType dst_offset,
+                                       uint32_t tensor_dim0,
+                                       uint32_t tensor_dim1,
+                                       uint64_t row_pitch,
+                                       uint16_t tile_dim0,
+                                       const uint32_t (&row_idx)[8],
+                                       const TDMConfig& tdm_config) const
+    {
+        auto tdm_desc =
+            detail::MakeTDMGatherDescriptorPack<remove_cvref_t<typename DstBuffer::type>>(
+                p_data_ + src_offset,
+                dst_buf.p_data_ + dst_offset,
+                tensor_dim0,
+                tensor_dim1,
+                row_pitch,
+                tile_dim0,
+                row_idx,
                 tdm_config);
 
         amd_tensor_load_to_lds<coherence>(tdm_desc);

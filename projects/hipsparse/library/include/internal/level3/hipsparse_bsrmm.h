@@ -83,7 +83,7 @@ extern "C" {
  *  @param[in]
  *  nnzb        number of non-zero blocks of the sparse BSR matrix \f$A\f$. Must be non-negative.
  *  @param[in]
- *  alpha       scalar \f$\alpha\f$.
+ *  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
  *  @param[in]
  *  descrA      descriptor of the sparse BSR matrix \f$A\f$. Currently, only
  *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -104,7 +104,7 @@ extern "C" {
  *  ldb         leading dimension of \f$B\f$, must be at least \f$\max{(1, k)}\f$ (\f$ op(B) == B\f$) where \p k=blockDim*kb,
  *              \f$\max{(1, n)}\f$ otherwise.
  *  @param[in]
- *  beta        scalar \f$\beta\f$.
+ *  beta        scalar \f$\beta\f$, which can be in host or device memory.
  *  @param[inout]
  *  C           array of dimension \p ldc*n.
  *  @param[in]
@@ -116,7 +116,8 @@ extern "C" {
  *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, or \p beta is nullptr,
  *          \p mb, \p n, \p kb, or \p nnzb is negative, \p ldb or \p ldc is invalid,
  *          \p blockDim is less than or equal to zero, or \p bsrValA, \p bsrRowPtrA, \p bsrColIndA,
- *          \p B, or \p C is nullptr.
+ *          \p B, or \p C is nullptr, or \p dirA, \p transA, or \p transB is not a valid value of
+ *          its enumeration type.
  *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
  *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p transA is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE,
  *          \p transB is \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or
@@ -198,7 +199,7 @@ hipsparseStatus_t hipsparseSbsrmm(hipsparseHandle_t         handle,
  *  @param[in]
  *  nnzb        number of non-zero blocks of the sparse BSR matrix \f$A\f$. Must be non-negative.
  *  @param[in]
- *  alpha       scalar \f$\alpha\f$.
+ *  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
  *  @param[in]
  *  descrA      descriptor of the sparse BSR matrix \f$A\f$. Currently, only
  *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -219,7 +220,7 @@ hipsparseStatus_t hipsparseSbsrmm(hipsparseHandle_t         handle,
  *  ldb         leading dimension of \f$B\f$, must be at least \f$\max{(1, k)}\f$ (\f$ op(B) == B\f$) where \p k=blockDim*kb,
  *              \f$\max{(1, n)}\f$ otherwise.
  *  @param[in]
- *  beta        scalar \f$\beta\f$.
+ *  beta        scalar \f$\beta\f$, which can be in host or device memory.
  *  @param[inout]
  *  C           array of dimension \p ldc*n.
  *  @param[in]
@@ -231,7 +232,8 @@ hipsparseStatus_t hipsparseSbsrmm(hipsparseHandle_t         handle,
  *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, or \p beta is nullptr,
  *          \p mb, \p n, \p kb, or \p nnzb is negative, \p ldb or \p ldc is invalid,
  *          \p blockDim is less than or equal to zero, or \p bsrValA, \p bsrRowPtrA, \p bsrColIndA,
- *          \p B, or \p C is nullptr.
+ *          \p B, or \p C is nullptr, or \p dirA, \p transA, or \p transB is not a valid value of
+ *          its enumeration type.
  *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
  *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p transA is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE,
  *          \p transB is \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or
@@ -312,7 +314,7 @@ hipsparseStatus_t hipsparseDbsrmm(hipsparseHandle_t         handle,
  *  @param[in]
  *  nnzb        number of non-zero blocks of the sparse BSR matrix \f$A\f$. Must be non-negative.
  *  @param[in]
- *  alpha       scalar \f$\alpha\f$.
+ *  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
  *  @param[in]
  *  descrA      descriptor of the sparse BSR matrix \f$A\f$. Currently, only
  *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -333,7 +335,7 @@ hipsparseStatus_t hipsparseDbsrmm(hipsparseHandle_t         handle,
  *  ldb         leading dimension of \f$B\f$, must be at least \f$\max{(1, k)}\f$ (\f$ op(B) == B\f$) where \p k=blockDim*kb,
  *              \f$\max{(1, n)}\f$ otherwise.
  *  @param[in]
- *  beta        scalar \f$\beta\f$.
+ *  beta        scalar \f$\beta\f$, which can be in host or device memory.
  *  @param[inout]
  *  C           array of dimension \p ldc*n.
  *  @param[in]
@@ -345,7 +347,8 @@ hipsparseStatus_t hipsparseDbsrmm(hipsparseHandle_t         handle,
  *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, or \p beta is nullptr,
  *          \p mb, \p n, \p kb, or \p nnzb is negative, \p ldb or \p ldc is invalid,
  *          \p blockDim is less than or equal to zero, or \p bsrValA, \p bsrRowPtrA, \p bsrColIndA,
- *          \p B, or \p C is nullptr.
+ *          \p B, or \p C is nullptr, or \p dirA, \p transA, or \p transB is not a valid value of
+ *          its enumeration type.
  *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
  *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p transA is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE,
  *          \p transB is \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or
@@ -426,7 +429,7 @@ hipsparseStatus_t hipsparseCbsrmm(hipsparseHandle_t         handle,
  *  @param[in]
  *  nnzb        number of non-zero blocks of the sparse BSR matrix \f$A\f$. Must be non-negative.
  *  @param[in]
- *  alpha       scalar \f$\alpha\f$.
+ *  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
  *  @param[in]
  *  descrA      descriptor of the sparse BSR matrix \f$A\f$. Currently, only
  *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -447,7 +450,7 @@ hipsparseStatus_t hipsparseCbsrmm(hipsparseHandle_t         handle,
  *  ldb         leading dimension of \f$B\f$, must be at least \f$\max{(1, k)}\f$ (\f$ op(B) == B\f$) where \p k=blockDim*kb,
  *              \f$\max{(1, n)}\f$ otherwise.
  *  @param[in]
- *  beta        scalar \f$\beta\f$.
+ *  beta        scalar \f$\beta\f$, which can be in host or device memory.
  *  @param[inout]
  *  C           array of dimension \p ldc*n.
  *  @param[in]
@@ -459,7 +462,8 @@ hipsparseStatus_t hipsparseCbsrmm(hipsparseHandle_t         handle,
  *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, or \p beta is nullptr,
  *          \p mb, \p n, \p kb, or \p nnzb is negative, \p ldb or \p ldc is invalid,
  *          \p blockDim is less than or equal to zero, or \p bsrValA, \p bsrRowPtrA, \p bsrColIndA,
- *          \p B, or \p C is nullptr.
+ *          \p B, or \p C is nullptr, or \p dirA, \p transA, or \p transB is not a valid value of
+ *          its enumeration type.
  *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
  *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p transA is not \ref HIPSPARSE_OPERATION_NON_TRANSPOSE,
  *          \p transB is \ref HIPSPARSE_OPERATION_CONJUGATE_TRANSPOSE, or

@@ -1,6 +1,6 @@
 # gfx942 bf16 D128 causal prefill: CFVST, K LDS double buffering, and V register prefetch
 
-This change implements opt-in K LDS Double Buffering and V register pre-fetching on the CFVST body of D128 bf16 persistent=true causal prefill attention gfx942 kernels. CFVST itself is already the D128 default for both dtypes (`use_cfvst=None` resolves on via `_use_cfvst`, since #14367); this change does not alter it. Both new levers are off by default.
+This change implements opt-in K LDS Double Buffering and V register pre-fetching on the CFVST body of D128 bf16 persistent=true causal prefill attention gfx942 kernels. CFVST itself is already the D128 default for both dtypes (`use_cfvst=None` resolves on via `default_use_cfvst`, since #14367); this change does not alter it. Both new levers are off by default.
 
 ## Problem
 
@@ -343,7 +343,7 @@ ROCKE="$REPO/dnn-providers/hip-kernel-provider/rocke"
 VENV="$ROOT/venvs"
 ENV="$ROOT/env"
 
-AMD_INDEX=https://stable.repo.amd.com/rocm/whl-next/
+AMD_INDEX="${ROCM_WHEEL_INDEX:?set ROCM_WHEEL_INDEX to the ROCm Python wheel index}"
 
 mkdir -p "$VENV" "$ENV"
 

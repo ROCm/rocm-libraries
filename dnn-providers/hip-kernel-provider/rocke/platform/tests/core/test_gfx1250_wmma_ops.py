@@ -12,7 +12,8 @@ instruction:
 - the catalog row (dtypes, shape, fragment lengths in logical values per lane);
 - the lowered call in both engines at every LLVM flavor: the intrinsic, the
   register type of every argument and the immediates, including the signedness
-  flags the row's operand dtypes give;
+  flags the row's operand dtypes give; below LLVM 23 both engines refuse the
+  i8 instruction, whose call is the LLVM 23 form, with the same message;
 - that the module compiles and links for gfx1250 and that LLVM selects the
   named instruction (compile-verified, not run; skips where the compiler does
   not accept gfx1250, and for the i8 instruction where the compiler is older
@@ -42,12 +43,10 @@ from rocke.core.ir import (
     dtype_to_ir_type,
     type_bits,
 )
-from rocke.core.lower_llvm import (
-    LLVM_FLAVOR_LLVM23,
-    LLVM_FLAVORS,
-    _resolve_llvm_flavor,
-)
-from rocke.tests.engines import lower_with_both_engines
+from rocke.core.isa.matrix_call_lowering import llvm23_matrix_op_refusal
+from rocke.core.isa.matrix_calls import MATRIX_CALLS
+from rocke.core.lower_llvm import LLVM_FLAVORS, _resolve_llvm_flavor
+from rocke.tests.engines import assert_both_engines_reject, lower_with_both_engines
 from rocke.tests.ir_validity import assert_target_accepts, target_mnemonics
 from rocke.tests.lane_maps import lane_placements
 
@@ -168,7 +167,11 @@ _CASES = {
 }  # fmt: skip
 
 # Every instruction this file covers except f32 16x16x4, which keeps its maps.
-_UNMAPPED = sorted(set(_CASES) - {_F32_OP_ID})
+# fp8 x fp8 -> f32 at K 128 is the atom the gfx1250 fp8 GEMM runs on: it
+# carries the GEMM's A/B maps, so its fragments count the 16 dword slots of the
+# <16 x i32> carrier rather than 64 logical values.
+_GEMM_MAPPED = _F32_K128_OP_IDS["fp8", "fp8"]
+_UNMAPPED = sorted(set(_CASES) - {_F32_OP_ID, _GEMM_MAPPED})
 
 
 def _op(op_id: str):
@@ -198,8 +201,9 @@ def _kernel(op_id: str):
     op = _op(op_id)
     b = IRBuilder(f"gfx1250_{op_id}")
     b.kernel.attrs["max_workgroup_size"] = op.wave_size
-    a = _operand(b, "A", op.a_dtype, op.a_frag_len)
-    bv = _operand(b, "B", op.b_dtype, op.b_frag_len)
+    per_lane = _CASES[op_id].k_per_lane  # logical values, whatever the row counts
+    a = _operand(b, "A", op.a_dtype, per_lane)
+    bv = _operand(b, "B", op.b_dtype, per_lane)
     c_elem = dtype_to_ir_type(op.c_dtype)
     out = b.param("D", PtrType(c_elem, "global"))
     d = b.mma(op, a, bv, b.zero_vec(c_elem, op.c_frag_len))
@@ -237,17 +241,40 @@ def test_gfx1250_lists_the_instruction(op_id):
         case.c,
     )
     assert (op.m, op.n, op.k) == (16, 16, case.k)
+    frag = case.k_per_lane // 4 if op_id == _GEMM_MAPPED else case.k_per_lane
     assert (op.a_frag_len, op.b_frag_len, op.c_frag_len, op.wave_size) == (
-        case.k_per_lane,
-        case.k_per_lane,
+        frag,
+        frag,
         8,
         32,
     )
 
 
+def test_fp8_k128_carries_the_gemm_maps():
+    """Every (lane, slot) of A and of B has a placement, and the two maps
+    give each byte the same K, which is all a dot product needs."""
+    op = _op(_GEMM_MAPPED)
+    a = lane_placements(op.a_layout(), 32)
+    b = lane_placements(op.b_layout(), 32)
+    assert len(a) == len(b) == 32 * 16
+    for i, ((row, k_a), (k_b, col)) in enumerate(zip(a, b)):
+        lane, slot = divmod(i, 16)
+        assert (row, k_a) == (lane % 16, (lane // 16) * 64 + slot * 4)
+        assert (k_b, col) == (k_a, lane % 16)
+
+
 @pytest.mark.parametrize("flavor", LLVM_FLAVORS)
 @pytest.mark.parametrize("op_id", sorted(_CASES))
 def test_both_engines_call_the_intrinsic_with_its_arguments(op_id, flavor):
+    if not MATRIX_CALLS[op_id].lowers_at(flavor):
+        assert_both_engines_reject(
+            _kernel(op_id),
+            "gfx1250",
+            NotImplementedError,
+            llvm23_matrix_op_refusal(op_id, flavor),
+            flavor,
+        )
+        return
     case = _CASES[op_id]
     text = lower_with_both_engines(_kernel(op_id), "gfx1250", flavor)
     assert _call_arguments(text, case.intrinsic) == list(case.arguments)
@@ -261,11 +288,10 @@ def test_gfx1250_compiles_links_and_selects_the_instruction(op_id):
 
     The i8 call is the LLVM 23 form: LLVM 22 declares the instruction without
     the clamp argument and rejects the call, which its arch-domain column
-    records, so the i8 cases need an LLVM 23 compiler."""
+    records, so the lowering refuses it below LLVM 23 and the i8 cases need an
+    LLVM 23 compiler."""
     flavor = _resolve_llvm_flavor()
-    if _CASES[op_id].c == "i32" and LLVM_FLAVORS.index(flavor) < LLVM_FLAVORS.index(
-        LLVM_FLAVOR_LLVM23
-    ):
+    if not MATRIX_CALLS[op_id].lowers_at(flavor):
         pytest.skip(f"the i8 WMMA call is the LLVM 23 form; the host is {flavor}")
     text = lower_with_both_engines(_kernel(op_id), "gfx1250")
     assert_target_accepts(text, "gfx1250")

@@ -29,6 +29,7 @@ from pathlib import Path
 from subprocess import run, PIPE, DEVNULL
 from typing import List, Optional, Set, Tuple, Union, NamedTuple, Dict
 
+from .Constants import coVersionMap
 from .Types import IsaVersion
 from .Utilities import print1
 from ..GpuArch import detect_gpu_archs, restore_steppings
@@ -76,30 +77,18 @@ architectureMap = {
     # Spelled as clang and ROCr both spell it. Shares gfx1250's ISA, so
     # SUPPORTED_ISA cannot name it; this entry is where `all` picks it up.
     "gfx1250-strict": "gfx1250-strict",
-    "gfx1250v0": "gfx1250v0",
-    "gfx1250v0:xnack-": "gfx1250v0",
     "gfx1250:xnack-": "gfx1250",
     "gfx1250-strict:xnack-": "gfx1250-strict",
-}
-
-# Names that build another architecture's codegen for an existing target,
-# shipped under that target's file names in a subtree of their own. gfx1250v0
-# is gfx1250-strict's logic and capabilities built for gfx1250, for A0 parts
-# the runtime reports as gfx1250. No compiler knows the alias, so it stays out
-# of `all`, archMacroNames and GPU_TARGETS, and is only built on request
-# (TensileCreateLibrary --gfx1250v0).
-ARCH_BUILD_ALIASES = {
-    "gfx1250v0": {
-        # Both the compiler target and the name the library files carry.
-        "target": "gfx1250",
-        "tuningArch": "gfx1250-strict",
-        # gfx1250-strict's features on a gfx1250 compile or assembly.
-        "deviceTargetFeatures": [
-            "+needs-aligned-2addr-lds",
-            "-wmma-f4-insts",
-            "-block16-cvt-scale-insts",
-        ],
-    },
+    # Device ASAN names the mode it needs rather than leaving it to the driver,
+    # so the build asks for these by `-a gfx1250` under a sanitizer, or by `all`.
+    # Needed as entries of their own because splitArchsFromPredicates matches the
+    # spec as written: a bare-name lookup would be enough for Tensile.py, which
+    # checks baseArchName, and the build would still fail later where it is not.
+    "gfx1250:xnack+": "gfx1250",
+    "gfx1250-strict:xnack+": "gfx1250-strict",
+    "gfx1251:xnack+": "gfx1251",
+    "gfx1251": "gfx1251",
+    "gfx1251:xnack-": "gfx1251",
 }
 
 
@@ -147,19 +136,14 @@ def _withoutXnack(spec: str) -> str:
     return ":".join([base, *kept]) if kept else base
 
 
-def _buildAlias(spec: str) -> Optional[dict]:
-    return ARCH_BUILD_ALIASES.get(baseArchName(spec))
-
-
 def compilerTargetOf(spec: str, compiler: Optional[Union[str, Path]] = None) -> str:
     """The compiler target a spec is built for, and the name its library files
-    carry; the spec itself unless aliased.
+    carry.
 
     Args:
         spec: A requested architecture spec, qualified or not.
         compiler: The compiler to ask about target IDs, usually the ``path`` of
-            a toolchain component. Without one no spec is altered, which is what
-            a caller that only wants alias resolution wants anyway.
+            a toolchain component. Without one the spec is returned unaltered.
 
     An xnack qualifier the compiler will not accept is dropped. The spec is put
     to the compiler, and if the target ID is refused the bare form is tried
@@ -179,62 +163,15 @@ def compilerTargetOf(spec: str, compiler: Optional[Union[str, Path]] = None) -> 
     nothing about AMDGPU, or none being given at all: nothing is dropped, and
     the real compile reports the real error.
     """
-    alias = _buildAlias(spec)
-    if alias:
-        # Only the base name is the alias's to replace. Whatever qualified the
-        # request names a driver configuration, which the alias says nothing
-        # about, so it carries over and is then put to the compiler like any
-        # other: gfx1250v0:xnack- asks about gfx1250:xnack-, and falls back to
-        # bare gfx1250 only where that is refused.
-        target = alias["target"] + spec[len(baseArchName(spec)):]
-    else:
-        target = spec
-    if compiler is None or ":" not in target:
-        return target
+    if compiler is None or ":" not in spec:
+        return spec
     compiler = str(compiler)
-    if _targetIdAccepted(compiler, target):
-        return target
-    stripped = _withoutXnack(target)
-    if stripped != target and _targetIdAccepted(compiler, stripped):
+    if _targetIdAccepted(compiler, spec):
+        return spec
+    stripped = _withoutXnack(spec)
+    if stripped != spec and _targetIdAccepted(compiler, stripped):
         return stripped
-    return target
-
-
-def tuningArchOf(spec: str) -> str:
-    """The architecture whose logic and capability overrides a spec builds; the spec itself unless aliased."""
-    alias = _buildAlias(spec)
-    return alias["tuningArch"] if alias else spec
-
-
-def deviceTargetFeaturesOf(spec: str) -> List[str]:
-    """Target features added when compiling or assembling a spec; none unless aliased."""
-    alias = _buildAlias(spec)
-    return list(alias["deviceTargetFeatures"]) if alias else []
-
-
-def withArchBuildAliases(archs: List[str]) -> List[str]:
-    """``archs`` plus the alias of every target it requests.
-
-    gfx1250 gains gfx1250v0; gfx1250-strict names a different target and does
-    not expand.
-
-    The alias inherits whatever qualified the spec that asked for it, so
-    ``gfx1250:xnack-`` brings in ``gfx1250v0:xnack-`` and not a bare
-    ``gfx1250v0``. The suffix is what picks capabilities out of
-    ``ARCH_CAP_OVERRIDES``; dropping it would build the alias with XNACK replay
-    still on while its own target had it off.
-
-    Call before ``isaCollisionFreeGroups``: the alias shares its ISA with what
-    it expands from and has to reach the partitioner that splits them.
-    """
-    requested = {}
-    for a in archs:
-        requested.setdefault(baseArchName(a), a)
-    return archs + [
-        alias + requested[fields["target"]][len(fields["target"]):]
-        for alias, fields in ARCH_BUILD_ALIASES.items()
-        if fields["target"] in requested and alias not in requested
-    ]
+    return spec
 
 gfxVariantMap = {
     "gfx906": ["gfx906:xnack+", "gfx906:xnack-"],
@@ -255,6 +192,8 @@ ARCH_CAP_OVERRIDES = {
         },
         "archCaps": {
             "HasTDMMulticast": False,
+            # May use non-coherent (MTYPE NC) mappings.
+            "MTypeNC": True,
             # RequiresXCntForVolatileVMEM is deliberately absent: gfx1250-strict
             # still needs the XNACK-replay xcnt drain, so it inherits the probed True.
         },
@@ -264,13 +203,8 @@ ARCH_CAP_OVERRIDES = {
     # RequiresXCntForVolatileVMEM is NOT cleared: the s_waitcnt drain before
     # atomics is still required for correct memory ordering regardless of the
     # xnack mode. These overrides are layered on top of any base-name overrides
-    # (e.g. gfx1250v0:xnack- inherits gfx1250v0's stepping deltas first).
+    # (e.g. gfx1250-strict:xnack- inherits gfx1250-strict's stepping deltas first).
     "gfx1250:xnack-": {
-        "archCaps": {
-            "EnableXnackReplay": False,
-        },
-    },
-    "gfx1250v0:xnack-": {
         "archCaps": {
             "EnableXnackReplay": False,
         },
@@ -308,6 +242,7 @@ SUPPORTED_ISA = [
     IsaVersion(12, 0, 0),
     IsaVersion(12, 0, 1),
     IsaVersion(12, 5, 0),
+    IsaVersion(12, 5, 1),
 ]
 
 # Source-of-truth chip IDs used to generate build predicates.
@@ -395,7 +330,6 @@ def supportedSteppings() -> List[str]:
         for name in architectureMap
         if name == baseArchName(name)
         and steppingArchOf(name) in covered
-        and name not in ARCH_BUILD_ALIASES
     ]
 
 
@@ -545,11 +479,7 @@ def archMacroNames(isa: IsaVersion) -> List[str]:
     if isa is None:
         return []
     names = sorted(
-        {
-            baseArchName(name)
-            for name in architectureMap
-            if gfxToIsa(name) == isa and baseArchName(name) not in ARCH_BUILD_ALIASES
-        }
+        {baseArchName(name) for name in architectureMap if gfxToIsa(name) == isa}
     )
     return ["__" + name.replace("-", "_") + "__" for name in names]
 
@@ -710,6 +640,32 @@ def gfxToIsa(name: str) -> Optional[IsaVersion]:
     return IsaVersion(major, minor, step)
 
 
+# The lowest code object version the HIP runtime loads on an ISA. CLR may refuse
+# code object v4 on devices with extended dispatch packets (gfx1250 and its
+# steppings), and takes the version from the amdhsa.version metadata, so the
+# assembler flag and the metadata must both be raised.
+MIN_CODE_OBJECT_VERSION: Dict[IsaVersion, str] = {
+    IsaVersion(12, 5, 0): "5",
+}
+
+
+def codeObjectVersionFor(version: str, arch: Union[str, IsaVersion]) -> str:
+    """The code object version to build ``arch`` with when ``version`` is requested.
+
+    Args:
+        version: The requested version, in any spelling coVersionMap accepts.
+        arch: A gfx name (qualifiers and steppings allowed) or an ISA version.
+
+    Returns:
+        ``version`` unchanged, or the architecture's minimum when it is older.
+    """
+    isa = gfxToIsa(arch) if isinstance(arch, str) else tuple(arch)
+    minimum = MIN_CODE_OBJECT_VERSION.get(isa)
+    if minimum is not None and int(coVersionMap[str(version)]) < int(minimum):
+        return minimum
+    return version
+
+
 def gfxToSwCodename(gfxName: str) -> Optional[str]:
     """Retrieves the common name for a given gfx architecture name.
 
@@ -808,9 +764,12 @@ def _detectArchNames(detectionTool) -> List[str]:
     their target from here, so a strict part built and tuned as base, and the
     only sign was the arch in the artifact path.
     """
-    return restore_steppings(_fromEnumerator(detectionTool)) or _supportedArchNames(
-        detect_gpu_archs()
-    )
+    tools = detectionTool if isinstance(detectionTool, (list, tuple)) else (detectionTool,)
+    for tool in tools:
+        archs = restore_steppings(_fromEnumerator(tool))
+        if archs:
+            return archs
+    return _supportedArchNames(detect_gpu_archs())
 
 
 def _fromEnumerator(detectionTool) -> List[str]:
@@ -875,7 +834,7 @@ def _detectGlobalCurrentISA(detectionTool, deviceId: int):
     return gfxToIsa(arch) if isinstance(arch, str) else arch
 
 
-def detectGlobalCurrentArch(deviceId: int, enumerator: str) -> str:
+def detectGlobalCurrentArch(deviceId: int, enumerator: str | tuple[str, ...]) -> str:
     """The architecture name of a given device.
 
     Prefer this over ``detectGlobalCurrentISA`` wherever the answer names an
@@ -895,7 +854,7 @@ def detectGlobalCurrentArch(deviceId: int, enumerator: str) -> str:
     return result
 
 
-def detectGlobalCurrentISA(deviceId: int, enumerator: str):
+def detectGlobalCurrentISA(deviceId: int, enumerator: str | tuple[str, ...]):
     """Returns the ISA version for a given device.
 
     The ISA tuple (X, Y, Z) of the architecture ``detectGlobalCurrentArch``
@@ -919,11 +878,12 @@ def detectHostGfxArchs() -> List[str]:
     """Enumerate the supported GPU architectures physically present on this host.
 
     Asks the same sources in the same order as per-device detection -- the
-    toolchain's enumerator, then amdgpu-arch and rocminfo -- and de-duplicates the
-    answer, which per-device detection must not. Names keep the spelling the tool
-    reported, stripped of target features (``:xnack±``) and checked against the
-    known architectures, so CPU agents (``gfx000``) and unsupported devices are
-    dropped.
+    toolchain's enumerators in fallback order (``offload-arch`` followed by
+    compatibility fallbacks), then amdgpu-arch and rocminfo -- and de-duplicates
+    the answer, which per-device detection must not. Names keep the spelling the
+    tool reported, stripped of target features (``:xnack±``) and checked against
+    the known architectures, so CPU agents (``gfx000``) and unsupported devices
+    are dropped.
 
     The name is not rebuilt from the ISA: gfx1250 and gfx1250-strict share
     (12,5,0), so a round trip through it would report gfx1250 for either and tell
@@ -939,9 +899,12 @@ def detectHostGfxArchs() -> List[str]:
     # Nothing here is worth failing a benchmark-capability question over, so any
     # failure reaching this point is answered the documented way.
     try:
-        from ..Toolchain.Validators import ToolchainDefaults, validateToolchain
+        from ..Toolchain.Validators import deviceEnumeratorCandidates
 
-        archs = _fromEnumerator(validateToolchain(ToolchainDefaults.DEVICE_ENUMERATOR))
+        archs = next(
+            (found for found in map(_fromEnumerator, deviceEnumeratorCandidates()) if found),
+            [],
+        )
     except Exception:
         archs = []
 

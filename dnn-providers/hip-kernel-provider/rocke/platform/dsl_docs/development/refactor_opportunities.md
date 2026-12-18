@@ -4,9 +4,9 @@ Consolidated from the parallel architecture-review buckets (gemm-family +
 helper/transform/launch reviews) and the perf-drift investigation. Findings are
 de-duplicated and grouped by THEME, then ranked impact/effort within each theme.
 
-**Status of local suites (gfx950 / MI355X):**
-- `tests/test_rocke.py` — **245 passed** (2.8s)
-- `tests/instances/test_rocke_multiarch.py` — **26 passed** (0.24s)
+**Status of local suites (gfx950):**
+- `tests/test_rocke.py` — **245 passed**
+- `tests/instances/test_rocke_multiarch.py` — **26 passed**
 
 Both green. None of the items below are regressions; they are maintainability /
 clarity / DRY / perf-enablement opportunities. Effort: **S** ~hours, **M** ~half-day,
@@ -18,14 +18,14 @@ clarity / DRY / perf-enablement opportunities. Effort: **S** ~hours, **M** ~half
 
 The canonical pattern is in `gemm_universal.py`: `_resolve_mma_op`
 (`arch.mma.op_for_shape`) + `_emit_mma` (`b.mma(op,...)`) + `op.a_layout()/
-b_layout()/c_layout()` for all lane/fragment coords. Several builders predate the
+b_layout()/dst_layout()` for source and result lane/fragment coords. Several builders predate the
 contract and still hand-dispatch `b.mfma_f32_*` / hardcode lane math. Migrating
 them deletes the legacy `_emit_mfma`/`_mfma_atom_widths` shims and makes
 MFMA-only paths WMMA-capable on gfx1151 for free.
 
 | Rank | File / where | Change | Impact | Effort |
 |---|---|---|---|---|
-| 1 **[HIGH]** | `instances/common/gemm_universal.py` `_emit_mfma_acc_scatter` (consumed by `_emit_epilogue_default` + `_emit_epilogue_cshuffle`) | MFMA accumulator->output scatter is still hand-coded with magic-constant lane math (`row=(i//4)*8+(lane/32)*4+(i%4)` for 32x32; the 16x16 base) — but the former four-block duplication (default-32/16, cshuffle-32/16) has already been **consolidated** into one shared `_emit_mfma_acc_scatter` helper called by both epilogues. The WMMA path in the same file already uses `op.c_layout().coord(b,lane,i)`. Remaining win: drive the MFMA scatter from `op.c_layout()` too so the magic-constant math goes away. (Guard CDNA byte-identity.) | maintainability | M |
+| 1 **[HIGH]** | `instances/common/gemm_universal.py` `_emit_mfma_acc_scatter` (consumed by `_emit_epilogue_default` + `_emit_epilogue_cshuffle`) | MFMA accumulator->output scatter is still hand-coded with magic-constant lane math (`row=(i//4)*8+(lane/32)*4+(i%4)` for 32x32; the 16x16 base) — but the former four-block duplication (default-32/16, cshuffle-32/16) has already been **consolidated** into one shared `_emit_mfma_acc_scatter` helper called by both epilogues. The WMMA path in the same file already uses `op.dst_layout().coord(b,lane,i)`. Remaining win: drive the MFMA scatter from `op.dst_layout()` too so the magic-constant math goes away. (Guard CDNA byte-identity.) | maintainability | M |
 | 2 | `helpers/mfma_gemm_inner.py` `mfma_k_loop` -> `helpers/atoms.py` `MfmaAtom.emit` (372-401) consumed by `mfma_gemm.py` `build_mfma_gemm` (235-323) | `build_mfma_gemm` is 100% legacy: `atom.emit()` hardcodes `b.mfma_f32_16x16x16/16x16x32/32x32x8_f16` dispatch. Resolve op once via `target.mma.op_for_shape(...)` and emit via `b.mma(op,...)`; use `op.c_frag_len` for zero-acc. Unblocks WMMA on gfx1151 and is a step toward retiring `gemm_universal`'s `_emit_mfma`/`_mfma_atom_widths` (still consumed by `moe_gemm_fused`, `moe_fused_mega_fp8`, and `conv_implicit_gemm`). | maintainability | M |
 | 3 | `instances/common/streamk_gemm.py` `_process_macro_tile` (323-407), `spec.atom` (149-159) | Same legacy path: `spec.atom` hardcodes `MfmaAtom.f16_16x16x16()/f16_32x32x8()`, emits via `mfma_k_loop`/`store_acc_to_global` + `atom.lane_to_output` hand math. Pinned to legacy 16x16x16/32x32x8 (cannot use K-packed 16x16x32 / 32x32x16). **Inherits the fix from item 2 for free** once `mfma_gemm_inner` is contract-driven; otherwise migrate `spec.atom` to `op_for_shape`. | maintainability | M |
 | 4 | `instances/common/gemm_universal.py` `emit_mfma_phase` CDNA lane mapping | CDNA branch hardcodes `m_in_atom=lane%warp_tile_m`, `k_blk=lane/warp_tile_m`, `n_in_atom=lane%warp_tile_n` (the former dead (16,16)-vs-(32,32) if/else has already been collapsed to one decode). WMMA branch (`_emit_wmma_phase`) already sources coords from `op.a_layout()/b_layout()`. Source MFMA coords the same way and unify the two phase emitters. (Verify CDNA byte-identity.) | maintainability | M |
@@ -75,27 +75,26 @@ Repeated spec/grid/epilogue code that should be a shared helper.
 
 ## PERF section
 
-### Unified-attention drift (gfx950 / MI355X): ~25-40% slower than README
+### Unified-attention drift (gfx950): slower than README
 - **Status: ENVIRONMENT / BASELINE — not a code regression.** Do not "fix" kernels.
 - **Drift is real & repeatable** (not box noise): with warmup>=10, iters>=30 on
   torch's stream (same HIP-event timer as README), CK latency is rock-stable
-  run-to-run (decode ck-auto 58-61us, std ~1us across 8 repeats).
-- **Triton reproduces the README on this device** (tri-auto decode 53us vs README
-  57.5us; prefill 28us vs 30.4us), but **CK is systematically slower than
-  README's CK** (decode ck-auto 58 vs 45.7us; ck-3d 61 vs 45.1us; prefill ck-3d
-  56.9 vs 43.8us). Every auto lane now loses (0.80-0.91x) where README claims
-  1.17-1.35x wins.
+  run-to-run (decode ck-auto varies little across 8 repeats).
+- **Triton reproduces the README on this device** (tri-auto decode and prefill
+  match it), but **CK is systematically slower than README's CK** (decode
+  ck-auto, decode ck-3d and prefill ck-3d alike). Every auto lane now loses
+  where README claims wins.
 - **Isolated to the 3D split-KV (segment+reduce) path** that decode/auto route to.
-  The forced **2D kernel reproduces the README exactly** (prefill ck-2d 23.2us vs
-  22.0us), and the **3D kernel body/ISA is byte-intact** with every README-credited
+  The forced **2D kernel reproduces the README** (prefill ck-2d matches it),
+  and the **3D kernel body/ISA is byte-intact** with every README-credited
   optimization still present. Conclusion: the slowdown is in the 3D
-  segment/reduce path's environment/baseline (driver/runtime/clocks on this MI355X
+  segment/reduce path's environment/baseline (driver/runtime/clocks on this gfx950
   box), not in kernel source. **No refactor action; track as a baseline note.**
 
 ### Qwen example drift
 - Same class of environment/baseline drift on this gfx950 box; no source
   regression identified. Measure with warmup + multiple iters + medians (box is
-  perf-noisy: Triton swung 62->90us run-to-run). Treat reported deltas as
+  perf-noisy: Triton swung widely run-to-run). Treat reported deltas as
   env-dependent, not as code defects.
 
 **Perf verdict:** drift is real and repeatable but environmental/baseline (3D
