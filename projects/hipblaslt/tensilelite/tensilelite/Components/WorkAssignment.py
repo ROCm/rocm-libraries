@@ -292,6 +292,9 @@ class WorkAssignment(Component):
             from .WorkGroupMappingAlgos import persistentClusterAIDRemap
             if persistentClusterAIDRemap(kernel):
                 unaligned.append("ClusterAIDStart")
+            from .WorkGroupMappingAlgos import streamKClusterAIDRemap
+            if streamKClusterAIDRemap(kernel) and not writer.isPersistentConstantsToVgprEnabled(kernel):
+                unaligned.extend(["ClusterAIDStep", "ClusterAIDEnd"])
             if kernel["ReuseAcrossPersistent"]:
                 unaligned.append("RAPResidentBatch")
                 unaligned.append(writer.rapResidentTileSgpr(kernel))
@@ -838,7 +841,7 @@ class StaticGrid(WorkAssignment):
                 module.add(SLShiftRightB32(dst=sgpr("WorkGroup0"), src=sgpr("WorkGroup0"), shiftHex=log2(cs),
                                            comment="logical StreamK worker = hardware cluster"))
             from .WorkGroupMappingAlgos import StreamKClusterAIDWorker
-            module.add(StreamKClusterAIDWorker(writer, kernel))
+            module.add(StreamKClusterAIDWorker(writer, kernel, processing))
         elif persistentSpatialCluster(kernel):
             cs, ck = kernel["ClusterDim"]
             with writer.allocTmpSgpr(1, tag="ClusterDPFold") as tRes:

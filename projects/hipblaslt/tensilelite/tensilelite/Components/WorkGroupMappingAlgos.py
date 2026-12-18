@@ -117,7 +117,14 @@ def loadClusterAIDStart(writer, kernel, sgprCluster, sgprInternalArgs1="WGM"):
                            comment="s = (xcc - worker cluster) % X"))
     return module
 
-def StreamKClusterAIDWorker(writer, kernel, sgprWorker="WorkGroup0", sgprInternalArgs1="WGM"):
+def _storePersistentVar(writer, kernel, module, name, src, comment):
+    """Set a persistent var (StreamKKernelState.persistentVarNames), parked in a VGPR or not."""
+    if writer.isPersistentConstantsToVgprEnabled(kernel, name):
+        module.add(VMovB32(dst=vgpr(writer.states.persistentConstVgprs[name]), src=sgpr(src), comment=comment))
+    else:
+        module.add(SMovB32(dst=sgpr(name), src=sgpr(src), comment=comment))
+
+def StreamKClusterAIDWorker(writer, kernel, processing, sgprWorker="WorkGroup0", sgprInternalArgs1="WGM"):
     """Renumber the StreamK worker of this hardware cluster so that each AID's workers are contiguous.
 
     A static StreamK launch is one row of Nc hardware clusters, and worker w takes the w-th
@@ -129,13 +136,27 @@ def StreamKClusterAIDWorker(writer, kernel, sgprWorker="WorkGroup0", sgprInterna
     XCC and computes the same worker, and the numbering is a bijection for any Nc, so the
     fixup partners, flags and workspace slots, all derived from the worker, stay consistent.
     Like ClusterAIDRemap it relies on strict round-robin dispatch of the clusters over the
-    XCCs. Without two AIDs in the partition (internalArgs1[31:22]) the worker is kept.
+    XCCs. Without two AIDs in the partition (internalArgs1[31:22]) the worker is kept and
+    B = Nc.
+
+    The whole blocks ahead of the StreamK section (two-tile schedule, tree reduction) would
+    still be walked with a stride of Nc, which gives each AID alternate runs of blocks, so
+    they are split the same way. With dpTiles = q*Nc + r whole blocks and
+    h = q*B + min(r, B), the blocks the plain walk gives workers [0, B):
+        worker l <  B walks l,         l + B,         ... below h
+        worker l >= B walks h + l - B, then steps of Nc - B, below dpTiles
+    Each worker keeps the number of whole blocks the plain walk gives it, so it reaches its
+    StreamK range at the same point. The host launches dpTiles = 0 or dpTiles >= Nc, so
+    every worker's first block lies in its own part. The first block is left in
+    PersistentIteration for the partition setup; the stride and the end, in blocks, are
+    kept in ClusterAIDStep and ClusterAIDEnd for every later tile. Parallel reduction does
+    not read them.
     """
     module = Module("StreamKClusterAIDWorker")
     if not streamKClusterAIDRemap(kernel):
         return module
     module.addComment1("number cluster workers by AID: one contiguous range of the workers per GL2")
-    labelEnd = Label(writer.labels.getNameInc("StreamKClusterAIDWorkerEnd"), "")
+    labelSections = Label(writer.labels.getNameInc("StreamKClusterAIDSections"), "")
     # Single registers, so they can take the prologue's holes.
     with writer.allocTmpSgprList(nums=[1] * 6, tag="StreamKClusterAIDWorker") as tmp:
         sB, sT, sP, sS, sJ, sR = (t.idx for t in tmp)
@@ -146,13 +167,38 @@ def StreamKClusterAIDWorker(writer, kernel, sgprWorker="WorkGroup0", sgprInterna
             return scalarUInt24DivideAndRemainder(qReg=q, dReg=d, divReg=div, rReg=r, tmpVgprRes=tmpVgprRes,
                                                   wavewidth=kernel["WavefrontSize"], doRemainder=True)
 
-        if writer.isPersistentConstantsToVgprEnabled(kernel, "skGrid"):
-            module.add(writer.readbackPersistentConst(kernel, sB, "skGrid"))
-        else:
-            module.add(SMovB32(dst=sgpr(sB), src=sgpr("skGrid"), comment="Nc"))
-        clusterAIDSplit(module, divide, sgprInternalArgs1, labelEnd, sgprWorker, sB, sT, sP, sS, sJ, sR)
+        def readConst(dst, name):
+            if writer.isPersistentConstantsToVgprEnabled(kernel, name):
+                module.add(writer.readbackPersistentConst(kernel, dst, name))
+            else:
+                module.add(SMovB32(dst=sgpr(dst), src=sgpr(name), comment=name))
+
+        readConst(sB, "skGrid")
+        clusterAIDSplit(module, divide, sgprInternalArgs1, labelSections, sgprWorker, sB, sT, sP, sS, sJ, sR)
+
+        # ---- this worker's part of the whole blocks ahead of the StreamK section ----
+        module.add(labelSections)
+        module.addComment0("whole blocks ahead of the StreamK section: AID0's workers below h, AID1's from h")
+        readConst(sS, "skGrid")
+        module.add(processing.computeTotalTiles(writer, kernel, sT))
+        readConst(sJ, "skTiles")
+        module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sJ), comment="dpTiles = blocks - skTiles"))
+        module.add(divide(sJ, sT, sS, sR))
+        module.add(SMinU32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sB), comment="min(dpTiles % Nc, B)"))
+        module.add(SMulI32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sB)))
+        module.add(SAddU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sR), comment="h = (dpTiles // Nc) * B + min(dpTiles % Nc, B)"))
+        module.add(SSubU32(dst=sgpr(sR), src0=sgpr(sS), src1=sgpr(sB), comment="Nc - B"))
+        module.add(SCmpGeU32(src0=sgpr(sgprWorker), src1=sgpr(sB), comment="worker of AID1?"))
+        module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sR), src1=sgpr(sB), comment="stride = AID1 ? Nc - B : B"))
+        module.add(SCSelectB32(dst=sgpr(sS), src0=sgpr(sT), src1=sgpr(sJ), comment="end = AID1 ? dpTiles : h"))
+        module.add(SCSelectB32(dst=sgpr(sR), src0=sgpr(sJ), src1=0))
+        module.add(SCSelectB32(dst=sgpr(sT), src0=sgpr(sB), src1=0))
+        module.add(SAddU32(dst=sgpr("PersistentIteration"), src0=sgpr(sgprWorker), src1=sgpr(sR)))
+        module.add(SSubU32(dst=sgpr("PersistentIteration"), src0=sgpr("PersistentIteration"), src1=sgpr(sT),
+                           comment="first whole block = AID1 ? h + l - B : l"))
+        _storePersistentVar(writer, kernel, module, "ClusterAIDStep", sP, "stride through the whole blocks")
+        _storePersistentVar(writer, kernel, module, "ClusterAIDEnd", sS, "end of this worker's whole blocks")
         writer.vgprPool.checkIn(tmpVgpr)
-    module.add(labelEnd)
     return module
 
 def scalarUInt24DivideAndRemainderPair(qReg, dReg, divReg, rReg, tmpVgprRes, wavewidth, doRemainder=True, doQuotient=True):
