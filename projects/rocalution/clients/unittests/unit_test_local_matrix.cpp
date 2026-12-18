@@ -4868,6 +4868,26 @@ TEST(local_matrix_moves, an_ll_analysed_matrix_is_analysed_again_after_moves)
     });
 }
 
+TEST(local_matrix_analyses, ic_factorize_preserves_unit_lower_analysis_on_the_accelerator)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    for_each_type<RealTypes>([&](auto type) {
+        using T = typename decltype(type)::type;
+
+        auto A   = make_local_matrix(Backend::Accelerator, from_dense<T>(2, 2, {4, 4, 4, 8}));
+        auto inv = make_local_vector(*A, {});
+        auto b   = make_local_vector(*A, {1, 5});
+        auto x   = make_local_vector(*A, {0, 0});
+
+        A->LAnalyse(true);
+        A->ICFactorize(inv.get());
+        // IC(0) changes L(1,0) from 4 to 2, but LSolve must still use a unit diagonal.
+        A->LSolve(*b, x.get());
+        A->LAnalyseClear();
+        EXPECT_EQ(values_of(*x), (std::vector<T>{1, 3}));
+    });
+}
+
 // The header pairs LLAnalyse with LLAnalyseClear, but the host also accepts LAnalyseClear
 // before the next LLAnalyse. Without asserts, HIP leaks a vector there, which the child
 // cannot see.
