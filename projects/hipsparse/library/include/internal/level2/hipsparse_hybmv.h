@@ -55,9 +55,6 @@ extern "C" {
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
-*  \note
-*  The ROCm backend supports all three operations and requires sorted HYB storage.
-*
 *  \deprecated
 *  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
 *  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
@@ -88,8 +85,7 @@ extern "C" {
 *          sizes, or \p transA is not a valid operation.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
-*  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred or \p descrA specifies
-*          unsorted storage.
+*  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
@@ -130,9 +126,6 @@ hipsparseStatus_t hipsparseShybmv(hipsparseHandle_t         handle,
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
-*  \note
-*  The ROCm backend supports all three operations and requires sorted HYB storage.
-*
 *  \deprecated
 *  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
 *  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
@@ -163,8 +156,7 @@ hipsparseStatus_t hipsparseShybmv(hipsparseHandle_t         handle,
 *          sizes, or \p transA is not a valid operation.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
-*  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred or \p descrA specifies
-*          unsorted storage.
+*  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
@@ -204,9 +196,6 @@ hipsparseStatus_t hipsparseDhybmv(hipsparseHandle_t         handle,
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
-*  \note
-*  The ROCm backend supports all three operations and requires sorted HYB storage.
-*
 *  \deprecated
 *  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
 *  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
@@ -237,8 +226,7 @@ hipsparseStatus_t hipsparseDhybmv(hipsparseHandle_t         handle,
 *          sizes, or \p transA is not a valid operation.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
-*  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred or \p descrA specifies
-*          unsorted storage.
+*  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */
@@ -278,9 +266,6 @@ hipsparseStatus_t hipsparseChybmv(hipsparseHandle_t         handle,
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
-*  \note
-*  The ROCm backend supports all three operations and requires sorted HYB storage.
-*
 *  \deprecated
 *  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
 *  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
@@ -311,8 +296,7 @@ hipsparseStatus_t hipsparseChybmv(hipsparseHandle_t         handle,
 *          sizes, or \p transA is not a valid operation.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED the buffer could not be allocated.
-*  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred or \p descrA specifies
-*          unsorted storage.
+*  \retval HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p descrA specifies a matrix type other than
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
 */

@@ -12,8 +12,11 @@ hipSPARSE is a library that contains basic linear algebra subroutines for sparse
 written in :doc:`HIP <hip:index>` for GPU devices.
 It is designed to be called from C and C++ code.
 
-hipSPARSE passes your application's inputs to :doc:`rocSPARSE <rocsparse:index>`
-and returns the results to your application.
+hipSPARSE is a SPARSE marshalling library, with multiple supported backends.
+It lies between the application and a "worker" SPARSE library,
+marshalling inputs into the backend library and results back to the application.
+hipSPARSE exports a common interface that does not require the client to change, regardless of the chosen backend.
+It supports :doc:`rocSPARSE <rocsparse:index>` and NVIDIA CUDA cuSPARSE as backends.
 
 The hipSPARSE functionality is organized into the following categories:
 

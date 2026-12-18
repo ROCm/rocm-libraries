@@ -17,7 +17,8 @@ HIP device management
 Before starting a HIP kernel, you can call :cpp:func:`hipSetDevice` to set a device.
 The system uses the default device if you don't call the function. Unless you explicitly
 call :cpp:func:`hipSetDevice` to specify another device, HIP kernels are always launched on device ``0``.
-hipSPARSE uses the device you select before creating the handle.
+This HIP (and CUDA) device management approach is not specific to the hipSPARSE library.
+hipSPARSE honors this approach and assumes you have already set the preferred device before a hipSPARSE routine call.
 
 After you set the device, you can create a handle with :ref:`hipsparse_create_handle_`.
 Subsequent hipSPARSE routines take this handle as an input parameter.
@@ -64,7 +65,9 @@ because each handle is associated with a particular device. A new handle must be
 Interface examples
 =====================================
 
-``hipsparseScsrmv`` multiplies a sparse matrix in CSR format by a dense vector using single precision.
+The hipSPARSE interface is compatible with the :doc:`rocSPARSE <rocsparse:index>` and NVIDIA CUDA cuSPARSE-v2 APIs.
+Porting a CUDA application that calls the CUDA cuSPARSE API to an application that calls the hipSPARSE API
+is relatively straightforward. For example, the hipSPARSE SCSRMV API interface is as follows:
 
 .. code-block:: cpp
 

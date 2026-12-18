@@ -1,8 +1,11 @@
 # hipSPARSE
 
-hipSPARSE provides a C and C++ interface to
-[rocSPARSE](https://github.com/ROCm/rocm-libraries/tree/develop/projects/rocsparse)
-for sparse linear algebra on AMD GPUs.
+hipSPARSE is a SPARSE marshalling library with multiple supported backends. It sits between your
+application and a 'worker' SPARSE library, where it marshals inputs to the backend library and marshals
+results to your application. hipSPARSE exports an interface that doesn't require the client to change,
+regardless of the chosen backend. Currently, hipSPARSE supports
+[rocSPARSE](https://github.com/ROCm/rocm-libraries/tree/develop/projects/rocsparse) and
+[NVIDIA CUDA cuSPARSE](https://developer.nvidia.com/cusparse) backends.
 
 ## Documentation
 
@@ -133,7 +136,11 @@ The `install.sh` script builds and installs hipSPARSE on Ubuntu with a single co
 * `HIPSPARSE_BUILD_TESTING`: Build test client (default: `OFF`)
 * `HIPSPARSE_ENABLE_COVERAGE`: Build with code coverage enabled (default: `OFF`)
 * `HIPSPARSE_BUILD_DOCS`: Build documentation (default: `OFF`)
-* `HIPSPARSE_ENABLE_HIP`: Build hipSPARSE with rocSPARSE (default: `ON`)
+
+*Backend options*:
+
+* `HIPSPARSE_ENABLE_HIP`: Build hipSPARSE with HIP backend (default: `ON`)
+* `HIPSPARSE_ENABLE_CUDA`: Build hipSPARSE with CUDA backend (default: `OFF`)
 
 *Client options*:
 
@@ -226,9 +233,11 @@ See the hipSPARSE documentation for a list of
 
 ## Interface examples
 
-### CSRMV API
+The hipSPARSE interface is compatible with rocSPARSE and CUDA cuSPARSE-v2 APIs. Porting a CUDA
+application that calls the CUDA cuSPARSE API to an application that calls the hipSPARSE API is relatively
+straightforward. For example, the hipSPARSE SCSRMV interface is:
 
-`hipsparseScsrmv` multiplies a sparse matrix in CSR format by a dense vector using single precision.
+### CSRMV API
 
 ```c
 hipsparseStatus_t
