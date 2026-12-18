@@ -41,6 +41,7 @@
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/FeatureExtractor.hpp>
 #include <hipdnn_test_sdk/utilities/FileUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/GbdtModelTestBuilder.hpp>
@@ -1068,7 +1069,10 @@ nlohmann::json deployedL1Document(const std::string& id,
              std::string(hipdnn_data_sdk::utilities::objectiveOf(
                  *hipdnn_data_sdk::utilities::findRankingMetric(metric)))},
             {"score", {{"metric", metric}, {"calibrated", true}, {"transform", "log"}}},
-            {"trained_against", {{"selector_revision", selectorRevision}}}};
+            {"trained_against",
+             {{"selector_revision", selectorRevision},
+              {"feature_semantics_revision",
+               hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}}}};
 }
 
 /// Deploys models for the declared ids under HIPDNN_DESCRIPTOR_DIR and queries the real

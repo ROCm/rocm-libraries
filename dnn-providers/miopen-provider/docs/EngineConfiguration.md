@@ -43,6 +43,13 @@ ranking metric:
   under `heuristics/<engine>/predict_engine/<arch>/<metric>/` there; the build stages that
   tree beside the plugin under `arch_content/miopen-provider/` and installs it there, and the
   engine reads it at load.
+  A model's `model.bin` is stored in DVC, not git: git holds its `model.bin.dvc` pointer
+  (`remote: ingestor`). After promoting, `dvc add` the `model.bin`, add `remote: ingestor` to
+  its pointer, and `dvc push -r ingestor` it before pushing the branch. Fetch the shipped
+  models with `dvc pull -r ingestor --recursive dnn-providers/miopen-provider/descriptors`
+  from the repository root. Configure leaves a model whose `model.bin` is not pulled out of
+  the build with a warning, so that architecture gets no estimate;
+  `MIOPENPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON` makes it an error.
 - One id per metric (`tflops`, `time`) under `default`, for a model an operator deploys
   through `HIPDNN_DESCRIPTOR_DIR`. That variable replaces the shipped tree, as it does for
   every provider; additive roots keep it.

@@ -700,10 +700,51 @@ if(_miopen_provider_sdk_definitions AND "HIPDNN_ENABLE_KERNEL_INGESTOR" IN_LIST 
     # A glob, so installing a model for another architecture needs no edit here; one list
     # feeds staging and install, so the two cannot disagree about what ships.
     set(_miopen_provider_descriptor_source "${CMAKE_CURRENT_SOURCE_DIR}/descriptors")
-    file(GLOB_RECURSE _miopen_provider_descriptors CONFIGURE_DEPENDS
+    file(GLOB_RECURSE _miopen_provider_models CONFIGURE_DEPENDS
          RELATIVE "${_miopen_provider_descriptor_source}"
-         "${_miopen_provider_descriptor_source}/*.uhd.json"
-         "${_miopen_provider_descriptor_source}/*.bin")
+         "${_miopen_provider_descriptor_source}/*.uhd.json")
+    # A model's large files are DVC outputs (<file>.dvc beside each, remote ingestor), fetched
+    # with `dvc pull -r ingestor --recursive dnn-providers/miopen-provider/descriptors`. A model
+    # whose output is missing or differs in size from its pointer is left out whole, so no
+    # UHD ships naming a missing artifact; the engine then reports no estimate for that
+    # architecture. MIOPENPROVIDER_REQUIRE_DVC_DESCRIPTORS makes that an error for release
+    # builds.
+    option(MIOPENPROVIDER_REQUIRE_DVC_DESCRIPTORS
+           "Fail configure, instead of warning, when a shipped model's DVC output is not pulled" OFF)
+    set(_miopen_provider_descriptors)
+    foreach(_model IN LISTS _miopen_provider_models)
+        get_filename_component(_model_dir "${_model}" DIRECTORY)
+        file(GLOB _model_pointers "${_miopen_provider_descriptor_source}/${_model_dir}/*.dvc")
+        set(_model_pulled TRUE)
+        foreach(_pointer IN LISTS _model_pointers)
+            string(REGEX REPLACE "\\.dvc$" "" _output "${_pointer}")
+            file(STRINGS "${_pointer}" _size_line REGEX "^  size: [0-9]+$")
+            string(REGEX REPLACE "[^0-9]" "" _expected "${_size_line}")
+            set(_actual -1)
+            if(EXISTS "${_output}")
+                file(SIZE "${_output}" _actual)
+            endif()
+            if(NOT _expected OR NOT _actual EQUAL _expected)
+                set(_model_pulled FALSE)
+                if(MIOPENPROVIDER_REQUIRE_DVC_DESCRIPTORS)
+                    set(_level FATAL_ERROR)
+                else()
+                    set(_level WARNING)
+                endif()
+                message(${_level}
+                    "miopen-provider: DVC output ${_output} is missing or differs from its "
+                    "pointer; the model ${_model} will NOT ship. Run `dvc pull -r ingestor "
+                    "--recursive dnn-providers/miopen-provider/descriptors` from the "
+                    "repository root and reconfigure.")
+            endif()
+        endforeach()
+        if(NOT _model_pulled)
+            continue()
+        endif()
+        file(GLOB _model_artifacts RELATIVE "${_miopen_provider_descriptor_source}"
+             "${_miopen_provider_descriptor_source}/${_model_dir}/*.bin")
+        list(APPEND _miopen_provider_descriptors "${_model}" ${_model_artifacts})
+    endforeach()
     set(_miopen_provider_staged)
     foreach(_descriptor IN LISTS _miopen_provider_descriptors)
         set(_staged "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}/${MIOPENPROVIDER_DESCRIPTOR_SUBDIR}/${_descriptor}")
