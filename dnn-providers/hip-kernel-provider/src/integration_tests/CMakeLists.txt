@@ -281,12 +281,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # HKP_REQUIRE_LAZY_DECLINE_ROOT turns a missing root into a failure. Both the build tree
     # and the installed CTest file (HIPKERNELPROVIDER_CTEST_INSTALL_FILE, which TheRock's GPU
     # jobs run) carry the entry. On a GPU runner HKP_REQUIRE_RELOAD turns the skip for a
-    # provider that stays mapped after its last handle into a failure, so a pass of this entry
-    # means a reload happened. With no device every case skips in SetUp before anything else
-    # runs, and SKIP_REGULAR_EXPRESSION makes CTest report the entry Skipped rather than
-    # Passed, so GPU-less runners (superbuild CI) stay green without a skip being counted as a
-    # pass. Every other run of this binary skips the decline case and keeps the stays-mapped
-    # skips.
+    # provider that stays mapped after its last handle into a failure, so every case of this
+    # entry that passes on a device saw a reload. With no device every case skips in SetUp
+    # before anything else runs, and SKIP_REGULAR_EXPRESSION makes CTest report the entry
+    # Skipped rather than Passed, so GPU-less runners (superbuild CI) stay green without a
+    # skip being counted as a pass. Every other run of this binary skips the decline case and
+    # keeps the stays-mapped skips.
     if(HKP_LAZY_DECLINE_BUILD_DIR)
         add_test(NAME hip-kernel-provider-lazy-reload
                  COMMAND hip_kernel_provider_integration_tests

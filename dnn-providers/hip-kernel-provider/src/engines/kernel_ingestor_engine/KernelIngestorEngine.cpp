@@ -340,7 +340,8 @@ std::shared_ptr<const LazyRuntime::Ready> LazyRuntime::complete(int64_t engineId
         return nullptr;
     }
     std::call_once(slot->once, [this, slot, engineId, trigger] {
-        // The catalog catches and logs every failure of its own; it returns null for them.
+        // The catalog catches and logs every failure of its own; it returns null for them. Its
+        // decline log can throw only on allocation failure, so complete() throws only then.
         const auto completed = _catalog.complete(engineId);
         if(completed == nullptr)
         {

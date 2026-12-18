@@ -130,7 +130,10 @@ symbol, an engine that fails to build), the engine declines every request until 
 library is loaded again: its id stays listed, applicability omits it, and a by-id call finds
 no engine (`Engine with ID n not found.`). The log carries one ERROR line containing
 `engine '<name>' declined at completion: <cause>`, which may follow the loader's own ERROR
-naming the failing descriptor. A UHD failure disables only that ranking role, as in an eager
+naming the failing descriptor. Only the first engine build can decline: once an engine object
+was built, a later build failure fails only that build, so that `Container` gets no engine
+object, with one WARN (`engine '<name>' failed to build an engine object: <cause>`), and the
+engine stays available. A UHD failure disables only that ranking role, as in an eager
 load. Each completed engine logs
 `ingestor: engine '<name>' completed (graph|by-id): N file(s), M kernel(s)` at INFO. The
 orphan-pack diagnostic appears at the first completion of any engine, not at plugin load;

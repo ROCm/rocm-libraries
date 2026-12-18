@@ -100,8 +100,11 @@ enum class CompletionTrigger
  * An ordinary object, so a fresh runtime has completed and declined nothing. The catalog's own
  * per-engine latch builds the shared state and logs a decline; the latch here adds the
  * provider's computed behavior notes, once per engine for every Container of the load. A
- * failure to build an engine object over a completed state is a decline too, recorded here
- * and logged once; an engine is reported completed only once an engine object is built.
+ * failure to add them declines the engine, recorded here and logged once at ERROR, and so does
+ * a failure to build an engine object over a completed state while no engine object has been
+ * built for that engine. Once one has, a later build failure fails only that build, with one
+ * WARN, and the engine stays available. An engine is reported completed only once an engine
+ * object is built.
  */
 class LazyRuntime
 {
@@ -123,7 +126,8 @@ public:
         CompletionTrigger trigger = CompletionTrigger::GRAPH; ///< what completed it
     };
 
-    /// Builds an engine object over @p ready; throws to decline the engine.
+    /// Builds an engine object over @p ready; throws, or returns null, to fail the build (see
+    /// buildEngine() for when that declines the engine).
     using EngineBuilder = std::function<std::unique_ptr<Engine>(const Ready& ready)>;
 
     /// Runs the UED stage over @p roots, reading no other descriptor. Register the native
@@ -139,21 +143,27 @@ public:
     const Catalog& catalog() const;
 
     /// Completes @p engineId on the first call of this runtime, recording @p trigger. Null
-    /// when the engine declined (the catalog logged its cause), an engine object over it failed
-    /// to build, or no record has the id. Logs nothing of its own. Never throws. Thread-safe.
+    /// when the catalog declined the engine (the catalog logged its cause), constructionDeclined()
+    /// holds for it, or no record has the id. Logs nothing of its own except one ERROR when
+    /// adding the computed behavior notes fails, which declines the engine. Never throws, except
+    /// on allocation failure. Thread-safe.
     std::shared_ptr<const Ready> complete(int64_t engineId, CompletionTrigger trigger);
 
     /// complete(), then one engine object over the completed state, for one proxy engine.
     /// The first engine object built for @p engineId logs
     /// `ingestor: engine '<name>' completed (graph|by-id): N file(s), M kernel(s)` at INFO,
-    /// naming the trigger of the completion. A builder failure before any engine object for
-    /// @p engineId was built declines the engine for the rest of the runtime's life and logs one
-    /// ERROR naming the cause, and no completion line. A builder failure after one was built
-    /// fails only that call, with one WARN naming the cause. Null when the engine declined or
-    /// the build failed. Never throws. Thread-safe.
+    /// naming the trigger of the completion. A builder failure (a throw or a null engine object)
+    /// before any engine object for @p engineId was built declines the engine for the rest of
+    /// the runtime's life and logs one ERROR naming the cause, and no completion line. A builder
+    /// failure after one was built fails only that call, with one WARN naming the cause; the
+    /// engine stays available and the next call builds again. Null when the engine declined or
+    /// the build failed. Never throws, except on allocation failure. Thread-safe.
     std::unique_ptr<Engine> buildEngine(int64_t engineId, CompletionTrigger trigger);
 
-    /// Whether building an engine object for @p engineId threw.
+    /// Whether this runtime declined @p engineId: adding its computed behavior notes in
+    /// complete() threw, or a builder failure in buildEngine() came before any engine object for
+    /// it was built. A catalog decline and a builder failure after an engine object was built do
+    /// not set it.
     bool constructionDeclined(int64_t engineId) const;
 
     /// Test-only. Builds engine objects with @p builder instead of makeEngine from the next

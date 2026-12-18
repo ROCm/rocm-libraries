@@ -40,7 +40,7 @@
  * last handle (the library is not unloaded by the loader) cannot show a reload; the cases skip
  * there and say so, as they do on a host with no device. HKP_REQUIRE_RELOAD, which the
  * hip-kernel-provider-lazy-reload CTest entry sets, turns the stays-mapped skips into failures,
- * so a pass of that entry on a device means the reload happened. A run with no device still
+ * so every case of that entry that passes on a device saw a reload. A run with no device still
  * skips, and that entry reports it as Skipped.
  *
  * The decline case needs the LazyDecline fixture root (two UEDs that pass the UED stage and
