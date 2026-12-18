@@ -331,9 +331,11 @@ namespace
     TEST_F(L2DeviceCsrmv, non_square_symmetric_or_triangular_is_rejected)
     {
         // A symmetric or triangular matrix must be square; the shape check comes
-        // before the quick return for an empty matrix, so no product is run.
+        // before the quick return for an empty matrix, so no product is run. The
+        // analysis has its own shape check, also before its quick return.
         mat_descr general, symmetric, triangular;
-        ASSERT_TRUE(general.d && symmetric.d && triangular.d);
+        mat_info  info;
+        ASSERT_TRUE(general.d && symmetric.d && triangular.d && info.d);
         ASSERT_EQ(rocsparse_set_mat_type(symmetric, rocsparse_matrix_type_symmetric),
                   rocsparse_status_success);
         ASSERT_EQ(rocsparse_set_mat_type(triangular, rocsparse_matrix_type_triangular),
@@ -362,6 +364,10 @@ namespace
                                 &beta,
                                 y.ptr);
         };
+        auto analysis = [&](const mat_descr& descr, rocsparse_int m, rocsparse_int n) {
+            return csrmv_analysis<float>(
+                handle, rocsparse_operation_none, m, n, 0, descr, val.ptr, ptr.ptr, ind.ptr, info);
+        };
         for(const auto& shape :
             std::vector<std::pair<rocsparse_int, rocsparse_int>>{{5, 3}, {3, 5}, {8, 0}, {0, 8}})
         {
@@ -369,10 +375,17 @@ namespace
             EXPECT_EQ(call(general, shape.first, shape.second), rocsparse_status_success);
             EXPECT_EQ(call(symmetric, shape.first, shape.second), rocsparse_status_invalid_size);
             EXPECT_EQ(call(triangular, shape.first, shape.second), rocsparse_status_invalid_size);
+            EXPECT_EQ(analysis(general, shape.first, shape.second), rocsparse_status_success);
+            EXPECT_EQ(analysis(symmetric, shape.first, shape.second),
+                      rocsparse_status_invalid_size);
+            EXPECT_EQ(analysis(triangular, shape.first, shape.second),
+                      rocsparse_status_invalid_size);
         }
         // Square shapes pass the check.
         EXPECT_EQ(call(symmetric, 4, 4), rocsparse_status_success);
         EXPECT_EQ(call(triangular, 4, 4), rocsparse_status_success);
+        EXPECT_EQ(analysis(symmetric, 4, 4), rocsparse_status_success);
+        EXPECT_EQ(analysis(triangular, 4, 4), rocsparse_status_success);
     }
 
     TEST_F(L2DeviceCsrmv, empty_matrix_scales_y)
