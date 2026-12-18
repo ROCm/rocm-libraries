@@ -239,6 +239,14 @@ static std::string artifactFromMetadataJson(const std::string& text, Artifact& a
         a.workgroup[i] = static_cast<uint32_t>(w);
         a.grid[i] = grid[i].get<std::string>();
     }
+    // The product too: a workgroup has at most 1024 threads (compiled kernels pass IR verification's
+    // check; this holds hand-edited metadata to it).
+    if(uint64_t(a.workgroup[0]) * a.workgroup[1] * a.workgroup[2] > 1024)
+    {
+        return "artifact metadata: launch.workgroup " + std::to_string(a.workgroup[0]) + " x "
+               + std::to_string(a.workgroup[1]) + " x " + std::to_string(a.workgroup[2])
+               + " has more than 1024 threads";
+    }
     a.dynamicLds = launch.value("dynamic_lds", "0");
     a.codeObjectDigest = j.value("code_object", json::object()).value("fnv1a64", "");
     const int64_t lds = j.value("resources", json::object()).value("lds_bytes", int64_t(0));

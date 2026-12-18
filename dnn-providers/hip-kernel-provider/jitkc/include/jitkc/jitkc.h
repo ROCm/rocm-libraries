@@ -319,8 +319,10 @@ JITKC_API jitkcStatus_t jitkcArgsSetInt(jitkcArgs_t* a, const char* name, int64_
 JITKC_API jitkcStatus_t jitkcArgsSetFloat(jitkcArgs_t* a, const char* name, double v);
 
 /* Applicability without compiling: knob domains and constraints for the target, then the
- * descriptor's param facts and applicability for these runtime values. Expressions naming a
- * param absent from args are skipped, so a caller may check with the problem values it has. */
+ * descriptor's param facts and applicability for these runtime values, then the launch: every grid and
+ * workgroup extent at least 1, at most 1024 threads a workgroup, and at most 2^32 - 1 work items along an
+ * axis (JITKC_STATUS_UNSUPPORTED otherwise). Expressions naming a param absent from args are skipped, so a
+ * caller may check with the problem values it has. */
 JITKC_API jitkcStatus_t jitkcKernelCheckArgs(const jitkcKernel_t* k,
                                              const jitkcKnobs_t* kn,
                                              const char* target,

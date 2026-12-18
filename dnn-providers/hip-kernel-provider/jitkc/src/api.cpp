@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -645,16 +646,58 @@ jitkcStatus_t loadKernel(const std::string& descJson,
 
 } // namespace
 
-// Empty when the launch fits one dispatch along each axis, else why not: at most 2^32 - 1 workgroups
-// and, workgroups x threads, 2^32 - 1 work items (the dispatch packet's 32-bit grid size in work
-// items; hipModuleLaunchKernel refuses a larger product). An axis whose grid names a value absent
-// from the environment is skipped.
+// Empty when the launch fits one dispatch, else why not: at least one workgroup and one thread along
+// each axis (a zero extent would launch nothing, or fail at the launch), at most 1024 threads a
+// workgroup (every AMDGPU target's limit; IR verification holds compiled kernels to it), at most
+// 2^32 - 1 workgroups and, workgroups x threads, 2^32 - 1 work items along an axis (the dispatch
+// packet's 32-bit grid size in work items; hipModuleLaunchKernel refuses a larger product). An
+// extent that names a value absent from the environment is skipped.
 template <class Evaluable>
 std::string dispatchFitError(const jitkc::desc::Launch& launch,
                              const jitkc::desc::Expr::Env& env,
                              const Evaluable& evaluable)
 {
     constexpr int64_t MAX_ITEMS = 0xffffffffll;
+    constexpr int64_t MAX_WORKGROUP_THREADS = 1024;
+    std::array<std::optional<int64_t>, 3> threads;
+    for(size_t i = 0; i < 3; ++i)
+    {
+        std::string err;
+        if(evaluable(launch.workgroup[i]))
+        {
+            threads[i] = evalInt(launch.workgroup[i].text(), env, err);
+            if(threads[i] && *threads[i] < 1)
+            {
+                return "launch: workgroup[" + std::to_string(i) + "] '" + launch.workgroup[i].text()
+                       + "' = " + std::to_string(*threads[i])
+                       + " threads; every axis needs at least 1";
+            }
+        }
+        if(evaluable(launch.grid[i]))
+        {
+            const auto g = evalInt(launch.grid[i].text(), env, err);
+            if(g && *g < 1)
+            {
+                return "launch: grid[" + std::to_string(i) + "] '" + launch.grid[i].text()
+                       + "' = " + std::to_string(*g)
+                       + " workgroups; every axis needs at least 1 (an empty problem launches "
+                         "nothing)";
+            }
+        }
+    }
+    if(threads[0] && threads[1] && threads[2])
+    {
+        const int64_t x = *threads[0];
+        const int64_t y = *threads[1];
+        const int64_t z = *threads[2];
+        if(x > MAX_WORKGROUP_THREADS || y > MAX_WORKGROUP_THREADS || z > MAX_WORKGROUP_THREADS
+           || x * y > MAX_WORKGROUP_THREADS || x * y * z > MAX_WORKGROUP_THREADS)
+        {
+            return "launch: workgroup " + std::to_string(x) + " x " + std::to_string(y) + " x "
+                   + std::to_string(z) + " passes the " + std::to_string(MAX_WORKGROUP_THREADS)
+                   + "-thread limit of a workgroup";
+        }
+    }
     for(size_t i = 0; i < 3; ++i)
     {
         if(!evaluable(launch.grid[i]) || !evaluable(launch.workgroup[i]))
@@ -664,7 +707,7 @@ std::string dispatchFitError(const jitkc::desc::Launch& launch,
         std::string err;
         const auto g = evalInt(launch.grid[i].text(), env, err);
         const auto w = evalInt(launch.workgroup[i].text(), env, err);
-        if(!g || !w || *w < 1 || *g < 1)
+        if(!g || !w)
         {
             continue; // the launch reports malformed dimensions
         }

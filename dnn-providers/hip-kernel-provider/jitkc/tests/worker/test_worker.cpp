@@ -1192,16 +1192,96 @@ void checkKernelStringsThreadSafe(jitkcContext_t* ctx)
     jitkcKernelDestroy(k);
 }
 
+// jitkcKernelCheckArgs declines a launch that cannot run: a zero or negative extent, a workgroup over 1024
+// threads. Applicability is where a host learns it, not the launch.
+void checkLaunchExtents(jitkcContext_t* ctx)
+{
+    const char* descJson
+        = R"({"schema": "jitkc.descriptor/v0", "name": "extents", "kernel": "extents.jitkc",
+        "params": [{"name": "n", "type": "i32"}],
+        "knobs": [{"name": "wx", "type": "int", "values": [0, 64, 2048], "default": 64},
+                  {"name": "wy", "type": "int", "values": [1, 32], "default": 1}],
+        "launch": {"workgroup": ["wx", "wy"], "grid": ["n"]}})";
+    const char* kernelText
+        = "kernel: extents\nlanguage: jkl\ncode:\n  local i = jitkc.thread_id(0)\n";
+    jitkcKernel_t* k = nullptr;
+    jitkcDiag_t* d = nullptr;
+    if(jitkcKernelLoad(ctx, descJson, kernelText, &k, &d) != JITKC_STATUS_SUCCESS)
+    {
+        CHECK(false, "load: %s", d != nullptr ? jitkcDiagMessage(d) : "");
+        jitkcDiagDestroy(d);
+        return;
+    }
+    const auto check = [&](const char* knobs, int64_t n, std::string& diag) {
+        jitkcKnobs_t* kn = nullptr;
+        jitkcKnobsCreate(k, &kn);
+        jitkcKnobsSetJson(kn, knobs, nullptr);
+        jitkcArgs_t* args = nullptr;
+        jitkcArgsCreate(&args);
+        jitkcArgsSetInt(args, "n", n);
+        jitkcDiag_t* dd = nullptr;
+        const jitkcStatus_t st = jitkcKernelCheckArgs(k, kn, "gfx1151", args, &dd);
+        diag = dd != nullptr ? jitkcDiagMessage(dd) : "";
+        jitkcDiagDestroy(dd);
+        jitkcArgsDestroy(args);
+        jitkcKnobsDestroy(kn);
+        return st;
+    };
+    std::string diag;
+    CHECK(check(R"({"wx": 64})", 4, diag) == JITKC_STATUS_SUCCESS,
+          "a runnable launch: %s",
+          diag.c_str());
+    CHECK(check(R"({"wx": 64})", 0, diag) == JITKC_STATUS_UNSUPPORTED
+              && diag.find("grid[0]") != std::string::npos,
+          "a zero grid must decline: %s",
+          diag.c_str());
+    CHECK(check(R"({"wx": 64})", -3, diag) == JITKC_STATUS_UNSUPPORTED,
+          "a negative grid must decline: %s",
+          diag.c_str());
+    CHECK(check(R"({"wx": 0})", 4, diag) == JITKC_STATUS_UNSUPPORTED
+              && diag.find("workgroup[0]") != std::string::npos,
+          "a zero workgroup must decline: %s",
+          diag.c_str());
+    CHECK(check(R"({"wx": 2048})", 4, diag) == JITKC_STATUS_UNSUPPORTED
+              && diag.find("1024") != std::string::npos,
+          "a 2048-thread axis must decline: %s",
+          diag.c_str());
+    CHECK(check(R"({"wx": 64, "wy": 32})", 4, diag) == JITKC_STATUS_UNSUPPORTED
+              && diag.find("1024") != std::string::npos,
+          "a 64 x 32 workgroup must decline: %s",
+          diag.c_str());
+    jitkcKernelDestroy(k);
+}
+
+// Artifact metadata is held to the workgroup product too.
+void checkArtifactWorkgroupProduct(const Res& r)
+{
+    json md = json::parse(r.md);
+    md["launch"]["workgroup"] = {64, 32, 1};
+    md["code_object"].erase("fnv1a64");
+    jitkcArtifact_t* a = nullptr;
+    jitkcDiag_t* d = nullptr;
+    const jitkcStatus_t st = jitkcArtifactLoad(r.co.data(), r.co.size(), md.dump().c_str(), &a, &d);
+    const std::string diag = d != nullptr ? jitkcDiagMessage(d) : "";
+    CHECK(st != JITKC_STATUS_SUCCESS && diag.find("1024") != std::string::npos,
+          "metadata with a 64 x 32 workgroup must be refused: %s",
+          diag.c_str());
+    jitkcDiagDestroy(d);
+    jitkcArtifactDestroy(a);
+}
+
 int testApiChecks()
 {
     std::printf("== api_checks\n");
     jitkcContext_t* ctx = makeCtx({});
     checkKernelStringsThreadSafe(ctx);
+    checkLaunchExtents(ctx);
     const Res r = compileDesc(ctx, desc("rownorm/rownorm.jitkcd.json"), "gfx1151");
     CHECK(r.st == JITKC_STATUS_SUCCESS, "compile: %s", r.diag.c_str());
     if(r.st == JITKC_STATUS_SUCCESS)
     {
         checkArtifactDigest(r);
+        checkArtifactWorkgroupProduct(r);
     }
     jitkcContextDestroy(ctx);
     return 0;
