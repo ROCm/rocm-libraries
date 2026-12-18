@@ -61,9 +61,13 @@ from ..Components.TDMStoreInst import emitTDMStoreFlush, emitTDMStoreLoadC, emit
   hasEpilogueSideEffects, storeRemapVectorWidth, tdmStorePitch
 from rocisa.instruction import ECvtF16toF32, ECvtPkFP8toF32, ECvtPkBF8toF32
 from ..KernelWriterModules import hasSequentialValuC, accToArchMapper, getAccToArchLen
-# NOTE: fusedA2AKernArgLayout / FUSED_A2A_MAX_RANKS are imported lazily inside the
-# fused-A2A methods (from .Signature) to avoid a circular import at module load time
-# (Component.py does `from .Components import *`, which re-enters this module).
+from .FusedA2ALayout import FUSED_A2A_COUNTER1_OFFSET, FUSED_A2A_COUNTER2_OFFSET, \
+  FUSED_A2A_COUNTER3_OFFSET, FUSED_A2A_CURSOR_BYTES, FUSED_A2A_DRAIN_RECV, FUSED_A2A_DRAIN_SEND, \
+  FUSED_A2A_MAX_RANKS, FUSED_A2A_OUTBOUND_OFFSET, fusedA2AKernArgLayout
+from .SdmaPacketEmitter import ATOMIC_PACKET_DWORDS, COPY_DW_DST, COPY_DW_SRC, COPY_PACKET_DWORDS, \
+  SIGNAL_DW_ADDR, SdmaPacketEmitter
+from .SdmaRingEmitter import CURSOR_PAIR_BYTES, OFF_bufPtr, OFF_flagPtr, OFF_queueBuf, PEER_GROUP_BYTES, \
+  SdmaRingEmitter
 
 from math import ceil, log2, gcd
 
@@ -141,7 +145,6 @@ def emitFusedA2AGate(module, kw, localLabelName, amTilesSgpr=None):
 
   Pass amTilesSgpr to keep AM_tiles live for the caller (the handshake's DRAIN
   guard reuses it); otherwise a scratch SGPR is taken and released here."""
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   mt0       = kw.states.kernel["MacroTile0"]
@@ -194,8 +197,6 @@ def emitFusedA2ADirectPrologue(module, kw, regs):
   null; then DwStep = n_shard*bpe, SrdRecv = the rows [w1*MT1, min(N, (w1+1)*MT1)) of slab
   src=my_rank in peer_bufPtr[dst_rank], and DwLane = ((coord1 - w1*MT1 - dst_rank)*n_shard
   + coord0)*bpe. Leaves dst_rank in regs.dstRank and its peer group offset in FusedPeerGroupPtr."""
-  from .Signature import fusedA2AKernArgLayout
-  from .SdmaRingEmitter import OFF_bufPtr, OFF_queueBuf, PEER_GROUP_BYTES
   assert OFF_queueBuf == OFF_bufPtr + 8
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
@@ -255,7 +256,6 @@ def emitFusedA2ANShardLatch(module, kw, sgprName):
   shift, which is why it runs here -- the prologue already has kernarg loads
   in flight for the other latches, so the divide's latency overlaps them
   instead of standing exposed in the store epilogue where n_shard is read."""
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   amSgpr  = kw.sgprPool.checkOut(1, tag="fusedA2A_latchAM", preventOverflow=False)
@@ -278,7 +278,6 @@ def emitFusedA2ANShardLatch(module, kw, sgprName):
 def emitFusedA2ADstRankScan(module, kw, dstRankSgpr, nShardSgpr, tmpSgpr):
   """dst_rank = the highest j < FUSED_A2A_MAX_RANKS with j*n_shard <= WorkGroup0*MT0.
   tmpSgpr: 2 scratch SGPRs."""
-  from .Signature import FUSED_A2A_MAX_RANKS
   mt0 = kw.states.kernel["MacroTile0"]
   module.add(SLShiftLeftB32(dst=sgpr(tmpSgpr), src=sgpr("WorkGroup0"), shiftHex=int(log2(mt0)),
                             comment=f"n_col_base_wg = WorkGroup0 * MT0({mt0})"))
@@ -300,7 +299,6 @@ def emitFusedA2ACounterPtrLatch(module, kw, sgprName, tokenTilesName):
   """Latch the counter-block base and the band count ceil(N / (MT1 * tiles per
   band)) in the PROLOGUE instead of once per work-group at the tally.
   """
-  from .Signature import fusedA2AKernArgLayout
   layout    = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
   mt1       = kw.states.kernel["MacroTile1"]
@@ -3359,15 +3357,12 @@ class GlobalWriteBatchWriter:
       rankSgpr:     1 SGPR holding the rank index to select.
       groupOffSgpr: 1 SGPR, or the name of one, to receive the group offset.
     """
-    from .SdmaRingEmitter import PEER_GROUP_BYTES
     module.add(SMulI32(dst=sgpr(groupOffSgpr), src0=sgpr(rankSgpr), src1=PEER_GROUP_BYTES,
                        comment="rank * %d (peer group stride)" % PEER_GROUP_BYTES))
     self._fusedA2ALoadFlagBase(module, flagBaseSgpr, groupOffSgpr)
 
   def _fusedA2ALoadFlagBase(self, module, flagBaseSgpr, groupOffSgpr):
     """Load the flag and recv bases of the peer group at groupOffSgpr into flagBaseSgpr."""
-    from .Signature import fusedA2AKernArgLayout
-    from .SdmaRingEmitter import OFF_flagPtr
     layout = fusedA2AKernArgLayout()
     fusedBase = self.parentWriter.states.fusedA2AKernArgBase
 
@@ -3537,9 +3532,6 @@ class GlobalWriteBatchWriter:
                     token-tile per band).
       bandRows:     token rows per band, MT1 * token-tiles per band.
     """
-    from .Signature import fusedA2AKernArgLayout
-    from .SdmaPacketEmitter import SdmaPacketEmitter, COPY_PACKET_DWORDS
-    from .SdmaRingEmitter import SdmaRingEmitter, CURSOR_PAIR_BYTES
 
     kw        = self.parentWriter
     layout    = fusedA2AKernArgLayout()
@@ -3657,9 +3649,6 @@ class GlobalWriteBatchWriter:
       flagBaseSgpr: 2 SGPRs, peer_flagPtr[dst_rank].
       tmpSgpr:      1 scratch SGPR.
     """
-    from .Signature import (FUSED_A2A_OUTBOUND_OFFSET, fusedA2AKernArgLayout)
-    from .SdmaPacketEmitter import SdmaPacketEmitter, ATOMIC_PACKET_DWORDS
-    from .SdmaRingEmitter import SdmaRingEmitter, CURSOR_PAIR_BYTES
 
     kw        = self.parentWriter
     layout    = fusedA2AKernArgLayout()
@@ -3743,7 +3732,6 @@ class GlobalWriteBatchWriter:
     if not pkt.gfx1250:
       pkt.emitBuildAtomicPacket(module, pktBlock, dstAddrSgpr)
       return
-    from .SdmaPacketEmitter import SIGNAL_DW_ADDR
     pkt.emitBuildAtomicPacketUniformV(module, pktBlock)
     module.add(VMovB32(dst=vgpr(pktBlock + SIGNAL_DW_ADDR), src=sgpr(dstAddrSgpr),
                        comment="ATOMIC DW1: addr lo"))
@@ -3754,7 +3742,6 @@ class GlobalWriteBatchWriter:
                               srcPitchS, sliceS, dstPitchS, rectYS):
     """emitBuildCopyPacket's fields as a VGPR packet in the active lanes;
     dstPitchS is also rect_x."""
-    from .SdmaPacketEmitter import COPY_DW_SRC, COPY_DW_DST
     kw = self.parentWriter
     vFld = kw.vgprPool.checkOut(4, tag="fusedA2A_sdmaFields")
     for i, (s, what) in enumerate(((srcPitchS, "src_pitch"), (sliceS, "slice"),
@@ -3886,12 +3873,6 @@ class GlobalWriteBatchWriter:
     # --- The gate and the three preamble blocks are built as sub-Modules so the
     #     emission order below reads as the structure it implements.  Sub-Modules
     #     render transparently. ---
-    from .Signature import (FUSED_A2A_COUNTER1_OFFSET, FUSED_A2A_COUNTER2_OFFSET,
-                            FUSED_A2A_COUNTER3_OFFSET, FUSED_A2A_CURSOR_BYTES,
-                            FUSED_A2A_DRAIN_RECV,
-                            FUSED_A2A_DRAIN_SEND, FUSED_A2A_OUTBOUND_OFFSET,
-                            fusedA2AKernArgLayout)
-    from .SdmaRingEmitter import SdmaRingEmitter
     layout = fusedA2AKernArgLayout()
     fusedBase = kw.states.fusedA2AKernArgBase
     mt0 = self.kernel["MacroTile0"]
@@ -4028,7 +4009,6 @@ class GlobalWriteBatchWriter:
     # (5) elected last WG for (dst_rank, j): hand the band to the SDMA engine.
     gfx1250 = kw.states.version[:2] == (12, 5)
     if gfx1250:
-      from .SdmaRingEmitter import OFF_queueBuf
       directNoCopyLabel = Label(kw.labels.getNameInc("fusedA2A_direct_nocopy"),
                                 "fused-A2A: no queue to dst_rank -> no SDMA COPY")
       dstQueueSgpr = kw.sgprPool.checkOutAligned(2, 2, tag="fusedA2A_hsDstQueue", preventOverflow=False)

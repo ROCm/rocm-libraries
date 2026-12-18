@@ -1,6 +1,7 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
+from .Components.FusedA2ALayout import FUSED_A2A_MAX_RANKS, FUSED_A2A_OUTBOUND_OFFSET
 from .KernelWriterBase import KernelWriterBase
 
 COMM_WAIT_KERNEL_NAME = "CommWait_GemmA2A"
@@ -22,15 +23,11 @@ class KernelWriterCommWait(KernelWriterBase):
         return KernelWriterCommWait.kernelName()
 
     def functionSignature(self):
-        from .Components.Signature import FUSED_A2A_MAX_RANKS
-
         sig = 'extern "C" __global__ void __launch_bounds__(%d)\n' % FUSED_A2A_MAX_RANKS
         sig += "%s(unsigned int* flagBlock, unsigned int world, unsigned int skip)" % self.kernelName
         return sig
 
     def kernelBody(self):
-        from .Components.Signature import FUSED_A2A_OUTBOUND_OFFSET
-
         poll = "while(__hip_atomic_load(%s, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM) %s)"
         clear = "__hip_atomic_store(%s, 0u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM);"
         kStr = "{\n"
