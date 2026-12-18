@@ -288,6 +288,7 @@ def test_the_bundle_names_its_own_native_symbols(arch):
     symbol = f"hipkernel.{slug(arch)}"
     assert ued["name"] == tool.product_engine(arch)
     assert ued["graph_match"] == {"native": f"{symbol}.graph_match"}
+    assert ued["behavior_notes"] == ["supports_graph_capture"]
     assert udd["dispatch_symbol"] == f"{symbol}.dispatch"
     assert uhd["native"] == {"symbol": f"{symbol}.score"}
     assert umd["match_symbol"] == f"{symbol}.kernel_match"
@@ -310,10 +311,12 @@ def test_the_config_borrows_no_native_symbols(arch, tmp_path, specs):
     config = tool.build_config(specs)
     assert config["engine"]["name"] == product
     assert "native_symbols_from" not in config["engine"]
+    assert config["engine"]["behavior_notes"] == ["supports_graph_capture"]
     assert config["workspace_policy"] == "derived"
     other = tool.build_config(specs[:3], f"{product}Seed")
     namespace = tool.product_native_namespace(arch)
     assert other["engine"]["native_symbols_from"] == namespace
+    assert "behavior_notes" not in other["engine"]
     # The stated namespace is the one the product engine registers.
     path = tmp_path / "dgrad.yaml"
     path.write_text(tool.dump_config(tool.build_config(specs[:3])))

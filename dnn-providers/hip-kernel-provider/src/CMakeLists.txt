@@ -960,6 +960,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 INSTALL_DESTINATION "${_shard_dest}"
                 INSTALL_STAGING_KEY hkp_census_${_arch}
                 TEST_CONFIG    "${_toml}"
+                REQUIRE_VERIFIED_ON_ARCH ${_arch}
             )
         endforeach()
         if(_general_bwd_archs)
