@@ -250,6 +250,36 @@ namespace
                      std::invalid_argument);
     }
 
+    // The buffer of sizes {6, 6}, strides {1, 7} is 42 = 7 runs of 6, but row 1 starts at offset
+    // 7, mid-run, so offsets 7 and 8 (one logical block) would get different scales. Strides
+    // that are not a multiple of the contiguous dimension are rejected, in any dimension.
+    TEST(Maf2_1Mode, RowStartingMidRunThrows)
+    {
+        EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({6, 6}, {1, 7}, maf2_1Options(2)),
+                     std::invalid_argument);
+        EXPECT_THROW(
+            DataGenerator<ocp_e4m3_mxfp8>().generate({4, 3, 2}, {1, 4, 13}, maf2_1Options(2)),
+            std::invalid_argument);
+        // Contiguous dimension listed last.
+        EXPECT_THROW(DataGenerator<ocp_e4m3_mxfp8>().generate({6, 6}, {7, 1}, maf2_1Options(2)),
+                     std::invalid_argument);
+    }
+
+    // Padded leading dimensions that are a multiple of the contiguous dimension keep every row
+    // on a run boundary, so they are accepted.
+    TEST(Maf2_1Mode, PaddedLeadingDimensionMultipleIsAccepted)
+    {
+        EXPECT_NO_THROW(
+            DataGenerator<ocp_e4m3_mxfp8>().generate({6, 6}, {1, 12}, maf2_1Options(2)));
+        EXPECT_NO_THROW(
+            DataGenerator<ocp_e4m3_mxfp8>().generate({4, 3, 2}, {1, 8, 32}, maf2_1Options(2)));
+        EXPECT_NO_THROW(
+            DataGenerator<ocp_e4m3_mxfp8>().generate({6, 6}, {12, 1}, maf2_1Options(2)));
+        // A size-1 dimension's stride is never used.
+        EXPECT_NO_THROW(
+            DataGenerator<ocp_e4m3_mxfp8>().generate({6, 1, 2}, {1, 5, 6}, maf2_1Options(2)));
+    }
+
     TYPED_TEST(Maf2_1Test, DeterministicPerSeed)
     {
         auto gen = [](uint32_t seed) {

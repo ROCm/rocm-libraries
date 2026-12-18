@@ -606,7 +606,9 @@ namespace DGen
                                   const std::vector<index_t>& size,
                                   const std::vector<index_t>& stride);
         void generate_data_maf2_0(Maf2_0 const& mode);
-        void generate_data_maf2_1(Maf2_1 const& mode);
+        void generate_data_maf2_1(Maf2_1 const&               mode,
+                                  const std::vector<index_t>& size,
+                                  const std::vector<index_t>& stride);
 
         uint32_t scale_block_mean(const std::vector<uint32_t>& scales,
                                   std::vector<uint64_t>&       data,
@@ -876,7 +878,7 @@ namespace DGen
                             [&](const RandInt& r) { generate_data_rand_int(r.lo, r.hi); },
                             [&](const Maf1_0& m) { generate_data_maf1_0(m, size, stride); },
                             [&](const Maf2_0& m) { generate_data_maf2_0(m); },
-                            [&](const Maf2_1& m) { generate_data_maf2_1(m); }},
+                            [&](const Maf2_1& m) { generate_data_maf2_1(m, size, stride); }},
                    m_options.initMode);
     }
 
@@ -2273,7 +2275,9 @@ namespace DGen
     }
 
     template <typename DTYPE>
-    inline void DataGenerator<DTYPE>::generate_data_maf2_1(Maf2_1 const& mode)
+    inline void DataGenerator<DTYPE>::generate_data_maf2_1(Maf2_1 const&               mode,
+                                                           const std::vector<index_t>& size,
+                                                           const std::vector<index_t>& stride)
     {
         if constexpr(!isScaled<DTYPE>())
         {
@@ -2298,6 +2302,17 @@ namespace DGen
                 throw std::invalid_argument(
                     "DataGenerator::generate_data_maf2_1: the buffer size must be a multiple of "
                     "the contiguous dimension");
+            // A row that starts mid-run would split its blocks across two scales: sizes {6, 6},
+            // strides {1, 7}, block 2 gives offsets 7 and 8 (row 1, columns 0 and 1) different
+            // scales. So every other stride must be a multiple of the contiguous dimension
+            // (size and stride are sorted by stride; dimension 0 is the contiguous one).
+            for(size_t d = 1; d < size.size(); d++)
+            {
+                if(size[d] > 1 && stride[d] % m_contiguousDim != 0)
+                    throw std::invalid_argument(
+                        "DataGenerator::generate_data_maf2_1: each stride other than the "
+                        "contiguous one must be a multiple of the contiguous dimension");
+            }
 
             constexpr bool powerOfTwoScale = scale_info_t<DTYPE>::mantissaBits == 0;
             const auto     scales          = sortedFiniteScales<DTYPE>();
