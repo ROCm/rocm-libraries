@@ -120,7 +120,7 @@ Rows past M are masked, because a row at `m = M` would otherwise fold back into 
 ![With the original weight a tile row lands in Y as eight 64-byte pieces; after the reorder it lands as one 512-byte run](misc/gemm_permute_weight_reorder.svg)
 
 With `W[k,d,h]`, neighbouring GEMM columns belong to different heads, so they land far apart in
-Y. `prepermute_weight` writes `Wp[k,h,d] = W[k,d,h]` (1.5 MiB, about 3 us), after which the GEMM
+Y. `prepermute_weight` writes `Wp[k,h,d] = W[k,d,h]` (1.5 MiB, under 1% of the call), after which the GEMM
 computes `C[t*B+b, h*D+d]` and one tile row holds one head with contiguous `d`.
 
 ##### 5. Library kernel: where one tile lands in Y
@@ -137,7 +137,7 @@ are `T*D` elements apart.
 
 One workgroup per `(b, 128 rows of t)`, 3072 in all, loads its A tile (96 KiB) into LDS once,
 behind the only workgroup barrier, and reuses it for all 2048 columns. The weight is repacked on
-every call into the `ck_tile::shuffle_b_permuteN` layout (`repack_weight`, about 5.7 us), stays
+every call into the `ck_tile::shuffle_b_permuteN` layout (`repack_weight`, under 1% of the call), stays
 in L2 and goes from global memory straight into the MFMA registers, 2 K steps ahead, never
 through LDS.
 
@@ -159,10 +159,10 @@ stored from the other, spread over the first 4 K steps of tile i. The kernel use
 
 #### Effect of each step
 
-![TF/s of the fused kernel after each optimization step on gfx950, from 325 to 898](misc/gemm_permute_step_effect.svg)
+![Speedup of the fused kernel over the best two-kernel pair after each optimization step on gfx950, from 0.90x to 2.48x](misc/gemm_permute_step_effect.svg)
 
-The first fused kernel (1902.9 us) was no faster than the best two-kernel pair; the library kernel
-reaches 995.4 us and the A-stationary kernel 689.1 us, 2.76x over the first one. The values come
+The first fused kernel (0.90x) was no faster than the best two-kernel pair; the library kernel
+reaches 1.71x and the A-stationary kernel 2.48x, 2.76x over the first one. The values come
 from different sessions, each the median of 11 interleaved samples, so the ratio is indicative.
 The weight-preshuffle variant is not in the tree.
 
@@ -184,31 +184,31 @@ launched back to back: the weight-preshuffle `GemmKernel`
 CompV3 `GemmKernel` the library kernel builds on, each followed by `ElementWiseKernel` as a
 strided copy. It also reports both GEMM ops alone.
 
-![Time per call on gfx950: A-stationary 687 to 689 us, library 993 to 995 us, two-kernel pairs 1707 to 1892 us](misc/gemm_permute_results.svg)
+![Speedup over the best two-kernel pair on gfx950: A-stationary 2.48x, library 1.72x, CompV3 GEMM + ElementWise 0.90x](misc/gemm_permute_results.svg)
 
-Two runs on MI350X (ROCm 7.1.1, 1000 W power cap); each value is the median of 11 samples and a
-range spans the two runs. Speedup is over the best two-op pair:
+Two runs on MI350X (ROCm 7.1.1, 1000 W power cap); each value is the median of 11 samples, and the
+two runs agree to two decimals. Speedup is over the best two-op pair, higher is better:
 
-| Path | Time (us) | Speedup |
-|---|---:|---:|
-| A-stationary fused | 687 to 689 | 2.48x |
-| Library fused (`GemmEPermuteKernel`) | 993 to 995 | 1.72x |
-| Weight-preshuffle `GemmKernel` + `ElementWiseKernel` | 1707 to 1708 | 1.00x |
-| CompV3 `GemmKernel` + `ElementWiseKernel` | 1890 to 1892 | 0.90x |
-| Weight-preshuffle `GemmKernel` alone | 782 | |
-| CompV3 `GemmKernel` alone | 988 | |
+| Path | Speedup |
+|---|---:|
+| A-stationary fused | 2.48x |
+| Library fused (`GemmEPermuteKernel`) | 1.72x |
+| Weight-preshuffle `GemmKernel` + `ElementWiseKernel` | 1.00x |
+| CompV3 `GemmKernel` + `ElementWiseKernel` | 0.90x |
+| Weight-preshuffle `GemmKernel` alone (writes C, no permute) | 2.18x |
+| CompV3 `GemmKernel` alone (writes C, no permute) | 1.73x |
 
 On N(0,1) data instead of the exactly representable test data, the A-stationary speedup is 2.27x
 to 2.29x.
 
-![Matrix cores alone 355 us, Y write alone 347 us, their serial sum 702 us, HBM byte floor 416 us, fused kernel 687 to 689 us](misc/gemm_permute_roofline.svg)
+![Times relative to the fused kernel: matrix cores alone 0.52, Y write alone 0.50, their serial sum 1.02, HBM byte floor 0.60](misc/gemm_permute_roofline.svg)
 
-The A-stationary kernel runs at 0.90 PF, about 52% of the capped matrix-core rate, and takes
-1.66x the HBM byte floor. Its time is about the serial sum of the matrix-core time (355 us) and
-the Y write (347 us): turning the Y stores on lowers the clock from about 1725 to 1440 MHz, so
-overlapping the two gains little. Against the kernel's own mainloop (about 500 us with the stores
-off) the overlap of step 8 hides part of the 347 us Y write, but against the matrix cores alone
-(355 us) it does not, because the stores slow the clock.
+The A-stationary kernel runs at about 52% of the capped matrix-core rate and takes 1.66x the HBM
+byte floor. Its time is about the serial sum of the matrix-core time (0.52 of it) and the Y write
+(0.50): turning the Y stores on lowers the clock by about 17%, so overlapping the two gains
+little. Against the kernel's own mainloop (about 0.72 with the stores off) the overlap of step 8
+hides part of the Y write, but against the matrix cores alone (0.52) it does not, because the
+stores slow the clock.
 
 On gfx1250 (`GPU_TARGETS=gfx1250`) the same driver runs with that architecture's tiles. The library
 kernel and the unfused baseline use `GemmPipelineAgBgCrCompTDMRunAhead` with

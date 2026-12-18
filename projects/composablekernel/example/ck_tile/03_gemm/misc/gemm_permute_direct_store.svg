@@ -211,5 +211,5 @@
 <text x="753.0" y="397" class="w s" text-anchor="middle">Y (8 B, non-temporal)</text>
 <line x1="24" y1="418" x2="836" y2="418" class="grid"/>
 <text x="24" y="441" class="t1 b" text-anchor="start">Measured</text>
-<text x="100" y="441" class="t2 n" text-anchor="start">CShuffle round trip 741.9 to 751.1 us -> direct store, double-buffered acc. 688.6 to 691.5 us (two sessions)</text>
+<text x="100" y="441" class="t2 n" text-anchor="start">CShuffle round trip -> direct store, double-buffered acc.: 1.07x to 1.09x faster (two sessions)</text>
 </svg>

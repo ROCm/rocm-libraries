@@ -76,7 +76,7 @@
 <text x="800" y="250" class="t1 b" text-anchor="middle">Y</text>
 <text x="800" y="268" class="t2 s mono" text-anchor="middle">[H,B,T,D]</text>
 <text x="800" y="283" class="t2 s" text-anchor="middle">in HBM</text>
-<text x="430" y="320" class="t2 s" text-anchor="middle">C write + C read removed: 3.2 GB. W is first reordered by a small kernel (about 3 us library, about 5.7 us A-stationary), timed in every call.</text>
+<text x="430" y="320" class="t2 s" text-anchor="middle">C write + C read removed: 3.2 GB. W is first reordered by a small kernel (under 1% of the call), timed in every call.</text>
 <line x1="24" y1="334" x2="836" y2="334" class="grid"/>
 <text x="24" y="357" class="t1 b" text-anchor="start">Traffic</text>
 <text x="92" y="357" class="t2 n" text-anchor="start">two kernels 5.13 GB, fused 1.91 GB (W, 1.5 MiB, left out): about 2.7x fewer bytes; the ElementWise launch is gone</text>
