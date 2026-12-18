@@ -2101,8 +2101,10 @@ def gfx950_conv_wgrad_aot_plan(
         plan, why = _implicit_plan(
             spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
         )
-        ws_store = spec.two_stage == TWO_STAGE_WS_STORE
-        view = None if plan is not None or ws_store else _patch_view(problem)
+        # Two-stage instances only (not the ws-store twins): the single-stage
+        # cells sample warm far below their cold time on the view.
+        two_stage = spec.two_stage == 1
+        view = None if plan is not None or not two_stage else _patch_view(problem)
         if view is not None and not _problem_error(view):
             # An instance the graph's problem refuses runs the patch view (the
             # same bytes); every plan the graph's problem admits stays as it was.

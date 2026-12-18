@@ -2045,9 +2045,12 @@ inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& ins
             return std::nullopt;
         }
         auto plan = implicitPlan(p, *instance.implicit);
-        // Only an instance the graph's own problem refuses runs the patch view (never the
-        // ws-store twins): every plan the graph's problem admits stays as it was.
-        if(!plan && !instance.implicit->wsStore)
+        // Only an instance the graph's own problem refuses runs the patch view, and only a
+        // two-stage one (not the ws-store twins): every plan the graph's problem admits
+        // stays as it was. The single-stage cells are left out: on the N16 patch rows one
+        // samples warm first while it runs cold 1.2-1.3x the two-stage cells (a 32x32
+        // tile: 37.3 us warm, 50.0 us cold, vs 39.7 / 41.5 us).
+        if(!plan && instance.implicit->twoStage && !instance.implicit->wsStore)
         {
             if(const auto view = patchView(p))
             {
