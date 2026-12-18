@@ -62,10 +62,9 @@ Entry = collections.namedtuple("Entry", "config problem limit expect overrides",
 
 _NONE, _SK = Families.NOT_PERSISTENT, Families.STREAM_K
 
-#: A legacy kernel keeps TDMPlusLdsBuf's third LDS buffer when GIR owns or observes it
-#: (`Mode.keepsLegacyTripleBuffer`), or in the default mode where develop's GIR frame contract
-#: (GirContract.py) orders it. Under a forced Observe the recorder describes it, so the designed
-#: tdm3 entries emit in Observe.
+#: A legacy kernel keeps TDMPlusLdsBuf's third LDS buffer only when GIR owns or observes it
+#: (`Mode.keepsLegacyTripleBuffer`). The designed tdm3 entries emit in Observe, where the recorder
+#: describes them; GIR owns tdm3 by default, so the other tdm3 kernels come out owned.
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
@@ -73,8 +72,8 @@ _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 #: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
 #: its first fork permutations, and a kernel without TDM, whose token writes move to the recorder
 #: although it is in no family. tdm2_pgr1 comes with one and four waves and PGR0, tdm2_pgr2 with
-#: fp32, and tdm3 with MX. GirContract.py orders the three LDS buffers of one kernel each of
-#: tdmpluslds_tdm_gfx1250 and tdm_advanced, so they give tdm3 kernels too.
+#: fp32, and tdm3 with MX. One kernel each of tdmpluslds_tdm_gfx1250 and tdm_advanced is a tdm3
+#: kernel GIR owns.
 MANIFEST = (
     Entry(CORPUS_CONFIG, 0, 1, {(Families.TDM2_PGR2, _SK)}),
     Entry(CORPUS_CONFIG, 1, 1, {(Families.TDM2_PAP, _SK)}),

@@ -110,12 +110,13 @@ of three modes:
   comes out exactly as with Off.
 - **Own** (2): GIR owns LDS ordering, as below.
 
-TensileLite sets Own for UseLoopModel kernels and for the legacy 3-LDS TDM
-kernels its `GirContract.py` orders, and Off for the others; its
-`StinkyTofuGirFrameMode` global forces Off or Observe, either of which hands
-`GirContract.py` no kernel. Under Observe it also hands a contract for the
-kernels written without the loop model that its GIR frame recorder describes
-(the `tdm3` family), derived from the LDS-address swaps the recorder marked; see
+TensileLite sets Own for UseLoopModel kernels and for the kernels of the
+legacy families it owns (`StinkyTofuGirFrameOwnFamilies`, `tdm3` by default,
+where `Mode.ownable` holds), and Off for the others; its
+`StinkyTofuGirFrameMode` global forces Off or Observe. For an owned legacy
+kernel, and under Observe, it hands a contract for the kernels written without
+the loop model that its GIR frame recorder describes (the `tdm3` family),
+derived from the LDS-address swaps the recorder marked; see
 [Contracts from the TensileLite recorder](gir-frame-contract.md#28-contracts-from-the-tensilelite-recorder).
 
 `Gfx1250Backend.cpp` runs fence placement and GIR wait insertion only when all
