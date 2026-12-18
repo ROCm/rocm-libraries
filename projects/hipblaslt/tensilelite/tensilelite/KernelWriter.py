@@ -8798,13 +8798,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           bool(isPersistent(kernel)),
           kernel["ProblemType"]["DataType"].isDouble())
 
-      # Token-based DCP requires wait-count insertion at every optimization level.
-      # ULM needs it too: it keeps the scaffold/tail waits and inserts the tagged tensor/ds
-      # waits from the post-schedule frame graph.
-      enableWaitCntInsertion = (stinky_opt_level != 0
-                                or dcpThickGateFromTokenPasses(kernel)
-                                or bool(kernel.get("UseLoopModel", False))
-                                or not globalParameters.get("DisableSTWaitCnt", True))
       # A legacy 3-LDS TDM kernel GirContract.py orders is owned once its contract exists.
       girContract = finalizeGirContract(moduleKernelBody.body, self.states.numLDSBlk,
                                         self.girEdges) \
@@ -8812,6 +8805,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       girFrameMode = GirFrameMode.OWN if girContract is not None \
         else GirFrameMode.girFrameMode(kernel)
       GirFrameMode.warnForcedLoopModel(kernel)
+      # Token-based DCP requires wait-count insertion at every optimization level.
+      # ULM and every other GIR-owned kernel need it too: it keeps the scaffold/tail waits and
+      # inserts the tagged tensor/ds waits from the post-schedule frame graph.
+      enableWaitCntInsertion = (stinky_opt_level != 0
+                                or dcpThickGateFromTokenPasses(kernel)
+                                or bool(kernel.get("UseLoopModel", False))
+                                or girFrameMode == GirFrameMode.OWN
+                                or not globalParameters.get("DisableSTWaitCnt", True))
       # Set StinkyTofu module options
       stinky_module_options = {"OptLevel": stinky_opt_level,
                                # rocisa native tree -> logical IR -> ToStinkyAsmPass.
