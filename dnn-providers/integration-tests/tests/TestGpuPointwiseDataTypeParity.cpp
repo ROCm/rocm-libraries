@@ -21,9 +21,13 @@
 #include <vector>
 
 #include <flatbuffers/flatbuffers.h>
+#include <hip/hip_runtime.h>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
+#include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/reference_rules/PointwiseRules.hpp>
 
 #include "ReferenceDataTypeTestUtils.hpp"
@@ -408,6 +412,7 @@ const std::vector<AgreementCase>& standardAgreementCases()
         {"ReluFwdBfloatHalfCompute", PointwiseMode::RELU_FWD, {BF, NONE, NONE, BF, H}, 2e-2},
         {"AddHalfBfloatCompute", PointwiseMode::ADD, {H, BF, NONE, H, BF}, 5e-2},
         {"CmpGtHalfBfloatCompute", PointwiseMode::CMP_GT, {H, BF, NONE, B, H}, 0.0},
+        {"AddFloatHalfCompute", PointwiseMode::ADD, {F, F, NONE, F, H}, 0.0},
     };
     return s_cases;
 }
@@ -470,3 +475,56 @@ INSTANTIATE_TEST_SUITE_P(Comprehensive,
                          TestGpuPointwiseDataTypeParityDevice,
                          ::testing::ValuesIn(comprehensiveAgreementCases()),
                          agreementCaseName);
+
+// 2048.0f + 1.0f rounds to 2048.0f in IEEE-754 HALF compute (ULP = 2 at 2048), whereas widening
+// compute to FLOAT yields 2049.0f.
+TEST(TestGpuPointwiseNarrowComputeParityDevice, PrecisionAgreesWithCpu)
+{
+    SKIP_IF_NO_DEVICES();
+
+    using hipdnn_test_sdk::utilities::ReferenceComputePolicy;
+    const std::vector<int64_t> dims = {2, 3, 4, 4};
+    const size_t count = 2U * 3U * 4U * 4U;
+    const auto graph = pointwiseGraph(PointwiseMode::ADD, {F, F, NONE, F, H}, dims, dims);
+    auto* buffer = graph.GetBufferPointer();
+    const size_t size = graph.GetSize();
+
+    CpuReferenceGraphExecutorAdapter cpuExecutor(ReferenceComputePolicy::GRAPH);
+    GpuReferenceGraphExecutor gpuExecutor(ReferenceComputePolicy::GRAPH);
+    ASSERT_TRUE(cpuExecutor.isApplicable(buffer, size));
+    ASSERT_TRUE(gpuExecutor.isApplicable(buffer, size));
+
+    std::vector<float> in0Host(count, 2048.0f);
+    std::vector<float> in1Host(count, 1.0f);
+    std::vector<float> cpuOutHost(count, 0.0f);
+    std::vector<float> gpuOutHost(count, 0.0f);
+
+    const size_t bytes = count * sizeof(float);
+    hipdnn_data_sdk::utilities::Workspace<> in0Dev(bytes);
+    hipdnn_data_sdk::utilities::Workspace<> in1Dev(bytes);
+    hipdnn_data_sdk::utilities::Workspace<> outDev(bytes);
+    ASSERT_EQ(hipMemcpy(in0Dev.get(), in0Host.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
+    ASSERT_EQ(hipMemcpy(in1Dev.get(), in1Host.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
+    ASSERT_EQ(hipMemset(outDev.get(), 0, bytes), hipSuccess);
+
+    const std::unordered_map<int64_t, void*> cpuPack{
+        {IN0_UID, in0Host.data()},
+        {IN1_UID, in1Host.data()},
+        {OUT_UID, cpuOutHost.data()},
+    };
+    const std::unordered_map<int64_t, void*> gpuPack{
+        {IN0_UID, in0Dev.get()},
+        {IN1_UID, in1Dev.get()},
+        {OUT_UID, outDev.get()},
+    };
+
+    cpuExecutor.execute(buffer, size, cpuPack);
+    gpuExecutor.execute(buffer, size, gpuPack);
+    ASSERT_EQ(hipMemcpy(gpuOutHost.data(), outDev.get(), bytes, hipMemcpyDeviceToHost), hipSuccess);
+
+    for(size_t i = 0; i < count; ++i)
+    {
+        EXPECT_EQ(cpuOutHost[i], 2048.0f) << "CPU mismatch at index " << i;
+        EXPECT_EQ(gpuOutHost[i], 2048.0f) << "GPU mismatch at index " << i;
+    }
+}

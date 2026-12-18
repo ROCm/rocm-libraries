@@ -27,15 +27,23 @@ using namespace hipdnn_test_sdk::utilities;
 using namespace hipdnn_data_sdk::utilities;
 
 // Calculates tolerance based on the operation and input data range.
-template <typename InputType, typename OutputType = InputType>
-float getDynamicTolerance(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
-                          float scale)
+template <typename InputType, typename OutputType = InputType, typename ComputeType = float>
+double getDynamicTolerance(hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation,
+                           float scale)
 {
     const auto errorClass = pointwise::classifyPointwiseOp(operation);
     const auto effectiveScale
         = static_cast<double>(pointwise::isBoundedOutput(operation) ? 1.0f : scale);
-    return pointwise::calculatePointwiseTolerance<OutputType, InputType>(effectiveScale,
-                                                                         errorClass);
+    using ToleranceComputeType
+        = std::conditional_t<std::is_same_v<ComputeType, float>
+                                 || std::is_same_v<ComputeType, double>
+                                 || std::is_same_v<ComputeType, hipdnn_data_sdk::types::half>
+                                 || std::is_same_v<ComputeType, hipdnn_data_sdk::types::bfloat16>,
+                             ComputeType,
+                             float>;
+    return static_cast<double>(
+        pointwise::calculatePointwiseTolerance<OutputType, InputType, ToleranceComputeType>(
+            effectiveScale, errorClass));
 }
 
 // ComputeType defaults to float, the compute type the unary cases and the FP32 and mixed-precision
@@ -70,7 +78,9 @@ void runGpuVsCpuPointwiseUnary(hipdnn_flatbuffers_sdk::data_objects::PointwiseMo
     GpuReferencePointwise::pointwiseCompute<DataType, DataType, ComputeType>(
         operation, outputGpu, inputTensor);
 
-    assertAllClose(outputCpu, outputGpu, getDynamicTolerance<DataType>(operation, fillRange));
+    assertAllClose(outputCpu,
+                   outputGpu,
+                   getDynamicTolerance<DataType, DataType, ComputeType>(operation, fillRange));
 }
 
 template <typename DataType, typename ComputeType = float>
@@ -118,11 +128,15 @@ void runGpuVsCpuPointwiseBinary(hipdnn_flatbuffers_sdk::data_objects::PointwiseM
     if(operation == hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::DIV)
     {
         assertAllCloseWithSpecialValues(
-            outputCpu, outputGpu, getDynamicTolerance<DataType>(operation, fillRange));
+            outputCpu,
+            outputGpu,
+            getDynamicTolerance<DataType, DataType, ComputeType>(operation, fillRange));
     }
     else
     {
-        assertAllClose(outputCpu, outputGpu, getDynamicTolerance<DataType>(operation, fillRange));
+        assertAllClose(outputCpu,
+                       outputGpu,
+                       getDynamicTolerance<DataType, DataType, ComputeType>(operation, fillRange));
     }
 }
 
@@ -223,7 +237,7 @@ void runGpuVsCpuPointwiseGenIndex(hipdnn_flatbuffers_sdk::data_objects::Pointwis
 // Runs a unary mode on inputs that random fills never produce: signed zeros, NaN, infinities and a
 // negative number, which is outside the domain of LOG and SQRT. The GPU result must match the CPU
 // reference, including NaN and infinity.
-template <typename DataType>
+template <typename DataType, typename ComputeType = float>
 void runGpuVsCpuPointwiseUnarySpecialValues(
     hipdnn_flatbuffers_sdk::data_objects::PointwiseMode operation)
 {
@@ -241,14 +255,16 @@ void runGpuVsCpuPointwiseUnarySpecialValues(
             static_cast<DataType>(values[i]), 0, 0, 0, static_cast<int64_t>(i));
     }
 
-    CpuReferencePointwiseImpl<DataType, float, DataType>::pointwiseCompute(
+    CpuReferencePointwiseImpl<DataType, ComputeType, DataType>::pointwiseCompute(
         operation, outputCpuTensor, inputTensor);
 
-    GpuReferencePointwise::pointwiseCompute<DataType, DataType, float>(
+    GpuReferencePointwise::pointwiseCompute<DataType, DataType, ComputeType>(
         operation, outputGpuTensor, inputTensor);
 
     assertAllCloseWithSpecialValues(
-        outputCpuTensor, outputGpuTensor, getDynamicTolerance<DataType>(operation, 5.0f));
+        outputCpuTensor,
+        outputGpuTensor,
+        getDynamicTolerance<DataType, DataType, ComputeType>(operation, 5.0f));
 }
 
 // Runs a binary mode on values that rounding or NaN ordering could expose: NaN in either operand,

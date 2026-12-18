@@ -36,9 +36,10 @@ struct PointwiseTestCase
 template <typename T>
 void assertAllClose(hipdnn_data_sdk::utilities::TensorBase<T>& expected,
                     hipdnn_data_sdk::utilities::TensorBase<T>& actual,
-                    float tolerance)
+                    double tolerance)
 {
-    const auto validator = hipdnn_test_sdk::utilities::CpuFpReferenceValidation<T>(tolerance, 0.0f);
+    const auto validator = hipdnn_test_sdk::utilities::CpuFpReferenceValidation<T>(
+        static_cast<float>(tolerance), 0.0f);
     ASSERT_TRUE(validator.allClose(expected, actual));
 }
 
@@ -48,15 +49,15 @@ void assertAllClose(hipdnn_data_sdk::utilities::TensorBase<T>& expected,
 template <typename T>
 void assertAllCloseWithSpecialValues(hipdnn_data_sdk::utilities::TensorBase<T>& expected,
                                      hipdnn_data_sdk::utilities::TensorBase<T>& actual,
-                                     float tolerance)
+                                     double tolerance)
 {
     ASSERT_EQ(expected.elementSpace(), actual.elementSpace());
     const auto* expectedData = expected.memory().hostData();
     const auto* actualData = actual.memory().hostData();
     for(size_t i = 0; i < expected.elementSpace(); ++i)
     {
-        const auto expectedValue = static_cast<float>(expectedData[i]);
-        const auto actualValue = static_cast<float>(actualData[i]);
+        const auto expectedValue = static_cast<double>(expectedData[i]);
+        const auto actualValue = static_cast<double>(actualData[i]);
         if(std::isnan(expectedValue) || std::isinf(expectedValue))
         {
             ASSERT_TRUE(std::isnan(expectedValue) ? std::isnan(actualValue)
@@ -67,7 +68,7 @@ void assertAllCloseWithSpecialValues(hipdnn_data_sdk::utilities::TensorBase<T>& 
         else
         {
             ASSERT_LE(std::fabs(actualValue - expectedValue),
-                      tolerance * std::max(1.0f, std::fabs(expectedValue)))
+                      tolerance * std::max(1.0, std::fabs(expectedValue)))
                 << "Mismatch at index " << i << ": expected " << expectedValue << ", actual "
                 << actualValue;
         }

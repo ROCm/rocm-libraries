@@ -4,7 +4,14 @@
 #include "GpuPointwiseRefTestFixture.hpp"
 #include "PointwiseShapeCatalog.hpp"
 #include "QuickCases.hpp"
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
 
 using namespace gpu_pointwise_ref_test;
 
@@ -1104,6 +1111,61 @@ TEST(TestGpuPointwiseValidation, InvalidGenIndexOp)
         std::invalid_argument);
 }
 
+TEST(TestGpuPointwiseGenIndexErrors, RejectsUnsupportedRankAndInvalidAxis)
+{
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<int32_t> rank6Tensor({1, 1, 1, 1, 2, 2});
+    EXPECT_THROW((GpuReferencePointwise::pointwiseCompute<int32_t>(
+                     PointwiseMode::GEN_INDEX, rank6Tensor, 0)),
+                 std::invalid_argument);
+
+    Tensor<int32_t> rank4Tensor({1, 2, 2, 2});
+    EXPECT_THROW((GpuReferencePointwise::pointwiseCompute<int32_t>(
+                     PointwiseMode::GEN_INDEX, rank4Tensor, -1)),
+                 std::runtime_error);
+    EXPECT_THROW((GpuReferencePointwise::pointwiseCompute<int32_t>(
+                     PointwiseMode::GEN_INDEX, rank4Tensor, 4)),
+                 std::runtime_error);
+}
+
+TEST(TestGpuPointwiseGenIndexPermutedStrides, NhwcAndNdhwcAllAxes)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> dims4d = {2, 3, 4, 5};
+    const auto strides4d = generateStrides(dims4d, TensorLayout::NHWC.strideOrder);
+    for(int64_t axis = 0; axis < 4; ++axis)
+    {
+        SCOPED_TRACE(axis);
+        Tensor<int32_t> outputCpuTensor(dims4d, strides4d);
+        Tensor<int32_t> outputGpuTensor(dims4d, strides4d);
+
+        CpuReferencePointwiseImpl<int32_t, float>::pointwiseCompute(
+            PointwiseMode::GEN_INDEX, outputCpuTensor, axis);
+        GpuReferencePointwise::pointwiseCompute<int32_t>(
+            PointwiseMode::GEN_INDEX, outputGpuTensor, axis);
+
+        assertAllEqual(outputCpuTensor, outputGpuTensor);
+    }
+
+    const std::vector<int64_t> dims5d = {2, 3, 2, 3, 4};
+    const auto strides5d = generateStrides(dims5d, TensorLayout::NDHWC.strideOrder);
+    for(int64_t axis = 0; axis < 5; ++axis)
+    {
+        SCOPED_TRACE(axis);
+        Tensor<int32_t> outputCpuTensor(dims5d, strides5d);
+        Tensor<int32_t> outputGpuTensor(dims5d, strides5d);
+
+        CpuReferencePointwiseImpl<int32_t, float>::pointwiseCompute(
+            PointwiseMode::GEN_INDEX, outputCpuTensor, axis);
+        GpuReferencePointwise::pointwiseCompute<int32_t>(
+            PointwiseMode::GEN_INDEX, outputGpuTensor, axis);
+
+        assertAllEqual(outputCpuTensor, outputGpuTensor);
+    }
+}
+
 // --- Test broadcasting ---
 
 TEST(TestGpuPointwiseBroadcast, Broadcast2D)
@@ -1400,125 +1462,56 @@ TEST(TestGpuPointwiseBroadcast, TernaryBroadcast5D)
     assertAllEqual(outputCpuTensor, outputGpuTensor);
 }
 
-// --- Test fp16 and bf16 compute types ---
+// --- Test own-type compute ---
 
-TEST(TestGpuPointwiseOwnTypeComputeFp64, Unary)
+template <typename T>
+class TestGpuPointwiseOwnTypeCompute : public ::testing::Test
+{
+};
+
+using OwnTypeComputeFloatTypes
+    = ::testing::Types<double, float, HalfType, BFloat16Type, Fp8e4m3Type, Fp8e5m2Type>;
+TYPED_TEST_SUITE(TestGpuPointwiseOwnTypeCompute, OwnTypeComputeFloatTypes, );
+
+TYPED_TEST(TestGpuPointwiseOwnTypeCompute, Unary)
 {
     SKIP_IF_NO_DEVICES();
 
-    for(const auto operation : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
-                                PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
-                                PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
-                                PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
-                                PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
-                                PointwiseMode::LOG,          PointwiseMode::SQRT,
-                                PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
-                                PointwiseMode::SIN,          PointwiseMode::TAN,
-                                PointwiseMode::ERF,          PointwiseMode::CEIL,
-                                PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
-                                PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
+    for(const auto operation : getUnaryOps())
     {
-        runGpuVsCpuPointwiseUnary<double, double>(operation, {1, 3, 4, 4});
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
+        runGpuVsCpuPointwiseUnary<TypeParam, TypeParam>(operation, {1, 3, 4, 4});
     }
 }
 
-TEST(TestGpuPointwiseOwnTypeComputeFp32, Unary)
+TYPED_TEST(TestGpuPointwiseOwnTypeCompute, Binary)
 {
     SKIP_IF_NO_DEVICES();
 
-    for(const auto operation : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
-                                PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
-                                PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
-                                PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
-                                PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
-                                PointwiseMode::LOG,          PointwiseMode::SQRT,
-                                PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
-                                PointwiseMode::SIN,          PointwiseMode::TAN,
-                                PointwiseMode::ERF,          PointwiseMode::CEIL,
-                                PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
-                                PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
+    constexpr bool IS_FP8
+        = std::is_same_v<TypeParam, Fp8e4m3Type> || std::is_same_v<TypeParam, Fp8e5m2Type>;
+    for(const auto operation : getBinaryOps())
     {
-        runGpuVsCpuPointwiseUnary<float, float>(operation, {1, 3, 4, 4});
+        // FP8 own-type compute lacks the range/precision for ELU_BWD and SOFTPLUS_BWD
+        // exponential intermediates to track CPU reference meaningfully.
+        if(IS_FP8
+           && (operation == PointwiseMode::ELU_BWD || operation == PointwiseMode::SOFTPLUS_BWD))
+        {
+            continue;
+        }
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
+        runGpuVsCpuPointwiseBinary<TypeParam, TypeParam>(operation, {1, 3, 4, 4});
     }
 }
 
-TEST(TestGpuPointwiseOwnTypeComputeFp16, Unary)
+TYPED_TEST(TestGpuPointwiseOwnTypeCompute, Ternary)
 {
     SKIP_IF_NO_DEVICES();
 
-    for(const auto operation : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
-                                PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
-                                PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
-                                PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
-                                PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
-                                PointwiseMode::LOG,          PointwiseMode::SQRT,
-                                PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
-                                PointwiseMode::SIN,          PointwiseMode::TAN,
-                                PointwiseMode::ERF,          PointwiseMode::CEIL,
-                                PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
-                                PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
+    for(const auto operation : getTernaryOps())
     {
-        runGpuVsCpuPointwiseUnary<HalfType, HalfType>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeBfp16, Unary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
-                                PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
-                                PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
-                                PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
-                                PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
-                                PointwiseMode::LOG,          PointwiseMode::SQRT,
-                                PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
-                                PointwiseMode::SIN,          PointwiseMode::TAN,
-                                PointwiseMode::ERF,          PointwiseMode::CEIL,
-                                PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
-                                PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
-    {
-        runGpuVsCpuPointwiseUnary<BFloat16Type, BFloat16Type>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp8e4m3, Unary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
-                                PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
-                                PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
-                                PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
-                                PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
-                                PointwiseMode::LOG,          PointwiseMode::SQRT,
-                                PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
-                                PointwiseMode::SIN,          PointwiseMode::TAN,
-                                PointwiseMode::ERF,          PointwiseMode::CEIL,
-                                PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
-                                PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
-    {
-        runGpuVsCpuPointwiseUnary<Fp8e4m3Type, Fp8e4m3Type>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp8e5m2, Unary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
-                                PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
-                                PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
-                                PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
-                                PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
-                                PointwiseMode::LOG,          PointwiseMode::SQRT,
-                                PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
-                                PointwiseMode::SIN,          PointwiseMode::TAN,
-                                PointwiseMode::ERF,          PointwiseMode::CEIL,
-                                PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
-                                PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
-    {
-        runGpuVsCpuPointwiseUnary<Fp8e5m2Type, Fp8e5m2Type>(operation, {1, 3, 4, 4});
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
+        runGpuVsCpuPointwiseTernary<TypeParam>(operation, {1, 3, 4, 4});
     }
 }
 
@@ -1526,21 +1519,59 @@ TEST(TestGpuPointwiseOwnTypeComputeInt32, Unary)
 {
     SKIP_IF_NO_DEVICES();
 
-    // The range of 4 keeps LOG, SQRT, RSQRT and RECIPROCAL (whose lower bound is a quarter of it)
-    // away from 0, and an infinity converts to an integer differently on the CPU and the GPU
-    for(const auto operation : {PointwiseMode::IDENTITY,    PointwiseMode::ABS,
-                                PointwiseMode::NEG,         PointwiseMode::RELU_FWD,
-                                PointwiseMode::SIGMOID_FWD, PointwiseMode::TANH_FWD,
-                                PointwiseMode::GELU_FWD,    PointwiseMode::GELU_APPROX_TANH_FWD,
-                                PointwiseMode::SWISH_FWD,   PointwiseMode::EXP,
-                                PointwiseMode::LOG,         PointwiseMode::SQRT,
-                                PointwiseMode::RSQRT,       PointwiseMode::RECIPROCAL,
-                                PointwiseMode::SIN,         PointwiseMode::TAN,
-                                PointwiseMode::ERF,         PointwiseMode::CEIL,
-                                PointwiseMode::FLOOR,       PointwiseMode::ELU_FWD,
-                                PointwiseMode::SOFTPLUS_FWD})
+    // Exclude transcendental/activation/rounding modes (EXP, LOG, SQRT, RSQRT, RECIPROCAL, SIN,
+    // TAN, ERF, CEIL, FLOOR, SIGMOID_*, TANH_*, GELU_*, GELU_APPROX_TANH_*, SWISH_*, ELU_*,
+    // SOFTPLUS_*): PointwiseRules.hpp restricts INT32 arithmetic/logical support to integer-valid
+    // modes and running transcendentals with integer compute triggers float-cast-overflow UB.
+    for(const auto operation : {PointwiseMode::IDENTITY,
+                                PointwiseMode::ABS,
+                                PointwiseMode::NEG,
+                                PointwiseMode::RELU_FWD,
+                                PointwiseMode::LOGICAL_NOT})
     {
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
         runGpuVsCpuPointwiseUnary<int, float>(operation, {1, 3, 4, 4}, 4.0f);
+    }
+}
+
+TEST(TestGpuPointwiseOwnTypeComputeInt32, Binary)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // Exclude transcendental/activation backward modes (SIGMOID_BWD, TANH_BWD, GELU_BWD,
+    // GELU_APPROX_TANH_BWD, SWISH_BWD, ELU_BWD, SOFTPLUS_BWD): PointwiseRules.hpp restricts INT32
+    // to integer-valid arithmetic, comparison, logical, extrema, and ReLU modes, and computing
+    // exp(-x) in int triggers float-cast-overflow UB.
+    for(const auto operation : {PointwiseMode::ADD,
+                                PointwiseMode::SUB,
+                                PointwiseMode::MUL,
+                                PointwiseMode::DIV,
+                                PointwiseMode::ADD_SQUARE,
+                                PointwiseMode::MAX_OP,
+                                PointwiseMode::MIN_OP,
+                                PointwiseMode::RELU_BWD,
+                                PointwiseMode::CMP_GT,
+                                PointwiseMode::CMP_EQ,
+                                PointwiseMode::CMP_GE,
+                                PointwiseMode::CMP_LE,
+                                PointwiseMode::CMP_LT,
+                                PointwiseMode::CMP_NEQ,
+                                PointwiseMode::LOGICAL_AND,
+                                PointwiseMode::LOGICAL_OR})
+    {
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
+        runGpuVsCpuPointwiseBinary<int, int>(operation, {1, 3, 4, 4});
+    }
+}
+
+TEST(TestGpuPointwiseOwnTypeComputeInt32, GenIndex)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : getGenIndexOps())
+    {
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
+        runGpuVsCpuPointwiseGenIndex<int>(operation, {1, 3, 4, 4});
     }
 }
 
@@ -1550,152 +1581,8 @@ TEST(TestGpuPointwiseOwnTypeComputeBool, Unary)
 
     for(const auto operation : {PointwiseMode::LOGICAL_NOT})
     {
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
         runGpuVsCpuPointwiseUnary<bool, bool>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp64, Binary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
-                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
-                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
-                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
-                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
-                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
-                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
-                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
-                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
-                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
-                                PointwiseMode::SWISH_BWD,   PointwiseMode::ELU_BWD,
-                                PointwiseMode::SOFTPLUS_BWD})
-    {
-        runGpuVsCpuPointwiseBinary<double, double>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp32, Binary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
-                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
-                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
-                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
-                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
-                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
-                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
-                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
-                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
-                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
-                                PointwiseMode::SWISH_BWD,   PointwiseMode::ELU_BWD,
-                                PointwiseMode::SOFTPLUS_BWD})
-    {
-        runGpuVsCpuPointwiseBinary<float, float>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp16, Binary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
-                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
-                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
-                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
-                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
-                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
-                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
-                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
-                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
-                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
-                                PointwiseMode::SWISH_BWD,   PointwiseMode::ELU_BWD,
-                                PointwiseMode::SOFTPLUS_BWD})
-    {
-        runGpuVsCpuPointwiseBinary<HalfType, HalfType>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeBfp16, Binary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
-                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
-                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
-                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
-                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
-                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
-                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
-                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
-                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
-                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
-                                PointwiseMode::SWISH_BWD,   PointwiseMode::ELU_BWD,
-                                PointwiseMode::SOFTPLUS_BWD})
-    {
-        runGpuVsCpuPointwiseBinary<BFloat16Type, BFloat16Type>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp8e4m3, Binary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
-                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
-                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
-                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
-                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
-                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
-                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
-                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
-                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
-                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
-                                PointwiseMode::SWISH_BWD})
-    {
-        runGpuVsCpuPointwiseBinary<Fp8e4m3Type, Fp8e4m3Type>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp8e5m2, Binary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
-                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
-                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
-                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
-                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
-                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
-                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
-                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
-                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
-                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
-                                PointwiseMode::SWISH_BWD})
-    {
-        runGpuVsCpuPointwiseBinary<Fp8e5m2Type, Fp8e5m2Type>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeInt32, Binary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
-                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
-                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
-                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
-                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
-                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
-                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
-                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
-                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
-                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
-                                PointwiseMode::SWISH_BWD,   PointwiseMode::ELU_BWD,
-                                PointwiseMode::SOFTPLUS_BWD})
-    {
-        runGpuVsCpuPointwiseBinary<int, int>(operation, {1, 3, 4, 4});
     }
 }
 
@@ -1705,77 +1592,8 @@ TEST(TestGpuPointwiseOwnTypeComputeBool, Binary)
 
     for(const auto operation : {PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR})
     {
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
         runGpuVsCpuPointwiseBinary<bool, bool>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp64, Ternary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::BINARY_SELECT})
-    {
-        runGpuVsCpuPointwiseTernary<double>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp32, Ternary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::BINARY_SELECT})
-    {
-        runGpuVsCpuPointwiseTernary<float>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp16, Ternary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::BINARY_SELECT})
-    {
-        runGpuVsCpuPointwiseTernary<HalfType>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeBfp16, Ternary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::BINARY_SELECT})
-    {
-        runGpuVsCpuPointwiseTernary<BFloat16Type>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp8e4m3, Ternary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::BINARY_SELECT})
-    {
-        runGpuVsCpuPointwiseTernary<Fp8e4m3Type>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeFp8e5m2, Ternary)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::BINARY_SELECT})
-    {
-        runGpuVsCpuPointwiseTernary<Fp8e5m2Type>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeInt32, GenIndex)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::GEN_INDEX})
-    {
-        runGpuVsCpuPointwiseGenIndex<int>(operation, {1, 3, 4, 4});
     }
 }
 
@@ -1820,7 +1638,7 @@ TEST(TestGpuPointwiseRefSwishBackward, WithBetaVal)
     const unsigned int seed = getGlobalTestSeed();
     const float fillRange = 1.0f;
     fillWithRandomValues(input0Tensor, -fillRange, fillRange, seed);
-    fillWithRandomValues(input1Tensor, -fillRange, fillRange, seed);
+    fillWithRandomValues(input1Tensor, -fillRange, fillRange, seed + 1);
 
     // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
     input0Tensor.memory().hostData();
@@ -1950,7 +1768,7 @@ TEST(TestGpuPointwiseRefEluBackward, WithAlphaVal)
     const unsigned int seed = getGlobalTestSeed();
     const float fillRange = 3.0f;
     fillWithRandomValues(input0Tensor, -fillRange, fillRange, seed);
-    fillWithRandomValues(input1Tensor, -fillRange, fillRange, seed);
+    fillWithRandomValues(input1Tensor, -fillRange, fillRange, seed + 1);
 
     // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
     input0Tensor.memory().hostData();
@@ -2005,11 +1823,10 @@ TEST(TestGpuPointwiseRefSoftplusBackward, WithBetaVal)
     Tensor<float> outputCpuTensor({1, 1, 4, 4});
     Tensor<float> outputGpuTensor({1, 1, 4, 4});
 
-    // Spread the values so that some are above the threshold where softplus falls back to x
     const unsigned int seed = getGlobalTestSeed();
     const float fillRange = 12.0f;
     fillWithRandomValues(input0Tensor, -fillRange, fillRange, seed);
-    fillWithRandomValues(input1Tensor, -fillRange, fillRange, seed);
+    fillWithRandomValues(input1Tensor, -fillRange, fillRange, seed + 1);
 
     // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
     input0Tensor.memory().hostData();
@@ -2045,74 +1862,30 @@ TEST(TestGpuPointwiseSpecialValues, Min)
     runGpuVsCpuPointwiseBinarySpecialValues<float>(PointwiseMode::MIN_OP);
 }
 
-// Every ordered comparison with NaN is false
-TEST(TestGpuPointwiseSpecialValues, CompareGreater)
+// Ordered and equality comparisons with NaN are false, while CMP_NEQ with NaN is true (IEEE-754,
+// matching CPU).
+TEST(TestGpuPointwiseSpecialValues, Compare)
 {
     SKIP_IF_NO_DEVICES();
 
-    runGpuVsCpuPointwiseBinarySpecialValues<bool>(PointwiseMode::CMP_GT);
-}
-
-// Every ordered comparison with NaN is false
-TEST(TestGpuPointwiseSpecialValues, CompareEqual)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runGpuVsCpuPointwiseBinarySpecialValues<bool>(PointwiseMode::CMP_EQ);
-}
-
-// Every ordered comparison with NaN is false
-TEST(TestGpuPointwiseSpecialValues, CompareGreaterEqual)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runGpuVsCpuPointwiseBinarySpecialValues<bool>(PointwiseMode::CMP_GE);
-}
-
-// Every ordered comparison with NaN is false
-TEST(TestGpuPointwiseSpecialValues, CompareLessEqual)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runGpuVsCpuPointwiseBinarySpecialValues<bool>(PointwiseMode::CMP_LE);
-}
-
-// Every ordered comparison with NaN is false
-TEST(TestGpuPointwiseSpecialValues, CompareLess)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runGpuVsCpuPointwiseBinarySpecialValues<bool>(PointwiseMode::CMP_LT);
-}
-
-// Every ordered comparison with NaN is false
-TEST(TestGpuPointwiseSpecialValues, CompareNotEqual)
-{
-    SKIP_IF_NO_DEVICES();
-
-    runGpuVsCpuPointwiseBinarySpecialValues<bool>(PointwiseMode::CMP_NEQ);
-}
-
-// FP8 operands (E4M3 and E5M2) compare numerically too: -0 equals 0 and a NaN equals nothing, itself
-// included. In LOGICAL_* -0 is false and NaN is true.
-TEST(TestGpuPointwiseSpecialValues, Fp8e4m3CompareAndLogical)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::CMP_GT,
-                                PointwiseMode::CMP_EQ,
-                                PointwiseMode::CMP_GE,
-                                PointwiseMode::CMP_LE,
-                                PointwiseMode::CMP_LT,
-                                PointwiseMode::CMP_NEQ,
-                                PointwiseMode::LOGICAL_AND,
-                                PointwiseMode::LOGICAL_OR})
+    for(const auto operation : getCompareOps())
     {
-        runGpuVsCpuPointwiseBinarySpecialValues<bool, Fp8e4m3Type>(operation);
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
+        runGpuVsCpuPointwiseBinarySpecialValues<bool>(operation);
     }
 }
 
-TEST(TestGpuPointwiseSpecialValues, Fp8e5m2CompareAndLogical)
+template <typename T>
+class TestGpuPointwiseSpecialValuesFp8 : public ::testing::Test
+{
+};
+
+using SpecialValueFp8Types = ::testing::Types<Fp8e4m3Type, Fp8e5m2Type>;
+TYPED_TEST_SUITE(TestGpuPointwiseSpecialValuesFp8, SpecialValueFp8Types, );
+
+// FP8 operands (E4M3 and E5M2) compare numerically too: -0 equals 0 and a NaN equals nothing, itself
+// included. In LOGICAL_* -0 is false and NaN is true.
+TYPED_TEST(TestGpuPointwiseSpecialValuesFp8, CompareAndLogical)
 {
     SKIP_IF_NO_DEVICES();
 
@@ -2125,7 +1898,147 @@ TEST(TestGpuPointwiseSpecialValues, Fp8e5m2CompareAndLogical)
                                 PointwiseMode::LOGICAL_AND,
                                 PointwiseMode::LOGICAL_OR})
     {
-        runGpuVsCpuPointwiseBinarySpecialValues<bool, Fp8e5m2Type>(operation);
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
+        runGpuVsCpuPointwiseBinarySpecialValues<bool, TypeParam>(operation);
+    }
+}
+
+TEST(TestGpuPointwiseSpecialValues, SwishBackwardSaturationAndInfinities)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::vector<float> xValues = {2.0f, -2.0f, inf, -inf, 0.0f};
+    const std::vector<float> dyValues = {1.5f, -2.5f, 3.0f, -4.0f, 2.0f};
+    const std::vector<int64_t> dims = {1, 1, 1, static_cast<int64_t>(xValues.size())};
+
+    Tensor<float> dyTensor(dims);
+    Tensor<float> xTensor(dims);
+    Tensor<float> outputGpuFloat(dims);
+    Tensor<float> outputGpuDouble(dims);
+    Tensor<float> expectedTensor(dims);
+
+    for(size_t i = 0; i < xValues.size(); ++i)
+    {
+        dyTensor.setHostValue(dyValues[i], 0, 0, 0, static_cast<int64_t>(i));
+        xTensor.setHostValue(xValues[i], 0, 0, 0, static_cast<int64_t>(i));
+    }
+
+    for(const float beta : {3e38f, -3e38f})
+    {
+        SCOPED_TRACE(beta);
+        const bool positiveBeta = beta > 0.0f;
+        const std::vector<float> expectedGrads = {
+            positiveBeta ? 1.0f : 0.0f,
+            positiveBeta ? 0.0f : 1.0f,
+            positiveBeta ? 1.0f : 0.0f,
+            positiveBeta ? 0.0f : 1.0f,
+            0.5f,
+        };
+        for(size_t i = 0; i < xValues.size(); ++i)
+        {
+            expectedTensor.setHostValue(
+                dyValues[i] * expectedGrads[i], 0, 0, 0, static_cast<int64_t>(i));
+        }
+
+        GpuReferencePointwise::pointwiseCompute<float, float, float, float>(
+            PointwiseMode::SWISH_BWD, outputGpuFloat, dyTensor, xTensor, 0.f, 0.f, 0.f, beta);
+        assertAllClose(expectedTensor, outputGpuFloat, 0.0);
+
+        GpuReferencePointwise::pointwiseCompute<float, float, float, double>(
+            PointwiseMode::SWISH_BWD, outputGpuDouble, dyTensor, xTensor, 0.f, 0.f, 0.f, beta);
+        assertAllClose(expectedTensor, outputGpuDouble, 0.0);
+    }
+
+    // Verify GPU vs CPU agreement on the saturated finite inputs under double compute.
+    const std::vector<float> finiteXValues = {2.0f, -2.0f, 0.0f};
+    const std::vector<float> finiteDyValues = {1.5f, -2.5f, 2.0f};
+    const std::vector<int64_t> finiteDims = {1, 1, 1, static_cast<int64_t>(finiteXValues.size())};
+    Tensor<float> finiteDy(finiteDims);
+    Tensor<float> finiteX(finiteDims);
+    Tensor<float> outputCpuFinite(finiteDims);
+    Tensor<float> outputGpuFinite(finiteDims);
+    for(size_t i = 0; i < finiteXValues.size(); ++i)
+    {
+        finiteDy.setHostValue(finiteDyValues[i], 0, 0, 0, static_cast<int64_t>(i));
+        finiteX.setHostValue(finiteXValues[i], 0, 0, 0, static_cast<int64_t>(i));
+    }
+    for(const float beta : {3e38f, -3e38f})
+    {
+        SCOPED_TRACE(beta);
+        CpuReferencePointwiseImpl<float, double>::pointwiseCompute(
+            PointwiseMode::SWISH_BWD, outputCpuFinite, finiteDy, finiteX, 0.f, 0.f, 0.f, beta);
+        GpuReferencePointwise::pointwiseCompute<float, float, float, double>(
+            PointwiseMode::SWISH_BWD, outputGpuFinite, finiteDy, finiteX, 0.f, 0.f, 0.f, beta);
+        assertAllClose(outputCpuFinite, outputGpuFinite, 0.0);
+    }
+}
+
+TEST(TestGpuPointwiseSpecialValuesFp16, NarrowComputeUnarySpecialValues)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::EXP,
+                                PointwiseMode::LOG,
+                                PointwiseMode::SQRT,
+                                PointwiseMode::SIN,
+                                PointwiseMode::SIGMOID_FWD,
+                                PointwiseMode::TANH_FWD})
+    {
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
+        runGpuVsCpuPointwiseUnarySpecialValues<HalfType, HalfType>(operation);
+    }
+}
+
+TEST(TestGpuPointwiseSpecialValues, BackwardActivationsNanAndZero)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const std::vector<float> dyValues = {1.0f, nan, 2.0f, 1.5f, -2.5f, 3.0f};
+    const std::vector<float> xValues = {nan, 1.0f, 0.0f, -0.0f, -1.0f, 1.0f};
+    const std::vector<int64_t> dims = {1, 1, 1, static_cast<int64_t>(xValues.size())};
+
+    Tensor<float> dyTensor(dims);
+    Tensor<float> xTensor(dims);
+    Tensor<float> outputCpuTensor(dims);
+    Tensor<float> outputGpuTensor(dims);
+    for(size_t i = 0; i < xValues.size(); ++i)
+    {
+        dyTensor.setHostValue(dyValues[i], 0, 0, 0, static_cast<int64_t>(i));
+        xTensor.setHostValue(xValues[i], 0, 0, 0, static_cast<int64_t>(i));
+    }
+
+    const float eluAlpha = 2.5f;
+    const float softplusBeta = 2.0f;
+    for(const auto operation : {PointwiseMode::GELU_BWD,
+                                PointwiseMode::GELU_APPROX_TANH_BWD,
+                                PointwiseMode::ELU_BWD,
+                                PointwiseMode::SOFTPLUS_BWD})
+    {
+        SCOPED_TRACE(EnumNamePointwiseMode(operation));
+        CpuReferencePointwiseImpl<float, double>::pointwiseCompute(operation,
+                                                                   outputCpuTensor,
+                                                                   dyTensor,
+                                                                   xTensor,
+                                                                   0.f,
+                                                                   0.f,
+                                                                   0.f,
+                                                                   1.f,
+                                                                   eluAlpha,
+                                                                   softplusBeta);
+        GpuReferencePointwise::pointwiseCompute<float>(operation,
+                                                       outputGpuTensor,
+                                                       dyTensor,
+                                                       xTensor,
+                                                       0.f,
+                                                       0.f,
+                                                       0.f,
+                                                       1.f,
+                                                       eluAlpha,
+                                                       softplusBeta);
+        assertAllCloseWithSpecialValues(
+            outputCpuTensor, outputGpuTensor, getDynamicTolerance<float>(operation, 3.0f));
     }
 }
 
