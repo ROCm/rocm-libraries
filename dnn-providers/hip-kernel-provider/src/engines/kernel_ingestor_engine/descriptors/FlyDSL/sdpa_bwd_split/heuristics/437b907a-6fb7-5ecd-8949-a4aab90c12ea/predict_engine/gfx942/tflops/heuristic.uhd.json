@@ -750,9 +750,35 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/cb78e6a7b910f73d7e6f491b9c1931f0137ce79d2f91cabd474d520e5a140d4b",
+    "selector_revision": "generic-untuned-v1/bcaef54afee2ef3bac6064ac881bb7a9d498a6e5d588e9c42bad34db25f28a27",
     "codegen_revision": "generic-codegen-v1/a3dd6c4811a247f8dc7b742256f5d217df5cb1f710287f9a50c5e2128f6c9511",
-    "feature_semantics_revision": 2
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/cb78e6a7b910f73d7e6f491b9c1931f0137ce79d2f91cabd474d520e5a140d4b",
+        "to": "generic-untuned-v1/bcaef54afee2ef3bac6064ac881bb7a9d498a6e5d588e9c42bad34db25f28a27",
+        "proof": "forced",
+        "changes": [
+          {
+            "scope": "slot 'dkdv' (slots/1)",
+            "what": "`knobs` changed",
+            "rule": null,
+            "count": 2
+          },
+          {
+            "scope": "slot 'dq' (slots/2)",
+            "what": "`knobs` changed",
+            "rule": null,
+            "count": 2
+          }
+        ],
+        "reason": "PR #17711 added default-0 bwd_policy KMD/UED knob for gfx1250 backward schedules; non-gfx1250 code objects (identical codegen_revision), matchers, and rankers are unchanged.",
+        "unproven": [
+          "4 change(s) in 2 group(s) are not covered by a rule of this tool"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {
