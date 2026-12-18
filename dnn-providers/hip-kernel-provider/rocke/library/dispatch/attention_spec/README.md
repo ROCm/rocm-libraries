@@ -302,6 +302,10 @@ which then declines; `explain_hipdnn_bwd(graph, arch)` does both steps in one
 call. A key hipDNN does not write, or a node
 hipDNN's frontend would reject, raises `ValueError`.
 
+`explain_hipdnn_fwd` accounts for the hipDNN binding's conversion of a
+Q-dtype bias to fp32 on the band-arch route and reports that conversion in
+its notes. A direct Form A spec retains its declared bias dtype.
+
 ## Run it
 
 ```
@@ -336,6 +340,13 @@ inputs are random (`seed`, else `inputs.seed`). `tensors` takes inputs only:
 backward input on a forward run, an output such as `dq`) is a `ValueError`.
 Outputs come back on `DirectionRun.outputs` in the same shapes.
 
+`directions=["fwd"]` or `["bwd"]` validates, tailors and runs only that
+direction; unsupported features or pins in the unselected direction do not
+block it. `tailor()` and `explain()` accept the same optional `directions`
+argument. Selecting forward from a training spec still writes LSE, even when
+the backward block is not run. Benchmark sweeps and `--direction` keep this
+same effective forward computation.
+
 Notation: `B` = `batch`; `Sq` / `Skv` = `seq_len.q` / `seq_len.kv`; `Hq` / `Hkv`
 = `heads.q` / `heads.kv`; `Dqk` = `head_dim.qk`, `Dv` = `head_dim.v`; `Tq` /
 `Tkv` = the sum of `varlen.seq_lens_q` / `seq_lens_kv`; `max_kv` = the longest
@@ -355,6 +366,11 @@ natural log of each query row's softmax denominator.
 A paged spec takes the same logical K / V; `run` writes them into a cache
 through a shuffled block table with a spare column (not hipDNN's identity
 table), so `--check` also covers the kernel's table indirection.
+
+For a Form B paged backward, the runner preserves `num_blocks`,
+`max_blocks_per_seq` and `bt_stride`, including reserved capacity. Its generated
+logical sequences use disjoint live pages; a fixed pool too small for those
+pages is refused before launch rather than resized or silently shared.
 
 Inputs are rounded to the storage type first, so the reference sees the values
 the kernel reads. A spec with both blocks runs forward, then backward on the
@@ -438,13 +454,25 @@ rocke-attention-spec tailor examples/train_step.json --arch gfx950 --num-cus 256
 
 `tailor` prints the Form B JSON document for a Form A spec (see `examples/request_train_step.json` and `examples/request_decode_paged.json`). A user can edit that JSON and feed it back into `validate`, `explain`, `run`, or `rocke-attention-bench`.
 
+Export refuses tailoring declines such as forward dropout or `packed_qkv`:
+the direct request cannot carry those features, so exporting it would change
+the problem. Representable `inputs.seed` and `inputs.std` survive conversion;
+`inputs.bias_key_lengths` is refused because Form B cannot represent that
+padding-bias hint.
+
+A document containing both directions must agree on the resolved softmax
+scale, mask, score features and sequence lengths before backward can consume
+forward O/LSE. Equivalent masks are accepted (including top-left and
+bottom-right causal masks on square sequences); different physical packing
+does not by itself make the mathematical problems disagree.
+
 | Form B key | Meaning |
 |---|---|
 | `schema_version` | `1` |
 | `request.fwd` | `{"type": "AttentionRequest", "scale": <float>, "fields": {...}, "runtime": {...}}`; `mask_type` uses enum member names (`NO_MASK`, `TOP_LEFT_CAUSAL`, `BOTTOM_RIGHT_CAUSAL`, `SLIDING_WINDOW`). |
 | `request.bwd` | `{"type": "AttnBwdRequest" \| "AttnBwdUnifiedRequest", "arch": "...", "algorithm": "auto", "spec_id": "auto", "fields": {...}, "runtime": {...}}`. |
 | `runtime` | Required `seq_lens_q` / `seq_lens_kv` for ragged, paged, THD, or unified requests (validated against request bounds); rejected for dense requests. Optional `layout` (`bshd`/`bhsd`/`ragged`/`paged`/`paged_varlen`) tells `run()` how to pack band-arch requests whose `AttentionRequest.layout` is `"auto"`. |
-| `id`, `label`, `labels`, `inputs` | Optional metadata and data-generation hints (`inputs.seed`), allowed alongside `request`. Mixing `request` with Form A problem fields is an error. |
+| `id`, `label`, `labels`, `inputs` | Optional metadata and data-generation hints (`inputs.seed`, `inputs.std`), allowed alongside `request`. Mixing `request` with Form A problem fields is an error. |
 
 `request_identity(doc, direction)` hashes `{"form": "request", ...}` and is disjoint from `spec_identity()`. Form B's JSON Schema is `schema_request_v1.json` (tested against the internal request dataclasses; because Form B exposes internal request field names, treat it as expert-only and less stable than Form A). In `rocke_attention_specs/v1` lists, `defaults` apply to Form A entries only; Form B entries are accepted as-is in mixed lists. In `rocke-attention-bench --mode sweep`, sweep pins replace `algorithm`, `spec_id`, `tuning_id`, and `tuning_knobs` on the given Form B request.
 

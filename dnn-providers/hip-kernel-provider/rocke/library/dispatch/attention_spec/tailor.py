@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,7 +15,7 @@ from .request_input import (
     request_identity,
     resolve_request_target,
 )
-from .spec import AttentionSpec, spec_identity
+from .spec import AttentionSpec, SpecError, spec_identity
 from .tailor_bwd import tailor_bwd
 from .tailor_fwd import fwd_declines, tailor_fwd
 
@@ -64,23 +65,52 @@ class Tailored:
         return spec_identity(self.spec, self.direction)
 
 
+def _wanted_directions(
+    spec: AttentionSpec | RequestDoc, directions: Iterable[str] | None
+) -> tuple[str, ...]:
+    """Validate the requested blocks and return them in the owner's order."""
+    if directions is None:
+        return spec.directions
+    if isinstance(directions, str):
+        raise SpecError(
+            "directions", f"{directions!r}: give a list of block names, not a string"
+        )
+    if not isinstance(directions, Iterable):
+        raise SpecError("directions", "must be an iterable of block names")
+    names = tuple(directions)
+    if not names:
+        raise SpecError("directions", "must name at least one block")
+    if any(not isinstance(name, str) for name in names):
+        raise SpecError("directions", "block names must be strings")
+    wanted = set(names)
+    unknown = wanted - set(spec.directions)
+    if unknown:
+        raise SpecError("directions", f"{sorted(unknown)}: the spec has no such block")
+    return tuple(direction for direction in spec.directions if direction in wanted)
+
+
 def tailor(
     spec: AttentionSpec | RequestDoc,
     *,
     arch: str | None = None,
     num_cus: int | None = None,
+    directions: Iterable[str] | None = None,
 ) -> dict[str, Tailored]:
     """``{"fwd": Tailored, "bwd": Tailored}`` with the directions ``spec`` runs.
 
     For Form A (:class:`AttentionSpec`), ``arch`` / ``num_cus`` override
     ``spec.target``. For Form B (:class:`RequestDoc`), requests are returned as
     given with only unset target fields filled (recorded on ``Tailored.filled``).
+    ``directions`` selects blocks before tailoring, without changing the owner:
+    a forward-only selection of a training spec still emits backward's LSE.
     """
+    wanted = _wanted_directions(spec, directions)
     if isinstance(spec, RequestDoc):
         resolved = resolve_request_target(spec, arch=arch, num_cus=num_cus)
         out: dict[str, Tailored] = {}
-        if resolved.fwd is not None:
+        if "fwd" in wanted:
             entry = resolved.fwd
+            assert entry is not None
             out["fwd"] = Tailored(
                 direction="fwd",
                 request=entry.request,
@@ -92,8 +122,9 @@ def tailor(
                 runtime=entry.runtime,
                 filled=entry.filled,
             )
-        if resolved.bwd is not None:
+        if "bwd" in wanted:
             entry = resolved.bwd
+            assert entry is not None
             out["bwd"] = Tailored(
                 direction="bwd",
                 request=entry.request,
@@ -108,7 +139,7 @@ def tailor(
         return out
 
     out = {}
-    for direction in spec.directions:
+    for direction in wanted:
         if direction == "fwd":
             req = tailor_fwd(spec, arch=arch, num_cus=num_cus)
             declines = fwd_declines(spec)

@@ -37,7 +37,7 @@ from dispatch.attention_spec.run import (
     request_shapes,
     run,
 )
-from dispatch.attention_spec.spec import SpecError
+from dispatch.attention_spec.spec import Inputs, SpecError
 from dispatch.attention_spec.tailor import tailor
 from kernels.common.attention_bwd_plan import AttnBwdRequest
 from kernels.common.attention_bwd_unified_plan import AttnBwdUnifiedRequest
@@ -185,6 +185,160 @@ class TestValidation:
             load_request(_both_doc(bwd_overrides={"s_kv": 128}))
         assert info.value.path == "request.bwd.fields"
         assert "disagree" in info.value.message
+
+    @pytest.mark.parametrize("unified", [False, True])
+    @pytest.mark.parametrize(
+        "overrides, field",
+        [
+            ({"right_bound": -1}, "mask band"),
+            ({"left_bound": 7}, "mask band"),
+            ({"scale": 0.25}, "scale"),
+            ({"scale_is_device_tensor": True}, "scale_is_device_tensor"),
+            ({"has_bias": True}, "has_bias"),
+            ({"alibi": True}, "alibi"),
+            ({"fp8": True}, "fp8"),
+            ({"dropout": 0.25}, "dropout"),
+            ({"other_features": ["block_mask"]}, "other_features"),
+            ({"k_dtype": "fp16"}, "k_dtype"),
+            ({"v_dtype": "fp16"}, "v_dtype"),
+            ({"o_dtype": "fp16"}, "o_dtype"),
+        ],
+    )
+    def test_fwd_bwd_semantic_disagreement_rejected(self, unified, overrides, field):
+        raw = self._both_with_bwd_type(unified)
+        raw["request"]["bwd"]["fields"].update(overrides)
+        with pytest.raises(SpecError, match=f"disagree on {field}"):
+            load_request(raw)
+        fwd = load_request(
+            {"schema_version": 1, "request": {"fwd": raw["request"]["fwd"]}}
+        )
+        bwd = load_request(
+            {"schema_version": 1, "request": {"bwd": raw["request"]["bwd"]}}
+        )
+        with pytest.raises(SpecError, match=f"disagree on {field}"):
+            from_request(
+                fwd=fwd.fwd.request,
+                bwd=bwd.bwd.request,
+                scale=fwd.fwd.scale,
+                fwd_runtime=fwd.fwd.runtime,
+                bwd_runtime=bwd.bwd.runtime,
+            )
+
+    @staticmethod
+    def _both_with_bwd_type(unified):
+        raw = _both_doc()
+        if unified:
+            raw["request"]["bwd"] = {
+                "type": "AttnBwdUnifiedRequest",
+                "arch": "gfx950",
+                "fields": {
+                    "num_seqs": 2,
+                    "h_q": 8,
+                    "h_kv": 4,
+                    "d_qk": 128,
+                    "d_v": 128,
+                    "total_q": 128,
+                    "max_seqlen_q": 64,
+                    "max_seqlen_kv": 64,
+                    "page": 32,
+                    "num_blocks": 4,
+                    "max_blocks_per_seq": 2,
+                },
+                "runtime": {"seq_lens_q": [64, 64], "seq_lens_kv": [64, 64]},
+            }
+        return raw
+
+    @pytest.mark.parametrize("unified", [False, True])
+    @pytest.mark.parametrize(
+        "fwd_field, bwd_field",
+        [
+            ("use_sinks", "sinks"),
+            ("use_softcap", "softcap"),
+            ("use_qq_bias", "qq_bias"),
+        ],
+    )
+    def test_fwd_bwd_score_features_must_match(self, unified, fwd_field, bwd_field):
+        raw = self._both_with_bwd_type(unified)
+        raw["request"]["fwd"]["fields"][fwd_field] = True
+        with pytest.raises(SpecError, match=f"disagree on {bwd_field}"):
+            load_request(raw)
+        if unified:
+            raw["request"]["bwd"]["fields"][bwd_field] = (
+                10.0 if bwd_field == "softcap" else True
+            )
+        else:
+            raw["request"]["bwd"]["fields"]["other_features"] = [bwd_field]
+        assert load_request(raw).directions == ("fwd", "bwd")
+
+    @pytest.mark.parametrize("unified", [False, True])
+    def test_equivalent_bands_default_scale_and_separate_packing(self, unified):
+        raw = self._both_with_bwd_type(unified)
+        raw["request"]["fwd"]["fields"]["mask_type"] = "TOP_LEFT_CAUSAL"
+        raw["request"]["bwd"]["fields"]["scale"] = None
+        doc = load_request(raw)
+        assert doc.fwd.scale == doc.bwd.request.problem.resolved_scale()
+        # Dense forward can share logical O/LSE with independently paged backward.
+        assert doc.fwd.runtime is None
+        if unified:
+            assert doc.fwd.request.kv_block_size != doc.bwd.request.problem.page
+
+    def test_deprecated_causal_and_explicit_window_bands_resolve(self):
+        raw = _both_doc(bwd_overrides={"causal": True, "right_bound": -1})
+        assert load_request(raw).directions == ("fwd", "bwd")
+        raw = _both_doc(bwd_overrides={"left_bound": 7})
+        raw["request"]["fwd"]["fields"].update(
+            mask_type="SLIDING_WINDOW",
+            window_left=7,
+            window_right=0,
+            window_bottom_right=True,
+        )
+        assert load_request(raw).directions == ("fwd", "bwd")
+
+    @pytest.mark.parametrize("unified", [False, True])
+    def test_alignment_uses_actual_sequence_lengths(self, unified):
+        raw = self._both_with_bwd_type(unified)
+        raw["request"]["fwd"]["fields"].update(
+            layout="ragged", mask_type="TOP_LEFT_CAUSAL"
+        )
+        runtime = {"seq_lens_q": [32, 64], "seq_lens_kv": [32, 64]}
+        raw["request"]["fwd"]["runtime"] = copy.deepcopy(runtime)
+        raw["request"]["bwd"]["runtime"] = copy.deepcopy(runtime)
+        if unified:
+            raw["request"]["bwd"]["fields"]["total_q"] = 96
+        else:
+            raw["request"]["bwd"]["fields"]["layout"] = "thd"
+        assert load_request(raw).directions == ("fwd", "bwd")
+        # Equal maxima do not make the first sequence square.
+        for direction in ("fwd", "bwd"):
+            raw["request"][direction]["runtime"]["seq_lens_kv"][0] = 48
+        with pytest.raises(SpecError, match="disagree on mask band"):
+            load_request(raw)
+
+    def test_alignment_disagreement_on_rectangular_fixed_lengths(self):
+        raw = _both_doc(bwd_overrides={"s_kv": 128})
+        raw["request"]["fwd"]["fields"].update(
+            seqlen_k=128, mask_type="TOP_LEFT_CAUSAL"
+        )
+        with pytest.raises(SpecError, match="disagree on mask band"):
+            load_request(raw)
+
+    def test_fixed_and_runtime_lengths_must_agree(self):
+        raw = self._both_with_bwd_type(True)
+        raw["request"]["bwd"]["runtime"]["seq_lens_kv"][0] = 32
+        with pytest.raises(SpecError, match="disagree on runtime.seq_lens_kv"):
+            load_request(raw)
+
+    def test_padding_bias_hint_rejected_at_json_and_python_boundary(self):
+        raw = _fwd_doc()
+        raw["inputs"] = {"bias_key_lengths": [32, 64]}
+        with pytest.raises(SpecError, match="inputs.bias_key_lengths"):
+            load_request(raw)
+        entry = load_request(_fwd_doc()).fwd
+        inputs = Inputs(bias_key_lengths=(32, 64))
+        with pytest.raises(SpecError, match="inputs.bias_key_lengths"):
+            RequestDoc(fwd=entry, inputs=inputs)
+        with pytest.raises(SpecError, match="inputs.bias_key_lengths"):
+            from_request(fwd=entry.request, scale=entry.scale, inputs=inputs)
 
     def test_unknown_type_rejected(self):
         doc = _fwd_doc()
@@ -403,6 +557,16 @@ class TestRoundTripAndExplain:
     def test_tailor_round_trip_matches_explain(self, path, arch):
         spec = load_spec(path)
         t_a = tailor(spec, arch=arch, num_cus=256)
+        declined = {d: t.declines for d, t in t_a.items() if t.declines}
+        if declined:
+            with pytest.raises(
+                SpecError, match="cannot export declined features"
+            ) as info:
+                request_document(t_a, spec=spec)
+            direction = next(iter(declined))
+            assert info.value.path == f"request.{direction}"
+            assert all(reason in info.value.message for reason in declined[direction])
+            return
         raw_doc = request_document(t_a, spec=spec)
         assert is_request_document(raw_doc)
         doc = load_request(raw_doc)
@@ -450,6 +614,45 @@ class TestRoundTripAndExplain:
                 (EXAMPLES / f"request_{base_name}.json").read_text(encoding="utf-8")
             )
             assert got == want
+
+    @pytest.mark.parametrize("seed", [None, 17])
+    def test_request_export_preserves_input_distributions(self, seed):
+        spec = dataclasses.replace(
+            load_spec(EXAMPLES / "train_step.json"),
+            inputs=Inputs(seed=seed, std={"q": 0.125, "k": 0.25, "do": 0.75}),
+        )
+        tailored = tailor(spec, arch="gfx950", num_cus=256)
+        raw = request_document(tailored)
+        assert raw["inputs"] == spec.inputs.to_json()
+        doc = load_request(raw)
+        assert doc.inputs == spec.inputs
+        assert request_document(tailor(doc))["inputs"] == raw["inputs"]
+
+    def test_request_export_refuses_padding_bias_hints(self):
+        spec = load_spec(EXAMPLES / "train_step.json").to_json()
+        spec["bias"] = {"dtype": "fp32"}
+        spec["inputs"] = {"seed": 17, "bias_key_lengths": [32] * spec["batch"]}
+        spec = load_spec(spec)
+        with pytest.raises(SpecError, match="inputs.bias_key_lengths"):
+            request_document(tailor(spec, arch="gfx950", num_cus=256))
+
+    @pytest.mark.parametrize(
+        "overrides, reason",
+        [
+            ({"dropout": {"p": 0.25}}, "dropout"),
+            ({"layout": "packed_qkv", "heads": {"q": 8, "kv": 8}}, "layout"),
+        ],
+    )
+    def test_request_export_refuses_declined_features(self, overrides, reason):
+        raw = load_spec(EXAMPLES / "train_step.json").to_json()
+        raw.update(overrides)
+        spec = load_spec(raw)
+        tailored = tailor(spec, arch="gfx950", num_cus=256)
+        assert tailored["fwd"].declines
+        with pytest.raises(
+            SpecError, match=f"cannot export declined features: {reason}"
+        ):
+            request_document(tailored)
 
 
 # -------------------------------------------------------------- stubbed run()

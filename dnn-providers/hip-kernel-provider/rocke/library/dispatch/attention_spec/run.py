@@ -78,7 +78,7 @@ from rocke.numeric.storage import round_to
 
 from .request_input import RequestDoc, resolve_request_target
 from .spec import AttentionSpec, SpecError
-from .tailor import Tailored, tailor
+from .tailor import Tailored, _wanted_directions, tailor
 from .tailor_bwd import bwd_band_fields
 from .target import detected_arch, is_rdna, resolve_target
 
@@ -781,15 +781,18 @@ def _paged_bwd_shapes(p, rt) -> LogicalShapes:
     )
 
 
-def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
-    """:class:`NotRunnable` for a spec or request feature ``run`` cannot launch yet."""
+def _not_runnable(
+    spec: AttentionSpec | RequestDoc, directions: Iterable[str] | None = None
+) -> None:
+    """:class:`NotRunnable` for a selected direction's unsupported features."""
+    wanted = set(spec.directions if directions is None else directions)
     if isinstance(spec, RequestDoc):
         dtype = _doc_dtype(spec)
         if dtype not in _TOLERANCE:
             raise NotRunnable(
                 f"dtype: run() supports {sorted(_TOLERANCE)}, not {dtype!r}"
             )
-        if spec.fwd is not None:
+        if "fwd" in wanted and spec.fwd is not None:
             fq = spec.fwd.request
             for field_name, why in (
                 (
@@ -807,7 +810,7 @@ def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
                 raise NotRunnable(
                     "kv_layout: run() does not launch strided KV decode yet; explain() covers it"
                 )
-        if spec.bwd is not None:
+        if "bwd" in wanted and spec.bwd is not None:
             bp = spec.bwd.request.problem
             for field_name, on in (
                 ("alibi", bp.alibi),
@@ -824,12 +827,12 @@ def _not_runnable(spec: AttentionSpec | RequestDoc) -> None:
                         "explain() covers it"
                     )
         return
-    if spec.alibi and spec.bwd is not None:
+    if spec.alibi and "bwd" in wanted:
         raise NotRunnable(
             "alibi: run() does not check an ALiBi backward yet (the reference "
             "backward takes no bias); explain() covers it"
         )
-    if spec.bias is not None and spec.bwd is not None:
+    if spec.bias is not None and "bwd" in wanted:
         raise NotRunnable(
             "bias: no backward kernel takes a bias (the backward planners decline "
             "BIAS_IN_BACKWARD); explain() covers it"
@@ -922,9 +925,15 @@ def paged_cache(
     finite. Pages no slot names hold :data:`SPARE_PAGE_VALUE`.
     """
     table, zero_page, num_pages = block_table(shapes, page)
+    return _pack_paged_cache(shapes, kv, name, page, table, zero_page, num_pages), table
+
+
+def _pack_paged_cache(shapes, kv, name, page, table, zero_page, num_pages):
+    """Pack live rows into an already chosen pool and block table."""
     _seq, heads, dim = shapes.side(name)
     cache = np.full((num_pages, page, heads, dim), SPARE_PAGE_VALUE, dtype=kv.dtype)
-    cache[zero_page] = 0
+    if zero_page is not None:
+        cache[zero_page] = 0
     for b in range(shapes.batch):
         n = shapes.lens_kv[b]
         rows = shapes.rows(kv, name, b)
@@ -932,7 +941,7 @@ def paged_cache(
             cache[table[b, p]] = 0
             chunk = rows[p * page : (p + 1) * page]
             cache[table[b, p], : len(chunk)] = chunk
-    return cache, table
+    return cache
 
 
 # --------------------------------------------------------------------------
@@ -1113,7 +1122,7 @@ def fwd_buffers(
 ) -> dict[str, Buffer]:
     """The forward kernel's arguments for ``abi`` (see :func:`_fwd_abi`), on the
     host; :class:`NotRunnable` for a spec feature ``run`` has no input for."""
-    _not_runnable(spec)
+    _not_runnable(spec, ("fwd",))
     q_type, kv_type = _doc_dtype(spec), _kv_dtype(spec, request)
     lse = bool(request.emit_lse)
     bufs: dict[str, Buffer] = {}
@@ -1248,7 +1257,7 @@ def bwd_buffers(
     """The general backward's arguments by role, on the host."""
     from kernels.common.attention_bwd_plan import lse_kernarg_strides
 
-    _not_runnable(spec)
+    _not_runnable(spec, ("bwd",))
     dtype = _doc_dtype(spec)
     bufs: dict[str, Buffer] = {}
     if shapes.packed_qkv:  # Q / K / V in one buffer, dQ / dK / dV in another
@@ -1485,6 +1494,37 @@ def _bwd_runnable(tailored: Tailored) -> None:
         )
     if p.d_v != p.d_qk:
         raise NotRunnable("head_dim.v: the paged backward takes d_v == d_qk")
+    if tailored.source == "request":
+        _check_paged_pool(p, request_shapes(_owner(tailored)))
+
+
+def _check_paged_pool(problem, shapes: LogicalShapes) -> None:
+    """Independent logical sequences need disjoint live pages in a fixed pool."""
+    needed = sum(-(-n // problem.page) for n in shapes.lens_kv)
+    if problem.num_blocks < needed:
+        raise NotRunnable(
+            f"num_blocks: run() needs {needed} disjoint pages for the logical "
+            f"K/V inputs, but the request fixes a pool of {problem.num_blocks}"
+        )
+
+
+def _request_bwd_table(problem, shapes: LogicalShapes):
+    """A shuffled table within a Form B request's declared pool and row stride."""
+    _check_paged_pool(problem, shapes)
+    owned = [-(-n // problem.page) for n in shapes.lens_kv]
+    ids = np.random.default_rng(_TABLE_SEED).permutation(problem.num_blocks)
+    used = sum(owned)
+    zero_page = int(ids[used]) if used < problem.num_blocks else None
+    # With one sequence the row stride is unused and may be below the row width.
+    width = max(problem.table_stride, problem.max_blocks_per_seq)
+    table = np.full(
+        (shapes.batch, width), 0 if zero_page is None else zero_page, dtype=np.int32
+    )
+    start = 0
+    for b, n in enumerate(owned):
+        table[b, :n] = ids[start : start + n]
+        start += n
+    return table, zero_page, problem.num_blocks
 
 
 def _run_fwd(
@@ -1664,10 +1704,10 @@ def paged_bwd_buffers(
     """``(buffers by plan role, request)`` for the paged (unified) backward:
     packed ``[total_q, h_q, D]`` Q / O / dO / dQ and LSE ``[total_q, h_q]``, K /
     V in :func:`paged_cache`'s shuffled pool, zero dK / dV caches of the same
-    pool, ``cu_seqlens_q``, ``seq_lens_kv`` and the block table. The request is
-    re-planned for the pool and table this run allocates (``num_blocks``,
-    ``bt_stride``): both are run-time data the spec does not fix."""
-    _not_runnable(spec)
+    pool, ``cu_seqlens_q``, ``seq_lens_kv`` and the block table. Form A is
+    re-planned for its generated pool; Form B keeps its declared pool and
+    table geometry unchanged."""
+    _not_runnable(spec, ("bwd",))
     p = request.problem
     dtype = _doc_dtype(spec)
     page = int(p.page)
@@ -1676,8 +1716,14 @@ def paged_bwd_buffers(
         bufs[role] = _float_buffer(shapes.tokens(logical[name], name), dtype)
     bufs["dq"] = _zeros((sum(shapes.lens_q), shapes.heads_q, shapes.d_qk), dtype)
     bufs["lse"] = _float_buffer(shapes.lse_tokens(logical["lse"]), "fp32")
-    k_cache, table = paged_cache(shapes, logical["k"], "k", page)
-    v_cache, _ = paged_cache(shapes, logical["v"], "v", page)
+    geometry = (
+        _request_bwd_table(p, shapes)
+        if isinstance(spec, RequestDoc)
+        else block_table(shapes, page)
+    )
+    table = geometry[0]
+    k_cache = _pack_paged_cache(shapes, logical["k"], "k", page, *geometry)
+    v_cache = _pack_paged_cache(shapes, logical["v"], "v", page, *geometry)
     bufs["k_cache"] = _float_buffer(k_cache, dtype)
     bufs["v_cache"] = _float_buffer(v_cache, dtype)
     bufs["dk_cache"] = _zeros(k_cache.shape, dtype)
@@ -1685,10 +1731,22 @@ def paged_bwd_buffers(
     bufs["cu_seqlens_q"] = _ints(shapes.cu_q, name="cu_seqlens_q")
     bufs["seq_lens_kv"] = _ints(shapes.lens_kv, name="seq_lens_kv")
     bufs["block_table"] = _ints(table, name="block_table")
-    problem = dataclasses.replace(
-        p, num_blocks=int(k_cache.shape[0]), bt_stride=int(table.shape[1])
+    if not isinstance(spec, RequestDoc):
+        request = dataclasses.replace(
+            request,
+            problem=dataclasses.replace(
+                p, num_blocks=int(k_cache.shape[0]), bt_stride=int(table.shape[1])
+            ),
+        )
+    from kernels.common.attention_bwd_unified_run import check_attn_bwd_unified_inputs
+
+    check_attn_bwd_unified_inputs(
+        request.problem,
+        cu_seqlens_q=bufs["cu_seqlens_q"].host,
+        seq_lens_kv=bufs["seq_lens_kv"].host,
+        block_table=table,
     )
-    return bufs, dataclasses.replace(request, problem=problem), table
+    return bufs, request, table
 
 
 def unpage(
@@ -2165,10 +2223,19 @@ def baseline_inputs(
         raise SpecError("directions", f"{direction!r}: the spec has no such block")
     if seed is None:
         seed = spec.inputs.seed if spec.inputs and spec.inputs.seed is not None else 0
-    shapes = (
-        request_shapes(spec) if isinstance(spec, RequestDoc) else logical_shapes(spec)
+    shape_spec = (
+        dataclasses.replace(spec, fwd=None)
+        if isinstance(spec, RequestDoc) and direction == "bwd"
+        else spec
     )
-    tailored = tailor(spec, arch=arch, num_cus=num_cus)[direction]
+    shapes = (
+        request_shapes(shape_spec)
+        if isinstance(shape_spec, RequestDoc)
+        else logical_shapes(shape_spec)
+    )
+    tailored = tailor(spec, arch=arch, num_cus=num_cus, directions=(direction,))[
+        direction
+    ]
     dtype = _doc_dtype(spec)
     if direction == "fwd":
         kv_type = _kv_dtype(spec, tailored.request)
@@ -2256,28 +2323,26 @@ def run(
                                ("batches", batches, 1), ("seed", seed, 0)):  # fmt: skip
         if type(value) is not int or value < least:  # a bool is not a count
             raise ValueError(f"{name}: {value!r}, want an int >= {least}")
-    _not_runnable(spec)
-    shapes = (
-        request_shapes(spec) if isinstance(spec, RequestDoc) else logical_shapes(spec)
+    wanted = set(_wanted_directions(spec, directions))
+    _not_runnable(spec, wanted)
+    shape_spec = (
+        dataclasses.replace(spec, fwd=None)
+        if isinstance(spec, RequestDoc) and wanted == {"bwd"}
+        else spec
     )
-    if isinstance(directions, str):
-        raise SpecError(
-            "directions", f"{directions!r}: give a list of block names, not a string"
-        )
-    wanted = set(spec.directions if directions is None else directions)
-    if not wanted:
-        raise SpecError("directions", "must name at least one block")
-    unknown = wanted - set(spec.directions)
-    if unknown:
-        raise SpecError("directions", f"{sorted(unknown)}: the spec has no such block")
+    shapes = (
+        request_shapes(shape_spec)
+        if isinstance(shape_spec, RequestDoc)
+        else logical_shapes(shape_spec)
+    )
     given = _given_tensors(spec, wanted, tensors or {})
     _check_device(spec, arch, num_cus)
-    for direction, info in explain(spec, arch=arch, num_cus=num_cus).items():
-        if direction in wanted and not info["supported"]:
+    for direction, info in explain(
+        spec, arch=arch, num_cus=num_cus, directions=wanted
+    ).items():
+        if not info["supported"]:
             raise SpecError(direction, info["reason"])
-    tailored = {
-        d: t for d, t in tailor(spec, arch=arch, num_cus=num_cus).items() if d in wanted
-    }
+    tailored = tailor(spec, arch=arch, num_cus=num_cus, directions=wanted)
     # Refuse what cannot launch before launching anything.
     selection = _fwd_selection(tailored["fwd"], shapes) if "fwd" in tailored else None
     if "bwd" in tailored:

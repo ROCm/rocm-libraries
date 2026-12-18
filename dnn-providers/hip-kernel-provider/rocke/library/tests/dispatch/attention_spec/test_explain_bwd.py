@@ -12,7 +12,8 @@ from unittest import mock
 
 from dispatch.attention_spec import load_spec
 from dispatch.attention_spec import target as target_mod
-from dispatch.attention_spec.explain import explain_bwd, supports_bwd
+from dispatch.attention_spec.explain import explain, explain_bwd, supports_bwd
+from dispatch.attention_spec.tailor import tailor
 
 
 def _spec(**fields):
@@ -81,6 +82,28 @@ class TestSupported:
 
     def test_supports(self):
         assert supports_bwd(_spec()) == (True, "ok")
+
+    def test_backward_selection_does_not_apply_forward_pins(self):
+        spec = _spec(fwd={}, expert={"algorithm": "general"})
+        with (
+            mock.patch(
+                "dispatch.attention_spec.explain.tailor_fwd",
+                side_effect=AssertionError("forward must not be explained"),
+            ),
+            mock.patch(
+                "dispatch.attention_spec.tailor.tailor_fwd",
+                side_effect=AssertionError("forward must not be tailored"),
+            ),
+        ):
+            info = explain(spec, directions=("bwd",))
+            tailored = tailor(spec, directions=("bwd",))
+        assert tuple(info) == ("bwd",)
+        assert info["bwd"]["supported"], info["bwd"]["reason"]
+        assert info["bwd"]["selected"]["algorithm"] == "general"
+        assert tuple(tailored) == ("bwd",)
+        assert tailored["bwd"].spec is spec
+        assert tailored["bwd"].request.algorithm == "general"
+        assert info["bwd"] == explain_bwd(spec)
 
 
 class TestDeclined:

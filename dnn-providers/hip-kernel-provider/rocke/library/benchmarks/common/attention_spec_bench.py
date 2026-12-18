@@ -261,7 +261,9 @@ def _shipped_signature(
     from dispatch.attention_spec.explain import explain
 
     try:
-        info = explain(job.spec, arch=arch, num_cus=num_cus)[job.direction]
+        info = explain(
+            job.spec, arch=arch, num_cus=num_cus, directions=(job.direction,)
+        )[job.direction]
     except SpecError:
         return None
     if not info.get("supported"):
@@ -294,7 +296,9 @@ def sweep_pins(
     if job.num_cus is not None:
         num_cus = job.num_cus
 
-    request = tailor(job.spec, arch=arch, num_cus=num_cus)[job.direction].request
+    request = tailor(job.spec, arch=arch, num_cus=num_cus, directions=(job.direction,))[
+        job.direction
+    ].request
     shipped = _shipped_signature(job, arch=arch, num_cus=num_cus)
     out = []
     if job.direction == "fwd":
@@ -1160,9 +1164,12 @@ def _list_only(
         else:
             try:
                 cus = job.num_cus if job.num_cus is not None else opts.num_cus
-                info = explain(job.run_spec(), arch=opts.arch, num_cus=cus)[
-                    job.direction
-                ]
+                info = explain(
+                    job.run_spec(),
+                    arch=opts.arch,
+                    num_cus=cus,
+                    directions=(job.direction,),
+                )[job.direction]
                 row = {
                     "name": job.name,
                     "direction": job.direction,

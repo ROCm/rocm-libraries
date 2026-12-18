@@ -25,7 +25,7 @@ from dispatch.attention_spec.from_hipdnn import (
 from dispatch.sdpa import from_hipdnn_graph
 from dispatch.sdpa.bind_shared import to_attention_request
 from dispatch.sdpa.bind_unified import sdpa_unified_candidates
-from tests.sdpa import hipdnn_assets
+from tests.sdpa import hipdnn_assets, test_sdpa_from_hipdnn as hipdnn_fixtures
 from tests.sdpa.test_sdpa_from_hipdnn import B, D, H, S, _graph, _tensor
 
 
@@ -259,10 +259,72 @@ class TestMapping:
         assert info["supported"] is False
         assert info["unsupported"] == list(unsupported)
 
+    @pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1250"])
+    @pytest.mark.parametrize(
+        "data_type,dtype", [("half", "fp16"), ("bfloat16", "bf16")]
+    )
+    def test_explain_hipdnn_bias_matches_binding_conversion(
+        self, monkeypatch, arch, data_type, dtype
+    ):
+        monkeypatch.setattr(hipdnn_fixtures, "D", 128)
+        monkeypatch.setattr(hipdnn_fixtures, "S", 64)
+        graph = _graph(
+            attributes={"causal_mask_bottom_right": True},
+            inputs={"attn_mask_tensor_uid": 10},
+            tensors=[_tensor(10, (1, H, 64, 64), data_type)],
+        )
+        for tensor in graph["tensors"]:
+            tensor["data_type"] = data_type
+        sdpa = from_hipdnn_graph(graph, arch)
+        spec, unsupported = spec_from_sdpa_request(sdpa)
+        assert unsupported == ()
+        assert spec.bias == Bias("per_head", dtype)
+
+        info = explain_hipdnn_fwd(graph, arch, num_cus=256)
+        candidates = sdpa_unified_candidates(sdpa)
+        assert info["supported"] == bool(candidates), info["reason"]
+        assert info["request"]["attn_bias_dtype"] == "f32"
+        assert info["spec"] == spec.to_json()
+        assert info["notes"] == [
+            f"bias: hipDNN's SDPA binding converts {dtype} to fp32 before "
+            "launch; request.attn_bias_dtype describes the converted buffer"
+        ]
+        if arch == "gfx950":
+            assert info["supported"], info["reason"]
+            want = dispatch_attention(to_attention_request(sdpa))
+            assert info["selected"]["candidate"] == want.candidate.name
+            assert info["selected"]["kernel"] == unified_kernel_name(
+                attention_problem(want.request), "auto", arch
+            )
+        direct = explain_fwd(spec)
+        assert direct["request"]["attn_bias_dtype"] == "q"
+        assert not direct["supported"]
+        assert "notes" not in direct
+
+    @pytest.mark.parametrize(
+        "data_type,dtype", [("half", "fp16"), ("bfloat16", "bf16")]
+    )
+    def test_rdna_hipdnn_bias_keeps_input_dtype(self, monkeypatch, data_type, dtype):
+        monkeypatch.setattr(hipdnn_fixtures, "D", 128)
+        monkeypatch.setattr(hipdnn_fixtures, "S", 64)
+        graph = _graph(
+            inputs={"attn_mask_tensor_uid": 10},
+            tensors=[_tensor(10, (1, H, 64, 64), data_type)],
+        )
+        for tensor in graph["tensors"]:
+            tensor["data_type"] = data_type
+        info = explain_hipdnn_fwd(graph, "gfx1151")
+        spec, unsupported = spec_from_hipdnn_graph(graph, "gfx1151")
+        assert unsupported == ()
+        assert spec.bias.dtype == dtype
+        assert info["request"]["attn_bias_dtype"] == "q"
+        assert info["spec"] == spec.to_json()
+        assert not any("converts" in note for note in info.get("notes", ()))
+
     def test_explain_hipdnn_fwd_notes_the_rdna_engine_kernel(self):
         """On RDNA the shipped hipDNN engines run a catalog object, not the
         kernel rocKE's Python route names; the result says so. The band arches
-        get no note (their result is :func:`explain_fwd`'s)."""
+        get no note when the binding needs no bias conversion."""
         from dispatch.attention_spec.explain import RDNA_HIPDNN_KERNEL_NOTE
 
         graph = _graph()
@@ -283,7 +345,7 @@ _BUNDLES = hipdnn_assets.golden_bundle_root()
 def test_golden_regression(arch):
     """Against rocKE's Python ``dispatch.sdpa`` route for hipDNN graphs (not
     the C++ ingestor packs shipped hipDNN graphs run): every forward golden the
-    spec can hold is supported through the spec exactly when that route's
+    spec can hold is supported through the hipDNN explanation exactly when that route's
     unified gate (``sdpa_unified_candidates``, which checks the band the kernels
     compute) admits it, and then selects the same candidate and path and names
     the kernel of the ``auto`` launch ``sdpa_unified_bind`` runs
@@ -301,10 +363,10 @@ def test_golden_regression(arch):
         except ValueError:
             continue  # hipDNN's frontend would not build it either
         try:
-            spec, unsupported = spec_from_sdpa_request(sdpa)
+            _, unsupported = spec_from_sdpa_request(sdpa)
         except NotImplementedError:
             continue  # FP8 Q / K / V: not a spec dtype
-        info = explain_fwd(spec, unsupported=unsupported)
+        info = explain_hipdnn_fwd(graph, arch)
         assert json.loads(json.dumps(info)) == info
         name = str(path.relative_to(_BUNDLES))
         if unsupported or not sdpa_unified_candidates(sdpa):

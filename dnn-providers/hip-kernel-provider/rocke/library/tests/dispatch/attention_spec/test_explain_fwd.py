@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from dispatch.attention_spec import load_spec
+from dispatch.attention_spec import SpecError, load_spec
 from dispatch.attention_spec.explain import explain, explain_fwd, supports, supports_fwd
+from dispatch.attention_spec.request_input import load_request, request_document
+from dispatch.attention_spec.tailor import tailor
 
 EXAMPLES = (
     Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
@@ -232,6 +234,59 @@ class TestCombined:
         assert set(info) == {"fwd", "bwd"}
         assert info["fwd"]["request"]["emit_lse"] is True
         assert supports(_spec(bwd={})) == (True, "ok")
+
+    def test_forward_selection_keeps_training_lse_and_expert_pin(self):
+        spec = _spec(bwd={}, expert={"algorithm": "unified_2d"})
+        info = explain(spec, directions=("fwd",))
+        assert tuple(info) == ("fwd",)
+        assert info["fwd"]["supported"], info["fwd"]["reason"]
+        assert info["fwd"]["request"]["emit_lse"] is True
+        assert info["fwd"]["request"]["algorithm"] == "unified_2d"
+        tailored = tailor(spec, directions=("fwd",))
+        assert tuple(tailored) == ("fwd",)
+        assert tailored["fwd"].spec is spec
+        assert tailored["fwd"].request.emit_lse is True
+        assert tailored["fwd"].request.algorithm == "unified_2d"
+        # The pin belongs to forward, so evaluating backward would fail.
+        for entry_point in (explain, tailor):
+            with pytest.raises(SpecError, match=r"^expert\.algorithm:"):
+                entry_point(spec, directions=("bwd",))
+
+    @pytest.mark.parametrize("entry_point", [explain, tailor])
+    @pytest.mark.parametrize("form", ["spec", "request"])
+    def test_selection_uses_owner_order_and_accepts_generators(self, entry_point, form):
+        spec = _spec(bwd={})
+        owner = (
+            spec
+            if form == "spec"
+            else load_request(request_document(tailor(spec), spec=spec))
+        )
+        selected = entry_point(owner, directions=iter(("bwd", "fwd", "bwd")))
+        assert tuple(selected) == ("fwd", "bwd")
+        fwd = entry_point(owner, directions={"fwd"})["fwd"]
+        if entry_point is explain:
+            assert fwd == selected["fwd"]
+            assert fwd["request"]["emit_lse"] is True
+        else:
+            assert fwd.request == selected["fwd"].request
+            assert fwd.identity == selected["fwd"].identity
+            assert fwd.request.emit_lse is True
+
+    @pytest.mark.parametrize("entry_point", [explain, tailor])
+    @pytest.mark.parametrize(
+        "directions,reason",
+        [
+            ("fwd", "not a string"),
+            ([], "at least one block"),
+            (["bwd"], "no such block"),
+            (["unknown"], "no such block"),
+            (1, "iterable of block names"),
+            ([1], "block names must be strings"),
+        ],
+    )
+    def test_invalid_direction_selection(self, entry_point, directions, reason):
+        with pytest.raises(SpecError, match=reason):
+            entry_point(_spec(), directions=directions)
 
     def test_first_declined_direction_is_named(self):
         ok, why = supports(_spec(bwd={"deterministic": True}))

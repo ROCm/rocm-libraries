@@ -1017,10 +1017,20 @@ def unified_kernel_name(problem: UnifiedAttentionProblem, path: str, arch: str) 
 
         path = auto_launch_path(problem, arch)
     if path == "2d":
-        from kernels.common.attention_unified import _tiled_spec_from_problem
+        from kernels.common.attention_unified import (
+            _gfx942_4warp_route,
+            _tiled_spec_from_problem,
+        )
 
         ok, _ = supports_native_unified_attention_tiled(problem, arch)
-        return _tiled_spec_from_problem(problem, arch).kernel_name() if ok else "scalar"
+        if not ok:
+            return "scalar"
+        spec = _tiled_spec_from_problem(problem, arch)
+        route = _gfx942_4warp_route(problem, arch)
+        # The alternate builder owns its suffix, including head folding. Only
+        # that route needs an IR build for naming; ordinary tiled kernels use
+        # their spec's name directly. Neither path lowers or compiles a binary.
+        return route.builder(spec, arch=arch).name if route else spec.kernel_name()
     if path == "3d":
         ok, _ = supports_native_unified_attention_3d_tiled(problem, arch)
         return "3d" if ok else "scalar"

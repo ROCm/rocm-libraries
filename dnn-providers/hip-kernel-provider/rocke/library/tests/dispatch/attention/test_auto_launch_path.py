@@ -4,9 +4,9 @@
 
 ``explain`` and the dispatch explainers name the kernel from
 ``auto_launch_path``; the runner makes the same choice inline on its hot path.
-Each launcher is replaced by a spy, so the path the runner actually reaches is
-compared with the one ``auto_launch_path`` predicts (CPU only, no kernel
-builds).
+Launcher spies compare the runner's path with the one ``auto_launch_path``
+predicts. Name checks build the production KernelDef without lowering,
+compiling, or launching it; all tests are CPU-only.
 """
 
 from __future__ import annotations
@@ -16,6 +16,13 @@ from types import SimpleNamespace
 import pytest
 
 import kernels.common.attention_unified as au
+from dispatch.attention import dispatch_attention
+from dispatch.attention.common import (
+    AttentionMaskType,
+    AttentionRequest,
+    attention_problem,
+)
+from dispatch.attention_spec.explain import kernel_name
 
 
 class _Launched(Exception):
@@ -129,3 +136,38 @@ def test_each_path_is_reached():
         for arch in ("gfx942", "gfx950", "gfx1250")
     }
     assert paths == {"3d", "2d", "scalar"}
+
+
+@pytest.mark.parametrize(
+    "head_size,sliding_window,suffix",
+    [
+        pytest.param(256, 0, "_4wgqa", id="d256-causal"),
+        pytest.param(128, 1024, "_4wgqa_fold", id="d128-sliding-window"),
+        pytest.param(128, 0, "", id="d128-causal-control"),
+    ],
+)
+def test_explained_kernel_name_matches_production_builder(
+    head_size, sliding_window, suffix
+):
+    request = AttentionRequest(
+        batch=1,
+        nhead_q=8,
+        nhead_k=2,
+        seqlen_q=4096,
+        seqlen_k=4096,
+        hdim_q=head_size,
+        hdim_v=head_size,
+        dtype="bf16",
+        arch="gfx942",
+        num_cus=304,
+        mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+        sliding_window=sliding_window,
+    )
+    result = dispatch_attention(request)
+    problem = attention_problem(request)
+    assert result.spec.path == "2d"
+    assert au.auto_launch_path(problem, request.arch) == "2d"
+    production = au._tiled_2d_kernel(problem, request.arch)
+    base_name = au._tiled_spec_from_problem(problem, request.arch).kernel_name()
+    assert production.name == base_name + suffix
+    assert kernel_name(result, result.spec.path) == production.name

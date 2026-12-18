@@ -258,6 +258,46 @@ class TestOrchestration:
         assert list(R.run(_spec(bwd={}), directions=["bwd"])) == ["bwd"]
         assert calls == [("bwd", None)]
 
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"bias": {}},
+            {
+                "expert": {
+                    "algorithm": "attention_dense_grid",
+                    "spec_id": "gfx950_dense_grid",
+                    "tuning_id": "auto",
+                }
+            },
+        ],
+        ids=["unsupported_backward_bias", "forward_only_pin"],
+    )
+    def test_forward_only_keeps_training_lse_without_checking_backward(
+        self, monkeypatch, on_device, extra
+    ):
+        spec = _spec(bwd={}, seq_len={"q": 128}, **extra)
+        seen = {}
+
+        def forward(tailored, shapes, given, *, selection, **kw):
+            seen["request"] = tailored.request
+            logical = R.baseline_inputs(spec, "fwd", arch=ARCH).arrays
+            bufs = R.fwd_buffers(selection[1], spec, shapes, tailored.request, logical)
+            seen["buffers"] = bufs
+            return _direction_run()
+
+        def backward(*args, **kwargs):
+            pytest.fail("unselected backward launched")
+
+        monkeypatch.setattr(R, "_run_fwd", forward)
+        monkeypatch.setattr(R, "_run_bwd", backward)
+        assert set(R.run(spec, directions=["fwd"])) == {"fwd"}
+        assert seen["request"].emit_lse
+        assert "lse" in seen["buffers"]
+        if "bias" in extra:
+            assert "attn_bias" in seen["buffers"]
+        else:
+            assert seen["request"].spec_id == "gfx950_dense_grid"
+
     def test_the_seed_defaults_to_the_spec_inputs_seed(self, monkeypatch, on_device):
         calls = self._stub(monkeypatch)
         R.run(_spec(inputs={"seed": 11}))

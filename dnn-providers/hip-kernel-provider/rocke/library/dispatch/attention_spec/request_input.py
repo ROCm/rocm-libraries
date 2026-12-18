@@ -351,6 +351,11 @@ class RequestDoc:
             object.__setattr__(self, "labels", check_json_value(self.labels, "labels"))
         if self.inputs is not None and not isinstance(self.inputs, Inputs):
             raise SpecError("inputs", f"must be Inputs, got {self.inputs!r}")
+        if self.inputs is not None and self.inputs.bias_key_lengths is not None:
+            raise SpecError(
+                "inputs.bias_key_lengths",
+                "Form B inputs supports data-generation hints (seed, std) only",
+            )
         if self.fwd is not None and self.bwd is not None:
             _check_fwd_bwd_agreement(self.fwd, self.bwd)
 
@@ -780,7 +785,12 @@ def _validate_bwd_structural(problem, arch: str, algorithm: str) -> None:
 
 
 def _check_fwd_bwd_agreement(fwd: FwdRequestEntry, bwd: BwdRequestEntry) -> None:
+    from dispatch.attention.common import Alignment, AttentionBand
+    from dispatch.sdpa.bind_shared import keeps_band_keys
     from kernels.common.attention_bwd_unified_plan import AttnBwdUnifiedRequest
+    from rocke.numeric.sdpa_reference import window_to_hipdnn_left
+
+    from .explain import asked_band_for_request
 
     fq = fwd.request
     if not fq.emit_lse:
@@ -823,21 +833,82 @@ def _check_fwd_bwd_agreement(fwd: FwdRequestEntry, bwd: BwdRequestEntry) -> None
             "request.bwd.arch",
             f"fwd and bwd disagree on arch: {fq.arch!r} vs {bwd.request.arch!r}",
         )
-    if (
-        fwd.runtime is not None
-        and bwd.runtime is not None
-        and fwd.runtime.has_lengths
-        and bwd.runtime.has_lengths
-    ):
-        if fwd.runtime.seq_lens_q != bwd.runtime.seq_lens_q:
-            raise SpecError(
-                "request.bwd.runtime.seq_lens_q",
-                "fwd and bwd disagree on runtime.seq_lens_q",
+    lengths = []
+    for entry in (fwd, bwd):
+        runtime = entry.runtime
+        lengths.append(
+            (
+                (
+                    runtime.seq_lens_q
+                    if runtime is not None and runtime.seq_lens_q is not None
+                    else (fq.seqlen_q,) * fq.batch
+                ),
+                (
+                    runtime.seq_lens_kv
+                    if runtime is not None and runtime.seq_lens_kv is not None
+                    else (fq.seqlen_k,) * fq.batch
+                ),
             )
-        if fwd.runtime.seq_lens_kv != bwd.runtime.seq_lens_kv:
+        )
+    for index, name in enumerate(("seq_lens_q", "seq_lens_kv")):
+        if lengths[0][index] != lengths[1][index]:
             raise SpecError(
-                "request.bwd.runtime.seq_lens_kv",
-                "fwd and bwd disagree on runtime.seq_lens_kv",
+                f"request.bwd.runtime.{name}",
+                f"fwd and bwd disagree on runtime.{name}",
+            )
+
+    if isinstance(bp, AttnBwdUnifiedRequest):
+        left, right, bottom_right = bp.left_bound, bp.right_bound, bp.bottom_right
+        sinks, softcap, qq_bias = bp.sinks, bp.softcap > 0, bp.qq_bias
+        other_features = bp.other_features
+    else:
+        left, right, bottom_right = bp.resolved_band()
+        sinks = "sinks" in bp.other_features
+        softcap = "softcap" in bp.other_features
+        qq_bias = "qq_bias" in bp.other_features
+        other_features = tuple(
+            name
+            for name in bp.other_features
+            if name not in ("sinks", "softcap", "qq_bias")
+        )
+    bwd_band = AttentionBand(
+        None if left < 0 else window_to_hipdnn_left(left),
+        None if right < 0 else right,
+        Alignment.BOTTOM_RIGHT if bottom_right else Alignment.TOP_LEFT,
+    )
+    fwd_band = asked_band_for_request(fq)
+    # Compare actual per-sequence bands, not maxima or physical packing.
+    for sq, skv in set(zip(*lengths[0])):
+        if not keeps_band_keys(fwd_band, bwd_band, sq, skv, fixed_lengths=True):
+            raise SpecError(
+                "request.bwd.fields",
+                "fwd and bwd disagree on mask band",
+            )
+
+    semantics = (
+        ("scale", fwd.scale, bp.resolved_scale()),
+        ("scale_is_device_tensor", False, bp.scale_is_device_tensor),
+        ("has_bias", fq.use_attn_bias, bp.has_bias),
+        ("alibi", fq.use_alibi, bp.alibi),
+        ("fp8", fq.use_fp8, bp.fp8),
+        ("sinks", fq.use_sinks, sinks),
+        ("softcap", fq.use_softcap, softcap),
+        ("qq_bias", fq.use_qq_bias, qq_bias),
+        ("dropout", 0.0, bp.dropout),
+        ("other_features", (), other_features),
+    )
+    for name, a, b in semantics:
+        if a != b:
+            raise SpecError(
+                f"request.bwd.fields.{name}",
+                f"fwd and bwd disagree on {name}: {a!r} vs {b!r}",
+            )
+    for name in ("k_dtype", "v_dtype", "o_dtype"):
+        dtype = getattr(bp, name)
+        if dtype is not None and dtype.lower() != fq.dtype.lower():
+            raise SpecError(
+                f"request.bwd.fields.{name}",
+                f"fwd and bwd disagree on {name}: {fq.dtype!r} vs {dtype!r}",
             )
 
 
@@ -1130,11 +1201,6 @@ def load_request(source: str | Path | Mapping[str, Any]) -> RequestDoc:
     inputs = None
     if m.get("inputs") is not None:
         inputs = Inputs.from_json(m["inputs"])
-        if inputs.bias_key_lengths is not None:
-            raise SpecError(
-                "inputs.bias_key_lengths",
-                "Form B inputs supports data-generation hints (seed, std) only",
-            )
     return RequestDoc(
         schema_version=version,
         fwd=fwd,
@@ -1340,6 +1406,12 @@ def request_document(
     """
     if not tailored:
         raise SpecError("request", "tailored mapping must not be empty")
+    for direction, entry in tailored.items():
+        if entry.declines:
+            raise SpecError(
+                f"request.{direction}",
+                "cannot export declined features: " + "; ".join(entry.declines),
+            )
     first = next(iter(tailored.values()))
     if spec is None:
         spec = first.spec
@@ -1364,8 +1436,8 @@ def request_document(
         bwd_entry = BwdRequestEntry(request=t.request, runtime=rt)
 
     inputs = None
-    if spec is not None and spec.inputs is not None and spec.inputs.seed is not None:
-        inputs = Inputs(seed=spec.inputs.seed)
+    if spec is not None:
+        inputs = spec.inputs
     elif first.doc is not None:
         inputs = first.doc.inputs
 

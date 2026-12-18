@@ -514,6 +514,42 @@ def test_list_only(capsys):
     assert row["direction"] == "bwd" and row["supported"]
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--mode", "sweep", "--limit", "2"],
+        [
+            "--set",
+            "expert.algorithm=attention_dense_grid",
+            "--set",
+            "expert.spec_id=gfx950_dense_grid",
+            "--knob",
+            "waves_per_eu=3",
+        ],
+    ],
+    ids=["sweep", "knob"],
+)
+def test_training_forward_pins_are_served_with_lse(capsys, options):
+    argv = [
+        str(EXAMPLES / "train_step.json"),
+        "--arch",
+        "gfx950",
+        "--num-cus",
+        "256",
+        "--direction",
+        "fwd",
+        "--list-only",
+        "--json",
+    ]
+    assert B.main([*argv, *options]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows
+    for row in rows:
+        assert row["supported"], row.get("reason")
+        assert row["direction"] == "fwd"
+        assert "_lse" in row["kernel"]
+
+
 def test_cli_rows_exit_status(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(B, "_run_isolated", lambda job, o, g, t: _row(job.name, 2.0))
     out = tmp_path / "rows.jsonl"

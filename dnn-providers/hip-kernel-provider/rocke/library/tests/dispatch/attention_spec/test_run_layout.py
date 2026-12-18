@@ -995,6 +995,67 @@ class TestPagedBackward:
         s = R._paged_bwd_shapes(SimpleNamespace(**{**vars(p), "total_q": 150}), rt)
         assert (s.lens_q, s.varlen) == ((50, 100), True)
 
+    @pytest.mark.parametrize("num_blocks", [4, 20])
+    @pytest.mark.parametrize("bt_stride", [None, 7])
+    def test_form_b_keeps_reserved_pool_and_table_geometry(self, num_blocks, bt_stride):
+        from dispatch.attention_bwd.registry import (
+            check_attention_bwd_tensors,
+            dispatch_attention_bwd,
+        )
+        from dispatch.attention_spec.request_input import load_request, request_document
+
+        spec = load_spec(
+            dict(
+                BASE,
+                batch=2,
+                seq_len={"q": 64, "kv": 128},
+                mask="causal",
+                kv_cache={"paged": True, "page_size": 64},
+                bwd={},
+            )
+        )
+        raw = request_document(tailor(spec, arch="gfx950"))
+        raw["request"]["bwd"]["fields"].update(
+            num_blocks=num_blocks,
+            max_blocks_per_seq=5,
+            bt_stride=bt_stride,
+        )
+        doc = load_request(raw)
+        req = doc.bwd.request
+        shapes = R.request_shapes(doc)
+        logical = {
+            n: _filled(shapes.shape(n)) for n in ("q", "k", "v", "out", "do", "lse")
+        }
+        bufs, packed_req, table = R.paged_bwd_buffers(doc, shapes, req, logical)
+        assert packed_req is req
+        assert table.shape == (2, 5 if bt_stride is None else bt_stride)
+        assert bufs["k_cache"].host.shape == (num_blocks, 64, 2, 64)
+        check_attention_bwd_tensors(
+            dispatch_attention_bwd(packed_req), R.bwd_tensor_meta(bufs)
+        )
+        for name in ("k", "v"):
+            np.testing.assert_array_equal(
+                R.unpage(shapes, bufs[f"{name}_cache"].host, table, name), logical[name]
+            )
+
+    def test_form_b_pool_that_requires_shared_pages_is_refused_before_launch(self):
+        from dispatch.attention_spec.request_input import load_request, request_document
+
+        spec = load_spec(
+            dict(
+                BASE,
+                batch=2,
+                seq_len={"q": 64, "kv": 128},
+                kv_cache={"paged": True, "page_size": 64},
+                bwd={},
+            )
+        )
+        raw = request_document(tailor(spec, arch="gfx950"))
+        raw["request"]["bwd"]["fields"]["num_blocks"] = 3
+        doc = load_request(raw)
+        with pytest.raises(R.NotRunnable, match="num_blocks.*4 disjoint pages"):
+            R._bwd_runnable(tailor(doc)["bwd"])
+
 
 class TestPackedQkvBackward:
     def _bufs(self, arch="gfx950"):

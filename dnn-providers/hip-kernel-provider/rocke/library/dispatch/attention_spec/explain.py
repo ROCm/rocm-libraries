@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from .request_input import RequestDoc, RequestRuntime, resolve_request_target
 from .spec import AttentionSpec, SpecError
+from .tailor import _wanted_directions
 from .tailor_bwd import tailor_bwd
 from .tailor_fwd import fwd_declines, tailor_fwd
 from .target import is_rdna
@@ -209,7 +210,26 @@ def _explain_hipdnn(direction: str, graph_json, arch: str, num_cus) -> dict[str,
         spec_from_hipdnn_graph if direction == "fwd" else spec_from_hipdnn_bwd_graph
     )
     spec, unsupported = translate(graph_json, arch)
-    info = _EXPLAIN[direction](spec, num_cus=num_cus, unsupported=unsupported)
+    dispatch_spec = spec
+    conversion_note = None
+    if (
+        direction == "fwd"
+        and not is_rdna(spec.target.arch)
+        and spec.bias is not None
+        and spec.bias.dtype in ("fp16", "bf16")
+    ):
+        # The hipDNN SDPA binding owns this conversion (_BiasPlan); direct
+        # Form A callers instead supply the exact bias dtype their spec names.
+        dispatch_spec = dataclasses.replace(
+            spec, bias=dataclasses.replace(spec.bias, dtype="fp32")
+        )
+        conversion_note = (
+            f"bias: hipDNN's SDPA binding converts {spec.bias.dtype} to fp32 before "
+            "launch; request.attn_bias_dtype describes the converted buffer"
+        )
+    info = _EXPLAIN[direction](dispatch_spec, num_cus=num_cus, unsupported=unsupported)
+    if conversion_note is not None:
+        info["notes"] = [conversion_note]
     info["spec"] = spec.to_json()
     return info
 
@@ -232,6 +252,8 @@ def explain_hipdnn_fwd(
 ) -> dict[str, Any]:
     """:func:`explain_fwd` of a hipDNN graph's ``SdpaAttributes`` node, with the
     translation's ``unsupported`` list passed on (see :func:`explain_hipdnn_bwd`).
+    On band arches the request reflects the binding's fp16 / bf16 bias-to-fp32
+    conversion, recorded in ``notes``; ``spec`` retains the graph's bias dtype.
 
     ``selected`` is what rocKE's Python ``dispatch_attention`` picks for the
     node. On the band arches that is the route ``dispatch.sdpa`` binds;
@@ -506,12 +528,14 @@ def explain(
     arch: str | None = None,
     num_cus: int | None = None,
     unsupported: Sequence[str] = (),
+    directions: Iterable[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """``{"fwd": ..., "bwd": ...}``: :func:`explain_fwd` / :func:`explain_bwd`
-    of each direction ``spec`` runs."""
+    of the selected directions (all by default). Selection preserves the
+    original spec, so forward still emits LSE when its owner has backward."""
     return {
         d: _EXPLAIN[d](spec, arch=arch, num_cus=num_cus, unsupported=unsupported)
-        for d in spec.directions
+        for d in _wanted_directions(spec, directions)
     }
 
 
