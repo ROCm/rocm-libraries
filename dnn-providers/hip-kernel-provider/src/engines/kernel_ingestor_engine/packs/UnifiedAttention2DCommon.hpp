@@ -705,8 +705,9 @@ public:
         const auto o
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, deviceBuffers, numDeviceBuffers);
 
-        // The attention kernel and the stats buffer are resolved first: that is where a handle
-        // from another architecture is refused, before anything is enqueued, and it loads this
+        // The attention kernel and the stats and attn_mask buffers are resolved first: that is
+        // where a handle from another architecture or a missing buffer is refused, before
+        // anything is enqueued, and it loads this
         // device's attention module on first use. The fill function for the same device then
         // comes from bytes prepare() compiled.
         const auto& kernel = preparedUnified.kernelForStream(stream);
@@ -716,6 +717,13 @@ public:
             statsPtr = hipdnn_plugin_sdk::findDeviceBuffer(
                            binding.stats, deviceBuffers, numDeviceBuffers)
                            .ptr;
+        }
+        void* biasPtr = nullptr;
+        if(binding.bias.has_value())
+        {
+            biasPtr = hipdnn_plugin_sdk::findDeviceBuffer(
+                          binding.bias->uid, deviceBuffers, numDeviceBuffers)
+                          .ptr;
         }
 
         // The block table, sequence lengths and query offsets are written by one fill launch on
@@ -770,18 +778,16 @@ public:
         };
         if(binding.bias.has_value())
         {
-            const auto bias = hipdnn_plugin_sdk::findDeviceBuffer(
-                binding.bias->uid, deviceBuffers, numDeviceBuffers);
             if(binding.stats != NO_STATS)
             {
-                launchWith(bias.ptr,
+                launchWith(biasPtr,
                            binding.bias->strides[0],
                            binding.bias->strides[1],
                            binding.bias->strides[2],
                            statsPtr);
                 return;
             }
-            launchWith(bias.ptr,
+            launchWith(biasPtr,
                        binding.bias->strides[0],
                        binding.bias->strides[1],
                        binding.bias->strides[2]);

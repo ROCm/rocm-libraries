@@ -72,8 +72,8 @@ typedef struct rocke_additive_bias_params
     rocke_bias_floor_t floor;
 } rocke_additive_bias_params_t;
 
-/* Appended after all other params, in this order; must match the host launcher
- * signature (append_additive_bias_signature). ``floored`` also emits the floor
+/* Declared after the kernel's runtime kernargs and before any optional LSE pointer,
+ * in this order; must match the host launcher signature (append_additive_bias_signature). ``floored`` also emits the floor
  * constants, as declare_additive_bias_params(floored=True) does. */
 static inline rocke_additive_bias_params_t rocke_declare_additive_bias_params(rocke_ir_builder_t* b,
                                                                               bool floored)

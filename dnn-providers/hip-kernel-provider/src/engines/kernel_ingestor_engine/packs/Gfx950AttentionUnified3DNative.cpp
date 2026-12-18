@@ -906,9 +906,9 @@ public:
         const auto o
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, deviceBuffers, numDeviceBuffers);
 
-        // Both attention kernels and the stats buffer are resolved first: that is where a
-        // handle from another architecture is refused, before anything is enqueued, and it
-        // loads this device's attention module on first use. The fill function for the same
+        // Both attention kernels and the stats and attn_mask buffers are resolved first: that is
+        // where a handle from another architecture or a missing buffer is refused, before
+        // anything is enqueued, and it loads this device's attention module on first use. The fill function for the same
         // device then comes from bytes prepare() compiled.
         const auto& segmentKernel = preparedUnified.segmentForStream(stream);
         const auto& reduceKernel = preparedUnified.reduceForStream(stream);
@@ -918,6 +918,13 @@ public:
             statsPtr = hipdnn_plugin_sdk::findDeviceBuffer(
                            binding.stats, deviceBuffers, numDeviceBuffers)
                            .ptr;
+        }
+        void* biasPtr = nullptr;
+        if(binding.bias.has_value())
+        {
+            biasPtr = hipdnn_plugin_sdk::findDeviceBuffer(
+                          binding.bias->uid, deviceBuffers, numDeviceBuffers)
+                          .ptr;
         }
 
         // The identity metadata is written by one fill launch on the handle's stream, so both
@@ -976,9 +983,7 @@ public:
         };
         if(binding.bias.has_value())
         {
-            const auto bias = hipdnn_plugin_sdk::findDeviceBuffer(
-                binding.bias->uid, deviceBuffers, numDeviceBuffers);
-            launchSegment(bias.ptr,
+            launchSegment(biasPtr,
                           binding.bias->strides[0],
                           binding.bias->strides[1],
                           binding.bias->strides[2]);
