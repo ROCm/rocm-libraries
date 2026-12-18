@@ -2278,17 +2278,22 @@ TEST(TestFlydslSdpaHeadPad, IgnoresThePackedBatchStrideOfEveryOperand)
     }
 }
 
-// A dense operand's batch stride is read, so a zero or negative one is still declined.
+// Dense read-only inputs allow zero batch stride (broadcast) while negative strides decline;
+// dense outputs decline both zero and negative batch strides.
 TEST(TestFlydslSdpaHeadPad, DeclinesADenseOperandWithANonPositiveBatchStride)
 {
-    for(const int64_t batchStride : {int64_t{0}, int64_t{-5}})
+    for(const int64_t uid : {FLYDSL_SDPA_RDNA_Q_UID, FLYDSL_SDPA_RDNA_O_UID})
     {
-        SCOPED_TRACE(batchStride);
-        const GraphFixture fixture(
-            withTensorEdit(compactSpec(37), FLYDSL_SDPA_RDNA_Q_UID, [batchStride](auto& tensor) {
-                tensor.strides.at(0) = batchStride;
-            }));
-        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        for(const int64_t batchStride : {int64_t{0}, int64_t{-5}})
+        {
+            SCOPED_TRACE("uid=" + std::to_string(uid) + " stride=" + std::to_string(batchStride));
+            const GraphFixture fixture(
+                withTensorEdit(compactSpec(37), uid, [batchStride](auto& tensor) {
+                    tensor.strides.at(0) = batchStride;
+                }));
+            const bool expectAccepted = uid != FLYDSL_SDPA_RDNA_O_UID && batchStride == 0;
+            EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()) != nullptr, expectAccepted);
+        }
     }
 }
 
@@ -3711,7 +3716,7 @@ TEST(TestFlydslSdpaHeadPad, BroadcastInputsCopyableWhileOutputsAndPackedDecline)
         packed.batch = 2;
         packed.heads = 2;
         packed.kvHeads = 2;
-        flydsl_sdpa_rdna::testing::setPacked(packed, {3, 2}, {3, 2});
+        testing::setPacked(packed, {3, 2}, {3, 2});
         const GraphFixture fixture(
             withTensorEdit(packed, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& q) {
                 q.strides = {0, 0, 14, 1};

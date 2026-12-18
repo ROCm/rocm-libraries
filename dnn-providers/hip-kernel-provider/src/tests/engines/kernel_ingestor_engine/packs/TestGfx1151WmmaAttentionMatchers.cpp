@@ -1900,7 +1900,7 @@ TEST(TestGfx1151WmmaAttentionMatchers, ZeroStrideBroadcastRulesForDenseAndPaged)
     }
     {
         auto spec = GraphSpec{};
-        spec.oStrides = std::vector<int64_t>{0, 33 * 96, 96, 1};
+        spec.oStrides = std::vector<int64_t>{0, int64_t{33} * 96, 96, 1};
         EXPECT_FALSE(matchGraph(spec).has_value());
     }
     {
@@ -1911,12 +1911,13 @@ TEST(TestGfx1151WmmaAttentionMatchers, ZeroStrideBroadcastRulesForDenseAndPaged)
 
     // Paged path: dense Q accepts batch/head broadcast, while paged K/V containers decline
     // stride_0 == 0 (num_blocks axis).
-    const auto matchPaged = [](std::vector<int64_t> qStrides, std::vector<int64_t> kStrides) {
+    const auto matchPaged = [](const std::vector<int64_t>& qStrides,
+                               const std::vector<int64_t>& kStrides) {
         flatbuffers::FlatBufferBuilder builder;
         const std::vector<int64_t> qDims{2, 8, 1, 128};
         const std::vector<int64_t> cacheDims{64, 2, 16, 128};
-        const std::vector<int64_t> cacheStrides{2 * 16 * 128, 16 * 128, 128, 1};
-        const std::vector<int64_t> oStrides{8 * 128, 128, 8 * 128, 1};
+        const std::vector<int64_t> cacheStrides{int64_t{2} * 16 * 128, int64_t{16} * 128, 128, 1};
+        const std::vector<int64_t> oStrides{int64_t{8} * 128, 128, int64_t{8} * 128, 1};
         const std::vector<int64_t> tableDims{2, 1, 8, 1};
         const std::vector<int64_t> tableStrides{8, 8, 1, 1};
         const std::vector<int64_t> seqLenDims{2, 1, 1, 1};
@@ -1967,15 +1968,22 @@ TEST(TestGfx1151WmmaAttentionMatchers, ZeroStrideBroadcastRulesForDenseAndPaged)
                                            data_objects::NodeAttributes::SdpaAttributes,
                                            attr.Finish().Union()),
         };
-        builder.Finish(data_objects::CreateGraphDirect(
-            builder, "sdpa_paged_broadcast", data_objects::DataType::FLOAT, &tensors, &nodes));
-        const GraphFixture fixture(std::move(builder), testDeviceProperties());
-        return matchesGraph(PREFILL_ENGINE_NAME, fixture.context()).has_value();
+        const auto name = builder.CreateString("sdpa_paged_broadcast");
+        const auto tensorVector = builder.CreateVector(tensors);
+        const auto nodeVector = builder.CreateVector(nodes);
+        data_objects::GraphBuilder graph(builder);
+        graph.add_name(name);
+        graph.add_tensors(tensorVector);
+        graph.add_nodes(nodeVector);
+        builder.Finish(graph.Finish());
+        const EngineGraphFixture fixture(std::move(builder), testDeviceProperties());
+        return fixture.bound().has_value();
     };
 
-    const std::vector<int64_t> validCache{2 * 16 * 128, 16 * 128, 128, 1};
-    EXPECT_TRUE(matchPaged({0, 0, 8 * 128, 1}, validCache));
-    EXPECT_FALSE(matchPaged({8 * 128, 128, 8 * 128, 1}, {0, 16 * 128, 128, 1}));
+    const std::vector<int64_t> validCache{int64_t{2} * 16 * 128, int64_t{16} * 128, 128, 1};
+    EXPECT_TRUE(matchPaged({0, 0, int64_t{8} * 128, 1}, validCache));
+    EXPECT_FALSE(
+        matchPaged({int64_t{8} * 128, 128, int64_t{8} * 128, 1}, {0, int64_t{16} * 128, 128, 1}));
 }
 
 } // namespace

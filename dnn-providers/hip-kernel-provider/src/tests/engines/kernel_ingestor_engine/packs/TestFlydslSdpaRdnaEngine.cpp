@@ -12216,10 +12216,10 @@ TEST(TestFlydslSdpaRdnaGraphMatch, ServesCuSeqLenFormsOnPrefillAndAiwAndDeclines
 
 TEST(TestFlydslSdpaRdnaZeroStrideBroadcast, AcceptsInputsAndDeclinesOutputsAndSequence)
 {
-    const auto matchesWithStrides = [](std::vector<int64_t> qStrides,
-                                       std::vector<int64_t> kStrides,
-                                       std::vector<int64_t> vStrides,
-                                       std::vector<int64_t> oStrides) {
+    const auto matchesWithStrides = [](const std::vector<int64_t>& qStrides,
+                                       const std::vector<int64_t>& kStrides,
+                                       const std::vector<int64_t>& vStrides,
+                                       const std::vector<int64_t>& oStrides) {
         SdpaGraphSpec spec;
         spec.batch = 2;
         spec.heads = 4;
@@ -12234,19 +12234,19 @@ TEST(TestFlydslSdpaRdnaZeroStrideBroadcast, AcceptsInputsAndDeclinesOutputsAndSe
         {
             if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID)
             {
-                tensor->strides = std::move(qStrides);
+                tensor->strides = qStrides;
             }
             else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID)
             {
-                tensor->strides = std::move(kStrides);
+                tensor->strides = kStrides;
             }
             else if(tensor->uid == FLYDSL_SDPA_RDNA_V_UID)
             {
-                tensor->strides = std::move(vStrides);
+                tensor->strides = vStrides;
             }
             else if(tensor->uid == FLYDSL_SDPA_RDNA_O_UID)
             {
-                tensor->strides = std::move(oStrides);
+                tensor->strides = oStrides;
             }
         }
         flatbuffers::FlatBufferBuilder builder;

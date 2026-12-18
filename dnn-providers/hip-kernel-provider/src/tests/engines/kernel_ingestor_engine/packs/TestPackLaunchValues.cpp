@@ -1803,7 +1803,19 @@ void expectStridedRestoresEveryAdmittedLayoutAndRefusesTheRest(const StridedPlan
         }
         SavedLaunchInputs zero = valid;
         zero.values[std::string(name)] = int64_t{0};
-        expectReadRefusal(arch.read, zero, "(stride_alignment)");
+        const bool isInput = name.find("_o_") == std::string_view::npos;
+        const bool isToken = name.find("_token") != std::string_view::npos;
+        if(isInput && !isToken)
+        {
+            const auto launch = arch.read(zero);
+            auto expected = packed;
+            expected.at(indexOf(name)) = 0;
+            EXPECT_EQ(launch.binding.strides, expected);
+        }
+        else
+        {
+            expectReadRefusal(arch.read, zero, "(stride_alignment)");
+        }
     }
 
     // Padded rows: every row of Q and O 1032 elements apart, of K and V 520, with the batch

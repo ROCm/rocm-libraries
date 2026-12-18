@@ -11491,10 +11491,10 @@ TEST(TestGpuFlydslSdpaCdnaGraphCapture, LaunchesTwoCapturedGraphsConcurrently)
 TEST(TestFlydslSdpaCdnaZeroStrideBroadcast, AcceptsInputsAndDeclinesOutputsAndSequence)
 {
     const auto matchWithStrides = [](const SdpaGraphSpec& spec,
-                                     std::vector<int64_t> qStrides,
-                                     std::vector<int64_t> kStrides,
-                                     std::vector<int64_t> vStrides,
-                                     std::vector<int64_t> oStrides) {
+                                     const std::vector<int64_t>& qStrides,
+                                     const std::vector<int64_t>& kStrides,
+                                     const std::vector<int64_t>& vStrides,
+                                     const std::vector<int64_t>& oStrides) {
         const auto buffer = buildFlydslSdpaRdnaGraph(spec);
         const auto graph
             = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
@@ -11502,19 +11502,19 @@ TEST(TestFlydslSdpaCdnaZeroStrideBroadcast, AcceptsInputsAndDeclinesOutputsAndSe
         {
             if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID)
             {
-                tensor->strides = std::move(qStrides);
+                tensor->strides = qStrides;
             }
             else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID)
             {
-                tensor->strides = std::move(kStrides);
+                tensor->strides = kStrides;
             }
             else if(tensor->uid == FLYDSL_SDPA_RDNA_V_UID)
             {
-                tensor->strides = std::move(vStrides);
+                tensor->strides = vStrides;
             }
             else if(tensor->uid == FLYDSL_SDPA_RDNA_O_UID)
             {
-                tensor->strides = std::move(oStrides);
+                tensor->strides = oStrides;
             }
         }
         flatbuffers::FlatBufferBuilder builder;
@@ -11553,7 +11553,8 @@ TEST(TestFlydslSdpaCdnaZeroStrideBroadcast, AcceptsInputsAndDeclinesOutputsAndSe
         const auto bound = matchWithStrides(
             spec, {8192, 2048, 64, 1}, {2048, 0, 64, 1}, {8192, 2048, 64, 1}, {8192, 2048, 64, 1});
         ASSERT_TRUE(bound.has_value());
-        EXPECT_EQ(std::get<int64_t>(bound->at("flydsl_sdpa_cdna.v_own_strides")), 1);
+        EXPECT_EQ(std::get<int64_t>(bound->at(std::string(flydsl_sdpa_cdna::V_OWN_STRIDES_TOKEN))),
+                  1);
     }
 
     // Negative cases: SEQ_AXIS stride 0, output broadcast, and negative strides decline.
