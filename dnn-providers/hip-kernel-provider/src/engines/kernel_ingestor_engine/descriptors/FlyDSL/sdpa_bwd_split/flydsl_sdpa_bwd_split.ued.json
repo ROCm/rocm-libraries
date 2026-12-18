@@ -65,6 +65,7 @@
         "gqa_pack",
         "block_threads",
         "block_kv",
+        "bwd_policy",
         "split_q"
       ]
     },
@@ -85,6 +86,7 @@
         "store_db",
         "bias_stage",
         "block_threads",
+        "bwd_policy",
         "split_kv"
       ]
     }
