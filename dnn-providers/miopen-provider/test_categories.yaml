@@ -33,10 +33,12 @@
 # graph), IntegrationGpuPluginEagerUnload (loads and unloads the real plugin in
 # a child process),
 # TestMiopenHipdnnMiopenHandle.ConcurrentStoreAndRemoveOfDistinctBuffers (8
-# threads x 2000 store/remove pairs on one handle), and
+# threads x 2000 store/remove pairs on one handle),
 # TestGpuMiopenConvPlanBuilder.*AboveSizeLimit (GPU MIOpen
-# handle/GetSolutionCount checks for >2^31-element tensors). The other
-# TestMiopenHipdnnMiopenHandle cases stay
+# handle/GetSolutionCount checks for >2^31-element tensors), and
+# IntegrationGpuTensorAlignment (two GPU graph executions: an alignment-4
+# convolution against the CPU reference, and a channels-last pooling graph
+# expected to be declined). The other TestMiopenHipdnnMiopenHandle cases stay
 # in quick.
 # Both tiers use the _quick_excludes list.
 #
