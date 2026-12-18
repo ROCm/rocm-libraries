@@ -1154,7 +1154,7 @@ KnobSpace knobSpaceOf(const std::vector<std::pair<std::string, json>>& dims)
 
 // hipdnn.auxiliaries: the descriptors (paths relative to this one) of auxiliary kernels the engine
 // launches beside this one: pre-passes, transforms, reductions. Each ships as its own bundle (its
-// descriptor, kernel file and jitkc_modules/) in <out>/aux/<name>/, and every UKD names them all in the
+// descriptor, kernel file and jitkc_modules/) in <out>/jitkc_aux/<name>/, and every UKD names them all in the
 // KMD string field jitkc_auxiliaries: a JSON object {name: path relative to the UKD's directory}.
 struct HipdnnAuxiliary
 {
@@ -1223,16 +1223,16 @@ int parseHipdnnAuxiliaries(const json& hd,
             return fail("hipdnn.auxiliaries: " + entry.dump()
                         + " names a kernel file outside its own directory");
         }
-        auxPaths[auxName] = "aux/" + auxName + "/" + path.filename().string();
+        auxPaths[auxName] = "jitkc_aux/" + auxName + "/" + path.filename().string();
         auxiliaries.push_back({.name = auxName, .descriptor = path, .kernelFile = auxKernel});
     }
     return 0;
 }
 
 // The auxiliary bundles (hipdnn.auxiliaries): each descriptor and kernel file byte-identical in
-// <out>/aux/<name>/, and every module it imports in <out>/aux/<name>/jitkc_modules/ with its digest list,
-// as the main bundle. They ship whatever the main bundle does: an auxiliary always compiles at plan
-// build. Files a previous run left under <out>/aux/ that this one did not write are removed.
+// <out>/jitkc_aux/<name>/, and every module it imports in <out>/jitkc_aux/<name>/jitkc_modules/ with its
+// digest list, as the main bundle. They ship whatever the main bundle does: an auxiliary always compiles at
+// plan build. Files a previous run left under <out>/jitkc_aux/ that this one did not write are removed.
 int writeHipdnnAuxiliaries(jitkcContext_t* ctx,
                            const std::filesystem::path& outDir,
                            const std::vector<HipdnnAuxiliary>& auxiliaries,
@@ -1240,7 +1240,7 @@ int writeHipdnnAuxiliaries(jitkcContext_t* ctx,
                            std::vector<std::string>& written)
 {
     namespace fs = std::filesystem;
-    const fs::path auxRoot = outDir / "aux";
+    const fs::path auxRoot = outDir / "jitkc_aux";
     std::set<std::string> keep;
     const auto putAux = [&](const fs::path& to, const std::string& text) {
         fs::create_directories(to.parent_path());
@@ -1340,6 +1340,64 @@ int writeHipdnnAuxiliaries(jitkcContext_t* ctx,
         }
     }
     return 0;
+}
+
+// Earlier jitkc versions wrote the auxiliary bundles to <out>/aux/<name>/, a folder Windows cannot open (AUX
+// is a reserved device name). The files the previous run's manifest lists there are removed, so the output
+// does not keep both trees; a listed file that is an input of this run (-o is the source tree) stays, and so
+// does anything the manifest does not list. Folders left empty go too.
+void removeLegacyAuxiliaries(const std::filesystem::path& outDir,
+                             const std::filesystem::path& manifestPath,
+                             const std::vector<std::string>& inputs)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path legacy = outDir / "aux";
+    if(!fs::is_directory(legacy, ec) || !fs::is_regular_file(manifestPath, ec))
+    {
+        return;
+    }
+    const json previous = json::parse(readText(manifestPath.string()), nullptr, false);
+    if(!previous.is_object() || !previous.contains("files") || !previous["files"].is_array())
+    {
+        return;
+    }
+    for(const json& f : previous["files"])
+    {
+        if(!f.is_string() || !f.get<std::string>().starts_with("aux/"))
+        {
+            continue;
+        }
+        const fs::path p = (outDir / fs::path(f.get<std::string>())).lexically_normal();
+        if(std::ranges::any_of(inputs, [&](const std::string& in) {
+               std::error_code e;
+               return fs::equivalent(p, in, e);
+           }))
+        {
+            continue;
+        }
+        fs::remove(p, ec);
+    }
+    // Empty folders, deepest first.
+    std::vector<fs::path> dirs;
+    for(const auto& e : fs::recursive_directory_iterator(legacy, ec))
+    {
+        if(e.is_directory(ec))
+        {
+            dirs.push_back(e.path());
+        }
+    }
+    std::ranges::sort(dirs, [](const fs::path& x, const fs::path& y) {
+        return std::distance(x.begin(), x.end()) > std::distance(y.begin(), y.end());
+    });
+    dirs.push_back(legacy);
+    for(const fs::path& d : dirs)
+    {
+        if(fs::is_empty(d, ec))
+        {
+            fs::remove(d, ec);
+        }
+    }
 }
 
 int runHipdnn(const Args& a,
@@ -2347,6 +2405,7 @@ int runHipdnn(const Args& a,
     {
         return rc;
     }
+    removeLegacyAuxiliaries(outDir, manifestPath, inputs);
     // The descriptor and kernel file, copies with LF line endings (readTextLf: the same content key as the
     // source).
     for(const std::string& f : {descFile, kfile})

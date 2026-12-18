@@ -380,7 +380,7 @@ def main():
     # 9. jitkc hipdnn output is self-contained: imported modules go to <out>/jitkc_modules, and the
     # copied descriptor compiles without the source tree's std with the same artifact key.
     check_hipdnn_bundle(build, tmp, check)
-    # 9b. hipdnn.auxiliaries: each auxiliary ships as its own bundle under <out>/aux/<name>/, named on every
+    # 9b. hipdnn.auxiliaries: each auxiliary ships as its own bundle under <out>/jitkc_aux/<name>/, named on every
     # UKD in the KMD field jitkc_auxiliaries, and compiles from there with the source's key.
     check_hipdnn_auxiliaries(build, tmp, check, expect)
 
@@ -788,7 +788,7 @@ def check_hipdnn_auxiliaries(build, tmp, check, expect):
     aux_path = "../gemm_blocks/gemm_blocks.jitkcd.json"
     j = run([aux_path], "out")
     out = os.path.join(base, "out")
-    bundle = os.path.join(out, "aux", "gemm_blocks")
+    bundle = os.path.join(out, "jitkc_aux", "gemm_blocks")
     copy = os.path.join(bundle, "gemm_blocks.jitkcd.json")
     src = os.path.join(base, "gemm_blocks", "gemm_blocks.jitkcd.json")
     check(
@@ -803,7 +803,7 @@ def check_hipdnn_auxiliaries(build, tmp, check, expect):
     kmd = json.load(open(os.path.join(out, "rownorm.kmd.json")))
     kdp = json.load(open(os.path.join(out, "rownorm.kdp.json")))
     want = json.dumps(
-        {"gemm_blocks": "aux/gemm_blocks/gemm_blocks.jitkcd.json"},
+        {"gemm_blocks": "jitkc_aux/gemm_blocks/gemm_blocks.jitkcd.json"},
         separators=(",", ":"),
     )
     check(
@@ -843,12 +843,34 @@ def check_hipdnn_auxiliaries(build, tmp, check, expect):
         and r0.get("key") == r1.get("key"),
         "%s %s" % (json.dumps(r0)[:150], json.dumps(r1)[:150]),
     )
+    # An output an earlier jitkc wrote, with the bundles in <out>/aux/ (a reserved name on Windows): a rerun
+    # removes the files its manifest lists there and keeps anything else.
+    manifest_path = os.path.join(out, "rownorm.manifest.json")
+    manifest = json.load(open(manifest_path))
+    shutil.move(os.path.join(out, "jitkc_aux"), os.path.join(out, "aux"))
+    manifest["files"] = [
+        "aux/" + f[len("jitkc_aux/") :] if f.startswith("jitkc_aux/") else f
+        for f in manifest["files"]
+    ]
+    json.dump(manifest, open(manifest_path, "w", newline="\n"), indent=2)
+    unlisted = os.path.join(out, "aux", "notes.txt")
+    open(unlisted, "w").write("not jitkc's\n")
+    j = run([aux_path], "out")
+    check(
+        "aux: legacy aux/ bundle removed",
+        j.get("ok") is True
+        and os.path.isfile(copy)
+        and not os.path.exists(os.path.join(out, "aux", "gemm_blocks"))
+        and sorted(os.listdir(os.path.join(out, "aux"))) == ["notes.txt"],
+        json.dumps(j)[:300],
+    )
+    os.remove(unlisted)
     j = run(None, "out")
     kdp = json.load(open(os.path.join(out, "rownorm.kdp.json")))
     check(
         "aux: dropped auxiliaries removed",
         j.get("ok") is True
-        and not os.path.exists(os.path.join(out, "aux"))
+        and not os.path.exists(os.path.join(out, "jitkc_aux"))
         and all(
             "jitkc_auxiliaries" not in u.get("metadata", {})
             for u in kdp["kernelDescriptors"]

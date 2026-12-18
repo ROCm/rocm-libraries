@@ -179,7 +179,7 @@ metadata; default all knobs), `behavior_notes` and `numerical_notes` (copied to 
 engine says `runtime_compilation`; an exact engine claims `numerical_notes: []`; an unknown or repeated note is an
 error), `revision` (the UED's content revision, `"major.minor"`, copied to the UED: a kernel or catalog change bumps
 it while the UED id stays fixed; absent, hipDNN reads 1.0), `auxiliaries` (descriptors of the auxiliary kernels the engine launches beside this one, relative to this
-descriptor: each ships as its own bundle in `<out>/aux/<name>/` and every UKD names them in the KMD field
+descriptor: each ships as its own bundle in `<out>/jitkc_aux/<name>/` and every UKD names them in the KMD field
 `jitkc_auxiliaries`, a JSON object `{name: path}`). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
 is its knob vector, and a JIT provider compiles knobs left out of `metadata_knobs` at their defaults. With
 `jitkc hipdnn --emit-knobs` (opt-in) every JIT UKD also carries its full knob vector in `kernel_source.knobs`, and the
