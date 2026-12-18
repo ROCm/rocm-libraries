@@ -268,25 +268,36 @@ int runTest(int argc, char** argv)
                                         }
                                         for(int c = 0; c < sh.c; ++c)
                                         {
-                                            double xv = x.get(
+                                            const float xin = x.get(
                                                 ((size_t(n) * sh.h + h) * sh.w + ww) * sh.c + c);
-                                            if(fz == Fuse::PRO_SCALE
-                                               || fz == Fuse::PRO_SCALE_ADD_ONE)
+                                            // The kernel widens its loads to f32 before the
+                                            // prologue, so the result is not rounded (operand f32).
+                                            auto pro = [&](auto chain) -> double {
+                                                return prologueRef(xin, "f32", chain);
+                                            };
+                                            double xv = xin;
+                                            if(fz == Fuse::PRO_SCALE)
                                             {
-                                                xv = float(xv) * scale.get(c);
+                                                xv = pro([&](float a) { return a * scale.get(c); });
                                             }
                                             if(fz == Fuse::PRO_SCALE_ADD_ONE)
                                             {
-                                                xv = float(xv + 1.0);
+                                                xv = pro([&](float a) {
+                                                    return std::fma(a, scale.get(c), 1.0f);
+                                                });
                                             }
                                             if(fz == Fuse::PRO_BCAST_ADD_QUARTER)
                                             {
-                                                xv = (float(xv) * scale.get(n)) + 0.25f;
+                                                xv = pro([&](float a) {
+                                                    return std::fma(a, scale.get(n), 0.25f);
+                                                });
                                             }
                                             if(fz == Fuse::PRO_SILU_GATHER)
                                             {
-                                                xv = float(xv) / (1.0f + std::exp(-float(xv)))
-                                                     * scale.get(2 * size_t(c));
+                                                xv = pro([&](float a) {
+                                                    return a / (1.0f + std::exp(-a))
+                                                           * scale.get(2 * size_t(c));
+                                                });
                                             }
                                             acc += xv
                                                    * w.get(

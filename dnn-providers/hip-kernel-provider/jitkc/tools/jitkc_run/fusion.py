@@ -3,8 +3,9 @@
 """NumPy interpreter of jitkc.fusion/v0 chains (kb/language/fusion.md), for references of fused variants.
 
 A hook's value is a tensor (the hook's param); its coordinates are NumPy index arrays the run spec
-derives from the tensor's axes (the hook's coords; a kernel run spec's HOOKS). Ops run in float64; prologue results are rounded back to
-the input's storage type like the kernel does, epilogues run on the accumulator before output rounding.
+derives from the tensor's axes (the hook's coords; a kernel run spec's HOOKS). Ops run in float64; the runner rounds a prologue's
+result to the hook's compute type and then once to the input's storage type, as a kernel that hands the hook its loaded values
+does; epilogues run on the accumulator before output rounding.
 """
 import math
 

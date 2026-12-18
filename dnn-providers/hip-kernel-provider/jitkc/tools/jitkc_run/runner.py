@@ -856,25 +856,35 @@ class Plan:
                 dtypes.round_to(v, ty) if ty in dtypes.FLOATS else v.astype(np.int64),
                 ty,
             )
-        # prologue hooks change what the kernel reads: x' = round(chain(x)), as the kernel converts back
+        # prologue hooks change what the kernel reads: x' = round(chain(x)). The chain runs in the hook's
+        # compute type (the descriptor's "compute", f32 by default) and the kernel converts the result back
+        # to the tensor's storage type (one round to nearest even), as a kernel that hands the hook its
+        # loaded values does.
         self.ref_inputs = {
             role: np.array(self._view(role, v)) for role, (v, _) in self.host.items()
         }
         if self.fusion:
+            compute = {
+                p.get("name"): p.get("compute", "f32")
+                for p in (getattr(self, "desc", None) or {})
+                .get("fusion", {})
+                .get("prologues", [])
+            }
             for hname, chain in self.fusion.get("hooks", {}).items():
                 h = self.hooks.get(hname)
                 if h and h["kind"] == "prologue":
                     role = self.ptr_role.get(h["param"], h["param"])
                     ty = self.tensors[role]["type"]
+                    ct = compute.get(hname, "f32")
                     mem = fz.apply_chain(
                         chain,
-                        self._to_mem(role, self.ref_inputs[role]),
+                        dtypes.round_to(self._to_mem(role, self.ref_inputs[role]), ct),
                         self.hook_coords[hname],
                         self.env,
                         self.ref_inputs,
                     )
                     self.ref_inputs[role] = self._from_mem(
-                        role, dtypes.round_to(mem, ty)
+                        role, dtypes.round_to(dtypes.round_to(mem, ct), ty)
                     )
         self.reference = None
         t0 = time.monotonic()

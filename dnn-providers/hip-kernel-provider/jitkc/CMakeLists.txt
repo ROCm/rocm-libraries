@@ -423,7 +423,7 @@ file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/jitkcConfig.cmake
 if(JITKC_INSTALL_PACKAGE)
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/jitkcConfig.cmake cmake/Jitkc.cmake cmake/JitkcTesting.cmake
           DESTINATION ${_jitkc_pkg})
-  install(FILES tests/common/test_util.h tests/common/error_budget.h tests/common/rowwise_test_util.h tests/common/tolerances.inc
+  install(FILES tests/common/test_util.h tests/common/host_dtype.h tests/common/error_budget.h tests/common/rowwise_test_util.h tests/common/tolerances.inc
           DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/jitkc/testing/common)
   install(FILES src/core/portable_math.h src/core/env.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/jitkc/testing/core)
   # cmake-lint: disable=E1122

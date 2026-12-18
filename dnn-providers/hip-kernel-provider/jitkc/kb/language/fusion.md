@@ -80,7 +80,12 @@ the output-bounds predicate).
 - C API: `jitkcCompileOptions_t.fusionJson`. Bind the extra params by name with `jitkcArgsSet*`.
 - Tests: `ported/hipdnn/tests/test_conv_fusion_ops.cpp` (every op and operand form on both conv kernels), `kernels/conv/tests/test_conv_fusion.cpp`, `tests/lang/check_lang.py`.
 - Test: compare against a CPU reference that applies the same chain in the compute precision, including a case
-  with padding / partial tiles where `f(0) != 0` (e.g. `add 1.0`), which proves the `valid` handling.
+  with padding / partial tiles where `f(0) != 0` (e.g. `add 1.0`), which proves the `valid` handling. A prologue
+  result goes back to the type of the value the kernel passed in, so the reference rounds it the same way:
+  `jitkc_test::prologueRef` (`tests/common/host_dtype.h`) rounds once to f16 / bf16 when the kernel hooks its
+  loaded 16-bit values (the WMMA convs) and not at all when it widens them to f32 first (the direct and
+  depthwise convs). The conv tests' `convRef` takes that operand type; `jitkc-tools run` rounds a prologue to the
+  hook's compute type, then to the tensor's storage type.
 
 ## Adding a hook to a kernel
 

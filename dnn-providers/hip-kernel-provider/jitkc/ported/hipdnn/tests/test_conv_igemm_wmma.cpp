@@ -397,7 +397,8 @@ int runTest(int argc, char** argv)
                     run.launch();
                     HIP_OK(hipDeviceSynchronize());
                     y.down();
-                    const double err = convMaxErr(y, convRef(s, x, w, scale, bias, fz));
+                    // The kernel applies the prologue to its loaded dt values: the result rounds to dt.
+                    const double err = convMaxErr(y, convRef(s, x, w, scale, bias, fz, dt));
                     const bool ok = convOk(
                         err, dt, root + "/conv_fwd_igemm_wmma/conv_fwd_igemm_wmma.jitkcd.json");
                     failures += static_cast<int>(!ok);

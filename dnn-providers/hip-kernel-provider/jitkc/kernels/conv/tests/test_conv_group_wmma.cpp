@@ -250,7 +250,8 @@ int runTest(int argc, char** argv)
                 run.launch();
                 HIP_OK(hipDeviceSynchronize());
                 y.down();
-                const double err = convMaxErr(y, convRef(s, x, w, scale, bias, fz));
+                // The kernel applies the prologue to its loaded dt values: the result rounds to dt.
+                const double err = convMaxErr(y, convRef(s, x, w, scale, bias, fz, dt));
                 const bool ok = convOk(err, dt, root + "/grouped/conv_fwd_group_wmma.jitkcd.json");
                 failures += static_cast<int>(!ok);
                 std::printf("%-4s %-40s %dx%d w%dx%d epi%d  %-28s compile %6.1f ms  err %.2e  %s\n",

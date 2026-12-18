@@ -400,7 +400,9 @@ int runTest(int argc, char** argv)
                 run.launch();
                 HIP_OK(hipDeviceSynchronize());
                 y.down();
-                std::vector<double> ref = convRef(s, x, w, scale, bias, ConvFuse::NONE);
+                // Epilogue chains only: no prologue, so the prologue operand type is unused.
+                std::vector<double> ref
+                    = convRef(s, x, w, scale, bias, ConvFuse::NONE, isDw ? "f32" : dt);
                 for(size_t i = 0; i < ref.size(); ++i)
                 {
                     const size_t k = i % s.k;

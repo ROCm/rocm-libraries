@@ -1,14 +1,15 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// Shared GPU test helpers: HIP error checks, f16/bf16 host conversion, device buffers, target gates.
+// Shared GPU test helpers: HIP error checks, device buffers, target gates; f16/bf16 host conversion and
+// prologueRef come from host_dtype.h.
 #pragma once
 
 #include <hip/hip_runtime_api.h>
 
 #include "jitkc/jitkc.h"
 
+#include "common/host_dtype.h" // toBits / fromBits / roundTo / prologueRef (no HIP)
 #include "core/env.h" // jitkc::getEnv (no std::getenv: MSVC deprecates it); src/core, part of jitkc::test_support
-#include "core/portable_math.h" // f16 <-> f32 without _Float16 (MSVC has none); src/core, part of jitkc::test_support
 
 #include <nlohmann/json.hpp>
 
@@ -168,28 +169,6 @@ inline void requireWmmaLayout(const std::string& target, std::initializer_list<c
     std::printf(
         "skipped: RDNA WMMA test (wmma_layout %s); target %s\n", want.c_str(), target.c_str());
     std::exit(SKIP_EXIT);
-}
-
-inline uint16_t toBits(float f, const std::string& dt)
-{
-    if(dt == "f16")
-    {
-        return jitkc::floatToHalfBits(f);
-    }
-    uint32_t u;
-    std::memcpy(&u, &f, 4);
-    return static_cast<uint16_t>((u + 0x7fff + ((u >> 16) & 1)) >> 16);
-}
-inline float fromBits(uint16_t b, const std::string& dt)
-{
-    if(dt == "f16")
-    {
-        return jitkc::halfBitsToFloat(b);
-    }
-    uint32_t u = static_cast<uint32_t>(b) << 16;
-    float f;
-    std::memcpy(&f, &u, 4);
-    return f;
 }
 
 // Device memory for tests: hipMalloc / hipFree, except under emuCases(), where freed blocks are kept and reused

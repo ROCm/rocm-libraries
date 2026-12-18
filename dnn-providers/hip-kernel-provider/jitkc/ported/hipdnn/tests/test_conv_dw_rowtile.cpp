@@ -276,7 +276,8 @@ int runTest(int argc, char** argv)
                 HIP_OK(hipDeviceSynchronize());
                 y.down();
                 // Depthwise: the reference's w is [K][R][S][1].
-                const double err = convMaxErr(y, convRef(s, x, w, scale, bias, fz));
+                // The kernel widens its loads to f32 before the prologue: the result is not rounded.
+                const double err = convMaxErr(y, convRef(s, x, w, scale, bias, fz, "f32"));
                 const bool ok = convOk(
                     err, dt, root + "/conv_fwd_dw_rowtile/conv_fwd_dw_rowtile.jitkcd.json");
                 failures += static_cast<int>(!ok);
