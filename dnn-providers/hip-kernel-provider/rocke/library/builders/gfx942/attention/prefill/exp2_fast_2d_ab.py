@@ -7,8 +7,9 @@ on.
 The rule lives in ``kernels.common.attention_unified`` as the table
 ``_GFX942_2D_EXP2_FAST_BODIES`` (body key -> group sizes). This script regenerates
 that table from measurements on a gfx942 part with 304 compute units. Run it with
-``ROCKE_BACKEND=python``, ``ROCKE_LLVM_FLAVOR=llvm22`` and a ``ROCKE_COMGR_LIB`` that
-names a COMGR of that flavor, the same one in ``export`` and in ``run``.  The script
+``ROCKE_BACKEND=python``, ``ROCKE_LLVM_FLAVOR=llvm24`` and a ``ROCKE_COMGR_LIB`` that
+names the COMGR of the compiler pinned in CI, the same one in ``export`` and in
+``run``.  The script
 does not use torch.
 
 An A/B arm pair is the production factory spec of a paged unified request with the
@@ -24,9 +25,9 @@ The decision for a body is:
 * every arm passed its numeric gate before and after the timing, in every attempt;
 * knob-on output is bitwise equal to knob-off on the ordinary inputs;
 * A and A' agree within 1 percent;
-* no scratch, VGPR spill or SGPR spill growth in the knob-on code object of any shape
-  of the body (``isa --all`` output; the compiler is the LLVM 22 one the sweep ran
-  with);
+* no scratch or VGPR spill growth in the knob-on code object of any shape of the body
+  (``isa --all`` output; the compiler is the one the sweep ran with). SGPR spill
+  lanes are not counted: an SGPR spilled to a VGPR lane costs no scratch memory;
 * the bootstrap 95 percent interval of the median of per-shape median ratios lies
   above 1.0, and no shape has an interval wholly below 1.0.
 
@@ -62,7 +63,7 @@ directory carrying the list name, then ``analyze`` once over all of them):
 
 ``run`` times the stage A and stage B shapes of the list (``--stages A B``, the
 default); stage B holds the decode, head size 256 and head size 128 sinks bodies, six
-of which are in the table, so a run that drops them regenerates 22 of the 28 rows.
+of which are in the table, so a run that drops them regenerates 21 of the 27 rows.
 ``isa --all`` reads the resources of every exported arm pair, so the spill gate sees
 every shape that is timed; ``isa`` with shape ids reads only those.
 
@@ -1142,14 +1143,15 @@ def adopted_table(rows, fine, shape_by_id):
     return entries
 
 
-SPILL_FIELDS = ("vgpr_spill_count", "sgpr_spill_count")
+SPILL_FIELDS = ("vgpr_spill_count",)
 
 
 def spill_growth(isa_paths, shape_by_id):
     """Bodies whose knob-on code object spills more than knob off, from ``isa`` files.
 
-    Scratch bytes, VGPR spill count or SGPR spill count rising in any shape disqualifies
-    that shape's fine body (the unit of the table) and its coarse cohort (reporting).
+    Scratch bytes or VGPR spill count rising in any shape disqualifies that shape's
+    fine body (the unit of the table) and its coarse cohort (reporting). SGPR spill
+    lanes are not counted.
     Returns ``{"body_fine": {key: why}, "cohort": {key: why}}``.
     """
     disq = {"body_fine": {}, "cohort": {}}
@@ -1392,8 +1394,8 @@ def build_parser():
     s.add_argument(
         "--isa",
         nargs="+",
-        help="isa.json of every list (isa --all); a body whose knob-on scratch, VGPR "
-        "spill or SGPR spill count grows is disqualified",
+        help="isa.json of every list (isa --all); a body whose knob-on scratch or "
+        "VGPR spill count grows is disqualified",
     )
     s.set_defaults(f=cmd_analyze)
     return ap

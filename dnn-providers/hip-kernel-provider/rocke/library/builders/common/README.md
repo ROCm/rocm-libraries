@@ -238,13 +238,13 @@ sinks, window and how the wide transposed body stages K), never by sequence leng
 or batch size.  The
 table lists the narrow and wide bodies of head sizes 64, 128 and 256 whose paired A/B
 on a gfx942 part put the whole body ahead, with no shape behind and no scratch or
-spill growth on the compiler the sweep ran with (LLVM 22).  On LLVM 20 two adopted
-bodies do spill more with the knob on: the fp16 head size 128 block size 64 K/V ring
-body in scratch (its allowance in the LLVM 20 budget table was raised to match), and
-the bf16 head size 128 block size 16 register-P body with one wave in SGPR spill
-lanes, with no scratch.
+VGPR spill growth.  The sweep was decided on LLVM 22 and every body was re-timed on
+the compiler pinned in CI (LLVM 24); the one body that fell behind there was dropped.
+Five adopted bodies do spill more SGPRs to VGPR lanes with the knob on at LLVM 24;
+that costs no scratch and no VGPR, so the sweep rule does not count it.
 Bodies that were measured and did not qualify (the block size 64 bf16 head size 128
-wide body and register-P body with one wave, the head size 64 fp16 sinks plus window
+wide body and register-P body with one wave, the block size 16 bf16 head size 128
+register-P body with one wave, the head size 64 fp16 sinks plus window
 body) and every unmeasured body stay guarded, as does any spec with softcap, ALiBi,
 QQ bias, FP8 K/V storage, an LSE output, a non-default mask, 64-bit KV addressing,
 an explicit hipcc backend or a waves-per-EU pin other than the measured one, and

@@ -1201,7 +1201,6 @@ typedef struct
     }
 static const gfx942_2d_fast_body_t k_gfx942_2d_exp2_fast_bodies[] = {
     /* bf16, head size 128: narrow register-P bodies. */
-    {{"bf16", 128, 16, 1, 64, 16, true, false, false, ""}, {1, 0, 0}},
     {{"bf16", 128, 16, 2, 64, 16, true, false, false, ""}, G942_ANY},
     {{"bf16", 128, 64, 2, 64, 16, true, false, false, ""}, G942_ANY},
     /* bf16, head size 128: narrow with sinks, wide transposed with K single buffer. */

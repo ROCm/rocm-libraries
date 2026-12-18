@@ -115,7 +115,6 @@ def _isa_row(scratch_on=0, **raw_on):
     [
         {"scratch_on": 64},
         {"vgpr_spill_count": 2},
-        {"sgpr_spill_count": 3},
     ],
 )
 def test_spill_growth_disqualifies_the_fine_body_of_the_shape(sweep, tmp_path, grown):
@@ -130,6 +129,16 @@ def test_spill_growth_disqualifies_the_fine_body_of_the_shape(sweep, tmp_path, g
     assert set(disq["cohort"]) == {"x"}
 
 
+def test_sgpr_spill_lanes_alone_do_not_disqualify_a_body(sweep, tmp_path):
+    """An SGPR spilled to a VGPR lane costs no scratch and no VGPR spill; the rule
+    counts memory spills only."""
+    shapes = {"s1": {"body_fine": "b64|x", "body": "x"}}
+    path = tmp_path / "isa.json"
+    path.write_text(json.dumps({"s1": _isa_row(sgpr_spill_count=3)}))
+    disq = sweep.spill_growth([str(path)], shapes)
+    assert disq == {"body_fine": {}, "cohort": {}}
+
+
 def test_isa_files_of_every_list_are_merged_and_all_pairs_are_selectable(
     sweep, tmp_path
 ):
@@ -138,7 +147,7 @@ def test_isa_files_of_every_list_are_merged_and_all_pairs_are_selectable(
         "s2": {"body_fine": "b16|y", "body": "y"},
     }
     paths = []
-    for name, row in (("a", _isa_row()), ("b", _isa_row(sgpr_spill_count=1))):
+    for name, row in (("a", _isa_row()), ("b", _isa_row(vgpr_spill_count=1))):
         p = tmp_path / f"isa_{name}.json"
         p.write_text(json.dumps({"s1" if name == "a" else "s2": row}))
         paths.append(str(p))

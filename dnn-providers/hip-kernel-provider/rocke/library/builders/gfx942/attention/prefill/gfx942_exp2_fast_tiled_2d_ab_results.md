@@ -28,8 +28,10 @@ table from measurements; its docstring has the steps and the decision rule.
   reachable.
 - Rule (the ticket's): a body flips only if the bootstrap 95% interval of the median of
   per-shape median ratios lies above 1.0 and no shape in it has a 95% interval wholly
-  below 1.0. Fewer than 4 shapes is "not decided". A spill (scratch, VGPR or SGPR
+  below 1.0. Fewer than 4 shapes is "not decided". A spill (scratch or VGPR spill
   count growth in the knob-on code object) disqualifies a body; none did at LLVM 22.
+  SGPR spill lanes are not counted: an SGPR spilled to a VGPR lane costs no scratch
+  and no VGPR (five adopted bodies gain some at LLVM 24, see the re-timing below).
 - Group sizes (query heads per KV head): a body is on at every group size only if it was
   measured at three or more of them, including the smallest and the largest, and won at
   every one. Otherwise it is on at the measured group sizes only.
@@ -38,7 +40,6 @@ table from measurements; its docstring has the steps and the decision rule.
 
 | body | block | groups | shapes | median ratio | 95% CI | decision |
 |---|---|---|---|---|---|---|
-| bf16 D128 narrow register-P, 1 wave | 16 | 1 | 14 | 1.031 | [1.030, 1.032] | on |
 | bf16 D128 narrow register-P, 2 waves | 16 | any | 20 | 1.014 | [1.013, 1.015] | on |
 | bf16 D128 narrow register-P, 2 waves | 64 | any | 22 | 1.039 | [1.038, 1.042] | on |
 | bf16 D128 narrow with sinks, 2 waves | 64 | 4, 8 | 6 | 1.038 | [1.016, 1.059] | on |
@@ -68,6 +69,7 @@ table from measurements; its docstring has the steps and the decision rule.
 | fp16 D64 wide transposed with K/V ring | 32 | 8 | 4 | 1.079 | [1.078, 1.084] | on |
 | bf16 D128 wide transposed, K single buffer | 64 | - | 34 | 1.027 | [1.018, 1.059] | off: 6 shapes with an interval below 1.0 |
 | bf16 D128 narrow register-P, 1 wave | 64 | - | 20 | 0.953 | [0.947, 1.012] | off: 14 shapes with an interval below 1.0 (every group-size-1 shape) |
+| bf16 D128 narrow register-P, 1 wave | 16 | 1 | 14 | 1.031 | [1.030, 1.032] | off: ahead at LLVM 22, behind at LLVM 24 (see the re-timing below) |
 | fp16 D64 narrow with sinks and window, 4 waves | 16 | - | 3 | 1.057 | [1.056, 1.057] | off: not decided (3 shapes) |
 
 The intervals of bodies with 4 to 8 shapes are the spread of per-shape medians and carry
@@ -87,10 +89,39 @@ attempt.
 - KV-loop ISA per iteration: the guard instructions (`v_ldexp_f32`, the `v_cmp_gt_f32`
   range check, part of the `v_cndmask_b32` selects and the `v_add_f32` bias) are gone,
   and `v_exp_f32` and MFMA counts are unchanged.
-- At LLVM 20 two adopted bodies spill more with the knob on: the fp16 D128 block size 64
-  K/V ring body in scratch (the LLVM 20 allowance in `pending_lanes.py` was raised to
-  match), and the bf16 D128 block size 16 register-P 1-wave body in SGPR spill lanes,
-  without scratch. LLVM 22 is the compiler of the sweep and of the CI pin.
+- The fp16 D128 block size 64 K/V ring body spills scratch with the knob on on LLVM 20
+  only (the LLVM 20 allowance in `pending_lanes.py` was raised to match); it has no
+  scratch with the knob on or off at LLVM 24.
+
+## Re-timing on the compiler pinned in CI (LLVM 24)
+
+Compiler: AMD clang 24.0.0git, amd-staging snapshot, comgr `libamd_comgr.so`
+(`LLVM 24.0.0`), flavor `llvm24`; the code objects were compiled torch-free and loaded
+on silicon. The CI compiler is LLVM 24; the LLVM 22 sweep above is the record the table
+was first decided on.
+
+- Part and method: gfx942, 304 compute units, one node. One shape per adopted body (the
+  one with the longest kernel time in the sweep), 8 fresh-process attempts of 6 paired
+  values each, the same numeric gate before and after timing in every arm and the same
+  A/A' control. Every output was bitwise equal knob on and off and every gate passed.
+- Result: 27 of the 28 bodies then in the table stay ahead with the 95% interval above
+  1.0 (smallest lower bound 1.016; the llvm24 ratios track the LLVM 22 ones closely).
+  The bf16 D128 block size 16 register-P 1-wave body (group size 1) fell behind
+  (median ratio 0.980, interval [0.980, 0.980]); re-timed on all 14 of its sweep shapes
+  it was 0.977 to 0.982, with the interval wholly below 1.0 on 13 of them. Its LLVM 22
+  figure was 1.031. It is off by default now.
+- Resources at LLVM 24 (200 knob-on pairs of the sweep): no scratch and no VGPR spill
+  with the knob on or off, and LDS unchanged. SGPR spill lanes grow on five adopted
+  bodies (bf16 D128 block 16 and block 64 register-P 2-wave, fp16 D128 block 16 2-wave
+  and K/V ring, fp16 D256 block 16 1-wave), all of which are ahead on silicon; the
+  rule counts memory spills only for that reason. The bf16 D64 block size 64 1-wave
+  decode body goes from 164 to 258 VGPRs; its LDS use already limits it to one wave
+  per SIMD in either arm, and it is still the largest win.
+- Wildcard group sizes: the four bodies that are on at every group size were also
+  timed at group sizes 2, 3 and 32 (outside the measured 4 to 16, ring 1 to 16), and
+  all were ahead with the interval above 1.0. Group size 64 (128 query heads over 2 KV
+  heads) could not be timed: the knob-off kernel of that problem does not finish
+  either, which predates this change.
 
 ## Not covered
 

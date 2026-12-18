@@ -3158,7 +3158,6 @@ _GFX942_2D_EXP2_FAST_WAVES_PER_EU = 2
 # were not measured, are absent and stay on the guarded exponential.
 _GFX942_2D_EXP2_FAST_BODIES = {
     # bf16, head size 128: narrow register-P bodies.
-    ("bf16", 128, 16, 1, 64, 16, True, False, False, ""): (1,),
     ("bf16", 128, 16, 2, 64, 16, True, False, False, ""): None,
     ("bf16", 128, 64, 2, 64, 16, True, False, False, ""): None,
     # bf16, head size 128: narrow with sinks, wide transposed with K single buffer.
