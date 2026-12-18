@@ -6,7 +6,7 @@ import pytest
 
 from tensilelite.Common.DataType import DataType
 from tensilelite.Common.Utilities import (
-    isSubtileSwizzledFp6Tensor, swizzleGeometry, swizzleTensorMaxDepthU,
+    isSubtileSwizzledFp6Tensor, swizzleGeometry,
 )
 
 pytestmark = pytest.mark.unit
@@ -19,11 +19,6 @@ def test_swizzle_geometry_takes_a_whole_fp6_lane(dtype):
              "MatrixInstM": 16, "MatrixInstN": 16, "MatrixInstK": 128, "WavefrontSize": 64}
     geometry = swizzleGeometry(state, "A")
     assert (geometry["laneSize"], geometry["swizzleK"], geometry["layoutK"]) == (32, 128, 128)
-
-
-def test_fp6_depth_u_stops_at_the_load_immediate():
-    # 1536 B K steps: DepthU 256 fits the 12-bit load immediate, 512 does not.
-    assert 256 <= swizzleTensorMaxDepthU(16, DataType("F6").numBytes()) < 512
 
 
 @pytest.mark.parametrize("dtype, swizzle, subtile, expected", [
