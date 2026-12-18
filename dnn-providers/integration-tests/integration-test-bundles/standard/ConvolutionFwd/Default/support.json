@@ -167,57 +167,6 @@
           ]
         }
       }
-    ],
-    "jitkc:conv_fwd_dw_rowtile": [
-      {
-        "cases": [
-          "s26_2d_i16x16_n2c16k16g16_f5x5_fp32_cl"
-        ],
-        "support": {
-          "gfx1101": [
-            "windows"
-          ],
-          "gfx942": [
-            "linux"
-          ]
-        }
-      },
-      {
-        "cases": [
-          "s48_2d_i13x13_n2c7k7g7_f3x3_bf16_cl",
-          "s52_2d_i17x17_n2c96k96g96_f3x3_fp16_cl"
-        ],
-        "support": {
-          "gfx1101": [
-            "windows"
-          ]
-        }
-      },
-      {
-        "cases": [
-          "r002_2d_i32x32_n1c256k256g256_f7x7_bf16_cl",
-          "r005_2d_i24x24_n1c768k768g768_f3x3_fp16_cl"
-        ],
-        "support": {
-          "gfx942": [
-            "linux"
-          ]
-        }
-      }
-    ],
-    "jitkc:conv_fwd_igemm_wmma": [
-      {
-        "cases": [
-          "r004_2d_i1x1_n64c512k32_f1x1_fp16_cl",
-          "s10_3d_i16x8x4_n2c16k32_f5x5x5_fp16_cl",
-          "s1_2d_i16x16_n2c16k32_f1x1_bf16_cl"
-        ],
-        "support": {
-          "gfx1101": [
-            "windows"
-          ]
-        }
-      }
     ]
   },
   "version": 1

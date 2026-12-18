@@ -49,19 +49,6 @@
           ]
         }
       }
-    ],
-    "jitkc:conv_fwd_igemm_wmma": [
-      {
-        "cases": [
-          "s3_3d_i8x8x4_n2c16k32_f3x3x3_bf16_cl",
-          "s4_1d_i16_n2c16k32_f3_fp16_cl"
-        ],
-        "support": {
-          "gfx1101": [
-            "windows"
-          ]
-        }
-      }
     ]
   },
   "version": 1

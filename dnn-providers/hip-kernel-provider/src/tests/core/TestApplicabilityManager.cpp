@@ -2026,15 +2026,6 @@ TEST(TestEngineOrderRules, JitkcRmsNormComesAfterHandWrittenAndFlydsl)
         EXPECT_LT(position(ids, flydsl), position(ids, hipFwd));
     } while(std::next_permutation(arrangement.begin(), arrangement.end()));
 }
-
-TEST(TestEngineOrderRules, JitkcConvDwComesAfterGfx950ConvFwdAot)
-{
-    const auto jitkc = hipdnn_data_sdk::utilities::engineNameToId("jitkc:conv_fwd_dw_rowtile");
-    const auto aot = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:Gfx950ConvFwdAot");
-    std::vector<int64_t> ids{0x41, jitkc, 0x42, aot};
-    applyEngineOrderRules(ids);
-    EXPECT_LT(position(ids, aot), position(ids, jitkc));
-}
 #endif
 
 TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)

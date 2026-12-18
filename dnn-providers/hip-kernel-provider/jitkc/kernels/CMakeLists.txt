@@ -7,7 +7,6 @@
 #
 # Tests (labels kernels plus nogpu / gpu / slow):
 #   jitkc_test_<name>          <family>/tests/test_<name>.cpp, each run on its family directory (jitkc_add_kernel_tests)
-#   jitkc_kernels_conv_prologue_ref  conv/tests/host_conv_prologue_ref.cpp: the conv reference's prologue rounding (host)
 #   jitkc_kernels_tree         layout, operations stated once, test files and NOTES.md (check_kernel_tree.py)
 #   jitkc_kernels_budgets      resource budgets and the codegen change report for every kernel (golden.py)
 #   jitkc_kernels_determinism  every kernel compiles byte-identically across processes (check_determinism.py)
@@ -23,17 +22,9 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-foreach(family conv norm)
+foreach(family norm)
   jitkc_add_kernel_tests(DIR ${family}/tests ROOT ${family} LABELS kernels)
 endforeach()
-
-# Host only: the conv CPU reference rounds a fused prologue like the WMMA kernels (conv/tests/conv_ref_host.h).
-add_executable(jitkc_host_conv_prologue_ref conv/tests/host_conv_prologue_ref.cpp)
-target_link_libraries(jitkc_host_conv_prologue_ref PRIVATE jitkc::test_support)
-target_include_directories(jitkc_host_conv_prologue_ref PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/conv/tests)
-add_test(NAME jitkc_kernels_conv_prologue_ref
-         COMMAND jitkc_host_conv_prologue_ref ${CMAKE_CURRENT_SOURCE_DIR}/conv/grouped/conv_fwd_group_wmma.jitkcd.json)
-set_tests_properties(jitkc_kernels_conv_prologue_ref PROPERTIES LABELS "nogpu;kernels" TIMEOUT 120)
 
 if(Python3_FOUND)
   set(_py ${Python3_EXECUTABLE})

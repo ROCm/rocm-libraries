@@ -27,15 +27,10 @@
 #                                the integration lanes read it
 # ============================================================================
 
-# The gfx11 processors with WMMA (the igemm descriptor's `target.wmma_layout == "gfx11"`).
-set(HKP_JITKC_GFX11_WMMA_ARCHS gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153)
-
 # The jitkc engines this provider ships, one entry per engine:
 #   <name>|<descriptor, relative to jitkc/>|<AOT_SELECT>|<ARTIFACT_FIELDS>|<arch set variable or ALL>
 set(HKP_JITKC_AOT_ENGINES
     "rmsnorm|kernels/norm/rmsnorm/rmsnorm.jitkcd.json|all|ON|ALL"
-    "conv_fwd_dw_rowtile|ported/hipdnn/conv_fwd_dw_rowtile/conv_fwd_dw_rowtile.jitkcd.json|defaults|ON|ALL"
-    "conv_fwd_igemm_wmma|ported/hipdnn/conv_fwd_igemm_wmma/conv_fwd_igemm_wmma.jitkcd.json|defaults|ON|HKP_JITKC_GFX11_WMMA_ARCHS"
 )
 
 # hkp_add_jitkc_aot()

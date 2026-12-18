@@ -100,11 +100,6 @@ inline constexpr std::string_view FLYDSL_RMSNORM_BWD_ENGINE_NAME = "hipkernel:fl
 void registerJitkcRmsNormSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetJitkcRmsNormModuleCache();
 
-/// @see packs/JitkcConvNative.cpp (both jitkc conv forward engines)
-void registerJitkcConvIgemmSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
-void registerJitkcConvDwSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
-void resetJitkcConvModuleCache();
-
 /// @see packs/FlydslRmsNormNative.cpp
 void registerFlydslRmsNormSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslRmsNormModuleCache();
@@ -327,7 +322,7 @@ struct EngineOrderRule
 /// seqlen_q equals seqlen_kv (a top-left and a bottom-right causal mask coincide there), and
 /// the dense engine was measured faster on every shared shape of the ground truth.
 ///
-/// In a build with jitkc (HIPDNN_ENGINE_JITKC), the next three place each jitkc engine after every
+/// In a build with jitkc (HIPDNN_ENGINE_JITKC), the next two place each jitkc engine after every
 /// shipped engine it overlaps: a jitkc engine ranks after them until measurements justify
 /// otherwise. Rules sharing an `other` compose, since a rule only reorders the engines from its
 /// `other`'s slot onward. A build without jitkc compiles none of them, so its table is
@@ -361,7 +356,6 @@ inline constexpr std::array ENGINE_ORDER_RULES{
 #ifdef HIPDNN_ENGINE_JITKC
     EngineOrderRule{RMS_NORM_FWD_ENGINE_NAME, "jitkc:rmsnorm"},
     EngineOrderRule{FLYDSL_RMSNORM_ENGINE_NAME, "jitkc:rmsnorm"},
-    EngineOrderRule{"hipkernel:Gfx950ConvFwdAot", "jitkc:conv_fwd_dw_rowtile"},
 #endif
     EngineOrderRule{FLYDSL_RMSNORM_ENGINE_NAME, RMS_NORM_FWD_ENGINE_NAME},
     EngineOrderRule{FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME},

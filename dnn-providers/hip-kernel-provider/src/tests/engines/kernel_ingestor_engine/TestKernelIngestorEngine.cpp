@@ -758,8 +758,6 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
 #ifdef HIPDNN_ENGINE_JITKC
         // jitkc's packs, compiled in whenever the build enables the jitkc engine.
         "jitkc.rmsnorm.dispatch",
-        "jitkc.conv_fwd_igemm_wmma.dispatch",
-        "jitkc.conv_fwd_dw_rowtile.dispatch",
 #endif
 #ifdef HIPDNN_ENGINE_FLYDSL
         // FlyDSL's packs, compiled in whenever the production root has FlyDSL content.
