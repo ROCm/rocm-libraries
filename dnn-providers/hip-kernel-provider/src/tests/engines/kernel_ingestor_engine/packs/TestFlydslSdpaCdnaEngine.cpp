@@ -11550,11 +11550,32 @@ TEST(TestFlydslSdpaCdnaZeroStrideBroadcast, AcceptsInputsAndDeclinesOutputsAndSe
         spec.seqLenQ = 32;
         spec.seqLenKv = 32;
         spec.headDim = 64;
-        const auto bound = matchWithStrides(
-            spec, {8192, 2048, 64, 1}, {2048, 0, 64, 1}, {8192, 2048, 64, 1}, {8192, 2048, 64, 1});
+        const auto buffer = buildFlydslSdpaRdnaGraph(spec);
+        const auto graph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor->uid == FLYDSL_SDPA_RDNA_Q_UID || tensor->uid == FLYDSL_SDPA_RDNA_V_UID
+               || tensor->uid == FLYDSL_SDPA_RDNA_O_UID)
+            {
+                tensor->strides = {8192, 2048, 64, 1};
+            }
+            else if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID)
+            {
+                tensor->strides = {2048, 0, 64, 1};
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+        const GraphFixture fixture(std::move(builder));
+        const auto bound = matchesGraph(FLYDSL_SDPA_CDNA, fixture.context());
         ASSERT_TRUE(bound.has_value());
         EXPECT_EQ(std::get<int64_t>(bound->at(std::string(flydsl_sdpa_cdna::V_OWN_STRIDES_TOKEN))),
                   1);
+        // Also exercise reachesWithin32Bits() through matchesCdnaKernel with broadcast strides.
+        const auto kernel
+            = makeCdnaKernel("generic", 64, 0, "bf16", 64, 0, 1, 0, int64_t{64}, 1, 0);
+        EXPECT_TRUE(matchesCdnaKernel(fixture.context(), kernel, *bound));
     }
 
     // Negative cases: SEQ_AXIS stride 0, output broadcast, and negative strides decline.

@@ -1908,6 +1908,11 @@ TEST(TestGfx1151WmmaAttentionMatchers, ZeroStrideBroadcastRulesForDenseAndPaged)
         spec.lseStrides = std::vector<int64_t>{0, 33, 1, 1};
         EXPECT_FALSE(matchGraph(spec).has_value());
     }
+    {
+        auto spec = GraphSpec{};
+        spec.qStrides = std::vector<int64_t>{-8, 0, 96, 1};
+        EXPECT_FALSE(matchGraph(spec).has_value());
+    }
 
     // Paged path: dense Q accepts batch/head broadcast, while paged K/V containers decline
     // stride_0 == 0 (num_blocks axis).

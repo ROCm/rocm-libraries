@@ -241,7 +241,8 @@ enum class ScaleSource : int64_t
  * The kernel takes a (batch, sequence, head) stride for every operand, so BSHD, BHSD and
  * any other arrangement are equally served -- with one exception. Each lane reads a row's
  * head-dim values as one contiguous vector, so the head-dim stride must be 1. Every other
- * stride must be positive on an axis with more than one element: the K/V slice extent is
+ * stride must be positive on an axis with more than one element (or 0 on dense batch/head when
+ * @p allowBroadcast is true for read-only Q/K/V): the K/V slice extent is
  * computed from the sequence stride, and a non-positive one would place rows outside the
  * bounds-checked range the kernel builds from it. A unit-extent axis is exempt; its index
  * is always 0.

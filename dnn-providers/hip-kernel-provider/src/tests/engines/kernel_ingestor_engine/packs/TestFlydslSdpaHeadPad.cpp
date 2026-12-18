@@ -3684,13 +3684,19 @@ TEST(TestFlydslSdpaHeadPad, BroadcastInputsCopyableWhileOutputsAndPackedDecline)
     }
     {
         SCOPED_TRACE("Dense K/V with batch and head broadcast");
-        auto kvSpec = spec;
-        kvSpec.keyBatchStride = 0;
-        kvSpec.valueBatchStride = 0;
-        const GraphFixture fixture(
-            withTensorEdit(kvSpec, FLYDSL_SDPA_RDNA_K_UID, [](TensorAttributesT& k) {
-                k.strides = {0, 0, 7, 1};
-            }));
+        const auto buffer = buildFlydslSdpaRdnaGraph(spec);
+        const auto graph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
+        for(auto& tensor : graph->tensors)
+        {
+            if(tensor->uid == FLYDSL_SDPA_RDNA_K_UID || tensor->uid == FLYDSL_SDPA_RDNA_V_UID)
+            {
+                tensor->strides = {0, 0, 7, 1};
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+        const GraphFixture fixture(std::move(builder));
         EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
     }
     {

@@ -1707,7 +1707,9 @@ TEST(TestFlydslSdpaGfx1250Graph, BroadcastStridesRoutingBetweenPrefillAndGeneral
                                                        std::vector<int64_t>{0, 0, 128, 1},
                                                        std::nullopt)));
 
-    // Direct FP32 WMMA path accepts Q/K/V batch+head broadcast and declines O broadcast / seq 0.
+    // Direct FP32 WMMA path (direct_odd=1, fp32_wmma=1) accepts Q/K/V batch+head broadcast
+    // and declines O broadcast / seq 0. Odd head dim 219 guarantees only matchesDirectFp32Wmma
+    // can serve this kernel.
     SdpaGraphSpec fp32Spec;
     fp32Spec.dataType = DataType::FLOAT;
     fp32Spec.mask = SdpaMask::NONE;
@@ -1716,9 +1718,14 @@ TEST(TestFlydslSdpaGfx1250Graph, BroadcastStridesRoutingBetweenPrefillAndGeneral
     fp32Spec.kvHeads = 2;
     fp32Spec.seqLenQ = 128;
     fp32Spec.seqLenKv = 128;
-    fp32Spec.headDim = 192;
-    fp32Spec.valueHeadDim = 128;
-    const auto fp32Kernel = generalCandidate(fp32Spec);
+    fp32Spec.headDim = 219;
+    fp32Spec.valueHeadDim = 203;
+    auto fp32Kernel = generalCandidate(fp32Spec);
+    fp32Kernel.metadata["direct_odd"] = int64_t{1};
+    fp32Kernel.metadata["fp32_wmma"] = int64_t{1};
+    fp32Kernel.metadata["block_m"] = int64_t{64};
+    fp32Kernel.metadata["block_n"] = int64_t{64};
+    fp32Kernel.metadata["dv_split"] = int64_t{2};
     const auto matchesFp32 = [&](flatbuffers::FlatBufferBuilder builder) {
         const GraphFixture fixture(std::move(builder), devicePropertiesFor("gfx1250"));
         const auto bound = matchesGraph(FLYDSL_SDPA_GFX1250, fixture.context());
@@ -1726,9 +1733,9 @@ TEST(TestFlydslSdpaGfx1250Graph, BroadcastStridesRoutingBetweenPrefillAndGeneral
                && matchesKernel(FLYDSL_SDPA_GFX1250, fixture.context(), fp32Kernel, *bound);
     };
     EXPECT_TRUE(matchesFp32(buildWithMutatedStrides(fp32Spec,
-                                                    std::vector<int64_t>{0, 0, 192, 1},
-                                                    std::vector<int64_t>{0, 0, 192, 1},
-                                                    std::vector<int64_t>{0, 0, 128, 1},
+                                                    std::vector<int64_t>{0, 0, 219, 1},
+                                                    std::vector<int64_t>{0, 0, 219, 1},
+                                                    std::vector<int64_t>{0, 0, 203, 1},
                                                     std::nullopt)));
     EXPECT_FALSE(matchesFp32(buildWithMutatedStrides(
         fp32Spec, std::vector<int64_t>{0, 0, 0, 1}, std::nullopt, std::nullopt, std::nullopt)));
@@ -1736,7 +1743,7 @@ TEST(TestFlydslSdpaGfx1250Graph, BroadcastStridesRoutingBetweenPrefillAndGeneral
                                                      std::nullopt,
                                                      std::nullopt,
                                                      std::nullopt,
-                                                     std::vector<int64_t>{0, 16384, 128, 1})));
+                                                     std::vector<int64_t>{0, 25984, 203, 1})));
 }
 
 } // namespace

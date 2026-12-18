@@ -299,7 +299,8 @@ inline bool headPadOperandCumulative(const HeadPadLengths& lengths,
 /**
  * @brief Whether the copy can read (or, for O, write) @p tensor: a rank-4 device tensor in a
  *        dtype the objects take, head-dim stride 1, every other axis of more than one element at
- *        a positive stride whose 16-bit-unit scaling fits in int64, and the offset of its last
+ *        a positive stride (or 0 on dense batch/head when @p allowBroadcast is true for read-only
+ *        Q/K/V) whose 16-bit-unit scaling fits in int64, and the offset of its last
  *        element within int64; packed, with `ragged_offset_multiplier >= 1` (when `mul !=
  *        sequenceStride`, `TABLE_CONVERT` converts the table) and a positive sequence stride even
  *        for one token. A packed tensor's batch stride is not read: its sequences start at their

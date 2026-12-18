@@ -368,7 +368,8 @@ inline int64_t cdnaElementBytes(data_objects::DataType dataType)
  *
  * Logical shape [B, H, S, D] with head_dim contiguous; the batch, sequence and head strides
  * are kernel arguments, so BSHD, BHSD and packed-QKV views are all served. Each stride on an
- * axis longer than 1 must be positive and keep every row 16-byte aligned. Each (batch, head)
+ * axis longer than 1 must be positive (or 0 on dense batch/head when @p allowBroadcast is true
+ * for read-only Q/K/V) and keep every row 16-byte aligned. Each (batch, head)
  * slice is one buffer view of (S - 1) * stride_s + D elements, which must stay within 32-bit
  * addressing; rows past the sequence -- a query tile's padding rows -- read as zero and
  * store nowhere only because they fall outside it, which needs a sequence stride of at

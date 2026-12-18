@@ -12251,26 +12251,31 @@ TEST(TestFlydslSdpaRdnaZeroStrideBroadcast, AcceptsInputsAndDeclinesOutputsAndSe
         }
         flatbuffers::FlatBufferBuilder builder;
         builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
-        const GraphFixture fixture(std::move(builder));
+        return builder;
+    };
+
+    const auto expectAllEngines = [&](bool expected,
+                                      const std::vector<int64_t>& qStrides,
+                                      const std::vector<int64_t>& kStrides,
+                                      const std::vector<int64_t>& vStrides,
+                                      const std::vector<int64_t>& oStrides) {
+        const GraphFixture fixture(matchesWithStrides(qStrides, kStrides, vStrides, oStrides));
         for(const auto* engine : RDNA_FAMILY_ENGINES)
         {
-            if(!matchesGraph(*engine, fixture.context()).has_value())
-            {
-                return false;
-            }
+            EXPECT_EQ(matchesGraph(*engine, fixture.context()).has_value(), expected)
+                << engine->engineName;
         }
-        return true;
     };
 
     const std::vector<int64_t> qDense{4096, 1024, 64, 1};
     const std::vector<int64_t> kvDense{2048, 1024, 64, 1};
-    EXPECT_TRUE(matchesWithStrides({0, 0, 64, 1}, {0, 0, 64, 1}, {0, 0, 64, 1}, qDense));
-    EXPECT_FALSE(matchesWithStrides({4096, 1024, 0, 1}, kvDense, kvDense, qDense));
-    EXPECT_FALSE(matchesWithStrides(qDense, {2048, 1024, 0, 1}, kvDense, qDense));
-    EXPECT_FALSE(matchesWithStrides(qDense, kvDense, {2048, 1024, 0, 1}, qDense));
-    EXPECT_FALSE(matchesWithStrides(qDense, kvDense, kvDense, {0, 1024, 64, 1}));
-    EXPECT_FALSE(matchesWithStrides(qDense, kvDense, kvDense, {4096, 0, 64, 1}));
-    EXPECT_FALSE(matchesWithStrides({4096, -1, 64, 1}, kvDense, kvDense, qDense));
+    expectAllEngines(true, {0, 0, 64, 1}, {0, 0, 64, 1}, {0, 0, 64, 1}, qDense);
+    expectAllEngines(false, {4096, 1024, 0, 1}, kvDense, kvDense, qDense);
+    expectAllEngines(false, qDense, {2048, 1024, 0, 1}, kvDense, qDense);
+    expectAllEngines(false, qDense, kvDense, {2048, 1024, 0, 1}, qDense);
+    expectAllEngines(false, qDense, kvDense, kvDense, {0, 1024, 64, 1});
+    expectAllEngines(false, qDense, kvDense, kvDense, {4096, 0, 64, 1});
+    expectAllEngines(false, {4096, -1, 64, 1}, kvDense, kvDense, qDense);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine
