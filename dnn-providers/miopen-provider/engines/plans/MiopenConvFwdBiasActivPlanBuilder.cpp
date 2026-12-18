@@ -242,6 +242,8 @@ void nodeAttrsCheckTensors(
     const auto& convTensorAttrY
         = miopen_utils::findTensorAttributes(tensorMap, convAttr.y_tensor_uid());
 
+    conv_applicability::validateConvFwdSize(convTensorAttrX, convTensorAttrY);
+
     if(convTensorAttrX.virtual_() || convTensorAttrW.virtual_() || !convTensorAttrY.virtual_())
     {
         throw hipdnn_plugin_sdk::HipdnnPluginException(
