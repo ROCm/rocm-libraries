@@ -406,6 +406,20 @@ namespace
             expect_no_nan(got, "csrmv y with beta == 0");
             EXPECT_TRUE(expect_near(want, got, "csrmv y"));
         }
+        // Finite control: the y of the long row starts at -13/16, and the product must
+        // replace it. Skipped stores or a product added to the old y would both keep the
+        // NaN above, but fail here.
+        for(const bool device : {false, true})
+        {
+            csr_case c;
+            c.alg    = rocsparse_spmv_alg_csr_adaptive;
+            c.beta   = 0.0f;
+            c.nan_y  = false;
+            c.device = device;
+            run_csr<float>(handle, A, c);
+            if(HasFatalFailure())
+                return;
+        }
         if(long_row_nan && !HasFailure())
             GTEST_SKIP() << "csrmv adaptive long-row path reads y when beta == 0 and keeps the "
                             "NaN of row "
