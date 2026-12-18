@@ -62,9 +62,10 @@ Entry = collections.namedtuple("Entry", "config problem limit expect overrides",
 
 _NONE, _SK = Families.NOT_PERSISTENT, Families.STREAM_K
 
-#: Under a forced Observe the recorder describes a legacy tdm3 kernel, whose third LDS buffer
-#: `Mode.keepsLegacyTripleBuffer` keeps, so the designed tdm3 entries emit in Observe; in the
-#: default mode develop's GIR frame contract (GirContract.py) would order them instead.
+#: A legacy kernel keeps TDMPlusLdsBuf's third LDS buffer when GIR owns or observes it
+#: (`Mode.keepsLegacyTripleBuffer`), or in the default mode where develop's GIR frame contract
+#: (GirContract.py) orders it. Under a forced Observe the recorder describes it, so the designed
+#: tdm3 entries emit in Observe.
 _OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
 
 #: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
