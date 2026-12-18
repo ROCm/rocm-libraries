@@ -882,6 +882,13 @@ class TestUnifiedCodegenGolden(unittest.TestCase):
         self.assertFalse(any("_comp_tdm_ra_" in n for n in names))
         persistent = [n for n in tdm if "_tdm_intrawave_False_False_False_True_" in n]
         self.assertEqual(2 * len(persistent), len(tdm))
+        # Persistent batched is TDM-only: compv3 and comp_async are built
+        # non-persistent only (batched_persistent_reject_reason).
+        for pipe in ("compv3", "comp_async"):
+            other = [n for n in names if f"_{pipe}_cshuffle_intrawave_" in n]
+            self.assertTrue(other, pipe)
+            for n in other:
+                self.assertEqual(n.split("_intrawave_")[1].split("_")[3], "False", n)
         for n in tdm:
             text = (out / n).read_text()
             if n in persistent:

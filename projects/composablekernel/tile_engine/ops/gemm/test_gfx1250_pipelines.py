@@ -203,6 +203,10 @@ class TestValidationRules(unittest.TestCase):
         self.assertTrue(ok("comp_tdm", "tdm", "intrawave", True, "gemm_universal"))
         self.assertTrue(ok("comp_tdm", "tdm", "intrawave", "true", "gemm_universal"))
         self.assertTrue(ok("comp_tdm_v2", "tdm", "intrawave", True, "batched_gemm"))
+        # Persistent batched_gemm is TDM-only; gemm_universal keeps it for compv3.
+        self.assertFalse(ok("compv3", "cshuffle", "intrawave", True, "batched_gemm"))
+        self.assertTrue(ok("compv3", "cshuffle", "intrawave", False, "batched_gemm"))
+        self.assertTrue(ok("compv3", "cshuffle", "intrawave", True, "gemm_universal"))
         self.assertTrue(ok("comp_tdm", "tdm", "intrawave", False, "gemm_multi_d"))
         self.assertFalse(ok("comp_tdm", "tdm", "intrawave", True, "gemm_multi_d"))
         self.assertFalse(ok("compv3", "tdm", "intrawave", False, "gemm_universal"))
