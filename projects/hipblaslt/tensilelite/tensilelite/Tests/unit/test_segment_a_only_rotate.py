@@ -95,3 +95,44 @@ def test_a_only_unswap_moves_a_tiles_only(aonly_asm, mi, vwa, vwb, ovr):
             expected |= {(a + r, b + r) for r in range(accs)}
     assert _swap_pairs(asm) == expected
     assert "A-rotate: SIMD pair 1 (odd wave)?" in asm
+
+
+MX_F4 = {"DataType": "F4", "MXBlockA": 32, "MXBlockB": 32, "DataTypeMXSA": "E8", "DataTypeMXSB": "E8"}
+MI_32X16 = [32, 16, 128, 1, 1, 4, 4, 1, 4]
+
+
+@pytest.fixture(scope="module")
+def mx32_asm(_gp_gfx1250, gfx1250_iim, assembler):
+    from tensilelite.SolutionStructs.Validators.MatrixInstruction import matrixInstructionToMIParameters
+    cache = {}
+
+    def get(ss, ra, rb, vwa, vwb):
+        key = (ss, ra, rb, vwa, vwb)
+        if key not in cache:
+            p = _params(gfx1250_iim, MI_32X16, vwa, vwb, ra, rb, SourceSwap=ss)
+            p["ProblemType"] = {**p["ProblemType"], **MX_F4}
+            p.update(matrixInstructionToMIParameters(
+                MI_32X16, p["ISA"], p["WavefrontSize"], p["ProblemType"], p["WorkGroup"], gfx1250_iim))
+            cache[key] = _emit_asm(gfx1250_iim, assembler, p)
+        return cache[key]
+
+    return get
+
+
+def _mxs_regs(asm, tc):
+    return sorted(set(re.findall(r"ds_load_\w+ v\[vgprValu%s\S*?\], v\[vgprLocalReadAddr%s\+(\d)" % (tc, tc), asm)))
+
+
+@pytest.mark.parametrize("rb, vwb", [(0, 4), (1, 1)])
+def test_full_wave_mxsa_rotation_uses_split_reads(mx32_asm, rb, vwb):
+    asm = mx32_asm(False, 1, rb, 2, vwb)
+    assert _mxs_regs(asm, "MXSA") == ["0", "1"]
+    assert re.search(r"^\.set sgprMXSARotateLRDelta,", asm, re.M)
+    assert not re.search(r"^\.set sgprMXSARotateMidDelta,", asm, re.M)
+    assert re.search(r"s_sub_u32 s\[sgprMXSARotateLRDelta\], \d+, s\[sgprMXSARotateLRDelta\] +// MXSA-rotate: H - pair\*2H", asm)
+
+
+def test_full_wave_mxsb_rotation_on_1x4_uses_split_reads(mx32_asm):
+    asm = mx32_asm(True, 1, 1, 2, 1)
+    assert _mxs_regs(asm, "MXSB") == ["0", "1"]
+    assert re.search(r"^\.set sgprMXSBRotateLRDelta,", asm, re.M)

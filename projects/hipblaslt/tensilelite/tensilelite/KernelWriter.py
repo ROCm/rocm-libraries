@@ -10645,7 +10645,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if mxsaRotateSplit(kernel):
         assert self.states.mxsa.numVgprLocalReadAddr == 1, \
           "LDSSegmentARotate: split MXSA needs local-read offsets below 64K"
-        self.states.mxsa.numVgprLocalReadAddr = 3
+        self.states.mxsa.numVgprLocalReadAddr = 3 if mxsaRotateMidGroup(kernel) else 2
 
       # do not allocate local read address register if DirectToVgpr is enabled
       if kernel["DirectToVgprA"]:
@@ -11929,6 +11929,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.defineSgpr("ARotateMidDelta", 1)
       if mxsaRotateSplit(kernel):
         self.defineSgpr("MXSARotateLRDelta", 1)
+      if mxsaRotateMidGroup(kernel):
         self.defineSgpr("MXSARotateMidDelta", 1)
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       # One mask per name tdmPairedSwapMask gives: a mask per live descriptor SET.

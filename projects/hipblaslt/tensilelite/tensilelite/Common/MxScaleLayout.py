@@ -130,9 +130,11 @@ def mxsaRotateMidGroup(kernel: Mapping) -> int:
 
 
 def mxsaRotateSplit(kernel: Mapping) -> bool:
-    """LDSSegmentARotate on an MXSA tile with an odd vIdx count: one ds_load per vIdx and three
-    MXSA read addresses, mirroring mxsbRotateSplit."""
-    return mxsaRotateMidGroup(kernel) > 0
+    """LDSSegmentARotate on a non-TileSpan MXSA tile (full-wave tile, or an odd vIdx count):
+    one ds_load per vIdx and two MXSA read addresses (three with an odd vIdx count),
+    mirroring mxsbRotateSplit."""
+    return (bool(kernel.get("LDSSegmentARotate")) and bool(kernel["ProblemType"].get("MXBlockA"))
+            and (kernel["MatrixInstM"] == kernel["WavefrontSize"] or mxsaRotateMidGroup(kernel) > 0))
 
 
 def mxsbRotateSplit(kernel: Mapping) -> bool:
