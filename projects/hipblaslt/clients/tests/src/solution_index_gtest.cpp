@@ -14,26 +14,28 @@
 // An invalid selection or setup error fails the single test
 // Library/SolutionIndexTest.matmul/Setup. A solution the client cannot express,
 // or whose hardware predicate rejects the device, is skipped with the reason.
-// HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS=N also skips each case whose GEMMs
-// need more than N multiply-adds in total, with a reason starting
-// "multiply-add limit", for solutions whose fixed sizes are too slow to emulate.
+// HIPBLASLT_SOLUTION_INDEX_MAX_MULTIPLY_ADDS=N limits the work of each run,
+// summed over batches and grouped members. The reason for skipping a run
+// starts with "multiply-add limit".
 //
 // With rocjitsu's race plugin writing to file sinks under RJ_SINK_DIR, each case
-// also requires exactly one dispatch of the solution's kernel and no race reports.
-// Each case runs the solution twice, and each run is checked separately:
+// run also requires exactly one dispatch of the solution's kernel and no race
+// reports. Each case can run the solution with two sets of arguments:
 //   aligned  One macro tile of output, whole DepthU blocks of K, beta 0 and, for
 //            grouped GEMM, hipBLASLt's internal argument layout.
-//   general  One whole and three partial tiles of output, a K tail, beta 2 when
-//            the solution has beta and, for grouped GEMM that
-//            hipblaslt_ext::GroupedGemm can run that way, device UserArguments
-//            through GroupedGemm::run with a device pointer. These take the
+//   general  One whole and three partial tiles of output and a K tail where
+//            size predicates permit, beta 2 when the solution has beta, and
+//            device UserArguments via GroupedGemm::run with a device pointer
+//            when the grouped solution supports them. These take the
 //            edge-store, K-tail, C-read and external argument-loading paths the
 //            aligned run skips, and store both whole and partial tiles with
 //            beta. Solutions whose kernel expects a wider record (such as MX
 //            grouped kernels) keep the internal layout, because
 //            hipblaslt_ext::UserArguments has only the non-MX layout.
 // The general run is skipped, with its reason in the log, when the client
-// cannot express it or it exceeds the multiply-add limit.
+// cannot express it or it exceeds the multiply-add limit. In that case a
+// compatible grouped solution still exercises device UserArguments with the
+// aligned dimensions.
 
 #include "solution_index_case.hpp"
 
@@ -255,14 +257,25 @@ namespace
         options.tiles         = TileCoverage::PartialTiles;
         options.reductionTail = ReductionTail::Partial;
         options.beta          = solution->problemType.useBeta ? 2 : 0;
-        auto general          = build(options);
-        if(auto* arg = std::get_if<Arguments>(&general))
-            arg->use_user_args = hipblaslt_client::supportsGroupedDeviceUserArgs(*solution);
 
-        return {index,
-                kernel,
-                std::make_shared<std::vector<CaseRun> const>(std::vector<CaseRun>{
-                    {"aligned", std::move(aligned)}, {"general", std::move(general)}})};
+        auto       general           = build(options);
+        auto*      generalArgs       = std::get_if<Arguments>(&general);
+        bool const useDeviceUserArgs = hipblaslt_client::supportsGroupedDeviceUserArgs(*solution);
+        bool const needsFallback     = useDeviceUserArgs && !generalArgs;
+        if(generalArgs)
+            generalArgs->use_user_args = useDeviceUserArgs;
+
+        std::vector<CaseRun> runs;
+        runs.reserve(needsFallback ? 3 : 2);
+        runs.push_back({"aligned", std::move(aligned)});
+        runs.push_back({"general", std::move(general)});
+        if(needsFallback)
+        {
+            Arguments fallback     = std::get<Arguments>(runs.front().plan);
+            fallback.use_user_args = true;
+            runs.push_back({"aligned device UserArguments", std::move(fallback)});
+        }
+        return {index, kernel, std::make_shared<std::vector<CaseRun> const>(std::move(runs))};
     }
     catch(std::exception const& e)
     {
