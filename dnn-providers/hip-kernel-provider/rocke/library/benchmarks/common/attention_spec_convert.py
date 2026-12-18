@@ -675,7 +675,8 @@ def dense_prefill_specs(
     strict: bool = True,
 ) -> SpecList:
     """The configs ``benchmark_dense_prefill_live.py`` sweeps on ``arch`` (gfx942 /
-    gfx950), at that script's default heads / head size unless given. ``pins`` maps a mode to the ``expert`` block its specs carry, e.g.
+    gfx950) in ``mode`` (one of its ``--mode`` values, or a comma list of
+    them), at that script's default heads / head size unless given. ``pins`` maps a mode to the ``expert`` block its specs carry, e.g.
     ``{"persistent": {"algorithm": "attention_dense_persist"}}`` (the default
     pins none: the specs then run on whatever kernel production selects)."""
 
@@ -701,7 +702,11 @@ def dense_prefill_specs(
             body["expert"] = dict(pins[m])
         return body
 
-    configs = list(_dense_configs(arch, mode, hq, hkv, d))
+    configs = [
+        cfg
+        for one in mode.split(",")
+        for cfg in _dense_configs(arch, one.strip(), hq, hkv, d)
+    ]
     if not configs:
         raise ConversionError(
             "dense-prefill", f"no configs for arch={arch!r}, mode={mode!r}"
@@ -973,6 +978,8 @@ def _dense_pins() -> dict[str, dict[str, dict[str, str]]]:
         "spec_id": by_variant["persist"].spec_id,
     }
     gfx942 = {"algorithm": DENSE_ALGORITHM, "spec_id": GFX942_DENSE_SPEC_ID}
+    # --mode persistent forces the persistent grid on (the script's --persistent on).
+    gfx942_persist = {**gfx942, "knobs": {"persistent": True}}
     return {
         "gfx950": {
             "causal": grid,
@@ -981,8 +988,64 @@ def _dense_pins() -> dict[str, dict[str, dict[str, str]]]:
             "varlen": grid,
             "persistent": persist,
         },
-        "gfx942": {m: gfx942 for m in ("causal", "mha", "gqa", "full")},
+        "gfx942": {
+            **{m: gfx942 for m in ("causal", "mha", "gqa", "full", "swa")},
+            "persistent": gfx942_persist,
+        },
     }
+
+
+# The ``--variants`` of the prefill2d scripts as ``expert`` pins: each hand-built
+# variant's flag set is one registered unified-2D configuration (the variant's
+# MFMA shape, transposition, warps, rows per warp and tile multiple). ``prod`` is
+# the production selection (no pin) and ``sweep`` is ``--mode sweep``.
+_PREFILL2D_VARIANT_SPEC_IDS = {
+    "gfx950": {
+        "combo": "gfx950_u2d_transposed32_nw4_mw32_t2xb_llvm",
+        "combo_nw2": "gfx950_u2d_transposed32_nw2_mw32_t2xb_llvm",
+        "combo_t1": "gfx950_u2d_transposed32_nw4_mw32_t1xb_llvm",
+        "combo_t4": "gfx950_u2d_transposed32_nw4_mw32_t4xb_llvm",
+        "fallback": "gfx950_u2d_narrow_nw4_mw16_t2xb_llvm",
+        "fallback_nw2": "gfx950_u2d_narrow_nw2_mw16_t2xb_llvm",
+    },
+    "gfx942": {
+        "combo": "gfx942_u2d_transposed_x8_nw4_mw32_t2xb_llvm",
+        "combo_nw1": "gfx942_u2d_transposed_x8_nw1_mw32_t2xb_llvm",
+        "combo_nw2": "gfx942_u2d_transposed_x8_nw2_mw32_t2xb_llvm",
+        "fallback": "gfx942_u2d_narrow_nw4_mw16_t2xb_llvm",
+    },
+}
+# Variants no registered configuration reproduces.
+PREFILL2D_DROPPED_VARIANTS = {
+    "r4_t32": "32x32 MFMA with only the QK transposition: no registered configuration",
+    "combo_sw": "the combo configuration already applies its sliding-window rule",
+    "combo_earlyv": "the transposed configurations have no early-V schedule knob",
+}
+
+
+def prefill2d_variant_pins(arch: str) -> dict[str, dict[str, str] | None]:
+    """``{variant: expert pin}`` for ``arch``'s prefill2d ``--variants``
+    (``prod``: ``None``, the production selection)."""
+    from dispatch.attention import ATTENTION_EXECUTION_REGISTRY
+
+    algorithms = {
+        c.spec_id: c.algorithm for c in ATTENTION_EXECUTION_REGISTRY.candidates()
+    }
+    out: dict[str, dict[str, str] | None] = {"prod": None}
+    for variant, spec_id in _PREFILL2D_VARIANT_SPEC_IDS[arch].items():
+        out[variant] = {"algorithm": algorithms[spec_id], "spec_id": spec_id}
+    return out
+
+
+# The dense-prefill modes each committed list covers: gfx942's ``all`` leaves
+# out its ``swa`` and ``persistent`` modes; gfx950's ``all`` has every mode.
+DENSE_MODES = {"gfx942": "all,swa,persistent", "gfx950": "all"}
+# gfx1250 has no in-tree prefill shape file; its list takes the arch-neutral
+# gfx950 prefill sets (the d256 set is gfx950's).
+GFX1250_PREFILL_SOURCES = (
+    "aiter_ua_prefill_bench.json",
+    "gpt_oss_sink_prefill_shapes.json",
+)
 
 
 DENSE_PINS = _dense_pins()
@@ -1008,8 +1071,16 @@ def in_tree_spec_lists() -> dict[str, SpecList]:
             _shape_files(arch, "prefill"), arch=arch
         )
         out[f"dense_prefill_{arch}.json"] = dense_prefill_specs(
-            arch, pins=DENSE_PINS[arch]
+            arch, mode=DENSE_MODES[arch], pins=DENSE_PINS[arch]
         )
+    out["ua_prefill_gfx1250.json"] = ua_specs(
+        [
+            BENCHMARKS / "gfx950" / "attention" / "prefill" / name
+            for name in GFX1250_PREFILL_SOURCES
+        ],
+        arch="gfx1250",
+        target={"arch": "gfx1250"},
+    )
     return out
 
 

@@ -11,6 +11,7 @@ device's arch, through :func:`dispatch.attention_spec.run.run`::
     rocke-attention-bench specs.json --arch gfx950 --list-only   # no GPU
     rocke-attention-bench specs.json --iters 20 --batches 5 --out rows.jsonl
     rocke-attention-bench specs.json --mode sweep --sweep-level full --gpus 8
+    rocke-attention-bench specs.json --num-cus 64,128,256 --group-by suite --csv r.csv
 
 Modes:
 
@@ -34,12 +35,28 @@ or ``error`` (``declined``, ``not_implemented``, ``mismatch``, ``exception``,
 ``timeout``, ``crash``). Baselines (``--baseline module:attr``, see
 :mod:`benchmarks.common.attention_baselines`) add a lane each, with the rocKE
 speedup over it. A geomean summary ends the run.
+
+Selection: ``--id`` / ``--label`` filter, ``--stride N`` keeps every Nth
+selected spec, ``--limit N`` the first N rows. ``--set PATH=VALUE`` overrides a
+field of every Form A spec (``--set dtype=fp16``, ``--set mask.type=causal``;
+VALUE is JSON, else a string) and ``--knob K=V`` is ``--set expert.knobs.K=V``;
+the result is validated as a spec. ``--num-cus`` takes a comma list: each spec
+runs once per value, and the summary names each spec's fastest value
+(``best_num_cus``). In a sweep, ``--sweep-limit N`` keeps the first N
+configurations of each spec and direction and ``--tuning-id-prefix`` keeps the
+tuned configurations whose ``tuning_id`` starts with it.
+
+``--group-by KEY[,KEY]`` adds per-label-value geomeans and baseline win counts
+to the summary; ``--csv`` writes one flat line per row. Exit status: 1 when a
+row errored, 3 when no row was timed, else 0.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import dataclasses
+import itertools
 import json
 import math
 import os
@@ -70,6 +87,7 @@ from dispatch.attention_spec.spec import (
 
 __all__ = [
     "Job",
+    "apply_overrides",
     "bench_one",
     "geomean",
     "iter_jobs",
@@ -78,10 +96,13 @@ __all__ = [
     "read_unconverted",
     "spec_attention_flops",
     "sweep_pins",
+    "write_csv",
 ]
 
 ROW_SCHEMA = "rocke_attention_bench/v1"
 DIRECTIONS = ("fwd", "bwd")
+EXIT_NOTHING_TIMED = 3
+SWEEP_TUNING_SAMPLE = 256  # --tuning-sample in a sweep when not given
 LIBRARY_ROOT = Path(__file__).resolve().parents[2]
 PLATFORM_PYTHON = LIBRARY_ROOT.parent / "platform" / "python"
 FWD_FLOPS_MODEL = "2*Hq*(Dqk+Dv)*pairs"
@@ -128,6 +149,7 @@ class Job:
     offered: str | None = None  # the kernel the sweep offered for these pins
     is_shipped: bool | None = None
     declined_reason: str | None = None
+    num_cus: int | None = None  # one value of a --num-cus list; None: the options'
 
     def run_spec(self) -> SpecOrRequest:
         if self.pins is None:
@@ -144,24 +166,59 @@ def _matches(spec: SpecOrRequest, ids: Sequence[str], labels: Mapping[str, str])
     return all(str(have.get(k)) == v for k, v in labels.items())
 
 
+def apply_overrides(spec: SpecOrRequest, overrides: Mapping[str, Any]) -> SpecOrRequest:
+    """``spec`` with each dotted ``PATH: value`` of ``overrides`` set in its JSON,
+    re-validated; :class:`SpecError` for a Form B request or an invalid result."""
+    if not overrides:
+        return spec
+    if isinstance(spec, RequestDoc):
+        raise SpecError("--set", f"{spec.id}: overrides apply to Form A specs only")
+    doc = spec.to_json()
+    for path, value in overrides.items():
+        *parents, leaf = path.split(".")
+        node = doc
+        for key in parents:
+            child = node.get(key)
+            if not isinstance(child, dict):
+                child = node[key] = {}
+            node = child
+        node[leaf] = value
+    from dispatch.attention_spec.spec import load_spec
+
+    return load_spec(doc)
+
+
 def iter_jobs(
     files: Iterable[str],
     *,
     direction: str | None = None,
     ids: Sequence[str] = (),
     labels: Mapping[str, str] | None = None,
+    stride: int = 1,
+    overrides: Mapping[str, Any] | None = None,
+    num_cus: Sequence[int] = (),
 ) -> list[Job]:
-    """One job per (spec-or-request, direction) of ``files``, in file order.
-    ``direction`` ``fwd`` / ``bwd`` keeps that direction; ``None`` / ``both``
-    keeps all."""
+    """One job per (spec-or-request, direction[, num_cus]) of ``files``, in file
+    order. ``direction`` ``fwd`` / ``bwd`` keeps that direction; ``None`` /
+    ``both`` keeps all. ``stride`` keeps every Nth selected spec; ``overrides``
+    go through :func:`apply_overrides`; more than one ``num_cus`` value runs
+    each job once per value."""
+    if stride < 1:
+        raise ValueError(f"stride: {stride!r}, want an int >= 1")
+    per_cus: Sequence[int | None] = list(num_cus) if len(num_cus) > 1 else [None]
     jobs = []
+    selected = 0
     for file in files:
         for name, spec in load_inputs(file):
             if not _matches(spec, ids, labels or {}):
                 continue
+            selected += 1
+            if (selected - 1) % stride:
+                continue
+            spec = apply_overrides(spec, overrides or {})
             for d in spec.directions:
                 if direction in (None, "both", d):
-                    jobs.append(Job(name, spec, d))
+                    jobs.extend(Job(name, spec, d, num_cus=c) for c in per_cus)
     return jobs
 
 
@@ -220,9 +277,15 @@ def sweep_pins(
     tuning_sample: int = 0,
     seed: int = 0,
     candidate_prefix: str = "",
+    tuning_id_prefix: str = "",
+    limit: int = 0,
 ) -> list[Job]:
-    """``job`` once per kernel configuration dispatch offers for its request."""
+    """``job`` once per kernel configuration dispatch offers for its request;
+    ``limit`` > 0 keeps the first ``limit``."""
     from dispatch.attention_spec.tailor import tailor
+
+    if job.num_cus is not None:
+        num_cus = job.num_cus
 
     request = tailor(job.spec, arch=arch, num_cus=num_cus)[job.direction].request
     shipped = _shipped_signature(job, arch=arch, num_cus=num_cus)
@@ -233,11 +296,12 @@ def sweep_pins(
         results = iter_dispatch_attention_all(
             request,
             candidate_prefix=candidate_prefix,
+            tuning_id_prefix=tuning_id_prefix,
             tuning_sample=tuning_sample,
             seed=seed,
             sweep_level=sweep_level,
         )
-        for result in results:
+        for result in itertools.islice(results, limit or None):
             spec = result.spec
             pins: dict[str, Any] = {
                 "algorithm": result.candidate.algorithm,
@@ -276,6 +340,8 @@ def sweep_pins(
                     is_shipped=(shipped is not None and sig == shipped),
                 )
             )
+            if limit and len(out) >= limit:
+                break
     return out
 
 
@@ -288,6 +354,8 @@ def _expand_sweep(
     tuning_sample: int,
     seed: int,
     candidate_prefix: str,
+    tuning_id_prefix: str = "",
+    limit: int = 0,
 ) -> list[Job]:
     expanded: list[Job] = []
     for job in jobs:
@@ -299,6 +367,8 @@ def _expand_sweep(
             tuning_sample=tuning_sample,
             seed=seed,
             candidate_prefix=candidate_prefix,
+            tuning_id_prefix=tuning_id_prefix,
+            limit=limit,
         )
         if offered:
             expanded.extend(offered)
@@ -456,6 +526,13 @@ class Options:
         return dataclasses.asdict(self) | {"baselines": list(self.baselines)}
 
 
+def _job_options(job: Job, opts: Options) -> Options:
+    """``opts`` with the job's own ``num_cus`` (one value of a ``--num-cus`` list)."""
+    if job.num_cus is None:
+        return opts
+    return dataclasses.replace(opts, num_cus=job.num_cus)
+
+
 def _effective_seed(spec: SpecOrRequest, opts: Options) -> int:
     if opts.seed is not None:
         return int(opts.seed)
@@ -488,6 +565,7 @@ def _row_pins(job: Job) -> dict[str, Any] | None:
 def _row_skeleton(job: Job, opts: Options) -> dict[str, Any]:
     from dispatch.attention_spec.target import resolve_target
 
+    opts = _job_options(job, opts)
     spec = job.spec
     if isinstance(spec, RequestDoc):
         try:
@@ -531,6 +609,7 @@ def _row_skeleton(job: Job, opts: Options) -> dict[str, Any]:
         "flops_model": BWD_FLOPS_MODEL if job.direction == "bwd" else FWD_FLOPS_MODEL,
         **identity_fields,
         "target": {"arch": arch, "num_cus": num_cus},
+        "num_cus_swept": job.num_cus is not None,
         "pins": _row_pins(job),
         "offered": job.offered,
         "candidate": None,
@@ -595,6 +674,7 @@ def bench_one(job: Job, opts: Options) -> dict[str, Any]:
     """Run ``job`` in this process; one row."""
     from dispatch.attention_spec.run import run
 
+    opts = _job_options(job, opts)
     row = _row_skeleton(job, opts)
     if job.declined_reason is not None:
         row.update(status="na", detail="declined", reason=job.declined_reason)
@@ -674,6 +754,7 @@ def _child_payload(job: Job, opts: Options) -> str:
             "offered": job.offered,
             "is_shipped": job.is_shipped,
             "declined_reason": job.declined_reason,
+            "num_cus": job.num_cus,
             "options": opts.to_json(),
         }
     )
@@ -691,6 +772,7 @@ def _child_main() -> int:
         payload["offered"],
         payload.get("is_shipped"),
         payload.get("declined_reason"),
+        payload.get("num_cus"),
     )
     row = bench_one(job, Options(**options))
     sys.stdout.write("\n" + json.dumps(row) + "\n")
@@ -818,6 +900,8 @@ def _fmt(value: float | None, spec: str) -> str:
 
 def _row_text(row: Mapping[str, Any]) -> str:
     head = f"[{row['status']}] {row['name']} {row['direction']}"
+    if row.get("num_cus_swept"):
+        head += f" cus={row['target']['num_cus']}"
     if row["status"] != "ok":
         return f"{head} {row.get('detail')}: {str(row.get('reason'))[:240]}"
     text = (
@@ -833,16 +917,50 @@ def _row_text(row: Mapping[str, Any]) -> str:
     return text
 
 
+def _rows_num_cus(row: Mapping[str, Any]) -> Any:
+    return (row.get("target") or {}).get("num_cus")
+
+
+def _lane_stats(best: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Geomean TFLOPS, and per baseline lane the geomean speedup and the rocKE
+    wins (speedup > 1) / losses (< 1) over ``best``."""
+    lanes = sorted({n for r in best for n in r.get("baselines", {})})
+    out: dict[str, Any] = {
+        "specs_timed": len(best),
+        "geomean_tflops": geomean(r.get("tflops") for r in best),
+        "geomean_speedup": {},
+        "wins": {},
+    }
+    for lane in lanes:
+        speedups = [
+            r["baselines"][lane].get("speedup")
+            for r in best
+            if lane in r.get("baselines", {})
+        ]
+        timed = [x for x in speedups if x is not None]
+        out["geomean_speedup"][lane] = geomean(timed)
+        out["wins"][lane] = {
+            "wins": sum(x > 1.0 for x in timed),
+            "losses": sum(x < 1.0 for x in timed),
+            "compared": len(timed),
+        }
+    return out
+
+
 def summary(
     rows: Sequence[Mapping[str, Any]],
     *,
     unconverted: Sequence[Mapping[str, str]] = (),
+    group_by: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Counts per status and detail; geomean TFLOPS and per-baseline speedups
-    over ``ok`` rows (in a sweep, the best configuration of each spec and
-    direction; checked rows take precedence over unchecked rows when any exist
-    for a spec, and ``shipped_geomean_tflops`` / ``best_over_shipped`` compare
-    against the shipped configuration when present)."""
+    and win counts over ``ok`` rows (in a sweep, the best configuration of each
+    spec and direction; checked rows take precedence over unchecked rows when
+    any exist for a spec, and ``shipped_geomean_tflops`` / ``best_over_shipped``
+    compare against the shipped configuration when present). Rows of a
+    ``--num-cus`` list count each spec once, at its fastest value
+    (``best_num_cus``), with ``geomean_tflops_by_num_cus`` per value.
+    ``group_by`` label keys add the same statistics per label value."""
     counts: dict[str, int] = {}
     for row in rows:
         key = (
@@ -865,22 +983,37 @@ def summary(
         shipped_rows = [r for r in pool if r.get("is_shipped") is True]
         if shipped_rows:
             shipped[key] = min(shipped_rows, key=lambda r: r["us"])
-    lanes = sorted({n for r in best.values() for n in r.get("baselines", {})})
-    best_g = geomean(r.get("tflops") for r in best.values())
+    stats = _lane_stats(list(best.values()))
+    best_g = stats["geomean_tflops"]
     shipped_g = geomean(r.get("tflops") for r in shipped.values()) if shipped else None
-    report: dict[str, Any] = {
-        "counts": counts,
-        "specs_timed": len(best),
-        "geomean_tflops": best_g,
-        "geomean_speedup": {
-            lane: geomean(
-                r["baselines"][lane]["speedup"]
-                for r in best.values()
-                if lane in r.get("baselines", {})
-            )
-            for lane in lanes
-        },
-    }
+    report: dict[str, Any] = {"counts": counts, **stats}
+    swept = [r for r in rows if r.get("num_cus_swept")]
+    if swept:
+        report["best_num_cus"] = {
+            f"{name}/{direction}": _rows_num_cus(r)
+            for (name, direction), r in best.items()
+            if r.get("num_cus_swept")
+        }
+        by_cus: dict[Any, list[Mapping[str, Any]]] = {}
+        for (name, direction), group in by_key.items():
+            fastest: dict[Any, Mapping[str, Any]] = {}
+            for r in group:
+                cus = _rows_num_cus(r)
+                if cus not in fastest or r["us"] < fastest[cus]["us"]:
+                    fastest[cus] = r
+            for cus, r in fastest.items():
+                by_cus.setdefault(cus, []).append(r)
+        report["geomean_tflops_by_num_cus"] = {
+            str(cus): geomean(r.get("tflops") for r in group)
+            for cus, group in sorted(by_cus.items(), key=lambda kv: str(kv[0]))
+        }
+    if group_by:
+        groups: dict[str, list[Mapping[str, Any]]] = {}
+        for r in best.values():
+            labels = r.get("labels") or {}
+            key = ",".join(f"{k}={labels.get(k, '-')}" for k in group_by)
+            groups.setdefault(key, []).append(r)
+        report["groups"] = {key: _lane_stats(groups[key]) for key in sorted(groups)}
     if shipped_g is not None:
         report["shipped_geomean_tflops"] = shipped_g
         if best_g is not None and shipped_g > 0:
@@ -888,6 +1021,39 @@ def summary(
     if unconverted:
         report["unconverted"] = list(unconverted)
     return report
+
+
+CSV_FIELDS = (
+    "name", "id", "label", "direction", "arch", "num_cus", "mode", "status",
+    "detail", "candidate", "kernel_name", "tuning_id", "us", "tflops",
+    "spread_pct", "max_abs", "checked", "is_shipped", "reason",
+)  # fmt: skip
+
+
+def write_csv(rows: Sequence[Mapping[str, Any]], path: str | Path) -> None:
+    """One line per row: :data:`CSV_FIELDS`, then ``label.KEY`` per label key
+    and ``BASELINE.us`` / ``BASELINE.speedup`` per baseline lane seen."""
+    label_keys = sorted({k for r in rows for k in (r.get("labels") or {})})
+    lanes = sorted({n for r in rows for n in r.get("baselines") or {}})
+    header = [
+        *CSV_FIELDS,
+        *(f"label.{k}" for k in label_keys),
+        *(f"{lane}.{f}" for lane in lanes for f in ("status", "us", "speedup")),
+    ]
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        out = csv.writer(fh)
+        out.writerow(header)
+        for r in rows:
+            target = r.get("target") or {}
+            line = [
+                target.get(f) if f in ("arch", "num_cus") else r.get(f)
+                for f in CSV_FIELDS
+            ]
+            line += [(r.get("labels") or {}).get(k) for k in label_keys]
+            for lane in lanes:
+                got = (r.get("baselines") or {}).get(lane) or {}
+                line += [got.get("status"), got.get("us"), got.get("speedup")]
+            out.writerow(["" if v is None else v for v in line])
 
 
 def _list_only(
@@ -914,7 +1080,8 @@ def _list_only(
             }
         else:
             try:
-                info = explain(job.run_spec(), arch=opts.arch, num_cus=opts.num_cus)[
+                cus = job.num_cus if job.num_cus is not None else opts.num_cus
+                info = explain(job.run_spec(), arch=opts.arch, num_cus=cus)[
                     job.direction
                 ]
                 row = {
@@ -965,6 +1132,39 @@ def _list_only(
 # ---------------------------------------------------------------------- CLI
 
 
+def _int_list(value: str) -> list[int]:
+    try:
+        out = [int(v) for v in value.split(",") if v.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r}: want an int or a comma list")
+    if not out or any(v < 1 for v in out):
+        raise argparse.ArgumentTypeError(f"{value!r}: want positive ints")
+    return out
+
+
+def _json_or_str(value: str) -> Any:
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return value
+
+
+def _overrides(parser, sets: Sequence[str], knobs: Sequence[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for flag, items, prefix in (
+        ("--set", sets, ""),
+        ("--knob", knobs, "expert.knobs."),
+    ):
+        for item in items:
+            path, sep, value = item.partition("=")
+            if not sep or not path or any(not p for p in path.split(".")):
+                parser.error(
+                    f"{flag} {item!r}: expected {'PATH' if not prefix else 'K'}=VALUE"
+                )
+            out[prefix + path] = _json_or_str(value)
+    return out
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="rocke-attention-bench", description=__doc__.splitlines()[0]
@@ -977,8 +1177,27 @@ def _parser() -> argparse.ArgumentParser:
         "--label", action="append", default=[], help="keep specs with label KEY=VALUE"
     )
     p.add_argument("--limit", type=int, default=0, help="run at most N rows")
+    p.add_argument("--stride", type=int, default=1, help="keep every Nth selected spec")
+    p.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="PATH=VALUE",
+        help="override a Form A spec field (VALUE is JSON, else a string)",
+    )
+    p.add_argument(
+        "--knob",
+        action="append",
+        default=[],
+        metavar="K=V",
+        help="pin an expert knob (--set expert.knobs.K=V; prod mode only)",
+    )
     p.add_argument("--arch", help="target arch (default: spec target, else device)")
-    p.add_argument("--num-cus", type=int)
+    p.add_argument(
+        "--num-cus",
+        type=_int_list,
+        help="CU count, or a comma list to run each spec at every value",
+    )
     p.add_argument("--iters", type=int, default=20)
     p.add_argument("--warmup", type=int, default=5)
     p.add_argument("--batches", type=int, default=3)
@@ -1002,6 +1221,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--no-isolate", action="store_true", help="run in this process")
     p.add_argument("--out", help="JSONL rows (appended)")
     p.add_argument("--summary", help="write the summary JSON here")
+    p.add_argument("--csv", help="write one CSV line per row here")
+    p.add_argument(
+        "--group-by",
+        type=lambda v: [k for k in v.split(",") if k],
+        default=[],
+        metavar="KEY[,KEY]",
+        help="summary statistics per value of these spec labels",
+    )
     p.add_argument("--list-only", action="store_true", help="no GPU: list the runs")
     p.add_argument("--json", action="store_true", help="--list-only as JSON")
     p.add_argument(
@@ -1017,13 +1244,25 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--tuning-sample",
         type=int,
-        default=0,
-        help="forward-only tuning sample size (sweep mode only)",
+        default=None,
+        help=f"forward-only tuning sample size for --sweep-level full "
+        f"(sweep mode only; default {SWEEP_TUNING_SAMPLE})",
     )
     p.add_argument(
         "--candidate-prefix",
         default="",
         help="candidate name prefix filter (sweep mode only)",
+    )
+    p.add_argument(
+        "--tuning-id-prefix",
+        default="",
+        help="forward-only tuning_id prefix filter (sweep mode only)",
+    )
+    p.add_argument(
+        "--sweep-limit",
+        type=int,
+        default=0,
+        help="at most N configurations per spec and direction (sweep mode only)",
     )
     p.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     return p
@@ -1038,18 +1277,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("give at least one spec file")
     if args.no_isolate and (args.gpus is not None or args.timeout is not None):
         parser.error("--gpus and --timeout cannot be used with --no-isolate")
-    if args.mode == "prod" and (
+    fwd_only = (
         args.sweep_level != "production"
-        or args.tuning_sample != 0
-        or args.candidate_prefix != ""
+        or args.tuning_sample is not None
+        or args.tuning_id_prefix != ""
+    )
+    if args.mode == "prod" and (
+        fwd_only or args.candidate_prefix != "" or args.sweep_limit != 0
     ):
         parser.error(
-            "--sweep-level, --tuning-sample and --candidate-prefix require --mode sweep"
+            "--sweep-level, --tuning-sample, --tuning-id-prefix, --candidate-prefix "
+            "and --sweep-limit require --mode sweep"
         )
-    if args.direction == "bwd" and (
-        args.sweep_level != "production" or args.tuning_sample != 0
-    ):
-        parser.error("--sweep-level and --tuning-sample apply to forward sweeps only")
+    if args.mode == "sweep" and args.knob:
+        parser.error("--knob pins one configuration; a sweep pins its own")
+    if args.direction == "bwd" and fwd_only:
+        parser.error(
+            "--sweep-level, --tuning-sample and --tuning-id-prefix apply to "
+            "forward sweeps only"
+        )
+    if args.stride < 1 or args.sweep_limit < 0:
+        parser.error("--stride must be >= 1 and --sweep-limit >= 0")
+    overrides = _overrides(parser, args.set, args.knob)
+    num_cus_list = args.num_cus or []
     labels = {}
     for item in args.label:
         key, sep, value = item.partition("=")
@@ -1059,7 +1309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     check = (args.mode == "sweep") if args.check is None else bool(args.check)
     opts = Options(
         arch=args.arch,
-        num_cus=args.num_cus,
+        num_cus=num_cus_list[0] if len(num_cus_list) == 1 else None,
         iters=args.iters,
         warmup=args.warmup,
         batches=args.batches,
@@ -1071,28 +1321,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     unconverted = read_unconverted(args.files)
     try:
         jobs = iter_jobs(
-            args.files, direction=args.direction, ids=args.id, labels=labels
+            args.files,
+            direction=args.direction,
+            ids=args.id,
+            labels=labels,
+            stride=args.stride,
+            overrides=overrides,
+            num_cus=num_cus_list,
         )
         if args.mode == "sweep":
-            fwd_only_flags = args.sweep_level != "production" or args.tuning_sample != 0
-            if fwd_only_flags and any(j.direction == "bwd" for j in jobs):
+            if fwd_only and any(j.direction == "bwd" for j in jobs):
                 if not any(j.direction == "fwd" for j in jobs):
                     parser.error(
-                        "--sweep-level and --tuning-sample apply to forward sweeps only"
+                        "--sweep-level, --tuning-sample and --tuning-id-prefix "
+                        "apply to forward sweeps only"
                     )
                 print(
-                    "warning: --sweep-level and --tuning-sample apply to forward "
-                    "sweeps only; backward jobs use default sweep",
+                    "warning: --sweep-level, --tuning-sample and --tuning-id-prefix "
+                    "apply to forward sweeps only; backward jobs use default sweep",
                     file=sys.stderr,
                 )
             jobs = _expand_sweep(
                 jobs,
                 arch=args.arch,
-                num_cus=args.num_cus,
+                num_cus=opts.num_cus,
                 sweep_level=args.sweep_level,
-                tuning_sample=args.tuning_sample,
+                tuning_sample=(
+                    SWEEP_TUNING_SAMPLE
+                    if args.tuning_sample is None
+                    else args.tuning_sample
+                ),
                 seed=args.seed or 0,
                 candidate_prefix=args.candidate_prefix,
+                tuning_id_prefix=args.tuning_id_prefix,
+                limit=args.sweep_limit,
             )
     except SpecError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -1123,12 +1385,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         if sink is not None:
             sink.close()
-    report = summary(rows, unconverted=unconverted)
+    report = summary(rows, unconverted=unconverted, group_by=args.group_by)
     print(json.dumps(report, indent=1))
     if args.summary:
         with open(args.summary, "w", encoding="utf-8") as fh:
             json.dump(report, fh, indent=1)
-    return 1 if any(r["status"] == "error" for r in rows) else 0
+    if args.csv:
+        write_csv(rows, args.csv)
+    if any(r["status"] == "error" for r in rows):
+        return 1
+    if rows and not any(r["status"] == "ok" and r.get("us") is not None for r in rows):
+        return EXIT_NOTHING_TIMED
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover

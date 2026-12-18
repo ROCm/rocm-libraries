@@ -430,7 +430,7 @@ def test_empty_sweep_emits_declined_row(tmp_path, capsys):
             str(out),
         ]
     )
-    assert rc == 0
+    assert rc == B.EXIT_NOTHING_TIMED  # every row declined: nothing was timed
     (row,) = [json.loads(line) for line in out.read_text().splitlines()]
     assert (row["status"], row["detail"]) == ("na", "declined")
     assert "no configuration offered" in row["reason"]
@@ -518,3 +518,210 @@ def test_sweep_defaults_check_on(monkeypatch):
     assert seen[-1].check is True and seen[-1].mode == "sweep"
     assert B.main([f, "--arch", "gfx950", "--mode", "sweep", "--no-check"]) == 0
     assert seen[-1].check is False
+
+
+# ------------------------------------------------------- legacy-script parity
+
+
+def _list_file(tmp_path, n=5):
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps({
+        "schema": "rocke_attention_specs/v1",
+        "defaults": {k: v for k, v in _BASE.items() if k != "fwd"},
+        "specs": [{"id": f"s{i}", "fwd": {}, "labels": {"suite": "ab"[i % 2]}}
+                  for i in range(n)],
+    }))  # fmt: skip
+    return str(path)
+
+
+def test_stride_keeps_every_nth_selected_spec(tmp_path):
+    f = _list_file(tmp_path)
+    assert [j.spec.id for j in B.iter_jobs([f], stride=2)] == ["s0", "s2", "s4"]
+    # The stride counts the specs the filters keep, not the file's.
+    picked = B.iter_jobs([f], labels={"suite": "a"}, stride=2)
+    assert [j.spec.id for j in picked] == ["s0", "s4"]
+    with pytest.raises(ValueError):
+        B.iter_jobs([f], stride=0)
+
+
+def test_num_cus_list_runs_each_spec_at_every_value(tmp_path):
+    f = _list_file(tmp_path, n=2)
+    jobs = B.iter_jobs([f], num_cus=[64, 128])
+    assert [(j.spec.id, j.num_cus) for j in jobs] == [
+        ("s0", 64), ("s0", 128), ("s1", 64), ("s1", 128),
+    ]  # fmt: skip
+    # One value is the options' num_cus, not a per-job one.
+    assert {j.num_cus for j in B.iter_jobs([f], num_cus=[64])} == {None}
+    assert B._job_options(jobs[1], _OPTS).num_cus == 128
+    assert B._job_options(B.Job("x", jobs[0].spec, "fwd"), _OPTS) is _OPTS
+
+
+def test_num_cus_reaches_run_and_the_row(monkeypatch):
+    seen: list = []
+    monkeypatch.setattr("dispatch.attention_spec.run.run", _fake_run(seen_kw=seen))
+    job = B.Job("x", load_spec(_BASE), "fwd", num_cus=96)
+    row = B.bench_one(job, _OPTS)
+    assert seen[-1]["num_cus"] == 96
+    assert row["target"]["num_cus"] == 96 and row["num_cus_swept"] is True
+    assert "cus=96" in B._row_text(row)
+    payload = json.loads(B._child_payload(job, _OPTS))
+    assert payload["num_cus"] == 96
+
+
+def test_summary_names_each_specs_fastest_num_cus():
+    def row(name, cus, us):
+        return {**_row(name, us), "num_cus_swept": True,
+                "target": {"arch": "gfx950", "num_cus": cus}}  # fmt: skip
+
+    report = B.summary([row("a", 64, 4.0), row("a", 128, 2.0), row("b", 64, 1.0),
+                        row("b", 128, 5.0)])  # fmt: skip
+    assert report["specs_timed"] == 2
+    assert report["best_num_cus"] == {"a/fwd": 128, "b/fwd": 64}
+    assert report["geomean_tflops"] == pytest.approx(math.sqrt(50.0 * 100.0))
+    assert report["geomean_tflops_by_num_cus"] == {
+        "128": pytest.approx(math.sqrt(50.0 * 20.0)),
+        "64": pytest.approx(math.sqrt(25.0 * 100.0)),
+    }
+    assert "best_num_cus" not in B.summary([_row("a", 1.0)])
+
+
+def test_summary_groups_and_counts_baseline_wins():
+    def row(name, suite, speedup):
+        return {**_row(name, 1.0, lane=speedup), "labels": {"suite": suite}}
+
+    rows = [row("a", "x", 2.0), row("b", "x", 0.5), row("c", "y", 4.0)]
+    report = B.summary(rows, group_by=["suite"])
+    assert report["wins"]["b"] == {"wins": 2, "losses": 1, "compared": 3}
+    assert set(report["groups"]) == {"suite=x", "suite=y"}
+    x = report["groups"]["suite=x"]
+    assert x["specs_timed"] == 2 and x["geomean_speedup"]["b"] == pytest.approx(1.0)
+    assert x["wins"]["b"] == {"wins": 1, "losses": 1, "compared": 2}
+    assert "groups" not in B.summary(rows)
+
+
+def test_overrides_set_spec_fields_and_revalidate():
+    spec = load_spec(_BASE)
+    out = B.apply_overrides(spec, {"dtype": "fp16", "mask.type": "causal",
+                                   "expert.knobs.bn": 64})  # fmt: skip
+    assert out.dtype == "fp16" and out.mask.type == "causal"
+    assert out.expert is not None and dict(out.expert.knobs) == {"bn": 64}
+    assert B.apply_overrides(spec, {}) is spec
+    with pytest.raises(SpecError):
+        B.apply_overrides(spec, {"dtype": "int3"})
+
+
+def test_overrides_refuse_a_request_document():
+    from dispatch.attention_spec.inputs import load_input
+
+    doc = load_input(EXAMPLES / "request_decode_paged.json")
+    with pytest.raises(SpecError, match="Form A"):
+        B.apply_overrides(doc, {"dtype": "fp16"})
+
+
+def test_cli_set_knob_stride_and_num_cus(monkeypatch, tmp_path):
+    seen: list = []
+
+    def fake_run(jobs, opts, **kw):
+        seen.append((jobs, opts))
+        return [{**_row(j.name, 2.0), "labels": dict(j.spec.labels or {})}
+                for j in jobs]  # fmt: skip
+
+    monkeypatch.setattr(B, "run_jobs", fake_run)
+    f = _list_file(tmp_path)
+    argv = [f, "--arch", "gfx950", "--stride", "2", "--num-cus", "64,128",
+            "--set", "dtype=fp16", "--knob", "bn=64"]  # fmt: skip
+    assert B.main(argv) == 0
+    jobs, opts = seen[-1]
+    assert opts.num_cus is None
+    assert [(j.spec.id, j.num_cus) for j in jobs] == [
+        (s, c) for s in ("s0", "s2", "s4") for c in (64, 128)
+    ]
+    assert {j.spec.dtype for j in jobs} == {"fp16"}
+    assert {json.dumps(j.spec.expert.knobs) for j in jobs} == {'{"bn": 64}'}
+    assert B.main([f, "--arch", "gfx950", "--num-cus", "96"]) == 0
+    assert seen[-1][1].num_cus == 96 and {j.num_cus for j in seen[-1][0]} == {None}
+
+
+def test_cli_rejects_bad_parity_flags(tmp_path):
+    f = _list_file(tmp_path)
+    for bad in (
+        ["--num-cus", "64,x"], ["--num-cus", "0"], ["--stride", "0"],
+        ["--set", "noequals"], ["--set", "a..b=1"], ["--knob", "=1"],
+        ["--sweep-limit", "2"], ["--tuning-id-prefix", "t"],
+        ["--mode", "sweep", "--knob", "bn=64"],
+        ["--mode", "sweep", "--direction", "bwd", "--tuning-id-prefix", "t"],
+    ):  # fmt: skip
+        with pytest.raises(SystemExit) as ex:
+            B.main([f, "--arch", "gfx950", *bad])
+        assert ex.value.code == 2, bad
+    # An override that makes a spec invalid fails before any launch.
+    assert B.main([f, "--arch", "gfx950", "--set", "dtype=int3", "--list-only"]) == 2
+
+
+def test_csv_has_a_line_per_row_with_labels_and_lanes(tmp_path):
+    rows = [
+        {**_row("a", 2.0, lane=1.5), "labels": {"suite": "x"},
+         "target": {"arch": "gfx950", "num_cus": 256}},
+        {**_row("b", None, status="na"), "detail": "declined", "labels": {}},
+    ]  # fmt: skip
+    B.write_csv(rows, tmp_path / "r.csv")
+    import csv
+
+    lines = list(csv.DictReader(open(tmp_path / "r.csv")))
+    assert [r["name"] for r in lines] == ["a", "b"]
+    assert lines[0]["num_cus"] == "256" and lines[0]["label.suite"] == "x"
+    assert lines[0]["b.speedup"] == "1.5" and lines[1]["b.speedup"] == ""
+    assert lines[1]["detail"] == "declined"
+
+
+def test_cli_writes_csv_and_exits_3_when_nothing_was_timed(monkeypatch, tmp_path):
+    f = _list_file(tmp_path, n=2)
+    monkeypatch.setattr(
+        B, "run_jobs",
+        lambda jobs, o, **k: [{**_row(j.name, None, status="na"),
+                               "detail": "declined"} for j in jobs],
+    )  # fmt: skip
+    out = tmp_path / "r.csv"
+    assert B.main([f, "--arch", "gfx950", "--csv", str(out)]) == B.EXIT_NOTHING_TIMED
+    assert len(out.read_text().splitlines()) == 3
+
+
+def test_sweep_limit_and_tuning_id_prefix_reach_dispatch(monkeypatch):
+    import dispatch.attention as A
+
+    seen: dict = {}
+    real = A.iter_dispatch_attention_all
+
+    def spy(req, **kw):
+        seen.update(kw)
+        return real(req, **kw)
+
+    monkeypatch.setattr(A, "iter_dispatch_attention_all", spy)
+    spec = load_spec(EXAMPLES / "decode_paged.json")
+    job = B.Job("x", spec, "fwd")
+    every = B.sweep_pins(job, arch="gfx950", num_cus=256)
+    assert len(every) > 2
+    two = B.sweep_pins(job, arch="gfx950", num_cus=256, limit=2)
+    assert [j.pins for j in two] == [j.pins for j in every[:2]]
+    B.sweep_pins(job, arch="gfx950", num_cus=256, tuning_id_prefix="zz-none")
+    assert seen["tuning_id_prefix"] == "zz-none"
+    bwd = B.Job("x", load_spec(EXAMPLES / "bwd_dense.json"), "bwd")
+    assert len(B.sweep_pins(bwd, arch="gfx950", num_cus=256, limit=1)) == 1
+
+
+def test_sweep_tuning_sample_defaults_to_256(monkeypatch):
+    seen: dict = {}
+    monkeypatch.setattr(B, "_expand_sweep", lambda jobs, **kw: seen.update(kw) or jobs)
+    monkeypatch.setattr(
+        B, "run_jobs", lambda jobs, o, **k: [_row(j.name, 1.0) for j in jobs]
+    )
+    f = str(EXAMPLES / "decode_paged.json")
+    assert B.main([f, "--arch", "gfx950", "--mode", "sweep"]) == 0
+    assert seen["tuning_sample"] == B.SWEEP_TUNING_SAMPLE
+    assert B.main([f, "--arch", "gfx950", "--mode", "sweep", "--tuning-sample", "4",
+                   "--sweep-limit", "3", "--tuning-id-prefix", "t"]) == 0  # fmt: skip
+    assert (seen["tuning_sample"], seen["limit"], seen["tuning_id_prefix"]) == (
+        4,
+        3,
+        "t",
+    )

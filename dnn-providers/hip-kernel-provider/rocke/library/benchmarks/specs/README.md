@@ -9,6 +9,7 @@ rocke-attention-bench benchmarks/specs/decode_gfx950.json --arch gfx950 --list-o
 rocke-attention-bench benchmarks/specs/decode_gfx950.json --iters 20 --batches 5 --out rows.jsonl
 rocke-attention-bench benchmarks/specs/bwd_census.json --direction bwd --check
 rocke-attention-bench benchmarks/specs/ua_prefill_gfx950.json --mode sweep --sweep-level full --gpus 8
+rocke-attention-bench benchmarks/specs/decode_gfx950.json --num-cus 64,128,256 --group-by model --csv rows.csv
 ```
 
 | File | Source | Converter |
@@ -16,7 +17,8 @@ rocke-attention-bench benchmarks/specs/ua_prefill_gfx950.json --mode sweep --swe
 | `bwd_census.json` | `common/attention_bwd_census.json` (backward only) | `census_specs` |
 | `decode_gfx942.json`, `decode_gfx950.json` | `<arch>/attention/decode/*shapes*.json` (excluding `mla_*`) | `decode_specs` |
 | `ua_prefill_gfx942.json`, `ua_prefill_gfx950.json` | `<arch>/attention/prefill/*.json` (UA trace records, excluding `mla_*`) | `ua_specs` |
-| `dense_prefill_gfx942.json`, `dense_prefill_gfx950.json` | `benchmark_dense_prefill_live._configs`, pinned to the dense kernels that script times | `dense_prefill_specs` |
+| `ua_prefill_gfx1250.json` | the arch-neutral `gfx950/attention/prefill/` sets (`aiter_ua_prefill_bench.json`, `gpt_oss_sink_prefill_shapes.json`), targeted at gfx1250 | `ua_specs` |
+| `dense_prefill_gfx942.json`, `dense_prefill_gfx950.json` | `benchmark_dense_prefill_live._configs` (every mode, gfx942's `swa` and `persistent` included), pinned to the dense kernels that script times (`persistent` pins the persistent grid on) | `dense_prefill_specs` |
 | `gfx1151_sdpa.json` | `gfx1151/attention/cases.py` | `gfx1151_specs` |
 
 The converters are in
@@ -40,8 +42,6 @@ The converter also reads `attention <json>` shape-list files
 ### Not covered yet
 
 - `mla_*` shape files: multi-head latent attention has its own spec/kernel family.
-- `gfx1250` prefill benchmark script: no committed spec list or converter yet.
-- `gfx942` dense `swa` / `persistent` modes: not included in `DENSE_PINS["gfx942"]`.
 
 ## The harness
 
@@ -54,7 +54,19 @@ The converter also reads `attention <json>` shape-list files
   the spec's `expert` block (or replacing `algorithm`, `spec_id`, `tuning_id`,
   and `tuning_knobs` on a Form B request; `--check` defaults on in sweep mode;
   pass `--no-check` to disable). Forward-only flags (`--sweep-level`,
-  `--tuning-sample`) are rejected when `--direction bwd` or `--mode prod`.
+  `--tuning-sample`, default 256; `--tuning-id-prefix`) are rejected when
+  `--direction bwd` or `--mode prod`; `--sweep-limit N` keeps the first N
+  configurations of each spec and direction.
+
+Selecting and reshaping: `--id` / `--label KEY=VALUE` filter, `--stride N` keeps
+every Nth selected spec, `--limit N` the first N rows. `--set PATH=VALUE`
+overrides a field of every Form A spec (`--set dtype=fp16`,
+`--set mask.type=causal`; VALUE is JSON, else a string) and `--knob K=V` pins an
+`expert` knob (`--set expert.knobs.K=V`, prod mode only); the result is
+re-validated as a spec. `--num-cus` takes a comma list: each spec runs at every
+value and the summary names each spec's fastest (`best_num_cus`, plus
+`geomean_tflops_by_num_cus`).
+
 Each run gets its own child process (`--gpus` spreads them; `--gpus` and
 `--timeout` require isolation). Timing uses `--batches` batches of `--iters`
 launches after `--warmup`: when `--batches > 1`, the first batch is discarded
@@ -66,6 +78,14 @@ FLOP accounting counts attended query-key pairs via
 `2 * Hq * (D_qk + D_v) * pairs` (two matmuls), backward uses
 `2 * Hq * (3 * D_qk + 2 * D_v) * pairs` (five matmuls; `2.5x` forward when
 `D_qk == D_v`).
+
+The summary (printed, and written with `--summary`) has counts per status,
+`geomean_tflops`, and per baseline lane `geomean_speedup` and `wins`
+(`wins` / `losses` / `compared`, a win being speedup > 1). `--group-by KEY[,KEY]`
+adds the same statistics per value of those spec labels under `groups`. `--csv`
+writes one flat line per row (`label.KEY` and `LANE.status` / `LANE.us` /
+`LANE.speedup` columns). Exit status: 1 when any row errored, 3 when no row was
+timed, else 0.
 
 ### Output row fields (JSONL)
 

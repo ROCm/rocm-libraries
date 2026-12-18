@@ -303,12 +303,43 @@ class TestGfx1151:
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
 def test_dense_prefill_pins_the_dense_kernels(arch):
-    specs = C.dense_prefill_specs(arch, pins=C.DENSE_PINS[arch]).specs
+    specs = C.dense_prefill_specs(
+        arch, mode=C.DENSE_MODES[arch], pins=C.DENSE_PINS[arch]
+    ).specs
     assert specs and all(s.expert is not None for s in specs)
     for s in specs:
         info = explain(s, arch=arch, num_cus=256)["fwd"]
         assert info["supported"], (arch, s.id, info.get("reason"))
         assert info["selected"]["spec_id"] == s.expert.spec_id, (arch, s.id)
+
+
+def test_dense_prefill_takes_a_comma_list_of_modes():
+    def modes(mode):
+        return [
+            s.labels["mode"] for s in C.dense_prefill_specs("gfx942", mode=mode).specs
+        ]
+
+    both = modes("swa,persistent")
+    assert set(both) == {"swa", "persistent"}
+    assert both == modes("swa") + modes("persistent")
+    # gfx942's "all" leaves out swa and persistent; the committed list adds them.
+    assert not {"swa", "persistent"} & set(modes("all"))
+    assert {"swa", "persistent"} <= set(modes(C.DENSE_MODES["gfx942"]))
+
+
+def test_gfx942_dense_persistent_mode_pins_the_persistent_grid():
+    from dispatch.attention_spec.run import _fwd_selection, logical_shapes
+    from dispatch.attention_spec.tailor import tailor
+
+    specs = C.dense_prefill_specs(
+        "gfx942", mode="persistent", pins=C.DENSE_PINS["gfx942"]
+    ).specs
+    assert specs
+    for s in specs:
+        assert dict(s.expert.knobs) == {"persistent": True}
+        tailored = tailor(s, arch="gfx942", num_cus=304)["fwd"]
+        result, _abi = _fwd_selection(tailored, logical_shapes(s))
+        assert dict(result.spec.knobs)["persistent"] is True, s.id
 
 
 def test_dense_prefill_invalid_mode_raises_conversion_error():
@@ -493,6 +524,29 @@ class TestShapeLines:
         assert converted
 
 
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_prefill2d_variants_pin_registered_configurations(arch):
+    import dataclasses
+
+    from dispatch.attention_spec.spec import Expert
+
+    pins = C.prefill2d_variant_pins(arch)
+    assert pins["prod"] is None and {"combo", "fallback"} <= set(pins)
+    assert not set(pins) & set(C.PREFILL2D_DROPPED_VARIANTS)
+    specs = load_spec_list(C.SPECS_DIR / f"ua_prefill_{arch}.json").specs
+    for variant, pin in pins.items():
+        if pin is None:
+            continue
+        assert pin["spec_id"].startswith(f"{arch}_u2d_"), variant
+        served = [
+            s.id
+            for s in specs
+            if explain(dataclasses.replace(s, expert=Expert(**pin)), arch=arch,
+                       num_cus=256)["fwd"]["supported"]
+        ]  # fmt: skip
+        assert served, (arch, variant)
+
+
 # ----------------------------------------------------- the committed lists
 
 
@@ -521,6 +575,7 @@ def test_the_committed_lists_match_regeneration():
         ("decode_gfx950.json", "gfx950", "fwd"),
         ("ua_prefill_gfx942.json", "gfx942", "fwd"),
         ("ua_prefill_gfx950.json", "gfx950", "fwd"),
+        ("ua_prefill_gfx1250.json", "gfx1250", "fwd"),
         ("gfx1151_sdpa.json", "gfx1151", "fwd"),
     ],
 )
