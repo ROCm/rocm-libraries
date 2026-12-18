@@ -56,7 +56,11 @@ extern "C" {
 *  It can return before the actual computation has finished.
 *
 *  \note
-*  All three operations require sorted HYB storage.
+*  The ROCm backend supports all three operations and requires sorted HYB storage.
+*
+*  \deprecated
+*  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
+*  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
 *
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
@@ -127,7 +131,11 @@ hipsparseStatus_t hipsparseShybmv(hipsparseHandle_t         handle,
 *  It can return before the actual computation has finished.
 *
 *  \note
-*  All three operations require sorted HYB storage.
+*  The ROCm backend supports all three operations and requires sorted HYB storage.
+*
+*  \deprecated
+*  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
+*  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
 *
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
@@ -197,7 +205,11 @@ hipsparseStatus_t hipsparseDhybmv(hipsparseHandle_t         handle,
 *  It can return before the actual computation has finished.
 *
 *  \note
-*  All three operations require sorted HYB storage.
+*  The ROCm backend supports all three operations and requires sorted HYB storage.
+*
+*  \deprecated
+*  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
+*  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
 *
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
@@ -267,7 +279,11 @@ hipsparseStatus_t hipsparseChybmv(hipsparseHandle_t         handle,
 *  It can return before the actual computation has finished.
 *
 *  \note
-*  All three operations require sorted HYB storage.
+*  The ROCm backend supports all three operations and requires sorted HYB storage.
+*
+*  \deprecated
+*  This function is deprecated when using the CUDA backend (CUDA 10.0+) and will be
+*  removed in CUDA 11.0. This deprecation does not apply to the ROCm backend.
 *
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.

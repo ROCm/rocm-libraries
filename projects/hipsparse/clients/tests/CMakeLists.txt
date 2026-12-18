@@ -195,11 +195,14 @@ else()
 endif()
 
 if(HIPSPARSE_CTEST_INSTALL_FILE)
+    install(TARGETS mtx2csr
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}/hipsparse"
+            COMPONENT tests)
     rocm_install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/test_mtx2csr.py"
                  DESTINATION "${CMAKE_INSTALL_BINDIR}/hipsparse" COMPONENT tests)
     foreach(case IN LISTS hipsparse_converter_cases)
         file(APPEND "${HIPSPARSE_CTEST_INSTALL_FILE}"
-            "add_test(hipsparse-mtx2csr-${case} python3 test_mtx2csr.py ../hipsparse_mtx2csr ConverterTest.test_${case})\n"
+            "add_test(hipsparse-mtx2csr-${case} python3 test_mtx2csr.py ./mtx2csr.exe${CMAKE_EXECUTABLE_SUFFIX} ConverterTest.test_${case})\n"
             "set_tests_properties(hipsparse-mtx2csr-${case} PROPERTIES LABELS \"standard;pr\")\n")
     endforeach()
 
