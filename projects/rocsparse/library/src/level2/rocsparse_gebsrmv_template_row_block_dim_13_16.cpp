@@ -401,9 +401,7 @@ namespace rocsparse
             else if(col_block_dim <= 16)
             {
                 // BECAUSE HOOKED BY BSRMV
-                // LCOV_EXCL_START
                 LAUNCH_GEBSRMV_GENERAL_KERNEL(16 * 16, 16);
-                // LCOV_EXCL_STOP
             }
             else
             {

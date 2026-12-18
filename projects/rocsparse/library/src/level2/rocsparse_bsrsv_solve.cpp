@@ -556,7 +556,6 @@ namespace rocsparse
             //
             // This is wavefront 32, let's exclude it.
             //
-            // LCOV_EXCL_START;
 
             // Launch general algorithm
             LAUNCH_BSRSV_GENERAL(fill_mode,
@@ -566,7 +565,6 @@ namespace rocsparse
                                  gcn_arch_name,
                                  asicRev);
 
-            // LCOV_EXCL_STOP;
         }
 
         return rocsparse_status_success;

@@ -850,11 +850,9 @@ try
 
     // Check if descriptors are initialized
     // Basically this never happens, but I let it here.
-    // LCOV_EXCL_START
     ROCSPARSE_CHECKARG(3, mat, (mat->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(4, x, (x->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(6, y, (y->init == false), rocsparse_status_not_initialized);
-    // LCOV_EXCL_STOP
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spmv(handle,
                                               trans,

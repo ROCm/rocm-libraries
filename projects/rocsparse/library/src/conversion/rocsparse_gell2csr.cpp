@@ -47,21 +47,15 @@ rocsparse_status rocsparse::gell2csr_nnz(rocsparse_handle          handle,
     {
         if(m > std::numeric_limits<int32_t>::max())
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
         if(n > std::numeric_limits<int32_t>::max())
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
         if(ell_width > std::numeric_limits<int32_t>::max())
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
         int32_t m32         = m;
         int32_t n32         = n;
@@ -103,16 +97,12 @@ rocsparse_status rocsparse::gell2csr_nnz(rocsparse_handle          handle,
             return rocsparse_status_success;
         }
 
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     case rocsparse_indextype_i64:
@@ -153,25 +143,20 @@ rocsparse_status rocsparse::gell2csr_nnz(rocsparse_handle          handle,
             return rocsparse_status_success;
         }
 
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
-    // LCOV_EXCL_START
     case deprecated_rocsparse_indextype_u16:
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
     }
-        // LCOV_EXCL_STOP
     }
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
 
 rocsparse_status rocsparse::gell2csr(rocsparse_handle          handle,
@@ -243,16 +228,12 @@ rocsparse_status rocsparse::gell2csr(rocsparse_handle          handle,
             {
                 CALL(float, int32_t, int64_t);
             }
-            // LCOV_EXCL_START
             case deprecated_rocsparse_indextype_u16:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-                // LCOV_EXCL_STOP
             }
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
         case rocsparse_indextype_i64:
         {
@@ -266,27 +247,19 @@ rocsparse_status rocsparse::gell2csr(rocsparse_handle          handle,
             {
                 CALL(float, int64_t, int64_t);
             }
-            // LCOV_EXCL_START
             case deprecated_rocsparse_indextype_u16:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-                // LCOV_EXCL_STOP
             }
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     case rocsparse_datatype_f32_c:
@@ -305,16 +278,12 @@ rocsparse_status rocsparse::gell2csr(rocsparse_handle          handle,
             {
                 CALL(rocsparse_float_complex, int32_t, int64_t);
             }
-            // LCOV_EXCL_START
             case deprecated_rocsparse_indextype_u16:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-                // LCOV_EXCL_STOP
             }
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
         case rocsparse_indextype_i64:
         {
@@ -328,27 +297,19 @@ rocsparse_status rocsparse::gell2csr(rocsparse_handle          handle,
             {
                 CALL(rocsparse_float_complex, int64_t, int64_t);
             }
-            // LCOV_EXCL_START
             case deprecated_rocsparse_indextype_u16:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-                // LCOV_EXCL_STOP
             }
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     case rocsparse_datatype_f64_r:
@@ -367,16 +328,12 @@ rocsparse_status rocsparse::gell2csr(rocsparse_handle          handle,
             {
                 CALL(double, int32_t, int64_t);
             }
-            // LCOV_EXCL_START
             case deprecated_rocsparse_indextype_u16:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-                // LCOV_EXCL_STOP
             }
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
         case rocsparse_indextype_i64:
         {
@@ -390,27 +347,19 @@ rocsparse_status rocsparse::gell2csr(rocsparse_handle          handle,
             {
                 CALL(double, int64_t, int64_t);
             }
-            // LCOV_EXCL_START
             case deprecated_rocsparse_indextype_u16:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-                // LCOV_EXCL_STOP
             }
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     case rocsparse_datatype_f64_c:
@@ -429,16 +378,12 @@ rocsparse_status rocsparse::gell2csr(rocsparse_handle          handle,
             {
                 CALL(rocsparse_double_complex, int32_t, int64_t);
             }
-            // LCOV_EXCL_START
             case deprecated_rocsparse_indextype_u16:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-                // LCOV_EXCL_STOP
             }
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
         case rocsparse_indextype_i64:
         {
@@ -452,32 +397,22 @@ rocsparse_status rocsparse::gell2csr(rocsparse_handle          handle,
             {
                 CALL(rocsparse_double_complex, int64_t, int64_t);
             }
-            // LCOV_EXCL_START
             case deprecated_rocsparse_indextype_u16:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
             }
-                // LCOV_EXCL_STOP
             }
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-            // LCOV_EXCL_STOP
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
     }
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 }
 
 rocsparse_status rocsparse::spmat_ell2csr_nnz(rocsparse_handle            handle,

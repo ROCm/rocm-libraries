@@ -4498,21 +4498,17 @@ try
     {
     case rocsparse_format_bell:
     {
-        // LCOV_EXCL_START
         RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
             rocsparse_status_invalid_value,
             "Cannot set the number of non-zeros of a Block ELL sparse matrix.");
-        // LCOV_EXCL_STOP
         break;
     }
 
     case rocsparse_format_ell:
     {
-        // LCOV_EXCL_START
         RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
             rocsparse_status_invalid_value,
             "Cannot set the number of non-zeros of an ELL sparse matrix.");
-        // LCOV_EXCL_STOP
         break;
     }
 

@@ -585,9 +585,7 @@ namespace rocsparse
                 *local_alpha = handle->alpha;
                 break;
             }
-                // LCOV_EXCL_START
             }
-            // LCOV_EXCL_STOP
         }
 
         return rocsparse_status_success;
@@ -1079,11 +1077,9 @@ try
 
     // Check if descriptors are initialized
     // Basically this never happens, but I let it here.
-    // LCOV_EXCL_START
     ROCSPARSE_CHECKARG(2, A, (A->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(3, x, (x->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(4, y, (y->init == false), rocsparse_status_not_initialized);
-    // LCOV_EXCL_STOP
 
     // Check for matching types while we do not support mixed precision computation
     ROCSPARSE_CHECKARG(2,

@@ -196,12 +196,10 @@ namespace rocsparse
 
         switch(static_cast<int>(source_indextype_))
         {
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-        // LCOV_EXCL_STOP
         case rocsparse_indextype_i32:
         {
             RETURN_IF_ROCSPARSE_ERROR(
@@ -215,9 +213,7 @@ namespace rocsparse
             return rocsparse_status_success;
         }
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     template <typename... P>
@@ -229,12 +225,10 @@ namespace rocsparse
 
         switch(static_cast<int>(target_indextype_))
         {
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-        // LCOV_EXCL_STOP
         case rocsparse_indextype_i32:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::convert_indexbase_array_compute_dispatch<int32_t>(
@@ -248,9 +242,7 @@ namespace rocsparse
             return rocsparse_status_success;
         }
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     template <typename TARGET, typename SOURCE>
@@ -312,12 +304,10 @@ namespace rocsparse
 
         switch(static_cast<int>(source_indextype_))
         {
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-        // LCOV_EXCL_STOP
         case rocsparse_indextype_i32:
         {
             RETURN_IF_ROCSPARSE_ERROR(
@@ -331,9 +321,7 @@ namespace rocsparse
             return rocsparse_status_success;
         }
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     template <typename... P>
@@ -345,12 +333,10 @@ namespace rocsparse
 
         switch(static_cast<int>(target_indextype_))
         {
-        // LCOV_EXCL_START
         case deprecated_rocsparse_indextype_u16:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
-        // LCOV_EXCL_STOP
         case rocsparse_indextype_i32:
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::convert_indexing_array_compute_dispatch<int32_t>(
@@ -364,9 +350,7 @@ namespace rocsparse
             return rocsparse_status_success;
         }
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     // Pairs without a specialization below have no kernel.
@@ -829,9 +813,7 @@ namespace rocsparse
             return rocsparse_status_success;
         }
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 
     template <typename... P>
@@ -907,9 +889,7 @@ namespace rocsparse
             return rocsparse_status_success;
         }
         }
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 }
 

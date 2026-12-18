@@ -269,10 +269,8 @@ try
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spildlt0(
         handle, spildlt0_descr, P, spildlt0_stage, buffer_size_in_bytes, buffer));
     return rocsparse_status_success;
-    // LCOV_EXCL_START
 }
 catch(...)
 {
     RETURN_ROCSPARSE_EXCEPTION();
 }
-// LCOV_EXCL_STOP

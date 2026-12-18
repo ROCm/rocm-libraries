@@ -38,6 +38,8 @@
 #include "unit_test_device_conv_common.hpp"
 
 #include "rocsparse_convert_array.hpp"
+#include "rocsparse_gell2csr.hpp"
+#include "rocsparse_gcoo2csr.hpp"
 #include "rocsparse_coo2dense_aos.hpp"
 #include "rocsparse_csxsldu.hpp"
 #include "rocsparse_ell2dense.hpp"
@@ -1948,5 +1950,103 @@ namespace
         std::string failed_call;
         EXPECT_EQ(sparse_to_sparse(handle, source.descr, target, false, &failed_call), st_size);
         EXPECT_EQ(failed_call, "rocsparse_sparse_to_sparse(compute)");
+    }
+
+    TEST_F(ConvInternal, ConvertArrayInvalidAndDeprecatedTypes)
+    {
+        Silence silence;
+        constexpr size_t n = 4;
+        DevBuf<int64_t>  src(n), dst(n);
+        const auto       u16_idx = static_cast<rocsparse_indextype>(1); // deprecated_rocsparse_indextype_u16
+        const auto       bad_idx = static_cast<rocsparse_indextype>(99);
+        const auto       bad_dt  = static_cast<rocsparse_datatype>(99);
+
+        // convert_indexbase_array_compute (different bases): u16 and invalid for target and source
+        EXPECT_EQ(rocsparse::convert_array(handle, n, u16_idx, dst.get(), base1, i32, src.get(), base0),
+                  rocsparse_status_not_implemented);
+        EXPECT_EQ(rocsparse::convert_array(handle, n, bad_idx, dst.get(), base1, i32, src.get(), base0),
+                  rocsparse_status_invalid_value);
+        EXPECT_EQ(rocsparse::convert_array(handle, n, i32, dst.get(), base1, u16_idx, src.get(), base0),
+                  rocsparse_status_not_implemented);
+        EXPECT_EQ(rocsparse::convert_array(handle, n, i32, dst.get(), base1, bad_idx, src.get(), base0),
+                  rocsparse_status_invalid_value);
+
+        // convert_indexing_array_compute (same base / strided): u16 and invalid for target and source
+        EXPECT_EQ(rocsparse::convert_array(handle, n, u16_idx, dst.get(), 1, i32, src.get(), 1),
+                  rocsparse_status_not_implemented);
+        EXPECT_EQ(rocsparse::convert_array(handle, n, bad_idx, dst.get(), 1, i32, src.get(), 1),
+                  rocsparse_status_invalid_value);
+        EXPECT_EQ(rocsparse::convert_array(handle, n, i32, dst.get(), 1, u16_idx, src.get(), 1),
+                  rocsparse_status_not_implemented);
+        EXPECT_EQ(rocsparse::convert_array(handle, n, i32, dst.get(), 1, bad_idx, src.get(), 1),
+                  rocsparse_status_invalid_value);
+
+        // convert_data_array_compute: invalid target and invalid source datatype
+        EXPECT_EQ(rocsparse::convert_array(handle, n, bad_dt, dst.get(), f32, src.get()),
+                  rocsparse_status_invalid_value);
+        EXPECT_EQ(rocsparse::convert_array(handle, n, f32, dst.get(), bad_dt, src.get()),
+                  rocsparse_status_invalid_value);
+    }
+
+    TEST_F(ConvInternal, Gell2CsrInvalidAndDeprecatedTypes)
+    {
+        Silence    silence;
+        MatDescr   ell_descr, csr_descr;
+        int64_t    nnz     = 0;
+        const auto u16_idx = static_cast<rocsparse_indextype>(1);
+        const auto bad_idx = static_cast<rocsparse_indextype>(99);
+        const auto bad_dt  = static_cast<rocsparse_datatype>(99);
+        const int64_t over = static_cast<int64_t>(std::numeric_limits<int32_t>::max()) + 1;
+
+        // gell2csr_nnz: i32 overflow checks on m, n, ell_width
+        EXPECT_EQ(rocsparse::gell2csr_nnz(handle, over, 1, ell_descr, 1, i32, nullptr, csr_descr, i32, nullptr, &nnz, rocsparse_pointer_mode_host),
+                  rocsparse_status_invalid_value);
+        EXPECT_EQ(rocsparse::gell2csr_nnz(handle, 1, over, ell_descr, 1, i32, nullptr, csr_descr, i32, nullptr, &nnz, rocsparse_pointer_mode_host),
+                  rocsparse_status_invalid_value);
+        EXPECT_EQ(rocsparse::gell2csr_nnz(handle, 1, 1, ell_descr, over, i32, nullptr, csr_descr, i32, nullptr, &nnz, rocsparse_pointer_mode_host),
+                  rocsparse_status_invalid_value);
+
+        // gell2csr_nnz: deprecated u16 and invalid indextypes
+        for(auto ell_it : {i32, i64})
+        {
+            EXPECT_EQ(rocsparse::gell2csr_nnz(handle, 1, 1, ell_descr, 1, ell_it, nullptr, csr_descr, u16_idx, nullptr, &nnz, rocsparse_pointer_mode_host),
+                      rocsparse_status_not_implemented);
+            EXPECT_EQ(rocsparse::gell2csr_nnz(handle, 1, 1, ell_descr, 1, ell_it, nullptr, csr_descr, bad_idx, nullptr, &nnz, rocsparse_pointer_mode_host),
+                      rocsparse_status_invalid_value);
+        }
+        EXPECT_EQ(rocsparse::gell2csr_nnz(handle, 1, 1, ell_descr, 1, u16_idx, nullptr, csr_descr, i32, nullptr, &nnz, rocsparse_pointer_mode_host),
+                  rocsparse_status_not_implemented);
+        EXPECT_EQ(rocsparse::gell2csr_nnz(handle, 1, 1, ell_descr, 1, bad_idx, nullptr, csr_descr, i32, nullptr, &nnz, rocsparse_pointer_mode_host),
+                  rocsparse_status_invalid_value);
+
+        // gell2csr: deprecated u16 and invalid indextypes for all 4 float/complex datatypes + invalid datatype
+        for(auto dt : {rocsparse_datatype_f32_r, rocsparse_datatype_f32_c, rocsparse_datatype_f64_r, rocsparse_datatype_f64_c})
+        {
+            for(auto rp_it : {i32, i64})
+            {
+                EXPECT_EQ(rocsparse::gell2csr(handle, 1, 1, ell_descr, 1, dt, nullptr, u16_idx, nullptr, csr_descr, dt, nullptr, rp_it, nullptr, u16_idx, nullptr),
+                          rocsparse_status_not_implemented);
+                EXPECT_EQ(rocsparse::gell2csr(handle, 1, 1, ell_descr, 1, dt, nullptr, bad_idx, nullptr, csr_descr, dt, nullptr, rp_it, nullptr, bad_idx, nullptr),
+                          rocsparse_status_invalid_value);
+            }
+            EXPECT_EQ(rocsparse::gell2csr(handle, 1, 1, ell_descr, 1, dt, nullptr, i32, nullptr, csr_descr, dt, nullptr, u16_idx, nullptr, i32, nullptr),
+                      rocsparse_status_not_implemented);
+            EXPECT_EQ(rocsparse::gell2csr(handle, 1, 1, ell_descr, 1, dt, nullptr, i32, nullptr, csr_descr, dt, nullptr, bad_idx, nullptr, i32, nullptr),
+                      rocsparse_status_invalid_value);
+        }
+        EXPECT_EQ(rocsparse::gell2csr(handle, 1, 1, ell_descr, 1, bad_dt, nullptr, i32, nullptr, csr_descr, bad_dt, nullptr, i32, nullptr, i32, nullptr),
+                  rocsparse_status_invalid_value);
+    }
+
+    TEST_F(ConvInternal, Gcoo2CsrInvalidTypes)
+    {
+        Silence    silence;
+        const auto bad_idx = static_cast<rocsparse_indextype>(99);
+        EXPECT_EQ(rocsparse::gcoo2csr(handle, i32, nullptr, 1, 1, bad_idx, nullptr, base0),
+                  rocsparse_status_invalid_value);
+        EXPECT_EQ(rocsparse::gcoo2csr(handle, i64, nullptr, 1, 1, bad_idx, nullptr, base0),
+                  rocsparse_status_invalid_value);
+        EXPECT_EQ(rocsparse::gcoo2csr(handle, bad_idx, nullptr, 1, 1, i32, nullptr, base0),
+                  rocsparse_status_invalid_value);
     }
 } // namespace

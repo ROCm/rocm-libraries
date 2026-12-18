@@ -348,9 +348,7 @@ try
        compute_type != x->data_type || //
        compute_type != y->data_type)
     {
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-        // LCOV_EXCL_STOP
     }
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spitsv_dynamic_dispatch(mat->row_type,
                                                                  mat->col_type,
