@@ -44,6 +44,30 @@ def test_legacy_kernels_come_out_of_observe_unchanged(tmp_path):
     assert corpus.compareDigests(default, observe) == []
 
 
+@pytest.mark.parametrize("skipped", [1, 2])
+def test_a_recorded_kernel_whose_read_cursor_misses_a_swap_is_refused(monkeypatch, capsys, skipped):
+    """The storage check cannot see this fault: it takes its candidates from the cursor that is
+    wrong. K6 compares the tokens with the swaps of the read address."""
+    from tensilelite.Components.GirFrame import Recorder
+    monkeypatch.setattr(Recorder, "RECORDED_FAMILIES",
+                        Recorder.RECORDED_FAMILIES | {Families.TDM2_PGR2})
+    entry = next(entry for entry in corpus.MANIFEST
+                 if any(family == Families.TDM2_PGR2 for family, _ in entry.expect))
+    swapRead, calls = Recorder.LdsCursor.swapRead, []
+
+    def missing(cursor):
+        calls.append(cursor)
+        if len(calls) != skipped:
+            swapRead(cursor)
+
+    monkeypatch.setattr(Recorder.LdsCursor, "swapRead", missing)
+    (kernel,) = corpus.digestManifest((entry,), tokens=False, overrides=_mode("observe"))["kernels"]
+    assert len(calls) >= skipped
+    # The writer turns the refusal into a warning and an error code.
+    assert kernel["err"] != 0
+    assert "LDS read(s) carry the token of another LDS buffer" in capsys.readouterr().out
+
+
 def test_a_recorded_kernel_comes_out_of_observe_unchanged_and_its_frame_dumps_agree(monkeypatch,
                                                                                     tmp_path):
     """Recording tdm2_pgr2 as well takes the recorder, Finalize, the contract StinkyTofu imports and
