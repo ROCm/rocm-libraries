@@ -8,8 +8,8 @@ its ``divides`` knobs), one kernel for every ranked graph left uncovered, and ea
 graph's best kernel while its gain over the best kept kernel exceeds epsilon: the
 smallest grid value at or above the round-to-round noise floor that fits the budget.
 Rankings are the ``WinnerCacheFile.hpp`` shards of the successful timing phases of a
-``tools/sweep.py`` output: ``v:2`` whole-graph records for an unslotted engine, ``v:3``
-slot records for a slotted one (its ``v:3`` program lines are validated and rank
+``tools/sweep.py`` output: ``v:4`` whole-graph records for an unslotted engine, ``v:5``
+slot records for a slotted one (its ``v:5`` program lines are validated and rank
 nothing). A slotted engine reduces per slot: each slot's (graph, device) rankings,
 floor, coverage, noise floor and epsilon use that slot's own kernels and the
 ``reduction.fields`` its own ``kmd_fields`` declare; pass ``--kdp`` once per pack. The
@@ -56,7 +56,7 @@ from codegen.models import EVERY_ARCH  # noqa: E402
 
 # WinnerCacheFile.hpp detail::WINNER_LINE_*: line, device and entry fields; version.
 _LINE_FIELDS = frozenset({"v", "graph", "device", "entries"})
-# A slot record is the v2 line plus `slot`; a `program` line holds the slot-to-kernel
+# A slot record is the v4 line plus `slot`; a `program` line holds the slot-to-kernel
 # picks and the total time instead of `entries`.
 _SLOT_LINE_FIELDS = _LINE_FIELDS | {"slot"}
 _PROGRAM_LINE_FIELDS = frozenset({"v", "graph", "device", "program", "time_ms"})
@@ -70,13 +70,18 @@ _DEVICE_FIELDS = frozenset(
         "memory_bus_width",
         "memory_clock_rate",
         "shared_mem_per_block",
+        "clock_rate",
+        "l2_cache_size",
+        "regs_per_block",
+        "xcd_count",
+        "physical_multi_processor_count",
     }
 )
 _ENTRY_FIELDS = frozenset({"kernel_id", "pack_id", "dispatch_id", "time_ms"})
 # WINNER_LINE_FORMAT_VERSION: an unslotted engine's whole-graph records.
 # WINNER_LINE_SLOTTED_FORMAT_VERSION: a slotted engine's slot records and program lines.
-_WHOLE_GRAPH_VERSION = 2
-_SLOTTED_VERSION = 3
+_WHOLE_GRAPH_VERSION = 4
+_SLOTTED_VERSION = 5
 _LINE_FORMAT_VERSIONS = (_WHOLE_GRAPH_VERSION, _SLOTTED_VERSION)
 # GraphContentKey.hpp CONTENT_FIELD: the graph half of a line, the raw Graph flatbuffer.
 _GRAPH_FIELDS = frozenset({"content_base64"})
@@ -298,7 +303,7 @@ def graph_identity(graph, where: str) -> str:
 @dataclass(frozen=True)
 class WinnerLine:
     """One decoded shard line (``WinnerCacheFile.hpp`` ``decodeWinnerLine``): a
-    whole-graph record (v2), a slot record (v3 with ``slot``) or a program line (v3
+    whole-graph record (v4), a slot record (v5 with ``slot``) or a program line (v5
     with ``picks``: ``(slot, kernel_id)`` in slot order, and ``time_ms``)."""
 
     version: int
@@ -408,8 +413,8 @@ def read_lines(path) -> list:
 def read_shard(path) -> dict:
     """``{key: [entry, ...]}`` for one winner-cache shard; the last line per key wins.
 
-    The keys are `WinnerLine.key`: a v2 record's is its ``(graph, device)``, a v3 slot
-    record's adds the slot. A v3 program line is validated and ranks nothing."""
+    The keys are `WinnerLine.key`: a v4 record's is its ``(graph, device)``, a v5 slot
+    record's adds the slot. A v5 program line is validated and ranks nothing."""
     return {line.key: line.entries for line in read_lines(path) if line.key is not None}
 
 
@@ -446,7 +451,7 @@ def _ranked(shard, slots) -> dict:
             )
         if slots is not None and slot is None:
             raise ReduceError(
-                f"{shard}: a whole-graph v2 record in the sweep of a slotted engine"
+                f"{shard}: a whole-graph v4 record in the sweep of a slotted engine"
             )
         if slots is not None and slot not in slots:
             raise ReduceError(

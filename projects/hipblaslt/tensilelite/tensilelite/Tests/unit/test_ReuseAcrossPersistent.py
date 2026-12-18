@@ -113,6 +113,7 @@ def _codegenKernel(**overrides):
         "UseCustomMainLoopSchedule": 0,
         "SuppressNoLoadLoop": True,
         "HalfPLR": 0,
+        "_HalfPLR": 0,
     }
     kernel.update(overrides)
     return kernel
@@ -235,6 +236,7 @@ def _make_params(gfx1250_iim, **overrides):
         "DirectToVgprSparseMetadata": False,
         "WorkGroupMapping": 1,
         "HalfPLR": 0,
+        "_HalfPLR": 0,
     }
     params.update(overrides)
     mi_params = matrixInstructionToMIParameters(
@@ -676,6 +678,18 @@ def test_rap_checks_the_k_remainder_against_the_final_asem(
             {"UseSubtileImpl": True, "PrefetchAcrossPersistent": 0},
             "ReuseAcrossPersistent is not implemented for the subtile path",
             id="with_subtile",
+        ),
+        pytest.param(
+            # RAP runs on the persistent loop, which the loop model does not model at all, so
+            # the reject names the loop rather than this one of its users.
+            {"UseLoopModel": True},
+            "UseLoopModel not supported with a persistent kernel",
+            id="with_loop_model",
+        ),
+        pytest.param(
+            {"UseLoopModel": True, "PrefetchGlobalRead": 1, "ExpandPointerSwap": True},
+            "UseLoopModel not supported with ExpandPointerSwap",
+            id="loop_model_with_expand_pointer_swap",
         ),
     ],
 )

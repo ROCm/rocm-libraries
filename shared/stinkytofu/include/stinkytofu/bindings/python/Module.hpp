@@ -116,6 +116,7 @@
     X(VgprMsbMode, int)                           \
     X(RequiresXCntForVolatileVMEM, bool)          \
     X(EnableXnackReplay, bool)                    \
+    X(RequiresVNopAfterTensorOp, bool)            \
     X(EnableSwInstructionPrefetchRelStatic, bool) \
     X(EnableSwInstructionPrefetchAbs, bool)       \
     X(SwInstructionPrefetchAbsBaseSgpr, int)      \
@@ -163,6 +164,7 @@
     X(PrefetchLeadMinStageWmmas, int, 64) /* shorter stages run with no lead */                    \
     X(DsSpread, bool, true)               /* even ds_load spread over the WMMAs */                 \
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
+    X(DsCatchUpMode, int, 0)              /* 0 Manual, 1 Auto */                                   \
     X(DsCatchUpPace, int, 2)              /* extra ds_loads per batch when behind the even line */ \
     X(WmmaQueueCoverCycles, int, -1)      /* queued WMMA cover kept; < 0 = automatic, 0 = off */   \
     X(DsReadCyclesPerLoad, int, 6)        /* LDS return rate (cycles per ds_load); 0 = off */      \
@@ -174,6 +176,14 @@
     X(VgprMsbUnusedSlotsDontCare, bool, true)
 
 namespace stinkytofu {
+/// Module option `DsCatchUpMode`: 0 / Manual, 1 / Auto. A yaml string and `--ds-catch-up-mode`
+/// share this parser.
+inline std::optional<int> parseDsCatchUpModeToken(std::string_view token) {
+    if (token == "Manual" || token == "manual" || token == "0") return 0;
+    if (token == "Auto" || token == "auto" || token == "1") return 1;
+    return std::nullopt;
+}
+
 /**
  * @brief Assembly IR Module container
  *

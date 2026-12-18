@@ -37,6 +37,7 @@
 
 #include <hiptensor/hiptensor.h>
 
+#include "api_boundary.hpp"
 #include "backends/common/registry.hpp"
 #include "data_types.hpp"
 #include "hiptensor_options.hpp"
@@ -118,7 +119,91 @@ static hiptensorStatus_t checkElementwiseModes(char const*                     a
     return HIPTENSOR_STATUS_SUCCESS;
 }
 
+// A reduction computes D = alpha * reduce(opA(A)) + beta * opC(C), reducing the modes of A that C
+// does not carry. Rejected here:
+//  - D with a data type, extents, strides or modes other than C's
+//    (HIPTENSOR_STATUS_NOT_SUPPORTED);
+//  - a mode repeated within A or C, which leaves no unambiguous way to align C to A
+//    (HIPTENSOR_STATUS_NOT_SUPPORTED);
+//  - a mode of C that A does not carry, which would have to be broadcast rather than reduced
+//    (HIPTENSOR_STATUS_NOT_SUPPORTED);
+//  - a mode of C whose extent differs from its extent in A (HIPTENSOR_STATUS_INVALID_VALUE).
+static hiptensorStatus_t checkReductionModes(char const*                      apiFuncName,
+                                             hiptensorTensorDescriptor const& descA,
+                                             std::vector<int32_t> const&      modeA,
+                                             hiptensorTensorDescriptor const& descC,
+                                             std::vector<int32_t> const&      modeC,
+                                             hiptensorTensorDescriptor const& descD,
+                                             std::vector<int32_t> const&      modeD)
+{
+    auto& logger = *hiptensor::Logger::instance();
+    char  msg[256];
+
+    // The alignment requirements of C and D may differ.
+    auto const sameLayoutCD = descC.mType == descD.mType && descC.mLengths == descD.mLengths
+                              && descC.mStrides == descD.mStrides;
+    if(!sameLayoutCD || modeC != modeD)
+    {
+        snprintf(msg,
+                 sizeof(msg),
+                 "Reduction where D has a data type, extents, strides or modes other than C's is "
+                 "not supported (%s)",
+                 hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
+        logger.logError(apiFuncName, msg);
+        return HIPTENSOR_STATUS_NOT_SUPPORTED;
+    }
+
+    for(auto const& [modes, name] : {std::pair{&modeA, "A"}, std::pair{&modeC, "C"}})
+    {
+        auto seen = std::set<int32_t>();
+        for(auto mode : *modes)
+        {
+            if(!seen.insert(mode).second)
+            {
+                snprintf(msg,
+                         sizeof(msg),
+                         "Reduction where mode %s is repeated within %s is not supported",
+                         hiptensor::modeName(mode).c_str(),
+                         name);
+                logger.logError(apiFuncName, msg);
+                return HIPTENSOR_STATUS_NOT_SUPPORTED;
+            }
+        }
+    }
+
+    for(std::size_t i = 0; i < modeC.size(); i++)
+    {
+        auto modeInA = std::find(modeA.cbegin(), modeA.cend(), modeC[i]);
+        if(modeInA == modeA.cend())
+        {
+            snprintf(msg,
+                     sizeof(msg),
+                     "Reduction where C and D carry mode %s that A does not carry is not "
+                     "supported",
+                     hiptensor::modeName(modeC[i]).c_str());
+            logger.logError(apiFuncName, msg);
+            return HIPTENSOR_STATUS_NOT_SUPPORTED;
+        }
+
+        auto const extentA = descA.mLengths[std::distance(modeA.cbegin(), modeInA)];
+        if(descC.mLengths[i] != extentA)
+        {
+            snprintf(msg,
+                     sizeof(msg),
+                     "Mode %s has extent %zu in A but extent %zu in C and D",
+                     hiptensor::modeName(modeC[i]).c_str(),
+                     extentA,
+                     descC.mLengths[i]);
+            logger.logError(apiFuncName, msg);
+            return HIPTENSOR_STATUS_INVALID_VALUE;
+        }
+    }
+
+    return HIPTENSOR_STATUS_SUCCESS;
+}
+
 hiptensorStatus_t hiptensorCreate(hiptensorHandle_t* handle)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -244,7 +329,8 @@ hiptensorStatus_t hiptensorCreate(hiptensorHandle_t* handle)
     }
     else
     {
-        newHandle->setPlanCache(std::make_unique<hiptensor::PlanCache>());
+        newHandle->setPlanCache(std::make_unique<hiptensor::PlanCache>(
+            device.getArchName(), static_cast<uint32_t>(device.getCuCount())));
         snprintf(msg, sizeof(msg), "Plan Cache is enabled.");
         logger->logAPITrace("hiptensorCreate", msg);
     }
@@ -257,8 +343,13 @@ hiptensorStatus_t hiptensorCreate(hiptensorHandle_t* handle)
     *handle = newHandle.release();
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreate");
+}
 
 hiptensorStatus_t hiptensorDestroy(hiptensorHandle_t handle)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -277,6 +368,10 @@ hiptensorStatus_t hiptensorDestroy(hiptensorHandle_t handle)
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorDestroy");
+}
 
 // Logs that the argument `name` of `apiFuncName` is null and returns `errorCode`.
 static hiptensorStatus_t
@@ -294,6 +389,7 @@ static hiptensorStatus_t
 
 hiptensorStatus_t hiptensorHandleResizePlanCache(hiptensorHandle_t handle,
                                                  const uint32_t    numEntries)
+try
 {
     if(handle == nullptr)
         return nullArgumentError(
@@ -309,9 +405,14 @@ hiptensorStatus_t hiptensorHandleResizePlanCache(hiptensorHandle_t handle,
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorHandleResizePlanCache");
+}
 
 hiptensorStatus_t hiptensorHandleWritePlanCacheToFile(const hiptensorHandle_t handle,
                                                       const char              fileName[])
+try
 {
     constexpr auto apiFuncName = "hiptensorHandleWritePlanCacheToFile";
     if(handle == nullptr)
@@ -324,10 +425,15 @@ hiptensorStatus_t hiptensorHandleWritePlanCacheToFile(const hiptensorHandle_t ha
 
     return handle->getPlanCache()->writeFile(fileName);
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorHandleWritePlanCacheToFile");
+}
 
 hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(hiptensorHandle_t handle,
                                                        const char        fileName[],
                                                        uint32_t*         numCachelinesRead)
+try
 {
     constexpr auto apiFuncName = "hiptensorHandleReadPlanCacheFromFile";
     if(handle == nullptr)
@@ -344,16 +450,18 @@ hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(hiptensorHandle_t handle,
         return HIPTENSOR_STATUS_SUCCESS;
     }
 
-    hiptensorStatus_t retVal = handle->getPlanCache()->readFile(fileName);
-    if(retVal == HIPTENSOR_STATUS_SUCCESS)
-        (*numCachelinesRead) = handle->getPlanCache()->getCachelinesNum();
-    return retVal;
+    return handle->getPlanCache()->readFile(fileName, *numCachelinesRead);
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorHandleReadPlanCacheFromFile");
 }
 
 // The kernel cache belongs to the backend that keeps one. Without such a backend there is
 // nothing to write or read, and both calls succeed without touching the file.
 hiptensorStatus_t hiptensorWriteKernelCacheToFile(const hiptensorHandle_t handle,
                                                   const char              fileName[])
+try
 {
     if(handle == nullptr)
     {
@@ -365,8 +473,13 @@ hiptensorStatus_t hiptensorWriteKernelCacheToFile(const hiptensorHandle_t handle
     }
     return hiptensor::backend::writeKernelCache(handle, fileName);
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorWriteKernelCacheToFile");
+}
 
 hiptensorStatus_t hiptensorReadKernelCacheFromFile(hiptensorHandle_t handle, const char fileName[])
+try
 {
     if(handle == nullptr)
     {
@@ -378,6 +491,10 @@ hiptensorStatus_t hiptensorReadKernelCacheFromFile(hiptensorHandle_t handle, con
     }
     return hiptensor::backend::readKernelCache(handle, fileName);
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorReadKernelCacheFromFile");
+}
 
 hiptensorStatus_t hiptensorCreateTensorDescriptor(const hiptensorHandle_t      handle,
                                                   hiptensorTensorDescriptor_t* desc,
@@ -386,6 +503,7 @@ hiptensorStatus_t hiptensorCreateTensorDescriptor(const hiptensorHandle_t      h
                                                   const int64_t                strides[],
                                                   hiptensorDataType_t          dataType,
                                                   uint32_t                     alignmentRequirement)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -485,7 +603,7 @@ hiptensorStatus_t hiptensorCreateTensorDescriptor(const hiptensorHandle_t      h
         return HIPTENSOR_STATUS_ARCH_MISMATCH;
     }
 
-    *desc = new hiptensorTensorDescriptor();
+    auto descGuard = hiptensor::OutputGuard(desc, new hiptensorTensorDescriptor());
 
     if(strides)
     {
@@ -517,7 +635,12 @@ hiptensorStatus_t hiptensorCreateTensorDescriptor(const hiptensorHandle_t      h
         }
     }
 
+    descGuard.commit();
     return HIPTENSOR_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreateTensorDescriptor");
 }
 
 hiptensorStatus_t hiptensorDestroyTensorDescriptor(hiptensorTensorDescriptor_t desc)
@@ -620,6 +743,7 @@ hiptensorStatus_t
                                              hiptensorOperationDescriptorAttribute_t attr,
                                              const void*                             buf,
                                              size_t                                  sizeInBytes)
+try
 {
     constexpr auto apiFuncName = "hiptensorOperationDescriptorSetAttribute";
     if(auto status = checkAttributeObject(apiFuncName, handle, desc, "desc");
@@ -647,6 +771,10 @@ hiptensorStatus_t
     }
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorOperationDescriptorSetAttribute");
+}
 
 hiptensorStatus_t
     hiptensorOperationDescriptorGetAttribute(const hiptensorHandle_t                 handle,
@@ -654,6 +782,7 @@ hiptensorStatus_t
                                              hiptensorOperationDescriptorAttribute_t attr,
                                              void*                                   buf,
                                              size_t                                  sizeInBytes)
+try
 {
     constexpr auto apiFuncName = "hiptensorOperationDescriptorGetAttribute";
     if(auto status = checkAttributeObject(apiFuncName, handle, desc, "desc");
@@ -681,6 +810,10 @@ hiptensorStatus_t
     }
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorOperationDescriptorGetAttribute");
+}
 
 hiptensorStatus_t hiptensorCreatePermutation(const hiptensorHandle_t            handle,
                                              hiptensorOperationDescriptor_t*    desc,
@@ -690,6 +823,7 @@ hiptensorStatus_t hiptensorCreatePermutation(const hiptensorHandle_t            
                                              const hiptensorTensorDescriptor_t  descB,
                                              const int32_t                      modeB[],
                                              const hiptensorComputeDescriptor_t descCompute)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -738,7 +872,7 @@ hiptensorStatus_t hiptensorCreatePermutation(const hiptensorHandle_t            
         return status;
     }
 
-    *desc = new hiptensorOperationDescriptor();
+    auto descGuard = hiptensor::OutputGuard(desc, new hiptensorOperationDescriptor());
 
     (*desc)->mTag        = 0u;
     (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
@@ -769,7 +903,12 @@ hiptensorStatus_t hiptensorCreatePermutation(const hiptensorHandle_t            
     (*desc)->mOpABC       = HIPTENSOR_OP_IDENTITY;
     (*desc)->mDescCompute = descCompute;
 
+    descGuard.commit();
     return HIPTENSOR_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreatePermutation");
 }
 
 hiptensorStatus_t hiptensorCreateElementwiseBinary(const hiptensorHandle_t            handle,
@@ -784,6 +923,7 @@ hiptensorStatus_t hiptensorCreateElementwiseBinary(const hiptensorHandle_t      
                                                    const int32_t                      modeD[],
                                                    hiptensorOperator_t                opAC,
                                                    const hiptensorComputeDescriptor_t descCompute)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -851,7 +991,8 @@ hiptensorStatus_t hiptensorCreateElementwiseBinary(const hiptensorHandle_t      
         return status;
     }
 
-    *desc                = new hiptensorOperationDescriptor();
+    auto descGuard = hiptensor::OutputGuard(desc, new hiptensorOperationDescriptor());
+
     (*desc)->mTag        = 0u;
     (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
     (*desc)->mFlops      = 0.0f;
@@ -881,7 +1022,12 @@ hiptensorStatus_t hiptensorCreateElementwiseBinary(const hiptensorHandle_t      
     (*desc)->mOpABC       = HIPTENSOR_OP_IDENTITY;
     (*desc)->mDescCompute = descCompute;
 
+    descGuard.commit();
     return HIPTENSOR_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreateElementwiseBinary");
 }
 
 hiptensorStatus_t hiptensorCreateElementwiseTrinary(const hiptensorHandle_t            handle,
@@ -900,6 +1046,7 @@ hiptensorStatus_t hiptensorCreateElementwiseTrinary(const hiptensorHandle_t     
                                                     hiptensorOperator_t                opAB,
                                                     hiptensorOperator_t                opABC,
                                                     const hiptensorComputeDescriptor_t descCompute)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -975,7 +1122,8 @@ hiptensorStatus_t hiptensorCreateElementwiseTrinary(const hiptensorHandle_t     
         }
     }
 
-    *desc                = new hiptensorOperationDescriptor();
+    auto descGuard = hiptensor::OutputGuard(desc, new hiptensorOperationDescriptor());
+
     (*desc)->mTag        = 0u;
     (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
     (*desc)->mFlops      = 0.0f;
@@ -1005,7 +1153,12 @@ hiptensorStatus_t hiptensorCreateElementwiseTrinary(const hiptensorHandle_t     
     (*desc)->mOpABC       = opABC;
     (*desc)->mDescCompute = descCompute;
 
+    descGuard.commit();
     return HIPTENSOR_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreateElementwiseTrinary");
 }
 
 hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            handle,
@@ -1020,6 +1173,7 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
                                            const int32_t                      modeD[],
                                            hiptensorOperator_t                opReduce,
                                            const hiptensorComputeDescriptor_t descCompute)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1041,6 +1195,17 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
     if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
         return checkResult;
+    }
+
+    auto modeAV = std::vector<int32_t>(modeA, modeA + descA->mLengths.size());
+    auto modeCV = std::vector<int32_t>(modeC, modeC + descC->mLengths.size());
+    auto modeDV = std::vector<int32_t>(modeD, modeD + descD->mLengths.size());
+
+    if(auto status = checkReductionModes(
+           "hiptensorCreateReduction", *descA, modeAV, *descC, modeCV, *descD, modeDV);
+       status != HIPTENSOR_STATUS_SUCCESS)
+    {
+        return status;
     }
 
     if(auto status = hiptensor::checkComputeDescriptor("hiptensorCreateReduction", descCompute);
@@ -1065,7 +1230,8 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
         return status;
     }
 
-    *desc                = new hiptensorOperationDescriptor();
+    auto descGuard = hiptensor::OutputGuard(desc, new hiptensorOperationDescriptor());
+
     (*desc)->mTag        = 0u;
     (*desc)->mScalarType = *hiptensor::convertToHipTensorDataType(descCompute);
     (*desc)->mFlops      = 0.0f;
@@ -1078,16 +1244,16 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
     (*desc)->mContractionOpId = 0;
 
     (*desc)->mDescA       = descA;
-    (*desc)->mModeA       = std::vector<int32_t>(modeA, modeA + descA->mLengths.size());
+    (*desc)->mModeA       = std::move(modeAV);
     (*desc)->mOpA         = opA;
     (*desc)->mDescB       = nullptr;
     (*desc)->mModeB       = {};
     (*desc)->mOpB         = HIPTENSOR_OP_IDENTITY;
     (*desc)->mDescC       = descC;
-    (*desc)->mModeC       = std::vector<int32_t>(modeC, modeC + descC->mLengths.size());
+    (*desc)->mModeC       = std::move(modeCV);
     (*desc)->mOpC         = opC;
     (*desc)->mDescD       = descD;
-    (*desc)->mModeD       = std::vector<int32_t>(modeD, modeD + descD->mLengths.size());
+    (*desc)->mModeD       = std::move(modeDV);
     (*desc)->mOpD         = HIPTENSOR_OP_IDENTITY;
     (*desc)->mDescE       = nullptr;
     (*desc)->mModeE       = {};
@@ -1095,7 +1261,12 @@ hiptensorStatus_t hiptensorCreateReduction(const hiptensorHandle_t            ha
     (*desc)->mOpABC       = HIPTENSOR_OP_IDENTITY;
     (*desc)->mDescCompute = descCompute;
 
+    descGuard.commit();
     return HIPTENSOR_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreateReduction");
 }
 
 hiptensorStatus_t contractionCreatePlanPreference(const hiptensorHandle_t   handle,
@@ -1107,6 +1278,7 @@ hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensorHandle_t    handl
                                                 hiptensorPlanPreference_t* pref,
                                                 hiptensorAlgo_t            algo,
                                                 hiptensorJitMode_t         jitMode)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1131,6 +1303,10 @@ hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensorHandle_t    handl
     (*pref)->mSolution.store(nullptr);
 
     return HIPTENSOR_STATUS_SUCCESS;
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreatePlanPreference");
 }
 
 hiptensorStatus_t hiptensorDestroyPlanPreference(hiptensorPlanPreference_t pref)
@@ -1170,6 +1346,7 @@ hiptensorStatus_t hiptensorPlanPreferenceSetAttribute(const hiptensorHandle_t   
                                                       hiptensorPlanPreferenceAttribute_t attr,
                                                       const void*                        buf,
                                                       size_t sizeInBytes)
+try
 {
     constexpr auto apiFuncName = "hiptensorPlanPreferenceSetAttribute";
     if(auto status = checkAttributeObject(apiFuncName, handle, pref, "pref");
@@ -1194,12 +1371,17 @@ hiptensorStatus_t hiptensorPlanPreferenceSetAttribute(const hiptensorHandle_t   
     std::memcpy(value, buf, size);
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorPlanPreferenceSetAttribute");
+}
 
 hiptensorStatus_t hiptensorPlanGetAttribute(const hiptensorHandle_t  handle,
                                             const hiptensorPlan_t    plan,
                                             hiptensorPlanAttribute_t attr,
                                             void*                    buf,
                                             size_t                   sizeInBytes)
+try
 {
     constexpr auto apiFuncName = "hiptensorPlanGetAttribute";
     if(auto status = checkAttributeObject(apiFuncName, handle, plan, "plan");
@@ -1223,12 +1405,17 @@ hiptensorStatus_t hiptensorPlanGetAttribute(const hiptensorHandle_t  handle,
         return HIPTENSOR_STATUS_NOT_SUPPORTED;
     }
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorPlanGetAttribute");
+}
 
 hiptensorStatus_t hiptensorEstimateWorkspaceSize(const hiptensorHandle_t              handle,
                                                  const hiptensorOperationDescriptor_t desc,
                                                  const hiptensorPlanPreference_t      planPref,
                                                  const hiptensorWorksizePreference_t  workspacePref,
                                                  uint64_t* workspaceSizeEstimate)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1257,12 +1444,17 @@ hiptensorStatus_t hiptensorEstimateWorkspaceSize(const hiptensorHandle_t        
     context.workspacePref = workspacePref;
     return hiptensor::backend::estimateWorkspace(context, *workspaceSizeEstimate);
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorEstimateWorkspaceSize");
+}
 
 hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handle,
                                       hiptensorPlan_t*                     plan,
                                       const hiptensorOperationDescriptor_t desc,
                                       const hiptensorPlanPreference_t      pref,
                                       uint64_t                             workspaceSizeLimit)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1316,15 +1508,6 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
     newPlan->mOpDesc = newPlan->mOwnedOpDesc.get();
     newPlan->mPref   = newPlan->mOwnedPref.get();
 
-    // A reduction that keeps the rank reduces nothing: hiptensorReduce runs it as the
-    // elementwise binary operation D = alpha * A + beta * C. Set that operation here,
-    // while the plan is private to this call, so executions sharing the plan only read it.
-    if(desc->mOperationType == HIPTENSOR_REDUCTION && desc->mDescA != nullptr
-       && desc->mDescD != nullptr && desc->mDescA->mLengths.size() == desc->mDescD->mLengths.size())
-    {
-        newPlan->mOwnedOpDesc->mOpAC = HIPTENSOR_OP_ADD;
-    }
-
     // The backend is selected and prepared now, for every operation. The plan keeps its own copy
     // of the descriptors, so the problem the backend checks is the one every execution runs.
     auto status = hiptensor::backend::createPlanBackend(handle, newPlan, workspaceSizeLimit);
@@ -1333,6 +1516,10 @@ hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handl
         *plan = ownedPlan.release();
     }
     return status;
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorCreatePlan");
 }
 
 hiptensorStatus_t hiptensorDestroyPlan(hiptensorPlan_t plan)
@@ -1343,13 +1530,18 @@ hiptensorStatus_t hiptensorDestroyPlan(hiptensorPlan_t plan)
 
 const char* hiptensorGetErrorString(const hiptensorStatus_t error)
 {
-    using hiptensor::Logger;
-    auto& logger = Logger::instance();
-
-    // Log API access
-    char msg[128];
-    snprintf(msg, sizeof(msg), "error=0x%0*llX", 2 * (int)sizeof(void*), (unsigned long long)error);
-    logger->logAPITrace("hiptensorGetErrorString", msg);
+    // Log API access. The string is returned even if logging throws (e.g. from the logger
+    // callback).
+    try
+    {
+        char msg[128];
+        snprintf(
+            msg, sizeof(msg), "error=0x%0*llX", 2 * (int)sizeof(void*), (unsigned long long)error);
+        hiptensor::Logger::instance()->logAPITrace("hiptensorGetErrorString", msg);
+    }
+    catch(...)
+    {
+    }
 
     if(error == HIPTENSOR_STATUS_SUCCESS)
         return "HIPTENSOR_STATUS_SUCCESS";
@@ -1382,6 +1574,7 @@ const char* hiptensorGetErrorString(const hiptensorStatus_t error)
 }
 
 hiptensorStatus_t hiptensorLoggerSetCallback(hiptensorLoggerCallback_t callback)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1409,8 +1602,13 @@ hiptensorStatus_t hiptensorLoggerSetCallback(hiptensorLoggerCallback_t callback)
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorLoggerSetCallback");
+}
 
 hiptensorStatus_t hiptensorLoggerSetFile(FILE* file)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1434,8 +1632,13 @@ hiptensorStatus_t hiptensorLoggerSetFile(FILE* file)
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorLoggerSetFile");
+}
 
 hiptensorStatus_t hiptensorLoggerOpenFile(const char* logFile)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1456,8 +1659,13 @@ hiptensorStatus_t hiptensorLoggerOpenFile(const char* logFile)
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorLoggerOpenFile");
+}
 
 hiptensorStatus_t hiptensorLoggerSetLevel(hiptensorLogLevel_t level)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1482,8 +1690,13 @@ hiptensorStatus_t hiptensorLoggerSetLevel(hiptensorLogLevel_t level)
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorLoggerSetLevel");
+}
 
 hiptensorStatus_t hiptensorLoggerSetMask(int32_t mask)
+try
 {
     using hiptensor::Logger;
     auto& logger = Logger::instance();
@@ -1508,8 +1721,13 @@ hiptensorStatus_t hiptensorLoggerSetMask(int32_t mask)
 
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorLoggerSetMask");
+}
 
 hiptensorStatus_t hiptensorLoggerForceDisable()
+try
 {
     // Log API trace
     auto& logger = hiptensor::Logger::instance();
@@ -1517,8 +1735,13 @@ hiptensorStatus_t hiptensorLoggerForceDisable()
     logger->disable();
     return HIPTENSOR_STATUS_SUCCESS;
 }
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorLoggerForceDisable");
+}
 
 int hiptensorGetHiprtVersion()
+try
 {
     // Log API trace
     auto& logger = hiptensor::Logger::instance();
@@ -1535,6 +1758,11 @@ int hiptensorGetHiprtVersion()
     }
 
     return version;
+}
+catch(...)
+{
+    hiptensor::statusFromException("hiptensorGetHiprtVersion");
+    return -1;
 }
 
 size_t hiptensorGetVersion()
