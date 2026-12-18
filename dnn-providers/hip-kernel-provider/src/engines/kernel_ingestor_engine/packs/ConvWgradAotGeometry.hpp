@@ -76,9 +76,9 @@ constexpr int64_t effectiveWsReplicas(int64_t wsReplicas)
 {
     return wsReplicas != 0 ? wsReplicas : DEFAULT_WS_REPLICAS;
 }
-/// Largest split-K degree a ws-store two-stage instance launches at: the workspace already holds
-/// DEFAULT_WS_REPLICAS slabs per group (slab bytes S x dW x 4; 4 left W6-class rows under-split).
-constexpr int64_t WS_STORE_MAX_SPLIT = 8;
+/// Largest split-K degree a ws-store two-stage instance launches at, itself capped at the replica
+/// slabs its binary was built with (slab bytes S x dW x 4; 4 left W6-class rows under-split).
+constexpr int64_t WS_STORE_MAX_SPLIT = 16;
 /// WS_STORE_MAX_SPLIT (the one place a plan reads the cap).
 constexpr int64_t wsStoreMaxSplit()
 {
