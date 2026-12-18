@@ -29,8 +29,11 @@
 // neither C nor the previous contents of D are read and C may be nullptr; with both, D = 0. NaN
 // and Inf in a tensor that is not read don't reach D. These tests check it, exactly, for a
 // reduction of a 4 x 3 tensor along its second mode and for a reduction whose output keeps the
-// only mode of A (nothing to reduce), with FP32 data and small integers.
+// only mode of A (nothing to reduce), with small integers, for every compute type: FP32, FP64,
+// FP16 and BF16 data, with scaling factors of the compute type (FP16 and BF16 data both with
+// their own compute type and with FP32).
 
+#include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
 
@@ -126,9 +129,39 @@ namespace
         return v;
     }
 
+    // Data of type Data (hiptensorDataType_t DataType) with scaling factors of type Scalar
+    // (compute type Compute).
+    template <typename Data,
+              hiptensorDataType_t DataType,
+              typename Scalar,
+              hiptensorComputeDescriptor_t Compute>
+    struct Config
+    {
+        using DataT                                           = Data;
+        using ScalarT                                         = Scalar;
+        static constexpr hiptensorDataType_t          type    = DataType;
+        static constexpr hiptensorComputeDescriptor_t compute = Compute;
+    };
+
+    template <typename T>
+    std::vector<T> converted(std::vector<float> const& values)
+    {
+        std::vector<T> result;
+        result.reserve(values.size());
+        for(auto value : values)
+        {
+            result.push_back(static_cast<T>(value));
+        }
+        return result;
+    }
+
+    template <typename C>
     class ReductionZeroScalesTest : public ::testing::Test
     {
     protected:
+        using Data   = typename C::DataT;
+        using Scalar = typename C::ScalarT;
+
         // The expectations describe the CK backend, so the tests pin it.
         hiptensor_test::ScopedBackend mBackend{"ck"};
 
@@ -143,8 +176,12 @@ namespace
             auto const countD = elements(lensD);
 
             ApiObjects api;
-            auto       descA = api.tensor(shape.lensA, packedStrides(shape.lensA), HIPTENSOR_R_32F);
-            auto       descD = api.tensor(lensD, packedStrides(lensD), HIPTENSOR_R_32F);
+            if(!api.supports(C::type))
+            {
+                GTEST_SKIP() << "The device has no support for this data type";
+            }
+            auto descA = api.tensor(shape.lensA, packedStrides(shape.lensA), C::type);
+            auto descD = api.tensor(lensD, packedStrides(lensD), C::type);
 
             hiptensorOperationDescriptor_t op           = nullptr;
             auto const                     createStatus = hiptensorCreateReduction(api.handle,
@@ -158,7 +195,7 @@ namespace
                                                                descD,
                                                                shape.modesD.data(),
                                                                HIPTENSOR_OP_ADD,
-                                                               HIPTENSOR_COMPUTE_DESC_32F);
+                                                               C::compute);
             api.keep(op);
             ASSERT_EQ(createStatus, HIPTENSOR_STATUS_SUCCESS);
 
@@ -172,29 +209,31 @@ namespace
             }
             ASSERT_EQ(planStatus, HIPTENSOR_STATUS_SUCCESS);
 
-            std::optional<DeviceBuffer<float>> deviceA;
-            std::optional<DeviceBuffer<float>> deviceC;
+            std::optional<DeviceBuffer<Data>> deviceA;
+            std::optional<DeviceBuffer<Data>> deviceC;
             if(!run.a.empty())
             {
-                deviceA.emplace(run.a);
+                deviceA.emplace(converted<Data>(run.a));
             }
             if(!run.c.empty())
             {
-                deviceC.emplace(run.c);
+                deviceC.emplace(converted<Data>(run.c));
             }
-            std::optional<DeviceBuffer<float>> ownD;
+            std::optional<DeviceBuffer<Data>> ownD;
             if(!run.cIsD)
             {
-                ownD.emplace(std::vector<float>(countD, run.dInit));
+                ownD.emplace(converted<Data>(std::vector<float>(countD, run.dInit)));
             }
             ASSERT_TRUE(!run.cIsD || deviceC.has_value());
             auto& deviceD = run.cIsD ? *deviceC : *ownD;
 
-            status = hiptensorReduce(api.handle,
+            auto const alpha = static_cast<Scalar>(run.alpha);
+            auto const beta  = static_cast<Scalar>(run.beta);
+            status           = hiptensorReduce(api.handle,
                                      plan,
-                                     &run.alpha,
+                                     &alpha,
                                      deviceA ? deviceA->ptr : nullptr,
-                                     &run.beta,
+                                     &beta,
                                      deviceC ? deviceC->ptr : nullptr,
                                      deviceD.ptr,
                                      nullptr,
@@ -203,7 +242,11 @@ namespace
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
             if(status == HIPTENSOR_STATUS_SUCCESS)
             {
-                d = deviceD.read();
+                d.clear();
+                for(auto value : deviceD.read())
+                {
+                    d.push_back(static_cast<float>(value));
+                }
             }
         }
 
@@ -252,10 +295,20 @@ namespace
             EXPECT_EQ(mismatches, 0);
         }
     };
+
+    using Configs = ::testing::Types<
+        Config<float, HIPTENSOR_R_32F, float, HIPTENSOR_COMPUTE_DESC_32F>,
+        Config<double, HIPTENSOR_R_64F, double, HIPTENSOR_COMPUTE_DESC_64F>,
+        Config<_Float16, HIPTENSOR_R_16F, _Float16, HIPTENSOR_COMPUTE_DESC_16F>,
+        Config<_Float16, HIPTENSOR_R_16F, float, HIPTENSOR_COMPUTE_DESC_32F>,
+        Config<hip_bfloat16, HIPTENSOR_R_16BF, hip_bfloat16, HIPTENSOR_COMPUTE_DESC_16BF>,
+        Config<hip_bfloat16, HIPTENSOR_R_16BF, float, HIPTENSOR_COMPUTE_DESC_32F>>;
 } // namespace
 
+TYPED_TEST_SUITE(ReductionZeroScalesTest, Configs);
+
 // With alpha 0, A is not read: its NaN and Inf don't reach D = beta * C.
-TEST_F(ReductionZeroScalesTest, ZeroAlphaDoesNotReadA)
+TYPED_TEST(ReductionZeroScalesTest, ZeroAlphaDoesNotReadA)
 {
     for(auto const* shape : {&kReduces, &kKeepsEveryMode})
     {
@@ -265,8 +318,8 @@ TEST_F(ReductionZeroScalesTest, ZeroAlphaDoesNotReadA)
         run.a     = nonFinite(elements(shape->lensA));
         run.beta  = 3.0f;
         run.c     = valuesC(*shape);
-        checkReduce(*shape, run);
-        if(HasFatalFailure() || IsSkipped())
+        this->checkReduce(*shape, run);
+        if(this->HasFatalFailure() || this->IsSkipped())
         {
             return;
         }
@@ -274,7 +327,7 @@ TEST_F(ReductionZeroScalesTest, ZeroAlphaDoesNotReadA)
 }
 
 // With alpha 0, A may be nullptr.
-TEST_F(ReductionZeroScalesTest, ZeroAlphaAcceptsNullA)
+TYPED_TEST(ReductionZeroScalesTest, ZeroAlphaAcceptsNullA)
 {
     for(auto const* shape : {&kReduces, &kKeepsEveryMode})
     {
@@ -283,8 +336,8 @@ TEST_F(ReductionZeroScalesTest, ZeroAlphaAcceptsNullA)
         run.alpha = 0.0f;
         run.beta  = 3.0f;
         run.c     = valuesC(*shape);
-        checkReduce(*shape, run);
-        if(HasFatalFailure() || IsSkipped())
+        this->checkReduce(*shape, run);
+        if(this->HasFatalFailure() || this->IsSkipped())
         {
             return;
         }
@@ -292,7 +345,7 @@ TEST_F(ReductionZeroScalesTest, ZeroAlphaAcceptsNullA)
 }
 
 // With beta 0, C may be nullptr, and the previous contents of D (NaNs) are not read.
-TEST_F(ReductionZeroScalesTest, ZeroBetaAcceptsNullC)
+TYPED_TEST(ReductionZeroScalesTest, ZeroBetaAcceptsNullC)
 {
     for(auto const* shape : {&kReduces, &kKeepsEveryMode})
     {
@@ -302,8 +355,8 @@ TEST_F(ReductionZeroScalesTest, ZeroBetaAcceptsNullC)
         run.a     = valuesA(*shape);
         run.beta  = 0.0f;
         run.dInit = kNaN;
-        checkReduce(*shape, run);
-        if(HasFatalFailure() || IsSkipped())
+        this->checkReduce(*shape, run);
+        if(this->HasFatalFailure() || this->IsSkipped())
         {
             return;
         }
@@ -312,7 +365,7 @@ TEST_F(ReductionZeroScalesTest, ZeroBetaAcceptsNullC)
 
 // With beta 0 and C the same buffer as D, the previous contents of D (NaNs) are not read. (A
 // guard: the reduction kernels already didn't read D with beta 0.)
-TEST_F(ReductionZeroScalesTest, ZeroBetaDoesNotReadDInPlace)
+TYPED_TEST(ReductionZeroScalesTest, ZeroBetaDoesNotReadDInPlace)
 {
     for(auto const* shape : {&kReduces, &kKeepsEveryMode})
     {
@@ -323,8 +376,8 @@ TEST_F(ReductionZeroScalesTest, ZeroBetaDoesNotReadDInPlace)
         run.beta  = 0.0f;
         run.c     = std::vector<float>(valuesC(*shape).size(), kNaN);
         run.cIsD  = true;
-        checkReduce(*shape, run);
-        if(HasFatalFailure() || IsSkipped())
+        this->checkReduce(*shape, run);
+        if(this->HasFatalFailure() || this->IsSkipped())
         {
             return;
         }
@@ -332,7 +385,7 @@ TEST_F(ReductionZeroScalesTest, ZeroBetaDoesNotReadDInPlace)
 }
 
 // With alpha and beta 0, neither A nor C is read, both may be nullptr, and D is zero.
-TEST_F(ReductionZeroScalesTest, ZeroAlphaAndBetaSetDToZero)
+TYPED_TEST(ReductionZeroScalesTest, ZeroAlphaAndBetaSetDToZero)
 {
     for(auto const* shape : {&kReduces, &kKeepsEveryMode})
     {
@@ -341,8 +394,8 @@ TEST_F(ReductionZeroScalesTest, ZeroAlphaAndBetaSetDToZero)
         run.alpha = 0.0f;
         run.beta  = 0.0f;
         run.dInit = kNaN;
-        checkReduce(*shape, run);
-        if(HasFatalFailure() || IsSkipped())
+        this->checkReduce(*shape, run);
+        if(this->HasFatalFailure() || this->IsSkipped())
         {
             return;
         }
@@ -350,7 +403,7 @@ TEST_F(ReductionZeroScalesTest, ZeroAlphaAndBetaSetDToZero)
 }
 
 // A tensor whose scaling factor is not zero must be given.
-TEST_F(ReductionZeroScalesTest, NonzeroScaleRequiresItsTensor)
+TYPED_TEST(ReductionZeroScalesTest, NonzeroScaleRequiresItsTensor)
 {
     for(auto const* shape : {&kReduces, &kKeepsEveryMode})
     {
@@ -370,8 +423,8 @@ TEST_F(ReductionZeroScalesTest, NonzeroScaleRequiresItsTensor)
         {
             hiptensorStatus_t  status = HIPTENSOR_STATUS_SUCCESS;
             std::vector<float> d;
-            reduce(*shape, *run, status, d);
-            if(HasFatalFailure() || IsSkipped())
+            this->reduce(*shape, *run, status, d);
+            if(this->HasFatalFailure() || this->IsSkipped())
             {
                 return;
             }
