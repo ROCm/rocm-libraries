@@ -17,11 +17,11 @@ untuned execution with `global.benchmarking=0`, not a separate cache-bypassing
 selection mode. Existing tuning results may still be reused, and the process-wide
 benchmarking override retains its normal precedence over the knob.
 
-Models are measured with `MIOPEN_FIND_MODE=FAST`, which `uhd_gen` pins for every collection
-run: MIOpen uses its installed find database and, on a miss, its immediate-mode choice
-without benchmarking candidates. Under the default mode (`DYNAMIC_HYBRID`), a find-database
-miss benchmarks the dynamic solvers instead and usually picks a faster one, so an estimate
-tends to under-estimate default-mode TFLOPS on shapes the find database does not cover.
+Models are measured with `MIOPEN_FIND_MODE=5` (`DYNAMIC_HYBRID`, MIOpen's default), which
+`uhd_gen` pins for every collection run: MIOpen uses its installed find database and, on a
+miss, benchmarks the dynamic solvers, so an estimate describes what a default MIOpen picks.
+Under `MIOPEN_FIND_MODE=FAST`, a find-database miss takes the immediate-mode choice without
+benchmarking, which is often slower, so an estimate tends to over-estimate FAST-mode TFLOPS.
 
 Missing or incompatible models leave ordinary engine execution available.
 The selector revision a model must record is

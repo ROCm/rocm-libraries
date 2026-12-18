@@ -955,7 +955,7 @@ def test_an_isolated_run_reads_only_the_tree_it_names(engine_run, tmp_path):
     )
     assert build == {
         "HIPDNN_FORCE_BENCHMARKING": "0",
-        "MIOPEN_FIND_MODE": "FAST",
+        "MIOPEN_FIND_MODE": "5",
         "MIOPEN_FIND_ENFORCE": "NONE",
     }
     named = engine_run.isolated_env(tmp_path, base=LEAKY_ENV)

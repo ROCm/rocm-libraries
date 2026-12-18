@@ -33,6 +33,7 @@
 
 #include "stinkytofu/analysis/AnalysisRegistration.hpp"
 #include "stinkytofu/analysis/asm/AsmVerifierPass.hpp"
+#include "stinkytofu/analysis/asm/HazardVerifierPass.hpp"
 #include "stinkytofu/bindings/python/Module.hpp"
 #include "stinkytofu/pipeline/BackendRegistry.hpp"
 #include "stinkytofu/pipeline/ModuleAdaptors.hpp"
@@ -53,6 +54,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LoopRegionRemarkPass.hpp"
@@ -85,6 +87,7 @@ namespace {
 // pipeline, which is correct -- the two steppings differ in instruction timing,
 // not in which passes should run.
 constexpr std::array<int, 3> GFX1250_ARCH{12, 5, 0};
+constexpr std::array<int, 3> GFX1251_ARCH{12, 5, 1};
 
 bool shouldInsertGirFrameWaits(const StinkyAsmModule& module, bool enableWaitCnt) {
     const auto& options = module.getModuleOptions();
@@ -221,6 +224,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 passFeatureConfig.dagFeatures.lockDsReadOrder = moduleOptions.LockDsReadOrder;
                 passFeatureConfig.dagFeatures.evenSpreadFillers = moduleOptions.EvenSpreadFillers;
                 passFeatureConfig.dagFeatures.dsSpread = moduleOptions.DsSpread;
+                passFeatureConfig.dagFeatures.dsCatchUpMode =
+                    static_cast<PassFeatureConfig::DsCatchUpMode>(moduleOptions.DsCatchUpMode);
                 passFeatureConfig.dagFeatures.dsCatchUpPace = moduleOptions.DsCatchUpPace;
                 passFeatureConfig.dagFeatures.dsBatchWmmas = moduleOptions.DsBatchWmmas;
                 passFeatureConfig.dagFeatures.dsReadCyclesPerLoad =
@@ -340,6 +345,10 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     // Rebuild the CFG on every function.
     mpm.addPass(createFunctionToModuleAdaptor(createCFGBuilderPass()));
 
+    // A v_nop after every tensor op, per function, once scheduling and VGPR MSB placement are
+    // done. Every pass below sees it as a real instruction; SW prefetch keeps each pair together.
+    mpm.addPass(createFunctionToModuleAdaptor(createInsertTensorOpVNopPass()));
+
     // Whole-kernel expert SCHED_MODE=2: wait-alu insertion + mode2 enable.
     if (moduleOptions.EnableESM2) {
         mpm.addPass(createFunctionToModuleAdaptor(createPrefetchBridgeSubstitutionPass()));
@@ -441,6 +450,11 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         // layout as Backend).
         pm.addPass(createAccumulateInstructionSizePass(module));
 
+        // After every pass that inserts instructions, so it checks the stream the kernel ships
+        // with; before RemoveInstructionPass, a debug knob that may remove required instructions
+        // on purpose. A violation fails this kernel.
+        pm.addPass(createHazardVerifierPass());
+
         // Pass the whole-kernel function list so removal applies kernel-wide
         // (entry + callable functions).
         if (auto pass = createRemoveInstructionPass(moduleOptions.RemoveInstructions,
@@ -470,8 +484,18 @@ struct Gfx1250Registrar {
     }
 };
 static Gfx1250Registrar s_gfx1250Registrar;
+
+struct Gfx1251Registrar {
+    Gfx1251Registrar() {
+        BackendRegistry::setArchPipeline(
+            GFX1251_ARCH,
+            {buildGfx1250Pipeline, {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
+    }
+};
+static Gfx1251Registrar s_gfx1251Registrar;
 }  // namespace
 
 void anchorGfx1250Backend() {}  // NOLINT(misc-use-internal-linkage)
+void anchorGfx1251Backend() {}  // NOLINT(misc-use-internal-linkage)
 
 }  // namespace stinkytofu

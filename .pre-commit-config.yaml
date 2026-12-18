@@ -44,13 +44,24 @@ exclude: |
     # ==========================================================================
     # Binary files
     projects/hipdnn/.*\.bin$|
-    # Generated hipDNN FlatBuffers headers
-    projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/.*_generated\.h|
+    # Generated hipDNN FlatBuffers headers. The cache-key and op-schema registry
+    # headers stay visible so their codegen hooks fire on a hand edit; the
+    # formatting hooks skip them through &opted_out_but_scanned and
+    # clang-format's exclude.
+    projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/(?!(cachekey|op_schema_registry)_generated\.h$).*_generated\.h|
     # Generated hipDNN FlatBuffers Python bindings: flatc-hipdnn rewrites them, so a
     # formatter that touched them would fight that hook on every run.
     projects/hipdnn/tools/uhd_gen/_generated/.*|
     # Generated hip-kernel-provider FlatBuffers header
     dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/serialization/ingestor_plan_generated\.h|
+    # Generated replay corpus of hipkernel:AttentionGeneralBwd (written by
+    # descriptor-packaging/tools/general_bwd_corpus.py, checked for staleness by
+    # test_attention_general_bwd_corpus.py); each file is over check-added-large-files'
+    # limit.
+    dnn-providers/hip-kernel-provider/src/tests/fixtures/attention_general_bwd/.*\.jsonl$|
+    # Its generated IngestorGenerator config (written and checked by
+    # descriptor-packaging/tools/general_bwd_catalog.py), also over that limit.
+    projects/hipdnn/tools/IngestorGenerator/configs/attention_general_bwd\.yaml$|
     # Reference data (auto-generated). The generic hooks would fight the
     # generators: some graph JSON is written without a final newline, which
     # end-of-file-fixer would rewrite, and sweep manifests run past 1 MB, over
@@ -102,7 +113,10 @@ repos:
           shared/tensile/.*|
           # Vendored AOTriton test sources, kept byte-identical to their pin
           # (tools/sdpa_conformance/aotriton/VENDOR.md, sync.py --check).
-          projects/hipdnn/tools/sdpa_conformance/aotriton/vendor/.*
+          projects/hipdnn/tools/sdpa_conformance/aotriton/vendor/.*|
+          # Generated headers left out of the top level exclude for their codegen
+          # hooks (cache-key-hipdnn, op-schema-registry-hipdnn).
+          projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/(cachekey|op_schema_registry)_generated\.h
       - id: end-of-file-fixer
         exclude: *opted_out_but_scanned
       - id: check-yaml
@@ -167,6 +181,9 @@ repos:
           projects/rocsparse/.*|
           shared/tensile/.*|
           projects/hipdnn/tools/sdpa_conformance/aotriton/vendor/.*|
+          # Generated headers left out of the top level exclude for their codegen
+          # hooks (cache-key-hipdnn, op-schema-registry-hipdnn).
+          projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/(cachekey|op_schema_registry)_generated\.h|
           # MATLAB scripts, not Objective-C.
           ^projects/rocsolver/.*\.m$
 
@@ -197,13 +214,24 @@ repos:
       # C++ output. Fires on the schemas (transitively, via the generator reading
       # their fields through flatc) and on the generator script itself, since a
       # change to its emitter/filter/type-walk logic can desync the checked-in
-      # header just like a schema change can. Re-derives the whole header, so
-      # pass_filenames is false.
+      # header just like a schema change can. Also fires on the generated header,
+      # so a hand edit is overwritten and fails the hook. Re-derives the whole
+      # header, so pass_filenames is false.
       - id: cache-key-hipdnn
         name: cache key codegen (hipDNN)
         entry: python projects/hipdnn/scripts/gen_cache_key.py
         language: python
-        files: ^projects/hipdnn/flatbuffers_sdk/schemas/.*\.fbs$|^projects/hipdnn/scripts/gen_cache_key\.py$|^projects/hipdnn/cmake/default_flatc_version\.txt$
+        files: ^projects/hipdnn/flatbuffers_sdk/schemas/.*\.fbs$|^projects/hipdnn/scripts/gen_cache_key\.py$|^projects/hipdnn/cmake/default_flatc_version\.txt$|^projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/cachekey_generated\.h$
+        pass_filenames: false
+
+      # Regenerates the op-schema registry header and JSON, like cache-key-hipdnn,
+      # including when either output is edited by hand.
+      # Also runs on gen_cache_key.py changes because the generator imports its schema loader.
+      - id: op-schema-registry-hipdnn
+        name: op-schema registry codegen (hipDNN)
+        entry: python projects/hipdnn/scripts/gen_op_schema_registry.py
+        language: python
+        files: ^projects/hipdnn/flatbuffers_sdk/schemas/.*\.fbs$|^projects/hipdnn/scripts/gen_op_schema_registry\.py$|^projects/hipdnn/scripts/gen_cache_key\.py$|^projects/hipdnn/cmake/default_flatc_version\.txt$|^projects/hipdnn/flatbuffers_sdk/op_schema_registry\.json$|^projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/op_schema_registry_generated\.h$
         pass_filenames: false
 
       # Same trigger set as cache-key-hipdnn, plus the cache-key script it imports its
@@ -702,9 +730,11 @@ repos:
       # changed. Needs cmake, ctest and a C++ compiler on PATH.
       # The pattern takes what can change the entries' outcome: the CMake files
       # the configure reads and the platform's cmake/ helpers, the engine's and
-      # the test programs' C++ sources, the build steps' generators and their
-      # inputs, the arch data the programs read at run time, and the runner
-      # with the modules it imports beyond what import rocke loads.
+      # the test programs' C++ sources, every file of the parity directory (the
+      # native golden emitters take it as an include directory for
+      # parity_stdio.h), the build steps' generators and their inputs, the arch
+      # data the programs read at run time, and the runner with the modules it
+      # imports beyond what import rocke loads.
       # test_emitter_pair_hook_files.py holds it to what the configure reads,
       # what the programs compile and what the runner imports.
       - id: rocke-native-unit-tests
@@ -713,15 +743,19 @@ repos:
         language: python
         additional_dependencies: *rocke_dependencies
         files: |
-          (?x)^dnn-providers/hip-kernel-provider/rocke/platform/(
+          (?x)^dnn-providers/hip-kernel-provider/rocke/(
+            library/tests/parity/[^/]+_emit\.c|
+            platform/(
             CMakeLists\.txt|cmake/[^/]+|tests/CMakeLists\.txt|tests/cmake/[^/]+|
             tests/golden/attention_dense(_gfx950)?_spec_vectors\.json|
             cpp/(?!bindings/).+(?<!\.md)|
             tests/.+\.(c|cc|cpp|h|hpp|inc)|
+            tests/instances/parity/[^/]+|
             tools/(gen_arch_domain_cpp|gen_cxx_keywords_cpp|run_build_tree_ctest)\.py|
             python/rocke/core/(cxx_keywords|arch/domain)\.py|
             python/rocke/core/arch/data/[^/]+|
             python/rocke/tests/(__init__|ctest_listing|host_cpus|platform_build)\.py
+            )
           )$
         pass_filenames: false
 
@@ -756,7 +790,7 @@ repos:
               tools/(precommit_hooks|run_hook_on_deletion)\.py|
               platform/python/rocke/tests/(__init__|cmake_file_api|cmake_generator|
                 ctest_listing|host_cpus|import_closure|lanes|platform_build|
-                provider_categories|source_modules)\.py|
+                provider_categories|source_modules|source_tree)\.py|
               platform/tests/support/test_(cmake_file_api|import_closure)\.py|
               platform/tests/tools/test_(emitter_pair_hook_files|precommit_hooks|
                 run_hook_on_deletion)\.py

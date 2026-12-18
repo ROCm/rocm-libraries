@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the SDPA backward bundle generator and its plan module.
 
-They check that the checked-in SdpaBackward sweeps and the generated block
-of ASM_SDPA_ENGINE.toml are what the generator writes, that the generator is
+They check that the checked-in SdpaBackward sweeps and the generated blocks
+of the engine TOMLs are what the generator writes, that the generator is
 deterministic, that every written case is legal and traceable to the plan,
 that the cases up to nightly cover every required pair of axis values, and
 that every case id resolves to exactly one tolerance row. The same generated
@@ -41,6 +41,14 @@ FLYDSL_TOML = (
     / "config"
     / "hipkernel_flydsl_sdpa_bwd.toml"
 )
+GENERAL_BWD_TOML = (
+    SCRIPTS.parents[1]
+    / "hip-kernel-provider"
+    / "config"
+    / "hipkernel_AttentionGeneralBwd.toml"
+)
+# Every engine TOML that carries the generated block.
+GENERATED_TOMLS = (ENGINE_TOML, FLYDSL_TOML, GENERAL_BWD_TOML)
 ENGINE_TIER_YAML = (
     SCRIPTS.parents[1]
     / "hip-kernel-provider"
@@ -128,7 +136,7 @@ def test_checked_in_sweeps_are_generated(files):
     ), f"stale generator files: {sorted(on_disk - allow_listed - set(files))}"
 
 
-@pytest.mark.parametrize("toml", [ENGINE_TOML, FLYDSL_TOML], ids=lambda p: p.name)
+@pytest.mark.parametrize("toml", GENERATED_TOMLS, ids=lambda p: p.name)
 def test_engine_toml_block_is_generated(toml):
     text = toml.read_text(encoding="utf-8")
     assert text.count(G.TOML_BEGIN) == 1
@@ -241,6 +249,21 @@ def test_window_semantics_switch_keeps_ids(written, monkeypatch):
         monkeypatch.setattr(P, "WINDOW_SEMANTICS", "after_sem001")
         assert P.bounds_written(c)[0] == lb + 1 == c["W"]
         assert G.case_id(c, c["dtype"], c["tol_class"]) == c["case_id"]
+
+
+@pytest.mark.parametrize(
+    ("models", "expected"),
+    [
+        ([], "HF census g355T_x: 1 models"),
+        (["a/b", "c/d"], "HF census g355T_x: 1 models, e.g. a/b, c/d"),
+    ],
+)
+def test_hf_census_note_lists_examples_only_when_present(models, expected):
+    case = {
+        "purpose_final": "claim",
+        "hf": {"census_id": "g355T_x", "n_models": 1, "models": models},
+    }
+    assert G.notes(case) == expected
 
 
 # --------------------------------------------------------------------------
@@ -363,11 +386,16 @@ TOML_SECTION_KEYS = {
     "validator_overrides": {"filters", "tensors", "validator", "rms_threshold"},
 }
 # [conv_<direction>_tolerance.<type>] and its optional per-arch table
-# [conv_<direction>_tolerance.<type>.<arch>]; 'summation_order' is for float only.
+# [conv_<direction>_tolerance.<type>.<arch>].
 _CONV_TOLERANCE_SECTION = re.compile(
     r"conv_(?:fwd|dgrad|wrw)_tolerance\.(float|half|bfloat16)(?:\.[A-Za-z0-9_]+)?"
 )
-_CONV_TOLERANCE_KEYS = {"lambda", "lambda_per_quartic_root_k", "lambda_max"}
+_CONV_TOLERANCE_KEYS = {
+    "summation_order",
+    "lambda",
+    "lambda_per_quartic_root_k",
+    "lambda_max",
+}
 _TOML_HEADER = re.compile(r"^\[\[?([A-Za-z_]+(?:\.[A-Za-z0-9_]+)*)\]\]?$")
 _TOML_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*=")
 
@@ -376,12 +404,9 @@ def _section_keys(section):
     """The keys TestSettings.hpp accepts in `section`, or None for an unknown section."""
     if section in TOML_SECTION_KEYS:
         return TOML_SECTION_KEYS[section]
-    conv = _CONV_TOLERANCE_SECTION.fullmatch(section)
-    if conv is None:
-        return None
-    return _CONV_TOLERANCE_KEYS | (
-        {"summation_order"} if conv.group(1) == "float" else set()
-    )
+    if _CONV_TOLERANCE_SECTION.fullmatch(section) is not None:
+        return _CONV_TOLERANCE_KEYS
+    return None
 
 
 def _toml_entries(path):
@@ -507,8 +532,12 @@ _SYNTHETIC_CONV_TOLERANCE = """\
     ("section", "key", "rejected"),
     [
         ("conv_fwd_tolerance.float", "summation_ordr", "'summation_ordr'"),
-        ("conv_fwd_tolerance.half", "summation_order", "'summation_order'"),
-        ("conv_dgrad_tolerance.half.gfx90a", "summation_order", "'summation_order'"),
+        ("conv_fwd_tolerance.half", "summation_ordr", "'summation_ordr'"),
+        (
+            "conv_dgrad_tolerance.bfloat16.gfx11",
+            "summation_ordr",
+            "'summation_ordr'",
+        ),
         (
             "conv_wrw_tolerance.bfloat16",
             "lambda_per_quartic_root",
@@ -539,7 +568,11 @@ def test_known_keys_check_fails_on_a_wrong_dotted_section_entry(
 def test_known_keys_check_accepts_every_conv_coefficient(tmp_path):
     path = tmp_path / "engine.toml"
     path.write_text(
+        "[conv_fwd_tolerance.bfloat16.gfx11]\n"
+        "summation_order = 9.0\n"
+        "\n"
         "[conv_wrw_tolerance.half]\n"
+        "summation_order = 2.0\n"
         "lambda = 13.0\n"
         "lambda_per_quartic_root_k = 2.5\n"
         "lambda_max = 54.0\n"
@@ -772,3 +805,56 @@ def test_row_blocked_estimate_matches_one_block(cases, monkeypatch):
         assert blocked["atol_needed"] == pytest.approx(
             one["atol_needed"], rel=1e-2
         ), key
+
+
+def _legality_record(**overrides):
+    c = P.new(
+        B=1,
+        Hq=2,
+        Hk=2,
+        Hv=2,
+        Sq=16,
+        Skv=24,
+        Dqk=64,
+        Dv=64,
+        bias=P.bias_spec("11", "bf16"),
+        dbias=True,
+        **overrides,
+    )
+    return {
+        "strides": P.tensor_table(c, "bf16"),
+        "diagonal_alignment": "TOP_LEFT",
+        "scale": {"mode": "attn_scale_value"},
+    }
+
+
+@pytest.mark.parametrize("tensor_name", [*P.IO, "Bias", "Stats"])
+def test_last_stride_rule_rejects_non_unit_io_bias_and_rank4_stats(tensor_name):
+    rec = _legality_record()
+    assert P.frontend_legal(rec, P.BASELINE_SEMANTICS) == (True, "")
+    assert P.well_formed(rec) == (True, "")
+
+    rec["strides"][tensor_name]["strides"][-1] = 2
+    ok, reason = P.frontend_legal(rec, P.BASELINE_SEMANTICS)
+    assert not ok and tensor_name in reason
+    assert P.layer(rec, P.BASELINE_SEMANTICS)[0] == "illegal"
+    assert P.well_formed(rec) == (False, "innermost stride != 1")
+    assert not P.extension(rec, "innermost stride != 1")
+
+
+def test_last_stride_rule_allows_dbias_rank3_stats_and_broadcast_input_strides():
+    # dBias is exempt from cuDNN's last-stride-1 check (SdpaBwdNode.hpp).
+    rec_dbias = _legality_record(dbias_stride="transposed")
+    assert rec_dbias["strides"]["dBias"]["strides"][-1] != 1
+    assert P.frontend_legal(rec_dbias, P.BASELINE_SEMANTICS) == (True, "")
+    assert P.well_formed(rec_dbias) == (True, "")
+
+    # Rank-3 Stats is left unchecked by the last-stride-1 rule.
+    rec_r3 = _legality_record(stats="rank3")
+    rec_r3["strides"]["Stats"]["strides"][-1] = 2
+    assert P.frontend_legal(rec_r3, P.BASELINE_SEMANTICS) == (True, "")
+
+    # Zero broadcast stride on a non-last dimension of an input stays legal.
+    rec_bcast = _legality_record(tensor_layout={"K": "bstride0"})
+    assert P.frontend_legal(rec_bcast, P.BASELINE_SEMANTICS) == (True, "")
+    assert P.well_formed(rec_bcast) == (True, "")

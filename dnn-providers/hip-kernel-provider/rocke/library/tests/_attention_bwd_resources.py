@@ -653,31 +653,46 @@ def mfma_dst_classes(body: Iterable[Instr]) -> dict:
 
 
 # --------------------------------------------------------------------------- tools
-def find_objdump() -> str | None:
-    """Locate ``llvm-objdump`` (env, PATH, ROCm install, pip ROCm SDK) and export it."""
-    cands = [os.environ.get("LLVM_OBJDUMP"), shutil.which("llvm-objdump")]
+def find_objdump(
+    tool: str = "llvm-objdump",
+    *,
+    env_var: str | None = None,
+    export_env: bool | None = None,
+) -> str | None:
+    """Locate an LLVM binary tool (env, PATH, ROCm install, pip ROCm SDK).
+
+    Defaults to ``llvm-objdump`` and exports ``LLVM_OBJDUMP``. Pass ``tool``
+    (and optional ``env_var``) to locate sibling LLVM tools such as
+    ``llvm-readelf``.
+    """
+    if env_var is None and tool == "llvm-objdump":
+        env_var = "LLVM_OBJDUMP"
+    if export_env is None:
+        export_env = tool == "llvm-objdump" and env_var == "LLVM_OBJDUMP"
+    cands = [os.environ.get(env_var) if env_var else None, shutil.which(tool)]
     for root in (os.environ.get("ROCM_PATH"), os.environ.get("ROCM_HOME"), "/opt/rocm"):
         if root:
             cands.extend(
                 (
-                    str(Path(root) / "llvm" / "bin" / "llvm-objdump"),
-                    str(Path(root) / "lib" / "llvm" / "bin" / "llvm-objdump"),
+                    str(Path(root) / "llvm" / "bin" / tool),
+                    str(Path(root) / "lib" / "llvm" / "bin" / tool),
                 )
             )
     spec = importlib.util.find_spec("_rocm_sdk_core")
     if spec is not None and spec.submodule_search_locations:
         for loc in spec.submodule_search_locations:
-            for exe in ("llvm-objdump.exe", "llvm-objdump"):
+            for exe in (f"{tool}.exe", tool):
                 cands.append(str(Path(loc) / "lib" / "llvm" / "bin" / exe))
     for c in cands:
         if c and Path(c).is_file():
-            os.environ["LLVM_OBJDUMP"] = c
+            if export_env and env_var:
+                os.environ[env_var] = c
             return c
     return None
 
 
 def validate_objdump(path: str) -> str | None:
-    """Why ``path`` cannot execute ``llvm-objdump --version``, else ``None``."""
+    """Why ``path`` cannot execute ``--version``, else ``None``."""
     try:
         subprocess.run(
             [path, "--version"],

@@ -120,6 +120,12 @@ _PARAMS = {
         ("stride_kv_h", "i32"),
         ("stride_bias_b", "i32"),
         ("stride_bias_h", "i32"),
+        ("window_lo", "i32"),
+        ("stride_v_n", "i32"),
+        ("stride_v_b", "i32"),
+        ("stride_v_h", "i32"),
+        ("sink_stride", "i32"),
+        ("sink_on", "i32"),
     ),
     "generic": (
         ("Q", "tensor"),
@@ -176,7 +182,7 @@ _PARAMS = {
         # offset, the offset's by-value part (two words), the keep threshold and the
         # scale (vendored-kernel modification 32).
         ("RowOffQ", "tensor"),
-        ("RowOffKv", "tensor"),
+        ("RowOffK", "tensor"),
         ("DropoutSeed", "tensor"),
         ("DropoutOffset", "tensor"),
         ("dropout_offset2_lo", "i32"),
@@ -185,6 +191,14 @@ _PARAMS = {
         ("dropout_scale", "f32"),
         # V's own group size, Hq / Hv (vendored-kernel modification 42).
         ("v_group", "i32"),
+        ("RowOffV", "tensor"),
+        ("RowOffO", "tensor"),
+        ("RowOffLse", "tensor"),
+        ("mul_q", "i32"),
+        ("mul_k", "i32"),
+        ("mul_v", "i32"),
+        ("mul_o", "i32"),
+        ("mul_lse", "i32"),
     ),
 }
 
@@ -228,6 +242,31 @@ _BLOCK_THREADS = {
     "dualwave": lambda block_m: block_m * 2,
     "generic": lambda block_m: block_m * 2,
 }
+
+
+def _is_d512_m16(knobs: dict, dtype: str = "") -> bool:
+    return (
+        dtype != "f32"
+        and knobs["kernel"] == "generic"
+        and knobs["head_dim"] == 512
+        and int(knobs.get("head_dim_v", 512)) == 512
+        and int(knobs.get("dv_split", 1)) == 1
+        and knobs["block_m"] in (32, 64)
+        and knobs.get("block_n", 64) == 32
+        and not knobs.get("split_kv", 0)
+        and not knobs.get("qk_mask", 0)
+        and not knobs.get("has_bias", 0)
+        and not knobs.get("has_sink", 0)
+        and not knobs.get("has_dropout", 0)
+        and not knobs.get("pack_gqa", 0)
+    )
+
+
+def _expected_threads(knobs: dict, dtype: str = "") -> int:
+    if _is_d512_m16(knobs, dtype):
+        return (knobs["block_m"] // 16) * 64
+    return _BLOCK_THREADS[knobs["kernel"]](knobs["block_m"])
+
 
 # LLVM options added to the generic kernel's own, per (arch, head_dim), recorded per
 # object as `llvm_options`. On gfx942 at head_dim 64 the register-pressure trackers
@@ -276,14 +315,88 @@ _GENERIC_LDS_PADS = {
 
 def _lds_pads(instance: Instance, arch: str) -> dict:
     """The generic kernel's LDS padding for @p instance, or {} for upstream's."""
-    # The f32 objects keep the padded tiles: their 256 splits O's columns (modification 35).
-    if instance.knobs["kernel"] != "generic" or instance.dtype == "f32":
+    if instance.knobs["kernel"] != "generic":
         return {}
+    knobs = instance.knobs
+    if instance.dtype == "f32":
+        if (
+            knobs["head_dim"] == 64
+            and knobs["block_m"] == 128
+            and not knobs.get("qk_mask")
+        ):
+            return {"k_pad": 0, "vt_pad": 0}
+        return {}
+    if (
+        arch == "gfx90a"
+        and knobs["head_dim"] == 128
+        and knobs["block_m"] == 128
+        and knobs.get("block_n", 64) == 64
+        and knobs["kv_gpfetch"] == 0
+        and knobs["causal"] == 0
+        and not knobs.get("qk_mask")
+        and not knobs.get("has_bias")
+        and not knobs.get("has_dropout")
+        and not knobs.get("has_sink")
+    ):
+        return {"k_pad": 0, "vt_pad": 0}
+    if arch in ("gfx942", "gfx90a"):
+        if (
+            knobs["head_dim"] == 512
+            and int(knobs.get("dv_split", 1)) == 2
+            and knobs.get("k_chunk") == 256
+        ) or (
+            knobs["head_dim"] == 384
+            and int(knobs.get("dv_split", 1)) == 1
+            and knobs.get("k_chunk") == 128
+        ):
+            return {"k_pad": 0, "vt_pad": 0}
     # A tile that stages K in column chunks or V in column slices holds upstream's padded
     # rows within the 64 KiB: it keeps them.
-    if instance.knobs.get("k_chunk") or int(instance.knobs.get("dv_split", 1)) > 1:
+    if knobs.get("k_chunk") or int(knobs.get("dv_split", 1)) > 1:
         return {}
-    return dict(_GENERIC_LDS_PADS.get((arch, instance.knobs["head_dim"]), {}))
+    return dict(_GENERIC_LDS_PADS.get((arch, knobs["head_dim"]), {}))
+
+
+def _q_stream(instance: Instance, arch: str) -> dict:
+    if instance.knobs["kernel"] != "generic" or instance.dtype == "f32":
+        return {}
+    knobs = instance.knobs
+    if (
+        knobs["head_dim"] == 512
+        and knobs["block_m"] == 128
+        and not knobs.get("bias_kstrided", 0)
+    ):
+        return {"q_stream": False}
+    if knobs["head_dim"] == 384 and arch == "gfx950" and knobs["causal"] == 0:
+        return {"q_stream": False}
+    return {}
+
+
+def _enable_dma(instance: Instance, arch: str) -> dict:
+    if instance.knobs["kernel"] != "generic" or instance.dtype == "f32":
+        return {}
+    knobs = instance.knobs
+    if (
+        knobs.get("qk_mask", 0)
+        or knobs.get("head_dim_v", knobs["head_dim"]) != knobs["head_dim"]
+    ):
+        return {}
+    if arch == "gfx950":
+        if (
+            not knobs.get("split_kv", 0)
+            and knobs["block_m"] == 128
+            and knobs["head_dim"] in (32, 512)
+        ):
+            return {"enable_dma": True}
+        if (
+            knobs.get("split_kv", 0)
+            and knobs["block_m"] == 64
+            and knobs["head_dim"] == 64
+            and not knobs.get("has_bias", 0)
+            and not knobs.get("has_dropout", 0)
+        ):
+            return {"enable_dma": True}
+    return {}
 
 
 def _llvm_options(instance: Instance, arch: str) -> dict:
@@ -304,7 +417,18 @@ def _llvm_options(instance: Instance, arch: str) -> dict:
         knobs.get("kv_align", 0),
     ) in _GENERIC_TRACKER_OBJECTS:
         return {"amdgpu-use-amdgpu-trackers": True}
-    return dict(_GENERIC_LLVM_OPTIONS.get((arch, knobs["head_dim"]), {}))
+    opts = dict(_GENERIC_LLVM_OPTIONS.get((arch, knobs["head_dim"]), {}))
+    if (
+        arch == "gfx942"
+        and instance.dtype == "bf16"
+        and knobs["head_dim"] == 64
+        and knobs["causal"] == 0
+        and knobs.get("has_bias", 0) == 1
+        and knobs.get("bias_kstrided", 0) == 1
+        and knobs.get("has_dropout", 0) == 1
+    ):
+        opts["disable-machine-licm"] = True
+    return opts
 
 
 def _build_one(instance: Instance, arch: str) -> bytes:
@@ -345,16 +469,33 @@ def _build_one(instance: Instance, arch: str) -> bytes:
             num_kv_heads=kv_heads,
             return_lse=True,
             has_bias=has_bias,
-            # Built to handle any diagonal -- q-blocks no key reaches, and a diagonal
+            has_sink=bool(knobs.get("has_sink", 0)),
             # tile the pipeline would otherwise skip masking -- unless the object is
             # the offset-0 one (`any_diagonal` 0), which the matcher holds to that.
             cross_seqlen=bool(knobs["causal"]) and bool(knobs["any_diagonal"]),
             dualwave_swp_setprio=bool(knobs["setprio"]),
-            # 32 query rows a wave: head_dim 256's 128-row tile runs 4 (vendored-kernel
-            # modification 43).
+            # 32 query rows per wave: 4 waves for bm=128, 8 waves for bm=256.
+            num_waves=knobs["block_m"] // 32,
+            qk_mask=bool(knobs.get("qk_mask", 0)),
             **(
-                {"num_waves": knobs["block_m"] // 32} if knobs["block_m"] != 256 else {}
+                {"waves_per_eu": knobs["waves_per_eu"]} if knobs["waves_per_eu"] else {}
             ),
+        )
+    elif _is_d512_m16(knobs, instance.dtype):
+        from kernels.attention_cdna.flash_attn_d512 import (  # noqa: PLC0415
+            build_flash_attn_d512_module,
+        )
+
+        launch = build_flash_attn_d512_module(
+            heads,
+            512,
+            causal=bool(knobs["causal"]),
+            dtype_str=instance.dtype,
+            num_kv_heads=kv_heads,
+            block_m=knobs["block_m"],
+            gpu_arch=arch,
+            kv_aligned=bool(knobs["kv_align"]),
+            extra_llvm_options=_llvm_options(instance, arch),
             **(
                 {"waves_per_eu": knobs["waves_per_eu"]} if knobs["waves_per_eu"] else {}
             ),
@@ -369,6 +510,7 @@ def _build_one(instance: Instance, arch: str) -> bytes:
             os.environ[_KV_GPFETCH_ENV] = "0"
         else:
             os.environ.pop(_KV_GPFETCH_ENV, None)
+        bn = knobs.get("block_n", 64)
         launch = build_flash_attn_func_module(
             heads,
             head_dim,
@@ -376,6 +518,8 @@ def _build_one(instance: Instance, arch: str) -> bytes:
             dtype_str=instance.dtype,
             num_kv_heads=kv_heads,
             block_m=knobs["block_m"],
+            block_n=32 if bn == 32 else None,
+            path_tag="N128" if bn == 128 else "auto",
             flat_work_group_size=_BLOCK_THREADS["generic"](knobs["block_m"]),
             # Always explicit: left unset, the launcher picks the variant by the
             # tracing length, and one that skips the KV tail mask is wrong at any
@@ -396,6 +540,8 @@ def _build_one(instance: Instance, arch: str) -> bytes:
             has_dropout=bool(knobs.get("has_dropout", 0)),
             v_mask=bool(knobs.get("v_mask", 0)),
             **_lds_pads(instance, arch),
+            **_q_stream(instance, arch),
+            **_enable_dma(instance, arch),
             **(
                 {"waves_per_eu": knobs["waves_per_eu"]} if knobs["waves_per_eu"] else {}
             ),
@@ -407,6 +553,9 @@ def _build_one(instance: Instance, arch: str) -> bytes:
             _TRACE_BATCH, heads, _TRACE_SEQ, _TRACE_SEQ, dtype=dtype, device="meta"
         )
         cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse, bias=bias)
+    elif knobs["kernel"] == "dualwave" and knobs.get("has_sink"):
+        sink = torch.empty(1, heads, 1, 1, dtype=torch.float32, device="meta")
+        cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse, sink=sink)
     else:
         cf = launch.compile(q, k, v, o, _TRACE_BATCH, _TRACE_SEQ, lse=lse)
     return hsaco_from_compiled(cf, instance.name)
@@ -487,7 +636,7 @@ def _verify(
         raise GeneratorError(
             f"{where}: kernarg segment is {described['kernarg_segment_size']} bytes, expected {size}"
         )
-    threads = _BLOCK_THREADS[kernel](instance.knobs["block_m"])
+    threads = _expected_threads(instance.knobs, instance.dtype)
     if _max_flat_workgroup_size(blob, where, described["symbol"]) != threads:
         raise GeneratorError(
             f"{where}: built for {_max_flat_workgroup_size(blob, where, described["symbol"])} threads per "
@@ -591,7 +740,7 @@ def generate(
             )
         record.update(
             {
-                "block": [_BLOCK_THREADS[kernel](instance.knobs["block_m"]), 1, 1],
+                "block": [_expected_threads(instance.knobs, instance.dtype), 1, 1],
                 "grid_rule": _GRID_RULE[kernel],
                 "args": arg_records(names, described["signature"]),
                 "file": filename,

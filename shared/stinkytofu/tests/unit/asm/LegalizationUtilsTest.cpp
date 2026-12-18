@@ -358,6 +358,69 @@ TEST_F(LegalizationUtilsTest, DSStoreB256SplitsIntoTwoB128) {
 }
 
 // ---------------------------------------------------------------------------
+// NoDsSpreadData survives every split
+// ---------------------------------------------------------------------------
+
+TEST_F(LegalizationUtilsTest, DSSplitsKeepNoDsSpreadOnBothHalves) {
+    using Legalizer = Legalized (*)(StinkyInstruction*, AsmIRBuilder&, GfxArchID);
+    struct Case {
+        GFX opcode;
+        bool isLoad;
+        int width;
+        Legalizer legalize;
+    };
+    // ds_store_b256 has no gfx1250 opcode; ds_store_b128 is the surrogate, as above.
+    const Case cases[] = {{GFX::ds_load_b192, true, 6, legalizeDSLoadB192},
+                          {GFX::ds_store_b192, false, 6, legalizeDSStoreB192},
+                          {GFX::ds_store_b128, false, 8, legalizeDSStoreB256}};
+    for (const Case& c : cases) {
+        for (bool marked : {false, true}) {
+            SetUp();
+            StinkyInstruction* inst = createInst(c.opcode);
+            if (c.isLoad) {
+                inst->addDestReg(StinkyRegister("v", 0, c.width));
+                inst->addSrcReg(StinkyRegister("v", 40, 1));
+            } else {
+                inst->addSrcReg(StinkyRegister("v", 40, 1));
+                inst->addSrcReg(StinkyRegister("v", 0, c.width));
+            }
+            inst->addModifier<DSModifiers>(DSModifiers(1, /*offset=*/0));
+            if (marked) inst->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+
+            AsmIRBuilder builder(*bb, arch);
+            auto result = c.legalize(inst, builder, arch);
+            ASSERT_NE(result.first, nullptr);
+            ASSERT_NE(result.last, nullptr);
+            ASSERT_NE(result.first, result.last);
+            EXPECT_EQ(result.first->getModifier<NoDsSpreadData>() != nullptr, marked);
+            EXPECT_EQ(result.last->getModifier<NoDsSpreadData>() != nullptr, marked);
+        }
+    }
+}
+
+TEST_F(LegalizationUtilsTest, VNopAndBarrierKeepNoDsSpread) {
+    StinkyInstruction* nop = createInst(GFX::v_nop);
+    nop->addSrcReg(StinkyRegister(3));
+    nop->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+    AsmIRBuilder builder(*bb, arch);
+    auto nops = legalizeVNop(nop, builder, arch);
+    ASSERT_NE(nops.first, nullptr);
+    for (IRBase* it = nops.first;; it = it->getNext()) {
+        EXPECT_NE(static_cast<StinkyInstruction*>(it)->getModifier<NoDsSpreadData>(), nullptr);
+        if (it == nops.last) break;
+    }
+
+    SetUp();
+    StinkyInstruction* barrier = createInst(GFX::s_barrier);
+    barrier->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+    AsmIRBuilder builder2(*bb, arch);
+    auto split = legalizeBarrier(barrier, builder2, arch);
+    ASSERT_NE(split.first, nullptr);
+    EXPECT_NE(split.first->getModifier<NoDsSpreadData>(), nullptr);
+    EXPECT_NE(split.last->getModifier<NoDsSpreadData>(), nullptr);
+}
+
+// ---------------------------------------------------------------------------
 // legalizeImplicitSpecialRegisters
 // ---------------------------------------------------------------------------
 

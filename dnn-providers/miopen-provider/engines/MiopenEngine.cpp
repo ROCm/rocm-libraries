@@ -102,9 +102,10 @@ void initializeMiopenSettings(
 /// Revision of what this provider asks MIOpen for (find/tuning mode, selection call, DB
 /// policy) and of how its models are measured. Bump it when either changes, so models
 /// measured the old way stop matching and their rows are never pooled with new ones.
-/// v2: collection runs with MIOPEN_FIND_MODE=FAST (uhd_gen's bench_env), so a model's
-/// estimate is FAST-mode throughput, which tends to under-estimate the default mode's.
-constexpr const char* MIOPEN_SELECTOR_POLICY_REVISION = "untuned-v2";
+/// v2: collection ran with MIOPEN_FIND_MODE=FAST.
+/// ootb-v1: collection runs with MIOPEN_FIND_MODE=5 (DYNAMIC_HYBRID, MIOpen's default;
+/// uhd_gen's bench_env), so a model's estimate is the throughput of what a default MIOpen picks.
+constexpr const char* MIOPEN_SELECTOR_POLICY_REVISION = "ootb-v1";
 
 /// RFC 0019 §4.1 `trained_against.selector_revision` for @p engineName:
 /// `miopen-provider/<major.minor.patch>/<engine>-<policy revision>/miopen-<x.y.z>`.
@@ -414,13 +415,20 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT MiopenEngine::getPredict
                             "untuned selection only";
             return result;
         }
-        const auto& device = hipdnn_plugin_sdk::heuristics::predictionDevice(handle.getStream());
+        const auto& device
+            = hipdnn_plugin_sdk::heuristics::predictionDeviceProperties(handle.getStream());
         const auto features = hipdnn_plugin_sdk::heuristics::engineFeatures(graph, config, device);
-        auto prediction = _l1Models.predict(
-            _id, _name, _selectorRevision, result.metric, device.gcnArchName, features, evaluate);
+        auto prediction = _l1Models.predict(_id,
+                                            _name,
+                                            _selectorRevision,
+                                            result.metric,
+                                            device.properties.gcnArchName,
+                                            features,
+                                            evaluate);
         // A description names the declared id even before a model is deployed, so
         // collection knows what to promote a first model under.
-        if(const auto* declared = declaredModelId(_l1ModelIds, result.metric, device.gcnArchName);
+        if(const auto* declared
+           = declaredModelId(_l1ModelIds, result.metric, device.properties.gcnArchName);
            !evaluate && declared != nullptr && !prediction.binding_json.empty())
         {
             auto binding = nlohmann::json::parse(prediction.binding_json);
