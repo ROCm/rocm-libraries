@@ -145,9 +145,83 @@ solution index of the assembled library, lazy libraries included, to
 called, then resolves the index like `getSolutionByIndex`. It returns null when
 the UID is not in the map, and when the file is absent or fails to load;
 `uidMappingStatus()` tells those cases apart, and a failed load is not retried
-for the life of the process. Registered local kernels and JIT kernels are not
+for the life of the process. It also returns null when the solution at the
+mapped index stores another UID, as with a map left from another build of the
+same architecture, so a stale map never runs another kernel. Registered local kernels and JIT kernels are not
 in the map, so a lookup never returns them; a local kernel that reuses a
 shipped UID resolves to the shipped solution.
+
+The public extension API exposes this lookup. `hipblaslt_ext::getUidFromAlgo`
+returns the UID of an algo, and `hipblaslt_ext::getAlgosFromUid` returns the
+algos of a list of UIDs, so a caller can store a UID and resolve it in a later
+build. That holds for a UID stored in the logic YAML; a UID assigned at build
+time, for a file that stores none, can change on rebuild.
+
+An algo holds both. Bytes 0-3 are the solution index in this build of the
+library, which is what every call that takes an algo runs, and they name
+another solution, or none, in another build. Bytes 8-15 hold the UID, and bit 1
+of byte 4 says they do. The algos that the heuristic, `getAllAlgos`,
+`getAlgosFromIndex` and `getAlgosFromUid` return store the UID of their
+solution, and `getUidFromAlgo` returns it without a lookup. For an algo that
+stores none, such as one from an earlier build or one built by writing only
+bytes 0-3, `getUidFromAlgo` looks the UID up from the index. To keep a
+solution across builds, keep its UID and get the algo again with
+`getAlgosFromUid`, not the algo's bytes. A JIT kernel, a registered local
+kernel and a rocRoller algo store no UID. `getIndexFromAlgo`,
+`getAlgosFromIndex` and everything else that takes an algo work as before.
+
+A UID that is not in the UID map, including zero, has no result and makes the
+call return `HIPBLAS_STATUS_INVALID_VALUE`; the results of the UIDs that were
+found are still returned. `getAlgosFromUid` never returns a JIT or local
+kernel; a payload's UID resolves only to a shipped solution with that UID, if
+any. When no UID map is
+loaded, because the library has none (a library built with
+`HIPBLASLT_ENABLE_LAZY_LOAD=OFF` never has one) or it failed to load, no UID
+can be found, and the call returns `HIPBLAS_STATUS_NOT_SUPPORTED` with no
+results; an empty list checks for that. Each result has a `workspaceSize` of 0
+and its algo sets no workspace limit, since no problem is given; use the size
+`matmulIsAlgoSupported` returns. The first call reads the architecture's UID
+map, which has one entry per shipped solution.
+
+A process loads one library, for the architecture of the first device it
+initializes, so UIDs can be looked up only for devices of that architecture.
+With a handle on a device of another architecture, `getAlgosFromUid` returns
+`HIPBLAS_STATUS_ARCH_MISMATCH` with no results.
+
+`hipblaslt-bench --algo_method uid --solution_uid <UID>` runs the solution with
+that UID, the same way `--algo_method index --solution_index <n>` runs a solution
+by index. `--solution_uid 0`, the default, searches the solutions that have a
+UID, as `--solution_index -1` does for indices: they are checked in batches of
+100, and the search stops at the first batch with a solution that supports the
+problem. With the C API, the default `--api_method c`, the bench keeps every
+solution in that batch that supports the problem and benchmarks each of them,
+so the default invocation can run more than one kernel. With `--api_method mix`
+or `cpp`, or a grouped GEMM, it keeps only the first. The client's
+YAML test data takes the same `solution_uid` text, and a solution is selected
+there, not on the command line: with `--yaml` or `--data`, the bench rejects
+`--solution_uid`, `--solution_index` and `--algo_method uid` or `index`, which
+the file runner would otherwise ignore. The `solution_uid` field changed the
+layout of the arguments in a `.data` file, so the bench rejects a `.data` file
+from an earlier version; regenerate it from its YAML with the
+`hipblaslt_gentest.py` of the same build, which rejects a nonzero `solution_uid`
+in a row whose `algo_method` is not 3. In `hipblaslt-test`, a UID case fails
+with `NO SolutionUID map` when the library has no map, and is skipped instead
+in a build with `HIPBLASLT_ENABLE_LAZY_LOAD=OFF`, which ships none. Only the bare `0` asks for
+a search: `0u0`, the text of a solution without a UID, is rejected on the
+command line and in YAML, so a command built from it cannot run another
+solution. In YAML, other spellings of the integer zero, such as `00`, `0x0`,
+`-0` and `+0`, are rejected too. A UID the library does not have, or one whose solution does not
+support the problem within the workspace limit (`max_workspace_size`), is an
+error, not a fallback to another solution. A line names the UID and says which
+of the two it is; without a UID map, the line says that the library cannot
+select by UID. The bench then prints `NO solution found!` but, like `--solution_index`, still exits 0,
+so a script must read that line rather than the exit code. `--solution_uid` is
+read only with `--algo_method uid`, and `--solution_index` only with
+`--algo_method index`; the bench warns when one is given with another method,
+and does not parse a `--solution_uid` it does not use.
+With `HIPBLASLT_TUNING_FILE` set, `--algo_method all`, `index` and `uid` use the
+heuristic, as before, and the bench warns that the method and the solution it
+names are not used.
 
 A Geko export replaces every UID: each solution written to `final_libs` or
 `full_libs` gets a new UID, drawn against one set for the output directory,
