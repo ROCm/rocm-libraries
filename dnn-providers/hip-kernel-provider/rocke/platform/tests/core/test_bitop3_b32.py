@@ -202,9 +202,10 @@ def test_gpu_results_equal_the_truth_tables():
             sig_param("Y", "i32"),
             sig_scalar("n", "i32"),
         ],
-        {"A": a, "B": b, "C": c, "Y": got, "n": n},
+        {"A": a, "B": b, "C": c, "Y": got},
         grid=(1, 1, 1),
         block=(n, 1, 1),
+        scalars={"n": n},
     )
     for t, table in enumerate(_TABLES):
         np.testing.assert_array_equal(
