@@ -26,8 +26,10 @@
 #include "pass.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -51,112 +53,120 @@ namespace rocisa
         return groups.back().second;
     }
 
-    ActFuncGroups _findActFunc(std::shared_ptr<Module> module)
+    static void _findActFuncImpl(Module& module, ActFuncGroups& modFunc)
     {
-        ActFuncGroups modFunc;
-        for(auto item : module->items())
+        for(const auto& item : module.items())
         {
-            if(auto mod = std::dynamic_pointer_cast<Module>(item))
+            if(auto* mod = dynamic_cast<Module*>(item.get()))
             {
                 if(mod->name.find("ActFunc_VW") != std::string::npos)
                 {
-                    _actFuncGroup(modFunc, mod->name).push_back(mod);
+                    _actFuncGroup(modFunc, mod->name).emplace_back(item, mod);
                 }
                 else
                 {
-                    auto tmp = _findActFunc(mod);
-                    for(auto& [key, t] : tmp)
-                    {
-                        auto& mods = _actFuncGroup(modFunc, key);
-                        mods.insert(mods.end(), t.begin(), t.end());
-                    }
+                    _findActFuncImpl(*mod, modFunc);
                 }
             }
         }
+    }
+
+    ActFuncGroups _findActFunc(std::shared_ptr<Module> module)
+    {
+        ActFuncGroups modFunc;
+        _findActFuncImpl(*module, modFunc);
         return modFunc;
+    }
+
+    static void _replaceActBranchLabelImpl(Module&                         module,
+                                           const std::vector<std::string>& labels,
+                                           std::ptrdiff_t                  numUnderScores,
+                                           std::string_view                lastPostfix)
+    {
+        for(const auto& item : module.items())
+        {
+            if(auto* mod = dynamic_cast<Module*>(item.get()))
+            {
+                if(mod->name.find("InsertActFuncCallAddrCalc") == std::string::npos)
+                {
+                    _replaceActBranchLabelImpl(*mod, labels, numUnderScores, lastPostfix);
+                    continue;
+                }
+
+                bool replaceLabel = false;
+                for(const auto& inst : mod->items())
+                {
+                    if(auto* addInst = dynamic_cast<SAddI32*>(inst.get());
+                       addInst && addInst->comment == "target branch offset"
+                       && !addInst->srcs.empty())
+                    {
+                        auto namePtr = std::get_if<std::string>(&addInst->srcs[0]);
+                        if(!namePtr)
+                            continue;
+                        const std::string& name = *namePtr;
+                        if(std::find(labels.begin() + 1, labels.end(), name) != labels.end())
+                        {
+                            replaceLabel = true;
+                            break;
+                        }
+                    }
+                }
+                if(!replaceLabel)
+                    continue;
+
+                // A matching target selects the whole call-address module for rewriting.
+                for(const auto& inst : mod->items())
+                {
+                    if(auto* addInst = dynamic_cast<SAddI32*>(inst.get());
+                       addInst && addInst->comment == "target branch offset"
+                       && !addInst->srcs.empty())
+                    {
+                        auto namePtr = std::get_if<std::string>(&addInst->srcs[0]);
+                        if(!namePtr)
+                            continue;
+                        const std::string& name  = *namePtr;
+                        auto               numUS = std::count(name.begin(), name.end(), '_');
+                        if(numUnderScores != numUS && numUnderScores != numUS - 1)
+                            throw std::runtime_error("Incorrect Activation Label");
+
+                        auto        prefix = std::string_view(name).substr(0, name.rfind('_'));
+                        std::string updatedName;
+                        if(numUnderScores == numUS)
+                        {
+                            updatedName.reserve(prefix.size() + 1 + lastPostfix.size());
+                            updatedName += prefix;
+                            updatedName += '_';
+                            updatedName += lastPostfix;
+                        }
+                        else
+                        {
+                            updatedName = prefix;
+                        }
+                        addInst->srcs[0] = std::move(updatedName);
+                    }
+                }
+            }
+            else if(auto* swappc = dynamic_cast<SSwapPCB64*>(item.get()))
+            {
+                for(auto& callee : swappc->calleeFuncs)
+                {
+                    if(std::find(labels.begin() + 1, labels.end(), callee) != labels.end())
+                        callee = labels[0];
+                }
+            }
+        }
     }
 
     void _replaceActBranchLabel(std::shared_ptr<Module>         module,
                                 const std::vector<std::string>& labels)
     {
-        auto canonicalizeExactDuplicateLabel = [&labels](const std::string& name) {
-            if(labels.size() < 2)
-                return name;
-            return std::find(labels.begin() + 1, labels.end(), name) != labels.end() ? labels[0]
-                                                                                      : name;
-        };
+        if(labels.size() < 2)
+            return;
 
-        for(auto item : module->items())
-        {
-            if(auto mod = std::dynamic_pointer_cast<Module>(item))
-            {
-                if(mod->name.find("InsertActFuncCallAddrCalc") != std::string::npos)
-                {
-                    std::string labelFirst  = labels[0];
-                    int  numUnderScores     = std::count(labelFirst.begin(), labelFirst.end(), '_');
-                    auto partFirst          = labelFirst.rfind("_");
-                    std::string lastPostfix = labelFirst.substr(partFirst + 1);
-                    auto        labelLeft   = labels.begin() + 1;
-                    bool        replaceLabel = false;
-                    for(auto inst : mod->items())
-                    {
-                        if(auto addInst = std::dynamic_pointer_cast<SAddI32>(inst))
-                            if(addInst->comment == "target branch offset")
-                            {
-                                auto        namePtr = std::get_if<std::string>(&addInst->srcs[0]);
-                                std::string name    = *namePtr;
-                                if(std::find(labelLeft, labels.end(), name) != labels.end())
-                                {
-                                    replaceLabel = true;
-                                    break;
-                                }
-                            }
-                    }
-                    if(replaceLabel)
-                    {
-                        for(int idx = 0; idx < mod->items().size(); ++idx)
-                        {
-                            auto inst = mod->getItem(idx);
-                            if(auto addInst = std::dynamic_pointer_cast<SAddI32>(inst))
-                                if(addInst->comment == "target branch offset")
-                                {
-                                    // The label is generated in the format of XXXX_1, XXXX_2
-                                    // and string.rpartition  returns('XXXX', '_', '1').
-                                    // We only need the first string.
-                                    auto namePtr      = std::get_if<std::string>(&addInst->srcs[0]);
-                                    std::string name  = *namePtr;
-                                    int         numUS = std::count(name.begin(), name.end(), '_');
-                                    if(numUnderScores == numUS)
-                                    {
-                                        auto part        = name.rfind("_");
-                                        addInst->srcs[0] = name.substr(0, part) + "_" + lastPostfix;
-                                    }
-                                    else if(numUnderScores == numUS - 1)
-                                    {
-                                        auto part        = name.rfind("_");
-                                        addInst->srcs[0] = name.substr(0, part);
-                                    }
-                                    else
-                                    {
-                                        throw std::runtime_error("Incorrect Activation Label");
-                                    }
-                                }
-                        }
-                    }
-                }
-                else
-                {
-                    _replaceActBranchLabel(mod, labels);
-                }
-            }
-            else if(auto swappc = std::dynamic_pointer_cast<SSwapPCB64>(item))
-            {
-                for(auto& callee : swappc->calleeFuncs)
-                {
-                    callee = canonicalizeExactDuplicateLabel(callee);
-                }
-            }
-        }
+        const std::string& labelFirst     = labels[0];
+        auto              numUnderScores = std::count(labelFirst.begin(), labelFirst.end(), '_');
+        auto lastPostfix = std::string_view(labelFirst).substr(labelFirst.rfind('_') + 1);
+        _replaceActBranchLabelImpl(*module, labels, numUnderScores, lastPostfix);
     }
 
     void _removeDuplicatedActivationFunctions(std::shared_ptr<Module> module)
