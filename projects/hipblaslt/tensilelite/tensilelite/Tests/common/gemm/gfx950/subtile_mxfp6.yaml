@@ -234,3 +234,41 @@ BenchmarkProblems:
           - Exact: [256, 256, 1, 640]   # K % 512 = 128
           - Exact: [320, 200, 1, 1408]   # K % 512 = 384
           - Exact: [72, 328, 1, 2304]   # K % 512 = 256
+
+  # A 2x2 wave tile with four waves along one axis: the other operand's two
+  # tiles, two K steps each, are 6 chunks, copied by all four waves in two
+  # rounds, the second starting at chunk 2.
+  -
+    - # canonical A and B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 2, 2,  1, 4]   # MT32x128  wg1x4
+          - [16, 16, 128, 1,  1, 2, 2,  4, 1]   # MT128x32  wg4x1
+        - PrefetchGlobalRead: [0, 2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [256, 512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [128, 128, 1, 1024]  # several K iterations
+          - Exact: [200, 136, 1, 1024]  # M,N edges

@@ -334,14 +334,14 @@ def _applyWavePartitionLROffset(module, writer, kernel, tileInfo):
     else:
       module.add(VLShiftRightB32(dst=vgpr(waveId), shiftHex=hex(mWaves.bit_length()-1), src=vgpr(waveId), comment="%s: waveId / %d"%(tc, mWaves)))
       _maskOffLsuBits(module, writer, kernel, waveId, tc)
-    sInterval = partitionOffset * tileInfo.ldsRowBytes
+    sInterval = partitionOffset * tileInfo.ldsRowBytes * tileInfo.fp6PairKSteps
   elif tileInfo.loadRatioGR == 0.5:
     # Here the wave id is used whole as the partition index, so under
     # LocalSplitU it has to be the wave's position within its group: the group
     # index sits in the bits above, and leaving it in adds a partition stride
     # on top of the group's own K displacement.
     _maskOffLsuGroupBits(module, writer, kernel, waveId, tc)
-    sInterval = partitionOffset * tileInfo.ldsRowBytes
+    sInterval = partitionOffset * tileInfo.ldsRowBytes * tileInfo.fp6PairKSteps
   else:
     raise NotImplementedError("Unsupported loadRatioGR for wave partition: %s"%str(tileInfo.loadRatioGR))
 
@@ -488,7 +488,7 @@ def _lraTileAssignment_fp6(writer, kernel, module):
   """fp6 LR offsets for MFMA 16x16x128.
 
   Outside cacheline images (_lraCachelines), a tile's LDS image is 1536 B, packed
-  (see _grComputeOffsetsFp6Rows and _grComputeOffsetsPreShuffledFp6Paired);
+  (see _grComputeOffsetsFp6RowsPaired and _grComputeOffsetsPreShuffledFp6Paired);
   lane l reads row r = l % 16 and K group g = l / 16 (24 B).
 
   Canonical operand: rows are packed at 96 B, and rows 8-15 are rotated by

@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: MIT
 """Emitted gfx950 MXFP6 subtile kernels: how tiles are copied to LDS.
 
-A 16x128 fp6 tile is 1536 B, its rows packed at 96 B.  A 64-lane load copies
-1 KB, so a canonical tile is two loads, the second placed 512 B in so both
-stay inside the tile (ldsLoadBackoff); where they overlap they copy the same
-bytes.  Pre-shuffled tiles are copied in pairs, 1 KB chunks of two tiles.
-At DepthU 512 PGR1 canonical operands are cacheline images and pre-shuffled ones
-a two-slot K-step ring, which also allow a K tail.
+A 16x128 fp6 tile is 1536 B per K step, its rows packed at 96 B.  A 64-lane
+load copies 1 KB, so a canonical tile's two K steps, 3 KB, are three loads
+with no overlap: a slot holds each tile's two K-step images in turn, and the
+waves share its chunks, a last round that is not every wave's starting early.
+Pre-shuffled tiles are copied in pairs, 1 KB chunks of two tiles.  At DepthU
+512 PGR1 canonical operands are cacheline images and pre-shuffled ones a
+two-slot K-step ring, which also allow a K tail.
 """
 
 import re
@@ -21,6 +22,7 @@ pytestmark = pytest.mark.unit
 _MT32x32 = [16, 16, 128, 1, 1, 2, 2, 1, 1]    # one wave, 2 tiles per operand
 _MT64x64 = [16, 16, 128, 1, 1, 2, 2, 2, 2]    # 2x2 waves
 _MT320x64 = [16, 16, 128, 1, 1, 10, 2, 2, 2]  # 2x2 waves, 20 tiles of A
+_MT96x128 = [16, 16, 128, 1, 1, 6, 2, 1, 4]   # 1x4 waves, 6 tiles of A: 18 chunks over 4 waves
 
 
 def _ldsDests(src, tc):
@@ -41,21 +43,41 @@ def _ldsDests(src, tc):
     return dests
 
 
-def test_tile_copies_as_two_overlapping_loads(gp_gfx950, gfx950_iim, assembler):
-    # Without prefetch the kernel copies each of DepthU 256's two K steps once.
+def _paired(src, tc):
+    return "%s: fp6 packed-row paired GR offsets" % tc in src
+
+
+def test_tile_k_steps_copy_as_three_loads(gp_gfx950, gfx950_iim, assembler):
+    # Without prefetch the kernel copies the DepthU once: one wave, 2 tiles,
+    # 6 chunks at 0, 1, ... 5 KB.
     src = emit(gfx950_iim, assembler, _MT32x32, PrefetchGlobalRead=0, PrefetchLocalRead=0)
     for tc in "AB":
-        assert "%s: fp6 packed-row GR offsets" % tc in src
-        # K step k's tiles at 3 KB * k; a tile's loads at +0 and +512.
-        assert sorted(_ldsDests(src, tc)) == [3072 * k + 1536 * t + 512 * i
-                                              for k in (0, 1) for t in (0, 1) for i in (0, 1)]
+        assert _paired(src, tc)
+        assert sorted(_ldsDests(src, tc)) == [1024 * c for c in range(6)]
+
+
+def test_uneven_last_round_starts_early(gp_gfx950, gfx950_iim, assembler):
+    # 18 chunks over 4 waves: rounds at 0, 4, 8 and 12 KB, then the last at
+    # chunk 18 - 4 = 14 rather than 16, repeating chunks 14 and 15.
+    src = emit(gfx950_iim, assembler, _MT96x128, PrefetchGlobalRead=0, PrefetchLocalRead=0)
+    assert _paired(src, "A")
+    assert _ldsDests(src, "A") == [1024 * c for c in (0, 4, 8, 12, 14)]
+
+
+def test_pairs_without_a_load_saving(gp_gfx950, gfx950_iim, assembler):
+    # MT32x128 in 1x4 waves: A's 2 tiles are 6 chunks over 4 waves, two
+    # loads a wave, its rounds at chunks 0 and 6 - 4 = 2.
+    src = emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 2, 2, 1, 4],
+               PrefetchGlobalRead=0, PrefetchLocalRead=0)
+    assert _paired(src, "A") and _paired(src, "B")
+    assert _ldsDests(src, "A") == [0, 2048]
 
 
 @pytest.mark.parametrize("mi", [_MT32x32, _MT64x64, _MT320x64])
-def test_prefetched_kernels_emit(gp_gfx950, gfx950_iim, assembler, mi):
+def test_prefetched_kernels_pair(gp_gfx950, gfx950_iim, assembler, mi):
     src = emit(gfx950_iim, assembler, mi)
     for tc in "AB":
-        assert "%s: fp6 packed-row GR offsets" % tc in src
+        assert _paired(src, tc)
 
 
 @pytest.mark.parametrize("problem,cbsz,blgp", [
@@ -68,7 +90,7 @@ def test_e3m2_and_mixed_types(gp_gfx950, gfx950_iim, assembler, problem, cbsz, b
     # E3M2 shares E2M3's 6-bit layout, so its tiles copy and read the same
     # way; only the MFMA's A and B formats (cbsz, blgp) follow each operand.
     src = emit(gfx950_iim, assembler, _MT64x64, problem=problem)
-    assert "A: fp6 packed-row GR offsets" in src and "B: fp6 packed-row GR offsets" in src
+    assert _paired(src, "A") and _paired(src, "B")
     formats = set(re.findall(r"v_mfma_scale_f32_16x16x128_f8f6f4 .* cbsz:(\d) blgp:(\d)", src))
     assert formats == {(str(cbsz), str(blgp))}
 
@@ -133,8 +155,8 @@ _DU512_MT64x64 = dict(mi=_MT64x64, depth_u=512, PrefetchGlobalRead=1)
 def test_ring_slots_alternate_by_k_step(gp_gfx950, gfx950_iim, assembler, plr):
     # At DepthU 512 PGR1 the canonical operand is held as cacheline images and the
     # other one as a two-slot ring of K steps: K step k lands in slot k % 2.
-    # A K step is 4 tiles = 6 chunks: two rounds of 4 waves, the second starting
-    # at chunk 2 so the slot is just its 6 KB.
+    # A K step is 4 tiles = 6 chunks over 4 waves, so 6 KB a slot, its last
+    # round starting at chunk 2.
     src = emit(gfx950_iim, assembler, problem=_STA, PrefetchLocalRead=plr, **_DU512_MT64x64)
     assert "B: fp6 cacheline-image GR offsets" in src
     slot = 6 * 1024
@@ -198,16 +220,16 @@ def test_cacheline_and_ring_loads_issue_among_reads(gp_gfx950, gfx950_iim, assem
 @pytest.mark.parametrize("pgr", [0, 2])
 @pytest.mark.parametrize("problem", [{}, _STA], ids=["canonical", "STA"])
 def test_depth_u_512_keeps_k_step_images_off_pgr1(gp_gfx950, gfx950_iim, assembler, problem, pgr):
-    # Cacheline images and rings are PGR1 only: canonical operands copy packed rows,
-    # and each pre-shuffled K step has its own 6 KB rather than a ring slot.
-    # A pre-shuffled K step is 1536 B: K steps 1 and 2 fit the 12-bit load
-    # immediate, and K step 3 (4608 B) adds its offset into the load's address
-    # VGPR instead.
+    # Cacheline images and rings are PGR1 only: canonical operands copy K-step
+    # pairs, and each pre-shuffled K step has its own 6 KB rather than a ring
+    # slot.  A pre-shuffled K step is 1536 B: K steps 1 and 2 fit the 12-bit
+    # load immediate, and K step 3 (4608 B) adds its offset into the load's
+    # address VGPR instead.
     src = emit(gfx950_iim, assembler, _MT64x64, 512, problem, PrefetchGlobalRead=pgr)
     assert "cacheline-image" not in src
-    assert "B: fp6 packed-row GR offsets" in src
+    assert _paired(src, "B")
     if not problem:
-        assert "A: fp6 packed-row GR offsets" in src
+        assert _paired(src, "A")
         return
     assert "A: pre-shuffled fp6 paired GR offsets" in src
     assert _ldsDestsByKStep(src, "A") == {k: {6144 * k, 6144 * k + 2048} for k in range(4)}
@@ -273,11 +295,11 @@ def test_cacheline_or_k_step_images_for_any_waves_across(gfx950_iim, assembler, 
 def test_ring_beside_double_buffered_k_step_images(gp_gfx950, gfx950_iim, assembler):
     # Pre-shuffled A with canonical B over 4 waves along M: A is a ring of two
     # 12 KB K-step slots that never swaps LDS buffers, and B keeps per-K-step
-    # images of 128 packed rows, double-buffered.
+    # images of 128 packed rows, two K steps a slot, double-buffered.
     src = emit(gfx950_iim, assembler, [16, 16, 128, 1, 1, 2, 8, 4, 1], 512, _STA, PrefetchGlobalRead=1)
     assert "cacheline-image" not in src
     slot = 12 * 1024
     assert _ldsDestsByKStep(src, "A") == {k: {(k % 2) * slot + 4096 * c for c in range(3)} for k in range(4)}
-    assert set(_ldsDests(src, "B")) == {12288 * k + 3072 * r for k in range(4) for r in range(4)}
+    assert _ldsDestsByKStep(src, "B") == {k: {24576 * (k // 2) + 4096 * c for c in range(6)} for k in (0, 2)}
     assert "s_xor_b32 s[sgprLocalWriteBaseAddrA]" not in src
     assert "s_xor_b32 s[sgprLocalWriteBaseAddrB], s[sgprLocalWriteBaseAddrB], s[sgprSwapB]" in src

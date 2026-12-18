@@ -18,8 +18,9 @@ built around them:
 Every other kernel, and a canonical operand with more than two waves along
 the other axis, uses the generic per-K-step images, double-buffered in LDS.
 
-A pre-shuffled operand fills each K step's slot in 1 KB chunks of paired
-tiles (TileInfo.fp6Paired).
+Outside cacheline images, an operand's slots are filled in 1 KB chunks
+(TileInfo.fp6Paired): a pre-shuffled slot is a K step of tiles in pairs, a
+canonical slot two K steps of each tile.
 
 Scheduling: a slot's GRs that overwrite nothing its own LRs read issue
 between its LRs (LogicalScheduler._markIssueEarly), and the instruction
