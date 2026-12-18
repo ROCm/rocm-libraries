@@ -79,19 +79,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1912932479,
+        "seed": 1420580129,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 584033931
+            "seed": 787280445
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 337779164
+            "seed": 5006324
           }
         }
       }
@@ -174,19 +174,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 2098908884,
+        "seed": 1719436222,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1328342173
+            "seed": 52235627
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2084124654
+            "seed": 194955761
           }
         }
       }
@@ -269,19 +269,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1763913518,
+        "seed": 258986087,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 487559960
+            "seed": 72863854
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1519276178
+            "seed": 531474190
           }
         }
       }
@@ -364,19 +364,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 364790615,
+        "seed": 757761661,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 46610935
+            "seed": 1589294682
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1565062678
+            "seed": 390746337
           }
         }
       }
@@ -459,19 +459,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1360513311,
+        "seed": 1905671429,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1150184496
+            "seed": 1160886099
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 400514261
+            "seed": 567810674
           }
         }
       }
@@ -554,19 +554,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 457096549,
+        "seed": 1729785619,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 983741193
+            "seed": 163397733
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1667226875
+            "seed": 203262455
           }
         }
       }
@@ -649,19 +649,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 2140625601,
+        "seed": 1024500566,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1898592628
+            "seed": 216759536
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1946581515
+            "seed": 1372755337
           }
         }
       }
@@ -744,19 +744,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1534302457,
+        "seed": 1151850365,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1073601679
+            "seed": 868106735
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 127602067
+            "seed": 829655472
           }
         }
       }
@@ -839,19 +839,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1942370199,
+        "seed": 979021551,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2085824412
+            "seed": 1265724757
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1149511731
+            "seed": 25508230
           }
         }
       }
@@ -934,19 +934,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1061414882,
+        "seed": 443963816,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 900568545
+            "seed": 336052251
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1024760818
+            "seed": 126101623
           }
         }
       }
@@ -1029,19 +1029,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1142998378,
+        "seed": 461093985,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 995420535
+            "seed": 197510336
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1490820290
+            "seed": 72349048
           }
         }
       }
@@ -1124,19 +1124,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 2138760212,
+        "seed": 1038132126,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 302765392
+            "seed": 820076434
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 683317506
+            "seed": 1076577979
           }
         }
       }
@@ -1219,19 +1219,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 740785148,
+        "seed": 1322501995,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 407986519
+            "seed": 1377571361
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1243621261
+            "seed": 558293998
           }
         }
       }
@@ -1314,19 +1314,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 135401559,
+        "seed": 1589458574,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2099677692
+            "seed": 413541892
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1415672811
+            "seed": 638764647
           }
         }
       }
@@ -1409,19 +1409,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1594378060,
+        "seed": 348570568,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 945170471
+            "seed": 2063855927
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1404127068
+            "seed": 1265599768
           }
         }
       }
@@ -1504,19 +1504,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1400555802,
+        "seed": 1042119172,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 859968695
+            "seed": 1876868123
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 173718917
+            "seed": 457765110
           }
         },
         "notes": "probe: F11 asymmetric padding"
@@ -1600,19 +1600,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 2018365259,
+        "seed": 1600568196,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 680689388
+            "seed": 565824455
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 840168686
+            "seed": 2124238154
           }
         }
       }
@@ -1695,19 +1695,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 930093992,
+        "seed": 788865543,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 170685913
+            "seed": 47157597
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1343694672
+            "seed": 140939340
           }
         }
       }
@@ -1790,19 +1790,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1945684435,
+        "seed": 530123088,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1015704459
+            "seed": 2094866473
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1891785420
+            "seed": 1317546579
           }
         }
       }
@@ -1885,19 +1885,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 2026525351,
+        "seed": 1171050285,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 373530661
+            "seed": 321916505
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 615569643
+            "seed": 1546941337
           }
         }
       }
@@ -1980,19 +1980,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1370982729,
+        "seed": 1834478928,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 724435871
+            "seed": 209794522
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1990064991
+            "seed": 1166330126
           }
         }
       }
@@ -2075,19 +2075,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1007933160,
+        "seed": 679651457,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1256153442
+            "seed": 1113898454
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 811301176
+            "seed": 2133111071
           }
         }
       }
@@ -2170,19 +2170,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1953799422,
+        "seed": 1854779620,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 269896926
+            "seed": 924473964
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1348068497
+            "seed": 1279677237
           }
         }
       }
@@ -2265,19 +2265,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1871956994,
+        "seed": 1848888239,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 273851918
+            "seed": 1424922386
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 914782141
+            "seed": 1289941562
           }
         }
       }
@@ -2360,19 +2360,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1406330342,
+        "seed": 1770125466,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 832849474
+            "seed": 339466025
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1346687917
+            "seed": 1133199742
           }
         }
       }
@@ -2455,19 +2455,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1369912379,
+        "seed": 1408708974,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 542181009
+            "seed": 389810059
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1853596646
+            "seed": 1356920523
           }
         }
       }
@@ -2550,19 +2550,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1035587889,
+        "seed": 766344969,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 279078387
+            "seed": 183826044
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1639354737
+            "seed": 246226780
           }
         }
       }
@@ -2645,19 +2645,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1214579838,
+        "seed": 828801936,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 606289693
+            "seed": 169422942
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1731987786
+            "seed": 1002202847
           }
         }
       }
@@ -2740,19 +2740,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1810620257,
+        "seed": 827402592,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 559502202
+            "seed": 620676438
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1612380213
+            "seed": 491055299
           }
         }
       }
@@ -2835,19 +2835,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1072016154,
+        "seed": 1128590126,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1624242998
+            "seed": 1942522264
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 387389867
+            "seed": 774258426
           }
         }
       }
@@ -2930,19 +2930,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1164105854,
+        "seed": 1275647911,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1871538612
+            "seed": 1937125097
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 898669564
+            "seed": 2077684596
           }
         }
       }
@@ -3025,19 +3025,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1853758346,
+        "seed": 1820662846,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1525286748
+            "seed": 1793811213
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 622481214
+            "seed": 1675815080
           }
         },
         "notes": "probe: F11 asymmetric padding"
@@ -3121,19 +3121,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1626328869,
+        "seed": 1972656701,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1267071904
+            "seed": 1472910332
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 718736923
+            "seed": 1603110832
           }
         }
       }
@@ -3216,19 +3216,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 598723400,
+        "seed": 157680345,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1988987287
+            "seed": 1390153962
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 887100994
+            "seed": 124933387
           }
         }
       }
@@ -3321,19 +3321,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1298780598,
+        "seed": 1721929975,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 38194205
+            "seed": 640628465
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1735344606
+            "seed": 466541715
           }
         }
       }
@@ -3426,19 +3426,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 734966825,
+        "seed": 1006160191,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2047807353
+            "seed": 1392115194
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1549000020
+            "seed": 1886145780
           }
         }
       }
@@ -3531,19 +3531,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1144918342,
+        "seed": 1832986139,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1328588418
+            "seed": 368030293
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 205814008
+            "seed": 876091804
           }
         }
       }
@@ -3636,19 +3636,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 617085292,
+        "seed": 1805496368,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1413620789
+            "seed": 1535354230
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1887030665
+            "seed": 510445434
           }
         }
       }
@@ -3741,19 +3741,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 72991581,
+        "seed": 1320342072,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1819401968
+            "seed": 1452072170
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1697627786
+            "seed": 529813843
           }
         }
       }
@@ -3846,19 +3846,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1969350607,
+        "seed": 354739370,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 171460297
+            "seed": 2023021728
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 141012500
+            "seed": 1304724557
           }
         }
       }
@@ -3951,19 +3951,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 92095856,
+        "seed": 454887813,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1989915377
+            "seed": 1247593704
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 71400132
+            "seed": 433261899
           }
         }
       }
@@ -4056,19 +4056,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1962822337,
+        "seed": 248503272,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1912003311
+            "seed": 1112075354
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 866786034
+            "seed": 690562022
           }
         }
       }
@@ -4161,19 +4161,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1736308986,
+        "seed": 2090719559,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 111364459
+            "seed": 118809090
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2135466796
+            "seed": 923767877
           }
         }
       }
@@ -4266,19 +4266,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 804794660,
+        "seed": 2086230053,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1252801590
+            "seed": 1350044970
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 850396539
+            "seed": 1753980683
           }
         }
       }
@@ -4371,19 +4371,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1849974650,
+        "seed": 1719751151,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 312101304
+            "seed": 1272638161
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1354336540
+            "seed": 954933467
           }
         }
       }
@@ -4476,19 +4476,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 202439700,
+        "seed": 1067897729,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 446920557
+            "seed": 182256201
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 848654432
+            "seed": 1244809225
           }
         }
       }
@@ -4581,19 +4581,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1533304954,
+        "seed": 865925182,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1693484966
+            "seed": 77637077
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1954095973
+            "seed": 580497037
           }
         }
       }
@@ -4686,19 +4686,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 482263475,
+        "seed": 512152677,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 372204542
+            "seed": 155851225
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 115089475
+            "seed": 1467593688
           }
         }
       }
@@ -4791,19 +4791,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 57298013,
+        "seed": 2064405287,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1964680570
+            "seed": 992912091
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1950650450
+            "seed": 738164423
           }
         }
       }
@@ -4896,19 +4896,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 197231597,
+        "seed": 599846628,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 349658799
+            "seed": 243112417
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 973731401
+            "seed": 187953858
           }
         }
       }
@@ -5001,19 +5001,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 533240681,
+        "seed": 1762942004,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 678190945
+            "seed": 1132608775
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1183684016
+            "seed": 519321031
           }
         }
       }
@@ -5106,19 +5106,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1356369338,
+        "seed": 1325408051,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2117711660
+            "seed": 398989941
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1745482809
+            "seed": 563384011
           }
         }
       }
@@ -5211,19 +5211,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 77211264,
+        "seed": 503100963,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1909670022
+            "seed": 1045975830
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1463877812
+            "seed": 1820257710
           }
         }
       }
@@ -5316,19 +5316,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1038186438,
+        "seed": 866975931,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 426278639
+            "seed": 497437030
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 936596243
+            "seed": 271328007
           }
         }
       }
@@ -5421,19 +5421,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1371530326,
+        "seed": 219036216,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 552917675
+            "seed": 19646640
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1493450269
+            "seed": 885564047
           }
         }
       }
@@ -5526,19 +5526,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1543730517,
+        "seed": 2139064878,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1805875941
+            "seed": 1680289063
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1115136066
+            "seed": 1907466357
           }
         }
       }
@@ -5631,19 +5631,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1515084628,
+        "seed": 1078821901,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 908391435
+            "seed": 1102483694
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1712369090
+            "seed": 1496895538
           }
         }
       }
@@ -5736,19 +5736,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 301806229,
+        "seed": 1292357056,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 764779140
+            "seed": 292450290
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2013404557
+            "seed": 1567612749
           }
         }
       }
@@ -5841,19 +5841,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1279906809,
+        "seed": 888360325,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1752830149
+            "seed": 1080564467
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2110424239
+            "seed": 301314773
           }
         }
       }
@@ -5946,19 +5946,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1728811962,
+        "seed": 468393925,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 973848284
+            "seed": 313582402
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1484249341
+            "seed": 1894886796
           }
         }
       }
@@ -6051,19 +6051,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 499452247,
+        "seed": 1442209535,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 297387707
+            "seed": 2124241412
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2128974032
+            "seed": 669056565
           }
         }
       }
@@ -6156,19 +6156,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 761266456,
+        "seed": 911796967,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 570976470
+            "seed": 2065535521
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1166749702
+            "seed": 1013956144
           }
         }
       }
@@ -6261,19 +6261,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1794150833,
+        "seed": 1680820914,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2140550746
+            "seed": 27134059
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 518978771
+            "seed": 1666194609
           }
         }
       }
@@ -6366,19 +6366,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 383110562,
+        "seed": 1845160218,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 981939129
+            "seed": 1502889403
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1322303317
+            "seed": 85538808
           }
         }
       }
@@ -6471,19 +6471,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1968867682,
+        "seed": 1311794090,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1991066301
+            "seed": 1258120830
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 545768235
+            "seed": 127100593
           }
         }
       }
@@ -6576,19 +6576,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 492124319,
+        "seed": 768775728,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2036127957
+            "seed": 2009254201
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 747283479
+            "seed": 943729910
           }
         }
       }
@@ -6681,19 +6681,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 132979949,
+        "seed": 1879173654,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1193525830
+            "seed": 1949250930
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 66126133
+            "seed": 127670463
           }
         }
       }
@@ -6786,19 +6786,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 885788786,
+        "seed": 266285239,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1234316059
+            "seed": 950067118
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2039600637
+            "seed": 415070751
           }
         }
       }
@@ -6891,19 +6891,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1948252644,
+        "seed": 1667869084,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1294024041
+            "seed": 910749606
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1224891956
+            "seed": 542147246
           }
         }
       }
@@ -6996,19 +6996,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 946568228,
+        "seed": 1994851230,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 92172995
+            "seed": 360932471
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 145002271
+            "seed": 54438356
           }
         }
       }
@@ -7101,19 +7101,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1112584756,
+        "seed": 724047038,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1182358225
+            "seed": 1327696392
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1591560804
+            "seed": 1405891778
           }
         },
         "notes": "probe: F11 asymmetric padding"
@@ -7207,19 +7207,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 302684940,
+        "seed": 2006639321,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1696839462
+            "seed": 1512220919
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 577129749
+            "seed": 811045094
           }
         }
       }
@@ -7312,19 +7312,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 641613310,
+        "seed": 1905862079,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1517345050
+            "seed": 1190158300
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1530523400
+            "seed": 400718013
           }
         }
       }
@@ -7417,19 +7417,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 640623729,
+        "seed": 1167816858,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1601656101
+            "seed": 2092525321
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 729342203
+            "seed": 1249878752
           }
         }
       }
@@ -7522,19 +7522,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1585333839,
+        "seed": 816489610,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1587855857
+            "seed": 1469092253
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2043785531
+            "seed": 1371950773
           }
         }
       }
@@ -7627,19 +7627,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 125187885,
+        "seed": 486854463,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 557989055
+            "seed": 1373893790
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 687805958
+            "seed": 781933600
           }
         }
       }
@@ -7732,19 +7732,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1078466671,
+        "seed": 962812432,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 189721174
+            "seed": 2036645793
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1226180046
+            "seed": 901965747
           }
         }
       }
@@ -7837,19 +7837,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 651762303,
+        "seed": 926555002,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 338836047
+            "seed": 1011931727
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1138143675
+            "seed": 1293271229
           }
         }
       }
@@ -7942,19 +7942,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1049807759,
+        "seed": 1480061239,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 319013253
+            "seed": 1114650118
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1764027535
+            "seed": 1959660488
           }
         }
       }
@@ -8047,19 +8047,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1666552684,
+        "seed": 2033168568,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1797478861
+            "seed": 131310967
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1789453812
+            "seed": 1290808310
           }
         }
       }
@@ -8152,19 +8152,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 779516105,
+        "seed": 641269100,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 189448251
+            "seed": 1160447762
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1723027214
+            "seed": 1590448982
           }
         }
       }
@@ -8257,19 +8257,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1860002227,
+        "seed": 22813233,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2094120591
+            "seed": 210184064
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 321789772
+            "seed": 265851210
           }
         }
       }
@@ -8362,19 +8362,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 2108064059,
+        "seed": 1548214459,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1968533507
+            "seed": 1063431147
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 612951539
+            "seed": 525453682
           }
         }
       }
@@ -8467,19 +8467,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 401395160,
+        "seed": 1902268162,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 579218299
+            "seed": 1645530729
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 658906364
+            "seed": 1507395088
           }
         }
       }
@@ -8572,19 +8572,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1125479487,
+        "seed": 48383862,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1502899371
+            "seed": 365986627
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2019873055
+            "seed": 1842540856
           }
         }
       }
@@ -8677,19 +8677,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 301034572,
+        "seed": 1720499418,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 860359601
+            "seed": 2117154417
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 285621207
+            "seed": 1248122540
           }
         }
       }
@@ -8782,19 +8782,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1345538645,
+        "seed": 489538314,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 299652775
+            "seed": 1367336773
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2073743650
+            "seed": 568552365
           }
         }
       }
@@ -8887,19 +8887,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 430786186,
+        "seed": 258719457,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 264096617
+            "seed": 1292427227
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1142325774
+            "seed": 2033991573
           }
         }
       }
@@ -8992,19 +8992,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 929988006,
+        "seed": 434194292,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1743095694
+            "seed": 1238620225
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 188091820
+            "seed": 1837904519
           }
         }
       }
@@ -9107,19 +9107,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 878017428,
+        "seed": 8551130,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 898970620
+            "seed": 1867835817
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 610339155
+            "seed": 1811217521
           }
         }
       }
@@ -9222,19 +9222,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1642753795,
+        "seed": 945551729,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 742482690
+            "seed": 1605595193
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 629113209
+            "seed": 765598340
           }
         }
       }
@@ -9337,19 +9337,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1775549765,
+        "seed": 1690486205,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1397138481
+            "seed": 1873609698
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 413403713
+            "seed": 1850645362
           }
         }
       }
@@ -9452,19 +9452,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1722976821,
+        "seed": 1195152084,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1156147189
+            "seed": 1215765235
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1390805426
+            "seed": 1641476985
           }
         }
       }
@@ -9567,19 +9567,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1773758017,
+        "seed": 1362845939,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1103629721
+            "seed": 1803925021
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 598108721
+            "seed": 1497725604
           }
         }
       }
@@ -9682,19 +9682,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1560316616,
+        "seed": 1492990472,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 132548105
+            "seed": 2132289862
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 467842745
+            "seed": 110049882
           }
         }
       }
@@ -9797,19 +9797,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1319823643,
+        "seed": 172766812,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1516265643
+            "seed": 422948536
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2058553989
+            "seed": 704039862
           }
         }
       }
@@ -9912,19 +9912,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 786186711,
+        "seed": 1789827807,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1999962637
+            "seed": 442116051
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 363513458
+            "seed": 590085753
           }
         }
       }
@@ -10027,19 +10027,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 134857572,
+        "seed": 1940889823,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 147809220
+            "seed": 1746070347
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1334730582
+            "seed": 771657906
           }
         }
       }
@@ -10142,19 +10142,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1744482751,
+        "seed": 1257090173,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1694684541
+            "seed": 1496689269
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 637028515
+            "seed": 1768028899
           }
         }
       }
@@ -10257,19 +10257,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 876333094,
+        "seed": 1828264845,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 992859520
+            "seed": 999717585
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1724859632
+            "seed": 464848394
           }
         }
       }
@@ -10372,19 +10372,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1653531340,
+        "seed": 587075996,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 87337290
+            "seed": 1386471453
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1871484673
+            "seed": 564305575
           }
         }
       }
@@ -10487,19 +10487,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 124393049,
+        "seed": 838093403,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 490887518
+            "seed": 2052385394
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1788305385
+            "seed": 872467849
           }
         }
       }
@@ -10602,19 +10602,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1721623584,
+        "seed": 1692028995,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1826336168
+            "seed": 84762149
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 18908674
+            "seed": 811252675
           }
         }
       }
@@ -10717,19 +10717,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 724588205,
+        "seed": 188525435,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 171980804
+            "seed": 1714074920
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1811642145
+            "seed": 1000318458
           }
         }
       }
@@ -10832,19 +10832,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1421173622,
+        "seed": 1956474545,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 124883699
+            "seed": 2111519967
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 211608310
+            "seed": 843339728
           }
         }
       }
@@ -10947,19 +10947,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 17387134,
+        "seed": 13338395,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 128645412
+            "seed": 815028067
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 751534170
+            "seed": 792623773
           }
         }
       }
@@ -11062,19 +11062,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1148041641,
+        "seed": 1685685886,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1304303565
+            "seed": 990019049
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1368914797
+            "seed": 1147387084
           }
         }
       }
@@ -11177,19 +11177,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 271518091,
+        "seed": 115117380,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1257150175
+            "seed": 1904218305
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1418803062
+            "seed": 897048117
           }
         },
         "notes": "probe: F11 asymmetric padding"
@@ -11293,19 +11293,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1244559879,
+        "seed": 1963738327,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1879332958
+            "seed": 656013143
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 436062835
+            "seed": 62128964
           }
         }
       }
@@ -11408,19 +11408,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1239880168,
+        "seed": 1600938786,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 195795911
+            "seed": 1237935441
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 153146332
+            "seed": 315004827
           }
         }
       }
@@ -11523,19 +11523,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 669186982,
+        "seed": 968248859,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 412885616
+            "seed": 460906870
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 784484227
+            "seed": 1250754030
           }
         }
       }
@@ -11638,19 +11638,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 240605316,
+        "seed": 2105087121,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 253837327
+            "seed": 1895575409
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 892729294
+            "seed": 256567609
           }
         }
       }
@@ -11753,19 +11753,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 840058545,
+        "seed": 717857004,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 786443086
+            "seed": 790354005
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 368110776
+            "seed": 708202313
           }
         }
       }
@@ -11868,19 +11868,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 25378965,
+        "seed": 27181143,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 834557975
+            "seed": 1190064773
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2053883837
+            "seed": 623642320
           }
         }
       }
@@ -11983,19 +11983,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1883823076,
+        "seed": 1376626283,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 993950113
+            "seed": 682209026
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1454932968
+            "seed": 753900892
           }
         }
       }
@@ -12098,19 +12098,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 134793305,
+        "seed": 2037396348,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1343174379
+            "seed": 510519909
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1214384984
+            "seed": 1652701068
           }
         }
       }
@@ -12213,19 +12213,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 595728942,
+        "seed": 1560943788,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 482186728
+            "seed": 1219699602
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2130121441
+            "seed": 1501140161
           }
         }
       }
@@ -12328,19 +12328,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 2004186088,
+        "seed": 733053394,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1579247905
+            "seed": 1238737809
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 14314316
+            "seed": 1059049168
           }
         }
       }
@@ -12443,19 +12443,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1291527687,
+        "seed": 745865066,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 518131519
+            "seed": 1395009515
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2135250518
+            "seed": 1519339753
           }
         }
       }
@@ -12558,19 +12558,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 353557259,
+        "seed": 453147565,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 326108093
+            "seed": 1730668041
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1271229757
+            "seed": 874236928
           }
         }
       }
@@ -12673,19 +12673,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 383161248,
+        "seed": 18973343,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 420165193
+            "seed": 174664176
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1926617361
+            "seed": 1125120139
           }
         }
       }
@@ -12788,19 +12788,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1673920995,
+        "seed": 1098924943,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 876146570
+            "seed": 1748941360
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1244780647
+            "seed": 2141659269
           }
         },
         "notes": "probe: F11 asymmetric padding"
@@ -12904,19 +12904,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 2138641429,
+        "seed": 1907911029,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 887231153
+            "seed": 1802676497
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 299272733
+            "seed": 1735484004
           }
         }
       }
@@ -13019,19 +13019,19 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 950573876,
+        "seed": 1832567026,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 407699592
+            "seed": 325516910
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2033291557
+            "seed": 456506995
           }
         }
       }
@@ -13144,19 +13144,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 518057884,
+        "seed": 2040660778,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 285689205
+            "seed": 841057960
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 399345659
+            "seed": 1257877146
           }
         },
         "notes": "probe: F1 4D spatial"
@@ -13241,19 +13241,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1901206012,
+        "seed": 1777602759,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 549474218
+            "seed": 984164258
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1235043196
+            "seed": 451525899
           }
         },
         "notes": "probe: F13 conv_mode"
@@ -13358,19 +13358,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1545151018,
+        "seed": 319039230,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1328902048
+            "seed": 958142943
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1564627661
+            "seed": 1515887603
           }
         },
         "notes": "probe: F13 conv_mode"
@@ -13465,19 +13465,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 140337300,
+        "seed": 1709252299,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1696183658
+            "seed": 1116954403
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 698686668
+            "seed": 525236780
           }
         },
         "notes": "probe: F15 mixed layouts"
@@ -13572,19 +13572,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 171470010,
+        "seed": 1545826155,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 965437555
+            "seed": 942930928
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 177994426
+            "seed": 1540579934
           }
         },
         "notes": "probe: F16 non-packed strides"
@@ -13679,19 +13679,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 937972076,
+        "seed": 2037382611,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 736399801
+            "seed": 980709542
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 181437013
+            "seed": 129322268
           }
         },
         "notes": "probe: F19/F20 data types"
@@ -13786,19 +13786,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 2075901404,
+        "seed": 1302153023,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 632723762
+            "seed": 1274730537
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 710921163
+            "seed": 1702432912
           }
         },
         "notes": "probe: F19/F20 data types"
@@ -13893,19 +13893,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 58248679,
+        "seed": 2054497336,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1949967865
+            "seed": 353597731
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1036879145
+            "seed": 821304599
           }
         },
         "notes": "probe: F19/F20 data types"
@@ -14000,19 +14000,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 678345494,
+        "seed": 900466408,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -2.0,
             "hi": 2.0,
-            "seed": 1937258767
+            "seed": 1013132784
           },
           "2": {
             "kind": "free",
             "lo": -2.0,
             "hi": 2.0,
-            "seed": 699882147
+            "seed": 976474002
           }
         },
         "notes": "probe: F19/F20 data types"
@@ -14107,19 +14107,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 320818219,
+        "seed": 397031745,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1442156846
+            "seed": 977948300
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1038741833
+            "seed": 274397599
           }
         },
         "notes": "probe: F19/F20 data types"
@@ -14214,19 +14214,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1948765602,
+        "seed": 174031655,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 798242291
+            "seed": 1784293023
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1198669966
+            "seed": 1595179167
           }
         },
         "notes": "probe: F19/F20 data types"
@@ -14321,19 +14321,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1152564358,
+        "seed": 46503971,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 884404746
+            "seed": 1457171973
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1939249850
+            "seed": 1554129593
           }
         },
         "notes": "probe: F19/F20 data types"
@@ -14428,19 +14428,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 139688502,
+        "seed": 138479383,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 834380121
+            "seed": 1806511353
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 141469086
+            "seed": 684176763
           }
         },
         "notes": "probe: F19/F20 data types"
@@ -14535,19 +14535,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 686666092,
+        "seed": 325123287,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1000611587
+            "seed": 1387527267
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1865537150
+            "seed": 126589390
           }
         },
         "notes": "probe: F20 compute type"
@@ -14642,18 +14642,18 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 8941916,
+        "seed": 277245733,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1212248020
+            "seed": 487104518
           },
           "2": {
             "kind": "fixed",
             "value": 0.0,
-            "seed": 116345524
+            "seed": 1109800529
           }
         },
         "notes": "probe: F21 value domain"
@@ -14748,17 +14748,17 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 2084106271,
+        "seed": 721434725,
         "inputs": {
           "1": {
             "kind": "fixed",
             "value": 1.0,
-            "seed": 948139083
+            "seed": 1605949860
           },
           "2": {
             "kind": "fixed",
             "value": 1.0,
-            "seed": 512260600
+            "seed": 1997398849
           }
         },
         "notes": "probe: F21 value domain"
@@ -14853,19 +14853,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1644363362,
+        "seed": 63111073,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": 0.0,
             "hi": 15.1,
-            "seed": 1850184982
+            "seed": 2137135219
           },
           "2": {
             "kind": "free",
             "lo": 0.0,
             "hi": 15.1,
-            "seed": 743267125
+            "seed": 348411473
           }
         },
         "notes": "probe: F21 value domain"
@@ -14960,19 +14960,19 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 2041873519,
+        "seed": 425004165,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1581513937
+            "seed": 203712612
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1815125797
+            "seed": 1350780088
           }
         },
         "notes": "probe: F35 override shape"
@@ -15066,19 +15066,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 696908852,
+        "seed": 425480154,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 76619127
+            "seed": 1643188928
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 235567321
+            "seed": 1208393015
           }
         },
         "notes": "probe: H hazard"
@@ -15172,19 +15172,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 1621765859,
+        "seed": 812152030,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1002601552
+            "seed": 503105592
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1800762442
+            "seed": 199001920
           }
         },
         "notes": "probe: H hazard"
@@ -15278,19 +15278,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 492576713,
+        "seed": 1804960255,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2118356103
+            "seed": 42235205
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2047663389
+            "seed": 1470878476
           }
         },
         "notes": "probe: H hazard"
@@ -15384,19 +15384,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 1902587065,
+        "seed": 1661677987,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2136510049
+            "seed": 409529331
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 434223544
+            "seed": 293565270
           }
         },
         "notes": "probe: H hazard"
@@ -15490,19 +15490,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 1541437701,
+        "seed": 692841413,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1481890994
+            "seed": 1920173628
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1328324992
+            "seed": 1813800681
           }
         },
         "notes": "probe: H hazard"
@@ -15596,19 +15596,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 999773611,
+        "seed": 1253334606,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1774947829
+            "seed": 281411069
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1073579125
+            "seed": 1966952360
           }
         },
         "notes": "probe: H hazard"
@@ -15702,19 +15702,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 243133510,
+        "seed": 391347521,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 28563329
+            "seed": 663862197
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 277265772
+            "seed": 2066054744
           }
         },
         "notes": "probe: H hazard"
@@ -15808,19 +15808,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 324116484,
+        "seed": 748540464,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 549120850
+            "seed": 1653683267
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 618576788
+            "seed": 1400983684
           }
         },
         "notes": "probe: H hazard"
@@ -15914,19 +15914,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 1560096919,
+        "seed": 405798741,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 880534370
+            "seed": 1318258318
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1738507383
+            "seed": 1742019126
           }
         },
         "notes": "probe: H hazard"
@@ -16020,19 +16020,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 602340186,
+        "seed": 1487417894,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1561424947
+            "seed": 670779331
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 752662491
+            "seed": 698136669
           }
         },
         "notes": "probe: H hazard"
@@ -16126,19 +16126,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 795302824,
+        "seed": 1113329825,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1518805392
+            "seed": 1600338165
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2033112264
+            "seed": 1955634067
           }
         },
         "notes": "probe: H hazard"
@@ -16232,19 +16232,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 1491455716,
+        "seed": 294180110,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 723141377
+            "seed": 1893473850
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1170465988
+            "seed": 1081407666
           }
         },
         "notes": "probe: H hazard"
@@ -16338,19 +16338,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 38964688,
+        "seed": 809894672,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 504723286
+            "seed": 1677487078
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 687900816
+            "seed": 1625525967
           }
         },
         "notes": "probe: H hazard"
@@ -16444,19 +16444,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 780353880,
+        "seed": 2002443464,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1710320329
+            "seed": 383555290
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1220631997
+            "seed": 589380417
           }
         },
         "notes": "probe: H hazard"
@@ -16550,19 +16550,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 1591428586,
+        "seed": 839526353,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 232222798
+            "seed": 1657549915
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1230067857
+            "seed": 449422686
           }
         },
         "notes": "probe: H hazard"
@@ -16656,19 +16656,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 389730882,
+        "seed": 1688824533,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1993411866
+            "seed": 988239336
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1615915339
+            "seed": 1757757236
           }
         },
         "notes": "probe: H hazard"
@@ -16762,19 +16762,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 461793730,
+        "seed": 820616115,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2037108134
+            "seed": 1058499888
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 175782077
+            "seed": 1100424047
           }
         },
         "notes": "probe: H hazard"
@@ -16868,19 +16868,19 @@
         ],
         "purpose": "probe",
         "size_class": "H",
-        "seed": 1042999233,
+        "seed": 1243886735,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1508203437
+            "seed": 952799714
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1931583383
+            "seed": 911134000
           }
         },
         "notes": "probe: H hazard"
@@ -16974,19 +16974,19 @@
         ],
         "purpose": "claim",
         "size_class": "M",
-        "seed": 991223947,
+        "seed": 827021630,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 971603369
+            "seed": 788399025
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 888233374
+            "seed": 876735214
           }
         }
       }
@@ -17090,19 +17090,19 @@
         ],
         "purpose": "claim",
         "size_class": "M",
-        "seed": 534889241,
+        "seed": 655367840,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 90286256
+            "seed": 389621783
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 214339946
+            "seed": 1574882221
           }
         }
       }
@@ -17185,19 +17185,19 @@
         ],
         "purpose": "claim",
         "size_class": "M",
-        "seed": 785979419,
+        "seed": 1660129799,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1571129894
+            "seed": 326407226
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 209980819
+            "seed": 497748315
           }
         }
       }
@@ -17290,19 +17290,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 317242301,
+        "seed": 2125564352,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 421771519
+            "seed": 898649528
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 431058076
+            "seed": 1348820853
           }
         },
         "notes": "dnn-benchmarking corpus 80-1-200-1x31-80-1-200-32-0x15-1x1-1x1-0-NCHW-BF16-F_g80; models: conformer; family: audio1d"
@@ -17396,19 +17396,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1151439077,
+        "seed": 1879238993,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1266862015
+            "seed": 935945089
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1374182564
+            "seed": 564043078
           }
         },
         "notes": "dnn-benchmarking corpus 256-32-32-7x7-256-32-32-1-3x3-1x1-1x1-0-NHWC-NHWC-NHWC-BF16-F_g256; models: convnext_base; family: cls"
@@ -17502,19 +17502,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1858411580,
+        "seed": 915490151,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1963853272
+            "seed": 848223047
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1818686774
+            "seed": 340772703
           }
         },
         "notes": "dnn-benchmarking corpus 3-256-256-4x4-128-64-64-1-0x0-4x4-1x1-0-NHWC-NHWC-NHWC-BF16-F; models: convnext_base; family: cls"
@@ -17608,19 +17608,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 162161152,
+        "seed": 598875660,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 675933459
+            "seed": 317306672
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 882951251
+            "seed": 1843976423
           }
         },
         "notes": "dnn-benchmarking corpus 512-1-1-1x1-32-1-1-64-0x0-1x1-1x1-0-NHWC-NHWC-NHWC-FP16-F; models: efficientnet_v2_s; family: cls"
@@ -17714,19 +17714,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 730125335,
+        "seed": 453646416,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1503617932
+            "seed": 314793172
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1483635251
+            "seed": 1762993905
           }
         },
         "notes": "dnn-benchmarking corpus 768-24-24-3x3-768-24-24-1-1x1-1x1-1x1-0-NHWC-NHWC-NHWC-FP16-F_g768; models: efficientnet_v2_s; family: cls"
@@ -17820,19 +17820,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 76805980,
+        "seed": 36036354,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 382878687
+            "seed": 1007226995
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1945640227
+            "seed": 693888098
           }
         },
         "notes": "dnn-benchmarking corpus 32-1-102400-1x7-1-1-102400-1-0x3-1x1-1x1-0-NCHW-FP16-F; models: hifigan; family: audio1d"
@@ -17926,19 +17926,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1587636210,
+        "seed": 320625502,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1634419249
+            "seed": 1716565858
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 912204358
+            "seed": 553726884
           }
         },
         "notes": "dnn-benchmarking corpus 32-64-64-3x3-64-32-32-1-1x1-2x2-1x1-0-NCHW-FP16-F; models: hrnet_w32; family: cls"
@@ -18032,19 +18032,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 653809926,
+        "seed": 1518191848,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1411430942
+            "seed": 1485173696
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 136357429
+            "seed": 914448603
           }
         },
         "notes": "dnn-benchmarking corpus 128-5-5-5x5-768-1-1-16-0x0-1x1-1x1-0-NCHW-FP16-F; models: inception_v3; family: cls"
@@ -18138,19 +18138,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 888181956,
+        "seed": 191911337,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 217957918
+            "seed": 1420035670
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 502315477
+            "seed": 1986905780
           }
         },
         "notes": "dnn-benchmarking corpus 160-17-17-1x7-160-17-17-1-0x3-1x1-1x1-0-NCHW-FP16-F; models: inception_v3; family: cls"
@@ -18244,19 +18244,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 568641187,
+        "seed": 2016459463,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 140332148
+            "seed": 420600921
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 435722104
+            "seed": 727288549
           }
         },
         "notes": "dnn-benchmarking corpus 160-17-17-7x1-160-17-17-1-3x0-1x1-1x1-0-NCHW-FP16-F; models: inception_v3; family: cls"
@@ -18350,19 +18350,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 251773590,
+        "seed": 1891666762,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2016511916
+            "seed": 1006415240
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 243585639
+            "seed": 2076737821
           }
         },
         "notes": "dnn-benchmarking corpus 384-8-8-1x3-384-8-8-1-0x1-1x1-1x1-0-NCHW-FP16-F; models: inception_v3; family: cls"
@@ -18456,19 +18456,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1480152193,
+        "seed": 1681434627,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 163188807
+            "seed": 501669852
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 454148363
+            "seed": 1452509428
           }
         },
         "notes": "dnn-benchmarking corpus 384-8-8-3x1-384-8-8-1-1x0-1x1-1x1-0-NCHW-FP16-F; models: inception_v3; family: cls"
@@ -18562,19 +18562,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 135139656,
+        "seed": 528792055,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 125743377
+            "seed": 615051085
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1497114379
+            "seed": 411006683
           }
         },
         "notes": "dnn-benchmarking corpus 48-35-35-5x5-64-35-35-1-2x2-1x1-1x1-0-NCHW-FP16-F; models: inception_v3; family: cls"
@@ -18668,19 +18668,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 736932257,
+        "seed": 198237236,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1887064112
+            "seed": 1805136256
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 299442567
+            "seed": 158195930
           }
         },
         "notes": "dnn-benchmarking corpus 96-35-35-3x3-96-17-17-1-0x0-2x2-1x1-0-NCHW-FP16-F; models: inception_v3; family: cls"
@@ -18784,19 +18784,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1409551757,
+        "seed": 214220258,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 50339838
+            "seed": 240163895
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1951694903
+            "seed": 295750966
           }
         },
         "notes": "dnn-benchmarking corpus 128-8-14-14-3x3x3-128-8-14-14-1-1x1x1-1x1x1-1x1x1-0-NCDHW-FP16-F_g128; models: ir_csn_50; family: video3d"
@@ -18900,19 +18900,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1574297164,
+        "seed": 1640005012,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1040563471
+            "seed": 1680066008
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1032304423
+            "seed": 1919703027
           }
         },
         "notes": "dnn-benchmarking corpus 256-16-14-14-3x3x3-256-8-7-7-1-1x1x1-2x2x2-1x1x1-0-NCDHW-FP16-F_g256; models: ir_csn_50; family: video3d"
@@ -19016,19 +19016,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 399017405,
+        "seed": 83797524,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 18979219
+            "seed": 740370167
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 817337267
+            "seed": 1546551655
           }
         },
         "notes": "dnn-benchmarking corpus 256-4-7-7-1x1x1-1024-4-7-7-1-0x0x0-1x1x1-1x1x1-0-NCDHW-FP16-F; models: ir_csn_50; family: video3d"
@@ -19122,19 +19122,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1728554587,
+        "seed": 1700377856,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 770620710
+            "seed": 1135089876
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2073146197
+            "seed": 655366046
           }
         },
         "notes": "dnn-benchmarking corpus 512-7-7-7x7-512-1-1-64-0x0-1x1-1x1-0-NCHW-FP16-F_g512; models: mobilefacenet; family: cls"
@@ -19228,19 +19228,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 210471279,
+        "seed": 814869807,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 163489225
+            "seed": 1963325494
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 309820446
+            "seed": 895671863
           }
         },
         "notes": "dnn-benchmarking corpus 64-112-112-3x3-64-56-56-1-1x1-2x2-1x1-0-NCHW-FP16-F_g64; models: mobilenet_v3_large; family: cls"
@@ -19334,19 +19334,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 439322072,
+        "seed": 981582215,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1316446541
+            "seed": 354577446
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 655544675
+            "seed": 284726662
           }
         },
         "notes": "dnn-benchmarking corpus 72-64-64-5x5-72-32-32-1-2x2-2x2-1x1-0-NCHW-FP16-F_g72; models: mobilenet_v3_large; family: cls"
@@ -19440,19 +19440,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 662319814,
+        "seed": 829100767,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 62160244
+            "seed": 2122551465
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1828592243
+            "seed": 766324333
           }
         },
         "notes": "dnn-benchmarking corpus 960-7-7-5x5-960-7-7-16-2x2-1x1-1x1-0-NCHW-FP16-F_g960; models: mobilenet_v3_large; family: cls"
@@ -19556,19 +19556,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1447395799,
+        "seed": 2082021477,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1285070262
+            "seed": 1139604866
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 751200079
+            "seed": 1560094980
           }
         },
         "notes": "dnn-benchmarking corpus 128-16-28-28-1x1x1-256-8-14-14-1-0x0x0-2x2x2-1x1x1-0-NCDHW-FP16-F; models: r2plus1d_18; family: video3d"
@@ -19662,19 +19662,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1152127134,
+        "seed": 1931080412,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1617789203
+            "seed": 1420844907
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1495279376
+            "seed": 335677537
           }
         },
         "notes": "dnn-benchmarking corpus 224-56-56-1x1-448-28-28-1-0x0-2x2-1x1-0-NCHW-FP16-F; models: regnet_y_8gf; family: cls"
@@ -19768,19 +19768,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 592707937,
+        "seed": 64204985,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1849231195
+            "seed": 1833460328
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1513001244
+            "seed": 758440543
           }
         },
         "notes": "dnn-benchmarking corpus 1024-14-14-3x3-1024-14-14-1-1x1-1x1-1x1-0-NCHW-FP16-F_g32; models: resnext101_32x8d; family: cls"
@@ -19874,19 +19874,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 17047741,
+        "seed": 206262959,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2041055655
+            "seed": 271293062
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 925094662
+            "seed": 770939992
           }
         },
         "notes": "dnn-benchmarking corpus 1024-28-28-3x3-1024-14-14-1-1x1-2x2-1x1-0-NCHW-FP16-F_g32; models: resnext101_32x8d; family: cls"
@@ -19990,19 +19990,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 313212846,
+        "seed": 1948770693,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1467922797
+            "seed": 1360166831
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 770316688
+            "seed": 545247768
           }
         },
         "notes": "dnn-benchmarking corpus 1024-4-4-4-3x3x3-1024-4-4-4-1-1x1x1-1x1x1-1x1x1-0-NCDHW-FP16-F_g32; models: resnext3d_50; family: video3d"
@@ -20106,19 +20106,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1829438116,
+        "seed": 903273060,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 60014516
+            "seed": 1541344742
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1049580711
+            "seed": 1815290225
           }
         },
         "notes": "dnn-benchmarking corpus 1024-8-7-7-3x3x3-1024-4-4-4-1-1x1x1-2x2x2-1x1x1-0-NCDHW-FP16-F_g32; models: resnext3d_50; family: video3d"
@@ -20212,19 +20212,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1190244978,
+        "seed": 932706413,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1661407684
+            "seed": 789758482
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1453742486
+            "seed": 2037582753
           }
         },
         "notes": "dnn-benchmarking corpus 256-13-13-3x3-36-13-13-2-1x1-1x1-1x1-0-NCHW-FP32-F; models: retinanet_resnet50_fpn; family: detection"
@@ -20318,19 +20318,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 339420859,
+        "seed": 1365432112,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 512770296
+            "seed": 1571749478
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 828176781
+            "seed": 512487340
           }
         },
         "notes": "dnn-benchmarking corpus 128-3-3-3x3-256-1-1-16-0x0-1x1-1x1-0-NCHW-FP32-F; models: ssd300_vgg16; family: detection"
@@ -20424,19 +20424,19 @@
         ],
         "purpose": "claim",
         "size_class": "R",
-        "seed": 1364632404,
+        "seed": 1564678869,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1618866918
+            "seed": 1898499392
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 934184306
+            "seed": 756491159
           }
         },
         "notes": "dnn-benchmarking corpus 256-20-20-1x1-128-20-20-1-0x0-1x1-1x1-0-NCHW-FP16-F; models: yolo11; family: detection"
@@ -20530,19 +20530,19 @@
         ],
         "purpose": "claim",
         "size_class": "X",
-        "seed": 657888408,
+        "seed": 378175468,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1113165995
+            "seed": 1320482001
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 516776321
+            "seed": 2034665320
           }
         }
       }
@@ -20635,19 +20635,19 @@
         ],
         "purpose": "claim",
         "size_class": "X",
-        "seed": 2076095301,
+        "seed": 210764155,
         "inputs": {
           "1": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 484591954
+            "seed": 734292589
           },
           "2": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1492599523
+            "seed": 869783953
           }
         }
       }

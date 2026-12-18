@@ -152,25 +152,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 222014901,
+        "seed": 495046858,
         "inputs": {
           "5": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1666226490
+            "seed": 1353987998
           },
           "6": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1491961406
+            "seed": 562423508
           },
           "7": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1100742876
+            "seed": 1145664086
           }
         },
         "notes": "probe: F27-F29 topology"
@@ -336,31 +336,31 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 491854794,
+        "seed": 1448499371,
         "inputs": {
           "4": {
             "kind": "free",
             "lo": 0.5,
             "hi": 1.5,
-            "seed": 1309422387
+            "seed": 74064268
           },
           "5": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 368414251
+            "seed": 1798601133
           },
           "6": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1597562187
+            "seed": 2092515067
           },
           "7": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 113826076
+            "seed": 1664453784
           }
         },
         "notes": "probe: F27-F29 topology; F27 scale kind"
@@ -525,31 +525,31 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1249742502,
+        "seed": 236159547,
         "inputs": {
           "4": {
             "kind": "free",
             "lo": 0.5,
             "hi": 1.5,
-            "seed": 625993844
+            "seed": 635046826
           },
           "5": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 463040223
+            "seed": 964331575
           },
           "6": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 265451028
+            "seed": 1196431978
           },
           "7": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 862185103
+            "seed": 1584581093
           }
         },
         "notes": "probe: F27-F29 topology; F27 scale kind"
@@ -726,25 +726,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 994237600,
+        "seed": 85405581,
         "inputs": {
           "5": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 872026846
+            "seed": 1058127014
           },
           "6": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 353559455
+            "seed": 214044466
           },
           "7": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 471670148
+            "seed": 1846621793
           }
         },
         "notes": "probe: F27-F29 topology"
@@ -930,31 +930,31 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 303315974,
+        "seed": 1184423642,
         "inputs": {
           "4": {
             "kind": "free",
             "lo": 0.5,
             "hi": 1.5,
-            "seed": 1087963714
+            "seed": 251539618
           },
           "5": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 2140789677
+            "seed": 281585284
           },
           "6": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 875267645
+            "seed": 970400260
           },
           "7": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2123149357
+            "seed": 1008806243
           }
         },
         "notes": "probe: F27-F29 topology; F27 scale kind"
@@ -1139,31 +1139,31 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1750177119,
+        "seed": 1200542540,
         "inputs": {
           "4": {
             "kind": "free",
             "lo": 0.5,
             "hi": 1.5,
-            "seed": 927886804
+            "seed": 1208705185
           },
           "5": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 663922213
+            "seed": 1603135733
           },
           "6": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1631057461
+            "seed": 25880627
           },
           "7": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1684920189
+            "seed": 372923504
           }
         },
         "notes": "probe: F27-F29 topology; F27 scale kind"
@@ -1360,25 +1360,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 905613972,
+        "seed": 127343842,
         "inputs": {
           "5": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 244418498
+            "seed": 201171924
           },
           "6": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 210446808
+            "seed": 815763830
           },
           "7": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 943970368
+            "seed": 1722227076
           }
         },
         "notes": "probe: F27-F29 topology"
@@ -1584,31 +1584,31 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 795711130,
+        "seed": 1720489005,
         "inputs": {
           "4": {
             "kind": "free",
             "lo": 0.5,
             "hi": 1.5,
-            "seed": 1987362439
+            "seed": 1121974667
           },
           "5": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 227490608
+            "seed": 858188971
           },
           "6": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1202402472
+            "seed": 986367893
           },
           "7": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1777734252
+            "seed": 643992170
           }
         },
         "notes": "probe: F27-F29 topology; F27 scale kind"
@@ -1813,31 +1813,31 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1093639824,
+        "seed": 642882955,
         "inputs": {
           "4": {
             "kind": "free",
             "lo": 0.5,
             "hi": 1.5,
-            "seed": 11027395
+            "seed": 1439075972
           },
           "5": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 600884104
+            "seed": 108969278
           },
           "6": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1364404681
+            "seed": 633935802
           },
           "7": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1490854643
+            "seed": 1739908163
           }
         },
         "notes": "probe: F27-F29 topology; F27 scale kind"

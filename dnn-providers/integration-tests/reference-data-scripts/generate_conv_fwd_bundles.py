@@ -289,12 +289,7 @@ def placeholders(node):
 
 def _seed(case_id, uid):
     return (
-        int(
-            hashlib.sha1(
-                f"{case_id}/{uid}".encode(), usedforsecurity=False
-            ).hexdigest()[:8],
-            16,
-        )
+        int(hashlib.sha256(f"{case_id}/{uid}".encode()).hexdigest()[:8], 16)
         % (2**31 - 1)
         + 1
     )

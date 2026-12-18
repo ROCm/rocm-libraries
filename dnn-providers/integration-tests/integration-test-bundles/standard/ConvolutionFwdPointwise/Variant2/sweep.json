@@ -132,25 +132,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 919374460,
+        "seed": 1877354284,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 884410870
+            "seed": 692545437
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 407564445
+            "seed": 1644508534
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1783680764
+            "seed": 2090974247
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -287,25 +287,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 982196197,
+        "seed": 1908283644,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 2060308835
+            "seed": 1502377317
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 343441535
+            "seed": 625402554
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 857912512
+            "seed": 852794813
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -442,25 +442,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 368600189,
+        "seed": 1455304912,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 570588045
+            "seed": 1471018414
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 627781653
+            "seed": 2133909
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1531720330
+            "seed": 2133793391
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -597,25 +597,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 281534775,
+        "seed": 441148381,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1408531316
+            "seed": 684140092
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 37582399
+            "seed": 840477226
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1302336558
+            "seed": 1642898253
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -752,25 +752,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 196947652,
+        "seed": 1506067092,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1501500287
+            "seed": 145071696
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 502895438
+            "seed": 1506476022
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2111380343
+            "seed": 1145328564
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -907,25 +907,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 566090777,
+        "seed": 1293049869,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 858126350
+            "seed": 478046259
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1211934140
+            "seed": 1493941170
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1180921739
+            "seed": 1012651538
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -1078,25 +1078,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1088138359,
+        "seed": 1917713996,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 410806355
+            "seed": 804916498
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 511121576
+            "seed": 1776064229
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1329720630
+            "seed": 606507575
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -1249,25 +1249,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 510293158,
+        "seed": 1888163661,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1190674880
+            "seed": 974615839
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1128203263
+            "seed": 1697158462
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1480890723
+            "seed": 1355609827
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -1420,25 +1420,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1503678322,
+        "seed": 907155429,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1016241444
+            "seed": 1772651407
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1528735650
+            "seed": 665095831
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2006942610
+            "seed": 840594300
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -1591,25 +1591,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1032699725,
+        "seed": 1251251547,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1689700726
+            "seed": 1331546310
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1028530559
+            "seed": 248261061
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 410271338
+            "seed": 472907900
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -1762,25 +1762,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1196091153,
+        "seed": 20821384,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1696799105
+            "seed": 1026982616
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1556918790
+            "seed": 166298291
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1645195791
+            "seed": 762459067
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -1933,25 +1933,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1444329650,
+        "seed": 830032720,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 2004775983
+            "seed": 270500786
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 20888684
+            "seed": 656389807
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 950455431
+            "seed": 470036090
           }
         }
       }
@@ -2119,25 +2119,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 96176629,
+        "seed": 851789674,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 58934830
+            "seed": 2079939386
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 831494422
+            "seed": 456061117
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1937967685
+            "seed": 1200662567
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -2306,25 +2306,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 958499440,
+        "seed": 1797930576,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1537599691
+            "seed": 359350717
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1767401339
+            "seed": 1758098399
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1531772294
+            "seed": 1748690878
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -2493,25 +2493,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1444883761,
+        "seed": 2038717615,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 512075632
+            "seed": 525324276
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1937248540
+            "seed": 1446407926
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 825388729
+            "seed": 1350388614
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -2680,25 +2680,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1639843039,
+        "seed": 511363830,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1138479897
+            "seed": 1971087861
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2108191836
+            "seed": 219154799
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1060534568
+            "seed": 980412291
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -2867,25 +2867,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 146400720,
+        "seed": 1628737981,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 460469380
+            "seed": 1025532006
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 901803963
+            "seed": 651257325
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1782029804
+            "seed": 552335336
           }
         }
       }
@@ -3053,25 +3053,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1077972390,
+        "seed": 161538764,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 886499277
+            "seed": 1337077407
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1948384902
+            "seed": 1021224500
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1276617050
+            "seed": 1231033284
           }
         },
         "notes": "probe: F26 ReLU lower clip or slope that engines decline"
@@ -3208,25 +3208,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 96716082,
+        "seed": 515884996,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 891211617
+            "seed": 1523278980
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 449324931
+            "seed": 6665399
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1395595915
+            "seed": 1438509879
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -3363,25 +3363,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 215347485,
+        "seed": 1760091083,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1954397755
+            "seed": 1643447799
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1744185285
+            "seed": 1859631291
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 110533264
+            "seed": 1506738877
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -3518,25 +3518,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 812654313,
+        "seed": 540964863,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 2138102386
+            "seed": 976854452
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 346994042
+            "seed": 782623353
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 993574298
+            "seed": 1197267571
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -3673,25 +3673,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 922776183,
+        "seed": 1500068036,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 322715934
+            "seed": 1745411344
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1718160785
+            "seed": 1020684605
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1687994987
+            "seed": 112469199
           }
         }
       }
@@ -3827,25 +3827,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 887606606,
+        "seed": 1060636554,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 258448534
+            "seed": 89078390
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2001673708
+            "seed": 2116347030
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 368093052
+            "seed": 1216985355
           }
         },
         "notes": "probe: F26 ReLU lower clip or slope that engines decline"
@@ -3982,25 +3982,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 459224143,
+        "seed": 1105857041,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 558691749
+            "seed": 277247371
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1436039882
+            "seed": 1656026732
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 107004883
+            "seed": 992039079
           }
         },
         "notes": "probe: F11 asymmetric padding"
@@ -4153,25 +4153,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1325594697,
+        "seed": 981230283,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1183636638
+            "seed": 859403211
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1364698422
+            "seed": 1026568292
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1929839078
+            "seed": 1127608515
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -4324,25 +4324,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1666652722,
+        "seed": 1971797161,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1646140760
+            "seed": 1184243632
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 387900572
+            "seed": 697517165
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1791181753
+            "seed": 535294713
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -4495,25 +4495,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 482934105,
+        "seed": 160049892,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 270275787
+            "seed": 1250018428
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 518878523
+            "seed": 980875768
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 605325953
+            "seed": 1228095452
           }
         }
       }
@@ -4665,25 +4665,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 499455285,
+        "seed": 2114051237,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 625770201
+            "seed": 2085233896
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1956276906
+            "seed": 727340485
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2051131156
+            "seed": 216935160
           }
         },
         "notes": "probe: F26 ReLU lower clip or slope that engines decline"
@@ -4836,25 +4836,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 675788534,
+        "seed": 1172791408,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 2070809318
+            "seed": 1465745640
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1120809793
+            "seed": 2120657441
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1786539082
+            "seed": 1869260187
           }
         }
       }
@@ -5006,25 +5006,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1341486132,
+        "seed": 1494506399,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1563084260
+            "seed": 744520643
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1475454518
+            "seed": 160398499
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1369886503
+            "seed": 648818695
           }
         }
       }
@@ -5192,25 +5192,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 812382450,
+        "seed": 970146138,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 335089100
+            "seed": 234861331
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 401305252
+            "seed": 260893859
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1344680133
+            "seed": 1152579471
           }
         },
         "notes": "probe: F26 non-ReLU activation"
@@ -5379,25 +5379,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 2115491196,
+        "seed": 1954290803,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 523171421
+            "seed": 1807032257
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 565570183
+            "seed": 1804569076
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 387187272
+            "seed": 1946654937
           }
         }
       }
@@ -5565,25 +5565,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 104703045,
+        "seed": 184454231,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1154789865
+            "seed": 109825594
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1110481958
+            "seed": 1521936122
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2077481199
+            "seed": 1231664845
           }
         },
         "notes": "probe: F26 ReLU lower clip or slope that engines decline"
@@ -5752,25 +5752,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 592640068,
+        "seed": 307617167,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 2021367441
+            "seed": 518310588
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 2056899568
+            "seed": 99222741
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 744765400
+            "seed": 2125998475
           }
         }
       }
@@ -5938,25 +5938,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 514412661,
+        "seed": 215940925,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1202050240
+            "seed": 276789641
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 708093906
+            "seed": 1121328953
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1372865665
+            "seed": 1705242105
           }
         }
       }
@@ -6124,25 +6124,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 141246875,
+        "seed": 305660989,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1758445155
+            "seed": 383349873
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 856122984
+            "seed": 1015905872
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 636813745
+            "seed": 470294747
           }
         },
         "notes": "probe: F26 ReLU lower clip or slope that engines decline"
@@ -6296,25 +6296,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1383704506,
+        "seed": 1462536141,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1512629808
+            "seed": 74841737
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1880076236
+            "seed": 1722518953
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 887751547
+            "seed": 277999397
           }
         },
         "notes": "probe: F25 bias variant"
@@ -6468,25 +6468,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1605133431,
+        "seed": 1574204491,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 575856883
+            "seed": 2072300966
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 790242855
+            "seed": 224222374
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 272878373
+            "seed": 32392858
           }
         },
         "notes": "probe: F25 bias variant"
@@ -6640,25 +6640,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 883416602,
+        "seed": 1001201516,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1623099005
+            "seed": 812756368
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 19428005
+            "seed": 1036071609
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 562634669
+            "seed": 452511793
           }
         },
         "notes": "probe: F25 bias variant"
@@ -6812,25 +6812,25 @@
         ],
         "purpose": "probe",
         "size_class": "S",
-        "seed": 1079408501,
+        "seed": 614917574,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 163119205
+            "seed": 223551778
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1017019831
+            "seed": 27255147
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 166764733
+            "seed": 1299064074
           }
         },
         "notes": "probe: F25 bias variant"
@@ -6983,25 +6983,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1304383972,
+        "seed": 1372998207,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 1942308554
+            "seed": 1166677558
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 398652890
+            "seed": 131677748
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1700719125
+            "seed": 278935536
           }
         }
       }
@@ -7153,25 +7153,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 395164673,
+        "seed": 1183820375,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 122798189
+            "seed": 994190390
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 1102318277
+            "seed": 1871084658
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 646210805
+            "seed": 1166034042
           }
         }
       }
@@ -7323,25 +7323,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 1679969330,
+        "seed": 782955090,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 306190064
+            "seed": 595741133
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 190583424
+            "seed": 1211723767
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 739980261
+            "seed": 512536518
           }
         }
       }
@@ -7493,25 +7493,25 @@
         ],
         "purpose": "claim",
         "size_class": "S",
-        "seed": 464292071,
+        "seed": 1400626184,
         "inputs": {
           "3": {
             "kind": "free",
             "lo": -0.5,
             "hi": 0.5,
-            "seed": 786314744
+            "seed": 860174286
           },
           "4": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 794525450
+            "seed": 2060164820
           },
           "5": {
             "kind": "free",
             "lo": -1.0,
             "hi": 1.0,
-            "seed": 341300337
+            "seed": 2028693552
           }
         }
       }
