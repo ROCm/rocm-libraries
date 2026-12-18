@@ -66,7 +66,7 @@ def check_batched_gemm_pipelines(pipelines):
 BATCHED_GEMM_PERSISTENT_ERROR = (
     "the Old-TE batched_gemm build has no persistent field in its kernel names, so it "
     "builds non-persistent kernels only; run persistent batched GEMM in bridge mode "
-    "(batched_gemm_full_benchmark.py, e.g. configs/tdm_config_gfx1250.json)"
+    "(batched_gemm_full_benchmark.py with a TDM pipeline config)"
 )
 
 
