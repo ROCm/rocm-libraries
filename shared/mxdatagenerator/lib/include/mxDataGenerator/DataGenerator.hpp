@@ -354,6 +354,13 @@ namespace DGen
 
     inline bool dataInitModesEqual(DataInitMode const& a, DataInitMode const& b)
     {
+        // toString prints six decimals (scaleMin 0 and 2^-30 both print 0.000000), so Maf2_1
+        // compares its bounds numerically.
+        auto const* x = std::get_if<Maf2_1>(&a);
+        auto const* y = std::get_if<Maf2_1>(&b);
+        if(x && y)
+            return x->dataMin == y->dataMin && x->dataMax == y->dataMax
+                   && x->scaleMin == y->scaleMin && x->scaleMax == y->scaleMax;
         return toString(a) == toString(b);
     }
 

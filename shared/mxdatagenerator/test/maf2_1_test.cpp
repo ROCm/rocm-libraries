@@ -98,6 +98,13 @@ namespace
         EXPECT_TRUE(dataInitModesEqual(Maf2_1{}, Maf2_1{-1.0, 1.0, 0.0, 1.0}));
         EXPECT_FALSE(dataInitModesEqual(Maf2_1{}, Maf2_0{}));
         EXPECT_FALSE(dataInitModesEqual(Maf2_1{}, Maf2_1{-4.0, 4.0}));
+        // These print identically but draw from 128 and 31 E8M0 scales: the bounds are
+        // compared, not the printed text.
+        const Maf2_1 tiny{-1.0, 1.0, std::ldexp(1.0, -30), 1.0};
+        EXPECT_EQ(toString(DataInitMode(tiny)), toString(DataInitMode(Maf2_1{})));
+        EXPECT_FALSE(dataInitModesEqual(Maf2_1{}, tiny));
+        EXPECT_FALSE(dataInitModesEqual(Maf2_1{}, Maf2_1{-1.0, 1.0 + 1e-9}));
+        EXPECT_TRUE(dataInitModesEqual(tiny, tiny));
         EXPECT_FALSE(isRandomLikeDataInitMode(Maf2_1{}));
     }
 
