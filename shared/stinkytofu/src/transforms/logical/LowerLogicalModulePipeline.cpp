@@ -92,6 +92,7 @@ AsmCapsConfig capsFromOptions(std::array<int, 3> arch, const StinkyAsmModule::Mo
     }
     caps.requiresXCntForVolatileVMEM = opts.RequiresXCntForVolatileVMEM;
     caps.enableXnackReplay = opts.EnableXnackReplay;
+    caps.requiresVNopAfterTensorOp = opts.RequiresVNopAfterTensorOp;
     return caps;
 }
 
@@ -298,6 +299,12 @@ std::shared_ptr<StinkyAsmModule> lowerLogicalModuleToAsm(
             // Process group markers at this instruction position.
             processGroupMarkers(i, SIZE_MAX);
 
+            // An instruction inside the noDsSpread group keeps that fact on its asm form (see
+            // NoDsSpreadData); the group is a nested rocisa Module, not a stored range.
+            if (std::find(activeGroups.begin(), activeGroups.end(), kNoDsSpreadGroupName) !=
+                activeGroups.end()) {
+                instructions[i]->noDsSpread = true;
+            }
             const auto instsCountBefore = currentBB->size();
             currentBB->appendIR(static_cast<IRBase*>(instructions[i].get()));
             if (currentBB == entryBB) {

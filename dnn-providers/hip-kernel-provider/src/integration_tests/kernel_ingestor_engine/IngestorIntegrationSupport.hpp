@@ -346,12 +346,16 @@ inline bool carriesKey(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kern
     });
 }
 
-// The id of the one kernel engine serves that carries key, as the selection line spells it.
-// Records a failure naming key and the number of kernels carrying it, and returns nullopt,
-// when that is not exactly one.
-inline std::optional<std::string> onlyServedKernelCarrying(const ServedEngine& engine,
-                                                           const MetadataKey& key)
+// The id, as the selection line spells it, of the only kernel engine serves that matches
+// accepts. When matches accepts no kernel or more than one, records a failure that names
+// what (a description of what matches looks for) and the count, and returns nullopt.
+template <typename Matches>
+std::optional<std::string>
+    onlyServedKernelMatching(const ServedEngine& engine, Matches matches, const std::string& what)
 {
+    static_assert(
+        std::is_invocable_r_v<bool, Matches&, const hipdnn_plugin_sdk::ingestor::KernelDescriptor&>,
+        "onlyServedKernelMatching: matches must be a predicate over a KernelDescriptor");
     if(hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR").empty())
     {
         ADD_FAILURE() << "HIPDNN_DESCRIPTOR_RUNTIME_DIR is not set, so there are no production "
@@ -360,23 +364,35 @@ inline std::optional<std::string> onlyServedKernelCarrying(const ServedEngine& e
     }
 
     std::vector<std::string> ids;
-    forEachServedKernel(engine,
-                        [&key, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
-                            if(carriesKey(kernel, key))
-                            {
-                                ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));
-                            }
-                        });
+    forEachServedKernel(
+        engine, [&matches, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
+            if(matches(kernel))
+            {
+                ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));
+            }
+        });
 
     if(ids.size() != 1)
     {
         ADD_FAILURE() << ids.size() << " " << engine.name << " kernel(s) for " << engine.arch
-                      << " carry " << describeKey(key) << " under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
+                      << " carry " << what << " under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
                       << hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR")
                       << "'; exactly one must";
         return std::nullopt;
     }
     return ids.front();
+}
+
+// The id of the one kernel engine serves that carries key (onlyServedKernelMatching).
+inline std::optional<std::string> onlyServedKernelCarrying(const ServedEngine& engine,
+                                                           const MetadataKey& key)
+{
+    return onlyServedKernelMatching(
+        engine,
+        [&key](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
+            return carriesKey(kernel, key);
+        },
+        describeKey(key));
 }
 
 // Whether knobs advertise value for the integer knob knobId.
@@ -600,6 +616,18 @@ enum class SdpaMask
     WINDOW_BOTTOM_RIGHT
 };
 
+// The additive bias (attn_mask) a graph carries: none, or fp32 at one of the extents the
+// engine serves, each axis but the key one either full or broadcast. Packed, key axis
+// innermost.
+enum class IngestorSdpaBias
+{
+    NONE,
+    FULL, // [B, Hq, Sq, Skv]
+    PER_BATCH, // [B, 1, Sq, Skv]
+    PER_HEAD, // [1, Hq, Sq, Skv]
+    KEY_ROW // [1, 1, 1, Skv]
+};
+
 // The memory layout of a [B, H, S, D] SDPA tensor, shared with the unit suites.
 using kernel_ingestor_engine::testing::SdpaLayout;
 
@@ -631,6 +659,8 @@ struct IngestorSdpaGraphSpec
     // K and V are one tensor (one descriptor, one buffer), so the graph has three unique
     // inputs instead of four. vLayout is ignored.
     bool sharedKv = false;
+    // The additive bias the node names as its attn_mask.
+    IngestorSdpaBias bias = IngestorSdpaBias::NONE;
 };
 
 struct SdpaGraph
@@ -691,7 +721,7 @@ inline std::shared_ptr<hipdnn_frontend::graph::TensorAttributes>
 // softmax scale 1/sqrt(D), set explicitly unless the shape omits it. O is laid out
 // explicitly: the frontend's default for an unset output is packed BHSD, which the engines
 // decline. A shape with stats binds the stats output as the frontend does,
-// FLOAT [B, Hq, Sq, 1], packed.
+// FLOAT [B, Hq, Sq, 1], packed. A shape with a bias carries it as an fp32 tensor (BIAS_UID).
 inline SdpaGraph buildSdpaGraph(const std::string& name, const IngestorSdpaGraphSpec& shape)
 {
     constexpr int64_t Q_UID = 1;
@@ -699,6 +729,7 @@ inline SdpaGraph buildSdpaGraph(const std::string& name, const IngestorSdpaGraph
     constexpr int64_t V_UID = 3;
     constexpr int64_t O_UID = 4;
     constexpr int64_t STATS_UID = 5;
+    constexpr int64_t BIAS_UID = 6;
 
     const auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
     graph->set_name(name)
@@ -777,6 +808,24 @@ inline SdpaGraph buildSdpaGraph(const std::string& name, const IngestorSdpaGraph
     if(shape.withStats)
     {
         attributes.set_generate_stats(true);
+    }
+    if(shape.bias != IngestorSdpaBias::NONE)
+    {
+        const bool fullBatch
+            = shape.bias == IngestorSdpaBias::FULL || shape.bias == IngestorSdpaBias::PER_BATCH;
+        const bool fullHeads
+            = shape.bias == IngestorSdpaBias::FULL || shape.bias == IngestorSdpaBias::PER_HEAD;
+        const std::vector<int64_t> dims{fullBatch ? shape.batch : 1,
+                                        fullHeads ? shape.queryHeads : 1,
+                                        shape.bias == IngestorSdpaBias::KEY_ROW ? 1 : shape.seqQ,
+                                        shape.seqKv};
+        // Packed, key axis innermost.
+        const std::vector<int64_t> strides{
+            dims[1] * dims[2] * dims[3], dims[2] * dims[3], dims[3], 1};
+        const auto bias = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+        bias->set_uid(BIAS_UID).set_name("Bias").set_dim(dims).set_stride(strides).set_data_type(
+            hipdnn_frontend::DataType::FLOAT);
+        attributes.set_bias(bias);
     }
 
     auto outputs = graph->sdpa(q, k, v, attributes);

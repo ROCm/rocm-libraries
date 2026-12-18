@@ -32,6 +32,8 @@ from .Subtile.SubtileLsu import emitLsuGroupId, lsuStoreSliceCols
 from ..Common import DataDirection, log2
 from ..ExecutionPolicy import isPersistent
 
+from .Subtile.SubtileScaleEmit import modTileDim
+
 class ComputeStoreVgprsVALU(ComputeStoreVgprs):
     kernel = {"EnableMatrixInstruction": False,
               "SourceSwap": False}
@@ -207,6 +209,10 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
                 module.add(vectorStaticRemainder(dummy, tmpVgpr0, tmpVgpr0, kernel["MIWaveGroup"][1], tmpVgpr1Res, tmpSgprInfo))
             # Subtile kernels: each wave owns a contiguous block of MIWaveTile[1]*MIBShape1 cols.
             waveBlockCols = MIBShape1 * kernel["MIWaveTile"][1] if kernel.get("UseSubtileImpl") else MIBShape1
+            if modTileDim(writer, 1) is not None:
+                # "modtile" ownership: a wave's pair part starts at tile wave*(n-1);
+                # the SrdC/SrdD cursor steps onto its mod tile (incrementToNextRow).
+                waveBlockCols = MIBShape1 * (kernel["MIWaveTile"][1] - 1)
             module.add(vectorStaticMultiply(vgpr(tid1), vgpr(tmpVgpr0), waveBlockCols, tmpSgprInfo, "wave coordination offset 1"))
 
             # Subtile LocalSplitU with a split store: the groups divide their
@@ -247,12 +253,24 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
             # wave_id0 * MIWaveTile[0] * MIBShape0 gives the start row of wave's block.
             waveBlockRows = (MIBShape0 * kernel["MIWaveTile"][0]
                              if kernel.get("UseSubtileImpl") or kernel.get("_WaveTileContiguousA") else MIBShape0)
+            if modTileDim(writer, 0) is not None:
+                # "modtile" ownership: a wave's pair part starts at tile wave*(n-1);
+                # its mod tile is addressed separately (the single-tile store of the
+                # 16-bit destinations, GlobalWriteBatchWriter._addStoreSlot / _readCSlot otherwise).
+                waveBlockRows = MIBShape0 * (kernel["MIWaveTile"][0] - 1)
             module.add(vectorStaticMultiply(vgpr(tmpVgpr0), vgpr(tmpVgpr0), waveBlockRows, tmpSgprInfo, "wave coordination offset 0"))
 
             # coord 0 : thread part
+            # v_wmma_f64_16x16x4_f64 (MI430): C/D[m,n] = 32*(m%8)+16*(m/8)+n.
+            # Thread half (t/matrixInstN in {0,1}) selects m-rows 0..7 vs 8..15, so
+            # the per-thread contribution to coord0 is (t/matrixInstN) * (MatrixInstM/2)
+            # instead of the usual (t/matrixInstN) * MIOutputVectorWidth.
+            isWmmaF64 = writer.states.asmCaps.get("HasWMMA_V3_f64", False) and \
+                        kernel["ProblemType"]["DataType"].isDouble()
+            threadCoord0Step = kernel["MatrixInstM"] // 2 if isWmmaF64 else kernel["MIOutputVectorWidth"]
             module.add(vectorStaticRemainder(dummy, tid0, "Serial", writer.states.kernel["WavefrontSize"], tmpVgpr1Res, tmpSgprInfo))
             module.add(vectorStaticDivide(tid0, tid0, matrixInstN, tmpVgpr1Res))
-            module.add(vectorStaticMultiply(vgpr(tid0), vgpr(tid0), kernel["MIOutputVectorWidth"], tmpSgprInfo, "thread0 * continuous_output"))
+            module.add(vectorStaticMultiply(vgpr(tid0), vgpr(tid0), threadCoord0Step, tmpSgprInfo, "thread0 * continuous_output"))
             if kernel.get("_WaveTileContiguousA"):
                 module.add(vectorStaticMultiply(vgpr(tid0), vgpr(tid0), storeVWA, tmpSgprInfo, "adjacent rows within the wave"))
                 module.add(VAddU32(dst=vgpr(lsuTid0), src0=vgpr(tmpVgpr0), src1=vgpr(tid0), comment="wave row base + lane rows"))

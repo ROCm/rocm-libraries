@@ -36,6 +36,8 @@ from ..Common.DataType import DataType
 from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups
 from ..SolutionStructs.segment_interleave import num_components as segNumComponents, wave_tile_span
 from ..Common.LdsReadPlan import local_read_input_per_thread
+from ..Lowering.lds_geometry import region_row_elems
+from .TDMSplit import split_of
 from dataclasses import dataclass
 
 
@@ -67,7 +69,9 @@ def mx2dFreeOffset(writer, kernel, tP, dstReg, dummy, tmpVgprRes, dividendReg="S
         strideTile = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlock%s" % tc[3]]
     else:
         LdsPad = kernel["LdsPad%s" % tc] if kernel["LdsBlockSizePerPad%s" % tc] == 0 else 0
-        strideTile = kernel["_DepthU%s" % tc] + LdsPad if kernel["UnrollMajorLDS%s" % tc] else 1
+        # The scale image is one region. The row is the full K extent plus pad.
+        strideTile = (region_row_elems(kernel["_DepthU%s" % tc], LdsPad, True, 1)
+                      if kernel["UnrollMajorLDS%s" % tc] else 1)
     strideWave = matrixInstT * num1DBlocks * strideTile * vectorWidth
 
     if tileSpan and not tileSpanWaveSplit:
@@ -100,6 +104,42 @@ def mx2dFreeOffset(writer, kernel, tP, dstReg, dummy, tmpVgprRes, dividendReg="S
     module.add(VMovB32(dst=vgpr(dstReg), src=0,
         comment="MXS 2D: one wave along free dim, scale row 0"))
     return module, None
+
+
+def _rowElemsForRegion(writer, kernel, tP, ldsPad, unrollMajor=None):
+    """The LENGTH OF ONE ROW of this operand's LDS image, in elements, made region-aware — the
+    per-lane read base's counterpart to the immediates `leaves.py` computes.
+
+    A row runs along the image's INNER axis, so the OUTER coordinate is what multiplies this
+    value, and which axis is which is layout-decided:
+
+        tile-major   `[unroll][free]`  : row = MacroTile, outer = unroll  (`strideUnroll`, `strideK`)
+        unroll-major `[free][unroll]`  : row = _DepthU,   outer = free    (`strideTile`)
+
+    The extent follows from the layout, so `unrollMajor` is what decides it.  A caller that
+    already knows its layout states it: `enableLDSTr` implies `not UnrollMajorLDS`
+    (`Solution.isLDSTrEnabled` returns False for unroll-major), so the transpose classes pass
+    False and never consult the parameter -- it cannot vary for them, and reading it there would
+    make them require a key for a branch they cannot take.  `LraTileAssignmentMFMA` is the one
+    caller whose layout genuinely varies, so it leaves this None and the kernel is asked.
+
+    When a split PACKS its regions the row is only `extent / nsplit` long, so the outer
+    coordinate must step by the SHORTENED row.  Stepping the full one walks straight out of the
+    region -- the base steps by the full row while the read immediates have already been
+    shortened, so the two halves of one address sit in different frames and every lane with a
+    non-zero k component reads the wrong row.
+
+    Returns the unchanged `extent + ldsPad` whenever the regions are a contiguous continuation
+    rather than packed blocks, and for unsplit operands — `region_row_elems` decides that from
+    the (axis, layout) diagonal, which is the same call `leaves.py` makes for the immediates."""
+    tc = tP["tensorChar"]
+    nsplit, axis = split_of(kernel, tc)
+    if unrollMajor is None:
+        # Subscripted, as everywhere else in this file: defaulting it picks a layout, and the
+        # wrong pick swaps _DepthU for MacroTile silently instead of naming the missing key.
+        unrollMajor = bool(kernel["UnrollMajorLDS%s" % tc])
+    extent = kernel["_DepthU%s" % tc] if unrollMajor else kernel["MacroTile%u" % tP["tile01Idx"]]
+    return region_row_elems(extent, ldsPad, unrollMajor, nsplit, axis)
 
 @dataclass
 class LraTilePropertiesMFMA(LraTileProperties):
@@ -263,7 +303,8 @@ class LraTileAssignmentTransposedMFMA(LraTileAssignment):
         # strider for each type of index
         mt           = kernel["MacroTile%u" % tile01]
         strideTile   = int(int(tP["localReadInstruction"].blockWidth * writer.states.bpr) // tP["bpeDS"])
-        strideUnroll = mt + ldsPad
+        strideUnroll = _rowElemsForRegion(writer, kernel, tP, ldsPad,
+                                          unrollMajor=False)  # enableLDSTr => tile-major
         strideWave   = numTileInInst * matrixInstT * kernel["VectorWidth%s"%tc]
 
         with writer.allocTmpSgpr(1, tag="LraTileAssignmentTransposedMFMA_tmpSgprInfo") as tmpSgprInfo:
@@ -332,6 +373,25 @@ class LraTileAssignmentTransposedMFMAFP32C(LraTileAssignmentTransposedMFMA):
               "ProblemType": {
                   "DataType": DataType("c")
               }}
+
+
+class LraTileAssignmentTransposedMFMAF16C(LraTileAssignmentTransposedMFMA):
+    # The packed complex element is a dword.  The f16 LDS-transpose layout
+    # assumes two real elements per dword and cannot be used for it.
+    kernel = {"EnableMatrixInstruction": True,
+              "DirectToVgprA": False,
+              "DirectToVgprB": False,
+              "ProblemType": {"DataType": DataType("CH")}}
+
+    def __call__(self, writer, kernel, tP):
+        return LraTileAssignmentMFMA()(writer, kernel, tP)
+
+
+class LraTileAssignmentTransposedMFMABF16C(LraTileAssignmentTransposedMFMAF16C):
+    kernel = {"EnableMatrixInstruction": True,
+              "DirectToVgprA": False,
+              "DirectToVgprB": False,
+              "ProblemType": {"DataType": DataType("CBF")}}
 
 class LraTileAssignmentTransposedMFMAFP16(LraTileAssignmentTransposedMFMA):
     kernel = {"EnableMatrixInstruction": True,
@@ -414,7 +474,8 @@ class LraTileAssignmentTransposedMFMAB8(LraTileAssignmentTransposedMFMA):
         # strider for each type of index
         mt           = kernel["MacroTile%u" % tile01]
         strideTile   = int(int(tP["localReadInstruction"].blockWidth * writer.states.bpr) // tP["bpeDS"])
-        strideUnroll = mt + ldsPad
+        strideUnroll = _rowElemsForRegion(writer, kernel, tP, ldsPad,
+                                          unrollMajor=False)  # enableLDSTr => tile-major
         strideWave   = numTileInInst * matrixInstT * kernel["VectorWidth%s"%tc]
 
         with writer.allocTmpSgpr(1, tag="LraTileAssignmentTransposedMFMAB8_tmpSgprInfo") as tmpSgprInfo:
@@ -633,7 +694,8 @@ class LraTileAssignmentTransposedMFMAF4(LraTileAssignmentTransposedMFMA):
 
         # strider for each type of index
         mt           = kernel["MacroTile%u" % tile01]
-        strideUnroll = mt + ldsPad
+        strideUnroll = _rowElemsForRegion(writer, kernel, tP, ldsPad,
+                                          unrollMajor=False)  # enableLDSTr => tile-major
         strideWave   = matrixInstT * vectorWidth
 
         with writer.allocTmpSgpr(1, tag="LraTileAssignmentTransposedMFMAF4_tmpSgprInfo") as tmpSgprInfo:
@@ -732,7 +794,8 @@ class LraTileAssignmentTransposedMFMAF6(LraTileAssignmentTransposedMFMA):
 
         # strider for each type of index
         mt           = kernel["MacroTile%u" % tile01]
-        strideUnroll = mt + ldsPad
+        strideUnroll = _rowElemsForRegion(writer, kernel, tP, ldsPad,
+                                          unrollMajor=False)  # enableLDSTr => tile-major
         strideWave   = kernel["MatrixInstM"] * vectorWidth
 
         with writer.allocTmpSgpr(1, tag="LraTileAssignmentTransposedMFMAF6_tmpSgprInfo") as tmpSgprInfo:
@@ -780,6 +843,20 @@ class LraTileAssignmentTransposedMFMAB6(LraTileAssignmentTransposedMFMAF6):
     asmCaps = {
         "HasLDSTrB96B6": True
     }
+
+class LraTileAssignmentMFMAF64(LraTileAssignment):
+    kernel = {"EnableMatrixInstruction": True,
+              "DirectToVgprA": False,
+              "DirectToVgprB": False,
+              "ProblemType": {
+                  "DataType": DataType("d")
+              }}
+    asmCaps = {
+        "HasLDSTrB128B16": True
+    }
+
+    def __call__(self, writer, kernel, tP):
+        return LraTileAssignmentMFMA()(writer, kernel, tP)
 
 class LraTileAssignmentMFMA(LraTileAssignment):
     kernel = {"EnableMatrixInstruction": True, }
@@ -851,6 +928,11 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         lrvw             = kernel["LocalReadVectorWidthMXS"] if ("MXS" in tc) else kernel[f"LocalReadVectorWidth{tc}"]
         inputPerThread   = local_read_input_per_thread(
             lrvw, kernel["MIInputPerThread%s"%tc], writer.states.inTailLoop)
+        if kernel["ProblemType"]["DataType"].isLowPrecisionComplex() and tc in ("A", "B"):
+            # Each packed dword contributes one value to each real WMMA plane.
+            # The two K groups of lanes must start MIInputPerThread complex
+            # elements apart, even when the DS instruction reads fewer at once.
+            inputPerThread = kernel["MIInputPerThread%s" % tc]
         # workaround for gfx950 + fp4
         # use MIInputPerThread if lrvw < MIInputPerThread
         if isgfx950 and tP["bpeDS"] == 0.5 and lrvw < kernel["MIInputPerThread%s"%tc]:
@@ -895,6 +977,8 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         # strider for each type of index
         umlds            = kernel["UnrollMajorLDS%s" % tc]
         mt               = kernel["MacroTile%u" % tile01]
+        # THE ROW, REGION-AWARE.
+        rowElems         = _rowElemsForRegion(writer, kernel, tP, LdsPad)
         if ("MXS" in tc):
            subTc = tc[3]
            # MX scale LDS tile-stride, gated by MXScaleFormat:
@@ -909,15 +993,15 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         elif enableLDSTr:
            strideTile = 4
         else:
-           strideTile = kernel["_DepthU%s"%tc] + LdsPad if umlds else 1
+           strideTile = rowElems if umlds else 1
         if isDTVAB:
           strideTile = 1 # DTV case. Actual stride will be applied later.
 
-        strideK = inputPerThread if umlds else (mt + LdsPad) * inputPerThread
+        strideK = inputPerThread if umlds else rowElems * inputPerThread
         if enableLDSTr:
            if kernel["UseGeneralizedNLCOne%s"%tc] and perpStride > 1:
               strideK  = 8
-           strideK1 = mt+LdsPad
+           strideK1 = rowElems
         elif kernel["ProblemType"]["Sparse"]:
             if tP["isM"]:
                 strideK //= 4
@@ -926,12 +1010,12 @@ class LraTileAssignmentMFMA(LraTileAssignment):
             if umlds:
                 strideK = 16
             else:
-                strideK = (mt + LdsPad) * 16
+                strideK = rowElems * 16
         elif kernel["UseF32XEmulation"]:
             inputPerThread = local_read_input_per_thread(
                 lrvw, kernel["MIInputPerThread%s"%tc], writer.states.inTailLoop,
                 True, kernel["MatrixInstM"], kernel["MatrixInstK"])
-            strideK = inputPerThread if umlds else (mt + LdsPad) * inputPerThread
+            strideK = inputPerThread if umlds else rowElems * inputPerThread
         # sparse
         if writer.states.asmCaps["HasSWMMAC"] and writer.states.asmCaps["HasSWMMAC_gfx1250"]:
             if (kernel["ProblemType"]["Sparse"] == 1 and tP["isB"]) or (kernel["ProblemType"]["Sparse"] == 2 and tP["isA"]) or tP["isM"]:
