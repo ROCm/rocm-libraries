@@ -7,9 +7,11 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <string>
 #include <thread>
 
@@ -18,17 +20,19 @@
 namespace {
 bool restarted = false;
 
-void gate() {
-    // The driver either releases this synchronization point or stops the
-    // process with SIGSTOP. The fixture has no timeout or hang policy.
-    std::printf("GATE %d\n", getpid());
-    std::fflush(stdout);
-    if (std::getchar() == EOF) std::exit(2);
-}
-
 bool option(const char* key, const char* value) {
     const char* actual = std::getenv(key);
     return actual && std::strcmp(actual, value) == 0;
+}
+
+void gate() {
+    // Use stderr for readiness so the driver can stop us before stdout flushes.
+    if (option("LOG_BEFORE_GATE", "1")) {
+        std::printf("printf before stop\n");
+        std::cout << "cout before stop\n";
+    }
+    std::fprintf(stderr, "GATE %d\n", getpid());
+    if (std::getchar() == EOF) std::exit(2);
 }
 
 class BetweenTestsGate : public testing::EmptyTestEventListener {
@@ -41,6 +45,10 @@ class BetweenTestsGate : public testing::EmptyTestEventListener {
 
 TEST(Work, Before) {
     SUCCEED();
+}
+
+TEST(Work, Fail) {
+    FAIL() << "intentional test failure";
 }
 
 TEST(Work, Gate) {
@@ -73,10 +81,6 @@ TEST(Work, RestartedDeath) {
     EXPECT_EXIT(_exit(getpgrp() == std::atoi(std::getenv("FIXTURE_DEATH_GROUP")) ? 19 : 20),
                 testing::ExitedWithCode(19), "");
     unsetenv("FIXTURE_DEATH_GROUP");
-}
-
-TEST(Work, Fail) {
-    FAIL() << "intentional test failure";
 }
 
 TEST(Work, Skip) {
@@ -129,6 +133,19 @@ extern "C" int __wrap_kill(pid_t pid, int signal) {
         raise(SIGTERM);
     }
     return __real_kill(pid, signal);
+}
+
+extern "C" ssize_t __real_read(int fd, void* buffer, size_t size);
+
+extern "C" ssize_t __wrap_read(int fd, void* buffer, size_t size) {
+    // Force a read boundary immediately before the long filter event's newline.
+    static size_t remaining = 8192;
+    if (size == 8192 && remaining && option("SPLIT_FILTER_EVENT", "1")) {
+        const auto count = __real_read(fd, buffer, std::min(size, remaining));
+        if (count > 0) remaining -= count;
+        return count;
+    }
+    return __real_read(fd, buffer, size);
 }
 
 int main(int argc, char** argv) {

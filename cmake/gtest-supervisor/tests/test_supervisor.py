@@ -15,7 +15,9 @@ FIXTURE = sys.argv.pop(1)
 
 
 class SupervisorTests(unittest.TestCase):
-    def run_fixture(self, test_filter, *args, gates=(), status=0, **env):
+    def run_fixture(
+        self, test_filter, *args, gates=(), status=0, ignore_sigchld=False, **env
+    ):
         # Keep configuration from the invoking shell out of this fixture.
         clean_env = {
             key: value
@@ -30,6 +32,9 @@ class SupervisorTests(unittest.TestCase):
             command.append(f"--gtest_filter={test_filter}")
         command.extend(args)
 
+        def ignore_child_signal():
+            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+
         stopped = []
         actions = iter(gates)
         with (
@@ -40,6 +45,7 @@ class SupervisorTests(unittest.TestCase):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
+                preexec_fn=ignore_child_signal if ignore_sigchld else None,
             ) as parent,
             selectors.DefaultSelector() as selector,
         ):
@@ -172,22 +178,72 @@ class SupervisorTests(unittest.TestCase):
         self.assertIn("[ TIMEOUT  ] Work.Gate", output)
         self.assertIn("[ RUN      ] Work.After", output)
         self.assertIn("1 failed, 0 crashed, 0 hung", output)
+        self.assertIn("[  FAILED  ] Work.Gate (timed out after a failure)", output)
         self.assertNotIn("[  RETRY   ]", output)
 
-    def test_interrupt_during_timeout_reap(self):
+    def test_timeout_after_an_earlier_failure_is_retried(self):
         output = self.run_fixture(
-            "Work.Gate:Work.After",
+            "Work.Fail:Work.Gate",
             "--hang_retries=1",
             gates=("stop",),
             status=1,
-            INTERRUPT_ON_KILL="1",
+            RETRY_OUTCOME="pass",
         )
-        self.assertIn("[ TIMEOUT  ] Work.Gate", output)
-        self.assertIn("[ STOPPED  ] interrupted during Work.Gate", output)
-        self.assertIn("[ HUNG     ] Work.Gate", output)
-        self.assertIn("[ NOT RUN  ] 1 tests", output)
-        self.assertNotIn("[  RESUME  ]", output)
-        self.assertNotIn("[  RETRY   ]", output)
+        self.assertLess(
+            output.index("[  FAILED  ] Work.Fail"),
+            output.index("[ RUN      ] Work.Gate"),
+        )
+        self.assertIn("[  FLAKY   ] Work.Gate", output)
+        self.assertIn("1 flaky, 1 failed, 0 crashed, 0 hung", output)
+
+    def test_long_progress_line(self):
+        # The protocol adds two bytes before the filter text and then a newline.
+        prefix = "Work.Gate:Work.After-"
+        test_filter = prefix.ljust(8192 - 2, "x")
+        with tempfile.TemporaryDirectory() as temp:
+            flagfile = Path(temp, "selection")
+            flagfile.write_text(f"--gtest_filter={test_filter}\n", encoding="utf-8")
+            output = self.run_fixture(
+                None,
+                f"--gtest_flagfile={flagfile}",
+                "--hang_retries=1",
+                gates=("stop", "release"),
+                SPLIT_FILTER_EVENT="1",
+            )
+        self.assertIn("[ RUN      ] Work.After", output)
+        self.assertIn("[  FLAKY   ] Work.Gate", output)
+
+    def test_interrupt_during_timeout_reap(self):
+        for args in ((), ("--hang_retries=1",)):
+            with self.subTest(args=args):
+                output = self.run_fixture(
+                    "Work.Gate:Work.After",
+                    *args,
+                    gates=("stop",),
+                    status=1,
+                    INTERRUPT_ON_KILL="1",
+                )
+                self.assertIn("[ TIMEOUT  ] Work.Gate", output)
+                self.assertIn("[ STOPPED  ] interrupted during Work.Gate", output)
+                if args:
+                    self.assertIn("[ HUNG     ] Work.Gate", output)
+                self.assertIn("[ NOT RUN  ] 1 tests", output)
+                self.assertNotIn("[  RESUME  ]", output)
+                self.assertNotIn("[  RETRY   ]", output)
+
+    def test_inherited_ignored_sigchld(self):
+        for args in ((), ("--hang_retries=1",)):
+            with self.subTest(args=args):
+                output = self.run_fixture("Work.Before", *args, ignore_sigchld=True)
+                self.assertIn("[       OK ] Work.Before", output)
+
+    def test_stdout_before_timeout_is_visible(self):
+        output = self.run_fixture(
+            "Work.Gate", gates=("stop",), status=1, LOG_BEFORE_GATE="1"
+        )
+        before_gate = output.split("GATE ", 1)[0]
+        self.assertIn("printf before stop", before_gate)
+        self.assertIn("cout before stop", before_gate)
 
     def test_restart_exits_before_reporting_selection(self):
         output = self.run_fixture(
