@@ -507,6 +507,108 @@ def test_an_immediate_pick_checked_numerically_wrong_never_trains(tmp_path, eval
     assert _manifest(output)["num_samples"] == len(rows) - 1
 
 
+def test_a_model_records_each_timing_basis_and_quality_of_a_mixed_corpus(
+    tmp_path, evaluator
+):
+    """Rows collected under a floor beside rows timed at the bench's defaults: the train
+    manifest counts each basis, whole-number options as whole numbers though the frame
+    holds them beside missing values, and each timing quality by its own rows."""
+    from uhd_gen.bench_timing import BENCH_DEFAULTS
+
+    corpus = _l1_corpus(tmp_path / "corpus.json")
+    rows = json.loads(corpus.read_text(encoding="utf-8"))
+    floored = {
+        "benchMinTimedMs": 5.0,
+        "benchWarmup": 20,
+        "benchMaxIterations": 200,
+        "timedTotalMs": 5.25,
+    }
+    for index, row in enumerate(rows):
+        if index < 4:
+            row.update(floored)
+        row["timing_quality"] = "unstalled" if index % 3 == 0 else "device_only"
+    corpus.write_text(json.dumps(rows), encoding="utf-8")
+    output = tmp_path / "model"
+    assert _l1_train(corpus, output, "--feature-evaluator", evaluator) == 0
+
+    manifest = _manifest(output)
+    assert manifest["num_samples"] == len(rows)
+    assert manifest["bench_timing"] == [
+        {"bench_options": BENCH_DEFAULTS, "rows": 6},
+        {
+            "bench_options": {
+                **BENCH_DEFAULTS,
+                "min_timed_ms": 5.0,
+                "warmup": 20,
+                "max_iterations": 200,
+                "max_timed_iterations": 10000,
+            },
+            "rows": 4,
+        },
+    ]
+    for basis in manifest["bench_timing"]:
+        options = basis["bench_options"]
+        assert type(options["warmup"]) is int and type(options["max_iterations"]) is int
+    assert manifest["timing_quality"] == {"device_only": 6, "unstalled": 4}
+
+
+def test_an_imported_floored_bench_response_trains_on_its_own_timing_basis(
+    tmp_path, evaluator
+):
+    """`import-immediate` of raw `--collect-immediate` responses keeps the options they
+    report, so the model records the floor its labels were timed under and the cap on its
+    timings: a floor capped at 50 timings is not the basis of one capped at the default.
+    """
+    from uhd_gen.bench_timing import BENCH_DEFAULTS
+
+    rows = json.loads(_l1_corpus(tmp_path / "rows.json").read_text(encoding="utf-8"))
+    for index, row in enumerate(rows):
+        row.update(
+            min_timed_ms=5.0,
+            max_timed_iterations=50 if index < 3 else 10000,
+            timed_total_ms=5.02,
+            warmup_iterations=10,
+            stability_threshold=0.05000000074505806,
+            max_iterations=100,
+        )
+    responses = tmp_path / "responses.json"
+    responses.write_text(json.dumps(rows), encoding="utf-8")
+    corpus = tmp_path / "corpus.json"
+    assert (
+        main(["import-immediate", "--input", str(responses), "--output", str(corpus)])
+        == 0
+    )
+    output = tmp_path / "model"
+    assert _l1_train(corpus, output, "--feature-evaluator", evaluator) == 0
+
+    floored = {**BENCH_DEFAULTS, "min_timed_ms": 5.0}
+    assert _manifest(output)["bench_timing"] == [
+        {"bench_options": {**floored, "max_timed_iterations": 50}, "rows": 3},
+        {
+            "bench_options": {**floored, "max_timed_iterations": 10000},
+            "rows": len(rows) - 3,
+        },
+    ]
+
+
+def test_the_floor_s_cap_is_no_part_of_an_unfloored_rows_timing_basis():
+    """Without a floor the bench applies no cap, so a row's recorded cap does not split the
+    basis of rows timed without one."""
+    import pandas as pd
+
+    from uhd_gen.bench_timing import BENCH_DEFAULTS, training_bases
+
+    frame = pd.DataFrame(
+        [
+            {"benchMaxTimedIterations": 50},
+            {"benchMaxTimedIterations": 10000},
+            {"benchMaxTimedIterations": None},
+            {"benchMinTimedMs": 0.0, "benchMaxTimedIterations": 50},
+        ]
+    )
+    assert training_bases(frame) == [{"bench_options": BENCH_DEFAULTS, "rows": 4}]
+
+
 def test_train_prints_the_promote_command_for_its_output(tmp_path, evaluator, capsys):
     """The printed command runs as written: the directory the model is in, and python3."""
     corpus = _l1_corpus(tmp_path / "corpus.json", metric="tflops")

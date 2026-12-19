@@ -109,6 +109,7 @@ def world(tmp_path, monkeypatch):
             "is_valid": True,
             "selection_mode": "immediate",
             "timing_statistic": "robustMeanMs",
+            "timing_quality": "device_only",
         }
 
     monkeypatch.setattr("uhd_gen.generate._run_json", bench)
@@ -341,6 +342,39 @@ def test_a_one_shot_runs_measurements_convert_into_a_dataset_that_trains_the_sam
         assert sorted(r["benchmark"] for r in a) == sorted(
             r["benchmark"] for r in b
         ), name
+
+
+def test_a_one_shot_runs_bench_options_reach_its_manifest_contribution_and_model(
+    world, evaluator
+):
+    """`--bench-min-timed-ms` on a one-shot run: the generation manifest records it, a
+    dataset contribution converted from the run keeps it, and the model's train manifest
+    says which timing basis and timing quality its labels have."""
+    from uhd_gen.bench_timing import BENCH_DEFAULTS
+    from uhd_gen.dataset import store
+
+    code, one_shot = _train(
+        world,
+        "one_shot",
+        evaluator,
+        graphs=world["graphs"],
+        extra=["--bench-min-timed-ms", "5"],
+    )
+    assert code == 0
+    recorded = json.loads(
+        (one_shot / "generation_manifest.json").read_text(encoding="utf-8")
+    )
+    assert recorded["bench_options"] == {"min_timed_ms": 5.0}
+    entry, _ = store.from_generation(one_shot)
+    assert entry["bench_options"] == {"min_timed_ms": 5.0}
+    trained = json.loads(
+        (one_shot / "model" / "train_manifest.json").read_text(encoding="utf-8")
+    )
+    samples = trained["num_samples"]
+    # generate passes no cap, so its floored rows ran the bench's default one.
+    floored = {**BENCH_DEFAULTS, "min_timed_ms": 5.0, "max_timed_iterations": 10000}
+    assert trained["bench_timing"] == [{"bench_options": floored, "rows": samples}]
+    assert trained["timing_quality"] == {"device_only": samples}
 
 
 def test_a_generation_of_another_role_is_not_converted(world, evaluator, tmp_path):

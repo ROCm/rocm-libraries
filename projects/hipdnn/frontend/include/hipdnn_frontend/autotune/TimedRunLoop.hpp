@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -232,6 +233,64 @@ MeasureOutcome measureOneSample(TimeOnceFn&& timeOnce,
     }
 }
 
+// Measures one sample with measureOneSample and records it in `outcome`: a recorded sample
+// is appended to timings and sets finalQuality; a restart request sets restartUnstalled and
+// a failure sets benchmarkFailed (with restartReason / errorMessage filled in by
+// measureOneSample). Returns true only when a sample was recorded, so the caller's loop
+// stops on anything else.
+template <typename TimeOnceFn>
+bool recordOneSample(TimedRunOutcome& outcome,
+                     TimeOnceFn&& timeOnce,
+                     bool stalled,
+                     int attempt,
+                     int& extraAttemptsRemaining)
+{
+    ExecutionTiming timing;
+    const auto measured = measureOneSample(timeOnce,
+                                           stalled,
+                                           attempt,
+                                           extraAttemptsRemaining,
+                                           timing,
+                                           outcome.restartReason,
+                                           outcome.errorMessage);
+    if(measured == MeasureOutcome::RESTART_UNSTALLED)
+    {
+        outcome.restartUnstalled = true;
+        return false;
+    }
+    if(measured == MeasureOutcome::FAILED)
+    {
+        outcome.benchmarkFailed = true;
+        return false;
+    }
+    outcome.timings.push_back(*timing.elapsedMs);
+    outcome.finalQuality = timing.quality;
+    return true;
+}
+
+// A floor on the time a RUN_UNTIL_STABLE pass spends timing, so a short kernel is not
+// judged from the few samples that satisfied the stability window by chance. minTimedMs 0
+// (the default) is no floor.
+struct TimedFloor
+{
+    double minTimedMs = 0.0;
+    // Bound on the floor's samples: the floor measures only while the pass has fewer than
+    // this many timings, so a device that never accumulates minTimedMs (or reads near zero)
+    // cannot keep the loop going forever. The stability loop is bounded by maxIterations
+    // alone, so a pass takes at most max(maxIterations, maxTimedIterations) timings, and a
+    // cap at or below the loop's timings adds none. hipdnn_bench refuses a cap below its
+    // --max-iterations.
+    int maxTimedIterations = 10000;
+};
+
+// The summed duration of `timings`, the quantity a TimedFloor bounds from below.
+inline double timedTotalMs(const std::vector<float>& timings)
+{
+    return std::accumulate(timings.begin(), timings.end(), 0.0, [](double sum, float timing) {
+        return sum + static_cast<double>(timing);
+    });
+}
+
 // RUN_UNTIL_STABLE timed loop: run until the trailing-window CoV converges or
 // maxIterations is reached.
 //
@@ -242,44 +301,46 @@ MeasureOutcome measureOneSample(TimeOnceFn&& timeOnce,
 // check; stabilityThreshold is the CoV value below which the loop is considered converged.
 // cov/covValid passed to onIteration are only meaningful once timings.size() >= windowSize.
 // `stalled` selects which TimedSampleOutcome this pass expects; see classifyTimedSample.
+//
+// With a nonzero `floor`, once the loop ends without a failure or restart request (converged
+// or at maxIterations) the pass keeps measuring with the same timeOnce until its timings add
+// up to floor.minTimedMs or number floor.maxTimedIterations. Those extra samples are not
+// passed to onIteration: they have no bearing on convergence, and a floor can add
+// thousands of them. converged keeps the loop's verdict unless the floor's samples end in a
+// failure or restart request, which set benchmarkFailed / restartUnstalled as in the loop.
+// The loop's samples have the plain loop's negative-reading retry budget, so a stalled span
+// that keeps reading negative restarts the pass unstalled after two retries, floor or not.
+// When the floor's samples start, the slots left to them (floor.maxTimedIterations less the
+// timings taken) add an allowance scaled by that count, stalled or not, to what the loop
+// left: a fixed stalled allowance of two would restart a long stalled floor unstalled (and
+// so label it host-inclusive) almost every time at the steady negative rate
+// negativeReadingRetryBudget describes. A stalled floor still restarts once it reads
+// negative more often than it may take samples. discardedNegativeSamples counts the
+// retries of both. With no floor the budget and every other behavior are those of the
+// plain loop.
 template <typename TimeOnceFn, typename OnIterationFn>
 TimedRunOutcome runUntilStable(int maxIterations,
                                int windowSize,
                                float stabilityThreshold,
                                bool stalled,
                                TimeOnceFn&& timeOnce,
-                               OnIterationFn&& onIteration)
+                               OnIterationFn&& onIteration,
+                               const TimedFloor& floor = {})
 {
     TimedRunOutcome outcome;
     outcome.timings.reserve(static_cast<size_t>(maxIterations));
 
-    const int retryBudget = negativeReadingRetryBudget(maxIterations, stalled);
+    const bool floored = floor.minTimedMs > 0.0;
+    int retryBudget = negativeReadingRetryBudget(maxIterations, stalled);
     int extraAttemptsRemaining = retryBudget;
     bool converged = false;
     for(int t = 0; t < maxIterations; ++t)
     {
-        ExecutionTiming timing;
-        const auto measured = measureOneSample(timeOnce,
-                                               stalled,
-                                               t,
-                                               extraAttemptsRemaining,
-                                               timing,
-                                               outcome.restartReason,
-                                               outcome.errorMessage);
-        if(measured == MeasureOutcome::RESTART_UNSTALLED)
+        if(!recordOneSample(outcome, timeOnce, stalled, t, extraAttemptsRemaining))
         {
-            outcome.restartUnstalled = true;
             break;
         }
-        if(measured == MeasureOutcome::FAILED)
-        {
-            outcome.benchmarkFailed = true;
-            break;
-        }
-
-        const float elapsed = *timing.elapsedMs;
-        outcome.timings.push_back(elapsed);
-        outcome.finalQuality = timing.quality;
+        const float elapsed = outcome.timings.back();
 
         // Compute CoV for convergence check and logging.
         float cov = 0.0f;
@@ -303,6 +364,30 @@ TimedRunOutcome runUntilStable(int maxIterations,
         {
             converged = true;
             break;
+        }
+    }
+
+    if(floored && !outcome.benchmarkFailed && !outcome.restartUnstalled)
+    {
+        const int floorSlots
+            = std::max(floor.maxTimedIterations - static_cast<int>(outcome.timings.size()), 0);
+        const int floorRetryBudget = negativeReadingRetryBudget(floorSlots, /*stalled=*/false);
+        retryBudget += floorRetryBudget;
+        extraAttemptsRemaining += floorRetryBudget;
+        double total = timedTotalMs(outcome.timings);
+        while(total < floor.minTimedMs
+              && static_cast<int>(outcome.timings.size()) < floor.maxTimedIterations)
+        {
+            if(!recordOneSample(outcome,
+                                timeOnce,
+                                stalled,
+                                static_cast<int>(outcome.timings.size()),
+                                extraAttemptsRemaining))
+            {
+                converged = false;
+                break;
+            }
+            total += static_cast<double>(outcome.timings.back());
         }
     }
 
@@ -330,29 +415,11 @@ TimedRunOutcome runFixedAverage(int timedIterations,
     int extraAttemptsRemaining = retryBudget;
     for(int t = 0; t < timedIterations; ++t)
     {
-        ExecutionTiming timing;
-        const auto measured = measureOneSample(timeOnce,
-                                               stalled,
-                                               t,
-                                               extraAttemptsRemaining,
-                                               timing,
-                                               outcome.restartReason,
-                                               outcome.errorMessage);
-        if(measured == MeasureOutcome::RESTART_UNSTALLED)
+        if(!recordOneSample(outcome, timeOnce, stalled, t, extraAttemptsRemaining))
         {
-            outcome.restartUnstalled = true;
             break;
         }
-        if(measured == MeasureOutcome::FAILED)
-        {
-            outcome.benchmarkFailed = true;
-            break;
-        }
-
-        const float elapsed = *timing.elapsedMs;
-        outcome.timings.push_back(elapsed);
-        outcome.finalQuality = timing.quality;
-        onIteration(t, elapsed);
+        onIteration(t, outcome.timings.back());
     }
 
     // FIXED_AVERAGE converges iff every iteration succeeded without a restart request.

@@ -8,7 +8,7 @@ add_executable(hipdnn_bench_tests
     TestVariantPackBuilder.cpp
     TestCandidatePageJson.cpp TestCliNumbers.cpp TestCsvOutput.cpp TestDeviceIdentity.cpp
     TestGraphFormat.cpp TestGraphList.cpp TestInputDomain.cpp
-    TestNumericalValidation.cpp)
+    TestNumericalValidation.cpp TestTimedFloor.cpp)
 
 target_compile_options(hipdnn_bench_tests PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
 # Samples of what hipdnn_bench writes, which uhd_gen's tests read: the CSV (TestCsvOutput pins
