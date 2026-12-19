@@ -62,6 +62,9 @@ const vector<vector<int>> large_matrix_size_range
     = {{192, 192, 1},   {500, 600, 1}, {640, 640, 0},  {1000, 1024, 0},
        {1200, 1230, 0}, {511, 511, 0}, {1023, 1023, 0}};
 
+// for weekly_lapack tests
+const vector<vector<int>> large_batch_matrix_size_range = {{33, 33, 1}};
+
 Arguments getri_setup_arguments(getri_tuple tup, bool outofplace)
 {
     Arguments arg;
@@ -80,7 +83,8 @@ Arguments getri_setup_arguments(getri_tuple tup, bool outofplace)
     return arg;
 }
 
-class GETRI : public ::TestWithParam<getri_tuple>
+template <int BATCH_COUNT = 3>
+class GETRI_BASE : public ::TestWithParam<getri_tuple>
 {
 protected:
     void TearDown() override
@@ -96,7 +100,7 @@ protected:
         if(arg.peek<rocblas_int>("n") == 0)
             testing_getri_bad_arg<BATCHED, STRIDED, T>();
 
-        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        arg.batch_count = (BATCHED || STRIDED ? BATCH_COUNT : 1);
         if(arg.singular == 1)
             testing_getri<BATCHED, STRIDED, T>(arg);
 
@@ -105,7 +109,8 @@ protected:
     }
 };
 
-class GETRI_NPVT : public ::TestWithParam<getri_tuple>
+template <int BATCH_COUNT = 3>
+class GETRI_NPVT_BASE : public ::TestWithParam<getri_tuple>
 {
 protected:
     void TearDown() override
@@ -130,7 +135,8 @@ protected:
     }
 };
 
-class GETRI_OUTOFPLACE : public ::TestWithParam<getri_tuple>
+template <int BATCH_COUNT = 3>
+class GETRI_OUTOFPLACE_BASE : public ::TestWithParam<getri_tuple>
 {
 protected:
     void TearDown() override
@@ -146,7 +152,7 @@ protected:
         if(arg.peek<rocblas_int>("n") == 0)
             testing_getri_outofplace_bad_arg<BATCHED, STRIDED, T>();
 
-        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        arg.batch_count = (BATCHED || STRIDED ? BATCH_COUNT : 1);
         if(arg.singular == 1)
             testing_getri_outofplace<BATCHED, STRIDED, T>(arg);
 
@@ -155,7 +161,8 @@ protected:
     }
 };
 
-class GETRI_NPVT_OUTOFPLACE : public ::TestWithParam<getri_tuple>
+template <int BATCH_COUNT = 3>
+class GETRI_NPVT_OUTOFPLACE_BASE : public ::TestWithParam<getri_tuple>
 {
 protected:
     void TearDown() override
@@ -171,13 +178,41 @@ protected:
         if(arg.peek<rocblas_int>("n") == 0)
             testing_getri_npvt_outofplace_bad_arg<BATCHED, STRIDED, T>();
 
-        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        arg.batch_count = (BATCHED || STRIDED ? BATCH_COUNT : 1);
         if(arg.singular == 1)
             testing_getri_npvt_outofplace<BATCHED, STRIDED, T>(arg);
 
         arg.singular = 0;
         testing_getri_npvt_outofplace<BATCHED, STRIDED, T>(arg);
     }
+};
+
+class GETRI : public GETRI_BASE<>
+{
+};
+class GETRI_OUTOFPLACE : public GETRI_OUTOFPLACE_BASE<>
+{
+};
+class GETRI_NPVT : public GETRI_NPVT_BASE<>
+{
+};
+class GETRI_NPVT_OUTOFPLACE : public GETRI_NPVT_OUTOFPLACE_BASE<>
+{
+};
+
+int constexpr BCOUNT = (64 * 1024 + 1);
+
+class GETRI_LARGE_BATCH : public GETRI_BASE<BCOUNT>
+{
+};
+class GETRI_LARGE_BATCH_OUTOFPLACE : public GETRI_OUTOFPLACE_BASE<BCOUNT>
+{
+};
+class GETRI_LARGE_BATCH_NPVT : public GETRI_NPVT_BASE<BCOUNT>
+{
+};
+class GETRI_LARGE_BATCH_NPVT_OUTOFPLACE : public GETRI_NPVT_OUTOFPLACE_BASE<BCOUNT>
+{
 };
 
 // non-batch tests
@@ -344,6 +379,88 @@ TEST_P(GETRI_NPVT_OUTOFPLACE, batched__double_complex)
     run_tests<true, true, rocblas_double_complex>();
 }
 
+// large batched tests
+
+TEST_P(GETRI_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GETRI_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GETRI_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_OUTOFPLACE, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_OUTOFPLACE, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_OUTOFPLACE, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_OUTOFPLACE, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT_OUTOFPLACE, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT_OUTOFPLACE, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT_OUTOFPLACE, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT_OUTOFPLACE, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
 // strided_batched tests
 
 TEST_P(GETRI, strided_batched__float)
@@ -426,6 +543,87 @@ TEST_P(GETRI_NPVT_OUTOFPLACE, strided_batched__double_complex)
     run_tests<false, true, rocblas_double_complex>();
 }
 
+// large strided batched tests
+
+TEST_P(GETRI_LARGE_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GETRI_LARGE_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GETRI_LARGE_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_OUTOFPLACE, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_OUTOFPLACE, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_OUTOFPLACE, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_OUTOFPLACE, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT_OUTOFPLACE, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT_OUTOFPLACE, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT_OUTOFPLACE, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GETRI_LARGE_BATCH_NPVT_OUTOFPLACE, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
 INSTANTIATE_TEST_SUITE_P(daily_lapack, GETRI, ValuesIn(large_matrix_size_range));
 
 INSTANTIATE_TEST_SUITE_P(checkin_lapack, GETRI, ValuesIn(matrix_size_range));
@@ -441,3 +639,19 @@ INSTANTIATE_TEST_SUITE_P(checkin_lapack, GETRI_OUTOFPLACE, ValuesIn(matrix_size_
 INSTANTIATE_TEST_SUITE_P(daily_lapack, GETRI_NPVT_OUTOFPLACE, ValuesIn(large_matrix_size_range));
 
 INSTANTIATE_TEST_SUITE_P(checkin_lapack, GETRI_NPVT_OUTOFPLACE, ValuesIn(matrix_size_range));
+
+// large batch weekly tests
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack, GETRI_LARGE_BATCH, ValuesIn(large_batch_matrix_size_range));
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         GETRI_LARGE_BATCH_NPVT,
+                         ValuesIn(large_batch_matrix_size_range));
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         GETRI_LARGE_BATCH_OUTOFPLACE,
+                         ValuesIn(large_batch_matrix_size_range));
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         GETRI_LARGE_BATCH_NPVT_OUTOFPLACE,
+                         ValuesIn(large_batch_matrix_size_range));
