@@ -157,7 +157,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] descC Tensor descriptor for C.
 //! @param[in] modeC Array with `nmodeC` entries representing tensor C's modes.
 //! @param[in] opC Unary operator applied to each element of C. Not checked when `descC` is NULL.
-//! @param[in] descD Tensor descriptor for D. Its modes and extents must match C's; its strides and mode order may differ, except for complex types on the Composable Kernel backend.
+//! @param[in] descD Tensor descriptor for D. Its modes and extents must match C's; its strides and mode order may differ, except for complex types
 //! @param[in] modeD Array with `nmodeD` entries representing tensor D's modes.
 //! @param[in] descCompute Data type used for intermediate computation of \f$T = A * B\f$.
 //! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When data type combinations or operations aren't supported.
@@ -370,12 +370,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorDestroyPlan(hiptensorPlan_t plan);
 //! @param[in] A Pointer to tensor A data in GPU-accessible memory. Must not overlap with elements written to D.
 //! @param[in] B Pointer to tensor B data in GPU-accessible memory. Must not overlap with elements written to D.
 //! @param[in] beta Scaling factor for C. Data type determined by `descCompute`. Pointer to host memory.
-//! @param[in] C Pointer to tensor C data in GPU-accessible memory. May be D's buffer if every mode longer than 1 has the same stride in C and D. Otherwise, must not overlap with elements written to D.
+//! @param[in] C Pointer to tensor C data in GPU-accessible memory. May be D's buffer if every mode longer than 1 has the same stride in C and D, or if beta is zero. Otherwise, must not overlap with elements written to D.
 //! @param[out] D Pointer to tensor D data in GPU-accessible memory.
 //! @param[out] workspace Optional parameter (can be `NULL`). Additional device memory workspace for optimizations.
 //! @param[in] workspaceSize Size of the `workspace` array in bytes.
 //! @param[in] stream HIP stream for all computations.
-//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported, or, on the Composable Kernel backend, when C and D share a buffer but have different strides.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported, or when C and D share a buffer but have different strides and beta isn't zero.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
@@ -453,13 +453,13 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] B Pointer to tensor B data in GPU-accessible memory.
 //! @param[in] C Pointer to tensor C data in GPU-accessible memory.
 //! @param[in] beta Scaling factor for D. Pointer to host memory.
-//! @param[in] D Pointer to tensor D data in GPU-accessible memory. May be E's buffer if every mode longer than 1 has the same stride in D and E. Otherwise, must not overlap with elements written to E.
+//! @param[in] D Pointer to tensor D data in GPU-accessible memory. May be E's buffer if every mode longer than 1 has the same stride in D and E, or if beta is zero. Otherwise, must not overlap with elements written to E.
 //! @param[out] E Pointer to tensor E data in GPU-accessible memory.
 //! @param[in] workspace Device memory workspace (must hold at least the intermediate tensor).
 //! @param[in] workspaceSize Size of the `workspace` array in bytes.
 //! @param[in] stream HIP stream for all computations.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported, or, on the Composable Kernel backend, when D and E share a buffer but have different strides.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported, or when D and E share a buffer but have different strides and beta isn't zero.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
 //! @retval `HIPTENSOR_STATUS_ARCH_MISMATCH` When the plan was created for a different device.
