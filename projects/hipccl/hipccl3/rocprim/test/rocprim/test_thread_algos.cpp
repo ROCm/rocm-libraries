@@ -49,6 +49,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <stdint.h>
 #include <vector>
 
@@ -288,6 +289,152 @@ TYPED_TEST(RocprimThreadOperationTests, StoreNontemporal)
         // Verifying results
         ASSERT_NO_FATAL_FAILURE(test_utils::assert_eq(output, expected));
     }
+}
+
+namespace
+{
+
+// Types that the typed tests above do not cover: signed small/medium integers, a 12-byte struct
+// with 4-byte alignment (the layout of cudf's multistate, it has 3 padding bytes), and structs
+// whose size and alignment force 1- and 2-byte words.
+struct cg_struct_12_align4
+{
+    uint8_t  a;
+    uint32_t b;
+    uint32_t c;
+};
+
+struct cg_struct_3_align1
+{
+    uint8_t v[3];
+};
+
+struct cg_struct_6_align2
+{
+    uint16_t v[3];
+};
+
+struct alignas(16) cg_struct_32_align16
+{
+    uint64_t v[4];
+};
+
+// Compare values of the given type. Only the structure with padding needs a member-wise
+// comparison: copying a struct (by the compiler) does not have to preserve its padding bytes.
+template<class T>
+bool cg_equal(const T* a, const T* b, size_t count)
+{
+    return std::memcmp(a, b, count * sizeof(T)) == 0;
+}
+
+bool cg_equal(const cg_struct_12_align4* a, const cg_struct_12_align4* b, size_t count)
+{
+    for(size_t i = 0; i < count; ++i)
+    {
+        if(a[i].a != b[i].a || a[i].b != b[i].b || a[i].c != b[i].c)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+enum class cg_mode
+{
+    load_and_store, ///< load_cg and store_cg
+    load_only, ///< load_cg and default store
+    store_only ///< default load and store_cg
+};
+
+template<cg_mode Mode, class T>
+__global__
+void thread_load_store_cg_kernel(const T* device_input, T* device_output)
+{
+    const size_t index = blockIdx.x * blockDim.x + threadIdx.x;
+    if(Mode == cg_mode::load_and_store)
+    {
+        rocprim::thread_store<rocprim::store_cg>(device_output + index,
+                                                 rocprim::thread_load<rocprim::load_cg>(
+                                                     device_input + index));
+    }
+    else if(Mode == cg_mode::load_only)
+    {
+        device_output[index] = rocprim::thread_load<rocprim::load_cg>(device_input + index);
+    }
+    else
+    {
+        rocprim::thread_store<rocprim::store_cg>(device_output + index, device_input[index]);
+    }
+}
+
+} // namespace
+
+template<class T>
+class RocprimThreadLoadStoreCgTests : public ::testing::Test
+{
+public:
+    using type = T;
+};
+
+using ThreadLoadStoreCgTestTypes = ::testing::Types<int8_t,
+                                                    int16_t,
+                                                    int32_t,
+                                                    int64_t,
+                                                    cg_struct_12_align4,
+                                                    cg_struct_3_align1,
+                                                    cg_struct_6_align2,
+                                                    cg_struct_32_align16>;
+
+TYPED_TEST_SUITE(RocprimThreadLoadStoreCgTests, ThreadLoadStoreCgTestTypes);
+
+template<cg_mode Mode, class T>
+void test_thread_load_store_cg()
+{
+    static constexpr uint32_t block_size = 256;
+    static constexpr uint32_t grid_size  = 128;
+    static constexpr uint32_t size       = block_size * grid_size;
+
+    for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        // Fill every byte with random data, so that a wrongly split or reassembled value is
+        // detected.
+        std::vector<T> input(size);
+        {
+            const std::vector<uint8_t> bytes
+                = test_utils::get_random_data<uint8_t>(size * sizeof(T), 0, 255, seed_value);
+            std::memcpy(static_cast<void*>(input.data()), bytes.data(), bytes.size());
+        }
+
+        common::device_ptr<T> device_input(input);
+        common::device_ptr<T> device_output(size);
+
+        thread_load_store_cg_kernel<Mode, T>
+            <<<grid_size, block_size>>>(device_input.get(), device_output.get());
+        HIP_CHECK(hipGetLastError());
+
+        const std::vector<T> output = device_output.load();
+
+        ASSERT_TRUE(cg_equal(output.data(), input.data(), size));
+    }
+}
+
+TYPED_TEST(RocprimThreadLoadStoreCgTests, LoadAndStore)
+{
+    test_thread_load_store_cg<cg_mode::load_and_store, typename TestFixture::type>();
+}
+
+TYPED_TEST(RocprimThreadLoadStoreCgTests, LoadOnly)
+{
+    test_thread_load_store_cg<cg_mode::load_only, typename TestFixture::type>();
+}
+
+TYPED_TEST(RocprimThreadLoadStoreCgTests, StoreOnly)
+{
+    test_thread_load_store_cg<cg_mode::store_only, typename TestFixture::type>();
 }
 
 struct sum_op

@@ -73,6 +73,8 @@ void asm_thread_store(void* ptr, T val)
 #if ROCPRIM_THREAD_STORE_USE_CACHE_MODIFIERS == 1
 
     // NOTE: the reason there is an interim_type is because of a bug for 8bit types.
+    // Sub-dword values are passed in a full 32-bit register: on gfx1250 a 16-bit asm operand is
+    // printed as a half register (v2.l), which flat_store_byte/short do not accept.
     // TODO fix flat_store_ubyte and flat_store_sbyte issues
 
     // Important for syncing. Check section 9.2.2 or 7.3 in the following document
@@ -82,27 +84,31 @@ void asm_thread_store(void* ptr, T val)
         ROCPRIM_DEVICE __forceinline__ void asm_thread_store<cache_modifier, type>(void* ptr, \
                                                                                    type  val) \
         {                                                                                     \
-            interim_type temp_val = *bit_cast<interim_type*>(&val);                           \
+            interim_type temp_val{};                                                          \
+            __builtin_memcpy(&temp_val, &val, sizeof(type));                                  \
             if(ROCPRIM_IS_CDNA5() || ROCPRIM_IS_RDNA4())                                      \
             {                                                                                 \
                 asm volatile(#asm_operator " %0, %1 th:TH_DEFAULT scope:SCOPE_DEV\n\t"        \
                                            "s_wait_storecnt_dscnt(%2)"                        \
                              :                                                                \
-                             : "v"(ptr), "v"(temp_val), "I"(0x00));                           \
+                             : "v"(ptr), "v"(temp_val), "I"(0x00)                             \
+                             : "memory");                                                     \
             }                                                                                 \
             else if(ROCPRIM_IS_CDNA3() || ROCPRIM_IS_CDNA4())                                 \
             {                                                                                 \
                 asm volatile(#asm_operator " %0, %1 sc0 nt\n\t"                               \
                                            "s_waitcnt(%2)"                                    \
                              :                                                                \
-                             : "v"(ptr), "v"(temp_val), "I"(0x00));                           \
+                             : "v"(ptr), "v"(temp_val), "I"(0x00)                             \
+                             : "memory");                                                     \
             }                                                                                 \
             else                                                                              \
             {                                                                                 \
                 asm volatile(#asm_operator " %0, %1 glc slc\n\t"                              \
                                            "s_waitcnt(%2)"                                    \
                              :                                                                \
-                             : "v"(ptr), "v"(temp_val), "I"(0x00));                           \
+                             : "v"(ptr), "v"(temp_val), "I"(0x00)                             \
+                             : "memory");                                                     \
             }                                                                                 \
         }
 
@@ -110,10 +116,10 @@ void asm_thread_store(void* ptr, T val)
     // TODO Add specialization for custom larger data types
     // clang-format off
 #define ROCPRIM_ASM_THREAD_STORE_GROUP(cache_modifier)                                      \
-    ROCPRIM_ASM_THREAD_STORE(cache_modifier, int8_t,   int16_t,  flat_store_byte);          \
-    ROCPRIM_ASM_THREAD_STORE(cache_modifier, int16_t,  int16_t,  flat_store_short);         \
-    ROCPRIM_ASM_THREAD_STORE(cache_modifier, uint8_t,  uint16_t, flat_store_byte);          \
-    ROCPRIM_ASM_THREAD_STORE(cache_modifier, uint16_t, uint16_t, flat_store_short);         \
+    ROCPRIM_ASM_THREAD_STORE(cache_modifier, int8_t,   uint32_t, flat_store_byte);          \
+    ROCPRIM_ASM_THREAD_STORE(cache_modifier, int16_t,  uint32_t, flat_store_short);         \
+    ROCPRIM_ASM_THREAD_STORE(cache_modifier, uint8_t,  uint32_t, flat_store_byte);          \
+    ROCPRIM_ASM_THREAD_STORE(cache_modifier, uint16_t, uint32_t, flat_store_short);         \
     ROCPRIM_ASM_THREAD_STORE(cache_modifier, uint32_t, uint32_t, flat_store_dword);         \
     ROCPRIM_ASM_THREAD_STORE(cache_modifier, float,    uint32_t, flat_store_dword);         \
     ROCPRIM_ASM_THREAD_STORE(cache_modifier, uint64_t, uint64_t, flat_store_dwordx2);       \
@@ -122,6 +128,15 @@ void asm_thread_store(void* ptr, T val)
 
 ROCPRIM_ASM_THREAD_STORE_GROUP(store_cg);
 #endif
+
+// Unsigned word type used to split a type into device-coherent accesses, see thread_load.hpp.
+template<size_t Alignment>
+using cache_store_word_t = std::conditional_t<
+    (Alignment >= 8),
+    uint64_t,
+    std::conditional_t<(Alignment >= 4),
+                       uint32_t,
+                       std::conditional_t<(Alignment >= 2), uint16_t, uint8_t>>>;
 
 } // namespace detail
 
@@ -162,11 +177,28 @@ std::enable_if_t<CacheStoreModifier == store_default || CacheStoreModifier == st
 /// \tparam T Type of data to be stored.
 /// \param ptr [in] Pointer to place where to store data.
 /// \param val [in] Data to be stored.
+///
+/// The value is written as a sequence of unsigned words (the largest one that divides the size
+/// of \p T and does not exceed its alignment, up to 8 bytes), each with a device-coherent store,
+/// so this works for every trivially copyable type (as in CUB).
 template<cache_store_modifier CacheStoreModifier, typename T>
 ROCPRIM_DEVICE ROCPRIM_INLINE
 std::enable_if_t<CacheStoreModifier == store_cg, void> thread_store(T* ptr, T val)
 {
-    detail::asm_thread_store(ptr, val);
+    using word_type        = detail::cache_store_word_t<alignof(T)>;
+    constexpr size_t words = sizeof(T) / sizeof(word_type);
+    static_assert(sizeof(T) % sizeof(word_type) == 0,
+                  "The size of T must be a multiple of its alignment.");
+
+    word_type stored[words];
+    __builtin_memcpy(stored, static_cast<const void*>(&val), sizeof(T));
+    ROCPRIM_UNROLL
+    for(size_t i = 0; i < words; ++i)
+    {
+        detail::asm_thread_store<CacheStoreModifier, word_type>(reinterpret_cast<word_type*>(ptr)
+                                                                    + i,
+                                                                stored[i]);
+    }
 }
 
 /// \brief Volatile thread store.
