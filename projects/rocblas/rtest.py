@@ -248,7 +248,7 @@ def label_modifiers(cmd, labels) -> str:
         filter += gfilter_subset( original_cmd, ["blas1"] )
     return cmd + f'"{filter}"'
 
-def run_cmd(cmd, test = False, time_limit = 0, path = "" ):
+def run_cmd(cmd, test = False, time_limit = 0, path = "", env = None ):
     global args
     global test_proc, timer_thread
     global stop
@@ -266,6 +266,8 @@ def run_cmd(cmd, test = False, time_limit = 0, path = "" ):
             sub_env = os.environ.copy()
             if len(path):
                 sub_env["PATH"] = path + os.pathsep + sub_env["PATH"]
+            if env:
+                sub_env.update(env)
             error = False
             timeout = False
             test_proc = subprocess.Popen(cmdline, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, shell=True, env=sub_env)
@@ -357,6 +359,10 @@ def batch(script, xml):
                 if args.test in runset:
                     for run in test.getElementsByTagName('run'):
                         name = run.getAttribute('name')
+                        run_os = run.getAttribute('os')
+                        if run_os and run_os.lower() != platform.system().lower():
+                            print( f'***\n*** Skipped: {name} runs only on {run_os}\n***')
+                            continue
                         vram_limit = run.getAttribute('vram_min')
                         if vram_limit:
                             if OS_info["VRAM"] < float(vram_limit):
@@ -374,7 +380,10 @@ def batch(script, xml):
                         var_cmd = raw_cmd.format_map(var_subs)
                         if args.ci_labels:
                             var_cmd = label_modifiers(var_cmd, arg_into_list(args.ci_labels))
-                        error = run_cmd(var_cmd, True, timeout, test_dir)
+                        # env="NAME=value ..." instead of a NAME=value command prefix,
+                        # which Windows cmd.exe cannot run.
+                        run_env = dict(var.split('=', 1) for var in run.getAttribute('env').split())
+                        error = run_cmd(var_cmd, True, timeout, test_dir, run_env)
                         if (error == 2):
                             print( f'***\n*** Timed out when running: {name}\n***')
                         # Fold this run in before the next <run> overwrites error.
