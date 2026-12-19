@@ -1868,7 +1868,7 @@ try
     if(workOnDevice && lworkOnDevice)
     {
         // Use provided workspace: carve out E array from the beginning
-        size_t e_bytes = realTypeSize * n;
+        size_t e_bytes = hipsolverRoundupWorkspace(realTypeSize * n);
         if(lworkOnDevice < e_bytes)
             return HIPSOLVER_STATUS_INVALID_VALUE;
 
@@ -2138,7 +2138,7 @@ try
     if(workOnDevice && lworkOnDevice)
     {
         // Use provided workspace: carve out E array from the beginning
-        size_t e_bytes = realTypeSize * n;
+        size_t e_bytes = hipsolverRoundupWorkspace(realTypeSize * n);
         if(lworkOnDevice < e_bytes)
             return HIPSOLVER_STATUS_INVALID_VALUE;
 
@@ -2417,13 +2417,14 @@ try
 
     if(workOnDevice && lworkOnDevice)
     {
-        if(lworkOnDevice < e_workspace_size)
+        size_t e_offset = hipsolverRoundupWorkspace(e_workspace_size);
+        if(lworkOnDevice < e_offset)
             return HIPSOLVER_STATUS_INVALID_VALUE;
 
         // User provided workspace: E at the beginning, rocSOLVER workspace after
         E_workspace           = workOnDevice;
-        void*  rocsolver_work = reinterpret_cast<std::byte*>(workOnDevice) + e_workspace_size;
-        size_t lwork_computed = lworkOnDevice - e_workspace_size;
+        void*  rocsolver_work = reinterpret_cast<std::byte*>(workOnDevice) + e_offset;
+        size_t lwork_computed = lworkOnDevice - e_offset;
         CHECK_ROCBLAS_ERROR(
             rocblas_set_workspace((rocblas_handle)handle, rocsolver_work, lwork_computed));
     }
@@ -2734,13 +2735,14 @@ try
 
     if(workOnDevice && lworkOnDevice)
     {
-        if(lworkOnDevice < e_workspace_size)
+        size_t e_offset = hipsolverRoundupWorkspace(e_workspace_size);
+        if(lworkOnDevice < e_offset)
             return HIPSOLVER_STATUS_INVALID_VALUE;
 
         // User provided workspace: E at the beginning, rocSOLVER workspace after
         E_workspace = workOnDevice;
-        void* rocsolver_work = reinterpret_cast<std::byte*>(workOnDevice) + e_workspace_size;
-        size_t lwork_computed = lworkOnDevice - e_workspace_size;
+        void* rocsolver_work = reinterpret_cast<std::byte*>(workOnDevice) + e_offset;
+        size_t lwork_computed = lworkOnDevice - e_offset;
         CHECK_ROCBLAS_ERROR(
             rocblas_set_workspace((rocblas_handle)handle, rocsolver_work, lwork_computed));
     }

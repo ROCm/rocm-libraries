@@ -1307,6 +1307,39 @@ void testing_gesvd(Arguments& argus)
                                             hot_calls,
                                             argus.perf);
         }
+
+        // a workspace one element (or byte) smaller than the size returned by
+        // bufferSize must be rejected, not overrun (issue #15946).
+        // bufferSize includes space for rwork, which is only taken from work
+        // if rwork is null and min(m, n) > 1; otherwise that space is unused.
+        if(argus.unit_check && NRWK && min(m, n) > 1 && w1 > 1)
+        {
+            hipsolverStatus_t status = hipsolver_gesvd(API,
+                                                       NRWK,
+                                                       handle,
+                                                       leftv,
+                                                       rightv,
+                                                       m,
+                                                       n,
+                                                       dA.data(),
+                                                       lda,
+                                                       stA,
+                                                       dS.data(),
+                                                       stS,
+                                                       dU.data(),
+                                                       ldu,
+                                                       stU,
+                                                       dV.data(),
+                                                       ldv,
+                                                       stV,
+                                                       dWork.data(),
+                                                       w1 - 1,
+                                                       dE.data(),
+                                                       stE,
+                                                       dinfo.data(),
+                                                       bc);
+            EXPECT_NE(status, HIPSOLVER_STATUS_SUCCESS);
+        }
     }
 
     // validate results for rocsolver-test

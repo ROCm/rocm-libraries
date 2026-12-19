@@ -28,6 +28,22 @@
 #include "rocblas/rocblas.h"
 #include "rocsolver/rocsolver.h"
 
+// Rounds size up to the 64-byte chunk size that rocblas_set_optimal_device_memory_size
+// uses for each array. Arrays carved from a user-provided workspace at these offsets
+// keep the workspace's alignment, and fit in the size returned by *_bufferSize.
+inline size_t hipsolverRoundupWorkspace(size_t size)
+{
+    constexpr size_t chunk = 64;
+    return (size + chunk - 1) / chunk * chunk;
+}
+
+// Returns ptr advanced by the given number of bytes.
+template <typename T>
+inline T* hipsolverOffsetBytes(T* ptr, size_t bytes)
+{
+    return (T*)((char*)ptr + bytes);
+}
+
 inline rocblas_status hipsolverManageWorkspace(rocblas_handle handle, size_t new_size)
 {
     if(new_size < 0)
