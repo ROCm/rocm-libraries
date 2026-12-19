@@ -3605,3 +3605,7 @@
 {"8,960,320,192,192", "1d5618de-cc3d-5cde-a6f1-5484acc7facf"},
 {"8,960,320,192,192", "4d8f2ea1-4ef6-5d15-a5bd-dad19a4b35cb"},
 {"8,960,320,192,192", "565df7ca-ce99-5c4f-8665-b80c961190f8"},
+// dn12 sf_rot (margin 0.90): rotating-flush cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
+{"8,512,256,384,384", "6d324ffa-6c6e-504b-98a3-84a8671e8361"},
+{"8,512,512,384,384", "5f595440-241e-564a-bab2-04fdb29c2921"},
+{"8,512,512,384,384", "6d324ffa-6c6e-504b-98a3-84a8671e8361"},
