@@ -567,10 +567,10 @@ class StreamK(TileProcessingStrategy):
             return ClusterTileMapping.skipPhantomCompletion(writer, kernel)
         return super().skipPhantomTileStore(writer, kernel)
 
-    def flagOffset(self, kernel, dst, logicalProducer):
+    def flagOffset(self, writer, kernel, dst, logicalProducer):
         module = Module("StreamK flag byte offset")
         if isStreamKSpatialCluster(kernel):
-            module.add(ClusterTileMapping.physicalSlot(kernel, dst, logicalProducer))
+            module.add(ClusterTileMapping.physicalSlot(kernel, dst, logicalProducer, writer))
             logicalProducer = sgpr(dst)
         module.add(SLShiftLeftB32(dst=sgpr(dst), src=logicalProducer, shiftHex=log2(4),
                                   comment="flag offset based on physical partial slot"))
@@ -1656,7 +1656,7 @@ class StreamK(TileProcessingStrategy):
 
             # check flag
             tmpSgpr = writer.sgprPool.checkOut(3, "globalWriteElements")
-            module.add(self.flagOffset(kernel, tmpSgpr, sgpr(sFlagIdx)))
+            module.add(self.flagOffset(writer, kernel, tmpSgpr, sgpr(sFlagIdx)))
 
             module.add(skFixupWaitForFlag) # loop to wait for flag
             module.add(memOrder.readFlag(writer, dst=tmpSgpr+1, soffset=sgpr(tmpSgpr)))
@@ -1748,7 +1748,7 @@ class StreamK(TileProcessingStrategy):
                 module.add(skFixupLabel)
 
                 # Check flag
-                module.add(self.flagOffset(kernel, tmpSgpr, sgpr(sCtaIdx)))
+                module.add(self.flagOffset(writer, kernel, tmpSgpr, sgpr(sCtaIdx)))
                 module.add(memOrder.readFlag(writer, dst=tmpSgpr+2, soffset=sgpr(tmpSgpr)))
                 if kernel["DebugStreamK"] & 2 == 0:
                     module.add(SCmpEQU32(src0=sgpr(tmpSgpr+2), src1=1, comment="check if ready"))
@@ -1929,7 +1929,7 @@ class StreamK(TileProcessingStrategy):
         slotTmp = None
         if isStreamKSpatialCluster(kernel):
             slotTmp = writer.sgprPool.checkOut(1, "SKPhysicalSlot")
-            module.add(ClusterTileMapping.physicalSlot(kernel, slotTmp, sPartialIdx))
+            module.add(ClusterTileMapping.physicalSlot(kernel, slotTmp, sPartialIdx, writer))
             sPartialIdx = sgpr(slotTmp)
         module.add(SMulI32(dst=sgpr(tmpSgpr), src0=offBytes, src1=sPartialIdx, comment="Offset to correct partials tile (low word)"))
         module.add(SMulHIU32(dst=sgpr(tmpHi), src0=offBytes, src1=sPartialIdx, comment="partials tile offset (high word) for 64-bit SRD"))
@@ -2278,7 +2278,7 @@ class StreamK(TileProcessingStrategy):
                 sIdx = writer.acquirePersistentConstSgpr(kernel, "PersistentWorkGroupIndex")
                 if writer.isPersistentConstantsToVgprEnabled(kernel):
                     module.add(VReadfirstlaneB32(dst=sgpr(sIdx), src=vgpr(writer.states.persistentConstVgprs["PersistentWorkGroupIndex"])))
-                module.add(self.flagOffset(kernel, tmpSgpr, sgpr(sIdx)))
+                module.add(self.flagOffset(writer, kernel, tmpSgpr, sgpr(sIdx)))
                 writer.releasePersistentConstSgpr(sIdx)
 
             if not dynamicArrival:

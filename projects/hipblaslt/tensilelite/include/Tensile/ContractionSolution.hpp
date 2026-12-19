@@ -48,6 +48,7 @@
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/CustomArgSemantic.hpp>
 #include <Tensile/MXScaleFormat.hpp>
+#include <Tensile/ClusterDimRuntime.hpp>
 #include <Tensile/StreamK.hpp>
 #include <Tensile/Predicates.hpp>
 #include <Tensile/ReadMostlyMap.hpp>
@@ -261,6 +262,10 @@ namespace TensileLite
         bool                    BufferLoad       = true;
         bool                    BufferStore      = true;
         dim3                    clusterDim{1, 1, 1};
+        // 0: clusterDim is a compile-time constant. Otherwise the kernel reads its cluster shape from the
+        // launch and supports the set ClusterDimRuntime::shapes(clusterDimRuntime); clusterDim is then
+        // the representative of that set. Use ContractionSolution::clusterDimFor for the launch's shape.
+        int                     clusterDimRuntime                      = 0;
         int                     CUOccupancy                            = 0;
         int                     customMainLoopScheduling               = 0;
         size_t                  depthU                                 = 0;
@@ -529,6 +534,9 @@ namespace TensileLite
         using WGMParamsCache
             = InsertOnceCache<std::tuple<int32_t, size_t, size_t, size_t>, Problem>;
         using StaggerUParamsCache = InsertOnceCache<std::tuple<size_t, size_t, size_t>, Problem>;
+        // Predicted launch ClusterDim [Cs, Ck] for a runtime-ClusterDim solution.
+        // {SIZE_MAX, SIZE_MAX}: cache miss. {0, 0}: origami picked 1x1 / unsupported → representative.
+        using ClusterDimParamsCache = InsertOnceCache<std::tuple<size_t, size_t>, Problem>;
 
         /**
          * Indicate a solution's matching type
@@ -682,6 +690,14 @@ namespace TensileLite
         void                 calculateGrid(dim3&                               workGroupSize,
                                            dim3&                               numWorkGroups,
                                            ContractionSolution::Problem const& problem) const;
+        // Cluster shape this problem launches with: sizeMapping.clusterDim for a compile-time
+        // ClusterDim; for a runtime-ClusterDim solution the problem's request, else
+        // TENSILE_CLUSTER_DIM, else origami::select_cluster_dim (when @p hardware is usable), else
+        // the representative shape. Throws when an explicit request/override is not in the set.
+        // Pass @p hardware on launch paths so AutoClusterDim can run; nullptr keeps the
+        // request / env / representative fallback (unit tests, predicates without hardware).
+        dim3                 clusterDimFor(Problem const& problem,
+                                           Hardware const* hardware = nullptr) const;
         // Workgroup grid that generateSingleCall hands to the cluster launch of a
         // non-persistent kernel with clusterDim > 1. Not meaningful otherwise.
         dim3                 clusterLaunchGrid(Problem const& problem, Hardware const& hardware) const;
@@ -1163,6 +1179,8 @@ namespace TensileLite
             = WGMParamsCache(std::make_tuple(INT32_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX));
         mutable StaggerUParamsCache staggerUParamsCache
             = StaggerUParamsCache(std::make_tuple(SIZE_MAX, SIZE_MAX, SIZE_MAX));
+        mutable ClusterDimParamsCache clusterDimParamsCache
+            = ClusterDimParamsCache(std::make_tuple(SIZE_MAX, SIZE_MAX));
 
         std::shared_ptr<Predicates::Predicate<Task>> taskPredicate
             = std::make_shared<Predicates::True<Task>>();

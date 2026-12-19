@@ -375,11 +375,23 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     else:
       requiredParametersTemp.discard("LDSSegmentBRotate")
 
+    # ClusterDimRuntime=0 (compile-time ClusterDim) is the default; naming it would rename every
+    # kernel. Nonzero (from ClusterDim=[-1, -1] or an explicit mode) distinguishes the binary.
+    if state.get("ClusterDimRuntime", 0):
+      requiredParametersTemp.add("ClusterDimRuntime")
+    else:
+      requiredParametersTemp.discard("ClusterDimRuntime")
+
     # ClusterAIDMapping=-1 (disabled) is the default; naming it would rename every kernel.
     if state.get("ClusterAIDMapping", -1) != -1:
       requiredParametersTemp.add("ClusterAIDMapping")
     else:
       requiredParametersTemp.discard("ClusterAIDMapping")
+
+    # PrefetchGL2PadGuard is forced (1 with runtime ClusterDim + PrefetchGL2, else 0); name it
+    # only when nonzero so compile-time kernels stay unchanged.
+    if not state.get("PrefetchGL2PadGuard", 0):
+      requiredParametersTemp.discard("PrefetchGL2PadGuard")
 
     # PrefetchGL2Inc64Bit=False (32-bit increment) is the default; naming it would rename every kernel.
     if not state.get("PrefetchGL2Inc64Bit", False):
