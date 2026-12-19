@@ -82,22 +82,33 @@ def _emit(pgr, cluster_dim):
                                     cluster_dim=cluster_dim)
 
 
-def _next_tile_arrive_follows_lds_drain(src):
-    """Return True iff the loop-close arrive runs after the tile's LDS work.
+def _in_order(text, order):
+    pos = [text.find(token) for token in order]
+    return all(p >= 0 for p in pos) and pos == sorted(pos)
 
-    Between the ``PersistentLoopClose`` label and the back edge, the arrive skips
-    the last tile, drains LDS, joins the workgroup, and then wave 0 signals ``-3``.
+
+def _next_tile_arrive_follows_lds_drain(src):
+    """Return True iff the tile's cluster arrive runs after the tile's LDS work.
+
+    The arrive skips the last tile, drains LDS, joins the workgroup, and then wave 0
+    signals ``-3``. It sits either between the ``PersistentLoopClose`` label and the
+    back edge, or, when the store path does not touch LDS, right after the summation,
+    with no LDS or tensor access after it in the tile.
     """
     close = src.partition("label_PersistentLoopClose:")[2].partition("label_KernelEnd:")[0]
-    guard = re.search(r"s_cbranch_scc1\s+(label_\w+)", close)
-    if guard is None:
+    if "s_barrier_signal -3" in close:
+        guard = re.search(r"s_cbranch_scc1\s+(label_\w+)", close)
+        # Follow the exit target instead of depending on the handoff's old label.
+        return guard is not None and _in_order(close, [
+            "s_cmp_ge_u32", guard.group(0), "s_wait_dscnt 0", "s_barrier_wait -1",
+            "s_barrier_signal -3", "label_PersistentLoopStart", guard.group(1) + ":"])
+    store = re.split(r"^label_Summation_End\w*:", src, maxsplit=1, flags=re.M)[-1]
+    store = store.partition("label_PersistentLoopClose:")[0]
+    guard = re.search(r"s_cbranch_scc1\s+(label_\w+)", store)
+    if guard is None or not _in_order(store, ["s_wait_dscnt 0", "s_barrier_wait -1", "s_cmp_ge_u32",
+                                              guard.group(0), "s_barrier_signal -3", guard.group(1) + ":"]):
         return False
-    # Follow the exit target instead of depending on the handoff's old label.
-    order = ["s_cmp_ge_u32", guard.group(0), "s_wait_dscnt 0",
-             "s_barrier_wait -1", "s_barrier_signal -3",
-             "label_PersistentLoopStart", guard.group(1) + ":"]
-    pos = [close.find(token) for token in order]
-    return all(p >= 0 for p in pos) and pos == sorted(pos)
+    return not re.search(r"^\s*(ds_|tensor_)", store[store.index("s_barrier_signal -3"):], re.M)
 
 
 @pytest.mark.parametrize("pgr, cluster_dim", _ARMS, ids=_ARM_IDS)
@@ -128,7 +139,7 @@ def test_streamk_cluster_multicast_gfx1250_emits_assembly(pgr, cluster_dim):
             f"Kernel {base!r} missing the phantom-tile store skip"
         )
         assert _next_tile_arrive_follows_lds_drain(src), (
-            f"Kernel {base!r} loop-close arrive does not follow the tile's LDS drain"
+            f"Kernel {base!r} tile arrive does not follow the tile's LDS drain"
         )
         # Multicast loads keep their prefetch pipelining: no per-iteration drain.
         assert "retire cooperative tensor_load_to_lds" not in src, (
