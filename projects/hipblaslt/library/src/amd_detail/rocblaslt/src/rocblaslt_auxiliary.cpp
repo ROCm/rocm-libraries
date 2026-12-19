@@ -46,6 +46,7 @@
 #include "definitions.h"
 #include "handle.h"
 #include "rocblaslt.h"
+#include "rocblaslt_algo_fields.hpp"
 #include "rocblaslt_fused_a2a_validate.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocroller_host.hpp"
@@ -166,11 +167,10 @@ inline void heuristicResult_copy(rocblaslt_matmul_heuristic_result* heuristicRes
                                  size_t&                            maxWorkSpaceBytes,
                                  size_t&                            required_workspace_size)
 {
-    memcpy(heuristicResultsDest->algo.data,
-           heuristicResultsSrc->algo.data,
-           sizeof(heuristicResultsDest->algo.data));
-    heuristicResultsDest->algo.max_workspace_bytes = maxWorkSpaceBytes;
-    heuristicResultsDest->algo.fallback            = false;
+    // Copy the whole algo, not only data[]: data[] is bytes 0-7, and bytes 8-15
+    // hold the SolutionUID.
+    heuristicResultsDest->algo                     = heuristicResultsSrc->algo;
+    rocblaslt::algo::setMaxWorkspaceBytes(heuristicResultsDest->algo, maxWorkSpaceBytes);
     heuristicResultsDest->state                    = rocblaslt_status_success;
     heuristicResultsDest->workspaceSize            = required_workspace_size;
 }
@@ -188,8 +188,8 @@ inline bool
 
     for(int i = 0; i < AlgoCount; i++)
     {
-        if(*(int*)(heuristicResultsArray[i].algo.data)
-           == *(int*)(SolutionsResult->algo.data)) //solution index
+        if(rocblaslt::algo::buildIndex(heuristicResultsArray[i].algo)
+           == rocblaslt::algo::buildIndex(SolutionsResult->algo))
         {
             ++duplicated_counts;
             index = i;
@@ -674,6 +674,28 @@ namespace
         std::unordered_map<TensileLite::ProblemOverride, std::shared_ptr<ReplayCandidates>> m_byKey;
     };
 
+    // Probe the same solution in FP32 without changing the saved XF32 problem.
+    bool supports_xf32_fallback(rocblaslt_handle                   handle,
+                                const RocblasltContractionProblem& problem,
+                                const std::shared_ptr<void>&       gemmData,
+                                rocblaslt_matmul_algo*             algo,
+                                size_t*                            workspaceSizeInBytes)
+    {
+        if(problem.compute_type != rocblaslt_compute_f32_fast_xf32)
+            return false;
+
+        RocblasltContractionProblem fallback = problem;
+        fallback.compute_type                = rocblaslt_compute_f32;
+        size_t required                      = 0;
+        if(isSolutionSupportedNoMutation(handle, fallback, gemmData, algo, &required)
+               != rocblaslt_status_success
+           || required > algo->max_workspace_bytes)
+            return false;
+
+        *workspaceSizeInBytes = required;
+        return true;
+    }
+
     /** Whether an index supports this call within the workspace, filling *algo to launch it. */
     bool index_supports_call(rocblaslt_handle                   handle,
                              int                                index,
@@ -682,10 +704,11 @@ namespace
                              size_t                             max_workspace_bytes,
                              rocblaslt_matmul_algo*             algo)
     {
-        // What getSolutionsFromIndex returns for this index.
-        *algo                               = rocblaslt_matmul_algo{};
-        *reinterpret_cast<int*>(algo->data) = index;
-        algo->max_workspace_bytes           = max_workspace_bytes;
+        // The index alone: this algo only launches, and getUidFromAlgo looks up
+        // the UID of an algo that records none.
+        *algo = rocblaslt_matmul_algo{};
+        rocblaslt::algo::setSolution(*algo, index, 0);
+        rocblaslt::algo::setMaxWorkspaceBytes(*algo, max_workspace_bytes);
 
         size_t required = 0;
         if(rocblaslt_status_success
@@ -693,21 +716,7 @@ namespace
            && required <= max_workspace_bytes)
             return true;
 
-        // The heuristic replay's XF32 fallback, as a pure probe: the call may
-        // go on to launch some other algorithm, which must not find gemmData
-        // left in FP32 mode.
-        if(problem.compute_type == rocblaslt_compute_f32_fast_xf32)
-        {
-            RocblasltContractionProblem supportProblem = problem;
-            supportProblem.compute_type                = rocblaslt_compute_f32;
-            required                                   = 0;
-            if(rocblaslt_status_success
-                   == isSolutionSupportedNoMutation(
-                       handle, supportProblem, gemmData, algo, &required)
-               && required <= max_workspace_bytes)
-                return true;
-        }
-        return false;
+        return supports_xf32_fallback(handle, problem, gemmData, algo, &required);
     }
 
     /** The first candidate that supports this call, with the algo to launch it, or -1. */
@@ -3506,7 +3515,9 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         void* alphaf = (void*)alpha;
         void* betaf  = (void*)beta;
         auto  prob   = construct_rocblaslt_problem(
-            handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, algo->max_workspace_bytes);
+            handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, rocblaslt::algo::maxWorkspaceBytes(*algo));
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+            return gate;
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
         if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);
@@ -3515,6 +3526,9 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         if(fused_a2a_lacks_sdma_queues(prob))
             return rocblaslt_status_invalid_value;
         status = isSolutionSupported(handle, prob, gemmData, algo, workspaceSizeInBytes);
+        if(status == rocblaslt_status_invalid_value
+           && supports_xf32_fallback(handle, prob, gemmData, algo, workspaceSizeInBytes))
+            return rocblaslt_status_success;
 
         if(status != rocblaslt_status_success)
         {
@@ -3575,6 +3589,7 @@ rocblaslt_status
                                                            requestedAlgoCount,
                                                            heuristicResultsArray,
                                                            returnAlgoCount);
+
     /* Clamp the workspace limit for native kernel paths (which use 32-bit byte
      * offsets) without affecting the unclamped pref->max_workspace_bytes that
      * emulation callers (e.g. hipblasLtMatmulAlgoGetHeuristic) read directly. */
@@ -3625,6 +3640,13 @@ rocblaslt_status
         }
         auto prob = construct_rocblaslt_problem(
             handle, matmul_desc, matA, matB, matC, matD, &alpha, &beta, native_max_ws);
+
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+        {
+            if(dummy_bias_address)
+                matmul_desc->bias = nullptr;
+            return gate;
+        }
 
         // Invalid arguments come back with M, N and K zeroed. No algorithm applies to an empty
         // problem, and searching for one is slow and can divide by zero.
@@ -3705,7 +3727,7 @@ rocblaslt_status
         // tagged; the other results and AlgoCheck report the plain size.
         if(prob.adaptive_sm_count && !override_success && !routedToRocRoller && *returnAlgoCount > 0
            && heuristicResultsArray[0].state == rocblaslt_status_success
-           && *(int*)heuristicResultsArray[0].algo.data >= 0)
+           && rocblaslt::algo::buildIndex(heuristicResultsArray[0].algo) >= 0)
         {
             using namespace rocblaslt::adaptive_sm;
             auto& r0 = heuristicResultsArray[0];
@@ -3882,6 +3904,31 @@ rocblaslt_status rocblaslt_matmul_get_algos_from_index_cpp(
     return rocblaslt_status_success;
 }
 
+rocblaslt_status rocblaslt_matmul_get_algos_from_uid_cpp(
+    rocblaslt_handle                                handle,
+    const std::vector<uint64_t>&                    solutionUid,
+    std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults)
+{
+    if(handle == nullptr)
+    {
+        log_error(__func__, "invalid pointer");
+        return rocblaslt_status_invalid_handle;
+    }
+    try
+    {
+        size_t           maxWorkspaceSize = std::numeric_limits<size_t>::max();
+        rocblaslt_status status
+            = getSolutionsFromUid(handle, solutionUid, heuristicResults, maxWorkspaceSize);
+
+        log_api(__func__, "returnAlgoCount", heuristicResults.size());
+        return status;
+    }
+    catch(const rocblaslt_status& status)
+    {
+        return status;
+    }
+}
+
 rocblaslt_status rocblaslt_is_algo_supported_cpp(rocblaslt_handle              handle,
                                                  rocblaslt::RocGemmType        gemmType,
                                                  std::shared_ptr<void>         gemmData,
@@ -3994,8 +4041,8 @@ rocblaslt_status
                 {
                     bool duplicated_sol = false;
                     for(int j = 0; j < oriReturnAlgoCount; j++)
-                        if(*(int*)(results[j].algo.data)
-                           == *(int*)(allSolutionsResults[i].algo.data)) //solution index
+                        if(rocblaslt::algo::buildIndex(results[j].algo)
+                           == rocblaslt::algo::buildIndex(allSolutionsResults[i].algo))
                         {
                             ++duplicated_counts;
                             duplicated_sol = true;
@@ -4501,6 +4548,13 @@ extern "C" HIPBLASLT_EXPORT size_t hipblaslt_tuning_candidates_for_test(void*  h
 extern "C" HIPBLASLT_EXPORT int hipblaslt_tuning_last_launch_for_test()
 {
     return tuningLastLaunchedIndexForTest();
+}
+
+// The SolutionUID stored in the algo the calling thread last re-selected for
+// an adaptive launch hint, or 0, cleared by reading.
+extern "C" HIPBLASLT_EXPORT uint64_t hipblaslt_adaptive_last_reselected_uid_for_test()
+{
+    return adaptiveLastReselectedUidForTest();
 }
 
 // The tallies tests assert on, so they need not scrape log output:

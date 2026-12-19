@@ -89,11 +89,17 @@ set_source_files_properties(
         "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/fp_emulation/include"
 )
 
+# Only a lazy-loading library ships a SolutionUID map; any other build must have one.
+if(HIPBLASLT_ENABLE_DEVICE AND DEFINED HIPBLASLT_ENABLE_LAZY_LOAD AND NOT HIPBLASLT_ENABLE_LAZY_LOAD)
+    target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_TEST_NO_UID_MAP)
+endif()
+
 if(NOT WIN32)
     target_sources(hipblaslt-test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/multi_gpu_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/cotenant_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/debug_env_matmul_gtest.cpp
     )
     # A filtered or custom device library may leave out the fused kernels.
     if(HIPBLASLT_ENABLE_DEVICE AND NOT TENSILELITE_LOGIC_FILTER AND NOT HIPBLASLT_LIBLOGIC_PATH)

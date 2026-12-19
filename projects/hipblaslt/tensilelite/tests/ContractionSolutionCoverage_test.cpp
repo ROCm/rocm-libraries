@@ -792,12 +792,14 @@ TEST(CustomKernelCall, EverySemanticPacksItsValue)
 
     KernelInvocation call;
     auto             out = capturedStdout([&] {
-        call = s.generateCustomCall<true>(problem, inputs, hw, PersistentLaunchSettings{});
+        call = s.generateCustomCall<true>(
+            problem, inputs, hw, PersistentLaunchSettings{}, GSUSettings{});
     });
     EXPECT_NE(out.find("Custom call arguments:"), std::string::npos);
     EXPECT_NE(out.find("Semantic: AddressE"), std::string::npos);
 
-    auto quiet = s.generateCustomCall<false>(problem, inputs, hw, PersistentLaunchSettings{});
+    auto quiet
+        = s.generateCustomCall<false>(problem, inputs, hw, PersistentLaunchSettings{}, GSUSettings{});
     EXPECT_EQ(argBytes(quiet.args), argBytes(call.args));
 
     auto const& a = call.args;
@@ -899,7 +901,8 @@ TEST(CustomKernelCall, UninitializedMetadataIsRejected)
     s.customKernel.name = "covcs_custom";
     Buffers buf;
     auto    inputs = buf.inputs();
-    EXPECT_THROW(s.generateCustomCall<false>(problem, inputs, gpu(), PersistentLaunchSettings{}),
+    EXPECT_THROW(s.generateCustomCall<false>(
+                     problem, inputs, gpu(), PersistentLaunchSettings{}, GSUSettings{}),
                  std::runtime_error);
 }
 
@@ -938,7 +941,7 @@ TEST(CustomKernelCall, GridSizesFollowTheirDefinitions)
         configureCustom(s, problem);
         s.customKernel.grid = {tc.size, CustomGridSize::One, CustomGridSize::One};
         s.customKernel.args = {{CustomArgType::uint32, CustomArgSemantic::ItersPerTile}};
-        auto call           = s.generateCustomCall<false>(problem, inputs, hw, launch);
+        auto call = s.generateCustomCall<false>(problem, inputs, hw, launch, GSUSettings{});
         EXPECT_EQ(call.numWorkGroups.x, tc.expected);
         EXPECT_EQ(call.numWorkItems.x, tc.expected * 256);
     }
@@ -948,7 +951,8 @@ TEST(CustomKernelCall, GridSizesFollowTheirDefinitions)
     s.customKernel.grid
         = {static_cast<CustomGridSize>(CustomGridSize::CustomGridSize_Count), CustomGridSize::One,
            CustomGridSize::One};
-    EXPECT_THROW(s.generateCustomCall<false>(problem, inputs, hw, launch), std::runtime_error);
+    EXPECT_THROW(s.generateCustomCall<false>(problem, inputs, hw, launch, GSUSettings{}),
+                 std::runtime_error);
 }
 
 TEST(CustomKernelCall, LegacyStreamKSchedulingArguments)
@@ -982,7 +986,7 @@ TEST(CustomKernelCall, LegacyStreamKSchedulingArguments)
     PersistentLaunchSettings parallel;
     parallel.grid      = 8;
     parallel.reduction = origami::reduction_t::parallel;
-    auto p             = s.generateCustomCall<true>(problem, inputs, hw, parallel);
+    auto p = s.generateCustomCall<true>(problem, inputs, hw, parallel, GSUSettings{});
     EXPECT_EQ(argValue<uint32_t>(p.args, "ItersPerTile"), itersPerTile);
     EXPECT_EQ(argValue<uint32_t>(p.args, "MagicNumberItersPerTile"), magic);
     EXPECT_EQ(argValue<uint32_t>(p.args, "MagicShiftItersPerTile"), magicShift);
@@ -998,7 +1002,7 @@ TEST(CustomKernelCall, LegacyStreamKSchedulingArguments)
     PersistentLaunchSettings tree;
     tree.grid      = 3;
     tree.reduction = origami::reduction_t::tree;
-    auto           t        = s.generateCustomCall<true>(problem, inputs, hw, tree);
+    auto           t = s.generateCustomCall<true>(problem, inputs, hw, tree, GSUSettings{});
     const uint32_t skTiles  = std::min<uint32_t>(3 * hw.skFullTiles + numTiles % 3, numTiles);
     EXPECT_EQ(argValue<uint32_t>(t.args, "SKTilesAndSplit"), skTiles);
     EXPECT_EQ(argValue<uint32_t>(t.args, "SKItersPerWG"), skTiles * itersPerTile / 3);
@@ -1008,7 +1012,7 @@ TEST(CustomKernelCall, LegacyStreamKSchedulingArguments)
     PersistentLaunchSettings even;
     even.grid      = 2;
     even.reduction = origami::reduction_t::tree;
-    auto e         = s.generateCustomCall<true>(problem, inputs, hw, even);
+    auto e = s.generateCustomCall<true>(problem, inputs, hw, even, GSUSettings{});
     EXPECT_EQ(argValue<uint32_t>(e.args, "SKTilesAndSplit"), 2u);
     EXPECT_EQ(argValue<uint32_t>(e.args, "SKItersPerWG"), itersPerTile);
 }
@@ -1037,7 +1041,7 @@ TEST(CustomKernelCall, WorkspaceRedirectsForSplitKAndGradientBias)
     // MultipleBuffer split-K: C and D are both the workspace, with packed strides.
     s.sizeMapping.globalSplitU       = 4;
     s.sizeMapping.globalAccumulation = 2;
-    auto mb                          = s.generateCustomCall<true>(problem, inputs, hw, {});
+    auto mb = s.generateCustomCall<true>(problem, inputs, hw, {}, GSUSettings{2});
     EXPECT_EQ(argValue<void const*>(mb.args, "AddressC"), buf.ws.data());
     EXPECT_EQ(argValue<void const*>(mb.args, "AddressD"), buf.ws.data());
     EXPECT_EQ(argValue<uint32_t>(mb.args, "StrideCK"), 128u * 64u);
@@ -1049,13 +1053,13 @@ TEST(CustomKernelCall, WorkspaceRedirectsForSplitKAndGradientBias)
     // SingleBuffer with a compute type different from D: D goes to the workspace, C does too.
     s.sizeMapping.globalAccumulation = 1;
     s.problemType.computeType        = DT::Double;
-    auto sb                          = s.generateCustomCall<true>(problem, inputs, hw, {});
+    auto sb = s.generateCustomCall<true>(problem, inputs, hw, {}, GSUSettings{1});
     EXPECT_EQ(argValue<void const*>(sb.args, "AddressC"), buf.ws.data());
     EXPECT_EQ(argValue<void const*>(sb.args, "AddressD"), buf.ws.data());
 
     // MBSK: C is read directly, D is the workspace and the synchronizer is real.
     s.sizeMapping.globalAccumulation = 3;
-    auto mbsk                        = s.generateCustomCall<true>(problem, inputs, hw, {});
+    auto mbsk = s.generateCustomCall<true>(problem, inputs, hw, {}, GSUSettings{3});
     EXPECT_EQ(argValue<void const*>(mbsk.args, "AddressC"), buf.c.data());
     EXPECT_EQ(argValue<void const*>(mbsk.args, "AddressD"), buf.ws.data());
     EXPECT_EQ(argValue<void const*>(mbsk.args, "Synchronizer"), buf.sync.data());
@@ -1064,7 +1068,7 @@ TEST(CustomKernelCall, WorkspaceRedirectsForSplitKAndGradientBias)
     s.problemType.useGradient    = true;
     s.problemType.stridedBatched = false;
     problem.setUseGradient(true);
-    auto grad = s.generateCustomCall<true>(problem, inputs, hw, {});
+    auto grad = s.generateCustomCall<true>(problem, inputs, hw, {}, GSUSettings{3});
     EXPECT_EQ(argValue<void const*>(grad.args, "AddressBias"), buf.ws.data());
     EXPECT_EQ(argValue<void const* const*>(grad.args, "batchGateResidual"), buf.batchGate);
 }
@@ -1083,7 +1087,7 @@ TEST(CustomKernelCall, SparseMetadataStrides)
                            {CustomArgType::uint32, CustomArgSemantic::StrideMetadata1},
                            {CustomArgType::uint64, CustomArgSemantic::AddressA},
                            {CustomArgType::uint32, CustomArgSemantic::StrideA0}};
-    auto call            = s.generateCustomCall<true>(problem, inputs, gpu(), {});
+    auto call            = s.generateCustomCall<true>(problem, inputs, gpu(), {}, GSUSettings{});
     EXPECT_EQ(argValue<uint32_t>(call.args, "StrideMetadata0"), problem.metadata().strides()[1]);
     EXPECT_EQ(argValue<uint32_t>(call.args, "StrideMetadata1"), problem.metadata().strides()[2]);
     // Sparse A reads the compressed tensor.
@@ -1201,6 +1205,36 @@ namespace
             if(c.kernelName == s.kernelName)
                 return c;
         throw std::runtime_error("main kernel missing");
+    }
+}
+
+TEST(MainKernelArguments, PacksLaunchMappingWithAndWithoutUniformSummationOrder)
+{
+    Buffers             buf;
+    auto                problem = makeProblem();
+    ContractionSolution s;
+    configure(s, problem);
+    s.internalArgsSupport.version    = 1;
+    s.sizeMapping.workGroupMapping   = 7;
+    s.sizeMapping.staggerU           = 8;
+    s.sizeMapping.staggerUMapping    = 1;
+    s.sizeMapping.staggerStrideShift = 2;
+
+    for(bool universal : {false, true})
+    {
+        SCOPED_TRACE(universal);
+        s.internalArgsSupport.useUniversalArgs = universal;
+        for(int uniform : {0, 1, 0})
+        {
+            SCOPED_TRACE(uniform);
+            problem.setParams().setUniformSummationOrder(uniform);
+            auto call = solveMain(s, problem, buf.inputs());
+            EXPECT_EQ(argValue<int32_t>(call.args, "internalArgs1"), 7);
+            // Uniform order clears the entire stagger group, not just StaggerU.
+            auto word = argValue<uint32_t>(call.args, "internalArgs");
+            EXPECT_EQ(word >> ContractionSolution::kInternalArg0StaggerUShift,
+                      uniform ? 0u : (1u << 13) | (2u << 8) | 8u);
+        }
     }
 }
 
