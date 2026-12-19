@@ -100,10 +100,12 @@ __all__ = [
     "classify_kernel",
     "conv_test_files",
     "direct_vocabulary",
+    "instances_launched",
     "main",
     "matrix",
     "ratchet_problems",
     "read_records",
+    "records_dir",
 ]
 
 CATALOG_DIR = LIBRARY / "dispatch" / "grouped_convolution_instances"
@@ -762,31 +764,51 @@ def _record_lines(path: Path) -> list[dict]:
     return [json.loads(line) for line in complete if line.strip()]
 
 
+def records_dir(directory: Path) -> Path:
+    """The run records of ``directory``: itself, or the ``records`` folder of
+    a ``tests/conv_check.py`` run folder."""
+    from tests._conv_kernel_records import KERNEL_RECORDS_SUBDIR
+
+    directory = Path(directory)
+    nested = directory / "records"
+    if (
+        not (directory / KERNEL_RECORDS_SUBDIR).is_dir()
+        and (nested / KERNEL_RECORDS_SUBDIR).is_dir()
+    ):
+        return nested
+    return directory
+
+
 def read_records(
     directories: Iterable[Path],
     builders: Mapping[str, tuple[str, ...]],
     families: frozenset[str],
 ) -> list[Observation]:
     """The observations of the runs recorded in ``directories`` (each a
-    ``ROCKE_RUN_RECORDS_DIR``), one per platform (device arch, OS, host);
+    ``ROCKE_RUN_RECORDS_DIR`` or a ``conv_check.py`` run folder), one per platform (device arch, OS, host);
     ``builders`` and ``families`` place each kernel (:func:`classify_kernel`)."""
     from tests._conv_kernel_records import KERNEL_RECORDS_SUBDIR
 
     platforms: dict[tuple[str, str, str], Observation] = {}
     for directory in directories:
-        files = sorted((Path(directory) / KERNEL_RECORDS_SUBDIR).glob("*.jsonl"))
+        files = sorted((records_dir(directory) / KERNEL_RECORDS_SUBDIR).glob("*.jsonl"))
         if not files:
             raise ValueError(
                 f"read_records failed - {directory} has no {KERNEL_RECORDS_SUBDIR}/"
                 "*.jsonl, expected the ROCKE_RUN_RECORDS_DIR of a run"
             )
         lines = []
-        for path in files:
-            lines.extend(_record_lines(path))
+        for index, path in enumerate(files):
+            lines.extend({**line, "_file": index} for line in _record_lines(path))
+        # Kernel names are not unique (one config built for two arches, two
+        # instances that differ in a knob the name leaves out), so a launch
+        # is placed by what its own test built, else its own process.
         built = {}
         for line in lines:
             if line["e"] == "built":
                 built[line["k"]] = line
+                built[(line["_file"], line["k"])] = line
+                built[(line["_file"], line["t"], line["k"])] = line
         # A process writes its header first; forked children write their own.
         process = {}
         outcome: dict[str, str] = {}
@@ -811,7 +833,12 @@ def read_records(
                 continue
             if outcome.get(line["t"]) != "passed":
                 continue
-            info = built.get(line["k"], {}) if line["e"] == "launched" else line
+            info = line
+            if line["e"] == "launched":
+                info = built.get(
+                    (line["_file"], line["t"], line["k"]),
+                    built.get((line["_file"], line["k"]), built.get(line["k"], {})),
+                )
             if line["e"] not in ("launched", "built"):
                 continue
             if not info:
@@ -867,15 +894,24 @@ def contradictions(
     observation: Observation,
     claims: Sequence[Claim],
     families: Iterable[tuple[str, str]] = (),
+    shipped: Iterable[tuple[str, str, str]] = (),
 ) -> list[str]:
     """Where a recorded run disagrees with the declarations on its arch: a
     file declaring numeric evidence there none of whose tests passed (all
     skipped, say); a family of ``families`` (``(direction, algorithm)``) a
     numeric claim names whose file passed there but did not launch it, or
     any family of the claim when ``families`` is empty; and a family a passing
-    test launched that its file does not declare at L2 or higher."""
+    test launched that its file does not declare at L2 or higher.
+    ``shipped`` holds the ``(arch, direction, algorithm)`` a catalog ships,
+    which a ``catalog`` declaration covers."""
     found = []
     arch = observation.arch
+    shipped = set(shipped)
+
+    def row(direction: str, algorithm: str, dtype: str = "") -> Row:
+        catalog = CATALOG_FAMILIES if (arch, direction, algorithm) in shipped else ""
+        return Row(arch, direction, algorithm, dtype, catalog=catalog)
+
     by_file: dict[str, list[Claim]] = defaultdict(list)
     for claim in claims:
         for f in claim.files:
@@ -903,12 +939,10 @@ def contradictions(
                 continue
             if c.arches != "*" and arch not in _words(c.arches):
                 continue
-            named = [
-                (d, a) for d, a in families if claim.covers_row(Row(arch, d, a, ""))
-            ]
+            named = [(d, a) for d, a in families if claim.covers_row(row(d, a))]
             if named:
                 missing = sorted(f"{d}/{a}" for d, a in named if (d, a) not in ran)
-            elif not any(claim.covers_row(Row(arch, d, a, "")) for d, a in ran):
+            elif not any(claim.covers_row(row(d, a)) for d, a in ran):
                 missing = [c.algorithms]
             else:
                 missing = []
@@ -929,7 +963,7 @@ def contradictions(
             {
                 f"{d}/{a}"
                 for d, a, t, _ in launched
-                if not any(c.covers_row(Row(arch, d, a, t)) for c in numeric)
+                if not any(c.covers_row(row(d, a, t)) for c in numeric)
             }
         )
         if undeclared:
@@ -1341,6 +1375,27 @@ def platform_tally(
     return tally
 
 
+def instances_launched(directories: Iterable[Path]) -> dict[str, dict[str, list[int]]]:
+    """Per device arch the recorded runs in ``directories`` launched on, per
+    direction of that arch's catalogs: ``[instances launched individually by
+    a passing test, instances the catalogs ship]``."""
+    rows = all_rows()
+    _, builders = direct_vocabulary()
+    labels = catalog_instance_labels()
+    launched: dict[str, set[str]] = defaultdict(set)
+    for seen in read_records(directories, builders, vocabulary(rows)):
+        launched[seen.arch].update(seen.instances)
+    found: dict[str, dict[str, list[int]]] = {}
+    for arch, seen_labels in sorted(launched.items()):
+        directions = found.setdefault(arch, {})
+        for row, instance_labels in labels.items():
+            if row.arch == arch:
+                counts = directions.setdefault(row.direction, [0, 0])
+                counts[0] += len(instance_labels & seen_labels)
+                counts[1] += row.instances
+    return found
+
+
 def _evidence(arguments: argparse.Namespace) -> int:
     context = _context(arguments)
     rows, _, claims, _ = context
@@ -1350,6 +1405,7 @@ def _evidence(arguments: argparse.Namespace) -> int:
     )
     labels = catalog_instance_labels()
     known = sorted({(r.direction, r.algorithm) for r in rows})
+    shipped = {(r.arch, r.direction, r.algorithm) for r in rows if r.in_catalog}
     for seen in observations:
         commits = ", ".join(sorted(c[:12] for c in seen.commits)) or "unknown"
         print(f"## {seen.key} (commit {commits})")
@@ -1385,7 +1441,7 @@ def _evidence(arguments: argparse.Namespace) -> int:
                 f"launches of kernels no record built (compiled in another "
                 f"process), not placed: {unknown}"
             )
-        found = contradictions(seen, claims, known)
+        found = contradictions(seen, claims, known, shipped)
         print(f"disagreements with the declarations: {len(found)}")
         for line in found:
             print(f"  {line}")
