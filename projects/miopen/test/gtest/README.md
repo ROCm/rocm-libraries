@@ -16,6 +16,111 @@ rename the prefix. A test with no parameters is still a `TEST_P`: use a fixture 
 `test/utils/gtest_formating_checks.py` rejects it except for the hipDNN shim surface below.
 `-DMIOPEN_TEST_ALL=Off` builds run only the `Quick*` instantiations.
 
+## rocjitsu quick category
+
+`test_categories.yaml` owns the `rocjitsu-quick` selection. It starts from the
+current hardware quick tier, which includes the FFM positive patterns, and
+declares its own exclusions and representative cases. It does not change hardware tiers.
+
+The category excludes expensive fusion/forward/loss/FindDb/BN parameter stress
+while retaining smaller cases and applicable directions, datatypes and layouts.
+Find2 keeps no-tuning, unlimited-workspace representatives in each direction.
+TensorReorder keeps singleton, nondegenerate, per-axis tail, all-large and plane
+shapes for every permutation/datatype. Reference kernels retain semantic classes
+and interactions per fixture; the FFM FP32/FP16 NCDHW forward fixtures stay complete.
+These are representative paths, not numerical coverage of every hardware-quick
+parameter. The detailed exclusions and their rationale live in the YAML policy.
+
+GPU HipConv suites are temporarily ignored because gfx1250 kernel-image loading
+fails in both rocjitsu and native B0 hardware. Remove that YAML exclusion once the
+HipConv image-loading fix lands. HipConv host checks remain selected.
+
+### PR CI and ownership
+
+The installed runner is usable before CI rollout. The companion TheRock
+component, `miopen-rocjitsu`, is intended to run it from the current PR build.
+MIOpen owns the category, target/profile map, runtime discovery, execution and
+validation. The companion uses `base_project=miopen` for MIOpen and CK downstream
+selection, without per-architecture component names or a generic CI registry.
+
+TheRock's normal emulation **build** stage supplies rocjitsu. Artifact installation
+uses `--rocjitsu`, providing `bin/rocjitsu`, `lib/librocjitsu.so`, its memory helper
+and `share/rocjitsu/configs`. No source checkout, dependency installation or compiler
+invocation occurs in the numerical test job. MIOpen/CK and all runtime artifacts
+come from the build under test.
+The component is omitted when `compiler-runtime`, `math-libs`, `ml-libs` or
+`emulation` is excluded from the build. Reused stages still provide artifacts.
+
+The companion's quick-tier component runs `--smoke`: the CPU inliner and three
+CK FP16 grouped-convolution directions must pass on gfx1250. Once the build
+includes the installed runner, select it with `test:miopen-rocjitsu` instead of
+`test:miopen`. There is no separate standard or higher-tier numerical CI job;
+the broader category remains available on demand without `--smoke`.
+`miopen-dbsync` is separate and does not run on quick.
+
+### Adding and testing an architecture
+
+Target selection is declared alongside the category in
+`test_categories.yaml:test_categories.rocjitsu-quick.targets`. An additional entry
+after qualification can look like:
+
+```yaml
+gfx950:
+  family: gfx950-dcgpu
+  profile: gfx950_mi355x_kmd.json
+```
+
+The installed runner selects exactly one supported `AMDGPU_TARGETS` entry, or maps
+`AMDGPU_FAMILIES` when targets are unset. An explicit `--arch` disambiguates local
+execution. Profiles come from the built rocjitsu artifact; their version and the
+actual HSA target must match. Strict variants are not silently collapsed into base
+targets. The runner normalizes one emulated GPU while preserving SKU CU topology.
+
+To enable a qualified target in PR CI, also add its architecture to the thin
+TheRock component's `include_family` allowlist and select that family for building.
+No additional runner script or workflow is needed. gfx950 remains deferred after
+numerical failures and a runtime-budget overrun during its initial experiment.
+
+With complete current artifacts installed under `./build`:
+
+```sh
+export OUTPUT_ARTIFACTS_DIR=./build
+export THEROCK_BIN_DIR="${OUTPUT_ARTIFACTS_DIR}/bin"
+export AMDGPU_FAMILIES=gfx125X-dcgpu
+export AMDGPU_TARGETS=gfx1250
+python "${OUTPUT_ARTIFACTS_DIR}/share/miopen/rocjitsu/run_rocjitsu.py"
+```
+
+Without CI environment inputs, pass `--arch gfx1250`. The launcher and registered
+profile must come from the installed prefix; there is no source-build fallback.
+Missing installed category, exported policy, matching CK plugin, runtime or profile
+fails rather than selecting an older artifact's ordinary quick category.
+Inherited architecture/strict overrides are removed; memory-wait diagnostics remain
+enabled and distinct from numerical-test success.
+
+### Execution and reports
+
+CPU checks run first in up to eight isolated GTest shards, each with up to four
+simulator dispatch workers and a disjoint CPU mask. GPU execution defaults to up
+to sixteen dispatch workers. The on-demand defaults are 600 seconds per CPU shard
+and 2400 seconds for the GPU phase. The CI smoke uses one simulator dispatch
+worker and a five-minute job limit. Writable DBs and caches
+are isolated outside the artifact prefix. `addkernels` ships beside `miopen_gtest`
+for CPU inliner checks.
+
+Reports live under `rocjitsu-work/ARCH/reports/` (`reports-smoke/` for smoke):
+`selection.json`, `gtest-filter.txt`, per-phase logs/XML, and the merged verdict.
+The runner passes phase filters through native GoogleTest flag files to avoid Linux
+argument-size limits. Reports remain local with console/step summaries; richer
+generic S3 report publishing is separate infrastructure work, not a new GitHub
+artifact-storage path in this integration.
+For an exact CLI/CI target, a prior merged verdict is removed before loading the
+exported policy, so a failed configuration attempt cannot leave a stale pass.
+Every selected identity must be accounted for; missing/duplicate executions and
+failed tests fail the job. Discovery listings are not verdicts, and skips/disabled
+cases are not numerical coverage. Emulator warnings remain visible and are distinct
+from GTest/process failure.
+
 ## GPU-free database synchronization
 
 TheRock's `miopen-dbsync` component runs the packaged
