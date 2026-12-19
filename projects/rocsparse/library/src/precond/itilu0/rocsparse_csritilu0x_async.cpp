@@ -37,6 +37,7 @@ namespace rocsparse
     // threads while written by others within the same launch, so they must NOT be
     // __restrict__ (clang lowers it to LLVM noalias, which excludes other-thread writes
     // and would let the compiler serve stale cross-thread reads).
+    // skipped_ (may be null) is set when an update is skipped because it is inf or NaN.
     ROCSPARSE_KERNEL(BLOCKSIZE) void kernel_correction_no_norm(const J m_,
                                                                const I nnz_,
                                                                const I* __restrict__ ptr_begin_,
@@ -56,7 +57,8 @@ namespace rocsparse
                                                                const J* __restrict__ uind_,
                                                                T*                         uval_,
                                                                const rocsparse_index_base ubase_,
-                                                               T*                         dval_)
+                                                               T*                         dval_,
+                                                               J*                         skipped_)
 
     {
         static_assert(WFSIZE > 0 && (WFSIZE & (WFSIZE - 1)) == 0, "WFSIZE must be a power of two.");
@@ -164,6 +166,10 @@ namespace rocsparse
                                 dval_[col] = s;
                             }
                         }
+                        else if(skipped_ != nullptr)
+                        {
+                            *skipped_ = 1;
+                        }
                     }
                 }
             }
@@ -263,7 +269,8 @@ namespace rocsparse
                                                        const rocsparse_index_base ubase_,
                                                        T*                         dval_,
                                                        floating_data_t<T>*        nrm_,
-                                                       const floating_data_t<T>*  nrm0_)
+                                                       const floating_data_t<T>*  nrm0_,
+                                                       J*                         skipped_)
 
     {
         static_assert(WFSIZE > 0 && (WFSIZE & (WFSIZE - 1)) == 0, "WFSIZE must be a power of two.");
@@ -381,6 +388,10 @@ namespace rocsparse
                             {
                                 dval_[col] = s;
                             }
+                        }
+                        else if(skipped_ != nullptr)
+                        {
+                            *skipped_ = 1;
                         }
                     }
                 }
@@ -529,6 +540,7 @@ public:
             //
             //
             size_t buffer_size = 0;
+            size_t datasizeof  = 0;
 
             size_t size_convergence_info;
             switch(datatype_)
@@ -536,6 +548,9 @@ public:
             case rocsparse_datatype_f32_c:
             case rocsparse_datatype_f32_r:
             {
+                datasizeof = (datatype_ == rocsparse_datatype_f32_c)
+                                 ? sizeof(rocsparse_float_complex)
+                                 : sizeof(float);
                 size_convergence_info
                     = rocsparse::itilu0x_convergence_info_t<float, J>::size(nmaxiter_, options_);
                 break;
@@ -543,6 +558,9 @@ public:
             case rocsparse_datatype_f64_c:
             case rocsparse_datatype_f64_r:
             {
+                datasizeof = (datatype_ == rocsparse_datatype_f64_c)
+                                 ? sizeof(rocsparse_double_complex)
+                                 : sizeof(double);
                 size_convergence_info
                     = rocsparse::itilu0x_convergence_info_t<double, J>::size(nmaxiter_, options_);
                 break;
@@ -558,6 +576,18 @@ public:
             }
             }
             buffer_size += size_convergence_info;
+
+            //
+            // The sweep updates L, U and D in place: the correction norm needs a copy of
+            // them from before the sweep. L and U are the strictly triangular parts of A
+            // and rocsparse_csritilu0_preprocess requires every diagonal entry, so the copy
+            // has nnz entries (the compute checks the actual size).
+            //
+            if((options_ & rocsparse_itilu0_option_compute_nrm_correction) > 0)
+            {
+                buffer_size = rocsparse::align_size(buffer_size);
+                buffer_size += datasizeof * static_cast<size_t>(nnz_);
+            }
 
             *buffer_size_ = buffer_size;
             return rocsparse_status_success;
@@ -638,7 +668,9 @@ public:
         {
             hipStream_t stream  = handle_->stream;
             const bool  verbose = (options_ & rocsparse_itilu0_option_verbose) > 0;
-            const bool  compute_nrm_residual
+            const bool  compute_nrm_corr
+                = (options_ & rocsparse_itilu0_option_compute_nrm_correction) > 0;
+            const bool compute_nrm_residual
                 = (options_ & rocsparse_itilu0_option_compute_nrm_residual) > 0;
             const bool stopping_criteria
                 = (options_ & rocsparse_itilu0_option_stopping_criteria) > 0;
@@ -647,25 +679,63 @@ public:
 
             const I nmaxiter = nmaxiter_[0];
 
-            void*   buffer = buffer_;
-            const I mean   = rocsparse::max(nnz_ / m_, static_cast<I>(1));
+            const I mean = rocsparse::max(nnz_ / m_, static_cast<I>(1));
+
+            //
+            // The copy of L, U and D for the correction norm follows the convergence info.
+            // Check that it fits before the convergence info is written.
+            //
+            const size_t offset_prev = rocsparse::align_size(
+                rocsparse::itilu0x_convergence_info_t<floating_data_t<T>, J>::size(nmaxiter,
+                                                                                   options_));
+            if(compute_nrm_corr)
+            {
+                RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+                    (buffer_size_
+                     < offset_prev + sizeof(T) * (static_cast<size_t>(lnnz_) + unnz_ + m_))
+                        ? rocsparse_status_invalid_size
+                        : rocsparse_status_success,
+                    "the buffer is too small for rocsparse_itilu0_option_compute_nrm_correction; "
+                    "query the buffer size with the same options");
+            }
 
             //
             // Initialize the convergence info.
             //
             rocsparse::itilu0x_convergence_info_t<floating_data_t<T>, J> setup;
 
-            buffer = setup.init(handle_, buffer, nmaxiter, options_);
+            setup.init(handle_, buffer_, nmaxiter, options_);
 
             floating_data_t<T>* p_nrm_matrix
-                = (compute_nrm_residual) ? setup.info.nrm_matrix : nullptr;
+                = (compute_nrm_residual || compute_nrm_corr) ? setup.info.nrm_matrix : nullptr;
             floating_data_t<T>* p_nrm_residual
                 = (compute_nrm_residual) ? setup.info.nrm_residual : nullptr;
-            J*                  p_iter = setup.info.iter;
+            floating_data_t<T>* p_nrm_corr = (compute_nrm_corr) ? setup.info.nrm_corr : nullptr;
+            J*                  p_iter     = setup.info.iter;
+            floating_data_t<T>* log_mxcorr = (compute_nrm_corr) ? setup.log_mxcorr : nullptr;
             floating_data_t<T>* log_mxresidual
                 = (compute_nrm_residual) ? setup.log_mxresidual : nullptr;
 
-            if(compute_nrm_residual)
+            //
+            // A zero correction does not show convergence if the sweep skipped an update
+            // (inf or NaN, e.g. a division by a zero pivot).
+            //
+            J* p_skipped = (stopping_criteria && compute_nrm_corr) ? setup.info.skipped : nullptr;
+
+            //
+            // L, U and D before the sweep, for the correction norm.
+            //
+            T* lval_prev = nullptr;
+            T* uval_prev = nullptr;
+            T* dval_prev = nullptr;
+            if(compute_nrm_corr)
+            {
+                lval_prev = reinterpret_cast<T*>(static_cast<char*>(buffer_) + offset_prev);
+                uval_prev = lval_prev + lnnz_;
+                dval_prev = uval_prev + unnz_;
+            }
+
+            if(compute_nrm_residual || compute_nrm_corr)
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::nrminf<BLOCKSIZE>(
                     handle_, nnz_, val_, p_nrm_matrix, nullptr, false));
@@ -674,8 +744,8 @@ public:
             //
             // Loop over.
             //
-            floating_data_t<T> nrm_residual_previous = static_cast<floating_data_t<T>>(0);
-            bool               converged             = false;
+            floating_data_t<T> nrm_indicator_previous = static_cast<floating_data_t<T>>(0);
+            bool               converged              = false;
             for(J iter = 0; iter < nmaxiter; ++iter)
             {
 
@@ -706,10 +776,28 @@ public:
                         uind_,
                         uval_,
                         ubase_, //
-                        dval_);
+                        dval_,
+                        static_cast<J*>(nullptr));
                 }
 
+                floating_data_t<T> nrm_corr     = static_cast<floating_data_t<T>>(0);
                 floating_data_t<T> nrm_residual = static_cast<floating_data_t<T>>(0);
+                J                  skipped      = 0;
+
+                if(compute_nrm_corr)
+                {
+                    RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
+                        lval_prev, lval_, sizeof(T) * lnnz_, hipMemcpyDeviceToDevice, stream));
+                    RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
+                        uval_prev, uval_, sizeof(T) * unnz_, hipMemcpyDeviceToDevice, stream));
+                    RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(
+                        dval_prev, dval_, sizeof(T) * m_, hipMemcpyDeviceToDevice, stream));
+                }
+
+                if(p_skipped != nullptr)
+                {
+                    RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(p_skipped, 0, sizeof(J), stream));
+                }
 
                 //
                 // CALCULATE CORRECTION.
@@ -746,7 +834,8 @@ public:
                         ubase_, //
                         dval_,
                         p_nrm_residual,
-                        p_nrm_matrix);
+                        p_nrm_matrix,
+                        p_skipped);
 
                     if(convergence_history)
                     {
@@ -781,11 +870,41 @@ public:
                         uind_,
                         uval_,
                         ubase_, //
-                        dval_);
+                        dval_,
+                        p_skipped);
                 }
 
-                if(stopping_criteria)
+                if(compute_nrm_corr)
                 {
+                    //
+                    // Calculate the norm of the correction.
+                    //
+                    RETURN_IF_ROCSPARSE_ERROR(rocsparse::nrminf_diff<BLOCKSIZE>(
+                        handle_, unnz_, uval_prev, uval_, p_nrm_corr, p_nrm_matrix, false));
+                    RETURN_IF_ROCSPARSE_ERROR(rocsparse::nrminf_diff<BLOCKSIZE>(
+                        handle_, lnnz_, lval_prev, lval_, p_nrm_corr, p_nrm_matrix, true));
+                    RETURN_IF_ROCSPARSE_ERROR(rocsparse::nrminf_diff<BLOCKSIZE>(
+                        handle_, m_, dval_prev, dval_, p_nrm_corr, p_nrm_matrix, true));
+
+                    if(convergence_history)
+                    {
+                        //
+                        // Log the norm of the correction.
+                        //
+                        RETURN_IF_HIP_ERROR(
+                            rocsparse::stay_on_device(&log_mxcorr[iter], p_nrm_corr, stream));
+                    }
+                }
+
+                if((stopping_criteria || verbose) && (compute_nrm_corr || compute_nrm_residual))
+                {
+                    if(compute_nrm_corr)
+                    {
+                        //
+                        // EXTRACT NORM.
+                        //
+                        RETURN_IF_HIP_ERROR(rocsparse::on_host(&nrm_corr, p_nrm_corr, stream));
+                    }
 
                     if(compute_nrm_residual)
                     {
@@ -794,8 +913,28 @@ public:
                         //
                         RETURN_IF_HIP_ERROR(
                             rocsparse::on_host(&nrm_residual, p_nrm_residual, stream));
-                        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
                     }
+
+                    if(p_skipped != nullptr)
+                    {
+                        RETURN_IF_HIP_ERROR(rocsparse::on_host(&skipped, p_skipped, stream));
+                    }
+
+                    RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
+                }
+
+                floating_data_t<T> nrm_indicator;
+                if(compute_nrm_residual && compute_nrm_corr)
+                {
+                    nrm_indicator = rocsparse::max(nrm_residual, nrm_corr);
+                }
+                else if(compute_nrm_corr)
+                {
+                    nrm_indicator = nrm_corr;
+                }
+                else
+                {
+                    nrm_indicator = nrm_residual;
                 }
 
                 //
@@ -804,35 +943,53 @@ public:
                 if(verbose)
                 {
                     std::cout << std::setw(16) << "iter";
+                    if(compute_nrm_corr)
+                    {
+                        std::cout << std::setw(16) << "corr";
+                    }
                     if(compute_nrm_residual)
                     {
-                        std::cout << std::setw(16) << "residual" << std::setw(16) << "rate";
+                        std::cout << std::setw(16) << "residual";
+                    }
+                    if(compute_nrm_residual || compute_nrm_corr)
+                    {
+                        std::cout << std::setw(16) << "rate";
                     }
                     std::cout << std::endl;
 
                     std::cout << std::setw(16) << iter;
+                    if(compute_nrm_corr)
+                    {
+                        std::cout << std::setw(16) << nrm_corr;
+                    }
                     if(compute_nrm_residual)
                     {
-                        std::cout << std::setw(16) << nrm_residual << std::setw(16)
-                                  << std::abs(nrm_residual - nrm_residual_previous) / nrm_residual;
+                        std::cout << std::setw(16) << nrm_residual;
+                    }
+                    if(compute_nrm_residual || compute_nrm_corr)
+                    {
+                        const floating_data_t<T> rate
+                            = std::abs(nrm_indicator - nrm_indicator_previous) / nrm_indicator;
+                        std::cout << std::setw(16) << rate;
                     }
                     std::cout << std::endl;
                 }
 
                 if(stopping_criteria)
                 {
-                    if(std::isinf(nrm_residual))
+                    if(std::isinf(nrm_indicator))
                     {
 
                         nmaxiter_[0] = iter + 1;
                         converged    = false;
 
                         RETURN_IF_HIP_ERROR(rocsparse::on_device(p_iter, nmaxiter_, stream));
+                        RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
                         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
                     }
                     else
                     {
-                        if((nrm_residual <= tol_))
+                        if((nrm_indicator <= tol_) && (skipped == 0))
                         {
                             nmaxiter_[0] = iter + 1;
                             converged    = true;
@@ -850,12 +1007,12 @@ public:
                         static constexpr floating_data_t<T> tol_increment
                             = (sizeof(floating_data_t<T>) == sizeof(float)) ? 1.0e-5 : 1.0e-15;
 
-                        if(compute_nrm_residual)
+                        if(compute_nrm_residual || compute_nrm_corr)
                         {
                             if((iter > 3)
-                               && (std::abs(nrm_residual - nrm_residual_previous)
-                                   <= tol_increment * nrm_residual)
-                               && nrm_residual <= tol_ * 10)
+                               && (std::abs(nrm_indicator - nrm_indicator_previous)
+                                   <= tol_increment * nrm_indicator)
+                               && nrm_indicator <= tol_ * 10 && (skipped == 0))
                             {
                                 nmaxiter_[0] = iter + 1;
                                 converged    = true;
@@ -865,14 +1022,12 @@ public:
                     }
                 }
 
-                if(compute_nrm_residual)
-                {
-                    nrm_residual_previous = nrm_residual;
-                }
+                nrm_indicator_previous = nrm_indicator;
             }
 
             RETURN_IF_HIP_ERROR(
                 rocsparse::on_device(p_iter, (converged) ? nmaxiter_ : (&nmaxiter), stream));
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
 
             return rocsparse_status_success;
         }
