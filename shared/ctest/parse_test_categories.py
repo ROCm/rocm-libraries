@@ -13,19 +13,26 @@ import shlex
 EXIT_INVALID_CONFIG = 2
 
 
+_CMAKE_UNQUOTED_ARG_RE = re.compile(r"[^\s\"'();#$\\\[\]]+")
+
+
 def _format_extra_args(extra_args):
     """Format a list of extra command-line args for CMake add_test().
 
-    Each arg is shell-quoted with shlex.quote so that values containing spaces
-    or shell metacharacters are preserved as a single argument by CTest. Empty
-    or None inputs produce an empty string (no leading space).
+    CMake, not a shell, splits add_test() arguments, so an arg containing spaces
+    or CMake syntax characters is written as a bracket argument ([[...]]) to keep
+    it a single argument; other args are written as is. Empty or None inputs
+    produce an empty string (no leading space).
     """
     if not extra_args:
         return ""
     if isinstance(extra_args, str):
         # Allow YAML authors to write a single string instead of a list.
         extra_args = shlex.split(extra_args)
-    return " " + " ".join(shlex.quote(str(a)) for a in extra_args)
+    return " " + " ".join(
+        str(a) if _CMAKE_UNQUOTED_ARG_RE.fullmatch(str(a)) else _cmake_quote(a)
+        for a in extra_args
+    )
 
 
 def _cmake_quote(value):
@@ -33,8 +40,11 @@ def _cmake_quote(value):
     text = str(value)
     for level in range(10):
         marker = "=" * level
-        if f"]{marker}]" not in text:
-            return f"[{marker}[{text}]{marker}]"
+        closing = f"]{marker}]"
+        # CMake ends the argument at the first closing bracket, which can begin
+        # inside the value itself, e.g. when the value ends in "]".
+        if (text + closing).find(closing) == len(text):
+            return f"[{marker}[{text}{closing}"
     raise ValueError("Unable to quote CMake argument")
 
 

@@ -168,6 +168,10 @@ class TestDevelopHelperFunctions(unittest.TestCase):
     def test_cmake_quote_escapes_brackets(self):
         self.assertEqual(ptc._cmake_quote("a]]b"), "[=[a]]b]=]")
 
+    def test_cmake_quote_value_ending_in_bracket(self):
+        # [[--range=[0,4]]] would end at the first "]]", inside the value.
+        self.assertEqual(ptc._cmake_quote("--range=[0,4]"), "[=[--range=[0,4]]=]")
+
     def test_format_cmake_args_empty(self):
         self.assertEqual(ptc._format_cmake_args([]), "")
 
@@ -216,9 +220,20 @@ class TestHelperFunctions(unittest.TestCase):
         self.assertEqual(ptc._format_extra_args(None), "")
 
     def test_format_extra_args_quotes_spaces(self):
+        # CMake does not treat single quotes as quoting, so a shell-quoted
+        # 'value with spaces' would reach the test as three arguments.
         out = ptc._format_extra_args(["--flag", "value with spaces"])
-        self.assertIn("'value with spaces'", out)
-        self.assertTrue(out.startswith(" "))
+        self.assertEqual(out, " --flag [[value with spaces]]")
+
+    def test_format_extra_args_leaves_simple_args_bare(self):
+        out = ptc._format_extra_args(["--test_prob", "0.02", "--gtest_repeat=2"])
+        self.assertEqual(out, " --test_prob 0.02 --gtest_repeat=2")
+
+    def test_format_extra_args_quotes_trailing_newline(self):
+        # A YAML block scalar ends in a newline, which CMake would drop from a
+        # bare argument.
+        out = ptc._format_extra_args(["value\n"])
+        self.assertEqual(out, " [[value\n]]")
 
     def test_rtest_script_basename(self):
         self.assertEqual(ptc._rtest_script_basename("rocblas-test"), "rocblas_rtest.py")
@@ -961,6 +976,81 @@ apply_ctest_category_labels(
                 {test["name"] for test in json.loads(selected.stdout)["tests"]},
                 {"validator_one", "validator_two"},
             )
+
+    def test_extra_args_reach_ctest_as_single_arguments(self):
+        """A launcher string with spaces and a value ending in "]" stay one argument each."""
+        cmake = shutil.which("cmake")
+        ctest = shutil.which("ctest")
+        if not cmake or not ctest:
+            self.skipTest("CMake and CTest are required for category integration")
+
+        launcher = "mpirun --np 4 ../worker"
+        bracketed = "--range=[0,4]"
+        yaml_text = (
+            "test_categories:\n  mpi:\n    test_patterns:\n      - '*multi_gpu*'\n"
+            f"    extra_args:\n      - '--mp_launch'\n      - '{launcher}'\n"
+            f"      - '{bracketed}'\n    labels:\n      - mpi_comprehensive\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            install_dir = root / "install"
+            install_dir.mkdir()
+            (root / "categories.yaml").write_text(yaml_text, encoding="utf-8")
+            # CTest reports a test's command only if it finds the executable. The
+            # build tree runs it from root, the install tree as ../<name>.
+            executable = "mylib-test" + (".exe" if os.name == "nt" else "")
+            (root / executable).write_text("", encoding="utf-8")
+            (root / executable).chmod(0o755)
+            build_rules = subprocess.run(
+                [
+                    sys.executable,
+                    str(_PARSER),
+                    str(root / "categories.yaml"),
+                    executable,
+                    str(root),
+                    str(install_dir / "CTestTestfile.cmake"),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+            (root / "tests.cmake").write_text(build_rules, encoding="utf-8")
+            (root / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.20)\n"
+                "project(ExtraArgs NONE)\n"
+                "enable_testing()\n"
+                "include(tests.cmake)\n",
+                encoding="utf-8",
+            )
+            configured = subprocess.run(
+                [cmake, "-S", str(root), "-B", str(root / "build")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                configured.returncode, 0, configured.stdout + configured.stderr
+            )
+            for test_dir in (root / "build", install_dir):
+                with self.subTest(test_dir=test_dir.name):
+                    listed = subprocess.run(
+                        [
+                            ctest,
+                            "--test-dir",
+                            str(test_dir),
+                            "-C",
+                            "Debug",
+                            "--show-only=json-v1",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(listed.returncode, 0, listed.stderr)
+                    tests = json.loads(listed.stdout)["tests"]
+                    self.assertEqual(len(tests), 1)
+                    self.assertIn(launcher, tests[0]["command"])
+                    self.assertIn(bracketed, tests[0]["command"])
 
 
 if __name__ == "__main__":
