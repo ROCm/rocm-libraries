@@ -19,6 +19,7 @@
 #include <iterator>
 #include <limits.h>
 #include <map>
+#include <new>
 #include <optional>
 #include <stdint.h>
 #include <stdio.h>
@@ -713,7 +714,20 @@ extern "C" int rocke_param_fact_errors(const rocke_param_t* const* params,
             sink(ctx, "param facts: out of memory");
         return 1;
     }
-    checker.run();
+    /* The checker allocates (std::string, vectors): an allocation failure in it
+     * must still free the arena and be reported, not escape through the C entry
+     * or leak the arena. */
+    try
+    {
+        checker.run();
+    }
+    catch(const std::bad_alloc&)
+    {
+        rocke_arena_destroy(&checker.arena);
+        if(sink)
+            sink(ctx, "param facts: out of memory");
+        return 1;
+    }
     rocke_arena_destroy(&checker.arena);
     if(sink)
         for(const std::string& message : checker.errors)

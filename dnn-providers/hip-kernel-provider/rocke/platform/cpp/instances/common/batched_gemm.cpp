@@ -25,7 +25,10 @@
 
 #include <string.h>
 
+#include <vector>
+
 #include "rocke/instance_batched_gemm.h"
+#include "rocke/ir_internal.h"
 
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_rocke.helpers.spec.h"
@@ -176,10 +179,11 @@ rocke_status_t
  *      def is_valid_spec(spec, arch="gfx950"):
  *          return is_valid_gemm_spec(spec.to_universal_spec(), arch=arch)
  * ===================================================================== */
-bool rocke_batched_gemm_is_valid_spec(const rocke_batched_gemm_spec_t* spec,
-                                      const char* arch,
-                                      char* reason,
-                                      size_t reason_cap)
+bool rocke_batched_gemm_is_valid_spec_wide(const rocke_batched_gemm_spec_t* spec,
+                                           const char* arch,
+                                           char* reason,
+                                           size_t reason_cap,
+                                           const char* block_size_exact)
 {
     rocke_gemm_universal_spec_t u;
     if(spec == NULL)
@@ -191,7 +195,15 @@ bool rocke_batched_gemm_is_valid_spec(const rocke_batched_gemm_spec_t* spec,
         arch = "gfx950";
     }
     u = rocke_batched_gemm_to_universal_spec(spec);
-    return rocke_gemm_universal_is_valid_spec(&u, arch, reason, reason_cap);
+    return rocke_gemm_universal_is_valid_spec_wide(&u, arch, reason, reason_cap, block_size_exact);
+}
+
+bool rocke_batched_gemm_is_valid_spec(const rocke_batched_gemm_spec_t* spec,
+                                      const char* arch,
+                                      char* reason,
+                                      size_t reason_cap)
+{
+    return rocke_batched_gemm_is_valid_spec_wide(spec, arch, reason, reason_cap, NULL);
 }
 
 /* ===================================================================== *
@@ -241,17 +253,42 @@ rocke_kernel_def_t* rocke_build_batched_gemm_new(rocke_ir_builder_t* b,
                                                  const char* arch)
 {
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
-        char name[512];
+        std::vector<char> name;
 
         if(b == NULL || spec == NULL)
         {
             return NULL;
         }
-        if(rocke_batched_gemm_kernel_name(spec, name, sizeof(name)) != ROCKE_OK)
+        /* spec.kernel_name() whole, whatever its length: the entry answers
+         * ROCKE_ERR_VALUE for a buffer that is too small (it never cuts it), so
+         * the buffer grows until the name fits. */
+        size_t cap = 1024;
+        rocke_status_t st;
+        for(;;)
         {
+            name.assign(cap, '\0');
+            st = rocke_batched_gemm_kernel_name(spec, name.data(), name.size());
+            if(st != ROCKE_ERR_VALUE || cap > ((size_t)1 << 28))
+            {
+                break;
+            }
+            cap *= 2;
+        }
+        if(st != ROCKE_OK)
+        {
+            /* The builder is not initialised yet: give it a placeholder kernel
+             * so the caller can read the error and free it (it is never left
+             * looking healthy with no kernel). */
+            if(rocke_ir_builder_init(b, "rocke_invalid_spec") == ROCKE_OK)
+            {
+                rocke_i_set_err_msg(b,
+                                    st == ROCKE_ERR_OOM ? ROCKE_ERR_OOM : ROCKE_ERR_VALUE,
+                                    st == ROCKE_ERR_OOM ? "out of memory"
+                                                        : "batched_gemm: kernel_name() failed");
+            }
             return NULL;
         }
-        if(rocke_ir_builder_init(b, name) != ROCKE_OK)
+        if(rocke_ir_builder_init(b, name.data()) != ROCKE_OK)
         {
             return NULL;
         }

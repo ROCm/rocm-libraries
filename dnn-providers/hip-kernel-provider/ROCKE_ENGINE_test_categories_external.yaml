@@ -125,6 +125,10 @@ test_categories:
       - "rocke_attention_bwd_spec_reinit"
       - "rocke_attention_bwd_dma_slab_int64"
       - "rocke_attention_bwd_ring_slot_schedule"
+      - "rocke_qwen3_sampler_safety"
+      - "rocke_qwen3_sampler_safety_asan"
+      - "rocke_lds_pool_64bit"
+      - "rocke_py_repr"
       - "rocke_tensor_view_buffer_errors"
       - "rocke_mfma_atom_lane_to_output"
       - "rocke_scf_for_name_reuse"
@@ -209,6 +213,18 @@ test_categories:
       - "rocke_gfx942_kda_chunkwise_safety"
       - "rocke_gfx950_kda_chunkwise_safety"
       - "rocke_gfx950_gdn_decode_safety"
+      - "rocke_batched_transpose_safety"
+      - "rocke_batched_transpose_safety_asan"
+      - "rocke_transpose_bc_safety"
+      - "rocke_transpose_bc_safety_asan"
+      - "rocke_qwen3_qk_norm_rope_safety"
+      - "rocke_qwen3_qk_norm_rope_safety_asan"
+      - "rocke_qwen3_token_embedding_safety"
+      - "rocke_qwen3_token_embedding_safety_asan"
+      - "rocke_qwen3_kv_cache_safety"
+      - "rocke_qwen3_kv_cache_safety_asan"
+      - "rocke_batched_contraction_safety"
+      - "rocke_batched_contraction_safety_asan"
     labels:
       - "standard"
       - "comprehensive"
@@ -221,6 +237,7 @@ test_categories:
     description: "rocKE Python checks that start at the standard tier, not quick"
     test_patterns:
       - "rocke_ctest_shard_pytest"
+      - "rocke_qwen3_sampler_bridge_pytest"
       - "rocke_pytest_[a-z0-9_]+"
       - "rocke_tiling_pytest"
       - "rocke_library_conv_pytest"
@@ -255,6 +272,15 @@ test_categories:
       - "rocke_library_gfx942_kda_chunkwise_bridge_pytest"
       - "rocke_library_gfx950_kda_chunkwise_bridge_pytest"
       - "rocke_library_gfx950_gdn_decode_bridge_pytest"
+      # Registered only where the build makes the rocke_engine module
+      # (ROCKE_BUILD_PYBIND; see rocke/platform/CMakeLists.txt); the parser
+      # ignores a listed name that has no registered test.
+      - "rocke_batched_transpose_bridge_pytest"
+      - "rocke_transpose_bc_bridge_pytest"
+      - "rocke_qwen3_qk_norm_rope_bridge_pytest"
+      - "rocke_qwen3_token_embedding_bridge_pytest"
+      - "rocke_qwen3_kv_cache_bridge_pytest"
+      - "rocke_batched_contraction_bridge_pytest"
       # Compiles kernels to check the backend's access widths: a performance check.
       - "rocke_tiling_backend_width_pytest"
       # Not registered on Windows (see rocke/platform/CMakeLists.txt).

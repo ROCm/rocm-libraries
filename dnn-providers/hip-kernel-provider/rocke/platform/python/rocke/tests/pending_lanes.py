@@ -1295,6 +1295,24 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,
+        "requires rocke_engine (non-skipping C++ bridge test); registered under "
+        "ROCKE_BUILD_PYBIND=ON, which CI's build Python lacks pybind11 to enable",
+        _PLATFORM,
+        "platform/tests/instances/test_batched_transpose_cpp_bridge.py",
+        "platform/tests/instances/test_transpose_bc_cpp_bridge.py",
+        "platform/tests/instances/test_qwen3_qk_norm_rope_cpp_bridge.py",
+        "platform/tests/instances/test_qwen3_token_embedding_cpp_bridge.py",
+        "platform/tests/instances/test_qwen3_sampler_cpp_bridge.py",
+        "platform/tests/instances/test_qwen3_sampler_cpp_matrix.py",
+        "platform/tests/instances/test_qwen3_kv_cache_cpp_bridge.py",
+        "platform/tests/instances/test_batched_contraction_cpp_bridge.py",
+        "platform/tests/instances/test_batched_contraction_cpp_matrix.py",
+        "platform/tests/instances/test_batched_contraction_cpp_bounds.py",
+        "platform/tests/instances/test_batched_contraction_cpp_multifield.py",
+        whole_file=True,
+    ),
+    *_waiting(
+        _BUILD_VARIANT_TOOLS,
         "its cases that lower through the C++ engine's Python modules (rocke_engine, "
         "rocke_library_engine) skip in CI, whose build's Python has no pybind11 to "
         "build them; its cases that lower through the C++ engine's shared library "

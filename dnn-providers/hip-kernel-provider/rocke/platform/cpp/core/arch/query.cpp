@@ -10,6 +10,7 @@
  * (arch_target_data.c) and are referenced via rocke/arch_target_internal.h.
  */
 
+#include "rocke/unicode_printable.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -850,33 +851,165 @@ size_t rocke_known_arch_list_repr(char* out, size_t out_cap, bool (*keep)(const 
  *     f"unknown gfx target {gfx!r}; known: {sorted(specs)}. "
  *     f"Add a row to {_DATA_FILE.name}.")
  *
- * str(KeyError(msg)) == repr(msg); the single quotes make Python DOUBLE-quote
- * the whole message. sorted(specs) renders as ['gfx...', 'gfx...']. */
+ * str(KeyError(msg)) == repr(msg), so the text is two reprs deep: repr(gfx)
+ * inside the message, then repr of the whole message. Both follow CPython's
+ * str.repr: quote with ' unless the text holds ' and no " (then "), escape the
+ * chosen quote, backslash, \n \r \t, and every other non-printable character
+ * as \xNN, \uNNNN or \UNNNNNNNN (CPython's str.isprintable() is the test; the
+ * table is include/rocke/unicode_nonprintable.inc, generated for one Unicode
+ * version, 15.0 for CPython 3.12). Bytes that are not valid UTF-8 pass through.
+ * The message always
+ * holds ' (the arch list), so the outer quote is " unless the message also
+ * holds a " (gfx holds one, or repr(gfx) is " quoted).
+ * The text is truncated to out_cap (always terminated); a NULL gfx is None.
+ * sorted(specs) renders as ['gfx...', 'gfx...']. */
+namespace
+{
+struct reason_sink
+{
+    char* out;
+    size_t cap;
+    size_t pos;
+    void put(char c)
+    {
+        if(pos + 1 < cap)
+            out[pos] = c;
+        ++pos;
+    }
+    void put(const char* s)
+    {
+        for(; *s != '\0'; ++s)
+            put(*s);
+    }
+};
+
+/* The message bytes, escaped as the outer repr does (quote `q`). */
+void put_outer(reason_sink& sink, char q, unsigned char c)
+{
+    static const char hex[] = "0123456789abcdef";
+    if(c == '\\' || c == (unsigned char)q)
+    {
+        sink.put('\\');
+        sink.put((char)c);
+    }
+    else if(c == '\n')
+        sink.put("\\n");
+    else if(c == '\r')
+        sink.put("\\r");
+    else if(c == '\t')
+        sink.put("\\t");
+    else if(c < 0x20 || c == 0x7f)
+    {
+        sink.put("\\x");
+        sink.put(hex[c >> 4]);
+        sink.put(hex[c & 15]);
+    }
+    else
+        sink.put((char)c);
+}
+
+void put_outer(reason_sink& sink, char q, const char* s)
+{
+    for(; *s != '\0'; ++s)
+        put_outer(sink, q, (unsigned char)*s);
+}
+
+} // namespace
+
+/* The buffer size that holds the text of rocke_set_unknown_arch_reason(gfx)
+ * whole: every byte becomes at most 5 characters (a non-printable 4-byte
+ * code point is \UXXXXXXXX, 10, doubled backslash 11, per 4 bytes) plus the
+ * fixed text and the arch list. */
+size_t rocke_unknown_arch_reason_cap(const char* gfx)
+{
+    return (gfx != NULL ? strlen(gfx) : 4) * 8 + 8192;
+}
+
 void rocke_set_unknown_arch_reason(char* out, size_t out_cap, const char* gfx)
 {
-    int wrote;
-    size_t pos;
-
     if(out == NULL || out_cap == 0)
     {
         return;
     }
+    static const char hex[] = "0123456789abcdef";
+    reason_sink sink{out, out_cap, 0};
+    const char* text = gfx != NULL ? gfx : "None";
+    const bool has_single = strchr(text, '\'') != NULL;
+    const bool has_double = strchr(text, '"') != NULL;
+    /* The inner quote of repr(gfx). */
+    const char inner = (has_single && !has_double) ? '"' : '\'';
+    /* The outer quote: the message holds ' always, and " when gfx holds one or
+     * repr(gfx) is " quoted. */
+    const char outer = (has_double || inner == '"') ? '\'' : '"';
 
-    wrote = snprintf(out, out_cap, "\"unknown gfx target '%s'; known: ", gfx);
-    if(wrote < 0)
+    sink.put(outer);
+    put_outer(sink, outer, "unknown gfx target ");
+    if(gfx == NULL)
+        put_outer(sink, outer, "None");
+    else
     {
-        out[0] = '\0';
-        return;
+        put_outer(sink, outer, (unsigned char)inner);
+        for(const unsigned char* p = (const unsigned char*)gfx; *p != '\0';)
+        {
+            const unsigned char c = *p;
+            if(c == '\\' || c == (unsigned char)inner)
+            {
+                put_outer(sink, outer, (unsigned char)'\\');
+                put_outer(sink, outer, c);
+                ++p;
+            }
+            else if(c == '\n')
+            {
+                put_outer(sink, outer, "\\n");
+                ++p;
+            }
+            else if(c == '\r')
+            {
+                put_outer(sink, outer, "\\r");
+                ++p;
+            }
+            else if(c == '\t')
+            {
+                put_outer(sink, outer, "\\t");
+                ++p;
+            }
+            else
+            {
+                size_t len = 1;
+                const uint32_t cp = rocke_unicode::utf8_decode(p, &len);
+                if(cp != 0xffffffffu && !rocke_unicode::is_printable(cp))
+                {
+                    /* repr: \xNN below 0x100, \uNNNN below 0x10000, else \UNNNNNNNN */
+                    const int digits = cp < 0x100 ? 2 : cp < 0x10000 ? 4 : 8;
+                    put_outer(sink, outer, cp < 0x100 ? "\\x" : cp < 0x10000 ? "\\u" : "\\U");
+                    for(int sh = (digits - 1) * 4; sh >= 0; sh -= 4)
+                        put_outer(sink, outer, (unsigned char)hex[(cp >> sh) & 15]);
+                }
+                else
+                {
+                    for(size_t k = 0; k < len; ++k)
+                        put_outer(sink, outer, p[k]);
+                }
+                p += len;
+            }
+        }
+        put_outer(sink, outer, (unsigned char)inner);
     }
-    pos = (size_t)wrote;
-    if(pos < out_cap)
+    put_outer(sink, outer, "; known: ");
+    /* The arch list, ' quoted (escaped as the outer quote requires). */
+    int count = 0;
+    const char* const* arches = rocke_known_arches(&count);
+    put_outer(sink, outer, "[");
+    for(int i = 0; i < count; ++i)
     {
-        pos += rocke_known_arch_list_repr(out + pos, out_cap - pos, NULL);
+        put_outer(sink, outer, i == 0 ? "'" : ", '");
+        put_outer(sink, outer, arches[i]);
+        put_outer(sink, outer, "'");
     }
-    if(pos < out_cap)
-    {
-        snprintf(out + pos, out_cap - pos, ". Add a row to arch_specs.json.\"");
-    }
+    put_outer(sink, outer, "]");
+    put_outer(sink, outer, ". Add a row to arch_specs.json.");
+    sink.put(outer);
+    out[sink.pos < out_cap ? sink.pos : out_cap - 1] = '\0';
 }
 
 /* Return the final gfx component without discarding profile or feature suffixes. */

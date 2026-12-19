@@ -557,6 +557,12 @@ size_t rocke_known_arch_list_repr(char* out, size_t out_cap, bool (*keep)(const 
  * `return False, str(e)`. Truncates to out_cap; NULL/zero out is a no-op. */
 void rocke_set_unknown_arch_reason(char* out, size_t out_cap, const char* gfx);
 
+/* A buffer size (bytes, with the NUL) that holds rocke_set_unknown_arch_reason's
+ * whole text for `gfx` (NULL is "None"): size the buffer with it, never with a
+ * fixed number, so the text is not cut. The text is Python's exact str(KeyError):
+ * CPython's repr escaping, non-printable Unicode included. */
+size_t rocke_unknown_arch_reason_cap(const char* gfx);
+
 /* Target identity helpers mirror rocke.core.arch.target. They do not validate
  * compiler support or query a GPU. Inputs and output buffers must not overlap.
  * Each writes at most out_cap - 1 bytes plus a NUL and returns out; a small

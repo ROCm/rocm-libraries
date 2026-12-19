@@ -350,5 +350,128 @@ int main(int argc, char** argv)
        || rocke_generic_arch_from_target_id("gfx11000", generic, sizeof(generic)) != NULL
        || generic[0] != '#')
         ++failures;
+    // The unknown-arch reason is str(KeyError(f"unknown gfx target {gfx!r}; ...")):
+    // two reprs deep. Expected texts are Python's, for quotes, backslash,
+    // controls, DEL, C1 and multi-byte UTF-8.
+    struct unknown_arch_case
+    {
+        const char* gfx;
+        const char* expected;
+    };
+    static const unknown_arch_case unknown_arch_cases[] = {
+        {"gfx000",
+         "\"unknown gfx target 'gfx000'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', 'gfx1102', "
+         "'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', 'gfx12-generic', "
+         "'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', 'gfx950']. Add a row to "
+         "arch_specs.json.\""},
+        {"gfx'x",
+         "'unknown gfx target \"gfx\\'x\"; known: [\\'gfx11-generic\\', \\'gfx1100\\', "
+         "\\'gfx1101\\', \\'gfx1102\\', \\'gfx1103\\', \\'gfx1150\\', \\'gfx1151\\', "
+         "\\'gfx1152\\', \\'gfx1153\\', \\'gfx1154\\', \\'gfx12-generic\\', \\'gfx1200\\', "
+         "\\'gfx1201\\', \\'gfx1250\\', \\'gfx908\\', \\'gfx90a\\', \\'gfx942\\', \\'gfx950\\']. "
+         "Add a row to arch_specs.json.'"},
+        {"gfx\"x",
+         "'unknown gfx target \\'gfx\"x\\'; known: [\\'gfx11-generic\\', \\'gfx1100\\', "
+         "\\'gfx1101\\', \\'gfx1102\\', \\'gfx1103\\', \\'gfx1150\\', \\'gfx1151\\', "
+         "\\'gfx1152\\', \\'gfx1153\\', \\'gfx1154\\', \\'gfx12-generic\\', \\'gfx1200\\', "
+         "\\'gfx1201\\', \\'gfx1250\\', \\'gfx908\\', \\'gfx90a\\', \\'gfx942\\', \\'gfx950\\']. "
+         "Add a row to arch_specs.json.'"},
+        {"gfx'\"x",
+         "'unknown gfx target \\'gfx\\\\\\'\"x\\'; known: [\\'gfx11-generic\\', \\'gfx1100\\', "
+         "\\'gfx1101\\', \\'gfx1102\\', \\'gfx1103\\', \\'gfx1150\\', \\'gfx1151\\', "
+         "\\'gfx1152\\', \\'gfx1153\\', \\'gfx1154\\', \\'gfx12-generic\\', \\'gfx1200\\', "
+         "\\'gfx1201\\', \\'gfx1250\\', \\'gfx908\\', \\'gfx90a\\', \\'gfx942\\', \\'gfx950\\']. "
+         "Add a row to arch_specs.json.'"},
+        {"gfx\\x",
+         "\"unknown gfx target 'gfx\\\\\\\\x'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', "
+         "'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
+         "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
+         "'gfx950']. Add a row to arch_specs.json.\""},
+        {"gfx\012x",
+         "\"unknown gfx target 'gfx\\\\nx'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', "
+         "'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
+         "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
+         "'gfx950']. Add a row to arch_specs.json.\""},
+        {"gfx\011x",
+         "\"unknown gfx target 'gfx\\\\tx'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', "
+         "'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
+         "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
+         "'gfx950']. Add a row to arch_specs.json.\""},
+        {"gfx\015x",
+         "\"unknown gfx target 'gfx\\\\rx'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', "
+         "'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
+         "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
+         "'gfx950']. Add a row to arch_specs.json.\""},
+        {"gfx\177x",
+         "\"unknown gfx target 'gfx\\\\x7fx'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', "
+         "'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
+         "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
+         "'gfx950']. Add a row to arch_specs.json.\""},
+        {"gfx\001x",
+         "\"unknown gfx target 'gfx\\\\x01x'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', "
+         "'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
+         "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
+         "'gfx950']. Add a row to arch_specs.json.\""},
+        {"gfx\302\205x",
+         "\"unknown gfx target 'gfx\\\\x85x'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', "
+         "'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
+         "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
+         "'gfx950']. Add a row to arch_specs.json.\""},
+        {"gfx\302\237x",
+         "\"unknown gfx target 'gfx\\\\x9fx'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', "
+         "'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
+         "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
+         "'gfx950']. Add a row to arch_specs.json.\""},
+        {"gfx\303\251\342\230\203x",
+         "\"unknown gfx target 'gfx\303\251\342\230\203x'; known: ['gfx11-generic', 'gfx1100', "
+         "'gfx1101', 'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
+         "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
+         "'gfx950']. Add a row to arch_specs.json.\""},
+        {"",
+         "\"unknown gfx target ''; known: ['gfx11-generic', 'gfx1100', 'gfx1101', 'gfx1102', "
+         "'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', 'gfx12-generic', "
+         "'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', 'gfx950']. Add a row to "
+         "arch_specs.json.\""},
+        {"'",
+         "'unknown gfx target \"\\'\"; known: [\\'gfx11-generic\\', \\'gfx1100\\', \\'gfx1101\\', "
+         "\\'gfx1102\\', \\'gfx1103\\', \\'gfx1150\\', \\'gfx1151\\', \\'gfx1152\\', "
+         "\\'gfx1153\\', \\'gfx1154\\', \\'gfx12-generic\\', \\'gfx1200\\', \\'gfx1201\\', "
+         "\\'gfx1250\\', \\'gfx908\\', \\'gfx90a\\', \\'gfx942\\', \\'gfx950\\']. Add a row to "
+         "arch_specs.json.'"},
+        {"\"",
+         "'unknown gfx target \\'\"\\'; known: [\\'gfx11-generic\\', \\'gfx1100\\', \\'gfx1101\\', "
+         "\\'gfx1102\\', \\'gfx1103\\', \\'gfx1150\\', \\'gfx1151\\', \\'gfx1152\\', "
+         "\\'gfx1153\\', \\'gfx1154\\', \\'gfx12-generic\\', \\'gfx1200\\', \\'gfx1201\\', "
+         "\\'gfx1250\\', \\'gfx908\\', \\'gfx90a\\', \\'gfx942\\', \\'gfx950\\']. Add a row to "
+         "arch_specs.json.'"},
+    };
+    for(const auto& c : unknown_arch_cases)
+    {
+        char big[1024];
+        memset(big, '#', sizeof(big));
+        rocke_set_unknown_arch_reason(big, sizeof(big), c.gfx);
+        if(strcmp(big, c.expected) != 0)
+        {
+            fprintf(stderr,
+                    "FAIL: unknown-arch reason for '%s'\n  got      %s\n  expected %s\n",
+                    c.gfx,
+                    big,
+                    c.expected);
+            ++failures;
+        }
+        // Truncation stays in bounds and terminated at every small capacity.
+        for(size_t cap = 1; cap < 40; ++cap)
+        {
+            char small[64];
+            memset(small, '#', sizeof(small));
+            rocke_set_unknown_arch_reason(small, cap, c.gfx);
+            if(strncmp(small, c.expected, cap - 1) != 0 || small[cap - 1] != '\0'
+               || small[cap] != '#')
+            {
+                fprintf(stderr, "FAIL: unknown-arch reason cut at %zu for '%s'\n", cap, c.gfx);
+                ++failures;
+            }
+        }
+    }
     return failures == 0 ? 0 : 1;
 }

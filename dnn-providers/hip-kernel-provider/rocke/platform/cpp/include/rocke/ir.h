@@ -868,6 +868,18 @@ bool rocke_op_is_pure(const rocke_op_t* op);
 /* Python @property KernelDef.max_workgroup_size: the exact workgroup_size attr
  * when set, else the max_workgroup_size upper bound, else 256. */
 int rocke_kernel_max_workgroup_size(const rocke_kernel_def_t* k);
+/* The same property as Python computes it, int(attr), without narrowing: *out
+ * receives the 64-bit value. A NaN or infinite float attr is Python's ValueError
+ * / OverflowError ("cannot convert float NaN to integer", "... infinity to
+ * integer"): ROCKE_ERR_VALUE with that text in `msg` (cut to msg_cap; msg may be
+ * NULL). A float attr past 64 bits is a ROCKE_ERR_VALUE too (Python's int is
+ * unbounded; the lowered text could not be reproduced in 64 bits). The lowerers
+ * use this entry; rocke_kernel_max_workgroup_size above is its int view (NaN,
+ * infinity and values past int clamp to 256 / INT_MIN / INT_MAX). */
+rocke_status_t rocke_kernel_max_workgroup_size_checked(const rocke_kernel_def_t* k,
+                                                       int64_t* out,
+                                                       char* msg,
+                                                       size_t msg_cap);
 
 /* ============================== BUILDER ================================= */
 

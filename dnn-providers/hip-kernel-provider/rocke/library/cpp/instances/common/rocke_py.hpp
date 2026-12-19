@@ -1,20 +1,20 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 /*
- * rocke_py.hpp -- Python semantics for C++ translated from the Python kernel
- * builders. The translator emits calls into it so every translated file gets
- * the same floor division, string compare, repr and range behaviour as CPython.
+ * rocke_py.hpp -- Python semantics for the C++ twins of the Python kernel
+ * builders. A twin calls into it so it gets the same floor division, string
+ * compare, repr and range behaviour as CPython.
  *
- * PRIVATE: support for translated sources in this directory; not installed,
- * not API; EXPERIMENTAL. This file is the single home of these helpers for the
- * library twins. Translator packages and the translator prelude (tr/prelude/,
- * added by the translator PR) carry byte-identical copies, updated together
- * with this file; tr.regen copies the prelude next to generated sources and
- * never over an existing copy.
+ * PRIVATE: support for the twin sources; not installed, not API; EXPERIMENTAL.
+ * The copy under library/cpp/instances/common is the master; the copies under
+ * platform/cpp/instances/common and platform/cpp/instances/gfx1250 are
+ * byte-identical and are updated together with it.
  */
 #ifndef ROCKE_ROCKE_PY_HPP
 #define ROCKE_ROCKE_PY_HPP
 
+#include "rocke/checked_arith.h"
+#include "rocke/unicode_printable.h"
 #include <optional>
 #include <stdint.h>
 #include <string.h>
@@ -402,14 +402,69 @@ inline bool eq_int_f64(int64_t i, double d)
     return static_cast<int64_t>(d) == i;
 }
 
-/* Python repr() of an Optional[str]: "None", or rocke_py_str_repr (ir.h), the
- * engine's one port of str.__repr__. */
+/* Python repr() of an Optional[str]: "None", or the text quoted the way
+ * str.__repr__ does (non-printable code points escaped per CPython's
+ * str.isprintable table). */
 inline std::string repr(const char* s)
 {
     if(s == NULL)
         return "None";
-    std::string out(rocke_py_str_repr(s, NULL, 0), '\0');
-    rocke_py_str_repr(s, &out[0], out.size() + 1);
+    /* CPython quotes with ' unless the text holds a ' and no " */
+    const bool dq = strchr(s, '\'') != NULL && strchr(s, '"') == NULL;
+    const char q = dq ? '"' : '\'';
+    std::string out(1, q);
+    /* Python str.__repr__: backslash and the quote char get a backslash; \t \n \r
+     * are spelled; every other non-printable code point (CPython's
+     * str.isprintable(), the table of rocke/unicode_printable.h: the ASCII
+     * controls and DEL, the C1 controls, U+00A0, U+00AD, U+2028, format,
+     * private-use, surrogate and unassigned code points) is \xNN, \uNNNN or
+     * \UNNNNNNNN in lowercase hex; printable text is kept verbatim. Bytes that
+     * are not valid UTF-8 (Python's str cannot hold them) pass through. */
+    static const char hex[] = "0123456789abcdef";
+    auto put_hex = [&](uint32_t cp, int digits) {
+        for(int shift = (digits - 1) * 4; shift >= 0; shift -= 4)
+            out += hex[(cp >> shift) & 0xF];
+    };
+    for(const char* p = s; *p;)
+    {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        if(c == '\\' || c == static_cast<unsigned char>(q))
+        {
+            out += '\\';
+            out += *p++;
+            continue;
+        }
+        if(c == '\n' || c == '\r' || c == '\t')
+        {
+            out += c == '\n' ? "\\n" : c == '\r' ? "\\r" : "\\t";
+            ++p;
+            continue;
+        }
+        size_t len = 1;
+        const uint32_t cp
+            = rocke_unicode::utf8_decode(reinterpret_cast<const unsigned char*>(p), &len);
+        if(cp == 0xffffffffu || rocke_unicode::is_printable(cp))
+        {
+            out.append(p, len);
+        }
+        else if(cp < 0x100)
+        {
+            out += "\\x";
+            put_hex(cp, 2);
+        }
+        else if(cp < 0x10000)
+        {
+            out += "\\u";
+            put_hex(cp, 4);
+        }
+        else
+        {
+            out += "\\U";
+            put_hex(cp, 8);
+        }
+        p += len;
+    }
+    out += q;
     return out;
 }
 inline std::string repr(const std::string& s)
@@ -499,6 +554,21 @@ std::string join(const char* sep, const S& parts)
             out += sep;
         out += p;
         first = false;
+    }
+    return out;
+}
+
+/* math.prod(ints): the int64 product, 1 for an empty sequence */
+template <class S>
+int64_t prod(const S& xs)
+{
+    int64_t out = 1;
+    for(const auto& x : xs)
+    {
+        /* Python's product is unbounded; a signed int64 overflow is undefined
+         * here, so it is refused like ipow's. */
+        if(rocke_mul_overflow_i64(out, static_cast<int64_t>(x), &out))
+            throw ckc::ValueError("integer product overflow");
     }
     return out;
 }
@@ -1027,13 +1097,13 @@ inline int64_t ipow(int64_t base, int64_t exp)
     {
         if(exp & 1)
         {
-            if(__builtin_mul_overflow(out, base, &out))
+            if(rocke_mul_overflow_i64(out, base, &out))
                 throw ckc::ValueError("integer exponentiation overflow");
         }
         exp >>= 1;
         if(exp > 0)
         {
-            if(__builtin_mul_overflow(base, base, &base))
+            if(rocke_mul_overflow_i64(base, base, &base))
                 throw ckc::ValueError("integer exponentiation overflow");
         }
     }

@@ -468,9 +468,9 @@ def test_quantize_helpers_clamp_i8_without_a_nan_select(engine, mode, scaled, fi
     ],
 )
 def test_quantize_scalar_f32_refusals(inputs, message):
-    """The C++ engine's rocke_b_quantize_scalar_f32 refuses with the same texts
-    (tests/core/test_storage.cpp); the quantize_prescaled_f32 check is Python
-    only."""
+    """The C++ engine's rocke_b_quantize_scalar_f32 and
+    rocke_b_quantize_prescaled_f32 refuse with the same texts
+    (tests/core/test_storage.cpp)."""
     b = IRBuilder("quantize_refusal")
     constants = {"f32": b.const_f32(1.0), "i32": b.const_i32(0)}
     value, inv_scale = (constants[name] for name in inputs)
@@ -481,7 +481,8 @@ def test_quantize_scalar_f32_refusals(inputs, message):
     assert str(error.value) == message
     if inputs[0] != "f32":
         # quantize_prescaled_f32, the clamp and conversion without the multiply,
-        # refuses a non-f32 value the same way (Python only: no C++ caller).
+        # refuses a non-f32 value the same way (rocke_b_quantize_prescaled_f32
+        # pins the same text in tests/core/test_storage.cpp).
         with pytest.raises(ValueError) as error:
             quantize_prescaled_f32(b, value, qdtype="fp8e4m3", arch="gfx950")
         assert str(error.value) == (

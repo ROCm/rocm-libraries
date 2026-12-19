@@ -2397,9 +2397,11 @@ class _Lowerer:
             # Every allocation was dead -> empty pool (and no pool global
             # needed). Clear _smem_globals so finalize() emits no pool global:
             # otherwise Python would emit a zero-length `[0 x i8]` addrspace(3)
-            # global while the C++ engine (which gates emission on
-            # smem_pool_size > 0) emits nothing -- a byte-identity divergence,
-            # and some LLVM/AMDGPU pipelines reject a zero-length global.
+            # global for an all-dead kernel, and some LLVM/AMDGPU pipelines
+            # reject a zero-length global. (The pool IS emitted, whatever its
+            # size, when some allocation is used: that size is the max over the
+            # slots and can be zero or negative; the C++ lowerer emits on "some
+            # allocation is used" and takes the same maxima.)
             self._smem_pool_size = 0
             self._smem_globals = []
             return
