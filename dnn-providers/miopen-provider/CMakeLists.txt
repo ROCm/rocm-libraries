@@ -266,6 +266,20 @@ target_compile_options(miopen_plugin_impl PUBLIC "${miopen_provider_system_heade
 unset(miopen_provider_system_header_prefix)
 
 target_compile_definitions(miopen_plugin_impl PUBLIC MIOPEN_BETA_API)
+
+# Engine-level (L1) models shipped for MIOpen's engines. MiopenContainer.cpp declares an id
+# per engine and architecture; `uhd_gen promote --descriptor-tree descriptors` writes each
+# model under descriptors/heuristics/<engine>/predict_engine/<arch>/<metric>/. They are
+# staged beside the plugin under arch_content/miopen-provider, where MiopenEngine.cpp reads
+# them (HIPDNN_DESCRIPTOR_DIR replaces that tree). The configure-time install path is the
+# fallback for a plugin linked into an executable, which has no module directory to measure from.
+set(MIOPENPROVIDER_DESCRIPTOR_SUBDIR "arch_content/miopen-provider")
+# PUBLIC, as MIOPEN_BETA_API is: miopen_plugin_public_stand_in compiles the same sources from
+# miopen_plugin_impl's INTERFACE_COMPILE_DEFINITIONS.
+target_compile_definitions(miopen_plugin_impl PUBLIC
+    MIOPENPROVIDER_DESCRIPTOR_SUBDIR="${MIOPENPROVIDER_DESCRIPTOR_SUBDIR}"
+    MIOPENPROVIDER_DESCRIPTOR_INSTALL_DIR="${CMAKE_INSTALL_PREFIX}/${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}/${MIOPENPROVIDER_DESCRIPTOR_SUBDIR}"
+)
 # When linking the private implementation library, force-include the symbol-rename
 # header so the provider's public C API calls bind the _impl entry points exported
 # by libMIOpen_private.so. The header is generated from MIOpen's
@@ -692,6 +706,81 @@ install(TARGETS miopen_plugin EXPORT miopen-plugin
         RUNTIME DESTINATION ${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}
 )
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/${PROJECT_NAME}")
+
+# Only an ingestor-enabled SDK reads the shipped models (MiopenEngine.cpp). Asked of the SDK
+# target, so a standalone build against an installed SDK decides the same way as a superbuild.
+get_target_property(_miopen_provider_sdk_definitions hipdnn_plugin_sdk INTERFACE_COMPILE_DEFINITIONS)
+if(_miopen_provider_sdk_definitions AND "HIPDNN_ENABLE_KERNEL_INGESTOR" IN_LIST _miopen_provider_sdk_definitions)
+    # A glob, so installing a model for another architecture needs no edit here; one list
+    # feeds staging and install, so the two cannot disagree about what ships.
+    set(_miopen_provider_descriptor_source "${CMAKE_CURRENT_SOURCE_DIR}/descriptors")
+    file(GLOB_RECURSE _miopen_provider_models CONFIGURE_DEPENDS
+         RELATIVE "${_miopen_provider_descriptor_source}"
+         "${_miopen_provider_descriptor_source}/*.uhd.json")
+    # A model's large files are DVC outputs (<file>.dvc beside each, remote ingestor), fetched
+    # with `dvc pull -r ingestor --recursive dnn-providers/miopen-provider/descriptors`. A model
+    # whose output is missing or differs in size from its pointer is left out whole, so no
+    # UHD ships naming a missing artifact; the engine then reports no estimate for that
+    # architecture. MIOPENPROVIDER_REQUIRE_DVC_DESCRIPTORS makes that an error for release
+    # builds.
+    option(MIOPENPROVIDER_REQUIRE_DVC_DESCRIPTORS
+           "Fail configure, instead of warning, when a shipped model's DVC output is not pulled" OFF)
+    set(_miopen_provider_descriptors)
+    foreach(_model IN LISTS _miopen_provider_models)
+        get_filename_component(_model_dir "${_model}" DIRECTORY)
+        file(GLOB _model_pointers "${_miopen_provider_descriptor_source}/${_model_dir}/*.dvc")
+        set(_model_pulled TRUE)
+        foreach(_pointer IN LISTS _model_pointers)
+            string(REGEX REPLACE "\\.dvc$" "" _output "${_pointer}")
+            file(STRINGS "${_pointer}" _size_line REGEX "^  size: [0-9]+$")
+            string(REGEX REPLACE "[^0-9]" "" _expected "${_size_line}")
+            set(_actual -1)
+            if(EXISTS "${_output}")
+                file(SIZE "${_output}" _actual)
+            endif()
+            if(NOT _expected OR NOT _actual EQUAL _expected)
+                set(_model_pulled FALSE)
+                if(MIOPENPROVIDER_REQUIRE_DVC_DESCRIPTORS)
+                    set(_level FATAL_ERROR)
+                else()
+                    set(_level WARNING)
+                endif()
+                message(${_level}
+                    "miopen-provider: DVC output ${_output} is missing or differs from its "
+                    "pointer; the model ${_model} will NOT ship. Run `dvc pull -r ingestor "
+                    "--recursive dnn-providers/miopen-provider/descriptors` from the "
+                    "repository root and reconfigure.")
+            endif()
+        endforeach()
+        if(NOT _model_pulled)
+            continue()
+        endif()
+        file(GLOB _model_artifacts RELATIVE "${_miopen_provider_descriptor_source}"
+             "${_miopen_provider_descriptor_source}/${_model_dir}/*.bin")
+        list(APPEND _miopen_provider_descriptors "${_model}" ${_model_artifacts})
+    endforeach()
+    set(_miopen_provider_staged)
+    foreach(_descriptor IN LISTS _miopen_provider_descriptors)
+        set(_staged "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}/${MIOPENPROVIDER_DESCRIPTOR_SUBDIR}/${_descriptor}")
+        add_custom_command(
+            OUTPUT "${_staged}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${_miopen_provider_descriptor_source}/${_descriptor}" "${_staged}"
+            DEPENDS "${_miopen_provider_descriptor_source}/${_descriptor}"
+            COMMENT "Staging miopen-provider model ${_descriptor}"
+            VERBATIM
+        )
+        list(APPEND _miopen_provider_staged "${_staged}")
+        get_filename_component(_descriptor_subdir "${_descriptor}" DIRECTORY)
+        install(FILES "${_miopen_provider_descriptor_source}/${_descriptor}"
+                DESTINATION "${HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR}/${MIOPENPROVIDER_DESCRIPTOR_SUBDIR}/${_descriptor_subdir}")
+    endforeach()
+    add_custom_target(miopen_provider_descriptors ALL DEPENDS ${_miopen_provider_staged}
+                      COMMENT "Staging miopen-provider engine-level models")
+    add_dependencies(miopen_plugin miopen_provider_descriptors)
+    # The engine tests link miopen_plugin_impl and read the staged tree, so stage it first.
+    add_dependencies(miopen_plugin_impl miopen_provider_descriptors)
+endif()
 
 add_clang_tidy_custom_target()
 
