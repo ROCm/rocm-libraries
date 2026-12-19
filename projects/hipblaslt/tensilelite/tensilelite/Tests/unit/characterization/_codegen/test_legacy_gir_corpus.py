@@ -28,6 +28,11 @@ def test_every_entry_emits_its_families_with_a_token_dump(manifest):
     assert corpus.checkManifest(digest) == []
 
 
+def test_the_manifest_holds_tdm3_with_and_without_the_tile_loop():
+    pairs = {pair for entry in corpus.MANIFEST for pair in entry.expect}
+    assert {(Families.TDM3, Families.NOT_PERSISTENT), (Families.TDM3, Families.STREAM_K)} <= pairs
+
+
 def test_inventory_counts_what_the_dumps_hold(manifest):
     dumps, digest = manifest
     tallies = corpus.inventory(dumps, digest)
