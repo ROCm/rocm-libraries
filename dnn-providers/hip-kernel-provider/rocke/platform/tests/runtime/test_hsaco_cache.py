@@ -147,7 +147,9 @@ def _identity_with(monkeypatch, tmp_path, *, size: int, version=(22, 0, 0)) -> s
 
 def test_the_compiler_identity_names_the_loaded_library(tmp_path, monkeypatch):
     base = _identity_with(monkeypatch, tmp_path, size=1)
-    assert str(tmp_path) in base
+    # The identity is JSON, where a Windows path's separators are escaped.
+    library = json.loads(base)["comgr_file"][0]
+    assert os.path.realpath(library).startswith(os.path.realpath(tmp_path))
     assert _identity_with(monkeypatch, tmp_path, size=1) == base
     assert _identity_with(monkeypatch, tmp_path, size=2) != base
     assert _identity_with(monkeypatch, tmp_path, size=1, version=(23, 0, 0)) != base
