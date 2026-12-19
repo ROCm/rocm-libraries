@@ -84,10 +84,10 @@ hipError_t
             const unsigned int     num_items_per_threads = params.kernel_config.items_per_thread;
             const unsigned int     num_threads_per_block = params.kernel_config.block_size;
             const unsigned int num_items_per_block = num_threads_per_block * num_items_per_threads;
-            const unsigned int num_blocks          = ceiling_div(size, num_items_per_block);
+            const size_t       num_blocks          = ceiling_div(size, size_t(num_items_per_block));
 
             key_type*                            tree             = nullptr;
-            unsigned int*                        buckets          = nullptr;
+            size_t*                              buckets          = nullptr;
             n_th_element_iteration_data*         nth_element_data = nullptr;
             bool*                                equality_buckets = nullptr;
             nth_element_onesweep_lookback_state* lookback_states  = nullptr;

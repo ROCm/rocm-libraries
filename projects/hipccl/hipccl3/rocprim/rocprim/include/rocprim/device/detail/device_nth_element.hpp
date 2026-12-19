@@ -45,6 +45,7 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <limits>
 
 BEGIN_ROCPRIM_NAMESPACE
 
@@ -52,9 +53,10 @@ namespace detail
 {
 struct nth_element_onesweep_lookback_state
 {
-    // The two most significant bits are used to indicate the status of the prefix - leaving the other 30 bits for the
-    // counter value.
-    using underlying_type = uint32_t;
+    // The two most significant bits are used to indicate the status of the prefix - leaving the
+    // other 62 bits for the counter value. The prefix is a global offset into the input, so it
+    // must be able to hold sizes larger than 32 bits.
+    using underlying_type = uint64_t;
 
     static constexpr unsigned int state_bits = 8u * sizeof(underlying_type);
 
@@ -105,7 +107,7 @@ struct nth_element_onesweep_lookback_state
     }
 
     static hipError_t reset(nth_element_onesweep_lookback_state* states,
-                            unsigned int                         num_total_states,
+                            size_t                               num_total_states,
                             hipStream_t                          stream)
     {
         // All zeroes is equivalent to the empty prefix
@@ -116,8 +118,8 @@ struct nth_element_onesweep_lookback_state
 struct n_th_element_iteration_data
 {
     unsigned int bucket_idx;
-    unsigned int offset;
-    unsigned int size;
+    size_t       offset;
+    size_t       size;
     bool         equality_bucket;
 };
 
@@ -175,7 +177,7 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void find_splitters_kernel_impl(
                                KeysIterator                                             keys,
                                typename std::iterator_traits<KeysIterator>::value_type* tree,
                                bool*          equality_buckets,
-                               const unsigned int   size,
+                               const size_t   size,
                                BinaryFunction compare_function)
 {
     constexpr nth_element_config_params params        = TargetConfig::params;
@@ -187,7 +189,7 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void find_splitters_kernel_impl(
 
     ROCPRIM_SHARED_MEMORY typename block_sort_key::storage_type storage;
 
-    const unsigned int stride = size / num_splitters;
+    const size_t       stride = size / num_splitters;
     const unsigned int idx    = threadIdx.x;
 
     // Find values to split data in buckets
@@ -216,8 +218,8 @@ template<class TargetConfig, class KeysIterator, class BinaryFunction>
 ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
     count_bucket_sizes_kernel_impl(KeysIterator                                             keys,
                                    typename std::iterator_traits<KeysIterator>::value_type* tree,
-                                   const unsigned int                                             size,
-                                   unsigned int*                                                  buckets,
+                                   const size_t                                             size,
+                                   size_t*                                                  buckets,
                                    bool*          equality_buckets,
                                    BinaryFunction compare_function)
 {
@@ -269,9 +271,9 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
     }
     const key_type* search_tree = storage.buffer.get_unsafe_array();
 
-    key_type           elements[num_items_per_thread];
-    const unsigned int offset            = blockIdx.x * num_items_per_block;
-    const bool         is_complete_block = offset + num_items_per_block <= size;
+    key_type     elements[num_items_per_thread];
+    const size_t offset            = static_cast<size_t>(blockIdx.x) * num_items_per_block;
+    const bool   is_complete_block = offset + num_items_per_block <= size;
 
     if(is_complete_block)
     {
@@ -279,14 +281,16 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
     }
     else
     {
-        block_load_key().load(keys + offset, elements, size - offset);
+        block_load_key().load(keys + offset,
+                              elements,
+                              static_cast<unsigned int>(size - offset));
     }
 
     syncthreads();
 
     for(unsigned int item = 0; item < num_items_per_thread; item++)
     {
-        unsigned int idx = offset + threadIdx.x * num_items_per_thread + item;
+        const size_t idx = offset + threadIdx.x * num_items_per_thread + item;
         if(idx < size)
         {
             const key_type element = elements[item];
@@ -318,21 +322,21 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
 
     if(threadIdx.x < num_buckets)
     {
-        atomic_add(&buckets[threadIdx.x], storage.shared_buckets[threadIdx.x]);
+        atomic_add(&buckets[threadIdx.x], static_cast<size_t>(storage.shared_buckets[threadIdx.x]));
     }
 }
 
 template<class TargetConfig>
 ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
-    find_nth_element_bucket_kernel_impl(unsigned int*                buckets,
+    find_nth_element_bucket_kernel_impl(size_t*                      buckets,
                                         n_th_element_iteration_data* nth_element_data,
                                         bool*                        equality_buckets,
-                                        const unsigned int           rank)
+                                        const size_t                 rank)
 {
     constexpr nth_element_config_params params      = TargetConfig::params;
     constexpr unsigned int num_buckets = params.number_of_buckets;
 
-    using block_scan_buckets = block_scan<unsigned int,
+    using block_scan_buckets = block_scan<size_t,
                                           num_buckets,
                                           block_scan_algorithm::default_algorithm,
                                           1,
@@ -343,14 +347,14 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
     typename block_scan_buckets::storage_type scan_storage;
 
     const unsigned int bucket_idx  = threadIdx.x;
-    const unsigned int bucket_size = buckets[bucket_idx];
+    const size_t       bucket_size = buckets[bucket_idx];
 
-    unsigned int bucket_offset;
+    size_t bucket_offset;
 
     // Compute the starting offset of each bucket from the bucket sizes.
-    block_scan_buckets().exclusive_scan(bucket_size, bucket_offset, 0, scan_storage);
+    block_scan_buckets().exclusive_scan(bucket_size, bucket_offset, size_t(0), scan_storage);
 
-    const unsigned int bucket_end = bucket_offset + bucket_size;
+    const size_t bucket_end = bucket_offset + bucket_size;
 
     // The target bucket is the one containing rank in the range [bucket_offset, bucket_end).
     if(rank >= bucket_offset && rank < bucket_end)
@@ -366,7 +370,7 @@ template<class TargetConfig, unsigned int NumPartitions, class KeysIterator, cla
 ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
     copy_buckets_kernel_impl(KeysIterator                                             keys,
                              typename std::iterator_traits<KeysIterator>::value_type* tree,
-                             const unsigned int                                       size,
+                             const size_t                                             size,
                              nth_element_onesweep_lookback_state* lookback_states,
                              n_th_element_iteration_data*         nth_element_data,
                              typename std::iterator_traits<KeysIterator>::value_type* keys_buffer,
@@ -423,8 +427,8 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
     const bool         equality_bucket = nth_element_data->equality_bucket;
     const bool equality_bucket_before  = nth_element > 0 && equality_buckets[nth_element - 1];
 
-    const unsigned int offset            = block_id * num_items_per_block;
-    const bool         is_complete_block = offset + num_items_per_block <= size;
+    const size_t offset            = static_cast<size_t>(block_id) * num_items_per_block;
+    const bool   is_complete_block = offset + num_items_per_block <= size;
 
     key_type elements[num_items_per_thread];
     if(is_complete_block)
@@ -433,10 +437,14 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
     }
     else
     {
-        block_load_element().load(keys + offset, elements, size - offset, 0, storage.load_element);
+        block_load_element().load(keys + offset,
+                                  elements,
+                                  static_cast<unsigned int>(size - offset),
+                                  0,
+                                  storage.load_element);
     }
 
-    const unsigned int thread_id = (threadIdx.x * num_items_per_thread) + offset;
+    const size_t thread_id = (threadIdx.x * num_items_per_thread) + offset;
 
     if(is_complete_block)
     {
@@ -462,8 +470,8 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
         ROCPRIM_UNROLL
         for(unsigned int item = 0; item < num_items_per_thread; item++)
         {
-            const key_type     element = elements[item];
-            const unsigned int idx     = item + thread_id;
+            const key_type element = elements[item];
+            const size_t   idx     = item + thread_id;
             if(idx < size)
             {
                 buckets[item]
@@ -499,17 +507,19 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
     const unsigned int partition = threadIdx.x;
     if(partition < num_partitions)
     {
-        state* block_state = &lookback_states[block_id * num_partitions + partition];
+        state* block_state
+            = &lookback_states[static_cast<size_t>(block_id) * num_partitions + partition];
         state(state::PARTIAL, partition_counts[0]).store(block_state);
 
-        unsigned int exclusive_prefix  = 0;
+        size_t       exclusive_prefix  = 0;
         unsigned int lookback_block_id = block_id;
         // The main back tracking loop.
         while(lookback_block_id > 0)
         {
             --lookback_block_id;
             state* lookback_state_ptr
-                = &lookback_states[lookback_block_id * num_partitions + partition];
+                = &lookback_states[static_cast<size_t>(lookback_block_id) * num_partitions
+                                   + partition];
             state lookback_state = state::load(lookback_state_ptr);
             while(lookback_state.status() == state::EMPTY)
             {
@@ -524,23 +534,23 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
         }
 
         // Update the state for the current block.
-        const unsigned int inclusive_digit_prefix = exclusive_prefix + partition_counts[0];
+        const size_t inclusive_digit_prefix = exclusive_prefix + partition_counts[0];
         // Note that this should not deadlock, as HSA guarantees that block with a lowest block ID
         // of all not finished yet is progressing.
         state(state::COMPLETE, inclusive_digit_prefix).store(block_state);
 
-        unsigned int global_offset = 0;
+        size_t global_offset = 0;
 
         // The global offsets based on the nth element bucket.
         if(partition > 0)
         {
-            const unsigned int nth_bucket_offset = nth_element_data->offset;
+            const size_t nth_bucket_offset = nth_element_data->offset;
             global_offset += nth_bucket_offset;
         }
 
         if((partition > 0 && nth_element == 0) || partition > 1)
         {
-            const unsigned int nth_bucket_size = nth_element_data->size;
+            const size_t nth_bucket_size = nth_element_data->size;
             global_offset += nth_bucket_size;
         }
 
@@ -556,12 +566,12 @@ ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE void
     ROCPRIM_UNROLL
     for(unsigned int item = 0; item < num_items_per_thread; item++)
     {
-        const unsigned int idx = item + thread_id;
+        const size_t idx = item + thread_id;
         if(idx < size)
         {
-            const uint8_t      bucket = buckets[item];
-            const unsigned int index  = storage.buckets_block_offsets_shared[bucket] + ranks[item];
-            keys_buffer[index]        = elements[item];
+            const uint8_t bucket = buckets[item];
+            const size_t  index  = storage.buckets_block_offsets_shared[bucket] + ranks[item];
+            keys_buffer[index]   = elements[item];
         }
     }
 }
@@ -578,9 +588,9 @@ hipError_t
                           KeysIterator                                             keys,
                           typename std::iterator_traits<KeysIterator>::value_type* keys_buffer,
                           typename std::iterator_traits<KeysIterator>::value_type* tree,
-                          unsigned int                                             rank,
-                          unsigned int                                             size,
-                          unsigned int*                                            buckets,
+                          size_t                                                   rank,
+                          size_t                                                   size,
+                          size_t*                                                  buckets,
                           bool*                                                    equality_buckets,
                           nth_element_onesweep_lookback_state*                     lookback_states,
                           const unsigned int                                       num_buckets,
@@ -613,7 +623,13 @@ hipError_t
 
     while(size >= stop_recursion_size)
     {
-        const unsigned int num_blocks = ceiling_div(size, num_items_per_block);
+        const size_t num_blocks_64 = ceiling_div(size, size_t(num_items_per_block));
+        // The block id is 32-bit, as is the grid size.
+        if(num_blocks_64 > std::numeric_limits<unsigned int>::max())
+        {
+            return hipErrorInvalidValue;
+        }
+        const unsigned int num_blocks = static_cast<unsigned int>(num_blocks_64);
 
         if(debug_synchronous)
         {
@@ -727,9 +743,9 @@ hipError_t
 
         ROCPRIM_RETURN_ON_ERROR(hipStreamSynchronize(stream));
 
-        unsigned int offset          = h_nth_element_data.offset;
-        unsigned int bucket_size     = h_nth_element_data.size;
-        bool         equality_bucket = h_nth_element_data.equality_bucket;
+        size_t offset          = h_nth_element_data.offset;
+        size_t bucket_size     = h_nth_element_data.size;
+        bool   equality_bucket = h_nth_element_data.equality_bucket;
 
         // If the selected nth bucket is an equality bucket, the nth-element condition is already satisfied.
         if(equality_bucket)
@@ -745,7 +761,12 @@ hipError_t
 
     start_timer();
     auto block_sort_kernel = [=](auto target_config)
-    { block_sort_kernel_impl<decltype(target_config)>(keys, size, compare_function); };
+    {
+        // size < stop_recursion_size here, so it fits in an unsigned int.
+        block_sort_kernel_impl<decltype(target_config)>(keys,
+                                                        static_cast<unsigned int>(size),
+                                                        compare_function);
+    };
 
     ROCPRIM_RETURN_ON_ERROR(execute_launch_plan<Config, Selector>(current_target,
                                                                   block_sort_kernel,
