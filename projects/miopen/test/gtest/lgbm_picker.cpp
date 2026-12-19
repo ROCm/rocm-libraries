@@ -46,6 +46,7 @@
 
 namespace {
 
+using miopen::ai::lgbm::BinReader;
 using miopen::ai::lgbm::GfxVocabCode;
 using miopen::ai::lgbm::kNumFeatures;
 using miopen::ai::lgbm::LgbmForest;
@@ -377,6 +378,53 @@ TEST_P(CPU_LgbmForest_NONE, MatchesGoldenVectors)
         EXPECT_NEAR(got, exp, 1e-6) << "row " << r << " score mismatch";
     }
     MIOPEN_LOG_I2("lgbm golden parity: " << rows.size() << " rows, max abs err " << max_abs_err);
+}
+
+TEST_P(CPU_LgbmForest_NONE, RejectsOutOfBoundsRowAndEmptyForest)
+{
+    std::vector<char> empty_buf;
+    BinReader reader(empty_buf.data(), empty_buf.size());
+    LgbmForest forest(reader);
+    EXPECT_FALSE(forest.IsReady());
+    LgbmEntry entry{};
+    entry.missing = 0;
+    entry.fvalue  = 1.0;
+    EXPECT_DOUBLE_EQ(forest.Score(&entry, 1), 0.0);
+    EXPECT_DOUBLE_EQ(forest.Score(nullptr, 0), 0.0);
+}
+
+TEST_P(CPU_LgbmForest_NONE, RejectsOutOfRangeChildIndex)
+{
+    std::vector<char> buf;
+    auto append_bytes = [&](const void* ptr, std::size_t n) {
+        const auto* p = static_cast<const char*>(ptr);
+        buf.insert(buf.end(), p, p + n);
+    };
+    auto append_u8  = [&](std::uint8_t v) { append_bytes(&v, sizeof(v)); };
+    auto append_u16 = [&](std::uint16_t v) { append_bytes(&v, sizeof(v)); };
+    auto append_u32 = [&](std::uint32_t v) { append_bytes(&v, sizeof(v)); };
+    auto append_f32 = [&](float v) { append_bytes(&v, sizeof(v)); };
+    auto append_f64 = [&](double v) { append_bytes(&v, sizeof(v)); };
+
+    append_u32(1);   // num_trees
+    append_u32(1);   // num_thresholds
+    append_f64(0.5); // thresholds[0]
+    append_u8(1);    // child_width
+    append_u8(4);    // leaf_width
+    append_u16(1);   // num_nodes
+    append_u8(0);    // split_feature[0]
+    append_u16(0);   // split_index[0]
+    append_u8(5);    // left[0]: out-of-range node index (>= num_nodes=1)
+    append_u8(0xFF); // right[0]: -1 (leaf 0)
+    append_u8(0);    // flags[0]
+    append_f32(0.0f);
+    append_f32(0.0f); // leaf_values[0..1]
+    append_u16(0);    // cat_bitset_len
+    append_u16(0);    // cat_offsets_len
+
+    BinReader reader(buf.data(), buf.size());
+    LgbmForest forest(reader);
+    EXPECT_FALSE(forest.IsReady());
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_LgbmMetadata_NONE, ::testing::Values(0));

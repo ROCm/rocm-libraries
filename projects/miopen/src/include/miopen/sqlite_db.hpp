@@ -16,6 +16,7 @@
 #include <miopen/stringutils.hpp>
 #include <miopen/lock_file.hpp>
 #include <miopen/env.hpp>
+#include <miopen/secure_fs.hpp>
 
 #include "sqlite3.h"
 #include <mutex>
@@ -210,12 +211,12 @@ public:
             }
 
             auto directory = filename_.parent_path();
-            if(!fs::exists(directory))
+            if(!EnsureSecureDirectory(directory))
             {
-                if(!fs::create_directories(directory))
-                    MIOPEN_LOG_W("Unable to create a directory: " << directory);
-                else
-                    fs::permissions(directory, miopen::fs::perms::all);
+                MIOPEN_LOG_W("Unable to create a secure directory: " << directory);
+                dbInvalid = true;
+                filename  = "";
+                return;
             }
         }
         sql = SQLite{filename_, is_system};

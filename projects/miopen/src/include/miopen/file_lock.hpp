@@ -21,6 +21,7 @@
 #else
 #include <unistd.h>
 #include <errno.h>
+#include <sys/stat.h>
 #endif
 
 #include <fcntl.h>
@@ -70,7 +71,7 @@ public:
                              GENERIC_READ | GENERIC_WRITE,
                              FILE_SHARE_READ | FILE_SHARE_WRITE,
                              nullptr,
-                             OPEN_EXISTING,
+                             OPEN_ALWAYS,
                              FILE_ATTRIBUTE_NORMAL,
                              nullptr);
 
@@ -85,9 +86,19 @@ public:
 #else
     explicit file_lock(const std::string& filename)
     {
-        fd = ::open(filename.c_str(), O_RDWR | O_CLOEXEC);
+        fd = ::open(filename.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
         if(fd == -1)
             throw std::runtime_error("file_lock: cannot open file: " + filename);
+
+        struct stat st
+        {
+        };
+        if(::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != ::geteuid())
+        {
+            ::close(fd);
+            fd = -1;
+            throw std::runtime_error("file_lock: insecure file: " + filename);
+        }
     }
 
     ~file_lock()

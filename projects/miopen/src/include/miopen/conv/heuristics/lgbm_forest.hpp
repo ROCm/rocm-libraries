@@ -71,7 +71,7 @@ private:
         std::vector<std::size_t> cat_offsets;
     };
 
-    double ScoreTree(const Tree& tree, const LgbmEntry* row) const;
+    double ScoreTree(const Tree& tree, const LgbmEntry* row, std::size_t row_len) const;
 
     std::vector<Tree> trees_;
     bool ready_ = false;

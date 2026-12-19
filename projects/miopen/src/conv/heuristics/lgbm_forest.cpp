@@ -107,18 +107,53 @@ LgbmForest::LgbmForest(BinReader& reader)
         tree.leaf_values = std::move(leaf_values);
         tree.cat_bitset  = std::move(cat_bitset);
         tree.cat_offsets.assign(cat_offsets.begin(), cat_offsets.end());
+        for(std::size_t k = 1; k < tree.cat_offsets.size(); ++k)
+        {
+            if(tree.cat_offsets[k] < tree.cat_offsets[k - 1])
+            {
+                valid = false;
+                break;
+            }
+        }
+        if(valid && !tree.cat_offsets.empty() && tree.cat_offsets.back() > tree.cat_bitset.size())
+            valid = false;
+        if(!valid)
+            break;
+
         tree.nodes.resize(num_nodes);
         for(std::uint16_t i = 0; i < num_nodes; ++i)
         {
             Node node{};
             const bool categorical = (flags[i] & kFlagCategorical) != 0;
             node.split_feature     = split_feature[i];
-            node.left              = left[i];
-            node.right             = right[i];
-            node.default_left      = (flags[i] & kFlagDefaultLeft) != 0;
-            node.missing_type      = (flags[i] >> kFlagMissingTypeShift) & kFlagMissingTypeMask;
+            if(node.split_feature < 0)
+            {
+                valid = false;
+                break;
+            }
+            auto valid_child = [&](int child) -> bool {
+                if(child >= 0)
+                    return static_cast<std::size_t>(child) < num_nodes;
+                const std::int64_t leaf_idx = -static_cast<std::int64_t>(child) - 1;
+                return leaf_idx >= 0 &&
+                       static_cast<std::size_t>(leaf_idx) < tree.leaf_values.size();
+            };
+            node.left  = left[i];
+            node.right = right[i];
+            if(!valid_child(node.left) || !valid_child(node.right))
+            {
+                valid = false;
+                break;
+            }
+            node.default_left = (flags[i] & kFlagDefaultLeft) != 0;
+            node.missing_type = (flags[i] >> kFlagMissingTypeShift) & kFlagMissingTypeMask;
             if(categorical)
             {
+                if(static_cast<std::size_t>(split_index[i]) + 1 >= tree.cat_offsets.size())
+                {
+                    valid = false;
+                    break;
+                }
                 node.cat_index = split_index[i];
                 node.threshold = 0.0;
             }
@@ -145,15 +180,19 @@ LgbmForest::LgbmForest(BinReader& reader)
         MIOPEN_LOG_W("LGBM forest: binary block truncated, corrupt or empty; picker will abstain");
 }
 
-double LgbmForest::ScoreTree(const Tree& tree, const LgbmEntry* row) const
+double LgbmForest::ScoreTree(const Tree& tree, const LgbmEntry* row, std::size_t row_len) const
 {
     if(tree.nodes.empty())
         return tree.leaf_values.empty() ? 0.0 : tree.leaf_values.front();
+    if(row == nullptr || row_len == 0)
+        return 0.0;
 
     int node = 0;
-    for(;;)
+    for(std::size_t step = 0; step < tree.nodes.size(); ++step)
     {
-        const Node& n         = tree.nodes[static_cast<std::size_t>(node)];
+        const Node& n = tree.nodes[static_cast<std::size_t>(node)];
+        if(n.split_feature < 0 || static_cast<std::size_t>(n.split_feature) >= row_len)
+            return 0.0;
         const LgbmEntry& e    = row[static_cast<std::size_t>(n.split_feature)];
         const bool is_missing = (e.missing == -1); // caller marks NaN/absent
 
@@ -199,17 +238,21 @@ double LgbmForest::ScoreTree(const Tree& tree, const LgbmEntry* row) const
         {
             // LightGBM encodes a leaf child as ~leaf_index, so leaf_index is
             // -child - 1. Compute in the signed domain, then index.
-            return tree.leaf_values[static_cast<std::size_t>(-child - 1)];
+            const std::int64_t leaf_idx = -static_cast<std::int64_t>(child) - 1;
+            return tree.leaf_values[static_cast<std::size_t>(leaf_idx)];
         }
         node = child;
     }
+    return 0.0;
 }
 
-double LgbmForest::Score(const LgbmEntry* row, std::size_t /*n*/) const
+double LgbmForest::Score(const LgbmEntry* row, std::size_t n) const
 {
+    if(!ready_ || row == nullptr || n == 0)
+        return 0.0;
     double sum = 0.0;
     for(const auto& tree : trees_)
-        sum += ScoreTree(tree, row);
+        sum += ScoreTree(tree, row, n);
     return sum;
 }
 
