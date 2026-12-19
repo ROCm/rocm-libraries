@@ -609,13 +609,22 @@ struct fmha_bwd_traits
     // TODO: padding check is inside this api
 };
 
+// T0 is void for dq_dk_dv kernels that compute D (and the sink gradient) themselves; then neither
+// the dot_do_o kernel nor convert_dq runs.
 template <typename T0 /*dot_do_o_trait*/,
           typename T1 /*dq_dk_dv_trait*/,
           typename T2 /*convert_dq_trait*/,
           typename Arch>
 float fmha_bwd_(const ck_tile::stream_config& s, fmha_bwd_args a)
 {
-    if constexpr(!std::is_same_v<T2, void>)
+    if constexpr(std::is_same_v<T0, void>)
+    {
+        static_assert(std::is_same_v<T2, void>, "a fused dot_do_o leaves no convert_dq");
+        if(s.log_level_ > 0)
+            std::cout << ", " << fmha_bwd_dq_dk_dv_get_name_<T1, Arch>() << std::flush;
+        return fmha_bwd_dq_dk_dv_<T1, Arch>(s, a);
+    }
+    else if constexpr(!std::is_same_v<T2, void>)
     {
         if(s.log_level_ > 0)
             std::cout << ", " << fmha_bwd_dot_do_o_get_name_<T0, Arch>() << "@"
@@ -793,7 +802,11 @@ struct fmha_bwd_launcher
         size_t counter_bytes         = 0;
         ck_tile::index_t dot_do_o_m0 = 0;
         const bool two_stage         = t.is_deterministic || (kHasConvertDq && t.has_sink_grad);
-        if(two_stage && t.batch > 0 && t.max_seqlen_q > 0)
+        if constexpr(std::is_same_v<T0, void>)
+        {
+            // D and the sink gradient come from the dq_dk_dv kernel: no two-stage buffer.
+        }
+        else if(two_stage && t.batch > 0 && t.max_seqlen_q > 0)
         {
             dot_do_o_m0 = fmha_bwd_dot_do_o_m0_<T0, Arch>();
             sink_offset = ck_tile::integer_least_multiple(dq_ws_size_, size_t{256});
