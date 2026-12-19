@@ -41,6 +41,41 @@ constexpr int64_t K_RAGGED_OFFSET_UID_1 = 1398;
 const std::vector<int64_t> K_RAGGED_OFFSET_DIMS{2, 1, 1, 1};
 const std::vector<int64_t> K_RAGGED_OFFSET_STRIDES{1, 1, 1, 1};
 
+// Builds a minimal unary pointwise (RELU) graph with an optional ragged input.
+std::shared_ptr<TestableGraphLowering> makePointwiseGraph(bool withRaggedOffset,
+                                                          int64_t multiplier = 1)
+{
+    auto graph = std::make_shared<TestableGraphLowering>();
+    graph->set_name("RaggedLoweringGraph")
+        .set_io_data_type(DataType::FLOAT)
+        .set_intermediate_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT);
+
+    const auto in0 = std::make_shared<TensorAttributes>();
+    in0->set_uid(K_PW_TENSOR_IN0_UID).set_name("IN0").set_data_type(DataType::FLOAT);
+    in0->set_dim(toVec(K_PW_TENSOR_DIMS)).set_stride(toVec(K_PW_TENSOR_STRIDES));
+
+    if(withRaggedOffset)
+    {
+        const auto raggedOffset = std::make_shared<TensorAttributes>();
+        raggedOffset->set_uid(K_RAGGED_OFFSET_UID)
+            .set_name("RaggedOffset")
+            .set_data_type(DataType::INT64)
+            .set_dim({2, 1, 1, 1})
+            .set_stride({1, 1, 1, 1});
+        in0->set_ragged_offset(raggedOffset).set_ragged_offset_multiplier(multiplier);
+    }
+
+    PointwiseAttributes pwAttrs;
+    pwAttrs.set_name("relu_op");
+    pwAttrs.set_mode(PointwiseMode::RELU_FWD);
+
+    const auto out0 = graph->pointwise(in0, pwAttrs);
+    out0->set_uid(K_PW_TENSOR_OUT0_UID).set_output(true).set_name("OUT0");
+
+    return graph;
+}
+
 // End-to-end lowering of ragged tensors (RFC 0014): builds a frontend graph,
 // lowers it through the REAL backend via
 // build_operation_graph_via_descriptors(), retrieves the serialized binary
@@ -49,41 +84,6 @@ const std::vector<int64_t> K_RAGGED_OFFSET_STRIDES{1, 1, 1, 1};
 class IntegrationRaggedTensorDescriptorLowering : public IntegrationTestFixture
 {
 protected:
-    // Builds a minimal unary pointwise (RELU) graph. When @p withRaggedOffset is
-    // true, the input tensor is given a ragged-offset aux tensor.
-    static std::shared_ptr<TestableGraphLowering> makePointwiseGraph(bool withRaggedOffset)
-    {
-        auto graph = std::make_shared<TestableGraphLowering>();
-        graph->set_name("RaggedLoweringGraph")
-            .set_io_data_type(DataType::FLOAT)
-            .set_intermediate_data_type(DataType::FLOAT)
-            .set_compute_data_type(DataType::FLOAT);
-
-        const auto in0 = std::make_shared<TensorAttributes>();
-        in0->set_uid(K_PW_TENSOR_IN0_UID).set_name("IN0").set_data_type(DataType::FLOAT);
-        in0->set_dim(toVec(K_PW_TENSOR_DIMS)).set_stride(toVec(K_PW_TENSOR_STRIDES));
-
-        if(withRaggedOffset)
-        {
-            const auto raggedOffset = std::make_shared<TensorAttributes>();
-            raggedOffset->set_uid(K_RAGGED_OFFSET_UID)
-                .set_name("RaggedOffset")
-                .set_data_type(DataType::INT64)
-                .set_dim({2, 1, 1, 1})
-                .set_stride({1, 1, 1, 1});
-            in0->set_ragged_offset(raggedOffset);
-        }
-
-        PointwiseAttributes pwAttrs;
-        pwAttrs.set_name("relu_op");
-        pwAttrs.set_mode(PointwiseMode::RELU_FWD);
-
-        const auto out0 = graph->pointwise(in0, pwAttrs);
-        out0->set_uid(K_PW_TENSOR_OUT0_UID).set_output(true).set_name("OUT0");
-
-        return graph;
-    }
-
     // How the two inputs of the binary graph are wired to ragged-offset auxes.
     enum class AuxWiring
     {
@@ -416,6 +416,80 @@ TEST_F(IntegrationRaggedTensorDescriptorLowering, VirtualRaggedOffsetRejectedInL
     const auto graph = makeBinaryPointwiseGraph(AuxWiring::VIRTUAL);
     expectLoweringRejected(*graph, _handle);
 }
+
+class IntegrationRaggedTensorJsonRoundTrip : public ::testing::TestWithParam<bool>
+{
+};
+
+TEST_P(IntegrationRaggedTensorJsonRoundTrip, PreservesValidMultiplier)
+{
+    const bool withOffset = GetParam();
+    const int64_t multiplier = withOffset ? 2 : 1;
+    const auto graph = makePointwiseGraph(withOffset, multiplier);
+    const auto [json, serializeError] = graph->to_json();
+    ASSERT_EQ(serializeError.code, ErrorCode::OK) << serializeError.get_message();
+
+    Graph lifted;
+    const auto importError = lifted.from_json(json);
+    ASSERT_EQ(importError.code, ErrorCode::OK) << importError.get_message();
+    const auto validation = lifted.validate();
+    ASSERT_EQ(validation.code, ErrorCode::OK) << validation.get_message();
+
+    const auto tensors = lifted.getTensorsByUid();
+    const auto input = tensors.find(K_PW_TENSOR_IN0_UID);
+    ASSERT_NE(input, tensors.end());
+    EXPECT_EQ(input->second->get_ragged_offset_multiplier(), multiplier);
+    ASSERT_EQ(input->second->has_ragged_offset(), withOffset);
+    if(withOffset)
+    {
+        EXPECT_EQ(input->second->get_ragged_offset()->get_uid(), K_RAGGED_OFFSET_UID);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(DenseAndRagged, IntegrationRaggedTensorJsonRoundTrip, ::testing::Bool());
+
+struct InvalidRaggedMultiplier
+{
+    int64_t multiplier;
+    bool withOffset;
+};
+
+class IntegrationRaggedTensorJsonImport : public ::testing::TestWithParam<InvalidRaggedMultiplier>
+{
+};
+
+TEST_P(IntegrationRaggedTensorJsonImport, RejectsInvalidMultiplier)
+{
+    const auto [multiplier, withOffset] = GetParam();
+    const auto graph = makePointwiseGraph(withOffset);
+    const auto [json, serializeError] = graph->to_json();
+    ASSERT_EQ(serializeError.code, ErrorCode::OK) << serializeError.get_message();
+
+    auto parsed = nlohmann::json::parse(json);
+    auto& tensors = parsed.at("tensors");
+    const auto input = std::find_if(tensors.begin(), tensors.end(), [](const auto& tensor) {
+        return tensor.at("uid") == K_PW_TENSOR_IN0_UID;
+    });
+    ASSERT_NE(input, tensors.end());
+    (*input)["ragged_offset_multiplier"] = multiplier;
+
+    const auto invalidJson = parsed.dump();
+    Graph fromJson;
+    const auto fromJsonError = fromJson.from_json(invalidJson);
+    EXPECT_EQ(fromJsonError.code, ErrorCode::HIPDNN_BACKEND_ERROR) << fromJsonError.get_message();
+
+    Graph deserialized;
+    const auto deserializeError = deserialized.deserialize(invalidJson);
+    EXPECT_EQ(deserializeError.code, ErrorCode::HIPDNN_BACKEND_ERROR)
+        << deserializeError.get_message();
+}
+
+INSTANTIATE_TEST_SUITE_P(MultiplierConstraints,
+                         IntegrationRaggedTensorJsonImport,
+                         ::testing::Values(InvalidRaggedMultiplier{0, false},
+                                           InvalidRaggedMultiplier{-1, false},
+                                           InvalidRaggedMultiplier{2, false},
+                                           InvalidRaggedMultiplier{0, true}));
 
 #ifdef HIPDNN_ENABLE_SDPA
 // The THD SDPA form as a JSON graph file carries it (RFC 0014): Q/O and the LSE packed

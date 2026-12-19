@@ -585,7 +585,7 @@ std::vector<Solution> EvaluateInvokers(const Handle& handle,
 
             auto solution = Solution{solver::Id{sol.solver_id}, elapsed, sol.workspace_sz};
             if(force_attach_binary)
-                solution.SetInvoker(invoker, programs, selected.construction_params);
+                solution.SetInvoker(invoker, programs, sol.construction_params);
             else
                 solution.SetInvoker(invoker, {}, {});
             ret.emplace_back(std::move(solution));

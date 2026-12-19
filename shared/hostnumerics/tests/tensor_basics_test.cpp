@@ -6,10 +6,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <type_traits>
 #include <utility>
+
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "test_support.hpp"
 
@@ -55,6 +56,25 @@ TEST(TensorCore, TensorBasicsAndBroadcasting) {
             "Packed rank-zero Tensor did not return its value.");
     requireError([&] { (void)nativeTensor.item<float>(truncateAndWrap); },
                  "Tensor item accepted a non-scalar shape.");
+
+    require(broadcastShapes(Shape{2, 1, 3}, Shape{1, 4, 1}) == Shape{2, 4, 3},
+            "Tensor broadcast shape mismatch.");
+    require(broadcastShapes(Shape{3}, Shape{5, 1, 1}) == Shape{5, 1, 3} &&
+                broadcastShapes(Shape{5, 1, 1}, Shape{3}) == Shape{5, 1, 3},
+            "Tensor broadcasting mishandled inputs of different ranks.");
+    require(broadcastShapes(Shape{}, Shape{}) == Shape{} &&
+                broadcastShapes(Shape{}, Shape{2, 3}) == Shape{2, 3},
+            "Tensor broadcasting mishandled a scalar shape.");
+    require(broadcastShapes(Shape{0, 3}, Shape{1, 3}) == Shape{0, 3} &&
+                broadcastShapes(Shape{0, 1}, Shape{0, 3}) == Shape{0, 3} &&
+                broadcastShapes(Shape{}, Shape{0}) == Shape{0},
+            "Tensor broadcasting mishandled a zero extent.");
+    requireError([&] { (void)broadcastShapes(Shape{2}, Shape{3}); },
+                 "Tensor broadcasting accepted incompatible shapes.");
+    requireError([&] { (void)broadcastShapes(Shape{0}, Shape{2}); },
+                 "Tensor broadcasting matched a zero extent with a non-singleton extent.");
+    requireError([&] { (void)broadcastShapes(Shape{2, 1, 3}, Shape{3, 4, 3}); },
+                 "Tensor broadcasting accepted an incompatible leading axis.");
 
     const std::array<float, 2> columnValues{2.0f, 5.0f};
     const Tensor column = Tensor::copyNativeValues<float>(Shape{2, 1}, columnValues);

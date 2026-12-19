@@ -9,10 +9,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <stdexcept>
 #include <vector>
+
+#include <roc/hostnumerics/tensor.hpp>
 
 #include "test_support.hpp"
 
