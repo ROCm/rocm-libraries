@@ -265,16 +265,20 @@ def export_main(argv: Sequence[str] | None = None) -> int:
         getattr(plan, "zero_workspaces", ())
     )
     shapes = _operand_shapes(shape)
-    elem = storage.host_dtype(instance.dtype).itemsize
-    sizes = {
-        name: int(np.prod(shapes[name])) * elem for name in _INPUTS[instance.direction]
-    }
-    sizes[out_name] = (
-        int(np.prod(shapes[out_name])) * storage.host_dtype(out_dtype).itemsize
-    )
-    sizes.update({name: int(n) for name, n in plan.workspaces.items()})
-    if plan.num_sub_gemms:
-        sizes["sub_gemms"] = 4 * len(plan.sub_gemm_table)
+    if hasattr(harness, "buffer_sizes"):
+        sizes = harness.buffer_sizes(built)
+    else:  # a base tree whose harness does not size the plan's buffers
+        elem = storage.host_dtype(instance.dtype).itemsize
+        sizes = {
+            name: int(np.prod(shapes[name])) * elem
+            for name in _INPUTS[instance.direction]
+        }
+        sizes[out_name] = (
+            int(np.prod(shapes[out_name])) * storage.host_dtype(out_dtype).itemsize
+        )
+        sizes.update({name: int(n) for name, n in plan.workspaces.items()})
+        if plan.num_sub_gemms:
+            sizes["sub_gemms"] = 4 * len(plan.sub_gemm_table)
     bases = {
         name: _SENTINEL_BASE + (i + 1) * _SENTINEL_SPAN
         for i, name in enumerate(sorted(sizes))

@@ -71,6 +71,7 @@ __all__ = [
     "InstanceShapeError",
     "Verdict",
     "admits",
+    "buffer_sizes",
     "build",
     "catalog_instances",
     "catalogs",
@@ -748,6 +749,32 @@ def output_buffer(built: BuiltKernel) -> str:
     return built.plan.steps[-1].buffers[2]
 
 
+def buffer_sizes(built: BuiltKernel) -> dict[str, int]:
+    """Bytes of every buffer the launch plan of ``built`` names: the
+    direction's inputs in the instance's storage dtype, the output in the
+    dtype the plan stores it in, the plan's workspaces and, when the plan
+    indexes sub-GEMMs, ``sub_gemms`` (its i32 table). :func:`run` allocates
+    exactly these."""
+    from rocke.numeric import storage
+
+    plan = built.plan
+    inst = built.instance
+    shapes = _operand_shapes(built.shape)
+    element = storage.host_dtype(inst.dtype).itemsize
+    sizes = {
+        name: int(np.prod(shapes[name])) * element for name in _IO[inst.direction][0]
+    }
+    out_name = output_buffer(built)
+    out_dtype = plan.buffer_dtypes.get(out_name, inst.dtype)
+    sizes[out_name] = (
+        int(np.prod(shapes[out_name])) * storage.host_dtype(out_dtype).itemsize
+    )
+    sizes.update({name: int(n) for name, n in plan.workspaces.items()})
+    if plan.num_sub_gemms:
+        sizes["sub_gemms"] = np.dtype(np.int32).itemsize * len(plan.sub_gemm_table)
+    return sizes
+
+
 #: Fill byte of a buffer the plan writes whole: NaN in every float dtype, so an
 #: element that is never written fails the comparison.
 POISON = 0xFF
@@ -775,9 +802,13 @@ def run(compiled: CompiledKernel, inputs: Mapping[str, np.ndarray]) -> np.ndarra
     out_host = np.empty(
         _operand_shapes(built.shape)[out_name], dtype=storage.host_dtype(out_dtype)
     )
-    sizes = {name: a.nbytes for name, a in inputs.items()}
-    sizes[out_name] = out_host.nbytes
-    sizes.update(plan.workspaces)
+    sizes = buffer_sizes(built)
+    for name, a in inputs.items():
+        if a.nbytes != sizes.get(name):
+            raise ValueError(
+                f"input {name} of {inst.id} has {a.nbytes} bytes, the plan "
+                f"sizes it {sizes.get(name)}"
+            )
     named = {n for step in plan.steps for n in step.buffers if n is not None}
     unsized = named - set(sizes)
     if unsized:
@@ -785,7 +816,6 @@ def run(compiled: CompiledKernel, inputs: Mapping[str, np.ndarray]) -> np.ndarra
     table = None
     if plan.num_sub_gemms:
         table = np.array(plan.sub_gemm_table, dtype=np.int32)
-        sizes["sub_gemms"] = table.nbytes
     zeroed = set(plan.zero_outputs) | set(plan.zero_workspaces)
     rt = Runtime()
     ptrs = {name: rt.alloc(nbytes) for name, nbytes in sizes.items()}
