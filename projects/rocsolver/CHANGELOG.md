@@ -7,10 +7,20 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 ### Added
 ### Changed
+
+* Renamed the `abstol` parameter of SYEVJ/HEEVJ, SYGVJ/HEGVJ and GESVDJ to `reltol` and corrected its documentation: it is relative to the Frobenius norm of the matrix the Jacobi iteration acts on, not an absolute tolerance. Convergence is `off(A) <= reltol * ||A||_F` for SYEVJ/HEEVJ, the same test on `A^H A` (or `A A^H`) for GESVDJ, and on the reduced standard-form matrix for SYGVJ/HEGVJ. Function signatures and behavior are unchanged.
+* Corrected the SYEVJ/HEEVJ documentation for `A` on non-convergence: when eigenvectors are requested it holds the partially rotated vectors, not the unchanged input.
+
 ### Removed
 ### Optimized
 ### Resolved issues
+
+* Fixed SYEVJ/HEEVJ never reporting non-convergence (`info = 1`) for n <= 58 when `max_sweeps` was reached or an off-diagonal entry is NaN or Inf. GESVDJ and SYGVJ/HEGVJ inherit the fix, as do SYEVDJ/HEEVDJ and SYGVDJ/HEGVDJ when they call SYEVJ directly.
+
 ### Known issues
+
+* GESVDJ and GESDD compute the SVD from the eigendecomposition of `A^H A` (or `A A^H`), which squares the condition number: a single small singular value keeps a relative error of up to about `eps * sigma_max / sigma`, but several singular values near or below `sqrt(eps) * sigma_max` can lose all accuracy, and the singular vectors and backward error degrade as the condition number grows. Use GESVD when these matter.
+
 ### Upcoming changes
 
 
