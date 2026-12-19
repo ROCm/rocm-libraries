@@ -782,7 +782,7 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     # OddScaleSchemeError stops the build (a RuntimeError would become error
     # code -2).  The caller that knows them names the kernel and the region
     # (LogicalScheduler._emitLoop).
-    from .SubtileScaleEmit import OddScaleSchemeError    # (imported here, as LogicalScheduler.checkScaleFixOrder does)
+    from .SubtileScaleEmit import OddScaleSchemeError    # (imported here, as FinalOrderRules.ScaleFixOrder does)
     from .WaitAluInsertion import vgprPermRegisters
 
     def firstMfma():

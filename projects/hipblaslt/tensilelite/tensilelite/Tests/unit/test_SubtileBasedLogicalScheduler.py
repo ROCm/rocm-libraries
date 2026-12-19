@@ -8227,7 +8227,7 @@ class TestCheckEntryScaleUses:
 
 
 class TestCheckLocalReadsRetireBeforeMfmas:
-    """checkLocalReadsRetireBeforeMfmas: an MFMA must not read a register
+    """FinalOrderRules.ReadsRetireBeforeMfmas: an MFMA must not read a register
     whose ds_read is still in flight, along the bodies in run order."""
 
     @staticmethod
@@ -8256,9 +8256,16 @@ class TestCheckLocalReadsRetireBeforeMfmas:
         return name, body
 
     def _check(self, *bodies):
-        from tensilelite.Components.Subtile.ScheduleChecks import (
-            checkLocalReadsRetireBeforeMfmas)
-        return checkLocalReadsRetireBeforeMfmas(list(bodies))
+        """The MFMAs checked along bodies, which run back to back."""
+        from rocisa.code import Module
+        from tensilelite.Components.Subtile.FinalOrderCheck import (
+            ENTRY_DRAINED, EmittedFlow, checkFinalOrder)
+        from tensilelite.Components.Subtile.FinalOrderRules import ReadsRetireBeforeMfmas
+        code = Module("bodies")
+        for _name, body in bodies:
+            code.add(body)
+        flow = EmittedFlow(code, {id(body): name for name, body in bodies}, entry=ENTRY_DRAINED)
+        return checkFinalOrder(flow, [ReadsRetireBeforeMfmas()])["readsRetireBeforeMfmas"]["mfmas"]
 
     def test_a_read_retired_by_a_full_drain_may_be_used(self):
         from rocisa.instruction import SWaitCnt
@@ -8303,12 +8310,19 @@ class TestCheckLocalReadsRetireBeforeMfmas:
 class TestBodySequence:
     """_BodySequence gives a check several modules as one body."""
 
+    @staticmethod
+    def _mfmasChecked(arm):
+        from tensilelite.Components.Subtile.FinalOrderCheck import (
+            ENTRY_DRAINED, EmittedFlow, checkFinalOrder)
+        from tensilelite.Components.Subtile.FinalOrderRules import ReadsRetireBeforeMfmas
+        flow = EmittedFlow(arm, name=arm.name, entry=ENTRY_DRAINED)
+        return checkFinalOrder(flow, [ReadsRetireBeforeMfmas()])["readsRetireBeforeMfmas"]["mfmas"]
+
     def test_the_modules_are_walked_in_order_and_keep_their_instructions(self):
         from rocisa.code import Module
         from rocisa.instruction import SWaitCnt
         from tensilelite.Components.Subtile.InstructionPredicates import _bodyLeaves
-        from tensilelite.Components.Subtile.ScheduleChecks import (
-            _BodySequence, checkLocalReadsRetireBeforeMfmas)
+        from tensilelite.Components.Subtile.ScheduleChecks import _BodySequence
         helper = TestCheckLocalReadsRetireBeforeMfmas
         loop, store = Module("NLL_C0_FUSED"), Module("store")
         inner = Module("inner")
@@ -8328,23 +8342,21 @@ class TestBodySequence:
             "NLL_C0_FUSED", "inner", "inner", "store"]
         assert [len(module.items()) for module in (loop, inner, store)] == [2, 2, 1]
         assert read.parent.name == "NLL_C0_FUSED" and mfmas[1].parent.name == "store"
-        assert checkLocalReadsRetireBeforeMfmas([("NLL_C0_FUSED", arm)]) == 2
+        assert self._mfmasChecked(arm) == 2
 
     def test_a_read_in_flight_across_the_arms_modules_is_found(self):
         from rocisa.code import Module
-        from tensilelite.Components.Subtile.ScheduleChecks import (
-            _BodySequence, checkLocalReadsRetireBeforeMfmas)
+        from tensilelite.Components.Subtile.ScheduleChecks import _BodySequence
         helper = TestCheckLocalReadsRetireBeforeMfmas
         loop, store = Module("NLL_C0_FUSED"), Module("store")
         loop.add(helper._read(84))
         store.add(helper._mfma())
         with pytest.raises(RuntimeError, match="NLL_C0_FUSED: an MFMA reads v84"):
-            checkLocalReadsRetireBeforeMfmas(
-                [("NLL_C0_FUSED", _BodySequence("NLL_C0_FUSED", [loop, store]))])
+            self._mfmasChecked(_BodySequence("NLL_C0_FUSED", [loop, store]))
 
 
 class TestCheckBarriersFollowLocalReadDrain:
-    """checkBarriersFollowLocalReadDrain: no local read is in flight at a
+    """FinalOrderRules.BarriersFollowReadDrain: no local read is in flight at a
     main-loop barrier, over the back edge."""
 
     @staticmethod
@@ -8359,10 +8371,20 @@ class TestCheckBarriersFollowLocalReadDrain:
     def _read(register=84):
         return TestCheckLocalReadsRetireBeforeMfmas._read(register)
 
-    def _check(self, bodies):
-        from tensilelite.Components.Subtile.ScheduleChecks import (
-            checkBarriersFollowLocalReadDrain)
-        return checkBarriersFollowLocalReadDrain(bodies)
+    def _check(self, bodies, require=True):
+        """The barriers checked in the loop of bodies: its label, the bodies, the branch back."""
+        from rocisa.code import Label, Module
+        from rocisa.instruction import SCBranchSCC0
+        from tensilelite.Components.Subtile.FinalOrderCheck import (
+            ENTRY_DRAINED, EmittedFlow, checkFinalOrder)
+        from tensilelite.Components.Subtile.FinalOrderRules import BarriersFollowReadDrain
+        loop = Module("loop")
+        loop.add(Label("LoopBeginL", ""))
+        for _name, body in bodies:
+            loop.add(body)
+        loop.add(SCBranchSCC0("label_LoopBeginL", ""))
+        flow = EmittedFlow(loop, {id(body): name for name, body in bodies}, entry=ENTRY_DRAINED)
+        return checkFinalOrder(flow, [BarriersFollowReadDrain(require=require)])["barriersFollowReadDrain"]["barriers"]
 
     def test_a_barrier_behind_a_full_drain_passes(self):
         from rocisa.instruction import SBarrier, SWaitCnt
@@ -8383,10 +8405,12 @@ class TestCheckBarriersFollowLocalReadDrain:
             self._check(self._body(
                 SBarrier(comment="b"), SWaitCnt(dscnt=0, comment="drain"), self._read()))
 
-    def test_a_loop_with_no_barrier_reports_none_checked(self):
-        """The caller turns a count of zero into an error."""
+    def test_a_loop_with_no_barrier_is_an_error_unless_none_is_required(self):
         from rocisa.instruction import SWaitCnt
-        assert self._check(self._body(self._read(), SWaitCnt(dscnt=0, comment="drain"))) == 0
+        body = self._body(self._read(), SWaitCnt(dscnt=0, comment="drain"))
+        with pytest.raises(RuntimeError, match="^the main-loop barrier check found no s_barrier$"):
+            self._check(body)
+        assert self._check(body, require=False) == 0
 
 
 class TestSplitBalancedCells:

@@ -77,8 +77,10 @@ def _emit_recording(gfx950_iim, assembler, mi, **over):
 
     Returns the assembly and a dict: the halfDisjoint value each _emitLoop
     call saw, the number of calls of the half scheduler and of each main-loop
-    LDS check, whether a schedule moved its entry scale reads out of C0, and
-    per region label the instructions each scale order check walked."""
+    LDS check, the main-loop barriers the final-order check held, whether a
+    schedule moved its entry scale reads out of C0, and per region label
+    the instructions the scale fix order rule walked: under the label alone
+    when the region was emitted, with " (final order)" on what is emitted."""
     from tensilelite.Components.Subtile import (
         InstructionScheduler, LogicalScheduler as ls, ScheduleChecks)
     seen = {"emitLoop": [], "halves": 0, "overwrites": 0, "reads": 0, "barriers": 0,
@@ -86,7 +88,7 @@ def _emit_recording(gfx950_iim, assembler, mi, **over):
     emitLoop = ls.LogicalScheduler._emitLoop
     scheduleHalf = InstructionScheduler.instructionScheduleHalf
     qualify = ls.LogicalScheduler._entry_scales_qualify
-    scaleOrder = ls.checkScaleFixOrder
+    finalOrder = ls.checkFinalOrder
 
     def recordEmitLoop(self, *args, **kwargs):
         seen["emitLoop"].append(self.halfDisjoint)
@@ -100,9 +102,16 @@ def _emit_recording(gfx950_iim, assembler, mi, **over):
         seen["entryScales"].append(qualify(self))
         return seen["entryScales"][-1]
 
-    def recordScaleOrder(module, selectorVgprs, where):
-        seen["scaleOrder"][where.split(": ", 1)[1]] = _code(str(module))
-        return scaleOrder(module, selectorVgprs, where)
+    def recordFinalOrder(flow, rules, kernel=""):
+        for rule in rules:
+            if isinstance(rule, ls.ScaleFixOrder):
+                walked = {}
+                for inst, region in zip(flow.items, flow.region):
+                    walked.setdefault(region + rule.suffix, []).append(str(inst))
+                seen["scaleOrder"].update({where: _code("".join(text)) for where, text in walked.items()})
+        counts = finalOrder(flow, rules, kernel=kernel)
+        seen["barriers"] += counts.get("barriersFollowReadDrain", {}).get("barriers", 0)
+        return counts
 
     def counting(key, check):
         def counted(*args, **kwargs):
@@ -115,10 +124,9 @@ def _emit_recording(gfx950_iim, assembler, mi, **over):
         mp.setattr(ls.LogicalScheduler, "_entry_scales_qualify", recordQualify)
         mp.setattr(InstructionScheduler, "instructionScheduleHalf", recordHalf)
         for key, name in (("overwrites", "checkMainLoopLdsOverwrites"),
-                          ("reads", "checkMainLoopLdsReads"),
-                          ("barriers", "checkBarriersFollowLocalReadDrain")):
+                          ("reads", "checkMainLoopLdsReads")):
             mp.setattr(ScheduleChecks, name, counting(key, getattr(ScheduleChecks, name)))
-        mp.setattr(ls, "checkScaleFixOrder", recordScaleOrder)
+        mp.setattr(ls, "checkFinalOrder", recordFinalOrder)
         src = _emit(gfx950_iim, assembler, mi, **dict(_DU128, **over))
     return src, seen
 
@@ -537,17 +545,32 @@ def _region(order):
     return container, region
 
 
-def _final_order(container, isGfx1250=False, fusedExitArms=None):
-    """LogicalScheduler._holdScaleFixesInFinalOrder on a scheduler that has only what the pass reads."""
+def _final_order_scheduler(isGfx1250=False, fusedExitArms=None):
+    """A scheduler that has only what the passes over the final order of the scale fix-ups read."""
     from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
     scheduler = types.SimpleNamespace(
         config=types.SimpleNamespace(scaleGroupReadTensors=("SA",)),
         _emitter=types.SimpleNamespace(tileInfoMap={"SA": types.SimpleNamespace(scalePermSelVgpr=9)}),
         _regionLabels={"MAINLOOP_C0"}, _fusedExitArms=fusedExitArms or {})
-    scheduler._padAndCheckScaleFixes = types.MethodType(LogicalScheduler._padAndCheckScaleFixes, scheduler)
+    for method in ("_padAndCheckScaleFixes", "_scaleFixSelectors", "_scaleFixRegions"):
+        setattr(scheduler, method, types.MethodType(getattr(LogicalScheduler, method), scheduler))
     writer = types.SimpleNamespace(states=types.SimpleNamespace(
         kernelName="some_kernel", archCaps={"HasWmmaArbStallBit": isGfx1250}))
+    return scheduler, writer
+
+
+def _final_order(container, isGfx1250=False, fusedExitArms=None):
+    """LogicalScheduler._holdScaleFixesInFinalOrder: every region padded and checked on its own (the tail loop)."""
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
+    scheduler, writer = _final_order_scheduler(isGfx1250, fusedExitArms)
     LogicalScheduler._holdScaleFixesInFinalOrder(scheduler, writer, (container,))
+
+
+def _pad_final_order(container, isGfx1250=False, fusedExitArms=None):
+    """LogicalScheduler._padScaleFixesInFinalOrder: the pad alone (the loop and its exits, which _checkFinalOrder holds)."""
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
+    scheduler, writer = _final_order_scheduler(isGfx1250, fusedExitArms)
+    LogicalScheduler._padScaleFixesInFinalOrder(scheduler, writer, (container,))
 
 
 def _mnemonics(region):
@@ -625,13 +648,89 @@ def test_final_order_holds_a_region_once(monkeypatch):
     reached by the walk and through the arm, it is checked once."""
     from tensilelite.Components.Subtile import LogicalScheduler as ls
     checked = []
-    check = ls.checkScaleFixOrder
-    monkeypatch.setattr(ls, "checkScaleFixOrder",
-                        lambda module, selectors, where: checked.append(where) or check(module, selectors, where))
+    check = ls.checkFinalOrder
+
+    def record(flow, rules, kernel=""):
+        checked.append("%s: %s" % (kernel, flow.region[0]))
+        return check(flow, rules, kernel=kernel)
+
+    monkeypatch.setattr(ls, "checkFinalOrder", record)
     container, region = _region("read3 read5 wait fix3 mfma3")
     _final_order(container, fusedExitArms={"NGLL_C0_INIT": [region]})
     assert checked == ["some_kernel: MAINLOOP_C0 (final order)"]
     assert _mnemonics(region).count("s_nop") == 1
+
+
+@pytest.mark.parametrize("isGfx1250, nops", [(False, 1), (True, 0)])
+def test_pad_of_the_final_order_rewrites_in_place_and_checks_nothing(monkeypatch, isGfx1250, nops):
+    """The loop and its exits are padded region by region and then held as a
+    whole (_checkFinalOrder): the pad itself is not a check."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    monkeypatch.setattr(ls, "checkFinalOrder", lambda *args, **kwargs: pytest.fail("the pad checked"))
+    container, region = _region("read3 read5 wait1 fix3 mfma3")     # the wait covers nothing: a check would refuse it
+    _pad_final_order(container, isGfx1250=isGfx1250)
+    assert container.items()[0] is region
+    assert _mnemonics(region).count("s_nop") == nops
+    container, loop, arms = _fused_arm("read3 read5 wait fix3 mfma3")
+    _pad_final_order(container, isGfx1250=isGfx1250, fusedExitArms=arms)
+    assert arms["NLL_C0_FUSED"][0] is loop and _mnemonics(loop).count("s_nop") == nops
+
+
+def _check_final_order(container, fusedExitArms=None, regionLabels=("MAINLOOP_C0",)):
+    """LogicalScheduler._checkFinalOrder on a scheduler that has only what it reads; the loop is container."""
+    from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
+    scheduler, writer = _final_order_scheduler(fusedExitArms=fusedExitArms)
+    scheduler.__dict__.update(halfDisjoint=False, _nextEpochScaleReads=[], _tail_merged_scheduler=None,
+                              _regionLabels=set(regionLabels))
+    for method in ("_finalOrderRegions", "_mainLoopBodies"):
+        setattr(scheduler, method, types.MethodType(getattr(LogicalScheduler, method), scheduler))
+    return LogicalScheduler._checkFinalOrder(scheduler, writer, container, container)
+
+
+def test_final_order_check_refuses_a_region_whose_wait_no_longer_covers_a_scale_read():
+    """What _holdScaleFixesInFinalOrder held region by region, the one walk
+    over the loop and its exits holds as well, under the same name.  The
+    loop is entered with anything in flight, so the regions drain first."""
+    import tensilelite.Components.Subtile.SubtileScaleEmit as SSE
+    container, _region_ = _region("read3 read5 wait fix3 data data mfma3")
+    assert _check_final_order(container)["scaleFixOrder"] == {"fixUps": 1}
+    container, _region_ = _region("wait read3 read5 wait1 fix3 data data mfma3")
+    with pytest.raises(SSE.OddScaleSchemeError,
+                       match=r"^some_kernel: MAINLOOP_C0 \(final order\): a scale fix-up comes before the read of v5"):
+        _check_final_order(container)
+    container, _loop, arms = _fused_arm("wait read3 read5 wait1 fix3 data data mfma3")
+    with pytest.raises(SSE.OddScaleSchemeError,
+                       match=r"^some_kernel: NLL_C0_FUSED \(final order\): a scale fix-up comes before the read of v5"):
+        _check_final_order(container, fusedExitArms=arms, regionLabels=())
+
+
+def test_final_order_check_refuses_a_fix_left_next_to_its_mfma():
+    """The pad runs ahead of the check; a region that reaches the check
+    unpadded is refused, not emitted."""
+    import tensilelite.Components.Subtile.SubtileScaleEmit as SSE
+    container, _region_ = _region("read3 read5 wait fix3 mfma3")
+    with pytest.raises(SSE.OddScaleSchemeError,
+                       match=r"^some_kernel: MAINLOOP_C0 \(final order\): an MFMA reads v3 with 0 instruction\(s\) between it and "):
+        _check_final_order(container)
+    _pad_final_order(container)
+    _check_final_order(container)
+
+
+def test_final_order_check_follows_a_read_from_one_region_into_the_next():
+    """A straight-line walk of one region forgets what the region before
+    left in flight; the one walk does not."""
+    import tensilelite.Components.Subtile.SubtileScaleEmit as SSE
+    from rocisa.code import Module
+    build = _instructions()
+    container = Module("loop")
+    for name, order in (("MAINLOOP_C0", "wait fix3 data data mfma3 read3"), ("MAINLOOP_C1", "fix3 wait data data mfma3")):
+        region = Module(name)
+        for item in order.split():
+            region.add(build[item]())
+        container.add(region)
+    with pytest.raises(SSE.OddScaleSchemeError,
+                       match=r"^some_kernel: MAINLOOP_C1 \(final order\): a scale fix-up comes before the read of v3"):
+        _check_final_order(container, regionLabels=("MAINLOOP_C0", "MAINLOOP_C1"))
 
 
 def test_final_order_skips_a_kernel_without_group_read_scales():
