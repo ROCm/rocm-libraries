@@ -1,0 +1,884 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Every shipped conv kernel, one at a time: catalog, shapes, build, run, reference.
+
+The shipped convolution kernels are the records of the instance catalogs in
+``dispatch/grouped_convolution_instances/`` (``<arch>_<direction>.json``). This
+module walks them one instance at a time and takes each through the code the
+provider ships with:
+
+* :func:`catalogs` / :func:`catalog_instances` read the catalog files
+  (:func:`dispatch.grouped_convolution.load_instance_list`), so a record added
+  to a catalog is an instance here with no other change. :class:`ConvInstance`
+  is one record; its :attr:`~ConvInstance.id` is stable across catalog edits
+  (it ends in the identity's hash, not the record's position).
+* :func:`smallest_shapes` derives small problems the instance accepts from its
+  own acceptance rule: the dispatcher's admission of the pinned instance
+  (``candidate.admits``: the AOT binary's capability check, the direct
+  families' knob re-validation, the launch bounds). It starts from the probe
+  problem the binary is built against (:func:`kernels.conv.aot_jobs._probe_problem`,
+  :func:`kernels.conv.direct_aot_jobs.probe_problem`) and shrinks one extent
+  at a time while admission still holds. No corpus and no realistic shapes.
+* :func:`build` dispatches the shape with the instance pinned
+  (``spec_id=<label>``, :func:`dispatch.grouped_convolution.dispatch_conv_grouped`),
+  takes the dispatcher's launch plan (:func:`~dispatch.grouped_convolution.launch_plan_for`)
+  and lowers every kernel the plan launches -- the instance and its helpers,
+  each from the job ``--compile-all`` builds its identity from -- to LLVM IR
+  for COMGR. Host only: no GPU and no compile.
+* :func:`compile` turns a :class:`BuiltKernel` into code objects with COMGR,
+  for any arch on any host.
+* :func:`run` launches every step of the plan on the current GPU (which must
+  be of the instance's arch) and returns the output; :func:`reference` is the
+  float64 CPU reference of :mod:`builders.common.conv_reference`;
+  :func:`compare` judges one against the other and refuses an output that was
+  not written, or a reference of zeros that any output would match.
+
+Example (a gfx950 GPU)::
+
+    inst = catalog_instances("gfx950", "fwd")[0]
+    for shape in smallest_shapes(inst):
+        built = build(inst, shape)
+        inputs = make_inputs(inst, shape)
+        got = run(compile(built), inputs)
+        verdict = compare(got, reference(inst, shape, inputs), tol=5e-2)
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import json
+import os
+import re
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from dispatch import grouped_convolution as gc
+from kernels.common.conv_implicit_gemm import ConvProblem
+from kernels.conv.kernel_identity import KernelIdentity
+
+__all__ = [
+    "DEFAULT_SEED",
+    "POISON",
+    "BuiltKernel",
+    "CompiledKernel",
+    "ConvInstance",
+    "ConvShape",
+    "InstanceShapeError",
+    "Verdict",
+    "admits",
+    "build",
+    "catalog_instances",
+    "catalogs",
+    "check",
+    "compare",
+    "compile",
+    "instance_by_id",
+    "instances",
+    "kernel_def",
+    "make_inputs",
+    "output_buffer",
+    "read_instance_ids",
+    "reference",
+    "run",
+    "smallest_shape",
+    "smallest_shapes",
+]
+
+#: The catalog files: ``<arch>_<direction>.json`` in the dispatcher's folder.
+_CATALOG_DIR = Path(gc.__file__).resolve().with_name("grouped_convolution_instances")
+_CATALOG_NAME = re.compile(r"(?P<arch>gfx[0-9a-z]+)_(?P<direction>fwd|dgrad|wgrad)")
+
+#: Seed of :func:`make_inputs`.
+DEFAULT_SEED = 20261218
+
+
+# ---------------------------------------------------------------------------
+# Catalogs
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ConvInstance:
+    """One catalog record: a shipped kernel.
+
+    ``index`` is the record's position in its catalog file, ``record`` its
+    sparse JSON record and ``identity`` the AOT identity it spells (the key
+    its binary is built and dispatched under).
+    """
+
+    arch: str
+    direction: str
+    index: int
+    algorithm: str
+    dtype: str
+    record: Mapping[str, Any] = field(compare=False, hash=False)
+    identity: KernelIdentity
+
+    @property
+    def label(self) -> str:
+        """The identity's lossless name: the dispatcher's ``spec_id``."""
+        return self.identity.label()
+
+    @property
+    def id(self) -> str:
+        """``<arch>/<direction>/<algorithm>/<dtype>/<hash>``: readable, and
+        stable while the catalog grows (the hash is the identity's, so a
+        record keeps its id when others are added or reordered)."""
+        return (
+            f"{self.arch}/{self.direction}/{self.algorithm}/{self.dtype}/"
+            f"{self.identity.stable_hash()[:10]}"
+        )
+
+
+def catalogs() -> list[tuple[str, str]]:
+    """``(arch, direction)`` of every catalog file, sorted."""
+    found = []
+    for path in _CATALOG_DIR.glob("*.json"):
+        m = _CATALOG_NAME.fullmatch(path.stem)
+        if m is not None:
+            found.append((m["arch"], m["direction"]))
+    return sorted(found)
+
+
+@functools.cache
+def _catalog(arch: str, direction: str) -> tuple[ConvInstance, ...]:
+    lst = gc.load_instance_list(_CATALOG_DIR / f"{arch}_{direction}.json")
+    return tuple(
+        ConvInstance(
+            arch=arch,
+            direction=direction,
+            index=i,
+            algorithm=identity.algorithm,
+            dtype=identity.dtype_a,
+            record=lst.record(identity),
+            identity=identity,
+        )
+        for i, identity in enumerate(lst.identities)
+    )
+
+
+def catalog_instances(arch: str, direction: str) -> list[ConvInstance]:
+    """The instances of ``arch``'s ``direction`` catalog, in file order."""
+    return list(_catalog(arch, direction))
+
+
+def instance_by_id(instance_id: str) -> ConvInstance:
+    """The instance whose :attr:`~ConvInstance.id` (or label) is ``instance_id``."""
+    for arch, direction in catalogs():
+        for inst in _catalog(arch, direction):
+            if instance_id in (inst.id, inst.label):
+                return inst
+    raise KeyError(f"no catalog instance {instance_id!r}")
+
+
+def read_instance_ids(path: Path) -> frozenset[str]:
+    """The instance ids (or labels) listed in ``path``: one per line, blank
+    lines and ``#`` comments ignored."""
+    ids = set()
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            ids.add(line)
+    return frozenset(ids)
+
+
+# ---------------------------------------------------------------------------
+# Shapes
+# ---------------------------------------------------------------------------
+
+
+class InstanceShapeError(ValueError):
+    """An instance no small shape can be derived for, with why."""
+
+
+@dataclass(frozen=True)
+class ConvShape:
+    """A 2-D grouped convolution: NHWC activations, KYXC filter, ``C`` and
+    ``K`` the totals over ``G`` groups. A dgrad or wgrad shape describes the
+    same convolution as its forward one."""
+
+    N: int
+    C: int
+    K: int
+    Hi: int
+    Wi: int
+    Y: int
+    X: int
+    G: int = 1
+    stride_h: int = 1
+    stride_w: int = 1
+    pad_h: int = 0
+    pad_w: int = 0
+    dilation_h: int = 1
+    dilation_w: int = 1
+
+    @property
+    def cpg(self) -> int:
+        return self.C // self.G
+
+    @property
+    def kpg(self) -> int:
+        return self.K // self.G
+
+    def problem(self) -> ConvProblem:
+        return ConvProblem(
+            N=self.N,
+            Hi=self.Hi,
+            Wi=self.Wi,
+            C=self.C,
+            K=self.K,
+            Y=self.Y,
+            X=self.X,
+            sH=self.stride_h,
+            sW=self.stride_w,
+            pH=self.pad_h,
+            pW=self.pad_w,
+            dH=self.dilation_h,
+            dW=self.dilation_w,
+            groups=self.G,
+        )
+
+    def request(self, instance: ConvInstance) -> gc.ConvGroupedRequest:
+        """The dispatcher request of this shape with ``instance`` pinned, at
+        the LLVM flavor its binary is built for."""
+        return gc.ConvGroupedRequest(
+            N=self.N,
+            C=self.C,
+            K=self.K,
+            Hi=self.Hi,
+            Wi=self.Wi,
+            Y=self.Y,
+            X=self.X,
+            G=self.G,
+            stride_h=self.stride_h,
+            stride_w=self.stride_w,
+            pad_h=self.pad_h,
+            pad_w=self.pad_w,
+            dilation_h=self.dilation_h,
+            dilation_w=self.dilation_w,
+            arch=instance.arch,
+            dtype=instance.dtype,
+            direction=instance.direction,
+            spec_id=instance.label,
+            llvm_flavor=instance.identity.llvm_flavor,
+        )
+
+    def short(self) -> str:
+        geometry = (
+            f"f{self.Y}x{self.X}-s{self.stride_h}x{self.stride_w}"
+            f"-p{self.pad_h}x{self.pad_w}-d{self.dilation_h}x{self.dilation_w}"
+        )
+        return f"n{self.N}-c{self.C}-k{self.K}-g{self.G}-{self.Hi}x{self.Wi}-{geometry}"
+
+
+@functools.cache
+def _candidates(direction: str) -> dict[str, Any]:
+    return {c.name: c for c in gc.conv_grouped_candidates(direction)}
+
+
+def _candidate(instance: ConvInstance):
+    try:
+        return _candidates(instance.direction)[instance.label]
+    except KeyError:
+        raise InstanceShapeError(
+            f"{instance.id} is in its catalog but not registered with the dispatcher"
+        ) from None
+
+
+def admits(instance: ConvInstance, shape: ConvShape) -> tuple[bool, str]:
+    """The dispatcher's verdict on running ``instance`` on ``shape``."""
+    try:
+        return _candidate(instance).admits(shape.request(instance))
+    except (ValueError, ZeroDivisionError) as e:
+        return False, str(e)
+
+
+def _probe_shape(instance: ConvInstance) -> ConvShape:
+    """The problem ``instance``'s binary is built against (the probe of the
+    job ``--compile-all`` builds it from), as a shape."""
+    ident = instance.identity
+    if ident.is_direct:
+        from kernels.conv.direct_aot_jobs import (
+            DirectCaps,
+            direct_job_for_identity,
+            probe_problem,
+        )
+
+        job = direct_job_for_identity(ident)
+        knobs = json.loads(ident.knobs) if ident.knobs else {}
+        caps = DirectCaps(**job.caps) if isinstance(job.caps, dict) else job.caps
+        p = probe_problem(caps, ident.dtype_a, ident.algorithm, knobs)
+        return ConvShape(
+            N=p.N,
+            C=p.groups * p.cpg,
+            K=p.groups * p.kpg,
+            Hi=p.H,
+            Wi=p.W,
+            Y=p.KH,
+            X=p.KW,
+            G=p.groups,
+            stride_h=p.stride,
+            stride_w=p.stride,
+            pad_h=p.PAD,
+            pad_w=p.PAD_W,
+            dilation_h=p.dil_h,
+            dilation_w=p.dil_w,
+        )
+    from kernels.conv.aot_jobs import _probe_problem, job_for_identity
+
+    job = job_for_identity(ident)
+    p = _probe_problem(job.direction, job.caps)
+    if p.is_3d:
+        raise InstanceShapeError(f"{instance.id}: a 3-D instance (2-D shapes only)")
+    return ConvShape(
+        N=p.N,
+        C=p.C,
+        K=p.K,
+        Hi=p.Hi,
+        Wi=p.Wi,
+        Y=p.Y,
+        X=p.X,
+        G=p.groups,
+        stride_h=p.sH,
+        stride_w=p.sW,
+        pad_h=p.pH,
+        pad_w=p.pW,
+        dilation_h=p.dH,
+        dilation_w=p.dW,
+    )
+
+
+def _out_extent(size: int, filt: int, stride: int, pad: int, dil: int) -> int:
+    return (size + 2 * pad - (filt - 1) * dil - 1) // stride + 1
+
+
+def _taps_covered(size: int, filt: int, stride: int, pad: int, dil: int) -> bool:
+    """Whether every filter tap reads an in-bounds input for some output."""
+    out = _out_extent(size, filt, stride, pad, dil)
+    rows = [o * stride - pad for o in range(max(out, 0))]
+    return all(any(0 <= r + tap * dil < size for r in rows) for tap in range(filt))
+
+
+def _grid_of(instance: ConvInstance, shape: ConvShape) -> tuple[int, int, int]:
+    """Launch grid of ``instance``'s own kernel on ``shape``."""
+    plan = gc.launch_plan_for(shape.request(instance), _spec(instance))
+    for step in plan.steps:
+        if step.identity == instance.identity:
+            return tuple(step.grid)
+    return tuple(plan.steps[-1].grid)
+
+
+@functools.cache
+def _specs(direction: str) -> dict[str, gc.ConvInstanceSpec]:
+    return {
+        spec.name: spec
+        for spec in gc.registered_conv_grouped_instances(None, direction=direction)
+    }
+
+
+def _spec(instance: ConvInstance) -> gc.ConvInstanceSpec:
+    try:
+        return _specs(instance.direction)[instance.label]
+    except KeyError:
+        raise InstanceShapeError(
+            f"{instance.id} is not registered with the dispatcher"
+        ) from None
+
+
+#: The values one extent is shrunk through, smallest first.
+_LADDER = tuple(
+    sorted(
+        set(range(1, 17))
+        | {20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256}
+        | {320, 384, 448, 512, 640, 768, 1024, 2048, 4096}
+    )
+)
+
+
+def _shrink(start: ConvShape, keep) -> ConvShape:
+    """A locally smallest shape below ``start`` for which ``keep`` holds:
+    each extent in turn takes the smallest ladder value that keeps it, until
+    none moves. ``N``, ``Hi``, ``Wi``, ``G`` and the per-group channel counts
+    shrink; the filter geometry stays the probe's."""
+
+    def with_dim(s: ConvShape, dim: str, v: int) -> ConvShape:
+        if dim == "cpg":
+            return replace(s, C=v * s.G)
+        if dim == "kpg":
+            return replace(s, K=v * s.G)
+        if dim == "G":
+            return replace(s, G=v, C=s.cpg * v, K=s.kpg * v)
+        return replace(s, **{dim: v})
+
+    def value(s: ConvShape, dim: str) -> int:
+        return getattr(s, dim)
+
+    shape = start
+    for _ in range(4):
+        moved = False
+        for dim in ("N", "G", "cpg", "kpg", "Hi", "Wi"):
+            current = value(shape, dim)
+            for v in _LADDER:
+                if v >= current:
+                    break
+                trial = with_dim(shape, dim, v)
+                if keep(trial):
+                    shape, moved = trial, True
+                    break
+        if not moved:
+            break
+    return shape
+
+
+#: Batches, image rows and columns tried when the probe problem itself is
+#: refused: a family only offered where most of its padded tile (batch tiles
+#: included) is real work, or where its tile width is one a sweep of that
+#: width would try.
+_START_BATCHES = (1, 2, 4, 8)
+_START_ROWS = (4, 8, 12, 16, 24, 32, 48, 64)
+_START_COLS = tuple(range(8, 513, 8))
+
+
+def _admitted_start(instance: ConvInstance, probe: ConvShape) -> ConvShape:
+    """An admitted shape to shrink from: the probe problem, with a batch of
+    two when that is admitted too; when the probe is refused, the smallest
+    rescaled batch, image and channel count of the probe's geometry that is
+    admitted."""
+    ok, why = admits(instance, probe)
+    if ok:
+        batched = replace(probe, N=max(2, probe.N))
+        return batched if admits(instance, batched)[0] else probe
+    tried = sorted(
+        (
+            replace(probe, N=n, Hi=h, Wi=w, C=probe.C * c, K=probe.K * k)
+            for n in _START_BATCHES
+            for h in _START_ROWS
+            for w in _START_COLS
+            for c in (1, 2, 4)
+            for k in (1, 2, 4)
+        ),
+        key=lambda s: (s.N * s.Hi * s.Wi * (s.C + s.K), s.N, s.Hi, s.Wi),
+    )
+    for shape in tried:
+        if admits(instance, shape)[0]:
+            return shape
+    raise InstanceShapeError(
+        f"{instance.id}: the dispatcher refuses its own probe problem "
+        f"{probe.short()} ({why}) and every rescaled image of it"
+    )
+
+
+def smallest_shapes(instance: ConvInstance) -> list[ConvShape]:
+    """Small shapes ``instance`` accepts, smallest first: one or two.
+
+    Both keep the probe's filter geometry and are admitted by the
+    dispatcher. The first is the smallest the shrink finds that still has a
+    batch of two, two groups (when the probe is grouped), an output of at
+    least two rows and columns, and every filter tap reading the image. The
+    second, when it differs, also spans at least two workgroups on every
+    grid axis the probe spans several on: a full tile next to a partial one.
+
+    Raises :class:`InstanceShapeError` naming why when none can be derived
+    (an unbuildable identity, a probe the dispatcher refuses, ...).
+    """
+    try:
+        probe = _probe_shape(instance)
+    except LookupError as e:
+        raise InstanceShapeError(f"{instance.id}: no build job: {e}") from None
+    probe = _admitted_start(instance, probe)
+    p_ho = _out_extent(probe.Hi, probe.Y, probe.stride_h, probe.pad_h, probe.dilation_h)
+    p_wo = _out_extent(probe.Wi, probe.X, probe.stride_w, probe.pad_w, probe.dilation_w)
+    floors = {
+        "N": min(2, probe.N),
+        "G": min(2, probe.G),
+        "Ho": min(2, p_ho),
+        "Wo": min(2, p_wo),
+    }
+    taps_h = _taps_covered(
+        probe.Hi, probe.Y, probe.stride_h, probe.pad_h, probe.dilation_h
+    )
+    taps_w = _taps_covered(
+        probe.Wi, probe.X, probe.stride_w, probe.pad_w, probe.dilation_w
+    )
+
+    def small(s: ConvShape) -> bool:
+        ho = _out_extent(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
+        wo = _out_extent(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w)
+        if s.N < floors["N"] or s.G < floors["G"]:
+            return False
+        if ho < floors["Ho"] or wo < floors["Wo"]:
+            return False
+        if taps_h and not _taps_covered(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h):
+            return False
+        if taps_w and not _taps_covered(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w):
+            return False
+        return admits(instance, s)[0]
+
+    first = _shrink(probe, small)
+    probe_grid = _grid_of(instance, probe)
+
+    def spans(s: ConvShape) -> bool:
+        if not small(s):
+            return False
+        grid = _grid_of(instance, s)
+        return all(g >= 2 for g, pg in zip(grid, probe_grid) if pg >= 2)
+
+    second = _shrink(probe, spans)
+    return [first] if second == first else [first, second]
+
+
+def smallest_shape(instance: ConvInstance) -> ConvShape:
+    """The first of :func:`smallest_shapes`."""
+    return smallest_shapes(instance)[0]
+
+
+# ---------------------------------------------------------------------------
+# Build and compile
+# ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _llvm_flavor(flavor: str) -> Iterator[None]:
+    """Lower to ``flavor`` inside (the flavor an identity is built for)."""
+    previous = os.environ.get("ROCKE_LLVM_FLAVOR")
+    os.environ["ROCKE_LLVM_FLAVOR"] = flavor
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("ROCKE_LLVM_FLAVOR", None)
+        else:
+            os.environ["ROCKE_LLVM_FLAVOR"] = previous
+
+
+def kernel_def(identity: KernelIdentity):
+    """The kernel IR of one AOT identity, built from the job ``--compile-all``
+    builds it from (the dispatcher's ``build`` for an instance; the same jobs
+    for the helpers a plan launches)."""
+    from kernels.conv.aot_jobs import job_for_identity, kernel_for_job
+    from kernels.conv.direct_aot_jobs import (
+        direct_job_for_identity,
+        direct_kernel_for_job,
+    )
+
+    with _llvm_flavor(identity.llvm_flavor):
+        if identity.is_direct:
+            job = direct_job_for_identity(identity)
+            return direct_kernel_for_job(job, identity.arch, identity.dtype_a)[0]
+        job = job_for_identity(identity)
+        return kernel_for_job(job, identity.arch, identity.dtype_a)[0]
+
+
+@dataclass(frozen=True)
+class BuiltKernel:
+    """An instance built for one shape, on the host: the pinned dispatch
+    request, the dispatcher's launch plan and, for every kernel the plan
+    launches, its COMGR input (LLVM IR text, ISA name, options)."""
+
+    instance: ConvInstance
+    shape: ConvShape
+    request: gc.ConvGroupedRequest
+    plan: gc.ConvLaunchPlan
+    kernels: Mapping[KernelIdentity, Any]
+
+    @property
+    def main(self):
+        """The COMGR input of the instance's own kernel."""
+        return self.kernels[self.instance.identity]
+
+    @property
+    def kernel_name(self) -> str:
+        return self.main.kernel_name
+
+    @property
+    def isa(self) -> str:
+        return self.main.isa
+
+    @property
+    def llvm_text(self) -> str:
+        return self.main.llvm_text
+
+
+def build(instance: ConvInstance, shape: ConvShape) -> BuiltKernel:
+    """Dispatch ``shape`` with ``instance`` pinned, take its launch plan and
+    lower every kernel of the plan. Host only: no GPU, no COMGR compile.
+    Lowered by the Python engine, whose IR the C++ engine's is held
+    byte-identical to.
+
+    Raises ``ValueError`` when the dispatcher refuses the pinned request.
+    """
+    from rocke.helpers.compile import lower_kernel_for_comgr
+
+    request = shape.request(instance)
+    result = gc.dispatch_conv_grouped(request)
+    spec = result.spec
+    if spec.name != instance.label:
+        raise ValueError(f"dispatch picked {spec.name}, not the pinned instance")
+    plan = gc.launch_plan_for(request, spec)
+    kernels: dict[KernelIdentity, Any] = {}
+    for step in plan.steps:
+        ident = step.identity
+        if ident is None or ident in kernels:
+            continue
+        with _llvm_flavor(ident.llvm_flavor):
+            kernel = result.build() if ident == spec.identity else kernel_def(ident)
+            kernels[ident] = lower_kernel_for_comgr(
+                kernel, arch=ident.arch, backend="python"
+            )
+    if instance.identity not in kernels:
+        raise ValueError(f"the launch plan of {instance.id} does not launch it")
+    return BuiltKernel(instance, shape, request, plan, kernels)
+
+
+@dataclass(frozen=True)
+class CompiledKernel:
+    """A :class:`BuiltKernel` and the code object of each of its kernels."""
+
+    built: BuiltKernel
+    code_objects: Mapping[KernelIdentity, bytes]
+
+
+def _older_compiler_note(flavor: str) -> str:
+    """Why a compile of ``flavor`` IR may fail here: the loaded COMGR's LLVM
+    is older than the flavor's, or ``""``."""
+    from rocke.runtime.comgr import loaded_compiler_info
+
+    info = loaded_compiler_info()
+    if info is None or info.llvm_version is None:
+        return ""
+    loaded = info.llvm_version[0]
+    if loaded >= int(flavor.removeprefix("llvm")):
+        return ""
+    return (
+        f" (the instance is lowered for {flavor}; the loaded COMGR is LLVM "
+        f"{loaded}: ROCKE_COMGR_LIB selects a newer one)"
+    )
+
+
+def compile(built: BuiltKernel) -> CompiledKernel:
+    """Compile every kernel of ``built`` with COMGR (any arch, any host).
+
+    A failure names the kernel and, when the loaded COMGR is older than the
+    LLVM flavor the instance is lowered for, says so.
+    """
+    from rocke.helpers.compile import compile_comgr_input
+
+    code_objects = {}
+    for ident, comgr_input in built.kernels.items():
+        try:
+            code_objects[ident] = compile_comgr_input(comgr_input)
+        except RuntimeError as e:
+            raise RuntimeError(
+                f"COMGR failed on {comgr_input.kernel_name} of {built.instance.id}"
+                f"{_older_compiler_note(ident.llvm_flavor)}: {e}"
+            ) from e
+    return CompiledKernel(built, code_objects)
+
+
+# ---------------------------------------------------------------------------
+# Inputs, run, reference
+# ---------------------------------------------------------------------------
+
+
+def _operand_shapes(shape: ConvShape) -> dict[str, tuple[int, ...]]:
+    p = shape.problem()
+    return {
+        "x": (p.N, p.Hi, p.Wi, p.C),
+        "y": (p.N, p.Ho, p.Wo, p.K),
+        "dy": (p.N, p.Ho, p.Wo, p.K),
+        "dx": (p.N, p.Hi, p.Wi, p.C),
+        "w": (p.K, p.Y, p.X, p.cpg),
+        "dw": (p.K, p.Y, p.X, p.cpg),
+        "dw16": (p.K, p.Y, p.X, p.cpg),
+    }
+
+
+#: Input and output buffers of each direction (the dispatcher's operand names).
+_IO = {
+    "fwd": (("x", "w"), "y"),
+    "dgrad": (("dy", "w"), "dx"),
+    "wgrad": (("dy", "x"), "dw"),
+}
+
+
+def make_inputs(
+    instance: ConvInstance, shape: ConvShape, seed: int = DEFAULT_SEED
+) -> dict[str, np.ndarray]:
+    """Uniform ``[-1, 1)`` inputs of ``instance``'s direction, stored in its
+    dtype, from ``seed``."""
+    from rocke.numeric import storage
+
+    rng = np.random.default_rng(seed)
+    shapes = _operand_shapes(shape)
+    return {
+        name: storage.encode(rng.uniform(-1.0, 1.0, shapes[name]), instance.dtype)
+        for name in _IO[instance.direction][0]
+    }
+
+
+def reference(
+    instance: ConvInstance, shape: ConvShape, inputs: Mapping[str, np.ndarray]
+) -> np.ndarray:
+    """The float64 output :mod:`builders.common.conv_reference` computes from
+    the stored ``inputs``."""
+    from rocke.numeric import storage
+
+    from builders.common.conv_reference import (
+        conv_dgrad_reference,
+        conv_fwd_reference,
+        conv_wgrad_reference,
+    )
+
+    v = {name: storage.decode(a, instance.dtype) for name, a in inputs.items()}
+    p = shape.problem()
+    if instance.direction == "fwd":
+        return conv_fwd_reference(v["x"], v["w"], p)
+    if instance.direction == "dgrad":
+        return conv_dgrad_reference(v["dy"], v["w"], p)
+    return conv_wgrad_reference(v["x"], v["dy"], p)
+
+
+def output_buffer(built: BuiltKernel) -> str:
+    """The buffer the plan's last step writes: the direction's output."""
+    return built.plan.steps[-1].buffers[2]
+
+
+#: Fill byte of a buffer the plan writes whole: NaN in every float dtype, so an
+#: element that is never written fails the comparison.
+POISON = 0xFF
+
+
+def run(compiled: CompiledKernel, inputs: Mapping[str, np.ndarray]) -> np.ndarray:
+    """Run every step of the plan on the current GPU; return the decoded
+    output.
+
+    Inputs are copied in; the output and scratch start as :data:`POISON`
+    bytes unless the plan accumulates into them (``zero_outputs`` /
+    ``zero_workspaces``), which start at zero as the plan requires.
+    """
+    from rocke.numeric import storage
+    from rocke.runtime import synchronize_and_release
+    from rocke.runtime.hip_module import Runtime
+    from rocke.runtime.host_buffers import as_u8_buffer
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    built = compiled.built
+    plan = built.plan
+    inst = built.instance
+    out_name = output_buffer(built)
+    out_dtype = plan.buffer_dtypes.get(out_name, inst.dtype)
+    out_host = np.empty(
+        _operand_shapes(built.shape)[out_name], dtype=storage.host_dtype(out_dtype)
+    )
+    sizes = {name: a.nbytes for name, a in inputs.items()}
+    sizes[out_name] = out_host.nbytes
+    sizes.update(plan.workspaces)
+    named = {n for step in plan.steps for n in step.buffers if n is not None}
+    unsized = named - set(sizes)
+    if unsized:
+        raise ValueError(f"the plan of {inst.id} names unsized buffers {unsized}")
+    table = None
+    if plan.num_sub_gemms:
+        table = np.array(plan.sub_gemm_table, dtype=np.int32)
+        sizes["sub_gemms"] = table.nbytes
+    zeroed = set(plan.zero_outputs) | set(plan.zero_workspaces)
+    rt = Runtime()
+    ptrs = {name: rt.alloc(nbytes) for name, nbytes in sizes.items()}
+    launchers: list[KernelLauncher] = []
+    try:
+        for name, a in inputs.items():
+            rt.memcpy_h2d(ptrs[name], as_u8_buffer(a), a.nbytes)
+        if table is not None:
+            rt.memcpy_h2d(ptrs["sub_gemms"], table.ctypes.data, table.nbytes)
+        for name in set(sizes) - set(inputs) - {"sub_gemms"}:
+            rt.memset(ptrs[name], 0 if name in zeroed else POISON, sizes[name])
+        for step in plan.steps:
+            launcher = KernelLauncher(
+                hsaco=compiled.code_objects[step.identity],
+                kernel_name=built.kernels[step.identity].kernel_name,
+                signature=list(step.signature),
+            )
+            launchers.append(launcher)
+            launcher(
+                plan.values(step, ptrs, sizes),
+                config=LaunchConfig(grid=step.grid, block=step.block, fence=True),
+            )
+        synchronize_and_release(0)
+        rt.memcpy_d2h(as_u8_buffer(out_host), ptrs[out_name], out_host.nbytes)
+    finally:
+        synchronize_and_release(0)
+        for launcher in launchers:
+            launcher.unload()
+        for ptr in ptrs.values():
+            rt.free(ptr)
+    return storage.decode(out_host, out_dtype)
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """:func:`compare`'s answer: ``passed``, the peak-relative ``error`` and,
+    when it failed, ``why``."""
+
+    passed: bool
+    error: float
+    why: str = ""
+
+
+def compare(got: np.ndarray, ref: np.ndarray, *, tol: float) -> Verdict:
+    """Judge ``got`` against the float64 ``ref``: every element finite (an
+    element left at :data:`POISON` is NaN), neither all zeros (a reference of
+    zeros passes any output that stayed zero; an all-zero output is a kernel
+    that wrote nothing into a zeroed buffer), and the peak-relative error
+    ``max|got - ref| / max(max|ref|, 1)`` below ``tol`` -- the bound of the
+    ``--verify`` drivers."""
+    from rocke.numeric.compare import peak_relative_error
+
+    if got.shape != ref.shape:
+        return Verdict(False, float("inf"), f"shape {got.shape} != {ref.shape}")
+    finite = np.isfinite(got)
+    if not finite.all():
+        bad = int((~finite).sum())
+        return Verdict(
+            False, float("inf"), f"{bad} of {got.size} elements unwritten or not finite"
+        )
+    if not np.any(ref):
+        return Verdict(False, float("inf"), "the reference is all zeros")
+    if not np.any(got):
+        return Verdict(False, float("inf"), "the output is all zeros")
+    error = peak_relative_error(got, ref, floor=1.0)
+    if not error < tol:
+        flat = int(np.abs(got - ref).argmax())
+        where = np.unravel_index(flat, got.shape)
+        return Verdict(
+            False,
+            error,
+            f"error {error:.3g} >= {tol:g} (worst at {tuple(int(i) for i in where)}: "
+            f"got {float(got.flat[flat]):.4g}, want {float(ref.flat[flat]):.4g})",
+        )
+    return Verdict(True, error)
+
+
+def check(
+    instance: ConvInstance, shape: ConvShape, *, tol: float, seed: int = DEFAULT_SEED
+) -> Verdict:
+    """Build, compile and run ``instance`` on ``shape`` and compare with the
+    reference (a GPU of the instance's arch)."""
+    inputs = make_inputs(instance, shape, seed)
+    got = run(compile(build(instance, shape)), inputs)
+    return compare(got, reference(instance, shape, inputs), tol=tol)
+
+
+def instances(
+    selected: Sequence[tuple[str, str]] | None = None,
+) -> list[ConvInstance]:
+    """Every instance of the ``selected`` catalogs (default: all)."""
+    return [
+        inst
+        for arch, direction in (selected if selected is not None else catalogs())
+        for inst in _catalog(arch, direction)
+    ]
