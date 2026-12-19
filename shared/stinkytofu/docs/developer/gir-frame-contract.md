@@ -621,9 +621,10 @@ the default mode `tensilelite/GirContract.py` writes that of a legacy kernel wit
 three LDS buffers it covers, from tags its emit sites place. For a kernel
 written without the loop model, its GIR frame recorder
 (`tensilelite/Components/GirFrame/`) derives one from the code the kernel writer
-emits. It does so for the families its `RECORDED_FAMILIES` names, none yet, and
-only when `StinkyTofuGirFrameMode` is `observe`, so StinkyTofu imports, dumps,
-checks and drops the contract and the kernel comes out as with Off (see
+emits. It does so for the `tdm3` family, and only when `StinkyTofuGirFrameMode` is
+`observe`, so StinkyTofu
+imports, dumps, checks and drops the contract and the kernel comes out as with
+Off, except that a forced Observe keeps TDMPlusLdsBuf's third LDS buffer (see
 [Enabling](gir-frame-passes.md#enabling)).
 
 **Actions and anchors.** The span StinkyTofu analyses runs from the first

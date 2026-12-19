@@ -8008,10 +8008,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     pack = loopComponent.compute(self, kernel, tensorParametersA, tensorParametersB, module, expand, tPM)
 
     if kernel["TDMPlusLdsBuf"] == 1 and not kernel.get("UseLoopModel", False) \
-       and not self.girContractActive():
+       and not self.girContractActive() and not self.states.girRecording:
       # Memory tokens cannot order a 3-buffer rotation. Solution keeps 3 buffers only where
       # a frame contract applies, so a parameter settled after that check (1LDSBuffer)
-      # took this kernel out of its reach. UseLoopModel brings its own contract.
+      # took this kernel out of its reach. UseLoopModel brings its own contract, and the GIR
+      # frame recorder describes a kernel it records.
       self.states.overflowedResources = 13
     self.postMainLoopBarrierCheckAndReset(kernel, module)
 

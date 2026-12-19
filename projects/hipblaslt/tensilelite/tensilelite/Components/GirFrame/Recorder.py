@@ -82,7 +82,7 @@ STORE_REMAP_LDS = Storage(STORE_REMAP)
 LOCAL_WRITES = Storage(OPERAND)
 
 #: The families whose kernels the recorder describes to StinkyTofu in GIR frame mode Observe.
-RECORDED_FAMILIES = frozenset()
+RECORDED_FAMILIES = frozenset({Families.TDM3})
 
 #: Streams: each moves one kind of LDS address through an operand's buffers.
 READ_STREAM = "read"      # the local-read address (localReadSwapOffsets)
