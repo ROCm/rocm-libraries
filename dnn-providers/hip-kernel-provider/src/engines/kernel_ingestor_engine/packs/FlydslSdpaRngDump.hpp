@@ -259,15 +259,55 @@ inline std::filesystem::path helperPackPath(const KernelDefinition& attention,
     return origin.parent_path().parent_path() / op / origin.filename() / packFile;
 }
 
+/// Verifies that @p path is a regular file contained within @p attention's descriptor tree
+/// without traversing any POSIX symlink or Windows junction below that boundary.
+inline bool verifyHelperPackPath(const KernelDefinition& attention,
+                                 const std::filesystem::path& path,
+                                 std::filesystem::path& resolvedPath,
+                                 std::filesystem::path& resolvedBoundary,
+                                 std::string& failureReason)
+{
+    if(attention.originDirectory.empty() || path.empty())
+    {
+        failureReason = "the helper's pack path is empty";
+        return false;
+    }
+    std::filesystem::path origin = attention.originDirectory.lexically_normal();
+    if(origin.filename().empty())
+    {
+        origin = origin.parent_path();
+    }
+    const std::filesystem::path rawBoundary
+        = attention.treeRoot.empty() ? origin.parent_path().parent_path() : attention.treeRoot;
+    if(rawBoundary.empty() || rawBoundary == rawBoundary.root_path())
+    {
+        failureReason = "descriptor tree boundary is empty or filesystem root";
+        return false;
+    }
+    const auto result = verifyPathWithinTree(rawBoundary, path, {}, /*allowNotFound=*/false);
+    if(!result.ok())
+    {
+        failureReason = result.error;
+        return false;
+    }
+    resolvedPath = result.resolved;
+    resolvedBoundary = rawBoundary;
+    return true;
+}
+
 /// Whether @p attention's shard ships the helper op @p op (helperPackPath()).
 inline bool
     hasHelperPack(const KernelDefinition& attention, std::string_view op, std::string_view packFile)
 {
-    std::error_code ignored;
-    return !attention.originDirectory.empty()
-           && std::filesystem::is_regular_file(helperPackPath(attention, op, packFile), ignored);
+    std::filesystem::path ignoredResolved;
+    std::filesystem::path ignoredBoundary;
+    std::string ignoredReason;
+    return verifyHelperPackPath(attention,
+                                helperPackPath(attention, op, packFile),
+                                ignoredResolved,
+                                ignoredBoundary,
+                                ignoredReason);
 }
-
 /// Where the writer's pack sits for the attention kernel @p attention:
 /// `<op dir>/../sdpa_dropout_mask/<target>/flydsl_sdpa_dropout_mask.kdp.json`, the same target
 /// directory under the writer's op as the attention kernel's under its own.
@@ -320,7 +360,14 @@ inline KernelDefinition helperKernel(const KernelDefinition& attention,
         return hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_BAD_PARAM, std::string(what) + ": " + where + ": " + why);
     };
-    std::ifstream in(path);
+    std::filesystem::path resolvedPath;
+    std::filesystem::path resolvedBoundary;
+    std::string validationFailure;
+    if(!verifyHelperPackPath(attention, path, resolvedPath, resolvedBoundary, validationFailure))
+    {
+        throw fail(validationFailure);
+    }
+    std::ifstream in(resolvedPath);
     if(!in)
     {
         throw fail("the helper's pack cannot be read");
@@ -351,8 +398,8 @@ inline KernelDefinition helperKernel(const KernelDefinition& attention,
                 entry.at("kernel_source"), where);
             helper.name = entry.value("name", std::string());
             helper.arch = arches;
-            helper.originDirectory = path.parent_path();
-            helper.treeRoot = attention.treeRoot;
+            helper.originDirectory = resolvedPath.parent_path();
+            helper.treeRoot = attention.treeRoot.empty() ? resolvedBoundary : attention.treeRoot;
             helper.metadata[std::string(threadsField)]
                 = entry.at("metadata").at(std::string(threadsField)).get<int64_t>();
             return helper;
