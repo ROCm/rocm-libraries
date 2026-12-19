@@ -13,6 +13,7 @@ rocBLAS documentation is available at
 ### Optimized
 
 * On gfx90c, GEMM now uses Tensile assembly kernels instead of the generic source kernels. gfx90c has its own logic name and selection tables, re-measured on that GPU from the gfx900 (vega10) kernels. A build that does not include the gfx90c logic still falls back to the source kernels.
+* Add tuned Tensile GEMM logic for gfx1010 (`navi10`, Radeon RX 5700 series), which previously had only fallback kernels. The logic is the `navi21` logic retargeted to gfx1010, the same way the `navi22`, `navi23`, and `navi24` logic is derived, for `f32_r` (`SB`), `f16_r` with `f32_r` compute (`HHS`), and `f16_r` (`HB`). Some `f16_r` GEMM layouts with `f32_r` compute, such as the weight-gradient GEMM of a linear layer, ran at 0.03 to 0.23 TFLOPS on the fallback kernels and now run at about 6 to 7 TFLOPS. `f32_r` GEMM improves from 4.9 to 7.2 TFLOPS to 6.9 to 8.9 TFLOPS on a Radeon RX 5700 XT. `bf16_r`, `i8_r`, and the other types still use the fallback kernels.
 
 ### Resolved issues
 
