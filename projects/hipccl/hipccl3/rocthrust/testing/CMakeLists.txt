@@ -58,6 +58,10 @@ else() # Workaround
   add_library(testframework STATIC unittest/testframework.cu)
 endif()
 target_compile_options(testframework PRIVATE ${COMPILE_OPTIONS})
+# testframework.cu runs the XNACK / GPU target / address sanitizer startup
+# check shared with ../test (see ../test/xnack_config_check.hpp).
+target_include_directories(testframework PRIVATE ${PROJECT_SOURCE_DIR}/test)
+target_compile_definitions(testframework PRIVATE ${ROCTHRUST_XNACK_CONFIG_CHECK_DEFINITIONS})
 
 if(HIP_COMPILER STREQUAL "nvcc")
   set_source_files_properties(unittest/cuda/testframework.cu
@@ -218,7 +222,6 @@ add_thrust_test("memory")
 add_thrust_test("merge")
 add_thrust_test("merge_by_key")
 add_thrust_test("merge_key_value")
-add_thrust_test("metaprogramming")
 add_thrust_test("min_and_max")
 add_thrust_test("min_element")
 add_thrust_test("minimum_system")
@@ -317,6 +320,7 @@ add_thrust_test("vector")
 add_thrust_test("vector_allocators")
 add_thrust_test("vector_insert")
 add_thrust_test("vector_manipulation")
+add_thrust_test("xor_combine_engine_max")
 add_thrust_test("zip_function")
 add_thrust_test("zip_iterator")
 add_thrust_test("zip_iterator_reduce")

@@ -829,7 +829,173 @@ class TestExpressionEvaluator:
         tree = ast.parse("a or b", mode='exec')
         evaluator = ExpressionEvaluator()
         result = evaluator.evaluate(tree, context)
-        assert result == True
+        assert result is True
+
+    @pytest.mark.parametrize(
+        "expr,context,expected",
+        [
+            ("a or b or c", {'a': 0, 'b': 0, 'c': 9}, 9),
+            ("a or b or c", {'a': 5, 'b': 0, 'c': 9}, 5),
+            ("a and b and c", {'a': False, 'b': True, 'c': True}, False),
+            ("a and b and c and d", {'a': True, 'b': True, 'c': True, 'd': False}, False),
+            ("a and b and c", {'a': 1, 'b': 2, 'c': 3}, 3),
+            ("a and b and c", {'a': 1, 'b': 0, 'c': 3}, 0),
+            ("a or b or c and d", {'a': False, 'b': False, 'c': True, 'd': True}, True),
+            ("a or b or c and d", {'a': False, 'b': False, 'c': True, 'd': False}, False),
+        ],
+    )
+    def test_evaluate_nary_boolop(self, expr, context, expected):
+        """Test evaluating BoolOp with three or more operands."""
+        tree = ast.parse(expr, mode='exec')
+        result = ExpressionEvaluator().evaluate(tree, context)
+        assert result == expected
+        assert type(result) is type(expected)
+
+    def test_evaluate_boolop_short_circuits_unreachable_operands(self):
+        """Unreachable BoolOp operands must not be evaluated or looked up."""
+        evaluator = ExpressionEvaluator()
+        assert evaluator.evaluate(ast.parse("x == 0 or x < 0 or 10 / x > 1", mode='exec'), {'x': 0}) is True
+        assert evaluator.evaluate(ast.parse("x != 0 and x > 0 and 10 / x > 1", mode='exec'), {'x': 0}) is False
+
+        def read_xform(obj, key):
+            if key == "boom":
+                raise RuntimeError("unreachable lookup triggered")
+            return obj.readNoTransform(key)
+
+        ctx = ReadWriteTransformDict(readTransformFunc=read_xform)
+        ctx.writeNoTransform("guard", True)
+        ctx.writeNoTransform("boom", 1)
+
+        assert evaluator.evaluate(ast.parse("guard or boom", mode='exec'), ctx) is True
+        assert evaluator.evaluate(ast.parse("False or guard or boom", mode='exec'), ctx) is True
+        assert evaluator.evaluate(ast.parse("guard and False and boom", mode='exec'), ctx) is False
+
+        ctx.writeNoTransform("guard", False)
+        with pytest.raises(RuntimeError, match="unreachable lookup triggered"):
+            evaluator.evaluate(ast.parse("guard or boom", mode='exec'), ctx)
+
+    def test_evaluate_boolop_identity_and_single_truth_check(self):
+        """Selected operand preserves identity and is truth-tested at most once per evaluation."""
+        class CountingTruthy:
+            def __init__(self):
+                self.calls = 0
+
+            def __bool__(self):
+                self.calls += 1
+                return self.calls == 1
+
+        early = CountingTruthy()
+        result = ExpressionEvaluator().evaluate(
+            ast.parse("item or 2 or 3", mode='exec'), {'item': early}
+        )
+        assert result is early
+        assert early.calls == 1
+
+        fallback = CountingTruthy()
+        result = ExpressionEvaluator().evaluate(
+            ast.parse("0 or 0 or item", mode='exec'), {'item': fallback}
+        )
+        assert result is fallback
+        assert fallback.calls == 0
+
+        assigned = CountingTruthy()
+        ctx = {'item': assigned}
+        ExpressionEvaluator().evaluate(ast.parse("out = item or 2 or 3", mode='exec'), ctx)
+        assert ctx['out'] is assigned
+        assert assigned.calls == 1
+
+    @pytest.mark.parametrize(
+        "expr,expected",
+        [("left + (False or right)", 5), ("left < (False or right)", True)],
+    )
+    def test_evaluate_boolop_right_composition_order(self, expr, expected):
+        """Right-hand BoolOp evaluates after a deferred left CallableParameter."""
+        reads = []
+
+        def read_left(_obj):
+            reads.append("left")
+            return 2
+
+        def read_right(_obj):
+            assert reads[-1] == "left"
+            reads.append("right")
+            return 3
+
+        ctx = {
+            "left": CallableParameter("left", read_left),
+            "right": CallableParameter("right", read_right),
+        }
+        assert ExpressionEvaluator().evaluate(ast.parse(expr, mode='exec'), ctx) == expected
+        assert reads and len(reads) % 2 == 0
+        assert reads[0::2] == ["left"] * (len(reads) // 2)
+        assert reads[1::2] == ["right"] * (len(reads) // 2)
+
+    def test_evaluate_nary_boolop_dynamic_parameters(self):
+        """BoolOp CallableParameter reflects subsequent Parameter updates."""
+        p_a = Parameter("a", False)
+        p_b = Parameter("b", False)
+        p_c = Parameter("c", False)
+        expr = ExpressionEvaluator().evaluate(
+            ast.parse("a or b or c", mode='eval').body, {'a': p_a, 'b': p_b, 'c': p_c}
+        )
+        assert expr() is False
+
+        p_c.value = True
+        assert expr() is True
+
+        p_c.value = False
+        p_a.value = True
+        assert expr() is True
+
+    def test_evaluate_nary_boolop_many_operands(self):
+        """Flat BoolOp exceeding recursion limit evaluates iteratively without RecursionError."""
+        import sys
+
+        n = sys.getrecursionlimit() + 50
+        expr = " or ".join(f"v{i}" for i in range(n))
+        ctx = {f"v{i}": (i == n - 1) for i in range(n)}
+        assert ExpressionEvaluator().evaluate(ast.parse(expr, mode='exec'), ctx) is True
+
+    def test_evaluate_value_unwrap_compatibility(self):
+        """Bare non-Parameter .value unwraps, while BoolOp preserves its selected object."""
+        from enum import Enum
+
+        class Flag(Enum):
+            OFF = 0
+
+        ctx = {"flag": Flag.OFF}
+        assert ExpressionEvaluator().evaluate(ast.parse("out = flag", mode='exec'), ctx) == 0
+        assert ctx["out"] == 0
+        assert ExpressionEvaluator().evaluate(ast.parse("False or flag", mode='exec'), ctx) is Flag.OFF
+
+        config = ProjectConfig()
+        config.createValue("flag", Flag.OFF)
+        config.addConstraint("flag")
+        with pytest.raises(AssertionError, match="Constraint evaluation failed: flag"):
+            config.checkConstraints()
+
+        sub = config.createSection("sub")
+        sub.createValue("k", 1)
+        sec_ctx = {"section": sub}
+        assert ExpressionEvaluator().evaluate(ast.parse("False or section", mode='exec'), sec_ctx) is sub
+        ExpressionEvaluator().evaluate(ast.parse("out = False or section", mode='exec'), sec_ctx)
+        assert sec_ctx["out"] is sub
+
+    @pytest.mark.parametrize(
+        "expr", ["param", "out = param"], ids=["expression", "assignment"]
+    )
+    def test_evaluate_propagates_callable_parameter_attribute_error(self, expr):
+        error = AttributeError("callback failed")
+
+        def read_param(_obj):
+            raise error
+
+        context = {"param": CallableParameter("param", read_param)}
+        with pytest.raises(AttributeError) as raised:
+            ExpressionEvaluator().evaluate(ast.parse(expr, mode="exec"), context)
+
+        assert raised.value is error
+        assert "out" not in context
 
     def test_evaluate_unary_operation(self):
         """Test evaluating unary operation"""
@@ -992,6 +1158,33 @@ class TestProjectConfig:
     def test_check_constraints_failing(self):
         """Test checking constraints that fail"""
         pytest.skip("checkConstraints() has a bug: line 935 returns 'value' which is undefined when no constraints exist, and should return 'result' anyway. TODO: File issue and fix implementation")
+
+    @pytest.mark.parametrize(
+        "expr,initial,toggled_c,initial_passes",
+        [
+            ("a or b or c", (False, False, True), False, True),
+            ("a and b and c", (True, True, False), True, False),
+        ],
+        ids=["or", "and"],
+    )
+    def test_check_constraints_nary_boolop(self, expr, initial, toggled_c, initial_passes):
+        """Test 3-operand OR/AND constraints consider the third operand."""
+        config = ProjectConfig()
+        config.createValue("a", initial[0])
+        config.createValue("b", initial[1])
+        config.createValue("c", initial[2])
+        config.addConstraint(expr)
+
+        if initial_passes:
+            assert config.checkConstraints() is True
+            config["c"] = toggled_c
+            with pytest.raises(AssertionError, match=f"Constraint evaluation failed: {expr}"):
+                config.checkConstraints()
+        else:
+            with pytest.raises(AssertionError, match=f"Constraint evaluation failed: {expr}"):
+                config.checkConstraints()
+            config["c"] = toggled_c
+            assert config.checkConstraints() is True
 
     def test_hierarchical_config_example(self):
         """Test comprehensive hierarchical configuration"""
