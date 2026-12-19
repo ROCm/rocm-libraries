@@ -47,8 +47,8 @@ The following table lists all operations currently supported in the CPU Referenc
 | RMSNorm Forward | Data: float storage; scale/bias: FP32, FP16, BFP16; inverse RMS in FP32, FP64, FP16 or BFP16 | All | CPU Reference | Rule: `RMSNormRules.hpp`; input rank >= 2; scale rank equals input rank; scale = bias; bias and inverse-RMS output optional |
 | RMSNorm Backward | Data: float storage; scale and its gradients: FP32, FP16, BFP16; inverse RMS in FP32, FP64, FP16 or BFP16 | All | CPU Reference | Rule: `RMSNormRules.hpp`; input rank >= 2; scale = dscale = dbias; requires the inverse-RMS tensor; dbias optional |
 | Reduction | Float storage, input and output independent | All | CPU Reference | Rule: `ReductionRules.hpp`; ragged tensors rejected; see [Reduction Modes](#reduction-modes) |
-| Resample Forward | Float storage, input and output independent; INT32 index | Op-defined | CPU Reference | Rule: `ResampleRules.hpp`; MAXPOOL / AVGPOOL modes only; optional index output |
-| Resample Backward | Float storage, input and output independent; INT32 index | Op-defined | CPU Reference | Rule: `ResampleRules.hpp`; same modes as forward; MAXPOOL requires the index tensor |
+| Resample Forward | Float storage, input and output independent; INT32 index, or INT8 (MIOpen's unsigned byte) | Op-defined | CPU Reference | Rule: `ResampleRules.hpp`; MAXPOOL / AVGPOOL modes only; optional index output |
+| Resample Backward | Float storage, input and output independent; INT32 index, or INT8 (MIOpen's unsigned byte) | Op-defined | CPU Reference | Rule: `ResampleRules.hpp`; same modes as forward; MAXPOOL requires the index tensor |
 | SDPA Forward (dense) | Q = K = V one float storage type; O any | Op-defined | CPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaFwd`); see [SDPA Restrictions](#sdpa-restrictions) |
 | SDPA Forward (ragged) | Native: all BFP16, or FP8 E4M3 Q/K/V with BFP16 O; other types through the dense rewrite | Op-defined | CPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaRaggedFwd`); selected when a Q/K/V/O tensor carries a `ragged_offset`; see [SDPA Restrictions](#sdpa-restrictions) |
 | SDPA Backward | FP32, FP16, BFP16, each tensor independent | Op-defined | CPU Reference | Rule: `SdpaRules.hpp` (`acceptsSdpaBwd`); see [SDPA Restrictions](#sdpa-restrictions) |
@@ -358,7 +358,9 @@ backward.
 Forward and backward accept `MAXPOOL`, `AVGPOOL_EXCLUDE_PADDING` and `AVGPOOL_INCLUDE_PADDING` with
 `NEG_INF_PAD` or `ZERO_PAD` padding. The rule's index role is either `UNSET` (no index tensor) or `INT32`
 (index tensor present); `ResampleRules.hpp` does not say whether a node needs one. That follows from the
-mode: backward `MAXPOOL` requires the index tensor.
+mode: backward `MAXPOOL` requires the index tensor. The CPU plan builders also accept an `INT8` index
+(MIOpen's unsigned byte, read as `uint8_t`, so at most 255 positions) by asking the rule as `INT32`; the
+rule itself stays `INT32`-only because the GPU reference reads the index as `INT32`.
 
 ### Block-Scale Quantization
 

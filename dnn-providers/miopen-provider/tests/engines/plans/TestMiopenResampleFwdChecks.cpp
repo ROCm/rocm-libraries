@@ -655,21 +655,29 @@ TEST(TestMiopenResampleFwdChecks, IsSupportedFalseForChannelsLastIndex)
     expectDeclined(spec, "index tensor must be packed channels-first");
 }
 
-TEST(TestMiopenResampleFwdChecks, IsSupportedTrueForInt8IndexAtSpatialSize128)
+TEST(TestMiopenResampleFwdChecks, IsSupportedTrueForInt8IndexAtSpatialSize255)
 {
-    // Indices run up to 8 * 16 - 1 = 127, the largest INT8 value. N and C do not count.
-    expectAccepted(identityWindowSpec({1, 2, 8, 16}, DataType::INT8));
+    // MIOpen's index is an unsigned byte: positions 0..254 are valid, so 15 * 17 = 255 positions
+    // are the most it holds. N and C do not count.
+    expectAccepted(identityWindowSpec({1, 2, 15, 17}, DataType::INT8));
 }
 
-TEST(TestMiopenResampleFwdChecks, IsSupportedFalseForInt8IndexAtSpatialSize129)
+TEST(TestMiopenResampleFwdChecks, IsSupportedFalseForInt8IndexAtSpatialSize256)
 {
-    expectDeclined(identityWindowSpec({1, 2, 3, 43}, DataType::INT8),
-                   "X spatial size 129 exceeds the range of");
+    expectDeclined(identityWindowSpec({1, 2, 16, 16}, DataType::INT8),
+                   "X spatial size 256 exceeds the range of");
 }
 
-TEST(TestMiopenResampleFwdChecks, IsSupportedTrueForInt32IndexAtSpatialSize129)
+TEST(TestMiopenResampleFwdChecks, IsSupportedCountsDepthForInt8IndexIn3d)
 {
-    expectAccepted(identityWindowSpec({1, 2, 3, 43}, DataType::INT32));
+    expectAccepted(identityWindowSpec({1, 2, 5, 7, 7}, DataType::INT8));
+    expectDeclined(identityWindowSpec({1, 2, 6, 7, 7}, DataType::INT8),
+                   "X spatial size 294 exceeds the range of");
+}
+
+TEST(TestMiopenResampleFwdChecks, IsSupportedTrueForInt32IndexAtSpatialSize256)
+{
+    expectAccepted(identityWindowSpec({1, 2, 16, 16}, DataType::INT32));
 }
 
 // ============================================================================

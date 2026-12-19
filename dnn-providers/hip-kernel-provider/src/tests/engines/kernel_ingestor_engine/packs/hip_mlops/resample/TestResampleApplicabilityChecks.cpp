@@ -11,6 +11,8 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 
 #include <optional>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace hipdnn_flatbuffers_sdk::data_objects;
@@ -549,6 +551,210 @@ TEST(TestResampleValidator, FlattenedInputSpatialExtentAtTheInt32IndexLimit)
         else
         {
             EXPECT_THROW(validateResampleGraph(builder), hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+    }
+}
+
+// ============================================================================
+// Resample - 1-byte index (MIOpen's unsigned byte, carried as DataType::INT8)
+// ============================================================================
+
+namespace
+{
+// An identity max pool (1x1 window, stride 1) over an `h` x `w` input, so the input holds h * w
+// spatial positions and the index tensor has the same extent.
+ResampleGraphConfig identityPoolFwd(int64_t h, int64_t w, data_objects::DataType indexType)
+{
+    ResampleGraphConfig config;
+    config.xDims = {1, 1, h, w};
+    config.xStrides = {h * w, h * w, w, 1};
+    config.yDims = config.xDims;
+    config.yStrides = config.xStrides;
+    config.indexDims = config.xDims;
+    config.indexStrides = config.xStrides;
+    config.window = {1, 1};
+    config.stride = {1, 1};
+    config.indexType = indexType;
+    config.includeIndexTensor = true;
+    config.setIndexUid = true;
+    config.generateIndex = true;
+    return config;
+}
+
+ResampleBwdGraphConfig identityPoolBwd(int64_t h, int64_t w, data_objects::DataType indexType)
+{
+    ResampleBwdGraphConfig config;
+    config.dyDims = {1, 1, h, w};
+    config.dyStrides = {h * w, h * w, w, 1};
+    config.dxDims = config.dyDims;
+    config.dxStrides = config.dyStrides;
+    config.indexDims = config.dyDims;
+    config.indexStrides = config.dyStrides;
+    config.window = {1, 1};
+    config.stride = {1, 1};
+    config.indexType = indexType;
+    config.includeIndexTensor = true;
+    config.setIndexUid = true;
+    return config;
+}
+} // namespace
+
+// The byte holds 0..254 as a position and keeps 255 for "no element", so an input of 255
+// positions is the largest one served and 256 is declined.
+TEST(TestResampleValidator, Int8IndexAcceptsUpToTheLargestRepresentableInputExtent)
+{
+    for(const auto& [h, w, fits] :
+        {std::tuple{int64_t{15}, int64_t{17}, true}, std::tuple{int64_t{16}, int64_t{16}, false}})
+    {
+        SCOPED_TRACE(h * w);
+        auto builder = createResampleFwdGraph(identityPoolFwd(h, w, data_objects::DataType::INT8));
+        if(fits)
+        {
+            EXPECT_NO_THROW(validateResampleGraph(builder));
+        }
+        else
+        {
+            EXPECT_THROW(validateResampleGraph(builder), hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+    }
+}
+
+TEST(TestResampleValidator, BwdInt8IndexAcceptsUpToTheLargestRepresentableInputExtent)
+{
+    for(const auto& [h, w, fits] :
+        {std::tuple{int64_t{15}, int64_t{17}, true}, std::tuple{int64_t{16}, int64_t{16}, false}})
+    {
+        SCOPED_TRACE(h * w);
+        auto builder = createResampleBwdGraph(identityPoolBwd(h, w, data_objects::DataType::INT8));
+        if(fits)
+        {
+            EXPECT_NO_THROW(validateResampleBwdGraph(builder));
+        }
+        else
+        {
+            EXPECT_THROW(validateResampleBwdGraph(builder),
+                         hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+    }
+}
+
+// The same shapes with an INT32 index are served: the bound belongs to the 1-byte index, not the
+// graph.
+TEST(TestResampleValidator, Int32IndexIsNotBoundedByTheByteRange)
+{
+    auto fwd = createResampleFwdGraph(identityPoolFwd(16, 16, data_objects::DataType::INT32));
+    EXPECT_NO_THROW(validateResampleGraph(fwd));
+
+    auto bwd = createResampleBwdGraph(identityPoolBwd(16, 16, data_objects::DataType::INT32));
+    EXPECT_NO_THROW(validateResampleBwdGraph(bwd));
+}
+
+// 3-D inputs count depth too: 5 x 7 x 7 = 245 positions fit, 6 x 7 x 7 = 294 do not.
+TEST(TestResampleValidator, BwdInt8IndexBoundCountsTheDepthOfA3dInput)
+{
+    for(const auto& [d, fits] : {std::pair{int64_t{5}, true}, std::pair{int64_t{6}, false}})
+    {
+        SCOPED_TRACE(d);
+        auto config = identityPoolBwd(7, 7, data_objects::DataType::INT8);
+        const std::vector<int64_t> dims{1, 1, d, 7, 7};
+        const std::vector<int64_t> strides{d * 49, d * 49, 49, 7, 1};
+        config.dyDims = dims;
+        config.dyStrides = strides;
+        config.dxDims = dims;
+        config.dxStrides = strides;
+        config.indexDims = dims;
+        config.indexStrides = strides;
+        config.window = {1, 1, 1};
+        config.stride = {1, 1, 1};
+        config.prePadding = {0, 0, 0};
+        config.postPadding = {0, 0, 0};
+        auto builder = createResampleBwdGraph(config);
+        if(fits)
+        {
+            EXPECT_NO_THROW(validateResampleBwdGraph(builder));
+        }
+        else
+        {
+            EXPECT_THROW(validateResampleBwdGraph(builder),
+                         hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+    }
+}
+
+TEST(TestResampleValidator, Int8IndexBoundCountsTheDepthOfA3dInput)
+{
+    for(const auto& [d, fits] : {std::pair{int64_t{5}, true}, std::pair{int64_t{6}, false}})
+    {
+        SCOPED_TRACE(d);
+        auto config = identityPoolFwd(7, 7, data_objects::DataType::INT8);
+        const std::vector<int64_t> dims{1, 1, d, 7, 7};
+        const std::vector<int64_t> strides{d * 49, d * 49, 49, 7, 1};
+        config.xDims = dims;
+        config.xStrides = strides;
+        config.yDims = dims;
+        config.yStrides = strides;
+        config.indexDims = dims;
+        config.indexStrides = strides;
+        config.window = {1, 1, 1};
+        config.stride = {1, 1, 1};
+        config.prePadding = {0, 0, 0};
+        config.postPadding = {0, 0, 0};
+        auto builder = createResampleFwdGraph(config);
+        if(fits)
+        {
+            EXPECT_NO_THROW(validateResampleGraph(builder));
+        }
+        else
+        {
+            EXPECT_THROW(validateResampleGraph(builder), hipdnn_plugin_sdk::HipdnnPluginException);
+        }
+    }
+}
+
+// Only INT32 and the byte are index types; every other data type is declined, at any size.
+TEST(TestResampleValidator, IndexTypesOtherThanInt32AndInt8AreDeclined)
+{
+    for(const auto type : {data_objects::DataType::UINT8,
+                           data_objects::DataType::INT64,
+                           data_objects::DataType::FLOAT,
+                           data_objects::DataType::BOOLEAN})
+    {
+        SCOPED_TRACE(data_objects::EnumNameDataType(type));
+        auto fwd = createResampleFwdGraph(identityPoolFwd(4, 4, type));
+        EXPECT_THROW(validateResampleGraph(fwd), hipdnn_plugin_sdk::HipdnnPluginException);
+
+        auto bwd = createResampleBwdGraph(identityPoolBwd(4, 4, type));
+        EXPECT_THROW(validateResampleBwdGraph(bwd), hipdnn_plugin_sdk::HipdnnPluginException);
+    }
+}
+
+// The backward pass has the same INT32 bound as the forward one: 46340^2 positions fit, 46341^2
+// do not. Both come from a 23170 x 23170 dy through a 2x2 stride-2 window.
+TEST(TestResampleValidator, BwdFlattenedInputSpatialExtentAtTheInt32IndexLimit)
+{
+    for(const auto& [inExtent, fits] :
+        {std::pair{int64_t{46340}, true}, std::pair{int64_t{46341}, false}})
+    {
+        SCOPED_TRACE(inExtent);
+        ResampleBwdGraphConfig config;
+        config.dyDims = {1, 1, 23170, 23170};
+        config.dyStrides = {23170 * 23170, 23170 * 23170, 23170, 1};
+        config.indexDims = config.dyDims;
+        config.indexStrides = config.dyStrides;
+        config.dxDims = {1, 1, inExtent, inExtent};
+        config.dxStrides = {inExtent * inExtent, inExtent * inExtent, inExtent, 1};
+        config.indexType = data_objects::DataType::INT32;
+        config.includeIndexTensor = true;
+        config.setIndexUid = true;
+        auto builder = createResampleBwdGraph(config);
+        if(fits)
+        {
+            EXPECT_NO_THROW(validateResampleBwdGraph(builder));
+        }
+        else
+        {
+            EXPECT_THROW(validateResampleBwdGraph(builder),
+                         hipdnn_plugin_sdk::HipdnnPluginException);
         }
     }
 }

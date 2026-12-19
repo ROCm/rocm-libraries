@@ -122,6 +122,23 @@ void visitComputeType(hipdnn_flatbuffers_sdk::data_objects::DataType type, F&& f
     }
 }
 
+/// Calls `f(I{})` with the native type a resample index tensor is read and written as: uint8_t for
+/// INT8, int32_t for everything else (INT32, or UNSET when the node has no index).
+///
+/// MIOpen's 1-byte pooling index is unsigned and reaches hipDNN as DataType::INT8, so the byte is
+/// read as uint8_t: a position above 127 stays positive, and the "no element" value
+/// static_cast<IndexType>(-1) is 255. This is the type hip-kernel-provider compiles for it.
+template <typename F>
+void visitResampleIndexType(hipdnn_flatbuffers_sdk::data_objects::DataType type, F&& f)
+{
+    if(type == hipdnn_flatbuffers_sdk::data_objects::DataType::INT8)
+    {
+        f(uint8_t{});
+        return;
+    }
+    f(int32_t{});
+}
+
 /// A stored value as the compute type: static_cast for floating-point storage into float or
 /// double (what the storage-typed kernels did); through float into half or bfloat16 compute
 /// (exact for every narrower storage type); through double for integer and boolean storage.

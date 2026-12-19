@@ -56,6 +56,23 @@ int64_t elementCount(const data_objects::TensorAttributes& tensor)
     return count;
 }
 
+// Declines an input whose flattened spatial extent the index tensor's type cannot hold. N and C
+// do not count: the index is the position within one (n, c) plane.
+void checkIndexHoldsInputExtent(const data_objects::TensorAttributes& indexTensor,
+                                const std::vector<int64_t>& inputDims,
+                                const char* operationName)
+{
+    const auto indexType = resampleIndexType(indexTensor.data_type());
+    if(indexType.has_value() && !extentProductAtMost(inputDims, 2, indexType->maxPositions))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            std::string(operationName) + " flattened input spatial extent does not fit the "
+                + indexType->cType + " index tensor (at most "
+                + std::to_string(indexType->maxPositions) + " positions).");
+    }
+}
+
 } // namespace
 
 void ResampleValidator::checkTensorLayoutsAndDimsSupported(const std::vector<int64_t>& tensorIds)
@@ -115,10 +132,11 @@ void ResampleValidator::checkTensorDataTypesSupported(const std::vector<int64_t>
     if(indexTensorId.has_value())
     {
         const auto& indexTensor = findTensorAttributes(_tensorMap, indexTensorId.value());
-        if(indexTensor.data_type() != data_objects::DataType::INT32)
+        if(!resampleIndexType(indexTensor.data_type()).has_value())
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM, "Resample index tensor must have INT32 data type.");
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "Resample index tensor must have INT32 or INT8 data type.");
         }
     }
 }
@@ -155,12 +173,7 @@ void ResampleValidator::checkTensorShapesSupported(
         const auto& indexTensor
             = findTensorAttributes(_tensorMap, resampleAttr.index_tensor_uid().value());
         validateResampleIndexShape(indexTensor, yDims, "ResampleFwd");
-        if(!extentProductAtMost(xDims, 2, INT32_MAX))
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                "ResampleFwd flattened input spatial extent does not fit the INT32 index tensor.");
-        }
+        checkIndexHoldsInputExtent(indexTensor, xDims, "ResampleFwd");
     }
 }
 
@@ -184,6 +197,7 @@ void ResampleValidator::checkBwdTensorShapesSupported(
         const auto& indexTensor
             = findTensorAttributes(_tensorMap, resampleBwdAttr.index_tensor_uid().value());
         validateResampleIndexShape(indexTensor, dyDims, "ResampleBwd");
+        checkIndexHoldsInputExtent(indexTensor, dxDims, "ResampleBwd");
     }
 }
 
