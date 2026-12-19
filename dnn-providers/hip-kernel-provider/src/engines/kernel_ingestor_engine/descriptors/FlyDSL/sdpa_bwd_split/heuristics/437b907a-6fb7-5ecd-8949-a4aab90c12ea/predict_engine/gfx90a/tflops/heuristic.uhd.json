@@ -750,7 +750,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/5d6f84eaa86ac7d4f5542ff3737982abef93f5c0b7c7e9ce010fff245874689e",
+    "selector_revision": "generic-untuned-v1/94330823f86ba7b9a7866f78a17d80d23819bddf36ef14c9ed9de4b1c0856614",
     "codegen_revision": "generic-codegen-v1/9097e1abcf819a611d2ebf4ac31d8520d0ee6c7a9f2041e7289eae7010766153",
     "feature_semantics_revision": 2,
     "x-restamps": [
@@ -776,6 +776,24 @@
         "reason": "PR #17711 added default-0 bwd_policy KMD/UED knob for gfx1250 backward schedules; non-gfx1250 code objects (identical codegen_revision), matchers, and rankers are unchanged.",
         "unproven": [
           "4 change(s) in 2 group(s) are not covered by a rule of this tool"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/5d6f84eaa86ac7d4f5542ff3737982abef93f5c0b7c7e9ce010fff245874689e",
+        "to": "generic-untuned-v1/94330823f86ba7b9a7866f78a17d80d23819bddf36ef14c9ed9de4b1c0856614",
+        "proof": "forced",
+        "changes": [
+          {
+            "scope": "slot 'dq' (slots/2)",
+            "what": "a launch's code object changed",
+            "rule": null,
+            "count": 14
+          }
+        ],
+        "reason": "ALMIOPEN-3837 correctness fix: canonical LDS shard reduction in attention_rdna4/fmha_reduce_canonical.py (0 VGPR spill regressions, same catalog/knobs/dispatch; rebased on #18170 retrained L1 heuristics; kernel timing delta unmeasured).",
+        "unproven": [
+          "14 change(s) in 1 group(s) are not covered by a rule of this tool"
         ]
       }
     ]
