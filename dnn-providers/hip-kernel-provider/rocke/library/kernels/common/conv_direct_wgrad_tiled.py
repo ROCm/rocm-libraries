@@ -218,6 +218,14 @@ class DirectWgradTiledSpec:
     # step; the row steps then DMA X only. Auto launch only; the engine
     # refuses H or Ho above ``ndyw``. 0 = off.
     ndyw: int = 0
+    # WIP (q_groups 2 ping-pong): tight schedule. A group's LDS fragment reads
+    # go first in its memory phase (the row DMA after them) and are not
+    # waited for at the barrier that ends it: the MFMAs wait for them one
+    # operand at a time, in an order that needs the newest dY row last (the
+    # groups' ring slices are private, and a group's lead barrier retires its
+    # reads before its own DMA refills the buffer). The epilogue's q-group
+    # reduction is split evenly: each group sums and writes half of a tap.
+    q2t: bool = False
 
     def __post_init__(self) -> None:
         # Every flag is refused unless it is exactly a bool: read by
@@ -319,9 +327,9 @@ class DirectWgradTiledSpec:
         return self.n_waves * self.wave_k16 * self.wave_c16 * _WAVE * 16
 
     def red_slices(self) -> int:
-        # Two groups: the sender's slice. Four: every group's, each group
-        # then sums a quarter of the tap's atoms.
-        return 1 if self.q_groups == 2 else self.q_groups
+        # Two groups: the sender's slice. Four (or q2t): every group's, each
+        # group then sums its share of the tap's atoms.
+        return 1 if self.q_groups == 2 and not self.q2t else self.q_groups
 
     def red_buffers(self) -> int:
         """LDS buffers of the q-group reduction: two (one barrier per tap)
@@ -382,6 +390,8 @@ class DirectWgradTiledSpec:
             flags["ndy"] = True
         if self.ndyw:
             flags[f"ndyw{self.ndyw}"] = True
+        if self.q2t:
+            flags["q2t"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -520,6 +530,10 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "nhw_floor must be below nhw_cap"
     if spec.sflush and (not spec.slab or spec.acc2 or spec.lds_acc):
         return False, "sflush adds into the block's own slab: needs slab, not acc2 / lds_acc"
+    if spec.q2t and (spec.q_groups != 2 or not spec.pingpong or spec.pp_sched):
+        return False, "q2t: the q_groups 2 ping-pong, not with pp_sched"
+    if spec.q2t and (spec.lds_acc or spec.sflush):
+        return False, "q2t: not with lds_acc / sflush"
     if spec.lds_acc and (spec.q_groups == 1 or spec.acc2 or spec.gpack):
         return False, "lds_acc: q_groups 2 or 4, not with acc2 / gpack"
     if spec.row_tail and spec.rows_per_seg:
@@ -834,6 +848,7 @@ def build_direct_wgrad_tiled(
 
     L64 = spec.l64
     PPS = spec.pp_sched
+    Q2T = spec.q2t
     if not L64:
         a_rsrc = b.buffer_rsrc(params["A"], params["A_bytes"])
         b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
@@ -1142,14 +1157,14 @@ def build_direct_wgrad_tiled(
                     b.s_waitcnt(vmcnt=(D - 1) * N_INSTR)
         elif lead:
             b.s_waitcnt(vmcnt=(D - 1) * N_INSTR, lgkmcnt=0)
-        else:
+        elif not Q2T:
             b.s_waitcnt(lgkmcnt=0)
 
     def mid_barrier():
         """The ping-pong barrier between a group's reads and its MFMAs."""
         wait_rows(False)
         b.s_barrier_bare()
-        if spec.pingpong_halves or PPS:
+        if spec.pingpong_halves or PPS or Q2T:
             b.sched_barrier(0)
 
     def step(buf: int, t: Value, ring, accs, compute: bool, issue):
@@ -1162,9 +1177,17 @@ def build_direct_wgrad_tiled(
         # Ping-pong pins this phase with scheduling fences; there the DMA goes
         # after the reads, or the waitcnt pass (which cannot tell the X buffer
         # reads from the new DMA's target) drains the DMAs before every read.
-        late = spec.pingpong_halves or PPS
+        late = spec.pingpong_halves or PPS or Q2T
         if not late:
             issue((buf + D) % NB, b.add(t, ci(D)))
+        xf = None
+        if compute and Q2T:
+            # X by tap column first, the newest dY row last: the MFMA order
+            # below consumes them in this order.
+            xf = [
+                [read_frag(x_bufs[buf], x_idx[s][ni]) for ni in range(WC16)]
+                for s in range(KW)
+            ]
         if NDYW:
             # Row slot t (h0 is 0 in the auto launch); rows past the planes
             # only meet masked (zero) X rows.
@@ -1181,8 +1204,7 @@ def build_direct_wgrad_tiled(
         else:
             newest = [read_frag(dy_bufs[buf], dy_idx[mi]) for mi in range(WK16)]
         ring = ring[1:] + [newest]
-        xf = None
-        if compute:
+        if compute and not Q2T:
             xf = [
                 [read_frag(x_bufs[buf], x_idx[s][ni]) for ni in range(WC16)]
                 for s in range(KW)
@@ -1204,17 +1226,23 @@ def build_direct_wgrad_tiled(
             mid_barrier()
             b.s_setprio(1)
         accs = list(accs)
-        for r in range(KH):
+        if Q2T:
+            # Older dY rows (already in registers) by tap column, then the
+            # newest row: each accumulator still takes one MFMA per row.
+            order = [(r, s) for s in range(KW) for r in range(KH - 1, 0, -1)]
+            order += [(0, s) for s in range(KW)]
+        else:
+            order = [(r, s) for r in range(KH) for s in range(KW)]
+        for r, s in order:
             dyf = ring[KH - 1 - r]
-            for s in range(KW):
-                for mi in range(WK16):
-                    for ni in range(WC16):
-                        i = acc_index(r, s, mi, ni)
-                        accs[i] = _mfma(
-                            b, io_dtype, "16x16x32", dyf[mi], xf[s][ni], accs[i]
-                        )
+            for mi in range(WK16):
+                for ni in range(WC16):
+                    i = acc_index(r, s, mi, ni)
+                    accs[i] = _mfma(
+                        b, io_dtype, "16x16x32", dyf[mi], xf[s][ni], accs[i]
+                    )
         if spec.pingpong:
-            if spec.pingpong_halves or PPS:
+            if spec.pingpong_halves or PPS or Q2T:
                 b.sched_barrier(0)
             b.s_setprio(0)
         elif AUTO:
@@ -1591,7 +1619,7 @@ def build_direct_wgrad_tiled(
                         val = tot if vw == 1 else b.vec_extract(tot, e)
                         _emit(D_ptr, off, val, ok)
         return b.kernel
-    if QG == 4:
+    if QG == 4 or Q2T:
         # Every group hands a tap's accumulators over through LDS, and group
         # g sums its quarter of the tap's floats over the four slices, so all
         # waves issue the atomics. Double-buffered on the tap parity (one
