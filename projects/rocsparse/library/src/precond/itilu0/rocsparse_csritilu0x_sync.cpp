@@ -32,6 +32,23 @@
 
 namespace rocsparse
 {
+    template <typename T>
+    __device__ __forceinline__ bool is_finite_update(T s)
+    {
+        return !std::isinf(s) && !std::isnan(s);
+    }
+
+    // The modulus of a finite complex value can overflow: check both parts.
+    __device__ __forceinline__ bool is_finite_update(rocsparse_float_complex s)
+    {
+        return is_finite_update(std::real(s)) && is_finite_update(std::imag(s));
+    }
+
+    __device__ __forceinline__ bool is_finite_update(rocsparse_double_complex s)
+    {
+        return is_finite_update(std::real(s)) && is_finite_update(std::imag(s));
+    }
+
     template <int BLOCKSIZE, int WFSIZE, typename T, typename I, typename J>
     ROCSPARSE_KERNEL(BLOCKSIZE)
     void kernel_nrm_residual(const J m_,
@@ -122,11 +139,13 @@ namespace rocsparse
                         }
 
                         {
+                            // A non-finite entry makes the residual infinite, not ignored.
                             auto tmp = std::abs(val_[k] - sum);
-                            if(!std::isinf(tmp) && !std::isnan(tmp))
+                            if(std::isinf(tmp) || std::isnan(tmp))
                             {
-                                nrm = (nrm > tmp) ? nrm : tmp;
+                                tmp = std::numeric_limits<decltype(tmp)>::infinity();
                             }
+                            nrm = (nrm > tmp) ? nrm : tmp;
                         }
                     }
                 }
@@ -140,7 +159,8 @@ namespace rocsparse
         rocsparse::blockreduce_max<BLOCKSIZE / WFSIZE>(hipThreadIdx_x, sdata);
         if(hipThreadIdx_x == 0)
         {
-            rocsparse::atomic_max(nrm_, sdata[0] / nrm0_[0]);
+            // inf / inf would be NaN: an infinite maximum stays infinite.
+            rocsparse::atomic_max(nrm_, std::isinf(sdata[0]) ? sdata[0] : sdata[0] / nrm0_[0]);
         }
     }
 
@@ -237,7 +257,8 @@ namespace rocsparse
                            T* __restrict__ uval_,
                            const rocsparse_index_base ubase_,
                            const T* __restrict__ dval0_,
-                           T* __restrict__ dval_)
+                           T* __restrict__ dval_,
+                           J* __restrict__ rejected_)
     {
         static_assert(WFSIZE > 0 && (WFSIZE & (WFSIZE - 1)) == 0, "WFSIZE must be a power of two.");
         static_assert(BLOCKSIZE > 0, "BLOCKSIZE must be positive.");
@@ -284,37 +305,39 @@ namespace rocsparse
                         }
 
                         //
-                        // Assign.
+                        // Assign; the next iterate is separate, so keep the value if not finite.
                         //
-                        auto ss = std::abs(s);
-                        if(!std::isinf(ss) && !std::isnan(ss))
+                        const bool finite = rocsparse::is_finite_update(s);
+                        if(!finite && rejected_ != nullptr)
                         {
-                            if(in_L)
+                            rocsparse::atomic_store(
+                                rejected_, J{1}, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+                        }
+                        if(in_L)
+                        {
+                            for(J h = i; h < nl; ++h)
                             {
-                                for(J h = i; h < nl; ++h)
+                                if((lind_[lshift + h] - lbase_) == col)
                                 {
-                                    if((lind_[lshift + h] - lbase_) == col)
-                                    {
-                                        lval_[lshift + h] = s;
-                                        break;
-                                    }
+                                    lval_[lshift + h] = finite ? s : lval0_[lshift + h];
+                                    break;
                                 }
                             }
-                            else if(in_U)
+                        }
+                        else if(in_U)
+                        {
+                            for(J h = j; h < nu; ++h)
                             {
-                                for(J h = j; h < nu; ++h)
+                                if((uind_[ushift + h] - ubase_) == row)
                                 {
-                                    if((uind_[ushift + h] - ubase_) == row)
-                                    {
-                                        uval_[ushift + h] = s;
-                                        break;
-                                    }
+                                    uval_[ushift + h] = finite ? s : uval0_[ushift + h];
+                                    break;
                                 }
                             }
-                            else
-                            {
-                                dval_[col] = s;
-                            }
+                        }
+                        else
+                        {
+                            dval_[col] = finite ? s : dval0_[col];
                         }
                     }
                 }
@@ -754,6 +777,8 @@ public:
                 = (compute_nrm_residual) ? setup.info.nrm_residual : nullptr;
             floating_data_t<T>* p_nrm_corr = (compute_nrm_corr) ? setup.info.nrm_corr : nullptr;
             J*                  p_iter     = setup.info.iter;
+            // Rejections are only tracked on the sweeps that evaluate the stopping criteria.
+            J*                  p_rejected = (stopping_criteria) ? setup.info.rejected : nullptr;
             floating_data_t<T>* log_mxcorr = (compute_nrm_corr) ? setup.log_mxcorr : nullptr;
             floating_data_t<T>* log_mxresidual
                 = (compute_nrm_residual) ? setup.log_mxresidual : nullptr;
@@ -776,6 +801,7 @@ public:
             //
             floating_data_t<T> nrm_indicator_previous = static_cast<floating_data_t<T>>(0);
             bool               converged              = false;
+            bool               last_sweep_rejected    = false;
 
             for(J iter = 0; iter < nmaxiter; ++iter)
             {
@@ -806,7 +832,8 @@ public:
                         layout_x_next.uval,
                         ubase_,
                         dval_,
-                        layout_x_next.dval);
+                        layout_x_next.dval,
+                        static_cast<J*>(nullptr));
                     //
                     // Copy (before stopping criteria).
                     //
@@ -873,6 +900,10 @@ public:
                 //
                 // CALCULATE CORRECTION.
                 //
+                if(p_rejected != nullptr)
+                {
+                    RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(p_rejected, 0, sizeof(J), stream));
+                }
                 rocsparse::kernel_correction_dispatch<BLOCKSIZE, T, I, J>(m_,
                                                                           mean,
                                                                           handle_->wavefront_size,
@@ -897,7 +928,8 @@ public:
                                                                           layout_x_next.uval,
                                                                           ubase_,
                                                                           dval_,
-                                                                          layout_x_next.dval);
+                                                                          layout_x_next.dval,
+                                                                          p_rejected);
                 if(compute_nrm_corr)
                 {
                     //
@@ -943,8 +975,13 @@ public:
                                                         hipMemcpyDeviceToDevice));
 
                 floating_data_t<T> nrm_indicator;
+                J                  rejected = 0;
                 if(stopping_criteria || verbose)
                 {
+                    if(stopping_criteria)
+                    {
+                        RETURN_IF_HIP_ERROR(rocsparse::on_host(&rejected, p_rejected, stream));
+                    }
                     if(compute_nrm_corr)
                     {
                         //
@@ -1008,7 +1045,13 @@ public:
 
                 if(stopping_criteria)
                 {
-                    if(std::isinf(nrm_indicator) || std::isnan(nrm_indicator))
+                    last_sweep_rejected = (rejected != 0);
+                    // An overflowing residual entry is not a breakdown: keep iterating.
+                    const bool residual_overflow = compute_nrm_residual && std::isinf(nrm_residual);
+                    const bool correction_breakdown
+                        = compute_nrm_corr && (std::isinf(nrm_corr) || std::isnan(nrm_corr));
+                    if(correction_breakdown || std::isnan(nrm_indicator)
+                       || (std::isinf(nrm_indicator) && !residual_overflow))
                     {
 
                         nmaxiter_[0] = iter + 1;
@@ -1018,8 +1061,9 @@ public:
                         RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
                         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
                     }
-                    else
+                    else if(rejected == 0)
                     {
+                        // A sweep that rejected an update can't show convergence.
                         if((nrm_indicator <= tol_))
                         {
                             nmaxiter_[0] = iter + 1;
@@ -1028,6 +1072,7 @@ public:
                         }
                     }
 
+                    if(rejected == 0)
                     {
                         //
                         // To avoid some stagnation.
@@ -1054,6 +1099,11 @@ public:
             RETURN_IF_HIP_ERROR(
                 rocsparse::on_device(p_iter, (converged) ? nmaxiter_ : (&nmaxiter), stream));
             RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(stream));
+            // The last sweep still divided by a zero pivot: some entries were never updated.
+            if(last_sweep_rejected)
+            {
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_zero_pivot);
+            }
             return rocsparse_status_success;
         }
     };
