@@ -267,6 +267,17 @@ enum class DqMode : int64_t
     ATOMIC = 0,
     SPLIT = 1,
 };
+enum class Family : int64_t
+{
+    GENERAL = 0,
+    DENSE = 1,
+};
+enum class Layout : int64_t
+{
+    NONE = 0,
+    BSHD = 1,
+    BHSD = 2,
+};
 
 // Graph-match token names.
 inline constexpr std::string_view PREP_TOKEN_PREFIX = "attention_general_bwd.prep.";
@@ -280,21 +291,12 @@ inline constexpr std::array<std::string_view, 7> PREP_TOKENS = {{
     "rows_per_cta",
     "narrow_vec",
 }};
-inline constexpr std::array<std::string_view, 14> MAIN_TOKENS = {{
-    "dtype",
-    "head_size",
-    "seq_mode",
-    "stage_vec",
-    "dkv_mode",
-    "mask_class",
-    "dq_mode",
-    "head_pack",
-    "lb_mirror",
-    "lb_interleave",
-    "tuning_key",
-    "main_block_n",
-    "main_worklist",
-    "main_static_scale",
+inline constexpr std::array<std::string_view, 23> MAIN_TOKENS = {{
+    "dtype",           "head_size",        "seq_mode",        "stage_vec",         "dkv_mode",
+    "mask_class",      "dq_mode",          "head_pack",       "lb_mirror",         "lb_interleave",
+    "tuning_key",      "main_block_n",     "main_worklist",   "main_static_scale", "family",
+    "seqlen_q",        "seqlen_kv",        "num_query_heads", "num_kv_heads",      "layout",
+    "dense_band_left", "dense_band_right", "dense_band_br",
 }};
 inline constexpr std::array<std::string_view, 7> MAIN_PINNED_FIELDS = {{
     "dtype",
@@ -305,7 +307,7 @@ inline constexpr std::array<std::string_view, 7> MAIN_PINNED_FIELDS = {{
     "mask_class",
     "dq_mode",
 }};
-inline constexpr std::array<std::string_view, 7> MAIN_KNOBS = {{
+inline constexpr std::array<std::string_view, 8> MAIN_KNOBS = {{
     "main_block_n",
     "tuning_key_id",
     "head_pack_on",
@@ -313,6 +315,7 @@ inline constexpr std::array<std::string_view, 7> MAIN_KNOBS = {{
     "lb_interleave_on",
     "worklist_on",
     "static_scale_id",
+    "family_id",
 }};
 struct WorkspaceRegion
 {
@@ -618,6 +621,51 @@ inline constexpr std::array<AbiParam, 49> ABI_DQ = {{
     {"bottom_right", 'i'},
     {"ws_rows_q", 'i'},
     {"ws_seg", 'i'},
+    {"xcd_n", 'i'},
+    {"xcd_chunk", 'i'},
+}};
+// clang-format on
+// clang-format off
+inline constexpr std::array<AbiParam, 24> ABI_DENSE = {{
+    {"Q", 'Q'},
+    {"K", 'Q'},
+    {"V", 'Q'},
+    {"O", 'Q'},
+    {"dO", 'Q'},
+    {"LSE", 'Q'},
+    {"dK", 'Q'},
+    {"dV", 'Q'},
+    {"WS_LSE2", 'Q'},
+    {"WS_DSUM", 'Q'},
+    {"WS_DQ", 'Q'},
+    {"WS_DK", 'Q'},
+    {"WS_DV", 'Q'},
+    {"scale_log2", 'f'},
+    {"ds_mult", 'f'},
+    {"dk_mult", 'f'},
+    {"dq_mult", 'f'},
+    {"batch", 'i'},
+    {"g_split", 'i'},
+    {"lb_order", 'i'},
+    {"pair", 'i'},
+    {"xcd_n", 'i'},
+    {"xcd_chunk", 'i'},
+    {"num_persistent", 'i'},
+}};
+// clang-format on
+// clang-format off
+inline constexpr std::array<AbiParam, 13> ABI_DENSE_DQ = {{
+    {"Q", 'Q'},
+    {"K", 'Q'},
+    {"V", 'Q'},
+    {"dO", 'Q'},
+    {"dQ", 'Q'},
+    {"WS_LSE2", 'Q'},
+    {"WS_DSUM", 'Q'},
+    {"scale_log2", 'f'},
+    {"ds_mult", 'f'},
+    {"dq_mult", 'f'},
+    {"batch", 'i'},
     {"xcd_n", 'i'},
     {"xcd_chunk", 'i'},
 }};
