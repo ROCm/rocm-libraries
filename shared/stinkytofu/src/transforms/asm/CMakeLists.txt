@@ -15,6 +15,8 @@ target_sources(stinkytofu_objs PRIVATE
     CFGBuilderPass.cpp
     FlattenCFGPass.cpp
     GirFrameContractImportPass.cpp
+    GirFrameDumpPass.cpp
+    GirFrameEdgeCheckPass.cpp
     StinkyUnreachableBlockElimPass.cpp
     LongBranchLoweringPass.cpp
     PeepholeOptimizationPass.cpp
