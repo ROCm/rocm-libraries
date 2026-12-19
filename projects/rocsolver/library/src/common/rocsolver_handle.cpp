@@ -101,6 +101,13 @@ try
             return rocblas_status_success;
         }
         break;
+    case rocsolver_function_geqrf:
+        if(mode == rocsolver_alg_mode_qr_trmm || mode == rocsolver_alg_mode_qr_trsm)
+        {
+            handle_data->geqrf_mode = mode;
+            return rocblas_status_success;
+        }
+        break;
     }
 
     return rocblas_status_invalid_value;
@@ -148,6 +155,9 @@ try
         break;
     case rocsolver_function_sytrd_hetrd:
         *mode = handle_data ? handle_data->sytrd_hetrd_mode : rocsolver_alg_mode_1stage;
+        break;
+    case rocsolver_function_geqrf:
+        *mode = handle_data ? handle_data->geqrf_mode : rocsolver_alg_mode_qr_trmm;
         break;
     default: return rocblas_status_invalid_value;
     }

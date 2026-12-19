@@ -105,6 +105,13 @@ const static vector<geqrf_tuple<I>> very_large_problem_range = {
     {{220, 220}, 16384},
 };
 
+// for checkin_lapack identity matrix tests: square/near-square, degenerate Householder
+const vector<geqrf_tuple<rocblas_int>> identity_problem_range = {
+    {{4, 4}, 4},
+    {{16, 20}, 16},
+    {{64, 64}, 64},
+};
+
 template <typename I>
 Arguments geqrf_setup_arguments(geqrf_tuple<I> tup)
 {
@@ -124,7 +131,7 @@ Arguments geqrf_setup_arguments(geqrf_tuple<I> tup)
     return arg;
 }
 
-template <bool BLOCKED, typename I>
+template <bool BLOCKED, typename I, rocblas_int MODE = 0>
 class GEQR2_GEQRF : public ::TestWithParam<geqrf_tuple<I>>
 {
 protected:
@@ -137,9 +144,21 @@ protected:
     void run_tests()
     {
         Arguments arg = geqrf_setup_arguments(this->GetParam());
+        arg.alg_mode = MODE;
 
         if(arg.peek<I>("m") == 0 && arg.peek<I>("n") == 0)
             testing_geqr2_geqrf_bad_arg<BATCHED, STRIDED, BLOCKED, T, I>();
+
+        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        testing_geqr2_geqrf<BATCHED, STRIDED, BLOCKED, T, I>(arg);
+    }
+
+    template <bool BATCHED, bool STRIDED, typename T>
+    void run_identity_tests()
+    {
+        Arguments arg = geqrf_setup_arguments(this->GetParam());
+        arg.alg_mode = MODE;
+        arg.set<std::string>("matrix", "identity");
 
         arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
         testing_geqr2_geqrf<BATCHED, STRIDED, BLOCKED, T, I>(arg);
@@ -159,6 +178,38 @@ class GEQR2_64 : public GEQR2_GEQRF<false, int64_t>
 };
 
 class GEQRF_64 : public GEQR2_GEQRF<true, int64_t>
+{
+};
+
+class GEQRF_TRSM : public GEQR2_GEQRF<true, rocblas_int, 1>
+{
+};
+
+class GEQRF_TRSM_64 : public GEQR2_GEQRF<true, int64_t, 1>
+{
+};
+
+template <typename I>
+class GEQRF_IDENTITY_ALG : public ::TestWithParam<std::tuple<geqrf_tuple<I>, int>>
+{
+protected:
+    void TearDown() override
+    {
+        ASSERT_EQ(hipGetLastError(), hipSuccess);
+    }
+
+    template <bool BATCHED, bool STRIDED, typename T>
+    void run_identity_tests()
+    {
+        Arguments arg = geqrf_setup_arguments(std::get<0>(this->GetParam()));
+        arg.alg_mode = std::get<1>(this->GetParam());
+        arg.set<std::string>("matrix", "identity");
+        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        testing_geqr2_geqrf<BATCHED, STRIDED, true, T, I>(arg);
+    }
+};
+
+class GEQRF_IDENTITY : public GEQRF_IDENTITY_ALG<rocblas_int>
 {
 };
 
@@ -460,6 +511,212 @@ TEST_P(GEQRF_64, ptr_batched__double_complex)
     run_tests<true, false, rocblas_double_complex>();
 }
 
+// trsm path tests (alg_mode = qr_trsm)
+
+TEST_P(GEQRF_TRSM, __float)
+{
+    run_tests<false, false, float>();
+}
+
+TEST_P(GEQRF_TRSM, __double)
+{
+    run_tests<false, false, double>();
+}
+
+TEST_P(GEQRF_TRSM, __float_complex)
+{
+    run_tests<false, false, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM, __double_complex)
+{
+    run_tests<false, false, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_TRSM, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GEQRF_TRSM, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GEQRF_TRSM, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_TRSM, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GEQRF_TRSM, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GEQRF_TRSM, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_TRSM, ptr_batched__float)
+{
+    run_tests<true, false, float>();
+}
+
+TEST_P(GEQRF_TRSM, ptr_batched__double)
+{
+    run_tests<true, false, double>();
+}
+
+TEST_P(GEQRF_TRSM, ptr_batched__float_complex)
+{
+    run_tests<true, false, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM, ptr_batched__double_complex)
+{
+    run_tests<true, false, rocblas_double_complex>();
+}
+
+// 64-bit trsm path tests
+
+TEST_P(GEQRF_TRSM_64, __float)
+{
+    run_tests<false, false, float>();
+}
+
+TEST_P(GEQRF_TRSM_64, __double)
+{
+    run_tests<false, false, double>();
+}
+
+TEST_P(GEQRF_TRSM_64, __float_complex)
+{
+    run_tests<false, false, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM_64, __double_complex)
+{
+    run_tests<false, false, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_TRSM_64, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GEQRF_TRSM_64, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GEQRF_TRSM_64, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM_64, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_TRSM_64, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GEQRF_TRSM_64, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GEQRF_TRSM_64, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM_64, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_TRSM_64, ptr_batched__float)
+{
+    run_tests<true, false, float>();
+}
+
+TEST_P(GEQRF_TRSM_64, ptr_batched__double)
+{
+    run_tests<true, false, double>();
+}
+
+TEST_P(GEQRF_TRSM_64, ptr_batched__float_complex)
+{
+    run_tests<true, false, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_TRSM_64, ptr_batched__double_complex)
+{
+    run_tests<true, false, rocblas_double_complex>();
+}
+
+// identity matrix tests (tau = 0 for trmm path; tau = 2 for trsm path)
+
+TEST_P(GEQRF_IDENTITY, __float)
+{
+    run_identity_tests<false, false, float>();
+}
+
+TEST_P(GEQRF_IDENTITY, __double)
+{
+    run_identity_tests<false, false, double>();
+}
+
+TEST_P(GEQRF_IDENTITY, __float_complex)
+{
+    run_identity_tests<false, false, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_IDENTITY, __double_complex)
+{
+    run_identity_tests<false, false, rocblas_double_complex>();
+}
+
+TEST_P(GEQRF_IDENTITY, batched__float)
+{
+    run_identity_tests<true, true, float>();
+}
+
+TEST_P(GEQRF_IDENTITY, batched__double)
+{
+    run_identity_tests<true, true, double>();
+}
+
+TEST_P(GEQRF_IDENTITY, batched__float_complex)
+{
+    run_identity_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEQRF_IDENTITY, batched__double_complex)
+{
+    run_identity_tests<true, true, rocblas_double_complex>();
+}
+
 // INSTANTIATE_TEST_SUITE_P(weekly_lapack,
 //                          GEQR2,
 //                          ValuesIn((very_large_problem_range<rocblas_int>)));
@@ -505,3 +762,27 @@ INSTANTIATE_TEST_SUITE_P(daily_lapack,
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          GEQRF_64,
                          Combine(ValuesIn(matrix_size_range_64), ValuesIn(n_size_range_64)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         GEQRF_TRSM,
+                         Combine(ValuesIn(large_matrix_size_range), ValuesIn(large_n_size_range)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         GEQRF_TRSM,
+                         Combine(ValuesIn(matrix_size_range), ValuesIn(n_size_range)));
+
+INSTANTIATE_TEST_SUITE_P(daily_lapack,
+                         GEQRF_TRSM_64,
+                         Combine(ValuesIn(large_matrix_size_range_64),
+                                 ValuesIn(large_n_size_range_64)));
+
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         GEQRF_TRSM_64,
+                         Combine(ValuesIn(matrix_size_range_64), ValuesIn(n_size_range_64)));
+
+// Identity matrix: every Householder tau is 0 (trmm, alg_mode=0) or 2 (trsm, alg_mode=1).
+// Backward error tests pass for both alg_mode, but for alg_mode=1,
+// forward comparison with LAPACK has difference=2.0 (not an error).
+INSTANTIATE_TEST_SUITE_P(checkin_lapack,
+                         GEQRF_IDENTITY,
+                         Combine(ValuesIn(identity_problem_range), Values(0, 1)));

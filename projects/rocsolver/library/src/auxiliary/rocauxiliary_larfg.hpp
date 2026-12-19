@@ -61,7 +61,7 @@ ROCSOLVER_BEGIN_NAMESPACE
 // so H = [ -1  0 ], and T is non-singular.
 //        [  0  I ]
 //
-template <typename T, typename S, std::enable_if_t<!rocblas_is_complex<T>, int> = 0>
+template <typename T, typename S, bool TAU2 = false, std::enable_if_t<!rocblas_is_complex<T>, int> = 0>
 __device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta)
 {
     const auto ignore_beta = (beta == nullptr);
@@ -89,36 +89,39 @@ __device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta)
     }
     else
     {
-#ifdef ROCSOLVER_ENABLE_LARFG_TAU2
-        // Set tau = 2. Differs from LAPACK, which sets tau = 0, H = I.
-        norms[0] = 1;
-        tau[0] = 2;
-
-        // beta:
-        if(ignore_beta)
+        if constexpr(TAU2)
         {
-            alpha[0] = -alpha[0];
+            // Set tau = 2. Differs from LAPACK, which sets tau = 0, H = I.
+            norms[0] = 1;
+            tau[0] = 2;
+
+            // beta:
+            if(ignore_beta)
+            {
+                alpha[0] = -alpha[0];
+            }
+            else
+            {
+                beta[0] = -alpha[0];
+                alpha[0] = 1;
+            }
         }
         else
         {
-            beta[0] = -alpha[0];
-            alpha[0] = 1;
-        }
-#else
-        norms[0] = 1;
-        tau[0] = 0;
+            norms[0] = 1;
+            tau[0] = 0;
 
-        // beta:
-        if(!ignore_beta)
-        {
-            beta[0] = alpha[0];
-            alpha[0] = 1;
+            // beta:
+            if(!ignore_beta)
+            {
+                beta[0] = alpha[0];
+                alpha[0] = 1;
+            }
         }
-#endif
     }
 }
 
-template <typename T, typename S, std::enable_if_t<rocblas_is_complex<T>, int> = 0>
+template <typename T, typename S, bool TAU2 = false, std::enable_if_t<rocblas_is_complex<T>, int> = 0>
 __device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta)
 {
     S r, rr, ri, ar, ai, ai2;
@@ -159,36 +162,39 @@ __device__ void run_set_taubeta(T* tau, T* norms, T* alpha, S* beta)
     }
     else
     {
-#ifdef ROCSOLVER_ENABLE_LARFG_TAU2
-        // Set tau = 2. Differs from LAPACK, which sets tau = 0, H = I.
-        norms[0] = 1;
-        tau[0] = 2;
-
-        // beta:
-        if(ignore_beta)
+        if constexpr(TAU2)
         {
-            alpha[0] = -alpha[0];
+            // Set tau = 2. Differs from LAPACK, which sets tau = 0, H = I.
+            norms[0] = 1;
+            tau[0] = 2;
+
+            // beta:
+            if(ignore_beta)
+            {
+                alpha[0] = -alpha[0];
+            }
+            else
+            {
+                beta[0] = -alpha[0].real();
+                alpha[0] = 1;
+            }
         }
         else
         {
-            beta[0] = -alpha[0].real();
-            alpha[0] = 1;
-        }
-#else
-        norms[0] = 1;
-        tau[0] = 0;
+            norms[0] = 1;
+            tau[0] = 0;
 
-        // beta:
-        if(!ignore_beta)
-        {
-            beta[0] = alpha[0].real();
-            alpha[0] = 1;
+            // beta:
+            if(!ignore_beta)
+            {
+                beta[0] = alpha[0].real();
+                alpha[0] = 1;
+            }
         }
-#endif
     }
 }
 
-template <typename T, typename I, typename S, typename U>
+template <typename T, typename I, bool TAU2, typename S, typename U>
 ROCSOLVER_KERNEL void set_taubeta(T* tauA,
                                   const rocblas_stride strideP,
                                   T* norms,
@@ -206,7 +212,7 @@ ROCSOLVER_KERNEL void set_taubeta(T* tauA,
     S* beta = betaA ? load_ptr_batch<S>(betaA, bid, shiftb, strideb) : nullptr;
     T* tau = tauA + bid * strideP;
 
-    run_set_taubeta<T, S>(tau, norms + bid, alpha, beta);
+    run_set_taubeta<T, S, TAU2>(tau, norms + bid, alpha, beta);
 }
 
 /******************* Host functions ********************************************/
@@ -350,7 +356,7 @@ rocblas_status
     return rocblas_status_continue;
 }
 
-template <typename T, typename I, typename S, typename U, bool COMPLEX = rocblas_is_complex<T>>
+template <typename T, bool TAU2 = false, typename I, typename S, typename U, bool COMPLEX = rocblas_is_complex<T>>
 rocblas_status rocsolver_larfg_template(rocblas_handle handle,
                                         const I n,
                                         U alpha,
@@ -383,8 +389,8 @@ rocblas_status rocsolver_larfg_template(rocblas_handle handle,
     if(larfg_use_kernel<T>(*props, n))
     {
         // Use small-size kernel; no workspace needed.
-        return larfg_run_small(handle, n, alpha, shifta, stridex, beta, shiftb, strideb, x, shiftx,
-                               incx, stridex, tau, strideP, batch_count);
+        return larfg_run_small<T, TAU2>(handle, n, alpha, shifta, stridex, beta, shiftb, strideb, x,
+                                        shiftx, incx, stridex, tau, strideP, batch_count);
     }
 
     // everything must be executed with scalars on the device
@@ -396,7 +402,7 @@ rocblas_status rocsolver_larfg_template(rocblas_handle handle,
 
     // set value of tau and beta and scaling factor for vector x
     // alpha <- beta, norms <- scaling
-    ROCSOLVER_LAUNCH_KERNEL((set_taubeta<T, I>), dim3(batch_count), dim3(1), 0, stream, tau,
+    ROCSOLVER_LAUNCH_KERNEL((set_taubeta<T, I, TAU2>), dim3(batch_count), dim3(1), 0, stream, tau,
                             strideP, norms, alpha, shifta, stridex, beta, shiftb, strideb);
 
     // compute vector v=x*norms
@@ -405,7 +411,7 @@ rocblas_status rocsolver_larfg_template(rocblas_handle handle,
     return rocblas_status_success;
 }
 
-template <typename T, typename I, typename U, bool COMPLEX = rocblas_is_complex<T>>
+template <typename T, bool TAU2 = false, typename I, typename U, bool COMPLEX = rocblas_is_complex<T>>
 rocblas_status rocsolver_larfg_template(rocblas_handle handle,
                                         const I n,
                                         U alpha,
@@ -421,8 +427,9 @@ rocblas_status rocsolver_larfg_template(rocblas_handle handle,
                                         T* norms)
 {
     using S = decltype(std::real(T{}));
-    return rocsolver_larfg_template<T, I, S>(handle, n, alpha, shifta, (S*)nullptr, 0, 0, x, shiftx,
-                                             incx, stridex, tau, strideP, batch_count, work, norms);
+    return rocsolver_larfg_template<T, TAU2, I, S>(handle, n, alpha, shifta, (S*)nullptr, 0, 0, x,
+                                                    shiftx, incx, stridex, tau, strideP, batch_count,
+                                                    work, norms);
 }
 
 ROCSOLVER_END_NAMESPACE
