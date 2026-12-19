@@ -574,12 +574,19 @@ namespace rocalution
         assert(this->nnz_ > 0);
         assert(this->nrow_ == this->ncol_);
 
-        for(int i = 0; i < this->nrow_ - 1; ++i)
+        // The last pivot is only used during back substitution.
+        for(int i = 0; i < this->nrow_; ++i)
         {
+            const ValueType pivot = this->mat_.val[DENSE_IND(i, i, this->nrow_, this->ncol_)];
+            if(pivot == ValueType(0))
+            {
+                LOG_INFO("LU factorization without pivoting: zero pivot in column " << i);
+                return false;
+            }
+
             for(int j = i + 1; j < this->nrow_; ++j)
             {
-                this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)]
-                    /= this->mat_.val[DENSE_IND(i, i, this->nrow_, this->ncol_)];
+                this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)] /= pivot;
 
                 for(int k = i + 1; k < this->ncol_; ++k)
                 {
