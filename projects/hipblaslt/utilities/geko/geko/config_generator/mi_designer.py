@@ -269,7 +269,7 @@ class MIDesign:
     max_unsplit = 0.0
     min_regular_tiles = sys.float_info.max
     cus = self.config['CUs']
-    regular_f2 = self.config['MI_FILTER'] == 2 and not self._mx_enabled and not self._subtile_enabled
+    mi_filter = self.config['MI_FILTER']
     narrow = []
     per_mi_gsu = self._per_mi_gsu
     maxGSU = max(size[3] // MinKGSU, 1)
@@ -288,7 +288,8 @@ class MIDesign:
         # global granularity or round thresholds can evict ordinary candidates.
         waves = mfma.waveM * mfma.waveN
         limited = large or mfma.waveTileM > 1 or mfma.waveTileN > 1
-        extra = (regular_f2 and limited and waves < 4 and
+        extra = (mi_filter > 0 and limited and waves < 4 and
+                 (waves >= 2 or min(mfma_params.MT0, mfma_params.MT1) <= 32) and
                  self._fits_narrow_grid(size, mfma_params.MT0, mfma_params.MT1, cus))
         if self.config['MI_FILTER'] > 0 and large and waves != 4 and not extra:
             continue
@@ -401,7 +402,7 @@ class MIDesign:
         # Don't let one very large tile set an unattainable rounds budget for
         # conventional tiles. Preserve the original compute/memory regime.
         regular_rounds = min_rounds
-        if regular_f2 and min_regular_tiles != sys.float_info.max:
+        if min_regular_tiles != sys.float_info.max:
             regular_rounds = math.ceil(min_regular_tiles / cus)
         num_CU_rounds_comp_bound = regular_rounds + (1 if regular_rounds > 2 else ROUND1)
 
@@ -448,7 +449,6 @@ class MIDesign:
         logger.info(" # Total MIs for %s after level 2 filtering: %s", size, len(mfma_list))
         if len(mfma_list) == 0:
             logger.warning("No MI exists for %s after refining level 1 MIs. Try MI_FILTER = 1 or 0. Otherwise, inform GEMM team.", size)        
-
         # bbk, uncomment after review
         # groups_to_remove = []
         # for mfma_entry in mfma_list:
@@ -461,6 +461,8 @@ class MIDesign:
         #     #     groups_to_remove.append(mfma_entry)
         # for group in groups_to_remove:
         #     mfma_list.remove(group)
+    elif narrow:
+        mfma_list.extend(narrow)
 
     return mfma_list, max_TilesPerCU
 
@@ -731,16 +733,15 @@ class MIDesign:
         mfma_list = self._remove_GSU_duplicates(mfma_list)
         # Rank the emitted grid, not a hypothetical number of K splits.
         # Keep the proxy metadata used by the existing Ductile cost model.
-        if self.config['MI_FILTER'] == 2 and not self._mx_enabled and not self._subtile_enabled:
-            def physical_rank(candidate: MFMACandidate):
-                metrics = candidate
-                if candidate.GSU > 1:
-                    metrics = self.calculate_granularities(
-                        candidate.MT0, candidate.MT1, size[0], size[1], size[2], self.config['CUs'],
-                        candidate.LSU, 1, (candidate.mfma.waveM, candidate.mfma.waveN))
-                return math.ceil(metrics.TilesPerCU), -metrics.TilesPerCU, -metrics.totalGranularity, candidate.LSU
+        def physical_rank(candidate: MFMACandidate):
+            metrics = candidate
+            if candidate.GSU > 1:
+                metrics = self.calculate_granularities(
+                    candidate.MT0, candidate.MT1, size[0], size[1], size[2], self.config['CUs'],
+                    candidate.LSU, 1, (candidate.mfma.waveM, candidate.mfma.waveN))
+            return math.ceil(metrics.TilesPerCU), -metrics.TilesPerCU, -metrics.totalGranularity, candidate.LSU
 
-            mfma_list.sort(key=physical_rank)
+        mfma_list.sort(key=physical_rank)
 
       raw_groups, comments, metadata = self._create_mi_groups(
           size, mfma_list, depthu_values=depthu_values, wavefront_size=wavefront_size)

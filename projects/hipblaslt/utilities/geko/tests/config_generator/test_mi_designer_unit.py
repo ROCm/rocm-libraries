@@ -176,14 +176,15 @@ def test_proxy_pruning_preserves_real_split_options(tmp_path: Path) -> None:
 
 
 def test_streamk_ranks_by_unsplit_grid_without_rewriting_cost_metadata(tmp_path: Path) -> None:
-    design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
-    # The 120-tile option can fill 240 slots only with a hypothetical split.
-    # Both are admitted; the actual 210-tile grid should be presented first.
-    design._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 1, n, 2, 2) for n in (5, 3)]
-    groups = design.generate_for_size((960, 640, 1, 512))
-    metadata = [g['MatrixInstruction'].metadata for g in groups]
-    assert [(m['MT'], m['GSU']) for m in metadata] == [((32, 96), 1), ((32, 160), 2)]
-    assert all('GlobalSplitU' not in g for g in groups)
+    for mi_filter in (0, 1, 2):
+        design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=mi_filter))
+        # The 120-tile option can fill 240 slots only with a hypothetical split.
+        # Both are admitted; the actual 210-tile grid should be presented first.
+        design._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 1, n, 2, 2) for n in (5, 3)]
+        groups = design.generate_for_size((960, 640, 1, 512))
+        metadata = [g['MatrixInstruction'].metadata for g in groups]
+        assert [(m['MT'], m['GSU']) for m in metadata] == [((32, 96), 1), ((32, 160), 2)]
+        assert all('GlobalSplitU' not in g for g in groups)
 
 
 def test_large_tile_does_not_set_round_budget_for_smaller_tiles(tmp_path: Path) -> None:
@@ -214,3 +215,20 @@ def test_narrow_admission_respects_tile_area_and_long_grid(tmp_path: Path) -> No
     assert (small, 1) in {(c.mfma, c.LSU) for c in found}
     assert all(c.mfma != large or c.LSU != 1 for c in found)
     assert all(c.mfma != tiny for c in found)
+
+
+def test_narrow_admission_applies_at_f1_and_skips_redundant_one_wave_large_tile(tmp_path: Path) -> None:
+    # On 96 CUs, 6144x64 has 96 tiles of 64x64. 4-wave 64x64 already exists, so
+    # the 1-wave 64x64 tile (min(MT0,MT1) > 32) must not enter via narrow rescue,
+    # while a narrow 2-wave 32x80 tile is admitted at both MI_FILTER=1 and 2.
+    one_wave_64 = mid.MFMA(16, 16, 16, 1, 1, 4, 4, 1, 1)
+    four_wave_64 = mid.MFMA(16, 16, 16, 1, 1, 2, 2, 2, 2)
+    for mi_filter in (1, 2):
+        design = mid.MIDesign(tmp_path, dict(_config(True), CUs=96, MI_FILTER=mi_filter))
+        found, _ = design._find_mi_for_size([one_wave_64, four_wave_64], 16, 16, (6144, 64, 1, 512))
+        assert {(c.mfma, c.LSU) for c in found} == {(four_wave_64, 1)}
+
+        two_wave_32x80 = mid.MFMA(16, 16, 16, 1, 1, 1, 5, 2, 1)
+        d256 = mid.MIDesign(tmp_path, dict(_config(True), CUs=256, MI_FILTER=mi_filter))
+        found2, _ = d256._find_mi_for_size([two_wave_32x80], 16, 16, (4096, 160, 1, 512))
+        assert [(c.mfma, c.LSU, c.GSU) for c in found2] == [(two_wave_32x80, 1, 1)]
