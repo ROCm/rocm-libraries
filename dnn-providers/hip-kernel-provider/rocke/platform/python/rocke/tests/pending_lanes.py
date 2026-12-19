@@ -1756,6 +1756,10 @@ _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
 _LLVM_24_THEROCK_ED701CE_COMMIT = "0b12d57f0b92"
 _LLVM_24_PREBUILT_FOR_ED701CE_COMMIT = "79da138facb8"
 _LLVM_24_PREBUILT_FOR_E382F07_COMMIT = "5f9fa83246b2"
+# The prebuilt one since the update to b0309473522c (TheRock 9402670e6264's build):
+# it spills the recorded bytes in every kernel a pull request's CI runs the
+# resource gates on, so it is named wherever the builds above are.
+_LLVM_24_PREBUILT_FOR_B030947_COMMIT = "af8175ff0cc9"
 # The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
 _LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
@@ -1765,13 +1769,14 @@ _LLVM_24 = Compilers(llvm_major=24)
 # budgets measured on them are keyed by LLVM 24 (_LLVM_24), so a later CI build
 # of LLVM 24 that spills no more passes, and one that spills more fails. A
 # kernel whose counts differ between LLVM 24 builds keeps one record per build,
-# these three builds' record named by this set.
+# these builds' record named by this set.
 _LLVM_24_CI_SINCE_ED701CE = Compilers(
     llvm_major=24,
     llvm_commits=(
         _LLVM_24_THEROCK_ED701CE_COMMIT,
         _LLVM_24_PREBUILT_FOR_ED701CE_COMMIT,
         _LLVM_24_PREBUILT_FOR_E382F07_COMMIT,
+        _LLVM_24_PREBUILT_FOR_B030947_COMMIT,
     ),
 )
 _COMPILER_24_CI_SINCE_ED701CE = (
