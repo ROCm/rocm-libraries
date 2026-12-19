@@ -172,6 +172,29 @@ def test_the_test_set_is_stratified_and_reproducible():
     assert "o0" not in chosen, "a regime of one shape cannot give it up"
 
 
+def test_a_curve_point_publishes_the_fields_of_every_contribution(
+    monkeypatch, tmp_path
+):
+    """A dataset of convolutions and a newer batchnorm contribution: a curve point's subset
+    holds rows of both, so it must publish the convolution's fields too, or its proposal
+    drops every convolution field the batchnorm never publishes."""
+    import uhd_gen.sizing as sizing
+
+    conv = {"contribution_id": "c1", "published": ["graph.flops", "conv.w.dims[0]"]}
+    batchnorm = {"contribution_id": "c2", "published": ["graph.flops", "bn.epsilon"]}
+    monkeypatch.setattr(
+        sizing,
+        "dataset_contributions",
+        lambda dataset, role, only: (tmp_path, [conv, batchnorm]),
+    )
+    written = []
+    monkeypatch.setattr(
+        sizing.store, "add", lambda destination, entry, rows: written.append(entry)
+    )
+    sizing._write_subset("data", "tflops", [{"row": 1}], tmp_path / "subset")
+    assert written[0]["published"] == ["bn.epsilon", "conv.w.dims[0]", "graph.flops"]
+
+
 # --------------------------------------------------------------------------------------
 # The run.
 # --------------------------------------------------------------------------------------
