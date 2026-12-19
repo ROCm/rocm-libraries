@@ -166,9 +166,18 @@ def create_config_list(
     wgm_values: list[int] | None = None,
     waves: list[list[int]] | None = None,
     max_mt: int = 512,
+    matrix_instructions: list[tuple[int, int, int]] | None = None,
 ) -> list[origami.config_t]:
     """Create a list of configurations for testing using dynamic MI discovery."""
     mi_list = get_matrix_instructions(hardware, dtype)
+    if matrix_instructions is not None:
+        if len(matrix_instructions) != len(set(matrix_instructions)) or set(
+            matrix_instructions
+        ) != set(mi_list):
+            raise ValueError(
+                "Recorded matrix instructions differ from the hardware's supported instructions"
+            )
+        mi_list = matrix_instructions
     if not mi_list:
         return []
 

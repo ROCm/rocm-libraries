@@ -19,6 +19,15 @@ baselines/
 Each architecture has its own YAML file containing rankings for all dtype/transpose
 combinations.
 
+The candidate input order is recorded in `../data/matrix_instruction_order.json`.
+It captures the inputs used by the passing reference rankings; the saved ranking
+outputs remain unchanged. Native enumeration comes from an unordered C++ map and
+can vary across standard-library versions. Ranking intentionally retains input
+order for tied predictions, so snapshots must fix that input order. Tests require
+the recorded instruction inventory to match the hardware API exactly, including
+new or removed instructions. When that inventory changes, review the input fixture
+and affected expected results together.
+
 ## Generating Baselines
 
 Baselines should be generated from the `develop` branch to establish the expected
