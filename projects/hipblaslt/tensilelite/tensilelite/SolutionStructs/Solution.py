@@ -96,7 +96,7 @@ from .mxs_interleave_extra import extraVgprMatters
 from .Problem import ProblemType, isFusedA2A
 from .lds_layout import format_lds_layout
 from .segment_interleave import evaluate as segIntEval, aligned_budget_ok as segAlignedBudget, \
-  b_rotate_reason as segBRotateReason, \
+  b_rotate_reason as segBRotateReason, a_rotate_reason as segARotateReason, \
   paired_buffer_reason as segPairedReason, paired_buffer_offsets as segPairedOffsets, \
   paired_buffer_layout_reason as segPairedLayoutReason, \
   persistent_keeps_unpaired as segPersistentKeepsUnpaired
@@ -608,7 +608,7 @@ def papBankGapEpilogueOffset(state, epilogueSize):
   if (epilogueSize <= 0 or state["1LDSBuffer"] != 0 or state["NumLdsBlk"] != 2
       or not state["PrefetchGlobalRead"] or state["LocalSplitU"] > 1
       or state["LDSSegmentInterleave"] == 1 or state["LDSSegInterleaveOffsets"]
-      or state.get("TDMSplit") or state.get("LDSSegmentBRotate")
+      or state.get("TDMSplit") or state.get("LDSSegmentBRotate") or state.get("LDSSegmentARotate")
       or decouplePGRBlocks(state)[0]):
     return None
   stride = state["LdsOffsetA_Blk"]
@@ -4576,6 +4576,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state.get("LDSSegmentARotate") == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][0] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -4810,6 +4812,8 @@ class Solution(collections.abc.Mapping):
       if state["EnableMatrixInstruction"]:
         regPerElem = state["ProblemType"]["MacDataTypeA"].numRegisters()
         optVW = _defaultVectorWidth(regPerElem)
+        if state.get("LDSSegmentARotate") == 1:
+          optVW = min(optVW, 1 << (max(state["MIWaveTile"][0] // 2, 1).bit_length() - 1))
         while 1:
           if state["MIWaveTile"][0] % optVW == 0:
             state["VectorWidthA"] = optVW
@@ -5292,6 +5296,10 @@ class Solution(collections.abc.Mapping):
     else:
       depthuList = [state["DepthU"]]
     index = [0]
+    for _rotateKey in ("LDSSegmentARotate", "LDSSegmentBRotate"):
+      if state[_rotateKey] == -1 and not (
+          tuple(state["ISA"]) == (12, 5, 0) and state["LDSSegmentInterleave"] == 1):
+        state[_rotateKey] = 0
     backupValues = []
     for key, value in state.items():
       if isinstance(value, int) and value < 0:
@@ -5818,6 +5826,29 @@ class Solution(collections.abc.Mapping):
 
   ########################################
   @staticmethod
+  def _rotateAutoCandidates(inputs):
+    rotateA, rotateB = inputs["LDSSegmentARotate"], inputs["LDSSegmentBRotate"]
+    if rotateA != -1 and rotateB != -1:
+      return None
+    order = [(1, 1), (1, 0), (0, 1), (0, 0)]
+    if list(inputs["MIWaveGroup"]) == [1, 2] and inputs.get("LocalSplitU", 1) == 2:
+      order = [(1, 0), (1, 1), (0, 1), (0, 0)]
+    return [(a, b) for a, b in order if rotateA in (-1, a) and rotateB in (-1, b)]
+
+  @staticmethod
+  def _capRotateVectorWidth(candidate, rotateA, rotateB):
+    for tc, idx, rotate in (("A", 0, rotateA), ("B", 1, rotateB)):
+      if rotate != 1 or not candidate.get("_inputVW%s_was_auto" % tc):
+        continue
+      wt = candidate["MIWaveTile"][idx]
+      vw = candidate["VectorWidth" + tc]
+      while vw > 1 and (wt % vw or wt // vw < 2):
+        vw //= 2
+      candidate["VectorWidth" + tc] = vw
+      if candidate["ProblemType"].get("MXBlock" + tc) and not candidate.get("DirectToVgpr" + tc):
+        candidate["VectorWidthMXS" + tc] = vw
+
+  @staticmethod
   def _selectLdsLayoutForDepthU(
       baseline, inputs, isa, bufferLoad, packedC0, packedC1,
       printRejectionReason, isaInfoMap, rocmVersion
@@ -5846,6 +5877,22 @@ class Solution(collections.abc.Mapping):
         candidate.update(retryInputs)
       return info, output.getvalue()
 
+    rotateCandidates = Solution._rotateAutoCandidates(inputs) if requested == 1 else None
+    if rotateCandidates:
+      for rotateA, rotateB in rotateCandidates:
+        candidate = copy.deepcopy(inputs)
+        candidate["DepthU"] = depthU
+        candidate["LDSSegmentARotate"] = rotateA
+        candidate["LDSSegmentBRotate"] = rotateB
+        Solution._capRotateVectorWidth(candidate, rotateA, rotateB)
+        _, candidateOutput = derive(candidate)
+        if candidate["Valid"]:
+          break
+      if candidate["Valid"]:
+        print2("LDSSegmentRotate=-1: selected LDSSegmentARotate=%d LDSSegmentBRotate=%d"
+               % (rotateA, rotateB))
+      return candidate, candidateOutput
+
     trial = copy.deepcopy(inputs)
     trial["DepthU"] = depthU
     trialInfo, trialOutput = derive(trial)
@@ -5856,6 +5903,7 @@ class Solution(collections.abc.Mapping):
     baseline["LDSSegmentInterleave"] = 0
     baseline["_WaveTileContiguousA"] = False
     baseline["LDSSegmentBRotate"] = 0
+    baseline["LDSSegmentARotate"] = 0
     baseInfo, baseOutput = derive(baseline)
 
     if trial["Valid"] and trial["LDSSegmentInterleave"] == 1:
@@ -5866,7 +5914,7 @@ class Solution(collections.abc.Mapping):
         return trial, trialOutput
 
     # Explicit B rotation cannot be satisfied by an interleave-off fallback.
-    if inputs["LDSSegmentBRotate"]:
+    if inputs["LDSSegmentBRotate"] or inputs.get("LDSSegmentARotate"):
       reason = "LDSSegmentBRotate requires active interleave; auto fallback is unavailable"
       reject(trial, False, reason)
       return trial, trialOutput + "\nreject: " + reason + "\n"
@@ -9178,6 +9226,11 @@ class Solution(collections.abc.Mapping):
       _bRotReason = segBRotateReason(state)
       if _bRotReason is not None:
         reject(state, printRejectionReason, "LDSSegmentBRotate: %s" % _bRotReason)
+        return
+    if state.get("LDSSegmentARotate"):
+      _aRotReason = segARotateReason(state)
+      if _aRotReason is not None:
+        reject(state, printRejectionReason, "LDSSegmentARotate: %s" % _aRotReason)
         return
     # Derivation expands the TDMSplit shorthand into TDMSplitA/B and leaves the scalar in place.
     # Either spelling is a split; the paired layout does not support one.
