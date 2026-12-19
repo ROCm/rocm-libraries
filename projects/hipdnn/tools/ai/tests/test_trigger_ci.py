@@ -290,7 +290,7 @@ def test_reuse_build_needs_the_baseline_inputs(trigger_mod, gh, monkeypatch, cap
     # Deliberately not multi-arch: that is the one workflow which does declare
     # baseline_run_id and prebuilt_stages (asserted by
     # test_checkout_workflows_are_dispatchable), so it cannot stand in for a
-    # workflow that lacks them. This uses the real hipdnn-superbuild-ci.yml,
+    # workflow that lacks them. This uses the real component-ci-hipdnn-superbuild.yml,
     # which has a workflow_dispatch trigger but no inputs, rather than a fake.
     code = _exit_code(
         trigger_mod,
@@ -306,7 +306,7 @@ def test_reuse_build_needs_the_baseline_inputs(trigger_mod, gh, monkeypatch, cap
     assert code == 1
     assert (
         "--reuse-build needs baseline_run_id, prebuilt_stages, which "
-        "hipdnn-superbuild-ci.yml" in capsys.readouterr().err
+        "component-ci-hipdnn-superbuild.yml" in capsys.readouterr().err
     )
     assert gh.dispatched == []
 
@@ -537,7 +537,7 @@ def test_reuse_build_accepts_path_with_ref_suffix(trigger_mod, gh):
 @pytest.mark.parametrize(
     "field, value, message",
     [
-        ("path", ".github/workflows/hipdnn-superbuild-ci.yml", "is a run of"),
+        ("path", ".github/workflows/component-ci-hipdnn-superbuild.yml", "is a run of"),
         ("repo", "someone/rocm-libraries", "built code from someone/rocm-libraries"),
         ("head_sha", OTHER_SHA, f"built {OTHER_SHA[:11]}, but 'x' is at"),
         ("status", "in_progress", "is still in_progress"),

@@ -4,16 +4,10 @@
 # Lightweight CI for hipDNN + providers using the rocm-libraries superbuild
 # and pre-built ROCm wheels (no TheRock source build required).
 
-name: hipDNN Superbuild CI
+name: "Component CI: hipDNN Superbuild"
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    paths:
-      - '.github/workflows/hipdnn-superbuild-ci.yml'
-      - '.github/requirements-hipdnn-superbuild-ci.txt'
-      - 'projects/hipdnn/**'
-      - 'dnn-providers/**'
+  workflow_call:
   schedule:
     - cron: '17 7 * * *'
   workflow_dispatch:
@@ -21,55 +15,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.number || github.sha }}
+  group: component-ci-hipdnn-superbuild-${{ github.workflow == 'Component CI' && github.run_id || github.sha }}
   cancel-in-progress: true
 
 jobs:
-  # Two layers of filtering:
-  #  1. The trigger-level `paths:` keeps this workflow off PRs that touch
-  #     neither hipDNN nor its providers (hipBLASLt-only, MIOpen-only, ...).
-  #  2. Within a PR that does match, this job skips the builds when every
-  #     changed hipDNN/provider file is documentation. A skipped build job
-  #     counts as passing, and the summary job below still reports, so a
-  #     docs-only PR never sits at "Expected - Waiting for status".
-  # Docs cannot be excluded in layer 1: a workflow skipped by `paths:` never
-  # reports a status at all.
-  changes:
-    name: Detect hipDNN changes
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      run: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
-    steps:
-      # No checkout: on pull_request, paths-filter reads the changed-file list
-      # from the GitHub REST API (hence `pull-requests: read`), and the filters
-      # are inline.
-
-      # Schedule and manual dispatch always build; only PRs are filtered.
-      # `every` makes a file count only if it matches all patterns: inside the
-      # first (brace) pattern, and none of the exclusions. Docs-only PRs (RFCs,
-      # READMEs, guides) therefore do not run the superbuild; a PR that also
-      # touches any non-doc file still does.
-      - name: Filter changed paths
-        id: filter
-        if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          predicate-quantifier: every
-          filters: |
-            code:
-              - '{projects/hipdnn/**,dnn-providers/**,.github/workflows/hipdnn-superbuild-ci.yml,.github/requirements-hipdnn-superbuild-ci.txt}'
-              - '!**/*.md'
-              - '!**/*.rst'
-              - '!projects/hipdnn/docs/**'
-              - '!dnn-providers/**/docs/**'
-
   hipdnn-windows-superbuild:
     name: HipDNN Windows Superbuild
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
+    # Forks get no daily run.
+    if: github.event_name != 'schedule' || github.repository == 'ROCm/rocm-libraries'
     runs-on: az-windows-scale-rocm-default-prod
     defaults:
       run:
@@ -366,8 +319,8 @@ jobs:
 
   hipdnn-linux-superbuild:
     name: HipDNN Linux Superbuild
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
+    # Forks get no daily run.
+    if: github.event_name != 'schedule' || github.repository == 'ROCm/rocm-libraries'
     runs-on: az-linux-scale-rocm-default-prod
     env:
       # Feeds both -DGPU_TARGETS and the multi-arch nightly device extra
@@ -745,8 +698,8 @@ jobs:
   # content is needed) and with the ASM SDPA engine off, which this path does not touch.
   hipdnn-linux-mlops-ingestor:
     name: HipDNN Linux HIP MLOps Ingestor
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
+    # Forks get no daily run.
+    if: github.event_name != 'schedule' || github.repository == 'ROCm/rocm-libraries'
     runs-on: azure-linux-scale-rocm
     env:
       GPU_TARGET: gfx942
@@ -871,8 +824,8 @@ jobs:
   # stays off (its default): its L1s are not gated here yet.
   hipdnn-linux-l1-census:
     name: HipDNN Linux L1 Census
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
+    # Forks get no daily run.
+    if: github.event_name != 'schedule' || github.repository == 'ROCm/rocm-libraries'
     runs-on: az-linux-scale-rocm-default-prod
     # The first run took 5 min 20 s (build 52 s); the margin covers a cold runner.
     timeout-minutes: 60
@@ -1031,26 +984,3 @@ jobs:
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 \
             -R '^hip-kernel-provider-hkp-census-gfx[0-9a-f]+-(TestShippedEnginePredictors|TestFlydslModelBinding)(-control-(unvisited|absent-root|unexpected-stamp|unregistered-case))?$'
-
-  hipdnn_build_summary:
-    name: hipDNN Superbuild Summary
-    if: always()
-    needs:
-      - changes
-      - hipdnn-windows-superbuild
-      - hipdnn-linux-superbuild
-      - hipdnn-linux-mlops-ingestor
-      - hipdnn-linux-l1-census
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Report results
-        run: |
-          echo '${{ toJson(needs) }}'
-          FAILED_JOBS="$(echo '${{ toJson(needs) }}' \
-            | jq --raw-output \
-            'map_values(select(.result!="success" and .result!="skipped")) | keys | join(",")' \
-          )"
-          if [[ "${FAILED_JOBS}" != "" ]]; then
-            echo "Failed jobs: ${FAILED_JOBS}"
-            exit 1
-          fi
