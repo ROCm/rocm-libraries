@@ -184,8 +184,7 @@ rocblas_status rocsolver_ssyev_64(rocblas_handle handle,
                                   float* E,
                                   int64_t* info)
 {
-#if defined(HAVE_ROCBLAS_64) && defined(ROCSOLVER_ENABLE_EIGENSOLVERS_64)
-
+#if defined(HAVE_ROCBLAS_64)
     return rocsolver::rocsolver_syev_heev_impl<float>(handle, evect, uplo, n, A, lda, D, E, info);
 #else
     return rocblas_status_not_implemented;
@@ -202,8 +201,7 @@ rocblas_status rocsolver_dsyev_64(rocblas_handle handle,
                                   double* E,
                                   int64_t* info)
 {
-#if defined(HAVE_ROCBLAS_64) && defined(ROCSOLVER_ENABLE_EIGENSOLVERS_64)
-
+#if defined(HAVE_ROCBLAS_64)
     return rocsolver::rocsolver_syev_heev_impl<double>(handle, evect, uplo, n, A, lda, D, E, info);
 #else
     return rocblas_status_not_implemented;
@@ -220,8 +218,7 @@ rocblas_status rocsolver_cheev_64(rocblas_handle handle,
                                   float* E,
                                   int64_t* info)
 {
-#if defined(HAVE_ROCBLAS_64) && defined(ROCSOLVER_ENABLE_EIGENSOLVERS_64)
-
+#if defined(HAVE_ROCBLAS_64)
     return rocsolver::rocsolver_syev_heev_impl<rocblas_float_complex>(handle, evect, uplo, n, A,
                                                                       lda, D, E, info);
 #else
@@ -239,8 +236,7 @@ rocblas_status rocsolver_zheev_64(rocblas_handle handle,
                                   double* E,
                                   int64_t* info)
 {
-#if defined(HAVE_ROCBLAS_64) && defined(ROCSOLVER_ENABLE_EIGENSOLVERS_64)
-
+#if defined(HAVE_ROCBLAS_64)
     return rocsolver::rocsolver_syev_heev_impl<rocblas_double_complex>(handle, evect, uplo, n, A,
                                                                        lda, D, E, info);
 #else

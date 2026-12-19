@@ -142,12 +142,8 @@ rocblas_status rocsolver_scholqr_batched(rocblas_handle handle,
                                          rocblas_int* nr,
                                          const rocblas_int batch_count)
 {
-#if defined(ROCSOLVER_ENABLE_CHOLQR)
     return rocsolver::rocsolver_cholqr_batched_impl<float>(handle, cholshift, cholnum, m, n, A, lda,
                                                            W, ldw, strideW, sigma, nr, batch_count);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 rocblas_status rocsolver_dcholqr_batched(rocblas_handle handle,
@@ -164,12 +160,8 @@ rocblas_status rocsolver_dcholqr_batched(rocblas_handle handle,
                                          rocblas_int* nr,
                                          const rocblas_int batch_count)
 {
-#if defined(ROCSOLVER_ENABLE_CHOLQR)
     return rocsolver::rocsolver_cholqr_batched_impl<double>(
         handle, cholshift, cholnum, m, n, A, lda, W, ldw, strideW, sigma, nr, batch_count);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 rocblas_status rocsolver_ccholqr_batched(rocblas_handle handle,
@@ -186,12 +178,8 @@ rocblas_status rocsolver_ccholqr_batched(rocblas_handle handle,
                                          rocblas_int* nr,
                                          const rocblas_int batch_count)
 {
-#if defined(ROCSOLVER_ENABLE_CHOLQR)
     return rocsolver::rocsolver_cholqr_batched_impl<rocblas_float_complex>(
         handle, cholshift, cholnum, m, n, A, lda, W, ldw, strideW, sigma, nr, batch_count);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 rocblas_status rocsolver_zcholqr_batched(rocblas_handle handle,
@@ -208,12 +196,8 @@ rocblas_status rocsolver_zcholqr_batched(rocblas_handle handle,
                                          rocblas_int* nr,
                                          const rocblas_int batch_count)
 {
-#if defined(ROCSOLVER_ENABLE_CHOLQR)
     return rocsolver::rocsolver_cholqr_batched_impl<rocblas_double_complex>(
         handle, cholshift, cholnum, m, n, A, lda, W, ldw, strideW, sigma, nr, batch_count);
-#else
-    return rocblas_status_not_implemented;
-#endif
 }
 
 rocblas_status rocsolver_scholqr_batched_64(rocblas_handle handle,
@@ -230,7 +214,7 @@ rocblas_status rocsolver_scholqr_batched_64(rocblas_handle handle,
                                             int64_t* nr,
                                             const int64_t batch_count)
 {
-#if defined(HAVE_ROCBLAS_64) && defined(ROCSOLVER_ENABLE_CHOLQR)
+#if defined(HAVE_ROCBLAS_64)
     return rocsolver::rocsolver_cholqr_batched_impl<float>(handle, cholshift, cholnum, m, n, A, lda,
                                                            W, ldw, strideW, sigma, nr, batch_count);
 #else
@@ -252,7 +236,7 @@ rocblas_status rocsolver_dcholqr_batched_64(rocblas_handle handle,
                                             int64_t* nr,
                                             const int64_t batch_count)
 {
-#if defined(HAVE_ROCBLAS_64) && defined(ROCSOLVER_ENABLE_CHOLQR)
+#if defined(HAVE_ROCBLAS_64)
     return rocsolver::rocsolver_cholqr_batched_impl<double>(
         handle, cholshift, cholnum, m, n, A, lda, W, ldw, strideW, sigma, nr, batch_count);
 #else
@@ -274,7 +258,7 @@ rocblas_status rocsolver_ccholqr_batched_64(rocblas_handle handle,
                                             int64_t* nr,
                                             const int64_t batch_count)
 {
-#if defined(HAVE_ROCBLAS_64) && defined(ROCSOLVER_ENABLE_CHOLQR)
+#if defined(HAVE_ROCBLAS_64)
     return rocsolver::rocsolver_cholqr_batched_impl<rocblas_float_complex>(
         handle, cholshift, cholnum, m, n, A, lda, W, ldw, strideW, sigma, nr, batch_count);
 #else
@@ -296,7 +280,7 @@ rocblas_status rocsolver_zcholqr_batched_64(rocblas_handle handle,
                                             int64_t* nr,
                                             const int64_t batch_count)
 {
-#if defined(HAVE_ROCBLAS_64) && defined(ROCSOLVER_ENABLE_CHOLQR)
+#if defined(HAVE_ROCBLAS_64)
     return rocsolver::rocsolver_cholqr_batched_impl<rocblas_double_complex>(
         handle, cholshift, cholnum, m, n, A, lda, W, ldw, strideW, sigma, nr, batch_count);
 #else
