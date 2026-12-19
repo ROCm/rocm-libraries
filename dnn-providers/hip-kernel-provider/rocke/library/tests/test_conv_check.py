@@ -7,6 +7,7 @@ mapping. No GPU, no build, no pytest subprocess."""
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -37,12 +38,15 @@ from tests._conv_check_plan import (
     matches_prefix,
     split_arguments,
 )
+from tests import conv_check
 from tests._conv_check_report import (
     Outcome,
     SkipClass,
     attestation,
     classify_skip,
+    compiler_note,
     file_flags,
+    health_findings,
     outcomes,
     skip_groups,
 )
@@ -353,6 +357,163 @@ def test_attestation_names_commit_platform_failures_and_gaps():
     clean = attestation(_summary(failures=[], skip_groups=[], not_proven=[]))
     assert "failures" not in clean and "unexpected" not in clean
     assert "  - nothing" in clean
+
+
+def test_the_compiler_line_says_whether_the_budgets_are_blessed_for_it():
+    blessed = {"llvm_version": "24.0.0", "commit": "22f991168c27", "blessed": True}
+    assert compiler_note(blessed) == (
+        "LLVM 24.0.0 (22f991168c27), the build the health budgets are blessed for"
+    )
+    other = {**blessed, "llvm_version": "22.0.0", "blessed": False}
+    assert "NOT the build" in compiler_note(other)
+    assert "unknown" in compiler_note(None)
+    platform = {"host": "Linux x86_64", "gpus": {"gfx950": 2}, "compiler": other}
+    assert "; compiler LLVM 22.0.0 (22f991168c27), NOT" in attestation(
+        _summary(platform=platform)
+    )
+
+
+def _finding(name: str, severity: str) -> dict:
+    return {"id": "i", "finding": name, "detail": "", "severity": severity}
+
+
+def test_health_findings_put_regressions_first_in_the_attestation():
+    doc = {
+        "findings": [
+            _finding("code changed", "context"),
+            _finding("code changed", "context"),
+            _finding("registers down", "change"),
+            _finding("new spill", "regression"),
+            _finding("occupancy down", "regression"),
+            _finding("new spill", "regression"),
+        ]
+    }
+    found = health_findings(doc)
+    assert [(f["name"], f["class"], f["count"]) for f in found] == [
+        ("new spill", "regression", 2),
+        ("occupancy down", "regression", 1),
+        ("registers down", "change", 1),
+        ("code changed", "context", 2),
+    ]
+    health = {"ran": True, "base": "0123456789abcdef", "touched": 3, "findings": found}
+    lines = attestation(_summary(health_diff=health)).splitlines()
+    start = next(i for i, line in enumerate(lines) if "kernel health" in line)
+    assert "touched the IR of 3 catalog instance(s)" in lines[start]
+    assert "`0123456789ab`" in lines[start]
+    assert lines[start + 1] == "  - **regression: new spill 2, occupancy down 1**"
+    assert lines[start + 2] == "  - change: registers down 1"
+    assert lines[start + 3] == "  - context: code changed 2"
+    quiet = attestation(_summary(health_diff={**health, "touched": 0, "findings": []}))
+    assert "touched the IR of no catalog instance" in quiet
+    skipped = attestation(_summary(health_diff={"ran": False, "note": "not run: x"}))
+    assert "- kernel health diff: not run: x" in skipped
+
+
+def test_attestation_counts_launches_cache_and_forecast():
+    text = attestation(
+        _summary(
+            instances_launched={"gfx950": {"fwd": [466, 466], "dgrad": [400, 406]}},
+            cache={"hits": 7, "misses": 2, "requests": 9},
+            forecast={
+                "ran": True,
+                "introduced": 1,
+                "already_on_base": 4,
+                "exit_status": 1,
+                "base_comparison": "exact",
+                "shown": ["grew: rocke_x"],
+            },
+        )
+    )
+    assert (
+        "launched individually by a passing test: gfx950 dgrad 400/406, fwd 466/466"
+        in text
+    )
+    assert "- compile cache: 7 hits, 2 misses of 9 requests" in text
+    assert "1 finding(s) introduced, 4 already on the base; exit status 1" in text
+    assert "  - introduced: grew: rocke_x" in text
+    missing = attestation(_summary(forecast={"ran": False, "note": "needs --install"}))
+    assert "- CI forecast: needs --install" in missing
+
+
+def test_the_base_is_the_named_one_or_the_upstream_merge_base(monkeypatch):
+    answers = {}
+    monkeypatch.setattr(
+        conv_check, "_git", lambda *arguments: answers.get(arguments[0], "")
+    )
+    assert conv_check.resolve_base("origin/x") == ("origin/x", "")
+    base, why = conv_check.resolve_base(None)
+    assert base is None and "no upstream" in why
+    with pytest.raises(SystemExit, match="--changed: this branch has no upstream"):
+        conv_check._base_for_changed("")
+    answers.update({"rev-parse": "origin/staging", "merge-base": "abc"})
+    assert conv_check.resolve_base(None) == ("abc", "")
+
+
+def _fake_run(writes: dict[str, str], code: int = 0):
+    def run(process, timeout=None):
+        for flag, text in writes.items():
+            Path(process.command[process.command.index(flag) + 1]).write_text(text)
+        process.code = code
+        return process
+
+    return run
+
+
+def test_health_diff_gives_findings_and_the_touched_ids(tmp_path, monkeypatch):
+    (tmp_path / "logs").mkdir()
+    doc = {"findings": [_finding("new spill", "regression")]}
+    writes = {"--touched": "a\nb\n", "--json": json.dumps(doc), "-o": "md"}
+    monkeypatch.setattr(conv_check, "_run", _fake_run(writes))
+    health, touched = conv_check.health_diff(tmp_path, "base", findings=True)
+    assert touched == ["a", "b"]
+    assert health["ran"] and health["touched"] == 2
+    assert health["findings"] == [
+        {"name": "new spill", "class": "regression", "count": 1}
+    ]
+    monkeypatch.setattr(conv_check, "_run", _fake_run({"-o": ""}))
+    health, touched = conv_check.health_diff(tmp_path, "base", findings=False)
+    assert touched == [] and not health["ran"]
+    monkeypatch.setattr(conv_check, "_run", _fake_run({}, code=2))
+    (tmp_path / "health" / "touched.txt").unlink()
+    health, touched = conv_check.health_diff(tmp_path, "base", findings=True)
+    assert touched is None and "FAILED" in health["note"]
+
+
+def test_the_forecast_needs_an_install_and_reports_its_counts(tmp_path, monkeypatch):
+    note = conv_check._forecast(tmp_path, None, None, None)
+    assert not note["ran"] and "--install" in note["note"]
+    (tmp_path / "logs").mkdir()
+    report = {
+        "introduced": [{"kind": "grew", "key": "rocke_x"}],
+        "already_on_base": [{}, {}],
+        "exit_status": 1,
+        "base_comparison": "exact",
+    }
+    monkeypatch.setattr(
+        conv_check, "_run", _fake_run({"--json": json.dumps(report)}, code=1)
+    )
+    found = conv_check._forecast(tmp_path, "install", "base-install", "abc")
+    assert (found["introduced"], found["already_on_base"]) == (1, 2)
+    assert found["exit_status"] == 1 and found["shown"] == ["grew: rocke_x"]
+
+
+def test_cache_counters_are_summed_over_sessions(tmp_path):
+    for session, (hits, misses) in {"s1": (3, 1), "s2": (0, 2)}.items():
+        (tmp_path / f"{session}.json").write_text(
+            json.dumps(
+                {
+                    "requests": hits + misses,
+                    "hits": hits,
+                    "misses": misses,
+                    "compile_seconds": 1.5,
+                    "processes": 1,
+                }
+            )
+        )
+    (tmp_path / "broken.json").write_text("{")
+    totals = conv_check._cache_totals(tmp_path)
+    assert (totals["requests"], totals["hits"], totals["misses"]) == (6, 3, 3)
+    assert totals["compile_s"] == 3.0 and totals["processes"] == 2
 
 
 def test_changed_files_map_through_import_closures():

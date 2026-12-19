@@ -30,8 +30,10 @@ __all__ = [
     "SkipClass",
     "attestation",
     "classify_skip",
+    "compiler_note",
     "entry_counts",
     "file_flags",
+    "health_findings",
     "outcomes",
     "skip_groups",
 ]
@@ -204,6 +206,76 @@ def file_flags(
     return flags
 
 
+def compiler_note(compiler: Mapping | None) -> str:
+    """The loaded compiler and whether the health budgets are blessed for it,
+    as the attestation's platform line says it."""
+    if not compiler or not compiler.get("llvm_version"):
+        return "compiler unknown (no COMGR loads)"
+    name = f"LLVM {compiler['llvm_version']} ({compiler.get('commit') or 'unknown'})"
+    if compiler.get("blessed"):
+        return f"{name}, the build the health budgets are blessed for"
+    return f"{name}, NOT the build the health budgets are blessed for"
+
+
+#: Reporting order of the classes of a health finding.
+_HEALTH_CLASSES = ("regression", "change", "context")
+
+
+def health_findings(doc: Mapping) -> list[dict]:
+    """The named findings of a ``conv_health diff --json`` document, counted:
+    ``name``, ``class`` and ``count`` (instances), regressions first, then
+    changes, then context, the most frequent first within a class."""
+    counts: Counter = Counter()
+    classes: dict[str, str] = {}
+    for finding in doc.get("findings", ()):
+        counts[finding["finding"]] += 1
+        classes[finding["finding"]] = finding.get("severity", "context")
+    rank = {name: i for i, name in enumerate(_HEALTH_CLASSES)}
+    return [
+        {"name": name, "class": classes[name], "count": count}
+        for name, count in sorted(
+            counts.items(),
+            key=lambda kv: (rank.get(classes[kv[0]], len(rank)), -kv[1], kv[0]),
+        )
+    ]
+
+
+def _health_lines(health: Mapping) -> list[str]:
+    if not health.get("ran"):
+        return [f"- kernel health diff: {health.get('note', 'not run')}"]
+    touched = health["touched"]
+    head = f"- kernel health diff (static, against `{health['base'][:12]}`): " + (
+        f"the change touched the IR of {touched} catalog instance(s)"
+        if touched
+        else "the change touched the IR of no catalog instance"
+    )
+    by_class: dict[str, list[str]] = defaultdict(list)
+    for finding in health["findings"]:
+        by_class[finding["class"]].append(f"{finding['name']} {finding['count']}")
+    lines = [head]
+    for cls in _HEALTH_CLASSES:
+        if by_class.get(cls):
+            names = ", ".join(by_class[cls])
+            lines.append(
+                f"  - **{cls}: {names}**"
+                if cls == "regression"
+                else f"  - {cls}: {names}"
+            )
+    return lines
+
+
+def _forecast_lines(forecast: Mapping) -> list[str]:
+    if not forecast.get("ran"):
+        return [f"- CI forecast: {forecast.get('note', 'not run')}"]
+    line = (
+        f"- CI forecast ({forecast.get('base_comparison') or 'base'}): "
+        f"{forecast['introduced']} finding(s) introduced, "
+        f"{forecast['already_on_base']} already on the base; exit status "
+        f"{forecast['exit_status']}"
+    )
+    return [line] + [f"  - introduced: {text}" for text in forecast.get("shown", ())]
+
+
 def _count_line(totals: Mapping[str, int]) -> str:
     parts = [
         f"{totals.get(name, 0)} {name}"
@@ -235,7 +307,12 @@ def attestation(summary: Mapping) -> str:
         f"- commit: `{summary['commit']}`"
         + (" (uncommitted changes)" if summary["dirty"] else "")
         + f" on `{summary['branch']}`",
-        f"- platform: {devices or 'no GPU'}; host {platform['host']}",
+        f"- platform: {devices or 'no GPU'}; host {platform['host']}"
+        + (
+            f"; compiler {compiler_note(platform['compiler'])}"
+            if "compiler" in platform
+            else ""
+        ),
         f"- selection: {summary['selection']}",
         f"- tests: {_count_line(summary['totals'])}"
         + f"; wall {summary['durations']['wall_s']:.0f} s",
@@ -253,8 +330,28 @@ def attestation(summary: Mapping) -> str:
     if unexpected:
         lines.append(f"- unexpected skips ({sum(g['count'] for g in unexpected)}):")
         lines += [f"  - {g['count']} x {g['reason'][:120]}" for g in unexpected[:10]]
+    launched = summary.get("instances_launched")
+    if launched:
+        lines.append(
+            "- catalog instances launched individually by a passing test: "
+            + "; ".join(
+                f"{arch} "
+                + ", ".join(
+                    f"{d} {n}/{total}" for d, (n, total) in sorted(dirs.items())
+                )
+                for arch, dirs in sorted(launched.items())
+            )
+        )
+    if summary.get("health_diff"):
+        lines += _health_lines(summary["health_diff"])
+    cache = summary.get("cache")
+    if cache:
+        lines.append(
+            f"- compile cache: {cache['hits']} hits, {cache['misses']} misses "
+            f"of {cache['requests']} requests"
+        )
     if summary.get("forecast"):
-        lines.append(f"- CI forecast: {summary['forecast']}")
+        lines += _forecast_lines(summary["forecast"])
     lines.append("- not proven on this machine:")
     lines += [f"  - {item}" for item in summary["not_proven"]] or ["  - nothing"]
     return "\n".join(lines)
