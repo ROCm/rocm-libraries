@@ -1333,7 +1333,8 @@ class LocalReadMFMA(LocalRead):
                 else:
                     assert False, f"Unhandled bpeDS: {tP['bpeDS']}"
             else:
-                numOffsetsPerLoad = 2 * blocksPerTGroupSMFMA
+                tr8bit = writer.states.asmCaps["HasLDSReadTrB64B8"] and tP["bpeDS"] == 1
+                numOffsetsPerLoad = ceil(MIInputPerThUnroll / 8) if tr8bit else 2 * blocksPerTGroupSMFMA
                 numberMTilesPerWave = kernel["MIWaveTile"][tile01]
                 highBits = 0
                 totalLoads = numberMTilesPerWave * numOffsetsPerLoad
@@ -1341,7 +1342,8 @@ class LocalReadMFMA(LocalRead):
                     valuiIdx = int(valufIdx)
                     LocalReadX = instruction.getInst(highBits)
 
-                    offset_val = (tP["localReadOffset"]+mTileOffset(tIdx)) * tP["bpeDS"] + tP["localReadSwapByteOffset"]
+                    tileOffset = (tP["localReadOffset"] + mTileOffset(tIdx)) * tP["bpeDS"]
+                    offset_val = tileOffset + tP["localReadSwapByteOffset"]
 
                     def applyPad(offset_val):
                         if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
@@ -1349,13 +1351,26 @@ class LocalReadMFMA(LocalRead):
                         return offset_val
 
                     for oIdx in range(0,numOffsetsPerLoad):
-                        if blocksPerTGroupSMFMA > 1 and oIdx % blocksPerTGroupSMFMA == 0:
+                        if tr8bit:
+                            # Each lane group supplies 16 K bytes before any group supplies its next pair.
+                            kPairStride = 16 * (kernel["WavefrontSize"] // kernel["MatrixInstM"])
+                            k = (oIdx // 2) * kPairStride + (oIdx % 2) * 8
+                            if perpStride > 1:
+                                # DirectToLds permutes K rows; read the same physical rows as perpPerm.
+                                permBlock = abmatrixinfo.gNLCPermBlock
+                                block, row = divmod(k, permBlock)
+                                group, rowInGroup = divmod(row, perpStride)
+                                k = block * permBlock + rowInGroup * (permBlock // perpStride) + group
+                            offset_val = tileOffset + k * UnrollStride
+                        elif blocksPerTGroupSMFMA > 1 and oIdx % blocksPerTGroupSMFMA == 0:
                             offset_val += (kernel["MacroTile%s"%tc] * blockOffsetSMFMA) * tP["bpeDS"] * (oIdx // blocksPerTGroupSMFMA)
 
                         offset = int(applyPad(offset_val))
+                        if tr8bit:
+                            offset += tP["localReadSwapByteOffset"]
                         offset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset)
                         ds = DSModifiers(na=1, offset=offset)
-                        destVgpr = vgpr("Valu%s_X%u_I%u+%u+%u"%(tc,bufferIdx,iui, 4*tIdx*blocksPerTGroupSMFMA, oIdx * 2), 2)
+                        destVgpr = vgpr("Valu%s_X%u_I%u+%u+%u"%(tc,bufferIdx,iui, 2*tIdx*numOffsetsPerLoad, oIdx * 2), 2)
                         localReadCode = Module("LocalRead%s Valu%u"%(tc,valuiIdx))
                         self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode, comment="LDS Transpose")
                         if perpStride == 1:

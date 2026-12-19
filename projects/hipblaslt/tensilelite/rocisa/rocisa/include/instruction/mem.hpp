@@ -2961,6 +2961,13 @@ namespace rocisa
         {
         }
 
+        std::string preStr() const override
+        {
+            if(kernel().isaVersion == std::array<int, 3>{9, 5, 0})
+                return "ds_read_b64_tr_b8";
+            return instStr;
+        }
+
         std::shared_ptr<Item> clone() const override
         {
             return std::make_shared<DSLoadB64TrB8>(*this);
