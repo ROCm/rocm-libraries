@@ -75,11 +75,17 @@ inline size_t rocblas_gemvt_sn_crossover<rocblas_double_complex>()
     return 16;
 }
 
+// gemvt_sn is used only when m is at least this many times n
+constexpr size_t rocblas_gemvt_sn_skinny_ratio()
+{
+    return 2048;
+}
+
 template <typename T>
 inline bool rocblas_gemvt_skinny_n(rocblas_operation transA, rocblas_int m, rocblas_int n)
 {
     size_t       cross_over_n    = rocblas_gemvt_sn_crossover<T>();
-    const size_t skinny_constant = 2048;
+    const size_t skinny_constant = rocblas_gemvt_sn_skinny_ratio();
     if(transA != rocblas_operation_none && n < cross_over_n && m >= skinny_constant * n)
         return true;
     else
@@ -129,11 +135,23 @@ inline size_t rocblas_gemvn_sm_min_elems()
 //   real / complex-float: (m - 1) / (DIM_X * 4) + 1
 //   double-complex:       (m - 1) / DIM_X + 1   (DIM_X * 4 is too wide)
 template <int DIM_X, typename T>
-inline rocblas_int rocblas_gemvn_output_tiles(rocblas_int m)
+constexpr rocblas_int rocblas_gemvn_tile_rows()
 {
     if constexpr(std::is_same_v<T, rocblas_double_complex>)
-        return (m - 1) / DIM_X + 1;
-    return (m - 1) / (DIM_X * 4) + 1;
+        return DIM_X;
+    return DIM_X * 4;
+}
+
+template <int DIM_X, typename T>
+inline rocblas_int rocblas_gemvn_output_tiles(rocblas_int m)
+{
+    return (m - 1) / rocblas_gemvn_tile_rows<DIM_X, T>() + 1;
+}
+
+// Most output tiles for which the general n-split is taken.
+constexpr rocblas_int rocblas_gemvn_sm_max_tiles()
+{
+    return 8;
 }
 
 // Minimum number of column splits required to justify the second launch.
@@ -179,6 +197,13 @@ inline rocblas_int rocblas_gemvn_sm_crossover()
 //
 // DIM_X is the skinny-m kernel's block width; the caller passes the same value
 // it launches with so the tile math agrees with the grid.
+// Block width the skinny-m kernel is launched with. The launcher, the workspace query and the
+// max workspace query must all pass the same DIM_X to the gate below.
+constexpr int rocblas_gemvn_sm_dim_x()
+{
+    return 32;
+}
+
 template <int DIM_X, typename T>
 inline bool rocblas_gemvn_skinny_m(rocblas_operation transA, rocblas_int m, rocblas_int n)
 {
@@ -192,7 +217,7 @@ inline bool rocblas_gemvn_skinny_m(rocblas_operation transA, rocblas_int m, rocb
         return true;
 
     // A: general n-split — enough output tiling headroom and column parallelism.
-    return rocblas_gemvn_output_tiles<DIM_X, T>(m) <= 8
+    return rocblas_gemvn_output_tiles<DIM_X, T>(m) <= rocblas_gemvn_sm_max_tiles()
            && rocblas_gemvn_sm_split_count(n) >= rocblas_gemvn_sm_min_splits();
 }
 
@@ -262,12 +287,7 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t rocblas_internal_gemv_kernel_workspace_s
     if(m <= 0 || n <= 0 || batch_count <= 0)
         return 0;
 
-    // Skinny-m kernel block dimensions; the gate's tile math must use the same
-    // DIM_X the launcher does.
-    static constexpr int GEMVN_DIM_X = 32;
-    static constexpr int GEMVN_DIM_Y = 16;
-
-    if(rocblas_gemvn_skinny_m<GEMVN_DIM_X, To>(transA, m, n))
+    if(rocblas_gemvn_skinny_m<rocblas_gemvn_sm_dim_x(), To>(transA, m, n))
     {
         // one m-long partial per n split
         return sizeof(To) * size_t(rocblas_gemvn_sm_split_count(n)) * m * batch_count;
@@ -278,6 +298,47 @@ ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t rocblas_internal_gemv_kernel_workspace_s
 
     auto blocks = rocblas_gemvt_sn_kernel_block_count(m);
     return sizeof(To) * blocks * n * batch_count;
+}
+
+// Largest workspace rocblas_internal_gemv_kernel_workspace_size returns for any m' <= m and
+// n' <= n, with the same transA and batch_count. Only the skinny-n and skinny-m kernels use
+// workspace. Each is chosen by a gate that holds for all sizes up to a bound and needs
+// workspace that grows with m and n, so the maximum is at the largest sizes the gate accepts.
+// Used by rocblas_internal_gemv_workspace_max_size_64.
+template <typename To>
+size_t rocblas_internal_gemv_kernel_workspace_max_size(rocblas_operation transA,
+                                                       rocblas_int       m,
+                                                       rocblas_int       n,
+                                                       rocblas_int       batch_count)
+{
+    if(m <= 0 || n <= 0 || batch_count <= 0)
+        return 0;
+
+    if(transA != rocblas_operation_none)
+    {
+        // skinny n: n' < crossover and m' >= ratio * n'. The workspace,
+        // blocks(m') * n', grows with both, so take m' = m and the largest n' allowed.
+        const size_t cols = std::min({size_t(n),
+                                      rocblas_gemvt_sn_crossover<To>() - 1,
+                                      size_t(m) / rocblas_gemvt_sn_skinny_ratio()});
+        return sizeof(To) * rocblas_gemvt_sn_kernel_block_count(m) * cols * batch_count;
+    }
+
+    // skinny m: the workspace, split_count(n') * m', grows with both, and the gate holds for
+    // n' = n whenever it holds for a smaller n', so take n' = n. The gate then accepts
+    // every m' up to a bound (the crossover, or the most output tiles when the split has
+    // enough column blocks), subject to m' * n >= min_elems.
+    constexpr int DIM_X  = rocblas_gemvn_sm_dim_x();
+    const size_t  splits = rocblas_gemvn_sm_split_count(n);
+    size_t        max_m  = rocblas_gemvn_sm_crossover<To>();
+    if(splits >= size_t(rocblas_gemvn_sm_min_splits()))
+        max_m = std::max(max_m,
+                         size_t(rocblas_gemvn_sm_max_tiles())
+                             * size_t(rocblas_gemvn_tile_rows<DIM_X, To>()));
+    const size_t rows = std::min(size_t(m), max_m);
+    if(rows * size_t(n) < rocblas_gemvn_sm_min_elems())
+        return 0;
+    return sizeof(To) * splits * rows * batch_count;
 }
 
 template <typename Ti, typename Tex, typename To>
@@ -358,7 +419,7 @@ rocblas_status rocblas_internal_gemv_launcher(rocblas_handle    handle,
     {
         // Skinny-m kernel block dimensions. Declared here so both the gate call
         // (in the else-if condition) and the kernel launch use the same DIM_X.
-        static constexpr int GEMVN_SM_DIM_X = 32;
+        static constexpr int GEMVN_SM_DIM_X = rocblas_gemvn_sm_dim_x();
         static constexpr int GEMVN_SM_DIM_Y = 16;
 
 #define gemvn_KARGS(alpha_, beta_)                                                             \
@@ -1607,10 +1668,12 @@ rocblas_status rocblas_gemv_check_numerics(const char*       function_name,
 #error INSTANTIATE_GEMV_WORKSPACE already defined
 #endif
 
-#define INSTANTIATE_GEMV_WORKSPACE(To_)                   \
-    template ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t      \
-        rocblas_internal_gemv_kernel_workspace_size<To_>( \
-            rocblas_operation transA, rocblas_int m, rocblas_int n, rocblas_int batch_count);
+#define INSTANTIATE_GEMV_WORKSPACE(To_)                                                       \
+    template ROCBLAS_INTERNAL_EXPORT_NOINLINE size_t                                          \
+        rocblas_internal_gemv_kernel_workspace_size<To_>(                                     \
+            rocblas_operation transA, rocblas_int m, rocblas_int n, rocblas_int batch_count); \
+    template size_t rocblas_internal_gemv_kernel_workspace_max_size<To_>(                     \
+        rocblas_operation transA, rocblas_int m, rocblas_int n, rocblas_int batch_count);
 
 INSTANTIATE_GEMV_WORKSPACE(float)
 INSTANTIATE_GEMV_WORKSPACE(double)

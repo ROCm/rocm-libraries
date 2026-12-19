@@ -307,6 +307,85 @@ rocblas_status rocblas_internal_gemv_batched_template_64(rocblas_handle    handl
                                              workspace);
 }
 
+/*! \brief rocblas_internal_gemv_workspace_max_size_64
+
+    Calculates the maximum needed workspace for gemv or gemv_strided_batched for sizes
+    where m <= M and n <= N. Does not allocate any memory.
+
+    @param[in]
+    transA rocblas_operation
+        Operation on the matrix A
+    @param[in]
+    M int64_t
+        Number of rows of matrix A
+    @param[in]
+    N int64_t
+        Number of columns of matrix A
+    @param[in]
+    batch_count int64_t
+        Number of batches
+    @param[out]
+    w_size size_t
+        The bytes of workspace memory needed by the optimized gemv kernels
+    ********************************************************************/
+template <typename T>
+ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status rocblas_internal_gemv_workspace_max_size_64(
+    rocblas_operation transA, int64_t M, int64_t N, int64_t batch_count, size_t* w_size)
+{
+    return rocblas_internal_gemv_workspace_max_size_64<false, T>(transA, M, N, batch_count, w_size);
+}
+
+template <bool BATCHED, typename T>
+rocblas_status rocblas_internal_gemv_workspace_max_size_64(
+    rocblas_operation transA, int64_t m, int64_t n, int64_t batch_count, size_t* w_size)
+{
+    if(!w_size)
+    {
+        return rocblas_status_invalid_pointer;
+    }
+
+    // rocblas_internal_gemv_kernel_workspace_size_64 clamps the sizes to the int32 range, so
+    // the maximum over smaller sizes is the int32 maximum at the clamped sizes, plus the
+    // extra space it reserves for sizes beyond that range.
+    rocblas_int m32           = std::min(c_i32_max, m);
+    rocblas_int n32           = std::min(c_i32_max, n);
+    rocblas_int batch_count32 = std::min(c_i64_grid_YZ_chunk, batch_count);
+
+    *w_size = rocblas_internal_gemv_kernel_workspace_max_size<T>(transA, m32, n32, batch_count32);
+    if(m > c_ILP64_i32_max || n > c_ILP64_i32_max)
+        *w_size += sizeof(rocblas_double_complex);
+
+    return rocblas_status_success;
+}
+
+/*! \brief rocblas_internal_gemv_batched_workspace_max_size_64
+
+    Calculates the maximum needed workspace for gemv_batched for sizes
+    where m <= M and n <= N. Does not allocate any memory.
+
+    @param[in]
+    transA rocblas_operation
+        Operation on the matrices A
+    @param[in]
+    M int64_t
+        Number of rows of matrix A
+    @param[in]
+    N int64_t
+        Number of columns of matrix A
+    @param[in]
+    batch_count int64_t
+        Number of batches
+    @param[out]
+    w_size size_t
+        The bytes of workspace memory needed by the optimized gemv kernels
+    ********************************************************************/
+template <typename T>
+ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status rocblas_internal_gemv_batched_workspace_max_size_64(
+    rocblas_operation transA, int64_t M, int64_t N, int64_t batch_count, size_t* w_size)
+{
+    return rocblas_internal_gemv_workspace_max_size_64<true, T>(transA, M, N, batch_count, w_size);
+}
+
 #ifdef INST_GEMV_TEMPLATE_64
 #error INST_GEMV_TEMPLATE_64 already defined
 #endif
@@ -420,3 +499,31 @@ INST_GEMV_MIXED_LAUNCHER_64(rocblas_bfloat16, float, float)
 INST_GEMV_MIXED_LAUNCHER_64(rocblas_bfloat16 const*, float, float* const)
 
 #undef INST_GEMV_MIXED_LAUNCHER_64
+
+#ifdef INSTANTIATE_GEMV_WORKSPACE_MAX_SIZE_TEMPLATE_64
+#error INSTANTIATE_GEMV_WORKSPACE_MAX_SIZE_TEMPLATE_64 already defined
+#endif
+
+#define INSTANTIATE_GEMV_WORKSPACE_MAX_SIZE_TEMPLATE_64(T_)  \
+    template ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status \
+        rocblas_internal_gemv_workspace_max_size_64<T_>(     \
+            rocblas_operation transA, int64_t m, int64_t n, int64_t batch_count, size_t * w_size);
+
+#ifdef INSTANTIATE_GEMV_BATCHED_WORKSPACE_MAX_SIZE_TEMPLATE_64
+#error INSTANTIATE_GEMV_BATCHED_WORKSPACE_MAX_SIZE_TEMPLATE_64 already defined
+#endif
+
+#define INSTANTIATE_GEMV_BATCHED_WORKSPACE_MAX_SIZE_TEMPLATE_64(T_) \
+    template ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status        \
+        rocblas_internal_gemv_batched_workspace_max_size_64<T_>(    \
+            rocblas_operation transA, int64_t m, int64_t n, int64_t batch_count, size_t * w_size);
+
+INSTANTIATE_GEMV_WORKSPACE_MAX_SIZE_TEMPLATE_64(float)
+INSTANTIATE_GEMV_WORKSPACE_MAX_SIZE_TEMPLATE_64(double)
+INSTANTIATE_GEMV_WORKSPACE_MAX_SIZE_TEMPLATE_64(rocblas_float_complex)
+INSTANTIATE_GEMV_WORKSPACE_MAX_SIZE_TEMPLATE_64(rocblas_double_complex)
+
+INSTANTIATE_GEMV_BATCHED_WORKSPACE_MAX_SIZE_TEMPLATE_64(float)
+INSTANTIATE_GEMV_BATCHED_WORKSPACE_MAX_SIZE_TEMPLATE_64(double)
+INSTANTIATE_GEMV_BATCHED_WORKSPACE_MAX_SIZE_TEMPLATE_64(rocblas_float_complex)
+INSTANTIATE_GEMV_BATCHED_WORKSPACE_MAX_SIZE_TEMPLATE_64(rocblas_double_complex)

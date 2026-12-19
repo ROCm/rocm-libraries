@@ -30,11 +30,17 @@ void testing_gemv_bad_arg(const Arguments& arg);
 template <typename T>
 void testing_gemv(const Arguments& arg);
 
+template <typename T>
+void testing_gemv_internal_interfaces(const Arguments& arg);
+
 template <typename Ti, typename Tex = Ti, typename To = Tex>
 void testing_gemv_batched_bad_arg(const Arguments& arg);
 
 template <typename Ti, typename Tex = Ti, typename To = Tex>
 void testing_gemv_batched(const Arguments& arg);
+
+template <typename T>
+void testing_gemv_batched_internal_interfaces(const Arguments& arg);
 
 template <typename Ti, typename Tex = Ti, typename To = Tex>
 void testing_gemv_strided_batched_bad_arg(const Arguments& arg);
