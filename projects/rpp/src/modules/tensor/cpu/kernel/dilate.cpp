@@ -1151,8 +1151,9 @@ static inline RppStatus dilate_char_host_tensor_impl(T* srcPtrImage, RpptDescPtr
                     else
                         unpack_and_max_host<7>(pxRow, pxRowHalf);
 
-                    __m128i pxTemp[4], pxResult;
+                    __m128i pxTemp[5], pxResult;
                     extract_4sse_registers(pxRowHalf, pxTemp);
+                    pxTemp[4] = xmm_px0;
                     blend_shuffle_max_7x7_host<7, 63, 1, 15, 127, 3>(&pxTemp[0], pxMaskPkd,
                                                                      blendRegisterOrder);
                     blend_shuffle_max_7x7_host<7, 63, 1, 15, 127, 3>(&pxTemp[1], pxMaskPkd,
@@ -1226,8 +1227,9 @@ static inline RppStatus dilate_char_host_tensor_impl(T* srcPtrImage, RpptDescPtr
                     else
                         unpack_and_max_host<7>(pxRow, pxRowHalf);
 
-                    __m128i pxTemp[4], pxResult[2];
+                    __m128i pxTemp[5], pxResult[2];
                     extract_4sse_registers(pxRowHalf, pxTemp);
+                    pxTemp[4] = xmm_px0;
                     blend_shuffle_max_7x7_host<7, 63, 1, 15, 127, 3>(&pxTemp[0], pxMaskPkd,
                                                                      blendRegisterOrder);
                     blend_shuffle_max_7x7_host<7, 63, 1, 15, 127, 3>(&pxTemp[1], pxMaskPkd,
