@@ -589,37 +589,20 @@ def _lower_llvm_via_backend(
         or rejection;
       - ``"both"`` lowers with both and asserts byte-equality.
 
-    ``backend`` overrides the env/default precedence when given. ``spec`` is
+    ``backend`` (``"python"`` / ``"cpp"`` / ``"both"``) overrides the
+    ``ROCKE_BACKEND`` env, then default, precedence when given; an unknown name
+    raises ``BackendError``. It is forwarded as an argument, never written to
+    ``ROCKE_BACKEND``, so concurrent callers are thread-safe. ``spec`` is
     accepted for backward compatibility but is no longer consulted (the
     serialized-IR hand-off makes it unnecessary).
     """
-    from ..core.backend import BACKEND_ENV, lower_kernel_via_backend, resolve_backend
-
-    chosen = resolve_backend(backend)
-    if backend is not None and chosen != resolve_backend():
-        # An explicit backend= argument was passed that differs from the
-        # resolved default; honour it by lowering against that backend
-        # directly rather than the chokepoint's env-resolved default.
-        import os
-
-        prev = os.environ.get(BACKEND_ENV)
-        os.environ[BACKEND_ENV] = chosen
-        try:
-            return lower_kernel_via_backend(
-                kernel,
-                arch=arch,
-                python_lower=_lower_kernel_to_llvm_python,
-            )
-        finally:
-            if prev is None:
-                os.environ.pop(BACKEND_ENV, None)
-            else:
-                os.environ[BACKEND_ENV] = prev
+    from ..core.backend import lower_kernel_via_backend
 
     return lower_kernel_via_backend(
         kernel,
         arch=arch,
         python_lower=_lower_kernel_to_llvm_python,
+        backend=backend,
     )
 
 

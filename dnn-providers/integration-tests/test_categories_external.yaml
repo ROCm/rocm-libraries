@@ -15,6 +15,8 @@
 #     that --benchmark-reference is refused with a mode that runs no reference)
 #   - hipdnn_integration_tests_reference_compute_refusal (a plugin-free check
 #     that --reference-compute is refused with a value that is not a compute policy)
+#   - hipdnn_integration_tests_require_verified_on_arch*_refusal (plugin-free checks
+#     that --require-verified-on-arch refuses missing, empty, and conflicting flags)
 # Without an entry here a pre-registered test carries no labels and is never
 # selected by `ctest -L <tier>`, so it silently drops out of every check target.
 # Label them into the quick tier; the shared parser's tier cascade
@@ -40,8 +42,15 @@ test_categories:
       - "hipdnn_golden_sdpa_bwd_generator_python_tests"
       - "hipdnn_golden_sdpa_fwd_paged_generator_python_tests"
       - "hipdnn_sdpa_bwd_bundle_generator_python_tests"
+      - "hipdnn_batchnorm_inference_bundle_generator_python_tests"
       - "hipdnn_integration_tests_benchmark_reference_refusal"
       - "hipdnn_integration_tests_reference_compute_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_empty_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_skip_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_nobundles_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_capture_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_claims_refusal"
     labels:
       - "quick"
       - "pre-commit"
@@ -62,7 +71,14 @@ test_categories:
       - "hipdnn_golden_sdpa_bwd_generator_python_tests"
       - "hipdnn_golden_sdpa_fwd_paged_generator_python_tests"
       - "hipdnn_sdpa_bwd_bundle_generator_python_tests"
+      - "hipdnn_batchnorm_inference_bundle_generator_python_tests"
       - "hipdnn_integration_tests_benchmark_reference_refusal"
       - "hipdnn_integration_tests_reference_compute_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_empty_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_skip_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_nobundles_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_capture_refusal"
+      - "hipdnn_integration_tests_require_verified_on_arch_claims_refusal"
     labels:
       - "ffm-full"

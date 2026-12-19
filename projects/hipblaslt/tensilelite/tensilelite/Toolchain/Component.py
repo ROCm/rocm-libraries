@@ -28,12 +28,19 @@ from os import name as os_name
 from pathlib import Path
 from re import IGNORECASE, MULTILINE, match, search, sub
 from shlex import split
+from struct import calcsize
 from subprocess import DEVNULL, PIPE, STDOUT, CalledProcessError, check_output, run
 from typing import List, Optional, Union
 
 from ..Common import SemanticVersion, print2
 from ..Common.Architectures import codeObjectVersionFor, compilerTargetOf
 from .Validators import validateToolchain
+
+# One argv/envp slot, which execve charges against the same budget as the strings.
+_POINTER_BYTES = calcsize("P")
+# The kernel also stores the program name and rounds the stack it builds, neither
+# of which is worth modelling; a page covers both.
+_EXEC_ARG_MARGIN = 4096
 
 def _invoke(args: List[str], desc: str=""):
   """Invokes a command with the provided arguments in a subprocess.
@@ -403,11 +410,18 @@ class Compiler(Component):
             self.default_args.append("--save-temps")
         if os_name == "nt":                                                    # should we use fPIIC on all arches?
             self.default_args.extend(["-fms-extensions", "-fms-compatibility", "-fPIC", "-Wno-deprecated-declarations"])
-            # amdclang++ on Windows does not read ROCM_PATH from the environment;
-            # it requires --rocm-path on the command line to locate HIP headers.
-            rocm_path = environ.get("ROCM_PATH", "")
-            if rocm_path:
-                self.default_args.append(f"--rocm-path={rocm_path}")
+            bin_dir = Path(compiler_path).parent
+            # Python SDK launchers under Scripts handle SDK discovery themselves.
+            if bin_dir.name.lower() == "bin":
+                tool_root = bin_dir.parent
+                if tool_root.name.lower() == "llvm" and tool_root.parent.name.lower() == "lib":
+                    # Pin the staged HIP headers without overriding clang's
+                    # independent search for a complete device library.
+                    sdk_root = tool_root.parent.parent
+                    if (sdk_root / "include" / "hip" / "hip_runtime.h").is_file():
+                        self.default_args.append(f"--hip-path={sdk_root}")
+                else:
+                    self.default_args.append(f"--rocm-path={tool_root}")
 
 
     def _targetArgs(self, target_list: List[str]) -> List[str]:
@@ -608,13 +622,21 @@ class Linker(Component):
         Determine if a response file should be used for the linker arguments.
 
         On Windows: always use response file due to 8191 char limit
-        On Unix: check against system argument length limit
+        On Unix: check against what execve actually charges, which is the argv
+        strings PLUS the environment PLUS one pointer per entry of both -- see
+        `bprm_stack_limits` in the kernel's fs/exec.c. `SC_ARG_MAX` is that whole
+        budget, not the argv share of it, and it is not simply the stack rlimit
+        over four: an unlimited stack reports the kernel's own _STK_LIM clamp
+        (6 MiB), which moves the threshold rather than removing it.
         """
         if os_name == "nt":
             return True
         from os import sysconf
-        line_length = sum(len(arg) for arg in args) + len(args) - 1
-        return line_length >= sysconf("SC_ARG_MAX")
+        strings = sum(len(arg) + 1 for arg in args)
+        strings += sum(len(key) + len(value) + 2 for key, value in environ.items())
+        # argv and envp each carry a NULL terminator alongside their entries.
+        pointers = (len(args) + len(environ) + 2) * _POINTER_BYTES
+        return strings + pointers + _EXEC_ARG_MARGIN >= sysconf("SC_ARG_MAX")
 
     def __call__(self, srcPaths: List[str], destPath: str, threads: Optional[int] = None):
         """
