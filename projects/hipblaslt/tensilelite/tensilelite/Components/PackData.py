@@ -27,7 +27,7 @@ from rocisa.enum import DataTypeEnum, SelectBit, UnusedBit, SaturateCastType, Hi
 from rocisa.instruction import VAdd3U32, VCvtF32toF16, VLShiftRightB32, \
                             VCmpUF32, VCndMaskB32, VCvtPkF32toFP8, VCvtPkF32toBF8, \
                             VCmpClassF32, VOrB32, VPackF16toB32, \
-                            VAndOrB32, VBfeU32, VLShiftLeftB16, SNop, VMed3F32, \
+                            VAndOrB32, VBfeU32, VPermB32, VLShiftLeftB16, SNop, VMed3F32, \
                             VCvtPkF32toBF16, VCvtPkF32toF16, VAndB32, \
                             VMovB32, VLShiftLeftB32, VCvtScalePk8F32toFP8, VCvtScalePk8F32toBF8, \
                             VCvtSRF32toFP8, VCvtScaleSRPkF32toFP8, VPrngB32, MacroInstruction, \
@@ -119,6 +119,8 @@ class PackData_BF16(PackData):
 
     # Elements (registers) the interleaved conversion handles at once: one temporary each.
     INTERLEAVE_WIDTH = 4
+    # v_perm_b32 selector: the high halves of its two sources, hi16(src0):hi16(src1).
+    PACK_HIGH_HALVES = "0x07060302"
 
     @staticmethod
     def interleaveOn(kernel, archCaps, asmCaps):
@@ -142,12 +144,15 @@ class PackData_BF16(PackData):
                 and getattr(bf16CVTVgprStruct, "sgprBf16Mask2", -1) >= 0
                 and not rocIsa.getInstance().getAsmCaps()["HasBF16CVT"])
 
-    def interleaved(self, gwvw, destIdxs, elementSumIdxs, bf16CVTVgprStruct, tmpS01, laneSGPRC, inputPrefix="", prefixOffset=0):
+    def interleaved(self, gwvw, destIdxs, elementSumIdxs, bf16CVTVgprStruct, tmpS01, laneSGPRC, inputPrefix="", prefixOffset=0,
+                    permPack=False, keepHigh=False):
         """Converts the elements of one or more stores of gwvw elements each (at most
         INTERLEAVE_WIDTH elements in all) operation by operation instead of element by element.
-        The stores keep their own destination: destIdxs[i] for the elements at elementSumIdxs[i]."""
+        The stores keep their own destination: destIdxs[i] for the elements at elementSumIdxs[i].
+        permPack and keepHigh: see __call__."""
         assert len(destIdxs) == len(elementSumIdxs) and gwvw * len(destIdxs) <= self.INTERLEAVE_WIDTH
         assert gwvw == 1 or gwvw % 2 == 0
+        assert not keepHigh or (gwvw == 1 and list(destIdxs) == list(elementSumIdxs))
         module = Module("PackData BF16 interleaved")
         temps = [bf16CVTVgprStruct.vgprBf16Temp] + [bf16CVTVgprStruct.vgprBf16TempExtra + i for i in range(self.INTERLEAVE_WIDTH - 1)]
         masks = [tmpS01, bf16CVTVgprStruct.sgprBf16Mask2]
@@ -164,8 +169,13 @@ class PackData_BF16(PackData):
             for i in pair:
                 module.add(VCndMaskB32(dst=vgpr(src[i]), src0=vgpr(temps[i]), src1=vgpr(bf16CVTVgprStruct.vgprFp32Nan), src2=sgpr(masks[i - i0],laneSGPRC)))
         if gwvw == 1:
-            for i in range(n):
-                module.add(VLShiftRightB32(dst=vgpr(destIdxs[i]), shiftHex=16, src=vgpr(src[i]), comment="convert C to bf16"))
+            if not keepHigh:
+                for i in range(n):
+                    module.add(VLShiftRightB32(dst=vgpr(destIdxs[i]), shiftHex=16, src=vgpr(src[i]), comment="convert C to bf16"))
+            return module
+        if permPack:
+            for i in range(0, n, 2):
+                module.add(VPermB32(dst=vgpr(destIdxs[i // gwvw] + (i % gwvw) // 2), src0=vgpr(src[i + 1]), src1=vgpr(src[i]), src2=self.PACK_HIGH_HALVES, comment="pack the bf16 of two elements to a dword"))
             return module
         for i in range(0, n, 2):
             module.add(VLShiftRightB32(dst=vgpr(src[i]), shiftHex=16, src=vgpr(src[i]), comment="convert C to bf16"))
@@ -173,8 +183,18 @@ class PackData_BF16(PackData):
             module.add(VAndOrB32(dst=vgpr(destIdxs[i // gwvw] + (i % gwvw) // 2), src0=vgpr(src[i + 1]), src1=vgpr(bf16CVTVgprStruct.vgprBf16Mask), src2=vgpr(src[i]), comment="pack two bf16 to dword"))
         return module
 
-    def __call__(self, gwvw, destIdx, elementSumIdx, bf16CVTVgprStruct, tmpS01, laneSGPRC, tmpVgpr=None, inputPrefix="", prefixOffset=0):
+    def __call__(self, gwvw, destIdx, elementSumIdx, bf16CVTVgprStruct, tmpS01, laneSGPRC, tmpVgpr=None, inputPrefix="", prefixOffset=0,
+                 permPack=False, keepHigh=False):
+        """Converts the gwvw f32 elements at elementSumIdx to bf16 at destIdx, two to a register.
+
+        Two options for targets that round with vector ALU instructions (the rounded value is the
+        high half of a register) and have the instructions they need (RDNA):
+        permPack: two elements are packed with one v_perm_b32 that takes their high halves,
+          instead of a shift and a masked or.
+        keepHigh: a single element stays where it was rounded, in the high half of its register
+          (destIdx == elementSumIdx), for a store of that half; no shift."""
         ti = rocIsa.getInstance()
+        assert not keepHigh or (gwvw == 1 and destIdx == elementSumIdx and not ti.getAsmCaps()["HasBF16CVT"])
 
         module = Module("PackData BF16")
         # Without a conversion instruction every element is a chain of four dependent vector ALU
@@ -185,7 +205,8 @@ class PackData_BF16(PackData):
         if gwvw > 1 and gwvw % 2 == 0 and tmpVgpr is None and self.canInterleave(bf16CVTVgprStruct):
             for first in range(0, gwvw, self.INTERLEAVE_WIDTH):
                 module.add(self.interleaved(min(self.INTERLEAVE_WIDTH, gwvw - first), [destIdx + first // 2], [elementSumIdx + first],
-                                            bf16CVTVgprStruct, tmpS01, laneSGPRC, inputPrefix=inputPrefix, prefixOffset=prefixOffset))
+                                            bf16CVTVgprStruct, tmpS01, laneSGPRC, inputPrefix=inputPrefix, prefixOffset=prefixOffset,
+                                            permPack=permPack))
             return module
         if gwvw == 1:
             vgprBf16Temp = bf16CVTVgprStruct.vgprBf16Temp
@@ -202,7 +223,8 @@ class PackData_BF16(PackData):
                 module.add(VBfeU32(dst=vgpr(vgprBf16Temp), src0=vgpr(formatVgpr), src1=16, src2=1, comment="Non-Nan case: store lsb of bf16" ))
                 module.add(VAdd3U32(dst=vgpr(vgprBf16Temp), src0=vgpr(formatVgpr), src1=vgpr(vgprBf16Temp), src2=vgpr(vgprBf16Inc), comment="Non-Nan case: add lsb and the increment for rounding" ))
                 module.add(VCndMaskB32(dst=vgpr(formatVgpr), src0=vgpr(vgprBf16Temp), src1=vgpr(vgprFp32Nan), src2=sgpr(tmpS01,laneSGPRC)))
-                module.add(VLShiftRightB32(dst=vgpr(destIdx), shiftHex=16, src=vgpr(formatVgpr), comment="convert C to bf16"))
+                if not keepHigh:
+                    module.add(VLShiftRightB32(dst=vgpr(destIdx), shiftHex=16, src=vgpr(formatVgpr), comment="convert C to bf16"))
             return module
 
         assert (gwvw % 2 == 0)
@@ -233,7 +255,10 @@ class PackData_BF16(PackData):
                 module.add(VBfeU32(dst=vgpr(vgprBf16Temp), src0=vgpr(formatVgpr), src1=16, src2=1, comment="Non-Nan case: store lsb of bf16" ))
                 module.add(VAdd3U32(dst=vgpr(vgprBf16Temp), src0=vgpr(formatVgpr), src1=vgpr(vgprBf16Temp), src2=vgpr(vgprBf16Inc), comment="Non-Nan case: add lsb and the increment for rounding" ))
                 module.add(VCndMaskB32(dst=vgpr(tmpDst), src0=vgpr(vgprBf16Temp), src1=vgpr(vgprFp32Nan), src2=sgpr(tmpS01,laneSGPRC)))
-                if vi%2 == 0:
+                if permPack:
+                    if vi%2 == 1:
+                        module.add(VPermB32(dst=vgpr(destIdx + vi//2), src0=vgpr(tmpDst), src1=vgpr(tmpDst_1), src2=self.PACK_HIGH_HALVES, comment="pack the bf16 of two elements to a dword"))
+                elif vi%2 == 0:
                     module.add(VLShiftRightB32(dst=vgpr(tmpDst), shiftHex=16, src=vgpr(tmpDst), comment="convert C to bf16"))
                 elif vi%2 == 1:
                     d = destIdx + vi//2

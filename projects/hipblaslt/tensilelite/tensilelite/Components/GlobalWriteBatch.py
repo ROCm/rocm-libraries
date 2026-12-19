@@ -2288,7 +2288,11 @@ class GlobalWriteBatchWriter:
     # bf16 conversion woven across consecutive stores (see _bf16StoreWeaveStores): the stores of a
     # group wait in wovenTails for the conversion of the whole group.
     wovenStores = self._bf16StoreWeaveStores(is16bitSubtile, tdmStore)
-    wovenDest, wovenSrc, wovenTails, wovenOuter = [], [], [], None
+    # RDNA: two bf16 packed with v_perm_b32, and a store of one bf16 taken from the high half
+    # of its register (see PackData_BF16.__call__).
+    bf16PermPack = self._bf16InterleaveOn()
+    bf16StoreHigh = self._bf16StoreHigh(is16bitSubtile, tdmStore)
+    wovenDest, wovenSrc, wovenHigh, wovenTails, wovenOuter = [], [], [], [], None
     for elementIdx in range(0, len(self.batchElements)):
       element = self.batchElements[elementIdx]
       self._emitPlsinStageBoundary(module, element)
@@ -2713,6 +2717,7 @@ class GlobalWriteBatchWriter:
       packModule = Module("Empty pack module")
       convertModule = Module("Empty convert module")
       wovenThis = False
+      bf16HighThis = False
       if self.needsAccumToDestConversion:
         if self.kernel["ActivationFuncCall"] and activationCDataType == self.kernel["ProblemType"]["DestDataType"]:
           destIdx = self.activationSetPCStruct.vgprActCopy
@@ -2734,17 +2739,20 @@ class GlobalWriteBatchWriter:
             # before its store with nothing in between.
             # A group opens only if the temporaries are free now, so a store with none keeps its
             # conversion and its place.
-            wovenThis = (wovenStores > 1 and not isActivationInsertAfter
-                         and destIdx == self.ss.elementSumIdx[elementIdx]
+            convertedInPlace = not isActivationInsertAfter and destIdx == self.ss.elementSumIdx[elementIdx]
+            bf16HighThis = bf16StoreHigh and convertedInPlace
+            wovenThis = (wovenStores > 1 and convertedInPlace
                          and (bool(wovenTails) or self._bf16TempsFree()))
             if wovenThis:
               wovenDest.append(destIdx)
               wovenSrc.append(self.ss.elementSumIdx[elementIdx])
+              wovenHigh.append(bf16HighThis)
             else:
               # a store of two or more elements interleaves them if the temporaries are free
               bf16Struct, bf16Temps = self._bf16BorrowTemps() if self.gwvw > 1 else (self.cvtVgprStruct, None)
               packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], bf16CVTVgprStruct=bf16Struct,
-                                         tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC, inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
+                                         tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC, inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu,
+                                         permPack=bf16PermPack, keepHigh=bf16HighThis)
               self._bf16ReturnTemps(bf16Temps)
         elif self.kernel["ProblemType"]["DestDataType"].isAnyFloat8():
           if self.kernel["ProblemType"]["StochasticRounding"]:
@@ -3026,7 +3034,7 @@ class GlobalWriteBatchWriter:
           # self.edge), so it needs the same sc1 as the subtile path above.
           tmpStoreCode = self._addStoreSlot('D', addrCalc, sumIdx, elementIdx, self.batchIdx,
                                             overrideAfterPrimerRows=_emitOverrideRows, comment="store D",
-                                            forceSlc=fusedA2APushPass)
+                                            forceSlc=fusedA2APushPass, hi16=bf16HighThis)
           storeCodeModule.add(tmpStoreCode)
           direct = self.parentWriter.states.fusedA2ADirect
           if direct is not None:
@@ -3072,19 +3080,22 @@ class GlobalWriteBatchWriter:
           packTmpS01 = self._epilogScratchSgpr(self.laneSGPRC)
           bf16Struct, bf16Temps = self._bf16BorrowTemps()
           if bf16Temps is not None:
+            assert len(set(wovenHigh)) == 1, "bf16 store weave: stores of both halves in one group"
             module.add(self.packdata.interleaved(self.gwvw, wovenDest, wovenSrc, bf16Struct, packTmpS01, self.laneSGPRC,
-                                                 inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu))
+                                                 inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu,
+                                                 permPack=bf16PermPack, keepHigh=wovenHigh[0]))
             for tail in wovenTails:
               module.add(tail)
           else:
             # the temporaries went since the group opened: every element converted right before its store
-            for dest, src, tail in zip(wovenDest, wovenSrc, wovenTails):
+            for dest, src, high, tail in zip(wovenDest, wovenSrc, wovenHigh, wovenTails):
               module.add(self.packdata(self.gwvw, dest, src, bf16CVTVgprStruct=bf16Struct, tmpS01=packTmpS01, laneSGPRC=self.laneSGPRC,
-                                       inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu))
+                                       inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu,
+                                       permPack=bf16PermPack, keepHigh=high))
               module.add(tail)
           self._bf16ReturnTemps(bf16Temps)
           self._epilogScratchFree(packTmpS01)
-          wovenDest, wovenSrc, wovenTails = [], [], []
+          wovenDest, wovenSrc, wovenHigh, wovenTails = [], [], [], []
     assert not wovenTails, "bf16 store weave: a group was left without its conversion"
 
     # Close the last N-group OOB skip label (if any) opened by _emitSubtileOobGuard.
@@ -3262,6 +3273,22 @@ class GlobalWriteBatchWriter:
     if not (asmCaps["SeparateVscnt"] or asmCaps["SeparateVMcnt"]):
       return 0
     return PackData_BF16.INTERLEAVE_WIDTH // self.gwvw
+
+  def _bf16StoreHigh(self, is16bitSubtile, tdmStore) -> bool:
+    """Whether this batch stores a bf16 element from the high half of its register.
+
+    Rounding with vector ALU instructions (RDNA) leaves the bf16 in the high half of the f32's
+    register. A store of one element can take it from there (d16_hi) instead of shifting it down
+    first. Only the plain buffer store of D: one element per store, converted in place right
+    before its own store, and nothing else that reads the register after the conversion."""
+    kernel = self.kernel
+    if not (self._bf16InterleaveOn() and self.needsAccumToDestConversion and self.gwvw == 1 and kernel["BufferStore"]):
+      return False
+    if self.atomic or self.storeRemap or is16bitSubtile or tdmStore or self.storeBiasD == 1:
+      return False
+    if kernel["_GlobalAccumulation"] in ("MultipleBuffer", "MultipleBufferSingleKernel"):
+      return False
+    return True
 
   def _bf16InterleaveOn(self) -> bool:
     states = self.parentWriter.states
