@@ -52,7 +52,8 @@ if(HIPSPARSE_ENABLE_HIP)
   list(APPEND _hipsparse_test_sources
       "${CMAKE_CURRENT_SOURCE_DIR}/test_status_handling.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/test_datatype_validation.cpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_validation.cpp")
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_validation.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_spgemm_copy_16bit.cpp")
 endif()
 foreach(_src IN LISTS HIPSPARSE_TEST_SOURCES)
   list(APPEND _hipsparse_test_sources "${CMAKE_CURRENT_SOURCE_DIR}/${_src}")
