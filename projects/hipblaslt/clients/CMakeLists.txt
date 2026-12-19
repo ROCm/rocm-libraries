@@ -289,6 +289,18 @@ if(BUILD_TESTING OR HIPBLASLT_BUILD_TESTING)
             GTest::gtest_main
     )
 
+    # Let the Hybrid regression override the HIP XCD query in its child process.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HIPBLASLT_BUILD_SHARED_LIBS)
+        include(CheckLinkerFlag)
+        check_linker_flag(CXX "LINKER:--export-dynamic-symbol=hipDeviceGetAttribute"
+            HIPBLASLT_TEST_CAN_EXPORT_XCD_QUERY)
+        if(HIPBLASLT_TEST_CAN_EXPORT_XCD_QUERY)
+            target_sources(hipblaslt-test PRIVATE tests/src/hip_xcd_query_override.cpp)
+            target_link_options(hipblaslt-test PRIVATE
+                "LINKER:--export-dynamic-symbol=hipDeviceGetAttribute")
+        endif()
+    endif()
+
     # Fault injection for hipblasLtCreate and hipblasLtDestroy. The binary defines
     # its own hipMalloc, hipFree and other HIP functions, which a shared
     # libhipblaslt binds to ahead of libamdhip64's, so it must stay out of
