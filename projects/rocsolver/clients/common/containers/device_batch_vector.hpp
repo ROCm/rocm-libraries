@@ -241,6 +241,24 @@ public:
     //!
     hipError_t memcheck() const
     {
+        if(this->m_batch_count > 0)
+        {
+            if(this->m_data == nullptr)
+            {
+                return (hipErrorOutOfMemory);
+            }
+            for(int64_t batch_index = 0; batch_index < this->m_batch_count; ++batch_index)
+            {
+                if(this->m_data[batch_index] == nullptr)
+                {
+                    return (hipErrorOutOfMemory);
+                }
+            }
+            if(this->m_device_data == nullptr)
+            {
+                return (hipErrorOutOfMemory);
+            }
+        }
         return this->mem_status;
     }
 
@@ -263,7 +281,8 @@ private:
         success = (hipSuccess == this->mem_status);
         if(success)
         {
-            success = (nullptr != (this->m_data = (T**)calloc(this->m_batch_count, sizeof(T*))));
+            auto const ptr = calloc(this->m_batch_count, sizeof(T*));
+            success = (nullptr != (this->m_data = (T**)ptr));
             if(success)
             {
                 for(int64_t batch_index = 0; batch_index < this->m_batch_count; ++batch_index)
