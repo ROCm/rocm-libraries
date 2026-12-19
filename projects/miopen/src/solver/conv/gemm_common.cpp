@@ -90,8 +90,8 @@ bool IsSmallBatchNhwcBackwardExcluded(const std::string& device_name,
     // Only exclude GEMM where the ASM Xdlops fallback can address the tensors, so selection
     // reverts to a fast implicit-GEMM solver. Reuses ASM's own size gate at its default int32
     // bound, which is direction-aware: wrw keeps GEMM above INT_MAX bytes, while bwd-data stays
-    // addressable via batch split. On gfx942 the ASM wrw solver accepts FP32 activations up to
-    // 4 GiB, so GEMM also stays a candidate for FP32 between INT_MAX and 4 GiB.
+    // addressable via batch split. On gfx942 the ASM wrw solver accepts FP32 and FP16
+    // activations up to 4 GiB, so GEMM also stays a candidate between INT_MAX and 4 GiB.
     return !igemm_tensor_size_exceeds_asm_gtc_addressing(problem);
 }
 

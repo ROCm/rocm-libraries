@@ -537,13 +537,22 @@ size_t PerformanceConfigAsmImplicitGemmGTCWrwXdlopsNHWC::ComputeKernelOccupancy(
     return occupancy;
 }
 
+static bool WrwFp16RequiresFp32Atomic(const ProblemDescription& problem)
+{
+    if(!problem.IsFp16())
+        return false;
+    if(env::disabled(MIOPEN_DEBUG_CONV_IMPLICIT_GEMM_ASM_PK_ATOMIC_ADD_FP16))
+        return true;
+    constexpr auto max_int32 = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    return problem.GetIn().GetNumBytes() > max_int32 || problem.GetOut().GetNumBytes() > max_int32;
+}
+
 void PerformanceConfigAsmImplicitGemmGTCWrwXdlopsNHWC::SetParamsForKSplit(
     const ProblemDescription& problem, const size_t& occupancy)
 {
     if(problem.IsFp16())
     {
-        if(tensor_b_thread_lengths[3] == 1 ||
-           env::disabled(MIOPEN_DEBUG_CONV_IMPLICIT_GEMM_ASM_PK_ATOMIC_ADD_FP16))
+        if(tensor_b_thread_lengths[3] == 1 || WrwFp16RequiresFp32Atomic(problem))
             vector_store = 1;
     }
     else if(problem.IsBfp16() && tensor_b_thread_lengths[3] == 1)
@@ -919,10 +928,9 @@ bool PerformanceConfigAsmImplicitGemmGTCWrwXdlopsNHWC::IsValid(
         return false;
     }
 
-    if(env::disabled(MIOPEN_DEBUG_CONV_IMPLICIT_GEMM_ASM_PK_ATOMIC_ADD_FP16))
+    if(WrwFp16RequiresFp32Atomic(problem))
     {
-        if(problem.IsFp16() && tensor_b_thread_lengths[3] != 1 && gemm_k_global_split != 0 &&
-           vector_store != 1)
+        if(tensor_b_thread_lengths[3] != 1 && gemm_k_global_split != 0 && vector_store != 1)
         {
             return false;
         }
