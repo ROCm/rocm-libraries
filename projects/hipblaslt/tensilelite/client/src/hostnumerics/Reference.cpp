@@ -9,10 +9,13 @@
 
 #include "TimingInstrumentation.hpp"
 
+#include <array>
+#include <complex>
 #include <cstddef>
 #include <stdexcept>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace TensileLite
 {
@@ -29,6 +32,100 @@ namespace TensileLite
                                      + failure.reason);
         }
 
+        bool usesInterleavedComplex(ContractionProblemGemm const& problem)
+        {
+            for(const auto& descriptor : {problem.a(), problem.b(), problem.c(), problem.d()})
+                if(Client::getInterleavedComplexComponentType(descriptor.dataType()))
+                    return true;
+            return false;
+        }
+
+        // A copy whose interleaved complex tensors hold std::complex<float> at the same element
+        // offsets.
+        class ComplexFloatProblem : public ContractionProblemGemm
+        {
+        public:
+            explicit ComplexFloatProblem(ContractionProblemGemm const& problem)
+                : ContractionProblemGemm(problem)
+            {
+            }
+
+            void setTensorDataType(size_t tensor, rocisa::DataType type)
+            {
+                m_tensors[tensor].setDataType(type);
+            }
+        };
+
+        template <typename Indices>
+        void executeTranslatedGemm(ContractionProblemGemm const&         problem,
+                                   ContractionInputs const&              inputs,
+                                   const Indices&                        indices,
+                                   const roc::hostnumerics::Permutation& order,
+                                   GemmBackend                           backend);
+
+        // ComplexHalf and ComplexBFloat16 operands are decoded exactly, multiplied as
+        // ComplexFloat, and D is rounded once per component.
+        template <typename Indices>
+        void executeInterleavedComplexGemm(ContractionProblemGemm const&         problem,
+                                           ContractionInputs const&              inputs,
+                                           const Indices&                        indices,
+                                           const roc::hostnumerics::Permutation& order,
+                                           GemmBackend                           backend)
+        {
+            if(inputs.batchA || inputs.batchB || inputs.batchC || inputs.batchD || inputs.peerD)
+                throw std::runtime_error("The complex FP16 and BF16 reference supports strided "
+                                         "batches with one D buffer only.");
+            using TENSOR = ContractionProblemGemm::TENSOR;
+            ComplexFloatProblem                             decodedProblem(problem);
+            ContractionInputs                               decodedInputs = inputs;
+            std::array<std::vector<std::complex<float>>, 4> values;
+            const auto decode = [&](TENSOR tensor, void const* data, int64_t byteOffset) {
+                const auto& descriptor = problem.tensor(tensor);
+                if(!Client::getInterleavedComplexComponentType(descriptor.dataType()))
+                    return data;
+                decodedProblem.setTensorDataType(tensor, rocisa::DataType::ComplexFloat);
+                if(data == nullptr)
+                    return data;
+                auto& decoded = values[tensor];
+                decoded.resize(descriptor.totalAllocatedElements());
+                Client::decodeInterleavedComplex(descriptor.dataType(),
+                                                 static_cast<std::byte const*>(data) + byteOffset,
+                                                 decoded);
+                return static_cast<void const*>(decoded.data());
+            };
+            const auto rebase = [](void const* original, void const* decoded, int64_t& offset) {
+                if(decoded != original)
+                    offset = 0;
+                return decoded;
+            };
+            decodedInputs.a = rebase(inputs.a,
+                                     decode(TENSOR::A, inputs.a, inputs.batchOffsetA),
+                                     decodedInputs.batchOffsetA);
+            decodedInputs.b = rebase(inputs.b,
+                                     decode(TENSOR::B, inputs.b, inputs.batchOffsetB),
+                                     decodedInputs.batchOffsetB);
+            decodedInputs.c = rebase(inputs.c,
+                                     decode(TENSOR::C, inputs.c, inputs.batchOffsetC),
+                                     decodedInputs.batchOffsetC);
+            decodedInputs.d
+                = const_cast<void*>(rebase(inputs.d,
+                                           decode(TENSOR::D, inputs.d, inputs.batchOffsetD),
+                                           decodedInputs.batchOffsetD));
+            if(Client::getInterleavedComplexComponentType(problem.computeInputTypeA()))
+                decodedProblem.setComputeInputTypeA(rocisa::DataType::ComplexFloat);
+            if(Client::getInterleavedComplexComponentType(problem.computeInputTypeB()))
+                decodedProblem.setComputeInputTypeB(rocisa::DataType::ComplexFloat);
+
+            executeTranslatedGemm(decodedProblem, decodedInputs, indices, order, backend);
+
+            if(Client::getInterleavedComplexComponentType(problem.d().dataType())
+               && inputs.d != nullptr)
+                Client::encodeInterleavedComplex(problem.d().dataType(),
+                                                 values[TENSOR::D],
+                                                 static_cast<std::byte*>(inputs.d)
+                                                     + inputs.batchOffsetD);
+        }
+
         template <typename Indices>
         void executeTranslatedGemm(ContractionProblemGemm const&         problem,
                                    ContractionInputs const&              inputs,
@@ -36,6 +133,11 @@ namespace TensileLite
                                    const roc::hostnumerics::Permutation& order,
                                    GemmBackend                           backend)
         {
+            if(usesInterleavedComplex(problem))
+            {
+                executeInterleavedComplexGemm(problem, inputs, indices, order, backend);
+                return;
+            }
             auto translation
                 = Client::hostnumerics::translateGemmInvocation(problem, inputs, indices, order);
             if(std::holds_alternative<TranslationFailure>(translation))

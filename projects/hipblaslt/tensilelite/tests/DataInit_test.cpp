@@ -367,6 +367,61 @@ TEST(HostNumericsDataInitialization, ComplexRandomValuesAreRepeatableAndIndepend
 
 namespace
 {
+    template <typename Complex>
+    std::array<std::complex<float>, 8> complexLowPrecisionValues(InitMode mode)
+    {
+        std::array<Complex, 8> storage{};
+        initializeHostBufferWithHostNumerics(TensileLite::TypeInfo<Complex>::Enum,
+                                             mode,
+                                             storage.data(),
+                                             storage.size(),
+                                             fixedInitializationKey);
+        std::array<std::complex<float>, 8> values{};
+        for(size_t i = 0; i < storage.size(); ++i)
+            values[i] = static_cast<std::complex<float>>(storage[i]);
+        return values;
+    }
+}
+
+TEST(HostNumericsDataInitialization, ComplexLowPrecisionModesInitializeEachComponent)
+{
+    using TensileLite::ComplexBFloat16;
+    using TensileLite::ComplexHalf;
+    const auto expectAll
+        = [](const std::array<std::complex<float>, 8>& values, std::complex<float> expected) {
+              for(const std::complex<float>& value : values)
+                  EXPECT_EQ(value, expected);
+          };
+
+    expectAll(complexLowPrecisionValues<ComplexHalf>(InitMode::Zero), {0.0f, 0.0f});
+    expectAll(complexLowPrecisionValues<ComplexBFloat16>(InitMode::One), {1.0f, 0.0f});
+    expectAll(complexLowPrecisionValues<ComplexHalf>(InitMode::Max), {65504.0f, 65504.0f});
+    const float halfDenormMin = std::ldexp(1.0f, -24);
+    expectAll(complexLowPrecisionValues<ComplexHalf>(InitMode::DenormMin),
+              {halfDenormMin, halfDenormMin});
+    const float bfloatDenormMin = std::ldexp(1.0f, -133);
+    expectAll(complexLowPrecisionValues<ComplexBFloat16>(InitMode::DenormMin),
+              {bfloatDenormMin, bfloatDenormMin});
+    for(const std::complex<float>& value :
+        complexLowPrecisionValues<ComplexHalf>(InitMode::BadInput))
+        EXPECT_TRUE(std::isnan(value.real()) && std::isnan(value.imag())) << value;
+    for(const std::complex<float>& value :
+        complexLowPrecisionValues<ComplexBFloat16>(InitMode::BadOutput))
+        EXPECT_TRUE(std::isinf(value.real()) && std::isinf(value.imag())) << value;
+
+    const auto serial = complexLowPrecisionValues<ComplexHalf>(InitMode::SerialIdx);
+    for(size_t i = 0; i < serial.size(); ++i)
+        EXPECT_EQ(serial[i], std::complex<float>(i, i));
+    for(const std::complex<float>& value :
+        complexLowPrecisionValues<ComplexBFloat16>(InitMode::TrigSin))
+        EXPECT_EQ(value.real(), value.imag());
+    const auto random = complexLowPrecisionValues<ComplexHalf>(InitMode::Random);
+    EXPECT_TRUE(std::ranges::any_of(
+        random, [](const std::complex<float>& value) { return value.real() != value.imag(); }));
+}
+
+namespace
+{
     template <typename T>
     void expectComponentInitializationBytes(rocisa::DataType dataType,
                                             InitMode         mode,

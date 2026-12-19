@@ -1,10 +1,10 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <Reference.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/TensorOps.hpp>
+#include <TensileLite/Client/hostnumerics/Reference.hpp>
 
 #include <gtest/gtest.h>
 
@@ -17,7 +17,7 @@ using namespace TensileLite::Client;
 namespace
 {
     template <typename Input, typename Output>
-    void checkReference(bool conjugateA)
+    ContractionProblemGemm makeProblem(bool conjugateA)
     {
         const TensorOps aOps = conjugateA ? TensorOps{TensorOp::ComplexConjugate()} : TensorOps{};
         auto problem = ContractionProblemGemm::GEMM_Strides(
@@ -30,6 +30,13 @@ namespace
         problem.setAlphaType(rocisa::DataType::ComplexFloat);
         problem.setBetaType(rocisa::DataType::ComplexFloat);
         problem.setHighPrecisionAccumulate(true);
+        return problem;
+    }
+
+    template <typename Input, typename Output>
+    void checkReference(bool conjugateA)
+    {
+        const auto problem = makeProblem<Input, Output>(conjugateA);
 
         std::vector<Input> a{Input(1.1f, 2.2f), Input(3.3f, 4.4f)};
         std::vector<Input> b{Input(5.5f, 6.6f), Input(7.7f, 8.8f)};
@@ -39,8 +46,7 @@ namespace
                                  std::complex<float>(1.0f, 0.0f),
                                  std::complex<float>(1.0f, 0.0f));
 
-        EXPECT_FALSE(isFastPathEligible(problem));
-        SolveGemmCPU(problem, inputs, /*elementsToValidate=*/-1, /*tryFastPath=*/true);
+        ASSERT_NO_THROW(SolveGemmCPU(problem, inputs, ReferenceElements::all()));
 
         for(size_t col = 0; col < 2; ++col)
         {
@@ -57,6 +63,43 @@ namespace
             }
         }
     }
+
+    // Elements outside the selection keep their stored encoding.
+    template <typename Input>
+    void checkSelectedElement()
+    {
+        const auto         problem = makeProblem<Input, Input>(false);
+        std::vector<Input> a{Input(1.0f, 2.0f), Input(3.0f, 4.0f)};
+        std::vector<Input> b{Input(5.0f, 6.0f), Input(7.0f, 8.0f)};
+        std::vector<Input> c(4, Input(1.0f, -1.0f));
+        const Input        unwritten(-99.0f, 7.0f);
+        std::vector<Input> d(4, unwritten);
+        ContractionInputs  inputs(a.data(),
+                                 b.data(),
+                                 c.data(),
+                                 d.data(),
+                                 std::complex<float>(1.0f, 0.0f),
+                                 std::complex<float>(1.0f, 0.0f));
+
+        ASSERT_NO_THROW(SolveGemmCPU(problem, inputs, roc::hostnumerics::IndexRange(1, 2, 1)));
+
+        size_t written = 0;
+        for(size_t col = 0; col < 2; ++col)
+        {
+            for(size_t row = 0; row < 2; ++row)
+            {
+                const auto value = d[row + 2 * col];
+                if(value == unwritten)
+                    continue;
+                ++written;
+                const auto expected = static_cast<std::complex<float>>(a[row])
+                                          * static_cast<std::complex<float>>(b[col])
+                                      + std::complex<float>(1.0f, -1.0f);
+                EXPECT_EQ(static_cast<std::complex<float>>(value), expected);
+            }
+        }
+        EXPECT_EQ(written, 1u);
+    }
 } // namespace
 
 TEST(ComplexLowPrecisionReference, FourSupportedTuplesAndConjugation)
@@ -65,7 +108,10 @@ TEST(ComplexLowPrecisionReference, FourSupportedTuplesAndConjugation)
     checkReference<ComplexHalf, std::complex<float>>(true);
     checkReference<ComplexBFloat16, ComplexBFloat16>(false);
     checkReference<ComplexBFloat16, std::complex<float>>(true);
-    EXPECT_FALSE(AlmostEqual(ComplexHalf(1.0f, 0.0f), ComplexHalf(1.0f, 1.0f)));
-    EXPECT_FALSE(AlmostEqual(ComplexBFloat16(1.0f, 0.0f),
-                             ComplexBFloat16(1.0f, 1.0f)));
+}
+
+TEST(ComplexLowPrecisionReference, SelectedOutputLeavesOtherElementsUnchanged)
+{
+    checkSelectedElement<ComplexHalf>();
+    checkSelectedElement<ComplexBFloat16>();
 }

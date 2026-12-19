@@ -409,6 +409,66 @@ namespace TensileLite::Client
             }
             roc::hostnumerics::generate(destination, recipe);
         }
+
+        // ComplexHalf and ComplexBFloat16 have no HostNumerics scalar type, so each component
+        // is initialized in its own 16-bit view. The real component takes the mode's value.
+        // The imaginary component is zero for Zero, One, Two, NegOne and Free; otherwise it
+        // is drawn again, independently for random modes.
+        void initializeInterleavedComplexWithHostNumerics(rocisa::DataType      componentType,
+                                                          InitMode              mode,
+                                                          const Layout&         layout,
+                                                          std::span<std::byte>  storage,
+                                                          bool                  problemDependent,
+                                                          DataInitializationKey key,
+                                                          std::optional<double> freeValue
+                                                          = std::nullopt)
+        {
+            if(hostnumerics::detail::isMaf(mode) || mode == InitMode::UniformLowPrecision)
+                throw std::runtime_error(
+                    "Complex FP16 and BF16 initialization does not support this mode.");
+            const auto componentLayout = [&](ptrdiff_t component) {
+                std::vector<ptrdiff_t> strides;
+                strides.reserve(layout.shape().rank());
+                for(size_t axis = 0; axis < layout.shape().rank(); ++axis)
+                    strides.push_back(2 * layout.stride(axis));
+                return Layout(layout.shape(), std::move(strides), 2 * layout.offset() + component);
+            };
+            // FP16 alone stores serial dimensions as raw bits; complex values hold the index.
+            const rocisa::DataType recipeType
+                = mode == InitMode::SerialDim0 || mode == InitMode::SerialDim1
+                      ? rocisa::DataType::Float
+                      : componentType;
+            const ScalarType type = toHostNumericsScalarType(componentType);
+            initializeStorageWithHostNumerics(type,
+                                              recipeType,
+                                              mode,
+                                              componentLayout(0),
+                                              storage,
+                                              problemDependent,
+                                              key,
+                                              freeValue);
+
+            const bool realOnly = mode == InitMode::Zero || mode == InitMode::One
+                                  || mode == InitMode::Two || mode == InitMode::NegOne
+                                  || mode == InitMode::Free;
+            DataInitializationKey imaginaryKey = key;
+            imaginaryKey.semanticStream += stableDataInitializationStream("imaginary");
+            initializeStorageWithHostNumerics(type,
+                                              recipeType,
+                                              realOnly ? InitMode::Zero : mode,
+                                              componentLayout(1),
+                                              storage,
+                                              problemDependent,
+                                              imaginaryKey,
+                                              freeValue);
+        }
+
+        size_t interleavedComplexStorageBytes(rocisa::DataType componentType, const Layout& layout)
+        {
+            return 2
+                   * roc::hostnumerics::storageBytesForLayout(
+                       toHostNumericsScalarType(componentType), layout);
+        }
     } // namespace
 
     void initializeHostBufferWithHostNumerics(rocisa::DataType      dataType,
@@ -417,6 +477,16 @@ namespace TensileLite::Client
                                               size_t                elements,
                                               DataInitializationKey key)
     {
+        if(const auto component = getInterleavedComplexComponentType(dataType))
+        {
+            const Layout layout = Layout::contiguousLastDimensionFastest(Shape{elements});
+            const size_t bytes  = interleavedComplexStorageBytes(*component, layout);
+            if(array == nullptr && bytes != 0)
+                throw std::runtime_error("Null TensileLite host initialization buffer.");
+            initializeInterleavedComplexWithHostNumerics(
+                *component, mode, layout, {static_cast<std::byte*>(array), bytes}, false, key);
+            return;
+        }
         const ScalarType type   = toHostNumericsScalarType(dataType);
         Layout           layout = Layout::contiguousLastDimensionFastest(Shape{elements});
         const size_t     bytes  = roc::hostnumerics::storageBytesForLayout(type, layout);
@@ -438,6 +508,21 @@ namespace TensileLite::Client
                                               DataInitializationKey key,
                                               double                freeValue)
     {
+        if(const auto component = getInterleavedComplexComponentType(dataType))
+        {
+            const Layout layout = Layout::contiguousLastDimensionFastest(Shape{elements});
+            const size_t bytes  = interleavedComplexStorageBytes(*component, layout);
+            if(array == nullptr && bytes != 0)
+                throw std::runtime_error("Null TensileLite host initialization buffer.");
+            initializeInterleavedComplexWithHostNumerics(*component,
+                                                         mode,
+                                                         layout,
+                                                         {static_cast<std::byte*>(array), bytes},
+                                                         false,
+                                                         key,
+                                                         freeValue);
+            return;
+        }
         const ScalarType type   = toHostNumericsScalarType(dataType);
         Layout           layout = Layout::contiguousLastDimensionFastest(Shape{elements});
         const size_t     bytes  = roc::hostnumerics::storageBytesForLayout(type, layout);
@@ -459,6 +544,16 @@ namespace TensileLite::Client
                                               TensorDescriptor const& descriptor,
                                               DataInitializationKey   key)
     {
+        if(const auto component = getInterleavedComplexComponentType(dataType))
+        {
+            const Layout layout = hostnumericsLayout(descriptor);
+            const size_t bytes  = interleavedComplexStorageBytes(*component, layout);
+            if(array == nullptr && bytes != 0)
+                throw std::runtime_error("Null TensileLite tensor initialization buffer.");
+            initializeInterleavedComplexWithHostNumerics(
+                *component, mode, layout, {static_cast<std::byte*>(array), bytes}, true, key);
+            return;
+        }
         const ScalarType type   = toHostNumericsScalarType(dataType);
         Layout           layout = hostnumericsLayout(descriptor);
         const size_t     bytes  = roc::hostnumerics::storageBytesForLayout(type, layout);

@@ -778,9 +778,15 @@ namespace TensileLite
                                               BoundsCheckMode                      boundsCheck)
         {
             ScopedTimer                         checkTimer("validate_check_results_typed");
+            // ComplexHalf and ComplexBFloat16 results are read back as stored, then decoded
+            // exactly and compared as ComplexFloat with their component tolerance.
+            const auto complexComponent = getInterleavedComplexComponentType(tensor.dataType());
             const roc::hostnumerics::ScalarType scalarType
-                = toHostNumericsScalarType(tensor.dataType());
-            const size_t storageBits = roc::hostnumerics::scalarTypeInfo(scalarType).storageBits;
+                = complexComponent ? roc::hostnumerics::ScalarType::ComplexFloat32
+                                   : toHostNumericsScalarType(tensor.dataType());
+            const size_t storageBits
+                = complexComponent ? 8 * sizeof(ComplexHalf)
+                                   : roc::hostnumerics::scalarTypeInfo(scalarType).storageBits;
             if(storageBits % 8 != 0)
             {
                 throw std::runtime_error(
@@ -856,24 +862,45 @@ namespace TensileLite
             const roc::hostnumerics::Layout layout(
                 roc::hostnumerics::Shape(std::move(dimensions)), std::move(strides), 0);
 
-            if(tensor.totalAllocatedElements() > std::numeric_limits<size_t>::max() / elementBytes)
+            std::shared_ptr<uint8_t> resultBuffer  = m_cpuResultBuffer;
+            void const*              referenceData = refPtr;
+            size_t                   valueBytes    = elementBytes;
+            std::shared_ptr<uint8_t> decodedReference;
+            if(complexComponent)
+            {
+                const auto decode = [&](void const* source, size_t count) {
+                    std::shared_ptr<uint8_t> decoded(
+                        new uint8_t[count * sizeof(std::complex<float>)],
+                        std::default_delete<uint8_t[]>());
+                    decodeInterleavedComplex(
+                        tensor.dataType(),
+                        source,
+                        {reinterpret_cast<std::complex<float>*>(decoded.get()), count});
+                    return decoded;
+                };
+                resultBuffer     = decode(m_cpuResultBuffer.get(), elementsToCopy);
+                decodedReference = decode(refPtr, tensor.totalAllocatedElements());
+                referenceData    = decodedReference.get();
+                valueBytes       = sizeof(std::complex<float>);
+            }
+
+            if(tensor.totalAllocatedElements() > std::numeric_limits<size_t>::max() / valueBytes)
                 throw std::overflow_error("Validation tensor byte count overflow.");
-            const size_t allocatedBytes = tensor.totalAllocatedElements() * elementBytes;
-            const auto   referenceStorage
-                = std::span<const std::byte>(static_cast<const std::byte*>(refPtr), allocatedBytes);
-            const auto resultStorage
-                = std::span<std::byte>(reinterpret_cast<std::byte*>(m_cpuResultBuffer.get())
-                                           + elementsBeforeData * elementBytes,
-                                       allocatedBytes);
+            const size_t allocatedBytes   = tensor.totalAllocatedElements() * valueBytes;
+            const auto   referenceStorage = std::span<const std::byte>(
+                static_cast<const std::byte*>(referenceData), allocatedBytes);
+            const auto resultStorage = std::span<std::byte>(
+                reinterpret_cast<std::byte*>(resultBuffer.get()) + elementsBeforeData * valueBytes,
+                allocatedBytes);
             const roc::hostnumerics::Tensor resultTensor
                 = roc::hostnumerics::Tensor::shareExternalMutableBackingStorage(
-                    scalarType, layout, m_cpuResultBuffer, resultStorage);
+                    scalarType, layout, resultBuffer, resultStorage);
             const roc::hostnumerics::Tensor referenceTensor
                 = roc::hostnumerics::Tensor::copyEncodedBackingStorage(
                     scalarType, layout, referenceStorage);
 
-            roc::hostnumerics::ComparisonOptions options
-                = validationComparisonOptions(tensor.dataType(), threshold);
+            roc::hostnumerics::ComparisonOptions options = validationComparisonOptions(
+                complexComponent.value_or(tensor.dataType()), threshold);
             options.computeElementwiseStatistics = false;
             options.computeFrobenius             = false;
             options.reportMatchingElements       = m_printValids;
@@ -923,8 +950,9 @@ namespace TensileLite
             }
 
             roc::hostnumerics::SentinelReport before, inside, after;
-            const auto                        completeStorage = std::span<const std::byte>(
-                reinterpret_cast<const std::byte*>(m_cpuResultBuffer.get()), bytesToCopy);
+            const auto                        completeStorage
+                = std::span<const std::byte>(reinterpret_cast<const std::byte*>(resultBuffer.get()),
+                                             elementsToCopy * valueBytes);
             const auto expectedGuard = exactBadOutputEncoding(tensor.dataType());
             if(elementsBeforeData != 0)
                 before = roc::hostnumerics::checkUnwrittenSentinel(
