@@ -58,8 +58,10 @@ extern "C" {
 *  buffer and call \p rocsparse_spmv with the stage parameter set to \ref rocsparse_spmv_stage_preprocess. Depending on the algorithm
 *  and sparse matrix format, this will perform analysis on the sparsity pattern of \f$op(A)\f$. Finally, complete the operation
 *  by calling \p rocsparse_spmv with the stage parmeter set to \ref rocsparse_spmv_stage_compute. The buffer size, buffer allocation, and
-*  preprocess stages only need to be called once for a given sparse matrix \f$op(A)\f$, while the computation stage can be repeatedly used
-*  with different \f$x\f$ and \f$y\f$ vectors. After all calls to \p rocsparse_spmv are complete, the temporary buffer can be deallocated.
+*  preprocess stages only need to be called once for a given matrix, \p trans, and \p alg, while the computation
+*  stage can be repeatedly used with different \f$x\f$ and \f$y\f$ vectors. For CSR and CSC matrices, every preprocess stage
+*  replaces the stored analysis (see the notes below). After all calls to \p rocsparse_spmv are complete, the
+*  temporary buffer can be deallocated.
 *
 *  \p rocsparse_spmv supports multiple different algorithms. These algorithms have different trade-offs depending on the sparsity
 *  pattern of the matrix, whether or not the results need to be deterministic, and how many times the sparse-vector product will
@@ -149,6 +151,44 @@ extern "C" {
 *  Only the \ref rocsparse_spmv_stage_buffer_size stage and the \ref rocsparse_spmv_stage_compute stage
 *  support execution in a hipGraph context. The \ref rocsparse_spmv_stage_preprocess stage does not support hipGraph.
 *
+*  \note
+*  For \ref rocsparse_format_csr and \ref rocsparse_format_csc, \p mat stores the analysis of its last
+*  \ref rocsparse_spmv_stage_preprocess call only. Calling \ref rocsparse_spmv_stage_preprocess again on the same
+*  \p mat frees the previous analysis before computing the new one, even for the same \p alg and \p trans. The
+*  previous analysis is freed in stream order on the stream of \p handle, so a compute stage that uses it on
+*  another stream must complete before that preprocess stage is called. A preprocess with
+*  \ref rocsparse_spmv_alg_csr_rowsplit stores no analysis. COO and BSR matrices keep the analysis of their first
+*  \ref rocsparse_spmv_stage_preprocess call.
+*
+*  \note
+*  For \ref rocsparse_format_csr and \ref rocsparse_format_csc, the \ref rocsparse_spmv_stage_compute stage first
+*  resolves \ref rocsparse_spmv_alg_default. If the stored analysis comes from a preprocess with
+*  \ref rocsparse_spmv_alg_default and the same \p trans, the compute uses the algorithm that this preprocess
+*  selected, adaptive or nnz-split. Otherwise it uses the adaptive algorithm for a CSR matrix with
+*  \ref rocsparse_operation_none or a CSC matrix with \ref rocsparse_operation_transpose or
+*  \ref rocsparse_operation_conjugate_transpose, and row split for the other operations. If the resolved algorithm
+*  is not row split and an analysis is stored for another algorithm, the compute returns
+*  \ref rocsparse_status_invalid_value. So a \ref rocsparse_spmv_alg_default compute that resolves to adaptive
+*  fails after a preprocess with an explicit LRB or nnz-split \p alg. If no analysis is stored, the compute runs
+*  row split.
+*
+*  \note
+*  The adaptive and LRB kernels run only for a CSR matrix with \ref rocsparse_operation_none, and for a CSC matrix
+*  with \ref rocsparse_operation_transpose or \ref rocsparse_operation_conjugate_transpose, which both map to that
+*  operation. For the other operations, an adaptive or LRB compute runs row split and does not use the stored
+*  analysis. When it does use the stored analysis, and that analysis was computed for another operation, it
+*  returns \ref rocsparse_status_invalid_value. For example, on a CSR matrix with the same adaptive or LRB \p alg,
+*  a \ref rocsparse_operation_none preprocess followed by a \ref rocsparse_operation_transpose compute runs row
+*  split and succeeds, whereas a \ref rocsparse_operation_transpose preprocess followed by a
+*  \ref rocsparse_operation_none compute returns \ref rocsparse_status_invalid_value. A CSC matrix reverses the
+*  operations. The nnz-split algorithm uses its stored analysis for every operation.
+*
+*  \note
+*  A hipGraph that captured a \ref rocsparse_spmv_stage_compute call that uses the stored analysis of a CSR or CSC
+*  \p mat holds the addresses of that analysis. After another \ref rocsparse_spmv_stage_preprocess call on \p mat,
+*  capture the graph again before replaying it, or run the new analysis on a separate matrix descriptor. A compute
+*  that runs row split does not use the analysis.
+*
 *  @param[in]
 *  handle       handle to the rocSPARSE library context queue.
 *  @param[in]
@@ -184,7 +224,11 @@ extern "C" {
 *               \p buffer_size pointer is invalid.
 *  \retval      rocsparse_status_invalid_value the value of \p trans, \p compute_type, \p alg, or \p stage is incorrect.
 *  \retval      rocsparse_status_not_implemented \p compute_type or \p alg is
-*               currently not supported.
+*               currently not supported, or \p alg is \ref rocsparse_spmv_alg_csr_lrb and either
+*               \p trans is \ref rocsparse_operation_none and a row of a CSR matrix has more than
+*               2^31 non-zeros, or \p trans is \ref rocsparse_operation_transpose or
+*               \ref rocsparse_operation_conjugate_transpose and a column of a CSC matrix has more
+*               than 2^31 non-zeros.
 *
 *  \par Example
 *  \snippet example_rocsparse_spmv.cpp doc example
