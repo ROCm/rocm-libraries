@@ -234,6 +234,12 @@ namespace hiptensor
         struct PlanBackendState
         {
             Problem problem;
+
+            // Tells a call whether the additive input of a contraction (C; D of a trinary
+            // contraction) may be passed in the output's buffer. The strides in the plan,
+            // so they are compared once, at plan creation, and not at every call. True for a plan
+            // without such an input.
+            bool additiveMatchesOutput = true;
             // The device the plan was created on; its programs run on that device only.
             int                        deviceId = -1;
             std::unique_ptr<IPrepared> primary;

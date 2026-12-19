@@ -236,44 +236,6 @@ static hiptensorStatus_t checkAdditiveModes(char const*                     apiF
     return HIPTENSOR_STATUS_SUCCESS;
 }
 
-// Checks the buffer of the additive input of a contraction (C of a contraction, D of a trinary
-// one) against the output's, for a call that runs on the CK backend. The kernel reads the input
-// while it writes the output. In one buffer, each element must be read and written at the same
-// position, or the input is read after it has been overwritten. Without an additive input in the
-// descriptor its pointer is ignored.
-static hiptensorStatus_t checkAdditiveBuffer(char const*                          apiFuncName,
-                                             const hiptensorOperationDescriptor_t desc,
-                                             void const*                          bufferIn,
-                                             void const*                          bufferOut)
-{
-    if(bufferIn != bufferOut)
-    {
-        return HIPTENSOR_STATUS_SUCCESS;
-    }
-
-    bool const  isTrinary = desc->mOperationType == HIPTENSOR_CONTRACTION_TRINARY;
-    auto const  descIn    = isTrinary ? desc->mDescD : desc->mDescC;
-    auto const& modeIn    = isTrinary ? desc->mModeD : desc->mModeC;
-    auto const  descOut   = isTrinary ? desc->mDescE : desc->mDescD;
-    auto const& modeOut   = isTrinary ? desc->mModeE : desc->mModeD;
-    if(descIn == nullptr
-       || hiptensor::hasSameLayout(
-           modeIn, descIn->mStrides, modeOut, descOut->mLengths, descOut->mStrides))
-    {
-        return HIPTENSOR_STATUS_SUCCESS;
-    }
-
-    char msg[256];
-    snprintf(msg,
-             sizeof(msg),
-             "Tensors %s and %s share a buffer but have different strides (%s)",
-             isTrinary ? "D" : "C",
-             isTrinary ? "E" : "D",
-             hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
-    hiptensor::Logger::instance()->logError(apiFuncName, msg);
-    return HIPTENSOR_STATUS_NOT_SUPPORTED;
-}
-
 // Measures kernel selection time for the performance log. The measurement is diagnostic only, so
 // a HIP failure here reports the time as unavailable (-1) instead of failing plan creation.
 class SelectionTimer
@@ -751,14 +713,6 @@ hiptensorStatus_t hiptensor::ckbackend::contract(hiptensorHandle_t            ha
         return checkResult;
     }
 
-    checkResult = checkAdditiveBuffer("hiptensorContraction", plan->mOpDesc, C, D);
-    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
-    {
-        return checkResult;
-    }
-
-    // The solution this call runs, and its part in Plan Cache autotuning. Taken after the checks,
-    // because a call they refuse would count as a failed run of the candidate it reserved.
     auto trial = autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
         hiptensor::AutotuneOps::Autotune_Contraction, handle, plan);
 
@@ -2154,12 +2108,6 @@ hiptensorStatus_t hiptensor::ckbackend::contractTrinary(hiptensorHandle_t       
 
     // Ensure current HIP device is same as the handle.
     checkResult = hiptensor::checkHandleDevice(handle, "hiptensorContractTrinary");
-    if(checkResult != HIPTENSOR_STATUS_SUCCESS)
-    {
-        return checkResult;
-    }
-
-    checkResult = checkAdditiveBuffer("hiptensorContractTrinary", plan->mOpDesc, D, E);
     if(checkResult != HIPTENSOR_STATUS_SUCCESS)
     {
         return checkResult;

@@ -43,6 +43,7 @@
 #include "logger.hpp"
 #include "platform.hpp"
 #include "registry.hpp"
+#include "util.hpp"
 
 namespace hiptensor
 {
@@ -83,6 +84,54 @@ namespace hiptensor
             {
                 return status == HIPTENSOR_STATUS_NOT_SUPPORTED
                        || status == HIPTENSOR_STATUS_ARCH_MISMATCH;
+            }
+
+            // Gives PlanBackendState::additiveMatchesOutput its value at a plan creation, so that a
+            // call doesn't compare strides. True when the additive input of a contraction (C; D of
+            // a trinary contraction) can share the output's buffer (hasSameLayout). Also true for a
+            // problem without such an input: any other operation, or a contraction without C (D).
+            bool additiveMatchesOutput(Problem const& problem)
+            {
+                bool const trinary = problem.kind == OpKind::ContractionTrinary;
+                if(problem.kind != OpKind::Contraction && !trinary)
+                {
+                    return true;
+                }
+                auto const& in  = problem.t[trinary ? 3 : 2];
+                auto const& out = problem.output();
+                return !in.present
+                       || hasSameLayout(in.modes, in.strides, out.modes, out.extents, out.strides);
+            }
+
+            // Stops a call that would read its additive input after overwriting it. A kernel reads
+            // the input (C; D of a trinary contraction) while it writes the output, so the two may
+            // share a buffer only when each element is read and written at the same offset.
+            // Returns NOT_SUPPORTED when the input is in the output's buffer and their strides
+            // differ, on every backend. A null output is left to the backend's argument checks.
+            hiptensorStatus_t checkAdditiveBuffer(char const*             apiName,
+                                                  PlanBackendState const& state,
+                                                  Buffers const&          buffers)
+            {
+                if(state.additiveMatchesOutput)
+                {
+                    return HIPTENSOR_STATUS_SUCCESS;
+                }
+                bool const  trinary = state.problem.kind == OpKind::ContractionTrinary;
+                void const* in      = trinary ? buffers.D : buffers.C;
+                if(in != buffers.out || buffers.out == nullptr)
+                {
+                    return HIPTENSOR_STATUS_SUCCESS;
+                }
+
+                char msg[256];
+                snprintf(msg,
+                         sizeof(msg),
+                         "Tensors %s and %s share a buffer but have different strides (%s)",
+                         trinary ? "D" : "C",
+                         trinary ? "E" : "D",
+                         hiptensorGetErrorString(HIPTENSOR_STATUS_NOT_SUPPORTED));
+                Logger::instance()->logError(apiName, msg);
+                return HIPTENSOR_STATUS_NOT_SUPPORTED;
             }
 
             // Prepares `problem` on the first backend of `order` that serves it. A backend that
@@ -596,6 +645,8 @@ namespace hiptensor
                 return status;
             }
 
+            state->additiveMatchesOutput = additiveMatchesOutput(state->problem);
+
             PlanContext context{handle, plan, workspaceSizeLimit};
             std::string servedBy;
             auto        status
@@ -694,6 +745,12 @@ namespace hiptensor
                          hiptensorGetErrorString(HIPTENSOR_STATUS_ARCH_MISMATCH));
                 Logger::instance()->logError(apiName, msg);
                 return HIPTENSOR_STATUS_ARCH_MISMATCH;
+            }
+
+            if(auto status = checkAdditiveBuffer(apiName, state, buffers);
+               status != HIPTENSOR_STATUS_SUCCESS)
+            {
+                return status;
             }
 
             auto context = PlanContext{handle, plan, 0};
