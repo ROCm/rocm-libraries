@@ -86,9 +86,15 @@ if(REGRESSION_TEST_SOURCES)
         endforeach()
     endif()
 
-    # Keep the complete regression suite, including every gfx1251 case.
-    add_test(NAME regression_tests COMMAND ${TEST_TARGET})
+    # Keep the complete regression suite, including every gfx1251 case, except
+    # the LargeLdm cases: each allocates up to ~4.5 GB, so they run in the separate
+    # regression_large_ldm entry, which is not in the quick test tiers.
+    set(LARGE_LDM_FILTER "*LargeLdm.*")
+    add_test(NAME regression_tests COMMAND ${TEST_TARGET} --gtest_filter=-${LARGE_LDM_FILTER})
     set_property(TEST regression_tests PROPERTY SKIP_REGULAR_EXPRESSION "no ROCm-capable device" "unsupported host device")
+
+    add_test(NAME regression_large_ldm COMMAND ${TEST_TARGET} --gtest_filter=${LARGE_LDM_FILTER})
+    set_property(TEST regression_large_ldm PROPERTY SKIP_REGULAR_EXPRESSION "no ROCm-capable device" "unsupported host device")
 
     # Run the gfx1251 cases independently as well: a simulator abort in another
     # regression must not prevent this coverage from running and being reported.
@@ -111,13 +117,17 @@ if(REGRESSION_TEST_SOURCES)
         endif()
     endif()
 
-    file(APPEND "${INSTALL_TEST_FILE}" "add_test(regression_tests \"../${EXE_NAME}\")\n")
+    file(APPEND "${INSTALL_TEST_FILE}" "add_test(regression_tests \"../${EXE_NAME}\" --gtest_filter=-${LARGE_LDM_FILTER})\n")
     file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(regression_tests PROPERTIES SKIP_REGULAR_EXPRESSION \"no ROCm-capable device;unsupported host device\")\n")
 
-  file(APPEND "${INSTALL_SMOKE_TEST_FILE}" "add_test(\"regression_tests\" \"../../${EXE_NAME}\")\n")
+    # Only in the main install tree, so it is labelled standard and above, not quick.
+    file(APPEND "${INSTALL_TEST_FILE}" "add_test(regression_large_ldm \"../${EXE_NAME}\" --gtest_filter=${LARGE_LDM_FILTER})\n")
+    file(APPEND "${INSTALL_TEST_FILE}" "set_tests_properties(regression_large_ldm PROPERTIES SKIP_REGULAR_EXPRESSION \"no ROCm-capable device;unsupported host device\")\n")
+
+  file(APPEND "${INSTALL_SMOKE_TEST_FILE}" "add_test(\"regression_tests\" \"../../${EXE_NAME}\" --gtest_filter=-${LARGE_LDM_FILTER})\n")
   file(APPEND "${INSTALL_SMOKE_TEST_FILE}" "set_tests_properties(\"regression_tests\" PROPERTIES SKIP_REGULAR_EXPRESSION \"no ROCm-capable device;unsupported host device\")\n")
 
-  file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "add_test(\"regression_tests\" \"../../${EXE_NAME}\")\n")
+  file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "add_test(\"regression_tests\" \"../../${EXE_NAME}\" --gtest_filter=-${LARGE_LDM_FILTER})\n")
   file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "set_tests_properties(\"regression_tests\" PROPERTIES SKIP_REGULAR_EXPRESSION \"no ROCm-capable device;unsupported host device\")\n")
 
     foreach(TEST_FILE IN ITEMS "${INSTALL_TEST_FILE}" "${INSTALL_SMOKE_TEST_FILE}" "${INSTALL_REGRESSION_TEST_FILE}")
