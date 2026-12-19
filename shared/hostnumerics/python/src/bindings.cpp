@@ -18,7 +18,8 @@ NB_MODULE(_hostnumerics, module) {
     roc::hostnumerics::python_bindings::registerShapeBindings(module);
     roc::hostnumerics::python_bindings::registerLayoutBindings(module);
     roc::hostnumerics::python_bindings::registerIndexRangeBindings(module);
-    roc::hostnumerics::python_bindings::registerTensorBindings(module);
+    auto tensorClass = roc::hostnumerics::python_bindings::registerTensorBindings(module);
+    roc::hostnumerics::python_bindings::registerArithmeticBindings(module, tensorClass);
     roc::hostnumerics::python_bindings::registerMxBindings(module);
     roc::hostnumerics::python_bindings::registerBlockDequantizationBindings(module);
     module.def("encode_two_of_four_metadata", &roc::hostnumerics::encodeTwoOfFourMetadata,

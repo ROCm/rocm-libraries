@@ -37,6 +37,8 @@ stages.
 - [Tensors](include/roc/hostnumerics/tensor.hpp), which keep a scalar type, layout
   and shared storage together, with [C++](tests/tensor_tutorial_test.cpp)
   and [Python](python/tests/test_tensor_api.py) tutorials.
+- [Tensor arithmetic](include/roc/hostnumerics/arithmetic.hpp), including broadcast
+  operators, exponentials and square roots, with [Python examples](python/tests/test_arithmetic.py).
 - [Physical layouts](include/roc/hostnumerics/reshape_permutation.hpp), described by tiling or by padding,
   reshaping, and permuting factors, with a [compiled tutorial](tests/reshape_permutation_test.cpp).
 - [MX operands](include/roc/hostnumerics/mx.hpp), which allocate packed
