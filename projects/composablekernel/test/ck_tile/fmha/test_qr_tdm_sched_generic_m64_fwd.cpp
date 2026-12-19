@@ -69,7 +69,8 @@ const std::vector<M64Case> kCases = {
      0},
     // window_generic is the mask type that selects the GenericMask (mg) kernels. It aligns the
     // window to the bottom right, the same as the top left here because Q and K lengths match.
-    {"D128Window", 128, 128, 4, 2, {1000, 777}, {1000, 777}, mask_enum::window_generic, 200, 7},
+    // (a window wide enough for the dispatch to give it to qr_tdm_sched)
+    {"D128Window", 128, 128, 4, 2, {1000, 777}, {1000, 777}, mask_enum::window_generic, 300, 7},
     {"D192M64N64Causal",
      192,
      64,
@@ -316,12 +317,13 @@ using QrTdmSchedGenericCausalReject = ck_tile::test::Gfx125FmhaTest;
 
 TEST_F(QrTdmSchedGenericCausalReject, NonLocalCausalMaskRejectsFiniteWindow)
 {
-    // Under -m generic, mask_top_left / mask_bottom_right select CausalMask (IsLocal == false).
-    // Verify IsSupportedArgument visibly fails (-1) when a finite left window is supplied, both on
-    // qr_tdm_sched (D192 and D128 Q=512) and when qr_tdm_sched's codegen constraints miss and fall
-    // through to the linked D128 qr_tdm mc fallback (Q=64 < 128 or unaligned o_ptr), while valid
-    // shifted-right causal (window_size_left < 0 && window_size_right > 0) falls back cleanly to
-    // qr_tdm and succeeds.
+    // Under -m generic, mask_top_left / mask_bottom_right without a left window select CausalMask
+    // (IsLocal == false), whose IsSupportedArgument rejects a finite left window. The dispatch
+    // gives no CausalMask (mc) instance such a call: a finite left window runs a GenericMask (mg)
+    // instance where one is linked (D128 Q=512 on qr_tdm_sched) and fails (-1) with no kernel
+    // selected where none is (D192, and D128 on the linked qr_tdm_pingpong mc fallbacks: Q=64 < 128
+    // or unaligned o_ptr), while valid shifted-right causal (window_size_left < 0 &&
+    // window_size_right > 0) falls back cleanly to qr_tdm_pingpong and succeeds.
     constexpr int kRows = 512, kHeads = 2, kDimQ = 192, kDimV = 128;
     const std::vector<int32_t> starts{0, kRows};
     const std::vector<int32_t> short_starts{0, 64};
@@ -381,15 +383,15 @@ TEST_F(QrTdmSchedGenericCausalReject, NonLocalCausalMaskRejectsFiniteWindow)
 
     const float rc = fmha_fwd(traits, args, {nullptr, false, 0, 0, 1});
     EXPECT_LT(rc, 0.0f);
+    EXPECT_TRUE(selected_kernel.empty());
 
-    // Confirm the same D192 shape matches qr_tdm_sched when window_size_left < 0 (proving rc < 0
-    // above came from IsSupportedArgument rather than a missing instance).
+    // Confirm the same D192 shape matches qr_tdm_sched when window_size_left < 0.
     args.window_size_left = -1;
     selected_kernel.clear();
     EXPECT_GE(fmha_fwd(traits, args, {nullptr, false, 0, 0, 1}), 0.0f);
     EXPECT_NE(selected_kernel.find("qr_tdm_sched"), std::string::npos);
 
-    // D128 with both qr_tdm_sched (64x128 mc) and qr_tdm fallback (128x64 mc) linked:
+    // D128 with both qr_tdm_sched (64x128 mc) and the qr_tdm_pingpong mc fallbacks linked:
     traits.hdim_q       = 128;
     traits.hdim_v       = 128;
     args.hdim_q         = 128;
@@ -402,15 +404,18 @@ TEST_F(QrTdmSchedGenericCausalReject, NonLocalCausalMaskRejectsFiniteWindow)
     args.nhead_stride_v = args.nhead_stride_o = 128;
     args.scale_s                              = 1.0f / std::sqrt(128.0f);
 
-    // (a) Eligible for qr_tdm_sched (Q=512, aligned O): finite left window must fail (-1).
-    args.window_size_left  = 128;
+    // (a) Eligible for qr_tdm_sched (Q=512, aligned O, a window wider than the local windows the
+    //     dispatch gives qr_tdm_pingpong): finite left window runs the GenericMask instance.
+    args.window_size_left  = 300;
     args.window_size_right = 0;
     selected_kernel.clear();
-    EXPECT_LT(fmha_fwd(traits, args, {nullptr, false, 0, 0, 1}), 0.0f);
+    EXPECT_GE(fmha_fwd(traits, args, {nullptr, false, 0, 0, 1}), 0.0f);
     EXPECT_NE(selected_kernel.find("qr_tdm_sched"), std::string::npos);
+    EXPECT_NE(selected_kernel.find("_mg_"), std::string::npos);
 
-    // (b) Short query (Q=64 < 128) skips qr_tdm_sched in codegen and reaches qr_tdm fallback:
-    //     unrestricted causal succeeds on qr_tdm, while finite left window must ALSO fail (-1).
+    // (b) Short query (Q=64 < 128) skips qr_tdm_sched in codegen and reaches the qr_tdm_pingpong
+    //     fallback: unrestricted causal succeeds on qr_tdm_pingpong, while finite left window
+    //     selects no mc instance (-1).
     auto short_args             = args;
     short_args.seqstart_q_ptr   = short_s_d.GetDeviceBuffer();
     short_args.seqstart_k_ptr   = short_s_d.GetDeviceBuffer();
@@ -420,15 +425,16 @@ TEST_F(QrTdmSchedGenericCausalReject, NonLocalCausalMaskRejectsFiniteWindow)
     short_args.window_size_left = -1;
     selected_kernel.clear();
     EXPECT_GE(fmha_fwd(traits, short_args, {nullptr, false, 0, 0, 1}), 0.0f);
-    EXPECT_NE(selected_kernel.find("_qr_tdm_vr_"), std::string::npos);
+    EXPECT_NE(selected_kernel.find("_qr_tdm_pingpong_vr_"), std::string::npos);
 
     short_args.window_size_left = 32;
     selected_kernel.clear();
     EXPECT_LT(fmha_fwd(traits, short_args, {nullptr, false, 0, 0, 1}), 0.0f);
-    EXPECT_NE(selected_kernel.find("_qr_tdm_vr_"), std::string::npos);
+    EXPECT_TRUE(selected_kernel.empty());
 
     // (c) Unaligned O pointer (o_ptr + 2 B) skips qr_tdm_sched's 16B alignment check and reaches
-    //     qr_tdm fallback: unrestricted causal succeeds on qr_tdm, finite left window fails (-1).
+    //     the qr_tdm_pingpong fallback: unrestricted causal succeeds on qr_tdm_pingpong, finite
+    //     left window selects no mc instance (-1).
     constexpr int kD128 = 128;
     const auto q128     = MakeInput(kRows, kHeads, kD128, 0);
     const auto k128     = MakeInput(kRows, kHeads, kD128, 1);
@@ -485,24 +491,24 @@ TEST_F(QrTdmSchedGenericCausalReject, NonLocalCausalMaskRejectsFiniteWindow)
     unaligned_args.window_size_left = -1;
     selected_kernel.clear();
     EXPECT_GE(fmha_fwd(traits, unaligned_args, {nullptr, false, 0, 0, 1}), 0.0f);
-    EXPECT_NE(selected_kernel.find("_qr_tdm_vr_"), std::string::npos);
-    check_d128_fallback_output(1u, 0, "unaligned_qr_tdm_fallback");
+    EXPECT_NE(selected_kernel.find("_qr_tdm_pingpong_vr_"), std::string::npos);
+    check_d128_fallback_output(1u, 0, "unaligned_qr_tdm_pingpong_fallback");
 
     unaligned_args.window_size_left = 128;
     selected_kernel.clear();
     EXPECT_LT(fmha_fwd(traits, unaligned_args, {nullptr, false, 0, 0, 1}), 0.0f);
-    EXPECT_NE(selected_kernel.find("_qr_tdm_vr_"), std::string::npos);
+    EXPECT_TRUE(selected_kernel.empty());
 
     // (d) Valid shifted-right causal (window_size_left < 0 && window_size_right > 0) skips
-    //     qr_tdm_sched cleanly in codegen and succeeds on the qr_tdm CausalMask fallback.
+    //     qr_tdm_sched cleanly in codegen and succeeds on the qr_tdm_pingpong CausalMask fallback.
     o_d.ToDevice(nan_fill.data());
     auto shifted_args              = args;
     shifted_args.window_size_left  = -1;
     shifted_args.window_size_right = 16;
     selected_kernel.clear();
     EXPECT_GE(fmha_fwd(traits, shifted_args, {nullptr, false, 0, 0, 1}), 0.0f);
-    EXPECT_NE(selected_kernel.find("_qr_tdm_vr_"), std::string::npos);
-    check_d128_fallback_output(0u, 16, "shifted_right_qr_tdm_fallback");
+    EXPECT_NE(selected_kernel.find("_qr_tdm_pingpong_vr_"), std::string::npos);
+    check_d128_fallback_output(0u, 16, "shifted_right_qr_tdm_pingpong_fallback");
 }
 
 INSTANTIATE_TEST_SUITE_P(
