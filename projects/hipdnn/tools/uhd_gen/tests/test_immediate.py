@@ -28,6 +28,7 @@ from uhd_gen.immediate import (
     validate_signature,
 )
 from uhd_gen.promote import _apply, build_plan
+from uhd_gen.tests.progress_lines import stage_lines
 
 
 UHD = "727e5401-3b99-49ff-a2fc-68fd4eedbb54"
@@ -500,7 +501,7 @@ def test_single_engine_predictions_have_signed_errors_without_fake_ranking_regre
 
 
 def test_selection_regret_compares_other_immediate_engines_not_tuned_candidates(
-    evaluator,
+    evaluator, capsys
 ):
     fast, slow = measurement(), measurement(engine=8, elapsed=4)
     report = evaluate_immediate(
@@ -518,6 +519,11 @@ def test_selection_regret_compares_other_immediate_engines_not_tuned_candidates(
         report["metrics"]["per_engine"][fast["engine_name"]]["signed_bias_tflops"]
         == -600
     )
+    # The `evaluate` phase counts problems, not rows: two engines' rows, one problem.
+    assert stage_lines(capsys.readouterr().err, "evaluate") == [
+        (0, "1", "problem"),
+        (1, "1", "problem"),
+    ]
 
 
 def test_holdout_is_checked_by_graph_device_keys_not_input_filename(evaluator):

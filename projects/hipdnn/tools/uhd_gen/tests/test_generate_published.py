@@ -19,6 +19,7 @@ pytest.importorskip("lightgbm")
 pytest.importorskip("flatbuffers")
 
 from uhd_gen.tests.model_bin import ENCODING_FLAGS, encoding_of  # noqa: E402
+from uhd_gen.tests.progress_lines import stage_lines  # noqa: E402
 
 PROBLEMS = 40
 
@@ -120,7 +121,7 @@ FEATURES = [
 
 
 def test_a_published_dataset_trains_a_grouped_model_scored_on_held_out_problems(
-    published, evaluator
+    published, evaluator, capsys
 ):
     code, output = _generate(
         published,
@@ -139,6 +140,9 @@ def test_a_published_dataset_trains_a_grouped_model_scored_on_held_out_problems(
         "0.1",
     )
     assert code == 0
+    progress = capsys.readouterr().err
+    # The `models` phase: a published dataset trains one model.
+    assert stage_lines(progress, "models") == [(0, "1", "model"), (1, "1", "model")]
     manifest = json.loads((output / "generation_manifest.json").read_text())
     assert manifest["published_dataset"] is True and manifest["evaluation"] == "holdout"
     assert manifest["training_options"] == [
@@ -156,6 +160,12 @@ def test_a_published_dataset_trains_a_grouped_model_scored_on_held_out_problems(
     assert report["holdout_integrity"]["status"] == "held_out"
     # The slice was verified held out, so evaluate's whole-input warning does not apply.
     assert not any("NO HELD-OUT SLICE" in w for w in report["warnings"])
+    # The `evaluate` phase ends having scored every held-out problem.
+    assert stage_lines(progress, "evaluate")[-1] == (
+        len(scored),
+        str(len(scored)),
+        "problem",
+    )
 
 
 @pytest.mark.parametrize(

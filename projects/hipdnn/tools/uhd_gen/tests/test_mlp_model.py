@@ -38,6 +38,7 @@ from uhd_gen.mlp import (  # noqa: E402
     validation_split,
 )
 from uhd_gen.mlp_to_flatbuffer import build_mlp_model, write_mlp_model  # noqa: E402
+from uhd_gen.tests.progress_lines import stage_lines  # noqa: E402
 
 NAN = float("nan")
 FEATURES_HASH = "sha256:0123456789abcdef"
@@ -778,12 +779,19 @@ def _train(tmp_path, evaluator, *extra, metric="tflops", output="model"):
 
 
 @pytest.mark.parametrize("metric, objective", [("tflops", "max"), ("time", "min")])
-def test_train_emits_a_valid_mlp_data_uhd(tmp_path, evaluator, metric, objective):
+def test_train_emits_a_valid_mlp_data_uhd(
+    tmp_path, evaluator, metric, objective, capsys
+):
     from uhd_gen.immediate import read_corpus, validate_model
     from uhd_gen.promote import _validate_descriptor
 
     code, output = _train(tmp_path, evaluator, metric=metric)
     assert code == 0
+    # The `train` phase in epochs of both members' 150, ending at the whole budget.
+    assert stage_lines(capsys.readouterr().err, "train") == [
+        (0, "300", "epoch"),
+        (300, "300", "epoch"),
+    ]
     descriptor_path = output / "heuristic.uhd.json"
     descriptor = json.loads(descriptor_path.read_text(encoding="utf-8"))
     assert descriptor["adapter"] == "mlp_data"
@@ -863,9 +871,10 @@ def test_train_is_deterministic_in_its_seed(tmp_path, evaluator, monkeypatch):
     assert (first / "model.bin").read_bytes() != (third / "model.bin").read_bytes()
 
 
-def test_evaluate_reports_the_mlp_models_predictions(tmp_path, evaluator):
+def test_evaluate_reports_the_mlp_models_predictions(tmp_path, evaluator, capsys):
     code, output = _train(tmp_path, evaluator, "--mlp-epochs", "20")
     assert code == 0
+    capsys.readouterr()
     report = tmp_path / "report.json"
     assert (
         main(
@@ -889,6 +898,12 @@ def test_evaluate_reports_the_mlp_models_predictions(tmp_path, evaluator):
         "prediction_coverage"
     ]
     assert scored["scored_rows"] == scored["rows"] == 60
+    # predict_engine scores through evaluate_immediate, which reports the `evaluate`
+    # phase too: the 60 graphs, one problem each.
+    assert stage_lines(capsys.readouterr().err, "evaluate") == [
+        (0, "60", "problem"),
+        (60, "60", "problem"),
+    ]
 
 
 def test_evaluate_refuses_an_artifact_of_another_metric_than_the_descriptor_scores(

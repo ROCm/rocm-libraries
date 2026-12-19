@@ -56,6 +56,7 @@ from .features import (
     signature_references,
 )
 from .optional import guarded_read, safe_signature
+from .progress import Phase
 from .proposal import presence_flag, search_inputs, settle_omissions
 
 logger = logging.getLogger(__name__)
@@ -628,6 +629,18 @@ class _Trainer:
         self.fits = 0
         #: The best round of each LightGBM fit, which it predicts with.
         self.trees: list[int] = []
+        # The phase (progress.py) each finished fit advances, and the fits made before it.
+        self._phase: Phase | None = None
+        self._before = 0
+
+    def report(self, phase: Phase) -> Phase:
+        """Start `phase`, which counts the fits finished from now on."""
+        self._phase, self._before = phase.start(), self.fits
+        return phase
+
+    def _fitted(self) -> None:
+        if self._phase is not None:
+            self._phase.advance(self.fits - self._before)
 
     def tree(
         self,
@@ -662,6 +675,7 @@ class _Trainer:
                 num_boost_round=self.boost_rounds,
             )
             self.trees.append(int(booster.current_iteration()))
+            self._fitted()
             return booster
         held, kept = validation_split(
             len(rows), np.random.default_rng(seed), groups[rows]
@@ -679,6 +693,7 @@ class _Trainer:
             ],
         )
         self.trees.append(int(booster.best_iteration))
+        self._fitted()
         return booster
 
     def predict(
@@ -705,6 +720,7 @@ class _Trainer:
             **{**self.mlp_options, "seed": seed},
             groups=groups[train],
         )
+        self._fitted()
         return ensemble.predict(np.asarray(matrix[test], dtype=np.float64))
 
 
@@ -820,6 +836,24 @@ def _cross_validate(
             selection[held],
         )
     return loss.per_graph(selection, predicted)
+
+
+def _ladder(ranked: int) -> list[int]:
+    """The prefix sizes cross-validation scores from a ranking of `ranked` candidates."""
+    return sorted({min(size, ranked) for size in LADDER})
+
+
+def selection_fits_bound(offered: int) -> int:
+    """At most how many LightGBM fits select a prefix from `offered` candidates.
+
+    The selection fits once to rank the candidates, then cross-validates (a fit per
+    selection fold) the baseline and each prefix _ladder sizes from the ranking. Only the
+    candidates that gain are ranked, at most `offered`, and _ladder never shrinks as the
+    ranking grows, so the bound holds whatever the gains are; it is reached when every
+    candidate gains. No candidate (or too few scored graphs to compare) is no fit."""
+    if not offered:
+        return 0
+    return 1 + (FOLDS - len(GATE_FOLDS)) * (1 + len(_ladder(offered)))
 
 
 def search_features(
@@ -943,6 +977,15 @@ def search_features(
         len(offered),
         pool.counts(),
     )
+    # The `feature-search` phase (progress.py): the LightGBM fits that select a prefix, of
+    # a sound bound.
+    selecting = trainer.report(
+        Phase(
+            "feature-search",
+            selection_fits_bound(0 if too_few else len(offered)),
+            "fit",
+        )
+    )
 
     ranking, gains, ladder, selected, gate_report = [], [], [], None, None
     if offered and not too_few:
@@ -964,7 +1007,7 @@ def search_features(
         )
         del screen
     if ranking:
-        sizes = sorted({min(size, len(ranking)) for size in LADDER})
+        sizes = _ladder(len(ranking))
         base_losses = _cross_validate(trainer, loss, base_matrix, label, fold_of)
         best = None
         for size in sizes:
@@ -997,12 +1040,16 @@ def search_features(
                 best = step
         if best["gain"] > SELECT_Z * best["gain_se"]:
             selected = best
+    selecting.end()
     added: list[int] = []
     if selected is not None:
         trial = ranking[: selected["added"]]
         candidate_matrix = np.hstack(
             [base_matrix, np.column_stack([offered[p].values for p in trial])]
         )
+        # The `feature-pass` phase (progress.py): the gate's fits of the run's adapter, two
+        # recipes a repeat.
+        passing = trainer.report(Phase("feature-pass", 2 * GATE_REPEATS, "fit"))
         # Each repeat refits both recipes with its own seed. The standard error over graphs
         # holds a fit fixed, and a fit's own luck (an MLP's early stop) moves every graph at
         # once: the gate scores each recipe's per-graph loss averaged over the refits, and
@@ -1040,6 +1087,7 @@ def search_features(
                 gain,
                 error,
             )
+        passing.end()
         gain, error = _paired(totals["baseline"], totals["candidate"])
         averaged = gain > GATE_Z * error
         every_refit = all(r["gain"] > GATE_REFIT_Z * r["gain_se"] for r in repeats)

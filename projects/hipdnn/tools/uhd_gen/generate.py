@@ -70,6 +70,7 @@ from .immediate import (
     validate_signature,
 )
 from .optional import default_for, optional_feature_of, optional_features
+from .progress import Phase
 from .proposal import (
     identifier_omissions,
     presence_flag,
@@ -1995,9 +1996,12 @@ def _generate_published(
     ]
     if args.feature_evaluator:
         eval_args += ["--feature-evaluator", args.feature_evaluator]
-    report_path, report = _train_and_score(
-        train_args, eval_args, model_dir, "the published dataset", args.slot
-    )
+    # The `models` phase (progress.py): a published dataset trains one model.
+    with Phase("models", 1, "model") as training:
+        report_path, report = _train_and_score(
+            train_args, eval_args, model_dir, "the published dataset", args.slot
+        )
+        training.advance(1)
     training_keys = set(problem_keys(train_frame, grouping))
     evaluated_keys = set(problem_keys(eval_frame, grouping))
     if not args.recall and training_keys & evaluated_keys:
@@ -2729,6 +2733,8 @@ def run_generate(args: argparse.Namespace) -> int:
         enforce_device_coverage(signature, coverage)
         write_json(stage / "features.json", signature)
         models = []
+        # The `models` phase (progress.py): models trained and scored, of one per metric.
+        training = Phase("models", len(metrics), "model").start()
         # Named for the requested metric, even when a metric-less fallback serves it.
         for requested, (declared, target, calibrated, statistic, source) in zip(
             metrics, labels
@@ -2865,6 +2871,8 @@ def run_generate(args: argparse.Namespace) -> int:
                     "eval_problem_keys": sorted(evaluated_keys),
                 }
             )
+            training.advance(len(models))
+        training.end()
         write_json(
             stage / "generation_manifest.json",
             {
