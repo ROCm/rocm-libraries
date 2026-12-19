@@ -174,6 +174,12 @@ class DirectWgradTiledSpec:
     # the tile-fastest XCD-contiguous order of the grid decode, so the blocks
     # of one XCD read the same rows for consecutive channel tiles.
     cw: bool = False
+    # WIP (launch only, label-carried): the instance serves only problems with
+    # N * Ho * Wo (the reduction length of a dW element per tap) above
+    # ``nhw_floor`` and at most ``nhw_cap``; 0 = no bound. The binary is the
+    # plain spec's.
+    nhw_cap: int = 0
+    nhw_floor: int = 0
 
     @property
     def wave_k(self) -> int:
@@ -427,6 +433,10 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "slab stores fp32 partials: not with one_split / dw16 / pk16"
     if spec.cw and not spec.slab:
         return False, "cw plans the split count: needs slab"
+    if spec.nhw_cap < 0 or spec.nhw_floor < 0:
+        return False, "nhw_cap / nhw_floor must be >= 0"
+    if spec.nhw_cap and spec.nhw_floor >= spec.nhw_cap:
+        return False, "nhw_floor must be below nhw_cap"
     if spec.row_tail and spec.rows_per_seg:
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
     if (
