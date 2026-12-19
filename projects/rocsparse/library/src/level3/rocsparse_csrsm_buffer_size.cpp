@@ -23,6 +23,8 @@
  * ************************************************************************ */
 
 #include "../level2/rocsparse_csrsv.hpp"
+#include "csrsm_sizes.hpp"
+#include "rocsparse_checked_size.hpp"
 #include "rocsparse_csrsm.hpp"
 
 #include "rocsparse_enum_utils.hpp"
@@ -75,13 +77,16 @@ rocsparse_status rocsparse::csrsm_analysis_buffer_size(rocsparse_handle         
     // Because of this, we might need a larger done_array compared
     // to csrsv.
     // int done_array
-    p_buffer_size_in_bytes[0] += rocsparse::align_size(sizeof(int32_t) * M);
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::add_aligned_byte_count(p_buffer_size_in_bytes[0], M, sizeof(int32_t)));
 
     // workspace
-    p_buffer_size_in_bytes[0] += rocsparse::align_size(sizeof_J * M);
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::add_aligned_byte_count(p_buffer_size_in_bytes[0], M, sizeof_J));
 
     // int workspace2
-    p_buffer_size_in_bytes[0] += rocsparse::align_size(sizeof(int32_t) * M);
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::add_aligned_byte_count(p_buffer_size_in_bytes[0], M, sizeof(int32_t)));
 
     uint32_t              startbit            = 0;
     uint32_t              endbit              = rocsparse::clz(M);
@@ -101,7 +106,8 @@ rocsparse_status rocsparse::csrsm_analysis_buffer_size(rocsparse_handle         
         RETURN_IF_ROCSPARSE_ERROR(
             (calc(handle, M, startbit, endbit, &rocprim_size, using_double_buffer)));
         // rocprim buffer
-        p_buffer_size_in_bytes[0] += rocprim_size;
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::add_byte_count(p_buffer_size_in_bytes[0], rocprim_size));
     }
 
     if(op_A != rocsparse_operation_none)
@@ -134,9 +140,12 @@ rocsparse_status rocsparse::csrsm_analysis_buffer_size(rocsparse_handle         
         RETURN_IF_ROCSPARSE_ERROR(
             calc(handle, A->nnz, startbit, endbit, &transpose_size, using_double_buffer));
 
-        transpose_size += rocsparse::align_size(sizeof_J * A->nnz);
-        transpose_size += rocsparse::align_size(sizeof_I * A->nnz);
-        p_buffer_size_in_bytes[0] += transpose_size;
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::add_aligned_byte_count(transpose_size, A->nnz, sizeof_J));
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::add_aligned_byte_count(transpose_size, A->nnz, sizeof_I));
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::add_byte_count(p_buffer_size_in_bytes[0], transpose_size));
     }
 
     return rocsparse_status_success;
@@ -179,7 +188,10 @@ rocsparse_status rocsparse::csrsm_solve_buffer_size(rocsparse_handle            
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_solve_buffer_size(
             handle, op_A, A, nullptr, y, p_buffer_size_in_bytes));
 
-        p_buffer_size_in_bytes[0] += rocsparse::align_size(sizeof_B * M * B_batch_count);
+        int64_t b_count{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(M, B_batch_count, b_count));
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::add_aligned_byte_count(p_buffer_size_in_bytes[0], b_count, sizeof_B));
 
         return rocsparse_status_success;
     }
@@ -205,26 +217,33 @@ rocsparse_status rocsparse::csrsm_solve_buffer_size(rocsparse_handle            
     // and the blocksize.
     // Because of this, we might need a larger done_array compared
     // to csrsv.
-    int32_t blockdim = 512;
-    while(nrhs <= blockdim && blockdim > 32)
-    {
-        blockdim >>= 1;
-    }
+    const int32_t blockdim = rocsparse::csrsm_blockdim(nrhs);
 
-    blockdim <<= 1;
-    const int32_t narrays = (nrhs - 1) / blockdim + 1;
+    int64_t num_blocks{};
+    RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsm_num_blocks_checked(M, nrhs, blockdim, num_blocks));
 
-    // int done_array
-    p_buffer_size_in_bytes[0] += rocsparse::align_size(sizeof(int32_t) * M * narrays * batch_count);
+    // int done_array: m * narrays * batch_count ints, with narrays held in 64 bits.
+    int64_t done_count{};
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::csrsm_done_array_count(M, nrhs, blockdim, batch_count, done_count));
+    RETURN_IF_ROCSPARSE_ERROR(
+        rocsparse::add_aligned_byte_count(p_buffer_size_in_bytes[0], done_count, sizeof(int32_t)));
 
     if(transform_B)
     {
-        p_buffer_size_in_bytes[0] += rocsparse::align_size(sizeof_B * M * nrhs * B_batch_count);
+        size_t  Bt_nbytes{};
+        int64_t Bt_elements{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(M, nrhs, B_batch_count, Bt_elements));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::aligned_byte_count(Bt_elements, sizeof_B, Bt_nbytes));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::add_byte_count(p_buffer_size_in_bytes[0], Bt_nbytes));
     }
 
     if(op_A != rocsparse_operation_none)
     {
-        p_buffer_size_in_bytes[0] += rocsparse::align_size(sizeof_A * A->nnz * A_batch_count);
+        int64_t At_count{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::mul_count(A->nnz, A_batch_count, At_count));
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::add_aligned_byte_count(p_buffer_size_in_bytes[0], At_count, sizeof_A));
     }
 
     return rocsparse_status_success;

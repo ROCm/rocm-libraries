@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -127,6 +127,8 @@ extern "C" {
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p mat, \p x, \p y, or
 *               \p buffer_size pointer is invalid.
+*  \retval      rocsparse_status_invalid_size a workspace size derived from \p mat, \p x, or \p y
+*               is not representable.
 *  \retval      rocsparse_status_not_implemented \p trans, \p compute_type, \p stage, or \p alg is
 *               currently not supported.
 *
