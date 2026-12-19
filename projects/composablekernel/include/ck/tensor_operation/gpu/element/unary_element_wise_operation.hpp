@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ck/utility/data_type.hpp"
+#include "ck/utility/dtype_complex.hpp"
 #include "ck/utility/math.hpp"
 #include "ck/utility/math_v2.hpp"
 #include "ck/utility/type_convert.hpp"
@@ -686,7 +687,56 @@ struct Scale
         y = type_convert<int8_t>(scale_ * type_convert<float>(x));
     };
 
+    // Multiplies each part, so infinity in one part doesn't turn the
+    // other into NaN.
+    template <>
+    __host__ __device__ void
+    operator()<complex_float_t, complex_float_t>(complex_float_t& y, const complex_float_t& x) const
+    {
+        y = complex_float_t{scale_ * x.real, scale_ * x.imag};
+    };
+
+    template <>
+    __host__ __device__ void
+    operator()<complex_double_t, complex_double_t>(complex_double_t& y,
+                                                   const complex_double_t& x) const
+    {
+        y = complex_double_t{scale_ * x.real, scale_ * x.imag};
+    };
+
     float scale_;
+};
+
+// Multiplies complex numbers by a complex factor the full complex product
+// For a real factor use
+// Scale: (2 + 0i) * (inf + 1i) is (inf, NaN) here, because 0 * inf is NaN,
+// and (inf, 2) there.
+template <typename T>
+struct ComplexScale
+{
+    static constexpr const char* name = "ComplexScale";
+
+    __host__ __device__ ComplexScale(complex_t<T> scale = complex_t<T>{T{1}, T{0}}) : scale_(scale)
+    {
+    }
+
+    __host__ __device__ void operator()(complex_t<T>& y, const complex_t<T>& x) const
+    {
+        y = scale_ * x;
+    }
+
+    complex_t<T> scale_;
+};
+
+struct ComplexConjugate
+{
+    static constexpr const char* name = "ComplexConjugate";
+
+    template <typename T>
+    __host__ __device__ void operator()(complex_t<T>& y, const complex_t<T>& x) const
+    {
+        y = conj(x);
+    }
 };
 
 struct ScaleAndResetNaNToMinusInfinity
