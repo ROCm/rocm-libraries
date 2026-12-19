@@ -14,6 +14,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 
 - Audio augmentations are now always enabled. The `RPP_AUDIO_SUPPORT` CMake option has been removed.
 - `rppt_spectrogram` returns `RPP_ERROR_INVALID_ARGUMENTS` when `power` is not 1 or 2, when `windowLength` or `windowStep` is not positive, or when `nfft` is nonzero and smaller than `windowLength`.
+- `rppt_resize_mirror_normalize` no longer clamps F16 and F32 output to [0,1] on HOST or HIP, so values outside that range are preserved. Callers that relied on the clamp now get negative values where they used to get 0. U8 and I8 output still saturates.
 
 ### Resolved issues
 
