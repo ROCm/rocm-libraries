@@ -25,6 +25,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -45,12 +46,14 @@ constexpr double kTol = 0.0;
 
 // Flat: zero amplitudes, an identity map, separating ROI-placement failures from wave-math ones.
 // Wave: amplitudes push border rows/columns off the ROI, exercising the black-fill branch.
+// tight: rows carry no padding and dst is followed by a guard region that must stay untouched.
 enum class WaterKind { Flat, Wave };
 
 struct WaterParams {
     WaterKind kind;
+    bool tight = false;
     std::string name() const {
-        return kind == WaterKind::Flat ? "Flat" : "Wave";
+        return std::string(kind == WaterKind::Flat ? "Flat" : "Wave") + (tight ? "_tight" : "");
     }
     float amplitudeX() const {
         return kind == WaterKind::Wave ? 2.0f : 0.0f;
@@ -62,12 +65,16 @@ struct WaterParams {
 
 constexpr float kFreqX = 5.8f, kFreqY = 1.2f, kPhaseX = 10.0f, kPhaseY = 15.0f;
 
+constexpr std::size_t kGuardBytes = 256;
+constexpr unsigned char kGuardByte = 0xA5;
+
 template <typename T>
 void run_water(const TestConfig& cfg, const WaterParams& op) {
-    RpptDesc srcDesc = make_src_descriptor(cfg);
-    RpptDesc dstDesc = make_dst_descriptor(cfg);
+    RpptDesc srcDesc = make_src_descriptor(cfg, !op.tight);
+    RpptDesc dstDesc = make_dst_descriptor(cfg, !op.tight);
     const std::size_t count = element_count(srcDesc);
     const std::size_t bytes = byte_size(srcDesc, cfg.dtype);
+    const std::size_t guardElems = op.tight ? kGuardBytes / sizeof(T) : 0;
 
     PinnedArray<RpptROI> roi(cfg.backend, cfg.size.n);
     const std::vector<RpptROI> roiVec = make_roi(srcDesc, cfg.roi);
@@ -86,17 +93,20 @@ void run_water(const TestConfig& cfg, const WaterParams& op) {
     }
 
     // The op writes the ROI-sized region at the destination origin; only that region is compared.
-    std::vector<T> input(count), dstInit(count), golden(count), actual(count);
+    std::vector<T> input(count), dstInit(count + guardElems), golden(count + guardElems),
+        actual(count + guardElems);
     fill_input<T>(input.data(), count, cfg.dtype);
     fill_input<T>(dstInit.data(), count, cfg.dtype, /*salt=*/1);
+    std::memset(dstInit.data() + count, kGuardByte, guardElems * sizeof(T));
     golden = dstInit;
     water_reference<T>(input.data(), srcDesc, golden.data(), dstDesc, cfg.dtype, roi.data(), XYWH,
                        amplX.data(), amplY.data(), freqX.data(), freqY.data(), phaseX.data(),
                        phaseY.data());
 
-    DeviceTensor src(cfg.backend, bytes), dst(cfg.backend, bytes);
+    const std::size_t dstBytes = bytes + guardElems * sizeof(T);
+    DeviceTensor src(cfg.backend, bytes), dst(cfg.backend, dstBytes);
     src.write(input.data(), bytes);
-    dst.write(dstInit.data(), bytes);
+    dst.write(dstInit.data(), dstBytes);
 
     RppHandle handle(cfg.backend, cfg.size.n);
     ASSERT_EQ(rppt_water(src.ptr(), &srcDesc, dst.ptr(), &dstDesc, amplX.data(), amplY.data(),
@@ -105,10 +115,40 @@ void run_water(const TestConfig& cfg, const WaterParams& op) {
               RPP_SUCCESS);
 
     handle.sync();
-    dst.read(actual.data(), bytes);
+    dst.read(actual.data(), dstBytes);
 
     // Uses the test's own ROI copy in case the backend rewrites the op's ROI to LTRB in place.
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, roiVec.data(), XYWH, kTol));
+    if (op.tight)
+        EXPECT_EQ(
+            std::memcmp(actual.data() + count, dstInit.data() + count, guardElems * sizeof(T)), 0)
+            << "dst written past its end";
+}
+
+// The standard grid, plus tight HOST U8/I8 cases for the packed-output loops: they store 32 bytes
+// per 8 pixels, so when the width is a multiple of 8 the last row writes past dst, or onto the next
+// image. The suite's padded rows hide it. One image keeps the overrun deterministic.
+std::vector<WithParams<WaterParams>> water_cases() {
+    auto cases = with_params<WaterParams>(
+        concat_configs({
+            make_configs({DType::U8, DType::F16, DType::F32}, presets::kLayoutsFullConv,
+                         {Roi::Full, Roi::Partial}, {presets::kTailWidthSize}),
+            make_configs({DType::U8, DType::F16, DType::F32}, presets::kLayoutsFull,
+                         {Roi::Full, Roi::Partial},
+                         {presets::kDefaultSize, presets::kSubVectorSize}),
+        }),
+        {WaterParams{WaterKind::Flat}, WaterParams{WaterKind::Wave}});
+    // I8 Wave is left out: it compares out-of-image pixels against -128 while the kernel writes 0.
+    for (DType dt : {DType::U8, DType::I8}) {
+        std::vector<TestConfig> tight;
+        for (const TestConfig& c : make_configs({dt}, presets::kLayouts3ChConv, {Roi::Full},
+                                                {Size{1, 16, 16}, Size{1, 16, 40}}))
+            if (c.backend == RPP_HOST_BACKEND) tight.push_back(c);
+        std::vector<WaterParams> params{WaterParams{WaterKind::Flat, true}};
+        if (dt == DType::U8) params.push_back(WaterParams{WaterKind::Wave, true});
+        for (const auto& c : with_params<WaterParams>(tight, params)) cases.push_back(c);
+    }
+    return cases;
 }
 
 }  // namespace
@@ -119,20 +159,10 @@ class WaterTest : public SkipListTest<WithParams<WaterParams>> {};
 
 TEST_P(WaterTest, Correctness) {
     const auto& p = GetParam();
-    dispatch_dtype<DType::U8, DType::F16, DType::F32>(
+    dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(
         p.cfg.dtype, [&](auto tag) { run_water<Element<decltype(tag)>>(p.cfg, p.op); });
 }
 
-// I8 is not yet covered.
-INSTANTIATE_TEST_SUITE_P(Image_Effects, WaterTest,
-                         ::testing::ValuesIn(with_params<WaterParams>(
-                             concat_configs({
-                                 make_configs({DType::U8, DType::F16, DType::F32},
-                                              presets::kLayoutsFullConv, {Roi::Full, Roi::Partial},
-                                              {presets::kTailWidthSize}),
-                                 make_configs({DType::U8, DType::F16, DType::F32},
-                                              presets::kLayoutsFull, {Roi::Full, Roi::Partial},
-                                              {presets::kDefaultSize, presets::kSubVectorSize}),
-                             }),
-                             {WaterParams{WaterKind::Flat}, WaterParams{WaterKind::Wave}})),
+// I8 is covered only by the tight Flat cases.
+INSTANTIATE_TEST_SUITE_P(Image_Effects, WaterTest, ::testing::ValuesIn(water_cases()),
                          op_config_name<WaterParams>);
