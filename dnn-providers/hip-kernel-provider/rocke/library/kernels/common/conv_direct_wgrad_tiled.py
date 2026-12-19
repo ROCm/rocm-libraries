@@ -204,6 +204,20 @@ class DirectWgradTiledSpec:
     # first), and the MFMA chain restarts at zero. No register pair, no LDS;
     # the slab fold sums the slabs as for ``slab``. Launched as its base.
     sflush: bool = False
+    # WIP (NCHW dY, label-carried): dY is read straight from its NCHW tensor
+    # (the call stages only X): a DMA lane loads 8 consecutive output columns
+    # of one channel, the dY tile is [image][8-column chunk][channel] in LDS
+    # and a lane's MFMA fragment (8 columns of one channel) is one 16-byte
+    # read. Needs Wo % 8 == 0 (the engine refuses other shapes) and at most
+    # 4 images per strip (8-column chunks).
+    ndy: bool = False
+    # WIP (ndy, whole strips): the segment's dY planes (at most ``ndyw`` input
+    # rows, KH - 1 halo rows) are loaded into LDS once at the segment start,
+    # 8 consecutive lanes covering one channel's consecutive rows (whole
+    # 128-byte lines on Wo == 8) instead of one 16-byte row chunk per row
+    # step; the row steps then DMA X only. Auto launch only; the engine
+    # refuses H or Ho above ``ndyw``. 0 = off.
+    ndyw: int = 0
 
     @property
     def wave_k(self) -> int:
@@ -271,16 +285,25 @@ class DirectWgradTiledSpec:
         )
         return ik, ic
 
+    def ndyw_instrs(self) -> int:
+        """ndyw: DMA instructions per wave for a segment's dY planes."""
+        sr = self.ndyw + self.problem.KH - 1
+        return ceil_div(ceil_div(_WO * self.block_k // _VEC * sr, _WAVE), self.n_waves)
+
     def lds_bytes(self) -> int:
         """The padded dY / X ring buffers, plus the q-group reduction buffers."""
         ik, ic = self.dma_instrs()
+        planes = 0
+        if self.ndyw:
+            planes = self.q_groups * self.n_waves * self.ndyw_instrs() * _WAVE * _VEC * 2
+            ik = 0
         slot = self.q_groups * self.n_waves * (ik + ic) * _WAVE * _VEC * 2
         red = 0
         if self.lds_acc:
             red = self.lds_acc_bytes()
         elif self.q_groups > 1:
             red = self.red_buffers() * self.red_slices() * self.red_slice_bytes()
-        return self.n_buffers * slot + red
+        return self.n_buffers * slot + red + planes
 
     def lds_acc_bytes(self) -> int:
         """lds_acc: the block's fp32 dW tile (every wave's accumulators)."""
@@ -350,6 +373,10 @@ class DirectWgradTiledSpec:
             flags["la"] = True
         if self.sflush:
             flags["sf"] = True
+        if self.ndy:
+            flags["ndy"] = True
+        if self.ndyw:
+            flags[f"ndyw{self.ndyw}"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -483,6 +510,10 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
     if spec.seg_tail and (not spec.rows_per_seg or spec.row_tail):
         return False, "seg_tail needs a fixed rows_per_seg (and not row_tail)"
+    if spec.ndy and (spec.gpack or spec.l64 or spec.kpad or spec.unfold_n > 4):
+        return False, "ndy: not with gpack / l64 / kpad, unfold_n at most 4"
+    if spec.ndyw < 0 or (spec.ndyw and (not spec.ndy or spec.rows_per_seg)):
+        return False, "ndyw: needs ndy and the auto launch (rows_per_seg 0)"
     if (
         spec.l64
         and spec.unfold_n * 2 * max(p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c)
@@ -623,7 +654,9 @@ def build_direct_wgrad_tiled(
     # 1 KiB DMA instructions per wave and row, per operand. Slots past the
     # tile load zero (OOB sentinel) into the buffer's pad.
     IK, IC = spec.dma_instrs()
-    N_INSTR = IK + IC
+    NDYW = spec.ndyw
+    # ndyw: the row steps DMA X only (dY planes load once per segment).
+    N_INSTR = IC if NDYW else IK + IC
     QG = spec.q_groups
     # A ring buffer holds one slice per wave group, group g's at g * G*_ELEMS.
     GDY_ELEMS = NW * IK * _WAVE * _VEC
@@ -780,17 +813,27 @@ def build_direct_wgrad_tiled(
         b_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
 
     # ---- LDS: one allocation per ring buffer (one alias scope each) ---------
-    dy_bufs = [
-        b.smem_alloc(io_type, [1, DY_ELEMS], name_hint=f"dy{i}") for i in range(NB)
-    ]
+    if NDYW:
+        SR = NDYW + KH - 1
+        WIK = spec.ndyw_instrs()
+        WG_ELEMS = NW * WIK * _WAVE * _VEC
+        dyw_buf = b.smem_alloc(io_type, [1, QG * WG_ELEMS], name_hint="dyw")
+        dyw_addr = b.smem_addr_of(dyw_buf)
+        dy_bufs = [dyw_buf] * NB
+    else:
+        dy_bufs = [
+            b.smem_alloc(io_type, [1, DY_ELEMS], name_hint=f"dy{i}") for i in range(NB)
+        ]
     x_bufs = [
         b.smem_alloc(io_type, [1, X_ELEMS], name_hint=f"xs{i}") for i in range(NB)
     ]
-    dy_addr = [b.smem_addr_of(s) for s in dy_bufs]
+    dy_addr = [dyw_addr] * NB if NDYW else [b.smem_addr_of(s) for s in dy_bufs]
     x_addr = [b.smem_addr_of(s) for s in x_bufs]
 
     if QG > 1:
         qg_dy_bytes = b.zext(b.mul(qg, ci(GDY_ELEMS * 2)), I64)
+        if NDYW:
+            qgw_bytes = b.zext(b.mul(qg, ci(WG_ELEMS * 2)), I64)
         qg_x_bytes = b.zext(b.mul(qg, ci(GX_ELEMS * 2)), I64)
 
     def swz_val(row: Value, bits) -> Optional[Value]:
@@ -817,7 +860,23 @@ def build_direct_wgrad_tiled(
             out.append((img, col, b.mul(log, ci(_VEC)), b.cmp_lt(row, ci(rows))))
         return out
 
-    dy_lanes = dma_lanes(IK, CHK, _WO, WU, swz_k)
+    NDY = spec.ndy
+    if NDY:
+        # NCHW dY: slot L = ((image * NWC + chunk) * BK + k), k fastest, so a
+        # 16-lane fragment read covers 16 consecutive 16-byte slots.
+        NWC = WU // _VEC
+        dy_lanes = []
+        for i in range(IK):
+            slot = b.add(b.mul(b.add(b.mul(wave, ci(IK)), ci(i)), ci(_WAVE)), lane)
+            kl = b.mod(slot, ci(BK))
+            rest = b.div(slot, ci(BK))
+            img = b.div(rest, ci(NWC)) if NWC > 1 else rest
+            col = b.mul(b.mod(rest, ci(NWC)), ci(_VEC)) if NWC > 1 else c0
+            dy_lanes.append((img, col, kl, b.cmp_lt(rest, ci(UN * NWC))))
+        ndy_hw = b.mul(p_Ho, p_Wo)
+        ndy_sn = b.mul(params["p_total_k"], ndy_hw)
+    else:
+        dy_lanes = dma_lanes(IK, CHK, _WO, WU, swz_k)
     x_lanes = dma_lanes(IC, CHC, STRIP, SEG, swz_c)
 
     sdy_n = params["p_dY_stride_n"]
@@ -845,10 +904,15 @@ def build_direct_wgrad_tiled(
             n_i = b.add(n0, img)
             wo = b.add(q0, col)
             ok = b.land(okr, b.land(b.cmp_lt(wo, p_Wo), b.cmp_lt(n_i, p_N)))
-            off = b.add(
-                b.add(b.mul(img if L64 else n_i, sdy_n), b.mul(wo, sdy_w)),
-                b.add(k_blk0, ch),
-            )
+            if NDY:
+                off = b.add(
+                    b.add(b.mul(n_i, ndy_sn), wo), b.mul(b.add(k_blk0, ch), ndy_hw)
+                )
+            else:
+                off = b.add(
+                    b.add(b.mul(img if L64 else n_i, sdy_n), b.mul(wo, sdy_w)),
+                    b.add(k_blk0, ch),
+                )
             dy.append((off, ok))
         xs = []
         for img, col, ch, okr in x_lanes:
@@ -880,7 +944,7 @@ def build_direct_wgrad_tiled(
                 b.cmp_ge(t, ci(T_PRO)), b.land(b.cmp_ge(hi, c0), b.cmp_lt(hi, h_end))
             ),
         )
-        dy_row = b.mul(ho, sdy_h)
+        dy_row = b.mul(ho, p_Wo if NDY else sdy_h)
         x_row = b.mul(hi, sx_h)
         loads = []
 
@@ -892,7 +956,7 @@ def build_direct_wgrad_tiled(
             else:
                 b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
 
-        for i, (off, ok) in enumerate(dy_offs):
+        for i, (off, ok) in enumerate([] if NDYW else dy_offs):
             voff = b.select(b.land(ok, dy_ok), b.mul(b.add(off, dy_row), c_two), oob)
             lds = b.smem_ptr_add(
                 dy_addr[buf] if QG == 1 else b.smem_ptr_add(dy_addr[buf], qg_dy_bytes),
@@ -910,6 +974,39 @@ def build_direct_wgrad_tiled(
             # Every address in its own register before the first DMA.
             b.sched_barrier(0)
         for rsrc, lds, voff in loads:
+            b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
+
+    def issue_planes(n0: Value, q0: Value, rsrc, t_end: Value):
+        """ndyw: the segment's dY planes: slot L = ((image * NWC + chunk) * BK
+        + k) * SR + row slot, row slot fastest (ho = slot - (KH - 1 - PAD))."""
+        live = b.cmp_lt(c0, t_end)
+        for i in range(WIK):
+            slot = b.add(b.mul(b.add(b.mul(wave, ci(WIK)), ci(i)), ci(_WAVE)), lane)
+            rs = b.mod(slot, ci(SR))
+            rest = b.div(slot, ci(SR))
+            kl = b.mod(rest, ci(BK))
+            rest2 = b.div(rest, ci(BK))
+            img = b.div(rest2, ci(NWC)) if NWC > 1 else rest2
+            col = b.mul(b.mod(rest2, ci(NWC)), ci(_VEC)) if NWC > 1 else c0
+            n_i = b.add(n0, img)
+            wo = b.add(q0, col)
+            ho = b.sub(rs, ci(KH - 1 - PAD))
+            ok = b.land(
+                b.land(live, b.cmp_lt(rest2, ci(UN * NWC))),
+                b.land(
+                    b.land(b.cmp_lt(n_i, p_N), b.cmp_lt(wo, p_Wo)),
+                    b.land(b.cmp_ge(ho, c0), b.cmp_lt(ho, p_Ho)),
+                ),
+            )
+            off = b.add(
+                b.add(b.mul(n_i, ndy_sn), b.add(b.mul(ho, p_Wo), wo)),
+                b.mul(b.add(k_blk0, kl), ndy_hw),
+            )
+            voff = b.select(ok, b.mul(off, c_two), oob)
+            lds = b.smem_ptr_add(
+                dyw_addr if QG == 1 else b.smem_ptr_add(dyw_addr, qgw_bytes),
+                b.zext(b.mul(b.add(b.mul(wave, ci(WIK)), ci(i)), ci(_WAVE * 16)), I64),
+            )
             b.async_buffer_load_lds(rsrc, lds, voff, c0, 4)
 
     # ---- fragment read addresses (element index into a buffer) -------------
@@ -941,6 +1038,21 @@ def build_direct_wgrad_tiled(
 
     k_wave0 = b.mul(wave_k_id, ci(spec.wave_k))
     c_wave0 = b.mul(wave_c_id, ci(spec.wave_c))
+    if NDY:
+        # Element index of the lane's 16-byte slot: image img_l, chunk jl / 8,
+        # channel k_wave0 + mi * 16 + lane % 16.
+        lane16 = b.mod(lane, ci(16))
+        ndy_row = b.add(b.mul(img_l, ci(WU // _VEC)), b.div(jl, ci(_VEC)))
+        ndy_idx = []
+        for mi in range(WK16):
+            k_l = b.add(b.add(k_wave0, ci(mi * _ATOM)), lane16)
+            if NDYW:
+                idx = b.mul(b.add(b.mul(ndy_row, ci(BK)), k_l), ci(SR * _VEC))
+            else:
+                idx = b.mul(b.add(b.mul(ndy_row, ci(BK)), k_l), ci(_VEC))
+            if QG > 1:
+                idx = b.add(idx, b.mul(qg, ci(WG_ELEMS if NDYW else GDY_ELEMS)))
+            ndy_idx.append(idx)
     dy_idx = [
         [
             frag_index(0, rd, b.add(k_wave0, ci(mi * _ATOM)), CHK, swz_k, WU, GDY_ELEMS)
@@ -1024,7 +1136,21 @@ def build_direct_wgrad_tiled(
         late = spec.pingpong_halves or PPS
         if not late:
             issue((buf + D) % NB, b.add(t, ci(D)))
-        newest = [read_frag(dy_bufs[buf], dy_idx[mi]) for mi in range(WK16)]
+        if NDYW:
+            # Row slot t (h0 is 0 in the auto launch); rows past the planes
+            # only meet masked (zero) X rows.
+            t_off = b.mul(b.smin(t, ci(SR - 1)), ci(_VEC))
+            newest = [
+                b.smem_load_vN(dyw_buf, c0, b.add(ndy_idx[mi], t_off), dtype=io_type, n=_VEC)
+                for mi in range(WK16)
+            ]
+        elif NDY:
+            newest = [
+                b.smem_load_vN(dy_bufs[buf], c0, ndy_idx[mi], dtype=io_type, n=_VEC)
+                for mi in range(WK16)
+            ]
+        else:
+            newest = [read_frag(dy_bufs[buf], dy_idx[mi]) for mi in range(WK16)]
         ring = ring[1:] + [newest]
         xf = None
         if compute:
@@ -1086,6 +1212,8 @@ def build_direct_wgrad_tiled(
         def issue(buf, t):
             issue_row(buf, t, h0, h_end, lane_offs, t_end)
 
+        if NDYW:
+            issue_planes(n0, b.mul(q, ci(WU)), lane_offs[2], t_end)
         for t in range(D):
             issue(t % NB, ci(t))
         if spec.pingpong_halves:

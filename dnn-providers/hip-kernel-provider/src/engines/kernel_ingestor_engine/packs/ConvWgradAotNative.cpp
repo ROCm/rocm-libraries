@@ -588,8 +588,10 @@ bool atomic16BitSplitKAllowed()
     return s_allowed;
 }
 
-/// The NHWC copies of @p matched's NCHW operands (dY, X, dW), after @p plan's workspace.
-conv_nchw::Staging stagingOf(const MatchedProblem& matched, const wgrad::Plan& plan)
+/// The NHWC copies of @p matched's NCHW operands (dY, X, dW), after @p plan's workspace;
+/// @p nativeDy: the instance reads dY NCHW (label-carried ndy), which stays unstaged.
+conv_nchw::Staging
+    stagingOf(const MatchedProblem& matched, const wgrad::Plan& plan, bool nativeDy = false)
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
@@ -597,7 +599,12 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, const wgrad::Plan& p
     const auto bytes = wgrad::tensorBytes(p, g, 2);
     return conv_nchw::stage(
         plan.workspaceBytes(),
-        {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, bytes[0]},
+        {conv_nchw::Operand{nativeDy ? conv_nchw::Layout::NHWC : matched.layouts[0],
+                            true,
+                            p.n,
+                            p.k,
+                            g.ho * g.wo,
+                            bytes[0]},
          conv_nchw::Operand{matched.layouts[1], true, p.n, p.c, p.hi * p.wi, bytes[1]},
          conv_nchw::Operand{matched.layouts[2], false, p.k, g.cpg, p.y * p.x, bytes[2]}});
 }
@@ -653,7 +660,12 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
             return std::nullopt;
         }
     }
-    auto staging = stagingOf(matched, *plan);
+    const bool nativeDy = prepared.instance->direct && prepared.instance->direct->ndy;
+    if(nativeDy && matched.layouts[0] != conv_nchw::Layout::NCHW)
+    {
+        return std::nullopt; // ndy reads an NCHW dY only
+    }
+    auto staging = stagingOf(matched, *plan, nativeDy);
     if(!conv_nchw::stagingVariants(ENGINE_NAME, archiveOf(kernel), staging))
     {
         return std::nullopt;

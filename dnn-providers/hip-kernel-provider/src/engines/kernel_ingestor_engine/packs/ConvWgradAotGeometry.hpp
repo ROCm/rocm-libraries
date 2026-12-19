@@ -357,6 +357,12 @@ struct DirectInstance
     /// N * Ho * Wo at most nhwCap and above nhwFloor (DirectWgradTiledSpec); 0: no bound.
     int64_t nhwCap = 0;
     int64_t nhwFloor = 0;
+    /// Label-carried ndy: the kernel reads dY in its NCHW layout (only an NCHW graph's dY,
+    /// unstaged; Wo a multiple of 8, unfold_n at most 4).
+    bool ndy = false;
+    /// Label-carried ndyw (with ndy): the segment's dY planes held whole, at most ndyw rows
+    /// (H and Ho); auto launch (rows_per_seg 0) only. 0: off.
+    int64_t ndyw = 0;
 
     // direct_wgrad_dw (DwWgradLdsSpec)
     int64_t lanesC = 8;
@@ -1409,6 +1415,14 @@ inline std::optional<DirectGeometry>
        || (i.nhwFloor > 0 && p.n * g.ho * g.wo <= i.nhwFloor))
     {
         return std::nullopt; // nhw_cap / nhw_floor: outside the instance's reductions
+    }
+    if(i.ndy && (g.wo % 8 != 0 || i.unfoldN > 4))
+    {
+        return std::nullopt; // ndy: whole 8-column dY chunks
+    }
+    if(i.ndyw > 0 && (p.hi > i.ndyw || g.ho > i.ndyw || i.rowsPerSeg != 0))
+    {
+        return std::nullopt; // ndyw: the planes hold at most ndyw rows
     }
     const auto blockK = waveK * (i.gpack ? nWaves : i.wavesK);
     const auto blockC = waveC * (i.gpack ? nWaves : i.wavesC);
@@ -2728,6 +2742,16 @@ inline std::optional<AotInstance>
     d.slab = labelFlag(instanceId, "slab");
     d.kpad = labelFlag(instanceId, "kpad");
     d.cw = labelFlag(instanceId, "cw");
+    d.ndy = labelFlag(instanceId, "ndy");
+    d.ndyw = labelInt(instanceId, "ndyw");
+    if(d.ndyw < 0 || (d.ndyw > 0 && !d.ndy))
+    {
+        return std::nullopt; // is_valid_wgrad_tiled_spec: ndyw needs ndy
+    }
+    if(d.ndy && (d.variant != DirectVariant::DIRECT_WGRAD_TILED || d.gpack || d.kpad))
+    {
+        return std::nullopt; // is_valid_wgrad_tiled_spec: ndy
+    }
     if(d.cw && !d.slab)
     {
         return std::nullopt; // is_valid_wgrad_tiled_spec: cw needs slab
