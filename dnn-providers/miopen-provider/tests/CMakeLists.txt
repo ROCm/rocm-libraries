@@ -44,6 +44,7 @@ add_executable(
     engines/plans/TestMiopenResampleFwdPlan.cpp
     engines/plans/TestMiopenResampleFwdPlanBuilder.cpp
     engines/plans/TestMiopenUnaryActivationChecks.cpp
+    engines/plans/TestMiopenUnaryActivationPlan.cpp
     engines/plans/TestMiopenUnaryActivationPlanBuilder.cpp
     engines/TestMiopenEngine.cpp
     main.cpp

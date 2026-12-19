@@ -20,10 +20,9 @@ MiopenTensor createPlanTensor(
     const std::unordered_map<int64_t,
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
         tensorMap,
-    int64_t uid,
-    hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mode)
+    int64_t uid)
 {
-    if(WORKAROUND_ISSUE_16023_USES_FLAT_VIEW(mode))
+    if constexpr(WORKAROUND_ISSUE_16023_FLAT_VIEW)
     {
         const auto& tensor = miopen_utils::findTensorAttributes(tensorMap, uid);
         const int64_t count = unary_activation_applicability::checkedFlatElementCount(tensor);
@@ -32,8 +31,10 @@ MiopenTensor createPlanTensor(
                 std::vector<int64_t>{1, 1, 1, count},
                 std::vector<int64_t>{count, count, count, 1}};
     }
-
-    return miopen_utils::createTensor(tensorMap, uid);
+    else
+    {
+        return miopen_utils::createTensor(tensorMap, uid);
+    }
 }
 
 } // namespace
@@ -43,8 +44,8 @@ MiopenUnaryActivationPlan::MiopenUnaryActivationPlan(
     const std::unordered_map<int64_t,
                              const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
         tensorMap)
-    : _input(createPlanTensor(tensorMap, attributes.in_0_tensor_uid(), attributes.operation()))
-    , _output(createPlanTensor(tensorMap, attributes.out_0_tensor_uid(), attributes.operation()))
+    : _input(createPlanTensor(tensorMap, attributes.in_0_tensor_uid()))
+    , _output(createPlanTensor(tensorMap, attributes.out_0_tensor_uid()))
     , _activation(attributes)
 {
 }
@@ -76,6 +77,16 @@ void MiopenUnaryActivationPlan::execute(const HipdnnMiopenHandle& handle,
                                                     &beta,
                                                     _output.tensorDescriptor(),
                                                     outputBuffer.ptr));
+}
+
+const MiopenTensor& MiopenUnaryActivationPlan::input() const
+{
+    return _input;
+}
+
+const MiopenTensor& MiopenUnaryActivationPlan::output() const
+{
+    return _output;
 }
 
 } // namespace miopen_plugin

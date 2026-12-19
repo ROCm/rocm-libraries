@@ -47,29 +47,37 @@
 // REJECT_IF_WORKAROUND_ISSUE_16024(inputTensor, outputTensor) takes the two
 // flatbuffer TensorAttributes of the activation and must only be invoked from
 // a function whose return type is `bool` since it contains a `return`. It runs
-// after the generic tensor checks, which already guarantee equal dims, and
-// equal strides on non-unit axes for a packed pair; so "both packed" is
-// exactly "packed with one layout".
+// after checkTensorsSupported, which already guarantees equal dims and, for a
+// packed pair, equal non-unit strides; so "both packed" is exactly "dense with
+// one shared layout". Strides of unit dims are ignored there, as they are here.
 //
 // To remove after the 16024 fix: delete the REJECT_IF_WORKAROUND_ISSUE_16024
-// call site and this block. The two-dimensional-shortcut and rank-1 blocks in
-// MiopenUnaryActivationChecks.cpp remain the guards for ActivFwdSolver0.
+// call site and this block (if WORKAROUND_ISSUE_16023_FLAT_VIEW is still
+// active, remove #16023 first or gate flattening on packed pairs). The
+// two-dimensional-shortcut and rank-1 blocks in MiopenUnaryActivationChecks.cpp
+// remain the guards for ActivFwdSolver0.
 // `git grep WORKAROUND_ISSUE_16024` finds them all.
 // ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16023 — MIOpen's packed activation network config runs
 // its shape fields together without separators, so different shapes, such as
 // {8,768} and {68,9}, share one key and a later problem runs the first
-// problem's cached invoker, writing past its output. Abs and Identity avoid it
-// by running as one {1, 1, 1, N} view, whose key is unique per element count.
-// The view is exact only after the dense-layout checks in
-// MiopenUnaryActivationChecks.cpp. Applies on all arches (no gating).
+// problem's cached invoker, writing past its output. All standalone unary
+// activations (RELU_FWD, SIGMOID_FWD, TANH_FWD, ABS, IDENTITY) avoid it by
+// running as one {1, 1, 1, N} view with strides {N, N, N, 1}, whose key is
+// unique per element count (4D avoids an OOB GetLengths()[2..3] read in
+// MIOpen's LogCmdActivation when MIOPEN_ENABLE_LOGGING_CMD=1). The view is
+// exact because the pair reaching it is packed, and checkTensorsSupported
+// guarantees one shared layout with N <= INT32_MAX.
+// Applies on all arches (no gating).
 //
-// To remove after the 16023 fix: delete WORKAROUND_ISSUE_16023_USES_FLAT_VIEW and
-// this block; the compiler then flags both uses, which go back to the graph's own
-// descriptors and tensor checks like the other modes. Then delete the unused flat
-// tensor check and checkedFlatElementCount, update the flat-mode unit tests, and drop the
-// dense-layout and INT32_MAX wording of ABS and IDENTITY from the Unary docs notes.
-// `git grep WORKAROUND_ISSUE_16023` finds them all.
+// To remove after the 16023 fix: delete the WORKAROUND_ISSUE_16023_FLAT_VIEW
+// constexpr below and this block, delete the `if constexpr` and its else in
+// MiopenUnaryActivationPlan.cpp (leaving `miopen_utils::createTensor`), remove
+// the input()/output() accessors from MiopenUnaryActivationPlan and the
+// flat-descriptor assertions of TestMiopenUnaryActivationPlan.cpp with that
+// file, and drop the Full/IntegrationGpuUnaryActivationCollision suite, which
+// exists only to guard this workaround.
+// `git grep WORKAROUND_ISSUE_16023` finds every site.
 // ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16803 — MIOpen caches the invoker of a fused batchnorm
 // (forward training, inference and backward) under a network config that holds
@@ -170,9 +178,9 @@
         }                                                                                   \
     } while(0)
 
-#define WORKAROUND_ISSUE_16023_USES_FLAT_VIEW(mode)                       \
-    ((mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ABS \
-     || (mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::IDENTITY)
+// The plan builds its tensors as one {1, 1, 1, N} view. A constexpr rather than a macro so that
+// deleting it is a compile error at the use, and both branches below are type-checked.
+constexpr bool WORKAROUND_ISSUE_16023_FLAT_VIEW = true;
 
 // ALMIOPEN-3572: MIOpen's standalone ELU forward is incorrect for negative inputs.
 #define REJECT_IF_WORKAROUND_ALMIOPEN_3572()                                                   \
