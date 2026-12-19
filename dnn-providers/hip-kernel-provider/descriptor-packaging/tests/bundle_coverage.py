@@ -15,6 +15,8 @@ DESCRIPTORS = (
     REPO
     / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors"
 )
+# The graph's io_data_type as the catalog's KMD dtype field spells it.
+KMD_DTYPE = {"half": "FP16", "bfloat16": "BF16"}
 SWEEPS = [
     REPO
     / "dnn-providers/integration-tests/integration-test-bundles"

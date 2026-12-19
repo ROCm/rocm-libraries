@@ -207,10 +207,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # output Gfx942AttentionDense serves.
     set(HKP_GFX942_ATTENTION_DENSE_GTEST_FILTER
         "${HKP_SDPA_FWD_DEFAULT_GTEST_FILTER}:*_SdpaFwd_bshd_*_stats_*")
-    # Plus the BSHD stats bundles the gfx950 unified engines' LSE-on twins serve. The
-    # gfx950 rows share one categories YAML, so they share this filter.
+    # Plus the BSHD stats bundles the gfx950 unified engines' LSE-on twins serve, and the
+    # fp32 attn_mask sweep the dense engine's additive-bias kernels serve. The gfx950 rows
+    # share one categories YAML, so they share this filter.
     set(HKP_GFX950_ATTENTION_GTEST_FILTER
-        "${HKP_SDPA_FWD_DEFAULT_GTEST_FILTER}:*_SdpaFwd_BshdStats.*")
+        "${HKP_SDPA_FWD_DEFAULT_GTEST_FILTER}:*_SdpaFwd_BshdStats.*:*_SdpaFwd_BshdAttnMask.*")
 
     # The engine-pinned attention engines, each with an external integration check below,
     # a GPU-reference target in integration_tests/ and a census in tests/. Six fields per
