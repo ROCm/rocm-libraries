@@ -45,9 +45,9 @@ namespace rocalution
         this->verb_     = 1;
         this->reached_  = 0;
 
-        this->initial_residual_ = 0.0;
-        this->current_res_      = 0.0;
-        this->current_index_    = -1;
+        this->relative_baseline_ = 0.0;
+        this->current_res_       = 0.0;
+        this->current_index_     = -1;
 
         this->absolute_tol_   = 1e-15;
         this->relative_tol_   = 1e-6;
@@ -81,18 +81,25 @@ namespace rocalution
 
     void IterationControl::Init(double abs, double rel, double div, int min, int max)
     {
+        assert(min >= 0);
+        assert(min <= max);
+
         this->InitTolerance(abs, rel, div);
-        this->InitMinimumIterations(min);
-        this->InitMaximumIterations(max);
+        this->minimum_iter_ = min;
+        this->maximum_iter_ = max;
     }
 
     bool IterationControl::InitResidual(double res)
     {
-        this->init_res_         = true;
-        this->initial_residual_ = res;
+        return this->InitResidual(res, -1);
+    }
 
-        this->reached_   = 0;
-        this->iteration_ = 0;
+    bool IterationControl::InitResidual(double res, int64_t index)
+    {
+        this->init_res_          = true;
+        this->relative_baseline_ = res;
+        this->iteration_         = 0;
+        this->UpdateResidual(res, index);
 
         if(this->verb_ > 0)
         {
@@ -113,9 +120,16 @@ namespace rocalution
             return false;
         }
 
-        if(std::abs(res) <= this->absolute_tol_)
+        // An exact initial guess needs no iteration, even with a positive minimum.
+        if((this->minimum_iter_ == 0 || res == 0.0) && std::abs(res) <= this->absolute_tol_)
         {
             this->reached_ = 1;
+            return false;
+        }
+
+        if(this->maximum_iter_ == 0)
+        {
+            this->reached_ = 4;
             return false;
         }
 
@@ -195,10 +209,14 @@ namespace rocalution
 
     bool IterationControl::CheckResidual(double res)
     {
+        return this->CheckResidual(res, -1);
+    }
+
+    bool IterationControl::CheckResidual(double res, int64_t index)
+    {
         assert(this->init_res_ == true);
 
         this->iteration_++;
-        this->current_res_ = res;
 
         if(this->verb_ > 1)
         {
@@ -210,55 +228,32 @@ namespace rocalution
             this->residual_history_.push_back(res);
         }
 
-        if((std::abs(res) == std::numeric_limits<double>::infinity()) || // infinity
-           (res != res))
-        { // not a number (NaN)
-
-            LOG_INFO("Residual = " << res << " !!!");
-            return true;
-        }
-
-        if(this->iteration_ >= this->minimum_iter_)
-        {
-            if(std::abs(res) <= this->absolute_tol_)
-            {
-                this->reached_ = 1;
-                return true;
-            }
-
-            if(res / this->initial_residual_ <= this->relative_tol_)
-            {
-                this->reached_ = 2;
-                return true;
-            }
-
-            if(this->iteration_ >= this->maximum_iter_)
-            {
-                this->reached_ = 4;
-                return true;
-            }
-        }
-
-        if(res / this->initial_residual_ >= this->divergence_tol_)
-        {
-            this->reached_ = 3;
-            return true;
-        }
-
-        return false;
-    }
-
-    bool IterationControl::CheckResidual(double res, int64_t index)
-    {
-        this->current_index_ = index;
-        return this->CheckResidual(res);
+        return this->CheckResidualNoCount(res, index);
     }
 
     bool IterationControl::CheckResidualNoCount(double res)
     {
+        return this->CheckResidualNoCount(res, -1);
+    }
+
+    bool IterationControl::FinalizeAbsoluteResidual(double res)
+    {
+        this->relative_baseline_ = 0.0;
+        return this->CheckResidualNoCount(res);
+    }
+
+    void IterationControl::UpdateResidual(double res, int64_t index)
+    {
         assert(this->init_res_ == true);
 
-        this->current_res_ = res;
+        this->current_res_   = res;
+        this->current_index_ = index;
+        this->reached_       = 0;
+    }
+
+    bool IterationControl::CheckResidualNoCount(double res, int64_t index)
+    {
+        this->UpdateResidual(res, index);
 
         if((std::abs(res) == std::numeric_limits<double>::infinity()) || // infinity
            (res != res))
@@ -268,6 +263,7 @@ namespace rocalution
             return true;
         }
 
+        const double baseline = this->relative_baseline_;
         if(this->iteration_ >= this->minimum_iter_)
         {
             if(std::abs(res) <= this->absolute_tol_)
@@ -276,7 +272,7 @@ namespace rocalution
                 return true;
             }
 
-            if(res / this->initial_residual_ <= this->relative_tol_)
+            if(baseline != 0.0 && res / baseline <= this->relative_tol_)
             {
                 this->reached_ = 2;
                 return true;
@@ -289,7 +285,7 @@ namespace rocalution
             }
         }
 
-        if(res / this->initial_residual_ >= this->divergence_tol_)
+        if(baseline != 0.0 && res / baseline >= this->divergence_tol_)
         {
             this->reached_ = 3;
             return true;
@@ -325,8 +321,7 @@ namespace rocalution
     {
         std::ofstream file;
 
-        assert(this->residual_history_.size() > 0);
-        assert(this->iteration_ > 0);
+        assert(this->rec_);
 
         LOG_INFO("Writing residual history to filename = " << filename << "; writing...");
 
@@ -374,41 +369,41 @@ namespace rocalution
 
     void IterationControl::PrintStatus(void)
     {
-        switch(reached_)
+        if(!this->init_res_)
+        {
+            return;
+        }
+
+        const char* criterion = "NO";
+        switch(this->reached_)
         {
         case 1:
-            LOG_INFO("IterationControl ABSOLUTE criteria has been reached: "
-                     << "res norm=" << std::abs(this->current_res_) << "; "
-                     << "rel val=" << this->current_res_ / this->initial_residual_ << "; "
-                     << "iter=" << this->iteration_);
+            criterion = "ABSOLUTE";
             break;
-
         case 2:
-            LOG_INFO("IterationControl RELATIVE criteria has been reached: "
-                     << "res norm=" << std::abs(this->current_res_) << "; "
-                     << "rel val=" << this->current_res_ / this->initial_residual_ << "; "
-                     << "iter=" << this->iteration_);
+            criterion = "RELATIVE";
             break;
-
         case 3:
-            LOG_INFO("IterationControl DIVERGENCE criteria has been reached: "
-                     << "res norm=" << std::abs(this->current_res_) << "; "
-                     << "rel val=" << this->current_res_ / this->initial_residual_ << "; "
-                     << "iter=" << this->iteration_);
+            criterion = "DIVERGENCE";
             break;
-
         case 4:
-            LOG_INFO("IterationControl MAX ITER criteria has been reached: "
-                     << "res norm=" << std::abs(this->current_res_) << "; "
-                     << "rel val=" << this->current_res_ / this->initial_residual_ << "; "
-                     << "iter=" << this->iteration_);
+            criterion = "MAX ITER";
             break;
+        }
 
-        default:
-            LOG_INFO("IterationControl NO criteria has been reached: "
-                     << "res norm=" << std::abs(this->current_res_) << "; "
-                     << "rel val=" << this->current_res_ / this->initial_residual_ << "; "
-                     << "iter=" << this->iteration_);
+        if(this->relative_baseline_ == 0.0)
+        {
+            LOG_INFO("IterationControl " << criterion << " criteria has been reached: res norm="
+                                         << std::abs(this->current_res_)
+                                         << "; iter=" << this->iteration_);
+        }
+        else
+        {
+            LOG_INFO("IterationControl "
+                     << criterion
+                     << " criteria has been reached: res norm=" << std::abs(this->current_res_)
+                     << "; rel val=" << this->current_res_ / this->relative_baseline_
+                     << "; iter=" << this->iteration_);
         }
     }
     // LCOV_EXCL_STOP

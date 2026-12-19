@@ -35,7 +35,9 @@
 #include "hip_kernels_vector.hpp"
 #include "hip_utils.hpp"
 
+#include <algorithm>
 #include <hip/hip_runtime.h>
+#include <limits>
 #include <rocprim/rocprim.hpp>
 
 #ifdef SUPPORT_COMPLEX
@@ -1133,26 +1135,36 @@ namespace rocalution
     template <typename ValueType>
     int64_t HIPAcceleratorVector<ValueType>::Amax(ValueType& value) const
     {
-        int index = 0;
-        value     = static_cast<ValueType>(0.0);
+        int64_t index = 0;
+        value         = static_cast<ValueType>(0);
 
-        if(this->size_ > 0)
+        // The LP64 rocBLAS interface takes an int length and returns a one-based int
+        // index. Keep the offset wide and retain the first occurrence across chunks.
+        for(int64_t offset = 0; offset < this->size_;)
         {
-            rocblas_status status;
-            status = rocblasTamax(ROCBLAS_HANDLE(this->local_backend_.ROC_blas_handle),
-                                  this->size_,
-                                  this->vec_,
-                                  1,
-                                  &index);
+            const int count = static_cast<int>(
+                std::min<int64_t>(this->size_ - offset, std::numeric_limits<int>::max()));
+            int                  local = 0;
+            const rocblas_status status
+                = rocblasTamax(ROCBLAS_HANDLE(this->local_backend_.ROC_blas_handle),
+                               count,
+                               this->vec_ + offset,
+                               1,
+                               &local);
             CHECK_ROCBLAS_ERROR(status, __FILE__, __LINE__);
 
-            // rocBLAS returns a 1-based index
-            --index;
-
-            copy_d2h(1, this->vec_ + index, &value);
+            const int64_t candidate = offset + (local - 1);
+            ValueType     entry;
+            copy_d2h(1, this->vec_ + candidate, &entry);
+            entry = std::abs(entry);
+            if(offset == 0 || entry > value)
+            {
+                index = candidate;
+                value = entry;
+            }
+            offset += count;
         }
 
-        value = std::abs(value);
         return index;
     }
 

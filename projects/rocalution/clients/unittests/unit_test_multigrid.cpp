@@ -984,6 +984,8 @@ TYPED_TEST(multigrid, preconditioner_applies_one_cycle_from_zero)
         const CycleOptions o = options(cycle, 1, 1, true);
         UserSetup<T>       s(TypeParam::backend, 4, o);
         s.mg.InitMaxIter(5);
+        s.mg.SetResidualNorm(3);
+        s.mg.RecordResidualHistory();
 
         FixedPoint<T> outer;
         outer.SetOperator(*s.user.A);
@@ -997,6 +999,8 @@ TYPED_TEST(multigrid, preconditioner_applies_one_cycle_from_zero)
         auto         bv = make_local_vector(*s.user.A, b);
         auto         xv = make_local_vector(*s.user.A, x0);
         outer.Solve(*bv, xv.get());
+
+        expect_no_measured_residual(s.mg);
 
         Vec<T> expected = x0;
         axpy(static_cast<T>(1), DenseCycle<T>(s.h, o).apply(residual(s.h.A[0], b, x0)), expected);
@@ -1018,6 +1022,23 @@ TYPED_TEST(multigrid, solve_returns_at_once_from_the_solution)
 
     EXPECT_EQ(values_of(*x), x0);
     EXPECT_EQ(s.mg.GetIterationCount(), 0);
+}
+
+TYPED_TEST(multigrid, zero_cycles_report_the_initial_residual)
+{
+    using T = typename TypeParam::value_type;
+    UserSetup<T> s(TypeParam::backend, 3, CycleOptions());
+    s.mg.SetResidualNorm(3);
+    s.mg.Build();
+
+    const Vec<T> x0 = initial_guess<T>(15);
+    Vec<T>       b  = s.h.A[0].apply(x0);
+    b[5] -= 2;
+    EXPECT_EQ(solve(s.mg, *s.user.A, b, x0, 0), x0);
+    EXPECT_EQ(s.mg.GetIterationCount(), 0);
+    EXPECT_EQ(s.mg.GetSolverStatus(), 4);
+    EXPECT_EQ(s.mg.GetCurrentResidual(), 2);
+    EXPECT_EQ(s.mg.GetAmaxResidualIndex(), 5);
 }
 
 TYPED_TEST(multigrid, solve_stops_at_the_relative_tolerance)

@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <complex>
 #include <cstdlib>
 #include <gtest/gtest.h>
 #include <mpi.h>
@@ -726,6 +727,219 @@ void testing_global_matrix_ghost_order(bool coo, bool use_acc, bool ghost_first)
     x.Clear();
     y.Clear();
 
+    stop_rocalution();
+}
+
+inline const MPI_Comm* testing_mpi_two_rank_comm()
+{
+    if(!testing_mpi_launched())
+    {
+        return nullptr;
+    }
+
+    const MPI_Comm* comm = testing_mpi_comm();
+    int             num_procs;
+    MPI_Comm_size(*comm, &num_procs);
+    return num_procs == 2 ? comm : nullptr;
+}
+
+inline void testing_global_matrix_amax_empty_partitions(bool use_acc)
+{
+    const MPI_Comm* comm = testing_mpi_two_rank_comm();
+    if(comm == nullptr)
+    {
+        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
+    }
+
+    disable_accelerator_rocalution(false);
+    set_device_rocalution(device);
+    init_rocalution();
+
+    ParallelManager pm;
+    pm.SetMPICommunicator(comm);
+    GlobalVector<double> v;
+    double               maximum = 1;
+    EXPECT_EQ(v.Amax(maximum), -1);
+    EXPECT_EQ(maximum, 0);
+
+    // The manager initially has zero rows and columns on both ranks.
+    v.SetParallelManager(pm);
+    maximum = 1;
+    EXPECT_EQ(v.Amax(maximum), -1);
+    EXPECT_EQ(maximum, 0);
+
+    // Rank 1 owns all the columns, so its first column is 0, not its first row (1).
+    pm.SetGlobalNrow(2);
+    pm.SetGlobalNcol(3);
+    pm.SetLocalNrow(1);
+    pm.SetLocalNcol(pm.GetRank() == 0 ? 0 : 3);
+    v.Allocate("column vector", 3);
+    v.Zeros();
+    if(use_acc)
+    {
+        v.MoveToAccelerator();
+    }
+
+    maximum = 1;
+    EXPECT_EQ(v.Amax(maximum), 0);
+    EXPECT_EQ(maximum, 0);
+    v.Clear();
+    stop_rocalution();
+}
+
+template <typename T>
+void testing_global_matrix_identity(ParallelManager& pm, GlobalMatrix<T>& mat, int size, int n)
+{
+    int zero_offset[1] = {0};
+    pm.SetGlobalNrow(size);
+    pm.SetGlobalNcol(size);
+    pm.SetLocalNrow(n);
+    pm.SetLocalNcol(n);
+    pm.SetBoundaryIndex(0, nullptr);
+    pm.SetReceivers(0, nullptr, zero_offset);
+    pm.SetSenders(0, nullptr, zero_offset);
+
+    PtrType* row = nullptr;
+    int*     col = nullptr;
+    T*       val = nullptr;
+    allocate_host(n + 1, &row);
+    allocate_host(n, &col);
+    allocate_host(n, &val);
+    for(int i = 0; i < n; ++i)
+    {
+        row[i] = i;
+        col[i] = i;
+        val[i] = T(1);
+    }
+    row[n] = n;
+
+    mat.SetParallelManager(pm);
+    mat.SetLocalDataPtrCSR(&row, &col, &val, "identity", n);
+}
+
+inline void testing_global_matrix_cg_underflow(bool use_acc)
+{
+    const MPI_Comm* comm = testing_mpi_two_rank_comm();
+    if(comm == nullptr)
+    {
+        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
+    }
+
+    disable_accelerator_rocalution(false);
+    set_device_rocalution(device);
+    init_rocalution();
+
+    ParallelManager pm;
+    pm.SetMPICommunicator(comm);
+    GlobalMatrix<float> mat;
+    testing_global_matrix_identity(pm, mat, 2, 1);
+    GlobalVector<float> b(pm);
+    GlobalVector<float> x(pm);
+    b.Allocate("b", 2);
+    x.Allocate("x", 2);
+    // ||b||_inf is nonzero, but both (r,r) and (p,Ap) underflow in float.
+    b.GetInterior()[0] = 1e-30f;
+    x.Zeros();
+    if(use_acc)
+    {
+        mat.MoveToAccelerator();
+        b.MoveToAccelerator();
+        x.MoveToAccelerator();
+    }
+
+    CG<GlobalMatrix<float>, GlobalVector<float>, float> solver;
+    solver.SetOperator(mat);
+    solver.SetResidualNorm(3);
+    solver.Init(0.0, 1e-6, 1e8, 5);
+    solver.Verbose(0);
+    solver.Build();
+    solver.Solve(b, &x);
+
+    EXPECT_EQ(solver.GetSolverStatus(), 0);
+    EXPECT_EQ(solver.GetIterationCount(), 0);
+    EXPECT_EQ(solver.GetCurrentResidual(), 1e-30f);
+    EXPECT_EQ(solver.GetAmaxResidualIndex(), 0);
+    float result;
+    x.GetInterior().CopyToHostData(&result);
+    EXPECT_EQ(result, 0);
+
+    solver.Clear();
+    mat.Clear();
+    b.Clear();
+    x.Clear();
+    stop_rocalution();
+}
+
+// Identity with unequal partitions. The maximum of |b - x| is on rank 1, while
+// |b| has a tie across the two ranks. Both solves must report a global index.
+template <typename T>
+void testing_global_matrix_fixed_point_zero_steps(bool use_acc, T last)
+{
+    const MPI_Comm* comm = testing_mpi_two_rank_comm();
+    if(comm == nullptr)
+    {
+        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
+    }
+
+    disable_accelerator_rocalution(false);
+    set_device_rocalution(device);
+    init_rocalution();
+
+    ParallelManager pm;
+    pm.SetMPICommunicator(comm);
+    const int       n = pm.GetRank() == 0 ? 2 : 3;
+    GlobalMatrix<T> mat;
+    testing_global_matrix_identity(pm, mat, 5, n);
+    GlobalVector<T> b(pm);
+    GlobalVector<T> x(pm);
+    b.Allocate("b", 5);
+    x.Allocate("x", 5);
+    b.Zeros();
+    b.GetInterior()[n - 1] = pm.GetRank() == 0 ? T(5) : last;
+    x.Ones();
+    if(use_acc)
+    {
+        mat.MoveToAccelerator();
+        b.MoveToAccelerator();
+        x.MoveToAccelerator();
+    }
+
+    Jacobi<LocalMatrix<T>, LocalVector<T>, T>        local;
+    BlockJacobi<GlobalMatrix<T>, GlobalVector<T>, T> block;
+    FixedPoint<GlobalMatrix<T>, GlobalVector<T>, T>  solver;
+    block.Set(local);
+    solver.SetPreconditioner(block);
+    solver.SetOperator(mat);
+    solver.SetResidualNorm(3);
+    solver.Init(0.0, 1e-6, 1e8, 0);
+    solver.Verbose(0);
+    solver.Build();
+
+    solver.Solve(b, &x);
+    EXPECT_EQ(solver.GetIterationCount(), 0);
+    EXPECT_EQ(solver.GetSolverStatus(), 4);
+    EXPECT_DOUBLE_EQ(solver.GetCurrentResidual(), std::abs(last - T(1)));
+    EXPECT_EQ(solver.GetAmaxResidualIndex(), 4);
+    T result[3];
+    x.GetInterior().CopyToHostData(result);
+    for(int i = 0; i < n; ++i)
+    {
+        EXPECT_EQ(result[i], T(1));
+    }
+
+    solver.SolveZeroSol(b, &x);
+    EXPECT_EQ(solver.GetIterationCount(), 0);
+    EXPECT_EQ(solver.GetSolverStatus(), 4);
+    EXPECT_EQ(solver.GetCurrentResidual(), 5);
+    EXPECT_EQ(solver.GetAmaxResidualIndex(), 1);
+    T maximum;
+    EXPECT_EQ(x.Amax(maximum), 0);
+    EXPECT_EQ(maximum, T(0));
+
+    solver.Clear();
+    mat.Clear();
+    b.Clear();
+    x.Clear();
     stop_rocalution();
 }
 

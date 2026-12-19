@@ -35,12 +35,17 @@ The iterative solvers are controlled by an iteration control object, which monit
 
 All iterative solvers are controlled based on
 
-- Absolute stopping criteria, when :math:`|r_{k}|_{L_{p}} < \epsilon_{abs}`
+- Absolute stopping criteria, when :math:`|r_{k}|_{L_{p}} \leq \epsilon_{abs}`
 - Relative stopping criteria, when :math:`|r_{k}|_{L_{p}} / |r_{1}|_{L_{p}} \leq \epsilon_{rel}`
 - Divergence stopping criteria, when :math:`|r_{k}|_{L_{p}} / |r_{1}|_{L_{p}} \geq \epsilon_{div}`
 - Maximum number of iteration :math:`N`, when :math:`k = N`
 
-where :math:`k` is the current iteration, :math:`r_{k}` the residual for the current iteration :math:`k` (i.e. :math:`r_{k} = b - Ax_{k}`) and :math:`r_{1}` the starting residual (i.e. :math:`r_{1} = b - Ax_{init}`). In addition, the minimum number of iterations :math:`M` can be specified. In this case, the solver will not stop to iterate, before :math:`k \geq M`.
+where :math:`k` is the current iteration, :math:`r_{k}` the residual for the current iteration :math:`k` (i.e. :math:`r_{k} = b - Ax_{k}`) and :math:`r_{1}` the starting residual (i.e. :math:`r_{1} = b - Ax_{init}`).
+
+The minimum number of iterations :math:`M` must satisfy :math:`0 \leq M \leq N`.
+For a nonzero residual, the absolute and relative tolerances apply only once :math:`k \geq M`.
+An exact initial guess stops the solve immediately. If :math:`N = 0`, the solver leaves
+the initial guess unchanged and checks only the absolute tolerance for a finite initial residual.
 
 The :math:`L_{p}` norm is used for the computation, where :math:`p` could be 1, 2 and :math:`\infty`. The norm computation can be set with :cpp:func:`rocalution::IterativeLinearSolver::SetResidualNorm` with 1 for :math:`L_{1}`, 2 for :math:`L_{2}` and 3 for :math:`L_{\infty}`. For the computation with :math:`L_{\infty}`, the index of the maximum value can be obtained with :cpp:func:`rocalution::IterativeLinearSolver::GetAmaxResidualIndex`. If this function is called and :math:`L_{\infty}` was not selected, this function will return -1.
 

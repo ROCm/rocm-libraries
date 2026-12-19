@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -319,7 +319,7 @@ namespace rocalution
         // Initial residual norm |b|
         //    ValueType res_norm = this->Norm_(rhs);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "CG::SolveNonPrecond_()", " #*# end");
             return;
@@ -333,11 +333,23 @@ namespace rocalution
 
         while(true)
         {
+            // The dot products can underflow even when the infinity norm is nonzero.
+            if(rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CG breakdown: rho is zero");
+                break;
+            }
+
             // q=Ap
             op->Apply(*p, q);
 
-            // alpha = rho / (p,q)
-            alpha = rho / p->DotNonConj(*q);
+            const ValueType pq = p->DotNonConj(*q);
+            if(pq == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CG breakdown: (p,q) is zero");
+                break;
+            }
+            alpha = rho / pq;
 
             // x = x + alpha*p
             x->AddScale(*p, alpha);
@@ -347,7 +359,8 @@ namespace rocalution
 
             // Check convergence
             res_norm = this->Norm_(*r);
-            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_))
+            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_)
+               || res_norm == static_cast<ValueType>(0))
             {
                 break;
             }
@@ -396,7 +409,7 @@ namespace rocalution
         //    ValueType res_norm = this->Norm_(rhs);
 
         // |b - Ax0|
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "CG::SolvePrecond_()", " #*# end");
             return;
@@ -413,11 +426,22 @@ namespace rocalution
 
         while(true)
         {
+            if(rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CG breakdown: rho is zero");
+                break;
+            }
+
             // q=Ap
             op->Apply(*p, q);
 
-            // alpha = rho / (p,q)
-            alpha = rho / p->DotNonConj(*q);
+            const ValueType pq = p->DotNonConj(*q);
+            if(pq == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CG breakdown: (p,q) is zero");
+                break;
+            }
+            alpha = rho / pq;
 
             // x = x + alpha*p
             x->AddScale(*p, alpha);
@@ -427,7 +451,8 @@ namespace rocalution
 
             // Check convergence
             res_norm = this->Norm_(*r);
-            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_))
+            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_)
+               || res_norm == static_cast<ValueType>(0))
             {
                 break;
             }

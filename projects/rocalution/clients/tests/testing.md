@@ -281,9 +281,9 @@ variables do not apply to them.
 `global_*` and `parallel_manager` suites (`SUPPORT_MPI`).
 
 **What requires an MPI launcher:** the `global_matrix/*` and `global_amg/*` parameterized cases call
-MPI and skip themselves unless `mpirun` started the process; `global_amg/*` and the `ghost_order`
-cases of `global_matrix/*` also skip unless they run on exactly 2 ranks. All ranks must run the same
-tests in the same order, so start them with a filter. CTest registers this run as
+MPI and skip themselves unless `mpirun` started the process. `global_amg/*`, `global_matrix/*ghost_order*`,
+`global_matrix/*amax*` and `global_matrix/*fixed_point*` require exactly 2 ranks. All ranks must run
+the same tests in the same order, so start them with a filter. CTest registers this run as
 `rocalution-test-mpi-np2`, with the `standard`, `comprehensive` and `full` labels:
 
 ```bash
@@ -443,9 +443,11 @@ compiler and instruments the host code of the library (the `rocalution_objects` 
 instrumented. `install.sh
 --codecoverage` selects `amdclang++` and requires a Debug or RelWithDebInfo build. Coverage
 needs the shared library: CMake stops with `BUILD_SHARED_LIBS=OFF`, and `install.sh` rejects
-`--static --codecoverage`. Complex
-support stays on, so the unit tests cover the complex instantiations; `rocalution-test` tests
-the real types only.
+`--static --codecoverage`. Complex support stays on, so the unit tests cover the complex
+instantiations. The `rocalution-test` invocation below covers real types. The two-rank MPI run
+above also tests complex double in `global_matrix/*fixed_point*` when the library supports it.
+In-tree builds use `BUILD_SUPPORT_COMPLEX`; clients-only builds check whether a complex double
+`GlobalVector` links against the installed library.
 
 **How to build and run:**
 

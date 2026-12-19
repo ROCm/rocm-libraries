@@ -281,7 +281,7 @@ namespace rocalution
         tau2            = this->Norm_(*r0);
         double res_norm = std::abs(tau2);
 
-        if(this->iter_ctrl_.InitResidual(res_norm) == false)
+        if(this->iter_ctrl_.InitResidual(res_norm, this->index_) == false)
         {
             log_debug(this, "QMRCGStab::SolveNonPrecond_()", " #*# end");
             return;
@@ -358,8 +358,9 @@ namespace rocalution
             // t = Ar
             op->Apply(*r, t);
 
-            // omega = (t,t)
-            omega = t->Dot(*t);
+            // Either a zero t or a residual orthogonal to t ends the step here.
+            const ValueType tt = t->Dot(*t);
+            omega              = tt == static_cast<ValueType>(0) ? tt : r->Dot(*t) / tt;
 
             if(omega == static_cast<ValueType>(0))
             {
@@ -372,9 +373,6 @@ namespace rocalution
                 this->iter_ctrl_.CheckResidual(res_norm, this->index_);
                 break;
             }
-
-            // omega = (r,t) / (t,t)
-            omega = r->Dot(*t) / omega;
 
             // d = r + theta1 * theta1 * eta1 / omega * d
             d->ScaleAdd(theta1sq * eta1 / omega, *r);
@@ -415,7 +413,8 @@ namespace rocalution
         r0->ScaleAdd(static_cast<ValueType>(-1), rhs);
 
         // The last iteration is already counted
-        this->iter_ctrl_.CheckResidualNoCount(std::abs(this->Norm_(*r0)));
+        res_norm = std::abs(this->Norm_(*r0));
+        this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
 
         log_debug(this, "QMRCGStab::SolveNonPrecond_()", " #*# end");
     }
@@ -458,7 +457,7 @@ namespace rocalution
         tau2            = this->Norm_(*r0);
         double res_norm = std::abs(tau2);
 
-        if(this->iter_ctrl_.InitResidual(res_norm) == false)
+        if(this->iter_ctrl_.InitResidual(res_norm, this->index_) == false)
         {
             log_debug(this, "QMRCGStab::SolvePrecond_()", " #*# end");
             return;
@@ -542,8 +541,9 @@ namespace rocalution
             // t = Ar
             op->Apply(*z, t);
 
-            // omega = (t,t)
-            omega = t->Dot(*t);
+            // Either a zero t or a residual orthogonal to t ends the step here.
+            const ValueType tt = t->Dot(*t);
+            omega              = tt == static_cast<ValueType>(0) ? tt : t->Dot(*r) / tt;
 
             if(omega == static_cast<ValueType>(0))
             {
@@ -556,9 +556,6 @@ namespace rocalution
                 this->iter_ctrl_.CheckResidual(res_norm, this->index_);
                 break;
             }
-
-            // omega = (r,t) / (t,t)
-            omega = t->Dot(*r) / omega;
 
             // d = r + theta1 * theta1 * eta1 / omega * d
             d->ScaleAdd(theta1sq * eta1 / omega, *z);
@@ -599,7 +596,8 @@ namespace rocalution
         r0->ScaleAdd(static_cast<ValueType>(-1), rhs);
 
         // The last iteration is already counted
-        this->iter_ctrl_.CheckResidualNoCount(std::abs(this->Norm_(*r0)));
+        res_norm = std::abs(this->Norm_(*r0));
+        this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
 
         log_debug(this, "QMRCGStab::SolvePrecond_()", " #*# end");
     }

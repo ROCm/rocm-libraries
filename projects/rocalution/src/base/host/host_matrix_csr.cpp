@@ -4036,6 +4036,7 @@ namespace rocalution
     bool HostMatrixCSR<ValueType>::CMK(BaseVector<int>* permutation) const
     {
         assert(this->nnz_ > 0);
+        assert(this->nrow_ == this->ncol_);
         assert(permutation != NULL);
 
         HostVector<int>* cast_perm = dynamic_cast<HostVector<int>*>(permutation);

@@ -663,7 +663,7 @@ namespace rocalution
 
             this->res_norm_ = std::abs(this->Norm_(*this->r_level_[0]));
 
-            if(this->iter_ctrl_.InitResidual(this->res_norm_) == false)
+            if(this->iter_ctrl_.InitResidual(this->res_norm_, this->index_) == false)
             {
                 log_debug(this, "BaseMultiGrid::Solve()", " #*# end");
 
@@ -672,8 +672,8 @@ namespace rocalution
         }
         else
         {
-            // Initialize dummy residual
-            this->iter_ctrl_.InitResidual(1.0);
+            // A single preconditioning cycle does not measure convergence.
+            this->iter_ctrl_.Clear();
         }
 
         this->Vcycle_(rhs, x);

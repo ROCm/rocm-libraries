@@ -2129,6 +2129,10 @@ TYPED_TEST(local_matrix, csr_operations_of_wide_and_tall_matrices)
         expect_vector(*r, row(ref, n - 1), b, 0);
         expect_vector(*c, column(ref, m - 1), b, 0);
 
+        auto S = empty_local_matrix<T>(b);
+        A->ExtractSubMatrix(1, 2, n - 1, m - 2, S.get());
+        expect_matrix(*S, block(ref, 1, 2, n - 1, m - 2), csr_format, b);
+
         // A full row into row 3, then the last column doubled, which keeps its pattern
         std::vector<T> D = dense(ref);
         std::vector<T> full_row(m);
@@ -2785,9 +2789,9 @@ TEST_P(local_matrix_formats, connectivity_order_sorts_the_rows_by_their_non_zero
     });
 }
 
-// Also for a tall matrix and for a matrix without diagonal entries, the orderings are
-// permutations of the rows, RCMK reverses CMK, and ConnectivityOrder sorts the rows
-TEST_P(local_matrix_formats, orderings_of_a_tall_matrix_and_of_a_cyclic_shift_permute_the_rows)
+// RCMK reverses CMK and ConnectivityOrder sorts the rows, also with empty rows
+// or without diagonal entries.
+TEST_P(local_matrix_formats, orderings_with_empty_rows_or_missing_diagonals_permute_the_rows)
 {
     if(is(MCSR))
     {
@@ -2813,10 +2817,17 @@ TEST_P(local_matrix_formats, orderings_of_a_tall_matrix_and_of_a_cyclic_shift_pe
                 connectivity.MoveToAccelerator();
             }
 
-            std::string log = logged([&] { A->CMK(&cmk); });
-            expect_fallback_warning(log, "CMK", native(*A, "CMK"));
-            log = logged([&] { A->RCMK(&rcmk); });
-            expect_fallback_warning(log, "RCMK", native(*A, "RCMK"));
+            // CMK and RCMK require a square matrix. Pad tall matrices with empty columns.
+            Csr<T> square = ref;
+            square.m      = square.n;
+
+            auto        S   = make(square);
+            std::string log = logged([&] { S->CMK(&cmk); });
+            expect_fallback_warning(log, "CMK", native(*S, "CMK"));
+            log = logged([&] { S->RCMK(&rcmk); });
+            expect_fallback_warning(log, "RCMK", native(*S, "RCMK"));
+            expect_kept(*S, square);
+
             log = logged([&] { A->ConnectivityOrder(&connectivity); });
             expect_fallback_warning(log, "ConnectivityOrder", native(*A, "ConnectivityOrder"));
             expect_kept(*A, ref);
@@ -4465,6 +4476,8 @@ TEST(local_matrix_preconditions, violations_end_the_program)
     auto x = make_local_vector(Backend::Host, std::vector<double>(3, 1.0));
     auto y = make_local_vector(Backend::Host, std::vector<double>(4, 1.0));
     EXPECT_ASSERT_DEATH(A->Apply(*x, y.get()), "in.GetSize");
+    EXPECT_ASSERT_DEATH(A->Apply(*y, y.get()), "&in != out");
+    EXPECT_ASSERT_DEATH(A->ApplyAdd(*y, 2.0, y.get()), "&in != out");
     EXPECT_ASSERT_DEATH(A->CopyFromCOO(ref.col.data(), ref.col.data(), ref.val.data()),
                         "GetFormat");
     EXPECT_ASSERT_DEATH(make_local_matrix(Backend::Host, ref, Format{COO, 1})
@@ -4488,8 +4501,33 @@ TEST(local_matrix_preconditions, violations_end_the_program)
     EXPECT_ASSERT_DEATH(W->ExtractRowVector(3, w.get()), "idx < this->GetM");
     EXPECT_ASSERT_DEATH(W->ReplaceRowVector(3, *w), "idx < this->GetM");
 
+    LocalVector<int> perm;
+    EXPECT_ASSERT_DEATH(W->CMK(&perm), "GetM.*GetN");
+    EXPECT_ASSERT_DEATH(W->RCMK(&perm), "GetM.*GetN");
+    auto tall = make_local_matrix(Backend::Host, rectangular(5, 3));
+    EXPECT_ASSERT_DEATH(tall->CMK(&perm), "GetM.*GetN");
+    EXPECT_ASSERT_DEATH(tall->RCMK(&perm), "GetM.*GetN");
+
+    // Pairwise aggregation calls CMK and RCMK directly on the CSR backend.
+    auto G = make_local_vector(Backend::Host, std::vector<int>(3, 0));
+    for(int ordering : {2, 3})
+    {
+        SCOPED_TRACE(ordering);
+        int  nc = 0, Gsize = 0, rGsize = 0;
+        int* rG = nullptr;
+        EXPECT_ASSERT_DEATH(
+            W->InitialPairwiseAggregation(0.25, nc, G.get(), Gsize, &rG, rGsize, ordering),
+            "nrow_ == this->ncol_");
+    }
+
     LocalMatrix<double> S;
     EXPECT_ASSERT_DEATH(A->ExtractSubMatrix(5, 0, 1, 1, &S), "row_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(-1, 0, 1, 1, &S), "row_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(0, -1, 1, 1, &S), "col_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(2, 0, 2, 1, &S), "row_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(0, 4, 1, 2, &S), "col_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(1, 0, std::numeric_limits<int64_t>::max(), 1, &S),
+                        "row_offset");
     EXPECT_ASSERT_DEATH(S.MatrixMult(*A, *make_local_matrix(Backend::Host, rectangular(3, 4))),
                         "B.GetM");
 }

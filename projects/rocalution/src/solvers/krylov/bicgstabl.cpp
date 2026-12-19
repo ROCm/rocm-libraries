@@ -326,7 +326,7 @@ namespace rocalution
 
         ValueType res = this->Norm_(*r0);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
         {
             log_debug(this, "BiCGStabl::SolveNonPrecond_()", " #*# end");
             return;
@@ -409,7 +409,7 @@ namespace rocalution
 
                 // Below the minimum iteration count an exact solution has no residual to
                 // orthogonalize
-                if(this->iter_ctrl_.CheckResidualNoCount(std::abs(res))
+                if(this->iter_ctrl_.CheckResidualNoCount(std::abs(res), this->index_)
                    || res == static_cast<ValueType>(0))
                 {
                     converged = true;
@@ -558,7 +558,18 @@ namespace rocalution
         // Using preconditioned residual
         ValueType res = this->Norm_(*r0);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res)) == false)
+        // A zero correction need not mean that the initial guess solves Ax = b.
+        if(res == static_cast<ValueType>(0))
+        {
+            res = this->Norm_(*z);
+            if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_))
+            {
+                LOG_INFO("BiCGStab(l) breakdown: zero preconditioned residual");
+            }
+            return;
+        }
+
+        if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
         {
             log_debug(this, "BiCGStabl::SolvePrecond_()", " #*# end");
             return;
@@ -647,7 +658,7 @@ namespace rocalution
 
                 // Below the minimum iteration count an exact solution has no residual to
                 // orthogonalize
-                if(this->iter_ctrl_.CheckResidualNoCount(std::abs(res))
+                if(this->iter_ctrl_.CheckResidualNoCount(std::abs(res), this->index_)
                    || res == static_cast<ValueType>(0))
                 {
                     converged = true;
