@@ -164,6 +164,28 @@ struct heuristic_defaults_t {
   /// v_wmma_f32_16x16x32_bf16 issue interval per SIMD with 1, 2 and 4 waves on the SIMD, cycles at the engine
   /// clock (WMMA-rate microbenchmark, independent accumulators).
   static constexpr double GFX1250_WMMA_BF16_CLK = 10.1;  // 1 wave per SIMD; 2 / 4 waves measured 7.5 / 6.05
+  /// XF32 (TF32 emulation) operand conversion on gfx1250, WMMA_V3 "cvt + sub" path of TensileLite
+  /// (Components/LocalRead.py).  ESTIMATED FROM INSTRUCTION COUNTS, NOT MEASURED: refit once XF32 kernels are
+  /// measured (add a GFX1250_FIT_CVT_SCALE alongside the GFX1250_FIT_* factors).
+  /// Vector-ALU instructions per 8 fp32 values of a lane: 4 v_cvt_pk_bf16_f32 (high bits) + 16 (cvt bf16->f32
+  /// and v_sub_f32 for the 8 residuals) + 4 v_cvt_pk_bf16_f32 (low bits) = 24, plus the Inf guard
+  /// (F32XEmulationInfSupport, on for gfx1250): 4 x (2 v_cmp_class_f32 + 2 v_cndmask_b32) = 16.
+  static constexpr double GFX1250_XF32_CVT_VALU_PER_8 = 24.0 + 16.0;
+  /// v_swap_b32 rearranging the packed hi/lo registers when a lane holds more than 8 fp32 values per MI tile
+  /// (multiGroupXF32): 4 swaps per 16 values, i.e. per 8 values (lrvwTile == 1 assumed).  Set to 0 to drop.
+  static constexpr double GFX1250_XF32_SWAP_PER_8 = 2.0;
+  /// Fraction of the WMMA time of the 3 x BF16 emulation under which the conversion VALU instructions can hide.
+  /// 1.0 = the whole WMMA time is available (only the excess is exposed).  Assumption, not measured.
+  static constexpr double GFX1250_XF32_CVT_HIDE_FRAC = 1.0;
+  /// Conversion VALU instructions TensileLite schedules between consecutive WMMAs, per WMMA; the rest of the
+  /// conversion runs with no WMMA in flight and is exposed.  Counted from the instruction order of the generated
+  /// kernels, not a timing: it assumes a VALU placed between WMMAs is free.
+  static constexpr double GFX1250_XF32_CVT_VALU_PER_WMMA_INSPAN = 3.3;
+  /// Scale of the XF32 conversion VALU instruction count (fitted offline on 30 compute-bound xf32 TN shapes,
+  /// top-60 measured candidates each: optimum is a flat plateau s = 2..3 in centered rms / top-1 regret, and
+  /// leave-one-shape-out selects 2 or 2.5).  s = 2 is the part of the real cost the static instruction count
+  /// misses: s_set_vgpr_msb, the vcc-serialised Inf guard and the dependent cvt -> sub chain through two temporaries.
+  static constexpr double GFX1250_FIT_CVT_SCALE = 2.0;
   /// K-loop slowdown of a multicast cluster over its exact 1x1 twin beyond the microbenchmarked multicast model:
   /// 1 + lambda x k / (k + K0) for k K-iterations, lambda by workgroups along the cluster's larger axis (2, 4, 8)
   /// (fitted to real BBS TN kernels on synthetic shapes).
