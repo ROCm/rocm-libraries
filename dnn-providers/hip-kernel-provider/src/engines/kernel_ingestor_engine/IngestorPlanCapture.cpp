@@ -5,6 +5,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
 #include <cstdint>
 #include <set>
 #include <string>
@@ -20,9 +21,11 @@
 #include <hipdnn_plugin_sdk/ingestor/SlotProgramBenchmark.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
+#include "engines/kernel_ingestor_engine/IngestorPlanRestore.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPreparedDispatch.hpp"
 #include "engines/kernel_ingestor_engine/RestoredIngestorPlan.hpp"
 #include "engines/kernel_ingestor_engine/RestoredSlotProgramPlan.hpp"
+#include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 #include "engines/kernel_ingestor_engine/serialization/SerializableSourceKind.hpp"
 #include "version.h"
@@ -268,9 +271,105 @@ serialization::IngestorSavedPlan
     captureSlotProgram(const hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle>& program,
                        const Handle& handle)
 {
+    const auto& slots = program.stages();
+    if(slots.empty())
+    {
+        serialization::refuseIngestorPlanSave(IngestorPlanRefusal::INCOMPATIBLE,
+                                              "the slot program has no stages");
+    }
+    const auto supportsGraphCapture = [](const auto& stage) {
+        if(stage.slot.empty() || stage.plan == nullptr)
+        {
+            return false;
+        }
+        const auto* dispatch
+            = dynamic_cast<const ISlottedDispatchSerialization*>(&stage.plan->handler());
+        return dispatch != nullptr && dispatch->savedSlotName() == stage.slot;
+    };
+    const bool graphAware = std::all_of(slots.begin(), slots.end(), supportsGraphCapture);
+    // Use the graph-aware slot-program format (kind 3) when all stages implement
+    // ISlottedDispatchSerialization for their declared slot name and at least one stage cannot
+    // be represented by the standalone multi-kernel launch contract (kind 2).
+    const bool needsGraph
+        = graphAware && std::any_of(slots.begin(), slots.end(), [](const auto& stage) {
+              const auto& handler = stage.plan->handler();
+              return !handler.saveLaunchInputs(stage.plan->prepared()).has_value()
+                     || (!stage.plan->kernel().sources.empty()
+                         && !handler.supportsSavingAllLaunches());
+          });
+    if(needsGraph)
+    {
+        if(!program.savedGraph() || program.savedGraph()->empty())
+        {
+            serialization::refuseIngestorPlanSave(IngestorPlanRefusal::INCOMPATIBLE,
+                                                  "the slot program has no saved graph");
+        }
+
+        serialization::SlotProgramPayload payload;
+        payload.graph = *program.savedGraph();
+        payload.alignedSharedBytes = program.alignedSharedBytes();
+        payload.workspaceBytes = program.getWorkspaceSize(handle);
+        payload.providerVersion = HIP_KERNEL_PROVIDER_VERSION_STRING;
+        payload.stages.reserve(slots.size());
+        for(const auto& stage : slots)
+        {
+            const auto& kernel = stage.plan->kernel();
+            const std::string subject
+                = hipdnn_plugin_sdk::ingestor::describeDescriptor(
+                      "kernel", kernel.name, kernel.kernelId)
+                  + (stage.slot.empty() ? std::string() : " of slot '" + stage.slot + "'");
+            const auto& handler = stage.plan->handler();
+            const auto& dispatch = dynamic_cast<const ISlottedDispatchSerialization&>(handler);
+            auto stagePayload
+                = dispatch.captureSlot(kernel, stage.plan->prepared(), stage.plan->scratchBytes());
+            if(stagePayload.name != stage.slot)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                    "the dispatch handler of " + subject + " returned stage name '"
+                        + stagePayload.name + "' instead of '" + stage.slot + "'");
+            }
+            if(stagePayload.launches.empty())
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                    "the dispatch handler of " + subject + " captured no kernel launches");
+            }
+            for(const auto& launch : stagePayload.launches)
+            {
+                requireSerializableSourceKind(launch.second.sourceKind, subject);
+            }
+            if(stagePayload.launches.size() > 1)
+            {
+                for(const auto& launch : stagePayload.launches)
+                {
+                    if(launch.first.empty())
+                    {
+                        throw hipdnn_plugin_sdk::HipdnnPluginException(
+                            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                            "the dispatch handler of " + subject
+                                + " launches several kernels and names one of them with an empty "
+                                  "launch name");
+                    }
+                }
+            }
+            if(hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::tryResolve(
+                   stagePayload.dispatch.dispatchSymbol)
+               != &handler)
+            {
+                serialization::refuseIngestorPlanSave(
+                    IngestorPlanRefusal::INCOMPATIBLE,
+                    "dispatch alias '" + stagePayload.dispatch.dispatchSymbol
+                        + "' is not registered to this handler, which saved " + subject);
+            }
+            payload.stages.push_back(std::move(stagePayload));
+        }
+        return payload;
+    }
+
     std::vector<CapturedStage> stages;
-    stages.reserve(program.stages().size());
-    for(const auto& stage : program.stages())
+    stages.reserve(slots.size());
+    for(const auto& stage : slots)
     {
         stages.push_back(captureStage(*stage.plan, stage.slot));
     }
@@ -284,7 +383,8 @@ serialization::IngestorSavedPlan captureIngestorPlan(const hipdnn_plugin_sdk::IP
                                                      const Handle& handle)
 {
     if(dynamic_cast<const RestoredIngestorPlan<Handle>*>(&plan) != nullptr
-       || dynamic_cast<const RestoredSlotProgramPlan<Handle>*>(&plan) != nullptr)
+       || dynamic_cast<const RestoredSlotProgramPlan<Handle>*>(&plan) != nullptr
+       || dynamic_cast<const RestoredSlotProgram*>(&plan) != nullptr)
     {
         serialization::refuseIngestorPlanSave(
             IngestorPlanRefusal::INCOMPATIBLE,
@@ -330,6 +430,12 @@ serialization::IngestorSavedPlan captureIngestorPlan(const hipdnn_plugin_sdk::IP
     std::vector<CapturedStage> stages;
     stages.push_back(std::move(stage));
     return multiKernelPayload(std::move(stages), 0, workspaceBytes);
+}
+
+serialization::EncodedIngestorPlan saveIngestorPlan(const hipdnn_plugin_sdk::IPlan<Handle>& plan,
+                                                    const Handle& handle)
+{
+    return serialization::encodeIngestorPlanToBuffer(captureIngestorPlan(plan, handle));
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

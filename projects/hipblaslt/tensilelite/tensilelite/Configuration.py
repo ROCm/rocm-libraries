@@ -603,6 +603,12 @@ class CallableParameter(Parameter):
 
         return unOp
 
+def _unwrapValue(obj):
+    if isinstance(obj, Parameter):
+        return obj.value
+    return getattr(obj, "value", obj)
+
+
 class ExpressionEvaluator(object):
     """
     This class is a recursive visitor of an ast module tree.
@@ -636,7 +642,7 @@ class ExpressionEvaluator(object):
         elif nodeType == "Expr":
             # fields: ('value')
             result = self.evaluate(node.value, namesContext)
-            return result.value if hasattr(result, "value") else result
+            return _unwrapValue(result)
 
         # Binary operations nodes which take 2 operands
         elif nodeType == "BinOp":
@@ -648,10 +654,20 @@ class ExpressionEvaluator(object):
 
         elif nodeType == "BoolOp":
             # fields: ('op', 'values')
-            lhs = self.evaluate(node.values[0], namesContext)
-            rhs = self.evaluate(node.values[1], namesContext)
             op = type(node.op).__name__
-            return CallableParameter.createBinaryOp(lhs, rhs, op)
+            assert op in ("And", "Or"), "Unsupported BoolOp: {0}".format(op)
+            stopOnTruthy = op == "Or"
+
+            def evalBoolOp(_obj):
+                for operand in node.values[:-1]:
+                    evaluated = self.evaluate(operand, namesContext)
+                    result = evaluated.value if isinstance(evaluated, Parameter) else evaluated
+                    if bool(result) is stopOnTruthy:
+                        return result
+                evaluated = self.evaluate(node.values[-1], namesContext)
+                return evaluated.value if isinstance(evaluated, Parameter) else evaluated
+
+            return CallableParameter(op, evalBoolOp, "Boolean operation")
 
         elif nodeType == "Compare":
             # fields: ('left', 'ops', 'comparators')
@@ -693,7 +709,7 @@ class ExpressionEvaluator(object):
             # fields: ('targets', 'value')
 
             value = self.evaluate(node.value, namesContext)
-            valueToAssign = value.value if hasattr(value, "value") else value
+            valueToAssign = _unwrapValue(value)
 
             for target in node.targets:
                 targetType = type(target).__name__
