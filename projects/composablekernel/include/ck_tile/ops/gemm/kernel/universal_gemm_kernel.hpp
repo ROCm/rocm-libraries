@@ -546,10 +546,7 @@ struct UniversalGemmKernel
 
     template <typename T>
     using has_gemm_kernel_only = decltype(T::kGemmKernelOnly);
-    /// True for a pipeline validated only in this kernel itself, persistent or not (comp_tdm_ra).
-    /// Every kernel that derives from or wraps UniversalGemmKernel static_asserts against it:
-    /// through kIsPlainGemmOnlyPipeline, which it implies, and directly in the batched, Stream-K
-    /// and MX kernels, which accept plain-GEMM-only pipelines.
+    /// Wrappers reject these pipelines unless the pipeline opts into that wrapper.
     static constexpr bool kIsGemmKernelOnlyPipeline = []() {
         // Wide covers plain GEMM only, not e.g. the batched kernel's i32 batch offsets.
         if constexpr(kTdmWide)
@@ -562,9 +559,7 @@ struct UniversalGemmKernel
 
     template <typename T>
     using has_plain_gemm_only = decltype(T::kPlainGemmOnly);
-    /// True for a pipeline tested only in the plain, batched, Stream-K and MX GEMM kernels
-    /// (comp_tdm_v3), and for every kIsGemmKernelOnlyPipeline. The multi-D, grouped, multi-ABD
-    /// and batched-contraction kernels static_assert against it.
+    /// Implied by kIsGemmKernelOnlyPipeline. Multi-D and grouped have separate opt-ins.
     static constexpr bool kIsPlainGemmOnlyPipeline = []() {
         if constexpr(is_detected<has_plain_gemm_only, GemmPipeline>{})
             return static_cast<bool>(GemmPipeline::kPlainGemmOnly) || kIsGemmKernelOnlyPipeline;
@@ -575,8 +570,7 @@ struct UniversalGemmKernel
     template <typename T>
     using has_supports_multi_d = decltype(T::kSupportsMultiD);
     /// True for a kIsPlainGemmOnlyPipeline that is also validated in the multi-D kernel
-    /// (comp_tdm_ra with TdmMultiDEpilogue). GemmMultiDKernel accepts it; every other kernel that
-    /// rejects kIsPlainGemmOnlyPipeline still does.
+    /// (comp_tdm_ra with TdmMultiDEpilogue).
     static constexpr bool kPipelineSupportsMultiD = []() {
         if constexpr(!kTdmWide && is_detected<has_supports_multi_d, GemmPipeline>{})
             return static_cast<bool>(GemmPipeline::kSupportsMultiD);

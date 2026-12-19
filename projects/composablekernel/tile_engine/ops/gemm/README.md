@@ -779,6 +779,14 @@ Stream-K ctypes library. `--list-pairs`, `--pairs` and plain runs work as for
 `gemm_universal`, including the shared `--pipelines` restriction applied before
 kernel caps and budget expansion.
 
+For a focused gfx1250 `comp_async` sweep, use
+[`gfx1250_comp_async_config.json`](gemm_streamk/configs/gfx1250_comp_async_config.json)
+with either `--variant gemm_streamk` or the [grouped driver](#grouped-gemm-verified-sweeps-and-adaptive-search).
+It covers atomic, linear and tree reductions with the built-in buffer backend,
+`rcr`, intrawave, one K wave, all three padding flags enabled and CShuffle.
+FP8 uses a `16x16x128` warp tile.
+Both grouped BF16 and FP8 Stream-K sweeps also include these candidates.
+
 The reduction strategy and `persistent` are compile-time: each value is its
 own kernel. The workgroup budget (`--budget-pct`, percent of the kernel's
 default of CUs x occupancy, default `100`) is a launch setting: each budget of
@@ -877,6 +885,66 @@ in `block_scale_gemm/gemm_bquant/`). `gemm_multi_d` and `gemm_streamk` also
 retain dedicated `gemm_multi_d_full_benchmark.py` and
 `streamk_gemm_full_benchmark.py` drivers. `--variant grouped_gemm` is rejected;
 use `grouped_gemm_full_benchmark.py`.
+
+### Grouped GEMM: verified sweeps and adaptive search
+
+`grouped_gemm_full_benchmark.py` treats **one ordered group list as one
+problem**. `--problems` takes `[{"groups":[[128,256,512],[64,128,256]]}]`
+or `{"problems":[...]}`. A grouped operation produces one time; throughput
+uses the sum of `2*M*N*K` over all groups. The problem key, e.g.
+`128x256x512;64x128x256`, preserves order and duplicates.
+
+Run from `tile_engine/ops/gemm` on a matching GPU with ROCm `hipcc`, Python,
+NumPy and `ml_dtypes` (BF16 and FP8). The worker uses the first visible GPU;
+`--workers` limits parallel **builds**. These examples compare regular grouped
+GEMM and grouped Stream-K on gfx1250, with FP32 accumulation and BF16 output.
+For FP8 inputs and FP16 output set `dtype=fp8` and use a fresh output directory.
+
+```bash
+export HIP_VISIBLE_DEVICES=0
+dtype=bf16
+cfg=grouped_gemm/configs
+out=runs/grouped-gfx1250-$dtype-001
+run=(python3 grouped_gemm_full_benchmark.py "$cfg/gfx1250_$dtype.json"
+     "$cfg/gfx1250_streamk_$dtype.json" --arch gfx1250 --dtype "$dtype" --layout rcr
+     --problems "$cfg/gfx1250_problems.json" --budget-pct 100,50 --workers 8)
+
+"${run[@]}" --search-config configs/search_settings_gfx1250_tdm.json \
+    --search-output-dir "$out"
+"${run[@]}" --pairs "$out/winners.json" --verify --csv "$out/recheck.csv"
+```
+
+Without the two search flags the driver benchmarks the full expansion, or only
+the listed `--pairs`. `--max-kernels` caps distinct kernels before budget
+expansion. Only files with a top-level `streamk_config` enable grouped
+Stream-K. Each reduction (`atomic`, `linear`, `tree`; override with
+`--reduction-strategy`) is a different kernel. Workgroup budgets are launch
+settings: `@budget50` shares the full-budget kernel's build. Keep the same
+configs, dtype, layout, architecture and budgets when replaying winners.
+The [bridge notes](../../../dispatcher/bindings/ctypes/GROUPED_GEMM_BRIDGE.md#gfx1250-direct-and-stream-k-variants)
+cover hardware restrictions (including the PC named-barrier prerequisite).
+Atomic timings include C resets; linear/tree timings include a separate
+FP32 reduction pass whenever a tile is shared by multiple workgroups.
+
+Search uses the [adaptive settings](#adaptive-kernel-search---search-config)
+above, except that grouped search rejects `warm_start.ranked_csv`.
+Use `warm_start.cover` or a grouped `winners.json` as `warm_start.pairs_file`.
+Search checks tile and vector compatibility across **all** groups before
+selection, builds only proposed kernels and always verifies one candidate per
+subprocess. The example warm-starts each eligible pipeline; use
+`"cover": ["pipeline", "reduction_strategy"]` to also sample each reduction
+and regular grouped GEMM (`"none"`). The first verified call can populate the
+run's bounded host cache. `--kernel-timeout` (default 60 seconds) gets an
+additional allowance for the whole list's host work.
+
+`--verify` compares each output with an FP32 product of the actual encoded
+inputs. The **worst** group must satisfy `max|out-ref| / max|ref| <= 0.02`
+(`--verify-tol`). Missing, wrong-shaped, all-zero or nonfinite outputs and
+nonpositive or nonfinite timings never count. Unsupported lists (status `-3`)
+are skipped, not timed. Inspect `rounds/` and `trials.jsonl` for diagnostics,
+`summary.json` for confirmation medians and unresolved problems. Only winners
+that pass fresh verified calls appear in `winners.json`; an unresolved problem
+makes the search exit nonzero.
 
 ### Native (legacy) Tile Engine builds
 

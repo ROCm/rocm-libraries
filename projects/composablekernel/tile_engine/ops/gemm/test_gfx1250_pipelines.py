@@ -1,9 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""CPU unit tests for the gfx1250 comp_async / comp_tdm / comp_tdm_v2 GEMM
-pipelines in the Tile Engine: trait parsing, validation rules and generated
-kernel instances. No GPU is required."""
+"""CPU tests for the Tile Engine's gfx1250 async and TDM GEMM pipelines:
+trait parsing, validation rules and generated kernels. No GPU is required."""
 
 import concurrent.futures
 import importlib.util
@@ -21,6 +20,10 @@ sys.path.insert(0, _HERE)
 
 import gemm_validation_utils as vu  # noqa: E402
 from gemm_instance_builder import GemmKernelBuilder, lookup_pipeline  # noqa: E402
+from grouped_gemm.grouped_gemm_benchmark import GroupedGemmBenchmark  # noqa: E402
+from grouped_gemm.grouped_gemm_instance_builder import (  # noqa: E402
+    GroupedGemmKernelBuilder,
+)
 from trait_parse import (  # noqa: E402
     MULTI_TOKEN_PIPELINES,
     TraitCombo,
@@ -118,6 +121,7 @@ class TestTraitParse(unittest.TestCase):
             "comp_tdm_v2_tdmstaged_intrawave_False_False_False",
             "comp_tdm_ra_tdm_intrawave_False_False_False_False",
             "comp_tdm_ra_s3r2_tdm_intrawave_False_False_False_False",
+            "comp_tdm_ra_s3r2_cshuffle_intrawave_False_False_False_False",
             "comp_tdm_ra_s2r1_tdm_intrawave_False_False_False",
             "comp_tdm_ra_s12r11_tdm_intrawave_False_False_False",
             "comp_tdm_v3_cshuffle_intrawave_False_False_False_False",
@@ -149,11 +153,14 @@ class TestTraitParse(unittest.TestCase):
         flag = "-enable-post-misched=1"
         with open(os.path.join(_HERE, "gemm_trait_parse.cmake")) as f:
             self.assertIn(flag, f.read())
-        for op in ("gemm_universal", "batched_gemm"):
+        for op in ("gemm_universal", "batched_gemm", "grouped_gemm"):
             with open(os.path.join(_HERE, op, "CMakeLists.txt")) as f:
                 text = f.read()
+            self.assertIn('ck_tile_gemm_split_trait("${trait}"', text)
+            self.assertIn('ck_tile_gemm_pipeline_group("${pipeline}"', text)
             self.assertIn(
-                'ck_tile_gemm_pipeline_compile_options(${target_name} "${pipeline}")', text
+                'ck_tile_gemm_pipeline_compile_options(${target_name} "${pipeline}")',
+                text,
             )
             self.assertNotIn(flag, text)
 
@@ -204,7 +211,7 @@ class TestValidationRules(unittest.TestCase):
         self.assertFalse(ok("comp_async", "tdm", "intrawave", False, "gemm_universal"))
 
     def test_tdm_cshuffle_trait_rules(self):
-        """comp_tdm_pc may use cshuffle (split-K) on gemm_universal only."""
+        """comp_tdm_pc may use cshuffle for split-K on gemm_universal, not batched."""
         ok = vu.is_trait_combination_valid
         self.assertTrue(
             ok("comp_tdm_pc", "cshuffle", "intrawave", False, "gemm_universal")
@@ -238,7 +245,7 @@ class TestValidationRules(unittest.TestCase):
 
     def test_tdm_pad_rejected(self):
         ok = vu.is_trait_combination_valid
-        for prefix in ("gemm_universal", "batched_gemm"):
+        for prefix in ("gemm_universal", "batched_gemm", "grouped_gemm"):
             for p in ("comp_tdm", "comp_tdm_v2"):
                 self.assertTrue(
                     ok(p, "tdm", "intrawave", False, prefix, "rcr", False, False, False)
@@ -313,15 +320,16 @@ class TestValidationRules(unittest.TestCase):
     def test_comp_async_8bit_warp_tile_k_tile_config(self):
         tile = dict(_TILE, tile_k=128)
 
-        def valid(pipe, dt, wtk, arch="gfx1250"):
+        def valid(pipe, dt, wtk, prefix):
             t = dict(tile, warp_tile_k=wtk)
             args = [t[k] for k in _TILE] + [dt, dt, "fp16"]
-            return vu.is_tile_config_valid(*args, pipe, "rcr", arch, "gemm_universal")
+            return vu.is_tile_config_valid(*args, pipe, "rcr", "gfx1250", prefix)
 
         for dt in ("fp8", "bf8"):
-            self.assertFalse(valid("comp_async", dt, 64), dt)
-            self.assertTrue(valid("comp_async", dt, 128), dt)
-            self.assertTrue(valid("compv3", dt, 64), dt)
+            for prefix in ("gemm_universal", "grouped_gemm"):
+                self.assertFalse(valid("comp_async", dt, 64, prefix), (dt, prefix))
+                self.assertTrue(valid("comp_async", dt, 128, prefix), (dt, prefix))
+                self.assertTrue(valid("compv3", dt, 64, prefix), (dt, prefix))
 
     def test_8bit_32x32x128_warp_tile(self):
         # fp8/bf8 32x32x128 is two 16x16x128 WMMA atoms per warp tile side; it
@@ -336,9 +344,9 @@ class TestValidationRules(unittest.TestCase):
             self.assertFalse(vu.op_warp_tile_allowed("gfx1250", dt, [32, 16, 128]))
         tile = (128, 128, 256, 2, 2, 1, 32, 32, 128)
 
-        def valid(dt, pipe):
+        def valid(dt, pipe, prefix="gemm_universal"):
             return vu.is_tile_config_valid(
-                *tile, dt, dt, "fp16", pipe, "rcr", "gfx1250", "gemm_universal"
+                *tile, dt, dt, "fp16", pipe, "rcr", "gfx1250", prefix
             )
 
         for dt in ("fp8", "bf8"):
@@ -346,6 +354,7 @@ class TestValidationRules(unittest.TestCase):
                 self.assertTrue(valid(dt, pipe), (dt, pipe))
             # comp_async does not compile with the 32x32 warp tile.
             self.assertFalse(valid(dt, "comp_async"), dt)
+            self.assertFalse(valid(dt, "comp_async", "grouped_gemm"), dt)
 
     def test_comp_async_8bit_warp_tile_mn_reject_reason(self):
         r = vu.gfx1250_comp_async_8bit_warp_tile_mn_reject_reason
@@ -361,7 +370,7 @@ class TestValidationRules(unittest.TestCase):
 
     def test_comp_async_pad_trait_gate(self):
         ok = vu.is_trait_combination_valid
-        for prefix in ("gemm_universal", "batched_gemm"):
+        for prefix in ("gemm_universal", "batched_gemm", "grouped_gemm"):
             self.assertTrue(
                 ok(
                     "comp_async",
@@ -616,13 +625,15 @@ class TestValidationRules(unittest.TestCase):
 
 
 class _BuilderCase(unittest.TestCase):
+    builder_type = GemmKernelBuilder
+
     def _builder(self, prefix, cfg, arch="gfx1250", layout="rcr"):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
         path = os.path.join(tmp, "cfg.json")
         with open(path, "w") as f:
             json.dump(cfg, f)
-        return GemmKernelBuilder(prefix, tmp, arch, "fp16", layout, path)
+        return self.builder_type(prefix, tmp, arch, "fp16", layout, path)
 
     def _gen(
         self,
@@ -1116,7 +1127,6 @@ class TestBuilderGolden(_BuilderCase):
         for prefix in (
             "gemm_multi_d",
             "gemm_multi_abd",
-            "grouped_gemm",
             "batched_contraction",
         ):
             with self.assertRaises(ValueError, msg=prefix):
@@ -1215,6 +1225,200 @@ class TestBuilderGolden(_BuilderCase):
         self.assertIn(("comp_async", "cshuffle", True), combos)
 
 
+class TestGroupedGemm(_BuilderCase):
+    builder_type = GroupedGemmKernelBuilder
+
+    def test_grouped_traits_and_headers(self):
+        pairs = {
+            "comp_tdm": ("tdm",),
+            "comp_tdm_v2": ("tdm",),
+            "comp_tdm_pc": ("tdm", "cshuffle"),
+            "comp_tdm_pc_s2l1": ("tdm", "cshuffle"),
+            "comp_tdm_ra": ("tdm", "cshuffle"),
+            "comp_tdm_ra_s3r2": ("tdm", "cshuffle"),
+            "comp_tdm_v3": ("cshuffle",),
+            "comp_async": ("cshuffle",),
+        }
+        cfg = _config(
+            [*pairs, "comp_tdm_pc_s6l0", "comp_tdm_ra_s3r3", "comp_async_eight_waves"],
+            ["default", "tdm", "tdmstaged", "cshuffle"],
+            persistent=(False, True),
+            pads=(False, True),
+        )
+        cfg["trait_config"]["scheduler"]["values"].append("interwave")
+        cfg["tile_config"]["warp_tile_k"]["values"] = [16, 32]
+        b = self._builder("grouped_gemm", cfg, "gfx1250:xnack-")
+        kernels = b._get_sampled_kernel_list()
+        expected = []
+        for p, epilogues in pairs.items():
+            pad = p == "comp_async"
+            for e in epilogues:
+                expected.append((p, e, "intrawave", pad, pad, pad, False))
+        self.assertCountEqual([k["trait_combo"] for k in kernels], expected)
+        for k in kernels:
+            p, e = k["trait_combo"][:2]
+            with self.subTest(pipeline=p, epilogue=e):
+                _, code = b._generate_kernel_instance(
+                    k["tile_config"], k["trait_combo"]
+                )
+                epilogue = "TdmEpilogue" if e == "tdm" else "CShuffleEpilogue"
+                self.assertIn(f"ck_tile::{epilogue}<EpilogueProblem>", code)
+                self.assertIn("ck_tile::GroupedGemmKernel<", code)
+                self.assertIn("DoubleSmemBuffer = true", code)
+                self.assertIn("WarpTileK = 32", code)
+                if p == "comp_tdm_pc_s2l1":
+                    self.assertIn("CompTDMProducerConsumerPolicy<2, 1>", code)
+                self.assertRegex(code, r"if\(kargs\.empty\(\)\)\s*\{\s*return 0\.0f;")
+                self.assertLess(
+                    code.index("return 0.0f;"), code.index("IsSupportedArgument")
+                )
+                self.assertIn("dim3(kargs.back().block_end, 1, 1)", code)
+                self.assertIn("static_cast<ck_tile::index_t>(kargs.size())", code)
+                self.assertNotIn("gemm_descs.size()", code)
+
+    def test_grouped_list_all_and_single_agree(self):
+        cfg = _config(["comp_tdm_ra", "comp_tdm_ra_s3r2"], ["tdm", "cshuffle"])
+        # The larger tile fits the three-slot ring, not the default four slots.
+        cfg["tile_config"]["tile_m"]["values"] = [128, 256]
+        cfg["tile_config"]["tile_k"]["values"] = [128]
+        cfg["tile_config"]["warp_tile_k"]["values"] = [32]
+        b = self._builder("grouped_gemm", cfg)
+        b._list_kernels()
+        listing = b.working_path / "grouped_gemm_kernel_list.txt"
+        lines = [line.split("|") for line in listing.read_text().splitlines()]
+        self.assertEqual(len(lines), 6)
+        with (
+            mock.patch.object(
+                concurrent.futures,
+                "ProcessPoolExecutor",
+                concurrent.futures.ThreadPoolExecutor,
+            ),
+            mock.patch("builtins.print"),
+        ):
+            b._generate_all_individual(num_workers=1)
+        self.assertCountEqual(
+            [p.stem for p in b.working_path.glob("*.hpp")],
+            [
+                f"grouped_gemm_single_fp16_rcr_{trait}_{tile}"
+                for _, tile, trait in lines
+            ],
+        )
+        name, tile, trait = next(
+            line for line in lines if line[2].startswith("comp_tdm_ra_s3r2_cshuffle_")
+        )
+        targets = b.working_path / "grouped_gemm_individual_targets.cmake"
+        self.assertIn(
+            f'"{trait}" "{tile}" "{os.path.realpath(b.config_json)}")',
+            targets.read_text(),
+        )
+        single = b.working_path / "single"
+        subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                os.path.join(_HERE, "grouped_gemm", "grouped_gemm_instance_builder.py"),
+                "--gen_single",
+                f"--working_path={single}",
+                f"--gpu_target={b.gpu_target}",
+                f"--datatype={b.datatype}",
+                f"--layout={b.layout}",
+                f"--config_json={b.config_json}",
+                f"--kernel_name={name}",
+                f"--tile_config={tile}",
+                f"--trait_combo={trait}",
+            ],
+            check=True,
+        )
+        header = single / f"grouped_gemm_single_fp16_rcr_{trait}_{tile}.hpp"
+        code = header.read_text()
+        self.assertEqual(code, (b.working_path / header.name).read_text())
+        self.assertIn("GemmPipelineAgBgCrCompTDMRunAheadPolicy<3, 2>", code)
+        bench = GroupedGemmBenchmark(str(single))
+        info = bench.extract_kernel_info(single / f"benchmark_{name}")
+        self.assertEqual(
+            (info["pipeline"], info["epilogue"], info["scheduler"]),
+            ("comp_tdm_ra_s3r2", "cshuffle", "intrawave"),
+        )
+        tdm_name = name.replace("cshuffle", "tdm")
+        tdm = bench.extract_kernel_info(single / f"benchmark_{tdm_name}")
+        self.assertNotEqual(info["config_id"], tdm["config_id"])
+
+    def test_grouped_verified_benchmark_result(self):
+        bench = GroupedGemmBenchmark(".")
+        stdout = (
+            'The verification result is:correct\n{"perf_result":{"latency(ms)":1.5}}'
+        )
+        with mock.patch("builtins.open", mock.mock_open(read_data=stdout)):
+            self.assertEqual(bench.parse_json_file("result.json")["time_ms"], 1.5)
+        failure = "The verification result is:fail\nVerification failed, skip kernel: k"
+        with mock.patch("builtins.open", mock.mock_open(read_data=failure)):
+            self.assertIsNone(bench.parse_json_file("result.json"))
+
+    def test_grouped_rejects_unsupported_instances_even_without_validate(self):
+        b = self._builder("grouped_gemm", _config(["comp_tdm"], ["tdm"]))
+        tile = dict(_TILE, warp_tile_k=32)
+        for pipeline, epilogue, pad, persistent in (
+            ("comp_tdm", "tdmstaged", False, False),
+            ("comp_tdm_ra_s3r2", "cshuffle", True, False),
+            ("comp_tdm_pc_s2l1", "cshuffle", False, True),
+            ("comp_async", "cshuffle", True, True),
+            ("comp_async", "default", True, False),
+        ):
+            combo = (pipeline, epilogue, "intrawave", pad, pad, pad, persistent)
+            with self.assertRaises(ValueError, msg=combo):
+                b._generate_kernel_instance(tile, combo)
+
+    def test_grouped_arch_layout_and_dtype(self):
+        for layout in ("rrr", "crr", "ccr", "rcc", "rcrr"):
+            self.assertFalse(
+                vu.is_trait_combination_valid(
+                    "comp_async",
+                    "cshuffle",
+                    "intrawave",
+                    False,
+                    "grouped_gemm",
+                    layout,
+                    True,
+                    True,
+                    True,
+                    "gfx1250",
+                )
+            )
+        for p in ("comp_tdm", "comp_tdm_pc_s2l1", "comp_tdm_ra", "comp_async"):
+            for arch, dtype, layout, wm, wk in (
+                ("gfx950", "fp16", "rcr", 2, 1),
+                ("gfx1250:xnack-;gfx950", "fp16", "rcr", 2, 1),
+                ("gfx1250", "fp32", "rcr", 2, 1),
+                ("gfx1250", "fp16", "rcc", 2, 1),
+                ("gfx1250", "fp16", "rcrr", 2, 1),
+                ("gfx1250", "fp16", "rcr", 1, 2),
+            ):
+                self.assertFalse(
+                    vu.is_tile_config_valid(
+                        128,
+                        128,
+                        64,
+                        wm,
+                        2,
+                        wk,
+                        16,
+                        16,
+                        4 if dtype == "fp32" else 32,
+                        dtype,
+                        dtype,
+                        "fp16",
+                        p,
+                        layout,
+                        arch,
+                        "grouped_gemm",
+                    ),
+                    (p, arch, dtype, layout, wk),
+                )
+        # The legacy grouped path on CDNA still supports persistent kernels.
+        code = self._gen("grouped_gemm", "mem", "default", True, "gfx942")
+        self.assertIn("Kernel::MaxOccupancyGridSize(stream)", code)
+
+
 # The comp_tdm_v3 instance of gemm_universal/configs/gfx1250_fp8_comp_tdm_v3.json:
 # 16 waves, 32x32x128 fp8 warp tile.
 _V3_TILE = {
@@ -1248,8 +1452,7 @@ def _v3_tile_ok(
 
 class TestCompTdmV3(unittest.TestCase):
     """comp_tdm_v3: [4, 4, 1] and the CShuffle epilogue for it only, fp8/bf8 A/B
-    (rcr) or fp16/bf16 A/B (any A/B layout), gemm_universal and batched_gemm only,
-    plain row-major tile partitioner."""
+    (rcr) or fp16/bf16 A/B (any A/B layout), plain row-major tile partitioner."""
 
     OTHER_PIPELINES = (
         "comp_tdm",
@@ -1293,7 +1496,8 @@ class TestCompTdmV3(unittest.TestCase):
             self.assertTrue(_v3_tile_ok("comp_tdm_v3", tile16, dtype=dtype), dtype)
             self.assertTrue(
                 _v3_tile_ok(
-                    "comp_tdm_v3", dict(tile16, tile_m=128, tile_n=128, warp_m=2, warp_n=2),
+                    "comp_tdm_v3",
+                    dict(tile16, tile_m=128, tile_n=128, warp_m=2, warp_n=2),
                     dtype=dtype,
                 ),
                 dtype,
@@ -1303,7 +1507,9 @@ class TestCompTdmV3(unittest.TestCase):
             vu.gfx1250_tdm_v3_reject_reason("comp_tdm_v3", "fp32", "fp32", 4, 4, 1),
         )
         # tile_k / warp_tile_k must be a power of two (no 192 with a 32 K step).
-        self.assertFalse(_v3_tile_ok("comp_tdm_v3", dict(tile16, tile_k=192), dtype="bf16"))
+        self.assertFalse(
+            _v3_tile_ok("comp_tdm_v3", dict(tile16, tile_k=192), dtype="bf16")
+        )
         self.assertIn(
             "power of two",
             vu.gfx1250_tdm_v3_reject_reason(
@@ -1313,6 +1519,10 @@ class TestCompTdmV3(unittest.TestCase):
         # Shared-table wave maps outside 2x2x1 / 4x4x1 are not v3 maps.
         self.assertFalse(_v3_tile_ok("comp_tdm_v3", dict(warp_m=4, warp_n=2)))
         self.assertTrue(_v3_tile_ok("comp_tdm_v3", prefix="batched_gemm"))
+        self.assertTrue(_v3_tile_ok("comp_tdm_v3", prefix="grouped_gemm"))
+        self.assertFalse(
+            _v3_tile_ok("comp_tdm_v3", prefix="grouped_gemm", layout="rrr")
+        )
         self.assertFalse(_v3_tile_ok("comp_tdm_v3", prefix="gemm_multi_d"))
         self.assertFalse(_v3_tile_ok("comp_tdm_v3", arch="gfx950"))
         self.assertIn(
@@ -1392,7 +1602,9 @@ class TestCompTdmV3(unittest.TestCase):
                 False,
             )
         )
-        self.assertTrue(ok("comp_tdm_v3", "cshuffle", "intrawave", False, "batched_gemm"))
+        self.assertTrue(
+            ok("comp_tdm_v3", "cshuffle", "intrawave", False, "batched_gemm")
+        )
         for prefix in (
             "gemm_multi_d",
             "gemm_aquant",
@@ -1459,11 +1671,15 @@ class TestCompTdmV3(unittest.TestCase):
         self.assertEqual(tile, _V3_TILE)
 
     def test_bf16_config_lists_the_16bit_v3_instances(self):
-        path = os.path.join(_HERE, "gemm_universal", "configs", "gfx1250_bf16_comp_tdm_v3.json")
+        path = os.path.join(
+            _HERE, "gemm_universal", "configs", "gfx1250_bf16_comp_tdm_v3.json"
+        )
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
         for layout in ("rcr", "ccr"):
-            b = GemmKernelBuilder("gemm_universal", tmp, "gfx1250", "bf16", layout, path)
+            b = GemmKernelBuilder(
+                "gemm_universal", tmp, "gfx1250", "bf16", layout, path
+            )
             b.USE_OP_WARP_TILE_ROWS = True  # as GemmUniversalKernelBuilder
             kernels = [
                 (c[:3], t["tile_k"])
@@ -1473,8 +1689,10 @@ class TestCompTdmV3(unittest.TestCase):
             ]
             self.assertEqual(
                 sorted(kernels),
-                [(("comp_tdm_v3", "cshuffle", "intrawave"), 64),
-                 (("comp_tdm_v3", "cshuffle", "intrawave"), 128)],
+                [
+                    (("comp_tdm_v3", "cshuffle", "intrawave"), 64),
+                    (("comp_tdm_v3", "cshuffle", "intrawave"), 128),
+                ],
                 layout,
             )
 
@@ -1525,11 +1743,16 @@ class TestBuilderCompTdmV3(_BuilderCase):
 
     def test_v3_batched_instance(self):
         code = self._gen_v3(prefix="batched_gemm")
-        self.assertIn("ck_tile::BatchedGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>", code)
+        self.assertIn(
+            "ck_tile::BatchedGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>",
+            code,
+        )
         self.assertIn(
             "using TilePartitioner = ck_tile::GemmTile1DPartitioner<TileShape>;", code
         )
-        self.assertIn("ck_tile::GemmPipelineAgBgCrCompTDMV3<UniversalGemmProblem>", code)
+        self.assertIn(
+            "ck_tile::GemmPipelineAgBgCrCompTDMV3<UniversalGemmProblem>", code
+        )
         self.assertIn("CShuffleEpilogue<", code)
 
     def test_other_pipelines_keep_their_partitioner(self):

@@ -10,6 +10,9 @@ import time
 from pathlib import Path
 from typing import List, Dict, Tuple, Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from trait_parse import split_trait  # noqa: E402
+
 
 class GroupedGemmBenchmark:
     def __init__(self, build_dir: str, verbose: bool = False):
@@ -50,23 +53,12 @@ class GroupedGemmBenchmark:
 
         # Parse the kernel name pattern:
         # benchmark_grouped_gemm_fp16_rcr_compv4_cshuffle_intrawave_False_False_False_True_64x64x64_2x2x1_16x16x32
-        parts = name.split("_")
-
-        if len(parts) >= 4:
-            # Extract data type (4th part after benchmark_grouped_gemm_)
-            info["data_type"] = parts[3] if len(parts) > 3 else "unknown"
-
-            # Extract layout (5th part)
-            info["layout"] = parts[4] if len(parts) > 4 else "unknown"
-
-            # Extract pipeline (6th part)
-            info["pipeline"] = parts[5] if len(parts) > 5 else "unknown"
-
-            # Extract epilogue (7th part)
-            info["epilogue"] = parts[6] if len(parts) > 6 else "unknown"
-
-            # Extract scheduler (8th part)
-            info["scheduler"] = parts[7] if len(parts) > 7 else "unknown"
+        parts = name.split("_", 5)
+        if len(parts) == 6 and parts[:3] == ["benchmark", "grouped", "gemm"]:
+            info["data_type"], info["layout"] = parts[3:5]
+            trait = split_trait(parts[5])
+            if len(trait) >= 3:
+                info["pipeline"], info["epilogue"], info["scheduler"] = trait[:3]
 
         # Extract detailed configuration from the end of the name
         config_info = self.parse_detailed_config(name)
@@ -175,6 +167,9 @@ class GroupedGemmBenchmark:
             info.get("pipeline", "unk"),
             info.get("scheduler", "unk"),
         ]
+        # PC and run-ahead can build both tdm and cshuffle for the same tile.
+        if info.get("pipeline", "").startswith("comp_tdm"):
+            parts.append(info.get("epilogue", "unk"))
 
         # Add tile configuration if available
         tile_sizes = info.get("tile_sizes", {})
@@ -251,17 +246,21 @@ class GroupedGemmBenchmark:
             with open(json_file, "r") as f:
                 content = f.read().strip()
 
-            # Parse the JSON directly since executables produce clean JSON
-            data = json.loads(content)
+            # With -verify, the profiler prints per-group comparisons before
+            # the selected result. A verification failure emits no result.
+            start = content.find("{")
+            if start < 0:
+                return None
+            data = json.loads(content[start:])
+            if not isinstance(data.get("perf_result"), dict):
+                return None
 
             # Return the complete JSON data as-is, just add some convenience fields
             result = data.copy()
-            if "perf_result" in data:
-                perf = data["perf_result"]
-                # Add convenience fields for backward compatibility
-                result["time_ms"] = perf.get("latency(ms)", 0)
-                result["tflops"] = perf.get("tflops(TFlops)", 0)
-                result["bandwidth_gb_s"] = perf.get("bandwidth(GB/s)", 0)
+            perf = data["perf_result"]
+            result["time_ms"] = perf.get("latency(ms)", 0)
+            result["tflops"] = perf.get("tflops(TFlops)", 0)
+            result["bandwidth_gb_s"] = perf.get("bandwidth(GB/s)", 0)
 
             return result
 

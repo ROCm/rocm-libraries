@@ -25,6 +25,7 @@ enum struct GemmPipelineType
     Mem,
     CompV3,
     CompV4,
+    CompAsync,
     // GemmPipelineAgBgCrCompTDMProducerConsumer (gfx1250 only): TDM loads into a ring of LDS
     // slots, filled by producer waves and drained by consumer waves.
     CompTDMProducerConsumer
@@ -58,6 +59,12 @@ template <typename Problem, typename PCPolicy>
 struct GemmPipelineTypeSelector<GemmPipelineType::CompV4, Problem, PCPolicy>
 {
     using pipeline = ck_tile::GemmPipelineAgBgCrCompV4<Problem>;
+};
+
+template <typename Problem, typename PCPolicy>
+struct GemmPipelineTypeSelector<GemmPipelineType::CompAsync, Problem, PCPolicy>
+{
+    using pipeline = ck_tile::GemmPipelineAgBgCrCompAsync<Problem>;
 };
 
 template <typename Problem, typename PCPolicy>
@@ -143,8 +150,9 @@ class TestCkTileStreamK : public ::testing::Test
 
         // CompTDMProducerConsumer sizes LDS from its own slot ring and ignores this flag; it is
         // set to match what the tile engine emits for it.
+        static constexpr bool IsCompAsync = PipelineType == GemmPipelineType::CompAsync;
         static constexpr bool DoubleSmemBuffer =
-            PipelineType == GemmPipelineType::CompV4 || kIsTdmPipeline;
+            PipelineType == GemmPipelineType::CompV4 || IsCompAsync || kIsTdmPipeline;
         static constexpr bool StructuredSparsity       = false;
         static constexpr ck_tile::index_t NumWaveGroup = 1;
 
@@ -201,7 +209,12 @@ class TestCkTileStreamK : public ::testing::Test
                                                                  M_Warp_Tile,
                                                                  N_Warp_Tile,
                                                                  K_Warp_Tile,
-                                                                 UniversalGemmProblem::TransposeC>;
+                                                                 UniversalGemmProblem::TransposeC,
+                                                                 1,
+                                                                 false,
+                                                                 1,
+                                                                 1,
+                                                                 /*DoubleSmemBuffer=*/IsCompAsync>;
 
         using GemmEpilogue = std::conditional_t<EpilogueType == StreamKEpilogueType::Tdm,
                                                 ck_tile::TdmEpilogue<EpilogueProblem>,

@@ -69,6 +69,7 @@ class OperatorType(Enum):
     GEMM_PRESHUFFLE = "gemm_preshuffle"
     GEMM_MULTI_D = "gemm_multi_d"
     GEMM_GROUPED = "gemm_grouped"
+    GEMM_GROUPED_STREAMK = "gemm_grouped_streamk"
     GEMM_STREAMK = "gemm_streamk"
     CONV_FWD = "conv_fwd"
     CONV_BWD_DATA = "conv_bwd_data"
@@ -152,6 +153,10 @@ OPERATOR_TILE_CONSTRAINTS = {
         "tile_k_alignment": 1,
     },
 }
+
+OPERATOR_TILE_CONSTRAINTS[OperatorType.GEMM_GROUPED_STREAMK] = (
+    OPERATOR_TILE_CONSTRAINTS[OperatorType.GEMM_STREAMK]
+)
 
 # Add 3D convolution constraints (same as 2D for now)
 OPERATOR_TILE_CONSTRAINTS[OperatorType.CONV3D_FWD] = OPERATOR_TILE_CONSTRAINTS[
@@ -846,6 +851,7 @@ class ArchFilter:
             OperatorType.GEMM,
             OperatorType.GEMM_MULTI_D,
             OperatorType.GEMM_GROUPED,
+            OperatorType.GEMM_GROUPED_STREAMK,
             OperatorType.GEMM_STREAMK,
         ):
             reason = packed_b_pipeline_reject_reason(config.pipeline, preshuffle=False)
@@ -893,8 +899,8 @@ class ArchFilter:
         and plain GEMM may also pair codegen_common.GEMM_TDM_CSHUFFLE_PIPELINES
         with cshuffle), intrawave, unpadded tiles and, for comp_tdm_v2, exactly
         four waves, for comp_tdm_pc, at most 256 fp32 accumulators per lane; only
-        the plain and preshuffle GEMM operators can use them, plus Stream-K GEMM
-        (below).
+        the plain, preshuffle and grouped GEMM operators can use them here,
+        plus Stream-K GEMM (below).
         Non-MX comp_async GEMM on gfx1250 needs the cshuffle
         epilogue, an rc A/B layout, pad_m=pad_n=pad_k=True and, for fp8/bf8,
         warp_tile_k >= 128 and a 16x16 warp tile (32x32 does not compile).
@@ -912,10 +918,18 @@ class ArchFilter:
             OperatorType.GEMM,
             OperatorType.GEMM_PRESHUFFLE,
         )
-        is_streamk = config.operator == OperatorType.GEMM_STREAMK
+        is_streamk = config.operator in (
+            OperatorType.GEMM_STREAMK,
+            OperatorType.GEMM_GROUPED_STREAMK,
+        )
+        grouped = config.operator in (
+            OperatorType.GEMM_GROUPED,
+            OperatorType.GEMM_GROUPED_STREAMK,
+        )
         if (
             config.pipeline == "comp_async"
             and config.epilogue not in TDM_EPILOGUES
+            and not grouped
             and (self.gpu_arch.split(":")[0] != TDM_ARCH or not (is_gemm or is_streamk))
         ):
             return
@@ -932,7 +946,8 @@ class ArchFilter:
             dtype_a=config.datatype_a,
             dtype_b=config.datatype_b,
             layout=config.layout,
-            variant_supported=is_gemm or is_streamk,
+            variant_supported=is_gemm or is_streamk or grouped,
+            grouped=grouped,
             variant_name=f"operator={config.operator.value}",
             pads=None if None in pads else tuple(bool(p) for p in pads),
             tile_mn=(config.tile_m, config.tile_n),
@@ -964,7 +979,13 @@ class ArchFilter:
         uses_gfx1250_base_lds = is_gfx1250_tdm or (
             is_gfx1250
             and config.pipeline == "comp_async"
-            and config.operator in (OperatorType.GEMM, OperatorType.GEMM_PRESHUFFLE)
+            and config.operator
+            in (
+                OperatorType.GEMM,
+                OperatorType.GEMM_PRESHUFFLE,
+                OperatorType.GEMM_STREAMK,
+                OperatorType.GEMM_GROUPED_STREAMK,
+            )
         )
         if uses_gfx1250_base_lds:
             # TDM and non-MX comp_async use the gfx1250 base LDS descriptors,

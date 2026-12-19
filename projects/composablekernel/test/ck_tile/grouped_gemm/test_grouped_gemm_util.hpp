@@ -22,7 +22,9 @@ enum class GroupedGemmPipelineType
     CompTDMV1,
     CompTDMV2,
     // GemmPipelineAgBgCrCompTDMProducerConsumer: TDM producer waves feed WMMA consumer waves.
-    CompTDMPC
+    CompTDMPC,
+    CompTDMRA,
+    CompTDMV3
 };
 
 template <GroupedGemmPipelineType PT>
@@ -52,9 +54,10 @@ class TestCkTileGroupedGemm : public ::testing::Test
         Tuple,
         8,
         GroupedGemmPipelineTypeConstant<GroupedGemmPipelineType::CompV3>>::value;
-    static constexpr bool IsTdmPipeline = PipelineType == GroupedGemmPipelineType::CompTDMV1 ||
-                                          PipelineType == GroupedGemmPipelineType::CompTDMV2 ||
-                                          PipelineType == GroupedGemmPipelineType::CompTDMPC;
+    static constexpr bool IsTdmPipeline = PipelineType != GroupedGemmPipelineType::CompV3;
+    static constexpr bool UseCShuffle =
+        PipelineType == GroupedGemmPipelineType::CompTDMV3 ||
+        ck_tile::tuple_element_or_default_t<Tuple, 9, std::false_type>::value;
     static_assert(!(IsTdmPipeline && Persistent),
                   "TDM grouped GEMM tests support only the non-persistent kernel");
 
@@ -232,8 +235,7 @@ class TestCkTileGroupedGemm : public ::testing::Test
                                        kargs.size()));
     }
 
-    // Kernel type for the TDM pipelines (CompTDMV1 / CompTDMV2 / CompTDMPC) paired with
-    // TdmEpilogue.
+    // TDM inputs with either a clipped TDM store or an aligned CShuffle store.
     template <typename GroupedGemKernelParam, typename ALayout, typename BLayout, typename CLayout>
     struct TdmGroupedGemmKernelBuilder
     {
@@ -242,7 +244,7 @@ class TestCkTileGroupedGemm : public ::testing::Test
         // Same rule as the gemm TDM tests: transpose C when C is RowMajor and the warp tile is
         // square.
         static constexpr bool TransposeC =
-            std::is_same_v<CLayout, ck_tile::tensor_layout::gemm::RowMajor> &&
+            !UseCShuffle && std::is_same_v<CLayout, ck_tile::tensor_layout::gemm::RowMajor> &&
             GroupedGemKernelParam::M_Warp_Tile == GroupedGemKernelParam::N_Warp_Tile;
 #else
         static constexpr bool TransposeC = false;
@@ -299,14 +301,20 @@ class TestCkTileGroupedGemm : public ::testing::Test
                                                   AComputeDataType,
                                                   BComputeDataType>;
 
-        using GemmPipeline = std::conditional_t<
-            PipelineType == GroupedGemmPipelineType::CompTDMPC,
-            ck_tile::GemmPipelineAgBgCrCompTDMProducerConsumer<UniversalGemmProblem>,
-            std::conditional_t<PipelineType == GroupedGemmPipelineType::CompTDMV2,
-                               ck_tile::GemmPipelineAgBgCrCompTDMV2<UniversalGemmProblem>,
-                               ck_tile::GemmPipelineAgBgCrCompTDMV1<UniversalGemmProblem>>>;
+        using GemmPipeline = decltype([] {
+            if constexpr(PipelineType == GroupedGemmPipelineType::CompTDMPC)
+                return ck_tile::GemmPipelineAgBgCrCompTDMProducerConsumer<UniversalGemmProblem>{};
+            else if constexpr(PipelineType == GroupedGemmPipelineType::CompTDMRA)
+                return ck_tile::GemmPipelineAgBgCrCompTDMRunAhead<UniversalGemmProblem>{};
+            else if constexpr(PipelineType == GroupedGemmPipelineType::CompTDMV3)
+                return ck_tile::GemmPipelineAgBgCrCompTDMV3<UniversalGemmProblem>{};
+            else if constexpr(PipelineType == GroupedGemmPipelineType::CompTDMV2)
+                return ck_tile::GemmPipelineAgBgCrCompTDMV2<UniversalGemmProblem>{};
+            else
+                return ck_tile::GemmPipelineAgBgCrCompTDMV1<UniversalGemmProblem>{};
+        }());
 
-        using GemmEpilogue = ck_tile::TdmEpilogue<
+        using EpilogueProblem =
             ck_tile::CShuffleEpilogueProblem<ADataType,
                                              BDataType,
                                              DsDataType,
@@ -329,7 +337,10 @@ class TestCkTileGroupedGemm : public ::testing::Test
                                              1,                /*BlockedXDLN_PerWarp_*/
                                              DoubleSmemBuffer, /*DoubleSmemBuffer*/
                                              AComputeDataType, /*AComputeDataType_*/
-                                             BComputeDataType /*BComputeDataType_*/>>;
+                                             BComputeDataType /*BComputeDataType_*/>;
+        using GemmEpilogue = std::conditional_t<UseCShuffle,
+                                                ck_tile::CShuffleEpilogue<EpilogueProblem>,
+                                                ck_tile::TdmEpilogue<EpilogueProblem>>;
 
         using Kernel = ck_tile::GroupedGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>;
     };
