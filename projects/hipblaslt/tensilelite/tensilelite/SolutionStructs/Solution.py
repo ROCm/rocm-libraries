@@ -106,6 +106,7 @@ from ..Components.CustomSchedule import hasCustomSchedule
 from ..Component import TensorDataMover
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
+from ..GirContract import girFrameSupports
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
@@ -8886,11 +8887,17 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason, "TDMPlusLdsBuf is not supported with ScheduleIterAlg != 0")
           return
         state["TDMPlusLdsBuf"] = 0
-      # ONLY UseLoopModel ENABLES THE THIRD BUFFER, stated or auto: it is the only path that
-      # models a ring of any depth.  The legacy path places exactly two (segPairedReason and the
-      # rules around it), and -1 is truthy there, so the numLdsBlk assignment below would read an
-      # unresolved auto as "on" and take a buffer nothing asked for.
-      if not state.get("UseLoopModel", False):
+      # The third buffer needs something that orders the ring across waves. UseLoopModel models
+      # a ring of any depth; on the legacy path the GIR frame contract orders it where
+      # girFrameSupports holds. Memory tokens name a fixed buffer and cannot, so every other
+      # kernel keeps 2 buffers, as library logic that selected a triple kernel expects. -1 is
+      # truthy here, so leaving an uncovered auto unresolved would take a buffer nothing asked for.
+      if not state.get("UseLoopModel", False) and not girFrameSupports(state, decouplePGR):
+        state["TDMPlusLdsBuf"] = 0
+      # A requested LDSSegmentInterleave=1 pairs 2 buffers on the legacy path; auto gives way
+      # instead of rejecting it.
+      if state["TDMPlusLdsBuf"] == -1 and state["LDSSegmentInterleave"] == 1 \
+         and not state.get("UseLoopModel", False):
         state["TDMPlusLdsBuf"] = 0
 
     if decouplePGR and state["1LDSBuffer"] == -1:
