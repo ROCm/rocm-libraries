@@ -96,6 +96,7 @@ set(yaml_test_files
     "${_CMAKE_CURRENT_SOURCE_DIR}/trmv_gtest.yaml"
     "${_CMAKE_CURRENT_SOURCE_DIR}/trsm_gtest.yaml"
     "${_CMAKE_CURRENT_SOURCE_DIR}/trsv_gtest.yaml"
+    "${_CMAKE_CURRENT_SOURCE_DIR}/trsv_inverse_gtest.yaml"
     "${_CMAKE_CURRENT_SOURCE_DIR}/trtri_gtest.yaml")
 
 set(rocblas_test_data

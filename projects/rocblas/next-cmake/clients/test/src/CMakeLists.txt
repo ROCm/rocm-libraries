@@ -43,6 +43,7 @@ target_sources(
           "${_CMAKE_CURRENT_SOURCE_DIR}/../blas_ex/nrm2_ex_gtest.cpp"
           "${_CMAKE_CURRENT_SOURCE_DIR}/../blas_ex/rot_ex_gtest.cpp"
           "${_CMAKE_CURRENT_SOURCE_DIR}/../blas_ex/scal_ex_gtest.cpp"
+          "${_CMAKE_CURRENT_SOURCE_DIR}/../blas_ex/trsv_inverse_gtest.cpp"
           # blas2
           "${_CMAKE_CURRENT_SOURCE_DIR}/../blas2/trsv_gtest.cpp"
           "${_CMAKE_CURRENT_SOURCE_DIR}/../blas2/gbmv_gtest.cpp"
