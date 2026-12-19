@@ -60,6 +60,7 @@ protected:
 
     miopen::fs::path temp_dir_;
 };
+} // namespace
 
 TEST_P(CPU_SecureFsDb_NONE, UserScopedTempDirAndDirectoryPermissions)
 {
@@ -122,5 +123,3 @@ TEST_P(CPU_SecureFsDb_NONE, PlainTextDbStoreUpdateFindRoundTrip)
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_SecureFsDb_NONE, ::testing::Values(0));
-
-} // namespace
