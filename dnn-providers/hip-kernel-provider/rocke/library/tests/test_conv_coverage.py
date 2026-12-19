@@ -322,6 +322,101 @@ def test_records_fold_into_launches_and_disagreements(tmp_path):
     assert table[_ROWS[1]][2].text() == "?1!"
 
 
+def test_a_catalog_claim_covers_the_shipped_families_a_run_launched(tmp_path):
+    a = _test_id("test_a.py")
+    lines = [
+        {
+            "e": "built",
+            "t": a,
+            "k": "k1",
+            "algorithm": "implicit_gemm",
+            "direction": "fwd",
+            "dtype": "fp16",
+            "arch": "gfx950",
+        },
+        {"e": "launched", "t": a, "k": "k1", "arch": "gfx950"},
+        {"e": "outcome", "t": a, "r": "passed"},
+    ]
+    [seen] = cov.read_records([_write_records(tmp_path, lines)], _BUILDERS, _FAMILIES)
+    claims = cov.resolve_claims(
+        (Covers("test_a.py", 3, "*", "catalog", "gfx950", "numpy"),), _FILES
+    )
+    shipped = {("gfx950", "fwd", "implicit_gemm")}
+    families = [("fwd", "implicit_gemm")]
+    assert cov.contradictions(seen, claims, families, shipped) == []
+    # Without knowing what ships, a catalog claim names no family.
+    assert len(cov.contradictions(seen, claims, families)) == 2
+
+
+def test_a_runner_folder_counts_the_instances_launched_individually(tmp_path):
+    labels = cov.catalog_instance_labels()
+    row = next(r for r in labels if r.arch == "gfx950" and r.direction == "wgrad")
+    label = sorted(labels[row])[0]
+    a = _test_id("test_conv_instance_numeric.py")
+    lines = [
+        {
+            "e": "built",
+            "t": a,
+            "k": "k1",
+            "algorithm": row.algorithm,
+            "direction": "wgrad",
+            "dtype": row.dtype,
+            "arch": "gfx950",
+            "identity": f"{label}-llvm22",
+        },
+        {"e": "launched", "t": a, "k": "k1", "arch": "gfx950"},
+        {"e": "outcome", "t": a, "r": "passed"},
+    ]
+    _write_records(tmp_path / "run" / "records", lines)
+    assert cov.records_dir(tmp_path / "run") == tmp_path / "run" / "records"
+    found = cov.instances_launched([tmp_path / "run"])
+    shipped = {
+        d: sum(r.instances for r in labels if r.arch == "gfx950" and r.direction == d)
+        for d in ("fwd", "dgrad", "wgrad")
+    }
+    assert found == {
+        "gfx950": {
+            "fwd": [0, shipped["fwd"]],
+            "dgrad": [0, shipped["dgrad"]],
+            "wgrad": [1, shipped["wgrad"]],
+        }
+    }
+
+
+def test_a_launch_is_placed_by_what_its_own_test_built(tmp_path):
+    """One kernel name built for two arches in two processes (a host compile
+    check and a device test): the launch names the device test's instance."""
+    device, host = _test_id("test_a.py"), _test_id("test_b.py")
+
+    def built(test: str, arch: str) -> dict:
+        return {
+            "e": "built",
+            "t": test,
+            "k": "k1",
+            "algorithm": "implicit_gemm",
+            "direction": "fwd",
+            "dtype": "fp16",
+            "arch": arch,
+            "identity": f"{arch}-x-llvm22",
+        }
+
+    directory = _write_records(
+        tmp_path,
+        [
+            built(device, "gfx950"),
+            {"e": "launched", "t": device, "k": "k1", "arch": "gfx950"},
+            {"e": "outcome", "t": device, "r": "passed"},
+        ],
+    )
+    head = {"e": "process", "pid": 2, "os": "linux", "host": "h", "commit": "c"}
+    later = [head, built(host, "gfx942"), {"e": "outcome", "t": host, "r": "passed"}]
+    (directory / KERNEL_RECORDS_SUBDIR / "2-b.jsonl").write_text(
+        "".join(json.dumps(line) + "\n" for line in later)
+    )
+    [seen] = cov.read_records([directory], _BUILDERS, _FAMILIES)
+    assert set(seen.instances) == {"gfx950-x"}
+
+
 def test_a_failing_test_proves_nothing(tmp_path):
     a = _test_id("test_a.py")
     lines = [
