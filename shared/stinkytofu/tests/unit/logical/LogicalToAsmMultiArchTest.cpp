@@ -204,6 +204,25 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return VAccvgprWriteB32(vgpr(0), vgpr(1));
         case logical::VReadfirstlaneB32:
             return VReadfirstlaneB32(vgpr(0), vgpr(1));
+        case logical::VReadfirstlaneB32Crosslane:
+            // Composite: CompositeInstructionLoweringPass expands it to a bare
+            // v_readfirstlane_b32 on gfx1250 (the do-nothing CDNA cross-lane-wait seam).
+            return VReadfirstlaneB32Crosslane(sgpr(0), vgpr(1));
+        case logical::SNopCrosslaneWait:
+            // Composite: expands to *nothing* on gfx1250, the empty-expansion = delete
+            // path in CompositeInstructionLoweringPass (defensive seam -- gfx1250 never
+            // builds site 3 in practice).
+            return SNopCrosslaneWait();
+        case logical::SNopTransOpWait:
+            // Composite: expands to *nothing* on gfx1250 (HasSchedMode -> delay-alu
+            // TRANS32_DEP covers the hazard), exercising the empty-expansion = delete
+            // path in CompositeInstructionLoweringPass.
+            return SNopTransOpWait();
+        case logical::SNopSdwaWait:
+            // Composite: expands to *nothing* on gfx1250 (NoSDWA -> no SDWA op, and
+            // HasSchedMode interlocks the VALU->VALU dependency), exercising the
+            // empty-expansion = delete path in CompositeInstructionLoweringPass.
+            return SNopSdwaWait();
         case logical::SCmpEQI32:
             return SCmpEQI32(sgpr(0), sgpr(1));
         case logical::SCmpEQU32:
@@ -656,6 +675,20 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return SGetPCB64(sgpr(0));
         case logical::SSetMask:
             return SSetMask(sgpr(0), sgpr(1));
+        case logical::SMovMask:
+            return SMovMask(sgpr(0), sgpr(1));
+        case logical::SBfmMask:
+            return SBfmMask(sgpr(0), sgpr(1), sgpr(2));
+        case logical::SAndMask:
+            return SAndMask(sgpr(0), sgpr(1), sgpr(2));
+        case logical::SOrMask:
+            return SOrMask(sgpr(0), sgpr(1), sgpr(2));
+        case logical::SCMovMask:
+            return SCMovMask(sgpr(0), sgpr(1));
+        case logical::SAndSaveExecMask:
+            return SAndSaveExecMask(sgpr(0), sgpr(1));
+        case logical::SOrSaveExecMask:
+            return SOrSaveExecMask(sgpr(0), sgpr(1));
         case logical::SFf1B32:
             return SFf1B32(sgpr(0), sgpr(1));
         case logical::SBfmB32:
@@ -877,6 +910,14 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::SAndSaveExecB64, "s_and_saveexec_b64"},
     {logical::SOrSaveExecB32, "s_or_saveexec_b32"},
     {logical::SOrSaveExecB64, "s_or_saveexec_b64"},
+    // Width-neutral wave-mask ops: gfx1250 is wave32 so they lower to the b32 form.
+    {logical::SMovMask, "s_mov_b32"},
+    {logical::SBfmMask, "s_bfm_b32"},
+    {logical::SAndMask, "s_and_b32"},
+    {logical::SOrMask, "s_or_b32"},
+    {logical::SCMovMask, "s_cmov_b32"},
+    {logical::SAndSaveExecMask, "s_and_saveexec_b32"},
+    {logical::SOrSaveExecMask, "s_or_saveexec_b32"},
     // Scalar Control
     // gfx1250 has no plain s_barrier; ToStinkyAsmPass legalizes SBarrier into an
     // s_barrier_signal -1 / s_barrier_wait -1 pair (mirrors rocisa's legalizeBarrier),
@@ -1194,6 +1235,16 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
         {logical::DSStoreB256, {{12, 5, 0}}},     {logical::TensorStoreFromLds, {{12, 5, 0}}},
     };
 
+    // Composites that intentionally lower to zero instructions on the listed
+    // architectures (empty-expansion = delete). For these, 0 StinkyTofu
+    // instructions is the correct, expected result -- not a lowering failure.
+    std::map<logical::Opcode, std::set<ArchTuple>> EXPECTED_EMPTY = {
+        // gfx1250 (HasSchedMode): these hazard s_nop composites collapse to nothing.
+        {logical::SNopCrosslaneWait, {{12, 5, 0}}},
+        {logical::SNopTransOpWait, {{12, 5, 0}}},
+        {logical::SNopSdwaWait, {{12, 5, 0}}},
+    };
+
     std::cout << "Testing " << testedOpcodes.size() << " instructions on " << archs.size()
               << " architectures...\n";
 
@@ -1248,6 +1299,23 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
                 for (IRBase& ir : block) {
                     if (ir.getType() == IRBase::IRType::StinkyTofu) stinkyInsts++;
                 }
+            }
+
+            // Some composites intentionally expand to nothing on certain archs
+            // (empty-expansion = delete); there 0 instructions is expected.
+            bool expectEmpty = false;
+            auto emptyIt = EXPECTED_EMPTY.find(opcode);
+            if (emptyIt != EXPECTED_EMPTY.end()) {
+                ArchTuple current = {arch.major, arch.minor, arch.stepping};
+                expectEmpty = emptyIt->second.find(current) != emptyIt->second.end();
+            }
+
+            if (expectEmpty) {
+                EXPECT_EQ(stinkyInsts, 0u) << arch.name << ": " << opName
+                                           << " is expected to expand to nothing but produced "
+                                           << stinkyInsts << " instructions";
+                passedTests++;
+                continue;
             }
 
             EXPECT_GT(stinkyInsts, 0)

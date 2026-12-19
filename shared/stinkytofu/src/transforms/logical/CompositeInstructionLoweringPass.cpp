@@ -91,7 +91,28 @@ class CompositeInstructionLoweringPassImpl : public Pass {
                     std::vector<LogicalInstruction*> expanded =
                         expandInstruction(logicalInst, arch);
 
-                    if (!expanded.empty() && expanded[0] != logicalInst) {
+                    if (expanded.empty()) {
+                        // Third expansion state: the composite lowered to *zero*
+                        // instructions (an arch-specific hazard pseudo whose wait-state
+                        // collapses to nothing on this arch, e.g. SNopTransOpWait on a
+                        // HasSchedMode arch). Delete the composite outright.
+                        //
+                        // There is no expansion to hand a group endpoint to, so retarget
+                        // it onto a surviving neighbour -- forward for a `first`, backward
+                        // for a `last` -- exactly like the normal BasicBlock::eraseIR erase
+                        // path (removeIR/safeErase below bypass that observer).
+                        if (Function* parent = bb.getParent(); parent && parent->eraseObserver())
+                            parent->eraseObserver()(logicalInst, logicalInst->getNext(),
+                                                    logicalInst->getPrev());
+
+                        auto toRemove = it;
+                        ++it;  // Move to next before removing
+                        bb.removeIR(&(*toRemove));
+
+                        logicalInst->safeErase();
+                        continue;
+                    }
+                    if (expanded[0] != logicalInst) {
                         // Insert expanded instructions before the composite
                         for (auto* expandedInst : expanded) {
                             bb.insertIR(it, static_cast<IRBase*>(expandedInst));
@@ -255,6 +276,84 @@ class CompositeInstructionLoweringPassImpl : public Pass {
                 result.push_back(shift);
                 result.push_back(add);
             }
+        }
+        // ================================================================
+        // VReadfirstlaneB32Crosslane: cross-lane read first lane into SGPR
+        // (composite). Logicalir-side extension point for the CDNA cross-lane
+        // wait-state, kept registered to mirror the rocisa composite
+        // rocisa::VReadfirstlaneB32Crosslane::setupInstructions().
+        //
+        // The logical path only ever runs on gfx1250 (HasSchedMode: the scoreboard
+        // interlocks the VGPR -> v_readfirstlane_b32 dependency), so there is
+        // nothing to insert here and this simply lowers to v_readfirstlane_b32.
+        // gfx9 (gfx942/gfx950, the archs that actually need the preceding
+        // "s_nop 0 // 1 wait states required before reading vgpr by lane") has no
+        // StinkyTofu and is not expected to run the logical path, so no arch check
+        // is done. This is deliberately a do-nothing seam: if a future CrosslaneWait
+        // arch ever runs the logical path, prepend the SNop here, matching the
+        // rocisa composite's expansion.
+        // ================================================================
+        else if (irInst->getOpcode() == logical::VReadfirstlaneB32Crosslane) {
+            const auto& dst = irInst->dests[0];
+            const auto& src0 = irInst->srcs[0];
+            result.push_back(VReadfirstlaneB32(dst, src0, irInst->comment));
+        }
+        // ================================================================
+        // SNopCrosslaneWait: the lone retrospective cross-lane wait s_nop
+        // (composite), mirroring rocisa::SNopCrosslaneWait::setupInstructions().
+        //
+        // The logical path only runs on gfx1250 (HasSchedMode interlocks the
+        // cross-lane read), so the wait collapses to zero instructions and the
+        // composite is deleted via the empty=delete state above. gfx9 keeps the
+        // s_nop via the rocisa composite. Note gfx1250 never actually builds
+        // site 3 (it uses TDM, not the DirectToLds LocalWriteUseSgpr path, and
+        // CrosslaneWait is false), so this expand case is a defensive seam that
+        // never executes today -- it exists to keep the W3 family uniformly
+        // dual-wired.
+        // ================================================================
+        else if (irInst->getOpcode() == logical::SNopCrosslaneWait) {
+            // Intentionally emit nothing: empty result -> composite deleted.
+        }
+        // ================================================================
+        // SNopTransOpWait: the transcendental-op wait s_nop (composite).
+        // Logicalir-side extension point mirroring the rocisa composite
+        // rocisa::SNopTransOpWait::setupInstructions().
+        //
+        // The logical path only ever runs on gfx1250 (HasSchedMode: the
+        // delay-alu TRANS32_DEP scoreboard covers the transcendental ->
+        // consumer hazard), so the wait collapses to *zero* instructions.
+        // Returning an empty expansion drives the empty=delete path above,
+        // which removes the composite. gfx9 (gfx942/gfx950) keeps the
+        // "s_nop 0 // 1 wait states" but has no StinkyTofu and is not
+        // expected to run the logical path, so no arch check is done -- the
+        // rocisa composite's setupInstructions() owns the gfx9 wait-state.
+        // This is the deliberate "empty expansion = delete" seam: if a
+        // future TransOpWait arch ever runs the logical path without
+        // HasSchedMode, push the SNop here to mirror the rocisa composite.
+        // ================================================================
+        else if (irInst->getOpcode() == logical::SNopTransOpWait) {
+            // Intentionally emit nothing: empty result -> composite deleted.
+        }
+        // ================================================================
+        // SNopSdwaWait: the SDWA write->read wait s_nop (composite).
+        // Logicalir-side extension point mirroring the rocisa composite
+        // rocisa::SNopSdwaWait::setupInstructions().
+        //
+        // The logical path only ever runs on gfx1250, which has NoSDWA (no SDWA
+        // op is emitted, the plain v_or path is taken) and HasSchedMode (the
+        // remaining VALU->VALU dependency is hardware-interlocked), so the wait
+        // collapses to *zero* instructions. Returning an empty expansion drives
+        // the empty=delete path above, which removes the composite. gfx9
+        // (gfx942/gfx950) keeps the "s_nop 0 // 1 wait states" via the rocisa
+        // composite but has no StinkyTofu and is not expected to run the logical
+        // path, so no arch check is done here.
+        //
+        // This is the deliberate "empty expansion = delete" seam: if a future
+        // SDWAWait arch ever runs the logical path without HasSchedMode, push the
+        // SNop here to mirror the rocisa composite.
+        // ================================================================
+        else if (irInst->getOpcode() == logical::SNopSdwaWait) {
+            // Intentionally emit nothing: empty result -> composite deleted.
         } else {
             // Unknown composite - keep as-is
             result.push_back(irInst);
