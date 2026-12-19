@@ -208,6 +208,65 @@ namespace TensileLite::Client
         return std::move(*result);
     }
 
+    // ComplexHalf and ComplexBFloat16 store two 16-bit components and have no
+    // HostNumerics scalar type. The client decodes them exactly to
+    // std::complex<float> and rounds each component once when it stores them.
+    inline std::optional<rocisa::DataType> getInterleavedComplexComponentType(rocisa::DataType type)
+    {
+        switch(type)
+        {
+        case rocisa::DataType::ComplexHalf:
+            return rocisa::DataType::Half;
+        case rocisa::DataType::ComplexBFloat16:
+            return rocisa::DataType::BFloat16;
+        default:
+            return std::nullopt;
+        }
+    }
+
+    namespace hostnumerics::detail
+    {
+        template <typename Visitor>
+        decltype(auto) visitInterleavedComplexType(rocisa::DataType type, Visitor&& visitor)
+        {
+            switch(type)
+            {
+            case rocisa::DataType::ComplexHalf:
+                return visitor.template operator()<ComplexHalf>();
+            case rocisa::DataType::ComplexBFloat16:
+                return visitor.template operator()<ComplexBFloat16>();
+            default:
+                throw std::invalid_argument("Expected ComplexHalf or ComplexBFloat16.");
+            }
+        }
+    } // namespace hostnumerics::detail
+
+    inline void decodeInterleavedComplex(rocisa::DataType               type,
+                                         void const*                    source,
+                                         std::span<std::complex<float>> destination)
+    {
+        if(source == nullptr && !destination.empty())
+            throw std::runtime_error("Null interleaved complex source.");
+        hostnumerics::detail::visitInterleavedComplexType(type, [&]<typename Complex>() {
+            auto const* values = static_cast<Complex const*>(source);
+            for(size_t i = 0; i < destination.size(); ++i)
+                destination[i] = static_cast<std::complex<float>>(values[i]);
+        });
+    }
+
+    inline void encodeInterleavedComplex(rocisa::DataType                     type,
+                                         std::span<const std::complex<float>> source,
+                                         void*                                destination)
+    {
+        if(destination == nullptr && !source.empty())
+            throw std::runtime_error("Null interleaved complex destination.");
+        hostnumerics::detail::visitInterleavedComplexType(type, [&]<typename Complex>() {
+            auto* values = static_cast<Complex*>(destination);
+            for(size_t i = 0; i < source.size(); ++i)
+                values[i] = Complex(source[i]);
+        });
+    }
+
     inline std::optional<roc::hostnumerics::ScalarType>
         getHostNumericsMxScaleType(rocisa::DataType type)
     {
