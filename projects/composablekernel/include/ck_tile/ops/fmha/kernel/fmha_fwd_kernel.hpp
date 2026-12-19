@@ -240,9 +240,9 @@ struct FmhaFwdKernel
     static constexpr bool kSkipMinSeqlenQ   = FmhaPipeline::Problem::kSkipMinSeqlenQ;
     static constexpr bool kHasSink          = FmhaPipeline::kHasSink;
     static constexpr bool kUsesUntransposedVKernelPath =
-        detail::uses_untransposed_v_kernel_path_v<FmhaPipeline, detail::is_named_qr_tdm>;
+        detail::uses_untransposed_v_kernel_path_v<FmhaPipeline>;
     static constexpr bool kUsesTdmAffineDramPath =
-        detail::uses_tdm_affine_dram_path_v<FmhaPipeline, detail::is_named_qr_tdm>;
+        detail::uses_tdm_affine_dram_path_v<FmhaPipeline>;
     static constexpr bool kUsesFixedSegmentedLdsArena =
         detail::uses_fixed_segmented_lds_arena_v<FmhaPipeline>;
     static_assert(kStoreMaxLogits == FmhaPipeline::Problem::kStoreMaxLogits,
@@ -250,14 +250,26 @@ struct FmhaFwdKernel
 
     static constexpr std::string_view kPipelineName = FmhaPipeline::name;
 
-    // Pipelines that take the descale arguments; GetSoftmaxScale folds them as for qr_tdm.
-    static constexpr bool kTakesTdmDescales =
-        kPipelineName == "qr_tdm" || kPipelineName == "qr_tdm_fp8_sched";
+    // Pipeline capabilities; see fmha_fwd_kernel_path_markers.hpp.
+    static constexpr bool kTakesQuantDescales =
+        detail::pipeline_marker_v<detail::takes_quant_descales_marker, FmhaPipeline>;
+    static constexpr bool kTakesMxDescales =
+        detail::pipeline_marker_v<detail::takes_mx_descales_marker, FmhaPipeline>;
+    static constexpr bool kRequiresExactHeadDims =
+        detail::pipeline_marker_v<detail::requires_exact_head_dims_marker, FmhaPipeline>;
+    static constexpr bool kTakesLogitsAndDropoutCallbacks =
+        detail::pipeline_marker_v<detail::takes_logits_dropout_callbacks_marker, FmhaPipeline>;
+    static constexpr bool kSplitsOutputStoreByAlignment =
+        detail::pipeline_marker_v<detail::splits_output_store_by_alignment_marker, FmhaPipeline>;
 
-    static_assert(kTakesTdmDescales || QScaleEnum != BlockAttentionQuantScaleEnum::PERHEAD,
-                  "perhead scale is only supported on qr_tdm and qr_tdm_fp8_sched");
-    static_assert(!kMergeNumHeadGroupsSeqLenQ || kPipelineName == "qr_tdm_fp8_sched",
-                  "merged query heads are implemented for qr_tdm_fp8_sched only");
+    static_assert(kTakesQuantDescales || QScaleEnum != BlockAttentionQuantScaleEnum::PERHEAD,
+                  "perhead scale needs a pipeline that takes the quantization descales");
+    static_assert(!kTakesMxDescales || kTakesQuantDescales,
+                  "MX descales are passed through the quantization descale arguments");
+    static_assert(
+        !kMergeNumHeadGroupsSeqLenQ ||
+            detail::pipeline_marker_v<detail::supports_merged_query_heads_marker, FmhaPipeline>,
+        "merged query heads need a pipeline that implements them");
 
     using AttentionVariant = ck_tile::remove_cvref_t<typename FmhaPipeline::AttentionVariant>;
     using FmhaMask         = ck_tile::remove_cvref_t<typename FmhaPipeline::FmhaMask>;
@@ -281,12 +293,12 @@ struct FmhaFwdKernel
 
     static constexpr bool kUseAsyncCopy = FmhaPipeline::Policy::AsyncCopy;
     static constexpr bool kUseTrLoad    = detail::is_using_trload_v<FmhaPipeline>;
-    static constexpr bool kIsTdmSchedD128 =
-        kPipelineName == "qr_tdm_sched" && FmhaPipeline::BlockFmhaShape::kQKHeaddim == 128;
-    static constexpr bool kIsTdmSchedV128 =
-        kPipelineName == "qr_tdm_sched" && FmhaPipeline::BlockFmhaShape::kN1 == 128;
+    // FP16/BF16 qr_tdm_sched; FP8 Q/K/V runs its own main loop under the same name.
+    static constexpr bool kIsTdmSched16 =
+        kPipelineName == "qr_tdm_sched" && !std::is_same_v<QDataType, ck_tile::fp8_t>;
     static constexpr bool kUseAsyncLdsOStore =
-        kIsTdmSchedV128 && kUsesFixedSegmentedLdsArena && sizeof(ODataType) == 2;
+        detail::pipeline_marker_v<detail::uses_async_lds_output_store_marker, FmhaPipeline> &&
+        kUsesFixedSegmentedLdsArena && sizeof(ODataType) == 2;
     // Eligible batch- and group-mode qr_tdm_sched tiles fit two co-resident workgroups in the
     // 320 KiB gfx125 LDS arena (<= 160 KiB / WG, excluding 172 KiB D192 N128, 210 KiB D128
     // M256xN128, and 280 KiB D128 M64xN256; batch GroupWgpL2 specifically repairs 256-CU / 8-XCC
@@ -294,14 +306,12 @@ struct FmhaFwdKernel
     // Read-first D64 M128xN64 is also excluded because its short-K launches lose more in mapping
     // prologue instructions than they gain in L2 reuse (measured 2026-11-28).
     static constexpr bool kSupportsGroupWgpL2 =
-        kHasMask && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
-        !kMergeNumHeadGroupsSeqLenQ &&
+        kHasMask && kIsTdmSched16 && !kHasDropout && !kMergeNumHeadGroupsSeqLenQ &&
         (FmhaPipeline::GetSmemSize() <= FmhaFwdGroupWgpL2Config::kMaxSmemTwoWgsPerCu) &&
         !(FmhaPipeline::kQKHeaddim == 64 && FmhaPipeline::kN0 == 64);
     static constexpr bool kSupportsM256StreamOrder =
-        kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 256 &&
-        FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN1 == 128 && !kHasDropout &&
-        !kMergeNumHeadGroupsSeqLenQ;
+        kIsTdmSched16 && FmhaPipeline::kM0 == 256 && FmhaPipeline::kQKHeaddim == 128 &&
+        FmhaPipeline::kN1 == 128 && !kHasDropout && !kMergeNumHeadGroupsSeqLenQ;
     // Kernels that read Kargs::enable_256cu_wgp_l2 (recording 256-CU / 8-XCC gfx125 launch
     // topology for either 2-WG/CU GroupWgpL2 pairing or 1-WG/CU M256 stream-order XCC mapping).
     static constexpr bool kNeeds256Cu8XccTopologyKarg =
@@ -309,11 +319,10 @@ struct FmhaFwdKernel
     static constexpr index_t kOHeadBytes =
         static_cast<index_t>(FmhaPipeline::kN1 * sizeof(ODataType));
     static constexpr bool kSupportsGroupKvHeadSwizzle =
-        kIsGroupMode && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
-        !kMergeNumHeadGroupsSeqLenQ &&
+        kIsGroupMode && kIsTdmSched16 && !kHasDropout && !kMergeNumHeadGroupsSeqLenQ &&
         (kHasMask || (kOHeadBytes < FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes));
     static constexpr bool kAllowPersistentDoubleQ =
-        kIsGroupMode && kHasMask && kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 128 &&
+        kIsGroupMode && kHasMask && kIsTdmSched16 && FmhaPipeline::kM0 == 128 &&
         ((FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN0 == 128) ||
          (FmhaPipeline::kQKHeaddim == 192 &&
           (FmhaPipeline::kN0 == 64 || FmhaPipeline::kN0 == 96))) &&
@@ -331,15 +340,17 @@ struct FmhaFwdKernel
     // no dropout for this order.
     static constexpr bool kUseBatchLocalCausalOrder =
         detail::uses_batch_local_causal_order_v<FmhaPipeline, detail::is_named_qr_tdm>;
+    static constexpr bool kRequestsXcdCausalOrder =
+        detail::pipeline_marker_v<detail::uses_xcd_causal_order_marker, FmhaPipeline>;
 
     // Scheduled BF16 D128 M128xN128 batch-mode causal XCD grouping (both LSE-off and FP32 LSE-on).
     // GetTileIndex applies architecture and runtime layout/length/topology gates per workgroup.
     static constexpr bool kSupportsXcdCausalOrder =
-        kHasMask && !kIsGroupMode && kIsTdmSchedD128 && FmhaPipeline::kM0 == 128 &&
-        FmhaPipeline::kN0 == 128 && std::is_same_v<QDataType, ck_tile::bf16_t> &&
-        std::is_same_v<KDataType, ck_tile::bf16_t> && std::is_same_v<VDataType, ck_tile::bf16_t> &&
-        !kHasDropout && !kHasSink && !kHasLogitsSoftCap &&
-        BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+        kHasMask && !kIsGroupMode && kRequestsXcdCausalOrder && FmhaPipeline::kM0 == 128 &&
+        FmhaPipeline::kN0 == 128 && FmhaPipeline::BlockFmhaShape::kQKHeaddim == 128 &&
+        std::is_same_v<QDataType, ck_tile::bf16_t> && std::is_same_v<KDataType, ck_tile::bf16_t> &&
+        std::is_same_v<VDataType, ck_tile::bf16_t> && !kHasDropout && !kHasSink &&
+        !kHasLogitsSoftCap && BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
         QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE;
 
 #if defined(__gfx950__)
@@ -1770,46 +1781,42 @@ struct FmhaFwdKernel
             }
         }
 
-        if constexpr(kPipelineName == "qr_tdm_sched")
+        if constexpr(kRequiresExactHeadDims)
         {
-            if constexpr(std::is_same_v<FmhaMask, GenericAttentionMask<true, false>>)
-            {
-                if(kargs.window_size_right != 0)
-                    return false;
-            }
-            // Scheduled TDM tiles require exact Q/V head dimensions matching the tile shape.
+            // No head-dim padding: Q/K/V tiles cover exactly the tile head dims.
             if(kargs.hdim_q != FmhaPipeline::kQKHeaddim || kargs.hdim_v != FmhaPipeline::kN1)
+            {
+                if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
+                    CK_TILE_ERROR("FMHA fwd: hdim_q and hdim_v must equal the tile head dims.");
                 return false;
-            // The generated no-virtual-sink specialization omits the finite
-            // sink normalization. kHasSink controls retained mask tokens and
-            // cannot be used to infer whether sink_ptr is present.
-            if constexpr(!FmhaPipeline::kEnableVirtualSink)
+            }
+        }
+        // Codegen repeats the head-dim, sink_ptr, and async O-store checks so the dispatcher
+        // falls back to qr_tdm when they are not satisfied.
+        if constexpr(kUseAsyncLdsOStore)
+        {
+            if(reinterpret_cast<uintptr_t>(kargs.o_ptr) % kAsyncOStoreBytes != 0 ||
+               kargs.stride_o < 0 || kargs.stride_o % kAsyncOStoreVec != 0 ||
+               kargs.nhead_stride_o % kAsyncOStoreVec != 0)
             {
-                if(kargs.sink_ptr != nullptr)
+                return false;
+            }
+            if constexpr(!kIsGroupMode)
+            {
+                if(kargs.batch_stride_o % kAsyncOStoreVec != 0)
                     return false;
             }
-            // Codegen repeats the head-dim, sink_ptr, and async O-store checks below so the
-            // dispatcher falls back to qr_tdm when they are not satisfied.
-            if constexpr(kUseAsyncLdsOStore)
-            {
-                if(reinterpret_cast<uintptr_t>(kargs.o_ptr) % kAsyncOStoreBytes != 0 ||
-                   kargs.stride_o < 0 || kargs.stride_o % kAsyncOStoreVec != 0 ||
-                   kargs.nhead_stride_o % kAsyncOStoreVec != 0)
-                {
-                    return false;
-                }
-                if constexpr(!kIsGroupMode)
-                {
-                    if(kargs.batch_stride_o % kAsyncOStoreVec != 0)
-                        return false;
-                }
-                const uint64_t tile_span_bytes = (FmhaPipeline::kM0 - 1) *
-                                                     static_cast<uint64_t>(kargs.stride_o) *
-                                                     sizeof(ODataType) +
-                                                 FmhaPipeline::kN1 * sizeof(ODataType);
-                if(tile_span_bytes > kAsyncOTileSpanLimitBytes)
-                    return false;
-            }
+            const uint64_t tile_span_bytes = (FmhaPipeline::kM0 - 1) *
+                                                 static_cast<uint64_t>(kargs.stride_o) *
+                                                 sizeof(ODataType) +
+                                             FmhaPipeline::kN1 * sizeof(ODataType);
+            if(tile_span_bytes > kAsyncOTileSpanLimitBytes)
+                return false;
+        }
+        if constexpr(is_detected<detail::has_kargs_check, FmhaPipeline, Kargs>::value)
+        {
+            if(!FmhaPipeline::IsSupportedKargs(kargs))
+                return false;
         }
 
         [[maybe_unused]] const auto reject = [](const char* reason) {
@@ -1818,57 +1825,7 @@ struct FmhaFwdKernel
             return false;
         };
 
-        if constexpr(kPipelineName == "qr_tdm_fp8_sched")
-        {
-            // No head-dim padding: Q/K/V TDM tiles and WMMAs cover exactly the tile head dims.
-            if(kargs.hdim_q != FmhaPipeline::kQKHeaddim || kargs.hdim_v != FmhaPipeline::kN1)
-                return reject("hdim_q and hdim_v must equal the tile head dims.");
-            if constexpr(!FmhaPipeline::kEnableVirtualSink)
-            {
-                if(kargs.sink_ptr != nullptr)
-                    return reject("sink_ptr is not supported.");
-            }
-            if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE)
-            {
-                if(kargs.block_scale_size_q <= 0 || kargs.block_scale_size_kv <= 0)
-                    return reject("block_scale_size_q and block_scale_size_kv must be positive.");
-            }
-            if constexpr(kMergeNumHeadGroupsSeqLenQ)
-            {
-                // Merged heads must form one row stride: a single query, or seqlen_q-row heads.
-                const auto s  = kargs.seqlen_q;
-                bool foldable = s == 1 || (kargs.nhead_stride_q == s * kargs.stride_q &&
-                                           kargs.nhead_stride_o == s * kargs.stride_o);
-                if constexpr(kStoreLSE)
-                    foldable = foldable && (s == 1 || kargs.nhead_stride_lse == s);
-                if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX)
-                    foldable = foldable && (s == 1 || kargs.nhead_stride_q_descale ==
-                                                          s * kargs.stride_q_descale);
-                if(!foldable)
-                    return reject("merged query heads need foldable Q/O/LSE/scale strides.");
-                if(s * kargs.nhead_ratio_qk > FmhaPipeline::kM0)
-                    return reject("merged query heads must fit one tile of query rows.");
-                if(kargs.cu_seqlen_q_ptr != nullptr || kargs.cu_seqlen_k_ptr != nullptr)
-                    return reject("merged query heads do not support cu_seqlen_q/k_ptr.");
-            }
-            if constexpr(QScaleEnum == BlockAttentionQuantScaleEnum::MX)
-            {
-                // Q/K E8M0 rows are read per lane as int32s (D128/D256) or an int16 (D64).
-                const auto bits  = [](auto v) { return static_cast<uint64_t>(v); };
-                uint64_t offsets = bits(reinterpret_cast<uintptr_t>(kargs.q_descale_ptr)) |
-                                   bits(reinterpret_cast<uintptr_t>(kargs.k_descale_ptr)) |
-                                   bits(kargs.stride_q_descale) | bits(kargs.stride_k_descale) |
-                                   bits(kargs.nhead_stride_q_descale) |
-                                   bits(kargs.nhead_stride_k_descale);
-                if constexpr(!kIsGroupMode)
-                    offsets |=
-                        bits(kargs.batch_stride_q_descale) | bits(kargs.batch_stride_k_descale);
-                if(offsets % FmhaPipeline::kMxQkScaleAlign != 0)
-                    return reject("MX Q/K descale pointers and strides must align to a scale row.");
-            }
-        }
-
-        if constexpr((kPipelineName == "qr_tdm" || kPipelineName == "qr_tdm_fp8_sched") &&
+        if constexpr((kPipelineName == "qr_tdm" || kPipelineName == "qr_tdm_sched") &&
                      QScaleEnum == BlockAttentionQuantScaleEnum::MX && kIsGroupMode)
         {
             // Both read seqstart_v_scale_ptr[i_batch] on the device in group mode.
@@ -1891,7 +1848,7 @@ struct FmhaFwdKernel
         {
             const bool log = ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING));
 
-            if constexpr(kTakesTdmDescales)
+            if constexpr(kTakesQuantDescales)
             {
                 if(kargs.block_scale_size_q <= 0 || kargs.block_scale_size_kv <= 0)
                 {
@@ -1912,7 +1869,7 @@ struct FmhaFwdKernel
                 return false;
             }
 
-            if constexpr(kTakesTdmDescales)
+            if constexpr(kTakesQuantDescales)
             {
                 if(kargs.block_scale_size_kv % FmhaPipeline::kKVScaleAlign != 0)
                 {
@@ -2057,7 +2014,7 @@ struct FmhaFwdKernel
                                              detail::uses_global_causal_order_v<FmhaPipeline>;
 
 #if defined(CK_TILE_FMHA_PAIRED_XCC_ORDER) && CK_TILE_FMHA_PAIRED_XCC_ORDER && defined(__gfx1250__)
-        constexpr bool kEnablePaired = kHasMask && !kIsGroupMode && kIsTdmSchedD128 &&
+        constexpr bool kEnablePaired = kHasMask && !kIsGroupMode && kRequestsXcdCausalOrder &&
                                        std::is_same_v<QDataType, ck_tile::bf16_t> &&
                                        FmhaPipeline::BlockFmhaShape::kQKHeaddim == 128 &&
                                        !kHasDropout && !kHasSink && !kHasLogitsSoftCap &&
@@ -2200,7 +2157,7 @@ struct FmhaFwdKernel
         }
     }
 
-    // Arena bytes only; qr_tdm_fp8_sched adds static LDS for O staging, MX and merged row scales.
+    // Arena bytes only; fixed-arena pipelines may add static LDS of their own (O staging, scales).
     CK_TILE_HOST_DEVICE static constexpr ck_tile::index_t GetSmemSize()
     {
         if constexpr(detail::uses_qr_tdm_lds_arena_v<FmhaPipeline>)
@@ -2217,7 +2174,7 @@ struct FmhaFwdKernel
     }
 
     // PERTENSOR folds q_descale*k_descale into scale_s for every pipeline (its offset is always
-    // 0 - one scale for the whole tensor). kTakesTdmDescales pipelines additionally fold PERHEAD's
+    // 0 - one scale for the whole tensor). kTakesQuantDescales pipelines also fold PERHEAD's
     // q_descale*k_descale (per-head) and BLOCKSCALE's q_descale (per-M-block, via i_m0) into
     // scale_s - other pipelines never instantiate PERHEAD, and leave BLOCKSCALE's
     // q_descale/k_descale to be applied elsewhere, so scale_s stays unfolded there.
@@ -2235,7 +2192,8 @@ struct FmhaFwdKernel
 
             return kargs.scale_s * q_descale * k_descale;
         }
-        else if constexpr(kTakesTdmDescales && QScaleEnum == BlockAttentionQuantScaleEnum::PERHEAD)
+        else if constexpr(kTakesQuantDescales &&
+                          QScaleEnum == BlockAttentionQuantScaleEnum::PERHEAD)
         {
             const float* q_descale_ptr = reinterpret_cast<const float*>(kargs.q_descale_ptr);
             const float* k_descale_ptr = reinterpret_cast<const float*>(kargs.k_descale_ptr);
@@ -2243,7 +2201,7 @@ struct FmhaFwdKernel
             return kargs.scale_s * q_descale_ptr[descale_offset_q] *
                    k_descale_ptr[descale_offset_k];
         }
-        else if constexpr(kTakesTdmDescales &&
+        else if constexpr(kTakesQuantDescales &&
                           QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE)
         {
             const float* q_descale_ptr = reinterpret_cast<const float*>(kargs.q_descale_ptr);
@@ -3121,10 +3079,8 @@ struct FmhaFwdKernel
             // cache
             constexpr bool PrefillCase =
                 FmhaPipeline::kM0 > 64 && FmhaPipeline::BlockFmhaShape::kQKHeaddim < 256;
-            // The scheduled pipelines take the fixed LDS arena path for every tile:
-            // qr_tdm_fp8_sched one-wavefront decode tiles and qr_tdm_sched M64 tiles included.
-            constexpr bool kPrefillLdsPath = PrefillCase || kPipelineName == "qr_tdm_fp8_sched" ||
-                                             kPipelineName == "qr_tdm_sched";
+            // A fixed segmented LDS arena always takes this path, decode and M64 tiles included.
+            constexpr bool kPrefillLdsPath = PrefillCase || kUsesFixedSegmentedLdsArena;
             // divide problem
             const auto [tile_m_base, tile_n, nhead, batch] = GetTileIndex(kargs);
             const index_t i_tile_m_base                    = tile_m_base;
@@ -3906,8 +3862,8 @@ struct FmhaFwdKernel
                 constexpr bool kBlockQScale =
                     QScaleEnum == BlockAttentionQuantScaleEnum::BLOCKSCALE;
                 // MX descales: E8M0 per 32 elements, consumed as WMMA scale operands.
-                constexpr bool kMxTdmSched = kPipelineName == "qr_tdm_fp8_sched" &&
-                                             QScaleEnum == BlockAttentionQuantScaleEnum::MX;
+                constexpr bool kMxDescales =
+                    kTakesMxDescales && QScaleEnum == BlockAttentionQuantScaleEnum::MX;
                 constexpr bool kMxQScale = QScaleEnum == BlockAttentionQuantScaleEnum::MX;
                 [[maybe_unused]] long_index_t descale_offset_q = 0;
                 [[maybe_unused]] long_index_t descale_offset_k = 0;
@@ -3948,10 +3904,9 @@ struct FmhaFwdKernel
                     }
                 }
 
-                static_assert(kTakesTdmDescales ||
+                static_assert(kTakesQuantDescales ||
                                   QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE,
-                              "only qr_tdm and qr_tdm_fp8_sched implement quantization descales in "
-                              "this branch");
+                              "quantization descales need a pipeline that takes them");
 
                 constexpr bool kFoldedQScale =
                     QScaleEnum == BlockAttentionQuantScaleEnum::PERTENSOR || kPerHeadQScale;
@@ -3982,20 +3937,13 @@ struct FmhaFwdKernel
                     if constexpr(kMergeNumHeadGroupsSeqLenQ)
                     {
                         typename FmhaPipeline::MxDescales mx;
-                        if constexpr(kMxTdmSched)
-                        {
-                            mx.q_ptr = reinterpret_cast<const e8m0_t*>(kargs.q_descale_ptr) +
-                                       descale_offset_q;
-                            mx.k_ptr = reinterpret_cast<const e8m0_t*>(kargs.k_descale_ptr) +
-                                       descale_offset_k;
-                            mx.v_ptr = reinterpret_cast<const e8m0_t*>(kargs.v_descale_ptr) +
-                                       descale_offset_v;
-                            mx.stride_q = rows_by_head ? kargs.nhead_stride_q_descale
-                                                       : kargs.stride_q_descale;
-                            mx.stride_k = kargs.stride_k_descale;
-                            mx.stride_v = kargs.stride_v_descale;
-                            mx.seqlen_q = num_rows_q;
-                        }
+                        if constexpr(kMxDescales)
+                            mx = FmhaPipeline::MakeMxDescales(kargs,
+                                                              descale_offset_q,
+                                                              descale_offset_k,
+                                                              descale_offset_v,
+                                                              rows_by_head,
+                                                              num_rows_q);
                         typename FmhaPipeline::MergedHeads merged;
                         merged.seqlen_q   = kargs.seqlen_q;
                         merged.num_groups = kargs.nhead_ratio_qk;
@@ -4033,7 +3981,7 @@ struct FmhaFwdKernel
                                               mx,
                                               merged);
                     }
-                    else if constexpr(kTakesTdmDescales && kBlockQScale)
+                    else if constexpr(kTakesQuantDescales && kBlockQScale)
                     {
                         const float* k_descale_ptr =
                             reinterpret_cast<const float*>(kargs.k_descale_ptr) + descale_offset_k;
@@ -4045,23 +3993,18 @@ struct FmhaFwdKernel
                                               kargs.block_scale_size_kv,
                                               v_descale);
                     }
-                    else if constexpr(kMxTdmSched)
+                    else if constexpr(kMxDescales)
                     {
-                        typename FmhaPipeline::MxDescales mx;
-                        mx.q_ptr =
-                            reinterpret_cast<const e8m0_t*>(kargs.q_descale_ptr) + descale_offset_q;
-                        mx.k_ptr =
-                            reinterpret_cast<const e8m0_t*>(kargs.k_descale_ptr) + descale_offset_k;
-                        mx.v_ptr =
-                            reinterpret_cast<const e8m0_t*>(kargs.v_descale_ptr) + descale_offset_v;
-                        mx.stride_q = kargs.stride_q_descale;
-                        mx.stride_k = kargs.stride_k_descale;
-                        mx.stride_v = kargs.stride_v_descale;
-                        mx.seqlen_q = kargs.seqlen_q;
+                        const auto mx = FmhaPipeline::MakeMxDescales(kargs,
+                                                                     descale_offset_q,
+                                                                     descale_offset_k,
+                                                                     descale_offset_v,
+                                                                     false,
+                                                                     kargs.seqlen_q);
                         return FmhaPipeline{}(
                             static_cast<decltype(args)&&>(args)..., nullptr, nullptr, 1, 1.0f, mx);
                     }
-                    else if constexpr(kTakesTdmDescales && kFoldedQScale)
+                    else if constexpr(kTakesQuantDescales && kFoldedQScale)
                         return FmhaPipeline{}(
                             static_cast<decltype(args)&&>(args)..., nullptr, nullptr, 1, v_descale);
                     else if constexpr(kPipelineName == "qr_tdm" && kMxQScale)
@@ -4083,7 +4026,7 @@ struct FmhaFwdKernel
                         return FmhaPipeline{}(
                             static_cast<decltype(args)&&>(args)..., nullptr, nullptr, 1, 1.0f, mx);
                     }
-                    else if constexpr(kPipelineName == "qr_tdm" &&
+                    else if constexpr(kTakesLogitsAndDropoutCallbacks &&
                                       (kHasLogitsSoftCap || kHasDropout))
                     {
                         auto transform = [&](auto x) {
@@ -4315,14 +4258,26 @@ struct FmhaFwdKernel
                 else if constexpr(detail::stores_output_via_tdm_v<FmhaPipeline>)
                 {
                     // o_ptr already holds the group's physical query start; rows stop at seqlen_q.
-                    alignas(16) __shared__ char smem_o[FmhaPipeline::kOLdsBytes];
-                    FmhaPipeline::StoreOutput(
-                        o_acc_tile,
-                        o_ptr + static_cast<long_index_t>(i_m0) * row_stride_o + i_n1,
-                        num_rows_q - i_m0,
-                        kargs.hdim_v - i_n1,
-                        row_stride_o,
-                        smem_o);
+                    // A pipeline that owns the staging LDS also uses it inside its main loop.
+                    if constexpr(FmhaPipeline::kOwnsOutputLds)
+                        FmhaPipeline::StoreOutput(
+                            o_acc_tile,
+                            o_ptr + static_cast<long_index_t>(i_m0) * row_stride_o + i_n1,
+                            num_rows_q - i_m0,
+                            kargs.hdim_v - i_n1,
+                            row_stride_o,
+                            FmhaPipeline::OutputLds());
+                    else
+                    {
+                        alignas(16) __shared__ char smem_o[FmhaPipeline::kOLdsBytes];
+                        FmhaPipeline::StoreOutput(
+                            o_acc_tile,
+                            o_ptr + static_cast<long_index_t>(i_m0) * row_stride_o + i_n1,
+                            num_rows_q - i_m0,
+                            kargs.hdim_v - i_n1,
+                            row_stride_o,
+                            smem_o);
+                    }
                 }
                 else
                 {
@@ -4378,7 +4333,7 @@ struct FmhaFwdKernel
                             EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr);
                         }
                     };
-                    if constexpr(kPipelineName == "qr_tdm" && kPadHeadDimV)
+                    if constexpr(kSplitsOutputStoreByAlignment && kPadHeadDimV)
                     {
                         // Keep vector stores for aligned heads, and predicate individual
                         // elements for arbitrary tails and row strides.

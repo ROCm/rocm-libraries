@@ -9,8 +9,10 @@
 #include "ck_tile/ops/fmha/block/block_masking.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_problem.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_sched_policy.hpp"
+#include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_sched_fp8.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_output.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_executor.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_tdm_sched_pipeline_common.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_sched_softmax.hpp"
 #include "ck_tile/ops/reduce/block/block_reduce.hpp"
 #include "ck_tile/ops/fmha/block/tdm_page_tracker.hpp"
@@ -91,7 +93,7 @@ struct FmhaTdmSchedProblemView<Problem, true>
 template <typename Problem_,
           typename Policy_        = FmhaTdmSchedPolicyFor<Problem_>,
           bool EnableVirtualSink_ = (remove_cvref_t<Policy_>::kNumKvLdsSlots != 3)>
-struct BlockFmhaPipelineQRKSVSTdmSched
+struct BlockFmhaPipelineQRKSVSTdmSched16
 {
     static constexpr auto I0 = number<0>{};
     static constexpr auto I1 = number<1>{};
@@ -122,6 +124,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     using VLayout                    = remove_cvref_t<typename BlockFmhaShape::VLayout>;
     static constexpr bool kQLoadOnce = true; // if q_tile load whole block length (hdim) at once
     static_assert(kQLoadOnce == Policy::QLoadOnce);
+    static_assert(Problem::kBlockPerCu > 0,
+                  "qr_tdm_sched takes its workgroups per CU from the traits: set kBlockPerCu in "
+                  "TileFmhaTraits (-1 is not supported)");
     // The scheduled pipeline always loads the full K head (the policy requires it), also for M64.
     static constexpr bool kKLoadOnce = true;
 
@@ -172,20 +177,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         TDMConfig tdm_config_q{};
         TDMConfig tdm_config_k{};
         TDMConfig tdm_config_v{};
-        constexpr auto LdsPaddingConfigQ     = Policy::template GetLdsPaddingConfigQ<Problem>();
-        tdm_config_q.pad_enable              = LdsPaddingConfigQ[I0];
-        tdm_config_q.pad_config.pad_amount   = LdsPaddingConfigQ[I1];
-        tdm_config_q.pad_config.pad_interval = LdsPaddingConfigQ[number<2>{}];
-
-        constexpr auto LdsPaddingConfigK     = Policy::template GetLdsPaddingConfigK<Problem>();
-        tdm_config_k.pad_enable              = LdsPaddingConfigK[I0];
-        tdm_config_k.pad_config.pad_amount   = LdsPaddingConfigK[I1];
-        tdm_config_k.pad_config.pad_interval = LdsPaddingConfigK[number<2>{}];
-
-        constexpr auto LdsPaddingConfigV     = Policy::template GetLdsPaddingConfigV<Problem>();
-        tdm_config_v.pad_enable              = LdsPaddingConfigV[I0];
-        tdm_config_v.pad_config.pad_amount   = LdsPaddingConfigV[I1];
-        tdm_config_v.pad_config.pad_interval = LdsPaddingConfigV[number<2>{}];
+        Common::SetTdmPadding(tdm_config_q, Policy::template GetLdsPaddingConfigQ<Problem>());
+        Common::SetTdmPadding(tdm_config_k, Policy::template GetLdsPaddingConfigK<Problem>());
+        Common::SetTdmPadding(tdm_config_v, Policy::template GetLdsPaddingConfigV<Problem>());
         return ck_tile::make_tuple(tdm_config_q, tdm_config_k, tdm_config_v);
     }
 
@@ -367,14 +361,14 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             constexpr auto lse_acc_spans = decltype(lse_acc)::get_distributed_spans();
             sweep_tile_span(lse_acc_spans[I0], [&, m_ = m, l_ = l](auto idx0) {
                 constexpr auto i_idx = make_tuple(idx0);
-                lse_acc(i_idx)       = m_[i_idx] * scale_s * kInvLog2e + log(l_[i_idx]);
+                lse_acc(i_idx)       = Common::RowLse(m_[i_idx], scale_s, l_[i_idx]);
             });
             store_tile(lse_acc_dram_window_tmp, lse_acc);
         }
 
         sweep_tile_span(o_spans[I0], [&](auto idx0) {
             constexpr auto i_idx = make_tuple(idx0);
-            const float tmp = (FmhaMask::IsMasking && l[i_idx] == 0.0f) ? 0.0f : (1.0f / l[i_idx]);
+            const float tmp      = Common::RowInvSum<FmhaMask::IsMasking>(l[i_idx]);
             sweep_tile_span(o_spans[I1], [&](auto idx1) {
                 constexpr auto i_j_idx = make_tuple(idx0, idx1);
                 output(i_j_idx) *= tmp;
@@ -401,13 +395,34 @@ struct BlockFmhaPipelineQRKSVSTdmSched
     static_assert(Geometry::kM == kM0 && Geometry::kN == kN0 && Geometry::kDv == kN1);
 
     static constexpr const char* name = kIsPagedKV ? "qr_pagedkv_tdm_sched" : "qr_tdm_sched";
+    using Common                      = FmhaTdmSchedPipelineCommon;
 
     static constexpr bool kUsesUntransposedVKernelPath = true;
     static constexpr bool kUsesTdmAffineDramPath       = true;
     static constexpr bool kUsesFixedSegmentedLdsArena  = true;
+    // V128 has the kernel store O asynchronously from the K0+K1 LDS slots.
+    static constexpr bool kUsesAsyncLdsOutputStore = kN1 == 128;
+    // D128 also takes the XCD causal remap where it was measured.
+    static constexpr bool kUsesXcdCausalOrder = kQKHeaddim == 128;
     static constexpr bool kUsesBatchLocalCausalOrder =
         Geometry::kHeadDimQK == 64 || Geometry::kHeadDimQK == 128;
     static constexpr index_t kBlockPerCu = Policy::kBlockPerCu;
+    // Tiles hold exactly the Q/V head dims (no head-dim padding).
+    static constexpr bool kRequiresExactHeadDims = true;
+
+    template <typename Kargs>
+    CK_TILE_HOST static bool IsSupportedKargs(const Kargs& kargs)
+    {
+        // -m generic shifted-right causal (window_size_right != 0) falls back to qr_tdm.
+        if constexpr(std::is_same_v<FmhaMask, GenericAttentionMask<true, false>>)
+        {
+            if(kargs.window_size_right != 0)
+                return false;
+        }
+        // The no-virtual-sink specialization omits the finite sink normalization.
+        return kEnableVirtualSink || kargs.sink_ptr == nullptr;
+    }
+
     // Q is staged in the K1 slot so Q, K0 and V0 load together when selected by Policy.
     static constexpr bool kOverlapQKVPrologue = Policy::template OverlapQKVPrologue<Problem>();
 
@@ -427,6 +442,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                       PvMmaShape::kN == Geometry::PvWmma::kN &&
                       PvMmaShape::kK == Geometry::PvWmma::kK,
                   "gemm_1 dispatched a different physical WMMA shape");
+    static_assert(kBlockPerCu * Policy::GetLdsArenaSize() <= static_cast<index_t>(get_lds_size()),
+                  "kBlockPerCu workgroups must fit the CU's LDS");
 #endif
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
@@ -1200,16 +1217,10 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         Policy::EnterQkWavePriority();
         do
         {
-            bool is_even_loop    = kUseCountdownLoop ? even_buffer : i_total_loops % 2 == 0;
-            auto k_lds_write_ptr = is_even_loop ? static_cast<KDataType* __restrict__>(smem_ptrk0)
-                                                : static_cast<KDataType* __restrict__>(smem_ptrk1);
-            auto k_lds_read_ptr  = is_even_loop ? static_cast<KDataType* __restrict__>(smem_ptrk1)
-                                                : static_cast<KDataType* __restrict__>(smem_ptrk0);
-            auto v_lds_write_ptr = is_even_loop ? static_cast<VDataType* __restrict__>(smem_ptrv1)
-                                                : static_cast<VDataType* __restrict__>(smem_ptrv0);
-            auto v_lds_read_ptr  = is_even_loop ? static_cast<VDataType* __restrict__>(smem_ptrv0)
-                                                : static_cast<VDataType* __restrict__>(smem_ptrv1);
-            mainloop(k_lds_write_ptr, k_lds_read_ptr, v_lds_write_ptr, v_lds_read_ptr);
+            bool is_even_loop  = kUseCountdownLoop ? even_buffer : i_total_loops % 2 == 0;
+            const auto buffers = Common::SelectKvBuffers<KDataType, VDataType>(
+                is_even_loop, smem_ptrk0, smem_ptrk1, smem_ptrv0, smem_ptrv1);
+            mainloop(buffers.k_cur, buffers.k_next, buffers.v_next, buffers.v_cur);
             if constexpr(kUseCountdownLoop)
             {
                 even_buffer = !even_buffer;
@@ -2069,6 +2080,45 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                               smem_ptrv2,
                               sink_v);
     }
+};
+
+// The qr_tdm_sched pipeline: the FP8 main loop for fp8 Q/K/V, the 16-bit one otherwise.
+template <typename Problem_>
+inline constexpr bool kFmhaTdmSchedIsFp8 =
+    std::is_same_v<remove_cvref_t<typename remove_cvref_t<Problem_>::QDataType>, fp8_t>;
+
+template <typename Problem_, bool kIsFp8 = kFmhaTdmSchedIsFp8<Problem_>>
+struct FmhaTdmSchedAnyPolicy
+{
+    using type = FmhaTdmSchedPolicyFor<Problem_>;
+};
+template <typename Problem_>
+struct FmhaTdmSchedAnyPolicy<Problem_, true>
+{
+    using type = FmhaTdmSchedFp8PolicyFor<Problem_>;
+};
+template <typename Problem_>
+using FmhaTdmSchedAnyPolicyFor = typename FmhaTdmSchedAnyPolicy<Problem_>::type;
+
+// Default virtual sink of each main loop: FP8 on, 16-bit off for its 3-slot M256 tile.
+template <typename Problem_, typename Policy_, bool kIsFp8 = kFmhaTdmSchedIsFp8<Problem_>>
+inline constexpr bool kFmhaTdmSchedDefaultVirtualSink = true;
+template <typename Problem_, typename Policy_>
+inline constexpr bool kFmhaTdmSchedDefaultVirtualSink<Problem_, Policy_, false> =
+    remove_cvref_t<Policy_>::kNumKvLdsSlots != 3;
+
+template <typename Problem_,
+          typename Policy_        = FmhaTdmSchedAnyPolicyFor<Problem_>,
+          bool EnableVirtualSink_ = kFmhaTdmSchedDefaultVirtualSink<Problem_, Policy_>>
+struct BlockFmhaPipelineQRKSVSTdmSched
+    : std::conditional_t<kFmhaTdmSchedIsFp8<Problem_>,
+                         BlockFmhaPipelineQRKSVSTdmSchedFp8<Problem_, Policy_, EnableVirtualSink_>,
+                         BlockFmhaPipelineQRKSVSTdmSched16<Problem_, Policy_, EnableVirtualSink_>>
+{
+    static_assert(kFmhaTdmSchedIsFp8<Problem_> ||
+                      std::is_same_v<typename Problem_::QDataType, half_t> ||
+                      std::is_same_v<typename Problem_::QDataType, bf16_t>,
+                  "qr_tdm_sched supports fp16, bf16 and fp8 Q/K/V only");
 };
 
 } // namespace ck_tile

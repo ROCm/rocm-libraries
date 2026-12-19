@@ -197,12 +197,12 @@ struct FmhaFwdXcdCausalConfig
 };
 
 // Working-set thresholds for GlobalCausal and BatchCausal on 256-CU, 8-XCD gfx1250
-// (256 MiB MALL). kMaxBh = 512 was measured for qr_tdm_fp8_sched GlobalCausal and is
-// reused as the BatchCausal fall-through threshold across qr_tdm and qr_tdm_sched
+// (256 MiB MALL). kMaxBh = 512 was measured for FP8 qr_tdm_sched GlobalCausal and is
+// reused as the BatchCausal fall-through threshold across qr_tdm and FP16/BF16 qr_tdm_sched
 // (verified on 256-CU gfx1250 at BH = 1280..2560 with BH <= 32 controls): above kMaxBh
 // with multiple Q tiles on uniform multi-XCD BHSD launches, BatchCausal falls through
 // to Path::BhsdXcd to avoid tile % num_xcds causal starvation and cross-XCD KV scatter;
-// qr_tdm_fp8_sched
+// FP8 qr_tdm_sched
 // GlobalCausal falls through to Path::BhsdXcd once BH > kMaxBh, nQ > kMaxQTiles,
 // and the unique K+V footprint exceeds kMaxKvBytes:
 //   (BH / nhead_ratio_qk) * seqlen_k * (hdim_q * sizeof(K) + hdim_v * sizeof(V)) > kMaxKvBytes.

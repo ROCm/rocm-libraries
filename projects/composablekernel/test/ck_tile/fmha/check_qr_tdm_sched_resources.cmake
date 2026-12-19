@@ -81,7 +81,8 @@ foreach(co ${code_objects})
             set(is_sched FALSE)
             set(vgpr_limit 1024)
             if(name MATCHES "31BlockFmhaPipelineQRKSVSTdmSchedI" AND
-               NOT name MATCHES "GroupWgpL2KernelProbe")
+               NOT name MATCHES "GroupWgpL2KernelProbe" AND
+               NOT name MATCHES "40BlockFmhaPipelineQRKSVSTdmSchedFp8PolicyI")
                 set(is_sched TRUE)
                 math(EXPR num_kernels "${num_kernels} + 1")
                 if(name MATCHES "6kentry(INS_8gfx125_tE|I)Li3EN")

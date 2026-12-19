@@ -4,6 +4,7 @@
 #pragma once
 
 #include <type_traits>
+#include <utility>
 
 #include "ck_tile/core.hpp"
 
@@ -98,6 +99,45 @@ struct uses_tdm_o_store<Pipeline, std::void_t<decltype(Pipeline::kTdmOStore)>>
 
 template <typename Pipeline>
 inline constexpr bool uses_tdm_o_store_v = uses_tdm_o_store<Pipeline>::value;
+
+// Opt-in markers read by FmhaFwdKernel (absent: false); a derived pipeline overrides unsupported.
+template <template <typename> class Marker, typename T>
+inline constexpr bool pipeline_marker_v = []() {
+    if constexpr(is_detected<Marker, T>::value)
+        return Marker<T>::value;
+    else
+        return false;
+}();
+
+// Takes k/v descales after the LDS arguments; PERHEAD/BLOCKSCALE q descales fold into scale_s.
+template <typename T>
+using takes_quant_descales_marker = std::bool_constant<T::kTakesQuantDescales>;
+// Takes MX E8M0 descales: Pipeline::MakeMxDescales builds them from the kernel arguments.
+template <typename T>
+using takes_mx_descales_marker = std::bool_constant<T::kTakesMxDescales>;
+// Implements query heads of one KV head merged into the query rows (Pipeline::MergedHeads).
+template <typename T>
+using supports_merged_query_heads_marker = std::bool_constant<T::kSupportsMergedQueryHeads>;
+// hdim_q and hdim_v must equal the tile head dims (no head-dim padding at run time).
+template <typename T>
+using requires_exact_head_dims_marker = std::bool_constant<T::kRequiresExactHeadDims>;
+// Takes a (logits transform, dropout) callback tuple as its last argument.
+template <typename T>
+using takes_logits_dropout_callbacks_marker =
+    std::bool_constant<T::kTakesLogitsAndDropoutCallbacks>;
+// With hdim_v padding, O is stored with kAlignmentOacc vectors or per element, chosen at run time.
+template <typename T>
+using splits_output_store_by_alignment_marker =
+    std::bool_constant<T::kSplitsOutputStoreByAlignment>;
+// The kernel stores O from the K0 LDS slot with async LDS-to-global stores.
+template <typename T>
+using uses_async_lds_output_store_marker = std::bool_constant<T::kUsesAsyncLdsOutputStore>;
+// Adds the XCD causal remap, where it was measured, to the batch-local causal order.
+template <typename T>
+using uses_xcd_causal_order_marker = std::bool_constant<T::kUsesXcdCausalOrder>;
+// Pipeline::IsSupportedKargs(kargs) adds host-side argument checks of its own.
+template <typename T, typename Kargs>
+using has_kargs_check = decltype(T::IsSupportedKargs(std::declval<const Kargs&>()));
 
 // Whether the K/V views take the NT_HT cache hint on gfx1250 (see
 // FmhaFwdKernel::kKVCoherence): TDM pipelines that stage K/V in their LDS arena,

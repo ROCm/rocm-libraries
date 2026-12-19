@@ -26,6 +26,7 @@ sys.path.insert(0, str(_FMHA_EXAMPLE_DIR))
 
 from codegen.ops.fmha_fwd_splitkv import get_fwd_splitkv_blobs  # noqa: E402
 from codegen.ops.fmha_fwd import (  # noqa: E402
+    QR_TDM_SCHED_FP8_DTYPES,
     CppConstraint,
     FMHA_FWD_API_FOOTER,
     FMHA_FWD_API_HEADER,
@@ -36,6 +37,7 @@ from codegen.ops.fmha_fwd import (  # noqa: E402
     ProblemContext,
     api_trait_fmt_args,
     get_fwd_blobs,
+    is_qr_tdm_sched_fp8,
     write_fwd_api,
 )
 from codegen.ops.fmha_pagedkv_prefill import (  # noqa: E402
@@ -44,12 +46,15 @@ from codegen.ops.fmha_pagedkv_prefill import (  # noqa: E402
 
 
 def _is_plain_fp8_sched(k):
-    return k.F_pipeline.tag == "qr_tdm_fp8_sched" and k.F_pipeline.F_packgqa == "f"
+    return (
+        is_qr_tdm_sched_fp8(k.F_pipeline.tag, k.F_dtype)
+        and k.F_pipeline.F_packgqa == "f"
+    )
 
 
 def _fp8_sched_kind(k):
     # Plain sched, or packed GQA on the full tile or on the 32-row one-wavefront tile.
-    if k.F_pipeline.F_packgqa == "f":
+    if k.F_pipeline.F_packgqa != "t":
         return k.F_pipeline.tag
     return "packgqa_32row" if k.F_tile.F_bm0 == 32 else "packgqa"
 
@@ -58,7 +63,7 @@ def _fp8_sched_dispatch_order(api):
     # (bm0, packed GQA) of each scheduled FP8 trait in dispatch order.
     pattern = (
         r"using trait_ = fmha_fwd_traits_<\d+, \w+, \w+, (\d+), "
-        r"[^;]*?QRKSVS_TDM_SCHED_FP8,[^;]*?(, true)?>;"
+        r"[^;]*?QRKSVS_TDM_SCHED,[^;]*?(, true)?>;"
     )
     return [(int(m[1]), m[2] is not None) for m in re.finditer(pattern, api)]
 
@@ -68,8 +73,6 @@ _SUPPORTED_FEATURE_FILTER = (
 )
 _D192_PIPELINE = "qr_tdm_sched"
 _HOST_CXX = shutil.which("c++")
-_ROCM_ROOT = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
-_HIP_HOST_CXX = _ROCM_ROOT / "llvm" / "bin" / "clang++"
 _RENDERED_CALL = re.compile(
     r"using trait_ = (fmha_fwd_traits_<[^;\n]+>);\s*"
     r"return fmha_fwd_<trait_, ([^>]+)>\(s, a\);"
@@ -164,7 +167,7 @@ inline std::pair<std::uint32_t, std::uint32_t> GetFmhaFwdCuXccTopology(hipStream
     return {props.multiProcessorCount, 8u};
 }
 template <bool> struct SimplifiedGenericAttentionMask {};
-enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_PINGPONG, QRKSVS_TDM_SCHED_FP8 };
+enum class BlockFmhaPipelineEnum { QRKSVS, QRKSVS_TDM, QRKSVS_TDM_SCHED, QRKSVS_TDM_PINGPONG };
 enum class BlockAttentionBiasEnum { NO_BIAS, ELEMENTWISE_BIAS, ALIBI };
 enum class BlockAttentionQuantScaleEnum { NO_SCALE, PERTENSOR, BLOCKSCALE, KV_BLOCKSCALE, MX, PERHEAD };
 }
@@ -528,13 +531,13 @@ class TestGfx125D192Codegen(unittest.TestCase):
         )
         fp8_sched_source = (
             "fmha_fwd_d128_fp8bf16_batch_b128x128x128x128x128x128_"
-            "r4x1x1_r4x1x1_w16x16x128_w16x16x128_o2_qr_tdm_fp8_sched_"
+            "r4x1x1_r4x1x1_w16x16x128_w16x16x128_o2_qr_tdm_sched_"
             "vr_pssk_nlogits_nbias_nmask_nlse_ndropout_nskip_pertensor_"
             "ntrload_npackgqa_nsink_gfx125.cpp"
         )
-        fp8_tdm_source = fp8_sched_source.replace(
-            "_qr_tdm_fp8_sched_", "_qr_tdm_"
-        ).replace("_npackgqa_", "_")
+        fp8_tdm_source = fp8_sched_source.replace("_qr_tdm_sched_", "_qr_tdm_").replace(
+            "_npackgqa_", "_"
+        )
         mx_sched_source = fp8_sched_source.replace("_fp8bf16_", "_mxfp8_").replace(
             "_pertensor_", "_mx_"
         )
@@ -697,7 +700,7 @@ endforeach()
         )
 
         def sched(k):
-            return k.F_pipeline.tag == "qr_tdm_fp8_sched"
+            return is_qr_tdm_sched_fp8(k.F_pipeline.tag, k.F_dtype)
 
         rules = {
             "-amdgpu-codegenprepare-force-break-large-phis": lambda k: (
@@ -746,7 +749,7 @@ endforeach()
                 with self.subTest(flag=flag, source=k.filename):
                     self.assertEqual(flag in line.split(";"), want)
             # Each rule has positive and negative codegen names, packed GQA on both tiles included.
-            for tag in ("qr_tdm_fp8_sched", "packgqa", "packgqa_32row"):
+            for tag in ("qr_tdm_sched", "packgqa", "packgqa_32row"):
                 for want in (True, False):
                     with self.subTest(flag=flag, tag=tag, positive=want):
                         self.assertGreater(seen[(tag, want)], 0)
@@ -756,7 +759,7 @@ endforeach()
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_cmake_fp8_qr_tdm_rule_scope(self):
         # fp8-family qr_tdm sources build in expert scheduling mode without gfx1250 packed fp32;
-        # qr_tdm_fp8_sched and bf16 sources keep their own options. Names come from codegen.
+        # FP8 qr_tdm_sched and bf16 sources keep their own options. Names come from codegen.
         helper = (_FMHA_EXAMPLE_DIR / "cmake") / "fmha_fwd_source_flags.cmake"
         _, fp8 = get_fwd_blobs(
             ["gfx1250"], "*fp8*", 0, [32, 64, 96, 128, 160, 192, 256, 512], "simplified"
@@ -798,15 +801,119 @@ endforeach()
         # Positive names for every fp8 data type, negative names on both sides.
         for dtype in fp8_family:
             self.assertGreater(seen[(dtype, "qr_tdm")], 0)
-            self.assertGreater(seen[(dtype, "qr_tdm_fp8_sched")], 0)
+            self.assertGreater(seen[(dtype, "qr_tdm_sched")], 0)
         self.assertGreater(seen[("bf16", "qr_tdm")], 0)
+
+    @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
+    def test_cmake_sched_dtypes_match_codegen(self):
+        # Every cmake flag rule must match the dtypes codegen runs on qr_tdm_sched, and only them.
+        helper = (_FMHA_EXAMPLE_DIR / "cmake") / "fmha_fwd_source_flags.cmake"
+        _, kernels = get_fwd_blobs(["gfx1250"], "*", 0, [-1], "simplified")
+        sched = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
+        self.assertEqual(
+            {k.F_dtype for k in sched}, {"fp16", "bf16", *QR_TDM_SCHED_FP8_DTYPES}
+        )
+
+        def parse(name):
+            parts = name.split("_")
+            qscale = re.search(r"_(nqscale|pertensor|perhead|blockscale|mx)_", name)
+            n128 = re.search(r"_b(256|128)x128", name) is not None
+            return parts[3], int(parts[2][1:]), qscale[1], "_ntrload_" in name, n128
+
+        def is_fp8(dtype):
+            return dtype in QR_TDM_SCHED_FP8_DTYPES
+
+        rules = {
+            "-amdgpu-expert-scheduling-mode": lambda d, h, q, nt, n128: (
+                is_fp8(d) or (d in ("fp16", "bf16") and h in (64, 128, 192))
+            ),
+            "-amdgpu-codegenprepare-force-break-large-phis": lambda d, h, q, nt, n128: (
+                d in ("fp8", "fp8bf16")
+                and nt
+                and (
+                    q == "blockscale"
+                    or (h == 64 and q in ("nqscale", "pertensor", "perhead"))
+                )
+            ),
+            "-structurizecfg-skip-uniform-regions": lambda d, h, q, nt, n128: (
+                (d in ("mxfp8", "mxfp8bf16") and h in (128, 256))
+                or (d in ("fp16", "bf16") and h == 128 and n128)
+            ),
+            "-regalloc-enable-priority-advisor=dummy": lambda d, h, q, nt, n128: (
+                d in ("fp8", "fp8bf16") and h == 256
+            ),
+        }
+
+        def template(dtype, hdim, qscale):
+            return next(
+                k.filename
+                for k in sched
+                if k.F_dtype == dtype
+                and k.F_hdim == hdim
+                and k.F_pipeline.F_qscale == qscale
+            )
+
+        # One codegen name that each rule flags, renamed to every dtype: FP16/BF16 and dtypes
+        # outside the FP8 main loop must stay unflagged by the FP8-only rules.
+        templates = {
+            template("fp8", 128, "pertensor"): "_fp8_",
+            template("fp8", 64, "pertensor"): "_fp8_",
+            template("fp8bf16", 128, "blockscale"): "_fp8bf16_",
+            template("mxfp8", 128, "mx"): "_mxfp8_",
+            template("fp8", 256, "pertensor"): "_fp8_",
+        }
+        names = [k.filename for k in sched] + [
+            name.replace(token, f"_{dtype}_")
+            for name, token in templates.items()
+            for dtype in (
+                *QR_TDM_SCHED_FP8_DTYPES,
+                "fp16",
+                "bf16",
+                "bf8",
+                "fp8fp32",
+                "mxbf8",
+            )
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "flags.cmake"
+            script.write_text(
+                f'include("{helper}")\n'
+                + "\n".join(
+                    f'ck_tile_fmha_fwd_get_source_compile_options("{name}" flags)\n'
+                    f'message("{i}:${{flags}}")'
+                    for i, name in enumerate(names)
+                )
+            )
+            process = subprocess.run(
+                ["cmake", "-P", str(script)],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=300,
+            )
+        lines = process.stderr.strip().splitlines()
+        self.assertEqual(len(lines), len(names))
+        seen = Counter()
+        for i, (name, line) in enumerate(zip(names, lines)):
+            self.assertTrue(line.startswith(f"{i}:"))
+            info = parse(name)
+            for flag, expected in rules.items():
+                want = expected(*info)
+                seen[(flag, info[0] in ("fp16", "bf16"), want)] += 1
+                with self.subTest(flag=flag, source=name):
+                    self.assertEqual(flag in line.split(";"), want)
+        # Each rule sees FP16/BF16 names; the FP8-only rules have FP8 positives and negatives.
+        for flag in rules:
+            self.assertGreater(seen[(flag, True, False)] + seen[(flag, True, True)], 0)
+            self.assertGreater(seen[(flag, False, True)], 0)
+            self.assertGreater(seen[(flag, False, False)], 0)
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_cmake_source_flags_follow_gfx125_family_targets(self):
         helper = (_FMHA_EXAMPLE_DIR / "cmake") / "fmha_fwd_source_flags.cmake"
         source = (
             "fmha_fwd_d256_fp8bf16_batch_b128x128x128x256x128x256_"
-            "r4x1x1_r4x1x1_w16x16x128_w16x16x128_o1_qr_tdm_fp8_sched_"
+            "r4x1x1_r4x1x1_w16x16x128_w16x16x128_o1_qr_tdm_sched_"
             "vr_pssk_nlogits_nbias_nmask_nlse_ndropout_nskip_pertensor_"
             "ntrload_npackgqa_nsink_gfx125.cpp"
         )
@@ -1060,7 +1167,7 @@ message(\"options:${{options}}\")
     def check_n128_masks(self, dtype, mask_impl, masks):
         _, kernels = get_fwd_blobs(
             targets=["gfx1250"],
-            kernel_filter=f"*{dtype}*{_D192_PIPELINE}*",
+            kernel_filter=f"*_{dtype}_*{_D192_PIPELINE}*",
             receipt=600,
             optdim_list=[192],
             mask_impl=mask_impl,
@@ -1368,7 +1475,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         )
 
     def test_fp16_scheduled_dispatch_for_d128_and_d192(self):
-        dispatch, kernels = self.compile(kernel_filter="*qr_tdm_sched*")
+        dispatch, kernels = self.compile(kernel_filter="*_[bf][fp]16_*qr_tdm_sched*")
         self.assertEqual(
             {(k.F_dtype, k.F_hdim, k.F_tile.F_bn0) for k in kernels},
             {
@@ -1430,7 +1537,9 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         )
 
     def test_n128_generic_no_mask_and_causal_dispatch(self):
-        dispatch, _ = self.compile(kernel_filter="*qr_tdm_sched*", mask_impl="generic")
+        dispatch, _ = self.compile(
+            kernel_filter="*_[bf][fp]16_*qr_tdm_sched*", mask_impl="generic"
+        )
         for mode, group in (("batch", 0), ("group", 1)):
             with self.subTest(mode=mode):
                 length = 1024 if group else 512
@@ -1659,7 +1768,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         # GFX125_D128_SCHED_M64_CONSTRAINT: group mode takes M64xN128 when the M128 grid
         # (2 sequences x 8 heads x Q tiles) is below the CU count, or equals it with
         # max_seqlen_q >= 2048 and no sliding window. Batch mode has no M64 tile.
-        dispatch, _ = self.compile(kernel_filter="*qr_tdm_sched*")
+        dispatch, _ = self.compile(kernel_filter="*_[bf][fp]16_*qr_tdm_sched*")
         for dtype in ("bf16", "fp16"):
             for max_q, cus, window, bm0 in (
                 (1920, 256, -1, 64),
@@ -1844,7 +1953,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         for receipt in (0, 100, 200, 600):
             with self.subTest(receipt=receipt):
                 dispatch, kernels = self.compile(
-                    receipt=receipt, kernel_filter=f"*{_D192_PIPELINE}*"
+                    receipt=receipt, kernel_filter=f"*_[bf][fp]16_*{_D192_PIPELINE}*"
                 )
                 self.assertTrue(kernels)
                 self.assertTrue(all(_is_family_kernel(kernel) for kernel in kernels))
@@ -2358,7 +2467,11 @@ class TestGfx125V128Codegen(unittest.TestCase):
 
     def check_sched_filter(self, dtype, receipt, count, dimensions):
         _, kernels = get_fwd_blobs(
-            ["gfx1250"], f"*{dtype}*_qr_tdm_sched_*", receipt, dimensions, "simplified"
+            ["gfx1250"],
+            f"*_{dtype}_*_qr_tdm_sched_*",
+            receipt,
+            dimensions,
+            "simplified",
         )
         selected_dims = (
             {64, 128, 192}
@@ -2386,7 +2499,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
         self.assertTrue(
             all(
                 kernel.F_pipeline.tag == "qr_tdm_sched"
-                and fnmatch(kernel.name, f"*{dtype}*_qr_tdm_sched_*")
+                and fnmatch(kernel.name, f"*_{dtype}_*_qr_tdm_sched_*")
                 for kernel in kernels
             )
         )
@@ -2495,10 +2608,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
         self.assertTrue(any(_is_plain_fp8_sched(k) for k in kernels))
         api = pool.render("test")
         self.assertLess(
-            api.rindex("QRKSVS_TDM_SCHED_FP8"),
+            api.rindex("BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED,"),
             api.index("BlockFmhaPipelineEnum::QRKSVS_TDM,"),
         )
-        # No seqlen_q condition gates qr_tdm_fp8_sched.
+        # No seqlen_q condition gates qr_tdm_sched.
         for k in kernels:
             if _is_plain_fp8_sched(k):
                 self.assertNotIn("max_seqlen_q", str(k.F_pipeline.F_constraint))
@@ -2511,19 +2624,19 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 self.assertEqual(
                     k.F_tile.F_occupancy, 1 if k.F_pipeline.F_bias == "bias" else 2
                 )
-        # BLOCKSCALE qr_tdm and qr_tdm_fp8_sched share one kv-scale row via the lcm.
+        # BLOCKSCALE qr_tdm and qr_tdm_sched share one kv-scale row via the lcm.
         self.assertIn("ck_tile::lcm(", pool.render_block_scale_size_kv())
 
     def test_mxfp8_emits_fp8_sched_ahead_of_qr_tdm(self):
         pool, all_kernels = get_fwd_blobs(
             ["gfx1250"], "*d128_mxfp8*", 0, [128], "simplified"
         )
-        kernels = [k for k in all_kernels if k.F_pipeline.tag == "qr_tdm_fp8_sched"]
+        kernels = [k for k in all_kernels if k.F_pipeline.tag == "qr_tdm_sched"]
         self.assertTrue(kernels)
         self.assertEqual({k.F_mode for k in kernels}, {"batch", "group"})
-        # qr_tdm serves the MX calls qr_tdm_fp8_sched rejects.
+        # qr_tdm serves the MX calls qr_tdm_sched rejects.
         self.assertEqual(
-            {k.F_pipeline.tag for k in all_kernels}, {"qr_tdm_fp8_sched", "qr_tdm"}
+            {k.F_pipeline.tag for k in all_kernels}, {"qr_tdm_sched", "qr_tdm"}
         )
         for k in all_kernels:
             with self.subTest(kernel=k.name):
@@ -2531,7 +2644,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 self.assertEqual(k.F_pipeline.F_qscale, "mx")
         for k in kernels:
             with self.subTest(kernel=k.name):
-                self.assertEqual(k.F_pipeline.tag, "qr_tdm_fp8_sched")
+                self.assertEqual(k.F_pipeline.tag, "qr_tdm_sched")
                 self.assertEqual(k.F_pipeline.F_vlayout, "row")
                 self.assertEqual(k.F_pipeline.F_qscale, "mx")
                 self.assertEqual(k.F_tile.F_occupancy, 2)
@@ -2544,10 +2657,10 @@ class TestGfx125V128Codegen(unittest.TestCase):
         )
         api_one = one_dtype.render("test")
         self.assertLess(
-            api_one.rindex("QRKSVS_TDM_SCHED_FP8"),
+            api_one.rindex("BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED,"),
             api_one.index("BlockFmhaPipelineEnum::QRKSVS_TDM,"),
         )
-        # No seqlen_q condition gates qr_tdm_fp8_sched.
+        # No seqlen_q condition gates qr_tdm_sched.
         for k in kernels:
             self.assertNotIn("max_seqlen_q", str(k.F_pipeline.F_constraint))
 
@@ -2651,7 +2764,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     )
                 api = pool.render("test")
                 self.assertLess(
-                    api.rindex("QRKSVS_TDM_SCHED_FP8"),
+                    api.rindex("BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED,"),
                     api.index("BlockFmhaPipelineEnum::QRKSVS_TDM,"),
                 )
 
@@ -2751,7 +2864,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     if dtype != "mxfp8":
                         api = pool.render("test")
                         self.assertLess(
-                            api.rindex("QRKSVS_TDM_SCHED_FP8"),
+                            api.rindex("BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED,"),
                             api.index("BlockFmhaPipelineEnum::QRKSVS_TDM,"),
                         )
 
@@ -2822,7 +2935,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 for k in sched:
                     if k.F_pipeline.F_bias == "bias":
                         self.assertEqual(k.F_tile.F_occupancy, 1)
-                        self.assertIn("_o1_qr_tdm_fp8_sched_", k.name)
+                        self.assertIn("_o1_qr_tdm_sched_", k.name)
 
     def test_fp8_sched_d64_mirrors_d128(self):
         def key(k):
@@ -2847,9 +2960,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     traits[hdim] = Counter(key(k) for k in sched)
                     if hdim == 64:
                         api = pool.render("test")
-                        # qr_tdm serves what qr_tdm_fp8_sched rejects, behind it.
+                        # qr_tdm serves what qr_tdm_sched rejects, behind it.
                         self.assertLess(
-                            api.rindex("QRKSVS_TDM_SCHED_FP8"),
+                            api.rindex("BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED,"),
                             api.index("BlockFmhaPipelineEnum::QRKSVS_TDM,"),
                         )
                         for k in sched:
@@ -2917,11 +3030,11 @@ class TestGfx125V128Codegen(unittest.TestCase):
                         # Besides sched, only qr_tdm, dispatched behind it.
                         self.assertEqual(
                             {k.F_pipeline.tag for k in kernels},
-                            {"qr_tdm_fp8_sched", "qr_tdm"},
+                            {"qr_tdm_sched", "qr_tdm"},
                         )
                         api = pool.render("test")
                         self.assertLess(
-                            api.rindex("QRKSVS_TDM_SCHED_FP8"),
+                            api.rindex("BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED,"),
                             api.index("BlockFmhaPipelineEnum::QRKSVS_TDM,"),
                         )
                         for k in sched:
@@ -2979,7 +3092,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 )
                 # D192/V128 runs the scheduled FP8 pipelines with D128's variants, and
                 # qr_tdm for what they reject.
-                fp8_sched = "qr_tdm_fp8_sched"
+                fp8_sched = "qr_tdm_sched"
                 d192 = [k for k in d192_all if k.F_pipeline.tag == fp8_sched]
                 self.assertTrue(d192)
                 self.assertEqual(
@@ -2996,7 +3109,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                         (t.F_bm0, t.F_bn0, t.F_bk0, t.F_bn1, t.F_bk1, t.F_bk0max),
                         (32 if one_wave else 128, 128, 192, 128, 128, 192),
                     )
-                    # MX, bias and the packed-GQA LDS/VGPR outliers run one workgroup per CU.
+                    # MX and the packed-GQA LDS/VGPR outliers run one workgroup per CU.
                     packed_one = _fp8_sched_kind(k) == "packgqa" and (
                         (
                             dtype == "fp8"
@@ -3010,11 +3123,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     occupancy = (
                         1
                         if not one_wave
-                        and (
-                            k.F_pipeline.F_qscale == "mx"
-                            or k.F_pipeline.F_bias == "bias"
-                            or packed_one
-                        )
+                        and (k.F_pipeline.F_qscale == "mx" or packed_one)
                         else 2
                     )
                     self.assertEqual(
@@ -3100,7 +3209,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
         kernels = []
         for dtype in ("fp16", "bf16"):
             _, selected = get_fwd_blobs(
-                ["gfx1250"], f"*{dtype}*", 600, [128, 192], "simplified"
+                ["gfx1250"], f"*_{dtype}_*", 600, [128, 192], "simplified"
             )
             kernels.extend(selected)
         family = [k for k in kernels if k.F_pipeline.tag == "qr_tdm_sched"]
@@ -3195,7 +3304,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 tiles = [
                     tile
                     for tile in inventory[(hdim, 128)]
-                    if factory.is_tile_supported_by_qr_tdm_sched(tile, hdim)
+                    if factory.is_tile_supported_by_qr_tdm_sched(tile, hdim, dtype)
                 ]
                 # D128: M64xN256, M64xN128, M128xN128, M256xN128; D192: M64xN128, M64xN64, M128xN128, M128xN96, M128xN64.
                 self.assertEqual(len(tiles), 4 if hdim == 128 else 5)
@@ -3203,7 +3312,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     # Runtime selection does not change tile compatibility.
                     self.assertTrue(
                         factory.is_tile_supported_by_qr_tdm_sched(
-                            replace(tile, F_constraint=CppConstraint("false")), hdim
+                            replace(tile, F_constraint=CppConstraint("false")),
+                            hdim,
+                            dtype,
                         )
                     )
                     # Every geometry/occupancy change must reject this pairing.
@@ -3217,6 +3328,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                                     factory.is_tile_supported_by_qr_tdm_sched(
                                         replace(tile, **{descriptor.name: value + 1}),
                                         hdim,
+                                        dtype,
                                     )
                                 )
                 # Callers can tune their inventory without changing later calls.
@@ -3227,122 +3339,6 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 fresh = factory.get_hdim_tile_size_dict(dtype)[(hdim, 128)]
                 restored = next(t for t in fresh if t.name == original_name)
                 self.assertNotEqual(str(restored.F_constraint), "false")
-
-    @unittest.skipUnless(
-        _HIP_HOST_CXX.is_file() and (_ROCM_ROOT / "include").is_dir(),
-        "ROCm clang and HIP headers are required for generated TU host syntax",
-    )
-    def test_sched_generated_occupancy_contract(self):
-        resource_dir = subprocess.run(
-            [str(_HIP_HOST_CXX), "-print-resource-dir"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        ).stdout.strip()
-        hip_wrapper = Path(resource_dir) / "include" / "__clang_hip_runtime_wrapper.h"
-        self.assertTrue(hip_wrapper.is_file(), str(hip_wrapper))
-        _, kernels = get_fwd_blobs(["gfx1250"], "*", 200, [-1], "simplified")
-        candidates = {}
-        diagnostic = "qr_tdm_sched codegen occupancy must match policy tuning"
-        for kernel in kernels:
-            if kernel.F_pipeline.tag == "qr_tdm_sched":
-                key = (
-                    kernel.F_dtype,
-                    kernel.F_hdim,
-                    kernel.F_tile.F_bn0,
-                    kernel.F_tile.F_bn1,
-                )
-                candidates.setdefault(key, kernel)
-            else:
-                self.assertNotIn(diagnostic, kernel.render())
-        # Retain the full-receipt check for both D64 widths and dtypes.
-        _, d64_n128 = get_fwd_blobs(
-            ["gfx1250"], "*d64_*16*_qr_tdm_sched_*", 600, [64], "simplified"
-        )
-        for kernel in d64_n128:
-            if kernel.F_tile.F_bn0 in (128, 256):
-                candidates.setdefault(
-                    (kernel.F_dtype, 64, kernel.F_tile.F_bn0, 64), kernel
-                )
-        _, d128_n256 = get_fwd_blobs(
-            ["gfx1250"], "*d128_*16*_qr_tdm_sched_*", 600, [128], "simplified"
-        )
-        for kernel in d128_n256:
-            if kernel.F_tile.F_bn0 == 256:
-                candidates.setdefault((kernel.F_dtype, 128, 256, 128), kernel)
-        self.assertEqual(
-            set(candidates),
-            {
-                (dtype, head, n, v)
-                for dtype in ("bf16", "fp16")
-                for head, n, v in (
-                    (64, 64, 64),
-                    (128, 128, 128),
-                    (128, 256, 128),
-                    (192, 64, 128),
-                    (192, 96, 128),
-                    (192, 128, 128),
-                )
-            }
-            | {(dtype, 64, n, 64) for dtype in ("bf16", "fp16") for n in (128, 256)},
-        )
-        with tempfile.TemporaryDirectory(
-            prefix="fmha-occupancy-contract-"
-        ) as directory:
-            root = Path(directory)
-            for key, kernel in candidates.items():
-                for changed in (False, True):
-                    with self.subTest(config=key, changed_occupancy=changed):
-                        rendered = (
-                            replace(
-                                kernel,
-                                F_tile=replace(
-                                    kernel.F_tile,
-                                    F_occupancy=kernel.F_tile.F_occupancy + 1,
-                                ),
-                            )
-                            if changed
-                            else kernel
-                        ).render()
-                        self.assertIn(diagnostic, rendered)
-                        source = root / "generated.cpp"
-                        source.write_text(rendered)
-                        result = subprocess.run(
-                            [
-                                str(_HIP_HOST_CXX),
-                                "-x",
-                                "hip",
-                                "--offload-host-only",
-                                "-nogpuinc",
-                                "-nogpulib",
-                                "-include",
-                                str(hip_wrapper),
-                                "-std=c++20",
-                                "-DUSE_NEW_UNIFIED_FRAMEWORK=0",
-                                "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
-                                "-I",
-                                str(_CK_ROOT / "include"),
-                                "-I",
-                                str(_CK_ROOT),
-                                "-I",
-                                str(_CK_ROOT / "library" / "include"),
-                                "-I",
-                                str(_FMHA_EXAMPLE_DIR),
-                                "-I",
-                                str(_ROCM_ROOT / "include"),
-                                "-fsyntax-only",
-                                str(source),
-                            ],
-                            capture_output=True,
-                            text=True,
-                            timeout=60,
-                        )
-                        if changed:
-                            self.assertNotEqual(result.returncode, 0)
-                            self.assertIn(diagnostic, result.stderr)
-                        else:
-                            self.assertEqual(result.returncode, 0, result.stderr)
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_cmake_family_esm2_exact_scope(self):
@@ -3608,10 +3604,10 @@ int main() {
             (48, 48, pertensor, 64, "qr_tdm", True, 128),
             (48, 48, perhead, 64, "qr_tdm", True, 128),
             (64, 32, pertensor, 0, "qr_tdm", True, 128),
-            (64, 64, pertensor, 0, "qr_tdm_fp8_sched", False, None),
+            (64, 64, pertensor, 0, "qr_tdm_sched", False, None),
             # Q scale blocks that split a M128 tile take the bm0=64 qr_tdm tile.
             (64, 64, blockscale, 64, "qr_tdm", True, 64),
-            (64, 64, blockscale, 128, "qr_tdm_fp8_sched", False, None),
+            (64, 64, blockscale, 128, "qr_tdm_sched", False, None),
         ):
             with self.subTest(
                 hdim_q=hdim_q,
@@ -3629,7 +3625,7 @@ int main() {
                     dvpad="t" if padded else "f",
                     spad="f" if pipeline == "qr_tdm" and qscale == blockscale else "t",
                 )
-                if pipeline == "qr_tdm_fp8_sched":
+                if pipeline == "qr_tdm_sched":
                     features["packgqa"] = "f"
                 if bm0:
                     features["bm0"] = bm0
@@ -3647,7 +3643,7 @@ int main() {
                 )
 
     def test_fp8_qr_tdm_serves_head_dims_and_sched_rejects(self):
-        # qr_tdm takes the head dims qr_tdm_fp8_sched lacks and the calls it rejects; the
+        # qr_tdm takes the head dims the FP8 qr_tdm_sched lacks and the calls it rejects; the
         # sched head dims still reach sched first.
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
@@ -3665,14 +3661,14 @@ int main() {
             (96, 96, 96, pertensor, 0, "qr_tdm", True, None),
             (160, 160, 160, pertensor, 0, "qr_tdm", True, None),
             (512, 512, 512, pertensor, 0, "qr_tdm", True, None),
-            (128, 128, 128, pertensor, 0, "qr_tdm_fp8_sched", False, None),
-            (192, 128, 192, pertensor, 0, "qr_tdm_fp8_sched", False, None),
-            (256, 256, 256, pertensor, 0, "qr_tdm_fp8_sched", False, None),
+            (128, 128, 128, pertensor, 0, "qr_tdm_sched", False, None),
+            (192, 128, 192, pertensor, 0, "qr_tdm_sched", False, None),
+            (256, 256, 256, pertensor, 0, "qr_tdm_sched", False, None),
             # Q scale blocks that split sched's M128 tile fall back to qr_tdm: d128 takes its
             # bm0=64 tile, d192/d256 only have bm0=128. Every fp8 head dim drops the unpadded
             # qr_tdm in favor of its head-padded twin.
             (128, 128, 128, blockscale, 64, "qr_tdm", True, 64),
-            (128, 128, 128, blockscale, 128, "qr_tdm_fp8_sched", False, None),
+            (128, 128, 128, blockscale, 128, "qr_tdm_sched", False, None),
             (192, 128, 192, blockscale, 64, "qr_tdm", True, 128),
             (256, 256, 256, blockscale, 64, "qr_tdm", True, 128),
         ):
@@ -3692,7 +3688,7 @@ int main() {
                     dvpad="t" if padded else "f",
                     spad="f" if pipeline == "qr_tdm" else "t",
                 )
-                if pipeline == "qr_tdm_fp8_sched":
+                if pipeline == "qr_tdm_sched":
                     features["packgqa"] = "f"
                 if bm0:
                     features["bm0"] = bm0
@@ -4799,6 +4795,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             )
             self.assertTrue(kernels)
             for k in kernels:
+                # FP8 Q/K/V runs its own main loop and output store.
+                if k.F_dtype in QR_TDM_SCHED_FP8_DTYPES:
+                    continue
                 trait = k.api_trait()
                 cond = str(trait.constraint)
                 expected_max_row = k.F_tile.F_bm0 - 1
