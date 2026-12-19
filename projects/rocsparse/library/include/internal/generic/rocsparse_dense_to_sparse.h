@@ -105,6 +105,11 @@ extern "C" {
 *  \p temp_buffer.
 *
 *  \note
+*  For Blocked ELL, the descriptor's \p ell_cols / \p ell_block_dim limits the number of
+*  non-zero blocks per block row. Conversion fills these slots in increasing column order
+*  and discards any remaining non-zero blocks without reporting an error.
+*
+*  \note
 *  This function is blocking with respect to the host.
 *
 *  \note
@@ -131,6 +136,8 @@ extern "C" {
 *
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
+*  \retval      rocsparse_status_invalid_size during Blocked ELL analysis, the number of columns
+*               plus \p ell_block_dim minus one exceeds \c INT64_MAX.
 *  \retval      rocsparse_status_invalid_pointer \p mat_A, \p mat_B, or \p buffer_size
 *               pointer is invalid.
 *
