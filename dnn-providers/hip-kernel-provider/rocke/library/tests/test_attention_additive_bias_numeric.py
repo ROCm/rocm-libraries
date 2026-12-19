@@ -509,7 +509,8 @@ def _fp8_cache(cache, scale, kv_dtype=_FP8_KV_DTYPE):
     else:
         codes = storage.encode(cache / scale, kv_dtype)
         values = storage.decode(codes, kv_dtype)
-    return DeviceArray(codes, kv_dtype), values * scale
+    # fnuz is a spec flag: the bytes are an fp8e4m3 device array either way.
+    return DeviceArray(codes, _FP8_KV_DTYPE), values * scale
 
 
 def _nan_lse(total_q, hq):
