@@ -5466,13 +5466,10 @@ void TreeNode::DetermineBufferMemory(size_t& tmpBufSize,
 {
     if(nodeType == NT_LEAF)
     {
-        // fused Bluestein stages writing to OB_TEMP_BLUESTEIN write at an offset
-        // reserved for the transform of the chirp signal (padded_length elements)
-        // TODO: revise this once offsets are handled natively in data_set_t struct
+        // fused Bluestein stages store following their convolution buffer layout
         auto obOut_elem_count
             = blue && blue->get_conv_buf_layout(io_data_label::OUTPUT)
                   ? blue->get_conv_buf_layout(io_data_label::OUTPUT)->buffer_element_count()
-                        + (obOut == OB_TEMP_BLUESTEIN ? blue->get_padded_length() : 0)
                   : compute_ptrdiff(LengthForOutStride(), outStride, batch, oDist);
 
         if(scheme == CS_KERNEL_CHIRP && blue)

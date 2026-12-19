@@ -643,6 +643,10 @@ public:
         // for fused-Bluestein's BFT_FWD_CHIRP_MUL and BFT_INV_CHIRP_MUL
         // stages (only). These stages re-interpret the padded_length as
         // the product of 2 smaller lengths (1D-via-2D transforms).
+        // The layouts' offsets only describe indexing that is hardcoded in the kernels:
+        // the BFT_INV_CHIRP_MUL SBCC load and the BFT_FWD_CHIRP_MUL SBRC store add
+        // padded_length to their indices to skip the chirp's FFT. Unlike the offsets
+        // of a node's I/O data, these offsets must not be applied to the buffer pointers.
         const std::optional<data_set_t>& get_conv_buf_layout(io_data_label io) const
         {
             return io == io_data_label::INPUT ? conv_buf_layout_in : conv_buf_layout_out;
@@ -1113,6 +1117,17 @@ public:
     // reads the chirp table.
     bool NeedsChirp() const;
 
+    // Data set that this node's kernel reads from the node's input buffer, or nothing
+    // if the kernel reads none.  The data set is relative to the node's input
+    // pointer(s) (DeviceCallIn::bufIn), in which pointer arithmetic already resolved
+    // the offset of the node's input data: the data set's offset is only what the
+    // kernel, or the code launching it (e.g., RTCKernelBluesteinMulti::get_launch_args
+    // for CS_KERNEL_FFT_MUL), adds on top of those pointer(s).
+    // A kernel that is not special-cased is assumed to read all of the node's input
+    // data, as given by length, inStride, batch and iDist.
+    // TODO: AIFFT-543 should unify logic and clean that up
+    std::optional<data_set_t> GetKernelInputDataSet() const;
+
     BluesteinFuseType GetBluesteinFuseType() const
     {
         return blue ? blue->get_fuse_type() : BluesteinFuseType::BFT_NONE;
@@ -1278,20 +1293,10 @@ public:
             return ptrdiff;
         // Fused Bluestein kernels index the Bluestein work buffer in the same
         // kernel, over the same lengths but with the Bluestein strides + dist.
+        // The layout's offset is part of that in-kernel indexing, so it counts
+        // here (buffer_element_count() includes it).
         // Whichever side reaches further decides the integer type.
-        const auto fuse_type = GetBluesteinFuseType();
-
-        // The INV_CHIRP_MUL CC load and FWD_CHIRP_MUL RC store add the padded length to the
-        // index in-kernel, to skip the chirp's FFT stored first in the Bluestein buffer.
-        const bool offset_by_padded_length
-            = (io == io_data_label::INPUT && fuse_type == BFT_INV_CHIRP_MUL
-               && scheme == CS_KERNEL_STOCKHAM_BLOCK_CC)
-              || (io == io_data_label::OUTPUT && fuse_type == BFT_FWD_CHIRP_MUL
-                  && scheme == CS_KERNEL_STOCKHAM_BLOCK_RC);
-
-        return std::max(ptrdiff,
-                        blue->get_conv_buf_layout(io)->buffer_element_count() - 1
-                            + (offset_by_padded_length ? blue->get_padded_length() : 0));
+        return std::max(ptrdiff, blue->get_conv_buf_layout(io)->buffer_element_count() - 1);
     };
 
     // Max stride or dist packed into the kernel argument buffer for a given
