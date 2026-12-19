@@ -677,17 +677,22 @@ TEST(rocfft_UnitTest, log_levels)
 
         // enumerate all known log levels and direct all of the logs to nowhere
         EnvironmentSetTemp layer("ROCFFT_LAYER", std::to_string(0xffffffff).c_str());
+        // Linux has the concept of an always-full special file, so
+        // send bigger log data there to exercise what happens when
+        // the log system runs out of disk space
 #ifdef _WIN32
         static const char* log_output = "NUL";
+        static const char* log_full   = "NUL";
 #else
         static const char* log_output = "/dev/null";
+        static const char* log_full   = "/dev/full";
 #endif
         EnvironmentSetTemp log_trace_path("ROCFFT_LOG_TRACE_PATH", log_output);
         EnvironmentSetTemp log_bench_path("ROCFFT_LOG_BENCH_PATH", log_output);
         EnvironmentSetTemp log_profile_path("ROCFFT_LOG_PROFILE_PATH", log_output);
         EnvironmentSetTemp log_plan_path("ROCFFT_LOG_PLAN_PATH", log_output);
-        EnvironmentSetTemp log_kernelio_path("ROCFFT_LOG_KERNELIO_PATH", log_output);
-        EnvironmentSetTemp log_rtc_path("ROCFFT_LOG_RTC_PATH", log_output);
+        EnvironmentSetTemp log_kernelio_path("ROCFFT_LOG_KERNELIO_PATH", log_full);
+        EnvironmentSetTemp log_rtc_path("ROCFFT_LOG_RTC_PATH", log_full);
         EnvironmentSetTemp log_tuning_path("ROCFFT_LOG_TUNING_PATH", log_output);
         EnvironmentSetTemp log_graph_path("ROCFFT_LOG_GRAPH_PATH", log_output);
 
