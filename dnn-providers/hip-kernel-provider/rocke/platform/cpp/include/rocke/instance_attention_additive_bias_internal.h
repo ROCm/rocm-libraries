@@ -23,6 +23,7 @@
 #ifndef ROCKE_INSTANCE_ATTENTION_ADDITIVE_BIAS_INTERNAL_H
 #define ROCKE_INSTANCE_ATTENTION_ADDITIVE_BIAS_INTERNAL_H
 
+#include <stdbool.h>
 #include <string.h>
 
 #include "rocke/ir.h"
@@ -35,47 +36,8 @@
  * live key. Each dense kernel holds mask_sentinel < this < floor * log2 e for its
  * own sentinel (Python's check_bias_constants). */
 #define ROCKE_ADDITIVE_BIAS_LIVE_ROW_MIN (-0x1p98)
-
-typedef struct rocke_additive_bias_params
-{
-    rocke_value_t* ptr;
-    rocke_value_t* batch_stride;
-    rocke_value_t* head_stride;
-    rocke_value_t* sq_stride;
-} rocke_additive_bias_params_t;
-
-/* Appended after all other params, in this order; must match the host launcher
- * signature (append_additive_bias_signature). */
-static inline rocke_additive_bias_params_t rocke_declare_additive_bias_params(rocke_ir_builder_t* b)
-{
-    rocke_additive_bias_params_t p;
-    rocke_param_opts_t o;
-    memset(&o, 0, sizeof(o));
-    o.readonly = true;
-    o.readonly_set = true;
-    o.align = 4;
-    o.align_set = true;
-    p.ptr = rocke_b_param(b, "additive_bias_ptr", rocke_ptr_type(b, rocke_f32(), "global"), &o);
-    p.batch_stride = rocke_b_param(b, "additive_bias_batch_stride", rocke_i32(), NULL);
-    p.head_stride = rocke_b_param(b, "additive_bias_head_stride", rocke_i32(), NULL);
-    p.sq_stride = rocke_b_param(b, "additive_bias_sq_stride", rocke_i32(), NULL);
-    return p;
-}
-
-/* Element index of key 0 in the bias row of (seq_idx, q_head, q_row). Loop-invariant
- * for a query row, so a kernel can hoist it out of its KV loop. */
-static inline rocke_value_t* rocke_additive_bias_row(rocke_ir_builder_t* b,
-                                                     const rocke_additive_bias_params_t* p,
-                                                     rocke_value_t* seq_idx,
-                                                     rocke_value_t* q_head,
-                                                     rocke_value_t* q_row)
-{
-    rocke_value_t* batch_off = rocke_b_mul(b, p->batch_stride, seq_idx);
-    rocke_value_t* head_off = rocke_b_mul(b, p->head_stride, q_head);
-    rocke_value_t* base = rocke_b_add(b, batch_off, head_off);
-    rocke_value_t* row_off = rocke_b_mul(b, p->sq_stride, q_row);
-    return rocke_b_add(b, base, row_off);
-}
+/* log2 e of _attention_additive_bias.py. */
+#define ROCKE_ADDITIVE_BIAS_LOG2E 1.4426950408889634
 
 /* The constants of the floored bias path, score + max(bias, floor) * log2 e. The
  * bias is converted in quarter units (bias * log2 e / 4 cannot overflow fp32 even
@@ -98,6 +60,55 @@ static inline rocke_bias_floor_t
     f.four = rocke_b_const_f32(b, 4.0);
     f.zero = rocke_b_const_f32(b, 0.0);
     return f;
+}
+
+typedef struct rocke_additive_bias_params
+{
+    rocke_value_t* ptr;
+    rocke_value_t* batch_stride;
+    rocke_value_t* head_stride;
+    rocke_value_t* sq_stride;
+    bool floored;
+    rocke_bias_floor_t floor;
+} rocke_additive_bias_params_t;
+
+/* Declared after the kernel's runtime kernargs and before any optional LSE pointer,
+ * in this order; must match the host launcher signature (append_additive_bias_signature). ``floored`` also emits the floor
+ * constants, as declare_additive_bias_params(floored=True) does. */
+static inline rocke_additive_bias_params_t rocke_declare_additive_bias_params(rocke_ir_builder_t* b,
+                                                                              bool floored)
+{
+    rocke_additive_bias_params_t p;
+    rocke_param_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.readonly = true;
+    o.readonly_set = true;
+    o.align = 4;
+    o.align_set = true;
+    p.ptr = rocke_b_param(b, "additive_bias_ptr", rocke_ptr_type(b, rocke_f32(), "global"), &o);
+    p.batch_stride = rocke_b_param(b, "additive_bias_batch_stride", rocke_i32(), NULL);
+    p.head_stride = rocke_b_param(b, "additive_bias_head_stride", rocke_i32(), NULL);
+    p.sq_stride = rocke_b_param(b, "additive_bias_sq_stride", rocke_i32(), NULL);
+    p.floored = floored;
+    memset(&p.floor, 0, sizeof(p.floor));
+    if(floored)
+        p.floor = rocke_make_bias_floor(b, ROCKE_ADDITIVE_BIAS_FLOOR, ROCKE_ADDITIVE_BIAS_LOG2E);
+    return p;
+}
+
+/* Element index of key 0 in the bias row of (seq_idx, q_head, q_row). Loop-invariant
+ * for a query row, so a kernel can hoist it out of its KV loop. */
+static inline rocke_value_t* rocke_additive_bias_row(rocke_ir_builder_t* b,
+                                                     const rocke_additive_bias_params_t* p,
+                                                     rocke_value_t* seq_idx,
+                                                     rocke_value_t* q_head,
+                                                     rocke_value_t* q_row)
+{
+    rocke_value_t* batch_off = rocke_b_mul(b, p->batch_stride, seq_idx);
+    rocke_value_t* head_off = rocke_b_mul(b, p->head_stride, q_head);
+    rocke_value_t* base = rocke_b_add(b, batch_off, head_off);
+    rocke_value_t* row_off = rocke_b_mul(b, p->sq_stride, q_row);
+    return rocke_b_add(b, base, row_off);
 }
 
 /* score + bias * rcp_ln2; with a floor, score + max(bias, floor) * log2 e, where
@@ -182,8 +193,10 @@ static inline void rocke_add_additive_bias_x4_at(rocke_ir_builder_t* b,
     }
 }
 
-/* score + bias[idx] / ln2. Where ``mask`` is false (padding rows, tail columns)
- * the lane loads element 0 instead of an out-of-range index and adds 0. */
+/* score + bias[idx] / ln2, floored when ``p`` is (_floored_term: a finite bias is
+ * raised to the floor; -inf, +inf and NaN pass through). Where ``mask`` is false
+ * (padding rows, tail columns) the lane loads element 0 instead of an out-of-range
+ * index and adds 0. */
 static inline rocke_value_t* rocke_add_additive_bias(rocke_ir_builder_t* b,
                                                      rocke_value_t* score,
                                                      const rocke_additive_bias_params_t* p,
@@ -195,6 +208,7 @@ static inline rocke_value_t* rocke_add_additive_bias(rocke_ir_builder_t* b,
                                                      rocke_value_t* rcp_ln2)
 {
     rocke_value_t* row = rocke_additive_bias_row(b, p, seq_idx, q_head, q_row);
-    return rocke_add_additive_bias_at(b, score, p, row, col, mask, rcp_ln2, NULL);
+    return rocke_add_additive_bias_at(
+        b, score, p, row, col, mask, rcp_ln2, p->floored ? &p->floor : NULL);
 }
 #endif

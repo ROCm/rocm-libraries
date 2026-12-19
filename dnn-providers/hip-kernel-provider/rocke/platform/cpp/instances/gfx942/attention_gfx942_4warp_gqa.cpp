@@ -138,6 +138,16 @@ static bool fwg_supports_spec(const rocke_attention_tiled_2d_spec_t* spec,
     a.ring_depth = spec->ring_depth;
     a.k_slice_hd = spec->k_slice_hd;
     a.use_d256_fast = use_d256_fast;
+    /* The args struct has no bias field (adding one needs an ABI bump), so mirror
+     * supports_tiled_2d's bias refusal here. */
+    if(spec->use_additive_bias && (use_d256_fast || spec->use_mfma_32x32x8))
+    {
+        fwg_set_msg(reason,
+                    reason_cap,
+                    "use_additive_bias on gfx942 supports only the narrow 16x16 path, "
+                    "not the 4-warp GQA kernel or use_mfma_32x32x8");
+        return false;
+    }
     return rocke_gfx942_attention_tiled_2d_supports(&a, reason, reason_cap);
 }
 
@@ -1408,6 +1418,12 @@ static rocke_kernel_def_t*
                  ROCKE_ERR_NOTIMPL,
                  "LSE output is not implemented on the gfx942 4-warp GQA builder (finite "
                  "-1e30 max sentinel, no l == 0 guard, fixed 17-argument ABI)");
+        return NULL;
+    }
+    if(spec->use_additive_bias)
+    {
+        /* This body has no score-bias path; the selectors never route bias here. */
+        fwg_fail(b, ROCKE_ERR_NOTIMPL, "4-warp GQA kernel does not support additive bias");
         return NULL;
     }
     if(spec->use_i64_kv_addr)

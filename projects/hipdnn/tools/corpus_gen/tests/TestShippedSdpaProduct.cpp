@@ -74,7 +74,7 @@ TEST(TestShippedSdpaProduct, EveryShippedSdpaCombinationIsExploredAndNoDeclaredV
         const auto all = detail::categoricalCombinations(metadata.parameters, 0, 0, total);
         EXPECT_EQ(all.size(), total) << operation;
         // is_causal 2 x alignment 2 x dtype (the forward's 7, the backward's 3) x value_head_dim
-        // 2 x layout 5 x scale 3 x window 4 x sink_dtype 3, then the forward's 10 forms and
+        // 2 x layout 5 x scale 3 x window 4 x sink_dtype 3, then the forward's 12 forms and
         // generate_stats 2, the backward's 11 forms.
         EXPECT_EQ(total, operation == "sdpa_fwd" ? SDPA_FWD_COMBINATIONS : SDPA_BWD_COMBINATIONS)
             << operation;
@@ -133,7 +133,7 @@ TEST(TestShippedSdpaProduct, TheSampledCombinationsAreTheSeedsOwn)
     // Past the bound a seed reproduces its own sample and another seed samples other
     // combinations, so a corpus regenerated under a new seed reaches combinations the first did
     // not. Keyed by its round number alone, the walk gave every seed the same 1024 of the
-    // forward's 38872 combinations that can hold a problem. Each seed's sample keeps every
+    // forward's 50296 combinations that can hold a problem. Each seed's sample keeps every
     // form at half its due share or more, as the default seed's does.
     for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
     {
@@ -173,7 +173,7 @@ TEST(TestShippedSdpaProduct, TheSampledCombinationsAreTheSeedsOwn)
             std::set_intersection(
                 first.begin(), first.end(), other.begin(), other.end(), std::back_inserter(shared));
             // Two independent samples of 1024 from 11790 or more (the backward's live
-            // combinations; the forward has 38872) share about 100 at most.
+            // combinations; the forward has 50296) share about 100 at most.
             EXPECT_LT(shared.size(), first.size() / 4)
                 << operation << " seeds 1 and " << seed << " share " << shared.size() << " of "
                 << first.size() << " combinations";
@@ -297,8 +297,9 @@ TEST(TestShippedSdpaProduct, SizesAreRakedOverTheCombinationsThatCanHoldAProblem
     // 5 * 1008 + 2 * (4480 + 1008 - 672) + (4032 + 1008 - 252) + 5040 + (5376 + 84) = 29960, and
     // the same at each other. The fp16 and bf16 sink types are empty everywhere else too, but
     // for the sink form's 816 live combinations of that dtype each:
-    // 3 * 29960 + 2 * (67200 - 29960) - 2 * 816 = 162728.
-    EXPECT_EQ(empty, 162728U);
+    // 3 * 31976 + 2 * (80640 - 31976) - 2 * 816 = 191624 with the two FP32 bias forms, which
+    // leave a sink type 1008 combinations empty each like the five plain forms (7 * 1008, not 5 * 1008).
+    EXPECT_EQ(empty, 191624U);
     EXPECT_NEAR(window["none"] / all, 0.5, 1e-6);
     EXPECT_NEAR(window["local_128"] / all, 1.0 / 6.0, 1e-6);
     EXPECT_NEAR(layout["bshd"] / all, 2.0 / 6.0, 1e-6);
@@ -318,14 +319,14 @@ TEST(TestShippedSdpaProduct, SizesAreRakedOverTheCombinationsThatCanHoldAProblem
     EXPECT_NEAR(dtype["fp8_e5m2_fnuz"] / all, 1.0 / 29.0, 1e-6);
     // The form carries no weight: a form's share is its share of the combinations that can hold
     // a problem, less for the five that the declaration's constraints leave fewer of than the
-    // other five (those hold 5712 of their 20160 combinations each; scale_unset and scale_tensor
+    // other seven (those hold 5712 of their 20160 combinations each; scale_unset and scale_tensor
     // 1904, ragged 1932, alibi 1680 and paged 1260) and more for sink (7344: its fp16 and bf16
     // graphs once more with the sink in Q's type), and no form is left out: paged, the fewest,
-    // holds about 0.038.
+    // holds about 0.031.
     EXPECT_TRUE(metadata.find("form")->weights.empty());
     for(const auto& [name, held] : form)
     {
-        EXPECT_GT(held / all, 0.035) << name;
+        EXPECT_GT(held / all, 0.03) << name;
     }
     EXPECT_GT(form["sink"], form["scale_unset"]);
     EXPECT_GT(form["sink"], form["ragged"]);

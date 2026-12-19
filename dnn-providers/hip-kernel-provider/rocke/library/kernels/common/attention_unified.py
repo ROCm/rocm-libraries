@@ -70,6 +70,7 @@ from rocke.runtime.torch_interop import is_torch_tensor
 from kernels.common.attention_dense_kv_split import max_segments_for_extent
 
 from ._attention_additive_bias import (
+    ADDITIVE_BIAS_TILED_ARCHES,
     ADDITIVE_BIAS_INDEX_LIMIT,
     append_additive_bias_signature,
     check_additive_bias_reach,
@@ -616,6 +617,36 @@ _LSE_ARCHES = ("gfx942", "gfx950")
 _LSE_PATHS = {"3d": "split-KV", "tiled 2D": "tiled 2D"}
 
 
+def _reject_additive_bias(
+    problem: UnifiedAttentionProblem, arch: str
+) -> Optional[Tuple[bool, str]]:
+    """The additive bias exists in the tiled 2D and split-KV kernels of
+    ``ADDITIVE_BIAS_TILED_ARCHES`` only."""
+    if problem.use_additive_bias and arch not in ADDITIVE_BIAS_TILED_ARCHES:
+        return False, (
+            "additive bias is only implemented on "
+            + " and ".join(ADDITIVE_BIAS_TILED_ARCHES)
+        )
+    return None
+
+
+def _additive_bias_spec_fields(problem: UnifiedAttentionProblem, arch: str) -> dict:
+    """``use_additive_bias`` for the specs of the arches that declare it; the other
+    arches' do not, so they get nothing."""
+    if arch in ADDITIVE_BIAS_TILED_ARCHES:
+        return {"use_additive_bias": problem.use_additive_bias}
+    return {}
+
+
+def _additive_bias_gate_fields(problem: UnifiedAttentionProblem, arch: str) -> dict:
+    """``use_additive_bias`` for the ``supports_tiled_2d`` of the arches that declare
+    it, which is gfx942's; gfx950's gate does not (its spec refuses the bias paths
+    that have no bias site), so it gets nothing."""
+    if arch == "gfx942":
+        return {"use_additive_bias": problem.use_additive_bias}
+    return {}
+
+
 def _reject_lse(
     problem: UnifiedAttentionProblem, arch: str, path: str
 ) -> Optional[Tuple[bool, str]]:
@@ -648,7 +679,10 @@ _GFX942_4WARP_LSE_REFUSAL = (
 def _scalar_additive_bias_refusal(kind: str) -> str:
     """Why the scalar ``kind`` ("2D" or "3D") kernel refuses an additive-bias
     problem: it has no bias score site, so it would drop the bias silently."""
-    return f"scalar {kind} kernel: additive bias runs on the gfx950 tiled kernels only"
+    return (
+        f"scalar {kind} kernel: additive bias runs on the "
+        f"{'/'.join(ADDITIVE_BIAS_TILED_ARCHES)} tiled kernels only"
+    )
 
 
 def supports_native_unified_attention(
@@ -728,8 +762,9 @@ def supports_native_unified_attention_tiled(
         return rejected
     if arch == "gfx1250" and problem.softcap > 0:
         return False, "gfx1250 tiled 2D does not support softcap yet"
-    if problem.use_additive_bias and arch != "gfx950":
-        return False, "additive bias is only implemented on gfx950"
+    rejected = _reject_additive_bias(problem, arch)
+    if rejected is not None:
+        return rejected
     _, _, supports_tiled_2d = _tiled_2d_impl(arch)
     gfx942_bf16_wide = _enable_gfx942_bf16_flash(problem, arch)
     if gfx942_bf16_wide:
@@ -756,6 +791,7 @@ def supports_native_unified_attention_tiled(
             use_transposed_qk_32x32=True,
             use_k_single_buffer=single_k,
             use_conflict_free_v_store=use_cfvst,
+            use_additive_bias=problem.use_additive_bias,
             # This branch reaches gfx942's gate too, so it needs the same ring
             # parameters as the general path below, or the estimate here sizes a
             # different kernel than _tiled_spec_from_problem builds. Reachable
@@ -809,6 +845,9 @@ def supports_native_unified_attention_tiled(
             if arch == "gfx942"
             else {}
         ),
+        # Passed only where the arch's supports_tiled_2d declares it, for the
+        # same reason as above.
+        **_additive_bias_gate_fields(problem, arch),
     )
 
 
@@ -831,8 +870,9 @@ def supports_native_unified_attention_3d_tiled(
     rejected = _reject_fp8_format_arch_mismatch(problem, arch)
     if rejected is not None:
         return rejected
-    if problem.use_additive_bias and arch != "gfx950":
-        return False, "additive bias is only implemented on gfx950"
+    rejected = _reject_additive_bias(problem, arch)
+    if rejected is not None:
+        return rejected
     # Rejected here rather than by the spec, so auto dispatch falls back to 2D.
     if arch == "gfx942" and _enable_i64_kv_addr_3d(problem, arch):
         return False, (

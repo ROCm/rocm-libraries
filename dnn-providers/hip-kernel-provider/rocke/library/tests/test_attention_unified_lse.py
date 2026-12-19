@@ -604,13 +604,13 @@ def _run(problem, **overrides):
 # The problem flags and launch arguments that let each optional input through its own
 # checks, so the overlap check is what a test of it meets, the input's shape, and what
 # the launch does once that input clears the overlap check: the stubbed split-KV launch
-# (None), or the refusal the gfx942 routing gives a bias launch.
+# (None), or the refusal the routing gives that input's launch.
 _OPTIONAL_INPUT_ARGS = {
     "additive_bias": (
         {"use_additive_bias": True},
         {"additive_bias_sq_stride": 0},
         (4096,),
-        "scalar 2D kernel: additive bias runs on the gfx950 tiled kernels only",
+        None,
     ),
     "sinks": ({}, {}, (32,), None),
     "alibi_slopes": ({}, {}, (32,), None),
@@ -624,7 +624,7 @@ def test_runner_refuses_an_output_that_shares_an_optional_inputs_memory(runner, 
     the ALiBi slopes and the query bias, so an O whose bytes meet one of them is
     refused before anything is routed or launched, LSE on or off. The same array
     on the byte after O's last one clears that check: the launch then goes on to
-    the routing (here gfx942, which launches split-KV or refuses a bias)."""
+    the routing (here gfx942, which launches split-KV)."""
     flags, args, shape, after_refusal = _OPTIONAL_INPUT_ARGS[name]
     problem = _problem(**flags)
     q = HostArray((4, 32, 128), problem.dtype)

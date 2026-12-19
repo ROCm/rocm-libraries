@@ -226,15 +226,15 @@ class AttentionRequest(OperatorRequest):
     # Dense additive attention bias ``[B|1, H|1, Sq|1, Sk]`` (unit-stride keys)
     # added to the scaled scores; ``attn_bias_dtype`` is exactly one of
     # ``ATTN_BIAS_DTYPES`` ("f32" or "q", the Q dtype) on the RDNA WMMA
-    # candidates. A candidate must declare the "attn_bias" feature. The gfx950
-    # unified 2D/3D path also serves this, with an f32 bias only (q_dtype bias
-    # is refused there). Unpinned, the generic unified 2D/3D candidates select
+    # candidates. A candidate must declare the "attn_bias" feature. The gfx942 and
+    # gfx950 unified 2D/3D paths also serve this, with an f32 bias only (q_dtype
+    # bias is refused there). Unpinned, the generic unified 2D/3D candidates select
     # the path and the runner (``run_unified_attention_torch``) builds the
     # kernel from the problem and takes the bias as ``additive_bias`` plus its
     # strides, as the SDPA binding does; those candidates have no binding. A
     # pinned tuning spec declaring attn_bias binds it from
-    # ``tensors["attn_bias"]`` (every gfx950 geometry except the non-transposed
-    # wide32 path declares it; see gfx950_unified.py's _variant_features).
+    # ``tensors["attn_bias"]`` (every geometry declares it except the 32x32 atom
+    # paths and the gfx942 4-warp GQA builder; see candidate.py's _variant_features).
     use_attn_bias: bool = False
     attn_bias_dtype: str = "f32"
     kv_layout: str = "paged"  # "paged" | "strided" (non-paged decode)
@@ -1044,6 +1044,19 @@ class AttentionSpec:
         return kernel_name_join(*parts)
 
 
+def identity_omit_names(spec_type: type) -> tuple:
+    """Fields a spec class lists in ``_IDENTITY_OMIT_WHEN_OFF``: added after
+    stored ids existed, so identity payloads leave them out while they are off."""
+    return tuple(getattr(spec_type, "_IDENTITY_OMIT_WHEN_OFF", ()))
+
+
+def _identity_omitted(spec) -> frozenset:
+    """The ``_IDENTITY_OMIT_WHEN_OFF`` fields of ``spec`` that are off."""
+    return frozenset(
+        name for name in identity_omit_names(type(spec)) if not getattr(spec, name)
+    )
+
+
 def _dense_kernel_module(arch: str):
     if arch == "gfx950":
         from kernels.gfx950 import attention_dense
@@ -1145,6 +1158,8 @@ class AttentionTuningSpec:
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
             # of the same names) and the opt-in gfx950 split-KV reduce flag
             # ``use_scalar_reduce`` are left out the same way while they are off.
+            # _identity_omitted does the same for the fields a spec class lists.
+            omitted = _identity_omitted(spec)
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
@@ -1158,6 +1173,7 @@ class AttentionTuningSpec:
                     and not getattr(spec, f.name)
                 )
                 and not (f.name == "lse_layout" and spec.lse_layout == "token_major")
+                and f.name not in omitted
             )
 
         return (

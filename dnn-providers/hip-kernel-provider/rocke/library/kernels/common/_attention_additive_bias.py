@@ -1,18 +1,19 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Additive attention bias for the gfx950 tiled 2D and 3D split-KV kernels and the
-gfx950 and gfx942 dense kernels. The RDNA WMMA kernels (gfx11 / gfx12) carry
-their own bias path (``bias`` spec field, fp32 or Q dtype) and do not use this
+"""Additive attention bias for the gfx942 and gfx950 tiled 2D and 3D split-KV
+kernels and the gfx950 and gfx942 dense kernels. The RDNA WMMA kernels (gfx11 / gfx12)
+carry their own bias path (``bias`` spec field, fp32 or Q dtype) and do not use this
 module.
 
 The fp32 bias is read at element
 ``seq*batch_stride + q_head*head_stride + q_row*sq_stride + col`` (Sk stride 1;
 a stride of 0 broadcasts that dimension), where ``q_head`` is the query head.
-It is added to the log2-domain score: after any softcap in the tiled kernels
-(``softcap(QK * scale) + bias``), before the mask in the dense kernel. The
-device side used by the tiled 2D and 3D builders and the gfx950 dense builder is
-mirrored by instance_attention_additive_bias_internal.h in the C++ engine; the
-gfx942 dense builder is Python only, and the C++ lowerer lowers the IR it emits.
+It is added to the score in natural units, as the kernels scale it into the log2
+domain: after any softcap in the tiled kernels (``softcap(QK * scale) + bias``),
+before the mask in the dense kernel. The device side used by the tiled 2D and 3D
+builders and the gfx950 dense builder is mirrored by
+instance_attention_additive_bias_internal.h in the C++ engine; the gfx942 dense
+builder is Python only, and the C++ lowerer lowers the IR it emits.
 
 Device side: :func:`declare_additive_bias_params` adds the four kernel params,
 :func:`additive_bias_row` computes a query row's base index once, and
@@ -33,9 +34,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 from rocke.core.ir import F32, I32, I64, IRBuilder, PtrType, Value
+
+# Arches whose tiled 2D and 3D split-KV kernels implement the additive bias; the one
+# list every arch gate, spec build and dispatch candidate reads.
+ADDITIVE_BIAS_TILED_ARCHES = ("gfx942", "gfx950")
 
 # Stride params in ABI order, after the pointer. Shared by the kernel params and
 # the host launcher signature, which packs kernargs by position.
@@ -50,6 +55,9 @@ _STRIDES = ("batch", "head", "sq")
 # it once, as the inclusive MAX_BIAS_INDEX = 2**31 - 1.
 ADDITIVE_BIAS_INDEX_LIMIT = 2**31
 
+# log2 e, the natural-log to log2 conversion of the floored bias path.
+_LOG2E = 1.4426950408889634
+
 
 @dataclass(frozen=True)
 class AdditiveBiasParams:
@@ -57,14 +65,25 @@ class AdditiveBiasParams:
     batch_stride: Value
     head_stride: Value
     sq_stride: Value
+    # Set by ``declare_additive_bias_params(floored=True)``; add_additive_bias then
+    # raises a finite bias to BIAS_FLOOR.
+    floor: Optional["BiasFloor"] = None
 
 
-def declare_additive_bias_params(b: IRBuilder) -> AdditiveBiasParams:
-    """The four kernel params, appended after all others; must match
-    :func:`append_additive_bias_signature`."""
+def declare_additive_bias_params(
+    b: IRBuilder, *, floored: bool = False
+) -> AdditiveBiasParams:
+    """The four kernel params, declared after the kernel's runtime kernargs and before
+    any optional LSE pointer; must match
+    :func:`append_additive_bias_signature`. ``floored`` also builds the
+    :class:`BiasFloor` constants once, for kernels whose masked score is -inf:
+    without it a finite bias below about -2.36e38 (``finfo(float32).min`` padding)
+    overflows to -inf in log2 units, and a row of such keys reads as dead instead
+    of the uniform softmax the reference computes."""
     ptr = b.param("additive_bias_ptr", PtrType(F32, "global"), readonly=True, align=4)
     strides = [b.param(f"additive_bias_{s}_stride", I32) for s in _STRIDES]
-    return AdditiveBiasParams(ptr, *strides)
+    floor = make_bias_floor(b, BIAS_FLOOR, _LOG2E) if floored else None
+    return AdditiveBiasParams(ptr, *strides, floor=floor)
 
 
 def append_additive_bias_signature(sb) -> None:
@@ -283,12 +302,12 @@ def add_additive_bias(
     mask: Value,
     rcp_ln2: Value,
 ) -> Value:
-    """Return ``score + bias[idx] / ln2``. Where ``mask`` is false (padding rows,
-    tail columns) the lane loads element 0 instead of an out-of-range index and
-    adds 0."""
+    """Return ``score + bias[idx] / ln2``, floored when ``p`` carries a floor.
+    Where ``mask`` is false (padding rows, tail columns) the lane loads element 0
+    instead of an out-of-range index and adds 0."""
     row = additive_bias_row(b, p, seq_idx=seq_idx, q_head=q_head, q_row=q_row)
     return add_additive_bias_at(
-        b, score, p, row=row, col=col, mask=mask, rcp_ln2=rcp_ln2
+        b, score, p, row=row, col=col, mask=mask, rcp_ln2=rcp_ln2, floor=p.floor
     )
 
 

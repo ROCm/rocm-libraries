@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""On-GPU numeric lane for additive attention bias on gfx950.
+"""On-GPU numeric lane for additive attention bias on gfx942 and gfx950.
 
 Drives ``run_unified_attention_torch`` on ``rocke.runtime`` device arrays with an
 fp32 additive bias on both the 2D tiled (``backend="tiled"``) and 3D split-KV
@@ -26,20 +26,26 @@ fp8 K/V cache (plus the fp8 single-batch transposed 32x32 combo) and the LSE
 output. A -inf bias group masks whole key columns, one whole query row (output
 0, LSE -inf) and, on 3D, one whole split-KV segment, which the reduce must drop
 without emptying a row. A dispatcher group binds an
-``AttentionRequest(use_attn_bias=True)`` to a gfx950 tuning candidate with
-``tensors["attn_bias"]`` and launches it through the candidate's binding.
+``AttentionRequest(use_attn_bias=True)`` to a tuning candidate of the device's arch
+with ``tensors["attn_bias"]`` and launches it through the candidate's binding.
+
+The groups run on whichever of gfx942 / gfx950 the device is. gfx942 serves
+every 2D bias problem on its narrow 16x16 path; the combo cohorts, the top-left
+and no-mask alignments and an fp8 K/V cache on 2D are gfx950-only, and gfx942
+runs its fp8 K/V group on 3D with an fnuz cache.
 
 Bias addressing (element strides; Sk stride is always 1):
 ``bias[seq_idx*batch_stride + q_head*head_stride + q_local*sq_stride + k_abs]``.
 A stride of 0 broadcasts that dimension. ``q_head`` is the *query* head, so
 the GQA cases check that a per-query-head bias is not collapsed onto KV heads.
 
-The numeric tests are marked ``gpu`` and skip off a gfx950 device. The
+The numeric tests are marked ``gpu`` and skip off a gfx942 or gfx950 device (the
+gfx950-only groups skip off a gfx950 device). The
 argument-validation tests at the bottom run on host-only array stand-ins, so they
 need neither a GPU nor torch, except the offset-view storage bound, which needs a
 real device view: it is marked ``gpu`` and runs on any GPU. Run standalone:
 
-    HIP_VISIBLE_DEVICES=0 python -m pytest tests/test_attention_additive_bias_gfx950_numeric.py
+    HIP_VISIBLE_DEVICES=0 python -m pytest tests/test_attention_additive_bias_numeric.py
 """
 
 from __future__ import annotations
@@ -63,6 +69,7 @@ from kernels import UnifiedAttentionProblem, run_unified_attention_torch
 from kernels.common.attention_unified import select_auto_path
 from rocke.numeric import storage
 from rocke.numeric.compare import assert_within_tolerance, tolerance_excess
+from rocke.numeric.fp8 import fp8e4m3fnuz_decode_table, fp8e4m3fnuz_round
 from rocke.runtime.device_array import DeviceArray
 from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch, current_device_arch_in
@@ -82,6 +89,11 @@ from ._attention_unified_support import random_half
 @pytest.fixture
 def gfx950():
     current_device_arch_in(("gfx950",), "the gfx950 additive-bias lane")
+
+
+@pytest.fixture
+def bias_arch():
+    return current_device_arch_in(("gfx942", "gfx950"), "the additive-bias lane")
 
 
 _HEAD_SIZE = 128
@@ -145,6 +157,15 @@ _ROUTES = {
     "tiled_window": {"fp16": ("16x16", "llvm"), "bf16": ("16x16", "llvm")},
     "tiled_window_1seq": {"fp16": ("transposed32", "llvm"), "bf16": ("16x16", "llvm")},
     "tiled_combo": {"bf16": ("transposed32", "llvm")},
+    "ragged_tiled_1seq": {"fp16": ("16x16", "llvm"), "bf16": ("16x16", "llvm")},
+    "ragged_tiled_last_longest": {
+        "fp16": ("16x16", "llvm"),
+        "bf16": ("16x16", "llvm"),
+    },
+    "ragged_tiled_long_1seq": {
+        "fp16": ("transposed32", "llvm"),
+        "bf16": ("transposed32", "llvm"),
+    },
 }
 
 # bias layouts: name -> (broadcast batch, broadcast head, broadcast Sq,
@@ -270,22 +291,26 @@ def _bias_inside_softcap_reference(
     return np.concatenate(outs)
 
 
-def _2d_route(problem):
+def _2d_route(problem, arch="gfx950"):
     from kernels.common.attention_unified import (
         _select_2d_compile_backend,
         _tiled_spec_from_problem,
     )
 
-    spec = _tiled_spec_from_problem(problem, "gfx950")
+    spec = _tiled_spec_from_problem(problem, arch)
     assert spec.use_additive_bias
-    if spec.use_mfma_32x32 and spec.use_transposed_qk_32x32:
+    if arch == "gfx942":
+        # gfx942 serves every 2D bias problem on its narrow 16x16 path.
+        assert not spec.use_mfma_32x32x8 and not spec.use_register_pv
+        path = "16x16"
+    elif spec.use_mfma_32x32 and spec.use_transposed_qk_32x32:
         assert spec.block_m_per_warp == 32
         path = "transposed32"
     elif spec.use_mfma_32x32:
         path = "32x32"
     else:
         path = "16x16"
-    return path, _select_2d_compile_backend(problem, "gfx950"), spec
+    return path, _select_2d_compile_backend(problem, arch), spec
 
 
 def _check_case(
@@ -299,6 +324,7 @@ def _check_case(
     head_size=_HEAD_SIZE,
     block_size=_BLOCK_SIZE,
     spec_knobs=None,
+    arch="gfx950",
 ):
     hq, hkv = {**_HEADS, **_COMBO_HEADS}[heads]
     softcap = float(features.get("softcap", 0.0))
@@ -329,14 +355,15 @@ def _check_case(
         num_kv_blocks=int(k.shape[0]),
     )
     if backend == "tiled":
-        *route, spec = _2d_route(problem)
+        *route, spec = _2d_route(problem, arch)
         route = tuple(route)
         for knob, want in (spec_knobs or {}).items():
             assert getattr(spec, knob) == want, f"{case}/{dtype}/{heads}: {knob}"
-        assert route == _ROUTES[case][dtype], (
-            f"{case}/{dtype}/{heads}: expected (path, compile backend) "
-            f"{_ROUTES[case][dtype]}, got {route}"
-        )
+        if arch == "gfx950":
+            assert route == _ROUTES[case][dtype], (
+                f"{case}/{dtype}/{heads}: expected (path, compile backend) "
+                f"{_ROUTES[case][dtype]}, got {route}"
+            )
         if route[1] == "hipcc":
             require_hip_compiler()
     out = launch_unified(
@@ -381,9 +408,9 @@ def _check_case(
 @pytest.mark.parametrize("bias_mode", list(_BIAS_MODES))
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("case", list(_CASES))
-def test_additive_bias_matches_reference(gfx950, case, dtype, bias_mode, heads):
+def test_additive_bias_matches_reference(bias_arch, case, dtype, bias_mode, heads):
     backend, seq_lens = _CASES[case]
-    _check_case(case, backend, seq_lens, {}, dtype, bias_mode, heads)
+    _check_case(case, backend, seq_lens, {}, dtype, bias_mode, heads, arch=bias_arch)
 
 
 @pytest.mark.gpu
@@ -392,10 +419,38 @@ def test_additive_bias_matches_reference(gfx950, case, dtype, bias_mode, heads):
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("case", list(_EXTRA_CASES))
 def test_additive_bias_with_features_matches_reference(
-    gfx950, case, dtype, bias_mode, heads
+    bias_arch, case, dtype, bias_mode, heads
 ):
     backend, seq_lens, features = _EXTRA_CASES[case]
-    _check_case(case, backend, seq_lens, features, dtype, bias_mode, heads)
+    _check_case(
+        case, backend, seq_lens, features, dtype, bias_mode, heads, arch=bias_arch
+    )
+
+
+# Ragged shapes against an exactly sized bias (no Sq or Sk padding): the sequence
+# with the largest query and key lengths is last, and none of the lengths is a
+# multiple of a query-row or KV tile, so the padded rows of the last CTA and the
+# tail columns of the last KV tile index past the bias storage unless the load
+# is predicated. A single sequence leaves no longer sequence to hide them.
+_RAGGED_CASES = {
+    "ragged_tiled_1seq": ("tiled", [(37, 101)]),
+    "ragged_tiled_last_longest": ("tiled", [(5, 130), (21, 77), (37, 101)]),
+    "ragged_tiled_long_1seq": ("tiled", [(300, 421)]),
+    "ragged_3d_1seq": ("3d", [(1, 301)]),
+    "ragged_3d_last_longest": ("3d", [(1, 77), (2, 301), (3, 517)]),
+}
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("heads", sorted(_HEADS))
+@pytest.mark.parametrize("bias_mode", ("full", "bcast_b"))
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize("case", list(_RAGGED_CASES))
+def test_additive_bias_ragged_exact_bias_matches_reference(
+    bias_arch, case, dtype, bias_mode, heads
+):
+    backend, seq_lens = _RAGGED_CASES[case]
+    _check_case(case, backend, seq_lens, {}, dtype, bias_mode, heads, arch=bias_arch)
 
 
 @pytest.mark.gpu
@@ -417,34 +472,45 @@ def test_additive_bias_combo_cohort_matches_reference(gfx950, heads, bias_mode):
 
 
 # Bias combined with the other features the routed candidates declare: the
-# top-left causal and no-mask alignments, attention sinks, an fp8 K/V cache and
-# the LSE output (2D and split-KV). feature -> (problem fields, paths).
+# top-left causal and no-mask alignments, attention sinks, an fp8 K/V cache (OCP
+# on gfx950, fnuz on gfx942) and the LSE output (2D and split-KV).
+# feature -> (problem fields, {arch: paths}). gfx942's tiled kernels have no
+# top-left or unbounded mask, and its 2D kernel no fp8 K/V cache.
+_BOTH = ("2d", "3d")
 _FEATURES = {
-    "top_left": ({"causal_top_left": True, "right_bound": 0}, ("2d", "3d")),
-    "no_mask": ({"right_bound": -1}, ("2d", "3d")),
-    "sinks": ({"use_sinks": True}, ("2d", "3d")),
-    "fp8_kv": ({"use_fp8": True}, ("2d", "3d")),
-    "lse": ({"emit_lse": True}, ("2d", "3d")),
+    "top_left": ({"causal_top_left": True, "right_bound": 0}, {"gfx950": _BOTH}),
+    "no_mask": ({"right_bound": -1}, {"gfx950": _BOTH}),
+    "sinks": ({"use_sinks": True}, {"gfx942": _BOTH, "gfx950": _BOTH}),
+    "fp8_kv": ({"use_fp8": True}, {"gfx950": _BOTH}),
+    "fp8_kv_fnuz": ({"use_fp8": True, "fp8_fnuz": True}, {"gfx942": ("3d",)}),
+    "lse": ({"emit_lse": True}, {"gfx942": _BOTH, "gfx950": _BOTH}),
 }
 _FEATURE_PATHS = {
     "2d": ("tiled", [(37, 101), (64, 64), (5, 130)]),
     "3d": ("3d", [(4, 300), (16, 517), (1, 64)]),
 }
 _FEATURE_CASES = [
-    (feature, path) for feature, (_, paths) in _FEATURES.items() for path in paths
+    (feature, path)
+    for feature, (_, arch_paths) in _FEATURES.items()
+    for path in sorted(set().union(*arch_paths.values()))
 ]
 _FP8_K_SCALE, _FP8_V_SCALE = 0.5, 0.25
 _FP8_KV_DTYPE = "fp8e4m3"  # OCP e4m3: gfx950 reads no fnuz cache
+_FP8_KV_DTYPE_FNUZ = "fp8e4m3fnuz"  # gfx942 reads fnuz only
 
 
-def _fp8_cache(cache, scale):
+def _fp8_cache(cache, scale, kv_dtype=_FP8_KV_DTYPE):
     """``cache / scale`` quantised to fp8: the device array the kernel reads and
     the float32 values it dequantises them to (codes * ``scale``)."""
-    codes = storage.encode(cache / scale, _FP8_KV_DTYPE)
-    return (
-        DeviceArray(codes, _FP8_KV_DTYPE),
-        storage.decode(codes, _FP8_KV_DTYPE) * scale,
-    )
+    if kv_dtype == _FP8_KV_DTYPE_FNUZ:
+        # The shared storage codec has no fnuz type.
+        codes = np.asarray(fp8e4m3fnuz_round(cache / scale), np.uint8)
+        values = np.asarray(fp8e4m3fnuz_decode_table())[codes].astype(np.float32)
+    else:
+        codes = storage.encode(cache / scale, kv_dtype)
+        values = storage.decode(codes, kv_dtype)
+    # fnuz is a spec flag: the bytes are an fp8e4m3 device array either way.
+    return DeviceArray(codes, _FP8_KV_DTYPE), values * scale
 
 
 def _nan_lse(total_q, hq):
@@ -489,8 +555,9 @@ def _check_feature_case(
     if fields.get("use_fp8"):
         # Quantise the cache; the reference reads the same dequantised values.
         k_scale, v_scale = _FP8_K_SCALE, _FP8_V_SCALE
-        k_dev, k = _fp8_cache(k, k_scale)
-        v_dev, v = _fp8_cache(v, v_scale)
+        kv_dtype = _FP8_KV_DTYPE_FNUZ if fields.get("fp8_fnuz") else _FP8_KV_DTYPE
+        k_dev, k = _fp8_cache(k, k_scale, kv_dtype)
+        v_dev, v = _fp8_cache(v, v_scale, kv_dtype)
     max_q = max(s[0] for s in seq_lens)
     max_k = max(s[1] for s in seq_lens)
     scale = head_size**-0.5
@@ -561,9 +628,79 @@ def _check_feature_case(
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize(("feature", "path"), _FEATURE_CASES)
 def test_additive_bias_with_more_features_matches_reference(
-    gfx950, feature, path, dtype, bias_mode, heads
+    bias_arch, feature, path, dtype, bias_mode, heads
 ):
+    if path not in _FEATURES[feature][1].get(bias_arch, ()):
+        pytest.skip(f"{feature} on {path} with bias is not served on {bias_arch}")
     _check_feature_case(feature, path, dtype, bias_mode, heads)
+
+
+# finfo(float32).min entries (HF's padding) at the same places as the -inf ones.
+# They are finite, so unlike -inf a row of them is live: the reference gives it
+# the uniform softmax over its visible keys, which the bias floor keeps (without
+# it finfo.min * log2 e overflows to -inf and the row reads as dead).
+_FINFO_MIN_CASES = {
+    "2d": ("tiled", [(37, 101), (64, 64), (5, 130)]),
+    "3d": ("3d", [(1, 300), (3, 517), (1, 64)]),
+}
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize("case", list(_FINFO_MIN_CASES))
+def test_finfo_min_bias_keeps_rows_live(bias_arch, case, dtype):
+    backend, seq_lens = _FINFO_MIN_CASES[case]
+    hq, hkv = _HEADS["gqa"]
+    q, k, v, block_table, rng = _make_inputs(seq_lens, hq, hkv, dtype)
+    max_q = max(s[0] for s in seq_lens)
+    max_k = max(s[1] for s in seq_lens)
+    scale = _HEAD_SIZE**-0.5
+    problem = UnifiedAttentionProblem(
+        total_q=q.shape[0],
+        num_seqs=len(seq_lens),
+        num_query_heads=hq,
+        num_kv_heads=hkv,
+        head_size=_HEAD_SIZE,
+        block_size=_BLOCK_SIZE,
+        max_seqlen_q=max_q,
+        max_seqlen_k=max_k,
+        dtype=dtype,
+        use_additive_bias=True,
+        num_kv_blocks=int(k.shape[0]),
+    )
+    finfo_min = float(np.finfo(np.float32).min)
+    bias, _ = _neg_inf_bias(
+        rng,
+        problem,
+        backend,
+        seq_lens,
+        hq,
+        max_q,
+        max_k,
+        arch=bias_arch,
+        value=finfo_min,
+    )
+    out = launch_unified(
+        problem,
+        q,
+        k,
+        v,
+        block_table,
+        scale,
+        q_lens=[s[0] for s in seq_lens],
+        kv_lens=[s[1] for s in seq_lens],
+        backend=backend,
+        additive_bias=DeviceArray(bias),
+        additive_bias_batch_stride=hq * max_q * max_k,
+        additive_bias_head_stride=max_q * max_k,
+        additive_bias_sq_stride=max_k,
+    )
+
+    ref, ref_lse = _reference_with_lse(q, k, v, block_table, seq_lens, scale, bias)
+    label = f"{case}/{dtype}"
+    assert not np.isneginf(ref_lse).any(), f"{label}: reference has a dead row"
+    assert not np.isnan(out).any(), f"{label}: NaN in the output"
+    assert_within_tolerance(out, ref, attention_tolerance(dtype), context=label)
 
 
 @pytest.mark.gpu
@@ -584,7 +721,8 @@ def test_additive_bias_fp8_single_batch_combo_matches_reference(gfx950, head_siz
 
 
 # -inf bias entries: whole key columns, one fully masked query row, and on 3D
-# one whole split-KV segment. case -> (backend, seq_lens, emit_lse).
+# one whole split-KV segment. case -> (backend, seq_lens, emit_lse). On gfx942
+# "2d_transposed32" runs on the narrow 16x16 path like the other 2D cases.
 _NEG_INF_CASES = {
     "2d": ("tiled", [(37, 101), (64, 64), (5, 130)], False),
     "2d_transposed32": ("tiled", [(300, 420), (512, 512)], False),
@@ -594,33 +732,35 @@ _NEG_INF_CASES = {
 }
 
 
-def _neg_inf_bias(rng, problem, backend, seq_lens, hq, max_q, max_k):
-    """A full-layout ``[num_seqs, hq, max_q, max_k]`` bias with -inf entries;
-    returns (bias, masked segment).
+def _neg_inf_bias(
+    rng, problem, backend, seq_lens, hq, max_q, max_k, arch="gfx950", value=-np.inf
+):
+    """A full-layout ``[num_seqs, hq, max_q, max_k]`` bias with ``value`` (default
+    -inf) entries; returns (bias, masked segment).
 
     The segment is ``(seq, first key, end key)`` of split-KV segment 1 of the
     longest sequence on 3D (segments cover ``cdiv(kv_len, num_segments * T)``
     tiles of ``T`` keys), else None."""
     bias = rng.standard_normal((len(seq_lens), hq, max_q, max_k), dtype=np.float32)
-    bias[:, :, :, [0, 7]] = -np.inf
-    bias[0, :, 0, :] = -np.inf
+    bias[:, :, :, [0, 7]] = value
+    bias[0, :, 0, :] = value
     if backend != "3d":
         return bias, None
     from kernels.common.attention_unified import _tiled_3d_spec_from_problem
 
-    spec = _tiled_3d_spec_from_problem(problem, "gfx950")
+    spec = _tiled_3d_spec_from_problem(problem, arch)
     seq = max(range(len(seq_lens)), key=lambda i: seq_lens[i][1])
     kv_len = seq_lens[seq][1]
     seg_keys = -(-kv_len // (spec.num_segments * spec.tile_size)) * spec.tile_size
     assert 2 * seg_keys <= kv_len, (seg_keys, kv_len)
-    bias[seq, :, :, seg_keys : 2 * seg_keys] = -np.inf
+    bias[seq, :, :, seg_keys : 2 * seg_keys] = value
     return bias, (seq, seg_keys, 2 * seg_keys)
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("case", list(_NEG_INF_CASES))
-def test_neg_inf_bias_masks_rows_and_segments(gfx950, case, dtype):
+def test_neg_inf_bias_masks_rows_and_segments(bias_arch, case, dtype):
     backend, seq_lens, emit_lse = _NEG_INF_CASES[case]
     hq, hkv = _HEADS["gqa"]
     q, k, v, block_table, rng = _make_inputs(seq_lens, hq, hkv, dtype)
@@ -641,7 +781,9 @@ def test_neg_inf_bias_masks_rows_and_segments(gfx950, case, dtype):
         num_kv_blocks=int(k.shape[0]),
         emit_lse=emit_lse,
     )
-    bias, segment = _neg_inf_bias(rng, problem, backend, seq_lens, hq, max_q, max_k)
+    bias, segment = _neg_inf_bias(
+        rng, problem, backend, seq_lens, hq, max_q, max_k, arch=bias_arch
+    )
     lse = _nan_lse(q.shape[0], hq) if emit_lse else None
     out = launch_unified(
         problem,
@@ -680,20 +822,26 @@ def test_neg_inf_bias_masks_rows_and_segments(gfx950, case, dtype):
         _check_lse(label, lse.read(), ref_lse)
 
 
-# Dispatcher lane: an AttentionRequest(use_attn_bias=True) pinned to a gfx950
-# tuning geometry, bound with tensors["attn_bias"] and launched through the
-# candidate's binding. One geometry per score path.
+# Dispatcher lane: an AttentionRequest(use_attn_bias=True) pinned to a tuning
+# geometry of the device's arch, bound with tensors["attn_bias"] and launched
+# through the candidate's binding. One geometry per score path (gfx942: one and
+# two M atoms per warp on its single 2D path).
 _DISPATCH_GEOMETRIES = (
     "attention_gfx950_u2d_narrow_nw2_mw16_t4xb_llvm",
     "attention_gfx950_u2d_transposed32_nw2_mw32_t2xb_llvm",
     "attention_gfx950_u3d_splitkv_seg8_t1xb",
+    "attention_gfx942_u2d_narrow_nw2_mw16_t4xb_llvm",
+    "attention_gfx942_u2d_narrow_nw2_mw32_t1xb_llvm",
+    "attention_gfx942_u3d_splitkv_seg8_t1xb",
 )
 
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("bias_shape", ["full", "key_padding"])
 @pytest.mark.parametrize("geometry", _DISPATCH_GEOMETRIES)
-def test_dispatched_attn_bias_matches_reference(gfx950, geometry, bias_shape):
+def test_dispatched_attn_bias_matches_reference(bias_arch, geometry, bias_shape):
+    if not geometry.startswith(f"attention_{bias_arch}_"):
+        pytest.skip(f"{geometry} is not a {bias_arch} geometry")
     batch, seqlen_q, seqlen_k, hq, hkv, dtype = 2, 96, 200, 8, 2, "bf16"
     seq_lens = [(seqlen_q, seqlen_k)] * batch
     q, k, v, block_table, rng = _make_inputs(seq_lens, hq, hkv, dtype)
@@ -714,7 +862,7 @@ def test_dispatched_attn_bias_matches_reference(gfx950, geometry, bias_shape):
         hdim_q=_HEAD_SIZE,
         hdim_v=_HEAD_SIZE,
         kv_block_size=_BLOCK_SIZE,
-        arch="gfx950",
+        arch=bias_arch,
         dtype=dtype,
         mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
         use_attn_bias=True,
@@ -969,13 +1117,33 @@ def test_additive_bias_i32_index_limit_accepted(num_seqs, batch_stride, numel):
     assert _validate_long(num_seqs, batch_stride, numel) == _LONG
 
 
-@pytest.mark.parametrize("batch_stride", [-1, 2**31], ids=["negative", "over_i32"])
-def test_additive_bias_stride_range_rejected(batch_stride):
+@pytest.mark.parametrize(
+    "name, strides",
+    [
+        ("batch", (-1, 0, 64)),
+        ("batch", (2**31, 0, 64)),
+        ("head", (0, -1, 64)),
+        ("head", (0, 2**31, 64)),
+        ("sq", (0, 0, -1)),
+        ("sq", (0, 0, -64)),
+        ("sq", (0, 0, 2**31)),
+    ],
+    ids=[
+        "batch_negative",
+        "batch_over_i32",
+        "head_negative",
+        "head_over_i32",
+        "sq_negative",
+        "sq_negative_row_pitch",
+        "sq_over_i32",
+    ],
+)
+def test_additive_bias_stride_range_rejected(name, strides):
     from kernels.common.attention_unified import _validate_additive_bias
 
     bias = HostArray((4, 64), "fp32")
-    with pytest.raises(ValueError, match="additive_bias_batch_stride"):
-        _validate_additive_bias(_bias_problem(), bias, batch_stride, 0, 64, bias.device)
+    with pytest.raises(ValueError, match=f"additive_bias_{name}_stride"):
+        _validate_additive_bias(_bias_problem(), bias, *strides, bias.device)
 
 
 # _bias_problem reads index 3*sq_stride + 63 at most, so sq_stride=64 needs 256

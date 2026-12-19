@@ -155,7 +155,7 @@ inline std::function<bool(const ProblemPoint&)>
 
 /// The categorical products of the shipped SDPA declarations; a form or facet the declaration
 /// gains changes them here, in the CLI pin (CMakeLists.txt) and in corpus-facets.md.
-inline constexpr size_t SDPA_FWD_COMBINATIONS = 201600;
+inline constexpr size_t SDPA_FWD_COMBINATIONS = 241920;
 inline constexpr size_t SDPA_BWD_COMBINATIONS = 47520;
 
 /// The budget the shipped attention declarations' focused searches run under: 600 proposals for

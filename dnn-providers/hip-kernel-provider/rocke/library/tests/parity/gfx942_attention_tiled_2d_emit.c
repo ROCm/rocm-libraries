@@ -1009,8 +1009,9 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_q_major_grid = true;
         break;
 
+    /* idx51, 61-67: additive bias. idx51: on the narrow 16x16 path with sinks and a
+     * sliding window (MHA). */
     case 51:
-        /* Additive bias on gfx942; both engines reject it (BOTH_REJECTED). */
         s->head_size = 64;
         s->block_size = 32;
         s->num_query_heads = 32;
@@ -1137,6 +1138,113 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
     case 60: /* cfg57 with V from global memory too: neither K nor V takes page copies. */
         make_spec(57, s);
         s->use_v_hbm_direct = true;
+        break;
+    /* idx61: the narrow 16x16 path (GQA, mw16). */
+    case 61:
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 4;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_additive_bias = true;
+        s->num_seqs = 3;
+        s->num_warps = 2;
+        s->has_tile_size = true;
+        s->tile_size = 32;
+        break;
+    /* idx62: the narrow path with two M atoms per warp (mw32). */
+    case 62:
+        s->head_size = 64;
+        s->block_size = 32;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "fp16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_additive_bias = true;
+        s->num_warps = 4;
+        s->block_m_per_warp = 32;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        break;
+    /* idx63: composed with ALiBi, QQ bias, softcap, sinks and a sliding window (the ALiBi
+     * slope replaces the hoisted query head). */
+    case 63:
+        s->head_size = 64;
+        s->block_size = 32;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "fp16";
+        s->use_sinks = true;
+        s->sliding_window = 512;
+        s->has_softcap = true;
+        s->use_alibi = true;
+        s->use_qq_bias = true;
+        s->use_additive_bias = true;
+        break;
+    /* idx64: D256 on the narrow path. */
+    case 64:
+        s->head_size = 256;
+        s->block_size = 16;
+        s->num_query_heads = 8;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_additive_bias = true;
+        break;
+    /* idx65, 66: additive bias with paths that do not emit it (32x32x8, register-PV); both
+     * engines reject these (BOTH_REJECTED). */
+    case 65:
+        s->head_size = 128;
+        s->block_size = 32;
+        s->num_query_heads = 8;
+        s->num_kv_heads = 1;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_additive_bias = true;
+        s->num_warps = 2;
+        s->block_m_per_warp = 32;
+        s->has_tile_size = true;
+        s->tile_size = 32;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        break;
+    case 66:
+        s->head_size = 64;
+        s->block_size = 32;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_additive_bias = true;
+        s->use_register_pv = true;
+        break;
+    /* idx67: the narrow path with the LSE output (the bias params come before
+     * lse_ptr). */
+    case 67:
+        s->head_size = 128;
+        s->block_size = 16;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 4;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_additive_bias = true;
+        s->num_warps = 2;
+        s->has_tile_size = true;
+        s->tile_size = 32;
+        s->emit_lse = true;
         break;
     default:
         return -1;

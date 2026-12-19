@@ -402,7 +402,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     # The host tests of the next two files; their gpu-marked tests run in
     # rocke_library_attention_bias_gpu_pytest and
     # rocke_library_attention_strided_gpu_pytest.
-    "test_attention_additive_bias_gfx950_numeric.py"
+    "test_attention_additive_bias_numeric.py"
     "test_attention_dense_strided_numeric.py"
     "test_attention_dense_strided_admission.py"
     "test_attention_dense_strided_runner.py"
@@ -997,19 +997,22 @@ rocke_library_pytest_entry(rocke_library_attention_biased_mixes_gpu_pytest GPU
   LABELS ckc python attention gpu comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
 
-# gfx950 additive-bias numeric lane. Its own entry (selected by name, like the
-# one above) so its runtime does not eat into that entry's timeout. It runs the
-# file's gpu-marked tests; rocke_library_attention_cpu_pytest runs the rest.
+# Additive-bias numeric lane, gfx942 and gfx950 (the gfx950-only groups skip on a
+# gfx942 device). Its own entry (selected by name, like the one above) so its
+# runtime does not eat into that entry's timeout. It runs the file's gpu-marked
+# tests; rocke_library_attention_cpu_pytest runs the rest.
 set(_ROCKE_LIBRARY_ATTENTION_BIAS_GPU_TESTS
-    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_matches_reference"
-    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_with_features_matches_reference"
-    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_combo_cohort_matches_reference"
-    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_with_more_features_matches_reference"
-    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_fp8_single_batch_combo_matches_reference"
-    "test_attention_additive_bias_gfx950_numeric.py::test_neg_inf_bias_masks_rows_and_segments"
-    "test_attention_additive_bias_gfx950_numeric.py::test_dispatched_attn_bias_matches_reference"
-    "test_attention_additive_bias_gfx950_numeric.py::test_unpinned_attn_bias_runs_on_the_dispatched_path"
-    "test_attention_additive_bias_gfx950_numeric.py::test_additive_bias_offset_view_storage_bounds")
+    "test_attention_additive_bias_numeric.py::test_additive_bias_matches_reference"
+    "test_attention_additive_bias_numeric.py::test_additive_bias_with_features_matches_reference"
+    "test_attention_additive_bias_numeric.py::test_additive_bias_combo_cohort_matches_reference"
+    "test_attention_additive_bias_numeric.py::test_additive_bias_with_more_features_matches_reference"
+    "test_attention_additive_bias_numeric.py::test_additive_bias_ragged_exact_bias_matches_reference"
+    "test_attention_additive_bias_numeric.py::test_additive_bias_fp8_single_batch_combo_matches_reference"
+    "test_attention_additive_bias_numeric.py::test_neg_inf_bias_masks_rows_and_segments"
+    "test_attention_additive_bias_numeric.py::test_finfo_min_bias_keeps_rows_live"
+    "test_attention_additive_bias_numeric.py::test_dispatched_attn_bias_matches_reference"
+    "test_attention_additive_bias_numeric.py::test_unpinned_attn_bias_runs_on_the_dispatched_path"
+    "test_attention_additive_bias_numeric.py::test_additive_bias_offset_view_storage_bounds")
 rocke_library_pytest_entry(rocke_library_attention_bias_gpu_pytest GPU
   TESTS ${_ROCKE_LIBRARY_ATTENTION_BIAS_GPU_TESTS}
   ARGUMENTS -v -rs

@@ -1786,6 +1786,38 @@ TEST(TestProblemSpace, TheShippedSdpaFacetInteractionsRefuseWhatIsDegenerateAndA
     }
 }
 
+TEST(TestProblemSpace, TheFullFloatBiasIsNotDeclaredWhereItIsTheBroadcastOne)
+{
+    // bias_f32 at batch 1 and heads 1 is bias_f32_bcast's graph; at one of them 1 it is the
+    // [1, heads] or [batch, 1] layout, which no other form declares.
+    const auto metadata = test::shippedOperation("sdpa_fwd");
+    const auto admits = [&metadata](const std::string& form, int64_t batch, int64_t heads) {
+        const ProblemPoint point{{"batch", batch},
+                                 {"heads", heads},
+                                 {"heads_kv", int64_t{1}},
+                                 {"seqlen_q", int64_t{128}},
+                                 {"seqlen_k", int64_t{128}},
+                                 {"head_dim", int64_t{64}},
+                                 {"is_causal", false},
+                                 {"dtype", std::string("fp16")},
+                                 {"form", form},
+                                 {"layout", std::string("bshd")},
+                                 {"scale", std::string("inv_sqrt_d")},
+                                 {"window", std::string("none")}};
+        return detail::satisfiesConstraints(metadata,
+                                            test::withDefaultCategoricals(metadata, point));
+    };
+    EXPECT_TRUE(admits("bias_f32", 2, 2));
+    EXPECT_TRUE(admits("bias_f32", 1, 2));
+    EXPECT_TRUE(admits("bias_f32", 2, 1));
+    EXPECT_FALSE(admits("bias_f32", 1, 1));
+    for(const auto& [batch, heads] : std::vector<std::pair<int64_t, int64_t>>{{1, 1}, {2, 2}})
+    {
+        EXPECT_TRUE(admits("bias_f32_bcast", batch, heads)) << batch << " " << heads;
+        EXPECT_TRUE(admits("bias", batch, heads)) << batch << " " << heads;
+    }
+}
+
 namespace
 {
 

@@ -111,7 +111,7 @@ void Grid::declare_params()
         workspace = segment_params(b);
     // After every other param; the signature appends the same four.
     if(USE_BIAS)
-        additive_bias = rocke_declare_additive_bias_params(b);
+        additive_bias = rocke_declare_additive_bias_params(b, false);
     // The 12 Q/K/V/O element strides, the constant tail of every dense ABI. Only the
     // STRIDED bodies address through them; the others ignore them.
     stride_args = rocke_declare_dense_stride_params(b);

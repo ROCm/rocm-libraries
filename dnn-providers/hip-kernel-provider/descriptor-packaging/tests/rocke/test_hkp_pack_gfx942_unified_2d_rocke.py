@@ -40,13 +40,14 @@ NATIVE_2D_PACK = (
 NATIVE_2D_SIGNATURE = "unified2DKernelSignature"
 
 
-def native_2d_arguments(emit_lse):
+def native_2d_arguments(emit_lse, additive_bias=False):
     """(name, kind) of each argument of the native unified 2D pack's ABI, in order, read
     from `unified2DKernelSignature` in the pack's C++: the list prepare() holds a packaged
     kernel's recorded signature to (requireSignatureMatch) and launch() passes its
     arguments in. It is written in C++, not generated from rocKE, so it is the native
-    side's own account of the order. An LSE kernel (`emit_lse`) appends the
-    `if(emitLse)` entries."""
+    side's own account of the order. A bias kernel (`additive_bias`) appends the
+    `if(additiveBias)` entries, then an LSE kernel (`emit_lse`) the `if(emitLse)` ones.
+    """
     text = NATIVE_2D_PACK.read_text(encoding="utf-8")
     function = re.search(
         rf"\b{NATIVE_2D_SIGNATURE}\(bool emitLse[^)]*\)\s*\{{(?P<body>.*?)\n\}}",
@@ -54,9 +55,12 @@ def native_2d_arguments(emit_lse):
         re.DOTALL,
     )
     assert function, f"{NATIVE_2D_PACK}: no {NATIVE_2D_SIGNATURE}(bool emitLse) body"
-    base, _, lse_branch = function["body"].partition("if(emitLse)")
-    entry = re.compile(r'KernelArgument\{"(\w+)",\s*\w+,\s*\d+,\s*"(\w+)"\}')
+    base, _, tail = function["body"].partition("if(additiveBias)")
+    bias_branch, _, lse_branch = tail.partition("if(emitLse)")
+    entry = re.compile(r'KernelArgument\{"(\w+)",\s*\w+,\s*[\w +]+,\s*"(\w+)"\}')
     arguments = [(name, kind) for kind, name in entry.findall(base)]
+    if additive_bias:
+        arguments += [(name, kind) for kind, name in entry.findall(bias_branch)]
     if emit_lse:
         arguments += [(name, kind) for kind, name in entry.findall(lse_branch)]
     assert arguments, f"{NATIVE_2D_PACK}: {NATIVE_2D_SIGNATURE} lists no arguments"
@@ -188,6 +192,53 @@ def test_a_shipped_geometry_packs_with_the_abi_the_native_pack_marshals(
     result = _run_cli(str(kdp), "--kpack-python-dir", rocm_kpack_dir, mode="full")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "compiled specialization agreement: OK for 1 kernel(s)" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "spec_id, head_size",
+    [
+        ("gfx942_u2d_narrow_nw2_mw32_t2xb_llvm", 128),
+        ("gfx942_u2d_narrow_nw4_mw32_t4xb_llvm", 64),
+    ],
+)
+def test_a_shipped_bias_kernel_packs_with_the_abi_the_native_pack_marshals(
+    tmp_path,
+    hip_compiler,
+    hip_path,
+    device_lib_path,
+    rocm_kpack_dir,
+    rocke_available,
+    spec_id,
+    head_size,
+):
+    """Each head size's bias kernel, on the narrow path the manifest's bias sections pin."""
+    from kernels.gfx942.attention_tiled_2d import build_unified_attention_2d_tiled
+
+    spec = dataclasses.replace(
+        _selected_spec(spec_id, head_size),
+        use_additive_bias=True,
+        use_mfma_32x32x8=False,
+        use_register_pv=False,
+    )
+    out = _pack(
+        _root(tmp_path, spec),
+        tmp_path,
+        hip_compiler,
+        rocm_kpack_dir,
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
+        export=f"gfx942_unified_2d_{spec_id}_addb",
+    )
+    kdp = out / ARCH / "attention.kdp.json"
+    ks = read_shipped(kdp)["kernelDescriptors"][0]["kernel_source"]
+    kernel = build_unified_attention_2d_tiled(spec, arch=ARCH)
+    kpack, _comp = load_kpack(rocm_kpack_dir)
+    archive = kpack.PackedKernelArchive.read(out / ARCH / ks["library"])
+    blob = bytes(archive.get_kernel(ks["toc_key"], ARCH))
+    assert ks["signature"] == kernel_signature(blob, ks["symbol"], "t")
+    recorded = [(a["name"], a["kind"]) for a in ks["signature"]]
+    assert recorded == native_2d_arguments(spec.emit_lse, additive_bias=True)
+    assert recorded == marshalled_signature(kernel)
 
 
 def test_a_spec_the_predicate_refuses_is_refused_at_pack_time(

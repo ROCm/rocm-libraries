@@ -1264,7 +1264,7 @@ PENDING: tuple[PendingTest, ...] = (
         "its cases whose subject is the hipcc compile route need hipcc, which the CI "
         "test image does not have",
         _LIBRARY,
-        "library/tests/test_attention_additive_bias_gfx950_numeric.py",
+        "library/tests/test_attention_additive_bias_numeric.py",
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,
@@ -1449,7 +1449,7 @@ PENDING: tuple[PendingTest, ...] = (
         _GFX950_RUNNERS,
         "its device cases need gfx950, which no pull-request runner has",
         _LIBRARY,
-        "library/tests/test_attention_additive_bias_gfx950_numeric.py",
+        "library/tests/test_attention_additive_bias_numeric.py",
         "library/tests/test_attention_dense_bias_gfx950_gpu.py",
         "library/tests/test_attention_dense_gfx950_numeric.py",
         "library/tests/test_attention_dense_strided_numeric.py",
@@ -2152,7 +2152,7 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
         ),
     ),
     QuarantinedTest(
-        "library/tests/test_attention_additive_bias_gfx950_numeric.py::"
+        "library/tests/test_attention_additive_bias_numeric.py::"
         "test_additive_bias_with_features_matches_reference",
         "AICK-3375",
         "on gfx950 the attention selector routes the single-sequence bf16 "

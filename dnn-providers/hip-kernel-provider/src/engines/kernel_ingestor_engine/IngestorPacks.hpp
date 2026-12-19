@@ -330,10 +330,13 @@ struct EngineOrderRule
 /// Each pair is two engines that accept some of the same graphs; the preferred engine comes
 /// first. A pair is listed only once its order is measured.
 ///
-/// The first is a dense-attention engine and the paged unified-attention 2D engine of the same
-/// arch. On gfx942 both accept a dense BSHD SDPA graph of head size 64 or 128 whenever
+/// The first two are a dense-attention engine and the paged unified-attention 2D engine of the
+/// same arch. On gfx942 both accept a dense BSHD SDPA graph of head size 64 or 128 whenever
 /// seqlen_q equals seqlen_kv (a top-left and a bottom-right causal mask coincide there), and
-/// the dense engine was measured faster on every shared shape of the ground truth.
+/// the dense engine was measured faster on every shared shape of the ground truth. On gfx950
+/// both accept a dense BSHD SDPA prefill graph of head size 64 or 128 with no mask or a causal
+/// one, with or without an fp32 attn_mask, and the dense engine was measured faster on every
+/// one of 96 such graphs (48 with the bias, 48 without).
 ///
 /// The other two are the FlyDSL RMSNorm engines, preferred over the hand-written HIP ones
 /// (forward, then backward). Both of a pair accept one unfused RMSNorm node (forward:
@@ -374,8 +377,9 @@ inline constexpr std::string_view GFX1250_SDPA_SPLIT_KV_ENGINE_NAME
 inline constexpr std::string_view GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME
     = "hipkernel:gfx1250_sdpa_grouped_bwd";
 
-inline constexpr std::array<EngineOrderRule, 16> ENGINE_ORDER_RULES{{
+inline constexpr std::array<EngineOrderRule, 17> ENGINE_ORDER_RULES{{
     {GFX942_ATTENTION_DENSE_ENGINE_NAME, GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME},
+    {GFX950_ATTENTION_DENSE_ENGINE_NAME, GFX950_ATTENTION_UNIFIED_2D_ENGINE_NAME},
     {FLYDSL_RMSNORM_ENGINE_NAME, RMS_NORM_FWD_ENGINE_NAME},
     {FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME},
     {FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME, FLYDSL_SDPA_GFX1250_ENGINE_NAME},

@@ -1003,10 +1003,12 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         EveryShippedKernelTakesTheArgumentsTheEngineLaunches
         EveryShippedKernelReadsItsStridesAsRockeSaysItDoes)
     set(_hkp_catalog_tiles_cases_gfx950_unified_2d
-        EveryShippedKernelsGeometryIsOneTheEngineLaunches)
+        EveryShippedKernelsGeometryIsOneTheEngineLaunches
+        EveryCellShipsExactlyOneBiasKernel)
     set(_hkp_catalog_tiles_cases_gfx950_unified_3d
         EveryShippedKernelsGeometryIsOneTheEngineLaunches
-        EveryEntryLaunchesItsSegmentAndReduceKernels)
+        EveryEntryLaunchesItsSegmentAndReduceKernels
+        EveryCellShipsExactlyOneBiasKernel)
     set(_hkp_catalog_tiles_cases_gfx942_dense EveryShippedKernelsTileIsOneTheEngineLaunches
         EveryShippedKernelTakesTheArgumentsTheEngineLaunches
         EveryShippedKernelReadsItsStridesAsRockeSaysItDoes)
@@ -1015,7 +1017,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         EveryCellShipsItsHeadSizesDefaultGeometry
         EveryCellShipsAProductionStackKernel
         EveryShippedKernelIsBottomRightCausalWithoutAWindow
-        TheShippedGqaRatioListIsTheCatalogsRatios)
+        TheShippedGqaRatioListIsTheCatalogsRatios
+        EveryCellShipsExactlyOneBiasKernel)
     set(_hkp_model_binding_cases_gfx942_unified_2d
         TheBoundL2TflopsRankerLoads
         TheBoundL1EnginePredictorLoadsAndMatchesThisBuild)

@@ -533,10 +533,10 @@ bound. `use_attn_bias=True` adds the `attn_bias` feature and requires an
 spelling, or a flag that is not a real bool, raises `ValueError` when the
 request is built. Broadcast, expanded, permuted, and row-padded views are
 accepted without copies; invalid dtype, rank, extent, or key stride raises
-`ValueError`. (This contract is the RDNA WMMA candidates'; the gfx950 unified
-2D/3D path also takes a bias, f32 only: unpinned, the generic unified 2D/3D
-candidates serve it and the runner (`run_unified_attention_torch`) takes it as
-`additive_bias`; a pinned tuning spec that declares `attn_bias` binds it from
+`ValueError`. (This contract is the RDNA WMMA candidates'; the gfx942 and gfx950
+unified 2D/3D paths also take a bias, f32 only: unpinned, the generic unified
+2D/3D candidates serve it and the runner (`run_unified_attention_torch`) takes it
+as `additive_bias`; a pinned tuning spec that declares `attn_bias` binds it from
 `tensors["attn_bias"]` -- see `AttentionRequest.use_attn_bias`'s comment in
 `common.py`.) `emit_lse=True`
 requires a caller-owned FP32 `lse` tensor; direct dispatch accepts

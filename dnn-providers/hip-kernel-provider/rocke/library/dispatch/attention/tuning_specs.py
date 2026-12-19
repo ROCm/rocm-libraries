@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 from typing import Mapping, Optional, Tuple
 
+from kernels.common._attention_additive_bias import ADDITIVE_BIAS_TILED_ARCHES
 from kernels.common.attention_split_kv_reduce import split_kv_reduce_spec
 from kernels.common.attention_unified import (
     _GFX942_4WARP_LSE_REFUSAL,
@@ -134,15 +135,52 @@ def _mask_fields(problem: UnifiedAttentionProblem, arch: str) -> dict:
     return fields
 
 
-def _bias_fields(problem: UnifiedAttentionProblem, arch: str) -> dict:
-    """Additive-bias spec field; only the gfx950 tiled specs declare it, and
-    bias-off passes nothing so those specs are unchanged. Whether the geometry
-    adds the bias is the spec's own rule, so a geometry without a bias site is
-    refused when the spec is constructed."""
+def additive_bias_geometry_ok(
+    arch: str, knobs: Mapping[str, object], builder_kind: str = "tiled"
+) -> bool:
+    """Whether a tiled geometry, named by its fixed codepath ``knobs``, has an
+    additive-bias site. The per-codepath rule behind both the candidate's declared
+    ``attn_bias`` feature and the spec build: an arch of
+    ``ADDITIVE_BIAS_TILED_ARCHES``, not the 4-warp GQA builder, and not a 32x32
+    atom path (gfx942's 32x32x8, or gfx950's non-transposed 32x32:
+    ``use_mfma_32x32`` without ``use_transposed_qk_32x32``), nor register-PV
+    (neither arch's spec has a bias site there). Knobs a tuning stack sets on top
+    of the codepath (gfx950's hoist, mask-once and grouped-kv2 softmax variants, and
+    any other the constructor refuses with bias) are not seen here: the spec
+    constructor's refusals are the full list, and the tuning space drops that stack."""
+    if arch not in ADDITIVE_BIAS_TILED_ARCHES:
+        return False
+    if (
+        builder_kind == "gfx942_4warp_gqa"
+        or knobs.get("use_mfma_32x32x8")
+        or knobs.get("use_register_pv")
+    ):
+        return False
+    return not (
+        knobs.get("use_mfma_32x32") and not knobs.get("use_transposed_qk_32x32")
+    )
+
+
+def _bias_fields(
+    problem: UnifiedAttentionProblem,
+    arch: str,
+    knobs: Mapping[str, object],
+    builder_kind: str = "tiled",
+) -> dict:
+    """Additive-bias spec field; only the tiled specs of
+    ``ADDITIVE_BIAS_TILED_ARCHES`` declare it, and bias-off passes nothing so
+    those specs are unchanged."""
     if not problem.use_additive_bias:
         return {}
-    if arch != "gfx950":
-        raise ValueError(f"additive bias is gfx950-only, got {arch}")
+    if arch not in ADDITIVE_BIAS_TILED_ARCHES:
+        raise ValueError(
+            f"additive bias is {'/'.join(ADDITIVE_BIAS_TILED_ARCHES)}-only, got {arch}"
+        )
+    if not additive_bias_geometry_ok(arch, knobs, builder_kind):
+        raise ValueError(
+            "additive bias is not emitted on the 4-warp GQA, 32x32 atom or "
+            "register-PV paths"
+        )
     return {"use_additive_bias": True}
 
 
@@ -249,7 +287,7 @@ def make_explicit_attention_2d_spec(
     spec = spec_type(
         **_semantic_fields(problem, config.builder_kind),
         **_mask_fields(problem, arch),
-        **_bias_fields(problem, arch),
+        **_bias_fields(problem, arch, knobs, config.builder_kind),
         num_warps=int(config.num_warps),
         block_m_per_warp=int(config.block_m_per_warp),
         tile_size=int(tile_size),
@@ -284,7 +322,10 @@ def make_explicit_attention_2d_spec(
         use_d256_fast=config.builder_kind == "gfx942_4warp_gqa",
     )
     if arch == "gfx942":
+        # gfx942's gate refuses bias off the narrow path (x8, 4-warp GQA); gfx950's
+        # does not declare the kwarg, its spec refuses the geometries with no bias site.
         support_kwargs.update(
+            use_additive_bias=problem.use_additive_bias,
             ring_depth=int(getattr(spec, "ring_depth", 3)),
             k_slice_hd=int(getattr(spec, "k_slice_hd", 32)),
         )
@@ -361,7 +402,7 @@ def make_explicit_attention_3d_specs(
     segment = spec_type(
         **semantic,
         **_mask_fields(problem, arch),
-        **_bias_fields(problem, arch),
+        **_bias_fields(problem, arch, knobs),
         num_segments=num_segments,
         waves_per_eu=config.waves_per_eu,
         tile_size_override=(None if tile == int(problem.block_size) else int(tile)),
