@@ -271,7 +271,7 @@ TEST(PersistentArgumentLayout, CustomDescriptorPacksDataParallelPayloadAndReject
     auto problem = persistentProblem();
     auto device = persistentDevice();
     auto launch = solution.resolvePersistentSettings(problem, device);
-    auto invocation = solution.generateCustomCall<true>(problem, persistentInputs(), device, launch);
+    auto invocation = solution.generateCustomCall<true>(problem, persistentInputs(), device, launch, GSUSettings{});
     EXPECT_EQ(invocation.kernelName, "prebuilt_data_parallel_v1");
     EXPECT_EQ(invocation.numWorkGroups.x, 7u);
     ASSERT_EQ(invocation.args.size(), 8u);
@@ -416,7 +416,7 @@ TEST(PersistentArgumentLayout, DataParallelCustomDescriptorMatchesCompleteNormal
         // DP keeps the launch-header count in X workgroups, not physical peers.
         EXPECT_EQ(value<uint32_t>(normal.args, "numWorkGroups"), launch.grid / cluster.y);
         solution.customKernel.generated = false;
-        auto custom = solution.generateCustomCall<true>(problem, inputs, device, launch);
+        auto custom = solution.generateCustomCall<true>(problem, inputs, device, launch, GSUSettings{});
         ASSERT_EQ(custom.args.size(), normal.args.size());
         EXPECT_EQ(bytes(custom.args, 0, custom.args.size()), bytes(normal.args, 0, normal.args.size()));
         auto dimensions = [](auto const& value) {
@@ -1098,6 +1098,65 @@ TEST(PersistentArgumentLayout, OccupancyProbeDisabledForMultiDimGridBelowMinGrid
     EXPECT_FALSE(call.occupancyProbe);
     EXPECT_EQ(value<uint32_t>(call.args, "ProbeGrid"),
               call.numWorkGroups.x * call.numWorkGroups.y * call.numWorkGroups.z);
+}
+
+// gemm_count carries ContractionSolution::PureGemmArgBit only when the kernel
+// reads it and the call needs none of the epilogue the pure-gemm pass skips.
+TEST(PersistentArgumentLayout, PureGemmArgBitInGemmCount)
+{
+    auto  problem = persistentProblem();
+    auto  device  = persistentDevice(7);
+    float vector  = 0.0f;
+    auto  pure    = 1u | ContractionSolution::PureGemmArgBit;
+
+    ContractionSolution solution;
+    configurePersistentSolution(solution, 3, 1);
+    solution.problemType.useBias          = 1;
+    solution.problemType.useScaleAlphaVec = 1;
+    solution.problemType.activationType   = ActivationType::Relu;
+
+    auto gemmCount = [&](ContractionInputs const& inputs) {
+        auto launch = solution.resolvePersistentSettings(problem, device);
+        auto call
+            = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+        EXPECT_EQ(value<uint32_t>(call.args, "gemm_count"),
+                  solution.pureGemmCall(problem, inputs) ? pure : 1u);
+        return value<uint32_t>(call.args, "gemm_count");
+    };
+
+    auto zeroBeta = persistentInputs();
+    zeroBeta.beta = 0.0f;
+    EXPECT_EQ(gemmCount(zeroBeta), 1u) << "kernel without the capability";
+
+    solution.internalArgsSupport.pureGemmArgBit = true;
+    EXPECT_EQ(gemmCount(zeroBeta), pure);
+    EXPECT_EQ(gemmCount(persistentInputs()), 1u) << "beta != 0";
+
+    auto negZeroBeta = zeroBeta;
+    negZeroBeta.beta = -0.0f;
+    EXPECT_EQ(gemmCount(negZeroBeta), 1u) << "the kernel tests the bits of beta";
+
+    auto withBias = zeroBeta;
+    withBias.bias = &vector;
+    EXPECT_EQ(gemmCount(withBias), 1u) << "bias";
+
+    auto withScaleAlphaVec          = zeroBeta;
+    withScaleAlphaVec.scaleAlphaVec = &vector;
+    EXPECT_EQ(gemmCount(withScaleAlphaVec), 1u) << "scaleAlphaVec";
+
+    problem.setParams().setActivationEnum(ActivationType::Relu);
+    EXPECT_EQ(gemmCount(zeroBeta), 1u) << "activation";
+    problem.setParams().setActivationEnum(ActivationType::None);
+
+    solution.problemType.useE = true;
+    EXPECT_EQ(gemmCount(zeroBeta), 1u) << "a feature the pure-gemm pass has no copy of";
+    solution.problemType.useE = false;
+
+    solution.problemType.useBias = 0;
+    EXPECT_EQ(gemmCount(withBias), pure) << "a bias pointer the kernel does not read";
+
+    solution.problemType.groupedGemm = true;
+    EXPECT_FALSE(solution.pureGemmCall(problem, zeroBeta)) << "grouped gemm";
 }
 
 namespace

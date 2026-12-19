@@ -1,12 +1,17 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+import io
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import urllib.error
+import urllib.parse
 
 import changelog_fragments as fragments
 
@@ -26,6 +31,9 @@ class ChangelogFragmentsTest(unittest.TestCase):
         self.changelog.write_text(self.active + self.history, encoding="utf-8")
 
     def run_cli(self, *args):
+        env = os.environ.copy()
+        env.pop("GITHUB_REPOSITORY", None)
+        env.pop("GH_TOKEN", None)
         return subprocess.run(
             [
                 sys.executable,
@@ -36,6 +44,7 @@ class ChangelogFragmentsTest(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            env=env,
         )
 
     def entry(self, name, text):
@@ -125,6 +134,144 @@ class ChangelogFragmentsTest(unittest.TestCase):
             fragments.validate_files(paths[1:], None)
             with self.assertRaisesRegex(ValueError, "example"):
                 fragments.validate_files(paths[:1], None)
+
+    def test_lookup_fragment_pr(self):
+        captured = []
+
+        def fake_urlopen(payload):
+            def _open(request, timeout=15):
+                captured.append((request, timeout))
+                return io.BytesIO(json.dumps(payload).encode("utf-8"))
+
+            return _open
+
+        payload = [
+            {"commit": {"message": "feat(miopen): newer (#17052)\n\nbody"}},
+            {"commit": {"message": "feat(miopen): older (#100)"}},
+        ]
+        with patch.object(
+            fragments.urllib.request, "urlopen", side_effect=fake_urlopen(payload)
+        ):
+            result = fragments.lookup_fragment_pr(
+                "projects/miopen/changelog.d/a.added.md",
+                "ROCm/rocm-libraries",
+                "secret-token",
+            )
+        self.assertEqual(result, (17052, "feat(miopen): newer"))
+        request, _ = captured[0]
+        parsed = urllib.parse.urlparse(request.full_url)
+        params = urllib.parse.parse_qs(parsed.query)
+        self.assertEqual(params["sha"], ["develop"])
+        self.assertEqual(params["path"], ["projects/miopen/changelog.d/a.added.md"])
+        self.assertEqual(params["per_page"], ["1"])
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret-token")
+
+        with patch.object(
+            fragments.urllib.request,
+            "urlopen",
+            side_effect=fake_urlopen([{"commit": {"message": "direct commit"}}]),
+        ):
+            self.assertEqual(
+                fragments.lookup_fragment_pr("a.md", "ROCm/rocm-libraries", None),
+                (None, "direct commit"),
+            )
+
+        for bad_payload in ([], {}, [{"commit": {"message": ""}}], [{"commit": None}]):
+            with self.subTest(payload=bad_payload):
+                with patch.object(
+                    fragments.urllib.request,
+                    "urlopen",
+                    side_effect=fake_urlopen(bad_payload),
+                ):
+                    self.assertEqual(
+                        fragments.lookup_fragment_pr(
+                            "a.md", "ROCm/rocm-libraries", None
+                        ),
+                        (None, None),
+                    )
+
+        with patch.object(
+            fragments.urllib.request,
+            "urlopen",
+            side_effect=urllib.error.URLError("offline"),
+        ):
+            self.assertEqual(
+                fragments.lookup_fragment_pr("a.md", "ROCm/rocm-libraries", None),
+                (None, None),
+            )
+
+    def test_render_pr_body_groups_prs_and_falls_back(self):
+        a = self.entry("17052-one.added.md", "* Added feature A.\n")
+        b = self.entry("17052-two.resolved.md", "* Fixed bug B.\n")
+        d = self.entry("999-early.optimized.md", "* Optimized kernel.\n")
+        c = self.entry("unnumbered.changed.md", "* Changed | behavior.\n")
+        items = [
+            (
+                a,
+                "projects/miopen/changelog.d/17052-one.added.md",
+                "Added",
+                "* Added feature A.",
+            ),
+            (
+                b,
+                "projects/miopen/changelog.d/17052-two.resolved.md",
+                "Resolved Issues",
+                "* Fixed bug B.",
+            ),
+            (
+                d,
+                "projects/miopen/changelog.d/999-early.optimized.md",
+                "Optimized",
+                "* Optimized kernel.",
+            ),
+            (
+                c,
+                "projects/miopen/changelog.d/unnumbered.changed.md",
+                "Changed",
+                "* Changed | behavior.",
+            ),
+        ]
+        fake_lookup = {
+            "projects/miopen/changelog.d/17052-one.added.md": (
+                17052,
+                "feat(miopen): grouped conv",
+            ),
+            "projects/miopen/changelog.d/17052-two.resolved.md": (
+                17052,
+                "feat(miopen): grouped conv",
+            ),
+            "projects/miopen/changelog.d/999-early.optimized.md": (
+                999,
+                "perf(miopen): faster kernel",
+            ),
+            "projects/miopen/changelog.d/unnumbered.changed.md": (None, None),
+        }
+        with patch.object(
+            fragments,
+            "lookup_fragment_pr",
+            side_effect=lambda rel, *_: fake_lookup[rel],
+        ):
+            body = fragments.render_pr_body("miopen", items, repo="ROCm/rocm-libraries")
+        self.assertIn("## Included PRs (4 fragments from 3 PRs)", body)
+        row_999 = "| #999 | Optimized | perf(miopen): faster kernel |"
+        row_17052 = "| #17052 | Added, Resolved Issues | feat(miopen): grouped conv |"
+        row_unnumbered = "| — | Changed | Changed \\| behavior. |"
+        self.assertIn(row_999, body)
+        self.assertIn(row_17052, body)
+        self.assertIn(row_unnumbered, body)
+        self.assertLess(body.index(row_999), body.index(row_17052))
+        self.assertLess(body.index(row_17052), body.index(row_unnumbered))
+
+    def test_fold_writes_pr_body_file(self):
+        self.entry("12345-fix.resolved.md", "* Fixed a bug.\n")
+        body_path = self.root / "pr-body.md"
+        result = self.run_cli("--fold", "--pr-body", body_path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = body_path.read_text(encoding="utf-8")
+        self.assertIn("| #12345 | Resolved Issues | Fixed a bug. |", body)
+        empty_result = self.run_cli("--fold", "--pr-body", body_path)
+        self.assertEqual(empty_result.returncode, 0, empty_result.stderr)
+        self.assertNotIn("## Included PRs", body_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -34,8 +34,10 @@ from enum import Enum
 from glob import glob
 
 from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy
-from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
+from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs, \
+    ScaleAlphaVecTypeArgs
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
+from .Common.PureGemmCall import PureGemmCallModes
 from .Toolchain.Component import Assembler
 
 from . import LibraryIO
@@ -177,6 +179,7 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
       gateTypeArgs = GateTypeArgs(problemType, [problemType["GateResidualDataTypeList"][0]])
     else:
       gateTypeArgs = ""
+    scaleAlphaVecTypeArgs = ""
     activationEnums = [[{'Enum': 'relu'}]]
     factorDimEnums = [0]
     # Reading the activation args from the LibraryClient section in the config YAML.
@@ -197,6 +200,8 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
           icacheFlushArgs = lc["ICacheFlush"]
         if "BiasTypeArgs" in lc and biasTypeArgs:
           biasTypeArgs = BiasTypeArgs(problemType, lc["BiasTypeArgs"])
+        if "ScaleAlphaVecTypeArgs" in lc:
+          scaleAlphaVecTypeArgs = ScaleAlphaVecTypeArgs(problemType, lc["ScaleAlphaVecTypeArgs"])
         if "GateTypeArgs" in lc and gateTypeArgs:
           gateTypeArgs = GateTypeArgs(problemType, lc["GateTypeArgs"])
     isForAll = True if problemType["ActivationType"] in ['all', 'hipblaslt_all'] else False
@@ -208,6 +213,7 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
                                   solutions=None,
                                   problemSizes=problemSizes,
                                   biasTypeArgs=biasTypeArgs,
+                                  scaleAlphaVecTypeArgs=scaleAlphaVecTypeArgs,
                                   factorDimArgs=factorDimArgs,
                                   activationArgs=activationArgs,
                                   icacheFlushArgs=icacheFlushArgs,
@@ -294,7 +300,27 @@ def _killClientProcessGroup(process):
   process.wait()
 
 
-def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: str, cCompiler: str, outputPath, configPaths=None, deviceScalarAlphaModes=None):
+def _pureGemmCallConfig(configPath, mode, primary):
+  """Same kernels and problems, called as PureGemmCallModes[mode]; alternate-mode results kept separate."""
+  path = Path(configPath)
+  suffix = "_PureGemmCall" + mode
+  modePath = path.with_name(path.stem + suffix + path.suffix)
+  overrides = PureGemmCallModes[mode]
+  lines = []
+  for line in path.read_text().splitlines(keepends=True):
+    key = line.split("=", 1)[0]
+    if key in overrides:
+      line = f"{key}={overrides[key]}\n"
+    elif not primary and key == "results-file":
+      results = Path(line.split("=", 1)[1].strip())
+      results = results.with_name(results.stem + suffix + results.suffix)
+      line = f"results-file={results}\n"
+    lines.append(line)
+  modePath.write_text("".join(lines))
+  return str(modePath)
+
+
+def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: str, cCompiler: str, outputPath, configPaths=None, deviceScalarAlphaModes=None, pureGemmCallModes=None):
   buildPath = ensurePath(outputPath / "build")
   timingEnabled = globalParameters.get("TimingInstrumentation", False)
   parallelGpus = globalParameters.get("ParallelGpuExecution", 1)
@@ -305,6 +331,17 @@ def runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler: 
     configPaths.append(os.path.join(buildPath, "../source/ClientParameters.ini"))
     if enableTileSelection:
       configPaths.append(os.path.join(buildPath, "../source/ClientParameters_Granularity.ini"))
+
+  if pureGemmCallModes is not None:
+    # Same kernels per mode; only the first mode feeds LibraryLogic (as DeviceScalarAlpha below).
+    returncode = 0
+    for index, mode in enumerate(pureGemmCallModes):
+      print1(f"# Running client with PureGemmCall={mode}")
+      for modePath in [_pureGemmCallConfig(path, mode, index == 0) for path in configPaths]:
+        modeExit = runClient(libraryLogicPath, forBenchmark, enableTileSelection, cxxCompiler, cCompiler,
+                             outputPath, configPaths=[modePath], deviceScalarAlphaModes=deviceScalarAlphaModes)
+        returncode = returncode or modeExit
+    return returncode
 
   if deviceScalarAlphaModes is not None:
     # Each mode launches the same kernels. Only the first mode feeds LibraryLogic;
@@ -433,6 +470,15 @@ def getBuildClientLibraryArguments(buildPath, libraryLogicPath, cxxCompiler, tar
 
   if globalParameters["KeepBuildTmp"]:
     args.append("--keep-build-tmp")
+
+  if globalParameters.get("OutputLoopIR", False):
+    args.append("--output-loop-ir")
+
+  if globalParameters.get("GIRScheduleDumpPath"):
+    args.append("--dump-gir-schedule=" + globalParameters["GIRScheduleDumpPath"])
+
+  if globalParameters.get("GIRScheduleLoadPath"):
+    args.append("--load-gir-schedule=" + globalParameters["GIRScheduleLoadPath"])
 
   if globalParameters["DisableAsmComments"]:
     args.append("--disable-asm-comments")
@@ -745,7 +791,7 @@ def pruneModeName(mode):
     if mode == 5: return 'Prune0X0X'
     if mode == 6: return 'Prune00XX'
 
-def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, problemType, sourceDir, codeObjectFiles, resultsFileName, parametersFilePath, deviceId: int, gfxName: str, libraryFile, gateTypeArgs="", probSolMap={}):
+def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, scaleAlphaVecTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, problemType, sourceDir, codeObjectFiles, resultsFileName, parametersFilePath, deviceId: int, gfxName: str, libraryFile, gateTypeArgs="", probSolMap={}):
 
     assert os.path.exists(sourceDir), f"sourceDir={sourceDir} does not exist"
     # libraryFile must point at the per-base TensileLibrary{,.yaml,.dat}; the
@@ -813,6 +859,9 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         if biasTypeArgs:
           for btype in biasTypeArgs.biasTypes:
             param('bias-type-args',  btype.toName())
+        if scaleAlphaVecTypeArgs:
+          for stype in scaleAlphaVecTypeArgs.scaleAlphaVecTypes:
+            param('scaleAlphaVec-type-args', stype.toName())
         if factorDimArgs:
           for fdim in factorDimArgs.factorDims:
             param('factor-dim-args', fdim)
@@ -962,6 +1011,8 @@ def writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs
         if problemType.fusedA2A != 'Disabled':
             for world in globalParameters["WorldFilter"]:
                 param("world-filter", world)
+        if problemType.fusedA2A == 'A2AGemm' and globalParameters["A2AStagingKeep"]:
+            param("a2a-staging-keep", True)
         if globalParameters["RocProfCounter"]:
             for counter in globalParameters["RocProfCounter"]:
                 param("rocprof-counter", counter)
@@ -971,6 +1022,7 @@ def writeClientConfig(
       solutions,
       problemSizes,
       biasTypeArgs,
+      scaleAlphaVecTypeArgs,
       factorDimArgs,
       activationArgs,
       icacheFlushArgs,
@@ -1009,7 +1061,7 @@ def writeClientConfig(
         resultsFileName = os.path.join(stepBaseDir, "../Data", stepName+".csv")
 
     newSolution = next(iter(newLibrary.solutions.values()))
-    writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, newSolution.problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)
+    writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, scaleAlphaVecTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, newSolution.problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)
 
     return filename
 
@@ -1044,7 +1096,7 @@ def CreateBenchmarkClientParametersForSizes(libraryRootPath, problemSizes, dataF
 
     libraryExt = ".yaml" if globalParameters["LibraryFormat"] == "yaml" else ".dat"
     libraryFile = str(libraryPath / ("TensileLibrary" + libraryExt))
-    writeClientConfigIni(True, problemSizes, "", "", "", "", problemType, libraryRootPath, codeObjectFiles, dataFilePath, configFile, deviceId, gfxName, libraryFile=libraryFile)
+    writeClientConfigIni(True, problemSizes, "", "", "", "", "", problemType, libraryRootPath, codeObjectFiles, dataFilePath, configFile, deviceId, gfxName, libraryFile=libraryFile)
 
 def getClientExecutablePath():
   clientExe = globalParameters.get("PrebuiltClient")

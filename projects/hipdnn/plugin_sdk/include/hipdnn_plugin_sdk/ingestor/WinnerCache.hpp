@@ -201,11 +201,47 @@ template <typename Entry>
 std::optional<std::vector<Entry>> orderIfFullyCoveredImpl(const WinnerRecord& record,
                                                           const std::vector<Entry>& kernels)
 {
-    if(!recordCoversImpl(record, kernels))
+    if(kernels.empty())
+    {
+        return std::vector<Entry>{};
+    }
+    if(record.size() < kernels.size())
     {
         return std::nullopt;
     }
-    auto ordered = orderByRecordImpl(record, kernels);
+
+    std::unordered_map<detail::RecordedKernelKey, size_t, detail::RecordedKernelKeyHash> indexOf;
+    indexOf.reserve(kernels.size());
+    for(size_t index = 0; index < kernels.size(); ++index)
+    {
+        const auto& kernel = detail::kernelOf(kernels[index]);
+        indexOf.emplace(
+            detail::RecordedKernelKey{kernel.kernelId, kernel.packId, kernel.dispatchId}, index);
+    }
+    // Kernels sharing one triple cannot each be ordered by any record.
+    if(indexOf.size() < kernels.size())
+    {
+        return std::nullopt;
+    }
+
+    std::vector<bool> placed(kernels.size(), false);
+    std::vector<Entry> ordered;
+    ordered.reserve(kernels.size());
+    for(const auto& entry : record)
+    {
+        const auto match = indexOf.find(
+            detail::RecordedKernelKey{entry.kernelId, entry.packId, entry.dispatchId});
+        if(match == indexOf.end())
+        {
+            continue;
+        }
+        if(placed[match->second])
+        {
+            return std::nullopt;
+        }
+        placed[match->second] = true;
+        ordered.push_back(kernels[match->second]);
+    }
     if(ordered.size() != kernels.size())
     {
         return std::nullopt;
@@ -240,11 +276,17 @@ inline std::vector<const KernelDefinition*>
     return detail::orderByRecordImpl(record, kernels);
 }
 
-/// Returns @p record's order over @p kernels only when the record both covers every
-/// kernel and orders every one of them; nullopt otherwise. The two can diverge --
-/// `recordCovers` matches by `kernelId` alone, `orderByRecord` requires the full
-/// `(kernelId, packId, dispatchId)` triple -- so an entry covered by id but whose pack
-/// has since moved declines the whole record rather than serving what still resolves.
+/// Returns @p record's order over @p kernels only when the record orders every kernel
+/// exactly once on its full `(kernelId, packId, dispatchId)` triple; nullopt otherwise. An
+/// accepted ordering is therefore a permutation of @p kernels in the record's ranked order,
+/// equal to `orderByRecord`'s result. Record entries no kernel carries (other kernels, or a
+/// kernelId whose pack or dispatch has moved) are skipped. The record declines when a kernel
+/// is left unplaced, so a kernel whose only entry is stale declines the whole record rather
+/// than serving what still resolves.
+///
+/// A repeated entry for a kernel declines, and so do kernels sharing one triple, since no
+/// record can order each of them. An empty @p kernels yields an engaged empty ordering. The
+/// call builds one hash map over @p kernels and makes one pass over @p record.
 inline std::optional<std::vector<const KernelDefinition*>>
     orderIfFullyCovered(const WinnerRecord& record,
                         const std::vector<const KernelDefinition*>& kernels)

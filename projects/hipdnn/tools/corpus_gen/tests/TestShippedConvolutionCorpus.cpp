@@ -70,6 +70,28 @@ std::string outsideTheBounds(const ProblemPoint& point)
     return {};
 }
 
+/// A first pass of @p points per unweighted combination under @p seed, with the forms that leave
+/// a problem's geometry alone (mode, compute type, storage, and the fused forward's fusion and
+/// activation) held at their defaults by a keep. These cases judge geometry: what is anchored,
+/// how far the walk reaches, the regime a shape is filed under; rank, layout, padding and dtype
+/// stay free. With every form free the walk spread over 432 combinations of each declaration
+/// (1024 sampled for the fused one), 37-55 s a case.
+ExplorationRequest geometricForms(const OperationMetadata& metadata, int64_t points, uint64_t seed)
+{
+    ExplorationRequest request;
+    request.pointsPerCombination = points;
+    request.seed = seed;
+    const auto defaults = test::withDefaultCategoricals(metadata, {});
+    for(const std::string name : {"conv_mode", "compute", "storage", "fusion", "mode"})
+    {
+        if(metadata.find(name) != nullptr)
+        {
+            request.keep.push_back({name, std::get<std::string>(defaults.at(name))});
+        }
+    }
+    return request;
+}
+
 } // namespace
 
 TEST(TestShippedConvolutionCorpus, EveryPopulationIsAnchoredAndA3dProblemIsNeverThe2dOne)
@@ -83,11 +105,9 @@ TEST(TestShippedConvolutionCorpus, EveryPopulationIsAnchoredAndA3dProblemIsNever
     for(const std::string operation :
         {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
     {
-        ExplorationRequest request;
-        request.pointsPerCombination = 20;
-        request.seed = 11;
+        const auto metadata = test::shippedOperation(operation);
         const auto corpus
-            = exploreProblemSpace(test::shippedOperation(operation), request, ACCEPT_EVERYTHING);
+            = exploreProblemSpace(metadata, geometricForms(metadata, 20, 11), ACCEPT_EVERYTHING);
 
         size_t depthwise = 0;
         size_t grouped = 0;
@@ -124,11 +144,9 @@ TEST(TestShippedConvolutionCorpus, ExplorationStaysInsideTheConvolutionBounds)
     for(const std::string operation :
         {"conv_fwd", "conv_bwd_data", "conv_bwd_weights", "conv_bias_activation"})
     {
-        ExplorationRequest request;
-        request.pointsPerCombination = 40;
-        request.seed = 17;
+        const auto metadata = test::shippedOperation(operation);
         const auto corpus
-            = exploreProblemSpace(test::shippedOperation(operation), request, ACCEPT_EVERYTHING);
+            = exploreProblemSpace(metadata, geometricForms(metadata, 40, 17), ACCEPT_EVERYTHING);
 
         int64_t explored = 0;
         int64_t outside = 0;
@@ -170,13 +188,11 @@ TEST(TestShippedConvolutionCorpus, EveryProblemCarriesALabelItsDeclarationSpells
         const auto metadata = test::shippedOperation(operation);
         const auto declared = declaredRegimeLabels(metadata);
         const std::set<std::string> spelled(declared.begin(), declared.end());
-        ExplorationRequest request;
-        request.pointsPerCombination = 20;
-        request.seed = 23;
 
         std::set<std::string> filed;
         for(const auto& point :
-            exploreProblemSpace(metadata, request, ACCEPT_EVERYTHING).problems())
+            exploreProblemSpace(metadata, geometricForms(metadata, 20, 23), ACCEPT_EVERYTHING)
+                .problems())
         {
             const auto label = regimeLabel(metadata, point);
             EXPECT_EQ(spelled.count(label), 1U)

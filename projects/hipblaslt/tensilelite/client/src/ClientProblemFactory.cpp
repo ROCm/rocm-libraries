@@ -126,6 +126,8 @@ namespace TensileLite
             , m_fusedA2AExtents(args.count("fused-a2a-extent")
                                     ? args["fused-a2a-extent"].as<std::vector<int>>()
                                     : std::vector<int>())
+            , m_a2aStagingKeep(args.count("a2a-staging-keep")
+                               && args["a2a-staging-keep"].as<bool>())
             , m_metadataLayout(args["metadata-layout"].as<int>())
             , m_aOps(args["a-ops"].as<TensorOps>())
             , m_bOps(args["b-ops"].as<TensorOps>())
@@ -199,31 +201,18 @@ namespace TensileLite
                 m_padMXScaleTensorFreeDim = (archName.find("gfx950") != std::string::npos);
             }
 
-            std::vector<bool> isComplex;
-            if(args.count("problem-identifier"))
-            {
-                ContractionProblemGemm::IdentifierToIndices(
-                    args["problem-identifier"].as<std::string>(),
-                    m_freeIndices,
-                    m_batchIndices,
-                    m_boundIndices,
-                    m_aOps,
-                    m_bOps,
-                    m_cOps,
-                    m_dOps);
-
-                for(size_t i = 0; i < isComplex.size(); i++)
-                {
-                    if(isComplex[i])
-                    {
-                        std::runtime_error("Complex is not supported.");
-                    }
-                }
-            }
-            else
-            {
-                std::runtime_error("Currently only accepts identifier as input.");
-            }
+            // The problem layout comes only from the identifier; without it there are no
+            // free/batch/bound indices to build problems from.
+            if(!args.count("problem-identifier"))
+                throw std::runtime_error("Currently only accepts identifier as input.");
+            ContractionProblemGemm::IdentifierToIndices(args["problem-identifier"].as<std::string>(),
+                                                        m_freeIndices,
+                                                        m_batchIndices,
+                                                        m_boundIndices,
+                                                        m_aOps,
+                                                        m_bOps,
+                                                        m_cOps,
+                                                        m_dOps);
 
             // Slice factory of --split-devices N. --split-dim M: M becomes this device's share
             // (A split, B replicated). --split-dim N: N becomes its share (B split, A replicated).
@@ -336,6 +325,9 @@ namespace TensileLite
 
             if(args.count("bias-type-args"))
                 m_biasTypeArgs = args["bias-type-args"].as<std::vector<rocisa::DataType>>();
+            if(args.count("scaleAlphaVec-type-args"))
+                m_scaleAlphaVecTypeArgs
+                    = args["scaleAlphaVec-type-args"].as<std::vector<rocisa::DataType>>();
             if(args.count("factor-dim-args"))
                 m_factorDimArgs = args["factor-dim-args"].as<std::vector<int>>();
             if(args.count("activation-type"))
@@ -367,6 +359,13 @@ namespace TensileLite
             if(m_deviceScalarAlpha && !m_useScaleAlphaVec)
                 throw std::invalid_argument(
                     "device-scalar-alpha requires use-scaleAlphaVec to be enabled");
+            if(m_deviceScalarAlpha
+               && std::count(m_scaleAlphaVecTypeArgs.begin(),
+                             m_scaleAlphaVecTypeArgs.end(),
+                             rocisa::DataType::None))
+                throw std::invalid_argument(
+                    "scaleAlphaVec-type-args None cannot run with device-scalar-alpha: the device "
+                    "scalar is read through the scaleAlphaVec pointer");
             if(args.count("max-workspace-size"))
                 m_maxWorkspaceSize = args["max-workspace-size"].as<size_t>();
 
@@ -553,6 +552,7 @@ namespace TensileLite
         {
             rv.clear();
             int biasSize       = std::max(1, (int)m_biasTypeArgs.size());
+            int scaleAlphaVecSize = std::max(1, (int)m_scaleAlphaVecTypeArgs.size());
             int gateSize       = std::max(1, (int)m_gateTypeArgs.size());
             int activationSize = std::max(1, (int)m_activationEnumArg.size());
             const int vectorAlphaMode = scaleAlphaVectorMode(m_useScaleAlphaVec);
@@ -563,8 +563,8 @@ namespace TensileLite
             // twice (one static pass, one dynamic pass) so a single
             // tlrun invocation covers both code paths of an SK5 kernel.
             int streamKHybridModeSize = std::max(1, (int)m_streamKHybridMode.size());
-            rv.reserve(m_problemSizes.size() * activationSize * biasSize * gateSize * factorDimSize
-                       * streamKHybridModeSize);
+            rv.reserve(m_problemSizes.size() * activationSize * biasSize * scaleAlphaVecSize
+                       * gateSize * factorDimSize * streamKHybridModeSize);
 
             std::vector<size_t> aStrides, bStrides, cStrides, dStrides, eStrides, biasStrides,
                 gateStrides;
@@ -593,6 +593,21 @@ namespace TensileLite
             {
                 for(int k = 0; k < biasSize; k++)
                 {
+                    // A None entry runs that variant with a null bias or scaleAlphaVec pointer.
+                    const bool biasIsNone = k < (int)m_biasTypeArgs.size()
+                                            && m_biasTypeArgs[k] == rocisa::DataType::None;
+                    const int  useBias    = biasIsNone ? 0 : m_useBias;
+                    // Kept at the k loop's indentation, like the streamk-hybrid-mode loop.
+                    for(int v = 0; v < scaleAlphaVecSize; v++)
+                    {
+                    const bool scaleAlphaVecIsNone
+                        = v < (int)m_scaleAlphaVecTypeArgs.size()
+                          && m_scaleAlphaVecTypeArgs[v] == rocisa::DataType::None;
+                    const int scaleAlphaVecMode = scaleAlphaVecIsNone ? 0 : vectorAlphaMode;
+                    const rocisa::DataType scaleAlphaVecType
+                        = v < (int)m_scaleAlphaVecTypeArgs.size()
+                              ? m_scaleAlphaVecTypeArgs[v]
+                              : m_constantTypes[ContractionProblemGemm::CONST::ALPHA];
                     for(int g = 0; g < gateSize; g++)
                     {
                         for(int j = 0; j < activationSize; j++)
@@ -623,13 +638,13 @@ namespace TensileLite
                                     gateStrides
                                         = m_tensorStrides[ContractionProblemGemm::TENSOR::GATE_RESIDUAL][i];
 
-                                if(!m_deviceScalarAlpha && m_useBias && vectorAlphaMode
-                                   && m_useBias != vectorAlphaMode)
+                                if(!m_deviceScalarAlpha && useBias && scaleAlphaVecMode
+                                   && useBias != scaleAlphaVecMode)
                                     continue;
 
-                                int factorDim = (vectorAlphaMode == 1 || m_useBias == 1)   ? 0
-                                                : (vectorAlphaMode == 2 || m_useBias == 2) ? 1
-                                                : (vectorAlphaMode == 3 || m_useBias == 3)
+                                int factorDim = (scaleAlphaVecMode == 1 || useBias == 1)   ? 0
+                                                : (scaleAlphaVecMode == 2 || useBias == 2) ? 1
+                                                : (scaleAlphaVecMode == 3 || useBias == 3)
                                                     ? m_factorDimArgs[l]
                                                     : 0;
                                 auto make = [&](std::vector<size_t> const& sizes,
@@ -737,7 +752,7 @@ namespace TensileLite
                                 rv.back().setHighPrecisionAccumulate(m_highPrecisionAccumulate);
                                 rv.back().setUseGradient(m_useGradient);
                                 rv.back().setParams().setUniformSummationOrder(m_uniformSummationOrder);
-                                rv.back().setUseBias(m_useBias);
+                                rv.back().setUseBias(useBias);
                                 rv.back().setUseGateResidual(m_useGateResidual);
                                 rv.back().setUseE(m_useE);
                                 rv.back().setOutputAmaxD(m_outputAmaxD);
@@ -763,6 +778,7 @@ namespace TensileLite
                                                         rv.back().freeSizeA(0)));
                                     rv.back().setWorld(m_worlds[i]);
                                     rv.back().setFusedA2AExtent(m_fusedA2AExtents[i]);
+                                    rv.back().setA2AStagingKeep(m_a2aStagingKeep);
                                     if(m_fusedA2A == FusedA2A::A2AGemm
                                        && rv.back().boundSize(0) % m_worlds[i] != 0)
                                         throw std::invalid_argument(
@@ -777,12 +793,12 @@ namespace TensileLite
                                     auto length
                                         = (m_biasSrc == ContractionProblemGemm::TENSOR::B)
                                             ? rv.back().d().sizes()[1]
-                                        : (m_useBias == 1
+                                        : (useBias == 1
                                             || (m_biasSrc != ContractionProblemGemm::TENSOR::D))
                                             ? rv.back().d().sizes()[0]
                                             : rv.back().d().sizes()[factorDim];
                                     bool isBiasOutput = m_useGradient ? true : false;
-                                    auto biasStride   = biasStrides.size() < 2 ? 0 : biasStrides[2];
+                                    auto biasStride   = biasStrides.size() < 3 ? 0 : biasStrides[2];
                                     rv.back().setBias(
                                         m_biasTypeArgs[k],
                                         length,
@@ -862,10 +878,10 @@ namespace TensileLite
                             }
                             rv.back().setUseScaleAlphaVec(m_deviceScalarAlpha
                                                              ? ScaleAlphaVecDeviceScalarBit
-                                                             : vectorAlphaMode);
+                                                             : scaleAlphaVecMode);
                             rv.back().setParams().setDeviceScalarAlpha(m_deviceScalarAlpha);
                             rv.back().setScaleAlphaVec(
-                                m_constantTypes[ContractionProblemGemm::CONST::ALPHA],
+                                scaleAlphaVecType,
                                 m_deviceScalarAlpha ? 1 : rv.back().d().sizes()[factorDim],
                                 factorDim);
                             rv.back().setGroupedGemm(m_groupedGemm);
@@ -899,6 +915,7 @@ namespace TensileLite
                             } // for i
                         } // for j
                     } // for g
+                    } // for v
                 } // for k
             } // for l
             } // streamk-hybrid-mode outer loop (for m)

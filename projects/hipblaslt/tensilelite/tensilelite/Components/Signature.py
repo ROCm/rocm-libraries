@@ -29,6 +29,7 @@ from ..Component import Signature
 from ..CustomKernels import magicSizeSemantic
 from ..Common import DataDirection
 from ..Common.ScaleAlphaVec import scaleAlphaVectorMode
+from ..Common import GroupedNativeArgs
 from ..Activation import ActivationType
 from ..SolutionStructs.Problem import isFusedA2A
 
@@ -92,6 +93,8 @@ FUSED_A2A_A2AGEMM_FLAG_OFFSET = FUSED_A2A_CURSOR_BYTES
 FUSED_A2A_A2AGEMM_DONE_OFFSET = 0
 FUSED_A2A_DRAIN_RECV = 1
 FUSED_A2A_DRAIN_SEND = 2
+# Bytes of the rank's own block one A2AGemm tail work-group copies.
+FUSED_A2A_TAIL_COPY_BYTES = 65536
 
 # (argName, byteSize) in addArg() order. Both the offset map and the segment
 # size derive from this one list, so an arg added to the segment cannot reach
@@ -190,6 +193,26 @@ def addOccupancyProbeArgs(writer, signature, commonArgsSize):
     signature.addArg("ProbeAddr",  SVK.SIG_GLOBALBUFFER, "void", "generic")
     signature.addArg("ProbeEpoch", SVK.SIG_VALUE,        "u32")
     signature.addArg("ProbeGrid",  SVK.SIG_VALUE,        "u32")
+
+
+def addGroupedNativeArgs(signature, mx):
+    """Declare 8-byte arguments up to the end of the native grouped argument block
+    (Common/GroupedNativeArgs.py): HIP copies only declared arguments into the
+    kernarg segment. The host writes the block over them and over the regular
+    arguments it overlaps.
+    """
+    end = GroupedNativeArgs.nativeEnd(mx)
+    # SupportGroupedNativeArgs is fixed before the signature exists, so a longer argument
+    # list cannot fall back to records here: _supportGroupedNativeArgs must exclude it.
+    assert signature.offset <= end, \
+        "%s: its arguments end at %u, past the native block at %u" \
+        % (signature.name, signature.offset, end)
+    if signature.offset % 8:
+        signature.addArg("GroupedNativePad", SVK.SIG_VALUE, "u32")
+    i = 0
+    while signature.offset < end:
+        signature.addArg("GroupedNative%u" % i, SVK.SIG_VALUE, "u64")
+        i += 1
 
 
 # Creates kernel header, compatible with code object version 4 and up. V2 and V3 no longer supported.
@@ -523,6 +546,9 @@ class SignatureDefault(Signature):
 
         if kernel["InternalSupportParams"].get("SupportOccupancyProbe", False):
             addOccupancyProbeArgs(writer, signature, userArgumentsInfo.commonArgsSize)
+
+        if kernel["InternalSupportParams"].get("SupportGroupedNativeArgs", False):
+            addGroupedNativeArgs(signature, bool(kernel["ProblemType"]["MXBlockA"]))
 
         if kernel["ProblemType"]["StochasticRounding"] and not writer.states.asmCaps["v_prng_b32"]:
             writer.states.rndSeedKernArgOffset = signature.offset - commonArgsSize

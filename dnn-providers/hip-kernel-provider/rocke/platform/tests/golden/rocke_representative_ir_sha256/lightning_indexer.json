@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "b070b71d55a093854fa415361479d7e900b5e49497a4ab31e6290974265f0d65",
+  "fingerprint": "b9fb3385d0e6b24498fd5fe518f766c50e191b62cbb8d781cabe5a7591885a90",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -261,82 +261,82 @@
       "cases": {
         "lightning_indexer/gfx942/deepseek_hi64": {
           "arch": "gfx942",
-          "bytes": 71794,
+          "bytes": 71784,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI64_D128_bf16_b256",
-          "sha256": "bb16d977f43676ef879bc9f1dc643ab82f5a6c1ef136a9efc6342e346f9bf0fb",
+          "sha256": "ad267a442e8b2e8c5fda2d2e99ee6b3b9193103609f0c8324b522f1797897be9",
           "status": "ok"
         },
         "lightning_indexer/gfx942/glm_hi32": {
           "arch": "gfx942",
-          "bytes": 71794,
+          "bytes": 71784,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI32_D128_bf16_b256",
-          "sha256": "3f4e79338b8a19e4554996dc2ce702934565096fd1dc32aee9ddc6c43b3ddd83",
+          "sha256": "c54f7c62c1291609304f3c42573bedc13e50317aa815d79c58c477d0cf11d38c",
           "status": "ok"
         },
         "lightning_indexer/gfx942/mfma_deepseek_hi64": {
           "arch": "gfx942",
-          "bytes": 15145,
+          "bytes": 15135,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI64_D128_bf16_b64_mfma",
-          "sha256": "e073184e018d9ee5242f573dc7a1d6dcb511735b429885e8c768c1aa00dd5a65",
+          "sha256": "9f4cb255972c7880023275356594ea503713493c4a97f598cb54069211d42fb9",
           "status": "ok"
         },
         "lightning_indexer/gfx942/mfma_glm_hi32": {
           "arch": "gfx942",
-          "bytes": 15145,
+          "bytes": 15135,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI32_D128_bf16_b64_mfma",
-          "sha256": "978ff6a603482ac8db82b181beb0be93417b31a6230ae1031615b3888c5130bd",
+          "sha256": "3dd7dadbc0f0bbeb60376d9672590f05497eef35a414db4522aad900ec055f48",
           "status": "ok"
         },
         "lightning_indexer/gfx942/small": {
           "arch": "gfx942",
-          "bytes": 11499,
+          "bytes": 11489,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI4_D16_bf16_b64",
-          "sha256": "0710f2a97f3fb47544a82281a4b13905ff08b0e3a9a4f1523a48e6a5a2917a69",
+          "sha256": "618f24ccfb1dbca99b38a7f29eedf03ccd9563dfaea699ec82d3e1d9767e483d",
           "status": "ok"
         },
         "lightning_indexer/gfx950/deepseek_hi64": {
           "arch": "gfx950",
-          "bytes": 71794,
+          "bytes": 71784,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI64_D128_bf16_b256",
-          "sha256": "bb16d977f43676ef879bc9f1dc643ab82f5a6c1ef136a9efc6342e346f9bf0fb",
+          "sha256": "ad267a442e8b2e8c5fda2d2e99ee6b3b9193103609f0c8324b522f1797897be9",
           "status": "ok"
         },
         "lightning_indexer/gfx950/glm_hi32": {
           "arch": "gfx950",
-          "bytes": 71794,
+          "bytes": 71784,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI32_D128_bf16_b256",
-          "sha256": "3f4e79338b8a19e4554996dc2ce702934565096fd1dc32aee9ddc6c43b3ddd83",
+          "sha256": "c54f7c62c1291609304f3c42573bedc13e50317aa815d79c58c477d0cf11d38c",
           "status": "ok"
         },
         "lightning_indexer/gfx950/mfma_deepseek_hi64": {
           "arch": "gfx950",
-          "bytes": 15145,
+          "bytes": 15135,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI64_D128_bf16_b64_mfma",
-          "sha256": "e073184e018d9ee5242f573dc7a1d6dcb511735b429885e8c768c1aa00dd5a65",
+          "sha256": "9f4cb255972c7880023275356594ea503713493c4a97f598cb54069211d42fb9",
           "status": "ok"
         },
         "lightning_indexer/gfx950/mfma_glm_hi32": {
           "arch": "gfx950",
-          "bytes": 15145,
+          "bytes": 15135,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI32_D128_bf16_b64_mfma",
-          "sha256": "978ff6a603482ac8db82b181beb0be93417b31a6230ae1031615b3888c5130bd",
+          "sha256": "3dd7dadbc0f0bbeb60376d9672590f05497eef35a414db4522aad900ec055f48",
           "status": "ok"
         },
         "lightning_indexer/gfx950/small": {
           "arch": "gfx950",
-          "bytes": 11499,
+          "bytes": 11489,
           "family": "lightning_indexer",
           "kernel_name": "rocke_lightning_indexer_HI4_D16_bf16_b64",
-          "sha256": "0710f2a97f3fb47544a82281a4b13905ff08b0e3a9a4f1523a48e6a5a2917a69",
+          "sha256": "618f24ccfb1dbca99b38a7f29eedf03ccd9563dfaea699ec82d3e1d9767e483d",
           "status": "ok"
         }
       },
