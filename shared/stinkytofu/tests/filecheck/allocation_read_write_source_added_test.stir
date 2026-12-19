@@ -1,0 +1,33 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --LiftAsmRegistersToSSAPass=classes=v --RegisterAllocationPass=allocator=greedy-compact,classes=v,apply --print-output
+#
+# The lift lists a destination an instruction also reads among its sources.
+#
+# The kernel of allocation_half_write_tie_test.stir as raw asm reads, without
+# the destination among the converts' sources. The lift adds it, as the
+# lowerings do (legalizeReadWriteSources), so the tie holds the high half's
+# convert in the register the low half's wrote, and the output is that test's.
+# Without it the low half's result has no reader, and compaction hands its
+# register to the scratch defs.
+#
+# CHECK-LABEL: @allocation_read_write_source_added
+# CHECK: ^entry:
+# CHECK-NEXT: v2 = "st.v_mov_b32"(1)
+# CHECK-NEXT: v1 = "st.v_mov_b32"(2)
+# CHECK-NEXT: v0 = "st.v_mov_b32"(0)
+# CHECK-NEXT: v0 = "st.v_cvt_pk_fp8_f32"(v2, v1, v0)
+# CHECK-NEXT: v2 = "st.v_mov_b32"(3)
+# CHECK-NEXT: v1 = "st.v_mov_b32"(4)
+# CHECK-NEXT: v0 = "st.v_cvt_pk_fp8_f32"(v2, v1, v0)
+# CHECK-NEXT: v0 = "st.v_mov_b32"(v0)
+
+st.func @allocation_read_write_source_added() {
+^entry:
+  v20 = "st.v_mov_b32"(1)
+  v21 = "st.v_mov_b32"(2)
+  v40 = "st.v_mov_b32"(0)
+  v40 = "st.v_cvt_pk_fp8_f32"(v20, v21) { mod.vop3p = { op_sel = [0,0,0] } }
+  v22 = "st.v_mov_b32"(3)
+  v23 = "st.v_mov_b32"(4)
+  v40 = "st.v_cvt_pk_fp8_f32"(v22, v23) { mod.vop3p = { op_sel = [0,0,1] } }
+  v24 = "st.v_mov_b32"(v40)
+}

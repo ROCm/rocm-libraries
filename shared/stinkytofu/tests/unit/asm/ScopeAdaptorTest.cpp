@@ -348,6 +348,48 @@ TEST_F(ScopeAdaptorTest, InnerPassSeesExtractedGroup) {
     EXPECT_EQ(countingPassPtr->count, 2);
 }
 
+// Records whether remarks were on in the context it ran under.
+class RemarkProbePass : public Pass {
+   public:
+    static char ID;
+
+    PassID getPassID() const override {
+        return &ID;
+    }
+
+    const char* getName() const override {
+        return "RemarkProbePass";
+    }
+
+    PreservedAnalyses run(Function& /*func*/, PassContext& ctx, AnalysisManager& /*AM*/) override {
+        remarksEnabled = ctx.getRemarksEnabled();
+        return PreservedAnalyses::all();
+    }
+
+    bool remarksEnabled = false;
+};
+char RemarkProbePass::ID = 0;
+
+// The module adaptors hand remarks on to their inner PM, and a region pipeline
+// is where the scheduler runs, so without this --remarks reaches none of it.
+TEST_F(ScopeAdaptorTest, InnerPassSeesTheOuterRemarkSetting) {
+    for (const bool enabled : {true, false}) {
+        auto module = createModuleWithGroups();
+        auto outerPM = createOuterPM();
+        outerPM.getPassContext().setRemarksEnabled(enabled);
+
+        auto probe = std::make_unique<RemarkProbePass>();
+        RemarkProbePass* probePtr = probe.get();
+        probePtr->remarksEnabled = !enabled;
+        PassManager innerPM;
+        innerPM.addPass(std::move(probe));
+        outerPM.addPass(createKernelToRegionPassAdaptor(*module, "group0", std::move(innerPM)));
+        outerPM.run(module->getFunction());
+
+        EXPECT_EQ(probePtr->remarksEnabled, enabled);
+    }
+}
+
 // Verify that the flat-BB invariant holds between adapter invocations.
 // The first adapter must restore a single BB so the second adapter's
 // findGroupRange() works. If the first adapter leaves multiple BBs,

@@ -39,6 +39,7 @@
 
 // For ArchHelper access
 using namespace stinkytofu;
+#include <cassert>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -312,28 +313,10 @@ StinkyInstruction* createAsmFromIR(LogicalInstruction* irInst, GfxArchID arch) {
                     destRegs.push_back(srcRegs[k]);
                 }
             }
-            // Every RW dest field is ALSO a read (v_swap exchange; s_cmov_b32
-            // conditionally preserves its old dest). rocisa models these in both
-            // getDstParams and getSrcParams; the generic logical->asm mapping only
-            // put them in destRegs, so use-def tracking (and the DAG scheduler)
-            // missed the read. Mirror rocisa: every RW dest must also appear in
-            // srcRegs (emitSrcCount ignores dest fields, so it is not re-emitted).
-            size_t destIdx = 0;
-            for (const auto& f : desc->operandFields) {
-                if (!f.isDest) continue;
-                if (f.isReadWrite && destIdx < destRegs.size()) {
-                    const StinkyRegister& rw = destRegs[destIdx];
-                    bool present = false;
-                    for (const auto& s : srcRegs) {
-                        if (s == rw) {
-                            present = true;
-                            break;
-                        }
-                    }
-                    if (!present) srcRegs.push_back(rw);
-                }
-                ++destIdx;
-            }
+            // Every RW dest field is also a read (v_swap exchange; s_cmov_b32
+            // conditionally preserves its old dest), which
+            // legalizeReadWriteSources lists as a source once the instruction
+            // is built.
         }
 
         canonicalizeHwregOperands(destRegs);
@@ -651,6 +634,16 @@ class ToStinkyAsmPassImpl : public Pass {
                     // and corrupts results. Run it before the opcode-specific
                     // legalizations below so, e.g., v_cmpx gets its EXEC dest first.
                     legalizeImplicitSpecialRegisters(asmInst, getWaveFrontSize(arch));
+
+                    // A destination that keeps part of its old value is also a
+                    // read: v_cvt_pk_fp8_f32 with op_sel:[0,0,1] keeps the low half
+                    // an earlier write made. List it as a source too, as the
+                    // rocisa->asm path does in ToStinkyTofuUtils::legalizeInstruction,
+                    // or the register allocator sees the old value as dead and can
+                    // give its register to another value. createAsmFromIR has
+                    // already attached the op_sel this depends on.
+                    [[maybe_unused]] const bool complete = legalizeReadWriteSources(asmInst);
+                    assert(complete && "a read-write operand is missing from destRegs");
 
                     // gfx1250 (and other RDNA) have no ds_*_b192 / ds_store_b256
                     // encoding. Match rocisa's DSStoreB192/DSLoadB192/DSStoreB256
