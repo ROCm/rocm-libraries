@@ -2155,7 +2155,8 @@ namespace rocalution
     bool HostMatrixCSR<ValueType>::ILU0Factorize(void)
     {
         assert(this->nrow_ == this->ncol_);
-        assert(this->nnz_ > 0);
+        // Conversion can drop every entry. The first row then has no diagonal.
+        assert(this->nrow_ > 0);
 
         // pointer of upper part of each row
         PtrType* diag_offset = NULL;
@@ -2180,39 +2181,36 @@ namespace rocalution
                 nnz_entries[this->mat_.col[j]] = j;
             }
 
-            // loop over ai-th row nnz entries
-            for(j = row_start; j < row_end; ++j)
+            // Eliminate the entries below the diagonal using previously checked pivots.
+            for(j = row_start; j < row_end && this->mat_.col[j] < ai; ++j)
             {
-                // if nnz entry is in lower matrix
-                if(this->mat_.col[j] < ai)
-                {
-                    int     col_j  = this->mat_.col[j];
-                    PtrType diag_j = diag_offset[col_j];
+                int     col_j  = this->mat_.col[j];
+                PtrType diag_j = diag_offset[col_j];
 
-                    if(this->mat_.val[diag_j] != static_cast<ValueType>(0))
+                this->mat_.val[j] /= this->mat_.val[diag_j];
+
+                for(PtrType k = diag_j + 1; k < this->mat_.row_offset[col_j + 1]; ++k)
+                {
+                    if(nnz_entries[this->mat_.col[k]] != 0)
                     {
-                        // multiplication factor
-                        this->mat_.val[j] = this->mat_.val[j] / this->mat_.val[diag_j];
-
-                        // loop over upper offset pointer and do linear combination for nnz entry
-                        for(PtrType k = diag_j + 1; k < this->mat_.row_offset[col_j + 1]; ++k)
-                        {
-                            // if nnz at this position do linear combination
-                            if(nnz_entries[this->mat_.col[k]] != 0)
-                            {
-                                this->mat_.val[nnz_entries[this->mat_.col[k]]]
-                                    -= this->mat_.val[j] * this->mat_.val[k];
-                            }
-                        }
+                        this->mat_.val[nnz_entries[this->mat_.col[k]]]
+                            -= this->mat_.val[j] * this->mat_.val[k];
                     }
-                }
-                else
-                {
-                    break;
                 }
             }
 
-            // set diagonal pointer to diagonal element
+            // Check the updated diagonal, including the last pivot used only by the solve.
+            const bool missing = j == row_end || this->mat_.col[j] != ai;
+            if(missing || this->mat_.val[j] == static_cast<ValueType>(0))
+            {
+                free_host(&diag_offset);
+                free_host(&nnz_entries);
+                LOG_INFO_ALL_RANKS("ILU(0) breakdown: "
+                                   << (missing ? "missing diagonal" : "zero pivot") << " in row "
+                                   << ai);
+                FATAL_ERROR(__FILE__, __LINE__);
+            }
+
             diag_offset[ai] = j;
 
             // clear nnz entries

@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -46,6 +47,7 @@
 #include "unit_test_reference.hpp"
 #include "unit_test_types.hpp"
 
+#include "base/host/host_io.hpp"
 #include "base/local_matrix.hpp"
 #include "base/local_stencil.hpp"
 #include "base/local_vector.hpp"
@@ -4438,7 +4440,6 @@ TYPED_TEST(local_matrix, set_data_ptr_dia_with_descending_offsets)
     A->ApplyAdd(*make_local_vector(this->backend(), x), 3.0, y.get());
     expect_vector(*y, expected, this->backend(), 0);
 
-    KNOWN_BUG("dia_to_csr keeps the order of the diagonals, so the columns of a row are unsorted");
     expect_matrix(*A, ref, Format{DIA, 1}, this->backend());
 }
 
@@ -4732,6 +4733,166 @@ TEST(local_matrix_preconditions, null_pointer_arguments_end_the_program)
                         at("LeaveDataPtrDIA") + "\\*offset == NULL");
     EXPECT_ASSERT_DEATH(E.LeaveDataPtrDIA(&null, &d, k), at("LeaveDataPtrDIA") + "\\*val == NULL");
     EXPECT_ASSERT_DEATH(E.LeaveDataPtrDENSE(&d), at("LeaveDataPtrDENSE") + "\\*val == NULL");
+}
+
+namespace
+{
+    // SetDataPtr takes ownership of the arrays.
+    template <typename T>
+    T* host_data(std::initializer_list<T> values)
+    {
+        T* data = nullptr;
+        rocalution::allocate_host(values.size(), &data);
+        std::copy(values.begin(), values.end(), data);
+        return data;
+    }
+
+    template <typename P>
+    class local_matrix_ilu0_DeathTest : public TypedBackendTest<P>
+    {
+    };
+}
+
+TYPED_TEST_SUITE(local_matrix_ilu0_DeathTest, WithBackends<FloatingTypes>, TypedName);
+
+TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_missing_diagonal_in_csr)
+{
+    using T = typename TypeParam::value_type;
+
+    // The search for the diagonal stops at an upper entry or at the end of the row.
+    auto A = make_local_matrix(TypeParam::backend,
+                               from_dense<T>(3, 3, {4, -1, 0, -1, 0, -1, 0, -1, 4}));
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+
+    auto B = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 1, 1, 0}));
+    EXPECT_LOGGED_EXIT(B->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+}
+
+TEST(local_matrix_DeathTest, ilu0_checks_the_diagonal_after_hip_unit_lower_analysis)
+{
+    REQUIRE_BACKEND(Backend::Accelerator);
+    auto A = make_local_matrix(Backend::Accelerator, from_dense<double>(2, 2, {1, 1, 1, 0}));
+    // A unit lower solve needs no stored diagonal, but ILU(0) does.
+    A->LAnalyse(true);
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+    A->LAnalyseClear();
+}
+
+TYPED_TEST(local_matrix_ilu0_DeathTest, reports_the_local_row_on_a_nonzero_rank)
+{
+    using T = typename TypeParam::value_type;
+
+    DescriptorGuard guard;
+    rocalution::_get_backend_descriptor()->rank = 1;
+    auto A = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 1, 1, 1}));
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(),
+                       "\\[rank:1\\] *ILU\\(0\\) breakdown: zero pivot in row 1");
+}
+
+TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_missing_diagonal_in_the_coo_to_csr_fallback)
+{
+    using T = typename TypeParam::value_type;
+
+    auto A = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 1, 1, 0}), {COO, 1});
+    ASSERT_EQ(backend_of(*A), backend_name(TypeParam::backend));
+    ASSERT_EQ(A->GetFormat(), COO);
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 1");
+}
+
+TEST(local_matrix_DeathTest, ilu0_reports_a_missing_diagonal_when_conversion_drops_all_entries)
+{
+    LocalMatrix<double> A;
+    A.AllocateDENSE("zero", 1, 1);
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 0");
+
+    A.AllocateDIA("zero", 1, 1, 1, 1);
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: missing diagonal in row 0");
+}
+
+TEST(local_matrix_ilu0, finds_a_hyb_diagonal_stored_in_coo_before_the_ell_columns)
+{
+    // Row 0 has columns 1 and 2 in ELL and its diagonal in COO.
+    const int         ell_col[] = {1, 1, 2, 2, 2, -1};
+    const double      ell_val[] = {3, 5, 7, 4, 6, 0};
+    const int         row = 0, col = 0;
+    const double      val  = 2;
+    const std::string file = temp_file("rsio");
+    ASSERT_TRUE(rocalution::write_matrix_hyb_rocsparseio(
+        3, 3, 1, &row, &col, &val, 2, ell_col, ell_val, file.c_str()));
+    LocalMatrix<double> A;
+    A.ReadFileRSIO(file);
+    std::remove(file.c_str());
+
+    A.ILU0Factorize();
+    expect_matrix(
+        A, from_dense<double>(3, 3, {2, 3, 4, 0, 5, 6, 0, 0, 7}), {HYB, 1}, Backend::Host);
+}
+
+TEST(local_matrix_DeathTest, ilu0_eliminates_a_hyb_lower_entry_stored_in_coo)
+{
+    // Row 1 has columns 1 and 2 in ELL. Eliminating column 0 from COO gives 1 - 1 * 1.
+    const int         ell_col[] = {0, 1, 2, 1, 2, -1};
+    const double      ell_val[] = {1, 1, 1, 1, 1, 0};
+    const int         row = 1, col = 0;
+    const double      val  = 1;
+    const std::string file = temp_file("rsio");
+    ASSERT_TRUE(rocalution::write_matrix_hyb_rocsparseio(
+        3, 3, 1, &row, &col, &val, 2, ell_col, ell_val, file.c_str()));
+    LocalMatrix<double> A;
+    A.ReadFileRSIO(file);
+    std::remove(file.c_str());
+
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
+}
+
+TEST(local_matrix_ilu0, csr_fallback_finds_the_diagonal_after_an_upper_entry)
+{
+    LocalMatrix<double> A;
+    auto                offset = host_data({1, 0});
+    auto                val    = host_data({1., 0., 2., 3.});
+    A.SetDataPtrDIA(&offset, &val, "upper triangular", 4, 2, 2, 2);
+    A.ILU0Factorize();
+    expect_matrix(A, from_dense<double>(2, 2, {2, 1, 0, 3}), {DIA, 1}, Backend::Host);
+
+    auto col = host_data({1, 1, 0, 0});
+    val      = host_data({1., 3., 2., 4.});
+    A.SetDataPtrELL(&col, &val, "reversed columns", 4, 2, 2, 2);
+    A.ILU0Factorize();
+    expect_matrix(A, from_dense<double>(2, 2, {2, 1, 2, 1}), {ELL, 1}, Backend::Host);
+}
+
+TEST(local_matrix_DeathTest, ilu0_csr_fallback_eliminates_lower_entries_stored_after_the_diagonal)
+{
+    // Both matrices are all ones. The last pivot is zero only after elimination.
+    LocalMatrix<double> A;
+    auto                offset = host_data({0, -1, 1});
+    auto                val    = host_data({1., 1., 0., 1., 1., 0.});
+    A.SetDataPtrDIA(&offset, &val, "main diagonal first", 6, 2, 2, 3);
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
+
+    auto col = host_data({0, 1, 1, 0});
+    val      = host_data({1., 1., 1., 1.});
+    A.SetDataPtrELL(&col, &val, "main diagonal first", 4, 2, 2, 2);
+    EXPECT_LOGGED_EXIT(A.ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
+}
+
+TYPED_TEST(local_matrix_ilu0_DeathTest, reports_a_zero_pivot_in_csr)
+{
+    using T = typename TypeParam::value_type;
+
+    auto ref        = from_dense<T>(2, 2, {1, 1, 1, 1});
+    ref.val.front() = T(0);
+    auto A          = make_local_matrix(TypeParam::backend, ref);
+    EXPECT_LOGGED_EXIT(A->ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 0");
+
+    // Elimination creates a zero pivot even though the matrix is nonsingular.
+    auto B
+        = make_local_matrix(TypeParam::backend, from_dense<T>(3, 3, {1, 1, 0, 1, 1, 1, 0, 1, 2}));
+    EXPECT_LOGGED_EXIT(B->ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
+
+    // No later row uses the last pivot until the triangular solve.
+    auto C = make_local_matrix(TypeParam::backend, from_dense<T>(2, 2, {1, 1, 1, 1}));
+    EXPECT_LOGGED_EXIT(C->ILU0Factorize(), "ILU\\(0\\) breakdown: zero pivot in row 1");
 }
 
 // As on the host (host_matrix_csr_DeathTest), IC(0) of a row without a diagonal

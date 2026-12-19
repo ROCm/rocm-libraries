@@ -1307,6 +1307,20 @@ namespace rocalution
         }
     }
 
+    // Returning false would retry the in-place factorization on the host.
+    static void
+        check_ilu0_pivot(rocsparse_handle handle, rocsparse_mat_info info, const char* reason)
+    {
+        rocsparse_int          row;
+        const rocsparse_status status = rocsparse_csrilu0_zero_pivot(handle, info, &row);
+        if(status == rocsparse_status_zero_pivot)
+        {
+            LOG_INFO_ALL_RANKS("ILU(0) breakdown: " << reason << " in row " << row);
+            FATAL_ERROR(__FILE__, __LINE__);
+        }
+        CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
+    }
+
     template <typename ValueType>
     bool HIPAcceleratorMatrixCSR<ValueType>::ILU0Factorize(void)
     {
@@ -1330,9 +1344,10 @@ namespace rocalution
                 &buffer_size);
             CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
 
-            // Buffer is shared with ILU0 and other solve functions
-            if(this->mat_buffer_ == NULL)
+            // A prior triangular analysis may have needed less workspace.
+            if(this->mat_buffer_ == NULL || this->mat_buffer_size_ < buffer_size)
             {
+                free_hip(&this->mat_buffer_);
                 this->mat_buffer_size_ = buffer_size;
                 allocate_hip(buffer_size, &this->mat_buffer_);
             }
@@ -1340,6 +1355,7 @@ namespace rocalution
             assert(this->mat_buffer_size_ >= buffer_size);
             assert(this->mat_buffer_ != NULL);
 
+            // Reusing triangular solve metadata can leave the ILU pivot position unset.
             status = rocsparseTcsrilu0_analysis(
                 ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle),
                 this->nrow_,
@@ -1349,10 +1365,13 @@ namespace rocalution
                 this->mat_.row_offset,
                 this->mat_.col,
                 this->mat_info_,
-                rocsparse_analysis_policy_reuse,
+                rocsparse_analysis_policy_force,
                 rocsparse_solve_policy_auto,
                 this->mat_buffer_);
             CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
+            check_ilu0_pivot(ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle),
+                             this->mat_info_,
+                             "missing diagonal");
 
             status = rocsparseTcsrilu0(ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle),
                                        this->nrow_,
@@ -1365,6 +1384,9 @@ namespace rocalution
                                        rocsparse_solve_policy_auto,
                                        this->mat_buffer_);
             CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
+            check_ilu0_pivot(ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle),
+                             this->mat_info_,
+                             "zero pivot");
 
             status = rocsparse_csrilu0_clear(
                 ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle), this->mat_info_);

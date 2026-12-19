@@ -488,10 +488,19 @@ namespace rocalution
         ROCALUTION_EXPORT
         void ZeroBlockPermutation(int& size, LocalVector<int>* permutation) const;
 
-        /** \brief Perform ILU(0) factorization */
+        /** \brief Perform ILU(0) factorization.
+         *  \details When factorization runs in CSR, including a fallback from another
+         *  format, a missing diagonal entry or an exact zero pivot after elimination
+         *  is a fatal error. The diagnostic identifies the rank and local row.
+         *  Conversion from DIA or DENSE to CSR drops zeros, including diagonal entries.
+         *  If the input has no stored entries, this function returns without converting it.
+         */
         ROCALUTION_EXPORT
         void ILU0Factorize(void);
-        /** \brief Perform Iterative ILU(0) factorization */
+        /** \brief Perform Iterative ILU(0) factorization.
+         *  \details The host fallback uses CSR ILU(0). See \ref ILU0Factorize
+         *  for its pivot checks.
+         */
         ROCALUTION_EXPORT
         void ItILU0Factorize(ItILU0Algorithm alg,
                              int             option,
@@ -509,7 +518,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         void ILUTFactorize(double t, int maxrow);
 
-        /** \brief Perform ILU(p) factorization based on power */
+        /** \brief Perform ILU(p) factorization based on power.
+         *  \details When \p p is zero or \p level is false, the numeric step uses
+         *  ILU(0). See \ref ILU0Factorize for its CSR pivot checks.
+         */
         ROCALUTION_EXPORT
         void ILUpFactorize(int p, bool level = true);
         /** \brief Analyse the structure (level-scheduling) */
