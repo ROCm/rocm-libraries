@@ -222,8 +222,8 @@ std::vector<RequestedPass> parsePassNames(int argc, char** argv, int startIdx) {
                 arg.starts_with("--prefetch-lead-min-stage-wmmas=") ||
                 arg.starts_with("--war-gate-wmmas=") || arg == "--ds-slot-first" ||
                 arg.starts_with("--vgpr-msb-mode=") || arg == "--vgpr-msb-unused-slots-dont-care" ||
-                arg == "--no-vgpr-msb-unused-slots-dont-care" || arg == "--from-label" ||
-                arg == "--to-label" || isKernelConfigArg(arg))
+                arg == "--no-vgpr-msb-unused-slots-dont-care" || arg == "--no-tensor-op-vnop" ||
+                arg == "--from-label" || arg == "--to-label" || isKernelConfigArg(arg))
                 continue;
             // Two-arg flags: skip both the flag and its value so the value
             // doesn't get mistaken for a pass name and the flag doesn't get
@@ -607,8 +607,13 @@ int main(int argc, char** argv) {
     // module option's default, so both modes emit setters as the pipeline does.
     bool vgprMsbUnusedSlotsDontCare =
         stinkytofu::StinkyAsmModule::ModuleOptions{}.VgprMsbUnusedSlotsDontCare;
+    // --no-tensor-op-vnop: report RequiresVNopAfterTensorOp as false for a target that has
+    // it, so InsertTensorOpVNopPass places no v_nop after a tensor op and the scheduler costs
+    // none.
+    bool tensorOpVNop = true;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
+        if (a == "--no-tensor-op-vnop") tensorOpVNop = false;
         if (a == "--vgpr-msb-unused-slots-dont-care") vgprMsbUnusedSlotsDontCare = true;
         if (a == "--no-vgpr-msb-unused-slots-dont-care") vgprMsbUnusedSlotsDontCare = false;
         if (a.starts_with("--vgpr-msb-mode=")) {
@@ -1009,6 +1014,7 @@ int main(int argc, char** argv) {
             const bool isGfx1250 = arch == std::array<int, 3>{12, 5, 0};
             moduleOpts.RequiresXCntForVolatileVMEM = isGfx1250;
             moduleOpts.EnableXnackReplay = isGfx1250 && !xnackReplayOff;
+            moduleOpts.RequiresVNopAfterTensorOp = isGfx1250 && tensorOpVNop;
             moduleOpts.VgprMsbUnusedSlotsDontCare = vgprMsbUnusedSlotsDontCare;
             stinkytofu::StinkyAsmModule module(parsedFunc->funcName, arch, moduleOpts);
 
@@ -1027,6 +1033,7 @@ int main(int argc, char** argv) {
 
             stinkytofu::Backend backend(module);
             backend.runOptimization();
+            if (func.getStringMetaData(stinkytofu::kHazardVerifierReportKey)) analysisFailed = true;
 
             emitFunction(func);
         } else {
@@ -1055,6 +1062,7 @@ int main(int argc, char** argv) {
             // Stand in for rocisa's archCaps, which only TensileLite can supply.
             caps.requiresXCntForVolatileVMEM = arch == std::array<int, 3>{12, 5, 0};
             caps.enableXnackReplay = arch == std::array<int, 3>{12, 5, 0} && !xnackReplayOff;
+            caps.requiresVNopAfterTensorOp = arch == std::array<int, 3>{12, 5, 0} && tensorOpVNop;
             passManager.setAsmCapsConfig(caps);
             if (enableRemarks) passManager.getPassContext().setRemarksEnabled(true);
 
