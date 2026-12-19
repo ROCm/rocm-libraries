@@ -10,10 +10,13 @@
 //     hipBLASLt is always the buffer's own;
 //   - each operand must match its layout's data type and be big enough for the layout, with the
 //     layout limited to what that size check understands (strided batches, COL or ROW order).
+#include "matmul.hpp"
 #include "descriptors.hpp"
 #include "device_array.hpp"
 #include "init.hpp"
 #include "status.hpp"
+
+#include <hipblaslt/hipblaslt-ext.hpp>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
@@ -35,31 +38,8 @@
 namespace nb = nanobind;
 using namespace hipblaslt_py;
 
-namespace
+namespace hipblaslt_py
 {
-    struct Algo
-    {
-        hipblasLtMatmulAlgo_t algo{};
-        // The position in heuristic()'s ranked results, or None for a solution found another
-        // way. Not hipBLASLt's catalog index.
-        std::optional<int> heuristic_rank;
-    };
-
-    // The problem heuristic() chose a solution for: the descriptor's settings a solution is built
-    // around, and each layout's type, order, shape and strides. A solution can rely on any of
-    // them, including the sizes, so a result can't be reused after one changes. Each value is
-    // named, so a refusal can say which one changed.
-    using Problem = std::vector<std::pair<std::string, int64_t>>;
-
-    struct HeuristicResult
-    {
-        Algo   algo;
-        size_t workspace_size = 0;
-        float  waves_count    = 0.0f;
-        // The problem heuristic() was asked about.
-        std::optional<Problem> problem;
-    };
-
     template <typename T>
     T desc_attr(const MatmulDesc& d, hipblasLtMatmulDescAttributes_t attr)
     {
@@ -216,74 +196,27 @@ namespace
                     .c_str());
     }
 
-    std::vector<HeuristicResult> heuristic(Handle&       handle,
-                                           MatmulDesc&   desc,
-                                           MatrixLayout& a,
-                                           MatrixLayout& b,
-                                           MatrixLayout& c,
-                                           MatrixLayout& d,
-                                           Preference&   pref,
-                                           int           max_results)
+    // A size in a recorded Problem: what hipBLASLt's own support check covers.
+    bool is_size(const std::string& field)
     {
-        if(max_results < 1)
-            throw nb::value_error("heuristic: max_results must be at least 1");
-        // Another thread can't change the descriptor, layouts or preference meanwhile.
-        auto held = lock_all(
-            {&desc.mutex(), &a.mutex(), &b.mutex(), &c.mutex(), &d.mutex(), &pref.mutex()});
-        check_aux_stride(desc, d, "heuristic");
-        std::vector<hipblasLtMatmulHeuristicResult_t> raw(max_results);
-        int                                           returned = 0;
-        HIPBLASLT_CHECK(hipblasLtMatmulAlgoGetHeuristic(handle.raw(),
-                                                        desc.raw(),
-                                                        a.raw(),
-                                                        b.raw(),
-                                                        c.raw(),
-                                                        d.raw(),
-                                                        pref.raw(),
-                                                        max_results,
-                                                        raw.data(),
-                                                        &returned));
-        std::vector<HeuristicResult> out;
-        int                          dropped = 0;
-        Problem                      problem = problem_of(handle, desc, a, b, c, d);
-        for(int i = 0; i < returned; ++i)
-        {
-            if(raw[i].state != HIPBLAS_STATUS_SUCCESS)
-            {
-                ++dropped;
-                continue;
-            }
-            HeuristicResult hr;
-            hr.algo.algo           = raw[i].algo;
-            hr.algo.heuristic_rank = static_cast<int>(out.size());
-            hr.workspace_size      = raw[i].workspaceSize;
-            hr.waves_count         = raw[i].wavesCount;
-            hr.problem             = problem;
-            out.push_back(hr);
-        }
-        if(dropped)
-            nb::module_::import_("logging")
-                .attr("getLogger")("hipblaslt")
-                .attr("info")("heuristic: dropped %d of %d results whose state wasn't SUCCESS",
-                              dropped,
-                              returned);
-        return out;
+        for(std::string end :
+            {"rows", "columns", "leading dimension", "batch count", "batch stride"})
+            if(field.size() >= end.size()
+               && field.compare(field.size() - end.size(), end.size(), end) == 0)
+                return true;
+        return false;
     }
 
-    // Storage for one scalar in the descriptor's scale type.
-    struct Scalar
+    // Raise if a recorded value has changed, comparing only the sizes or only the rest.
+    void check_problem(const Problem& recorded, const Problem& now, bool sizes)
     {
-        union
-        {
-            float   f32;
-            double  f64;
-            int32_t i32;
-        };
-        const void* ptr() const
-        {
-            return this;
-        }
-    };
+        for(size_t i = 0; i < now.size(); ++i)
+            if(is_size(now[i].first) == sizes && now[i].second != recorded[i].second)
+                throw nb::value_error((std::string("matmul: this result is from heuristic() for a "
+                                                   "different problem: ")
+                                       + now[i].first + " has changed since; ask heuristic() again")
+                                          .c_str());
+    }
 
     // The scale type hipBLASLt reads alpha and beta as, for a compute type, or none if the
     // bindings don't know it.
@@ -397,9 +330,23 @@ namespace
         return v;
     }
 
-    Scalar scalar(nb::handle value, hipDataType scale_type, const char* name)
+    HeuristicResult to_result(Handle&                                 handle,
+                              const hipblasLtMatmulHeuristicResult_t& raw,
+                              std::optional<int>                      heuristic_rank)
     {
-        const std::string what = std::string("matmul: ") + name;
+        HeuristicResult hr;
+        hr.algo.algo           = raw.algo;
+        hr.algo.heuristic_rank = heuristic_rank;
+        hr.algo.solution_index = hipblaslt_ext::getIndexFromAlgo(hr.algo.algo);
+        hr.algo.solution_uid   = hipblaslt_ext::getUidFromAlgo(handle.raw(), hr.algo.algo);
+        hr.workspace_size      = raw.workspaceSize;
+        hr.waves_count         = raw.wavesCount;
+        return hr;
+    }
+
+    Scalar scalar(nb::handle value, hipDataType scale_type, const char* name, const char* caller)
+    {
+        const std::string what = std::string(caller) + ": " + name;
         double            v    = number(value, what);
         Scalar            s{};
         switch(scale_type)
@@ -416,9 +363,7 @@ namespace
         {
             if(v != std::floor(v) || v < std::numeric_limits<int32_t>::min()
                || v > std::numeric_limits<int32_t>::max())
-                throw nb::value_error(
-                    (std::string("matmul: ") + name + " must be an int32 for an int32 scale type")
-                        .c_str());
+                throw nb::value_error((what + " must be an int32 for an int32 scale type").c_str());
             s.i32 = static_cast<int32_t>(v);
             // A Fraction, say, can be off an integer by less than a double can show.
             if(!PyLong_Check(value.ptr()) && !PyFloat_Check(value.ptr()))
@@ -428,35 +373,34 @@ namespace
                 if(same < 0)
                     throw nb::python_error();
                 if(!same)
-                    throw nb::value_error((std::string("matmul: ") + name
-                                           + " must be an int32 for an int32 scale type")
-                                              .c_str());
+                    throw nb::value_error(
+                        (what + " must be an int32 for an int32 scale type").c_str());
             }
             return s;
         }
         default:
-            throw nb::value_error(("matmul: scale type "
+            throw nb::value_error((std::string(caller) + ": scale type "
                                    + nb::cast<std::string>(nb::str(nb::cast(scale_type)))
                                    + " isn't supported yet; use R_32F, R_64F or R_32I")
                                       .c_str());
         }
     }
 
-    // The operand's type must be the layout's, and it must hold every element the layout reaches.
-    void check_operand(const DeviceArray&  arr,
-                       const MatrixLayout& l,
-                       const char*         name,
-                       bool                output = false)
+    void check_pointer_mode(const MatmulDesc& desc, const char* caller)
+    {
+        if(desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_POINTER_MODE)
+           != HIPBLASLT_POINTER_MODE_HOST)
+            throw nb::value_error((std::string(caller)
+                                   + ": alpha and beta are Python numbers, so POINTER_MODE must "
+                                     "be HOST")
+                                      .c_str());
+    }
+
+    void check_layout(const MatrixLayout& l, const char* name, const char* caller, bool output)
     {
         auto type
             = static_cast<hipDataType>(layout_attr<uint32_t>(l, HIPBLASLT_MATRIX_LAYOUT_TYPE));
-        if(arr.dtype() != type)
-            throw nb::value_error((std::string("matmul: ") + name + " is a "
-                                   + nb::cast<std::string>(nb::str(nb::cast(arr.dtype())))
-                                   + " DeviceArray, but its layout is "
-                                   + nb::cast<std::string>(nb::str(nb::cast(type))))
-                                      .c_str());
-        const std::string where = std::string("matmul: ") + name + "'s layout ";
+        const std::string where = std::string(caller) + ": " + name + "'s layout ";
         int32_t           mode  = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_MODE);
         if(mode != HIPBLASLT_BATCH_MODE_STRIDED)
             throw nb::value_error((where + "uses batch mode "
@@ -518,12 +462,143 @@ namespace
                                      "only those two patterns, so overlapping batches can't "
                                      "overwrite each other)")
                                       .c_str());
-        uint64_t itemsize = host_itemsize(type);
-        if(itemsize == 0)
+        if(host_itemsize(type) == 0)
             throw nb::value_error((where + "has type "
                                    + nb::cast<std::string>(nb::str(nb::cast(type)))
                                    + ", whose size matmul() can't check")
                                       .c_str());
+    }
+
+    // op(A) is m x k, op(B) is k x n, and C and D are m x n, with m and n from D.
+    void check_dimensions(const MatmulDesc&   desc,
+                          const MatrixLayout& la,
+                          const MatrixLayout& lb,
+                          const MatrixLayout& lc,
+                          const MatrixLayout& ld,
+                          const char*         caller)
+    {
+        auto dims = [](const MatrixLayout& l) {
+            return std::make_pair(layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS),
+                                  layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS));
+        };
+        auto op = [](std::pair<uint64_t, uint64_t> rc, int32_t trans) {
+            return trans == HIPBLAS_OP_N ? rc : std::make_pair(rc.second, rc.first);
+        };
+        auto text = [](std::pair<uint64_t, uint64_t> rc) {
+            return std::to_string(rc.first) + "x" + std::to_string(rc.second);
+        };
+        const std::string prefix = std::string(caller) + ": ";
+        auto [m, n]              = dims(ld);
+        auto     a = op(dims(la), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA));
+        auto     b = op(dims(lb), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB));
+        auto     c = dims(lc);
+        uint64_t k = a.second;
+        if(a.first != m)
+            throw nb::value_error(
+                (prefix + "op(A) is " + text(a) + ", but D has " + std::to_string(m) + " rows")
+                    .c_str());
+        if(b != std::make_pair(k, n))
+            throw nb::value_error(
+                (prefix + "op(B) is " + text(b) + ", but op(A) and D make it " + text({k, n}))
+                    .c_str());
+        if(c != std::make_pair(m, n))
+            throw nb::value_error(
+                (prefix + "C is " + text(c) + ", but D is " + text({m, n})).c_str());
+    }
+} // namespace hipblaslt_py
+
+namespace
+{
+    // A UID as hipBLASLt writes it: "0u" and unpadded base62 digits.
+    std::string format_uid(uint64_t uid)
+    {
+        static const char digits[]
+            = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        std::string out;
+        do
+        {
+            out.insert(out.begin(), digits[uid % 62]);
+            uid /= 62;
+        } while(uid);
+        return "0u" + out;
+    }
+
+    std::vector<HeuristicResult> heuristic(Handle&       handle,
+                                           MatmulDesc&   desc,
+                                           MatrixLayout& a,
+                                           MatrixLayout& b,
+                                           MatrixLayout& c,
+                                           MatrixLayout& d,
+                                           Preference&   pref,
+                                           int           max_results)
+    {
+        if(max_results < 1)
+            throw nb::value_error("heuristic: max_results must be at least 1");
+        // Another thread can't change the descriptor, layouts or preference meanwhile.
+        auto held = lock_all(
+            {&desc.mutex(), &a.mutex(), &b.mutex(), &c.mutex(), &d.mutex(), &pref.mutex()});
+        check_aux_stride(desc, d, "heuristic");
+        std::vector<hipblasLtMatmulHeuristicResult_t> raw(max_results);
+        int                                           returned = 0;
+        HIPBLASLT_CHECK(hipblasLtMatmulAlgoGetHeuristic(handle.raw(),
+                                                        desc.raw(),
+                                                        a.raw(),
+                                                        b.raw(),
+                                                        c.raw(),
+                                                        d.raw(),
+                                                        pref.raw(),
+                                                        max_results,
+                                                        raw.data(),
+                                                        &returned));
+        std::vector<HeuristicResult> out;
+        int                          dropped = 0;
+        Problem                      problem = problem_of(handle, desc, a, b, c, d);
+        for(int i = 0; i < returned; ++i)
+        {
+            if(raw[i].state != HIPBLAS_STATUS_SUCCESS)
+            {
+                ++dropped;
+                continue;
+            }
+            out.push_back(to_result(handle, raw[i], static_cast<int>(out.size())));
+            out.back().problem = problem;
+        }
+        if(dropped)
+            nb::module_::import_("logging")
+                .attr("getLogger")("hipblaslt")
+                .attr("info")("heuristic: dropped %d of %d results whose state wasn't SUCCESS",
+                              dropped,
+                              returned);
+        return out;
+    }
+
+    // The operand's type must be the layout's, and it must hold every element the layout reaches.
+    void check_operand(const DeviceArray&  arr,
+                       const MatrixLayout& l,
+                       const char*         name,
+                       bool                output = false)
+    {
+        auto type
+            = static_cast<hipDataType>(layout_attr<uint32_t>(l, HIPBLASLT_MATRIX_LAYOUT_TYPE));
+        if(arr.dtype() != type)
+            throw nb::value_error((std::string("matmul: ") + name + " is a "
+                                   + nb::cast<std::string>(nb::str(nb::cast(arr.dtype())))
+                                   + " DeviceArray, but its layout is "
+                                   + nb::cast<std::string>(nb::str(nb::cast(type))))
+                                      .c_str());
+        check_layout(l, name, "matmul", output);
+        const std::string where = std::string("matmul: ") + name + "'s layout ";
+        uint64_t          rows  = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS);
+        uint64_t          cols  = layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS);
+        if(rows == 0 || cols == 0)
+            return;
+        int32_t  order    = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER);
+        int64_t  ld       = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_LD);
+        int32_t  batch    = layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT);
+        int64_t  stride   = layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET);
+        uint64_t outer    = order == HIPBLASLT_ORDER_ROW ? rows : cols;
+        uint64_t inner    = order == HIPBLASLT_ORDER_ROW ? cols : rows;
+        uint64_t itemsize = host_itemsize(type);
         // The last element of the last batch, plus one, in bytes, checked for overflow.
         uint64_t bytes = 0, term = 0;
         bool     overflow = __builtin_mul_overflow(static_cast<uint64_t>(ld), outer - 1, &bytes)
@@ -540,41 +615,6 @@ namespace
                  + (overflow ? std::string("more than 2^64") : std::to_string(bytes))
                  + " bytes, but its DeviceArray has " + std::to_string(arr.nbytes()))
                     .c_str());
-    }
-
-    // op(A) is m x k, op(B) is k x n, and C and D are m x n, with m and n from D.
-    void check_dimensions(const MatmulDesc&   desc,
-                          const MatrixLayout& la,
-                          const MatrixLayout& lb,
-                          const MatrixLayout& lc,
-                          const MatrixLayout& ld)
-    {
-        auto dims = [](const MatrixLayout& l) {
-            return std::make_pair(layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS),
-                                  layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS));
-        };
-        auto op = [](std::pair<uint64_t, uint64_t> rc, int32_t trans) {
-            return trans == HIPBLAS_OP_N ? rc : std::make_pair(rc.second, rc.first);
-        };
-        auto text = [](std::pair<uint64_t, uint64_t> rc) {
-            return std::to_string(rc.first) + "x" + std::to_string(rc.second);
-        };
-        auto [m, n] = dims(ld);
-        auto     a  = op(dims(la), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA));
-        auto     b  = op(dims(lb), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB));
-        auto     c  = dims(lc);
-        uint64_t k  = a.second;
-        if(a.first != m)
-            throw nb::value_error(
-                ("matmul: op(A) is " + text(a) + ", but D has " + std::to_string(m) + " rows")
-                    .c_str());
-        if(b != std::make_pair(k, n))
-            throw nb::value_error(
-                ("matmul: op(B) is " + text(b) + ", but op(A) and D make it " + text({k, n}))
-                    .c_str());
-        if(c != std::make_pair(m, n))
-            throw nb::value_error(
-                ("matmul: C is " + text(c) + ", but D is " + text({m, n})).c_str());
     }
 
     // The GEMM writes D and the workspace while it still reads A, B and C, so a buffer it writes
@@ -650,32 +690,74 @@ namespace
         auto held = lock_all(mutexes);
 
         // The checks run with the GIL and every lock held.
-        if(desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_POINTER_MODE)
-           != HIPBLASLT_POINTER_MODE_HOST)
-            throw nb::value_error(
-                "matmul: alpha and beta are Python numbers, so POINTER_MODE must be HOST");
+        check_pointer_mode(desc, "matmul");
         check_operand(a, la, "A");
         check_operand(b, lb, "B");
         check_operand(c, lc, "C");
         check_operand(d, ld, "D", true);
-        check_dimensions(desc, la, lb, lc, ld);
+        check_dimensions(desc, la, lb, lc, ld, "matmul");
         check_shared_buffers(a, b, c, lc, d, ld, workspace);
         check_aux_stride(desc, ld, "matmul");
+
+        // A heuristic result records the problem it was recommended for. Everything but the sizes
+        // must still match; the sizes are checked below, unless hipBLASLt's own check approves.
+        std::optional<Problem> now;
         if(result.problem)
         {
-            Problem now = problem_of(handle, desc, la, lb, lc, ld);
-            for(size_t i = 0; i < now.size(); ++i)
-                if(now[i].second != (*result.problem)[i].second)
-                    throw nb::value_error(
-                        (std::string("matmul: this result is from heuristic() for a different "
-                                     "problem: ")
-                         + now[i].first + " has changed since; ask heuristic() again")
-                            .c_str());
+            now = problem_of(handle, desc, la, lb, lc, ld);
+            check_problem(*result.problem, *now, false);
         }
+
+        // Whatever produced the solution (the heuristic, a listing, a check made for another
+        // problem), check it against this problem, which also says what workspace it needs.
+        hipblasLtMatmulAlgo_t algo   = result.algo.algo;
+        size_t                need   = 0;
+        auto                  status = hipblaslt_ext::matmulIsAlgoSupported(handle.raw(),
+                                                           desc.raw(),
+                                                           alpha_s.ptr(),
+                                                           la.raw(),
+                                                           lb.raw(),
+                                                           beta_s.ptr(),
+                                                           lc.raw(),
+                                                           ld.raw(),
+                                                           algo,
+                                                           need);
+        // hipBLASLt's check disagrees with its heuristic in two known ways: TF32 falls back to
+        // FP32 solutions the check refuses as invalid, and the check doesn't support ROW-order
+        // operands that hipblasLtMatmul rewrites. A solution the heuristic recommended keeps
+        // the heuristic's answer and workspace in just those cases.
+        auto is_row = [](const MatrixLayout& l) {
+            return layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER) == HIPBLASLT_ORDER_ROW;
+        };
+        bool known_disagreement
+            = (status == HIPBLAS_STATUS_INVALID_VALUE
+               && desc.compute_type() == HIPBLAS_COMPUTE_32F_FAST_TF32)
+              || (status == HIPBLAS_STATUS_NOT_SUPPORTED && (is_row(la) || is_row(lb)));
+        if(known_disagreement && result.algo.heuristic_rank)
+            need = result.workspace_size;
+        else if(status == HIPBLAS_STATUS_INVALID_VALUE)
+            throw nb::value_error("matmul: this solution doesn't support this problem");
+        else if(status == HIPBLAS_STATUS_NOT_SUPPORTED && !result.algo.heuristic_rank)
+            throw nb::value_error(
+                "matmul: hipBLASLt can't check a listed solution against this problem (it refuses "
+                "ROW-order operands, for example); use one heuristic() recommends");
+        else
+            check_status(status, "hipblaslt_ext::matmulIsAlgoSupported");
+        // With fixed-point emulation, the heuristic reports the emulation's workspace for its own
+        // sizes, which can be more than the native kernel's that matmulIsAlgoSupported reports; a
+        // smaller buffer would make the launch fall back to the native kernel.
+        bool emulated = desc.compute_type() == HIPBLAS_COMPUTE_32F_EMULATED_FIXEDPOINT
+                        || desc.compute_type() == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT;
+        if(result.algo.heuristic_rank && emulated)
+            need = std::max(need, result.workspace_size);
+        // In the two fallbacks above, and for fixed-point emulation (whose workspace comes from
+        // the heuristic's sizes rather than matmulIsAlgoSupported), sizes must still match.
+        if(now && (status != HIPBLAS_STATUS_SUCCESS || emulated))
+            check_problem(*result.problem, *now, true);
         size_t have = workspace ? workspace->nbytes() : 0;
-        if(have < result.workspace_size)
+        if(have < need)
             throw nb::value_error(("matmul: this solution needs a workspace of "
-                                   + std::to_string(result.workspace_size) + " bytes, and "
+                                   + std::to_string(need) + " bytes, and "
                                    + (workspace ? "the one given has " + std::to_string(have)
                                                 : std::string("none was given")))
                                       .c_str());
@@ -711,7 +793,7 @@ namespace
                                        lc.raw(),
                                        pd,
                                        ld.raw(),
-                                       &result.algo.algo,
+                                       &algo,
                                        ws,
                                        have,
                                        stream);
@@ -730,13 +812,32 @@ void init_matmul(nb::module_& m)
         .def_ro("heuristic_rank",
                 &Algo::heuristic_rank,
                 "Position in heuristic()'s results (0 is its top pick), or None. Not hipBLASLt's "
-                "catalog index.");
+                "catalog index.")
+        .def_ro("solution_index",
+                &Algo::solution_index,
+                "hipBLASLt's catalog index. Good only within one library build: a retune moves "
+                "it, so save solution_uid instead.")
+        .def_ro("solution_uid",
+                &Algo::solution_uid,
+                "The SolutionUID, the identity to save. 0 means the solution has none (a kernel "
+                "registered at runtime, a JIT kernel, or metadata without one).")
+        .def_ro("checked_workspace",
+                &Algo::checked_workspace,
+                "Bytes of workspace ext.matmul_is_algo_supported() last reported, or None if "
+                "it hasn't been checked.")
+        .def("__repr__", [](const Algo& a) {
+            return "Algo(solution_uid=" + format_uid(a.solution_uid)
+                   + ", solution_index=" + std::to_string(a.solution_index) + ", heuristic_rank="
+                   + (a.heuristic_rank ? std::to_string(*a.heuristic_rank) : "None") + ")";
+        });
 
     nb::class_<HeuristicResult>(m, "HeuristicResult")
         .def_ro("algo", &HeuristicResult::algo)
         .def_ro("workspace_size",
                 &HeuristicResult::workspace_size,
-                "Bytes of workspace this solution needs.")
+                "Bytes of workspace the heuristic said this solution needs for its problem. A "
+                "listed solution's isn't for any particular problem; matmul() uses what hipBLASLt "
+                "reports for its own.")
         .def_ro("waves_count", &HeuristicResult::waves_count);
 
     m.def("heuristic",
@@ -770,6 +871,8 @@ void init_matmul(nb::module_& m)
           nb::arg("workspace").none() = nb::none(),
           nb::arg("stream")           = 0,
           "D = alpha * op(A) @ op(B) + beta * C, with the solution in `result`. alpha and beta "
-          "are Python numbers, passed in the descriptor's scale type. The workspace must be at "
-          "least result.workspace_size bytes. Synchronizes the stream before returning.");
+          "are Python numbers, passed in the descriptor's scale type. The solution is checked "
+          "against "
+          "this problem first, and the workspace must be at least what that check reports. "
+          "Synchronizes the stream before returning.");
 }
