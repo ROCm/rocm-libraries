@@ -11,6 +11,7 @@
  *   - rocke_binary_search_seq_idx     (binary_search_seq_idx)
  *   - rocke_binary_search_seq_idx_dyn (binary_search_seq_idx, runtime trip count)
  *   - rocke_binary_search_seq_idx_trip_count (binary_search_seq_idx_trip_count)
+ *   - rocke_qblock_longest_first      (qblock_longest_first)
  *   - rocke_mfma_16x16x16_for_dtype   (mfma_16x16x16_for_dtype)
  *   - rocke_wave64_reduce_max         (wave64_reduce_max)
  *   - rocke_wave64_reduce_sum         (wave64_reduce_sum)
@@ -81,6 +82,18 @@ rocke_value_t* rocke_binary_search_seq_idx_dyn(rocke_ir_builder_t* b,
                                                int block_q,
                                                rocke_value_t* iterations,
                                                bool per_token);
+
+/* qblock_longest_first: grid row -> flattened q-block index, last q-block first.
+ * `block_q` is the q-block size of the launcher that sizes the grid's q-block
+ * extent as cu_q[num_seqs] // block_q + num_seqs (padding block per sequence
+ * included); the result is extent - 1 - row. Rows of an over-launched grid (past
+ * the extent) keep their own index, as in the ascending order, so the kernel's
+ * padding check returns early instead of decoding a negative q-block. */
+rocke_value_t* rocke_qblock_longest_first(rocke_ir_builder_t* b,
+                                          rocke_value_t* row,
+                                          rocke_value_t* cu_q,
+                                          rocke_value_t* num_seqs,
+                                          int block_q);
 
 /* binary_search_seq_idx_trip_count: max(1, bit_length(num_seqs)) from the exponent
  * of (float)num_seqs. Exact below 2^24 sequences; past that it may add one no-op

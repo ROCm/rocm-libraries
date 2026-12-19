@@ -1441,15 +1441,94 @@ static rocke_attention_tiled_2d_spec_t
                              use_ring);
 }
 
-/* Python: attention_spec_builder._tiled_spec_from_problem(problem, arch), branch
+/* Python: _main_2d_geometry(problem, arch) -- (num_warps, block_m_per_warp) of the
+ * main (non-4-warp) tiled-2D builders. */
+static void main_2d_geometry(const rocke_unified_attention_problem_t* p,
+                             const char* arch,
+                             int* num_warps,
+                             int* block_m_per_warp)
+{
+    if(rocke_unified_attn_enable_gfx942_bf16_flash(p, arch))
+    {
+        *num_warps = select_gfx942_flash_num_warps(p, arch);
+        *block_m_per_warp = 32;
+    }
+    else if(enable_gfx942_fp16_flash(p, arch))
+    {
+        *num_warps = select_gfx942_flash_num_warps(p, arch);
+        *block_m_per_warp = rocke_unified_attn_select_2d_block_m_per_warp(p, arch);
+    }
+    else
+    {
+        *num_warps = rocke_unified_attn_select_2d_num_warps(p, arch);
+        *block_m_per_warp = rocke_unified_attn_select_2d_block_m_per_warp(p, arch);
+    }
+}
+
+/* Python: _enable_qblock_reverse(problem, arch) -- longest-first q-block order for
+ * the causal prefill cohorts (see the Python docstring for the cohorts and the two
+ * bounds). The wave is sized from the arch's full-part CU count (Python
+ * split_k.ARCH_NUM_CUS), never from problem->num_cus. */
+bool rocke_unified_attn_enable_qblock_reverse(const rocke_unified_attention_problem_t* p,
+                                              const char* arch)
+{
+    const int k_wgs_per_cu = 2; /* Python _QREV_WGS_PER_CU */
+    int arch_cus;
+    int heads;
+    int block_q;
+
+    if(arch_is(arch, "gfx942"))
+        arch_cus = 304;
+    else if(arch_is(arch, "gfx950"))
+        arch_cus = 256;
+    else
+        return false;
+    if(!(strcmp(p->dtype, "bf16") == 0 || strcmp(p->dtype, "fp16") == 0) || p->use_fp8
+       || p->sliding_window != 0 || p->right_bound != 0 || p->softcap != 0 || p->use_sinks
+       || has_score_bias(p) || p->max_seqlen_q <= 1 || p->max_seqlen_q != p->max_seqlen_k)
+    {
+        return false;
+    }
+    if(d256_gfx942_fast(p, arch))
+    {
+        /* The lean D256 body: one workgroup per (query head, 128-token q-block). */
+        if(p->head_size != 256)
+            return false;
+        heads = p->num_query_heads;
+        block_q = 128;
+    }
+    else if(d128_gfx942_swa_fast(p, arch))
+    {
+        return false;
+    }
+    else
+    {
+        int num_warps;
+        int block_m_per_warp;
+        int block_m;
+        int q_per_kv;
+        if(p->head_size != 128)
+            return false;
+        main_2d_geometry(p, arch, &num_warps, &block_m_per_warp);
+        block_m = num_warps * block_m_per_warp;
+        q_per_kv = nqpk(p);
+        if(q_per_kv <= 0) /* more KV heads than query heads: invalid, no order */
+            return false;
+        heads = p->num_kv_heads;
+        block_q = (q_per_kv <= block_m) ? block_m / q_per_kv : 1;
+    }
+    return (long long)heads * ((long long)(p->total_q / block_q) + p->num_seqs)
+           > (long long)k_wgs_per_cu * arch_cus;
+}
+
+/* Python: attention_spec_builder._tiled_spec_geometry(problem, arch), branch
  * for branch. gfx1250 (no C++ tiled-2D spec) and a NULL arch return the
  * default spec. Python's caller (attention_unified._tiled_spec_from_problem)
  * then runs _resolve_lds_budget; here the caller runs
  * rocke_unified_attn_resolve_lds_budget, and on gfx942 the spec validator
  * (Python runs __post_init__ when it constructs the spec). */
-rocke_attention_tiled_2d_spec_t
-    rocke_unified_attn_tiled_spec_from_problem(const rocke_unified_attention_problem_t* p,
-                                               const char* arch)
+static rocke_attention_tiled_2d_spec_t
+    tiled_spec_geometry(const rocke_unified_attention_problem_t* p, const char* arch)
 {
     if(arch == NULL || arch_is(arch, "gfx1250"))
     {
@@ -1470,6 +1549,18 @@ rocke_attention_tiled_2d_spec_t
         return spec_gfx950_generic(p, arch);
     }
     return spec_generic_2d_non_gfx950(p, arch);
+}
+
+/* Python: attention_spec_builder._tiled_spec_from_problem(problem, arch): the
+ * geometry above, then the resolved q-block order. */
+rocke_attention_tiled_2d_spec_t
+    rocke_unified_attn_tiled_spec_from_problem(const rocke_unified_attention_problem_t* p,
+                                               const char* arch)
+{
+    rocke_attention_tiled_2d_spec_t s = tiled_spec_geometry(p, arch);
+    if(arch != NULL && rocke_unified_attn_enable_qblock_reverse(p, arch))
+        s.use_qblock_reverse = true;
+    return s;
 }
 
 /* --------------------------------------------------- LDS-budget resolver */

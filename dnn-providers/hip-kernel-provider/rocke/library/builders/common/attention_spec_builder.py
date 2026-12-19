@@ -80,7 +80,7 @@ def _spec_gfx942_fp16_flash(problem: UnifiedAttentionProblem, arch: str):
 
     Self-contained per-engine spec builder (GEMM ``spec_fn`` pattern). Extracted
     verbatim from the ``_enable_gfx942_fp16_flash`` branch of
-    ``_tiled_spec_from_problem`` -- byte-identical, no value change. The
+    ``_tiled_spec_geometry`` -- byte-identical, no value change. The
     ``gfx942_dense_pipe`` dispatch candidate owns this geometry; the dispatcher
     itself still only decides ``(path, head_size, block_size)`` (see
     ``dispatch/AGENTS.md``).
@@ -130,7 +130,7 @@ def _spec_gfx942_bf16_flash(problem: UnifiedAttentionProblem, arch: str):
 
     Self-contained per-engine spec builder (GEMM ``spec_fn`` pattern), extracted
     verbatim from the ``_enable_gfx942_bf16_flash`` branch of
-    ``_tiled_spec_from_problem`` -- byte-identical, no value change. Geometry lives
+    ``_tiled_spec_geometry`` -- byte-identical, no value change. Geometry lives
     in the builder layer; the dispatcher's ``(path, head_size, block_size)``
     identity + C++ parity are unchanged. See ``dispatch/AGENTS.md`` ->
     "Per-engine spec_fn".
@@ -252,7 +252,7 @@ def _spec_generic_2d_non_gfx950(problem: UnifiedAttentionProblem, arch: str):
     """Generic (non-flash) 2D geometry for every NON-gfx950 arch.
 
     Self-contained per-engine spec builder (GEMM ``spec_fn`` pattern) for the
-    ``else`` branch of ``_tiled_spec_from_problem``: it serves gfx942 AND the
+    ``else`` branch of ``_tiled_spec_geometry``: it serves gfx942 AND the
     other non-gfx950 arches (gfx1201, gfx1151, ...), which is why it is not named
     for gfx942 alone. It builds only the shared ``_base_2d_generic_fields`` -- the
     gfx950-only schedule fields are omitted deliberately: their helpers hard-gate
@@ -272,7 +272,7 @@ def _spec_gfx950_generic(problem: UnifiedAttentionProblem, arch: str):
     """gfx950 generic 2D geometry -- combo / single-batch schedule + D256 override.
 
     Self-contained per-engine spec builder (GEMM ``spec_fn`` pattern). Extracted
-    from the shared fallthrough of ``_tiled_spec_from_problem`` for gfx950. Because
+    from the shared fallthrough of ``_tiled_spec_geometry`` for gfx950. Because
     this only runs for gfx950 -- whose spec class always declares the schedule
     fields -- the old ``if "<field>" in _spec_field_names`` guards are dropped and
     the fields are set directly (value-conditional helpers preserved verbatim, so
@@ -315,6 +315,19 @@ def _spec_gfx950_generic(problem: UnifiedAttentionProblem, arch: str):
 
 
 def _tiled_spec_from_problem(
+    problem: UnifiedAttentionProblem,
+    arch: str,
+):
+    """The production tiled-2D spec for ``problem``: the arch/cohort geometry, then
+    the resolved q-block order (``_enable_qblock_reverse``; the gfx950 D256 cohort
+    already carries it in its override stack)."""
+    spec = _tiled_spec_geometry(problem, arch)
+    if _kau._enable_qblock_reverse(problem, arch):
+        spec = replace(spec, use_qblock_reverse=True)
+    return spec
+
+
+def _tiled_spec_geometry(
     problem: UnifiedAttentionProblem,
     arch: str,
 ):

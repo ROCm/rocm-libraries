@@ -75,6 +75,7 @@ from rocke.helpers.attention import (
     mfma_32x32x8_for_dtype,
     mfma_32x32x16_for_dtype,
     pv32_v_load_paired,
+    qblock_longest_first,
     warp_xor_reduce_max,
     warp_xor_reduce_max_32lane,
     warp_xor_reduce_sum,
@@ -515,6 +516,18 @@ class UnifiedAttention2DTiledSpec:
     # workgroups for one KV head walk q-blocks contiguously, improving L2/XCD
     # locality for long-prefill.
     use_q_major_grid: bool = False
+    # Launch-grid order: visit the q-blocks from the last one backwards
+    # (flattened over the batch), so the heaviest causal tiles start first and
+    # the end of the grid is not a few long workgroups. Only the grid-row ->
+    # q-block map changes; the grid, the arguments and everything per workgroup
+    # stay as they are. Composes with ``use_q_major_grid`` (it reverses whichever
+    # grid axis carries the q-block) and applies to both GQA 4-warp routes. The
+    # q-block extent must be the launcher's ``total_q // block_q + num_seqs``:
+    # a grid larger than that extent keeps its extra rows at their own index
+    # (they return early), a smaller one is unsupported. Default off; the
+    # production selector (``_enable_qblock_reverse``) turns it on for the
+    # causal prefill cohorts it documents.
+    use_qblock_reverse: bool = False
     # Two-phase causal loop: emit an unmasked bulk phase (skip_mask=True) for
     # tiles fully below the diagonal, then a masked boundary phase. Pays off
     # only when the kernel is VALU/throughput-bound (the x8 conflict-free-V
@@ -1080,6 +1093,7 @@ class UnifiedAttention2DTiledSpec:
             "iglp1" if self.use_iglp_opt else "",
             "cmps" if self.use_causal_mask_phase_split else "",
             "k1buf" if self.use_k_single_buffer else "",
+            "qrev" if self.use_qblock_reverse else "",
             "lse" if self.emit_lse else "",
         )
 
@@ -1618,6 +1632,10 @@ def build_unified_attention_2d_tiled(
     else:
         kv_head_idx = b.block_id_x()
         q_block_global_idx = b.block_id_y()
+    if spec.use_qblock_reverse:
+        q_block_global_idx = qblock_longest_first(
+            b, q_block_global_idx, cu_q, num_seqs_p, block_q=BLOCK_Q
+        )
     tid = b.thread_id_x()
 
     # Wave decomposition. For NUM_WARPS=1 this collapses to `wave_id=0,
@@ -6211,6 +6229,8 @@ def _build_gfx942_4warp_gqa_lean(
     qhead = b.block_id_x()  # grid.x = num_query_heads
     kvh = b.div(qhead, b.const_i32(GQAG))
     gqb = b.block_id_y()  # grid.y = total_q_blocks (BLOCK_M=128)
+    if spec.use_qblock_reverse:
+        gqb = qblock_longest_first(b, gqb, CUQ, num_seqs_p, block_q=128)
 
     # in-kernel CTA->seq via binary_search on cu_seqlens_q (mirrors :5590)
     sid = binary_search_seq_idx(
@@ -6546,6 +6566,8 @@ def build_gfx942_4warp_gqa(
         qhead = b.block_id_x()  # grid.x = num_query_heads
         kvh = b.div(qhead, b.const_i32(GQAG))
     gqb = b.block_id_y()  # fold: 32-token q-block; else BLOCK_M=128 q-block
+    if spec.use_qblock_reverse:
+        gqb = qblock_longest_first(b, gqb, CUQ, num_seqs_p, block_q=TOKBLK)
 
     # in-kernel CTA->seq via binary_search on cu_seqlens_q (mirrors :5590)
     sid = binary_search_seq_idx(

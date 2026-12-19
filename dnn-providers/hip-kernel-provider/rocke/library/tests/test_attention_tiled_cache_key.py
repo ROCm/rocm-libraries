@@ -882,21 +882,25 @@ def test_launch_meta_separates_num_seqs_under_one_key(routing_env):
     assert grid_b[1] - grid_a[1] == b.num_seqs - a.num_seqs
 
 
+@pytest.mark.parametrize("kv_extra", [0, 1], ids=["order_on", "order_off"])
 @pytest.mark.parametrize("arch,num_cus", [("gfx942", 304), ("gfx950", 256)])
 def test_launch_geometry_separates_head_counts_under_one_key(
-    routing_env, arch, num_cus
+    routing_env, arch, num_cus, kv_extra
 ):
     # gfx942 and gfx950 read the head counts as kernargs, so one binary serves
     # 32/8 and 64/16. The 2D grid spans the kv heads and the 3D workspace the
     # query heads, so with equal token and sequence counts the launch caches
-    # must still tell them apart.
+    # must still tell them apart. The sequence is long enough that both head
+    # counts exceed one resident wave, so both take the longest-first q-block
+    # order and one key (between the bounds only the 64/16 grid would). With one
+    # more kv token than q tokens (a chunked prefill) neither takes it.
     base = dict(
-        total_q=1025,
+        total_q=2049,
         num_seqs=1,
         head_size=128,
         block_size=16,
-        max_seqlen_q=1025,
-        max_seqlen_k=1025,
+        max_seqlen_q=2049,
+        max_seqlen_k=2049 + kv_extra,
         dtype="bf16",
         num_cus=num_cus,
     )

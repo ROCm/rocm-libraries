@@ -34,6 +34,7 @@ from .axes import (
     DEAD_END_KNOBS,
     KNOWN_WRONG_KNOBS,
     _CODEPATH_KNOBS,
+    _GFX942_4WARP_AXES,
     _NARROW_ONLY_KNOBS,
     _PROD_INTERLEAVE,
     _PROD_INTERLEAVE_STACKS,
@@ -47,6 +48,7 @@ from .axes import (
 )
 from .common import (
     ATTENTION_ABI_VERSION,
+    DEFAULT_OFF_KERNEL_OPTIONS,
     DEFAULT_OFF_REDUCE_OPTIONS,
     AttentionRequest,
     AttentionTuningSpec,
@@ -156,7 +158,7 @@ def _dispatch_3d_knobs(problem, arch: str) -> dict:
 
 def _variant_axes(variant: AttentionGeometryVariant):
     if variant.builder_kind == "gfx942_4warp_gqa":
-        return ()  # the 4-warp GQA builder reads no tuning knobs
+        return _GFX942_4WARP_AXES  # the only tuning knob the 4-warp builders read
     return tuning_axes(variant.arch, variant.path)
 
 
@@ -373,7 +375,12 @@ class UnifiedSpace(WavesPerEuSpace):
             "kernel": {
                 name: value
                 for name, value in _declared_defaults(type(kernel.kernel_spec))
-                if name not in recorded and name not in _LSE_OUTPUT_FIELDS
+                if name not in recorded
+                and name not in _LSE_OUTPUT_FIELDS
+                and not (
+                    name in DEFAULT_OFF_KERNEL_OPTIONS.get(self.arch, ())
+                    and value is False
+                )
             },
             "reduce": (
                 None

@@ -122,8 +122,12 @@ _GFX942_2D_AXES: Tuple[KnobAxis, ...] = (
     _flag("use_global_load_lds_k"),
     _values("kv_cache_policy", "stream", ("stream", "all", "global", "nt")),
     _flag("use_q_major_grid"),
+    _flag("use_qblock_reverse"),
     _flag("use_causal_mask_phase_split"),
 )
+
+# The gfx942 4-warp GQA builders read one tuning knob, the q-block order.
+_GFX942_4WARP_AXES: Tuple[KnobAxis, ...] = (_flag("use_qblock_reverse"),)
 
 # The K/V cache policy's base value follows the problem (``_kv_cache_policy_3d``).
 # Combinations the spec rejects (e.g. a K/V layout knob without paged fp16/bf16
@@ -487,9 +491,18 @@ _VDBUF_STGW = {**_VDBUF, "use_staggered_iter_wait": True}
 _PROD_SCHED_BARRIER_MASKS = (0x0, 0x008, 0x108)
 _SWZ_WPID = {"use_kv_lds_swizzle": True, "use_wave_page_id_load": True}
 
+# The longest-first q-block order production ships for some causal prefill
+# problems (``_enable_qblock_reverse``): a stack on each 2D codepath, so every
+# production sweep reaches the shipped kernel. It is not the walk's lead (the
+# default spec of a variant stays the ascending order): the hipDNN catalog packs
+# each pinned variant's default spec for every problem size, and the order pays only
+# above one resident wave.
+_QREV = {"use_qblock_reverse": True}
+
 _PRODUCTION_STACKS: Mapping[Tuple[str, str], Tuple[Tuple[str, Mapping], ...]] = {
     ("gfx950", "narrow"): (
         ("baseline", {}),
+        ("qrev", _QREV),
         ("regpv", {"use_register_pv": True}),
         ("fp8qk", {"use_fp8_mfma_qk": True}),
         ("fp8pv", {"use_fp8_mfma_pv": True}),
@@ -508,12 +521,14 @@ _PRODUCTION_STACKS: Mapping[Tuple[str, str], Tuple[Tuple[str, Mapping], ...]] = 
     ),
     ("gfx950", "wide32"): (
         ("baseline", {}),
+        ("qrev", _QREV),
         ("early_v", {"use_early_v_schedule": True}),
         ("vdbuf", _VDBUF),
         ("vdbuf_stgw", _VDBUF_STGW),
     ),
     ("gfx950", "transposed32"): (
         ("baseline", {}),
+        ("qrev", _QREV),
         ("scalar", {"use_transposed_scalar_state": True}),
         ("r4_s1", _R4_S1),
         ("r4_s1_mlim", _R4_MLIM),
@@ -533,6 +548,7 @@ _PRODUCTION_STACKS: Mapping[Tuple[str, str], Tuple[Tuple[str, Mapping], ...]] = 
     ),
     ("gfx942", "narrow"): (
         ("baseline", {}),
+        ("qrev", _QREV),
         ("regpv", {"use_register_pv": True}),
         ("early_v", {"use_early_v_schedule": True}),
         ("iglp", {"use_iglp_opt": True}),
@@ -543,12 +559,14 @@ _PRODUCTION_STACKS: Mapping[Tuple[str, str], Tuple[Tuple[str, Mapping], ...]] = 
     ),
     ("gfx942", "wide32x8"): (
         ("baseline", {}),
+        ("qrev", _QREV),
         ("iglp", {"use_iglp_opt": True}),
         ("qmajor", {"use_q_major_grid": True}),
     ),
-    ("gfx942", "gfx942_4warp"): (("baseline", {}),),
+    ("gfx942", "gfx942_4warp"): (("baseline", {}), ("qrev", _QREV)),
     ("gfx942", "transposed_x8"): (
         ("baseline", {}),
+        ("qrev", _QREV),
         ("scalar", {"use_transposed_scalar_state": True}),
         ("r4_s1", _R4_S1),
         ("r4_s1_mlim", _R4_MLIM),

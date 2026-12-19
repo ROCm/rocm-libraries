@@ -388,6 +388,11 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
         ctx->kv_head_idx = rocke_b_block_id_x(b);
         ctx->q_block_global_idx = rocke_b_block_id_y(b);
     }
+    if(spec->use_qblock_reverse)
+    {
+        ctx->q_block_global_idx = rocke_qblock_longest_first(
+            b, ctx->q_block_global_idx, ctx->cu_q, ctx->num_seqs_p, BLOCK_Q);
+    }
     ctx->tid = rocke_b_thread_id_x(b);
 
     if(NUM_WARPS == 1)

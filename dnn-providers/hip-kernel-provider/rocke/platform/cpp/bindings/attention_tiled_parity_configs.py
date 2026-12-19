@@ -3316,6 +3316,72 @@ GFX942_ATTENTION_TILED_2D += [
     },
 ]
 
+# idx61-63: longest-first query blocks (use_qblock_reverse) on the default narrow
+# 2D spec, on the wide flash geometry, and on that geometry with the q-major grid.
+GFX942_ATTENTION_TILED_2D += [
+    {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_seqs": 2,
+        "use_qblock_reverse": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 64,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_seqs": 2,
+        "num_warps": 2,
+        "waves_per_eu": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 64,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_transposed_scalar_state": True,
+        "use_transposed_invariant_hoist": True,
+        "use_transposed_mask_once": True,
+        "use_transposed_mask_limit": True,
+        "use_k_single_buffer": True,
+        "kv_cache_policy": "all",
+        "use_qblock_reverse": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 64,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_seqs": 2,
+        "num_warps": 2,
+        "waves_per_eu": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 64,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_transposed_scalar_state": True,
+        "use_transposed_invariant_hoist": True,
+        "use_transposed_mask_once": True,
+        "use_transposed_mask_limit": True,
+        "use_k_single_buffer": True,
+        "kv_cache_policy": "all",
+        "use_qblock_reverse": True,
+        "use_q_major_grid": True,
+    },
+]
+
 
 GFX950_ATTENTION_TILED_2D += [
     {
