@@ -228,12 +228,11 @@ class LdsStorageMap:
         states.memTokenLdsBufferMeta = 4
         # Collapse legacy stages for 1LDSBuffer or a per-tensor single-buffered side;
         # per-tensor DCP tokens are installed below.
+        states.memTokenLdsBuffer0 = 0
         if kernel["1LDSBuffer"] or decoupledSingleBuffered(kernel):
-            states.memTokenLdsBuffer0 = 0
             states.memTokenLdsBuffer1 = 0
             states.memTokenLdsSplit = [[1, 2], [1, 2]]
         else:
-            states.memTokenLdsBuffer0 = 0
             states.memTokenLdsBuffer1 = 1
             # [bufferParity][half]; half-0 reuses buffer token so MXSA/MXSB share it
             states.memTokenLdsSplit = [[states.memTokenLdsBuffer0, 2], [states.memTokenLdsBuffer1, 6]]
