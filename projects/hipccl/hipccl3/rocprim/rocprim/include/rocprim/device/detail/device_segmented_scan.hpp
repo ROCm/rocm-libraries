@@ -163,8 +163,10 @@ void segmented_scan(InputIterator input,
     } storage;
 
     const unsigned int segment_id = ::rocprim::detail::block_id<0>();
-    const unsigned int begin_offset = begin_offsets[segment_id];
-    const unsigned int end_offset = end_offsets[segment_id];
+    // Offsets and block positions are size_t: segments may begin or end at 2^32 or later, and
+    // block_offset + items_per_block must not wrap for segments that end just below 2^32.
+    const size_t begin_offset = begin_offsets[segment_id];
+    const size_t end_offset   = end_offsets[segment_id];
 
     // Empty segment
     if(end_offset <= begin_offset)
@@ -176,13 +178,13 @@ void segmented_scan(InputIterator input,
     result_type values[items_per_thread];
     result_type prefix = initial_value;
 
-    unsigned int block_offset = begin_offset;
+    size_t block_offset = begin_offset;
     if(block_offset + items_per_block > end_offset)
     {
         // Segment is shorter than items_per_block
 
         // Load the partial block
-        const unsigned int valid_count = end_offset - block_offset;
+        const unsigned int valid_count = static_cast<unsigned int>(end_offset - block_offset);
         block_load_type().load(input + block_offset, values, valid_count, storage.load);
         ::rocprim::syncthreads();
         // Perform scan operation
@@ -226,7 +228,7 @@ void segmented_scan(InputIterator input,
         }
 
         // Load the last (probably partial) block and continue scanning
-        const unsigned int valid_count = end_offset - block_offset;
+        const unsigned int valid_count = static_cast<unsigned int>(end_offset - block_offset);
         block_load_type().load(input + block_offset, values, valid_count, storage.load);
         ::rocprim::syncthreads();
         // Perform scan operation
