@@ -3731,9 +3731,9 @@ void expectSdpaMatchesReference(const SdpaGraphSpec& spec,
             absoluteTolerance);
     }
     const int64_t group = spec.heads / spec.kvHeads;
-    // Dropout (TEST-LOCAL ORACLE, FlydslSdpaPhiloxOracle.hpp, until hipDNN's reference serves
-    // it): a key's probability is kept with its Philox bit and scaled by 1 / (1 - p) in O;
-    // the softmax's normaliser and the LSE stay undropped.
+    // Dropout (TEST-LOCAL ORACLE, FlydslSdpaPhiloxOracle.hpp, an independent pin of the mask's
+    // bits: hipDNN's references draw the same mask): a key's probability is kept with its Philox
+    // bit and scaled by 1 / (1 - p) in O; the softmax's normaliser and the LSE stay undropped.
     const float dropoutP = spec.dropoutProbability.value_or(0.0F);
     const bool drops = dropoutP > 0.0F;
     const auto dropThreshold = flydsl_sdpa::dropoutThreshold(dropoutP);

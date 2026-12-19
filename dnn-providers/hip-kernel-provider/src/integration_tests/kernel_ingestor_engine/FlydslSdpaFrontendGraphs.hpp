@@ -52,7 +52,7 @@ namespace hip_kernel_provider::kernel_ingestor_engine::integration
 
 /// Philox dropout as a graph asks for it: a probability with a seed and an offset (INT64
 /// [1, 1, 1, 1], on the device or passed by value at execute), and optionally
-/// the RNG dump (FLOAT [B, Hq, Sq, Skv]) the reference reads back as its explicit mask (SEM-015).
+/// the RNG dump (FLOAT [B, Hq, Sq, Skv]) the reference's own dump is compared with (SEM-015).
 struct FrontendDropout
 {
     float probability = 0.2F;
@@ -60,7 +60,8 @@ struct FrontendDropout
     int64_t offset = 0x40;
     /// Device tensors (PyTorch-ROCm's placement); host scalars passed by value when false.
     bool onDevice = true;
-    /// The hipDNN CPU reference serves Philox dropout only through the dump.
+    /// Names an rng_dump output: the engine fills it, and the reference writes its own dump,
+    /// which must equal it.
     bool withRngDump = true;
 };
 
@@ -936,27 +937,8 @@ protected:
         }
     }
 
-    /// Philox dropout: the reference runs on the engine's dumped keep mask (SEM-015), as
-    /// hipDNN's bundle harness hands it over (RngDumpHandoff.hpp).
-    void prepareReferenceInputs(hipdnn_test_sdk::utilities::GraphTensorBundle& gpuBundle,
-                                hipdnn_test_sdk::utilities::GraphTensorBundle& cpuBundle) override
-    {
-        if(_current == nullptr || _current->rngDump == nullptr)
-        {
-            return;
-        }
-        const auto uid = frontend_sdpa_detail::RNG_DUMP_UID;
-        auto& engineDump = *gpuBundle.tensors.at(uid);
-        auto& referenceDump = *cpuBundle.tensors.at(uid);
-        engineDump.markDeviceModified();
-        const auto bytes = engineDump.elementSpace() * engineDump.elementSize();
-        ASSERT_EQ(bytes, referenceDump.elementSpace() * referenceDump.elementSize());
-        referenceDump.fillWithData(engineDump.rawHostData(), bytes);
-    }
-
-    /// An RNG dump is the reference's input, not a result: every element 0 or 1, the keep rate
-    /// within 6 sigma + 1/n of 1 - p (hipDNN's harness's checkRngDump), and the reference's copy
-    /// unchanged.
+    /// An RNG dump: every element 0 or 1, the keep rate within 6 sigma + 1/n of 1 - p (hipDNN's
+    /// harness's checkRngDump), and the reference's own dump equal to the engine's.
     class RngDumpValidator : public hipdnn_test_sdk::utilities::IReferenceValidation
     {
     public:

@@ -210,6 +210,8 @@ Seeded dropout (`dropout_probability`, seed, offset) in every hipDNN SDPA engine
 
 A `dropout_probability` of 0 is the graph without dropout, forward and backward: seed and offset may be given or absent and are not read. cuDNN frontend v1.24.0's backward builds its random-number node from seed and offset whatever the probability, so a cuDNN backward graph at probability 0 needs them. hipDNN treats probability 0 as the graph without dropout in both directions, following the forward, so seed and offset are optional; graphs cuDNN accepts still work. See [SEM-015](./SdpaSemanticsRegister.md#sem-015-dropout).
 
+When `rng_dump` is attached at `dropout_probability = 0` (with an `INT32` or `INT64` seed and offset), hipDNN's CPU and GPU references (forward and backward) write an all-ones keep mask into `rng_dump`. cuDNN frontend v1.24.0 skips dropout completely at forward `p == 0` (leaving `rng_dump` unwritten), and FlyDSL declines `rng_dump` at `p == 0`. See [SEM-015](./SdpaSemanticsRegister.md#sem-015-dropout).
+
 ## SDPA backward engine gaps
 
 The hip-kernel-provider's FlyDSL SDPA backward engines (`hipkernel:flydsl_sdpa_bwd_merged`, `hipkernel:flydsl_sdpa_bwd_split`) are a first version:
