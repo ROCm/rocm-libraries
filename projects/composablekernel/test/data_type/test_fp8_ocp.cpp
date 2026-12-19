@@ -3,8 +3,12 @@
 
 #include "gtest/gtest.h"
 #include "ck/library/utility/device_memory.hpp"
+#include "ck/utility/amd_ck_fp8.hpp"
 #include "ck/utility/data_type.hpp"
 #include "ck/utility/type_convert.hpp"
+
+#include <array>
+#include <string>
 
 using ::ck::DeviceMem;
 
@@ -818,4 +822,64 @@ TEST(FP8OCP, DeviceBF16FP8Convert)
 
     EXPECT_EQ(test_size, completed);
     EXPECT_EQ(test_size, i);
+}
+
+// Each thread converts one fp16 input and writes four fp8 results (e4m3 rtn, e4m3 sr, e5m2 rtn,
+// e5m2 sr) via the legacy ck::fp8_impl::cvt_half_t_to_fp8 path (gfx125 hw path).
+__global__ void cvt_fp16_to_fp8_via_ck_impl(const uint16_t* input, uint8_t* out)
+{
+    const auto i     = threadIdx.x;
+    const _Float16 x = __builtin_bit_cast(_Float16, input[i]);
+    using namespace ck::fp8_impl;
+    out[4 * i + 0] = cvt_half_t_to_fp8<ck::ck_fp8_interpretation_t::CK_E4M3_OCP,
+                                       ck::ck_saturation_t::CK_SATFINITE,
+                                       false>(x);
+    out[4 * i + 1] = cvt_half_t_to_fp8<ck::ck_fp8_interpretation_t::CK_E4M3_OCP,
+                                       ck::ck_saturation_t::CK_SATFINITE,
+                                       true>(x);
+    out[4 * i + 2] = cvt_half_t_to_fp8<ck::ck_fp8_interpretation_t::CK_E5M2_OCP,
+                                       ck::ck_saturation_t::CK_SATFINITE,
+                                       false>(x);
+    out[4 * i + 3] = cvt_half_t_to_fp8<ck::ck_fp8_interpretation_t::CK_E5M2_OCP,
+                                       ck::ck_saturation_t::CK_SATFINITE,
+                                       true>(x);
+}
+
+TEST(FP8OCP, ConvertFP16NanOnGfx125)
+{
+    hipDeviceProp_t prop{};
+    int dev = 0;
+    ASSERT_EQ(hipGetDevice(&dev), hipSuccess);
+    ASSERT_EQ(hipGetDeviceProperties(&prop, dev), hipSuccess);
+    if(std::string(prop.gcnArchName).find("gfx125") == std::string::npos)
+    {
+        GTEST_SKIP() << "fp16 -> fp8 hardware conversion is only used on gfx125";
+    }
+
+    // quiet NaN (+/-), signaling NaN, NaN with minimal payload
+    const std::array<uint16_t, 4> input = {0x7E00, 0xFE00, 0x7D00, 0x7C01};
+    std::array<uint8_t, 16> out{};
+
+    DeviceMem input_device(sizeof(input));
+    DeviceMem out_device(sizeof(out));
+    input_device.ToDevice(input.data());
+    cvt_fp16_to_fp8_via_ck_impl<<<1, input.size()>>>(
+        static_cast<const uint16_t*>(input_device.GetDeviceBuffer()),
+        static_cast<uint8_t*>(out_device.GetDeviceBuffer()));
+    ASSERT_EQ(hipGetLastError(), hipSuccess);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    out_device.FromDevice(out.data());
+
+    for(std::size_t i = 0; i < input.size(); ++i)
+    {
+        SCOPED_TRACE(input[i]);
+        // e4m3 OCP NaN: all magnitude bits set (0x7F)
+        EXPECT_EQ(out[4 * i + 0] & 0x7F, 0x7F) << "e4m3 rtn";
+        EXPECT_EQ(out[4 * i + 1] & 0x7F, 0x7F) << "e4m3 sr";
+        // e5m2 OCP NaN: exponent all ones with nonzero mantissa
+        EXPECT_EQ(out[4 * i + 2] & 0x7C, 0x7C) << "e5m2 rtn exponent";
+        EXPECT_NE(out[4 * i + 2] & 0x03, 0) << "e5m2 rtn mantissa";
+        EXPECT_EQ(out[4 * i + 3] & 0x7C, 0x7C) << "e5m2 sr exponent";
+        EXPECT_NE(out[4 * i + 3] & 0x03, 0) << "e5m2 sr mantissa";
+    }
 }
