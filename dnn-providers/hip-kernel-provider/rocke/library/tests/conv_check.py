@@ -1263,7 +1263,7 @@ def _forecast(
         "introduced": len(introduced),
         "already_on_base": len(data.get("already_on_base", [])),
         "base_comparison": data.get("base_comparison"),
-        "shown": [f"{f.get('kind')}: {f.get('key')}" for f in introduced[:5]],
+        "shown": [str(f.get("key") or f.get("text")) for f in introduced[:5]],
         "json": str(report),
         "log": str(process.log),
     }
