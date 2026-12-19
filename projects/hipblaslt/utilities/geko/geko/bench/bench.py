@@ -29,7 +29,13 @@ from tqdm import tqdm
 from pathlib import Path
 from typing import List, Sequence
 
-from geko.bench.utils import parse_benchmark_output, update_lib_source, is_built_custom_library
+from geko.bench.utils import (
+    invalidate_output,
+    is_built_custom_library,
+    parse_benchmark_output,
+    solution_uids_in_match_table,
+    update_lib_source,
+)
 from geko import library
 from geko.constants import GEMM_FIELDS, GEMM_LOG_FIELDS
 from geko.bench import log
@@ -51,7 +57,7 @@ UNIQ_COLS = (
     "solution", 
     "lib", 
     "lib_source", 
-    "solutionIdx",
+    "solutionUid",
     "lowest_avg_freq", 
     "lowest_median_freq", 
     "avg_MCLK", 
@@ -162,10 +168,15 @@ def run(
     if mute_for_progress:
         logger.setLevel(logging.WARNING)
 
-    using_cache = cache and verify_output(output_file, bench_file)
-    if using_cache:  # Using an old benchmark
+    cached = None
+    if cache:
+        try:
+            cached = parse_benchmark_output(output_file)
+        except (OSError, ValueError):
+            cached = None
+    if cached is not None and verify_output(output_file, bench_file, parsed=cached):
         logger.info(f"Using cached output in '{output_file}'")
-        return parse_benchmark_output(output_file)
+        return cached
     
     if len(devices) == 1:
         logger.info(
@@ -196,8 +207,7 @@ def run(
             self.output_file = self.bench_file.with_suffix(".out")
             
         def run(self) -> bool:
-            using_cache = cache and verify_output(self.output_file, self.bench_file)
-            if using_cache:  # Using an old benchmark
+            if cache and verify_output(self.output_file, self.bench_file):
                 logger.info(f"Using cached output in '{self.output_file}'")
                 return True
             logger.info(
@@ -461,7 +471,8 @@ def compare(
             If None, compare against the default shipped hipBLASLt library.
         match_table_path (str | Path | None, optional): MatchTable.yaml path
             used to annotate reference lib source in update_lib_source.
-            Defaults to hipBLASLt build MatchTable when None.
+            Required when ``ref_custom_lib_dir`` is set; otherwise defaults to
+            the hipBLASLt build MatchTable.
         benchmark_dir (str | Path, optional): Output directory for benchmark files.
             Defaults to "benchmarks".
         verify (bool, optional): Whether to run accuracy verification tests.
@@ -483,7 +494,9 @@ def compare(
             and error metrics (if verify=True).
 
     Raises:
-        ValueError: If no valid libraries found in lib_dir.
+        ValueError: If no valid libraries found in lib_dir, if
+            ``ref_custom_lib_dir`` is set without ``match_table_path``, or if
+            the reference custom library is not built.
 
     Note:
         - Creates TensileLite library if not cached.
@@ -500,11 +513,16 @@ def compare(
     custom_lib_dir = Path(custom_lib_dir)
     benchmark_dir = Path(benchmark_dir)
     ref_custom_lib_dir = Path(ref_custom_lib_dir) if ref_custom_lib_dir is not None else None
-    match_table_path = (
-        Path(match_table_path)
-        if match_table_path is not None
-        else Path(hipblaslt_path) / "build/release/device-library/MatchTable.yaml"
-    )
+    if ref_custom_lib_dir is not None and match_table_path is None:
+        # The reference pass runs that build, whose UIDs only its own table maps.
+        raise ValueError(
+            f"Reference custom library '{ref_custom_lib_dir}' needs its MatchTable "
+            "passed as match_table_path to annotate its benchmark results"
+        )
+    if match_table_path is not None:
+        match_table_path = Path(match_table_path)
+    else:
+        match_table_path = Path(hipblaslt_path) / "build/release/device-library/MatchTable.yaml"
     if ref_custom_lib_dir is not None and not is_built_custom_library(ref_custom_lib_dir):
         raise ValueError(f"Reference custom library not built in '{ref_custom_lib_dir}'")
 
@@ -541,8 +559,24 @@ def compare(
                 devices=devices,
                 cache=cache,
                 bench_freq=bench_freq,
-                silent=True
+                silent=True,
             )
+            if cache and not solution_uids_in_match_table(res, match_table_path):
+                # A cached output from before SolutionUIDs were logged, or one
+                # that timed another build of the reference library.
+                logger.info(
+                    f"Cached output '{log_file}' does not match '{match_table_path}', "
+                    "benchmarking again"
+                )
+                invalidate_output(log_file)
+                res = run(
+                    hipblaslt_path, bench_file, log_file,
+                    custom_lib_dir=ref_custom_lib_dir,
+                    devices=devices,
+                    cache=False,
+                    bench_freq=bench_freq,
+                    silent=True,
+                )
 
             # add lib_source column
             res = update_lib_source(res, match_table_path)

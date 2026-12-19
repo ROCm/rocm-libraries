@@ -33,7 +33,7 @@ input for the ``find_exact.py`` script, as described below.
     TestConfig:
         ColdIter: 20
         Iter: 100  # You can change this to a larger value for a more stable result, but the executing time also increases.
-        AlgoMethod: "all"  # Fixed value
+        AlgoMethod: "all"  # Fixed value; "uid" with SolutionUid runs one solution and is not for tuning
         RotatingBuffer: 512  # It's recommended to set this value larger than the cache size of the GPU.
     TuningParameters:
         # SplitK list control parameter example
@@ -55,7 +55,9 @@ Follow these steps to run the tuning:
 
       inv build
 
-#. Ensure the ``MatchTable.yaml`` file exists in the ``build/release/library`` directory.
+#. Ensure the ``MatchTable.yaml`` file exists in the ``build/release/device-library`` directory.
+   The table is keyed by SolutionUID. A ``MatchTable.yaml`` from an older build, keyed by
+   solution index, is rejected with a message to build it again.
 
 #. Run the ``find_exact.py`` command with the following parameters:
 

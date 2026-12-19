@@ -30,7 +30,7 @@ from geko.config_generator.load_input_config import gemm_configs_from_gemm_dataf
 from geko.bench.utils import update_lib_source
 from geko.config_generator.constants import VALID_BACKENDS
 from geko.constants import SUPPORTED_ARCH, canonical_arch
-from geko.library.uid_uniqueness import require_solution_id_gen
+from geko.library.uid_uniqueness import fill_missing_logic_uids, require_solution_id_gen
 from geko.schemas import GemmConfig, RunState
 from geko.utils import parse_devices
 
@@ -86,14 +86,19 @@ def run_bench(
     Args:
         hipblaslt_path: hipBLASLt checkout root.
         workload_path: GEMM workload YAML or CSV with GEMM_LOG_FIELDS.
-        output_dir: Writes summary.csv, gemms.csv, and intermediate YAML here.
+        output_dir: Writes the result CSV here, and the bench YAML and its
+            output under output_dir/bench.
         devices: GPU indices for summarizing.
         benchmark_duration: Measurement time in seconds per GEMM with adaptive
             timing; otherwise target seconds per cold and per timed phase.
         bench_freq: Passed to bench.standard_benchmark (HIPBLASLT_BENCH_FREQ).
         device: Backward-compatible single-device alias. If set, overrides devices.
         custom_lib_src: Optional source library directory to build into
-            output_dir/ref_build and use as reference custom library.
+            output_dir/bench_ref_build and use as reference custom library.
+            It is rebuilt on every run, after a solution without a SolutionUID
+            gets one (the file is backed up first, see
+            ``fill_missing_logic_uids``). The search's reference build,
+            output_dir/ref_build, is left alone.
         custom_lib_dir: Optional pre-built custom library directory. If both
             custom_lib_src and custom_lib_dir are provided, this one takes
             precedence.
@@ -133,7 +138,9 @@ def run_bench(
         if not custom_lib_src.is_dir():
             logger.error(f"custom_lib_src not found: '{custom_lib_src}'")
             return 1
-        custom_lib_dir = out / "ref_build"
+        custom_lib_dir = out / "bench_ref_build"
+        shutil.rmtree(custom_lib_dir, ignore_errors=True)
+        fill_missing_logic_uids(custom_lib_src)
         logger.info(
             f"Building reference custom library from '{custom_lib_src}' into '{custom_lib_dir}'"
         )
@@ -145,7 +152,10 @@ def run_bench(
         adaptive=adaptive_benchmark,
     )[0]
     logger.info(f"Working on '{log_path}' with {len(data)} GEMMs...")
-    bench_yaml = out / f"{log_path.stem}.yaml"
+    # Not the <stem>.yaml and <stem>.out that a search in the same directory
+    # summarizes into, so neither run reuses the other's benchmark log.
+    bench_yaml = out / "bench" / f"{log_path.stem}.yaml"
+    bench_yaml.parent.mkdir(exist_ok=True)
     bench.log.dump(data, bench_yaml)
     bench_out = bench_yaml.with_suffix(".out")
     df = bench.standard_benchmark(
@@ -164,6 +174,66 @@ def run_bench(
     df.to_csv(csv_path, index=False)
     logger.info(f"Benchmark results saved to '{csv_path}'")
     return 0
+
+
+def _discard_reference_results(workdir: Path, log_file: Path) -> None:
+    """Delete the results a search run measured against its reference library.
+
+    The summarize output (and its per-GPU chunks), the search's chunk logs and
+    completion records, its winners, and the analysis benchmarks all name the
+    solutions of the reference build that produced them.
+
+    Args:
+        workdir: The run's working directory.
+        log_file: The workload file, whose stem names the summarize output.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If a file cannot be deleted.
+    """
+    bench.utils.invalidate_output(workdir / (log_file.stem + ".out"))
+    (workdir / "winners.csv").unlink(missing_ok=True)
+    shutil.rmtree(workdir / "search", ignore_errors=True)
+    shutil.rmtree(workdir / "benchmarks", ignore_errors=True)
+
+
+def _build_reference_library(
+    hipblaslt_path: Path, src: Path, ref_dir: Path, workdir: Path, log_file: Path
+) -> Path:
+    """Build the reference custom library again, and drop the results of the last one.
+
+    Nothing measured against an earlier reference build is reused, because the
+    source may have changed since. A solution in ``src`` without a SolutionUID
+    gets one first (see ``fill_missing_logic_uids``), so the build keeps it.
+
+    Args:
+        hipblaslt_path: hipBLASLt checkout root.
+        src: The reference library's logic directory.
+        ref_dir: Output directory of the reference build.
+        workdir: The run's working directory, which holds the caches.
+        log_file: The workload file, whose stem names the summarize output.
+
+    Returns:
+        The reference build's ``MatchTable.yaml``.
+
+    Raises:
+        FileNotFoundError: If the build writes no ``MatchTable.yaml``.
+        ImportError: If a solution in ``src`` may lack a SolutionUID and
+            ``tensilelite`` cannot be imported.
+    """
+    _discard_reference_results(workdir, log_file)
+    shutil.rmtree(ref_dir, ignore_errors=True)
+    fill_missing_logic_uids(src)
+    logger.info(f"Building reference custom library from '{src}' into '{ref_dir}'")
+    library.operations.create(hipblaslt_path, src, ref_dir)
+    built_match_table = ref_dir / "MatchTable.yaml"
+    if not built_match_table.is_file():
+        raise FileNotFoundError(
+            f"Expected MatchTable.yaml in '{ref_dir}' after building reference custom library"
+        )
+    return built_match_table
 
 
 def run_search(
@@ -213,7 +283,11 @@ def run_search(
             Defaults to False.
         custom_lib_src (str | Path | None, optional): Optional source library
             directory used to build a reference custom library under
-            workdir/ref_build for analysis-time comparisons.
+            workdir/ref_build for analysis-time comparisons. It is rebuilt on
+            every run, and the summarize, search, winners, and analysis results
+            of the last run are deleted first; a solution without a SolutionUID
+            gets one, with a backup of its file. When None after a run that
+            used one, that run's reference build and results are deleted.
 
     Raises:
         FileNotFoundError: If hipblaslt_path or log_file is missing.
@@ -245,21 +319,18 @@ def run_search(
         if not custom_lib_src.is_dir():
             raise FileNotFoundError(f"custom_lib_src not found: '{custom_lib_src}'")
 
-        logger.info(
-            f"Building reference custom library from '{custom_lib_src}' into '{ref_custom_lib_dir}'"
+        built_match_table = _build_reference_library(
+            hipblaslt_path, custom_lib_src, ref_custom_lib_dir, workdir, Path(log_file)
         )
-        library.operations.create(hipblaslt_path, custom_lib_src, ref_custom_lib_dir)
-
-        cwd_match_table = Path.cwd() / "MatchTable.yaml"
-        if not cwd_match_table.is_file():
-            raise FileNotFoundError(
-                f"Expected MatchTable.yaml in current working directory '{Path.cwd()}' "
-                "after building reference custom library"
-            )
 
         match_table_path = workdir / "ref_matchtable.yaml"
-        shutil.copyfile(cwd_match_table, match_table_path)
+        shutil.copyfile(built_match_table, match_table_path)
         logger.info(f"Copied reference MatchTable to '{match_table_path}'")
+    elif (workdir / "ref_build").exists() or (workdir / "ref_matchtable.yaml").exists():
+        logger.info("The last run used a custom reference library; dropping its results")
+        _discard_reference_results(workdir, Path(log_file))
+        shutil.rmtree(workdir / "ref_build", ignore_errors=True)
+        (workdir / "ref_matchtable.yaml").unlink(missing_ok=True)
 
     summary_df, uniq_df = bench.log.summarize(
         hipblaslt_path,
@@ -272,6 +343,7 @@ def run_search(
         custom_lib_dir=ref_custom_lib_dir,
         force_benchmark=True,
         adaptive=False,  # fast probe to rank GEMMs, not an accurate measurement
+        match_table_path=match_table_path,
     )
     if uniq_df.empty:
         logger.warning("No GEMM operations found after filtering. Consider lowering keep_thr")
@@ -450,6 +522,7 @@ def run_configure(
         cache=True,
         bench_freq=bench_freq,
         adaptive=False,  # fast probe to rank GEMMs, not an accurate measurement
+        annotate_sources=False,  # configuration uses the times only
     )
 
     if uniq_df.empty:

@@ -71,7 +71,7 @@ Runs hipblaslt-bench on a workload log without any tuning. Useful for measuring 
 `./bin/geko --bench --hipblaslt /path/to/rocm-libraries/projects/hipblaslt --workload-log hipblaslt-log-mask64.yaml --devices=0`
 
 Optional custom library inputs for `--bench`:
-- `--custom-lib-src PATH`: source logic directory to build into `workdir/ref_build` and benchmark as reference.
+- `--custom-lib-src PATH`: source logic directory to build into `workdir/bench_ref_build` and benchmark as reference. A search's reference build in `workdir/ref_build` is left alone.
 - `--custom-lib-dir PATH`: pre-built custom library directory containing `library/**/TensileLibrary_lazy_gfx*.dat` (or `.dat.zlib`).
 - If both are provided, `--custom-lib-dir` takes precedence.
 
@@ -421,7 +421,7 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 |------|---------|-------------|
 | `--benchmark-duration SEC` | `0.5` | Measurement time of each GEMM benchmark using `hipblaslt-bench --adaptive`. About 2.4x faster than a 1 s fixed-iteration run, with ratios about 3.8x more repeatable. With `--no-benchmark-adaptive`, the target seconds per cold and per timed phase instead. |
 | `--no-benchmark-adaptive` | _off_ | Disable adaptive timing and use fixed iteration counts scaled from a probe run. |
-| `--custom-lib-src PATH` | _none_ | Optional source logic directory used to build a reference custom library (`workdir/ref_build`) and benchmark against it. |
+| `--custom-lib-src PATH` | _none_ | Optional source logic directory used to build a reference custom library (`workdir/bench_ref_build`) and benchmark against it. |
 | `--custom-lib-dir PATH` | _none_ | Optional pre-built custom library directory containing `library/**/TensileLibrary_lazy_gfx*.dat` (or `.dat.zlib`). If set together with `--custom-lib-src`, this flag wins. |
 
 ### Validation rules (enforced by the parser)
@@ -689,7 +689,7 @@ Runs hipblaslt-bench on a workload without any tuning. Useful for measuring base
 ./bin/geko --bench --hipblaslt /path/to/rocm-libraries/projects/hipblaslt \
   --workload-log hipblaslt-log-mask64.yaml --devices=0
 
-# From a source custom library (builds ref library under workdir/ref_build)
+# From a source custom library (builds ref library under workdir/bench_ref_build)
 ./bin/geko --bench --hipblaslt /path/to/rocm-libraries/projects/hipblaslt \
     --workload-log hipblaslt-log-mask64.yaml --devices=0 \
     --custom-lib-src /path/to/custom_lib
@@ -904,7 +904,7 @@ Manages TensileLite library loading, merging, and manipulation.
 - `library.operations.load_library()` - Load YAML library file
 - `library.operations.load_collection()` - Load directory of libraries
 - `library.operations.merge_solutions()` - Merge optimized solutions
-- `library.operations.extract_solutions()` - Extract solutions by solution index from a DataFrame
+- `library.operations.extract_solutions()` - Extract solutions by SolutionUID from a DataFrame. `MatchTable.yaml` is keyed by canonical `0u` base62 SolutionUID, and `solutionUid` columns hold the same text
 - `library.operations.create()` - Call TensileCreateLibrary
 - `library.operations.from_dataframe()` - Create libraries from filtered results
 - `library.operations.prune_library()` - Trim a library to its minimum required solutions, without losing performance

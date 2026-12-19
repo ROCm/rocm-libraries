@@ -1725,7 +1725,9 @@ def _run_createlibrary(monkeypatch, tmp_path, arch, logicFiles=()):
     monkeypatch.setattr(
         RunModule,
         "_buildGroupsSeparately",
-        lambda groups, _jobs, argv=None: captured.__setitem__("groups", groups),
+        lambda groups, _jobs, argv=None, matchTableParts=None: captured.__setitem__(
+            "groups", groups
+        ),
     )
 
     try:
@@ -2675,6 +2677,7 @@ def test_entry_point_forwards_arguments_into_group_builds(monkeypatch, tmp_path,
         "HIP",
     ]
     original = list(argv)
+    monkeypatch.chdir(tmp_path)
     if argument_source == "sys.argv":
         monkeypatch.setattr(sys, "argv", ["TensileCreateLibrary", *argv])
         explicit = None
@@ -2692,8 +2695,16 @@ def test_entry_point_forwards_arguments_into_group_builds(monkeypatch, tmp_path,
     monkeypatch.setattr(Run, "validateToolchain", lambda *args: ("cxx", None, "bundler", None))
     monkeypatch.setattr(Run, "setVerbosity", lambda value: None)
     monkeypatch.setattr(Run, "_cpuCount", lambda: 128)
+    # The fake children write no MatchTable part to merge.
+    merged = []
+    monkeypatch.setattr(
+        Run, "writeMergedMatchTable", lambda groups, partsDir: merged.append(groups)
+    )
 
     Run.main(explicit)
+
+    assert merged == [[[GFX1250], [GFX1250_STRICT]]]
+    assert not list(Path(".").glob("MatchTable.parts.*"))
 
     assert spawned == [
         [sys.executable, "-m", "tensilelite.create_library", "--disable-asm-comments",
@@ -2702,6 +2713,71 @@ def test_entry_point_forwards_arguments_into_group_builds(monkeypatch, tmp_path,
         for arch in (GFX1250, GFX1250_STRICT)
     ]
     assert argv == original
+
+
+@pytest.mark.parametrize("childStatus", [0, 1])
+def test_each_fan_out_gives_its_children_a_parts_directory_of_its_own(
+    monkeypatch, tmp_path, childStatus
+):
+    """Two fan-outs started in one directory for the same groups do not share
+    MatchTable parts: each hands its children a directory made for it alone and
+    removes it when done, also when a child fails."""
+    from types import SimpleNamespace
+
+    from tensilelite.create_library import run as Run
+
+    monkeypatch.chdir(tmp_path)
+    argv = [
+        "--architecture=gfx1250;gfx1250-strict",
+        "--jobs=8",
+        str(tmp_path / "logic"),
+        str(tmp_path / "out"),
+        "HIP",
+    ]
+    partsDirs = []
+
+    def popen(cmd, env=None):
+        partsDirs.append(env[Run._MATCH_TABLE_PARTS_ENV])
+        assert Path(partsDirs[-1]).is_dir()
+        return SimpleNamespace(wait=lambda: childStatus, poll=lambda: 0)
+
+    monkeypatch.setattr(Run.subprocess, "Popen", popen)
+    monkeypatch.setattr(Run, "validateToolchain", lambda *args: ("cxx", None, "bundler", None))
+    monkeypatch.setattr(Run, "setVerbosity", lambda value: None)
+    monkeypatch.setattr(Run, "_cpuCount", lambda: 128)
+    merged = []
+    monkeypatch.setattr(
+        Run, "writeMergedMatchTable", lambda groups, partsDir: merged.append(partsDir)
+    )
+
+    for _ in range(2):
+        if childStatus:
+            with pytest.raises(SystemExit):
+                Run.main(argv)
+        else:
+            Run.main(argv)
+
+    assert len(partsDirs) == 4
+    assert partsDirs[0] == partsDirs[1] and partsDirs[2] == partsDirs[3]
+    assert partsDirs[0] != partsDirs[2]
+    assert merged == ([] if childStatus else [partsDirs[0], partsDirs[2]])
+    assert not list(tmp_path.glob("MatchTable.parts.*"))
+
+
+def test_a_child_without_a_parts_directory_stops(monkeypatch):
+    """A group build has no MatchTable to write into except its fan-out's parts
+    directory; without one it stops rather than writing where another build may."""
+    from tensilelite.create_library import run as Run
+
+    monkeypatch.setenv(Run._GROUP_BUILD_ENV, "1")
+    monkeypatch.delenv(Run._MATCH_TABLE_PARTS_ENV, raising=False)
+    written = []
+    monkeypatch.setattr(Run.LibraryIO, "write", lambda *args: written.append(args))
+
+    with pytest.raises(SystemExit):
+        Run._writeMatchTableOutput({"Architecture": GFX1250}, {})
+
+    assert written == []
 
 
 def test_the_requested_parallelism_is_split_across_the_groups(monkeypatch):
@@ -2945,6 +3021,8 @@ def test_a_dispatched_build_hands_its_children_only_its_own_arguments(
     # failing assertion here reaches the report hook in Tests/conftest.py, which
     # runs a real subprocess of its own.
     monkeypatch.setattr(Run, "subprocess", SimpleNamespace(Popen=_popen))
+    # The fake children write no MatchTable part to merge.
+    monkeypatch.setattr(Run, "writeMergedMatchTable", lambda groups, partsDir: None)
 
     assert cli.main(["create-library"] + argv) == 0
 

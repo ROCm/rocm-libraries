@@ -166,20 +166,27 @@ def dump(data: dict, log_file: str | Path) -> None:
         yaml.dump(data, f, default_flow_style=None, sort_keys=False, width=5000)
 
 
-def verify_output(latency_file: str | Path, bench_file: str | Path) -> bool:
+def verify_output(
+    latency_file: str | Path,
+    bench_file: str | Path,
+    parsed: pd.DataFrame | None = None,
+) -> bool:
     """
     Verifies benchmark output correctness and that benchmark input and output match.
 
     Args:
         latency_file (str | Path): Path to the hipBLASLt benchmark output file.
         bench_file (str | Path): Path to the hipBLASLt benchmark input file.
+        parsed (pd.DataFrame | None): Already-parsed ``latency_file``, so a
+            caller that parsed it does not parse it again. Not modified.
 
     Returns:
         bool: Whether the output format is correct, and benchmark input and output match.
     """
 
     try:
-        dfr = bench.utils.parse_benchmark_output(latency_file)
+        dfr = parsed if parsed is not None else bench.utils.parse_benchmark_output(latency_file)
+        dfr = dfr.copy()
         dfr["compute_type"] = dfr["compute_type"].apply(update_compute_type)
 
         dfl = parse(bench_file, as_df=True).rename({"M": "m", "N": "n", "K": "k"}, axis=1)
@@ -473,12 +480,11 @@ def update(
         if "scale_type" not in row:
             row["scale_type"] = row["compute_type"].lstrip("c_").lstrip("x")
 
-        if "aux_type" in row and not aux:
-            del row["aux_type"]
-        if "solution_index" in row:
-            del row["solution_index"]
-        if "algo_method" in row:
-            del row["algo_method"]
+        if not aux:
+            row.pop("aux_type", None)
+        row.pop("solution_index", None)
+        row.pop("solution_uid", None)
+        row.pop("algo_method", None)
 
         if flush is not None:
             row["flush"] = flush
@@ -604,6 +610,8 @@ def summarize(
     custom_lib_dir: str | Path | None = None,
     force_benchmark: bool = False,
     adaptive: bool = True,
+    match_table_path: str | Path | None = None,
+    annotate_sources: bool = True,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Analyze and summarize GEMM operations from hipBLASLt log file.
 
@@ -643,6 +651,16 @@ def summarize(
             keep_thr is 0. Defaults to False.
         adaptive (bool, optional): Whether to benchmark with adaptive timing,
             see update. Defaults to True.
+        match_table_path (str | Path | None, optional): MatchTable of the
+            library that was benchmarked, used to annotate ``lib_source``.
+            Pass the custom library's table with ``custom_lib_dir``. Defaults
+            to the hipBLASLt build MatchTable when None.
+        annotate_sources (bool, optional): Whether to record which solution
+            ran each GEMM and annotate its ``lib_source`` from
+            ``match_table_path``; a GEMM without a SolutionUID gets
+            ``NoSolutionUID``. With ``cache``, a cached output that does not
+            name this library's solutions is benchmarked again. A caller that
+            only ranks the GEMMs by time passes False. Defaults to True.
 
     Returns:
         Tuple[pd.DataFrame, pd.DataFrame]: DataFrames with summarized and unique GEMM operations, filtered by threshold
@@ -678,6 +696,10 @@ def summarize(
         dump(data, log_file)
 
         output_file = log_file.with_suffix(".out")
+        if annotate_sources and match_table_path is None:
+            match_table_path = (
+                Path(hipblaslt_path) / "build/release/device-library/MatchTable.yaml"
+            )
         if use_standard_benchmark:
             summary_df = bench.standard_benchmark(
                 hipblaslt_path,
@@ -695,10 +717,27 @@ def summarize(
                 custom_lib_dir=custom_lib_dir,
                 devices=devices, cache=cache, bench_freq=bench_freq,
             )
+            if (
+                annotate_sources
+                and cache
+                and not bench.utils.solution_uids_in_match_table(summary_df, match_table_path)
+            ):
+                # A cached output from before SolutionUIDs were logged, or one
+                # benchmarked against another library: run it again, because
+                # the summary is annotated by UID from this library's table.
+                logger.info(
+                    f"Cached output '{output_file}' does not match '{match_table_path}'; "
+                    "benchmarking again"
+                )
+                bench.utils.invalidate_output(output_file)
+                summary_df = bench.run(
+                    hipblaslt_path, log_file, output_file,
+                    custom_lib_dir=custom_lib_dir,
+                    devices=devices, cache=False, bench_freq=bench_freq,
+                )
 
-        # add lib_source column
-        match_table_path = Path(hipblaslt_path / "build/release/device-library/MatchTable.yaml")
-        summary_df = update_lib_source(summary_df, match_table_path)
+        if annotate_sources:
+            summary_df = update_lib_source(summary_df, match_table_path)
 
         summary_df["call_count"] = pd.DataFrame(data)["call_count"] if "call_count" in data[0] else 1
         summary_df["total (us)"] = summary_df["call_count"] * summary_df["us"]
