@@ -50,6 +50,7 @@ from .features import (
 )
 from .dataset.training_table import best_per_shape, slot_training_rows
 from .knobs import graph_bound_twins
+from .physics import derived_features
 from .provenance import (
     CODEGEN_REVISION,
     ROLES,
@@ -71,7 +72,9 @@ from .immediate import (
 )
 from .optional import default_for, optional_feature_of, optional_features
 from .proposal import (
+    exclusion_reason,
     identifier_omissions,
+    is_tensor_identifier,
     presence_flag,
     proposal_columns,
     search_inputs,
@@ -1734,6 +1737,51 @@ def withheld_kernel_fields(
     return withheld
 
 
+#: The value a defaulted feature takes on a graph whose operation has no such field. Outside
+#: every real extent, stride and padding, so a tree can tell "not this kind of operation" apart.
+ABSENT_FIELD_VALUE = -1
+
+
+def _operation_fields(train_frame: pd.DataFrame, published: set[str]) -> list[str]:
+    """Numeric problem fields some operations publish and others lack (a convolution's stride
+    beside a batchnorm): present in every row of each operation that has them, absent from
+    every row of each that does not. A field missing at random is not one of them.
+
+    An operation is the corpus's `regime.operation` where rows carry it, else the graph's node
+    types, which every collected row publishes."""
+    if "regime.operation" in train_frame.columns:
+        operations = train_frame["regime.operation"].astype(str)
+    else:
+        node_types = [
+            name
+            for name in sorted(train_frame.columns)
+            if name.startswith("graph.nodes[") and name.endswith("].type")
+        ]
+        if not node_types:
+            return []
+        types = train_frame[node_types].fillna("").astype(str)
+        operations = types[node_types[0]]
+        for name in node_types[1:]:
+            operations = operations + "|" + types[name]
+    fields = []
+    for name in sorted(published):
+        if name.startswith(("kernel.", "device.")):
+            continue
+        present = train_frame[name].notna()
+        if present.all() or not present.any():
+            continue
+        by_operation = present.groupby(operations)
+        if not (by_operation.all() == by_operation.any()).all():
+            continue
+        values = train_frame.loc[present, name]
+        if values.map(
+            lambda value: isinstance(value, (int, float))
+            and not isinstance(value, bool)
+        ).all():
+            fields.append(name)
+    return fields
+
+
 def feature_recipe(
     train_frame: pd.DataFrame,
     published: set[str],
@@ -1750,7 +1798,12 @@ def feature_recipe(
     reads a tensor identifier only through its `presence_flag`; an authored recipe is taken
     as written. A column some rows leave unbound is proposed only if it is one of hipDNN's
     `optional` features, which training reads through value_or_default; any other gap (a
-    rank some rows' tensor lacks) leaves the column out.
+    rank some rows' tensor lacks) leaves the column out. A field only some operations
+    publish is read as `value_or_default` with `ABSENT_FIELD_VALUE` instead: dropping those
+    would take a convolution's geometry out of a model trained beside batchnorms. It then
+    adds the derived features (`physics.derived_features`) of each operation the corpus
+    holds, specialized to the fields the engine publishes (a 2-D forward convolution's recipe
+    reads no `dx` and no `dims[4]`).
     """
     omitted = []
     if authored is not None:
@@ -1759,6 +1812,16 @@ def feature_recipe(
         scalar_columns, identifiers, legal_kernel_fields, excluded = proposal_columns(
             train_frame, published, kmd_fields, knobs, optional
         )
+        # A field only some operations publish is read with ABSENT_FIELD_VALUE below, so it
+        # is not also proposed as an optional feature; the exclusion rules still apply to it.
+        operation_fields = [
+            name
+            for name in _operation_fields(train_frame, published)
+            if not exclusion_reason(name) and not is_tensor_identifier(name)
+        ]
+        scalar_columns = [
+            name for name in scalar_columns if name not in operation_fields
+        ]
         signature, omitted = propose_features(
             train_frame[scalar_columns], legal_kernel_fields, pairs
         )
@@ -1770,6 +1833,11 @@ def feature_recipe(
         signature = signature + [
             presence_flag(name, guards.get(name)) for name in identifiers
         ]
+        signature.extend(
+            {"value_or_default": ["$" + name, ABSENT_FIELD_VALUE]}
+            for name in operation_fields
+        )
+        signature.extend(derived_features(train_frame, published).values())
         omitted = excluded + omitted + identifier_omissions(identifiers, guards)
     if not isinstance(signature, list) or not signature:
         raise ValueError("the feature recipe must be a nonempty canonical array")
