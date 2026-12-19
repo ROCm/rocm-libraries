@@ -18,6 +18,7 @@
 #include <hipdnn_data_sdk/utilities/RankingMetrics.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_prediction_generated.h>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
+#include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/AdapterFactory.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/ScoreTransform.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/UhdParser.hpp>
@@ -52,9 +53,10 @@ inline std::shared_ptr<const Model> model(const UhdConfig& config)
         if(config.trainedAgainst.is_object())
         {
             // A slotted engine's model records `kmds` (RFC 0021 §9). The document's own
-            // version was gated when it was parsed, so both forms are admitted here.
+            // version was gated when it was parsed, so every form this build reads is
+            // admitted here.
             parser_detail::provenance(
-                config.trainedAgainst, "L1 UHD trained_against", /*slotForms=*/true);
+                config.trainedAgainst, "L1 UHD trained_against", parser_detail::UHD_VERSION_MINOR);
         }
         // Features from another revision: UNAVAILABLE, like a stale selector revision
         // (RFC 0019 §11.2). Covers configs that bypassed the loader's check.
@@ -223,6 +225,9 @@ hipdnn_flatbuffers_sdk::data_objects::EnginePredictionT
                    {"metric", metric},
                    {"arch", targetArch},
                    {"selector_revision", selectorRevision},
+                   // The revision the published features were computed at, so collected
+                   // rows record it; never a compatibility key (uhd_gen binding_identity).
+                   {"feature_semantics_revision", heuristics::FEATURE_SEMANTICS_REVISION},
                    // Always emitted: a description without trained_against
                    // cannot be turned into a UHD.
                    {"trained_against", {{"selector_revision", selectorRevision}}}};

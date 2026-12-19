@@ -43,11 +43,12 @@ from pathlib import Path
 
 FLYDSL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(FLYDSL))
-
+sys.path.insert(0, str(FLYDSL / "kernels_src"))
 import gen_descriptors as gd  # noqa: E402
 from generators._instances import (  # noqa: E402
     SDPA_BWD_CDNA9_TARGETS,
     SDPA_BWD_GFX11_TARGET,
+    SDPA_BWD_GFX12_TARGET,
     SDPA_BWD_TARGET,
     instances_for,
 )
@@ -55,13 +56,41 @@ from generators._sdpa_bwd_spec import family, rung_below, to_spec  # noqa: E402
 
 PROBE_CSV = FLYDSL / "tests" / "data" / "sdpa_bwd_probe_graphs.csv"
 PROBE_COLUMNS = ("arch", "kernel", "dtype", "graph", "served_rows")
-ARCHES = (SDPA_BWD_TARGET, SDPA_BWD_GFX11_TARGET, *SDPA_BWD_CDNA9_TARGETS)
+ARCHES = (
+    SDPA_BWD_TARGET,
+    SDPA_BWD_GFX11_TARGET,
+    SDPA_BWD_GFX12_TARGET,
+    *SDPA_BWD_CDNA9_TARGETS,
+)
 KERNELS = ("prep", "dkdv", "dq")
 
 PACK_MAX_BLOCK_Q = gd.pack_max_block_q()
 # The largest head-dim tile whose gfx950 16-bit dQ bias rows stage the bias in LDS under the policy (the S1 catalogue: tiles 32-224
 # resolve ``lds``, tiles 256 and 512 ``direct``).
 LDS_BIAS_MAX_TILE = 224
+# Pure-Python copy of ``fmha_tuning_bwd_dkdv_f32_gfx950.SCHEDULE_TABLE`` and ``DEFAULT_BLOCK_Q``:
+# (tile, block_q) -> (final_schedule, pw_waves, ds_waves).
+_CDNA_FP32_DEFAULT_BLOCK_Q = 32
+_CDNA_FP32_DKDV_SCHEDULE = {
+    (32, 32): ("pw", 2, 2),
+    (32, 16): ("pw", 2, 4),
+    (64, 32): ("pw", 4, 4),
+    (64, 16): ("pw", 4, 4),
+    (96, 32): ("ds", 2, 4),
+    (96, 16): ("pw", 4, 4),
+    (128, 32): ("ds", 2, 4),
+    (128, 16): ("pw", 4, 4),
+    (160, 32): ("pw", 4, 4),
+    (160, 16): ("pw", 4, 4),
+    (192, 32): ("pw", 4, 4),
+    (192, 16): ("ds", 2, 4),
+    (224, 32): ("pw", 4, 4),
+    (224, 16): ("pw", 2, 4),
+    (256, 32): ("pw", 4, 4),
+    (256, 16): ("ds", 4, 4),
+    (512, 32): ("ds", None, 4),
+    (512, 16): ("ds", None, 4),
+}
 
 
 def floor_of(knobs: dict, dtype: str) -> int:
@@ -122,6 +151,55 @@ def serves(op: str, row: dict, graph: dict) -> bool:
     if slot in ("dkdv", "merged") and knobs.get("gqa_pack", -1) == 1:
         if not graph["gqa"] or not 0 < knobs.get("block_q", -1) <= PACK_MAX_BLOCK_Q:
             return False
+    if slot == "dkdv" and knobs.get("split_q", -1) == 1:
+        if (
+            graph["dbias"]
+            or graph["dropout"]
+            or value_heads
+            or graph["dtype"] == "fp32"
+        ):
+            return False
+        arch = graph.get("arch", "")
+        if arch:
+            is_gfx12 = arch.startswith("gfx12")
+            is_gfx950 = arch.startswith("gfx950")
+            tile = knobs["head_dim"]
+            split_q_rung_floor = (
+                (448 if is_gfx12 else 256)
+                if tile >= 512
+                else (
+                    128
+                    if tile >= 256
+                    else (
+                        64
+                        if tile >= 128
+                        else (32 if is_gfx950 else 16) if tile >= 64 else 0
+                    )
+                )
+            )
+            if max(graph["qk"], graph["v"]) <= split_q_rung_floor:
+                return False
+        if "seq_q" in graph:
+            if (
+                arch.startswith("gfx11")
+                and knobs["head_dim"] == 16
+                and graph["seq_q"] <= 128
+            ):
+                return False
+            if graph["seq_q"] * graph.get("g", 1) < 256:
+                return False
+    if slot == "dq" and knobs.get("split_kv", -1) == 1:
+        if (
+            graph["cls"] != "plain"
+            or graph["dropout"]
+            or value_heads
+            or graph["dtype"] == "fp32"
+        ):
+            return False
+        if "seq_kv" in graph and (
+            max(graph["qk"], graph["v"]) > 16 or graph["seq_kv"] < 1024
+        ):
+            return False
     if slot == "dq" and knobs["has_bias"]:
         stage = knobs["bias_stage_resolved"]
         if stage == "lds" and (not graph["staging"] or bias_f32):
@@ -180,7 +258,7 @@ def table_rows(kind: str, arch: str) -> list[dict]:
     else:
         from generators import _sdpa_bwd_rdna_build as rdna  # noqa: PLC0415
 
-        # The rows of the RDNA family (all of gfx11-generic's, the 16-bit rows of gfx942 and gfx90a) are spelled by the RDNA
+        # The rows of the RDNA family (all of gfx11-generic's and gfx12-generic's, the 16-bit rows of gfx942 and gfx90a) are spelled by the RDNA
         # builder, the others by their Spec grammar; both keep table order.
         rdna_specs = iter(rdna.specs_for(kind, arch))
         specs = [
@@ -194,6 +272,20 @@ def table_rows(kind: str, arch: str) -> list[dict]:
     entries = []
     for instance, spec in zip(instances, specs, strict=True):
         knobs = dict(instance.knobs)
+        if (
+            kind == "dkdv"
+            and instance.dtype == "fp32"
+            and family(arch, instance.dtype, kind) == "cdna"
+        ):
+            bq = knobs.get("block_q", -1)
+            bq = _CDNA_FP32_DEFAULT_BLOCK_Q if bq in (-1, None) else bq
+            final, pw_waves, ds_waves = _CDNA_FP32_DKDV_SCHEDULE[
+                (knobs["head_dim"], bq)
+            ]
+            sched = knobs.get("schedule", "auto")
+            sched = final if sched in ("auto", None) else sched
+            waves = pw_waves if sched == "pw" else ds_waves
+            knobs["block_kv"] = 16 if sched == "ds" else 16 * waves
         if kind == "dq":
             knobs["bias_stage_resolved"] = table_stage(knobs, instance.dtype, arch)
         record = {"name": instance.name, "dtype": instance.dtype, "knobs": knobs}
@@ -296,7 +388,7 @@ def parse_graph(text: str) -> dict:
     return {k: int(v) if v.lstrip("-").isdigit() else v for k, v in tokens.items()}
 
 
-def model_graph(dtype: str, graph: dict) -> dict:
+def model_graph(dtype: str, graph: dict, arch: str = "") -> dict:
     """The model's graph of a probe graph (``serves``)."""
     has_bias = graph["bias"] != "none"
     return dict(
@@ -315,6 +407,10 @@ def model_graph(dtype: str, graph: dict) -> dict:
         staging=graph["pitch"] == "aligned",
         bias_f32=graph["bias"] == "f32",
         value_heads=graph["hk"] != graph["hv"],
+        seq_q=64,
+        seq_kv=64,
+        g=graph["hq"] // graph["hk"],
+        arch=arch,
     )
 
 
@@ -338,7 +434,7 @@ def probe_rows() -> list[dict]:
     for arch in ARCHES:
         tables = {kind: table_rows(kind, arch) for kind in KERNELS}
         for dtype, graph in probe_graphs():
-            modelled = model_graph(dtype, graph)
+            modelled = model_graph(dtype, graph, arch)
             for kind in KERNELS:
                 served = (
                     []

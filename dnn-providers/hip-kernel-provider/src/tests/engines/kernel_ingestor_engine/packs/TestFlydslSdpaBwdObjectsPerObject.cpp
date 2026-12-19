@@ -30,6 +30,7 @@
 
 #include "engines/kernel_ingestor_engine/packs/FlydslNormDeviceTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdDeviceHarness.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSmallSq.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdVerdictTable.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
@@ -61,8 +62,10 @@
  * K's heads. A `u2` object's plan is also checked to launch its second kernel (the dV-only dkdv,
  * the V-head tail zero).
  *
- * prep's sink twin is the one object left out: the engine's kernel matcher never admits it, since
- * it takes two arguments no graph supplies.
+ * prep's sink twin is an object of the prep slot like the others, launched on a graph with a
+ * sink and a dSink: the engine's prep `sink` pack runs it and then the dsink_reduce kernel of
+ * the twin's dtype (a companion, in descriptors/FlyDSL/sdpa_bwd_dsink_reduce, with no slot of its
+ * own), so each twin's plan is checked to launch both and dSink is compared with the reference.
  *
  * The dBias reduce companions are the dq objects that name a reduce kernel, launched on a bias
  * whose gradient is summed over batch and heads. A multi-launch object (gfx11) is checked to
@@ -78,8 +81,9 @@
  * The merged engine's objects are launched on their own too (`TestGpuFlydslSdpaBwdMergedObject`,
  * one test per object): each runs the cells of the merged objects' device screen -- the bias
  * cell for a bias object, a top-left, a bottom-right and a 16-key window mask at two shapes for a
- * causal one, two shapes for a plain one -- 20 times on NaN-poisoned outputs, every launch
- * bit-for-bit the first and the first within the engine tolerance of the reference, through the
+ * causal one, two shapes for a plain one -- 20 times on poisoned outputs (the poison byte
+ * alternates per launch), every logical gradient element bit-for-bit the first and the first
+ * within the engine tolerance of the reference, through the
  * object's dispatch handler alone: the engine's matchers are not asked. The tests
  * are listed from the descriptor files the build staged, which names every object without a
  * device.
@@ -143,17 +147,17 @@ enum class ObjectSelection
     EVERY
 };
 
-/// Whether @p kernel is one of @p slot's objects: every object of its engine slot, except that
-/// the reduce companions are the dq objects that name a reduce kernel, and that prep's sink twin
-/// is left out. The twin takes two arguments no SDPA backward graph supplies, so the engine's
-/// kernel matcher never admits it (FlydslSdpaBwdSplitNative.cpp), and no graph reaches it.
+/// Whether @p kernel is one of @p slot's objects: every object of its engine slot, including
+/// prep's sink twin, except that the reduce companions are the dq objects that name a reduce
+/// kernel.
 bool isObjectOf(ObjectSlot slot, const KernelDefinition& kernel)
 {
-    if(slot == ObjectSlot::PREP)
+    if(slot != ObjectSlot::DBIAS_REDUCE)
     {
-        return intField(kernel, "sink") != 1;
+        return true;
     }
-    return slot != ObjectSlot::DBIAS_REDUCE || !stringField(kernel, "reduce_symbol").empty();
+    const auto policy = intField(kernel, "bwd_policy");
+    return policy != 1121 && policy != 1122 && !stringField(kernel, "reduce_symbol").empty();
 }
 
 DataType dataTypeOf(const std::string& dtype)
@@ -163,6 +167,36 @@ DataType dataTypeOf(const std::string& dtype)
         return DataType::HALF;
     }
     return dtype == "bf16" ? DataType::BFLOAT16 : DataType::FLOAT;
+}
+
+bool isSmallSqObject(ObjectSlot slot, const KernelDefinition& kernel)
+{
+    const bool gfx11 = std::any_of(kernel.arch.begin(), kernel.arch.end(), [](const auto& arch) {
+        return arch.rfind("gfx11", 0) == 0;
+    });
+    if(!gfx11 || intField(kernel, "head_dim") != 16)
+    {
+        return false;
+    }
+    if(slot == ObjectSlot::DKDV)
+    {
+        return intField(kernel, "block_q") == 16;
+    }
+    // A dB-storing dQ object also runs in the dBias-reduce slot.
+    return (slot == ObjectSlot::DQ || slot == ObjectSlot::DBIAS_REDUCE)
+           && intField(kernel, "block_m") == 16;
+}
+
+bool isCdna9D256SmallSqObject(ObjectSlot slot, const KernelDefinition& kernel)
+{
+    if(slot != ObjectSlot::DQ || intField(kernel, "head_dim") != 256)
+    {
+        return false;
+    }
+    const bool cdna9 = std::any_of(kernel.arch.begin(), kernel.arch.end(), [](const auto& arch) {
+        return arch.rfind("gfx942", 0) == 0 || arch.rfind("gfx90a", 0) == 0;
+    });
+    return cdna9 && intField(kernel, "block_m") == 64 && intField(kernel, "block_n") == 32;
 }
 
 // The head-dim tiles the engine resolves a `tail` floor against, restated rather than shared
@@ -207,16 +241,203 @@ int64_t floorOf(const KernelDefinition& kernel)
     return std::stoll(text);
 }
 
+// Witnesses for length-masked schedules. Keep the qualified storage geometry,
+// but vary the active extents so that the reference also checks padded writes.
+void applyLengthFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
+{
+    const bool causal = c.mask != BwdMask::NONE;
+    const bool bf16 = c.dtype == DataType::BFLOAT16;
+    struct Witness
+    {
+        int64_t policy, batch, heads, kvHeads, q, k;
+        bool bf16, causal;
+    };
+    constexpr std::array<Witness, 18> WITNESSES = {{
+        {5001, 4, 8, 1, 128, 217, false, true},
+        {5002, 4, 9, 9, 113, 211, false, false},
+        {5005, 1, 8, 1, 2048, 2048, true, true},
+        {5007, 4, 8, 1, 512, 256, true, false},
+        {5013, 1, 8, 1, 113, 203, false, false},
+        {5026, 4, 8, 8, 2048, 2048, true, false},
+        {5028, 1, 8, 1, 256, 512, true, true},
+        {21, 1, 8, 8, 1024, 1023, true, false},
+        {22, 1, 8, 8, 1024, 1023, true, false},
+        {23, 1, 8, 1, 256, 512, true, true},
+        {46, 1, 8, 1, 1023, 1024, true, false},
+        {47, 1, 8, 1, 1023, 1024, false, true},
+        {48, 1, 8, 1, 1023, 1024, false, true},
+        {49, 1, 8, 1, 1023, 1024, false, true},
+        {50, 1, 8, 1, 1023, 1024, false, true},
+        {51, 4, 8, 1, 128, 217, true, false},
+        {52, 4, 8, 1, 128, 217, true, false},
+        {6005, 4, 8, 8, 1024, 1024, true, false},
+    }};
+    if(policy == 5028 && slot == ObjectSlot::DKDV)
+    {
+        c.batch = 4;
+        c.heads = 8;
+        c.kvHeads = 1;
+        c.seqQ = 1023;
+        c.seqKv = 1024;
+    }
+    else if(policy >= 40 && policy <= 45)
+    {
+        c.batch = 1;
+        c.heads = 8;
+        c.kvHeads = 1;
+        c.seqQ = causal ? 1024 : 1023;
+        c.seqKv = causal ? 1023 : 1024;
+    }
+    else
+    {
+        const auto witness
+            = std::find_if(WITNESSES.begin(), WITNESSES.end(), [&](const Witness& row) {
+                  return row.policy == policy && row.bf16 == bf16 && row.causal == causal;
+              });
+        if(witness == WITNESSES.end())
+        {
+            return;
+        }
+        c.batch = witness->batch;
+        c.heads = witness->heads;
+        c.kvHeads = witness->kvHeads;
+        c.seqQ = witness->q;
+        c.seqKv = witness->k;
+    }
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.headMajorStats = true;
+    c.mask = causal ? BwdMask::TOP_LEFT : BwdMask::NONE;
+    c.tailRowsZero = true;
+    for(int64_t b = 0; b < c.batch; ++b)
+    {
+        c.lengthsQ.push_back(static_cast<int32_t>(std::min(c.seqQ - 1, 97 + 5 * b)));
+        c.lengthsKv.push_back(static_cast<int32_t>(std::min(c.seqKv - 1, 113 + 7 * b)));
+    }
+}
+
+// Dense witnesses for guarded schedules with a bounded reference shape.
+void applyDenseFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
+{
+    if(c.padded())
+    {
+        return;
+    }
+    const bool causal = c.mask != BwdMask::NONE;
+    struct Witness
+    {
+        int64_t policy, b, h, hk, q, k;
+        bool causal;
+        int64_t width = 0; // Zero matches either width if the policy uses the same shape.
+    };
+    constexpr std::array<Witness, 46> WITNESSES = {{
+        {1, 1, 32, 32, 512, 512, true},         {2, 1, 28, 4, 2048, 2048, true},
+        {3, 1, 28, 4, 2048, 2048, true},        {4, 1, 32, 8, 32768, 32768, true},
+        {5, 2, 64, 64, 8192, 8192, false},      {5, 2, 64, 64, 8192, 8192, true},
+        {6, 1, 32, 4, 2048, 2048, true},        {7, 1, 32, 4, 2048, 2048, true},
+        {8, 1, 16, 2, 2048, 2048, true},        {9, 1, 28, 4, 2048, 2048, true},
+        {15, 2, 64, 8, 8192, 8192, true},       {16, 1, 32, 2, 8192, 8192, true},
+        {18, 1, 32, 8, 512, 512, true},         {19, 1, 32, 2, 8192, 8192, true},
+        {20, 1, 28, 28, 512, 512, true},        {20, 4, 48, 48, 1024, 1024, false},
+        {21, 2, 32, 4, 512, 512, true},         {22, 2, 32, 4, 512, 512, true},
+        {25, 1, 64, 4, 512, 512, true},         {26, 1, 16, 2, 2048, 2048, true},
+        {27, 1, 64, 64, 2048, 2048, true},      {28, 1, 16, 2, 512, 512, true},
+        {29, 1, 28, 28, 2048, 2048, true},      {30, 5, 6, 6, 1024, 1023, true},
+        {30, 4, 6, 6, 1023, 1024, false},       {31, 5, 6, 6, 1024, 1024, true},
+        {31, 2, 10, 10, 1024, 77, false},       {32, 8, 16, 2, 2048, 2048, false},
+        {32, 8, 16, 2, 8192, 8192, true},       {33, 8, 16, 2, 2048, 2048, false},
+        {34, 4, 6, 6, 512, 256, true},          {34, 4, 6, 6, 512, 256, false},
+        {35, 8, 32, 32, 8192, 8192, false, 64}, {35, 5, 6, 6, 1024, 1023, false, 128},
+        {36, 1, 16, 2, 8192, 8192, true},       {37, 1, 64, 4, 512, 512, true},
+        {38, 1, 64, 8, 512, 512, true},         {39, 1, 40, 8, 1024, 1024, true},
+        {56, 1, 32, 32, 512, 512, true},        {57, 2, 64, 64, 16384, 16384, false},
+        {57, 2, 64, 64, 32768, 32768, true},    {58, 1, 32, 8, 512, 512, true},
+        {59, 1, 32, 8, 4096, 4096, true},       {64, 1, 16, 2, 512, 512, false},
+        {64, 1, 16, 2, 512, 512, true},         {65, 1, 16, 2, 512, 512, false},
+    }};
+    const auto witness = std::find_if(WITNESSES.begin(), WITNESSES.end(), [&](const Witness& row) {
+        return row.policy == policy && row.causal == causal
+               && (row.width == 0 || row.width == c.headDim);
+    });
+    if(witness == WITNESSES.end() || slot == ObjectSlot::PREP)
+    {
+        return;
+    }
+    c.batch = witness->b;
+    c.heads = witness->h;
+    c.kvHeads = witness->hk;
+    c.seqQ = witness->q;
+    c.seqKv = witness->k;
+    c.layout = BwdLayout::SEQ_MAJOR;
+    c.headMajorStats = true;
+    c.mask = causal ? BwdMask::TOP_LEFT : BwdMask::NONE;
+    c.repeatReferenceHeads = !c.bias;
+    if(policy == 5 || policy == 57)
+    {
+        c.headDimV = 128;
+    }
+    if(c.seqQ >= 4096 || c.seqKv >= 4096)
+    {
+        c.data = BwdData::PERIODIC_KEYS_SPARSE_DO;
+    }
+}
+
+/// Launches per case of a padded dropout dq or dkdv object: 20 launches on poisoned outputs
+/// (every launch poisoned, the poison byte alternating per launch). An object the compiler leaves
+/// with a launch-dependent dropout-lane store shows as a bitwise difference between launches.
+constexpr int PADDED_DROPOUT_REPEAT_LAUNCHES = 20;
+
 /// The graphs an object runs, as cases: its tile, or for a padded object the lowest head dim
 /// above its floor and under EVERY also its tile.
 std::vector<BwdCase>
     objectCases(ObjectSlot slot, const KernelDefinition& kernel, ObjectSelection selection)
 {
     const auto tile = intField(kernel, "head_dim");
-    std::vector<int64_t> widths{tile};
-    if(intField(kernel, "padded") == 1)
+    const auto policy = intField(kernel, "bwd_policy");
+    const bool runtimeFp32 = policy >= 1110 && policy <= 1113;
+    const bool fixedFp32 = (policy >= 1000 && policy <= 1002) || (policy >= 1010 && policy <= 1012)
+                           || (policy >= 1100 && policy <= 1102);
+    const bool d203 = policy == 1103;
+    std::vector<int64_t> widths{d203 ? 203 : tile};
+    // These guarded padded objects require their exact logical tile width.
+    const bool fp32BiasWmma = policy == 1121 || policy == 1122;
+    if(!d203 && !fp32BiasWmma && policy != 5 && policy != 57 && policy != 6005
+       && intField(kernel, "padded") == 1)
     {
-        widths = {floorOf(kernel) + 1};
+        // The runtime FP32 rows divide their buckets at half the tile width,
+        // even though the encoded floor for the padded donor is g1.
+        int64_t floor = runtimeFp32 && tile > 32 ? tile / 2 : floorOf(kernel);
+        if(slot == ObjectSlot::DKDV && intField(kernel, "split_q") == 1)
+        {
+            const bool isGfx950
+                = std::any_of(kernel.arch.begin(), kernel.arch.end(), [](const auto& a) {
+                      return a.rfind("gfx950", 0) == 0;
+                  });
+            const bool isGfx12
+                = std::any_of(kernel.arch.begin(), kernel.arch.end(), [](const auto& a) {
+                      return a.rfind("gfx12", 0) == 0;
+                  });
+            const int64_t rungFloor = [&]() -> int64_t {
+                if(tile >= 512)
+                {
+                    return isGfx12 ? 448 : 256;
+                }
+                if(tile >= 256)
+                {
+                    return 128;
+                }
+                if(tile >= 128)
+                {
+                    return 64;
+                }
+                if(tile >= 64)
+                {
+                    return isGfx950 ? 32 : 16;
+                }
+                return 0;
+            }();
+            floor = std::max(floor, rungFloor);
+        }
+        widths = {floor + 1};
         if(selection == ObjectSelection::EVERY && widths.front() != tile)
         {
             widths.push_back(tile);
@@ -233,25 +454,66 @@ std::vector<BwdCase>
         c.heads = 4;
         c.kvHeads = 4;
         // Fewer queries than keys, neither a whole tile; the keys a multiple of 8 so a bias
-        // row is a whole vector.
-        c.seqQ = 150;
+        // row is a whole vector. A small-Sq object serves only short query lengths.
+        if(isSmallSqObject(slot, kernel))
+        {
+            c.seqQ = SMALL_SQ_MAX;
+        }
+        else if(isCdna9D256SmallSqObject(slot, kernel))
+        {
+            c.seqQ = 64;
+        }
+        else
+        {
+            c.seqQ = 150;
+        }
         c.seqKv = 200;
         if(slot == ObjectSlot::DKDV)
         {
             // A packed object serves a grouped query; an unpacked one serves one too.
             c.heads = intField(kernel, "gqa_pack") == 1 ? 8 : 4;
             c.kvHeads = 2;
+            if(intField(kernel, "split_q") == 1)
+            {
+                c.batch = 1;
+                c.heads = 8;
+                c.kvHeads = 1;
+                c.seqQ = 1024;
+                c.seqKv = 512;
+            }
+        }
+        if(slot == ObjectSlot::DQ && intField(kernel, "split_kv") == 1)
+        {
+            c.batch = 1;
+            c.heads = 8;
+            c.kvHeads = 8;
+            c.seqQ = 8;
+            c.seqKv = 4096;
         }
         if(slot != ObjectSlot::PREP)
         {
             // prep has no class: it takes whatever graph the other two run.
-            c.mask = intField(kernel, "causal") == 1 ? BwdMask::BOTTOM_RIGHT : BwdMask::NONE;
+            if(intField(kernel, "causal") == 1)
+            {
+                c.mask = runtimeFp32 ? BwdMask::TOP_LEFT : BwdMask::BOTTOM_RIGHT;
+            }
             c.dropout = intField(kernel, "has_dropout") == 1 ? 0.2F : 0.0F;
+            if(selection == ObjectSelection::EVERY && c.dropout > 0.0F
+               && intField(kernel, "padded") == 1
+               && (slot == ObjectSlot::DQ || slot == ObjectSlot::DKDV))
+            {
+                c.repeatLaunches = PADDED_DROPOUT_REPEAT_LAUNCHES;
+            }
             if(intField(kernel, "has_bias") == 1)
             {
                 c.bias = true;
-                // A dq object built without the dB store serves a bias without a gradient.
-                c.dbias = slot != ObjectSlot::DQ || intField(kernel, "store_db") != 0;
+                // A dq object built without the dB store, read-only-bias policies
+                // (split-Q 64/65 and fp32 WMMA bias 1121/1122), and split_q dkdv objects
+                // serve a bias without a gradient.
+                const bool readOnlyBias = policy == 64 || policy == 65 || fp32BiasWmma;
+                c.dbias = !readOnlyBias
+                          && (slot != ObjectSlot::DQ || intField(kernel, "store_db") != 0)
+                          && (slot != ObjectSlot::DKDV || intField(kernel, "split_q") != 1);
                 if(intField(kernel, "bias_f32") == 1)
                 {
                     // A FLOAT bias beside a 16-bit Q.
@@ -273,11 +535,61 @@ std::vector<BwdCase>
                 c.valueHeads = std::max<int64_t>(1, c.kvHeads / 2);
             }
         }
+        if(slot == ObjectSlot::PREP && intField(kernel, "sink") == 1)
+        {
+            // The sink twin serves a graph with a sink and a dSink, and nothing else.
+            c.dsink = true;
+            if(c.dtype != DataType::FLOAT && selection == ObjectSelection::EVERY)
+            {
+                BwdCase f32Sink = c;
+                f32Sink.sinkType = DataType::FLOAT;
+                cases.push_back(std::move(f32Sink));
+            }
+        }
         if(slot == ObjectSlot::DBIAS_REDUCE)
         {
             c.biasOverBatch = true;
             c.biasOverHead = true;
         }
+        if(fixedFp32)
+        {
+            c.layout = BwdLayout::SEQ_MAJOR;
+            c.headMajorStats = true;
+            // The fixed S512 rows require B64 MHA. The alternate-length rows
+            // use their measured S256 (D32/D64) or S64 (D128) geometry.
+            c.batch = 64;
+            c.heads = width == 128 ? 8 : 16;
+            c.seqQ = c.seqKv = 512;
+            if(policy >= 1010 && policy <= 1012)
+            {
+                c.seqQ = c.seqKv = width == 128 ? 64 : 256;
+                c.batch = width == 32 ? 256 : 64;
+                c.heads = width == 32 ? 16 : 8;
+            }
+            else if(policy == 1100 || policy == 1102)
+            {
+                c.batch = 2;
+                c.heads = 4;
+                c.seqQ = c.seqKv = 128;
+            }
+            c.kvHeads = c.heads;
+            c.repeatReferenceHeads = true;
+        }
+        if(d203)
+        {
+#if !defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+            continue;
+#else
+            c.batch = 1;
+            c.heads = 10;
+            c.kvHeads = 2;
+            c.seqQ = 143;
+            c.seqKv = 579;
+            c.tightPitch = true;
+#endif
+        }
+        applyLengthFixture(c, slot, policy);
+        applyDenseFixture(c, slot, policy);
         cases.push_back(std::move(c));
     }
     return cases;
@@ -308,6 +620,11 @@ const char* biasLabel(const BwdCase& c)
 
 std::string describe(const BwdCase& c)
 {
+    const char* dsinkTag = "";
+    if(c.dsink)
+    {
+        dsinkTag = c.sinkDtype() != c.dtype ? " f32 sink+dsink" : " sink+dsink";
+    }
     return "B=" + std::to_string(c.batch) + " Hq=" + std::to_string(c.heads)
            + " Hk=" + std::to_string(c.kvHeads) + " Hv=" + std::to_string(c.valueHeadCount())
            + " Sq=" + std::to_string(c.seqQ) + " Skv=" + std::to_string(c.seqKv)
@@ -316,7 +633,7 @@ std::string describe(const BwdCase& c)
            + (c.biasDtype() != c.dtype ? " f32 bias" : "")
            + (c.biasPitch != 0 ? " pitch=" + std::to_string(c.biasPitch) : "")
            + (c.biasOverBatch && c.biasOverHead ? " broadcast" : "")
-           + (c.dropout > 0.0F ? " dropout" : "");
+           + (c.dropout > 0.0F ? " dropout" : "") + dsinkTag;
 }
 
 /// The fields whose values change the code an object runs beyond its head dim.
@@ -335,6 +652,12 @@ const std::vector<const char*>& formFields()
                                                    "bias_stage_resolved",
                                                    "bias_f32",
                                                    "u2_role",
+                                                   "block_q",
+                                                   "block_m",
+                                                   "block_kv",
+                                                   "block_threads",
+                                                   "split_q",
+                                                   "split_kv",
                                                    "sink"};
     return s_fields;
 }
@@ -359,7 +682,7 @@ std::string formOf(const KernelDefinition& kernel)
                 form += *text;
             }
         }
-        form += ";";
+        form += ';';
     }
     form += "reduce=" + stringField(kernel, "reduce_symbol");
     const auto companion = kernel.sources.find(REDUCE_LAUNCH_NAME);
@@ -457,6 +780,16 @@ ObjectPin pinOf(ObjectSlot slot, const DescriptorSet& set, const KernelDefinitio
     {
         pin.sources = {"tailzero"};
     }
+    if(slot == ObjectSlot::PREP && intField(kernel, "sink") == 1)
+    {
+        // The twin's pack launches it, then the dsink_reduce kernel of its dtype.
+        pin.sources = {"prep", "dsink_reduce"};
+    }
+    if((slot == ObjectSlot::DKDV && intField(kernel, "split_q") == 1)
+       || (slot == ObjectSlot::DQ && intField(kernel, "split_kv") == 1))
+    {
+        pin.sources.emplace_back("split_reduce");
+    }
     if(const auto* declared = engineSlotOf(set, engineSlot))
     {
         for(const auto& knob : declared->knobs)
@@ -514,6 +847,23 @@ void reportNoSixteenRowObjects(const std::string& what)
                  << " objects of the 16-row family (mfma_rows = 16 or gqa_pack) for " << arch;
 }
 
+/// The staged objects of @p slot for this device. When the build staged none, it reports through
+/// reportUnstaged (a failure on a device that ships the slot's op, a skip otherwise) and returns
+/// an empty list, and the caller returns.
+std::vector<KernelDefinition> stagedObjectsOrReport(ObjectSlot slot)
+{
+    const auto& traits = traitsOfSlot(slot);
+    auto staged
+        = objectsOf(slot, stagedSlotKernels(SPLIT_ENGINE_NAME, slotName(traits.engineSlot)));
+    if(staged.empty())
+    {
+        reportUnstaged(traits.op,
+                       std::string("this build staged no ") + traits.label
+                           + " objects for this device");
+    }
+    return staged;
+}
+
 /// Launches each selected staged object of @p slot on each of its shapes. With @p nanBias, only
 /// the biased objects of the 16-row family that pin `mfma_rows = 16` or `gqa_pack` run, each with a
 /// NaN in its bias: the objects the shared `nanBiasCase` cases do not select. A device whose build
@@ -521,14 +871,9 @@ void reportNoSixteenRowObjects(const std::string& what)
 void expectStagedObjectsMatch(ObjectSlot slot, ObjectSelection selection, bool nanBias = false)
 {
     const auto& traits = traitsOfSlot(slot);
-    const std::string engineSlot = slotName(traits.engineSlot);
-    const auto slotKernels = stagedSlotKernels(SPLIT_ENGINE_NAME, engineSlot);
-    auto staged = objectsOf(slot, slotKernels);
+    auto staged = stagedObjectsOrReport(slot);
     if(staged.empty())
     {
-        reportUnstaged(traits.op,
-                       std::string("this build staged no ") + traits.label
-                           + " objects for this device");
         return;
     }
     if(nanBias)
@@ -574,6 +919,59 @@ void expectStagedObjectsMatch(ObjectSlot slot, ObjectSelection selection, bool n
     ::testing::Test::RecordProperty("objects", static_cast<int>(kernels.size()));
     ::testing::Test::RecordProperty("staged", static_cast<int>(staged.size()));
     ::testing::Test::RecordProperty("launches", launches);
+}
+
+/// Launches a staged padded-dropout object for @p slot through `PADDED_DROPOUT_REPEAT_LAUNCHES`
+/// alternating-poison launches. Among the staged objects with `padded = 1` and `has_dropout = 1`,
+/// sorted by name, it takes the first in this preference order: `causal = 1` with `dform == "rt"`,
+/// then `causal = 1`, then `dform == "rt"`, then any. A device with no such object fails when it
+/// ships the slot's op and skips otherwise (reportUnstaged).
+void expectPaddedDropoutRepeatLaunch(ObjectSlot slot)
+{
+    const auto& traits = traitsOfSlot(slot);
+    auto staged = stagedObjectsOrReport(slot);
+    if(staged.empty())
+    {
+        return;
+    }
+    std::sort(
+        staged.begin(), staged.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+    const auto preference = [](const KernelDefinition& kernel) {
+        const bool causal = intField(kernel, "causal") == 1;
+        const bool rt = stringField(kernel, "dform") == "rt";
+        return (causal ? 0 : 2) + (rt ? 0 : 1);
+    };
+    const KernelDefinition* selected = nullptr;
+    for(const auto& kernel : staged)
+    {
+        if(intField(kernel, "padded") != 1 || intField(kernel, "has_dropout") != 1)
+        {
+            continue;
+        }
+        if(selected == nullptr || preference(kernel) < preference(*selected))
+        {
+            selected = &kernel;
+        }
+    }
+    if(selected == nullptr)
+    {
+        reportUnstaged(traits.op,
+                       std::string("no padded dropout ") + traits.label
+                           + " object staged on this device");
+        return;
+    }
+
+    const auto& set = loadedSet(SPLIT_ENGINE_NAME);
+    const auto device = packedArchDeviceProperties();
+    const auto cases = objectCases(slot, *selected, ObjectSelection::REPRESENTATIVE);
+    ASSERT_FALSE(cases.empty());
+    auto c = cases.front();
+    c.repeatLaunches = PADDED_DROPOUT_REPEAT_LAUNCHES;
+    SCOPED_TRACE(selected->name + ": " + describe(c));
+    ASSERT_TRUE(objectAdmits(slot, c, *selected, device))
+        << selected->name << " admits no graph built from its metadata";
+    const auto pin = pinOf(slot, set, *selected);
+    expectCase(SPLIT_ENGINE, c, &pin);
 }
 
 // ---------------------------------------------------------------------------
@@ -724,6 +1122,18 @@ TEST(TestGpuFlydslSdpaBwdDkdvNanBias, SixteenRowObjectsPropagateToDkAndDv)
     expectStagedObjectsMatch(ObjectSlot::DKDV, ObjectSelection::REPRESENTATIVE, true);
 }
 
+TEST(TestGpuFlydslSdpaBwdPaddedDropoutRepeatLaunch, DqMatchesTheReferenceAcrossPoisonedLaunches)
+{
+    SKIP_IF_NO_DEVICES();
+    expectPaddedDropoutRepeatLaunch(ObjectSlot::DQ);
+}
+
+TEST(TestGpuFlydslSdpaBwdPaddedDropoutRepeatLaunch, DkdvMatchesTheReferenceAcrossPoisonedLaunches)
+{
+    SKIP_IF_NO_DEVICES();
+    expectPaddedDropoutRepeatLaunch(ObjectSlot::DKDV);
+}
+
 class TestGpuFlydslSdpaBwdObjectsComprehensiveTier : public ::testing::TestWithParam<int>
 {
 };
@@ -798,7 +1208,95 @@ struct ListedMergedObject
     int64_t hasDropout;
     int64_t gqaPack;
     int64_t headDim;
+    int64_t mfmaRows = 0;
+    std::set<std::string> arches;
 };
+
+/// All merged objects the build staged across every architecture, keyed by kernel name.
+const std::map<std::string, ListedMergedObject>& listedMergedCatalog()
+{
+    static const auto s_catalog = [] {
+        std::map<std::string, ListedMergedObject> objects;
+        const auto root = hip_kernel_provider::testing::descriptorSetRoot(
+            HIPKERNELPROVIDER_ADDITIVE_PRODUCT_DESCRIPTOR_RELDIR);
+        std::error_code failed;
+        for(std::filesystem::recursive_directory_iterator entry(root, failed), end;
+            !failed && entry != end;
+            entry.increment(failed))
+        {
+            const auto& path = entry->path();
+            const bool inMergedDirectory
+                = std::any_of(path.begin(), path.end(), [](const auto& part) {
+                      return part == "sdpa_bwd_merged";
+                  });
+            if(!inMergedDirectory || !entry->is_regular_file(failed)
+               || path.filename().string().rfind(".kdp.json")
+                      != path.filename().string().size() - 9)
+            {
+                continue;
+            }
+            std::ifstream in(path);
+            const auto pack = nlohmann::json::parse(in, nullptr, false);
+            if(!pack.is_object() || !pack.contains("kernelDescriptors"))
+            {
+                continue;
+            }
+            std::vector<std::string> packArches;
+            if(pack.contains("arch") && pack["arch"].is_array())
+            {
+                for(const auto& arch : pack["arch"])
+                {
+                    if(arch.is_string())
+                    {
+                        packArches.push_back(arch.get<std::string>());
+                    }
+                }
+            }
+            for(const auto& kernel : pack["kernelDescriptors"])
+            {
+                const auto name = kernel.value("name", std::string());
+                if(name.empty())
+                {
+                    continue;
+                }
+                std::set<std::string> kernelArches;
+                if(kernel.contains("arch") && kernel["arch"].is_array() && !kernel["arch"].empty())
+                {
+                    for(const auto& arch : kernel["arch"])
+                    {
+                        if(arch.is_string())
+                        {
+                            kernelArches.insert(arch.get<std::string>());
+                        }
+                    }
+                }
+                else
+                {
+                    kernelArches.insert(packArches.begin(), packArches.end());
+                }
+                const auto existing = objects.find(name);
+                if(existing != objects.end())
+                {
+                    existing->second.arches.insert(kernelArches.begin(), kernelArches.end());
+                    continue;
+                }
+                const auto metadata = kernel.value("metadata", nlohmann::json::object());
+                objects.emplace(name,
+                                ListedMergedObject{name,
+                                                   metadata.value("dtype", std::string()),
+                                                   metadata.value("causal", int64_t{0}),
+                                                   metadata.value("has_bias", int64_t{0}),
+                                                   metadata.value("has_dropout", int64_t{0}),
+                                                   metadata.value("gqa_pack", int64_t{0}),
+                                                   metadata.value("head_dim", int64_t{0}),
+                                                   metadata.value("mfma_rows", int64_t{0}),
+                                                   std::move(kernelArches)});
+            }
+        }
+        return objects;
+    }();
+    return s_catalog;
+}
 
 /// The name of every merged object the build staged that @p listing selects, from the descriptor
 /// files themselves: a parameterized suite is instantiated before main() points the descriptor
@@ -806,62 +1304,27 @@ struct ListedMergedObject
 /// none is listed.
 std::vector<std::string> listedMergedObjects(MergedListing listing)
 {
-    std::map<std::string, ListedMergedObject> objects;
-    const auto root = hip_kernel_provider::testing::descriptorSetRoot(
-        HIPKERNELPROVIDER_FLYDSL_PRODUCT_DESCRIPTOR_RELDIR);
-    std::error_code failed;
-    for(std::filesystem::recursive_directory_iterator entry(root, failed), end;
-        !failed && entry != end;
-        entry.increment(failed))
-    {
-        const auto& path = entry->path();
-        const bool inMergedDirectory = std::any_of(
-            path.begin(), path.end(), [](const auto& part) { return part == "sdpa_bwd_merged"; });
-        if(!inMergedDirectory || !entry->is_regular_file(failed)
-           || path.filename().string().rfind(".kdp.json") != path.filename().string().size() - 9)
+    const auto& objects = listedMergedCatalog();
+    const bool sixteenRowOnly = listing == MergedListing::SIXTEEN_ROW_BIAS
+                                || listing == MergedListing::SIXTEEN_ROW_BIAS_REPRESENTATIVE;
+    const auto matchesListing = [&](const ListedMergedObject& object) {
+        if(!sixteenRowOnly)
         {
-            continue;
+            return true;
         }
-        std::ifstream in(path);
-        const auto pack = nlohmann::json::parse(in, nullptr, false);
-        if(!pack.is_object() || !pack.contains("kernelDescriptors"))
-        {
-            continue;
-        }
-        for(const auto& kernel : pack["kernelDescriptors"])
-        {
-            const auto metadata = kernel.value("metadata", nlohmann::json::object());
-            const bool sixteenRow = isSixteenRowBias(metadata.value("has_bias", int64_t{0}),
-                                                     metadata.value("mfma_rows", int64_t{0}),
-                                                     metadata.value("gqa_pack", int64_t{0}),
-                                                     metadata.value("has_dropout", int64_t{0}));
-            const bool sixteenRowOnly
-                = listing == MergedListing::SIXTEEN_ROW_BIAS
-                  || listing == MergedListing::SIXTEEN_ROW_BIAS_REPRESENTATIVE;
-            if(sixteenRowOnly && !sixteenRow)
-            {
-                continue;
-            }
-            ListedMergedObject object{kernel.value("name", std::string()),
-                                      metadata.value("dtype", std::string()),
-                                      metadata.value("causal", int64_t{0}),
-                                      metadata.value("has_bias", int64_t{0}),
-                                      metadata.value("has_dropout", int64_t{0}),
-                                      metadata.value("gqa_pack", int64_t{0}),
-                                      metadata.value("head_dim", int64_t{0})};
-            if(!object.name.empty())
-            {
-                objects.emplace(object.name, std::move(object));
-            }
-        }
-    }
+        // Only 16-row bias objects without dropout are selected by SIXTEEN_ROW_BIAS*.
+        return isSixteenRowBias(object.hasBias, object.mfmaRows, object.gqaPack, object.hasDropout);
+    };
 
     std::vector<std::string> names;
     if(listing == MergedListing::ALL || listing == MergedListing::SIXTEEN_ROW_BIAS)
     {
         for(const auto& [name, object] : objects)
         {
-            names.push_back(name);
+            if(matchesListing(object))
+            {
+                names.push_back(name);
+            }
         }
     }
     else
@@ -869,7 +1332,9 @@ std::vector<std::string> listedMergedObjects(MergedListing listing)
         std::vector<ListedMergedObject> candidates;
         for(const auto& [name, object] : objects)
         {
-            if(listing == MergedListing::SIXTEEN_ROW_BIAS_REPRESENTATIVE || object.gqaPack != 1)
+            if(matchesListing(object)
+               && (listing == MergedListing::SIXTEEN_ROW_BIAS_REPRESENTATIVE
+                   || object.gqaPack != 1))
             {
                 candidates.push_back(object);
             }
@@ -878,10 +1343,32 @@ std::vector<std::string> listedMergedObjects(MergedListing listing)
             candidates.begin(), candidates.end(), [](const auto& lhs, const auto& rhs) {
                 return std::tie(lhs.headDim, lhs.name) < std::tie(rhs.headDim, rhs.name);
             });
-        std::set<std::tuple<std::string, int64_t, int64_t, int64_t>> seen;
+        std::set<std::tuple<std::string, std::string, int64_t, int64_t, int64_t>> seen;
         for(const auto& object : candidates)
         {
-            if(seen.emplace(object.dtype, object.causal, object.hasBias, object.hasDropout).second)
+            bool needed = false;
+            if(object.arches.empty())
+            {
+                needed = seen.emplace(std::string(),
+                                      object.dtype,
+                                      object.causal,
+                                      object.hasBias,
+                                      object.hasDropout)
+                             .second;
+            }
+            else
+            {
+                for(const auto& arch : object.arches)
+                {
+                    if(seen.emplace(
+                               arch, object.dtype, object.causal, object.hasBias, object.hasDropout)
+                           .second)
+                    {
+                        needed = true;
+                    }
+                }
+            }
+            if(needed)
             {
                 names.push_back(object.name);
             }
@@ -932,11 +1419,11 @@ struct ObjectCell
     BwdCase graph;
 };
 
-/// The cells of a merged object: the shapes of the merged objects' device screen. A padded
-/// tile-32 object runs at head dim 16; every other at its tile. A bias object runs a B2 H4
-/// S256 bias (8 query and 2 key heads for a packed object), with its gradient unless it stores
-/// none and dropout 0.2 where it bakes it, and no mask, since the engine serves no bias beside
-/// a mask; an object that stores the gradient and carries the dBias reduce runs a second bias
+/// The cells of a merged object: the shapes of the merged objects' device screen. A padded object
+/// runs 16 below its tile (16 at tile 32, 48 at 64, 80 at 96, 112 at 128, ...); an unpadded one
+/// runs at its tile. A bias object runs a B2 H4 (or H8/HK2 when packed) 256 x 256 graph with
+/// dBias when store_db != 0, dropout 0.2 where it bakes it, and no mask, since the engine serves
+/// no bias beside a mask; an object that stores the gradient and carries the dBias reduce runs
 /// cell broadcast over batch and head, which launches the reduce. A causal object runs a
 /// top-left, a bottom-right and a 16-key window mask, a plain one no mask, each at 64 x 64 and
 /// 288 x 480 with B2 and 3 heads, or 8 query and 2 key heads for a packed object, and dropout
@@ -947,7 +1434,14 @@ std::vector<ObjectCell> mergedObjectCells(const KernelDefinition& kernel)
     const bool padded = intField(kernel, "padded") == 1;
     BwdCase base;
     base.dtype = dataTypeOf(stringField(kernel, "dtype"));
-    base.headDim = padded && tile == 32 ? 16 : tile;
+    if(padded)
+    {
+        base.headDim = tile == 32 ? int64_t{16} : tile - 16;
+    }
+    else
+    {
+        base.headDim = tile;
+    }
     base.batch = 2;
     base.repeatLaunches = MERGED_REPEAT_LAUNCHES;
     const bool dropout = intField(kernel, "has_dropout") == 1;
@@ -1013,22 +1507,67 @@ class TestGpuFlydslSdpaBwdMergedObject : public FlydslSdpaBwdDevice,
                                          public ::testing::WithParamInterface<std::string>
 {
 protected:
+    inline static int launchedMergedObjects = 0;
+
     TestGpuFlydslSdpaBwdMergedObject()
         : FlydslSdpaBwdDevice(MERGED_OPS)
     {
     }
+
+    static void SetUpTestSuite()
+    {
+        launchedMergedObjects = 0;
+    }
+
+    static void TearDownTestSuite()
+    {
+        if(launchedMergedObjects != 0)
+        {
+            return;
+        }
+        const auto* suite = ::testing::UnitTest::GetInstance()->current_test_suite();
+        if(suite != nullptr && suite->test_to_run_count() < suite->total_test_count())
+        {
+            return;
+        }
+        std::string arch;
+        try
+        {
+            arch = packedArchDeviceProperties().gcnArchName;
+        }
+        catch(const std::exception&)
+        {
+            return;
+        }
+        if(!arch.empty() && flydslShipsForThisDevice("sdpa_bwd_merged"))
+        {
+            ADD_FAILURE() << "no merged object launched on " << arch
+                          << ": every listed object skipped or was missing from staging";
+        }
+    }
 };
 
-/// Runs @p body on the staged merged object @p name and the dispatch handler of its row. A listed
-/// object the build did not stage for this device is a failure.
+/// Runs @p body on the staged merged object @p name and the dispatch handler of its row. An object
+/// listed only for other architectures skips; an object listed for this device's architecture that
+/// the build did not stage is a failure.
 template <class Body>
 void withStagedMergedObject(const std::string& name, Body&& body)
 {
     const auto* kernel = stagedMergedObject(name);
     if(kernel == nullptr)
     {
-        ADD_FAILURE() << name << " is listed by the build's descriptors but not staged for "
-                      << packedArchDeviceProperties().gcnArchName;
+        const auto arch = packedArchDeviceProperties().gcnArchName;
+        const auto& catalog = listedMergedCatalog();
+        const auto listed = catalog.find(name);
+        const bool listedForThisArch = listed == catalog.end() || listed->second.arches.empty()
+                                       || listed->second.arches.count(arch) > 0;
+        if(listedForThisArch)
+        {
+            ADD_FAILURE() << name << " is listed by the build's descriptors for " << arch
+                          << " but not staged for " << arch;
+            return;
+        }
+        GTEST_SKIP() << name << " is listed for other architectures, not " << arch;
         return;
     }
     const auto& handler = dispatchHandler(
@@ -1047,6 +1586,7 @@ TEST_P(TestGpuFlydslSdpaBwdMergedObject, IsBitwiseStableAndMatchesTheReference)
         return;
     }
     withStagedMergedObject(name, [&](const auto& kernel, const auto& handler) {
+        ++launchedMergedObjects;
         for(const auto& cell : mergedObjectCells(kernel))
         {
             SCOPED_TRACE(name + ": " + cell.label + " (" + describe(cell.graph) + ")");
@@ -1062,6 +1602,9 @@ TEST_P(TestGpuFlydslSdpaBwdMergedObject, IsBitwiseStableAndMatchesTheReference)
 /// `Comprehensive` every one.
 class TestGpuFlydslSdpaBwdMergedNanBiasObject : public TestGpuFlydslSdpaBwdMergedObject
 {
+protected:
+    static void SetUpTestSuite() {}
+    static void TearDownTestSuite() {}
 };
 
 TEST_P(TestGpuFlydslSdpaBwdMergedNanBiasObject, PropagatesToDkAndDv)

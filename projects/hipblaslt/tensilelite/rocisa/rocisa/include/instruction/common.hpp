@@ -4441,6 +4441,35 @@ namespace rocisa
             return kStr;
         }
 
+        std::string toString() const override
+        {
+            // One s_set_vgpr_msb covers both halves of a dual-issue pair, so on targets with
+            // VGPR MSBs each operand slot must use the same VGPR bank in X and Y.
+            if(capOrDefault(getAsmCaps(), "HasVgprMSB"))
+            {
+                auto vgprMsb = [](const std::shared_ptr<Container>& c) {
+                    auto gpr = dynamic_cast<RegisterContainer*>(c.get());
+                    if(!gpr || gpr->regType != "v")
+                        return -1;
+                    gpr->setMsb(); // msb is derived from the index, computed on demand
+                    return gpr->msb;
+                };
+                auto inputMsb = [&vgprMsb](const InstructionInput& in) {
+                    auto c = std::get_if<std::shared_ptr<Container>>(&in);
+                    return c ? vgprMsb(*c) : -1;
+                };
+                auto mismatch = [](int x, int y) { return x >= 0 && y >= 0 && x != y; };
+                if(mismatch(inputMsb(srcs[0]), inputMsb(srcs[2]))
+                   || mismatch(inputMsb(srcs[1]), inputMsb(srcs[3]))
+                   || mismatch(vgprMsb(dst), vgprMsb(dst1)))
+                    throw std::runtime_error(
+                        "VDualFMACF32: X and Y operands must use the same VGPR MSB bank");
+            }
+            std::string kStr = formatWithComment(preStr() + " " + getArgStr());
+            setMsb(kStr, {srcs[0], srcs[1]}, dst);
+            return kStr;
+        }
+
         std::vector<InstructionInput> getSrcParams() const override
         {
             // both dsts are also read (FMAC accumulate): dst = src0*src1 + dst
@@ -5576,11 +5605,12 @@ namespace rocisa
                     const InstructionInput&           src1,
                     const std::shared_ptr<Container>& src2    = std::make_shared<VCC>(),
                     std::optional<SDWAModifiers>      sdwa    = std::nullopt,
-                    const std::string&                comment = "")
+                    const std::string&                comment = "",
+                    std::optional<DPPModifiers>       dpp     = std::nullopt)
             : CommonInstruction(InstType::INST_B32,
                                 dst,
                                 {src0, src1, src2},
-                                std::nullopt,
+                                dpp,
                                 sdwa,
                                 std::nullopt,
                                 comment)

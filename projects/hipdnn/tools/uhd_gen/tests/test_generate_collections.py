@@ -86,6 +86,11 @@ def world(tmp_path, monkeypatch):
                 "trained_against": {
                     **provenance,
                     "selector_revision": engine["revision"],
+                    **(
+                        {"codegen_revision": engine["codegen"]}
+                        if engine.get("codegen")
+                        else {}
+                    ),
                 },
                 **(
                     {"provider_build": engine["provider_build"]}
@@ -395,6 +400,118 @@ def test_a_rebuilt_provider_measures_repeats_not_another_binding(world, evaluato
     assert manifest["superseded_rows"] == GRAPHS
 
 
+@pytest.mark.parametrize(
+    "older, newer, recorded",
+    [
+        ("cg-A", "cg-A", "cg-A"),
+        ("cg-A", "cg-B", None),
+        (None, "cg-B", None),
+        (None, None, None),
+    ],
+    ids=["one_compiler", "two_compilers", "one_unrecorded", "none_recorded"],
+)
+def test_a_model_records_the_codegen_revision_every_contribution_shares(
+    world, evaluator, caplog, older, newer, recorded
+):
+    """`trained_against.codegen_revision` names the code objects, not the selector contract:
+    collections built by two compilers form one dataset and their repeats compete. The
+    model records a codegen revision only when every contribution records the same one;
+    otherwise the run warns once and the report says so."""
+    first = _collect(
+        world, "older", collected_at="2026-09-28T10:00:00+00:00", codegen=older
+    )
+    second = _collect(
+        world,
+        "newer",
+        collected_at="2026-09-30T10:00:00+00:00",
+        codegen=newer,
+        scale=0.5,
+    )
+    dataset = _dataset(world, "compilers", [first, second])
+    caplog.clear()
+    code, output = _train(world, "compilers", evaluator, dataset=dataset)
+    assert code == 0
+    mixed = older != newer
+    logged = [r for r in caplog.records if "code generations" in r.getMessage()]
+    assert len(logged) == mixed, [r.getMessage() for r in logged]
+    assert _labels(output) == _labels(second), "the newer build's faster repeat"
+    from uhd_gen.dataset import store
+
+    kept = [
+        c["trained_against"].get("codegen_revision")
+        for c in store.read_manifest(dataset)["contributions"]
+    ]
+    assert kept == [older, newer], "each contribution keeps its own"
+    (model,) = (output / "model").glob("*.uhd.json")
+    trained = json.loads(model.read_text(encoding="utf-8"))["trained_against"]
+    assert trained.get("codegen_revision") == recorded
+    assert trained["selector_revision"] == "provider-1"
+    generation = json.loads(
+        (output / "generation_manifest.json").read_text(encoding="utf-8")
+    )
+    assert generation["trained_against"].get("codegen_revision") == recorded
+    warnings = json.loads(
+        (output / "model" / "eval_report.json").read_text(encoding="utf-8")
+    )["warnings"]
+    assert [w for w in warnings if "code generations" in w] == [
+        r.getMessage() for r in logged
+    ]
+
+
+def test_labels_taken_on_two_compilers_are_warned_about_once(world, evaluator, caplog):
+    """Each build wins some shapes, so the rows that train mix code generations: the run
+    says so once, and the model records none."""
+    first = _collect(
+        world, "older", collected_at="2026-09-28T10:00:00+00:00", codegen="cg-A"
+    )
+    # Faster on the first graphs measured, slower on the rest.
+    second = _collect(
+        world,
+        "newer",
+        collected_at="2026-09-30T10:00:00+00:00",
+        codegen="cg-B",
+        scale=0.5,
+        drift=1.3,
+    )
+    dataset = _dataset(world, "labels_mixed", [first, second])
+    caplog.clear()
+    code, output = _train(world, "labels_mixed", evaluator, dataset=dataset)
+    assert code == 0
+    labelled = {
+        json.loads(row["binding"])["trained_against"]["codegen_revision"]
+        for row in json.loads((output / "corpus.json").read_text(encoding="utf-8"))
+    }
+    assert labelled == {"cg-A", "cg-B"}
+    logged = [r for r in caplog.records if "code generations" in r.getMessage()]
+    assert len(logged) == 1, [r.getMessage() for r in logged]
+    (model,) = (output / "model").glob("*.uhd.json")
+    trained = json.loads(model.read_text(encoding="utf-8"))["trained_against"]
+    assert "codegen_revision" not in trained
+
+
+def test_metric_collections_from_two_builds_name_each_code_generation_once():
+    """One decision over every collection: no collection reads as unrecorded because an
+    earlier pair already disagreed."""
+    from uhd_gen.generate import _join_provenance
+
+    def collection(codegen):
+        binding = {
+            "engine": "provider:engine7",
+            "role": "predict_engine",
+            "arch": "gfx942",
+            "metric": "tflops",
+            "selector_revision": "r",
+            "trained_against": {"selector_revision": "r", "codegen_revision": codegen},
+        }
+        return pd.DataFrame({"binding": [json.dumps(binding)]}), binding, None
+
+    provenance, warning = _join_provenance(
+        None, [collection("cg-A"), collection("cg-B"), collection("cg-B")]
+    )
+    assert provenance == {"selector_revision": "r"}
+    assert "2 code generations (cg-A, cg-B)" in warning
+
+
 def test_a_shape_measured_on_two_gpus_of_one_kind_is_trained_on_once(world, evaluator):
     """Another GPU of the same kind measures the same problem: one label, the best."""
     older = _collect(world, "a", collected_at="2026-09-28T10:00:00+00:00", scale=1.0)
@@ -616,6 +733,8 @@ def test_a_bench_that_names_no_graph_key_cannot_collect(world, caplog, monkeypat
 )
 def test_what_cannot_be_one_model_is_refused(world, change, message):
     """A collection under another binding is refused when converted into the dataset."""
+    # The dataset is stored as Parquet.
+    pytest.importorskip("pyarrow")
     from uhd_gen.dataset import store
 
     first = _collect(world, "first", device="board-a")
@@ -648,8 +767,8 @@ def test_measurement_options_are_refused_without_a_measurement(
     assert "measures nothing" in caplog.text
 
 
-def test_rows_carry_the_regime_their_corpus_labelled_them_with(world, evaluator):
-    """hipdnn_corpus_gen's manifest.csv names each graph's population."""
+def _label_graphs(world) -> None:
+    """Write the manifest.csv hipdnn_corpus_gen leaves beside the graphs it drew."""
     import csv
 
     with (world["graphs"] / "manifest.csv").open(
@@ -668,10 +787,15 @@ def test_rows_carry_the_regime_their_corpus_labelled_them_with(world, evaluator)
                     f"{phase}_short",
                     phase,
                     "short",
-                    "sweep",
+                    "model" if index % 3 == 0 else "sweep",
                     index,
                 ]
             )
+
+
+def test_rows_carry_the_regime_their_corpus_labelled_them_with(world, evaluator):
+    """hipdnn_corpus_gen's manifest.csv names each graph's population."""
+    _label_graphs(world)
     collection = _collect(world, "labelled")
     rows = json.loads((collection / "corpus.json").read_text(encoding="utf-8"))
     assert {
@@ -690,10 +814,75 @@ def test_rows_carry_the_regime_their_corpus_labelled_them_with(world, evaluator)
     ), "a label is an envelope column, never a model input"
     code, output = _train(world, "from_labelled", evaluator, collections=[collection])
     assert code == 0
+    trained = json.loads((output / "corpus.json").read_text(encoding="utf-8"))
+    assert {r["regime"] for r in trained} == {"decode_short", "append_short"}
+    # Not the dataset store's `source`, which a converted row may not carry.
+    assert {r["regime.source"] for r in trained} == {"model", "sweep"}
+
+
+def test_rows_carry_their_graphs_source_but_never_as_a_feature(world):
+    """The manifest's `source` (model, kernel, sweep) lets evaluate read model-sourced
+    shapes apart from synthetic ones. Labelled as corpus_gen labels a convolution."""
+    import csv
+
+    def label(index: int) -> tuple:
+        kernel = "small" if index % 2 == 0 else "large"
+        grouping = "depthwise" if index % 4 < 2 else "dense"
+        rank = "3d" if index % 8 < 4 else "2d"
+        return f"{kernel}_{grouping}_{rank}", kernel, grouping, rank
+
+    with (world["graphs"] / "manifest.csv").open(
+        "w", newline="", encoding="utf-8"
+    ) as handle:
+        writer = csv.writer(handle)
+        writer.writerow(
+            [
+                "benchmark",
+                "name",
+                "regime",
+                "kernel",
+                "grouping",
+                "rank",
+                "source",
+                "origin",
+                "op",
+                "q.size",
+            ]
+        )
+        for index in range(GRAPHS):
+            writer.writerow(
+                [
+                    f"graph-{index}",
+                    f"g{index}",
+                    *label(index),
+                    "model" if index % 3 == 0 else "sweep",
+                    "",
+                    "conv_fwd",
+                    index,
+                ]
+            )
+    collection = _collect(world, "sourced")
+    rows = json.loads((collection / "corpus.json").read_text(encoding="utf-8"))
     assert {
-        r["regime"]
-        for r in json.loads((output / "corpus.json").read_text(encoding="utf-8"))
-    } == {"decode_short", "append_short"}
+        r["benchmark"]: (
+            r["regime"],
+            r["regime.kernel"],
+            r["regime.grouping"],
+            r["regime.rank"],
+        )
+        for r in rows
+    } == {f"graph-{i}": label(i) for i in range(GRAPHS)}
+    assert all(r["regime"] for r in rows), "every row carries its non-empty label"
+    assert {r["regime.operation"] for r in rows} == {"conv_fwd"}
+    assert {r["benchmark"]: r["regime.source"] for r in rows} == {
+        f"graph-{i}": "model" if i % 3 == 0 else "sweep" for i in range(GRAPHS)
+    }
+    assert not any("source" in row for row in rows), "the store's column stays free"
+    assert not any(
+        name.startswith("regime")
+        for row in rows
+        for name in json.loads(row["features"])
+    ), "a label is an envelope column, never a model input"
 
 
 def test_graphs_without_a_corpus_manifest_carry_no_regime(world):
@@ -927,6 +1116,8 @@ def test_a_run_can_train_on_some_contributions_of_a_dataset(world, evaluator):
 
 def test_training_reads_the_stored_table_and_a_subset_computes_the_same(tmp_path):
     """load_dataset's rows from training.parquet equal those computed from the history."""
+    # The stored training table is Parquet.
+    pytest.importorskip("pyarrow")
     from uhd_gen import generate
     from uhd_gen.dataset import store
 
@@ -995,6 +1186,8 @@ def test_training_reads_the_stored_table_and_a_subset_computes_the_same(tmp_path
 def test_a_training_table_the_manifest_does_not_describe_is_not_read(tmp_path):
     """A write interrupted after training.parquet but before the manifest leaves a table the
     manifest does not describe; training recomputes rather than trusting it."""
+    # The stored training table is Parquet.
+    pytest.importorskip("pyarrow")
     import pandas as pd
     from uhd_gen import generate
     from uhd_gen.dataset import store

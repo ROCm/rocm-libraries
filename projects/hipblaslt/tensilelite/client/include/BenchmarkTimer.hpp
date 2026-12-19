@@ -31,6 +31,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "ProgramOptions.hpp"
@@ -53,6 +54,19 @@ namespace TensileLite
             BenchmarkTimer(po::variables_map const& args,
                            Hardware const&          hardware,
                            float                    flushTimeUs);
+
+            // True when the arguments rule out any timed enqueue: no syncs, a zero enqueue cap,
+            // or no enqueues requested either by count or by flops.
+            static bool nothingIsTimed(po::variables_map const& args);
+
+            // True when validateWarmups waits for the last warmup: sync-after-warmups is set
+            // and something is timed. With nothing timed the sync protects nothing.
+            static bool syncsAfterWarmups(po::variables_map const& args);
+
+            // True when the warmup timing events may be read: postWarmup reads them when the
+            // skip-slow ratio is set, validateWarmups when syncsAfterWarmups(). Kept whenever
+            // something is timed.
+            static bool readsWarmupEvents(po::variables_map const& args);
 
             virtual bool needMoreBenchmarkRuns() const override;
             virtual void preBenchmarkRun() override;
@@ -109,6 +123,9 @@ namespace TensileLite
             ContractionProblem* deviceProblem() const;
             ClientProblemFactory const* m_split = nullptr;
 
+            ContractionSolution::ProjectedPerformance const& projectedPerformance();
+            void reportProjectedPerformance(ResultReporter& reporter);
+
             const int    m_numWarmups;
             const int    m_numBenchmarks;
             const int    m_numEnqueuesPerSync;
@@ -120,12 +137,17 @@ namespace TensileLite
             const bool m_useGPUTimer;
             const bool m_syncAfterWarmups = true;
             const int  m_sleepPercent;
+            const bool m_csvExportExtraCols;
+            const bool m_nothingTimed;
 
             int m_numBenchmarksRun = 0;
 
             Hardware const&      m_hardware;
             ContractionProblem*  m_problem;
             ContractionSolution* m_solution;
+
+            // The current solution's projected performance, computed on first use.
+            std::optional<ContractionSolution::ProjectedPerformance> m_projectedPerformance;
 
             int m_numEnqueuesInSolution = 0;
             int m_numSyncsInBenchmark   = 0;
