@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -23,9 +23,14 @@
 
 #include "../test_common.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 #include <numeric>
 #include <random>
+#include <vector>
 
 #undef ROCRAND_DETAIL_BM_NOT_IN_STATE
 #include <rocrand/rocrand_normal.h>
@@ -360,7 +365,7 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_host_numeric_uint_in_float_ou
     using InputType             = unsigned int;
     constexpr size_t OutputSize = 1;
 
-    auto mean_func = [](OutputType x) { return x; };
+    auto mean_func    = [](OutputType x) { return x; };
     auto std_dev_func = [](OutputType x, double actual_mean) { return POWF(x - actual_mean, 2); };
 
     run_host_numeric_test<OutputType, InputType, OutputSize>(
@@ -376,7 +381,7 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_host_numeric_ullint_in_float_
     using InputType             = unsigned long long int;
     constexpr size_t OutputSize = 1;
 
-    auto mean_func = [](OutputType x) { return x; };
+    auto mean_func    = [](OutputType x) { return x; };
     auto std_dev_func = [](OutputType x, double actual_mean) { return POWF(x - actual_mean, 2); };
 
     run_host_numeric_test<OutputType, InputType, OutputSize>(
@@ -414,9 +419,8 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_host_numeric_uint2_in_float2_
     { return POWF(x.x - actual_mean, 2) + POWF(x.y - actual_mean, 2); };
 
     run_host_numeric_test<OutputType, InputType, OutputSize>(
-        [=](std::uniform_int_distribution<InputType>& dis, std::mt19937& gen) {
-            return rocrand_device::detail::normal_distribution2(uint2{dis(gen), dis(gen)});
-        },
+        [=](std::uniform_int_distribution<InputType>& dis, std::mt19937& gen)
+        { return rocrand_device::detail::normal_distribution2(uint2{dis(gen), dis(gen)}); },
         mean_func,
         std_dev_func);
 }
@@ -475,9 +479,8 @@ TEST(NormalDistributionRocRandNumericTest, rocrand_host_numeric_longlong2_in_flo
     };
 
     run_host_numeric_test<OutputType, InputType, OutputSize>(
-        [=](std::uniform_int_distribution<InputType>& dis, std::mt19937& gen) {
-            return rocrand_device::detail::normal_distribution4(longlong2{dis(gen), dis(gen)});
-        },
+        [=](std::uniform_int_distribution<InputType>& dis, std::mt19937& gen)
+        { return rocrand_device::detail::normal_distribution4(longlong2{dis(gen), dis(gen)}); },
         mean_func,
         std_dev_func);
 }
@@ -812,4 +815,193 @@ TYPED_TEST(NormalDistributionRocRandStateTest, rocrand_device_state_tests)
                                                      typename context::mean{},
                                                      typename context::std_dev{},
                                                      out_size);
+}
+
+namespace
+{
+
+uint32_t float_ulp_distance(float a, float b)
+{
+    if(a == b)
+    {
+        return 0;
+    }
+    auto to_ordered = [](float f) -> int32_t
+    {
+        uint32_t bits;
+        std::memcpy(&bits, &f, sizeof(bits));
+        return (bits & 0x80000000u) ? static_cast<int32_t>(0x80000000u - bits)
+                                    : static_cast<int32_t>(bits);
+    };
+    const int64_t diff = static_cast<int64_t>(to_ordered(a)) - static_cast<int64_t>(to_ordered(b));
+    return static_cast<uint32_t>(diff < 0 ? -diff : diff);
+}
+
+template<class FastOp, class PreciseOp>
+__global__
+void box_muller_edge_kernel(const uint2* inputs,
+                            float2*      fast_out,
+                            float2*      precise_out,
+                            size_t       count,
+                            FastOp       fast_op,
+                            PreciseOp    precise_op)
+{
+    const size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if(i < count)
+    {
+        const uint2 in = inputs[i];
+        fast_out[i]    = fast_op(in.x, in.y);
+        precise_out[i] = precise_op(in.x, in.y);
+    }
+}
+
+template<class FastOp, class PreciseOp>
+void check_box_muller_accuracy(const std::vector<unsigned int>& xs,
+                               const std::vector<unsigned int>& ys,
+                               unsigned int                     min_val,
+                               unsigned int                     max_val,
+                               FastOp                           fast_op,
+                               PreciseOp                        precise_op)
+{
+    constexpr size_t   random_pairs = 1000000;
+    std::vector<uint2> inputs;
+    inputs.reserve(xs.size() * ys.size() + random_pairs);
+    for(unsigned int x : xs)
+    {
+        for(unsigned int y : ys)
+        {
+            inputs.push_back(uint2{x, y});
+        }
+    }
+
+    std::mt19937                                gen(12345);
+    std::uniform_int_distribution<unsigned int> dis(min_val, max_val);
+    for(size_t i = 0; i < random_pairs; i++)
+    {
+        inputs.push_back(uint2{dis(gen), dis(gen)});
+    }
+
+    const size_t count = inputs.size();
+    uint2*       d_inputs;
+    float2*      d_fast;
+    float2*      d_precise;
+    HIP_CHECK(hipMalloc(&d_inputs, sizeof(uint2) * count));
+    HIP_CHECK(hipMalloc(&d_fast, sizeof(float2) * count));
+    HIP_CHECK(hipMalloc(&d_precise, sizeof(float2) * count));
+    HIP_CHECK(hipMemcpy(d_inputs, inputs.data(), sizeof(uint2) * count, hipMemcpyHostToDevice));
+
+    constexpr unsigned int block_size = 256;
+    const unsigned int grid_size = static_cast<unsigned int>((count + block_size - 1) / block_size);
+    hipLaunchKernelGGL(HIP_KERNEL_NAME(box_muller_edge_kernel<FastOp, PreciseOp>),
+                       dim3(grid_size),
+                       dim3(block_size),
+                       0,
+                       0,
+                       d_inputs,
+                       d_fast,
+                       d_precise,
+                       count,
+                       fast_op,
+                       precise_op);
+    HIP_CHECK(hipGetLastError());
+
+    std::vector<float2> fast_out(count);
+    std::vector<float2> precise_out(count);
+    HIP_CHECK(hipMemcpy(fast_out.data(), d_fast, sizeof(float2) * count, hipMemcpyDeviceToHost));
+    HIP_CHECK(
+        hipMemcpy(precise_out.data(), d_precise, sizeof(float2) * count, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipFree(d_inputs));
+    HIP_CHECK(hipFree(d_fast));
+    HIP_CHECK(hipFree(d_precise));
+
+    size_t   non_finite    = 0;
+    size_t   bad_zero_sign = 0;
+    uint32_t max_ulp       = 0;
+    uint2    worst_input{0u, 0u};
+    for(size_t i = 0; i < count; i++)
+    {
+        const float2 f = fast_out[i];
+        const float2 p = precise_out[i];
+        if(!std::isfinite(f.x) || !std::isfinite(f.y) || !std::isfinite(p.x) || !std::isfinite(p.y))
+        {
+            non_finite++;
+            continue;
+        }
+        if((p.x == 0.0f && std::signbit(f.x) != std::signbit(p.x))
+           || (p.y == 0.0f && std::signbit(f.y) != std::signbit(p.y)))
+        {
+            bad_zero_sign++;
+        }
+        const uint32_t ulp = std::max(float_ulp_distance(f.x, p.x), float_ulp_distance(f.y, p.y));
+        if(ulp > max_ulp)
+        {
+            max_ulp     = ulp;
+            worst_input = inputs[i];
+        }
+    }
+
+    EXPECT_EQ(non_finite, 0u);
+    EXPECT_EQ(bad_zero_sign, 0u);
+    EXPECT_LE(max_ulp, 2u) << "worst input x=0x" << std::hex << worst_input.x << " y=0x"
+                           << worst_input.y;
+}
+
+template<bool Fast>
+struct box_muller_op
+{
+    __device__
+    float2 operator()(unsigned int x, unsigned int y) const
+    {
+        return rocrand_device::detail::box_muller<Fast>(x, y);
+    }
+};
+
+template<class StateType, bool Fast>
+struct mrg_box_muller_op
+{
+    __device__
+    float2 operator()(unsigned int x, unsigned int y) const
+    {
+        return rocrand_device::detail::mrg_box_muller<StateType, Fast>(x, y);
+    }
+};
+
+} // namespace
+
+TEST(NormalDistributionRocRandNumericTest, rocrand_device_box_muller_fast_accuracy)
+{
+    check_box_muller_accuracy({0u, 1u, 0x80000000u, 0xFFFFFF7Fu, 0xFFFFFF80u, 0xFFFFFFFFu},
+                              {0u, 0x40000000u, 0x80000000u, 0xC0000000u, 0xFFFFFFFFu},
+                              0u,
+                              std::numeric_limits<unsigned int>::max(),
+                              box_muller_op<true>{},
+                              box_muller_op<false>{});
+
+    check_box_muller_accuracy(
+        {1u,
+         2u,
+         ROCRAND_MRG31K3P_M1 / 2u,
+         ROCRAND_MRG31K3P_M1 - 128u,
+         ROCRAND_MRG31K3P_M1 - 64u,
+         ROCRAND_MRG31K3P_M1 - 1u,
+         ROCRAND_MRG31K3P_M1},
+        {1u, ROCRAND_MRG31K3P_M1 / 4u, ROCRAND_MRG31K3P_M1 / 2u, ROCRAND_MRG31K3P_M1},
+        1u,
+        ROCRAND_MRG31K3P_M1,
+        mrg_box_muller_op<rocrand_state_mrg31k3p, true>{},
+        mrg_box_muller_op<rocrand_state_mrg31k3p, false>{});
+
+    check_box_muller_accuracy(
+        {1u,
+         2u,
+         ROCRAND_MRG32K3A_M1 / 2u,
+         ROCRAND_MRG32K3A_M1 - 256u,
+         ROCRAND_MRG32K3A_M1 - 128u,
+         ROCRAND_MRG32K3A_M1 - 1u,
+         ROCRAND_MRG32K3A_M1},
+        {1u, ROCRAND_MRG32K3A_M1 / 4u, ROCRAND_MRG32K3A_M1 / 2u, ROCRAND_MRG32K3A_M1},
+        1u,
+        ROCRAND_MRG32K3A_M1,
+        mrg_box_muller_op<rocrand_state_mrg32k3a, true>{},
+        mrg_box_muller_op<rocrand_state_mrg32k3a, false>{});
 }
