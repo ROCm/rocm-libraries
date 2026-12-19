@@ -204,6 +204,10 @@ class _Writer:
     def allocTmpSgpr(self, num, alignment=None, tag=None):
         yield _SgprBlock(80)
 
+    @staticmethod
+    def loopCounterName(kernel, idx):
+        return "LoopCounterL"
+
 
 def _dtype(num_bytes):
     """A data type that answers only what the mask path dispatches on."""
@@ -286,10 +290,11 @@ def _mask_config(scale_reuse=2, scale_stride=4):
 def _mask_emitter(scale_reuse=2, scale_stride=4, depth_u=128):
     writer = _Writer()
     kernel = {"MatrixInstK": 128, "DepthU": depth_u,
-              "ProblemType": {"DataTypeA": _dtype(1)}}
+              "_ABTilePairA": "AB_B8", "_ABTilePairB": "AB_B8",
+              "ProblemType": {"DataTypeA": _dtype(1), "DataTypeB": _dtype(1)}}
     em = _emitter(config=_mask_config(scale_reuse, scale_stride),
                   scale=True, writer=writer, kernel=kernel,
-                  vgprTilesA={0: [10, 11]}, vgprTilesB={0: [20, 21]},
+                  vgprTilesA={0: list(range(8, 16))}, vgprTilesB={0: list(range(24, 32))},
                   vgprTilesSA={0: [200]}, vgprTilesSB={0: [210]})
     # emit_mask_k_init stages this; its own value is irrelevant to the
     # branch under test, only that the init ran.
@@ -298,12 +303,16 @@ def _mask_emitter(scale_reuse=2, scale_stride=4, depth_u=128):
     return em
 
 
-def _mask_text(em, subIterK):
+def _mask_instructions(em, subIterK):
     source = SimpleNamespace(
         subIterK=subIterK,
         vgpr_tile_map={'A': [{0: 0}], 'B': [{0: 0}],
                        'SA': [{0: 0}], 'SB': [{0: 0}]})
-    return "\n".join(str(i) for i in em.emit_mask_k(source))
+    return em.emit_mask_k(source)
+
+
+def _mask_text(em, subIterK):
+    return "\n".join(map(str, _mask_instructions(em, subIterK)))
 
 
 def test_tail_shifts_the_scale_dword_on_an_odd_depthu_count():
@@ -358,8 +367,23 @@ def test_scale_lanes_still_get_the_k_mask_every_step():
         assert text.count("v_and_b32") == 2, subIterK
 
 
-def test_mxfp8_skips_the_redundant_data_mask():
-    """8-bit MX takes the K mask through the scale lanes, not the data lanes."""
-    text = _mask_text(_mask_emitter(), subIterK=0)
-    for v in (10, 11, 20, 21):
-        assert "v[%d]" % v not in text
+def test_mxfp8_masks_the_two_data_spans_separately():
+    from rocisa.instruction import VMovB64
+
+    insts = _mask_instructions(_mask_emitter(), subIterK=0)
+    pairs = [inst.dst.regIdx for inst in insts if isinstance(inst, VMovB64)]
+    assert pairs == [8, 10, 24, 26,   # First 16 bytes of A and B
+                     12, 14, 28, 30]  # Second 16 bytes, 64 K later
+
+
+@pytest.mark.parametrize("fp4", ["A", "B"])
+def test_mixed_mx_masks_only_the_fp8_data_spans(fp4):
+    from rocisa.instruction import VAndB32, VMovB64
+
+    em = _mask_emitter()
+    em.kernel[f"_ABTilePair{fp4}"] = "AB_B4"
+    em.kernel["ProblemType"][f"DataType{fp4}"] = _dtype(0.5)
+    insts = _mask_instructions(em, subIterK=0)
+    pairs = [inst.dst.regIdx for inst in insts if isinstance(inst, VMovB64)]
+    assert pairs == ([24, 26, 28, 30] if fp4 == "A" else [8, 10, 12, 14])
+    assert [inst.dst.regIdx for inst in insts if isinstance(inst, VAndB32)] == [200, 210]

@@ -3,9 +3,9 @@
 
 #include <gtest/gtest.h>
 
-#include <Reference.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/DataTypes.hpp>
+#include <TensileLite/Client/hostnumerics/Reference.hpp>
 
 #include <array>
 #include <string>
@@ -94,16 +94,17 @@ namespace
             if(mode == "Vector" && !unitScales)
                 expected = halfA ? std::array<float, 4>{2.625f, 1.75f, -1.3125f, -0.875f}
                                  : std::array<float, 4>{2.625f, -1.3125f, 1.75f, -0.875f};
-            EXPECT_EQ(isFastPathEligible(problem), mode != "Scalar");
         }
-        if(narrow && mode == "Scalar")
-            EXPECT_FALSE(isFastPathEligible(problem));
 
         for(bool tryFastPath : {false, true})
         {
             SCOPED_TRACE(::testing::Message() << "tryFastPath=" << tryFastPath);
             d.fill(Output(0.0f));
-            SolveGemmCPU(problem, inputs, /*elementsToValidate=*/-1, tryFastPath);
+            executeReferenceGemm(problem,
+                                 inputs,
+                                 ReferenceElements::all(),
+                                 tryFastPath ? roc::hostnumerics::GemmBackend::Blocked
+                                             : roc::hostnumerics::GemmBackend::Automatic);
             for(size_t i = 0; i < d.size(); ++i)
                 EXPECT_EQ(float(d[i]), expected[i]) << "D[" << i << "]";
         }
@@ -184,43 +185,4 @@ TEST(ReferenceFloat8Scaling, VectorNarrowingStaysFastEligibleWithHalfAndFloatOut
         checkScaling<Float8_fnuz, Half>(halfA, "Vector");
         checkScaling<Float8_fnuz, float>(halfA, "Vector");
     }
-}
-
-TEST(ReferenceFloat8Scaling, ScalarFallbackOnlyAppliesToHalfToFloat8Narrowing)
-{
-    using DT = rocisa::DataType;
-    for(auto compute : {DT::Float8, DT::BFloat8, DT::Float8_fnuz, DT::BFloat8_fnuz})
-        for(bool halfA : {false, true})
-        {
-            SCOPED_TRACE(::testing::Message() << int(compute) << " HalfA=" << halfA);
-            auto problem = ContractionProblemGemm::GEMM_Strides(false,
-                                                                false,
-                                                                halfA ? DT::Half : compute,
-                                                                halfA ? compute : DT::Half,
-                                                                DT::Float,
-                                                                DT::Float,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                1,
-                                                                0.0);
-            problem.setAlphaType(DT::Float);
-            problem.setBetaType(DT::Float);
-            problem.setComputeInputTypeA(compute);
-            problem.setComputeInputTypeB(compute);
-            problem.setUseScaleAB("Scalar");
-            EXPECT_FALSE(isFastPathEligible(problem));
-            // A Half MAC does not narrow the Half storage operand.
-            problem.setComputeInputTypeA(DT::Half);
-            problem.setComputeInputTypeB(DT::Half);
-            EXPECT_TRUE(isFastPathEligible(problem));
-        }
 }

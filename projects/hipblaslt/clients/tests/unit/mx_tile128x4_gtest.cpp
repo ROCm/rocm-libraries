@@ -9,6 +9,8 @@
 #include "mx_tile128x4.hpp"
 
 #include <gtest/gtest.h>
+#include <roc/hostnumerics/amd_gpu_layout/mx.hpp>
+#include <roc/hostnumerics/reshape_permutation.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +20,8 @@
 
 namespace
 {
+    using roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan;
+
     // The layouts as the kernels read them, written out per element rather than
     // through the helpers' tile arithmetic.
     size_t expectedLowOffset(size_t r, size_t k, size_t K)
@@ -103,14 +107,16 @@ TEST(HostUnitMXTile128x4, smoke_ScaleShuffleMatchesTheKernelLayout)
             std::vector<uint8_t> src(R * kBlocks);
             for(size_t i = 0; i < src.size(); ++i)
                 src[i] = static_cast<uint8_t>(i * 37 + 11);
-            auto const       dst = mx_tile128x4::shuffleScales(src, R, kBlocks);
+            const auto           plan = MxScaleStoragePlan::tile128x4({R, kBlocks});
+            std::vector<uint8_t> dst(plan.physicalByteCount());
+            roc::hostnumerics::copyWithReshapePermutation<uint8_t>(src, dst, plan.transform());
             std::vector<int> hits(dst.size(), 0);
             for(size_t r = 0; r < R; ++r)
             {
                 for(size_t kb = 0; kb < kBlocks; ++kb)
                 {
                     size_t const off = expectedScaleOffset(r, kb, R);
-                    ASSERT_EQ(mx_tile128x4::shuffledScaleOffset(r, kb, R), off);
+                    ASSERT_EQ(plan.transform().physicalIndex(r * kBlocks + kb), off);
                     ASSERT_EQ(dst[off], src[r * kBlocks + kb]) << "r=" << r << " kb=" << kb;
                     ++hits[off];
                 }
@@ -131,7 +137,8 @@ TEST(HostUnitMXTile128x4, smoke_RowBlockPitch)
         EXPECT_EQ(mx_tile128x4::tiledGroupLowOffset(256, 0, K), pitch) << "K=" << K;
         EXPECT_EQ(mx_tile128x4::tiledGroupLowOffset(4095, K / 32 - 1, K) / pitch, 15u) << "K=" << K;
     }
-    EXPECT_EQ(mx_tile128x4::shuffledScaleOffset(0, 4, 4096), size_t(32) * 512);
+    const auto plan = MxScaleStoragePlan::tile128x4({4096, 4112});
+    EXPECT_EQ(plan.transform().physicalIndex(4), size_t(32) * 512);
 }
 
 TEST(HostUnitMXTile128x4, smoke_PartialTilesAreRejected)
@@ -140,12 +147,13 @@ TEST(HostUnitMXTile128x4, smoke_PartialTilesAreRejected)
     EXPECT_THROW(mx_tile128x4::tileFp6Data(buf.data(), buf.data(), 128, 128),
                  std::invalid_argument);
     EXPECT_THROW(mx_tile128x4::tileFp6Data(buf.data(), buf.data(), 256, 64), std::invalid_argument);
-    EXPECT_THROW(mx_tile128x4::shuffleScales(std::vector<uint8_t>(64 * 4), 64, 4),
-                 std::invalid_argument);
-    EXPECT_THROW(mx_tile128x4::shuffleScales(std::vector<uint8_t>(128 * 2), 128, 2),
-                 std::invalid_argument);
-    EXPECT_THROW(mx_tile128x4::shuffleScales(std::vector<uint8_t>(128 * 4 - 1), 128, 4),
-                 std::invalid_argument);
+    EXPECT_THROW(MxScaleStoragePlan::tile128x4({64, 4}), std::invalid_argument);
+    EXPECT_THROW(MxScaleStoragePlan::tile128x4({128, 2}), std::invalid_argument);
+    const auto           plan = MxScaleStoragePlan::tile128x4({128, 4});
+    std::vector<uint8_t> scales(128 * 4);
+    EXPECT_THROW(roc::hostnumerics::copyWithReshapePermutation<uint8_t>(
+                     std::vector<uint8_t>(scales.size() - 1), scales, plan.transform()),
+                 std::runtime_error);
 }
 
 // One scale per 32 K elements, rounded up to whole 128-row by 4-block tiles.

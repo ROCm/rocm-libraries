@@ -25,6 +25,7 @@ GlobalParameters:
   DataInitTypeA: 3
   DataInitTypeB: 3
   DataInitTypeC: 0
+  DataInitTypeD: 2
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 0
   DataInitTypeBias: 1
@@ -76,6 +77,9 @@ BenchmarkProblems:
           - Exact: [320, 256, 1, 256]
           - Exact: [320, 256, 1, 512]
           - Exact: [640, 512, 1, 256]
+          # With no main-loop iteration the ordinary epilogue must write D.
+          - Exact: [320, 256, 1, 0]
+          - Exact: [320, 256, 1, 32]
           # Plain NLL: K not a multiple of DepthU. K must be a multiple of MX
           # block 32 and at least DepthU (K<DU never reaches NLL / PLSIN).
           - Exact: [320, 256, 1, 384]

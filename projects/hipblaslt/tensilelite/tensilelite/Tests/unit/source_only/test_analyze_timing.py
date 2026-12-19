@@ -662,7 +662,7 @@ class TestColumnAlignment:
             "python_client_execution": TimingSeries(855, 9_800_000_000.5),
             "pre_problem": TimingSeries(28_641_123, 1_035_798_421.42),
             "cpu_reference_gemm": TimingSeries(28_596_001, 928_712_973.97),
-            "solve_cpu_fast": TimingSeries(26_656_000, 200_931_330.0),
+            "solve_cpu_reference": TimingSeries(26_656_000, 200_931_330.0),
             "made_up_category": TimingSeries(12_345_678, 5_000_000.0),
             "main_total": TimingSeries(855, 8_000_000_000.0),
         }
@@ -685,11 +685,11 @@ class TestPurposeHierarchy:
         "pre_problem": [300.0],
         "cpu_data_init": [100.0],
         "cpu_reference_gemm": [150.0],
-        "solve_cpu_fast": [140.0],
+        "solve_cpu_reference": [140.0],
         "pre_solution": [200.0],
         "pre_solution_listener.ReferenceValidator": [120.0],
         "cpu_reference_gemm_per_solution_inputs_changed": [110.0],
-        "solve_cpu_fast_per_solution_inputs_changed": [105.0],
+        "solve_cpu_reference_per_solution_inputs_changed": [105.0],
         "pre_solution_listener.DataInitialization": [60.0],
         "validate_warmups": [180.0],
         "validate_warmups_listener.SynchronizerValidator": [100.0],
@@ -712,14 +712,29 @@ class TestPurposeHierarchy:
         groups = self._groups()
 
         # The reference GEMM is one group even though it is called from two different places.
-        assert {"cpu_reference_gemm", "solve_cpu_fast", "pre_solution_listener.ReferenceValidator",
-                "cpu_reference_gemm_per_solution_inputs_changed"} <= self._names(groups[G_REFERENCE])
+        assert {"cpu_reference_gemm", "solve_cpu_reference", "pre_solution_listener.ReferenceValidator",
+                "cpu_reference_gemm_per_solution_inputs_changed",
+                "solve_cpu_reference_per_solution_inputs_changed"} <= self._names(groups[G_REFERENCE])
         assert "cpu_data_init" in self._names(groups[G_INPUT])
         assert "pre_solution_listener.DataInitialization" in self._names(groups[G_INPUT])
         assert "validate_warmups_listener.SynchronizerValidator" in self._names(groups[G_VALIDATION])
         # The warmup sync wait belongs to kernel execution, although it is called from validation.
         assert "validate_warmups_listener.BenchmarkTimer" in self._names(groups[G_KERNEL])
         assert "hip_initialization" in self._names(groups[G_LAUNCH])
+
+    @pytest.mark.parametrize("solver", ["solve_cpu_fast", "solve_cpu_slow"])
+    def test_older_solver_timers_stay_under_reference_gemm(self, solver):
+        timings = {
+            "python_benchmark_problems": [15.0], "python_client_execution": [15.0],
+            "pre_problem": [10.0], "cpu_reference_gemm": [10.0], solver: [9.0],
+            "pre_solution": [5.0], "pre_solution_listener.ReferenceValidator": [5.0],
+            "cpu_reference_gemm_per_solution": [5.0], f"{solver}_per_solution": [4.0],
+        }
+        tree = timings_to_tree(timings)
+        assert not tree["unknown_categories"]
+        groups = {g.name: g for g in build_purpose_hierarchy(timings)}
+        assert {solver, f"{solver}_per_solution"} <= self._names(groups[G_REFERENCE])
+        assert groups[G_REFERENCE].total_ms == pytest.approx(15.0)
 
     def test_containers_get_no_row_and_every_category_is_shown_once(self):
         groups = self._groups()

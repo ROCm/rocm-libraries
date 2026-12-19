@@ -16,6 +16,12 @@ inline size_t checkedMultiply(size_t left, size_t right, std::string_view overfl
     return left * right;
 }
 
+inline size_t checkedAdd(size_t left, size_t right, std::string_view overflowMessage) {
+    if (right > std::numeric_limits<size_t>::max() - left)
+        throw std::runtime_error(std::string(overflowMessage));
+    return left + right;
+}
+
 inline size_t ceilDivide(size_t value, size_t divisor) {
     if (divisor == 0) throw std::runtime_error("Ceiling division requires a nonzero divisor.");
     return value / divisor + static_cast<size_t>(value % divisor != 0);

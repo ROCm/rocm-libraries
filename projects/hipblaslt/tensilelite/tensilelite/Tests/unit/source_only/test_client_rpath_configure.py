@@ -5,6 +5,7 @@
 
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -45,6 +46,16 @@ def test_default_rpath_setup_handles_optional_cpu_driver(tmp_path, tensile_testi
     patchelf.chmod(0o755)
     for source in ("main.cpp", "cpu_gemm_driver.cpp", "common.cpp"):
         (tmp_path / source).write_text("int main() { return 0; }\n", encoding="utf-8")
+    # The production file also lists library sources and headers below its own
+    # directory. They only need to exist and compile.
+    listed = re.findall(
+        r'"\$\{CMAKE_CURRENT_SOURCE_DIR\}/([^"$]+\.(?:cpp|hpp))"', _CLIENT.read_text(encoding="utf-8")
+    )
+    for source in listed:
+        path = tmp_path / source
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
 
     # Execute the entire production file. Replace SDK discovery and the client
     # source subdirectories with a tiny host fixture; target creation and the
@@ -64,9 +75,11 @@ def test_default_rpath_setup_handles_optional_cpu_driver(tmp_path, tensile_testi
                 f'set(BUILD_TESTING {"ON" if build_testing else "OFF"})',
                 f'set(TENSILELITE_PATCHELF "{patchelf.as_posix()}" CACHE FILEPATH "")',
                 "foreach(dep IN ITEMS hip::device hip::host roc::tensilelite-host",
-                "    rocisa::rocisa-cpp OpenMP::OpenMP_CXX)",
+                "    rocisa::rocisa-cpp OpenMP::OpenMP_CXX roc::hostnumerics",
+                "    roc::hostnumerics-amd-gpu-layout)",
                 "  add_library(${dep} INTERFACE IMPORTED)",
                 "endforeach()",
+                "add_library(hipblaslt-client-freivalds INTERFACE)",
                 f'include("{_CLIENT.as_posix()}")',
                 "target_sources(tensilelite-client-common PRIVATE common.cpp)",
             ]
