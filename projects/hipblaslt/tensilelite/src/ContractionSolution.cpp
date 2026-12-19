@@ -5967,11 +5967,7 @@ namespace TensileLite
                 // Get space required for partial tiles=
                 if(reductionStrat == origami::reduction_t::parallel)
                 {
-                    // The resolved grid already includes the batch count. Reuse
-                    // the split-reduction sizing rules for bias, amaxD and custom
-                    // metadata, but do not multiply the partial tiles by batch again.
-                    size_t idealWorkspace
-                        = requiredWorkspaceSizeForSplitTiles(problem, skGrid / tiles, skGrid);
+                    size_t idealWorkspace = streamKParallelWorkspaceSize(problem, skGrid, tiles);
                     if(idealWorkspace <= problem.workspaceSize())
                         size += idealWorkspace;
                 }
@@ -6026,6 +6022,22 @@ namespace TensileLite
         const size_t batch = problem.d().sizes()[2];
         const size_t tiles = problem.getNumTiles(sizeMapping, gsu) * batch;
         return requiredWorkspaceSizeForSplitTiles(problem, gsu, tiles);
+    }
+
+    size_t ContractionSolution::streamKParallelWorkspaceSize(Problem const& problem,
+                                                             size_t         grid,
+                                                             size_t         tiles) const
+    {
+        // Callers reach this only under parallel reduction, which
+        // StreamK::reconcileReduction() keeps to grids of at least two
+        // workgroups per tile. With no tiles the split factor divides by zero,
+        // and below two per tile requiredWorkspaceSizeForSplitTiles() counts no
+        // partial tiles.
+        TENSILE_ASSERT_EXC(tiles > 0 && grid / tiles >= 2);
+        // Reuse the split-reduction sizing rules for the bias-gradient and amaxD
+        // regions. The grid already includes the batch count, so it is the
+        // partial-tile count as it stands.
+        return requiredWorkspaceSizeForSplitTiles(problem, grid / tiles, grid);
     }
 
     size_t ContractionSolution::requiredWorkspaceSizeForSplitTiles(Problem const& problem,
@@ -6759,7 +6771,8 @@ namespace TensileLite
                || (StreamK::straddlesTiles(itersPerTile, sk.grid, tiles) && !streamKDP
                    && !forceDPOnly && !uniformOrderDP)))
         {
-            // The workspace holds the partial tiles only. The per-XCD work-queue
+            // The workspace holds the partial tiles, plus the bias-gradient and
+            // amaxD regions under parallel reduction. The per-XCD work-queue
             // counters live at the base of the flag buffer (AddressFlags), not
             // here, so they need no room in it: the kernel builds SrdWS solely
             // from AddressWS (computeWorkspaceSrd() in StreamK.py) while the
@@ -6769,7 +6782,9 @@ namespace TensileLite
             // addresses, and would have made this launch-path threshold disagree
             // with the two workspace-size queries (requiredWorkspaceSize() and
             // computeStreamKDecisions()), which carry no such term.
-            size_t idealWorkspace = partialTileSize(sk.grid);
+            size_t idealWorkspace = sk.reduction == origami::reduction_t::parallel
+                                        ? streamKParallelWorkspaceSize(problem, sk.grid, tiles)
+                                        : partialTileSize(sk.grid);
             // If given workspace is less than ideal, we can fall back to DP mode
             // Performance will likely be lower, but the kernel can run if workspace is unavailable.
             // (The non-power-of-two XCD case is handled earlier by explicit
@@ -6784,7 +6799,7 @@ namespace TensileLite
         if(sizeMapping.requiresPartialReduction() && sk.grid > 0)
         {
             if(sk.reduction == origami::reduction_t::parallel && tiles > 0)
-                sk.workspaceBytes = requiredWorkspaceSizeGsu(problem, hardware, sk.grid / tiles);
+                sk.workspaceBytes = streamKParallelWorkspaceSize(problem, sk.grid, tiles);
             else if(StreamK::straddlesTiles(itersPerTile, sk.grid, tiles) && !streamKDP
                     && !uniformOrderDP)
                 sk.workspaceBytes = partialTileSize(sk.grid);
@@ -8091,7 +8106,8 @@ namespace TensileLite
     // The partials-workspace guard reserves partialTileSize(dynamicPartialsSlots)
     // when the dynamic path splits tiles, and otherwise iff (reduction==parallel ||
     // StreamK::straddlesTiles(itersPerTile, grid, tiles)), sized as
-    // partialTileSize(grid).
+    // streamKParallelWorkspaceSize(grid) under parallel reduction and
+    // partialTileSize(grid) otherwise.
     StreamK::Decisions
         ContractionSolution::computeStreamKDecisions(Problem const&  problem,
                                                      Hardware const& hardware) const
@@ -8212,10 +8228,13 @@ namespace TensileLite
                        && !forceDPOnly && !uniformOrderDP)))
             {
                 needPartials = true;
-                // The workspace holds the partial tiles only. The per-XCD work-queue
-                // counters live at the base of the flag buffer (AddressFlags), not
-                // here, so they need no room in it.
-                idealWorkspace = partialTileSize(grid);
+                // The workspace holds the partial tiles, plus the bias-gradient
+                // and amaxD regions under parallel reduction. The per-XCD
+                // work-queue counters live at the base of the flag buffer
+                // (AddressFlags), not here, so they need no room in it.
+                idealWorkspace = reduction == origami::reduction_t::parallel
+                                     ? streamKParallelWorkspaceSize(problem, grid, tiles)
+                                     : partialTileSize(grid);
                 if(idealWorkspace > problem.workspaceSize())
                 {
                     reduction                  = origami::reduction_t::tree;

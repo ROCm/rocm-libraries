@@ -1502,7 +1502,7 @@ TEST(StreamKLaunchSummaryTest, GeneratedKernelNameKeepsOrigamiReduction)
 // the same count and select_reduction's "tiles <= cuCount/4" band still admits
 // parallel at a batch of 8.
 // ---------------------------------------------------------------------------
-TEST(StreamKLaunchSummaryTest, Sk3ParallelBatchedWorkspaceIsNotBatchScaled)
+TEST(StreamKLaunchSummaryTest, StaticGridParallelBatchedWorkspaceIsNotBatchScaled)
 {
     constexpr size_t kBatch = 8;
 
@@ -1529,6 +1529,8 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelBatchedWorkspaceIsNotBatchScaled)
     EXPECT_EQ(d.requiredWorkspaceBytes, expected);
     EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), expected)
         << "the query must not scale the partials region by the batch count";
+    EXPECT_EQ(solution.resolvePersistentSettings(problem, env.device).workspaceBytes, expected)
+        << "the launch must not scale the partials region by the batch count";
 
     // A budget that fits the partials exactly must survive the query followed
     // by allocation. The old extra batch factor made this query return zero.
@@ -1542,6 +1544,7 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelBatchedWorkspaceIsNotBatchScaled)
     EXPECT_EQ(launch.grid(), d.grid());
     EXPECT_EQ(launch.requiredWorkspaceBytes, allocated);
     EXPECT_FALSE(launch.workspaceDPFallbackFired);
+    EXPECT_EQ(solution.resolvePersistentSettings(problem, env.device).workspaceBytes, allocated);
 
     // Hold the grid fixed to test the fit boundary itself: without this
     // override the grid selector can choose a smaller split that still fits.
@@ -1561,7 +1564,16 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelBatchedWorkspaceIsNotBatchScaled)
 // counting StreamK partial tiles once. Fixed grids isolate the sizing rules
 // from the workspace-aware grid selector. These are host sizing tests, not
 // evidence that the corresponding auxiliary GPU kernels support StreamK.
-TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspacePreservesAuxiliaryAllocations)
+//
+// The partial tiles are sized from the grid itself, so the second grid is one
+// workgroup past a multiple of the tile count: a sizing taken from
+// (grid / tiles) * tiles, or from split * tiles, would come up one partial tile
+// short there. A workspace between the partials and the auxiliary regions sits
+// between the two requirements; the query, the launch settings and the launch
+// decisions must report the same workspace at every size around both
+// boundaries, never more than the caller gave, and launch parallel exactly when
+// that workspace is non-zero.
+TEST(StreamKLaunchSummaryTest, StaticGridParallelWorkspacePreservesAuxiliaryAllocations)
 {
     using Tensor = ContractionProblemGemm::TENSOR;
     struct Case
@@ -1584,51 +1596,66 @@ TEST(StreamKLaunchSummaryTest, Sk3ParallelWorkspacePreservesAuxiliaryAllocations
     };
     for(size_t batch : {1u, 8u})
     {
-        for(const auto& test : cases)
+        const size_t tiles = 2 * batch;
+        // Both grids split each tile four ways, so the bias regions match.
+        for(size_t grid : {tiles * 4, tiles * 4 + 1})
         {
-            SCOPED_TRACE(test.name);
-            SCOPED_TRACE(batch);
-            AnalyticalEnv       env;
-            ContractionSolution solution;
-            initStreamKSolution(solution, 3);
-            solution.problemType.useBias                  = 1;
-            solution.problemType.useGradient              = test.gradient;
-            solution.problemType.outputAmaxD              = test.amax;
-            solution.sizeMapping.workspaceSizePerElemBias = 4;
+            for(const auto& test : cases)
+            {
+                SCOPED_TRACE(test.name);
+                SCOPED_TRACE(batch);
+                SCOPED_TRACE(grid);
+                AnalyticalEnv       env;
+                ContractionSolution solution;
+                initStreamKSolution(solution, 3);
+                solution.problemType.useBias                  = 1;
+                solution.problemType.useGradient              = test.gradient;
+                solution.problemType.outputAmaxD              = test.amax;
+                solution.sizeMapping.workspaceSizePerElemBias = 4;
 
-            auto problem = makeBatchedGemmProblem(128, 256, 4096, batch);
-            problem.setUseBias(1);
-            problem.setUseGradient(test.gradient);
-            problem.setBias(test.biasEnabled ? rocisa::DataType::Float : rocisa::DataType::None,
-                            test.biasSrc == Tensor::B ? 256 : 128,
-                            0, test.gradient, test.biasSrc);
-            problem.setOutputAmaxD(test.amax);
-            problem.setAmaxD(rocisa::DataType::Float, true);
-            problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
-            const size_t tiles = 2 * batch;
-            env.device.persistentFixedGrid = tiles * 4;
-            const auto decisions = solution.computeStreamKDecisions(problem, env.device);
-            ASSERT_EQ(decisions.reduction, origami::reduction_t::parallel);
-            ASSERT_EQ(decisions.grid(), tiles * 4);
+                auto problem = makeBatchedGemmProblem(128, 256, 4096, batch);
+                problem.setUseBias(1);
+                problem.setUseGradient(test.gradient);
+                problem.setBias(test.biasEnabled ? rocisa::DataType::Float : rocisa::DataType::None,
+                                test.biasSrc == Tensor::B ? 256 : 128,
+                                0,
+                                test.gradient,
+                                test.biasSrc);
+                problem.setOutputAmaxD(test.amax);
+                problem.setAmaxD(rocisa::DataType::Float, true);
+                problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
+                env.device.persistentFixedGrid = grid;
+                const auto unlimited = solution.computeStreamKDecisions(problem, env.device);
+                ASSERT_EQ(unlimited.reduction, origami::reduction_t::parallel);
+                ASSERT_EQ(unlimited.grid(), grid);
 
-            const size_t partials = 128 * 128 * 4 * tiles * 4;
-            const size_t expected = partials + test.biasBytes + (test.amax ? tiles * 4 : 0);
-            EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), expected);
-            // The previous query differs only by its extra batch factor on partials.
-            EXPECT_EQ(solution.requiredWorkspaceSizeGsu(problem, env.device, 4),
-                      expected + partials * (batch - 1));
+                const size_t partials = 128 * 128 * 4 * grid;
+                const size_t expected = partials + test.biasBytes + (test.amax ? tiles * 4 : 0);
+                EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), expected);
+                // The previous query differs only by its extra batch factor on partials.
+                if(grid % tiles == 0)
+                    EXPECT_EQ(solution.requiredWorkspaceSizeGsu(problem, env.device, grid / tiles),
+                              expected + partials * (batch - 1));
 
-            problem.setWorkspaceSize(expected);
-            const size_t allocated = solution.requiredWorkspaceSize(problem, env.device);
-            ASSERT_EQ(allocated, expected);
-            problem.setWorkspaceSize(allocated);
-            const auto launch = solution.computeStreamKDecisions(problem, env.device);
-            EXPECT_EQ(launch.reduction, origami::reduction_t::parallel);
-            EXPECT_FALSE(launch.workspaceDPFallbackFired);
-            EXPECT_EQ(launch.requiredWorkspaceBytes, partials);
+                for(size_t workspace : {partials - 1, partials, expected - 1, expected})
+                {
+                    SCOPED_TRACE(workspace);
+                    problem.setWorkspaceSize(workspace);
+                    const size_t query  = solution.requiredWorkspaceSize(problem, env.device);
+                    const auto   launch = solution.resolvePersistentSettings(problem, env.device);
+                    const auto   decisions = solution.computeStreamKDecisions(problem, env.device);
 
-            problem.setWorkspaceSize(expected - 1);
-            EXPECT_EQ(solution.requiredWorkspaceSize(problem, env.device), 0u);
+                    EXPECT_EQ(query, workspace >= expected ? expected : 0u);
+                    EXPECT_LE(query, workspace);
+                    EXPECT_EQ(launch.workspaceBytes, query);
+                    EXPECT_EQ(decisions.requiredWorkspaceBytes, query);
+                    EXPECT_EQ(decisions.workspaceDPFallbackFired, query == 0);
+                    EXPECT_EQ(launch.reduction == origami::reduction_t::parallel, query != 0);
+                    EXPECT_EQ(decisions.reduction == origami::reduction_t::parallel, query != 0);
+                    EXPECT_EQ(launch.grid, query != 0 ? grid : tiles);
+                    EXPECT_EQ(decisions.grid(), launch.grid);
+                }
+            }
         }
     }
 }

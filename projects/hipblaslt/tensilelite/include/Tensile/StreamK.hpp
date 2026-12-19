@@ -585,8 +585,9 @@ namespace TensileLite
             bool partialsPresent = false;
             // recomputed: requiredWorkspaceBytes > 0.
             bool workspaceAllocated = false;
-            // recomputed: partials(+work-queue) bytes this launch reserves; 0 when no
-            // partials are needed or the workspace-DP fallback fired.
+            // recomputed: workspace bytes this launch reserves -- the partial tiles,
+            // plus the bias-gradient and amaxD regions under parallel reduction; 0 when
+            // no partials are needed or the workspace-DP fallback fired.
             //
             // WARNING: this is NOT ContractionSolution::requiredWorkspaceSize()'s return
             // value, even though the names are close. requiredWorkspaceSize() is the
@@ -595,9 +596,8 @@ namespace TensileLite
             // kernels, both paths size parallel partial-result storage from the grid,
             // after StreamK::reconcileReduction() demotes parallel to tree for split
             // factors below two. At grid == tiles, the tree path needs no partials
-            // workspace. The parallel query additionally preserves the split-reduction
-            // sizing rules for bias-gradient and amaxD; this snapshot reports the
-            // partials buffer only.
+            // workspace. Under parallel reduction both also count the bias-gradient
+            // and amaxD regions (ContractionSolution::streamKParallelWorkspaceSize()).
             //
             // All three start from the same reduction,
             // ContractionSolution::streamKLaunchReduction(). Changes to any of these
@@ -605,7 +605,7 @@ namespace TensileLite
             // allocate-then-launch flow where the queried size becomes
             // problem.workspaceSize().
             size_t requiredWorkspaceBytes = 0;
-            // recomputed: partials(+work-queue) bytes wanted, before the fit check against
+            // recomputed: the same workspace bytes wanted, before the fit check against
             // givenWorkspaceBytes. Non-zero even when the fallback fires, which is what
             // makes the "wanted vs given" comparison legible in the report.
             size_t idealWorkspaceBytes = 0;

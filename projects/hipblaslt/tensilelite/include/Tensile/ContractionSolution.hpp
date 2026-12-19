@@ -1323,6 +1323,14 @@ namespace TensileLite
                                                  size_t         gsu,
                                                  size_t         tiles) const;
 
+        // Workspace a parallel-reduction Stream-K launch on `grid` workgroups
+        // needs: one partial tile per workgroup plus the bias-gradient and amaxD
+        // regions. `grid` and `tiles` already include the batch count.
+        // Requires tiles > 0 and grid / tiles >= 2, as parallel reduction does
+        // after StreamK::reconcileReduction(); throws otherwise.
+        size_t
+            streamKParallelWorkspaceSize(Problem const& problem, size_t grid, size_t tiles) const;
+
         // The Stream-K grid for a rocRoller custom kernel: the single source of
         // truth for both the launch geometry and the numWGs kernarg, which must
         // never disagree, and for the partial-tile workspace sized from it.
