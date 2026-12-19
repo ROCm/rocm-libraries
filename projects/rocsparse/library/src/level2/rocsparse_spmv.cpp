@@ -115,11 +115,11 @@ rocsparse_status rocsparse::check_spmv_alg(rocsparse_format format, rocsparse_sp
         case rocsparse_spmv_alg_bsr:
         case rocsparse_spmv_alg_coo_atomic:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         }
         }
 
+        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         // LCOV_EXCL_STOP
     }
@@ -142,11 +142,11 @@ rocsparse_status rocsparse::check_spmv_alg(rocsparse_format format, rocsparse_sp
         case rocsparse_spmv_alg_csr_lrb:
         case rocsparse_spmv_alg_csr_nnzsplit:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         }
         }
 
+        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         // LCOV_EXCL_STOP
     }
@@ -168,11 +168,11 @@ rocsparse_status rocsparse::check_spmv_alg(rocsparse_format format, rocsparse_sp
         case rocsparse_spmv_alg_csr_nnzsplit:
         case rocsparse_spmv_alg_sell:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         }
         }
 
+        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         // LCOV_EXCL_STOP
     }
@@ -191,11 +191,11 @@ rocsparse_status rocsparse::check_spmv_alg(rocsparse_format format, rocsparse_sp
         case rocsparse_spmv_alg_csr_lrb:
         case rocsparse_spmv_alg_csr_nnzsplit:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         }
         }
 
+        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         // LCOV_EXCL_STOP
     }
@@ -218,11 +218,11 @@ rocsparse_status rocsparse::check_spmv_alg(rocsparse_format format, rocsparse_sp
         case rocsparse_spmv_alg_csr_nnzsplit:
         case rocsparse_spmv_alg_ell:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         }
         }
 
+        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         // LCOV_EXCL_STOP
     }
@@ -245,11 +245,11 @@ rocsparse_status rocsparse::check_spmv_alg(rocsparse_format format, rocsparse_sp
         case rocsparse_spmv_alg_csr_nnzsplit:
         case rocsparse_spmv_alg_sell:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         }
         }
 
+        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
     }
     }
@@ -783,11 +783,11 @@ namespace rocsparse
         case rocsparse_format_sell:
         case rocsparse_format_bell:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
         }
         }
 
+        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
         // LCOV_EXCL_STOP
     }
@@ -850,11 +850,9 @@ try
 
     // Check if descriptors are initialized
     // Basically this never happens, but I let it here.
-    // LCOV_EXCL_START
     ROCSPARSE_CHECKARG(3, mat, (mat->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(4, x, (x->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(6, y, (y->init == false), rocsparse_status_not_initialized);
-    // LCOV_EXCL_STOP
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::spmv(handle,
                                               trans,

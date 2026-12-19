@@ -89,6 +89,7 @@ extern "C" {
 *  \retval     rocsparse_status_success the operation completed successfully.
 *  \retval     rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval     rocsparse_status_invalid_size \p mb, \p nb, or \p block_dim is invalid.
+*  \retval     rocsparse_status_not_implemented \p block_dim is not supported.
 *  \retval     rocsparse_status_invalid_pointer \p bsr_val,
 *              \p bsr_row_ptr, \p bsr_col_ind, \p csr_val, \p csr_row_ptr, or
 *              \p csr_col_ind pointer is invalid.

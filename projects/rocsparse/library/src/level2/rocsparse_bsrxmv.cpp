@@ -49,7 +49,6 @@ rocsparse_status rocsparse::bsrxmv_template_dispatch(rocsparse_handle          h
 {
     ROCSPARSE_ROUTINE_TRACE;
 
-    // LCOV_EXCL_START
     // Run different bsrxmv kernels
     if(handle->wavefront_size == 32)
     {
@@ -70,7 +69,6 @@ rocsparse_status rocsparse::bsrxmv_template_dispatch(rocsparse_handle          h
                                    descr->base);
         return rocsparse_status_success;
     }
-    // LCOV_EXCL_STOP
 
     if(block_dim == 2)
     {

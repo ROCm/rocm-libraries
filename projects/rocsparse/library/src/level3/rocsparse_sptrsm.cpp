@@ -408,9 +408,7 @@ namespace rocsparse
             case rocsparse_format_bell:
             case rocsparse_format_sell:
             {
-                // LCOV_EXCL_START
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-                // LCOV_EXCL_STOP
             }
             }
         }
@@ -644,11 +642,9 @@ try
 
     // Check if descriptors are initialized
     // Basically this never happens, but I let it here.
-    // LCOV_EXCL_START
     ROCSPARSE_CHECKARG(2, A, (A->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(3, X, (X->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(4, Y, (Y->init == false), rocsparse_status_not_initialized);
-    // LCOV_EXCL_STOP
 
     //
     // Batch count is driven by Y, batch_stride = 0 is not allowed if batch_count > 1.

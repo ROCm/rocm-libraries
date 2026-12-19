@@ -104,7 +104,6 @@ rocsparse_status
     return rocsparse_status_success;
 }
 
-// LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_spgeam_alg value_)
 {
@@ -116,8 +115,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_spgeam_alg value_)
         CASE(rocsparse_spgeam_alg_default);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_spgeam_stage value_)
@@ -135,8 +136,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_spgeam_stage value_)
         CASE(rocsparse_spgeam_stage_numeric_analysis);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_spgeam_input value_)
@@ -155,8 +158,10 @@ const char* rocsparse::enum_utils::to_string(rocsparse_spgeam_input value_)
         CASE(rocsparse_spgeam_input_scalar_beta);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
+// LCOV_EXCL_STOP
 
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_spgeam_output value_)
@@ -169,6 +174,7 @@ const char* rocsparse::enum_utils::to_string(rocsparse_spgeam_output value_)
         CASE(rocsparse_spgeam_output_nnz);
 #undef CASE
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
 // LCOV_EXCL_STOP

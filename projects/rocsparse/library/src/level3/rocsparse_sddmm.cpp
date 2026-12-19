@@ -36,7 +36,6 @@
 
 #include "rocsparse_sddmm.hpp"
 
-// LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_sddmm_alg value_)
 {
@@ -50,6 +49,7 @@ const char* rocsparse::enum_utils::to_string(rocsparse_sddmm_alg value_)
     case deprecated_rocsparse_sddmm_alg_dense:
         return "rocsparse_sddmm_alg_dense";
     }
+    // LCOV_EXCL_START
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 }
 // LCOV_EXCL_STOP
@@ -410,7 +410,6 @@ namespace rocsparse
         {
             sddmm_buffer_size_function_[0] = it->second;
         }
-        // LCOV_EXCL_START
         else
         {
             std::stringstream sstr;
@@ -425,7 +424,6 @@ namespace rocsparse
             RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
                                                    sstr.str().c_str());
         }
-        // LCOV_EXCL_STOP
 
         return rocsparse_status_success;
     }
@@ -883,7 +881,6 @@ namespace rocsparse
         {
             sddmm_preprocess_function_[0] = it->second;
         }
-        // LCOV_EXCL_START
         else
         {
             std::stringstream sstr;
@@ -898,7 +895,6 @@ namespace rocsparse
             RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
                                                    sstr.str().c_str());
         }
-        // LCOV_EXCL_STOP
 
         return rocsparse_status_success;
     }
@@ -1356,7 +1352,6 @@ namespace rocsparse
         {
             sddmm_function_[0] = it->second;
         }
-        // LCOV_EXCL_START
         else
         {
             std::stringstream sstr;
@@ -1371,7 +1366,6 @@ namespace rocsparse
             RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value,
                                                    sstr.str().c_str());
         }
-        // LCOV_EXCL_STOP
 
         return rocsparse_status_success;
     }

@@ -440,6 +440,23 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_convert_scalar.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gcoo2csr.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_coo2csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gell2csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_ell2csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gbsr2csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_bsr2csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gcsc2csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gcsr2bsr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_csr2bsr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_calculate_nnz.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gcsr2bsr_nnz.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_csr2bsr_nnz.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gcsr2coo.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gcsr2csc.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gcsr2ell.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_csr2ell_width.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_csr2ell.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_nnz.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_sparse_to_csr_to_sparse.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/primitives/rocsparse_exclusive_scan.cpp
   # Added at this (extras) leaf for unit_test_internal_primitives_host_extras.cpp:
   # sort_csr_column_indices / radix_sort_pairs primitive host wrappers.
@@ -483,6 +500,50 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   # header, called by nothing in the library and hidden in librocsparse
   # (AISPARSE-921).
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_internal_spmat_print.cpp
+  # GEBSRMV row-block-dim leaf TUs for unit_test_device_lcov_level2.cpp.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_1.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_2.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_3.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_4.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_5_8.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_9_12.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_13_16.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_gebsrmv_template_row_block_dim_17_inf.cpp
+  # Level-3 internal SDDMM format specializations, SDDMM enum_utils::to_string,
+  # and coomm_analysis_template for unit_test_device_lcov_level3.cpp.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_coo2dense.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_coo.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_coo_aos.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_csc.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm_ell.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_sddmm.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level3/rocsparse_coomm_analysis_impl.cpp
+  # Added for unit_test_device_lcov_other.cpp: hidden internal routines and
+  unit_test_device_lcov_pass2_level2.cpp
+  unit_test_device_lcov_pass2_level3.cpp
+  unit_test_device_lcov_pass2_conv.cpp
+  unit_test_device_lcov_pass2_other.cpp
+  # enum_utils::to_string specializations.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/auxiliary/dnvec_copy_data/rocsparse_dnvec_copy_data.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/gtsv/rocsparse_gtsv_interleaved_batch.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_preprocess.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_async_inplace.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_async_split.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_sync_split.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0/rocsparse_csritilu0_sync_split_fusion.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_spmat.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_coo.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_csc.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_csr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_ell.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_gebsr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_coo_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_csc_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_csr_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_ell_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/util/rocsparse_check_matrix_gebsr_buffer_size.cpp
 )
 
 # Keep f32 subnormals in convert_array, as library/CMakeLists.txt does for the library.
@@ -534,6 +595,9 @@ add_executable(rocsparse-unit-test-device
 # built into the executable, not symbols imported from the shared library).
 target_compile_definitions(rocsparse-unit-test-device
   PRIVATE GOOGLE_TEST ROCSPARSE_STATIC_DEFINE ROCSPARSE_KEEP_INTERNAL_U16)
+if(BUILD_ROCSPARSE_ILP64)
+  target_compile_definitions(rocsparse-unit-test-device PRIVATE rocsparse_ILP64)
+endif()
 target_compile_options(rocsparse-unit-test-device PRIVATE
   -Wno-deprecated
   -Wno-unused-command-line-argument
@@ -548,6 +612,7 @@ target_include_directories(rocsparse-unit-test-device PRIVATE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/precond/itilu0>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/extra>
 )
 
 # hip::device provides the HIP device-compilation flags (-x hip, --offload-arch).

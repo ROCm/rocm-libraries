@@ -36,12 +36,10 @@ rocsparse_status rocsparse::gcreate_identity_permutation(rocsparse_handle    han
 
     switch(idx_type)
     {
-    // LCOV_EXCL_START
     case deprecated_rocsparse_indextype_u16:
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
     }
-    // LCOV_EXCL_STOP
     case rocsparse_indextype_i32:
     {
         int32_t local_nnz;
@@ -61,7 +59,5 @@ rocsparse_status rocsparse::gcreate_identity_permutation(rocsparse_handle    han
         return rocsparse_status_success;
     }
     }
-    // LCOV_EXCL_START
     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-    // LCOV_EXCL_STOP
 }

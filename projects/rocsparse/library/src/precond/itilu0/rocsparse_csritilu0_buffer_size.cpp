@@ -28,7 +28,6 @@
 #include "rocsparse_csritilu0_driver.hpp"
 #include "rocsparse_enum_utils.hpp"
 
-// LCOV_EXCL_START
 template <>
 const char* rocsparse::enum_utils::to_string(rocsparse_itilu0_alg value)
 {
@@ -47,7 +46,6 @@ const char* rocsparse::enum_utils::to_string(rocsparse_itilu0_alg value)
     }
     THROW_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
 };
-// LCOV_EXCL_STOP
 
 template <>
 bool rocsparse::enum_utils::is_invalid(rocsparse_itilu0_alg value)
@@ -97,7 +95,6 @@ namespace rocsparse
             return rocsparse_status_success;
         }
 
-        // LCOV_EXCL_START
         case deprecated_rocsparse_itilu0_alg_sync_split_fusion:
         {
             RETURN_IF_ROCSPARSE_ERROR(
@@ -105,12 +102,9 @@ namespace rocsparse
                      buffer_size<I, J>::run(parameters...)));
             return rocsparse_status_success;
         }
-            // LCOV_EXCL_STOP
         }
 
-        // LCOV_EXCL_START
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_value);
-        // LCOV_EXCL_STOP
     }
 }
 

@@ -348,9 +348,7 @@ namespace rocsparse
         case rocsparse_format_sell:
         case rocsparse_format_coo_aos:
         {
-            // LCOV_EXCL_START
             RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_not_implemented);
-            // LCOV_EXCL_STOP
         }
         }
         // LCOV_EXCL_START
@@ -398,11 +396,9 @@ try
 
     // Check if descriptors are initialized
     // Basically this never happens, but I let it here.
-    // LCOV_EXCL_START
     ROCSPARSE_CHECKARG(3, mat, (mat->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(4, x, (x->init == false), rocsparse_status_not_initialized);
     ROCSPARSE_CHECKARG(5, y, (y->init == false), rocsparse_status_not_initialized);
-    // LCOV_EXCL_STOP
     ROCSPARSE_CHECKARG(3, mat, (mat->batch_count != 1), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(4, x, (x->batch_count != 1), rocsparse_status_not_implemented);
     ROCSPARSE_CHECKARG(5, y, (y->batch_count != 1), rocsparse_status_not_implemented);
