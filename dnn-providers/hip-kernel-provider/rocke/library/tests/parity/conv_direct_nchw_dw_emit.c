@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_direct_nchw_dw.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -218,6 +219,7 @@ static rocke_kernel_def_t* build_cfg(int idx, rocke_ir_builder_t* b, const char*
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: conv_direct_nchw_dw_emit <config_index> [ll|ir|verify]\n");
