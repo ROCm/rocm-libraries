@@ -328,6 +328,11 @@ std::vector<size_t> get_sizes()
 
 std::vector<seed_type> get_seeds()
 {
+  if (use_fixed_seeds)
+  {
+    return fixed_seeds;
+  }
+
   std::vector<seed_type> seeds;
   std::random_device rng;
   std::copy(prng_seeds.begin(), prng_seeds.end(), std::back_inserter(seeds));

@@ -55,8 +55,7 @@ void generate_needles(const std::vector<KeyType>& input, std::vector<KeyType>& o
         output[indices.size() + i] = out_of_bounds_vals[i];
 
     // Mix up the in-bounds and out-of-bounds values to make the test a bit more robust
-    std::random_device         rd;
-    std::default_random_engine gen(rd());
+    std::default_random_engine gen(seed_value);
     std::shuffle(output.begin(), output.end(), gen);
 }
 
@@ -91,7 +90,7 @@ TEST(TestHipGraphAlgs, SortAndSearch)
     HIP_CHECK(hipSetDevice(device_id));
 
     // Generate data on the host
-    const seed_type seed_value = seeds[random_seeds_count - 1];
+    const seed_type seed_value = seeds[0];
     SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
     SCOPED_TRACE(testing::Message() << "with sort_data_size = " << sort_data_size);
     SCOPED_TRACE(testing::Message() << "with search_needle_size = " << search_needle_size);

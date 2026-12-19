@@ -387,7 +387,8 @@ TEST(rocrand_kernel_mtgp32, rocrand)
     state_type* states;
     HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * 8));
 
-    ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, 0));
+    ROCRAND_CHECK(
+        rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, get_fixed_seed_or(0)));
 
     const size_t  output_size = 8192;
     unsigned int* output;
@@ -437,7 +438,10 @@ TEST(rocrand_kernel_mtgp32, rocrand_modify_state_after_call)
         SCOPED_TRACE(use_block_copy ? "restore with rocrand_mtgp32_block_copy"
                                     : "reload with an assignment by one thread");
 
-        ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, blocks, 0));
+        ROCRAND_CHECK(rocrand_make_state_mtgp32(states,
+                                                mtgp32dc_params_fast_11213,
+                                                blocks,
+                                                get_fixed_seed_or(0)));
         if(use_block_copy)
             rocrand_restore_after_call_kernel<<<dim3(blocks), dim3(threads), 0, 0>>>(states,
                                                                                      mismatches,
@@ -468,7 +472,8 @@ TEST(rocrand_kernel_mtgp32, rocrand_uniform)
     state_type* states;
     HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * 8));
 
-    ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, 0));
+    ROCRAND_CHECK(
+        rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, get_fixed_seed_or(0)));
 
     const size_t output_size = 8192;
     float*       output;
@@ -500,7 +505,8 @@ TEST(rocrand_kernel_mtgp32, rocrand_normal)
     state_type* states;
     HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * 8));
 
-    ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, 0));
+    ROCRAND_CHECK(
+        rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, get_fixed_seed_or(0)));
 
     // 2^20 values (even blocks: rocrand_normal2, odd blocks: rocrand_normal). The standard error is
     // ~0.001 for the mean and ~0.0014 for the variance, so the tolerances below are ~5-7 standard
@@ -543,7 +549,8 @@ TEST(rocrand_kernel_mtgp32, rocrand_normal_double)
     state_type* states;
     HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * 8));
 
-    ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, 0));
+    ROCRAND_CHECK(
+        rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, get_fixed_seed_or(0)));
 
     const size_t output_size = 8192;
     double*      output;
@@ -579,7 +586,8 @@ TEST(rocrand_kernel_mtgp32, rocrand_log_normal)
     state_type* states;
     HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * 8));
 
-    ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, 0));
+    ROCRAND_CHECK(
+        rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, get_fixed_seed_or(0)));
 
     const size_t output_size = 8192;
     float*       output;
@@ -619,7 +627,8 @@ TEST(rocrand_kernel_mtgp32, rocrand_log_normal_double)
     state_type* states;
     HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * 8));
 
-    ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, 0));
+    ROCRAND_CHECK(
+        rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, get_fixed_seed_or(0)));
 
     const size_t output_size = 8192;
     double*      output;
@@ -664,7 +673,8 @@ TEST_P(rocrand_kernel_mtgp32_poisson, rocrand_poisson)
     state_type* states;
     HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * 8));
 
-    ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, 0));
+    ROCRAND_CHECK(
+        rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, get_fixed_seed_or(0)));
 
     const size_t  output_size = 8192;
     unsigned int* output;
@@ -705,7 +715,8 @@ TEST_P(rocrand_kernel_mtgp32_poisson, rocrand_discrete)
     state_type* states;
     HIP_CHECK(hipMallocHelper(&states, sizeof(state_type) * 8));
 
-    ROCRAND_CHECK(rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, 0));
+    ROCRAND_CHECK(
+        rocrand_make_state_mtgp32(states, mtgp32dc_params_fast_11213, 8, get_fixed_seed_or(0)));
 
     rocrand_discrete_distribution discrete_distribution;
     ROCRAND_CHECK(rocrand_create_poisson_distribution(lambda, &discrete_distribution));
