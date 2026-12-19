@@ -63,7 +63,7 @@ set(CMAKE_CXX_FLAGS_MINSIZEREL "${CMAKE_CXX_FLAGS_MINSIZEREL} -O2 -DNDEBUG") # c
 include(CheckCXXCompilerFlag)
 check_cxx_compiler_flag("--offload-jobs=4" CXX_COMPILER_SUPPORTS_OFFLOAD_JOBS)
 if(CXX_COMPILER_SUPPORTS_OFFLOAD_JOBS)
-  set(ROCWMMA_OFFLOAD_JOBS_FLAG "--offload-jobs=4")
+  set(ROCWMMA_OFFLOAD_JOBS_FLAG "--offload-jobs=1")
 else()
   check_cxx_compiler_flag("-parallel-jobs=4" CXX_COMPILER_SUPPORTS_PARALLEL_JOBS)
   if(CXX_COMPILER_SUPPORTS_PARALLEL_JOBS)
