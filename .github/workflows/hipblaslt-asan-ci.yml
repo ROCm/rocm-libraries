@@ -353,11 +353,14 @@ jobs:
           SHARD_INDEX: 1
           TOTAL_SHARDS: 1
           HOST_ASAN_HANG_RETRIES: "1"
-          # Per-phase limits, in seconds. Other tiers keep the binary defaults.
+          # Per-phase limits in seconds, about twice the slowest passing test.
+          # gfx942 standard: DebugEnvMatmul_pre_checkin.* takes up to 460 s.
+          # Other tiers keep the binary defaults.
           HIPBLASLT_TEST_TIMEOUT: >-
             ${{ matrix.component == 'hipblaslt' &&
                 ((needs.setup.outputs.test_type == 'quick' && '120') ||
-                 (needs.setup.outputs.test_type == 'standard' && '450')) || '' }}
+                 (needs.setup.outputs.test_type == 'standard' &&
+                  ((matrix.family == 'gfx942' && '920') || '500'))) || '' }}
           HIPSPARSELT_TEST_TIMEOUT: >-
             ${{ matrix.component == 'hipsparselt' &&
                 ((needs.setup.outputs.test_type == 'quick' && '60') ||
