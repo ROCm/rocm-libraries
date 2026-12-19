@@ -34,9 +34,9 @@ from geko.search import SEARCH_PROFILES
 logger = logging.getLogger("GEKO")
 
 # Timing used to benchmark every size against every solution of a cluster: the
-# adaptive "fast" search profile, with cache flushing. 
+# adaptive "fast" search profile, without cache flushing (ranking only).
 PRUNE_PROFILE = "fast"
-PRUNE_FLUSH = True
+PRUNE_FLUSH = False
 
 
 def cluster_solutions(lib: Library, other_keys: Sequence[str] = None) -> dict:
