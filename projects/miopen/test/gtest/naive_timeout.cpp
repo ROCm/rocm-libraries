@@ -55,7 +55,9 @@
 #include <miopen/convolution.hpp>
 #include <miopen/find_db.hpp>
 #include <miopen/solver_id.hpp>
+#include <miopen/conv/naive_warmup.hpp>
 #include <miopen/conv/problem_description.hpp>
+#include <miopen/hipoc_kernel.hpp>
 #include <miopen/conv/solver_finders.hpp>
 
 #include "get_handle.hpp"
@@ -266,6 +268,30 @@ void RunLegacyFindWithoutWorkspace(miopenHandle_t handle, LegacyFind& found)
 } // namespace
 
 using GPU_NaiveTimeout_FP32 = ::testing::TestWithParam<int>;
+
+// Model a host that resumes after the deadline, without relying on scheduler timing.
+// Use the measured interval itself to test both sides of the device-time budget.
+TEST_P(GPU_NaiveTimeout_FP32, CompletedWarmupAfterHostDeadline)
+{
+    const auto start = miopen::make_hip_event();
+    const auto stop  = miopen::make_hip_event();
+    ConvBuffers buffers;
+    constexpr std::size_t bytes = 1024 * 1024;
+    ASSERT_EQ(hipMalloc(&buffers.x, bytes), hipSuccess);
+    ASSERT_EQ(hipEventRecord(start.get(), nullptr), hipSuccess);
+    ASSERT_EQ(hipMemsetAsync(buffers.x, 0, bytes, nullptr), hipSuccess);
+    ASSERT_EQ(hipEventRecord(stop.get(), nullptr), hipSuccess);
+    ASSERT_EQ(hipEventSynchronize(stop.get()), hipSuccess);
+
+    float elapsed = 0.0f;
+    ASSERT_EQ(hipEventElapsedTime(&elapsed, start.get(), stop.get()), hipSuccess);
+    ASSERT_GT(elapsed, 0.0f);
+    const auto expired = std::chrono::steady_clock::time_point::min();
+    const auto result = miopen::conv::WaitForNaiveWarmup(start.get(), stop.get(), expired, elapsed);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_FLOAT_EQ(*result, elapsed);
+    EXPECT_FALSE(miopen::conv::WaitForNaiveWarmup(start.get(), stop.get(), expired, elapsed / 2));
+}
 
 // With MIOPEN_NAIVE_TIMEOUT=0 (opt-out), a naive solver must appear somewhere in the
 // results, confirming that the timeout logic did not fire.
