@@ -40,6 +40,30 @@ inline bool anyOperandIsRuntimePassByValue(
     return false;
 }
 
+// Returns true if any of the given operand uids resolves to a pass-by-value
+// tensor in ANY state (compile-time constant, runtime-with-default, or pure
+// runtime user-supplied). Builders that only read device buffers from the
+// variant pack and ignore TensorAttributes.value use this so the harness falls
+// back to the CPU reference instead of reading uninitialized/random device
+// buffers.
+inline bool anyOperandIsPassByValue(
+    const std::unordered_map<int64_t,
+                             const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
+        tensorMap,
+    const std::vector<int64_t>& operandUids)
+{
+    for(const int64_t uid : operandUids)
+    {
+        const auto it = tensorMap.find(uid);
+        if(it != tensorMap.end()
+           && hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(it->second))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 class IGpuGraphNodePlanBuilder
 {
 public:
