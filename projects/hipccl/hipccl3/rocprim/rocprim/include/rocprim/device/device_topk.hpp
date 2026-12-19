@@ -220,7 +220,8 @@ hipError_t topk_impl(void*                      temporary_storage,
     {
         return hipErrorInvalidValue;
     }
-    K = static_cast<SizeOut>(std::min(common_size_t{K}, static_cast<common_size_t>(size)));
+    K = static_cast<SizeOut>(
+        std::min(static_cast<common_size_t>(K), static_cast<common_size_t>(size)));
 
     if(temporary_storage == nullptr)
     {

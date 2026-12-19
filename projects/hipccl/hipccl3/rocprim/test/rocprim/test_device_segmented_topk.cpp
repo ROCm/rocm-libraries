@@ -762,6 +762,7 @@ TYPED_TEST(RocprimDeviceSegmentedTopkTests, SegmentedTopkPairs)
 
 template<class config,
          bool descending,
+         bool ordered,
          bool stable,
          class decomposer_t,
          bool use_graphs,
@@ -796,7 +797,7 @@ void segmented_topk_large_sizes_test(bool debug_synchronous)
 
         SCOPED_TRACE(testing::Message() << "with k = " << k);
 
-        using offset_type = unsigned int;
+        using offset_type = size_in_type;
         std::vector<offset_type> offsets;
         unsigned int             segments_count = 0;
         size_t                   offset         = 0;
@@ -840,18 +841,19 @@ void segmented_topk_large_sizes_test(bool debug_synchronous)
 
         // Get size of d_temp_storage
         size_t temp_storage_size_bytes;
-        HIP_CHECK((rocprim::segmented_topk<config, descending, true, false>(nullptr,
-                                                                            temp_storage_size_bytes,
-                                                                            input_it,
-                                                                            d_output.get(),
-                                                                            size,
-                                                                            k,
-                                                                            segments_count,
-                                                                            d_offsets.get(),
-                                                                            d_offsets.get() + 1,
-                                                                            decomposer,
-                                                                            stream,
-                                                                            debug_synchronous)));
+        HIP_CHECK((rocprim::segmented_topk<config, descending, ordered, false, stable>(
+            nullptr,
+            temp_storage_size_bytes,
+            input_it,
+            d_output.get(),
+            size,
+            k,
+            segments_count,
+            d_offsets.get(),
+            d_offsets.get() + 1,
+            decomposer,
+            stream,
+            debug_synchronous)));
 
         // temp_storage_size_bytes must be >0
         ASSERT_GT(temp_storage_size_bytes, 0);
@@ -874,7 +876,7 @@ void segmented_topk_large_sizes_test(bool debug_synchronous)
         }
 
         // Run
-        HIP_CHECK((rocprim::segmented_topk<config, descending, true, false, stable>(
+        HIP_CHECK((rocprim::segmented_topk<config, descending, ordered, false, stable>(
             d_temp_storage.get(),
             temp_storage_size_bytes,
             input_it,
@@ -918,6 +920,7 @@ void segmented_topk_large_sizes_test(bool debug_synchronous)
 TEST(RocprimDeviceSegmentedTopkTests, SegmentedTopkLargeSizesStable)
 {
     constexpr bool descending            = false;
+    constexpr bool ordered               = true;
     constexpr bool stable                = true;
     using decomposer_t                   = rocprim::identity_decomposer;
     using config                         = rocprim::default_config;
@@ -931,6 +934,7 @@ TEST(RocprimDeviceSegmentedTopkTests, SegmentedTopkLargeSizesStable)
     // Same data type for 'size' and 'k'
     segmented_topk_large_sizes_test<config,
                                     descending,
+                                    ordered,
                                     stable,
                                     decomposer_t,
                                     use_graphs,
@@ -939,9 +943,10 @@ TEST(RocprimDeviceSegmentedTopkTests, SegmentedTopkLargeSizesStable)
                                     size_out_type>(debug_synchronous);
 }
 
-TEST(RocprimDeviceSegmentedTopkTests, TopkLargeSizesUnstable)
-{    
+TEST(RocprimDeviceSegmentedTopkTests, SegmentedTopkLargeSizesUnstable)
+{
     constexpr bool descending            = false;
+    constexpr bool ordered               = true;
     constexpr bool stable                = false;
     using decomposer_t                   = rocprim::identity_decomposer;
     using config                         = rocprim::default_config;
@@ -955,6 +960,33 @@ TEST(RocprimDeviceSegmentedTopkTests, TopkLargeSizesUnstable)
     // Same data type for 'size' and 'k'
     segmented_topk_large_sizes_test<config,
                                     descending,
+                                    ordered,
+                                    stable,
+                                    decomposer_t,
+                                    use_graphs,
+                                    use_indirect_iterator,
+                                    size_in_type,
+                                    size_out_type>(debug_synchronous);
+}
+
+TEST(RocprimDeviceSegmentedTopkTests, SegmentedAirTopkLargeSizes)
+{    
+    constexpr bool descending            = false;
+    constexpr bool ordered               = false;
+    constexpr bool stable                = false;
+    using decomposer_t                   = rocprim::identity_decomposer;
+    using config                         = rocprim::default_config;
+    using size_in_type                   = std::size_t;
+    using size_out_type                  = std::size_t;
+    const bool     debug_synchronous     = false;
+    constexpr bool use_graphs            = false;
+    constexpr bool use_indirect_iterator = false;
+
+    // Radix Segmented TopK
+    // Same data type for 'size' and 'k'
+    segmented_topk_large_sizes_test<config,
+                                    descending,
+                                    ordered,
                                     stable,
                                     decomposer_t,
                                     use_graphs,
