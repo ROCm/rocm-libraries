@@ -31,10 +31,11 @@ the wide-DMA persistent body (head size 128, block_n 64) against the wide-DMA bo
 the ``gqa_pair`` order, its packed form. Both engines: the C++ kernels come from
 ``rocke_library_engine``.
 
-The pull-request tier checks, per head size and body, the smallest and the largest
-tile that body is built with (the first and the last that
-``gfx950_dense_tile_legality`` admits for it); the tiles between them are marked
-``exhaustive`` and run in the comprehensive tier.
+The pull-request tier checks, per head size and body, the first and the last tile
+``gfx950_dense_tile_legality`` admits for that body, plus the first tile it admits
+for each distinct ``block_n``, so every KV tile width runs on every pull request
+whatever order the legality list is in; the other tiles are marked ``exhaustive``
+and run in the comprehensive tier.
 """
 
 from __future__ import annotations
@@ -104,9 +105,14 @@ def _cases():
                 )
                 if not body.startswith("wide_dma") or (head_size, block_n) == (128, 64)
             ]
-            # The smallest and the largest tile of the body run on every pull
-            # request; the tiles between them are the exhaustive sweep.
-            extremes = {tiles[0], tiles[-1]} if tiles else set()
+            # The first and the last tile of the body in legality order, and the
+            # first tile of each distinct block_n, run on every pull request; the
+            # other tiles are the exhaustive sweep.
+            pr_tier = {tiles[0], tiles[-1]} if tiles else set()
+            first_per_block_n = {}
+            for tile in tiles:
+                first_per_block_n.setdefault(tile[1], tile)
+            pr_tier.update(first_per_block_n.values())
             for block_m, block_n in tiles:
                 yield pytest.param(
                     head_size,
@@ -116,7 +122,7 @@ def _cases():
                     id=f"d{head_size}-m{block_m}-n{block_n}-{body}",
                     marks=(
                         ()
-                        if (block_m, block_n) in extremes
+                        if (block_m, block_n) in pr_tier
                         else (pytest.mark.exhaustive,)
                     ),
                 )
