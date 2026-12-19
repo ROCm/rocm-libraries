@@ -6106,7 +6106,8 @@ struct M256Hc4TestCase
     int window_size_right;
     bool has_lse;
     bool expect_hc4;
-    bool is_batch_bshd = false;
+    bool is_batch_bshd                 = false;
+    const char* expected_tile_override = nullptr;
 };
 
 template <typename TypeConfig>
@@ -6353,7 +6354,10 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
         << c.label << ": " << selected_kernel;
     const bool expect_hc4_effective = c.expect_hc4 && (ck_tile::get_max_cluster_size() >= 4);
     const bool expect_m128n256 = expect_hc4_effective && std::is_same_v<TypeConfig, FmhaFwdBf16>;
-    EXPECT_NE(selected_kernel.find(expect_m128n256 ? "b128x256" : "b256x128"), std::string::npos)
+    const char* expected_tile  = c.expected_tile_override != nullptr
+                                     ? c.expected_tile_override
+                                     : (expect_m128n256 ? "b128x256" : "b256x128");
+    EXPECT_NE(selected_kernel.find(expected_tile), std::string::npos)
         << c.label << ": " << selected_kernel;
     if(expect_hc4_effective)
     {
@@ -6673,5 +6677,181 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
     else
     {
         GTEST_SKIP() << "D128 M256 qr_tdm_sched hc4 test is bf16/fp16 only";
+    }
+}
+
+TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
+{
+    if constexpr(std::is_same_v<DataTypeConfig, FmhaFwdBf16>)
+    {
+        if(!ck_tile::is_gfx125_supported())
+            GTEST_SKIP() << "gfx1250 D128 M128xN128 qr_tdm_sched hc4 test requires gfx125x";
+        EXPECT_GE(ck_tile::get_max_cluster_size(), 4)
+            << "gfx1250 runtime must report cluster size >= 4 for M128xN128 hc4";
+
+        const std::vector<M256Hc4TestCase> cases = {
+            // Short Dense (1K/2K, BSHD & BHSD, R=4 & R=8, unaligned K, with/without LSE) ->
+            // b128x128 _o2_hc4.
+            {"Batch1KDenseR8BshdNoLse",
+             false,
+             8,
+             1,
+             {1024},
+             {1024},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             false,
+             true,
+             true,
+             "b128x128"},
+            {"Batch2KDenseR4BhsdOddKLse",
+             false,
+             4,
+             1,
+             {2048},
+             {2053},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             true,
+             true,
+             false,
+             "b128x128"},
+            // Short Causal (1K/2K/4K, top-left & bottom-right, unaligned Q & K, LSE=0/1).
+            {"Batch1KCausalTopLeftR8BshdNoLse",
+             false,
+             8,
+             1,
+             {1024},
+             {1024},
+             mask_enum::mask_top_left,
+             -1,
+             0,
+             false,
+             true,
+             true,
+             "b128x128"},
+            {"Batch2KCausalBottomRightR4OddQKLse",
+             false,
+             4,
+             1,
+             {2114},
+             {2115},
+             mask_enum::mask_bottom_right,
+             -1,
+             0,
+             true,
+             true,
+             true,
+             "b128x128"},
+            {"Batch4KCausalBottomRightR8BhsdLse",
+             false,
+             8,
+             1,
+             {4096},
+             {4096},
+             mask_enum::mask_bottom_right,
+             -1,
+             0,
+             true,
+             true,
+             false,
+             "b128x128"},
+            // SWA 2048 (aligned and unaligned window / K, BSHD & BHSD, LSE=0/1).
+            {"Batch2KSwa2048R8BshdNoLse",
+             false,
+             8,
+             1,
+             {2048},
+             {2048},
+             mask_enum::mask_bottom_right,
+             2047,
+             0,
+             false,
+             true,
+             true,
+             "b128x128"},
+            {"Batch4KSwa2048UnalignedR4BshdLse",
+             false,
+             4,
+             1,
+             {4130},
+             {4165},
+             mask_enum::mask_top_left,
+             2066,
+             0,
+             true,
+             true,
+             true,
+             "b128x128"},
+            // Group-mode varlen Dense & ragged empty-KV Causal (1-tile, 2-tile, 3-tile, empty-KV
+            // early exit + mixed empty/valid rows within one 128-row tile) with LSE.
+            // Use >= 320 M128 blocks (> 256 CUs and > 96 CUs) so group mode selects b128x128
+            // instead of the low-grid b64x128 M64 group tile.
+            {"GroupDenseVarlenShortR8Lse",
+             true,
+             16,
+             2,
+             {128, 192, 256, 300, 512},
+             {64, 128, 256, 384, 1025},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             true,
+             true,
+             false,
+             "b128x128"},
+            {"GroupCausalRaggedEmptyKvR4Lse",
+             true,
+             16,
+             4,
+             {2048, 500},
+             {2048, 100},
+             mask_enum::mask_bottom_right,
+             -1,
+             0,
+             true,
+             true,
+             false,
+             "b128x128"},
+            // MHA (R=1) and GQA (R=2) must fall back to _hc1 b128x128 and stay exact.
+            {"FallbackMhaR1Swa2048",
+             false,
+             4,
+             4,
+             {4096},
+             {4097},
+             mask_enum::mask_bottom_right,
+             2047,
+             0,
+             false,
+             false,
+             true,
+             "b128x128"},
+            {"FallbackGqaR2Causal2K",
+             false,
+             4,
+             2,
+             {2048},
+             {2049},
+             mask_enum::mask_bottom_right,
+             -1,
+             0,
+             true,
+             false,
+             true,
+             "b128x128"},
+        };
+
+        for(const auto& c : cases)
+        {
+            SCOPED_TRACE(c.label);
+            RunQrTdmSchedM256Hc4Case<DataTypeConfig>(c);
+        }
+    }
+    else
+    {
+        GTEST_SKIP() << "D128 M128xN128 qr_tdm_sched hc4 test is bf16 only";
     }
 }

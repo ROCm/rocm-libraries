@@ -635,14 +635,21 @@ CanMapFmhaFwdM256StreamOrder(const FmhaFwdWorkgroupFeatures& features,
         static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk > 0 ? nhead_ratio_qk : index_t{1}));
     const uint64_t total64 = static_cast<uint64_t>(B) * H * T;
     const uint64_t g64     = static_cast<uint64_t>(T) * R;
-    if(R == 0u || (H % R) != 0u || (R % kHc) != 0u || total64 > 0xffffffffULL ||
-       g64 > 0xffffffffULL)
+    if(R == 0u || (R & (kHc - 1u)) != 0u || total64 > 0xffffffffULL || g64 > 0xffffffffULL)
         return false;
     if constexpr(!HasMask)
     {
-        if(g64 < Config::kTargetCus)
+        // On 256-CU / 8-XCC gfx1250, G == 256 (e.g. 8K Dense with double_q_tiles: T=32, R=8)
+        // performs better with cluster-safe Q-outer head-parallel fallback (all 16 KV heads
+        // active in parallel); require G > 256 (> 1 full wave per KV stream) on 256-CU while
+        // keeping G >= 256 on 96-CU where 8K Dense spans multiple 96-CU waves per KV stream.
+        const uint64_t min_g =
+            features.enable_256cu_wgp_l2 ? (Config::kTargetCus + 1u) : Config::kTargetCus;
+        if(g64 < min_g)
             return false;
     }
+    if((FmhaFwdIsPow2U32(R) ? (H & (R - 1u)) : (H % R)) != 0u)
+        return false;
     return true;
 }
 
@@ -674,7 +681,7 @@ MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
     const uint32_t w_in_cluster = L & (kHc - 1u);
     const uint32_t total_c      = (B * H * T) >> kHcShift;
     const uint32_t R_c          = R >> kHcShift;
-    const uint32_t HKV          = H / R;
+    const uint32_t HKV          = FmhaFwdIsPow2U32(R) ? (H >> FmhaFwdCtzU32(R)) : (H / R);
     const uint32_t G_c          = T * R_c;
 
     uint32_t stream_c = cluster_id;
@@ -764,11 +771,18 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         // Hardware groups HeadCluster consecutive block.head values along grid.x into one cluster
         // sharing (block.tile, block.batch). Never fall through to HeadMajor, BhsdXcd, GridXcd,
         // or GroupKvHeadSwizzle, which would break cluster (batch, kv_head, q_tile) purity.
-        index_t q       = block.tile / grid.num_v_tiles;
-        const index_t v = block.tile - q * grid.num_v_tiles;
+        index_t q = block.tile;
+        index_t v = 0;
+        if(grid.num_v_tiles != 1)
+        {
+            q = block.tile / grid.num_v_tiles;
+            v = block.tile - q * grid.num_v_tiles;
+        }
         if constexpr(HasMask)
         {
-            const index_t num_q_tiles = grid.num_qv_tiles / grid.num_v_tiles;
+            const index_t num_q_tiles = (grid.num_v_tiles == 1)
+                                            ? grid.num_qv_tiles
+                                            : (grid.num_qv_tiles / grid.num_v_tiles);
             q                         = num_q_tiles - 1 - q;
         }
         return FmhaFwdBroadcastTileIndex({q, v, block.head, block.batch});

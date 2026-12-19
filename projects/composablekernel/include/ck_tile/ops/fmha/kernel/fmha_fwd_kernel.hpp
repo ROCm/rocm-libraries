@@ -159,6 +159,17 @@ static inline constexpr bool uses_asm_m128n256_mainloop_v = []() {
         return false;
 }();
 
+template <typename T>
+using has_asm_m128n128_mainloop = decltype(T::kUseAsmM128N128Mainloop);
+
+template <typename T>
+static inline constexpr bool uses_asm_m128n128_mainloop_v = []() {
+    if constexpr(is_detected<has_asm_m128n128_mainloop, T>::value)
+        return static_cast<bool>(T::kUseAsmM128N128Mainloop);
+    else
+        return false;
+}();
+
 // Kernel-path marker fallback: qr_tdm used these paths before opt-in markers
 // were introduced.
 template <typename T>
@@ -311,7 +322,7 @@ struct FmhaFwdKernel
     // prologue instructions than they gain in L2 reuse (measured 2026-11-28).
     static constexpr bool kSupportsGroupWgpL2 =
         kHasMask && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
-        !kMergeNumHeadGroupsSeqLenQ &&
+        !kMergeNumHeadGroupsSeqLenQ && kHeadCluster == 1 &&
         (FmhaPipeline::GetSmemSize() <= FmhaFwdGroupWgpL2Config::kMaxSmemTwoWgsPerCu) &&
         !(FmhaPipeline::kQKHeaddim == 64 && FmhaPipeline::kN0 == 64);
     static constexpr bool kSupportsM256StreamOrder =
@@ -328,10 +339,11 @@ struct FmhaFwdKernel
         static_cast<index_t>(FmhaPipeline::kN1 * sizeof(ODataType));
     static constexpr bool kSupportsGroupKvHeadSwizzle =
         kIsGroupMode && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
-        !kMergeNumHeadGroupsSeqLenQ &&
+        !kMergeNumHeadGroupsSeqLenQ && kHeadCluster == 1 &&
         (kHasMask || (kOHeadBytes < FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes));
     static constexpr bool kAllowPersistentDoubleQ =
         kIsGroupMode && kHasMask && kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 128 &&
+        kHeadCluster == 1 &&
         ((FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN0 == 128) ||
          (FmhaPipeline::kQKHeaddim == 192 &&
           (FmhaPipeline::kN0 == 64 || FmhaPipeline::kN0 == 96))) &&
@@ -357,10 +369,10 @@ struct FmhaFwdKernel
     // GetTileIndex applies architecture and runtime layout/length/topology gates per workgroup.
     static constexpr bool kSupportsXcdCausalOrder =
         kHasMask && !kIsGroupMode && kIsTdmSchedD128 && FmhaPipeline::kM0 == 128 &&
-        FmhaPipeline::kN0 == 128 && std::is_same_v<QDataType, ck_tile::bf16_t> &&
-        std::is_same_v<KDataType, ck_tile::bf16_t> && std::is_same_v<VDataType, ck_tile::bf16_t> &&
-        !kHasDropout && !kHasSink && !kHasLogitsSoftCap &&
-        BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+        FmhaPipeline::kN0 == 128 && kHeadCluster == 1 &&
+        std::is_same_v<QDataType, ck_tile::bf16_t> && std::is_same_v<KDataType, ck_tile::bf16_t> &&
+        std::is_same_v<VDataType, ck_tile::bf16_t> && !kHasDropout && !kHasSink &&
+        !kHasLogitsSoftCap && BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
         QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE;
 
 #if defined(__gfx950__)
@@ -2141,11 +2153,16 @@ struct FmhaFwdKernel
 #else
         const auto& grid_dim = gridDim;
 #endif
+        constexpr bool kSingleVTile = detail::uses_asm_m128n256_mainloop_v<FmhaPipeline> ||
+                                      detail::uses_asm_m128n128_mainloop_v<FmhaPipeline>;
+        const index_t num_v_tiles =
+            kSingleVTile ? index_t{1}
+                         : ck_tile::integer_divide_ceil(kargs.hdim_v, FmhaPipeline::kN1);
         const FmhaFwdWorkgroupGrid grid{
             static_cast<index_t>(grid_dim.x),
             static_cast<index_t>(has_padded_seqlen_k ? grid_dim.z : grid_dim.y),
             static_cast<index_t>(has_padded_seqlen_k ? grid_dim.y : grid_dim.z),
-            ck_tile::integer_divide_ceil(kargs.hdim_v, FmhaPipeline::kN1),
+            num_v_tiles,
             has_padded_seqlen_k};
         const FmhaFwdWorkgroup block{
             static_cast<index_t>(blockIdx.x),
@@ -2257,6 +2274,19 @@ struct FmhaFwdKernel
                 if constexpr(kEnableM256StreamOrder)
                 {
                     features.causal_or_left_window = is_causal_or_left_window();
+                    if constexpr(kSupportsAsmDoubleQ)
+                    {
+                        // On 256-CU / 8-XCC gfx1250, G == 256 (e.g. 8K Causal double_q_tiles:
+                        // T=32, R=8) prefers cluster-safe Q-outer head-parallel fallback (all
+                        // KV heads active concurrently); keep StreamOrder for G > 256 (16K+).
+                        const uint64_t g64 = static_cast<uint64_t>(grid.num_qv_tiles) *
+                                             static_cast<uint64_t>(kargs.nhead_ratio_qk);
+                        if(kargs.enable_256cu_wgp_l2 && kargs.double_q_tiles &&
+                           g64 <= FmhaFwdGroupWgpL2Config::kTargetCus)
+                        {
+                            features.causal_or_left_window = false;
+                        }
+                    }
                 }
             }
             if constexpr(kEnableGroupKvHeadSwizzle)
@@ -2278,6 +2308,16 @@ struct FmhaFwdKernel
             if constexpr(kHasMask)
             {
                 features.causal_or_left_window = is_causal_or_left_window();
+                if constexpr(kSupportsAsmDoubleQ)
+                {
+                    const uint64_t g64 = static_cast<uint64_t>(grid.num_qv_tiles) *
+                                         static_cast<uint64_t>(kargs.nhead_ratio_qk);
+                    if(kargs.enable_256cu_wgp_l2 && kargs.double_q_tiles &&
+                       g64 <= FmhaFwdGroupWgpL2Config::kTargetCus)
+                    {
+                        features.causal_or_left_window = false;
+                    }
+                }
             }
         }
         else if constexpr(kEnableGroupWgpL2 && kHasMask)
@@ -2397,6 +2437,10 @@ struct FmhaFwdKernel
             {
                 run_asm_m128n256_(std::move(kargs));
             }
+            else if constexpr(detail::uses_asm_m128n128_mainloop_v<FmhaPipeline>)
+            {
+                run_asm_m128n128_(std::move(kargs));
+            }
             else
             {
                 run_(std::move(kargs));
@@ -2415,9 +2459,11 @@ struct FmhaFwdKernel
         const bool use_double_q = kargs.double_q_tiles;
         const index_t t_full_q  = use_double_q ? (2 * static_cast<index_t>(gridDim.y)) : 0;
         const index_t i_m0_lo   = i_tile_m * FmhaPipeline::kM0;
-        const index_t i_m0 =
-            use_double_q ? ((t_full_q - 1 - i_tile_m) * FmhaPipeline::kM0) : i_m0_lo;
-        const index_t i_m0_second = use_double_q ? i_m0_lo : 0;
+        const index_t i_m0_hi = use_double_q ? ((t_full_q - 1 - i_tile_m) * FmhaPipeline::kM0) : 0;
+        // On masked Causal double_q_tiles, run the shorter i_m0_lo pass first (pass_swap = 1) to
+        // warm the L2 KV prefix for the longer i_m0_hi pass.
+        const index_t i_m0        = use_double_q ? (kHasMask ? i_m0_lo : i_m0_hi) : i_m0_lo;
+        const index_t i_m0_second = use_double_q ? (kHasMask ? i_m0_hi : i_m0_lo) : 0;
 
         long_index_t batch_offset_q   = 0;
         long_index_t batch_offset_k   = 0;
@@ -2501,8 +2547,12 @@ struct FmhaFwdKernel
             }
         }
 
-        const index_t i_nhead_k = i_nhead / kargs.nhead_ratio_qk;
-        const QDataType* q_ptr  = reinterpret_cast<const QDataType*>(kargs.q_ptr) +
+        const uint32_t r_qk = static_cast<uint32_t>(kargs.nhead_ratio_qk);
+        const index_t i_nhead_k =
+            FmhaFwdIsPow2U32(r_qk)
+                ? static_cast<index_t>(static_cast<uint32_t>(i_nhead) >> FmhaFwdCtzU32(r_qk))
+                : (i_nhead / kargs.nhead_ratio_qk);
+        const QDataType* q_ptr = reinterpret_cast<const QDataType*>(kargs.q_ptr) +
                                  static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_q +
                                  batch_offset_q;
         const KDataType* k_ptr = reinterpret_cast<const KDataType*>(kargs.k_ptr) +
@@ -2549,6 +2599,150 @@ struct FmhaFwdKernel
                                      mask_type,
                                      use_double_q,
                                      i_m0_second);
+    }
+
+    CK_TILE_DEVICE void run_asm_m128n128_(Kargs kargs) const
+    {
+        static_assert(!kAllowPersistentDoubleQ && !kSupportsAsmDoubleQ &&
+                      !kMergeNumHeadGroupsSeqLenQ && !kHasDropout && !kHasLogitsSoftCap &&
+                      !kStoreMaxLogits && BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+                      QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE);
+        const auto [i_tile_m, i_tile_n, i_nhead, i_batch] = GetTileIndex(kargs);
+        (void)i_tile_n;
+        const index_t i_m0 = i_tile_m * FmhaPipeline::kM0;
+
+        long_index_t batch_offset_q   = 0;
+        long_index_t batch_offset_k   = 0;
+        long_index_t batch_offset_v   = 0;
+        long_index_t batch_offset_lse = 0;
+        long_index_t batch_offset_o   = 0;
+
+        if constexpr(kIsGroupMode)
+        {
+            const long_index_t query_start = kargs.seqstart_q_ptr[i_batch];
+            const long_index_t key_start   = kargs.seqstart_k_ptr[i_batch];
+
+            batch_offset_q   = query_start * kargs.stride_q;
+            batch_offset_k   = key_start * kargs.stride_k;
+            batch_offset_v   = key_start * kargs.stride_v;
+            batch_offset_lse = query_start;
+            batch_offset_o   = query_start * kargs.stride_o;
+
+            if(kargs.seqlen_q_ptr != nullptr)
+            {
+                kargs.seqlen_q = kargs.seqlen_q_ptr[i_batch];
+            }
+            else if(kargs.cu_seqlen_q_ptr != nullptr)
+            {
+                kargs.seqlen_q =
+                    kargs.cu_seqlen_q_ptr[i_batch + 1] - kargs.cu_seqlen_q_ptr[i_batch];
+            }
+            else
+            {
+                kargs.seqlen_q = kargs.seqstart_q_ptr[i_batch + 1] - kargs.seqstart_q_ptr[i_batch];
+            }
+
+            if constexpr(kSkipMinSeqlenQ)
+            {
+                if(kargs.seqlen_q <= kargs.min_seqlen_q)
+                    return;
+            }
+            if(kargs.seqlen_q <= i_m0)
+            {
+                return;
+            }
+
+            if(kargs.seqlen_k_ptr != nullptr)
+            {
+                kargs.seqlen_k = kargs.seqlen_k_ptr[i_batch];
+            }
+            else if(kargs.cu_seqlen_k_ptr != nullptr)
+            {
+                kargs.seqlen_k =
+                    kargs.cu_seqlen_k_ptr[i_batch + 1] - kargs.cu_seqlen_k_ptr[i_batch];
+            }
+            else
+            {
+                kargs.seqlen_k = kargs.seqstart_k_ptr[i_batch + 1] - kargs.seqstart_k_ptr[i_batch];
+            }
+        }
+        else
+        {
+            batch_offset_q = static_cast<long_index_t>(i_batch) * kargs.batch_stride_q;
+            batch_offset_k = static_cast<long_index_t>(i_batch) * kargs.batch_stride_k;
+            batch_offset_v = static_cast<long_index_t>(i_batch) * kargs.batch_stride_v;
+            if constexpr(kStoreLSE)
+            {
+                batch_offset_lse = static_cast<long_index_t>(i_batch) * kargs.batch_stride_lse;
+            }
+            batch_offset_o = static_cast<long_index_t>(i_batch) * kargs.batch_stride_o;
+
+            if(kargs.cu_seqlen_q_ptr != nullptr)
+            {
+                kargs.seqlen_q =
+                    kargs.cu_seqlen_q_ptr[i_batch + 1] - kargs.cu_seqlen_q_ptr[i_batch];
+                if(kargs.seqlen_q <= i_m0)
+                {
+                    return;
+                }
+            }
+            if(kargs.cu_seqlen_k_ptr != nullptr)
+            {
+                kargs.seqlen_k =
+                    kargs.cu_seqlen_k_ptr[i_batch + 1] - kargs.cu_seqlen_k_ptr[i_batch];
+            }
+        }
+
+        const uint32_t r_qk = static_cast<uint32_t>(kargs.nhead_ratio_qk);
+        const index_t i_nhead_k =
+            FmhaFwdIsPow2U32(r_qk)
+                ? static_cast<index_t>(static_cast<uint32_t>(i_nhead) >> FmhaFwdCtzU32(r_qk))
+                : (i_nhead / kargs.nhead_ratio_qk);
+        const QDataType* q_ptr = reinterpret_cast<const QDataType*>(kargs.q_ptr) +
+                                 static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_q +
+                                 batch_offset_q;
+        const KDataType* k_ptr = reinterpret_cast<const KDataType*>(kargs.k_ptr) +
+                                 static_cast<long_index_t>(i_nhead_k) * kargs.nhead_stride_k +
+                                 batch_offset_k;
+        const VDataType* v_ptr = reinterpret_cast<const VDataType*>(kargs.v_ptr) +
+                                 static_cast<long_index_t>(i_nhead_k) * kargs.nhead_stride_v +
+                                 batch_offset_v;
+        ODataType* o_ptr = reinterpret_cast<ODataType*>(kargs.o_ptr) +
+                           static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_o +
+                           batch_offset_o;
+        LSEDataType* lse_ptr = nullptr;
+        if constexpr(kStoreLSE)
+        {
+            lse_ptr = reinterpret_cast<LSEDataType*>(kargs.lse_ptr) +
+                      static_cast<long_index_t>(i_nhead) * kargs.nhead_stride_lse +
+                      batch_offset_lse;
+        }
+
+        index_t window_size_left  = -1;
+        index_t window_size_right = -1;
+        auto mask_type            = GenericAttentionMaskEnum::NO_MASK;
+        if constexpr(kHasMask)
+        {
+            window_size_left  = kargs.window_size_left;
+            window_size_right = kargs.window_size_right;
+            mask_type         = kargs.mask_type;
+        }
+        FmhaPipeline::RunAsmM128N128(q_ptr,
+                                     k_ptr,
+                                     v_ptr,
+                                     o_ptr,
+                                     lse_ptr,
+                                     kargs.seqlen_q,
+                                     kargs.seqlen_k,
+                                     i_m0,
+                                     kargs.stride_q,
+                                     kargs.stride_k,
+                                     kargs.stride_v,
+                                     kargs.stride_o,
+                                     kargs.scale_s,
+                                     window_size_left,
+                                     window_size_right,
+                                     mask_type);
     }
 
     CK_TILE_DEVICE void run_(Kargs kargs) const

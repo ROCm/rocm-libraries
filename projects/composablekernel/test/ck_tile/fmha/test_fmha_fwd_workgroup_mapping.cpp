@@ -1651,6 +1651,17 @@ TEST(FmhaFwdWorkgroupMapping, M256ClusterAwareStreamOrderBijectionPurityAndXccBa
         const FmhaFwdWorkgroupGrid g_small{32, 8, 2, 1, false}; // G = 64 < 256
         ASSERT_FALSE((CanMapFmhaFwdM256StreamOrder<true, 4>(f_generic, g_small, 8)));
         ASSERT_FALSE((CanMapFmhaFwdM256StreamOrder<false, 4>(f_generic, g_small, 8)));
+        // Dense G == 256 (e.g. 8K Dense double_q_tiles: T=32, R=8): 256-CU requires G > 256
+        // (falls back to cluster-safe head-parallel), while 96-CU keeps StreamOrder at G == 256.
+        const FmhaFwdWorkgroupGrid g_256{128, 32, 1, 1, false};
+        FmhaFwdWorkgroupFeatures f_dense_256cu{};
+        f_dense_256cu.enable_256cu_wgp_l2 = true;
+        f_dense_256cu.uniform_lengths     = true;
+        ASSERT_FALSE((CanMapFmhaFwdM256StreamOrder<false, 4>(f_dense_256cu, g_256, 8)));
+        FmhaFwdWorkgroupFeatures f_dense_96cu{};
+        f_dense_96cu.enable_256cu_wgp_l2 = false;
+        f_dense_96cu.uniform_lengths     = true;
+        ASSERT_TRUE((CanMapFmhaFwdM256StreamOrder<false, 4>(f_dense_96cu, g_256, 8)));
 
         const index_t total_wgs = g_small.num_heads * g_small.num_qv_tiles * g_small.num_batches;
         std::vector<int> seen_mask(static_cast<std::size_t>(total_wgs), 0);
