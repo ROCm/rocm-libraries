@@ -23,6 +23,7 @@
 #pragma once
 
 #include "benchmark.hpp"
+#include "scal_diagnostics.hpp"
 #include "testing_common.hpp"
 
 #include "blas1/rocblas_scal.hpp" // internal API
@@ -77,6 +78,7 @@ void testing_scal(const Arguments& arg)
     // Allocate host memory
     HOST_MEMCHECK(host_vector<T>, hx, (N, incx));
     HOST_MEMCHECK(host_vector<T>, hx_gold, (N, incx));
+    HOST_MEMCHECK(host_vector<T>, hx_orig, (N, incx)); // ROCBLAS-1467 diag
     HOST_MEMCHECK(host_vector<U>, halpha, (1));
     halpha[0] = h_alpha;
 
@@ -88,6 +90,7 @@ void testing_scal(const Arguments& arg)
 
     // copy vector is easy in STL; hx_gold = hx: hx_gold which will be output of CPU BLAS
     hx_gold = hx;
+    hx_orig = hx; // ROCBLAS-1467 diag: unscaled input
 
     double gpu_time_used, cpu_time_used;
     double rocblas_error_host   = 0.0;
@@ -179,10 +182,18 @@ void testing_scal(const Arguments& arg)
         ref_scal(N, h_alpha, (T*)hx_gold, incx);
         cpu_time_used = get_time_us_no_sync() - cpu_time_used;
 
+        // ROCBLAS-1467 diag: accessors used by scal_diag::report
+        auto diag_cpu   = [&](int64_t) { return (const T*)hx_gold; };
+        auto diag_gpu   = [&](int64_t) { return (const T*)hx; };
+        auto diag_orig  = [&](int64_t) { return (const T*)hx_orig; };
+        auto diag_alpha = [&](int64_t) { return h_alpha; };
+
         if(arg.pointer_mode_host)
         {
             if(arg.unit_check)
             {
+                scal_diag::report<T, U>(
+                    "scal", "host_ptr_mode", N, incx, 1, diag_cpu, diag_gpu, diag_orig, diag_alpha);
                 unit_check_general<T>(1, N, incx, hx_gold, hx);
             }
 
@@ -199,6 +210,44 @@ void testing_scal(const Arguments& arg)
 
             if(arg.unit_check)
             {
+                if(scal_diag::report<T, U>("scal",
+                                           "device_ptr_mode",
+                                           N,
+                                           incx,
+                                           1,
+                                           diag_cpu,
+                                           diag_gpu,
+                                           diag_orig,
+                                           diag_alpha))
+                {
+                    // ROCBLAS-1467 diag: sync and copy again to separate "kernel never
+                    // wrote" from "first device->host copy was stale".
+                    CHECK_HIP_ERROR(hipDeviceSynchronize());
+                    HOST_MEMCHECK(host_vector<T>, hx_recopy, (N, incx));
+                    CHECK_HIP_ERROR(hx_recopy.transfer_from(dx));
+                    scal_diag::report<T, U>(
+                        "scal",
+                        "device_ptr_mode_recopy",
+                        N,
+                        incx,
+                        1,
+                        diag_cpu,
+                        [&](int64_t) { return (const T*)hx_recopy; },
+                        diag_orig,
+                        diag_alpha,
+                        true);
+                    rocblas_cout << "ROCBLAS-1467 scal device_ptr=" << (const void*)dx << std::endl;
+                    scal_diag::report_readback_paths<T, U>(
+                        "scal",
+                        handle,
+                        N,
+                        incx,
+                        1,
+                        [&](int64_t) { return (T*)dx; },
+                        diag_cpu,
+                        diag_orig,
+                        diag_alpha);
+                }
                 unit_check_general<T>(1, N, incx, hx_gold, hx);
             }
 
