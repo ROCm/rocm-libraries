@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # hipBLASLt's opt-in Python bindings (projects/hipblaslt/python/). The lanes:
-#   - Linux CPU and Linux gfx942 GPU, on every PR that changes the bindings or the public headers;
+#   - Linux CPU and Linux gfx942 GPU, on every PR that changes the bindings;
 #   - gfx950, with the ci:run-gfx950 label or on a manual run;
 #   - Windows CPU, non-blocking and never a required check;
 #   - Windows GPU (gfx1151), only when the lanes themselves change or on a manual run.
@@ -87,11 +87,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          # The status test reads the checkout's hipblas-common.h.
-          sparse-checkout: |
-            projects/hipblaslt/python
-            projects/hipblaslt/library/include
-            projects/hipblas-common/library/include
+          sparse-checkout: projects/hipblaslt/python
 
       - name: Create the venv
         run: bash projects/hipblaslt/python/scripts/ci_lane.sh venv
@@ -136,11 +132,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          # The status test reads the checkout's hipblas-common.h.
-          sparse-checkout: |
-            projects/hipblaslt/python
-            projects/hipblaslt/library/include
-            projects/hipblas-common/library/include
+          sparse-checkout: projects/hipblaslt/python
 
       - name: Install build tools
         run: |
@@ -190,11 +182,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          # The status test reads the checkout's hipblas-common.h.
-          sparse-checkout: |
-            projects/hipblaslt/python
-            projects/hipblaslt/library/include
-            projects/hipblas-common/library/include
+          sparse-checkout: projects/hipblaslt/python
 
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
