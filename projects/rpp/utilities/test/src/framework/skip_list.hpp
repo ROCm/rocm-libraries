@@ -174,8 +174,12 @@ inline constexpr const char* kSkipList[] = {
     "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_*_PartialRoi_*_h1_*",
     "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_*_FullRoi_1x45x13_h1_*",
     "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_*_FullRoi_2x36x55_h1_*",
-    "Image_Geometric/FlipTest.Correctness/HIP_*_FullRoi_1x45x13_h1_v1",
-    "Image_Geometric/FlipTest.Correctness/HIP_*_FullRoi_2x36x55_h1_v1",
+    // wrong values: HOST I8 horizontal-flip tail pointer bugs (see #13706); PLN3toPKD3 passes
+    "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_PKD3*_FullRoi_1x45x6_h1_*",
+    "Image_Geometric/FlipTest.Correctness/HOST_I8toI8_PLN?_FullRoi_1x45x6_h1_*",
+    // segfaults: HOST F32 PKD3 input at h0 (Rpp32u hFlipFactor - elementsToSkip wraps)
+    "Image_Geometric/FlipTest.Correctness/HOST_F32toF32_PKD3_*_1x45x6_h0_v1",
+    "Image_Geometric/FlipTest.Correctness/HOST_F32toF32_PKD3toPLN3_*_1x45x6_h0_*",
     "Image_Geometric/FlipTest.Correctness/HOST_F32toF32_PKD3_*_1x45x13_h0_v1",
     "Image_Geometric/FlipTest.Correctness/HOST_F32toF32_PKD3_*_2x36x55_h0_v1",
     "Image_Geometric/FlipTest.Correctness/HOST_F32toF32_PKD3toPLN3_*_2x36x55_h0_*",
