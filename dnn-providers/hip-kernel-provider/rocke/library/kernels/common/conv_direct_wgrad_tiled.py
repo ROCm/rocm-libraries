@@ -226,7 +226,8 @@ class DirectWgradTiledSpec:
     # reads before its own DMA refills the buffer). The epilogue's q-group
     # reduction is split evenly: each group sums and writes half of a tap.
     q2t: bool = False
-    # WIP (numerics, slab, single-group ping-pong): rotating flush. Every
+    # WIP (numerics, slab, single-group ping-pong or the q_groups 2
+    # ping-pong, whose groups run half a rotation apart): rotating flush. Every
     # row-loop iteration adds ``sf_rot`` of the wave's accumulator quads into
     # the block's own slab tile with buffer fp32 atomics and restarts them at
     # zero, the quads in turn, so each dW chain spans at most
@@ -552,8 +553,9 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         n_quads = p.KH * p.KW * spec.wave_k16 * spec.wave_c16
         if not spec.slab or spec.sflush or spec.acc2 or spec.lds_acc:
             return False, "sf_rot adds into the block's own slab: needs slab, not sflush / acc2 / lds_acc"
-        if spec.q_groups != 1 or not spec.pingpong_halves or spec.gpack:
-            return False, "sf_rot: the single-group ping-pong in halves, not gpack"
+        sfr_qg2 = spec.q_groups == 2 and spec.pingpong and not spec.q2t
+        if not (spec.q_groups == 1 and spec.pingpong_halves or sfr_qg2) or spec.gpack:
+            return False, "sf_rot: ping-pong in halves or q_groups 2 (not q2t), not gpack"
         if n_quads % spec.sf_rot:
             return False, f"sf_rot must divide the {n_quads} accumulator quads"
         n_in = spec.dma_instrs()[1] if spec.ndyw else sum(spec.dma_instrs())
@@ -1197,13 +1199,23 @@ def build_direct_wgrad_tiled(
         if spec.pingpong_halves or PPS or Q2T:
             b.sched_barrier(0)
 
-    def step(buf: int, t: Value, ring, accs, compute: bool, issue, flush=None, xa=0):
+    def step(
+        buf: int,
+        t: Value,
+        ring,
+        accs,
+        compute: bool,
+        issue,
+        flush=None,
+        xa=0,
+        xa_lead=0,
+    ):
         """One row: wait, barrier, DMA row t + D, read, MFMA.
 
         sf_rot: ``flush`` (accs -> accs) issues the iteration's flush atomics
         after the row's DMA; ``xa`` atomics follow the row waited for at this
-        step's mid barrier."""
-        wait_rows(True)
+        step's mid barrier (``xa_lead``: at its lead barrier)."""
+        wait_rows(True, xa_lead)
         b.s_barrier_bare()
         if PPS:
             # The row's setup stays after the barrier (not in the MFMA tail).
@@ -1346,11 +1358,17 @@ def build_direct_wgrad_tiled(
             ]
             t_base = b.add(b.mul(rb, ci(U)), ci(T_PRO))
             for u in range(U):
-                fl, xa = None, 0
+                fl, xa, xa_lead = None, 0, 0
                 if SFR:
-                    # The flush goes out after step 0's DMA: the mid waits of
-                    # steps 0 .. D - 1 count its atomics.
-                    xa = 4 * SFR if u < D else 0
+                    # The flush goes out after step 0's DMA: the counted row
+                    # waits that follow it count its atomics, the mid waits of
+                    # steps 0 .. D - 1 (ping-pong in halves), else the lead
+                    # waits of steps 1 .. D (later ones in the next iteration
+                    # wait without them: conservative).
+                    if spec.pingpong_halves:
+                        xa = 4 * SFR if u < D else 0
+                    else:
+                        xa_lead = 4 * SFR if 1 <= u <= D else 0
                     if u == 0:
                         g_sel = b.mod(b.add(fbase, rb), ci(G_SFR))
                         fl = lambda a, g_sel=g_sel: rot_flush(a, g_sel)
@@ -1363,6 +1381,7 @@ def build_direct_wgrad_tiled(
                     issue,
                     flush=fl,
                     xa=xa,
+                    xa_lead=xa_lead,
                 )
             b.scf_yield(*accs_i, *[v for j in range(1, KH) for v in ring_i[j]])
         accs_out = list(row_loop.results[:n_acc])
@@ -1638,8 +1657,22 @@ def build_direct_wgrad_tiled(
         )
         with seg_loop as (segi, carried):
             seg = b.add(b.add(vsplit0, qg), b.mul(segi, n_vsplits))
+            fbase = None
+            if SFR:
+                if spec.seg_tail:
+                    n_it = b.div(seg_rows, ci(U))
+                elif AUTO:
+                    n_it = n_rb
+                else:
+                    n_it = ci(HPB // U)
+                # The groups add into one slab tile: half a rotation apart, so
+                # they flush different quads at a time.
+                fbase = b.add(b.mul(segi, n_it), b.mul(qg, ci(G_SFR // 2)))
             accs_out = segment(
-                seg_start(carried), *seg_origin(seg), valid=b.cmp_lt(seg, total_segs)
+                seg_start(carried),
+                *seg_origin(seg),
+                valid=b.cmp_lt(seg, total_segs),
+                fbase=fbase,
             )
             b.scf_yield(*seg_end(carried, accs_out))
     accs = list(seg_loop.results)
