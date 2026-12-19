@@ -35,9 +35,7 @@
 #include "lapack_device_functions.hpp"
 #include "rocblas.hpp"
 #include "rocsolver/rocsolver.h"
-
 #include <cmath>
-
 #include "rocauxiliary_bdsqr_hybrid.hpp"
 
 ROCSOLVER_BEGIN_NAMESPACE
@@ -332,14 +330,14 @@ __device__ static void bdsqr_permute_swap(const I n,
 }
 
 /********************* Device kernels **************************/
-/** The work array is organized as follows:
+/** Each batch instance of the work array is organized as follows:
     work[0] is the estimate of the smallest singular value.
     work[1] is the convergence threshold.
     work[2] is the current number of split blocks.
     work[3] is the number of new split blocks to spawn.
     Remaining elements contain the cosines and sines for Givens rotations as 2-tuples.
 
-    The splits array is organized as follows:
+    Each batch instance of the splits array is organized as follows:
     Each split block is represented by a 4-tuple, which encodes 5 data points.
     tuple[0] != 0 indicates that the QR step was applied to the block.
     sgn(tuple[0]) indicates if the block is t2b (positive sign) or b2t (negative sign).
@@ -378,7 +376,7 @@ ROCSOLVER_KERNEL void bdsqr_init(const rocblas_int n,
     // select batch instance to work with
     S* D = DD + bid * strideD;
     S* E = EE + bid * strideE;
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
 
     bool found = false;
@@ -396,10 +394,14 @@ ROCSOLVER_KERNEL void bdsqr_init(const rocblas_int n,
     work[0] = smin;
     work[1] = thresh;
 
-    // search for NaNs, Infs, and splits in the input
+    // search for NaNs, Infs, and split blocks in the input
+    // Split blocks must be at least 2x2; isolated diagonal elements are read directly
+    // as singular values.  
+    // There is at most n/2 split blocks
+    rocblas_int nb = n / 2; 
     for(rocblas_int i = 0; i < n - 1; i++)
     {
-        if(4 * i + 3 < 2 * n)
+        if(i < nb)
         {
             splits[4 * i] = 0;
             splits[4 * i + 1] = 0;
@@ -433,11 +435,13 @@ ROCSOLVER_KERNEL void bdsqr_init(const rocblas_int n,
         // save block endpoints
         splits[4 * ii + 1] = start;
         splits[4 * ii + 2] = n - 1;
+        ii++;
     }
 
     // update output
     if(found)
     {
+        // if indicates bad input, mark the batch instance as completed
         for(rocblas_int i = 0; i < n - 1; i++)
         {
             D[i] = nan("");
@@ -446,15 +450,24 @@ ROCSOLVER_KERNEL void bdsqr_init(const rocblas_int n,
         D[n - 1] = nan("");
 
         info[bid] = n;
-        completed[bid + 2] = 2; // 2 indicates bad input
+        completed[bid + 2] = 2;     // bad input 
         atomicAdd(completed, 1);
     }
     else
     {
-        rocblas_int num_splits = ii + 1; // number of split blocks
+        // if the batch instance is valid, count the number of split blocks
+        rocblas_int num_splits = ii; 
         work[2] = num_splits;
         work[3] = 0;
         info[bid] = 0;
+
+        if(num_splits == 0)
+        {
+            // If zero splits blocks were detected, then nothing to do.
+            // The batch instance is already diagonal; mark it as completed
+            completed[bid + 2] = 1; // completed
+            atomicAdd(completed, 1);
+        }
 
         // store largest number of split blocks in completed[1]
         rocblas_int temp_splits = 0;
@@ -614,7 +627,7 @@ ROCSOLVER_KERNEL void bdsqr_compute(const rocblas_int n,
     T* V = (VV ? load_ptr_batch<T>(VV, bid, shiftV, strideV) : nullptr);
     T* U = (UU ? load_ptr_batch<T>(UU, bid, shiftU, strideU) : nullptr);
     T* C = (CC ? load_ptr_batch<T>(CC, bid, shiftC, strideC) : nullptr);
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
     S* rots = work + 4;
 
@@ -735,7 +748,7 @@ ROCSOLVER_KERNEL void bdsqr_rotate(const rocblas_int n,
     T* V = (VV ? load_ptr_batch<T>(VV, bid, shiftV, strideV) : nullptr);
     T* U = (UU ? load_ptr_batch<T>(UU, bid, shiftU, strideU) : nullptr);
     T* C = (CC ? load_ptr_batch<T>(CC, bid, shiftC, strideC) : nullptr);
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
 
     // local variables
@@ -855,7 +868,7 @@ ROCSOLVER_KERNEL void bdsqr_update_endpoints(const rocblas_int n,
 
     // select batch instance to work with
     S* E = EE + bid * strideE;
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
 
     // local variables
@@ -931,7 +944,7 @@ ROCSOLVER_KERNEL void bdsqr_chk_completed(const rocblas_int n,
         return;
 
     // array pointers
-    rocblas_int* splits = splitsA + bid * (2 * n);
+    rocblas_int* splits = splitsA + bid * 4 * (n / 2);
     S* work = workA + bid * strideW;
 
     // local variables
@@ -1013,7 +1026,7 @@ ROCSOLVER_KERNEL void bdsqr_finalize(const rocblas_int n,
     T* const V = (VV ? load_ptr_batch<T>(VV, bid, shiftV, strideV) : nullptr);
     T* const U = (UU ? load_ptr_batch<T>(UU, bid, shiftU, strideU) : nullptr);
     T* const C = (CC ? load_ptr_batch<T>(CC, bid, shiftC, strideC) : nullptr);
-    rocblas_int* map = (splits_map ? splits_map + bid * (2 * n) : nullptr);
+    rocblas_int* map = (splits_map ? splits_map + bid * 4 * (n / 2) : nullptr);
 
     // ensure all singular values converged and are positive
     for(rocblas_int i = 0; i < n; i++)
@@ -1130,8 +1143,13 @@ void rocsolver_bdsqr_getMemorySize(const rocblas_int n,
         return;
     }
 
-    // size of split indices array
-    *size_splits_map = sizeof(rocblas_int) * (2 * n) * batch_count;
+    /** size of split indices array:
+        - Split-blocks must be of size at least 2x2 to apply QR iteration. 
+        - Isolated diagonal elements are directly read as singular values.
+        - So, a matrix has at most n/2 split-blocks.
+        - Each split-block is encoded with 4 integers **/
+    size_t bsize = 4 * (n / 2); 
+    *size_splits_map = sizeof(rocblas_int) * bsize * batch_count;
 
     // size of workspace
     rocblas_int incW = 0;
