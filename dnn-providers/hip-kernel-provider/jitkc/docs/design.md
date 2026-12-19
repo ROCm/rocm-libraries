@@ -379,8 +379,12 @@ details to one layer, lets a new fused kernel be a short composition of blocks, 
 reach every kernel. Because the library is ordinary kernel source ([§3](#3-separate-parts-and-kernels-outside-them)), it can
 grow at its own pace.
 
-**Rule:** changing the standard library means updating kernels, never the compiler. A library change that
-alters any existing kernel's code object is a new major version.
+**Rule:** changing the standard library means updating kernels, never the compiler. The library is versioned
+by its API and semantic contract, not by code-object bytes: a major version removes or changes an API or its
+documented semantics or numerics; a minor version adds API or fixes behaviour to match the contract; a patch
+changes no API. A change to a kernel's code object is not by itself a version event: content keys hash the
+library version and every imported module, so caches and AOT objects see it, and an engine bumps
+`hipdnn.revision` when its kernels change.
 
 ## 14. The knowledge base drives the optimization loop
 
