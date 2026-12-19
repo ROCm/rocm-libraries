@@ -14505,6 +14505,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesdd(rocblas_handle handle,
                 the GPU of dimension lda*n.
                 On entry, the matrices A_l.
                 On exit, the contents of A_l are destroyed.
+                The matrices A_l must not overlap.
     @param[in]
     lda         rocblas_int. lda >= m.
                 The leading dimension of A_l.
@@ -14679,14 +14680,14 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesdd_batched(rocblas_handle handle,
     A           pointer to type. Array on the GPU (the size depends on the value of strideA).
                 On entry, the matrices A_l.
                 On exit, the contents of A_l are destroyed.
+                The matrices A_l must not overlap.
     @param[in]
     lda         rocblas_int. lda >= m.
                 The leading dimension of A_l.
     @param[in]
     strideA     rocblas_stride.
                 Stride from the start of one matrix A_l to the next one A_(l+1).
-                There is no restriction for the value of strideA.
-                Normal use case is strideA >= lda*n.
+                The matrices A_l must not overlap, so strideA >= lda*n in the normal use case.
     @param[out]
     S           pointer to real type. Array on the GPU (the size depends on the value of strideS).
                 The singular values of A_l in decreasing order.
@@ -15041,6 +15042,7 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvdj(rocblas_handle handle,
                 the GPU of dimension lda*n.
                 On entry, the matrices A_l.
                 On exit, the contents of A_l are destroyed.
+                The matrices A_l must not overlap.
     @param[in]
     lda         rocblas_int. lda >= m.
                 The leading dimension of A_l.
@@ -15251,14 +15253,14 @@ ROCSOLVER_EXPORT rocblas_status rocsolver_zgesvdj_batched(rocblas_handle handle,
     A           pointer to type. Array on the GPU (the size depends on the value of strideA).
                 On entry, the matrices A_l.
                 On exit, the contents of A_l are destroyed.
+                The matrices A_l must not overlap.
     @param[in]
     lda         rocblas_int. lda >= m.
                 The leading dimension of A_l.
     @param[in]
     strideA     rocblas_stride.
                 Stride from the start of one matrix A_l to the next one A_(l+1).
-                There is no restriction for the value of strideA.
-                The normal use case is strideA >= lda*n.
+                The matrices A_l must not overlap, so strideA >= lda*n in the normal use case.
     @param[in]
     abstol      real type.
                 The absolute tolerance. The algorithm is considered to have converged once
