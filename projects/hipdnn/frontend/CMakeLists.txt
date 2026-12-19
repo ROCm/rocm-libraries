@@ -83,6 +83,7 @@ foreach(_hipdnn_fe_target hipdnn_frontend hipdnn_frontend_dynamic)
         ${_hipdnn_fe_target} INTERFACE
         $<$<BOOL:${HIPDNN_FRONTEND_SKIP_JSON_LIB}>:HIPDNN_FRONTEND_SKIP_JSON_LIB>
         $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:HIPDNN_ENABLE_SDPA>
+        $<$<BOOL:${HIPDNN_ENABLE_SPECIALIZED_OPS}>:HIPDNN_ENABLE_SPECIALIZED_OPS>
     )
 endforeach()
 unset(_hipdnn_fe_target)
