@@ -365,10 +365,11 @@ struct FwdInstance
     int64_t tm = 2;
     int64_t tn = 2;
 
-    /// spec.weight_c_align: 8 for a c_mask binary, 1 otherwise.
+    /// spec.weight_c_align: 8 for a c_mask binary that reads the KRSC copy, 1 otherwise (a
+    /// w_kcyx c_mask binary pads C in registers).
     int64_t weightCAlign() const
     {
-        return family == FwdFamily::DENSE && cMask ? ALIGN : 1;
+        return family == FwdFamily::DENSE && cMask && !wKcyx ? ALIGN : 1;
     }
     WeightLayout weightLayout() const
     {

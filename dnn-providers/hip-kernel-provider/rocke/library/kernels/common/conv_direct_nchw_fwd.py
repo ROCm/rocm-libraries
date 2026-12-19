@@ -145,6 +145,13 @@ def tail_end_load(b: IRBuilder, dtype: str, rsrc: Value, nbytes: Value) -> Value
     return b.buffer_load_f16(rsrc, off, b.const_i32(0))
 
 
+def _buf_load_1(b: IRBuilder, dtype: str, rsrc: Value, off: Value) -> Value:
+    """One 16-bit element at byte offset ``off`` (2-byte aligned)."""
+    if dtype == "bf16":
+        return b.buffer_load_bf16(rsrc, off, b.const_i32(0))
+    return b.buffer_load_f16(rsrc, off, b.const_i32(0))
+
+
 def tail_has(b: IRBuilder, base: Value, size: int, count: Value) -> Value:
     """Whether the tile ``base .. base + size - 1`` holds index ``count - 1``."""
     last = b.sub(count, b.const_i32(1))
@@ -259,7 +266,12 @@ class DirectNchwFwdSpec:
     # staging unit = the FRAG channels of one W fragment over every tap, a
     # contiguous [c][tap] run of FRAG * KH * KW elements (FRAG-wide loads),
     # transposed in registers to one fragment per tap at commit time; the
-    # chunk step is ck * KH * KW elements. Not with c_mask / smallk. With
+    # chunk step is ck * KH * KW elements. Not with smallk. With c_mask (the
+    # small-C stems, C % 8 != 0) the run is not 16-byte aligned and ends past
+    # the filter's last channel: it is read element by element (2-byte loads,
+    # one per channel and tap), the channels at or past C taking the
+    # out-of-bounds offset (zero), so C is zero-padded in registers instead of
+    # in a per-call copy (weight_c_align 1). With
     # w_flip (the dgrad through this kernel) W is the dgrad's graph filter,
     # KCYX of the forward problem = [C'][K'][KH][KW] of this pass: one chunk is
     # ck rows of tile_k * KH * KW contiguous elements. A staging unit is FRAG
@@ -388,8 +400,9 @@ class DirectNchwFwdSpec:
     @property
     def weight_c_align(self) -> int:
         """``C`` multiple the repacked weights are zero-padded to
-        (:func:`repack_weights_krsc`)."""
-        return _ALIGN if self.c_mask else 1
+        (:func:`repack_weights_krsc`); a w_kcyx binary reads the graph's
+        filter as is (c_mask: zero-padded in registers)."""
+        return _ALIGN if self.c_mask and not self.w_kcyx else 1
 
     @property
     def row_stride(self) -> int:
@@ -511,8 +524,10 @@ class DirectNchwFwdSpec:
                 "w_flip (dgrad via the forward): stride 1, no dilation, no small-K, "
                 "padding within the filter (KH-1-PAD, KW-1-PAD_W >= 0)"
             )
-        if self.w_kcyx and (self.c_mask or self.smallk):
-            raise ValueError("w_kcyx: no c_mask / smallk")
+        if self.w_kcyx and self.smallk:
+            raise ValueError("w_kcyx: no smallk")
+        if self.w_kcyx and self.c_mask and self.w_flip:
+            raise ValueError("w_kcyx with c_mask: no w_flip")
         if self.w_kcyx and self.w_flip:
             if self.persist:
                 raise ValueError("w_kcyx with w_flip: no persist")
@@ -1288,6 +1303,29 @@ def build_direct_conv_nchw_fwd(
                 for i in range(FRAG)
             ]
             return xs, ws
+        if WK and CM:
+            # c_mask: the run element by element (2-byte loads, any alignment),
+            # channel c of the unit out of bounds (zero) at or past C.
+            ws = []
+            for ui, off in enumerate(w_offs):
+                for c in range(FRAG):
+                    o_c = off
+                    if c:
+                        keep = b.cmp_lt(b.add(w_cin[ui], b.const_i32(c)), c_left)
+                        o_c = b.select(keep, off, oob)
+                    for t in range(N_TAPS):
+                        ws.append(
+                            lambda o_c=o_c, c=c, t=t: _buf_load_1(
+                                b,
+                                dtype,
+                                w_rsrc,
+                                b.add(
+                                    b.add(o_c, cw),
+                                    b.const_i32((c * N_TAPS + t) * EB),
+                                ),
+                            )
+                        )
+            return xs, ws
         if WK:
             # N_TAPS FRAG-wide loads per unit (its contiguous [c][tap] run).
             ws = [
@@ -1344,6 +1382,15 @@ def build_direct_conv_nchw_fwd(
                 rows_v = ws[ui * FRAG : (ui + 1) * FRAG]
                 for e, d in enumerate(dsts):
                     vals = [b.vec_extract(rv, e) for rv in rows_v]
+                    b.smem_store_vN(W_smem, [c0, d], b.vec_pack(vals, io), FRAG)
+            return
+        if WK and CM:
+            # One element per (channel c, tap t): fragment of tap t.
+            per = FRAG * N_TAPS
+            for ui, (_, idxs) in enumerate(w_meta):
+                run = ws[ui * per : (ui + 1) * per]
+                for t, d in enumerate(idxs):
+                    vals = [run[c * N_TAPS + t] for c in range(FRAG)]
                     b.smem_store_vN(W_smem, [c0, d], b.vec_pack(vals, io), FRAG)
             return
         if WK:
