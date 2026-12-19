@@ -16,6 +16,8 @@
  *   add_additive_bias_at                   rocke_add_additive_bias_at
  *   additive_bias_elem_ptr                 rocke_additive_bias_elem_ptr
  *   add_additive_bias_x4_at                rocke_add_additive_bias_x4_at
+ *   load_additive_bias_x4_at               rocke_load_additive_bias_x4_at
+ *   apply_additive_bias_x4                 rocke_apply_additive_bias_x4
  *   add_additive_bias                      rocke_add_additive_bias
  *
  * One op per statement throughout: the emission order must match the Python
@@ -162,10 +164,40 @@ static inline rocke_value_t* rocke_additive_bias_elem_ptr(rocke_ir_builder_t* b,
     return rocke_b_global_ptr_add(b, p->ptr, byte_off);
 }
 
+/* The load step of rocke_add_additive_bias_x4_at: one element-aligned 16-byte load
+ * of ptr[offset .. offset + 3] (ptr from rocke_additive_bias_elem_ptr), returned as
+ * a 4-vector. A caller can issue several back to back and apply them later with
+ * rocke_apply_additive_bias_x4, which is what the grid loop does to keep its bias
+ * loads in one group ahead of QK. The load is plain and unchecked: all four keys
+ * must be in range. */
+static inline rocke_value_t*
+    rocke_load_additive_bias_x4_at(rocke_ir_builder_t* b, rocke_value_t* ptr, int offset)
+{
+    rocke_value_t* elem_off = rocke_b_const_i32(b, offset);
+    return rocke_b_global_load_vN(b, ptr, elem_off, rocke_f32(), 4, 4);
+}
+
+/* The apply step of rocke_add_additive_bias_x4_at: scores[j] + vec[j] * rcp_ln2, or
+ * its floored form, for vec from rocke_load_additive_bias_x4_at. Same arithmetic, in
+ * the same order, as the fused form. */
+static inline void rocke_apply_additive_bias_x4(rocke_ir_builder_t* b,
+                                                rocke_value_t* scores[4],
+                                                rocke_value_t* vec,
+                                                rocke_value_t* rcp_ln2,
+                                                const rocke_bias_floor_t* floor)
+{
+    for(int j = 0; j < 4; ++j)
+    {
+        rocke_value_t* bias = rocke_b_vec_extract(b, vec, j);
+        scores[j] = rocke_i_additive_bias_term(b, scores[j], bias, rcp_ln2, floor);
+    }
+}
+
 /* Vector form of rocke_add_additive_bias_at for four consecutive in-range keys: one
  * element-aligned 16-byte load at the constant element offset from ptr (from
  * rocke_additive_bias_elem_ptr) replaces scores[j] by scores[j] + ptr[offset + j] *
- * rcp_ln2, or its floored form, for j in 0..3. */
+ * rcp_ln2, or its floored form, for j in 0..3. The two halves split out above; this
+ * stays the one-call form for every caller that does not hoist its loads. */
 static inline void rocke_add_additive_bias_x4_at(rocke_ir_builder_t* b,
                                                  rocke_value_t* scores[4],
                                                  rocke_value_t* ptr,
@@ -173,13 +205,8 @@ static inline void rocke_add_additive_bias_x4_at(rocke_ir_builder_t* b,
                                                  rocke_value_t* rcp_ln2,
                                                  const rocke_bias_floor_t* floor)
 {
-    rocke_value_t* elem_off = rocke_b_const_i32(b, offset);
-    rocke_value_t* vec = rocke_b_global_load_vN(b, ptr, elem_off, rocke_f32(), 4, 4);
-    for(int j = 0; j < 4; ++j)
-    {
-        rocke_value_t* bias = rocke_b_vec_extract(b, vec, j);
-        scores[j] = rocke_i_additive_bias_term(b, scores[j], bias, rcp_ln2, floor);
-    }
+    rocke_value_t* vec = rocke_load_additive_bias_x4_at(b, ptr, offset);
+    rocke_apply_additive_bias_x4(b, scores, vec, rcp_ln2, floor);
 }
 
 /* score + bias[idx] / ln2. Where ``mask`` is false (padding rows, tail columns)

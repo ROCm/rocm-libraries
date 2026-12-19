@@ -6,6 +6,7 @@
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
 #include <algorithm>
+#include <cassert>
 #include <cstring>
 
 namespace rocke_dense_gfx950::grid
@@ -129,23 +130,66 @@ void Grid::do_kbound_mask(Scores& scores, V tile_idx)
     }
 }
 
-void Grid::add_bias(Scores& scores, V tile_idx)
+V Grid::bias_x4_tile_ptr(V tile_key0)
+{
+    // The x4 path's one bias pointer per KV tile (tile_key0 is the tile's first
+    // key), at the lane's first key. The x4 loads read at constant element offsets
+    // from it, which the backend folds into their immediates.
+    V c_row_lane = rocke__mfma_32x32_c_row(b, lane, 0);
+    V key0 = DENSE_OP(add, tile_key0, c_row_lane);
+    return rocke_additive_bias_elem_ptr(b, &additive_bias, bias_row, key0);
+}
+
+BiasVecs Grid::load_bias_x4(V tile_idx)
+{
+    // All N_SUB * 4 x4 bias loads of this KV tile, into distinct values. Their
+    // address does not depend on the scores, so the loop body issues them before
+    // the QK step reads LDS; the prologue's tile 0, whose scores come from the
+    // peeled QK, issues them after it.
+    V tile_ptr = bias_x4_tile_ptr(DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN)));
+    BiasVecs vecs{};
+    for(int n = 0; n < N_SUB; ++n)
+        for(int i0 = 0; i0 < 16; i0 += 4)
+            vecs[n][i0 / 4] = rocke_load_additive_bias_x4_at(b, tile_ptr, n * 32 + (i0 / 4) * 8);
+    return vecs;
+}
+
+void Grid::add_bias(Scores& scores, V tile_idx, const BiasVecs* vecs)
 {
     // Bias on: each raw score becomes its log2-domain biased score s * qk_scale +
     // bias * log2 e, before any mask, so the row max is taken over the biased scores
     // and softmax_max / p_exp skip the scale on this path.
+    if(HOIST_BIAS_LOADS)
+    {
+        // The loads come as a group, into distinct values, ahead of the arithmetic.
+        // ``vecs`` are the loop body's, issued before the QK step; without them (the
+        // prologue's tile 0) they are issued here, with the same fence as there.
+        BiasVecs owned{};
+        if(vecs == nullptr)
+        {
+            owned = load_bias_x4(tile_idx);
+            rocke_b_sched_barrier(b, 0);
+            vecs = &owned;
+        }
+        for(int n = 0; n < N_SUB; ++n)
+        {
+            for(int i0 = 0; i0 < 16; i0 += 4)
+            {
+                V group[4];
+                for(int j = 0; j < 4; ++j)
+                    group[j] = DENSE_OP(fmul, scores[n][i0 + j], qk_scale);
+                rocke_apply_additive_bias_x4(b, group, (*vecs)[n][i0 / 4], bias_log2e, &bias_floor);
+                std::copy_n(group, 4, scores[n].begin() + i0);
+            }
+        }
+        return;
+    }
+    assert(vecs == nullptr && "bias vectors are only passed to a hoisting kernel");
     V tile = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
-    // The x4 bias loads lift the D128 LSE kernels past the 256-VGPR budget into a
-    // scratch spill; those and the ragged body keep the scalar loads.
-    const bool x4 = !RAGGED && !(spec.emit_lse && D == 128);
+    const bool x4 = BIAS_X4;
     V tile_ptr = nullptr;
     if(x4)
-    {
-        // One bias pointer per KV tile at the lane's first key; the x4 loads read at
-        // constant element offsets from it.
-        V key0 = DENSE_OP(add, tile, rocke__mfma_32x32_c_row(b, lane, 0));
-        tile_ptr = rocke_additive_bias_elem_ptr(b, &additive_bias, bias_row, key0);
-    }
+        tile_ptr = bias_x4_tile_ptr(tile);
     for(int n = 0; n < N_SUB; ++n)
     {
         if(x4)

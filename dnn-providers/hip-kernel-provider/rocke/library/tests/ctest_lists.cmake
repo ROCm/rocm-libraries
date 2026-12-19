@@ -398,6 +398,9 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_verify_dsl_docs_attention.py"
     "test_attention_dense_bias_gfx942.py"
     "test_attention_dense_bias_gfx950.py"
+    "test_attention_dense_bias_gfx950_load_grouping.py"
+    "test_mfma_c_row_offset_parity.py"
+    "test_attention_shared_helper_contracts.py"
     "test_attention_additive_bias_routes.py"
     # The host tests of the next two files; their gpu-marked tests run in
     # rocke_library_attention_bias_gpu_pytest and
@@ -470,11 +473,13 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "test_attention_bwd_fwd_chain.py"
     "test_attention_bwd_host_checks.py"
     "test_attention_bwd_kernel_cases.py"
+    "test_attention_bwd_key_cases.py"
     "test_attention_bwd_lds.py"
     "test_attention_bwd_mirror.py"
     "test_attention_bwd_noatomic.py"
     "test_attention_bwd_paged_guard.py"
     "test_attention_bwd_plan.py"
+    "test_attention_bwd_rdna_entry_rule.py"
     "test_attention_bwd_refusals.py"
     "test_attention_bwd_run.py"
     "test_attention_bwd_sched.py"
@@ -663,6 +668,17 @@ rocke_library_pytest_entry(rocke_library_attention_cache_key_sweep_pytest
   TESTS test_attention_tiled_cache_key.py
   ARGUMENTS -k test_key_matches_build_identity -v -rs --timeout=240
   LABELS ckc python attention host comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
+# Attention backward RDNA routing differential (no GPU): the routed policy with
+# the shipped RDNA tables against the same policy with them emptied (develop's
+# state), over the dispatcher's exhaustive request domain -- CDNA unchanged,
+# RDNA changed only at shipped tuned keys. Each RDNA case plans every request
+# twice (tens of seconds), so it gets its own standard-tier entry.
+rocke_library_pytest_entry(rocke_library_attention_bwd_rdna_differential_pytest
+  TESTS dispatch/attention_bwd/test_rdna_routing_differential.py
+  ARGUMENTS -v -rs --timeout=600
+  LABELS ckc python attention dispatch host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Exhaustive counted-sync gates are intentionally outside normal pytest
@@ -1023,6 +1039,7 @@ rocke_library_pytest_entry(rocke_library_attention_bias_gpu_pytest GPU
 # another arch skips its device cases.
 rocke_library_pytest_entry(rocke_library_attention_dense_bias_gpu_pytest WORKERS GPU
   TESTS test_attention_dense_bias_gfx942_gpu.py test_attention_dense_bias_gfx950_gpu.py
+        test_attention_dense_bias_gfx950_last_tile_gpu.py
   ARGUMENTS -v -rs
   LABELS ckc python attention gpu
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})

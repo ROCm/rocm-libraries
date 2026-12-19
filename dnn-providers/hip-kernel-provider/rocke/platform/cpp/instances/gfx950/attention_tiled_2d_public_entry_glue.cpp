@@ -7,11 +7,9 @@
  * (rocke/instances/gfx950/attention_tiled_2d.py).
  *
  * SCOPE (this translation unit):
- *   - the two module-level 32x32 C-distribution helpers
- *       rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row / _col  (Python 79-133).
- *     The C distribution is dtype-independent and byte-identical to the gfx942
- *     sibling's rocke__mfma_32x32_c_row/_col (same _C32_DIST.calculate_x wiring),
- *     so these forward to that already-ported, byte-faithful implementation.
+ *   - the exported 32x32 C-layout forwarders
+ *       rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row
+ *       rocke_gfx950_attention_tiled_2d_mfma_32x32_c_col
  *   - the admission gate (supports_tiled_2d, Python lines 588-703)
  *       rocke_gfx950_attention_tiled_2d_supports_args_default
  *       rocke_gfx950_attention_tiled_2d_supports
@@ -52,6 +50,7 @@
 #include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
 #include "rocke/helper_rocke.instances.common.attention_mask_type.h" /* rocke_is_unified_band_below_i32_far */
 #include "rocke/helper_rocke.instances.common.attention_tiled_2d_rules.h" /* shared tiled-2D spec rules */
+#include "rocke/instance_attention_tiled_common_internal.h" /* rocke_attn2d_c32_dist_reset */
 
 #include <math.h>
 #include <stdio.h>
@@ -103,12 +102,15 @@ static void rocke_g950_reason(char* reason, size_t reason_cap, const char* m)
 }
 
 /* ===================================================================== *
- *  Module-level 32x32 C-distribution helpers (Python lines 79-133).
+ *  Module-level 32x32 C-distribution helpers
+ *  (kernels/common/_attention_tiled_shared.py: mfma_32x32_c_row / _col,
+ *   aliased as _mfma_32x32_c_row / _col in gfx950/attention_tiled_2d.py).
  *
  *  The C-warp distribution of the f16 32x32x16 atom is dtype-independent and
- *  identical across gfx942/gfx950; the gfx942 sibling already ports it
- *  byte-faithfully (same div/mod consts, same _C32_DIST.calculate_x ys/ps
- *  wiring, same trailing N-tile add). Forward to it.
+ *  identical across gfx942/gfx950, so the shared rocke__mfma_32x32_c_* helpers
+ *  own it. These two stay as exported forwarders: they are part of the
+ *  installed gfx950 header's surface, and keeping them means the shared-helper
+ *  move costs no caller a rebuild and no ABI bump.
  * ===================================================================== */
 rocke_value_t* rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row(rocke_ir_builder_t* b,
                                                                 rocke_value_t* lane,

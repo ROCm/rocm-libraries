@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "d0fd96b93eb73b93c92429c11c918149ea6a2985259ac580c20d87905d5e1745",
+  "fingerprint": "2e80566f4627081489e7c6e0dfc3a378553da6ec44998309b92ad5acb31bce8c",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -278,10 +278,10 @@
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
           "arch": "gfx950",
-          "bytes": 427646,
+          "bytes": 427784,
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_addb",
-          "sha256": "f91d34524e3b8997c6562723419c97b11f494aed2dd38e8a2e8fb1be7a209f87",
+          "sha256": "f000bd227a0c51c93352e4db6513c3e556be33617a253b01a22f4cb95f4abd33",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_lse_window_past_keys_sq512": {
@@ -1067,10 +1067,10 @@
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
           "arch": "gfx950",
-          "bytes": 427746,
+          "bytes": 427884,
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_addb",
-          "sha256": "6f3ac31f063a623475cd78ae0c2e6386d9f85ad87e3f84586fcc365829e22c79",
+          "sha256": "2fed80ddca9beef90c59adc466e9d9f16b167bb99424dba6f9b74fafb3a0cf6e",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_lse_window_past_keys_sq512": {
@@ -1856,10 +1856,10 @@
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
           "arch": "gfx950",
-          "bytes": 427810,
+          "bytes": 427948,
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_addb",
-          "sha256": "eb55797d7ee797b34bac42613fa7faa1197be3e9e5efc6b74f2ac2572c5765c1",
+          "sha256": "552cfb4999b337f65aea6b88ae4394f41ecfaa460a860d7c3da6480a8e26692c",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_lse_window_past_keys_sq512": {
@@ -2645,10 +2645,10 @@
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
           "arch": "gfx950",
-          "bytes": 427800,
+          "bytes": 427938,
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_addb",
-          "sha256": "6eeb79d1259cbe8db1e9ee1dac7c4acb9899824593821c02270691e0733de9ea",
+          "sha256": "b1c2a5fe6816e0c9082a13d22c1debfd20fff849a6ad938d7de08cac21d462a7",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_lse_window_past_keys_sq512": {

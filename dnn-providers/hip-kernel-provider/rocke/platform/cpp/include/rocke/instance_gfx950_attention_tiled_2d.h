@@ -12,7 +12,9 @@
  *                                                       attention_tiled_2d.h -- arch-parameterised,
  *                                                       reused verbatim here)
  *   spec.@property accessors                         rocke_attention_tiled_2d_spec_*  (same helper
- * hdr) _mfma_32x32_c_row / _mfma_32x32_c_col rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row/_col
+ * hdr)
+ *   mfma_32x32_c_row / mfma_32x32_c_col              rocke_gfx950_attention_tiled_2d_mfma_32x32_c_
+ *     (kernels/common/_attention_tiled_shared.py)      row/_col (forwarders over rocke__mfma_*)
  *   supports_tiled_2d(..., arch="gfx950")            rocke_gfx950_attention_tiled_2d_supports
  *   build_unified_attention_2d_tiled(spec, arch)     rocke_gfx950_build_unified_attention_2d_tiled
  *   (+ convenience: build -> lower .ll)              rocke_gfx950_attention_tiled_2d_lower_to_llvm
@@ -106,15 +108,15 @@ extern "C" {
 #endif
 
 /* ============================================================ *
- * Module-level 32x32 C-distribution helpers (Python lines 79-133)
+ * mfma_32x32_c_row / mfma_32x32_c_col
  * ============================================================ *
  *
- * _mfma_32x32_c_row(b, lane, elem_idx) / _mfma_32x32_c_col(b, lane, n_tile32):
- * the per-lane output row/col of CK Tile's CWarpDstrEncoding for the f16
- * 32x32x16 atom, driven by the module-static _C32_DIST (Python line 97). Pure IR
- * emitters used by the 32x32 epilogue and P-permute. The C distribution is
- * dtype-independent (the f16 atom drives both fp16 and bf16). ``elem_idx`` must be
- * 0..15; ``n_tile32`` >= 0. These do not exist on gfx942. */
+ * The per-lane output row/col of CK Tile's CWarpDstrEncoding for the f16
+ * 32x32x16 atom. The C distribution is dtype-independent (the f16 atom drives
+ * both fp16 and bf16) and identical across gfx942/gfx950, so the shared
+ * rocke__mfma_32x32_c_* helpers own the implementation and these two forward to
+ * them. They stay exported so the shared-helper move needs no ABI bump and no
+ * caller rebuild. ``elem_idx`` must be 0..15; ``n_tile32`` >= 0. */
 rocke_value_t* rocke_gfx950_attention_tiled_2d_mfma_32x32_c_row(rocke_ir_builder_t* b,
                                                                 rocke_value_t* lane,
                                                                 int elem_idx);
