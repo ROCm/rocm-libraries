@@ -69,16 +69,25 @@ struct rocfft_spirv_cb_t
     std::vector<char> bitcode_data;
 
 private:
+    // Set a sane character limit for symbol names in JIT callbacks, not
+    // including the terminating null character.
+    static constexpr size_t symbol_name_max_bytes = 1024;
+
     // throws if the symbol is not valid
     static void validate_symbol_name(const char* name)
     {
         if(!name || name[0] == '\0' || std::isdigit(static_cast<unsigned char>(name[0])))
             throw std::invalid_argument("invalid symbol name");
 
+        // limit the length of JIT callback symbol names
+        const size_t name_len = std::strlen(name);
+        if(name_len > symbol_name_max_bytes)
+            throw std::invalid_argument("symbol name too long");
+
         static constexpr auto legal_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
         constexpr auto legal_chars_end = legal_chars + std::char_traits<char>::length(legal_chars);
 
-        const char* end = name + std::strlen(name);
+        const char* end = name + name_len;
         if(!std::all_of(name, end, [=](unsigned char c) {
                return std::isdigit(c)
                       || std::find(legal_chars, legal_chars_end, c) != legal_chars_end;
