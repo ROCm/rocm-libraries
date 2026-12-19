@@ -34,5 +34,8 @@
         "static_scale_id"
       ]
     }
+  ],
+  "behavior_notes": [
+    "supports_graph_capture"
   ]
 }

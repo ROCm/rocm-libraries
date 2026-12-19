@@ -336,6 +336,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         "quick_PRelu_ForwardBackward.*"
         "quick_SdpaFwd_*.*"
         "quick_SdpaBackward_*.*"
+        "standard_Gfx950ConvFwd_Smoke.*"
         "-*DISABLED*"
         "quick_SdpaBackward_*_fwd_pair*"
         "*_SdpaFwd_bhsd_fp16_hd128_causal_gqa4_Small.*"
@@ -661,6 +662,14 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             ${_hkp_conv_fwd_aot_category_args}
         )
         message(STATUS "Created ${PROJECT_NAME}-gfx950-conv-fwd-aot-external-integration-check target")
+        _hkp_add_graph_capture_lane(
+            ${PROJECT_NAME}-gfx950-conv-fwd-aot "${_hkp_conv_fwd_aot_shard_ctest}"
+            ENGINE_NAME    "hipkernel:Gfx950ConvFwdAot"
+            INSTALL_SUBDIR hip_kernel_provider
+            INSTALL_DESTINATION "${_hkp_conv_fwd_aot_shard_dest}"
+            INSTALL_STAGING_KEY hkp_census_gfx950
+            TEST_CONFIG    "${_hkp_conv_fwd_aot_config}"
+        )
     elseif(NOT _hkp_conv_fwd_aot_available)
         message(STATUS "hipkernel:Gfx950ConvFwdAot not shipped by this configuration - "
                        "skipping gfx950-conv-fwd-aot-external-integration-check")
@@ -698,9 +707,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # bundle tree pinned to this engine and runs without TEST_ENVIRONMENT (ASAN symbolizer,
     # HSA_XNACK).
     #
-    # Of these engines only the ones in _graph_capture_attention_engines report
-    # SUPPORTS_GRAPH_CAPTURE, so only they get a graph-capture lane.
-    set(_graph_capture_attention_engines Gfx950AttentionDense)
+    # Every pinned attention engine advertises graph-capture support.
     set(_engines ${HKP_PINNED_ATTENTION_ENGINES})
     while(_engines)
         list(POP_FRONT _engines _arch _snake _local _filter_var _toml _categories_var)
@@ -741,16 +748,14 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 ${_category_args}
             )
             message(STATUS "Created ${_target} target")
-            if(_local IN_LIST _graph_capture_attention_engines)
-                _hkp_add_graph_capture_lane(
-                    ${PROJECT_NAME}-${_arch}-attention-${_dash} "${_shard_ctest}"
-                    ENGINE_NAME    "hipkernel:${_local}"
-                    INSTALL_SUBDIR hip_kernel_provider
-                    INSTALL_DESTINATION "${_shard_dest}"
-                    INSTALL_STAGING_KEY hkp_census_${_arch}
-                    TEST_CONFIG    ${_config}
-                )
-            endif()
+            _hkp_add_graph_capture_lane(
+                ${PROJECT_NAME}-${_arch}-attention-${_dash} "${_shard_ctest}"
+                ENGINE_NAME    "hipkernel:${_local}"
+                INSTALL_SUBDIR hip_kernel_provider
+                INSTALL_DESTINATION "${_shard_dest}"
+                INSTALL_STAGING_KEY hkp_census_${_arch}
+                TEST_CONFIG    ${_config}
+            )
         else()
             message(STATUS "hipkernel:${_local} is not shipped for ${_arch} by this "
                            "configuration - skipping ${_target}")
@@ -936,6 +941,15 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 ENVIRONMENT    ${TEST_ENVIRONMENT}
                 ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
                 ${_category_args}
+            )
+            _hkp_add_graph_capture_lane(
+                ${PROJECT_NAME}-attention-general-bwd-${_arch} "${_shard_ctest}"
+                ENGINE_NAME    "${_general_bwd_engine}"
+                INSTALL_SUBDIR hip_kernel_provider
+                INSTALL_DESTINATION "${_shard_dest}"
+                INSTALL_STAGING_KEY hkp_census_${_arch}
+                TEST_CONFIG    "${_toml}"
+                REQUIRE_VERIFIED_ON_ARCH ${_arch}
             )
         endforeach()
         if(_general_bwd_archs)

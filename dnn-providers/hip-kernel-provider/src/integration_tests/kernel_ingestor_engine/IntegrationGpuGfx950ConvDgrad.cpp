@@ -168,7 +168,40 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCapture
 
 TEST_F(IntegrationGpuGfx950ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryReplay)
 {
-    aCapturedPlanRestoresItsTablesOnEveryReplay();
+    for(const auto mode :
+        {hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal, hipStreamCaptureModeRelaxed})
+    {
+        SCOPED_TRACE(mode);
+        ASSERT_NO_FATAL_FAILURE(aCapturedPlanRestoresItsTablesOnEveryReplay(mode));
+    }
+}
+
+TEST_F(IntegrationGpuGfx950ConvDgradAot, CapturedDirectAndMfmaPlansMatchTheReferenceOnReplay)
+{
+    const DgradVariant variant{"GraphReplay", DataType::HALF, std::nullopt};
+    const auto& catalog = shippedCatalog();
+    const auto direct = catalog.ordinal(DIRECT_VARIANT_KNOB, "depthwise_dgrad");
+    const auto mfma = catalog.ordinal(DIRECT_VARIANT_KNOB, "grouped_dgrad_mfma");
+    ASSERT_TRUE(direct);
+    ASSERT_TRUE(mfma);
+
+    // Pin a single-launch depthwise variant and an MFMA variant with a weight transform.
+    const DgradProblem depthwiseProblem{2, 96, 96, 14, 15, 3, 3, 1, 1, 1, 1, 1, 1, 96};
+    const DgradProblem mfmaProblem{1, 4, 320, 14, 13, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    ASSERT_NO_FATAL_FAILURE(capturedPlanMatchesOnEveryReplay(
+        variant,
+        depthwiseProblem,
+        {KnobSetting(DIRECT_VARIANT_KNOB, *direct), benchmarkingKnob(false)},
+        hipStreamCaptureModeGlobal,
+        0,
+        47));
+    ASSERT_NO_FATAL_FAILURE(capturedPlanMatchesOnEveryReplay(
+        variant,
+        mfmaProblem,
+        {KnobSetting(DIRECT_VARIANT_KNOB, *mfma), benchmarkingKnob(false)},
+        hipStreamCaptureModeGlobal,
+        1,
+        53));
 }
 
 // ---- Per dtype: every catalog instance pinned and checked ----

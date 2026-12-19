@@ -25,5 +25,8 @@
     "use_transposed_mask_limit",
     "use_transposed_invariant_hoist"
   ],
+  "behavior_notes": [
+    "supports_graph_capture"
+  ],
   "numerical_notes": []
 }

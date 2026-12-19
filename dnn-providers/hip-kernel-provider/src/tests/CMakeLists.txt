@@ -935,8 +935,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # names those suites; keep it in step with the configs' engine.behavior_notes.
     set(_hkp_behavior_notes_suites
         TestGfx950AttentionDensePacks
+        TestGfx942AttentionDensePacks
+        TestGfx942AttentionUnified2DPacks
+        TestGfx942AttentionUnified3dPacks
+        TestGfx950AttentionUnified2DPacks
+        TestGfx950AttentionUnified3DPacks
         TestGfx1151WmmaAttentionPacks
         TestGfx1151WmmaAttentionDecodePacks
+        TestGfx950ConvFwdAotPacks
+        TestGfx950ConvDgradAotPacks
     )
     # A suite whose engine config declares numerical_notes, an empty list included, renders
     # one more case. The list names those suites; keep it in step with the configs'
@@ -1081,21 +1088,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # Census for the shape-generic AOT-instance pack, hipkernel:Gfx950ConvFwdAot.
     hkp_gfx950_conv_fwd_aot_available(_hkp_gfx950_conv_fwd_aot)
     if(_hkp_gfx950_conv_fwd_aot)
+        _hkp_generated_packs_cases_for(_hkp_cases TestGfx950ConvFwdAotPacks)
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product
             ARCHES gfx950
             SUITES TestGfx950ConvFwdAotPacks
-            EXPECTED_CASES
-                LoadsExactlyTheEmittedPacks
-                LoadsExactlyTheEmittedKernels
-                EveryLoadedDescriptorCoversTheRequestedArch
-                EveryKernelDeclaresTheEmittedRuntimeSourceKind
-                DeclaresTheConfiguredSdkVersion
-                ExposesTheConfiguredKnobs
-                RanksThroughItsRegisteredScoreSymbol
-                CarriesNoGraphScopedMatcher
-                CarriesExactlyOneSharedKernelScopedMatcher
+            EXPECTED_CASES ${_hkp_cases}
         )
     else()
         message(STATUS
@@ -1181,6 +1180,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 EveryLaunchIsTheSymbolThePlanNames
                 EveryLaunchRecordsTheAbiTheHandlerMarshals
                 AsmSdpaRanksAheadOfThisEngine
+                DeclaresItsConfiguredBehaviorNotes
         )
         # Its trained main-slot rankers, as the ModelBinding companions above check the other
         # engines': the bound model survives the loader's pre-flight.
@@ -1267,12 +1267,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     hkp_product_ships_engine_for_arch(_hkp_gfx950_conv_dgrad_aot
                                       "hipkernel:Gfx950ConvDgradAot" gfx950)
     if(_hkp_gfx950_conv_dgrad_aot)
+        _hkp_generated_packs_cases_for(_hkp_cases TestGfx950ConvDgradAotPacks)
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product
             ARCHES gfx950
             SUITES TestGfx950ConvDgradAotPacks
-            EXPECTED_CASES ${_hkp_generated_packs_cases}
+            EXPECTED_CASES ${_hkp_cases}
         )
     else()
         message(STATUS
@@ -1284,12 +1285,13 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     hkp_product_ships_engine_for_arch(_hkp_gfx1250_conv_dgrad_aot
                                       "hipkernel:Gfx1250ConvDgradAot" gfx1250)
     if(_hkp_gfx1250_conv_dgrad_aot)
+        _hkp_generated_packs_cases_for(_hkp_cases TestGfx1250ConvDgradAotPacks)
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests
             PACK_NAME product
             ARCHES gfx1250
             SUITES TestGfx1250ConvDgradAotPacks
-            EXPECTED_CASES ${_hkp_generated_packs_cases}
+            EXPECTED_CASES ${_hkp_cases}
         )
         # Its trained ranker, as the ModelBinding companion above checks the attention
         # engine's: the bound model loads and scores every shipped kernel.
