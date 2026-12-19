@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
-from rocisa.code import Label, Module, TextBlock
+from rocisa.code import Label, Module, StructuredModule, TextBlock
 from rocisa.container import sgpr
 
 from tensilelite.Components.TDMFuse import tdmKDimField, tdmKDimTrackable
@@ -888,6 +888,30 @@ def test_duplicate_labels_names_each_label_defined_twice():
     module.add(Label("Skip_GL2", ""))
     assert duplicateLabels(module) == ["label_Skip_GL2"]
     assert duplicateLabels(inner) == []
+
+
+def test_duplicate_labels_reports_in_second_occurrence_order_without_flattening(monkeypatch):
+    from tensilelite.KernelWriter import duplicateLabels
+
+    module = Module("kernel")
+    module.add(Label("A", ""))
+    module.add(Label("B", ""))
+    module.add(Label(7, ""))
+    module.add(TextBlock("label_A:"))
+
+    inner = StructuredModule("inner")
+    inner.header.add(Label("B", ""))
+    inner.middle.add(Label("7", "same rendered name as numeric label", 4))
+    inner.footer.add(Label("A", ""))
+    module.add(inner)
+    module.add(Label("A", "third definition"))
+
+    def unexpected_flatten(_):
+        pytest.fail("duplicate-label validation must not export the flat item list")
+
+    monkeypatch.setattr(Module, "flatitems", unexpected_flatten)
+    assert duplicateLabels(module) == ["label_B", "label_7", "label_A"]
+    assert duplicateLabels(Module("empty")) == []
 
 
 def test_rap_kernel_with_a_duplicate_label_fails_instead_of_aborting(

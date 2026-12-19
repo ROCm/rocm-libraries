@@ -26712,6 +26712,7 @@ class KernelWriterAssembly(KernelWriter):
   def getActivationDestDataType(self, kernel, activation, activationTypeStr: str, gwvw, \
   elementSumIdxIn, elementSumIdxOut, tmpVgpr, tmpSgpr):
     module = Module("ActivationAfterPack")
+    scratch = (tmpVgpr, tmpSgpr)
     for vi in range(0, gwvw):
       sumIdxVIn  = elementSumIdxIn + vi
       sumIdxVOut = elementSumIdxOut + vi
@@ -26746,14 +26747,15 @@ class KernelWriterAssembly(KernelWriter):
       else:
         raise RuntimeError("Unsupported data type %s for activation vgpr index."%str(self.states.kernel["ProblemType"]["DestDataType"]))
       # Here we still use DestDataType cause the data is ready to be written to global
-      actModule = activation.getModule(self.states.kernel["ProblemType"]["DestDataType"], activationTypeStr, vgprIn, vgprOut)
-      module.add(activation.assignGpr(actModule, tmpVgpr, tmpSgpr))
+      module.add(activation.getModule(self.states.kernel["ProblemType"]["DestDataType"],
+                                      activationTypeStr, vgprIn, vgprOut, scratch=scratch))
       activation.setUsePK(True)
     return module
 
   def getActivationActivationComputeType(self, kernel, activation, activationTypeStr: str, gwvw, \
     elementSumIdxIn, elementSumIdxOut, tmpVgpr, tmpSgpr, satInt8=False, enableValuCPrefix=False):
     module = Module("ActivationBeforePack")
+    scratch = (tmpVgpr, tmpSgpr)
     if satInt8:
       activation.setSaturationForInt8(True)
     if enableValuCPrefix:
@@ -26762,8 +26764,8 @@ class KernelWriterAssembly(KernelWriter):
     for vi in range(0, gwvw):
       vgprIn  = elementSumIdxIn + vi
       vgprOut = elementSumIdxOut + vi
-      actModule = activation.getModule(kernel["ProblemType"]["ActivationComputeDataType"], activationTypeStr, vgprIn, vgprOut)
-      module.add(activation.assignGpr(actModule, tmpVgpr, tmpSgpr))
+      module.add(activation.getModule(kernel["ProblemType"]["ActivationComputeDataType"],
+                                      activationTypeStr, vgprIn, vgprOut, scratch=scratch))
     activation.setSaturationForInt8(False)
     activation.setVgprPrefixFormat("")
     return module

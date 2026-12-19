@@ -209,15 +209,8 @@ def applyStinkyTofuOverrides(options, *overrideSets):
 
 
 def duplicateLabels(module):
-  """Names of the labels module defines more than once, in first-seen order."""
-  seen, duplicates = set(), []
-  for item in module.flatitems():
-    if isinstance(item, Label):
-      name = item.getLabelName()
-      if name in seen and name not in duplicates:
-        duplicates.append(name)
-      seen.add(name)
-  return duplicates
+  """Names of repeated labels, in the order their second definitions are visited."""
+  return module.duplicateLabels()
 
 
 # Make const values immutable
@@ -13830,7 +13823,12 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         else:
           flatLeaves.append((item, mod, pos))
 
-    _flattenLeaves(rootModule)
+    try:
+      _flattenLeaves(rootModule)
+    finally:
+      # The recursive closure holds flatLeaves, which holds the kernel tree.
+      # Break its self-reference so the tree can be freed without cyclic GC.
+      del _flattenLeaves
 
     labelDefIndex = {}
     for idx, (leaf, _leafMod, _leafPos) in enumerate(flatLeaves):

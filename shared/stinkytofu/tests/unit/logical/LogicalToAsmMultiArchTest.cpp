@@ -1283,6 +1283,53 @@ TEST(LogicalToAsmComprehensive, AllInstructionsAllArchitectures) {
               << (passedTests * 100 / totalTests) << "%)\n";
 }
 
+TEST(LogicalToAsmComprehensive, RepeatedOpcodesRespectArchitectureAndLogicalName) {
+    class RenamedInstruction : public LogicalInstruction {
+       public:
+        explicit RenamedInstruction(int dest) : LogicalInstruction(logical::VAddF32) {
+            dests = {vgpr(dest)};
+            srcs = {vgpr(6), vgpr(7)};
+        }
+
+        const char* getLogicalName() const override {
+            return logical::getOpcodeName(logical::VMulF32);
+        }
+    };
+
+    PassManager pm;
+    pm.addPass(createToStinkyAsmPass());
+    for (const char* archName : {"gfx1250", "gfx1250v0", "gfx1250"}) {
+        SCOPED_TRACE(archName);
+        GemmTileConfig config;
+        config.arch = {12, 5, 0};
+        config.archName = archName;
+        pm.setGemmTileConfig(config);
+        const auto arch = getGfxArchID(archName);
+
+        Function func("kernel");
+        auto* bb = func.createBasicBlock("test");
+        bb->appendIR(IRBase::createIR<RenamedInstruction>(0));
+        bb->appendIR(VAddF32(vgpr(1), vgpr(6), vgpr(7)));
+        bb->appendIR(IRBase::createIR<RenamedInstruction>(2));
+        bb->appendIR(VAddF32(vgpr(3), vgpr(6), vgpr(7)));
+        pm.run(func);
+
+        const std::array expected = {GFX::v_mul_f32, GFX::v_add_f32, GFX::v_mul_f32,
+                                     GFX::v_add_f32};
+        size_t i = 0;
+        for (IRBase& ir : *bb) {
+            ASSERT_LT(i, expected.size());
+            const auto* inst = dyn_cast<StinkyInstruction>(&ir);
+            ASSERT_NE(inst, nullptr);
+            EXPECT_EQ(inst->getHwInstDesc(), getMCIDByUOp(expected[i], arch));
+            ASSERT_EQ(inst->getDestRegs().size(), 1u);
+            EXPECT_EQ(inst->getDestRegs()[0], vgpr(i));
+            ++i;
+        }
+        EXPECT_EQ(i, expected.size());
+    }
+}
+
 TEST(LogicalToAsmComprehensive, SBarrierPreservesExplicitSemantics) {
     struct BarrierCase {
         bool separate;

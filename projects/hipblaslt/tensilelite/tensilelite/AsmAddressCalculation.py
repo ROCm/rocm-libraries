@@ -369,14 +369,26 @@ class AddrCalculation:
 
         return module
 
-    def emitScaleToBpe(self, kernel, ss, tmpVgpr, tmpSgpr, singleUpdate, tc, dim):
-        """
-        Needs 3 temporary VGPRs
-        """
-
-        module = Module("emitScaleToBpe")
+    def emitScaleToBpe(self, module, kernel, ss, tmpVgpr, tmpSgpr, singleUpdate, tc, dim):
+        """Append the byte-address calculation to the load/store address module."""
         kw = self.kernelWriter
-        (d1,d0,vc1,vc0) = self.element
+        d1, _, vc1, _ = self.element
+        singleCol = ss.optSingleColVgpr
+        sharedCol = not singleCol and ss.optSharedColVgpr
+        if singleCol:
+            # The shared address uses the writer's base coord0.
+            assert kw.vgprs.coord0 == self.coord0Vgpr
+        # Gate and the epilogue vectors use D's column stride.
+        stride0 = kw.strideRef('D' if tc in ('Gate', 'Bias', 'ScaleAlphaVec', 'ScaleAVec', 'ScaleBVec') else tc, 0)
+        unitStride = kw.isConstUnitStride(stride0)
+        # A non-unit stride or a moved row pointer can still require an
+        # instruction even when the store would normally reuse the address.
+        if unitStride and not self.rowIncDirtyRowPtr:
+            if singleCol and not singleUpdate:
+                return
+            if sharedCol and (d1 != 0 or vc1 != 0):
+                return
+
         rowPtr = self.getRowPtr(kw, tc)
         addrVgpr = self.getAddrVgpr(kw, tc)
         if tc == 'Gate' and addrVgpr is None:
@@ -395,15 +407,7 @@ class AddrCalculation:
         # optSingleColVgpr and optSharedColVgpr attempt to minimize these updates
         updatedAddr = False
 
-        # scale and set final address:
-        # Gate uses D's stride for col-direction (gate is per-element along col like D).
-        if tc == 'Gate':
-            stride0 = kw.strideRef('D', 0)
-        elif (tc == 'Bias') or (tc == 'ScaleAlphaVec') or (tc == 'ScaleAVec') or (tc == 'ScaleBVec'):
-            stride0 = kw.strideRef('D', 0)
-        else:
-            stride0 = kw.strideRef(tc, 0)
-        if kw.isConstUnitStride(stride0):
+        if unitStride:
             elementVgpr = self.coord0Vgpr
         else:
             module.add(VMulLOU32(dst=vgpr(addrVgpr), \
@@ -413,12 +417,11 @@ class AddrCalculation:
             elementVgpr = addrVgpr
 
         isSingleKernel = ((kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1) or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel") or isPersistent(kernel)
-        if ss.optSingleColVgpr:
+        if singleCol:
             # This is first element in the first batch, create a byte address that will
             # be re-used by subsequent elements:
             # if this element is firstInBatch - may need to set up a bpe-scaled row pointer for the batch:
             #  - need row-ptr start of each batch
-            assert (kw.vgprs.coord0 == self.coord0Vgpr) # elementAddr assignment above assumes these are the same
             if singleUpdate:
                 updatedAddr = True
                 if tc == 'C':
@@ -448,7 +451,7 @@ class AddrCalculation:
                                              src1=vgpr(self.addrBiasVgpr), \
                                              comment="add lds offset"))
                         ss.singleColBiasAddrUpdated = True
-                        return module
+                        return
                     if tc == 'ScaleAlphaVec' and kernel["ProblemType"]["UseScaleAlphaVec"] and isSingleKernel:
                         if self.addrScaleAlphaVecVgpr:
                             module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile%u"%dim], src1=sgpr("WorkGroup%u"%dim), comment="wgp%u * MT%u"%(dim, dim)))
@@ -463,7 +466,7 @@ class AddrCalculation:
                                                    src0=(kernel["LdsOffsetBias"]), \
                                                    src1=vgpr(self.addrScaleAlphaVecVgpr), \
                                                    comment="add lds offset"))
-                        return module
+                        return
                     if tc == 'ScaleAVec' and (kernel["ProblemType"]["UseScaleAB"] == "Vector") and isSingleKernel:
                         if self.addrScaleAVecVgpr:
                             module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile0"], src1=sgpr("WorkGroup0"), comment="wgp0 * MT0"))
@@ -477,7 +480,7 @@ class AddrCalculation:
                                                    src0=(kernel["LdsOffsetBias"]), \
                                                    src1=vgpr(self.addrScaleAVecVgpr), \
                                                    comment="add lds offset"))
-                        return module
+                        return
                     if tc == 'ScaleBVec' and (kernel["ProblemType"]["UseScaleAB"] == "Vector") and isSingleKernel:
                         if self.addrScaleBVecVgpr:
                             module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile1"], src1=sgpr("WorkGroup1"), comment="wgp1 * MT1"))
@@ -491,7 +494,7 @@ class AddrCalculation:
                                                    src0=(kernel["LdsOffsetBias"]), \
                                                    src1=vgpr(self.addrScaleBVecVgpr), \
                                                    comment="add lds offset"))
-                        return module
+                        return
                     if tc == 'C':
                         ss.singleColCAddrUpdated    = True
                     elif tc == 'E':
@@ -506,7 +509,7 @@ class AddrCalculation:
                         ss.singleColDAddrUpdated    = True
                     module.add(vectorAddMultiplyBpe(addrVgpr, rowPtr, elementVgpr, bpe, \
                         comment="optSingleColVgpr scaleToBpe: sharedAddrVgpr <- cinRowPtr + coord0, scaled by BPE. BSHERE:coord0=%d, coord0Vgpr=%d"%(kw.vgprs.coord0, self.coord0Vgpr)))
-        elif ss.optSharedColVgpr:
+        elif sharedCol:
             # Need an address calculation for the first address in each row:
             if d1==0 and vc1==0:
                 if tc == 'Bias' and kw.states.useBias == DataDirection.READ:
@@ -522,7 +525,7 @@ class AddrCalculation:
                                            src0=(kernel["LdsOffsetBias"]), \
                                            src1=vgpr(self.addrBiasVgpr), \
                                            comment="add lds offset"))
-                    return module
+                    return
                 if tc == 'ScaleAlphaVec' and kernel["ProblemType"]["UseScaleAlphaVec"] and isSingleKernel:
                     if self.addrScaleAlphaVecVgpr:
                         module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile%u"%dim], src1=sgpr("WorkGroup%u"%dim), comment="wgp%u * MT%u"%(dim, dim)))
@@ -537,7 +540,7 @@ class AddrCalculation:
                                                src0=(kernel["LdsOffsetBias"]), \
                                                src1=vgpr(self.addrScaleAlphaVecVgpr), \
                                                comment="add lds offset"))
-                    return module
+                    return
                 if tc == 'ScaleAVec' and (kernel["ProblemType"]["UseScaleAB"] == "Vector") and isSingleKernel:
                     if self.addrScaleAVecVgpr:
                         module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile0"], src1=sgpr("WorkGroup0"), comment="wgp0 * MT0"))
@@ -551,7 +554,7 @@ class AddrCalculation:
                                                src0=(kernel["LdsOffsetBias"]), \
                                                src1=vgpr(self.addrScaleAVecVgpr), \
                                                comment="add lds offset"))
-                    return module
+                    return
                 if tc == 'ScaleBVec' and (kernel["ProblemType"]["UseScaleAB"] == "Vector") and isSingleKernel:
                     if self.addrScaleBVecVgpr:
                         module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile1"], src1=sgpr("WorkGroup1"), comment="wgp1 * MT1"))
@@ -565,7 +568,7 @@ class AddrCalculation:
                                                src0=(kernel["LdsOffsetBias"]), \
                                                src1=vgpr(self.addrScaleBVecVgpr), \
                                                comment="add lds offset"))
-                    return module
+                    return
                 packedIndices = kernel["PackedC0IndicesX"]
                 if len(packedIndices) > 1:
                     updatedAddr = True
@@ -592,7 +595,7 @@ class AddrCalculation:
                                        src0=(kernel["LdsOffsetBias"]), \
                                        src1=vgpr(self.addrBiasVgpr), \
                                        comment="add lds offset"))
-                return module
+                return
             if tc == 'ScaleAlphaVec' and kernel["ProblemType"]["UseScaleAlphaVec"] and isSingleKernel:
                 if self.addrScaleAlphaVecVgpr:
                     module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile%u"%dim], src1=sgpr("WorkGroup%u"%dim), comment="wgp%u * MT%u"%(dim, dim)))
@@ -607,7 +610,7 @@ class AddrCalculation:
                                            src0=(kernel["LdsOffsetBias"]), \
                                            src1=vgpr(self.addrScaleAlphaVecVgpr), \
                                            comment="add lds offset"))
-                return module
+                return
             if tc == 'ScaleAVec' and (kernel["ProblemType"]["UseScaleAB"] == "Vector") and isSingleKernel:
                 if self.addrScaleAVecVgpr:
                     module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile0"], src1=sgpr("WorkGroup0"), comment="wgp0 * MT0"))
@@ -621,7 +624,7 @@ class AddrCalculation:
                                            src0=(kernel["LdsOffsetBias"]), \
                                            src1=vgpr(self.addrScaleAVecVgpr), \
                                            comment="add lds offset"))
-                return module
+                return
             if tc == 'ScaleBVec' and (kernel["ProblemType"]["UseScaleAB"] == "Vector") and isSingleKernel:
                 if self.addrScaleBVecVgpr:
                     module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile1"], src1=sgpr("WorkGroup1"), comment="wgp1 * MT1"))
@@ -635,7 +638,7 @@ class AddrCalculation:
                                        src0=(kernel["LdsOffsetBias"]), \
                                        src1=vgpr(self.addrScaleBVecVgpr), \
                                        comment="add lds offset"))
-                return module
+                return
             packedIndices = kernel["PackedC0IndicesX"]
             if len(packedIndices) > 1:
                 updatedAddr = True
@@ -651,8 +654,6 @@ class AddrCalculation:
         if self.rowIncDirtyRowPtr and not updatedAddr:
             module.add(vectorAddMultiplyBpe(addrVgpr, rowPtr, kw.vgprs.coord0, bpe, \
                         comment="scaleToBpe: Update address with new rowPtr"))
-
-        return module
 
     def edgeProtectCode(self, kernel, edge, beta, atomic, mask, tmpSgpr):
         """
@@ -842,9 +843,8 @@ class AddrCalculation:
 
         laneSGPRCount = self.kernelWriter.states.laneSGPRCount
         module = Module("emitLdChange")
-        isSingleKernel = ((kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1) or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel") or isPersistent(kernel)
         if kernel["BufferStore"]:
-            module.add(self.emitScaleToBpe(kernel, ss, tmpVgpr, tmpSgpr, singleUpdate, tc, dim))
+            self.emitScaleToBpe(module, kernel, ss, tmpVgpr, tmpSgpr, singleUpdate, tc, dim)
             if edge and (not kernel["StoreRemapVectorWidth"] or (kernel["StoreRemapVectorWidth"] and (beta or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel"))) and \
                 (tc != 'ScaleAlphaVec' and (not (tc == 'Bias' and self.kernelWriter.states.useBias == DataDirection.READ)) and tc != 'ScaleAVec' and tc != 'ScaleBVec'):
                 module.add(VCndMaskB32(dst=vgpr(addrVgpr), src0=vgpr(bufferOOB), src1=vgpr(addrVgpr), \
@@ -859,6 +859,7 @@ class AddrCalculation:
                 module.add(SMovX(dst=EXEC(), src=-1, comment="Reset exec mask"))
 
         else:
+            isSingleKernel = ((kernel["GlobalSplitU"] == 1 or kernel["GlobalSplitU"] == -1) or kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel") or isPersistent(kernel)
             if tc == 'Bias' and kernel["ProblemType"]["UseBias"] and isSingleKernel:
                 module.add(SMulI32(dst=sgpr(tmpSgpr), src0=kernel["MacroTile%u"%dim], src1=sgpr("WorkGroup%u"%dim), comment="wgp%u * MT%u"%(dim, dim)))
                 coordVgpr = self.coord0Vgpr if dim == 0 else self.coord1Vgpr
