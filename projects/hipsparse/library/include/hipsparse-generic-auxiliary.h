@@ -388,12 +388,15 @@ hipsparseStatus_t hipsparseCreateConstCsc(hipsparseConstSpMatDescr_t* spMatDescr
 *  \brief Create a sparse Blocked ELL matrix descriptor.
 *  \details
 *  \p hipsparseCreateBlockedEll creates a sparse Blocked ELL matrix descriptor. It should be
-*  destroyed at the end using \p hipsparseDestroySpMat.
+*  destroyed at the end using \p hipsparseDestroySpMat. \p ellCols must be a multiple of
+*  \p ellBlockSize and must not exceed \p cols rounded up to a multiple of \p ellBlockSize.
+*  \p rows * \p ellCols must fit in \p int64_t.
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
-*          a size is negative, or an array is nullptr when it must hold at least one element), or
-*          \p ellIdxType, \p idxBase, or \p valueType is not a valid value of its enumeration type.
+*          a size is negative, or an array is nullptr when it must hold at least one element),
+*          \p ellIdxType, \p idxBase, or \p valueType is not a valid value of its enumeration type,
+*          or \p ellCols does not meet the requirements above.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
 *          support, or \p ellIdxType is \ref HIPSPARSE_INDEX_16U, which the rocSPARSE backend does
 *          not support.
@@ -416,12 +419,15 @@ hipsparseStatus_t hipsparseCreateBlockedEll(hipsparseSpMatDescr_t* spMatDescr,
 *  \brief Create a sparse Blocked ELL matrix descriptor.
 *  \details
 *  \p hipsparseCreateConstBlockedEll creates a sparse Blocked ELL matrix descriptor. It should be
-*  destroyed at the end using \p hipsparseDestroySpMat.
+*  destroyed at the end using \p hipsparseDestroySpMat. \p ellCols must be a multiple of
+*  \p ellBlockSize and must not exceed \p cols rounded up to a multiple of \p ellBlockSize.
+*  \p rows * \p ellCols must fit in \p int64_t.
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the descriptor was created.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE an argument is invalid (for example \p spMatDescr is nullptr,
-*          a size is negative, or an array is nullptr when it must hold at least one element), or
-*          \p ellIdxType, \p idxBase, or \p valueType is not a valid value of its enumeration type.
+*          a size is negative, or an array is nullptr when it must hold at least one element),
+*          \p ellIdxType, \p idxBase, or \p valueType is not a valid value of its enumeration type,
+*          or \p ellCols does not meet the requirements above.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p valueType is a \p hipDataType that hipSPARSE does not
 *          support, or \p ellIdxType is \ref HIPSPARSE_INDEX_16U, which the rocSPARSE backend does
 *          not support.
