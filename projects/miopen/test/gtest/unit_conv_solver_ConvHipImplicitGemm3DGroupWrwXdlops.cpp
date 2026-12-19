@@ -84,7 +84,10 @@ miopen::unit_tests::UnitTestConvSolverParams GetTestParams()
     Gpu supportedDevices = Gpu::None;
 #endif
     miopen::unit_tests::UnitTestConvSolverParams p(supportedDevices);
-    p.ExcludeDevice("gfx1103");
+#if MIOPEN_BACKEND_HIP
+    if constexpr(type == TestDataType::BF16)
+        miopen::unit_tests::EnableGfx1103Bf16Wrw(p);
+#endif
     p.Tunable(5);
     p.UsesCKDynamicLib();
 

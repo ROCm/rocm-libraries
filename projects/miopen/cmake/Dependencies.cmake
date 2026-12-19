@@ -115,26 +115,34 @@ function(_fetch_composable_kernel VERSION HASH)
     _save_var(MIOPEN_REQ_LIBS_ONLY)
     _save_var(DISABLE_OFFLOAD_COMPRESS)
     _save_var(ENABLE_CLANG_CPP_CHECKS)
-    _save_var(BUILD_SHARED_LIBS)
-
 
     # Use GPU_ARCHs for CK as it stops CK's cmake from including the tests.
     set(GPU_ARCHS "${GPU_TARGETS}" CACHE INTERNAL "")
     set(CMAKE_BUILD_TYPE "Release" CACHE INTERNAL "")
     set(MIOPEN_REQ_LIBS_ONLY ON CACHE INTERNAL "")
     set(DISABLE_OFFLOAD_COMPRESS ON CACHE INTERNAL "")
-    set(BUILD_SHARED_LIBS OFF CACHE INTERNAL "")
+    # Override MIOpen's directory-scoped shared-library default only for CK.
+    # The plugin must embed the CK archive, not depend on an uninstalled DSO.
+    set(BUILD_SHARED_LIBS OFF)
     set(ENABLE_CLANG_CPP_CHECKS OFF CACHE INTERNAL "")
 
+    # CK clears the GPU_TARGETS cache entry when GPU_ARCHS is set. HIP may
+    # repopulate it with the build host's GPUs instead of the requested plugins.
+    if(DEFINED CACHE{GPU_TARGETS})
+        set(_miopen_gpu_targets "$CACHE{GPU_TARGETS}")
+    endif()
+    # Both projects have an EnableCompilerWarnings module. Use CK's in its subdirectory.
+    list(PREPEND CMAKE_MODULE_PATH "${_ck_src}/cmake")
     FetchContent_MakeAvailable(composable_kernel)
+    if(DEFINED _miopen_gpu_targets)
+        set(GPU_TARGETS "${_miopen_gpu_targets}" CACHE STRING "AMD GPU targets to compile for" FORCE)
+    endif()
 
     _restore_var(CMAKE_BUILD_TYPE)
     _restore_var(GPU_ARCHS)
     _restore_var(MIOPEN_REQ_LIBS_ONLY)
     _restore_var(DISABLE_OFFLOAD_COMPRESS)
     _restore_var(ENABLE_CLANG_CPP_CHECKS)
-    _restore_var(BUILD_SHARED_LIBS)
-
 
     set(MIOPEN_CK_INCLUDE_DIR ${composable_kernel_SOURCE_DIR}/include CACHE PATH "Path to ck includes")
     set(MIOPEN_CK_LIBRARY_INCLUDE_DIR ${composable_kernel_SOURCE_DIR}/library/include CACHE PATH "Path to ck library includes")

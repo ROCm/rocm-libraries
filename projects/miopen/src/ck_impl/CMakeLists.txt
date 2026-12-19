@@ -24,12 +24,10 @@ function(ck_impl_base_arch ARCH OUT_VAR)
 endfunction()
 
 # GPU base archs for which MIOpen has CK grouped conv kernels.
-# Note: this is narrower than CK's own supported arch list — e.g. gfx103x and
-# gfx1103 are CK-capable but MIOpen does not yet provide CK grouped conv kernels
-# for them. Add arches here when MIOpen adds grouped conv support for them.
+# CK also supports targets such as gfx103x that lack MIOpen grouped conv kernels.
 set(_CK_SUPPORTED_ARCHS
     gfx908 gfx90a gfx942 gfx950
-    gfx1100 gfx1101 gfx1102
+    gfx1100 gfx1101 gfx1102 gfx1103
     gfx1150 gfx1151 gfx1152 gfx1153
     gfx1170 gfx1171
     gfx1200 gfx1201 gfx1250 gfx1250-strict gfx1251
