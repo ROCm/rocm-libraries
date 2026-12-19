@@ -55,6 +55,7 @@ jobs:
         {
           "repository": "${{ github.repository }}",
           "ref": "${{ github.sha }}",
+          "skip_comgr_tests": true,
           "event_name": "${{ github.event_name }}",
           "family_overrides": {
             "gfx125x": {

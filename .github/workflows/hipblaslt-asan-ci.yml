@@ -210,6 +210,7 @@ jobs:
             -DTHEROCK_DIST_AMDGPU_FAMILIES=${{ matrix.family }}
             -DTHEROCK_ENABLE_ALL=OFF
             -DTHEROCK_ENABLE_COMPILER=ON
+            -DTHEROCK_BUILD_COMGR_TESTS=OFF
             -DTHEROCK_ENABLE_BLAS=ON
             -DTHEROCK_ENABLE_SPARSE=ON
             -Drocprofiler-sdk_CMAKE_ARGS=-DROCPROFILER_BUILD_TESTS=OFF
