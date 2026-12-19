@@ -100,6 +100,9 @@ struct Instance
     /// hcw: the emitter's cs 2 counted-wait schedule; no effect on the geometry, the grid or
     /// the workspace.
     bool hcw = false;
+    /// pf: the grid is filled to PERSIST blocks; the blocks past the compute blocks
+    /// prefetch the weights (no effect on the workspace).
+    int64_t pf = 0;
 };
 
 /// @p text as a flex instance of the gfx950 engines, or nullopt: a fp16 / bf16 wave64
@@ -148,6 +151,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.integer("cold_pf", instance.coldPf);
     read.flag("spx", instance.spx);
     read.flag("hcw", instance.hcw);
+    read.integer("pf", instance.pf);
     if(!read.complete())
     {
         return std::nullopt;
@@ -516,7 +520,7 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
     }
     Plan plan;
     plan.abi = Abi::FWD;
-    plan.grid = {std::min(items(s, p, false), PERSIST), 1, 1};
+    plan.grid = {s.pf != 0 ? PERSIST : std::min(items(s, p, false), PERSIST), 1, 1};
     plan.kernargs = fwdKernargs(p);
     plan.reduceKernargs = plan.kernargs;
     if(s.splitC > 1)

@@ -424,6 +424,17 @@ class FwdFlexMfmaSpec:
     # of its MFMA phase, group 1 at the end of its memory phase (no wait
     # after its MFMAs). A filter tap count that is a multiple of 3.
     hcw: bool = False
+    # WIP cold-robust weights (0: off; cs 2 / 4): the grid is filled to
+    # PERSIST blocks and the blocks past the compute blocks touch every
+    # 128-byte line of the weights in the order the compute blocks read them
+    # (chunk j of every split-C piece, then chunk j + 1), so a cold call finds
+    # the weights in the memory-side cache. 1: plain loads, 2: non-temporal,
+    # 3 / 4: plain loads by one / two waves per prefetch block (paced: the
+    # loads spread over the compute instead of one burst at the start).
+    # 5 / 6: as 1, but every prefetch wave first times one load of 64 of the
+    # last-consumed weight lines and walks only when that takes longer than
+    # PF_PROBE_TICKS[pf] (100 MHz ticks: 400 / 700 ns), i.e. on a cold call.
+    pf: int = 0
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -453,6 +464,7 @@ class FwdFlexMfmaSpec:
             f"zl{self.zl}" if self.zl else "",
             f"rb{self.rb}" if self.rb else "",
             f"cp{self.cold_pf}" if self.cold_pf else "",
+            f"pf{self.pf}" if self.pf else "",
             flags={
                 "bf16": p.dtype == "bf16",
                 "xcd": self.xcd,
@@ -497,6 +509,8 @@ class FwdFlexMfmaSpec:
             sh, sw = ds_strides(self)
             nxp = p.N * ceil_div(p.H, sh) * ceil_div(p.W, sw)
             return (min(self.items() + ceil_div(nxp, ZL_PX), PERSIST), 1, 1)
+        if self.pf:
+            return (PERSIST, 1, 1)
         return (min(self.items(), PERSIST), 1, 1)
 
     def launch_geometry(self):
@@ -746,6 +760,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return "spx: split_c > 1, cs 1, no ds, grp or xcd"
     if spec.hcw and (spec.cs != 2 or (p.KH * p.KW) % 3):
         return "hcw: cs 2 with a tap count that is a multiple of 3"
+    if spec.pf and (spec.pf not in (1, 2, 3, 4, 5, 6) or spec.cs == 1 or was_ds):
+        return "pf: 1 to 6, cs 2 / 4 only, no ds"
     if spec.grp:
         if p.groups < 2:
             return "grp: grouped problems only"
@@ -2523,6 +2539,100 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     return b.kernel
 
 
+# pf: weight-line loads in flight per prefetch wave
+PF_BATCH = 4
+# pf 5 / 6: probe latency above which the weights count as not resident
+PF_PROBE_TICKS = {5: 40, 6: 70}
+
+
+def _pf_weights(
+    b: IRBuilder, spec: FwdFlexMfmaSpec, params, p_ix: Value, npf: Value, nch, tid
+) -> None:
+    """``pf``: prefetch block p_ix of npf touches the weights' 128-byte lines,
+    one per lane: unit u (block-interleaved, 512 per block and batch; pf 3 /
+    4: 64 / 128) is line r of chunk j of split-C piece pc (u = ((j * SP + pc) * RS * K + r)); a
+    chunk's lines are its 64 reduction rows (wt: the contiguous [64][RS][K]
+    rows) or, KRSC, the 64-channel run of each of the K x RS filter rows. The
+    loads' values are dead; each batch waits for its loads. pf 3 / 4: only
+    the first one / two waves of the block load (64 / 128 lines per batch)."""
+    SP = spec.split_c
+    RS = spec.problem.KH * spec.problem.KW
+
+    def ci(v: int) -> Value:
+        return b.const_i32(v)
+
+    C, K = params["p_total_c"], params["p_total_k"]
+    lpc = b.mul(ci(RS), K)
+    nj = b.div(b.add(nch, ci(SP - 1)), ci(SP))
+    total = b.mul(b.mul(nj, ci(SP)), lpc)
+    NL = {3: 64, 4: 128}.get(spec.pf, 512)  # loading lanes per block
+    span = b.mul(npf, ci(NL * PF_BATCH))
+    iters = b.div(b.add(total, b.sub(span, ci(1))), span)
+    rs = b.buffer_rsrc(params["B"], params["B_bytes"])
+    c2 = b.mul(C, ci(2))
+    asm = "buffer_load_dword $0, $1, $2, 0 offen" + (" nt" if spec.pf == 2 else "")
+
+    def line_addr(u: Value) -> Value:
+        jp = b.div(u, lpc)
+        r = b.sub(u, b.mul(jp, lpc))
+        j = b.div(jp, ci(SP))
+        pc = b.sub(jp, b.mul(j, ci(SP)))
+        ch = b.add(b.div(b.mul(pc, nch), ci(SP)), j)
+        ch1 = b.div(b.mul(b.add(pc, ci(1)), nch), ci(SP))
+        ok = b.land(b.cmp_lt(ch, ch1), b.cmp_lt(u, total))
+        if spec.wt:
+            addr = b.mul(b.add(b.mul(ch, lpc), r), ci(128))
+        else:
+            addr = b.add(b.mul(r, c2), b.mul(ch, ci(128)))
+        return b.select(ok, addr, ci(I32_MAX))
+
+    def loads() -> None:
+        with b.scf_for(ci(0), iters, ci(1), iv_name="pfi") as it:
+            for q in range(PF_BATCH):
+                row = b.add(b.mul(b.add(b.mul(it, ci(PF_BATCH)), ci(q)), npf), p_ix)
+                u = b.add(b.mul(row, ci(NL)), tid)
+                b.inline_asm(asm, "=v,v,s,~{memory}", [line_addr(u), rs], I32, sideeffect=True)
+            b.s_waitcnt(vmcnt=0)
+
+    if spec.pf in PF_PROBE_TICKS:
+        # unit total - 1 - (p_ix * 512 + tid): lines the compute reads last
+        pu = b.sub(b.sub(total, ci(1)), b.add(b.mul(p_ix, ci(512)), tid))
+        pu = b.select(b.cmp_lt(pu, ci(0)), ci(0), pu)
+        _, t0, t1 = b.inline_asm_multi(
+            "s_memrealtime $1\n s_waitcnt lgkmcnt(0)\n"
+            " buffer_load_dword $0, $3, $4, 0 offen\n s_waitcnt vmcnt(0)\n"
+            " s_memrealtime $2\n s_waitcnt lgkmcnt(0)",
+            "=&v,=&s,=&s,v,s,~{memory}",
+            [line_addr(pu), rs],
+            result_types=[I32, I64, I64],
+            sideeffect=True,
+        )
+        dt = b.trunc(b.sub(t1, t0), I32)
+        with b.scf_if(b.cmp_gt(dt, ci(PF_PROBE_TICKS[spec.pf]))):
+            loads()
+    elif NL == 512:
+        loads()
+    else:  # waves past NL / 64 skip the loop (wave-uniform condition)
+        with b.scf_if(b.cmp_lt(tid, ci(NL))):
+            loads()
+
+
+def _pf_split(b: IRBuilder, spec: FwdFlexMfmaSpec, params, G: Value, nch, tid, compute) -> None:
+    """``pf``: blocks below G run ``compute``, the rest prefetch the weights
+    (:func:`_pf_weights`); without pf every block runs ``compute``."""
+    if not spec.pf:
+        compute()
+        return
+    blk = b.block_id_x()
+    with b.scf_if_else(b.cmp_lt(blk, G)) as (then_ctx, else_ctx):
+        with then_ctx:
+            compute()
+        with else_ctx:
+            _pf_weights(
+                b, spec, params, b.sub(blk, G), b.sub(b.const_i32(PERSIST), G), nch, tid
+            )
+
+
 def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     """The ``cs == 4`` kernel: X128 x K128 tiles, the reduction split four
     ways inside the block (see ``FwdFlexMfmaSpec.cs``).
@@ -3551,11 +3661,14 @@ def _build_cs4(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             b.sched_barrier(0)
             b.scf_yield(c0)
 
-    with b.scf_if_else(b.cmp_eq(dv(wave, 4), c0)) as (then_ctx, else_ctx):
-        with then_ctx:
-            run(0)
-        with else_ctx:
-            run(1)
+    def groups() -> None:
+        with b.scf_if_else(b.cmp_eq(dv(wave, 4), c0)) as (then_ctx, else_ctx):
+            with then_ctx:
+                run(0)
+            with else_ctx:
+                run(1)
+
+    _pf_split(b, spec, params, G, nch, tid, groups)
     return b.kernel
 
 
@@ -4091,9 +4204,12 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             b.sched_barrier(0)
             b.scf_yield(c0)
 
-    with b.scf_if_else(b.cmp_eq(dv(wave, 4), c0)) as (then_ctx, else_ctx):
-        with then_ctx:
-            run(0)
-        with else_ctx:
-            run(1)
+    def groups() -> None:
+        with b.scf_if_else(b.cmp_eq(dv(wave, 4), c0)) as (then_ctx, else_ctx):
+            with then_ctx:
+                run(0)
+            with else_ctx:
+                run(1)
+
+    _pf_split(b, spec, params, G, nch, tid, groups)
     return b.kernel
