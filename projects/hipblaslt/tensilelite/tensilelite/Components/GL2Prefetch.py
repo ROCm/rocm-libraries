@@ -478,10 +478,14 @@ class GL2PrefetchLoad(GL2Prefetch):
                 if isMX:
                     mod.add(SLShiftRightB32(dst=sgpr(kLimIdx), shiftHex=hex(kUnitShift), src=sgpr(kLimIdx),
                                             comment="TailFolding: last scale K group = (K-1) / MatrixInstK(%u)" % kernel["MatrixInstK"]))
-                if writer.tailFoldGsu(kernel):
-                    # this GSU split's first k-tile (calculateGSUIterOffset: GSUC ? contiguous : GSUSumIdx) * DU
-                    assert gsuIterSgpr is not None, "TailFolding with GSU needs the GSU start iteration"
-                    mod.add(SLShiftLeftB32(dst=sgpr(kTmpIdx), shiftHex=hex(int(log2(kernel["DepthU"])) - kUnitShift), src=sgpr(gsuIterSgpr),
+                if writer.tailFoldGsu(kernel) or kStartSgprName is not None:
+                    # this GSU split's first k-tile (calculateGSUIterOffset: GSUC ? contiguous : GSUSumIdx) * DU, or
+                    # the StreamK work unit's first k-tile (StreamKLocalStart, added to the base after this clamp)
+                    startSgpr = sgpr(kStartSgprName) if kStartSgprName is not None else None
+                    if startSgpr is None:
+                        assert gsuIterSgpr is not None, "TailFolding with GSU needs the GSU start iteration"
+                        startSgpr = sgpr(gsuIterSgpr)
+                    mod.add(SLShiftLeftB32(dst=sgpr(kTmpIdx), shiftHex=hex(int(log2(kernel["DepthU"])) - kUnitShift), src=startSgpr,
                                            comment="TailFolding: split start = start k-tile * DU" + (" / MatrixInstK" if isMX else "")))
                     mod.add(SSubI32(sgpr(kLimIdx), sgpr(kLimIdx), sgpr(kTmpIdx), comment="TailFolding: last K index from the split start"))
                     mod.add(SMaxI32(dst=sgpr(kLimIdx), src0=sgpr(kLimIdx), src1=0, comment="TailFolding: >= 0"))
@@ -511,6 +515,8 @@ class GL2PrefetchLoad(GL2Prefetch):
                     mod.add(VCmpGtU32(VCC(), vgpr(kIdx), sgpr(kLimIdx), comment="TailFolding: past K?"))
                     mod.add(VCndMaskB32(vgpr(kIdx), vgpr(kIdx), sgpr(kLimIdx), VCC()))
                 if useSAddr:
+                    if tc == "B" and kernel["ProblemType"]["FusedA2A"] == "A2AGemm" and writer.a2aGL2(kernel):
+                        mod.add(VMovB32(vgpr(f"GL2PrefetchRowB_{i}"), vgpr(vgprAddrName), comment="token row"))
                     # the per-lane byte offset must fit in 32 bits
                     mod.add(VMulLOU32(vgpr(vgprAddrName), vgpr(vgprAddrName), perpStride, comment="perp *= stride"))
                     mod.add(VAddU32(vgpr(vgprAddrName), vgpr(vgprAddrName), vgpr(tmpVgprCoalIdx), comment="coal + perp"))

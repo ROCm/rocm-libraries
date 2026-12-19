@@ -29,6 +29,7 @@ sys.path.append(f"{os.path.dirname(__file__)}/../")
 
 from utils import TYPE_CONFIGS
 from tuner.base_tuner import BaseTuner, TunerArgs, COMMON_KEY_TYPES, COMMON_VALUE_TYPES
+from confgen.generate import MERGE_SORT_MAX_MERGE_TILE
 
 """
 Inclusive range for params tuning, edit these to adjust tuning grid range.
@@ -74,9 +75,13 @@ class Tuner(BaseTuner):
 
             max_ipt_exponent = log2(max_ipt) - 1
 
-            # Items per block above 1024 can exceed the block_sort tile the benchmark
-            # pre-sorts with (hipErrorAssert -> inf), and confgen discards them anyway.
-            return ipt <= (2**max_ipt_exponent) and block_size * ipt <= 1024
+            # The merge tiles must fit in the sorted tiles (see MERGE_SORT_MAX_MERGE_TILE).
+            odd_even_tile = params["odd_even_block_size"] * params["odd_even_ipt"]
+            return (
+                ipt <= (2**max_ipt_exponent)
+                and block_size * ipt <= MERGE_SORT_MAX_MERGE_TILE
+                and odd_even_tile <= MERGE_SORT_MAX_MERGE_TILE
+            )
 
         return validate
 

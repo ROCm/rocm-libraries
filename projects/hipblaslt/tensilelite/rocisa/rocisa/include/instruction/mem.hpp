@@ -3035,8 +3035,7 @@ namespace rocisa
             int  regNum  = 4;
             if(upper)
             {
-                int idx                       = dstCopy.regName->offsets.size() - 1;
-                dstCopy.regName->offsets[idx] = dstCopy.regName->offsets[idx] + regNum;
+                dstCopy.advanceBy(regNum);
                 dstCopy.regNum                = 2;
             }
             else
@@ -3076,13 +3075,12 @@ namespace rocisa
 
             auto dstCopyPtr = std::make_shared<RegisterContainer>(*dynamic_cast<RegisterContainer*>(dst.get()));
 
-            int const idx = dstCopyPtr->regName->offsets.size() - 1;
             int const regNum = 4;
             dstCopyPtr->regNum = regNum;
             dstCopyPtr->setMsb();
             setMsb(kStr, {srcs}, dstCopyPtr);
 
-            dstCopyPtr->regName->offsets[idx] = dstCopyPtr->regName->offsets[idx] + regNum;
+            dstCopyPtr->advanceBy(regNum);
             dstCopyPtr->regNum                = 2;
             dstCopyPtr->setMsb();
             setMsb(kStr2, {srcs}, dstCopyPtr);
@@ -3471,8 +3469,7 @@ namespace rocisa
             int  regNum  = 4;
             if(upper)
             {
-                int idx                       = srcCopy.regName->offsets.size() - 1;
-                srcCopy.regName->offsets[idx] = srcCopy.regName->offsets[idx] + regNum;
+                srcCopy.advanceBy(regNum);
                 srcCopy.regNum                = 2;
             }
             else
@@ -3510,12 +3507,11 @@ namespace rocisa
             // compute 2 different src vgpr msb
             auto srcCopyPtr = std::make_shared<RegisterContainer>(
                 *dynamic_cast<RegisterContainer*>(src0.get()));
-            int idx            = srcCopyPtr->regName->offsets.size() - 1;
             int regNum         = 4;
             srcCopyPtr->regNum = regNum;
             srcCopyPtr->setMsb();
             setMsb(kStr, {dstAddr, srcCopyPtr}, nullptr);
-            srcCopyPtr->regName->offsets[idx] = srcCopyPtr->regName->offsets[idx] + regNum;
+            srcCopyPtr->advanceBy(regNum);
             srcCopyPtr->regNum                = 2;
             srcCopyPtr->setMsb();
             setMsb(kStr2, {dstAddr, srcCopyPtr}, nullptr);
@@ -3563,8 +3559,7 @@ namespace rocisa
             int  regNum  = srcCopy.regNum / 2;
             if(upper)
             {
-                int idx                       = srcCopy.regName->offsets.size() - 1;
-                srcCopy.regName->offsets[idx] = srcCopy.regName->offsets[idx] + regNum;
+                srcCopy.advanceBy(regNum);
             }
             srcCopy.regNum = regNum;
             return dstAddr->toString() + ", " + srcCopy.toString();
@@ -3586,15 +3581,18 @@ namespace rocisa
             kStr2 += dsCopy->toString();
             kStr  = formatWithComment(kStr);
             kStr2 = formatWithComment(kStr2);
-            // TODO: refactor this
-            auto srcCopy       = RegisterContainer(*dynamic_cast<RegisterContainer*>(src0.get()));
-            auto srcCopyPtr    = std::make_shared<RegisterContainer>(srcCopy);
-            int  regNum        = srcCopyPtr->regNum / 2;
+            // A store has no destination register: the address is source 0 and the data is
+            // source 1, as in DSStoreB128/DSStoreB192. Each half has its own data registers,
+            // so its VGPR MSB is recomputed after advancing.
+            auto srcCopyPtr = std::make_shared<RegisterContainer>(
+                *dynamic_cast<RegisterContainer*>(src0.get()));
+            int regNum         = srcCopyPtr->regNum / 2;
             srcCopyPtr->regNum = regNum;
-            setMsb(kStr, {srcCopyPtr}, dstAddr);
-            int idx                           = srcCopyPtr->regName->offsets.size() - 1;
-            srcCopyPtr->regName->offsets[idx] = srcCopyPtr->regName->offsets[idx] + regNum;
-            setMsb(kStr2, {srcCopyPtr}, dstAddr);
+            srcCopyPtr->setMsb();
+            setMsb(kStr, {dstAddr, srcCopyPtr}, nullptr);
+            srcCopyPtr->advanceBy(regNum);
+            srcCopyPtr->setMsb();
+            setMsb(kStr2, {dstAddr, srcCopyPtr}, nullptr);
             return kStr + kStr2;
         }
     };

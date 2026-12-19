@@ -283,7 +283,10 @@ namespace TensileLite
                 // Optional so older logic files deserialize as false.
                 iot::mapOptional(io, "arrivalFixup", s.arrivalFixup);
                 iot::mapOptional(io, "dynamicUnevenParts", s.dynamicUnevenParts);
+                iot::mapOptional(io, "dynamicParallel", s.dynamicParallel);
                 iot::mapOptional(io, "occupancyProbe", s.occupancyProbe);
+                iot::mapOptional(io, "pureGemmArgBit", s.pureGemmArgBit);
+                iot::mapOptional(io, "groupedNativeArgs", s.groupedNativeArgs);
                 iot::mapRequired(io, "useUniversalArgs", s.useUniversalArgs);
                 iot::mapRequired(io, "useSFC", s.useSFC);
             }

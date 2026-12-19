@@ -101,7 +101,8 @@ namespace hipblaslt_bench
         void* recvPtrs[kRecvSlices][HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 
         // A2AGemm only. peerB[rank] aliases dB; the rest are IPC maps.
-        void*                            dGather = nullptr;
+        bool                             stagingKeep = false;
+        void*                            dGather    = nullptr;
         void*                            peerB[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
         hipblasLtMatmulDesc_t            plainMm   = nullptr;
         hipblasLtMatmulHeuristicResult_t plainHeur = {};
@@ -251,7 +252,7 @@ namespace hipblaslt_bench
     }
 
     // Writes this rank's B for the launch, and C when beta is nonzero, and poisons
-    // the gather buffer.
+    // the staging buffer.
     inline bool a2a_gemm_write_input(const LauncherEnv& env,
                                      const Arguments&   arg,
                                      RankResources&     res,
@@ -271,7 +272,8 @@ namespace hipblaslt_bench
     }
 
     // D must equal a plain GEMM of A with the gathered B, and the same C: K block s
-    // of the gathered B is block `rank` of rank s's B.
+    // of the gathered B is block `rank` of rank s's B. With stagingKeep the staging
+    // buffer must hold the gathered B too.
     inline bool a2a_gemm_check(const LauncherEnv& env,
                                const Arguments&   arg,
                                RankResources&     res,
@@ -286,6 +288,22 @@ namespace hipblaslt_bench
                 std::memcpy(gathered.data() + t * k + s * kLocal,
                             peer.data() + (size_t(env.rank) * n + t) * kLocal,
                             kLocal * sizeof(hipblasLtBfloat16));
+        }
+
+        size_t keptMismatches = 0;
+        if(res.stagingKeep)
+        {
+            std::vector<hipblasLtBfloat16> landed(k * n);
+            CHECK_HIP_RC(hipMemcpy(landed.data(),
+                                   res.dGather,
+                                   landed.size() * sizeof(landed[0]),
+                                   hipMemcpyDeviceToHost));
+            for(size_t i = 0; i < landed.size(); ++i)
+                keptMismatches += std::memcmp(&landed[i], &gathered[i], sizeof(landed[i])) != 0;
+            if(keptMismatches != 0)
+                hipblaslt_cerr << "error: rank " << env.rank << " launch " << launchIndex << ": "
+                               << keptMismatches << " of " << landed.size()
+                               << " staging buffer elements differ\n";
         }
         CHECK_HIP_RC(hipMemcpy(res.dRefB,
                                gathered.data(),
@@ -332,7 +350,7 @@ namespace hipblaslt_bench
         if(mismatches != 0)
             hipblaslt_cerr << "error: rank " << env.rank << " launch " << launchIndex << ": "
                            << mismatches << " of " << count << " D elements differ\n";
-        return mismatches == 0;
+        return mismatches == 0 && keptMismatches == 0;
     }
 
     inline bool fill_hpl(const LauncherEnv& env, const Arguments& arg, RankResources& res)
@@ -441,11 +459,12 @@ namespace hipblaslt_bench
         return normError == 0.0 && allClose;
     }
 
-    // Reports only the local outcome.
+    // Reports only the local outcome. directMask: that of TensileLite's sdmaQueuePlan.
     inline bool setup_rank_resources(const LauncherEnv& env,
                                      const Arguments&   arg,
                                      RankResources&     res,
-                                     int                sdmaRotate)
+                                     int                sdmaRotate,
+                                     uint32_t           directMask)
     {
         CHECK_HIP_RC(hipSetDevice(env.local_rank));
         CHECK_HIP_RC(hipStreamCreate(&res.stream));
@@ -488,21 +507,24 @@ namespace hipblaslt_bench
 
         try
         {
-            const uint32_t srcNode = TensileLite::Client::sdmaNodeIdForDevice(env.local_rank);
-            size_t         remote  = 0;
+            namespace TC             = TensileLite::Client;
+            const uint32_t   srcNode = TC::sdmaNodeIdForDevice(env.local_rank);
+            std::vector<int> ranks(arg.a2a_world);
             for(uint32_t j = 0; j < arg.a2a_world; ++j)
+                ranks[j] = int(j);
+            const size_t engines = TC::sdmaRecommendedEngineCount(int(env.local_rank), ranks);
+            for(const TC::SdmaQueuePlan& p :
+                TC::sdmaQueuePlan(ranks, int(env.rank), directMask, engines))
             {
                 const uint32_t dstNode
-                    = j == env.rank ? srcNode : TensileLite::Client::sdmaNodeIdForDevice(j);
-                res.ownedQueues.push_back(std::make_unique<TensileLite::Client::SdmaQueue>(
-                    srcNode,
-                    TensileLite::Client::sdmaQueueEngine(
-                        srcNode, dstNode, srcNode == dstNode ? 0 : remote++, sdmaRotate)));
+                    = p.peer == env.rank ? srcNode : TC::sdmaNodeIdForDevice(int(p.peer));
+                res.ownedQueues.push_back(std::make_unique<TC::SdmaQueue>(
+                    srcNode, TC::sdmaPlanEngine(srcNode, dstNode, p, sdmaRotate)));
                 const HsaQueueResource& q = res.ownedQueues.back()->queueResource();
-                res.queues[j] = {res.ownedQueues.back()->ringBase(),
-                                 (void*)q.Queue_read_ptr_aql,
-                                 (void*)q.Queue_write_ptr_aql,
-                                 (void*)q.Queue_DoorBell_aql};
+                res.queues[p.peer]        = {res.ownedQueues.back()->ringBase(),
+                                             (void*)q.Queue_read_ptr_aql,
+                                             (void*)q.Queue_write_ptr_aql,
+                                             (void*)q.Queue_DoorBell_aql};
             }
         }
         catch(const std::exception& e)
@@ -520,7 +542,35 @@ namespace hipblaslt_bench
                            RankResources&     res,
                            int                sdmaRotate = kSdmaRotateDefault)
     {
-        const bool ready = setup_rank_resources(env, arg, res, sdmaRotate);
+        int mine[3] = {};
+        CHECK_HIP_RC(
+            hipDeviceGetAttribute(&mine[0], hipDeviceAttributePciDomainId, env.local_rank));
+        CHECK_HIP_RC(hipDeviceGetAttribute(&mine[1], hipDeviceAttributePciBusId, env.local_rank));
+        CHECK_HIP_RC(
+            hipDeviceGetAttribute(&mine[2], hipDeviceAttributePciDeviceId, env.local_rank));
+        int peerPci[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD][3] = {};
+        if(res.rendezvous->allgather(mine, peerPci, sizeof(mine)) != HIPBLAS_STATUS_SUCCESS)
+        {
+            hipblaslt_cerr << "error: allgather of the PCI addresses failed\n";
+            return false;
+        }
+        hipblasLtExperimentalPeerRelation_t relation[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD]
+            = {};
+        for(uint32_t j = 0; j < env.world; ++j)
+            relation[j] = j == env.rank ? HIPBLASLT_EXPERIMENTAL_PEER_SELF
+                          : std::memcmp(peerPci[j], mine, sizeof(mine)) == 0
+                              ? HIPBLASLT_EXPERIMENTAL_PEER_SAME_CARD
+                              : HIPBLASLT_EXPERIMENTAL_PEER_SAME_NODE;
+
+        hipDeviceProp_t prop;
+        CHECK_HIP_RC(hipGetDeviceProperties(&prop, env.local_rank));
+        uint32_t directMask = 0;
+        if(std::string(prop.gcnArchName).find("gfx1250") != std::string::npos)
+            for(uint32_t j = 0; j < env.world; ++j)
+                if(relation[j] != HIPBLASLT_EXPERIMENTAL_PEER_SAME_NODE)
+                    directMask |= 1u << j;
+
+        const bool ready = setup_rank_resources(env, arg, res, sdmaRotate, directMask);
         if(!make_agreement(*res.rendezvous, env.world).agree(ready, std::logical_and<>{}))
         {
             hipblaslt_cerr << "error: rank-local setup failed on at least one rank\n";
@@ -529,8 +579,9 @@ namespace hipblaslt_bench
 
         if(!exchange_ipc_pointers(env, *res.rendezvous, res.dFlags, res.flagPtrs))
             return false;
-        CHECK_LT_RC(hipblasLtExperimentalSetDeviceComm(
-            res.handle, env.rank, env.world, kCommChannels, res.flagPtrs));
+
+        CHECK_LT_RC(hipblasLtExperimentalSetDeviceComm_v2(
+            res.handle, env.rank, env.world, kCommChannels, res.flagPtrs, relation));
 
         const bool a2aGemm = res.collective == Collective::A2AGemm;
         if(a2aGemm)
@@ -557,9 +608,12 @@ namespace hipblaslt_bench
                 arg.a2a_world * sizeof(res.peerB[0])));
             CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
                 res.fused,
-                HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER,
+                HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER,
                 &res.dGather,
                 sizeof(res.dGather)));
+            const uint32_t keep = res.stagingKeep ? 1u : 0u;
+            CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
+                res.fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_KEEP, &keep, sizeof(keep)));
         }
         else
         {

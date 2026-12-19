@@ -134,6 +134,7 @@ _3D_AXES: Tuple[KnobAxis, ...] = (
     _flag("use_kv_lds_swizzle"),
     _flag("use_wave_page_id_load"),
 )
+_GFX950_3D_AXES: Tuple[KnobAxis, ...] = _3D_AXES + (_flag("use_scalar_reduce"),)
 
 # Dense-kernel spec fields the tuning space never varies. Problem fields come
 # from the request; variant fields are fixed by the registered dense candidate
@@ -165,10 +166,17 @@ DENSE_PROBLEM_FIELDS = frozenset(
     }
 )
 # Problem fields only some arches' dense specs declare (the band's right bound,
-# and the KV storage format, whose loader only gfx950 has).
+# the additive bias, and the KV storage format, whose loader only gfx950 has).
+# gfx942's ``use_bias_x4`` (the bias load width) is not a
+# request fact but is classed here on purpose: no axis sweeps it, no pin can name
+# it, the kernel's policy resolves it, and it must stay None with the bias off, so
+# it is inert on every stored (bias-off) id. Listing it here keeps it out of the
+# defaults fingerprint, so every gfx942 dense tuning id stays what it was before the
+# field existed. Sweeping it later means moving it to an axis, which re-keys every
+# gfx942 dense id: document that like the ``v_reg_prefetch`` migration in AGENTS.md.
 DENSE_ARCH_PROBLEM_FIELDS: Mapping[str, frozenset] = {
-    "gfx950": frozenset({"right_bound", "kv_storage_dtype"}),
-    "gfx942": frozenset(),
+    "gfx950": frozenset({"right_bound", "use_additive_bias", "kv_storage_dtype"}),
+    "gfx942": frozenset({"use_additive_bias", "use_bias_x4"}),
 }
 DENSE_VARIANT_FIELDS: Mapping[str, frozenset] = {
     "gfx950": frozenset({"persistent", "wide_lds_dma"}),
@@ -281,6 +289,8 @@ _GFX950_DENSE_AXES: Tuple[KnobAxis, ...] = (
     _values("causal_diag_split", True, (False,)),
     _values("o_store_width", 4, (1, 2, 4)),
     _values("kv_segments", 1, _DENSE_KV_SEGMENTS),
+    _flag("scalar_dma_offset"),
+    _flag("scalar_mask_key"),
 )
 
 # On gfx942's tuned dense candidate persistent is a knob here as well as the tile
@@ -292,7 +302,10 @@ _GFX950_DENSE_AXES: Tuple[KnobAxis, ...] = (
 # policy reads persistent, v_row_pad policy reads
 # block_n, a non-derived v_row_pad needs the swizzle off, interleave is read
 # only on the resolved qb_major decode, nonpersist_decode only on the
-# non-persistent grid, and iglp_mode / the PV fence follow iglp.
+# non-persistent grid, iglp_mode / the PV fence follow iglp, and qk_lookahead
+# comes last: it needs KDB, VPF, the diagonal split, lds_row_pad 0 and block_m
+# 256, and dispatch offers it only with the xcd_local persist_decode
+# (dense_rules.py ``_gfx942_dense_pairing``; the kernel accepts any decode).
 _GFX942_DENSE_AXES: Tuple[KnobAxis, ...] = (
     _values("use_cfvst", None, (True, False), enabler=True),
     _values("lds_row_pad", 8, _GFX942_LDS_ROW_PADS, enabler=True),
@@ -326,6 +339,7 @@ _GFX942_DENSE_AXES: Tuple[KnobAxis, ...] = (
     _values("causal_diag_split", False, (True,)),
     _values("kv_segments", 1, _DENSE_KV_SEGMENTS),
     _values("window_wave_skip", False, (True,)),
+    _values("qk_lookahead", False, (True,)),
 )
 
 # RDNA WMMA (gfx11/gfx12) prefill (``WmmaFmhaFwdV2Spec``) fields the space never
@@ -405,7 +419,7 @@ _RDNA_WMMA_DECODE_AXES: Tuple[KnobAxis, ...] = (
 _AXES: Mapping[Tuple[str, str], Tuple[KnobAxis, ...]] = {
     ("gfx950", "2d"): _GFX950_2D_AXES,
     ("gfx942", "2d"): _GFX942_2D_AXES,
-    ("gfx950", "3d"): _3D_AXES,
+    ("gfx950", "3d"): _GFX950_3D_AXES,
     ("gfx942", "3d"): _3D_AXES,
     ("gfx950", "dense"): _GFX950_DENSE_AXES,
     ("gfx942", "dense"): _GFX942_DENSE_AXES,

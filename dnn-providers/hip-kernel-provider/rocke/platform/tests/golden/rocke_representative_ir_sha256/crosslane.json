@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "36ccd2688fbd5a496c6fbeac7685dbabacf941ab55624e968a1297896506328d",
+  "fingerprint": "d799cd41240a12f4d87c9d51a0395d5539ba73d65d9fb140b443efb529e12d31",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -141,42 +141,42 @@
       "cases": {
         "crosslane/gfx1201/warp_shuffle_xor_dpp_reduce_i32": {
           "arch": "gfx1201",
-          "bytes": 1671,
+          "bytes": 1661,
           "family": "crosslane",
           "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx1201",
-          "sha256": "76b2387bdbb86f9c441564ec6f0c8bcabeada12495560097e8024c20d91a890a",
+          "sha256": "e1254f27d827741287c06ff99203a4126dc7900743c217e150b1632ba7435178",
           "status": "ok"
         },
         "crosslane/gfx942/warp_shuffle_xor_dpp_masks_f32": {
           "arch": "gfx942",
-          "bytes": 2447,
+          "bytes": 2437,
           "family": "crosslane",
           "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx942",
-          "sha256": "54c86290f20ff38fa8d7148d3dc4fbcc7158d3e8c65fb4be037d8aa240a19a9e",
+          "sha256": "3bd52dbae664dd7d8dcca6916ec414edde6e21f3d22049004672661c5402a583",
           "status": "ok"
         },
         "crosslane/gfx942/warp_shuffle_xor_dpp_reduce_i32": {
           "arch": "gfx942",
-          "bytes": 1669,
+          "bytes": 1659,
           "family": "crosslane",
           "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx942",
-          "sha256": "2da9e66dc54aad24f84b7460eb5fcec7c4bb26acb48710da74a61d4913733803",
+          "sha256": "04674e833d90d57eecc94baebf1535f3c199d5a175ba1cd752ac0248758f28b4",
           "status": "ok"
         },
         "crosslane/gfx950/warp_shuffle_xor_dpp_masks_f32": {
           "arch": "gfx950",
-          "bytes": 2447,
+          "bytes": 2437,
           "family": "crosslane",
           "kernel_name": "irhash_warp_shuffle_xor_dpp_masks_f32_gfx950",
-          "sha256": "b885a3ba31e04c887bc7d8567c29ad568b8f1f1397edf8459a1c876fd552af0a",
+          "sha256": "667badb96bc918accc7f8c1fa10a0e42af820b0102d6ee8c5e48ebd6e31db1f7",
           "status": "ok"
         },
         "crosslane/gfx950/warp_shuffle_xor_dpp_reduce_i32": {
           "arch": "gfx950",
-          "bytes": 1669,
+          "bytes": 1659,
           "family": "crosslane",
           "kernel_name": "irhash_warp_shuffle_xor_dpp_reduce_gfx950",
-          "sha256": "b48a07467e2a89fb516c31e2bb1a90ff9bd8a2b2517ce6640853f3bcddc78d11",
+          "sha256": "be1dc44b555b423305fcf252082adeda776fabc954e96d4da0e2a2e6486d9ce6",
           "status": "ok"
         }
       },

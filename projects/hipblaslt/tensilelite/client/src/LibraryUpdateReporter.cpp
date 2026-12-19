@@ -59,14 +59,23 @@ namespace TensileLite
         {
         }
 
+        namespace
+        {
+            // Checked before m_stream binds to it: a null stream must not be dereferenced.
+            std::ostream& requireStream(std::shared_ptr<std::ostream> const& stream)
+            {
+                if(!stream)
+                    throw std::runtime_error("Invalid stream! nullptr is not allowed.");
+                return *stream;
+            }
+        } // namespace
+
         LibraryUpdateReporter::LibraryUpdateReporter(std::shared_ptr<std::ostream> stream,
                                                      bool                          addComment)
-            : m_stream(*stream.get())
+            : m_stream(requireStream(stream))
             , m_ownedStream(stream)
             , m_addComment(addComment)
         {
-            if(!stream)
-                throw std::runtime_error("Invalid stream! nullptr is not allowed.");
         }
 
         template <typename T>

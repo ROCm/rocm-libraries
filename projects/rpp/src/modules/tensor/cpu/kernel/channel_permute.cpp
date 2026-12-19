@@ -695,8 +695,8 @@ RppStatus channel_permute_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPt
 
         Rpp32u bufferLength = srcDescPtr->w * layoutParams.bufferMultiplier;
         Rpp32u alignedLength = (bufferLength / 48) * 48;
-        Rpp32u vectorIncrement = 24;
-        Rpp32u vectorIncrementPerChannel = 8;
+        Rpp32u vectorIncrement = 48;
+        Rpp32u vectorIncrementPerChannel = 16;
 
         // Load the 3-channel permutation order (e.g., {0, 2, 1} for R-B-G) for the current image in
         // the batch

@@ -10,17 +10,17 @@
 namespace hipdnn_flatbuffers_sdk::data_objects
 {
 
-NLOHMANN_JSON_SERIALIZE_ENUM(ReductionMode,
-                             {{ReductionMode::NOT_SET, "not_set"},
-                              {ReductionMode::ADD, "add"},
-                              {ReductionMode::MUL, "mul"},
-                              {ReductionMode::MIN_OP, "min"},
-                              {ReductionMode::MAX_OP, "max"},
-                              {ReductionMode::AMAX, "amax"},
-                              {ReductionMode::AVG, "avg"},
-                              {ReductionMode::NORM1, "norm1"},
-                              {ReductionMode::NORM2, "norm2"},
-                              {ReductionMode::MUL_NO_ZEROS, "mul_no_zeros"}})
+HIPDNN_JSON_SERIALIZE_ENUM(ReductionMode,
+                           {{ReductionMode::NOT_SET, "not_set"},
+                            {ReductionMode::ADD, "add"},
+                            {ReductionMode::MUL, "mul"},
+                            {ReductionMode::MIN_OP, "min"},
+                            {ReductionMode::MAX_OP, "max"},
+                            {ReductionMode::AMAX, "amax"},
+                            {ReductionMode::AVG, "avg"},
+                            {ReductionMode::NORM1, "norm1"},
+                            {ReductionMode::NORM2, "norm2"},
+                            {ReductionMode::MUL_NO_ZEROS, "mul_no_zeros"}})
 
 // NOLINTNEXTLINE(readability-identifier-naming)
 inline void to_json(nlohmann::json& j, const ReductionAttributes& attr)

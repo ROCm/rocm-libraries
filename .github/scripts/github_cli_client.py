@@ -43,23 +43,29 @@ To apply labels:
     -d '{"labels": ["bug", "needs-review"]}'
 """
 
-import os
-import requests
-import time
+import io
+import json
 import logging
+import os
+import time
+import zipfile
 from typing import List, Optional
+from urllib.parse import quote, urlencode
+
+import requests
 
 logger = logging.getLogger(__name__)
 
 
 class GitHubCLIClient:
-    def __init__(self) -> None:
-        """Initialize the GitHub API client using GitHub App authentication."""
+    def __init__(self, token: Optional[str] = None) -> None:
+        """Initialize the GitHub API client with an explicit or environment token."""
         self.api_url = "https://api.github.com"
         self.session = requests.Session()
+        auth_token = token if token is not None else self._get_token()
         self.session.headers.update(
             {
-                "Authorization": f"Bearer {self._get_token()}",
+                "Authorization": f"Bearer {auth_token}",
                 "Accept": "application/vnd.github+json",
             }
         )
@@ -129,6 +135,28 @@ class GitHubCLIClient:
             results.extend(response.json())
             url = response.links.get("next", {}).get("url")
         return results
+
+    def _get_paginated_object_field(
+        self,
+        url: str,
+        field: str,
+        error_msg: str,
+        *,
+        max_results: Optional[int] = None,
+    ) -> List[dict]:
+        """Return a paginated list nested under an object field, failing closed."""
+        results = []
+        while url and (max_results is None or len(results) < max_results):
+            response = self._get_with_retries(url, error_msg)
+            if not response:
+                raise RuntimeError(f"{error_msg} for {url}")
+            payload = response.json()
+            page = payload.get(field)
+            if not isinstance(page, list):
+                raise RuntimeError(f"{error_msg}: response has no {field!r} list")
+            results.extend(page)
+            url = response.links.get("next", {}).get("url")
+        return results[:max_results] if max_results is not None else results
 
     def _request_json(
         self,
@@ -332,6 +360,90 @@ class GitHubCLIClient:
             logger.info(
                 f"No valid labels to apply to PR #{pr_number} in {target_repo}."
             )
+
+    def get_pull_requests_for_commit(self, repo: str, commit_sha: str) -> List[dict]:
+        """Return pull requests associated with a commit."""
+        url = f"{self.api_url}/repos/{repo}/commits/{commit_sha}/pulls?per_page=100"
+        logger.debug(f"Request URL: {url}")
+        return self._get_paginated_json(
+            url, f"Failed to fetch pull requests for commit {commit_sha} in {repo}"
+        )
+
+    def get_workflow_runs(
+        self, repo: str, workflow: str, branch: str, *, max_results: int
+    ) -> List[dict]:
+        """Return recent completed push runs for a workflow and branch."""
+        workflow_path = quote(workflow, safe="")
+        query = urlencode(
+            {
+                "branch": branch,
+                "event": "push",
+                "status": "completed",
+                "per_page": min(max_results, 100),
+            }
+        )
+        url = (
+            f"{self.api_url}/repos/{repo}/actions/workflows/{workflow_path}/runs"
+            f"?{query}"
+        )
+        logger.debug(f"Request URL: {url}")
+        return self._get_paginated_object_field(
+            url,
+            "workflow_runs",
+            f"Failed to fetch completed {workflow} runs in {repo}",
+            max_results=max_results,
+        )
+
+    def get_workflow_run_jobs(self, repo: str, run_id: int) -> List[dict]:
+        """Return all jobs for one workflow run."""
+        url = f"{self.api_url}/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"
+        logger.debug(f"Request URL: {url}")
+        return self._get_paginated_object_field(
+            url, "jobs", f"Failed to fetch jobs for workflow run {run_id} in {repo}"
+        )
+
+    def get_workflow_run_artifact_json(
+        self, repo: str, run_id: int, artifact_name: str, member_name: str
+    ) -> dict:
+        """Download one unexpired workflow artifact and decode a JSON member."""
+        query = urlencode({"name": artifact_name, "per_page": 100})
+        url = f"{self.api_url}/repos/{repo}/actions/runs/{run_id}/artifacts?{query}"
+        artifacts = self._get_paginated_object_field(
+            url,
+            "artifacts",
+            f"Failed to fetch artifacts for workflow run {run_id} in {repo}",
+        )
+        matches = [
+            artifact
+            for artifact in artifacts
+            if artifact.get("name") == artifact_name and not artifact.get("expired")
+        ]
+        if len(matches) != 1:
+            raise RuntimeError(
+                f"Workflow run {run_id} has {len(matches)} usable {artifact_name!r} "
+                "artifacts; expected exactly one"
+            )
+        download_url = matches[0].get("archive_download_url")
+        if not download_url:
+            raise RuntimeError(
+                f"Workflow run {run_id} artifact {artifact_name!r} has no download URL"
+            )
+        response = self._get_with_retries(
+            download_url,
+            f"Failed to download {artifact_name!r} from workflow run {run_id}",
+        )
+        if not response:
+            raise RuntimeError(
+                f"Failed to download {artifact_name!r} from workflow run {run_id}"
+            )
+        try:
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                return json.loads(archive.read(member_name))
+        except (KeyError, json.JSONDecodeError, zipfile.BadZipFile) as error:
+            raise RuntimeError(
+                f"Workflow run {run_id} artifact {artifact_name!r} does not "
+                f"contain valid {member_name!r} JSON"
+            ) from error
 
     def get_squash_merge_commit(self, repo: str, pr_number: int) -> Optional[str]:
         """Get the squash merge commit SHA of a merged pull request."""

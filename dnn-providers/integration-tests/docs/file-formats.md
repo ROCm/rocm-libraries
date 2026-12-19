@@ -31,11 +31,12 @@ dnn-providers/integration-tests/
 
 dnn-providers/<provider>/
   config/<ENGINE_NAME>.toml                 # per-engine tolerances, validator overrides, skips
+                                            #   (engines of one family may share one, e.g.
+                                            #   hipkernel_Gfx950Attention.toml)
   test_categories_integration.yaml          # CTest tiers for the lane (hip-kernel-provider: one
-                                            #   <ENGINE_NAME>_test_categories_integration.yaml per engine,
-                                            #   except hipkernel_Gfx950Attention_..., shared by the three
-                                            #   gfx950 attention engines, and one hipkernel_flydsl_<op>_...
-                                            #   per FlyDSL op family)
+                                            #   <NAME>_test_categories_integration.yaml per engine
+                                            #   or engine family, e.g. hipkernel_Gfx950Attention_*
+                                            #   and hipkernel_flydsl_<op>_*)
 ```
 
 Terms (full list in the [index](README.md#terms)):
@@ -891,9 +892,7 @@ Rules:
   machinery: it gets no verdict, not even `unclaimed_support`. Nothing enforces
   this rule. The run treats a missing sidecar as "no claims", and
   `verify_support_claims.py` checks the sidecars that exist, not the missing
-  ones. Older bundles break the rule: most SDPA single-graph bundles and a few
-  sweeps (`BlockScaleDequantizeMatmul/Default`, `Pointwise/Binary` and
-  `Pointwise/Activation`, in every tier that has them) have none.
+  ones. Older bundles break the rule: some SDPA single-graph bundles have none.
 - Sidecars are **machine-written** by `--write-support-claims`. The form is
   stricter than valid JSON: sorted keys, 2-space indent, one array element per
   line, trailing newline, LF line endings, sorted platforms and case ids, and
@@ -927,26 +926,29 @@ harness checks claims during a run, and every verdict that a run can report.
 [Support Claim Enforcement](support-claim-enforcement.md) describes the harness
 lifecycle behind it.
 
-## Per-engine test config — `config/<ENGINE_NAME>.toml`
+## Engine test config — `config/<ENGINE_NAME>.toml`
 
-Each provider owns one TOML file for each engine. The file is passed to the
-binary as `--test-config` (CTest lanes pass it for you). It changes how the
-harness tests *that engine*. You do not recompile or change the bundles.
+Each provider owns one TOML file for each engine, or for each engine family:
+engines of one family may share a single file (hip-kernel-provider's gfx950
+attention engines all use `config/hipkernel_Gfx950Attention.toml`). The file is
+passed to the binary as `--test-config` (CTest lanes pass it for you). It
+changes how the harness tests the engines it covers. You do not recompile or
+change the bundles.
 
 | Provider | Files |
 |---|---|
 | miopen-provider | `config/MIOPEN_ENGINE.toml` |
 | hipblaslt-provider | `config/HIPBLASLT_ENGINE.toml` |
-| hip-kernel-provider | `config/ASM_SDPA_ENGINE.toml`, `config/hipkernel_Gfx950Attention.toml`, `config/hipkernel_Gfx942AttentionUnified3d.toml`, `config/hipkernel_Gfx942AttentionDense.toml`, `config/hipkernel_flydsl_sdpa.toml`, `config/hipkernel_flydsl_sdpa_bwd.toml`, and, for the HIP MLOps engines, `config/hipkernel_ResampleFwd.toml`, `config/hipkernel_ResampleBwd.toml`, `config/hipkernel_LayernormFwd.toml`, `config/hipkernel_LayernormBwd.toml`, `config/hipkernel_RmsNormFwd.toml`, `config/hipkernel_RmsNormBwd.toml`, `config/hipkernel_BatchnormInference.toml`, `config/hipkernel_BatchnormTraining.toml`, `config/hipkernel_BatchnormBackward.toml` |
+| hip-kernel-provider | `config/ASM_SDPA_ENGINE.toml`, `config/hipkernel_Gfx950Attention.toml` (shared by the gfx950 attention family), `config/hipkernel_Gfx942AttentionUnified3d.toml`, `config/hipkernel_Gfx942AttentionDense.toml`, `config/hipkernel_flydsl_sdpa.toml`, `config/hipkernel_flydsl_sdpa_bwd.toml`, `config/hipkernel_AttentionGeneralBwd.toml`, and, for the HIP MLOps engines, `config/hipkernel_ResampleFwd.toml`, `config/hipkernel_ResampleBwd.toml`, `config/hipkernel_LayernormFwd.toml`, `config/hipkernel_LayernormBwd.toml`, `config/hipkernel_RmsNormFwd.toml`, `config/hipkernel_RmsNormBwd.toml`, `config/hipkernel_BatchnormInference.toml`, `config/hipkernel_BatchnormTraining.toml`, `config/hipkernel_BatchnormBackward.toml` |
 
 ```toml
 [meta]
 version = 1
 
 [[tolerance_overrides]]
-filters = ["*_ConvolutionWrw_Default.8_16_16_16_16_bfp16_ndhwc_dil1x1x1_postpad0x0x0_prepad0x0x0"]
-atol = 1.19
-rtol = 0.2
+filters = ["*_BatchnormBackward_Default.1_16_8_112_112_*_ncdhw"]
+atol = 0.002
+rtol = 0.012
 
 [[validator_overrides]]
 filters       = ["*LayernormBackward*"]
@@ -961,7 +963,16 @@ filters   = ["*_SdpaFwd_Default.*_128_bfp16_*"]
 reason    = "no applicable kernel for this shape on this arch"
 
 [conv_fwd_tolerance.float]
-summation_order = 9.0   # optional; replaces the base coefficient of float conv-fwd outputs
+summation_order = 9.0   # optional; replaces the SDK summation-order coefficient of conv-fwd outputs
+
+[conv_wrw_tolerance.half]
+lambda = 40.0                     # optional; replaces the SDK's lambda for half conv-wrw outputs
+lambda_per_quartic_root_k = 1.5   # optional, needs lambda; adds 1.5 * K^(1/4) to it
+lambda_max = 60.0                 # optional, needs lambda, not below it; ceiling on lambda + 1.5 * K^(1/4)
+
+# optional; the same keys for the devices whose gcnArchName contains gfx90a
+[conv_wrw_tolerance.half.gfx90a]
+lambda = 60.0                     # replaces the half table above on those devices, whole
 ```
 
 | Table | Rules |
@@ -970,7 +981,7 @@ summation_order = 9.0   # optional; replaces the base coefficient of float conv-
 | `[[tolerance_overrides]]` | `filters`, `atol` and `rtol` are all required. **Later entries win** when several match. |
 | `[[validator_overrides]]` | Applies when a `filters` glob matches the test **and** a `tensors` glob matches the output tensor's label (its name, or `uid=N` when unnamed). `validator` is `allclose`, `allclose_matching_infinities` or `rms`. `rms_threshold` is required and positive for `rms`, and forbidden for the other two. **Later entries win.** Allclose is the default everywhere. Only this table changes it. Use it for outputs where per-element comparison is the wrong question, not to get more tolerance. See the validators below. |
 | `[[test_skips]]` | `filters` and `reason` are required. **The first matching entry wins** — this is the opposite order from the two tables above. `archs` is a substring match against the raw `gcnArchName` (so `gfx11` covers `gfx1100` and `gfx1151`). `platforms` is `linux` / `windows`. The skip message is `[arch <current gcnArchName>] <reason>`. |
-| `[conv_fwd_tolerance.float]` | One key, `summation_order`: a finite positive number that replaces the base coefficient (4) of the summation-order terms of the dynamic tolerance of a float convolution-forward output. No other output type and no other key load. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by bundle tests only. See [Tolerances](tolerances.md#float-outputs). |
+| `[conv_fwd_tolerance.<type>]`, `[conv_dgrad_tolerance.<type>]`, `[conv_wrw_tolerance.<type>]` | The coefficients of the dynamic tolerance of a convolution output of that direction (forward, backward data, backward weights), one sub-table per output type: `float`, `half`, `bfloat16`. The SDK's own values are for kernels that sum the K products in float and round once; an engine whose kernels need more sets its own here. Every key is optional and an unset one keeps the SDK's value for that direction and type. `summation_order`: a finite positive number that replaces the SDK summation-order coefficient (`4` for float, `1` for half and bfloat16; scales `atol` for half/bfloat16 while `rtol` stays `2 * eps`, and scales both for float). `lambda`: a finite number, not negative, that **replaces** the SDK's allowance for intermediates and partial results, in units of the machine epsilon of the output type times sigma, the typical output magnitude for zero-mean inputs (the unit of the SDK's allowance). `lambda_per_quartic_root_k`: a finite number, not negative, that is added to `lambda` per K^(1/4) for kernels that split a longer reduction into more parts; only with `lambda`. `lambda_max`: a finite number, not negative and not below `lambda`, that is a ceiling on `lambda` + `lambda_per_quartic_root_k` * K^(1/4), since the need of a split-K kernel follows its split count, which is bounded, while K^(1/4) is not; only with `lambda`. A table named by an architecture under an output type's table (`[conv_wrw_tolerance.half.gfx90a]`) holds the same keys for the devices whose raw `gcnArchName` contains that name, the match of `archs` in `[[test_skips]]`. It **replaces** the output type's coefficients whole on those devices: a key it leaves unset is the SDK's value, not the output type table's. A device that no arch table matches takes the output type's table. Two arch tables of one output type whose names are one inside the other (`gfx9` and `gfx90a`) are a load error naming both, since every device that matches the longer name matches the shorter. Names that are not one inside the other (`gfx90a` and `sramecc+`) load, and a device that both match is an error naming both, raised when the tolerance is looked up, since the device is not known at load. Another output type, another key, a value of the wrong type, `lambda_per_quartic_root_k` or `lambda_max` without `lambda`, a `lambda_max` below `lambda`, an arch table with an empty name and a table nested under an arch table are load errors. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by bundle tests only. See [Tolerances](tolerances.md#sdk-defaults-and-an-engines-allowance). |
 
 `filters` are globs that match the full GTest name. This is the same string that
 `--gtest_filter` matches, but the syntax is not `--gtest_filter` syntax: `:` does
@@ -1006,17 +1017,26 @@ Neither validator is defined for integer outputs. If a glob selects an integer
 output, that tensor fails with a message that names the glob. Narrow the glob to
 float outputs.
 
-The TOML applies to bundle and C++ graph tests alike, except `[conv_fwd_tolerance.float]`,
-which only bundle tests read: the C++ graph harness does not grade with the dynamic
-tolerance. A top-level key other than the five tables above is a load error, so a
-misspelt section name does not go unnoticed. The TOML never applies to
+The TOML applies to bundle and C++ graph tests alike, except `[conv_fwd_tolerance]`,
+`[conv_dgrad_tolerance]` and `[conv_wrw_tolerance]`, which only bundle tests read: the C++ graph
+harness does not grade with the dynamic tolerance. A top-level key other than the tables above
+is a load error, so a misspelt section name does not go unnoticed. The TOML never applies to
 `hipdnn_golden_data_tests`. The config of an engine describes how far that engine
 is allowed to drift. It cannot skip or loosen a check on our own golden data. The
 full schema is in `src/harness/TestSettings.hpp`.
 
 A `test_skips` entry records a *known* engine limitation. It skips in `SetUp()`,
 before the support-claim query. Therefore, the harness neither enforces nor
-refreshes a claim on a skipped case on that arch.
+refreshes a claim on a skipped case on that arch. When a matching entry contains
+the exact filter `"*"`, `main()` exits early with status `0` before plugin
+loading, rocRAND initialization, and bundle parsing (printing
+`Skipping entire run on <arch> (<platform>): <reason>` and
+`Skipped: all (unconditional config skip)`), unless `--write-support-claims`,
+`--generate-support-matrix`, or `--gtest_list_tests` is active. If
+`--gtest_output` or `--gtest_stream_result_to` is also set, `main()` still
+exits early with status `0` and emits an empty GTest report (`tests="0"`) so
+report writers get a valid artifact without loading plugins or bundles.
+
 
 ## Tier YAML files — `test_categories*.yaml`
 
@@ -1085,7 +1105,7 @@ execution_settings:
 | `.support.json` / `support.json` | `SupportClaims.cpp` at run time; `scripts/verify_support_claims.py` by hand | Required for new bundles (not for an expected-rejection bundle), but not enforced: a missing sidecar means "no claims" at run time and is not reported by the verifier. A sidecar that does not parse, and a broken claim, fail that bundle's test |
 | Golden `.bin` / `.dvc` | `IntegrationTestBundle.hpp`; `reference-data-scripts/verify_golden_bundles.py` | Falls back to a reference in `auto` mode, except one that the bundle metadata disables; fails in `golden` mode. A blob that is unreadable or has the wrong size fails the test that needs it, when that test runs |
 | Engine `.toml` | `TestSettings.hpp` | Binary exits 1 at startup |
-| `test_categories*.yaml` | `shared/ctest/parse_test_categories.py` | CMake **warning** at configure; that target's tier suites are not generated, so `ctest -L <tier>` runs fewer tests, with no other notice. Check the configure log or `ctest -N -L <tier>` |
+| `test_categories*.yaml` | `shared/ctest/parse_test_categories.py` | CMake **error** at configure when the parser rejects the YAML or its arguments (an invalid pattern, label or category, a YAML syntax error, an empty file or a top level that is not a mapping). An unreadable file or a Python failure stays a CMake **warning**: that target's tier suites are not generated, so `ctest -L <tier>` runs fewer tests, with no other notice. Check the configure log or `ctest -N -L <tier>` |
 
 The load problems that register a *failing* test are these: a tensor marked
 `is_runtime_pass_by_value` that still carries a baked `value`, malformed

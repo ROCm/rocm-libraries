@@ -624,7 +624,8 @@ typedef enum hipblasClientProcessor
     gfx1171 = 1171,
     gfx1200 = 1200,
     gfx1201 = 1201,
-    gfx1250 = 1250
+    gfx1250 = 1250,
+    gfx1251 = 1251
 } hipblasClientProcessor;
 
 /* get architecture number */

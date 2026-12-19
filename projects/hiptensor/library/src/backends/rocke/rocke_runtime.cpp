@@ -592,7 +592,8 @@ namespace hiptensor
             return nullptr;
         }
 
-        hiptensorStatus_t Pack::function(PackKernel const& kernel, hipFunction_t& out) const
+        hiptensorStatus_t
+            Pack::function(PackKernel const& kernel, hipFunction_t& out, std::string& reason) const
         {
             int device = 0;
             if(hipGetDevice(&device) != hipSuccess)
@@ -617,7 +618,7 @@ namespace hiptensor
                          mPath.c_str(),
                          kernel.name.c_str(),
                          toHex(kernel.codeSha256).c_str());
-                Logger::instance()->logError("hiptensorCreatePlan", msg);
+                reason = msg;
                 return HIPTENSOR_STATUS_INTERNAL_ERROR;
             }
             // Code objects are loaded once per device and stay loaded for the process lifetime.
@@ -1065,9 +1066,14 @@ namespace hiptensor
                     {
                         // Executed on another device than the plan was created on: use (and load
                         // once) the kernel's code object there.
-                        if(auto status = program.pack->function(*step.kernel, function);
+                        std::string reason;
+                        if(auto status = program.pack->function(*step.kernel, function, reason);
                            status != HIPTENSOR_STATUS_SUCCESS)
                         {
+                            if(!reason.empty())
+                            {
+                                Logger::instance()->logError("hiptensorExecute", reason.c_str());
+                            }
                             return status;
                         }
                     }
