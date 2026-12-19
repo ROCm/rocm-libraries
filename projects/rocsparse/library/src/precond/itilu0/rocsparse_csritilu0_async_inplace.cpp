@@ -39,6 +39,20 @@
 
 namespace rocsparse
 {
+    // Stores the convergence info of a run without norms, read by the history query.
+    template <typename J>
+    ROCSPARSE_KERNEL(1)
+    void kernel_store_light_run_info(J* __restrict__ options_,
+                                     J* __restrict__ nmaxiter_,
+                                     J* __restrict__ iter_,
+                                     J options,
+                                     J niter)
+    {
+        *options_  = options;
+        *nmaxiter_ = niter;
+        *iter_     = niter;
+    }
+
     template <typename I, typename J>
     static rocsparse_status inclusive_scan(rocsparse_handle handle, J m_, I* ptr_)
     {
@@ -1252,18 +1266,7 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
 
             const bool compute_nrm_residual
                 = (options & rocsparse_itilu0_option_compute_nrm_residual) > 0;
-            const bool compute_nrm_corr
-                = (options & rocsparse_itilu0_option_compute_nrm_correction) > 0;
-
-            if(compute_nrm_corr)
-            {
-                RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(data_,
-                                                             convergence_info.log_mxcorr,
-                                                             sizeof(floating_data_t<T>) * niter,
-                                                             hipMemcpyDeviceToHost,
-                                                             handle_->stream));
-            }
-
+            // This driver never computes the correction norm: its entries are left untouched.
             if(compute_nrm_residual)
             {
                 RETURN_IF_HIP_ERROR(rocsparse_hipMemcpyAsync(data_ + niter,
@@ -1272,9 +1275,8 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
                                                              hipMemcpyDeviceToHost,
                                                              handle_->stream));
             }
-            //
-            // No synchronization needed here.
-            //
+            // The query is blocking, also for pinned host output.
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(handle_->stream));
             return rocsparse_status_success;
         }
 
@@ -1640,6 +1642,20 @@ struct rocsparse::csritilu0_driver_t<rocsparse_itilu0_alg_async_inplace>
             }
             else
             {
+                // The history query reads the options and the iteration count stored here;
+                // they are passed by value, so the caller can reuse nmaxiter on return.
+                rocsparse::itilu0x_info_t<floating_data_t<T>, J> info;
+                info.init(p_buffer);
+                RETURN_IF_HIPLAUNCHKERNELGGL_ERROR((rocsparse::kernel_store_light_run_info<J>),
+                                                   dim3(1),
+                                                   dim3(1),
+                                                   0,
+                                                   handle_->stream,
+                                                   info.options,
+                                                   info.nmaxiter,
+                                                   info.iter,
+                                                   options_,
+                                                   nmaxiter_[0]);
 
                 RETURN_IF_ROCSPARSE_ERROR(
                     (compute_iter<BLOCKSIZE, T, I, J>::light_run)(handle_,

@@ -520,7 +520,8 @@ namespace
                      rocsparse_itilu0_alg alg_,
                      const csr_matrix<T>& a_,
                      rocsparse_int        options_,
-                     rocsparse_int        nmaxiter_)
+                     rocsparse_int        nmaxiter_,
+                     int                  fill = 0)
         {
             a           = a_;
             alg         = alg_;
@@ -543,7 +544,9 @@ namespace
                                                       dt_of<T>(),
                                                       &buffer_size),
                       rocsparse_status_success);
-            upload(buffer, std::vector<char>(buffer_size ? buffer_size : size_t{1}));
+            upload(
+                buffer,
+                std::vector<char>(buffer_size ? buffer_size : size_t{1}, static_cast<char>(fill)));
             ASSERT_TRUE(buffer.ptr);
             ASSERT_EQ(rocsparse_csritilu0_preprocess(handle,
                                                      alg,
@@ -1226,6 +1229,52 @@ TEST_F(PrecondItilu0, history_without_the_history_option)
     }
 }
 
+// The history option without the residual norm: the query succeeds and reports the
+// sweeps of the compute call. On a workspace prefilled with 0xff, the entries that no
+// norm wrote keep their -1 sentinel: async_inplace and the default algorithm never
+// compute the correction norm.
+TEST_F(PrecondItilu0, history_without_the_residual_norm)
+{
+    for(const auto alg : algorithms)
+    {
+        for(const rocsparse_int options :
+            {history_opt, stopping | history_opt, stopping | nrm_correction | history_opt})
+        {
+            SCOPED_TRACE("alg " + std::to_string(alg) + " options " + std::to_string(options));
+            const auto         a = make_band_matrix<double>(16, 2);
+            itilu0_run<double> r;
+            ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, options, 10, 0xff));
+            // A free sweep tells the 10 reported iterations from the 20 sweeps run.
+            const rocsparse_int nfreeiter = (options == history_opt) ? 1 : 0;
+            const auto          out       = r.compute(handle, 1.0e-12, nfreeiter);
+            ASSERT_EQ(out.compute_status, rocsparse_status_success);
+
+            rocsparse_int       niter = -1;
+            std::vector<double> log(20, -1.0);
+            testing::internal::CaptureStderr();
+            const rocsparse_status status
+                = history<double>(handle, alg, &niter, log.data(), r.buffer_size, r.buffer.ptr);
+            const std::string err = testing::internal::GetCapturedStderr();
+            EXPECT_EQ(status, rocsparse_status_success) << err;
+            EXPECT_EQ(niter, out.nmaxiter);
+            if(options == history_opt)
+            {
+                EXPECT_EQ(niter, 10);
+            }
+
+            const bool correction = (options & nrm_correction) != 0;
+            if(!correction || alg == rocsparse_itilu0_alg_default
+               || alg == rocsparse_itilu0_alg_async_inplace)
+            {
+                for(size_t i = 0; i < log.size(); ++i)
+                {
+                    EXPECT_EQ(log[i], -1.0) << "history[" << i << "]";
+                }
+            }
+        }
+    }
+}
+
 // Quick returns on empty problems and argument checks of the buffer size and the
 // analysis.
 TEST_F(PrecondItilu0, empty_problems)
@@ -1426,8 +1475,15 @@ TEST_F(PrecondItilu0, public_interface_sweep_kernels)
             to_host(r.dilu), host_ilu0(a), iterative_tolerance<double>(true, max_row_length(a)));
         ASSERT_GE(niter, 1);
         ASSERT_LE(niter, 80);
+        // async_inplace doesn't compute the correction norm and leaves its entries untouched.
+        const bool correction = (alg != rocsparse_itilu0_alg_async_inplace);
         for(rocsparse_int i = 0; i < 2 * niter; ++i)
         {
+            if(!correction && i < niter)
+            {
+                EXPECT_EQ(log[i], -1.0) << "entry " << i;
+                continue;
+            }
             EXPECT_TRUE(std::isfinite(log[i])) << "entry " << i;
             EXPECT_GE(log[i], 0.0) << "entry " << i;
         }
@@ -1555,4 +1611,36 @@ TEST_F(PrecondItilu0, x_async_split_without_residual_norm)
     opt.nfreeiter = 0;
     opt.options   = rocsparse_itilu0_option_convergence_history;
     check_async_split_x<double>(handle, make_band_matrix<double>(48, 3), opt, "history");
+}
+
+// A negative iteration count is refused by both compute entry points, as by buffer_size
+// and preprocess.
+TEST_F(PrecondItilu0, compute_rejects_a_negative_iteration_count)
+{
+    for(const auto alg : algorithms)
+    {
+        SCOPED_TRACE("alg " + std::to_string(alg));
+        const auto         a = make_band_matrix<double>(16, 2);
+        itilu0_run<double> r;
+        ASSERT_NO_FATAL_FAILURE(r.prepare(handle, alg, a, 0, 10));
+        r.nmaxiter_in = -1;
+        EXPECT_EQ(r.compute(handle, 1.0e-12).compute_status, rocsparse_status_invalid_value);
+
+        rocsparse_int nmaxiter = -1;
+        EXPECT_EQ(plain_compute<double>(handle,
+                                        alg,
+                                        0,
+                                        &nmaxiter,
+                                        1.0e-12,
+                                        a.n,
+                                        a.nnz(),
+                                        r.drow,
+                                        r.dcol,
+                                        r.dval,
+                                        r.dilu,
+                                        rocsparse_index_base_zero,
+                                        r.buffer_size,
+                                        r.buffer.ptr),
+                  rocsparse_status_invalid_value);
+    }
 }
