@@ -18,14 +18,14 @@
 #ifndef TEST_SEED_HPP_
 #define TEST_SEED_HPP_
 
-#include <cctype>
-#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <random>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -70,34 +70,24 @@ inline std::vector<seed_type> read_fixed_seeds(const char* env_name)
   }
 
   std::vector<seed_type> result;
-  size_t pos = 0;
-  while (true)
+
+  std::stringstream stream(value);
+  std::string token;
+  while (std::getline(stream, token, ','))
   {
-    const size_t comma = value.find(',', pos);
-    const size_t end   = comma == std::string::npos ? value.size() : comma;
-
-    // Trim surrounding whitespace.
-    size_t token_begin = pos;
-    size_t token_end   = end;
-    while (token_begin < token_end && std::isspace(static_cast<unsigned char>(value[token_begin])))
-    {
-      ++token_begin;
-    }
-    while (token_end > token_begin && std::isspace(static_cast<unsigned char>(value[token_end - 1])))
-    {
-      --token_end;
-    }
-    const std::string token = value.substr(token_begin, token_end - token_begin);
-
-    bool valid              = !token.empty() && token.find_first_not_of("0123456789") == std::string::npos;
+    size_t used             = 0;
     unsigned long long seed = 0;
-    if (valid)
+    try
     {
-      errno = 0;
-      seed  = std::strtoull(token.c_str(), nullptr, 10);
-      valid = errno == 0 && seed <= std::numeric_limits<uint32_t>::max();
+      seed = std::stoull(token, &used);
     }
-    if (!valid)
+    catch (const std::exception&)
+    {
+      // used stays 0, so the token is rejected below.
+    }
+    // stoull accepts a leading '-' (wrapping the value), so reject it explicitly.
+    if (used == 0 || token.find('-') != std::string::npos || token.find_first_not_of(" \t", used) != std::string::npos
+        || seed > std::numeric_limits<uint32_t>::max())
     {
       std::cerr
         << "ERROR: Invalid value \"" << value << "\" for environment variable " << env_name
@@ -107,12 +97,6 @@ inline std::vector<seed_type> read_fixed_seeds(const char* env_name)
       std::exit(EXIT_FAILURE);
     }
     result.push_back(static_cast<seed_type>(seed));
-
-    if (comma == std::string::npos)
-    {
-      break;
-    }
-    pos = comma + 1;
   }
 
   std::cerr

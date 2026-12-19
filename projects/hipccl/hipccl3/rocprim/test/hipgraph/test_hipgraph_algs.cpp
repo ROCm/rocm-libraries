@@ -55,7 +55,7 @@ void generate_needles(const std::vector<KeyType>& input, std::vector<KeyType>& o
         output[indices.size() + i] = out_of_bounds_vals[i];
 
     // Mix up the in-bounds and out-of-bounds values to make the test a bit more robust
-    std::default_random_engine gen(get_random_device_seed());
+    std::default_random_engine gen(seed_value);
     std::shuffle(output.begin(), output.end(), gen);
 }
 

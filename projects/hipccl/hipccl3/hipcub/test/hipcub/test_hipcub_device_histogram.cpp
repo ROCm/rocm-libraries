@@ -507,8 +507,6 @@ TYPED_TEST(HipcubDeviceHistogramRange, Range)
         HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
     }
 
-    std::default_random_engine gen(get_random_device_seed());
-
     std::uniform_int_distribution<unsigned int> bin_length_dis(
         TestFixture::params::min_bin_length,
         TestFixture::params::max_bin_length
@@ -532,6 +530,8 @@ TYPED_TEST(HipcubDeviceHistogramRange, Range)
         {
             unsigned int seed_value = seed_index < random_seeds_count  ? rand() : seeds[seed_index - random_seeds_count];
             SCOPED_TRACE(testing::Message() << "with seed= " << seed_value);
+
+            std::default_random_engine gen(seed_value);
 
             // Generate data
             std::vector<level_type> levels;
@@ -1068,8 +1068,6 @@ TYPED_TEST(HipcubDeviceHistogramMultiRange, MultiRange)
     constexpr unsigned int channels = TestFixture::params::channels;
     constexpr unsigned int active_channels = TestFixture::params::active_channels;
 
-    std::default_random_engine gen(get_random_device_seed());
-
     unsigned int bins[active_channels];
     int num_levels[active_channels];
     std::uniform_int_distribution<unsigned int> bin_length_dis[active_channels];
@@ -1109,6 +1107,8 @@ TYPED_TEST(HipcubDeviceHistogramMultiRange, MultiRange)
         {
             unsigned int seed_value = seed_index < random_seeds_count  ? rand() : seeds[seed_index - random_seeds_count];
             SCOPED_TRACE(testing::Message() << "with seed= " << seed_value);
+
+            std::default_random_engine gen(seed_value);
 
             std::vector<unsigned int> channel_seeds = test_utils::get_random_data<unsigned int>(
                 _HIPCUB_STD::max(size, static_cast<size_t>(channels)),
