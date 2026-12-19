@@ -15,6 +15,7 @@ No GPU, hipcc or dispatcher build is required.
 Run: python3 -m pytest tests/test_batched_streamk_bridge.py -v
 """
 
+import csv
 import importlib.util
 import json
 import subprocess
@@ -246,7 +247,7 @@ class TestBatchedCtypesSource(unittest.TestCase):
     def test_padded_leading_stride_validation_and_final_batch_extent(self):
         text = self.SRC.read_text()
         self.assertIn("const std::int64_t min_bs = (outer - 1) * s + inner;", text)
-        self.assertIn("if(batch_count > 1 && bs < min_bs)", text)
+        self.assertIn("if(batch_count > 1 && bs != 0 && bs < min_bs)", text)
         self.assertIn("static_cast<std::size_t>(batch_count - 1)", text)
         self.assertIn("__builtin_add_overflow(total_elems, static_cast<std::size_t>(min_bs)", text)
 
@@ -327,6 +328,65 @@ class TestBatchedDriverUnits(unittest.TestCase):
             [(u[0], [i for i, _, _ in u[2]], u[3]) for u in units],
             [(0, [0], 100), (0, [1], None), (1, [1], None)],
         )
+
+    def test_units_keep_set_batch_strides_only(self):
+        kernels = [(_kernel(), Path("a.so"))]
+        prob = {"batch_count": 4, "M": 8, "N": 8, "K": 8,
+                "batch_stride_A": None, "batch_stride_B": 0}
+        units = gu.streamk_work_units(
+            [prob], [[0]], kernels, 1, [100], DIMS, self.drv.BATCH_STRIDE_KEYS
+        )
+        self.assertEqual(units[0][1], {"batch_count": 4, "M": 8, "N": 8, "K": 8,
+                                       "batch_stride_B": 0})
+
+    def test_main_sends_problem_batch_strides_to_the_worker(self):
+        drv = self.drv
+        problems = [
+            {"batch_count": 4, "M": 64, "N": 64, "K": 64, "batch_stride_B": 0},
+            {"batch_count": 4, "M": 64, "N": 64, "K": 64},
+        ]
+        sent = []
+
+        class FakeWorker:
+            returncode = 0
+
+            def __init__(self, *a, **kw):
+                pass
+
+            def communicate(self, input=None, timeout=None):
+                items = json.loads(input)["items"]
+                sent.extend(it["problem"] for it in items)
+                ok = {"ok": True, "ms": 1.0, "tflops": 1.0, "non_zero": 1}
+                lines = [json.dumps({"idx": i, **ok}) for i in range(len(items))]
+                return "\n".join(lines).encode(), b""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prob_path = Path(tmp) / "problems.json"
+            prob_path.write_text(json.dumps({"problems": problems}))
+            csv_path = Path(tmp) / "out.csv"
+            argv = [
+                "batched_gemm_full_benchmark.py", _cfg("default_ci_config.json"),
+                "--arch", "gfx950", "--dtype", "bf16", "--max-kernels", "1",
+                "--problems", str(prob_path), "--csv", str(csv_path),
+            ]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(
+                drv, "resolve_devices", lambda spec: ["0"]
+            ), mock.patch.object(
+                drv,
+                "setup_multiple_batched_gemm_dispatchers",
+                lambda cfgs, **kw: [Path(tmp) / f"{c.name}.so" for c in cfgs],
+            ), mock.patch.object(drv.subprocess, "Popen", FakeWorker):
+                self.assertEqual(drv.main(), 0)
+            with open(csv_path) as f:
+                rows = list(csv.DictReader(f))
+        shared = [p for p in sent if "batch_stride_B" in p]
+        packed = [p for p in sent if "batch_stride_B" not in p]
+        self.assertTrue(shared and packed)
+        self.assertTrue(all(p["batch_stride_B"] == 0 for p in shared))
+        self.assertTrue(all("batch_stride_A" not in p and "batch_stride_C" not in p for p in sent))
+        by_idx = {r["problem_idx"]: r for r in rows}
+        self.assertEqual(by_idx["0"]["batch_stride_B"], "0")
+        self.assertEqual(by_idx["1"]["batch_stride_B"], "")
 
     def test_main_lists_mixed_configs(self):
         drv = self.drv
