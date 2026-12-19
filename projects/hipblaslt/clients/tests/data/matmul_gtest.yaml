@@ -5859,7 +5859,44 @@ Tests:
   initialization: integer_exact
   unit_check: 0
   fast_check: 1
-  gpu_arch: '950|1250'
+  gpu_arch: '942|950|1250'
+
+# The integer-exact sweep above is insensitive to discarded mantissa bits.
+# Exercise the same all-solutions selection with full-mantissa inputs as well.
+- name: matmul_xf32_magnitude_bias_every_solution
+  category: pre_checkin
+  function:
+    matmul: *xf32_precision
+  matrix_size:
+    - { M: 64, N: 64, K: 64 }
+  transA_transB: *transA_transB_range
+  alpha: 1
+  beta: 0
+  algo_method: [1]
+  requested_solution_num: -1
+  initialization: hpl
+  unit_check: 0
+  norm_check: 1
+  xf32_bias_check: true
+  gpu_arch: '942'
+
+- name: matmul_xf32_magnitude_bias_random
+  category: pre_checkin
+  function:
+    matmul: *xf32_precision
+  matrix_size:
+    - { M: 128, N: 128, K: 128 }
+    - { M: 131, N: 131, K: 131 }
+    - { M: 1024, N: 1024, K: 1024 }
+    - { M: 1031, N: 1031, K: 1031 }
+  transA_transB: *transA_transB_range
+  alpha: 1
+  beta: [0, 2]
+  initialization: hpl
+  unit_check: 0
+  norm_check: 1
+  xf32_bias_check: true
+  gpu_arch: '942'
 
 # Stream-K solutions (the ROCM-31290 and GitHub PR 11962 families). TensileLite
 # offers them only when the process starts with TENSILE_SOLUTION_SELECTION_METHOD=2,

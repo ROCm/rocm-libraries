@@ -14575,7 +14575,7 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # MFMA Iteration
   ##############################################################################
-  def mfmaIter(self, kernel, tPA, tPB, u, innerUnroll, vregSetIdx, unrollLoopIdx = 0, unrollIdx = 0, tail = False, firstIter = False, postShiftK = Module()):
+  def mfmaIter(self, kernel, tPA, tPB, u, innerUnroll, vregSetIdx, unrollLoopIdx = 0, unrollIdx = 0, tail = False, firstIter = False, postShiftK = Module(), dtvRoundCode=None):
     imod = Module("mi")
     shiftK = Module("shiftK")
     m = (u) % (self.states.numVgprBuffer) # local to use for MACs
@@ -15257,6 +15257,9 @@ class KernelWriterAssembly(KernelWriter):
       imod.add(SNop(waitState=(s_nop - 1), comment=""))
 
     prevAccIdx = -1
+    roundDtvA = kernel["DirectToVgprA"] and self.roundNativeXf32(kernel)
+    roundDtvB = kernel["DirectToVgprB"] and self.roundNativeXf32(kernel)
+    dtvOperands = {}
     for iui in range(0, innerUnroll):
       if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"]:
         iuiM_new = (iui//self.states.numReadsIterCoalescedMetadata)*self.states.numReadsIterCoalescedMetadata
@@ -15325,6 +15328,16 @@ class KernelWriterAssembly(KernelWriter):
           bStr_base = self.generateSrcStrForMFMA(kernel, tPB, innerUnroll, vregSetIdx, vgprPerInputB, m, u, iui, idxB, unrollLoopIdx)
           aStr     = vgpr(aStr_base, vgprPerInputA)
           bStr     = vgpr(bStr_base, vgprPerInputB)
+
+          if roundDtvA or roundDtvB:
+            for enabled, base, count in ((roundDtvA, aStr_base, vgprPerInputA),
+                                         (roundDtvB, bStr_base, vgprPerInputB)):
+              if enabled:
+                # Normalize offsets so two expressions for the same VGPR round it once.
+                name, *offsets = base.split("+")
+                offset = sum(map(int, offsets))
+                for i in range(count):
+                  dtvOperands[f"{name}+{offset + i}"] = None
 
           # Non-TDM tails rearrange in shiftK before their explicit masks. TDM
           # tails skip shiftK, so rearrange them here like the main loop.
@@ -15676,6 +15689,30 @@ class KernelWriterAssembly(KernelWriter):
     if self.do["MAC"]:
       shiftK.add(postShiftK)
       mfmaMod.add(shiftK)
+      if dtvOperands:
+        roundCode = Module("round native XF32 DTV operands")
+        # A partial DTV wait only protects the original MFMA schedule. Wait
+        # for all outstanding vector loads before touching those destinations.
+        roundCode.add(SWaitCnt(vlcnt=0, comment="XF32 DTV operands ready"))
+        tmp = None
+        if self.vgprPool.available() or self.vgprPool.size() < self.states.regCaps["MaxVgpr"]:
+          tmp = self.vgprPool.checkOut(1, tag="roundXf32ForDtv")
+        with self.allocTmpSgpr(2, alignment=2, tag="roundXf32DtvNaN") as mask:
+          for operand in dtvOperands:
+            self.roundXf32Operand(
+              roundCode, vgpr(operand), None if tmp is None else vgpr(tmp),
+              sgpr(mask.idx, 2),
+            )
+        if tmp is not None:
+          self.vgprPool.checkIn(tmp)
+        roundCode.add(SNop(waitState=1, comment="XF32 DTV: two wait states before MFMA"))
+        # Scheduled loops insert this before the sub-iteration so the rounds
+        # cannot consume issue slots reserved for MFMAs. The standalone tail
+        # has no sub-iteration scheduler and rounds after its lane masks.
+        if dtvRoundCode is None:
+          mfmaMod.add(roundCode)
+        else:
+          dtvRoundCode.add(roundCode)
       mfmaMod.add(imod)
 
     return mfmaMod
@@ -18469,6 +18506,35 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # Local Write: Do It A/B
   ##############################################################################
+  def roundNativeXf32(self, kernel):
+    return (
+      self.states.version == (9, 4, 2)
+      and self.states.asmCaps["HasMFMA_xf32"]
+      and kernel["EnableMatrixInstruction"]
+      and kernel["EnableF32XdlMathOp"]
+      and kernel["ProblemType"]["F32XdlMathOp"].isXFloat32()
+      and not kernel["UseF32XEmulation"]
+    )
+
+  def roundXf32Operand(self, module, x, tmp, mask):
+    # CDNA3 XF32 MFMA truncates 13 bits. Add just under half an ulp plus
+    # the last retained bit, so exact ties round to even.
+    module.add(VCmpUF32(dst=mask, src0=x, src1=x))
+    if tmp is None:
+      # At the register limit, use a single add and round ties away from zero.
+      module.add(VAddU32(dst=x, src0=0x1000, src1=x, comment="XF32 half-away fallback"))
+    else:
+      module.add(VBfeU32(dst=tmp, src0=x, src1=13, src2=1))
+      # gfx942 cannot encode the bias as a literal in v_add3_u32.
+      module.add(VAddU32(dst=tmp, src0=0x0fff, src1=tmp))
+      module.add(VAddU32(dst=x, src0=tmp, src1=x))
+    # After adding the bias, raw infinity has nonzero low bits. Clear them
+    # before the operand can be classified, and restore NaNs as quiet NaNs
+    # even when the input payload was entirely in the discarded bits.
+    # The inline integer -1 is a quiet NaN encoding with no literal or VGPR.
+    module.add(VCndMaskB32(dst=x, src0=x, src1=-1, src2=mask))
+    module.add(VAndB32(dst=x, src0="0xffffe000", src1=x))
+
   def localWriteDo(self, kernel, tP, swapAB=0):
     ti = rocIsa.getInstance()
     tc = tP["tensorChar"]
@@ -18488,6 +18554,7 @@ class KernelWriterAssembly(KernelWriter):
       tmpLocalWriteAddr = -1
 
       isAB = tc in ('A', 'B')
+      roundXf32 = isAB and self.roundNativeXf32(kernel)
 
       numVgprG2L = 0
       if tc == 'A':
@@ -18960,6 +19027,29 @@ class KernelWriterAssembly(KernelWriter):
                       localWriteCVTCode.add(VCvtPkF32toBF16(dst=vgpr(destVgprPrefix + "+%u+%u"%(g2lIdx, vi//2)), src0=vgpr(destVgprPrefix + "+%u+%u"%(g2lIdx, vi)), src1=vgpr(destVgprPrefix + "+%u+%u"%(g2lIdx, vi+1)), comment="convert/pack fp32 to bf16"))
               else:
                 printExit("Unsupported combination DataType%s (%s) -> DataType (%s)"%(tc, kernel["ProblemType"]["DataType%s"%tc].toChar(), kernel["ProblemType"]["MacDataType%s"%tc].toChar()))
+
+            if roundXf32 and self.do["LocalWriteCVT"]:
+              assert tP["bpeGR"] == tP["bpeDS"] == 4
+              tmp = None
+              if self.vgprPool.available() or self.vgprPool.size() < self.states.regCaps["MaxVgpr"]:
+                tmp = self.vgprPool.checkOut(1, tag="roundXf32ForLds")
+              with self.allocTmpSgpr(2, alignment=2, tag="roundXf32NaN") as mask:
+                for block in paramList[:numBlocks]:
+                  for vi in range(int(blockWidth)):
+                    x = deepcopy(block)
+                    x.regNum = 1
+                    if x.regName is None:
+                      x.regIdx += vi
+                    else:
+                      name = x.regName
+                      name.addOffset(vi)
+                      x.regName = name
+                    self.roundXf32Operand(
+                      localWriteCVTCode, x, None if tmp is None else vgpr(tmp),
+                      sgpr(mask.idx, 2),
+                    )
+              if tmp is not None:
+                self.vgprPool.checkIn(tmp)
 
             LocalWriteX = tP["localWriteInstruction"].getInst(isHigh16Bits)
             localWriteMemToken = [self.states.ldsWriteTokenIdx]

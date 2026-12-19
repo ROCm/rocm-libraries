@@ -38,7 +38,9 @@
 #include "utility.hpp"
 #include <Tensile/Debug.hpp>
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -57,6 +59,107 @@
 
 namespace
 {
+    TEST(MatmulXf32, pre_checkin_gfx942_rounding_edges)
+    {
+        int             device;
+        hipDeviceProp_t props{};
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+        if(std::strncmp(props.gcnArchName, "gfx942", 6) != 0)
+            GTEST_SKIP() << "Native gfx942 XF32";
+
+        constexpr int                                 side = 64;
+        constexpr std::array<uint32_t, 12>            inputs{0x7fffffff,
+                                                  0xffffffff,
+                                                  0x7f800001,
+                                                  0x7f800000,
+                                                  0xff800000,
+                                                  0x00000001,
+                                                  0x80000001,
+                                                  0x007ff000,
+                                                  0x3f801000,
+                                                  0x3f803000,
+                                                  0xbf801000,
+                                                  0xbf803000};
+        constexpr std::array<uint32_t, inputs.size()> expected{0,
+                                                               0,
+                                                               0,
+                                                               0x7f800000,
+                                                               0xff800000,
+                                                               0,
+                                                               0,
+                                                               0x00800000,
+                                                               0x3f800000,
+                                                               0x3f804000,
+                                                               0xbf800000,
+                                                               0xbf804000};
+
+        hipblaslt_local_handle       handle;
+        hipblaslt_local_matmul_descr desc(
+            HIPBLAS_OP_N, HIPBLAS_OP_N, HIPBLAS_COMPUTE_32F_FAST_TF32, HIP_R_32F);
+        hipblaslt_local_matrix_layout    layout(side, side, side, HIP_R_32F);
+        hipblaslt_local_preference       preference;
+        hipblasLtMatmulHeuristicResult_t solution{};
+        int                              count = 0;
+        ASSERT_EQ(
+            hipblasLtMatmulAlgoGetHeuristic(
+                handle, desc, layout, layout, layout, layout, preference, 1, &solution, &count),
+            HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(count, 1);
+        ASSERT_EQ(solution.workspaceSize, 0U);
+        HipDeviceBuffer    a(HIP_R_32F, side * side);
+        HipDeviceBuffer    b(HIP_R_32F, side * side);
+        HipDeviceBuffer    d(HIP_R_32F, side * side);
+        constexpr float    alpha = 1.0f, beta = 0.0f;
+        constexpr uint32_t one = 0x3f800000;
+
+        for(bool edge_in_a : {true, false})
+        {
+            std::array<uint32_t, side * side> host_a{}, host_b{}, host_d{};
+            // Only k = 0 contributes. Do not multiply an Inf edge by zero.
+            for(int i = 0; i < side; ++i)
+            {
+                host_a[i]        = edge_in_a && i < int(inputs.size()) ? inputs[i] : one;
+                host_b[i * side] = !edge_in_a && i < int(inputs.size()) ? inputs[i] : one;
+            }
+            ASSERT_EQ(hipMemcpy(a.buf(), host_a.data(), sizeof(host_a), hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipMemcpy(b.buf(), host_b.data(), sizeof(host_b), hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      a.buf(),
+                                      layout,
+                                      b.buf(),
+                                      layout,
+                                      &beta,
+                                      d.buf(),
+                                      layout,
+                                      d.buf(),
+                                      layout,
+                                      &solution.algo,
+                                      nullptr,
+                                      0,
+                                      nullptr),
+                      HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(hipMemcpy(host_d.data(), d.buf(), sizeof(host_d), hipMemcpyDeviceToHost),
+                      hipSuccess);
+            for(size_t i = 0; i < inputs.size(); ++i)
+            {
+                SCOPED_TRACE(::testing::Message()
+                             << "input=" << inputs[i] << " edge_in_a=" << edge_in_a);
+                const uint32_t actual = host_d[edge_in_a ? i : i * side];
+                if(i < 3)
+                    EXPECT_GT(actual & 0x7fffffff, 0x7f800000U);
+                else if(expected[i] == 0)
+                    EXPECT_EQ(actual & 0x7fffffff, 0U);
+                else
+                    EXPECT_EQ(actual, expected[i]);
+            }
+        }
+    }
+
     TEST(MatmulInitialization, pre_checkin_mixed_infinities_reject_integer_storage)
     {
         HipDeviceBuffer input(HIP_R_8I, 1);

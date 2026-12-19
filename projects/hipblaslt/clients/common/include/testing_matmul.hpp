@@ -1860,11 +1860,36 @@ void check(const Arguments&              arg,
 
         if(arg.norm_check)
         {
+            if(arg.xf32_bias_check)
+            {
+                CHECK_SUCCESS(To == HIP_R_32F && arg.compute_type == HIPBLAS_COMPUTE_32F_FAST_TF32);
+                for(int64_t batch = 0; batch < num_batches[gemmIdx]; ++batch)
+                {
+                    const auto [reference, actual]
+                        = batchMode == HIPBLASLT_BATCH_MODE_POINTER_ARRAY
+                              ? std::pair<void*, void*>{hD_gold[batch].buf(), hD_1[batch].buf()}
+                              : strided_batches(
+                                    hD_gold[gemmIdx], hD_1[gemmIdx], stride_d[gemmIdx], To)(batch);
+                    const double bias = xf32_magnitude_bias(M[gemmIdx],
+                                                            N[gemmIdx],
+                                                            ldd[gemmIdx],
+                                                            static_cast<const float*>(reference),
+                                                            static_cast<const float*>(actual));
+                    // The unrounded two-operand path shrinks Gaussian GEMM by about
+                    // 7e-4; even one unrounded operand is roughly 3.5e-4.
+                    const bool unbiased = std::abs(bias) < 0.00005;
+                    if(!unbiased || !arg.norm_check_assert)
+                        hipblaslt_cerr << "XF32 signed magnitude bias: " << bias << std::endl;
+                    if(arg.norm_check_assert)
+                        CHECK_SUCCESS(unbiased);
+                }
+            }
             // Each check prints why it failed before its assertion can stop the run. Failed
             // checks of D count toward --verify_strict; those of the other outputs do not.
+            const double tolerance  = norm_tolerance(To, arg.compute_type, arg.a_type, arg.b_type);
             const OutputNormCheck d = norm_check_batches(
                 To,
-                norm_tolerance(To, arg.compute_type, arg.a_type, arg.b_type),
+                arg.xf32_bias_check ? std::max(tolerance, 0.0005) : tolerance,
                 M[gemmIdx],
                 N[gemmIdx],
                 ldd[gemmIdx],
