@@ -321,7 +321,9 @@ class FwdFlexMfmaSpec:
     # last chunk's granules past C load zeros (input and weights).
     c_tail: bool = False
     # WIP: pixels per block tile, 256 or 128 (128: a 1 x 4 wave grid per group,
-    # for small outputs)
+    # for small outputs); 192 (cs 1): an exact fit for pixel counts that are a
+    # multiple of 192 but not of 256 (e.g. 1152 = 6 x 192), each wave 48 pixels
+    # (3 x-tiles, 2 x 2 wave grid) or with xt8 96 pixels (6 x-tiles, 1 x 4)
     bx: int = 256
     # WIP: 2 (X128 x K256, bx = 128, bk = 256: the groups take the two
     # 32-channel halves of every chunk from three shared stages) or 4-way
@@ -442,6 +444,8 @@ class FwdFlexMfmaSpec:
     def kt(self) -> int:
         if self.xt8:
             return self.bk // 64
+        if self.bx == 192:
+            return self.bk // 32
         return self.bk // (16 * (4 // (self.bx // 128)))
 
     @property
@@ -625,8 +629,10 @@ def _w_elems(spec: FwdFlexMfmaSpec) -> int:
 
 
 def _nxi(spec: FwdFlexMfmaSpec) -> int:
-    """Input DMA instructions per wave per step (8 pixel rows each)."""
-    return 4 if spec.cs == 4 else spec.bx // 64
+    """Offset-table entries per lane: the input DMA instructions per wave per
+    step (8 pixel rows each), bx 192's three padded to a 16-byte vector."""
+    n = 4 if spec.cs == 4 else spec.bx // 64
+    return 4 if n == 3 else n
 
 
 def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | None":
@@ -704,8 +710,12 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     )
     if why is not None:
         return why
-    if spec.bx not in (128, 256) or (spec.bx == 128 and spec.bk == 64):
-        return "bx must be 256, or 128 with bk 128 / 256"
+    if spec.bx not in (128, 192, 256) or (spec.bx == 128 and spec.bk == 64):
+        return "bx must be 256, 192, or 128 with bk 128 / 256"
+    if spec.bx == 192 and (
+        spec.cs != 1 or spec.bk not in (128, 256) or was_ds or spec.grp or spec.zl
+    ):
+        return "bx 192: cs 1 and bk 128 / 256 only, no ds, grp or zl"
     if spec.cs not in (1, 2, 4):
         return "cs must be 1, 2 or 4"
     if spec.cs == 2:
@@ -790,8 +800,10 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return "bk must be 64, 128, 192 or 256"
     if spec.bk == 192 and spec.bx != 256:
         return "bk 192 needs bx 256"
-    if spec.xt8 and (spec.bx != 256 or spec.bk not in (128, 256) or spec.cs != 1):
-        return "xt8: bx 256, bk 128 / 256, cs 1 only"
+    if spec.xt8 and (
+        spec.bx not in (192, 256) or spec.bk not in (128, 256) or spec.cs != 1
+    ):
+        return "xt8: bx 256 / 192, bk 128 / 256, cs 1 only"
     if spec.flat:
         if spec.c_tail or spec.wt or spec.ds or spec.cs != 1:
             return "flat: no c_tail, wt, ds or cs"
@@ -856,10 +868,13 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     BK, KT, SP = spec.bk, spec.kt, spec.split_c
     BX = spec.bx
     XT = 8 if spec.xt8 else _XT  # 16-pixel MFMA tiles per wave
+    if BX == 192:
+        XT = 6 if spec.xt8 else 3
     WKN = BK // (KT * 16)  # waves of a group along K
     WXN = 4 // WKN  # ... and along X
     assert WKN * WXN == 4 and WXN * XT * 16 * 2 == BX
     NXI, NWI = BX // 64, BK // 64  # DMA instructions per wave per step
+    NXT = 4 if NXI == 3 else NXI  # offset-table entries per lane (bx 192: padded)
     R, S = p.KH, p.KW
     SH, PH, PW, DH, DW = p.stride, p.PAD, p.PAD_W, p.dil_h, p.dil_w
     IN_E, W_E = BX * _CK, _w_elems(spec)  # elements per stage
@@ -942,7 +957,7 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             krow = b.add(b.mul(wk, ci(KT * 16)), h_r16)
             h_xin.append(b.add(b.mul(xrow, ci(_CK)), sl))
             h_kw.append(b.add(b.mul(krow, ci(_CK)), sl))
-        h_tab = b.mul(b.add(b.mul(wave, ci(8)), h_l8), ci(NXI))
+        h_tab = b.mul(b.add(b.mul(wave, ci(8)), h_l8), ci(NXT))
         return h_gran, h_xin, h_kw, h_tab
 
     def opaque_lane() -> Value:
@@ -1244,7 +1259,7 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             else None
         )
     TB2 = _tab_db(spec, arch)
-    TABN = RSP * 64 * NXI  # elements of one table buffer
+    TABN = RSP * 64 * NXT  # elements of one table buffer
     tab_s = b.smem_alloc(I32, [1, (2 if TB2 else 1) * TABN], name_hint="flex_tab")
     # T1_DB: the group of the code being built and its round (set by run)
     tctx = {"g1": False, "rnd": None}
@@ -1256,7 +1271,7 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         opix_s = b.smem_alloc(I32, [1, NOP * BX], name_hint="flex_opix")
 
     def tab_index(tap: Value, l8: Value, wv: Value, buf) -> Value:
-        e = b.mul(b.add(b.mul(b.add(b.mul(tap, ci(8)), wv), ci(8)), l8), ci(NXI))
+        e = b.mul(b.add(b.mul(b.add(b.mul(tap, ci(8)), wv), ci(8)), l8), ci(NXT))
         return e if buf is None else b.add(e, b.mul(buf, ci(TABN)))
 
     def build_tab(info, ln: Value, l8: Value, wv=None, buf=None) -> None:
@@ -1325,8 +1340,9 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 if GRP:
                     fo = b.add(fo, gc)
                 ents.append(b.select(ok, b.mul(fo, c2), oob))
-            val = ents[0] if NXI == 1 else b.vec_pack(ents, I32)
-            b.smem_store_vN(tab_s, [c0, tab_index(t, l8, wv, buf)], val, NXI)
+            ents += ents[-1:] * (NXT - NXI)
+            val = ents[0] if NXT == 1 else b.vec_pack(ents, I32)
+            b.smem_store_vN(tab_s, [c0, tab_index(t, l8, wv, buf)], val, NXT)
 
     def build_tab_all(info, k: Value) -> None:
         """T1_DB, group 1: the rows of this wave and of its group-0 partner
@@ -1555,15 +1571,15 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             if RB_LB:
                 x_gran, _, _, x_tab = lane_bases(opaque_lane())
             if stap is not None:
-                ta = b.add(x_tab, ci(stap * 64 * NXI))
+                ta = b.add(x_tab, ci(stap * 64 * NXT))
             else:
-                ta = b.add(b.mul(tap, ci(64 * NXI)), x_tab)
+                ta = b.add(b.mul(tap, ci(64 * NXT)), x_tab)
             if TB2:
                 ta = b.add(ta, b.mul(b.land(cur["i"], c1), ci(TABN)))
-            ent = b.smem_load_vN(tab_s, c0, ta, dtype=I32, n=NXI)
+            ent = b.smem_load_vN(tab_s, c0, ta, dtype=I32, n=NXT)
             soff = c0 if FLAT else b.mul(cur["ch"], ci(_CK * 2))
             for i in range(NXI):
-                e = ent if NXI == 1 else b.vec_extract(ent, i)
+                e = ent if NXT == 1 else b.vec_extract(ent, i)
                 voff = b.add(e, fl_gran if FLAT else x_gran)
                 if CT or FLAT:
                     voff = b.select(g_ok, voff, oob)
