@@ -115,6 +115,9 @@ def writeMessagePack(filename: str | Path, data: Any, *, indexed: bool = False) 
             payload["version"] = data["version"]
         payload["solutions_index"] = table
         payload["solutions_blob"] = b"".join(chunks)
+        for key in ("externals", "externalTargets"):
+            if key in data:
+                payload[key] = data[key]
         _packMeshTables(data["library"])
         payload["library"] = data["library"]
         data = payload

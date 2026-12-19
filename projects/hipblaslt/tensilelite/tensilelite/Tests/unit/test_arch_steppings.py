@@ -3049,7 +3049,8 @@ def test_the_architecture_flag_is_replaced_whatever_its_spelling(monkeypatch):
 
 
 def _run_createlibrary_to_writes(
-    monkeypatch, tmp_path, arch, masterKey, mappingValue, shardNames=(), keepBuildTmp=True
+    monkeypatch, tmp_path, arch, masterKey, mappingValue, shardNames=(), keepBuildTmp=True,
+    libraryFormat="msgpack"
 ):
     """Drives ``run()`` all the way through the per-arch master/mapping write loops
     with the heavy steps stubbed, capturing every ``LibraryIO.write`` path and the
@@ -3063,6 +3064,8 @@ def _run_createlibrary_to_writes(
     ``keepBuildTmp`` is the parsed ``--keep-build-tmp``; set it False to reach the
     scratch cleanup, which the stubbed writer stands in for by creating the
     directory a real one would have filled.
+
+    ``libraryFormat`` is the parsed ``--library-format``.
     """
     from unittest.mock import MagicMock
 
@@ -3112,7 +3115,7 @@ def _run_createlibrary_to_writes(
             "Architecture": arch,
             "LogicPath": str(logic_dir),
             "LogicFormat": "yaml",
-            "LibraryFormat": "msgpack",
+            "LibraryFormat": libraryFormat,
             "CpuThreads": 1,
             "LazyLibraryLoading": True,
             "GenSolTable": False,
@@ -3150,6 +3153,76 @@ def _run_createlibrary_to_writes(
 
     RunModule.main()
     return captured
+
+
+def test_main_resolves_external_uid_stubs_after_the_uid_maps(
+    monkeypatch, tmp_path, restore_global_parameters, capsys
+):
+    """``main`` resolves the stubs against the UID maps it has just built and
+    reports how many it resolved.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+        restore_global_parameters: Restores globalParameters afterwards.
+        capsys: Pytest output-capture fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the stubs are resolved against other maps or the
+            count is not reported.
+    """
+    import tensilelite.create_library.run as RunModule
+
+    uidMaps = {GFX1250: {7: 0}}
+    calls = []
+    monkeypatch.setattr(RunModule, "buildSolutionUidMappings", lambda masters: uidMaps)
+    monkeypatch.setattr(
+        RunModule,
+        "resolveExternalSolutionRefs",
+        lambda masters, maps, requireTargetInStubFile: calls.append((maps, requireTargetInStubFile)) or 2,
+    )
+
+    _run_createlibrary_to_writes(monkeypatch, tmp_path, GFX1250, GFX1250, "prefix_" + GFX1250)
+
+    assert calls == [(uidMaps, False)]
+    assert "# Resolved 2 ExternalUID stubs" in capsys.readouterr().out
+
+
+def test_a_lazy_yaml_build_keeps_each_stubs_target_in_its_file(
+    monkeypatch, tmp_path, restore_global_parameters
+):
+    """A lazy YAML build asks the resolver to keep each stub's target in the
+    stub's file, since that library cannot read the index-to-file mapping.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+        restore_global_parameters: Restores globalParameters afterwards.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the resolver is not asked to.
+    """
+    import tensilelite.create_library.run as RunModule
+
+    calls = []
+    monkeypatch.setattr(RunModule, "buildSolutionUidMappings", lambda masters: {})
+    monkeypatch.setattr(
+        RunModule,
+        "resolveExternalSolutionRefs",
+        lambda masters, maps, requireTargetInStubFile: calls.append(requireTargetInStubFile) or 0,
+    )
+
+    _run_createlibrary_to_writes(
+        monkeypatch, tmp_path, GFX1250, GFX1250, "prefix_" + GFX1250, libraryFormat="yaml"
+    )
+
+    assert calls == [True]
 
 
 def test_strict_build_writes_master_and_mapping_into_its_own_subtree(

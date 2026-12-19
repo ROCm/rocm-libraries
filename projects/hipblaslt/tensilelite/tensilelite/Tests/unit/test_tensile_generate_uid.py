@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from tensilelite import LibraryIO, TensileGenerateUID
 from tensilelite.SolutionIdGen import (
@@ -522,6 +523,80 @@ def test_find_missing_uid_slots_skips_solutions_that_have_a_uid() -> None:
     assert find_missing_uid_slots(lines) == [(17, 18, 2), (22, 23, 4)]
 
 
+def test_find_missing_uid_slots_skips_external_uid_stubs() -> None:
+    """An ExternalUID stub never gets a SolutionUID, whichever key comes first.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a stub is given a slot or a real solution loses one.
+    """
+    lines = [
+        "Solutions:",
+        "- SolutionIndex: 0",
+        "  ExternalUID: 0u3E",
+        "- ExternalUID: 0u3F",
+        "  SolutionIndex: 1",
+        "- SolutionIndex: 2",
+    ]
+    assert find_missing_uid_slots(lines) == [(5, 6, 2)]
+
+
+def test_find_missing_uid_slots_reads_quoted_keys_as_yaml_does(tmp_path: Path) -> None:
+    """A quoted key is the key YAML reads, and the file keeps its text.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If a quoted stub or UID is missed, or a quoted index is.
+    """
+    lines = [
+        "Solutions:",
+        "- SolutionIndex: 0",
+        '  "ExternalUID": 0u3E',
+        "- 'SolutionUID': 0u3F",
+        "  SolutionIndex: 1",
+        '- "Solution\\x49ndex": 2',
+        "- SolutionIndex: 3",
+        "  \"ExternalUID\" : 0u4q",
+    ]
+    assert find_missing_uid_slots(lines) == [(5, 6, 2)]
+
+    path = tmp_path / "logic.yaml"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert fill_missing_solution_uids([path]) == {path: 1}
+    written = path.read_text(encoding="utf-8").splitlines()
+    assert written[:6] == lines[:6] and written[7:] == lines[6:]
+    entries = yaml.safe_load(path.read_text(encoding="utf-8"))["Solutions"]
+    assert ["SolutionUID" in entry for entry in entries] == [False, True, True, False]
+
+
+def test_regenerate_uid_for_solution_rejects_an_external_uid_stub(tmp_path: Path) -> None:
+    """Regenerating a stub's UID would give it both fields, so it is refused.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the stub is given a SolutionUID or the file changes.
+    """
+    path = tmp_path / "logic.yaml"
+    text = "Solutions:\n- SolutionIndex: 0\n  ExternalUID: 0u3E\n"
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="is an ExternalUID stub"):
+        regenerate_uid_for_solution(path, 0, inplace=True)
+    assert path.read_text(encoding="utf-8") == text
+
+
 def test_find_missing_uid_slots_list_format_follows_solution_name_min() -> None:
     """Every list-format item gets its UID right after ``SolutionNameMin``.
 
@@ -574,7 +649,7 @@ def test_block_key_splits_indent_column_and_key() -> None:
 
 
 def test_stored_solution_uids_keeps_canonical_nonzero_values(tmp_path: Path) -> None:
-    """Quoted UIDs are read; zero and malformed UIDs are left out.
+    """Quoted UIDs and quoted keys are read; zero and malformed UIDs are left out.
 
     Args:
         tmp_path: Pytest temporary-directory fixture.
@@ -596,11 +671,14 @@ def test_stored_solution_uids_keeps_canonical_nonzero_values(tmp_path: Path) -> 
                 "  SolutionUID: 0u0",
                 "  SolutionUID: bogus",
                 "  SolutionIndex: 0",
+                '  "SolutionUID": 0u6',
+                "- 'SolutionUID' : 0u7",
+                "  \"SolutionUID': 0u8",
             ]
         ),
         encoding="utf-8",
     )
-    assert stored_solution_uids([yaml_path]) == {"0u1c", "0u3E", "0u4q", "0u5"}
+    assert stored_solution_uids([yaml_path]) == {"0u1c", "0u3E", "0u4q", "0u5", "0u6", "0u7"}
 
 
 def test_fill_missing_avoids_uids_in_files_and_corpus(

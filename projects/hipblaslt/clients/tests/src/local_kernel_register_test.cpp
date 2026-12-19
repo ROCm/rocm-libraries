@@ -268,6 +268,46 @@ TEST(LocalKernelRegister, EndToEnd)
         << "the registration worker failed; its output is above";
 }
 
+// matmulIsTuned() opens its match scope in libhipblaslt, while the master
+// library that records an exact match runs in libtensilelite-host. A shape
+// mapped to a local kernel is an exact match on any device, so it reads as
+// tuned, also after an ordinary heuristic query of it.
+TEST(LocalKernelRegister, DISABLED_MatmulIsTunedWorker)
+{
+    const std::vector<std::string> candidates = candidatePayloads();
+    ASSERT_FALSE(candidates.empty()) << "no payload shard in this build's library";
+
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    expectNothingRegistered(handle);
+
+    Problem p, neighbour;
+    ASSERT_EQ(buildProblem(p), HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(buildProblem(neighbour, 32), HIPBLAS_STATUS_SUCCESS);
+    auto isTuned = [&](Problem const& q) {
+        return hipblaslt_ext::matmulIsTuned(handle, q.desc, q.la, q.lb, q.lc, q.ld);
+    };
+    const int neighbourBefore = isTuned(neighbour);
+    ASSERT_GE(neighbourBefore, 0);
+
+    Registered r = registerUsable(handle, p, candidates);
+    ASSERT_GE(r.index, 0) << "a registered kernel resolves by index and supports the problem";
+    ASSERT_EQ(hipblasLtLocalKernelSetExactMatch(handle, r.index, M, N, 1, K),
+              HIPBLAS_STATUS_SUCCESS);
+
+    ASSERT_EQ(topIndex(handle, p), r.index) << "the heuristic query selects the mapped kernel";
+    EXPECT_EQ(isTuned(p), 1) << "a shape mapped to a local kernel is an exact match";
+    EXPECT_EQ(isTuned(neighbour), neighbourBefore) << "an unmapped shape is unaffected";
+
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+}
+
+TEST(LocalKernelRegister, MatmulIsTuned)
+{
+    EXPECT_EQ(runWorker("LocalKernelRegister.DISABLED_MatmulIsTunedWorker"), 0)
+        << "the matmulIsTuned worker failed; its output is above";
+}
+
 // Kernels from two payloads, mapped to two shapes, each selected for its own.
 TEST(LocalKernelRegister, DISABLED_TwoShapesWorker)
 {

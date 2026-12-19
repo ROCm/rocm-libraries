@@ -4455,15 +4455,9 @@ extern "C" int rocblaslt_matmul_is_tuned(rocblaslt_handle        handle,
     void*                  betaf               = &beta;
     auto                   prob                = construct_rocblaslt_problem(
         handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, max_workspace_bytes);
-    auto& tensile_data = matmul_descr->m_data;
-    auto  sols         = getBestRawSolutions(prob, handle, tensile_data, 1, max_workspace_bytes);
-
-    if(sols.size() && sols.front()->tag == TensileLite::ContractionSolution::MatchingTag::Equal)
-    {
-        return 1;
-    }
-
-    return 0;
+    bool const exact
+        = bestRawSolutionIsExactMatch(prob, handle, matmul_descr->m_data, max_workspace_bytes);
+    return exact ? 1 : 0;
 }
 
 // Re-reads TENSILE_DB / TENSILE_DB2 / TENSILE_STREAMK5_FORCE_MODE from the

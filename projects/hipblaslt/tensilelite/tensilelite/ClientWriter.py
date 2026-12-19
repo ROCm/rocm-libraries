@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from enum import Enum
 from glob import glob
+from typing import Any, List
 
 from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy
 from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs, \
@@ -226,7 +227,8 @@ def main(config, assembler: Assembler, cCompiler: str, isaInfoMap, outputPath: P
                                   gfxName=gfxName,
                                   tileAwareSelection=False,
                                   libraryFile=libraryList[0],
-                                  gateTypeArgs=gateTypeArgs))
+                                  gateTypeArgs=gateTypeArgs,
+                                  sourceProblemType=problemType))
 
   record_timing("python_library_client_write_configs", (time.perf_counter_ns() - writeConfigsStartNs) / 1e6)
   forBenchmark = False
@@ -1039,7 +1041,8 @@ def writeClientConfig(
       gateTypeArgs = "",
       probSolMap = {},
       sourceDir = None,
-      writeResultsFile = True
+      writeResultsFile = True,
+      sourceProblemType = None
     ):
 
     if sourceDir is None:
@@ -1050,8 +1053,7 @@ def writeClientConfig(
     else:
       filename = os.path.join(sourceDir, "%s.ini"%configBase)
 
-    if len(newLibrary.solutions)==0:
-      raise RuntimeError ("No valid solutions found")
+    problemType = clientProblemType(newLibrary, sourceProblemType)
 
     resultsFileName = None
     if writeResultsFile:
@@ -1060,10 +1062,54 @@ def writeClientConfig(
       else:
         resultsFileName = os.path.join(stepBaseDir, "../Data", stepName+".csv")
 
-    newSolution = next(iter(newLibrary.solutions.values()))
-    writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, scaleAlphaVecTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, newSolution.problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)
+    writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, scaleAlphaVecTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)
 
     return filename
+
+def clientProblemType(library, sourceProblemType=None) -> Any:
+  """The problem type to write a client config of one logic file for.
+
+  That of the file's first solution. A file of only ExternalUID stubs holds no
+  solution: the client runs its stubs' targets through the assembled library,
+  so it uses the file's own ProblemType, which every target shares.
+
+  Args:
+    library: The file's MasterSolutionLibrary.
+    sourceProblemType: The file's ProblemType, or None.
+
+  Returns:
+    A Contractions.ProblemType.
+
+  Raises:
+    RuntimeError: If the file has no solution, and no stub or no
+      sourceProblemType.
+  """
+  solutions = librarySolutions(library)
+  if solutions:
+    return solutions[0].problemType
+  libraries = [library, *getattr(library, "lazyLibraries", {}).values()]
+  if sourceProblemType is not None and any(getattr(lib, "externals", None) for lib in libraries):
+    return ContractionsProblemType.FromOriginalState(sourceProblemType)
+  raise RuntimeError ("No valid solutions found")
+
+def librarySolutions(library) -> List[Any]:
+  """The solutions of a master library, including those of its lazy shards.
+
+  A lazy master holds none itself: each placeholder's shard holds its own.
+
+  Args:
+    library: A MasterSolutionLibrary.
+
+  Returns:
+    Its solutions, then those of each shard.
+
+  Raises:
+    None.
+  """
+  rv = list(library.solutions.values())
+  for shard in getattr(library, "lazyLibraries", {}).values():
+    rv.extend(shard.solutions.values())
+  return rv
 
 def CreateBenchmarkClientParametersForSizes(libraryRootPath, problemSizes, dataFilePath, configFile, deviceId, gfxName, problemTypeDict=None, archs=None):
 

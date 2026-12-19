@@ -15,6 +15,8 @@
 #include <Tensile/AMDGPU.hpp>
 #include <Tensile/ContractionLibrary.hpp>
 #include <Tensile/ContractionProblemPredicates.hpp>
+#include <Tensile/ExternalSolutionResolver.hpp>
+#include <Tensile/Predicates.hpp>
 
 #include <memory>
 #include <string>
@@ -208,6 +210,10 @@ namespace
         {
             return checkSolution(solution);
         }
+        void setProblem(ContractionProblem* problem)
+        {
+            SolutionIterator::preProblem(problem);
+        }
     };
 }
 
@@ -233,4 +239,46 @@ TEST_F(SolutionIteratorSelectionTest, ASolutionMustBeValidForEverySlice)
     whole.preProblem(full);
     EXPECT_TRUE(whole.valid(*solution1));
     EXPECT_TRUE(split.valid(*solution0));
+}
+
+// An ExternalUID stub of a file selected for this device can name a target tuned
+// for other hardware, such as another CU count. The library selects that target,
+// so the iterator runs it instead of skipping it as WRONG_HARDWARE.
+TEST_F(SolutionIteratorSelectionTest, AStubsTargetForOtherHardwareRuns)
+{
+    selector->selection          = {solution1};
+    solution1->hardwarePredicate = std::make_shared<Predicates::False<Hardware>>();
+
+    auto withoutStub = makeIterator(true);
+    withoutStub->preProblem(&problem);
+    ASSERT_TRUE(withoutStub->moreSolutionsInProblem());
+    EXPECT_FALSE(withoutStub->runCurrentSolution())
+        << "a solution for other hardware that no stub names must not run";
+
+    library->externalMaster = std::make_shared<ExternalSolutionMaster<ContractionSolution>>(
+        [this](int index) { return library->resolveSolutionByIndex(index); });
+    library->externalTargets = {solution1->index};
+    library->externalMaster->noteReached(solution1->index, *hardware);
+
+    auto withStub = makeIterator(true);
+    withStub->preProblem(&problem);
+    ASSERT_TRUE(withStub->moreSolutionsInProblem());
+    EXPECT_EQ(withStub->getSolution(), solution1);
+    EXPECT_TRUE(withStub->runCurrentSolution());
+    EXPECT_EQ(withStub->error(), 0);
+
+    // The stub stood for the target on this device only.
+    auto other   = std::make_shared<AMDGPU>(AMDGPU::Processor::gfx942, 304, "other");
+    auto onOther = SolutionIterator::Default(library, other, bestSolutionArgs(true));
+    onOther->setReporter(reporter);
+    onOther->preProblem(&problem);
+    ASSERT_TRUE(onOther->moreSolutionsInProblem());
+    EXPECT_FALSE(onOther->runCurrentSolution());
+
+    // An iterator without a library rejects the solution instead of asking it
+    // for stubs.
+    ExposedIterator unbound(nullptr, hardware, 2.0, 1, false, false, false);
+    unbound.setReporter(reporter);
+    unbound.setProblem(&problem);
+    EXPECT_FALSE(unbound.valid(*solution1));
 }

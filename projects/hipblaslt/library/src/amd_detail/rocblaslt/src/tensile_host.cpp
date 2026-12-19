@@ -48,6 +48,7 @@
 #include "rocblaslt_fused_a2a_peers.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocblaslt_secure_env.hpp"
+#include "solution_hardware.hpp"
 #include "solution_lookup_miss_for_test.hpp"
 #include "solution_uid_text.hpp"
 #include "tensile_host.hpp"
@@ -9085,6 +9086,19 @@ std::vector<std::shared_ptr<TensileLite::ContractionSolution>>
     return solutions;
 }
 
+bool bestRawSolutionIsExactMatch(RocblasltContractionProblem const& prob,
+                                 rocblaslt_handle                   handle,
+                                 std::shared_ptr<void>              gemmData,
+                                 size_t                             maxWorkSpaceBytes)
+{
+    TensileLite::QueryMatchScope<TensileLite::ContractionSolution::MatchingTag> matches;
+    auto solutions = getBestRawSolutions(prob, handle, gemmData, 1, maxWorkSpaceBytes);
+    if(solutions.empty())
+        return false;
+    return matches.matchOf(solutions.front()->index)
+           == TensileLite::ContractionSolution::MatchingTag::Equal;
+}
+
 static const char* rocRollerWalkStopReason(RocRollerWalkStop stop)
 {
     switch(stop)
@@ -10006,7 +10020,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
 
         tensile_prob.setWorkspaceSize(rocblaslt::algo::maxWorkspaceBytes(*algo));
         TensileLite::Task task(*hardware, tensile_prob, *solution);
-        if(!(*solution->hardwarePredicate)(*hardware))
+        if(!rocblaslt::runsOnHardware(*library, *solution, tensile_prob, *hardware))
         {
             if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
             {
@@ -10077,7 +10091,8 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
         }
         // Only grouped solutions run grouped problems. Rejecting the rest here skips the
         // workspace sizing below, which walks every group for each candidate solution.
-        if(!solution->problemType.groupedGemm || !(*solution->hardwarePredicate)(*hardware))
+        if(!solution->problemType.groupedGemm
+           || !rocblaslt::runsOnHardware(*library, *solution, tensile_prob.gemms[0], *hardware))
         {
             log_error(__func__, "Solution is not supported");
             return rocblaslt_status_invalid_value;
@@ -10158,7 +10173,8 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
             TensileLite::Task task(*hardware, tensile_prob.gemms[i], *solution);
             // With uniform summation order off, the filter stays
             // hardwarePredicate && problemPredicate, no taskPredicate.
-            bool match = (*solution->hardwarePredicate)(*hardware);
+            bool match
+                = rocblaslt::runsOnHardware(*library, *solution, tensile_prob.gemms[i], *hardware);
             if(match)
             {
                 if(tensile_prob.gemms[i].getParams().uniformSummationOrder() == 1)

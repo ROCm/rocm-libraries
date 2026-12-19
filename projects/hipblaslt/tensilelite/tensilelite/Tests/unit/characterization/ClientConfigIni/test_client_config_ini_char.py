@@ -41,6 +41,7 @@ CPU-only overrides for all globalParameters keys.  No GPU, no subprocesses.
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -841,6 +842,87 @@ class TestWriteClientConfig:
         assert os.path.exists(filename)
         content = Path(filename).read_text()
         assert "library-file=/lib/TensileLibrary.yaml" in content
+
+    def _write(self, tmp_path: Path, name: str, library: Any, sourceProblemType: Any = None) -> str:
+        """writeClientConfig for a library client step, into tmp_path/name.
+
+        Args:
+            tmp_path: Pytest temporary-directory fixture.
+            name: The step's subdirectory.
+            library: The logic file's library.
+            sourceProblemType: The logic file's ProblemType, or None.
+
+        Returns:
+            The written config's path.
+
+        Raises:
+            RuntimeError: If writeClientConfig finds no problem type.
+        """
+        source_dir = tmp_path / name / "source"
+        source_dir.mkdir(parents=True)
+        return CW.writeClientConfig(
+            forBenchmark=False,
+            solutions=None,
+            problemSizes=ProblemSizesMockDummy(),
+            biasTypeArgs="",
+            factorDimArgs=_make_factor_dim_args(_PLAIN_GEMM_PT_DICT),
+            activationArgs="",
+            icacheFlushArgs="",
+            stepName="MyTest",
+            stepBaseDir=str(tmp_path / name),
+            newLibrary=library,
+            codeObjectFiles=[],
+            tileAwareSelection=False,
+            deviceId=0,
+            gfxName="gfx942",
+            libraryFile="/lib/TensileLibrary.yaml",
+            sourceDir=str(source_dir),
+            writeResultsFile=False,
+            sourceProblemType=sourceProblemType,
+        )
+
+    def test_a_file_of_only_stubs_uses_its_own_problem_type(self, tmp_path: Path, monkeypatch) -> None:
+        """A logic file of only ExternalUID stubs gets the config its targets' file would.
+
+        Args:
+            tmp_path: Pytest temporary-directory fixture.
+            monkeypatch: Pytest monkeypatch fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the configs differ.
+        """
+        _set_all_gp(monkeypatch)
+        withSolution = self._write(tmp_path, "target",
+                                   self._build_new_library(_make_problem_type(_PLAIN_GEMM_PT_DICT)))
+        stubsOnly = SimpleNamespace(solutions={}, externals=[],
+                                    lazyLibraries={"shard": SimpleNamespace(solutions={}, externals=["stub"])})
+        fromStubs = self._write(tmp_path, "stub", stubsOnly, sourceProblemType=_PLAIN_GEMM_PT_DICT)
+        assert Path(fromStubs).read_text() == Path(withSolution).read_text()
+
+    def test_a_file_of_neither_solutions_nor_stubs_is_still_rejected(self, tmp_path: Path, monkeypatch) -> None:
+        """The file's ProblemType does not stand in for an empty library, nor stubs for it.
+
+        Args:
+            tmp_path: Pytest temporary-directory fixture.
+            monkeypatch: Pytest monkeypatch fixture.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If either library is accepted.
+        """
+        _set_all_gp(monkeypatch)
+        empty = SimpleNamespace(solutions={}, externals=[],
+                                lazyLibraries={"shard": SimpleNamespace(solutions={}, externals=[])})
+        with pytest.raises(RuntimeError, match="No valid solutions found"):
+            self._write(tmp_path, "empty", empty, sourceProblemType=_PLAIN_GEMM_PT_DICT)
+        stubsOnly = SimpleNamespace(solutions={}, externals=["stub"])
+        with pytest.raises(RuntimeError, match="No valid solutions found"):
+            self._write(tmp_path, "untyped", stubsOnly)
 
     def test_tileAwareSelection_uses_granularity_filename(self, tmp_path, monkeypatch):
         """Lines 757-758: tileAwareSelection=True -- _Granularity.ini filename."""
