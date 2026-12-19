@@ -111,6 +111,12 @@ public:
         }
     }
 
+    // Data filename set by set_filename()
+    static const std::string& get_filename()
+    {
+        return filename();
+    }
+
     // begin() iterator which accepts an optional filter.
     static iterator begin(bool filter(const Arguments&) = nullptr)
     {

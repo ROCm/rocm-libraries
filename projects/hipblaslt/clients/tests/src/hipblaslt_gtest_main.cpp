@@ -40,9 +40,11 @@ namespace hipblaslt_bench
 }
 #endif
 
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 using namespace testing;
 
@@ -251,6 +253,38 @@ static void hipblaslt_set_test_device()
     set_device(device_id);
 }
 
+// Threadsafe death tests start a new copy of this binary with execv(argv[0]),
+// which does not search PATH. A binary started by bare name through PATH would
+// fail every death test, so give Google Test the binary's own path instead.
+static void hipblaslt_gtest_resolve_argv0(char** argv)
+{
+#ifndef _WIN32
+    static char self[PATH_MAX];
+    if(argv[0] != nullptr && std::strchr(argv[0], '/') == nullptr
+       && realpath("/proc/self/exe", self) != nullptr)
+        argv[0] = self;
+#endif
+}
+
+// hipblaslt_parse_data removes --data and --yaml from argv, but death tests
+// start their new copy from the argv Google Test saves. Without this, the copy
+// reads the default data file, which may not exist, and exits while
+// registering tests. Standard input can't be read a second time.
+static std::vector<char*> hipblaslt_gtest_argv_with_data(int argc, char** argv)
+{
+    static std::string dataOption = "--data";
+    static std::string dataFile   = HipBlasLt_TestData::get_filename();
+
+    std::vector<char*> gtestArgv(argv, argv + argc);
+    if(dataFile != "/dev/stdin")
+    {
+        gtestArgv.push_back(dataOption.data());
+        gtestArgv.push_back(dataFile.data());
+    }
+    gtestArgv.push_back(nullptr);
+    return gtestArgv;
+}
+
 /*****************
  * Main function *
  *****************/
@@ -279,7 +313,10 @@ int main(int argc, char** argv)
     hipblaslt_parse_data(argc, argv, hipblaslt_exepath() + "hipblaslt_gtest.data");
 
     // Initialize Google Tests
-    testing::InitGoogleTest(&argc, argv);
+    hipblaslt_gtest_resolve_argv0(argv);
+    std::vector<char*> gtestArgv = hipblaslt_gtest_argv_with_data(argc, argv);
+    int                gtestArgc = static_cast<int>(gtestArgv.size()) - 1;
+    testing::InitGoogleTest(&gtestArgc, gtestArgv.data());
 
     // Free up all temporary data generated during test creation
     test_cleanup::cleanup();
