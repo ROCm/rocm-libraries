@@ -1139,7 +1139,8 @@ constexpr Policy BF16{2048, 4096, 256, 2048, 12};
 /// above 16 the packed fp16 atomic fails hipdnn_bench's per-element cross-check on large reductions).
 constexpr Policy FP16{1024, 2048, 64, 512, 16};
 /// ATOMIC_16BIT_MAX_SPLIT_K: gfx1250 is not one of WGRAD_ATOMIC_16BIT_CAPPED_ARCHS.
-constexpr int64_t ATOMIC_16BIT_MAX_SPLIT_K = 128;
+/// Shared with gfx942 via conv_aot::ATOMIC_16BIT_MAX_SPLIT_K in ConvAotGeometryCommon.hpp.
+using conv_aot::ATOMIC_16BIT_MAX_SPLIT_K;
 /// MAX_WGRAD_WS_BYTES: ws_bytes is an i32 kernarg.
 constexpr int64_t MAX_WGRAD_WS_BYTES = (int64_t{1} << 31) - 4;
 } // namespace gfx1250_split_k_policy
@@ -1213,9 +1214,8 @@ inline std::optional<int64_t> resolveWgradSplitKPolicy(const Problem& p,
     const auto n = gemm->n * gm;
     if(instance.twoStage)
     {
-        const auto wsBytes = wideProduct(
-            {p.groups, effectiveWsReplicas(instance.wsReplicas), gemm->m, gemm->n, 4});
-        if(!wsBytes || *wsBytes > policy::MAX_WGRAD_WS_BYTES)
+        if(!wgradWorkspaceBytes(
+               p.groups, effectiveWsReplicas(instance.wsReplicas), gemm->m, gemm->n))
         {
             return std::nullopt; // "the workspace exceeds the i32 ws_bytes limit"
         }

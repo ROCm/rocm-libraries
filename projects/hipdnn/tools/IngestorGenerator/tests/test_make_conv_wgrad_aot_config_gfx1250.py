@@ -37,6 +37,7 @@ _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
 _PACKS = _REPO / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine"
 _BUNDLE = _PACKS / "descriptors/rocKE/gfx1250_conv_wgrad_aot"
 _HEADER = _PACKS / "packs/ConvWgradAotGeometry.hpp"
+_COMMON_HEADER = _PACKS / "packs/ConvAotGeometryCommon.hpp"
 _DTYPES = ("fp16", "bf16")
 _JOBS = min(16, os.cpu_count() or 1)
 
@@ -229,8 +230,18 @@ def test_the_native_gfx1250_split_k_policy_mirrors_the_python_constants():
         "FP16": row(_WGRAD_SPLIT_POLICY_BY_DTYPE[(_ARCH, "fp16")], "fp16"),
     }
     assert _ARCH not in WGRAD_ATOMIC_16BIT_CAPPED_ARCHS
+    # ATOMIC_16BIT_MAX_SPLIT_K is shared across gfx942 and gfx1250 via
+    # conv_aot::ATOMIC_16BIT_MAX_SPLIT_K in ConvAotGeometryCommon.hpp (the
+    # gfx1250 namespace brings it in with a using-declaration).  Read the
+    # canonical definition from the common header.
+    common = _COMMON_HEADER.read_text()
+    common_scalars = dict(
+        re.findall(r"constexpr\s+int64_t\s+(\w+)\s*=\s*([^;]+);", common)
+    )
+    assert int(common_scalars["ATOMIC_16BIT_MAX_SPLIT_K"]) == ATOMIC_16BIT_MAX_SPLIT_K
+    # Verify the gfx1250 namespace brings it in (using-declaration present).
+    assert re.search(r"using\s+conv_aot::ATOMIC_16BIT_MAX_SPLIT_K\s*;", block)
     scalars = dict(re.findall(r"constexpr\s+int64_t\s+(\w+)\s*=\s*([^;]+);", block))
-    assert int(scalars["ATOMIC_16BIT_MAX_SPLIT_K"]) == ATOMIC_16BIT_MAX_SPLIT_K
     assert scalars["MAX_WGRAD_WS_BYTES"].replace(" ", "") == "(int64_t{1}<<31)-4"
     assert (1 << 31) - 4 == MAX_WGRAD_WS_BYTES
 

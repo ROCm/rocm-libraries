@@ -202,7 +202,8 @@ inline std::optional<Geometry> deriveGeometry(const Problem& problem)
 
 constexpr int64_t MAX_GRID_DIM_Z = conv_aot::HIP_GRID_YZ_MAX;
 /// conv_split_k.ATOMIC_16BIT_MAX_SPLIT_K: the packed 16-bit atomic's accuracy cap.
-constexpr int64_t ATOMIC_16BIT_MAX_SPLIT_K = 128;
+/// Defined once in ConvAotGeometryCommon.hpp (conv_aot::ATOMIC_16BIT_MAX_SPLIT_K).
+using conv_aot::ATOMIC_16BIT_MAX_SPLIT_K;
 /// conv_split_k.MAX_WGRAD_WS_BYTES: the two-stage scratch is addressed through an i32
 /// ws_bytes.
 constexpr int64_t MAX_WGRAD_WS_BYTES = (int64_t{1} << 31) - 4;
