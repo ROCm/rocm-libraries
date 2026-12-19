@@ -46,6 +46,7 @@ subprocesses to exercise the same artifact round-trip.
 """
 
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -120,6 +121,92 @@ def _run_client_process(args: list[str], env: dict[str, str], log) -> None:
     assert result.returncode == 0, f"Numerical run failed: {log.name}"
 
 
+def _pap_kernel_names(path: Path) -> set[str]:
+    if not path.name.endswith((".dat", ".dat.zlib")):
+        return {s["kernelName"] for s in yaml.safe_load(path.read_bytes())["solutions"]}
+
+    from tensilelite.Utilities.BinaryLibraryIO import iterSolutionRecords
+
+    # The client probes the compressed sibling of the logical .dat path first.
+    if path.suffix == ".dat":
+        compressed = path.with_suffix(".dat.zlib")
+        if compressed.exists():
+            path = compressed
+    return {s["kernelName"] for _, s in iterSolutionRecords(path)}
+
+
+def _require_pap_launches(output, kernels, problem, grid):
+    """Match the actual DataParallel summaries to one problem's expected kernels."""
+    seen = set()
+    for block in output.split("TensileLite::PERSISTENT LAUNCH SUMMARY kernel='")[1:]:
+        kernel, policy, geometry = block.splitlines()[:3]
+        kernel = kernel.rstrip("'")
+        assert kernel in kernels, (problem, kernel)
+        fields = dict(re.findall(r"(\w+)=(\S+)", policy + " " + geometry))
+        assert fields["TileProcessingStrategy"] == "DataParallel"
+        assert fields["WorkAssignment"] == fields["EffectiveWorkAssignment"] == "StaticGrid"
+        assert fields["ClusterGridClamp"] == "no"
+        actual, tiles = int(fields["PersistentGrid"]), int(fields["TotalTiles"])
+        assert actual == grid > 0 and tiles // actual >= 3, (problem, kernel, actual, tiles)
+        seen.add(kernel)
+    assert seen == kernels, (problem, kernels - seen)
+
+
+def _run_pap_groups(args, problems, grid):
+    """Keep the original group indices and cache keys. Only the PAP clients get a fixed grid.
+
+    A summary names the kernel but not K. Run one problem per client, since different K values
+    have identical tile counts and repeated summaries of one launch cannot stand in for another.
+    """
+    from tensilelite import BenchmarkProblems, ClientWriter
+    from tensilelite.Common import ClientExecutionLock
+    from tensilelite.Common.GlobalParameters import globalParameters
+
+    pending = {}
+    for i, (_, *groups) in enumerate(problems):
+        for j, group in enumerate(groups):
+            params = {k: v for item in group["ForkParameters"] for k, v in item.items()}
+            if params.get("PrefetchAcrossPersistent") == [1]:
+                sizes = next(p["ProblemSizes"] for p in group["BenchmarkFinalParameters"] if "ProblemSizes" in p)
+                pending[i, j] = len(params["MatrixInstruction"]), {tuple(p["Exact"][:4]) for p in sizes}
+    assert pending, "No PrefetchAcrossPersistent group"
+    original = BenchmarkProblems.runClient
+
+    def run_group(library, benchmark, selection, cxx, cc, output, **kwargs):
+        # BenchmarkProblems names the parent of each step <problem type>_<outer>_<size group>.
+        _, outer, group = Path(output).parent.name.rsplit("_", 2)
+        key = int(outer), int(group)
+        if key not in pending:
+            return original(library, benchmark, selection, cxx, cc, output, **kwargs)
+        forks, expected = pending.pop(key)
+        if globalParameters["CpuOnly"]:
+            return original(library, benchmark, selection, cxx, cc, output, **kwargs)
+        ini, = map(Path, kwargs["configPaths"])
+        text = ini.read_text()
+        sizes = [tuple(map(int, s.split(","))) for s in re.findall(r"^problem-size=(.+)$", text, re.M)]
+        assert len(sizes) == len(expected) and set(sizes) == expected, (key, sizes)
+        library_path = Path(re.search(r"^library-file=(.+)$", text, re.M).group(1))
+        kernels = _pap_kernel_names(library_path)
+        assert len(kernels) == forks, (key, kernels)
+        env = {**os.environ, "TENSILE_DB": "0x200000", "TENSILE_PERSISTENT_FIXED_GRID": str(grid)}
+        timeout = globalParameters["ClientTimeout"]
+        with ClientExecutionLock(globalParameters["ClientExecutionLockPath"]):
+            for index, problem in enumerate(sizes):
+                cmd = [ClientWriter.getClientExecutablePath(), "--config-file", str(ini),
+                       "--problem-start-idx", str(index), "--num-problems", "1"]
+                result = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, timeout=timeout if timeout > 0 else None)
+                print(result.stdout, end="")
+                assert result.returncode == 0, (key, problem)
+                _require_pap_launches(result.stdout, kernels, problem, grid)
+        return 0
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(BenchmarkProblems, "runClient", run_group)
+        run.main(args)
+    assert not pending, f"Missing PAP groups: {list(pending)}"
+
+
 def _run(config: str, output_dir: str, artifact_dir: str, tensile_args: list[str]) -> None:
     """Extract a pre-built artifact and run benchmarks against it.
 
@@ -133,7 +220,12 @@ def _run(config: str, output_dir: str, artifact_dir: str, tensile_args: list[str
         extract_artifact(tarball, output_dir)
     args = [config, output_dir, "--use-cache", *tensile_args]
     with open(config) as source:
-        parameters = yaml.safe_load(source).get("TestParameters", {})
+        document = yaml.safe_load(source)
+    parameters = document.get("TestParameters", {})
+    if "pap_grid" in parameters:
+        assert parameters.keys() <= {"pap_grid", "marks"}
+        _run_pap_groups(args, document["BenchmarkProblems"], parameters["pap_grid"])
+        return
     schedules = parameters.get("streamk_schedules", [])
     verify_reuse = parameters.get("verify_reference_reuse", False)
     verify_upload = parameters.get("verify_upload_skip", False)

@@ -9,9 +9,12 @@ from pathlib import Path
 import sys
 import tarfile
 import types
+import zlib
 
 import pytest
 import yaml
+
+from tensilelite.Utilities.BinaryLibraryIO import writeMessagePack
 
 pytestmark = pytest.mark.unit
 
@@ -181,6 +184,117 @@ def test_streamk_launches_reject_a_mismatch_in_any_launch(config_runner):
     with pytest.raises(AssertionError, match="c: 12 tiles launched with skTiles = 0"):
         config_runner._require_streamk_launches(_client_log(_SUMMARIES + other),
                                                 [{"tiles": 12, "skTiles": 12}])
+
+
+_PAP_SUMMARY = (
+    "TensileLite::PERSISTENT LAUNCH SUMMARY kernel='a'\n"
+    "  TileProcessingStrategy=DataParallel WorkAssignment=StaticGrid EffectiveWorkAssignment=StaticGrid\n"
+    "  PersistentGrid=5 SelectedGrid=5 TotalTiles=15 WorkspaceBytes=0 ClusterGridClamp=no\n"
+)
+
+
+def test_pap_launches_require_every_kernel_and_multiple_tiles(config_runner):
+    check = config_runner._require_pap_launches
+    problem = (128, 128, 15, 64)
+    both = _PAP_SUMMARY + _PAP_SUMMARY.replace("'a'", "'b'")
+    check(both, {"a", "b"}, problem, 5)
+    for bad in (_SUMMARIES, _PAP_SUMMARY * 2, both.replace("Tiles=15", "Tiles=14"),
+                both.replace("PersistentGrid=5", "PersistentGrid=0"), both.replace("StaticGrid", "Hybrid")):
+        with pytest.raises(AssertionError):
+            check(bad, {"a", "b"}, problem, 5)
+
+
+@pytest.mark.parametrize("library_format,compressed", [
+    ("yaml", False),
+    ("msgpack", False), ("msgpack", True),
+    ("msgpack-indexed", False), ("msgpack-indexed", True),
+])
+@pytest.mark.parametrize("cpu_only,summary,expected", [
+    (False, _PAP_SUMMARY, ["test_00_00", "0", "1"]),
+    (True, "", ["test_00_00", "test_01_00"]),
+    (False, "", ["test_00_00", "0"]),
+], ids=["per-problem", "cpu-only", "missing-summary"])
+def test_pap_grid_scopes_one_client_per_problem(
+    config_runner, tmp_path, monkeypatch, cpu_only, summary, expected, library_format, compressed
+):
+    from contextlib import nullcontext
+    import sys
+    from types import SimpleNamespace
+
+    # The runner fixture substitutes the tensilelite package. Supply the client boundary too.
+    runs = []
+
+    def original(*args, **kwargs):
+        assert args[:-1] == (None, True, False, "", "")
+        assert kwargs == {"configPaths": [str(ini)]}
+        runs.append(args[-1].parent.name)
+        return 0
+
+    def client_path():
+        assert not cpu_only, "CpuOnly must not resolve the client executable"
+        return "client"
+
+    package = SimpleNamespace(
+        BenchmarkProblems=SimpleNamespace(runClient=original),
+        ClientWriter=SimpleNamespace(getClientExecutablePath=client_path),
+    )
+    limits = {"ClientTimeout": 0, "ClientExecutionLockPath": None}
+    monkeypatch.setitem(sys.modules, "tensilelite", package)
+    monkeypatch.setitem(sys.modules, "tensilelite.Common", SimpleNamespace(ClientExecutionLock=nullcontext))
+    monkeypatch.setitem(sys.modules, "tensilelite.Common.GlobalParameters", SimpleNamespace(globalParameters=limits))
+
+    state = {"solutions": [{"index": 0, "name": "solution", "kernelName": "a"}], "library": {}}
+    if library_format == "yaml":
+        library = tmp_path / "TensileLibrary.yaml"
+        library.write_text(yaml.safe_dump(state))
+    else:
+        library = tmp_path / "TensileLibrary.dat"
+        writeMessagePack(library, state, indexed=library_format == "msgpack-indexed")
+        packed = library.with_suffix(".dat.zlib")
+        if not compressed:
+            library.write_bytes(zlib.decompress(packed.read_bytes()))
+            packed.unlink()
+    ini = tmp_path / "ClientParameters.ini"
+    ini.write_text(f"library-file={library}\nproblem-size=128,128,15,64\nproblem-size=128,128,15,128\n")
+    sizes = [{"Exact": [128, 128, 15, k]} for k in (64, 128)]
+    pap = {"ForkParameters": [{"PrefetchAcrossPersistent": [1]}, {"MatrixInstruction": [[]]}],
+           "BenchmarkFinalParameters": [{"ProblemSizes": sizes}]}
+
+    def main(args):
+        limits["CpuOnly"] = cpu_only
+        for index in range(2):
+            step = tmp_path / f"test_{index:02}_00" / "00_Final"
+            package.BenchmarkProblems.runClient(None, True, False, "", "", step, configPaths=[str(ini)])
+
+    def launch(cmd, env, **kwargs):
+        assert env["TENSILE_DB"] == "0x200000" and env["TENSILE_PERSISTENT_FIXED_GRID"] == "5"
+        assert cmd[-2:] == ["--num-problems", "1"]
+        runs.append(cmd[cmd.index("--problem-start-idx") + 1])
+        return config_runner.subprocess.CompletedProcess(cmd, 0, stdout=summary)
+
+    monkeypatch.delenv("TENSILE_PERSISTENT_FIXED_GRID", raising=False)
+    monkeypatch.setattr(config_runner.run, "main", main, raising=False)
+    monkeypatch.setattr(config_runner.subprocess, "run", launch)
+    problems = [[{}, {"ForkParameters": []}], [{}, pap]]
+    outcome = nullcontext() if cpu_only or summary else pytest.raises(AssertionError, match="'a'")
+    with outcome:
+        config_runner._run_pap_groups([], problems, 5)
+    assert runs == expected and "TENSILE_PERSISTENT_FIXED_GRID" not in os.environ
+
+    if cpu_only or not summary:
+        return
+    if compressed:
+        library.write_bytes(b"stale sibling")
+    summary = _PAP_SUMMARY.replace("'a'", "'solution'")
+    with pytest.raises(AssertionError, match="solution"):
+        config_runner._run_pap_groups([], problems, 5)
+
+    if compressed:
+        # Malformed compressed metadata must not be masked by a valid plain file.
+        library.write_bytes(zlib.decompress(packed.read_bytes()))
+        packed.write_bytes(b"bad")
+        with pytest.raises(ValueError, match="invalid zlib"):
+            config_runner._run_pap_groups([], problems, 5)
 
 
 @pytest.mark.parametrize("output", ["", "REFERENCE_REUSE_VERIFIED:0\n", "No verification\n"])

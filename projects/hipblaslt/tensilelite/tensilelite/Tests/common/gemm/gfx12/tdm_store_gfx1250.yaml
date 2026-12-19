@@ -1,5 +1,7 @@
 TestParameters:
   marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250-strict] # not supported by arch
+  # Limit only the DataParallel prefetch groups; leave other persistent policies alone.
+  pap_grid: 5
 GlobalParameters:
   PrintSolutionRejectionReason: True
   SyncsPerBenchmark: 0
@@ -595,3 +597,141 @@ BenchmarkProblems:
           - Exact: [512, 264, 1, 256]
           - Exact: [520, 256, 1, 256]
           - Exact: [520, 264, 1, 256]
+  ########################################
+  # PrefetchAcrossPersistent (DataParallel): the next tile's first PrefetchGlobalRead loads write one
+  # of the two compute banks while the epilogue runs, so the staged tile lies outside both. MT128x16
+  # stages it in the unused tail of compute bank 0 and MT128x128 after compute bank 1.
+  # M and N leave one row and one column on the edges. Check short K, one full DepthU,
+  # a tail, two full iterations and a longer loop. The first size also has padded leading
+  # dimensions. Each issuing wave waits for its store at the flush before reusing the tile.
+  ########################################
+  -
+    - # ProblemType
+      <<: *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 1, 4, 1]
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - TDMInst: [3]
+        - StoreVectorWidth: [-1]
+        - StreamK: [3]
+        - StreamKForceDPOnly: [1]
+        - PrefetchAcrossPersistent: [1]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2049, 1921, 6, 64, 2064, 2064, 64, 64]
+          - Exact: [2049, 1921, 6, 80]
+          - Exact: [2049, 1921, 6, 32]
+          - Exact: [2049, 1921, 6, 128]
+          - Exact: [2049, 1921, 6, 256]
+  ########################################
+  # PrefetchAcrossPersistent with buffer loads (TDMInst 0): the next tile's first PrefetchGlobalRead
+  # loads wait in VGPRs during the epilogue, and the staged tile lies after compute bank 1 as with TDM
+  # loads. The sizes are K = 64 and K = 80 as above.
+  ########################################
+  -
+    - # ProblemType
+      <<: *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - TDMInst: [0]
+        - StoreVectorWidth: [-1]
+        - StreamK: [3]
+        - StreamKForceDPOnly: [1]
+        - PrefetchAcrossPersistent: [1]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2049, 1921, 6, 64, 2064, 2064, 64, 64]
+          - Exact: [2049, 1921, 6, 80]
+  ########################################
+  # PrefetchAcrossPersistent with bias and ScaleAlphaVec along M: the vectors lie outside the compute
+  # banks too, and the staged tile follows them, in the tail of compute bank 0 at MT128x16 and after
+  # compute bank 1 at MT128x128. The sizes are K = 64 and K = 80 as above.
+  ########################################
+  -
+    - # ProblemType
+      <<: *problem_type_bf16
+      UseBias: 1
+      UseScaleAlphaVec: 1
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 1, 4, 1]
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - TDMInst: [3]
+        - StoreVectorWidth: [-1]
+        - StreamK: [3]
+        - StreamKForceDPOnly: [1]
+        - PrefetchAcrossPersistent: [1]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2049, 1921, 6, 64, 2064, 2064, 64, 64]
+          - Exact: [2049, 1921, 6, 80]
+        - BiasTypeArgs: ['s']
+  ########################################
+  # Repeat the TDM cases at PrefetchGlobalRead 1. At K = 64 the primed group supplies
+  # the only iteration, so the successor goes directly to its NoLoadLoop.
+  ########################################
+  -
+    - # ProblemType
+      <<: *problem_type_bf16
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 1, 4, 1]
+          - [16, 16, 32, 1, 1, 4, 4, 2, 2]
+        - WavefrontSize: [32]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [4]
+        - StaggerU: [0]
+        - TDMInst: [3]
+        - StoreVectorWidth: [-1]
+        - StreamK: [3]
+        - StreamKForceDPOnly: [1]
+        - PrefetchAcrossPersistent: [1]
+        - TDMStoreInst: [true]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [2049, 1921, 6, 64, 2064, 2064, 64, 64]
+          - Exact: [2049, 1921, 6, 80]
+          - Exact: [2049, 1921, 6, 32]
+          - Exact: [2049, 1921, 6, 128]
+          - Exact: [2049, 1921, 6, 256]
