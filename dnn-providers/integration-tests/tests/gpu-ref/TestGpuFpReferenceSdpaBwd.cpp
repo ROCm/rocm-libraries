@@ -46,6 +46,8 @@ struct BwdCase
     std::vector<int32_t> lensQ; // empty = no padding
     std::vector<int32_t> lensKv;
     bool deadRow; // bias masks every key of query row 1
+    // Attention sink [1, H, 1, 1] and its gradient (needs useLse: the LSE is sink-inclusive).
+    bool sink = false;
 };
 
 std::string caseName(const ::testing::TestParamInfo<BwdCase>& info)
@@ -148,6 +150,12 @@ TEST_P(TestGpuSdpaBwdFp32, MatchesCpuReference)
             }
         }
     }
+    std::optional<Tensor<float>> sink;
+    if(c.sink)
+    {
+        sink.emplace(std::vector<int64_t>{1, c.heads, 1, 1});
+        sink->fillWithRandomValues(-2.0f, 2.0f, 206);
+    }
     auto* biasPtr = bias.has_value() ? &bias.value() : nullptr;
     auto* seqQPtr = seqLenQ.has_value() ? &seqLenQ.value() : nullptr;
     auto* seqKvPtr = seqLenKv.has_value() ? &seqLenKv.value() : nullptr;
@@ -161,6 +169,7 @@ TEST_P(TestGpuSdpaBwdFp32, MatchesCpuReference)
                                     .setMask(static_cast<const TensorBase<float>*>(biasPtr))
                                     .setBand(c.leftBound, c.rightBound, c.topLeft)
                                     .setSeqLens(seqQPtr, seqKvPtr)
+                                    .setSink(sink.has_value() ? &sink.value() : nullptr)
                                     .setLse(&lse));
 
     Tensor<float> dQCpu(qDims);
@@ -180,6 +189,15 @@ TEST_P(TestGpuSdpaBwdFp32, MatchesCpuReference)
     dQGpu.fillWithValue(nan);
     dKGpu.fillWithValue(nan);
     dVGpu.fillWithValue(nan);
+    std::optional<Tensor<float>> dSinkCpu;
+    std::optional<Tensor<float>> dSinkGpu;
+    if(c.sink)
+    {
+        dSinkCpu.emplace(std::vector<int64_t>{1, c.heads, 1, 1});
+        dSinkGpu.emplace(std::vector<int64_t>{1, c.heads, 1, 1});
+        dSinkGpu->fillWithValue(nan);
+        sink->memory().hostData();
+    }
     for(auto* t : {&q, &k, &v, &o, &dO, &lse})
     {
         t->memory().hostData();
@@ -199,7 +217,9 @@ TEST_P(TestGpuSdpaBwdFp32, MatchesCpuReference)
                                      .setMask(static_cast<const TensorBase<float>*>(biasPtr))
                                      .setDBias(dBiasCpu.has_value() ? &dBiasCpu.value() : nullptr)
                                      .setBand(c.leftBound, c.rightBound, c.topLeft)
-                                     .setSeqLens(seqQPtr, seqKvPtr));
+                                     .setSeqLens(seqQPtr, seqKvPtr)
+                                     .setSink(sink.has_value() ? &sink.value() : nullptr,
+                                              dSinkCpu.has_value() ? &dSinkCpu.value() : nullptr));
     GpuFpReferenceSdpa::bprop(q,
                               k,
                               v,
@@ -214,7 +234,9 @@ TEST_P(TestGpuSdpaBwdFp32, MatchesCpuReference)
                                   .setMask(static_cast<TensorBase<float>*>(biasPtr))
                                   .setDBias(dBiasGpu.has_value() ? &dBiasGpu.value() : nullptr)
                                   .setBand(c.leftBound, c.rightBound, c.topLeft)
-                                  .setSeqLens(seqQPtr, seqKvPtr));
+                                  .setSeqLens(seqQPtr, seqKvPtr)
+                                  .setSink(sink.has_value() ? &sink.value() : nullptr,
+                                           dSinkGpu.has_value() ? &dSinkGpu.value() : nullptr));
 
     assertAllClose(dQCpu, dQGpu, TOL_FP32);
     assertAllClose(dKCpu, dKGpu, TOL_FP32);
@@ -222,6 +244,13 @@ TEST_P(TestGpuSdpaBwdFp32, MatchesCpuReference)
     if(c.dBias)
     {
         assertAllClose(dBiasCpu.value(), dBiasGpu.value(), TOL_FP32);
+    }
+    if(c.sink)
+    {
+        // The dSink reduction runs over B * Sq rows in a different order on each side. Measured
+        // worst case on gfx942 and gfx950 is 1.2e-7 (|dSink| up to ~0.53), so TOL_FP32 keeps the
+        // same >100x margin as the other gradients.
+        assertAllClose(dSinkCpu.value(), dSinkGpu.value(), TOL_FP32);
     }
 }
 
@@ -576,69 +605,158 @@ INSTANTIATE_TEST_SUITE_P(
                 false,
                 {4, 9, 2},
                 {12, 5, 7},
-                false}),
+                false},
+        // Attention sink and dSink: GQA with a causal band; padding, a bias and a dead row (the
+        // dead row's LSE is the sink alone, so it contributes nothing).
+        BwdCase{"SinkGqaCausal",
+                2,
+                4,
+                2,
+                2,
+                5,
+                9,
+                8,
+                8,
+                true,
+                {},
+                false,
+                -1,
+                0,
+                true,
+                {},
+                {},
+                false,
+                true},
+        BwdCase{"SinkPaddedBiasDeadRow",
+                3,
+                2,
+                2,
+                2,
+                9,
+                12,
+                8,
+                8,
+                true,
+                {9, 12},
+                true,
+                -1,
+                0,
+                false,
+                {4, 9, 2},
+                {12, 5, 7},
+                true,
+                true}),
     caseName);
 
 // Standard tier: the same CPU-vs-GPU comparison at medium shapes (hundreds of keys, GQA, Dqk != Dv,
 // bias with dBias, bands, padding), where accumulation order and long rows matter. Quick runs the
 // small cases above on every change.
-INSTANTIATE_TEST_SUITE_P(Standard,
-                         TestGpuSdpaBwdFp32,
-                         ::testing::Values(BwdCase{"MediumGqaCausalBr",
-                                                   1,
-                                                   8,
-                                                   2,
-                                                   2,
-                                                   320,
-                                                   576,
-                                                   64,
-                                                   64,
-                                                   true,
-                                                   {},
-                                                   false,
-                                                   -1,
-                                                   0,
-                                                   false,
-                                                   {},
-                                                   {},
-                                                   false},
-                                           BwdCase{"MediumBiasDbiasWindow",
-                                                   1,
-                                                   4,
-                                                   4,
-                                                   4,
-                                                   256,
-                                                   384,
-                                                   64,
-                                                   32,
-                                                   true,
-                                                   {1, 4, 256, 384},
-                                                   true,
-                                                   96,
-                                                   0,
-                                                   false,
-                                                   {},
-                                                   {},
-                                                   false},
-                                           BwdCase{"MediumPaddedRecompute",
-                                                   2,
-                                                   4,
-                                                   2,
-                                                   1,
-                                                   288,
-                                                   448,
-                                                   32,
-                                                   32,
-                                                   false,
-                                                   {},
-                                                   false,
-                                                   -1,
-                                                   -1,
-                                                   true,
-                                                   {200, 288},
-                                                   {448, 301},
-                                                   false}),
-                         caseName);
+INSTANTIATE_TEST_SUITE_P(
+    Standard,
+    TestGpuSdpaBwdFp32,
+    ::testing::Values(BwdCase{"MediumGqaCausalBr",
+                              1,
+                              8,
+                              2,
+                              2,
+                              320,
+                              576,
+                              64,
+                              64,
+                              true,
+                              {},
+                              false,
+                              -1,
+                              0,
+                              false,
+                              {},
+                              {},
+                              false},
+                      BwdCase{"MediumBiasDbiasWindow",
+                              1,
+                              4,
+                              4,
+                              4,
+                              256,
+                              384,
+                              64,
+                              32,
+                              true,
+                              {1, 4, 256, 384},
+                              true,
+                              96,
+                              0,
+                              false,
+                              {},
+                              {},
+                              false},
+                      BwdCase{"MediumPaddedRecompute",
+                              2,
+                              4,
+                              2,
+                              1,
+                              288,
+                              448,
+                              32,
+                              32,
+                              false,
+                              {},
+                              false,
+                              -1,
+                              -1,
+                              true,
+                              {200, 288},
+                              {448, 301},
+                              false},
+                      // Exercises headDim > 1024 (outer dBase loop +
+                      // MAX_D_CHUNKS), headDimV > 128, Skv > TILE (128),
+                      // padding, bottom-right causal (unmasked across both
+                      // base = 0 and base = 128 in sdpaBwdDqRef), and
+                      // sink/dSink.
+                      BwdCase{"WideHeadDimOuterChunkLoop",
+                              1,
+                              2,
+                              1,
+                              1,
+                              5,
+                              135,
+                              1088,
+                              192,
+                              true,
+                              {},
+                              false,
+                              -1,
+                              0,
+                              false,
+                              {4},
+                              {131},
+                              false,
+                              true},
+                      // Exercises headDim > 1024 and headDimV > 1024
+                      // (simultaneous dBase > 0 && base > 0 in both
+                      // sdpaBwdDkRef and sdpaBwdDvRef with asymmetric D != Dv),
+                      // Sq > TILE (128), padding, and softmax recompute
+                      // (useLse = false).
+                      BwdCase{"WideHeadDimVOuterChunkLoopRecompute",
+                              1,
+                              2,
+                              1,
+                              1,
+                              135,
+                              5,
+                              1056,
+                              1088,
+                              false,
+                              {},
+                              false,
+                              -1,
+                              -1,
+                              true,
+                              {131},
+                              {4},
+                              false,
+                              false}),
+    caseName);
 
 // Explicit-mask dropout (cuDNN custom dropout) in backward: GPU vs CPU with GQA, bias + dBias and
 // bottom-right causal; with and without LSE and with and without dropout_scale_inv.
@@ -891,3 +1009,108 @@ INSTANTIATE_TEST_SUITE_P(
     [](const ::testing::TestParamInfo<ScoreModCase>& info) {
         return std::string(info.param.name);
     });
+
+// Exercises dropout, softcap, ALiBi, and padding across both Sq > TILE (128) and Skv > TILE (128)
+// in backward (standard tier).
+TEST(TestGpuSdpaBwdTiledFp32, DropoutSoftcapAlibiAcrossTileBoundary)
+{
+    SKIP_IF_NO_DEVICES();
+    constexpr int64_t BATCH = 1;
+    constexpr int64_t H = 4;
+    constexpr int64_t HKV = 2;
+    constexpr int64_t SQ = 135;
+    constexpr int64_t SKV = 135;
+    constexpr int64_t D = 16;
+    const std::vector<int64_t> qDims = {BATCH, H, SQ, D};
+    const std::vector<int64_t> kDims = {BATCH, HKV, SKV, D};
+    constexpr float SCALE = 0.5f;
+    constexpr float KEEP = 0.6f;
+
+    Tensor<float> q(qDims);
+    Tensor<float> k(kDims);
+    Tensor<float> v(kDims);
+    Tensor<float> o(qDims);
+    Tensor<float> dO(qDims);
+    Tensor<float> lse({BATCH, H, SQ, 1});
+    Tensor<float> keepMask({1, H, SQ, SKV});
+    Tensor<int32_t> seqLenQ({BATCH, 1, 1, 1});
+    Tensor<int32_t> seqLenKv({BATCH, 1, 1, 1});
+    q.fillWithRandomValues(-1.0f, 1.0f, 241);
+    k.fillWithRandomValues(-1.0f, 1.0f, 242);
+    v.fillWithRandomValues(-1.0f, 1.0f, 243);
+    dO.fillWithRandomValues(-1.0f, 1.0f, 244);
+    for(size_t i = 0; i < keepMask.elementCount(); ++i)
+    {
+        keepMask.memory().hostData()[i] = (i * 5 % 7 < 4) ? 1.0f : 0.0f;
+    }
+    seqLenQ.setHostValue(131, 0, 0, 0, 0);
+    seqLenKv.setHostValue(132, 0, 0, 0, 0);
+    for(auto* t : {&q, &k, &v, &dO, &keepMask})
+    {
+        t->memory().hostData();
+    }
+    seqLenQ.memory().hostData();
+    seqLenKv.memory().hostData();
+
+    CpuFpReferenceSdpa::forward(q,
+                                k,
+                                v,
+                                o,
+                                SdpaFwdOptions<float>{}
+                                    .setScale(SCALE)
+                                    .setBand(-1, 0, true)
+                                    .setSeqLens(&seqLenQ, &seqLenKv)
+                                    .setSoftcap(2.0f)
+                                    .setAlibi(true)
+                                    .setDropout(&keepMask, 1.0f / KEEP)
+                                    .setLse(&lse));
+
+    Tensor<float> dQCpu(qDims);
+    Tensor<float> dKCpu(kDims);
+    Tensor<float> dVCpu(kDims);
+    Tensor<float> dQGpu(qDims);
+    Tensor<float> dKGpu(kDims);
+    Tensor<float> dVGpu(kDims);
+    for(auto* t : {&dQGpu, &dKGpu, &dVGpu})
+    {
+        t->fillWithValue(std::numeric_limits<float>::quiet_NaN());
+    }
+    o.memory().hostData();
+    lse.memory().hostData();
+
+    CpuFpReferenceSdpa::backward(q,
+                                 k,
+                                 v,
+                                 o,
+                                 dO,
+                                 dQCpu,
+                                 dKCpu,
+                                 dVCpu,
+                                 SdpaBwdOptions<float>{}
+                                     .setScale(SCALE)
+                                     .setLse(&lse)
+                                     .setBand(-1, 0, true)
+                                     .setSeqLens(&seqLenQ, &seqLenKv)
+                                     .setSoftcap(2.0f)
+                                     .setAlibi(true)
+                                     .setDropout(&keepMask, 1.0f / KEEP, KEEP));
+    GpuFpReferenceSdpa::bprop(q,
+                              k,
+                              v,
+                              o,
+                              dO,
+                              dQGpu,
+                              dKGpu,
+                              dVGpu,
+                              GpuSdpaBwdOptions<float>{}
+                                  .setScale(SCALE)
+                                  .setLse(&lse)
+                                  .setBand(-1, 0, true)
+                                  .setSeqLens(&seqLenQ, &seqLenKv)
+                                  .setSoftcap(2.0f)
+                                  .setAlibi(true)
+                                  .setDropout(&keepMask, 1.0f / KEEP, KEEP));
+    assertAllClose(dQCpu, dQGpu, TOL_FP32);
+    assertAllClose(dKCpu, dKGpu, TOL_FP32);
+    assertAllClose(dVCpu, dVGpu, TOL_FP32);
+}

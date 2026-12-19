@@ -3,6 +3,7 @@
 """L1 labels describe an engine's immediate execution, not a tuned configuration."""
 import copy
 import json
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -10,13 +11,19 @@ import pytest
 pd = pytest.importorskip("pandas")
 np = pytest.importorskip("numpy")
 
+from uhd_gen.dataset.training_table import best_per_shape
 from uhd_gen.features import compute_features_hash
 from uhd_gen.immediate import (
     ROLE,
+    check_model_binding,
     evaluate_immediate,
+    feature_semantics_note,
     normalize_corpus,
     normalize_row,
     prediction_scorer,
+    recorded_feature_semantics,
+    training_binding,
+    validate_binding,
     validate_model,
     validate_signature,
 )
@@ -199,6 +206,220 @@ def test_engine_selector_provenance_is_the_descriptor_set_and_cannot_drift_mid_c
         ValueError, match="provenance changed within the immediate corpus"
     ):
         normalize_corpus(pd.DataFrame([first, third]))
+
+
+def _built_by(codegen, **arguments):
+    """A measurement whose engine reports `codegen` as its code objects' revision."""
+    row = measurement(**arguments)
+    if codegen is not None:
+        row["binding"]["trained_against"]["codegen_revision"] = codegen
+    return row
+
+
+def _rebuilt(row, drift):
+    """`row` measured again after a rebuild: by another compiler, by a build at another
+    feature semantics revision, or with another selector."""
+    row = copy.deepcopy(row)
+    if drift == "codegen":
+        row["binding"]["trained_against"]["codegen_revision"] = "cg-B"
+    elif drift == "semantics":
+        # Recorded beside the binding, never a compatibility key (RFC 0019 §6.9).
+        row["binding"]["feature_semantics_revision"] = 2
+    else:
+        selector = "provider-1/immediate-9/library-3"
+        row["binding"]["selector_revision"] = selector
+        row["binding"]["trained_against"]["selector_revision"] = selector
+    return row
+
+
+def _scored_by_the_runtime(measured, runtime):
+    response = copy.deepcopy(runtime)
+    response.update(model=UHD, status="available", metric="tflops", value=1234)
+    scorer = prediction_scorer(descriptor(measured), [response])
+    assert scorer(normalize_corpus(pd.DataFrame([measured]))).tolist() == [1234]
+
+
+#: Each compares a first measurement (or the model trained on it) with a second one.
+_BINDING_SITES = {
+    "normalize_corpus": lambda first, second: normalize_corpus(
+        pd.DataFrame([first, dict(second, graph_id="other", graph_key="other")])
+    ),
+    "best_per_shape": lambda first, second: best_per_shape(
+        [("a", normalize_row(first)), ("b", normalize_row(second))]
+    ),
+    "prediction_scorer": _scored_by_the_runtime,
+    "check_model_binding": lambda first, second: check_model_binding(
+        descriptor(first), normalize_corpus(pd.DataFrame([second]))
+    ),
+}
+
+
+@pytest.mark.parametrize("drift", ["codegen", "semantics", "selector"])
+@pytest.mark.parametrize("site", sorted(_BINDING_SITES))
+def test_code_objects_from_another_compiler_are_the_same_binding(
+    evaluator, caplog, site, drift
+):
+    """`trained_against.codegen_revision` names the code objects, which the runtime binds
+    a model across with a warning, and the binding's `feature_semantics_revision` is only
+    recorded; the selector revision stays the contract."""
+    first = _built_by("cg-A")
+    second = _rebuilt(first, drift)
+    if drift == "selector":
+        with pytest.raises(
+            ValueError, match="selector|provenance changed|two engine bindings"
+        ):
+            _BINDING_SITES[site](first, second)
+        return
+    _BINDING_SITES[site](first, second)
+    # A model checked against an engine built by another compiler is warned about.
+    if site in ("prediction_scorer", "check_model_binding"):
+        assert ("codegen_revision" in caplog.text) == (drift == "codegen")
+
+
+@pytest.mark.parametrize(
+    "revisions, recorded",
+    [(("cg-A", "cg-A"), "cg-A"), (("cg-A", "cg-B"), None), (("cg-A", None), None)],
+    ids=["shared", "two_compilers", "one_unrecorded"],
+)
+def test_training_records_the_codegen_revision_every_row_shares(
+    caplog, revisions, recorded
+):
+    rows = [
+        _built_by(codegen, graph=f"g{index}") for index, codegen in enumerate(revisions)
+    ]
+    _, binding, warning = training_binding(normalize_corpus(pd.DataFrame(rows)))
+    assert binding["trained_against"].get("codegen_revision") == recorded
+    assert (
+        binding["trained_against"]["selector_revision"]
+        == rows[0]["binding"]["selector_revision"]
+    )
+    assert (warning is not None and "code generations" in warning) == (recorded is None)
+
+
+def test_every_runtime_response_is_checked_against_the_model(evaluator):
+    """Each response's provenance is compared, not only the first one's."""
+    row = measurement()
+    first = copy.deepcopy(row)
+    first.update(model=UHD, status="available", metric="tflops", value=1234)
+    second = _rebuilt(dict(first, graph_id="other", graph_key="other"), "selector")
+    with pytest.raises(ValueError, match="selector_revision"):
+        prediction_scorer(descriptor(row), [first, second])
+
+
+def test_responses_from_one_rebuilt_engine_warn_once(evaluator, caplog):
+    """Every response from an engine another compiler rebuilt reports the same provenance;
+    the codegen difference is warned about once, not once per response."""
+    model = _built_by("cg-A")
+    responses = []
+    for index in range(3):
+        response = _rebuilt(
+            dict(model, graph_id=f"g{index}", graph_key=f"g{index}"), "codegen"
+        )
+        response.update(model=UHD, status="available", metric="tflops", value=1234)
+        responses.append(response)
+    prediction_scorer(descriptor(model), responses)
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelname == "WARNING" and "model records" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+
+
+@pytest.mark.parametrize(
+    "snapshot, snapshot_codegen",
+    [
+        ("provenance", None),
+        ("provenance", "cg-A"),
+        ("provenance", "cg-B"),
+        ("descriptor_tree", None),
+    ],
+    ids=["unrecorded", "agreeing", "disagreeing", "descriptor_tree"],
+)
+def test_an_l1_records_the_codegen_revision_of_its_rows_not_of_its_snapshot(
+    tmp_path, evaluator, caplog, snapshot, snapshot_codegen
+):
+    """A provenance snapshot names the contract the rows were measured under; the
+    code objects they were measured on are the rows' to say. A snapshot that records
+    other code objects is warned about."""
+    pytest.importorskip("lightgbm")
+    from uhd_gen.__main__ import main
+
+    root = tmp_path / "descriptors"
+    root.mkdir()
+    rows = []
+    for index in range(24):
+        row = measurement(graph=f"graph-{index}")
+        row["features"]["graph.flops"] = float(2e9 * (index + 1))
+        # Bound by the descriptor set, which a descriptor tree also names.
+        row["binding"]["trained_against"] = {**PROVENANCE, "codegen_revision": "cg-A"}
+        rows.append(row)
+    corpus = tmp_path / "immediate.json"
+    corpus.write_text(json.dumps(rows), encoding="utf-8")
+    if snapshot == "provenance":
+        recorded = tmp_path / "provenance.json"
+        recorded.write_text(
+            json.dumps(
+                {
+                    **PROVENANCE,
+                    **(
+                        {"codegen_revision": snapshot_codegen}
+                        if snapshot_codegen
+                        else {}
+                    ),
+                }
+            ),
+            encoding="utf-8",
+        )
+        source = ["--provenance", str(recorded)]
+    else:
+        (root / "engine.ued.json").write_text(
+            json.dumps(
+                {
+                    "version": "1.0",
+                    "id": UED,
+                    "name": rows[0]["engine_name"],
+                    "metadata": KMD,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (root / "metadata.kmd.json").write_text(
+            json.dumps({"version": "1.0", "id": KMD}), encoding="utf-8"
+        )
+        source = ["--descriptor-tree", str(root), "--engine", rows[0]["engine_name"]]
+    model_dir = tmp_path / "trained"
+    assert (
+        main(
+            [
+                "train",
+                "--role",
+                ROLE,
+                "--input",
+                str(corpus),
+                *source,
+                "--features",
+                "graph.flops",
+                "--num-boost-round",
+                "4",
+                "--early-stopping",
+                "2",
+                "--output-dir",
+                str(model_dir),
+            ]
+        )
+        == 0
+    )
+    (model,) = model_dir.glob("*.uhd.json")
+    trained = json.loads(model.read_text(encoding="utf-8"))["trained_against"]
+    assert trained["codegen_revision"] == "cg-A"
+    assert {key: trained[key] for key in PROVENANCE} == PROVENANCE
+    warned = [
+        r.getMessage()
+        for r in caplog.records
+        if "codegen_revision" in r.getMessage() or "code generations" in r.getMessage()
+    ]
+    assert len(warned) == (snapshot_codegen == "cg-B"), warned
 
 
 def test_cross_engine_labels_require_the_same_full_graph_work_count():
@@ -529,6 +750,107 @@ def test_time_l1_training_declares_the_metric_its_label_and_direction(
         manifest["score_metric"],
         manifest["timing_statistic"],
     ) == ("avgTimeMs", "time", "avgTimeMs")
+
+
+def test_rows_record_their_feature_semantics_revision_and_never_refuse_on_it(
+    tmp_path, evaluator, caplog
+):
+    """A binding records the revision its features were computed at; train keeps rows of
+    any revision, counts them in its manifest, warns about rows of another revision and
+    only notes rows that record none."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
+    from uhd_gen.__main__ import main
+    from uhd_gen.features import evaluator_feature_semantics_revision
+
+    caplog.set_level(logging.INFO)
+    current = evaluator_feature_semantics_revision(evaluator)
+    other = current + 1
+    rows = []
+    for index in range(24):
+        row = measurement(graph=f"graph-{index}")
+        row["features"]["graph.flops"] = float(2e9 * (index + 1))
+        row["avgTimeMs"] = 1.0 + index / 10
+        # A third each: this build's revision, another one, and an older build's none.
+        revision = (current, other, None)[index % 3]
+        if revision is not None:
+            row["binding"]["feature_semantics_revision"] = revision
+        rows.append(row)
+    corpus = tmp_path / "immediate.json"
+    corpus.write_text(json.dumps(rows), encoding="utf-8")
+    model_dir = tmp_path / "trained"
+    code = main(
+        [
+            "train",
+            "--role",
+            ROLE,
+            "--input",
+            str(corpus),
+            "--features",
+            "graph.flops",
+            "--num-boost-round",
+            "4",
+            "--early-stopping",
+            "2",
+            "--output-dir",
+            str(model_dir),
+        ]
+    )
+    assert code == 0
+    manifest = json.loads(
+        (model_dir / "train_manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["rows_feature_semantics_revisions"] == {
+        str(current): 8,
+        str(other): 8,
+        "unrecorded": 8,
+    }
+    uhd = json.loads((model_dir / "heuristic.uhd.json").read_text(encoding="utf-8"))
+    assert uhd["trained_against"]["feature_semantics_revision"] == current
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(f"8 at revision {other} of 24 row(s)" in text for text in warnings)
+    # Rows that record no revision are of unknown revision: noted, never warned about.
+    assert not any("unrecorded" in text for text in warnings)
+    assert "8 of 24 row(s) record no feature semantics revision" in caplog.text
+
+
+def test_catalog_rows_record_the_revision_their_page_reported():
+    """A catalog sweep row carries no binding; its candidate page's revision is a column."""
+    frame = pd.DataFrame(
+        [
+            {"benchmark": "g0", "feature_semantics_revision": 2},
+            {"benchmark": "g1", "feature_semantics_revision": 2},
+            {"benchmark": "g2", "feature_semantics_revision": None},
+            {"benchmark": "g3", "feature_semantics_revision": 1},
+        ]
+    )
+    counts = recorded_feature_semantics(frame)
+    assert counts == {"1": 1, "2": 2, "unrecorded": 1}
+    assert feature_semantics_note(counts, 2, "rows") == (
+        "rows: 1 at revision 1 of 4 row(s) were collected at another feature semantics "
+        "revision than 2; features those revisions changed may differ"
+    )
+    # Rows that carry neither a binding nor the column record nothing.
+    assert recorded_feature_semantics(pd.DataFrame([{"benchmark": "g0"}])) == {
+        "unrecorded": 1
+    }
+    assert feature_semantics_note({"unrecorded": 3}, 2, "rows") is None
+    # An empty binding cell (a CSV corpus) and 0 (the schema's "not reported") record none.
+    assert recorded_feature_semantics(
+        pd.DataFrame(
+            [
+                {"benchmark": "g0", "binding": "", "feature_semantics_revision": None},
+                {"benchmark": "g1", "binding": None, "feature_semantics_revision": 0},
+            ]
+        )
+    ) == {"unrecorded": 2}
+
+
+@pytest.mark.parametrize("revision", [0, "2", True, 1.5])
+def test_a_binding_revision_must_be_a_whole_number(revision):
+    binding = {**measurement()["binding"], "feature_semantics_revision": revision}
+    with pytest.raises(ValueError, match="feature_semantics_revision"):
+        validate_binding(binding)
 
 
 def test_a_prediction_the_runtime_would_refuse_is_a_decline_not_a_broken_artifact(
@@ -878,6 +1200,8 @@ def test_the_emitted_training_slice_is_every_problem_the_report_held_out_and_no_
 def test_import_immediate_joins_responses_into_one_normalized_corpus(tmp_path, caplog):
     """`uhd-gen import-immediate` reads bench responses and writes the corpus training reads,
     as JSON or CSV by suffix; any other suffix is refused."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("flatbuffers")
     from uhd_gen.__main__ import main
 
     first, second = tmp_path / "a.json", tmp_path / "b.json"

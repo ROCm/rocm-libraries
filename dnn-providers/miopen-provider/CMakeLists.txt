@@ -42,7 +42,15 @@ include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 17)
 
-set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE
+# Under TheRock, therock_global_post_subproject.cmake assigns $ORIGIN-relative INSTALL_RPATHs.
+# Disabling link-path appending avoids leaking absolute build-tree paths into shipped artifacts,
+# while standalone and superbuilds keep it ON to locate external ROCm runtime libraries.
+if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_miopen_provider_default_rpath_use_link_path FALSE)
+else()
+    set(_miopen_provider_default_rpath_use_link_path TRUE)
+endif()
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ${_miopen_provider_default_rpath_use_link_path}
     CACHE BOOL "Add paths to linker search and installed rpath"
 )
 
@@ -132,9 +140,11 @@ list(APPEND CMAKE_PREFIX_PATH ${ROCM_PATH}/llvm ${ROCM_PATH} ${ROCM_PATH}/hip)
         find_package(hipdnn_plugin_sdk CONFIG REQUIRED)
     endif()
 
-include(CheckToolVersion)
+# Explicit paths: in a superbuild the root puts cmake/modules first on CMAKE_MODULE_PATH, so a
+# plain include() would load the shared copies of these two modules instead of the providers'.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckToolVersion.cmake)
 include(ClangCheck)
-include(ClangTidy)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/ClangTidy.cmake)
 include(Sanitizers)
 include(WindowsDllStaging)
 
@@ -211,6 +221,9 @@ add_library(
     engines/plans/MiopenConvBwdPlan.cpp
     engines/plans/MiopenConvFwdBiasActivPlan.cpp
     engines/plans/MiopenConvFwdBiasActivPlanBuilder.cpp
+    engines/plans/MiopenConvFwdBiasResAddActivChecks.cpp
+    engines/plans/MiopenConvFwdBiasResAddActivPlan.cpp
+    engines/plans/MiopenConvFwdBiasResAddActivPlanBuilder.cpp
     engines/plans/MiopenConvFwdPlan.cpp
     engines/plans/MiopenConvPlanBuilder.cpp
     engines/plans/MiopenConvWrwPlan.cpp
@@ -218,6 +231,9 @@ add_library(
     engines/plans/MiopenReductionChecks.cpp
     engines/plans/MiopenReductionPlan.cpp
     engines/plans/MiopenReductionPlanBuilder.cpp
+    engines/plans/MiopenResampleFwdChecks.cpp
+    engines/plans/MiopenResampleFwdPlan.cpp
+    engines/plans/MiopenResampleFwdPlanBuilder.cpp
     engines/plans/MiopenUnaryActivationChecks.cpp
     engines/plans/MiopenUnaryActivationPlan.cpp
     engines/plans/MiopenUnaryActivationPlanBuilder.cpp
@@ -226,6 +242,7 @@ add_library(
     MiopenContainer.cpp
     MiopenConvDescriptor.cpp
     MiopenPluginPublic.cpp
+    MiopenPoolingDescriptor.cpp
     MiopenReduceTensorDescriptor.cpp
     MiopenTensor.cpp
     MiopenUtils.cpp
@@ -299,15 +316,27 @@ target_link_libraries(miopen_plugin_private PUBLIC ${MIOPEN_PROVIDER_MIOPEN_LIB}
 add_library(miopen_plugin SHARED $<TARGET_OBJECTS:miopen_plugin_impl>)
 target_link_libraries(miopen_plugin PRIVATE ${MIOPEN_PROVIDER_MIOPEN_LIB} hipdnn_data_sdk hipdnn_flatbuffers_sdk hipdnn_plugin_sdk)
 
+# The plugin's objects are linked directly, so --exclude-libs (archive members only) does not
+# hide the C++ standard library instantiations they define. The version script exports only
+# the hipdnn* entry points; with those instantiations exported, libMIOpen and its dependencies
+# bind into the plugin and keep it mapped after HIPDNN_PLUGIN_UNLOAD_EAGER unloads it.
 if(NOT WIN32)
     target_link_libraries(miopen_plugin PRIVATE "-Xlinker --exclude-libs=ALL")
+    target_link_options(miopen_plugin PRIVATE
+        "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/plugin_exports.map")
+    set_property(TARGET miopen_plugin APPEND PROPERTY
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/plugin_exports.map")
 endif()
 
 target_compile_options(miopen_plugin PRIVATE ${MIOPENPROVIDER_WARNING_COMPILE_OPTIONS})
 
-# INSTALL_RPATH applies to the installed plugin only (plain `cmake --install`
-# to ${ROCM_PATH}). It is NOT used by TheRock, which overwrites INSTALL_RPATH
-# with $ORIGIN-relative paths via its global post-subproject hook.
+# Prefer the adjacent install/prefix lib/ directory so plain `cmake --install` trees stay
+# relocatable without hardcoding ${ROCM_PATH}/lib. TheRock overwrites INSTALL_RPATH via its
+# global post-subproject hook.
+set(_miopen_plugin_build_with_install_rpath FALSE)
+if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_miopen_plugin_build_with_install_rpath TRUE)
+endif()
 set_target_properties(
     miopen_plugin
     PROPERTIES CXX_VISIBILITY_PRESET hidden
@@ -315,8 +344,7 @@ set_target_properties(
                RUNTIME_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                ARCHIVE_OUTPUT_DIRECTORY "${HIPDNN_BUILD_PLUGIN_ENGINE_DIR}"
                INSTALL_RPATH "\$ORIGIN/../.."
-               INSTALL_RPATH_USE_LINK_PATH TRUE
-               BUILD_WITH_INSTALL_RPATH TRUE
+               BUILD_WITH_INSTALL_RPATH ${_miopen_plugin_build_with_install_rpath}
 )
 
 # Set RPATH origin for TheRock integration. The plugin is installed to
@@ -379,9 +407,10 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
     endif()
 
     # A plugin built the way an older release or a prebuilt SDK plugin is: these sources,
-    # linked against the public libMIOpen.so, with no rename. It is the input that
-    # check_public_abi.py check-plugin and MIOpen's re-entry guard must reject. It stays out
-    # of the engine plugin directory because hipDNN would load it as a real engine there.
+    # linked against the public libMIOpen.so, with no rename and no export list. It is the
+    # input that check_public_abi.py check-plugin, check_plugin_exports.py and MIOpen's
+    # re-entry guard must reject. It stays out of the engine plugin directory because hipDNN
+    # would load it as a real engine there.
     # Built by default so the tests that read it find it; the check targets also list it in
     # DNN_PROVIDER_TEST_RUN_DEPENDS.
     if(miopen_plugin_abi_checks AND NOT WIN32)
@@ -396,10 +425,11 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
             $<TARGET_PROPERTY:miopen_plugin_impl,INTERFACE_COMPILE_DEFINITIONS>)
         target_link_libraries(miopen_plugin_public_stand_in PRIVATE
             MIOpen hipdnn_data_sdk hipdnn_flatbuffers_sdk hipdnn_plugin_sdk)
-        # --as-needed drops libraries nothing needs. libMIOpen_private.so stays, because the
-        # stand-in calls the three *GetWorkSpaceSizeRange functions that only it exports, so
-        # check-plugin rejects the stand-in for linking the public library and for needing
-        # public entry points, not for missing the private one.
+        # --as-needed drops libraries nothing needs. The stand-in calls only public entry
+        # points, and libMIOpen.so exports all of them, including the three
+        # *GetWorkSpaceSizeRange functions, so it ends up with no libMIOpen_private.so
+        # dependency. check-plugin rejects it for linking the public library, for needing
+        # public entry points and for lacking the private library.
         target_link_options(miopen_plugin_public_stand_in PRIVATE -Wl,--as-needed)
         target_compile_options(miopen_plugin_public_stand_in PRIVATE
             --system-header-prefix=miopen/ ${MIOPENPROVIDER_WARNING_COMPILE_OPTIONS})
@@ -585,6 +615,61 @@ if(NOT MIOPENPROVIDER_SKIP_TESTS)
             apply_ctest_category_labels("${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}"
                                         EXPLICIT_TESTS ${miopen_plugin_abi_tests})
         endif()
+    endif()
+
+    # The plugin must export only its hipdnn* entry points (cmake/plugin_exports.map);
+    # check_plugin_exports.py reads its dynamic symbol table with nm. The second entry runs the
+    # check on the stand-in, which is linked without the export list. It passes only when the
+    # script rejects leaked exports (symbols that are not hipdnn* or not `T`), on its
+    # "plugin exports check: REJECT: <plugin> exports <N> symbols other than" line; a rejection
+    # for missing entry points alone does not pass it. It fails on the script's
+    # "plugin exports check: ERROR" line, so a script or nm error (nm not runnable, nm failing,
+    # no symbols listed) does not count as a rejection. test_check_plugin_exports.py pins the
+    # rejection line this expression matches. The third runs the script's own tests and needs
+    # no build.
+    if(Python3_EXECUTABLE)
+        enable_testing()
+        set(miopen_plugin_export_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_plugin_exports.py")
+        set(miopen_plugin_export_tests "")
+        if(NOT WIN32 AND CMAKE_NM)
+            add_test(NAME ${PROJECT_NAME}-plugin-export-check
+                COMMAND ${Python3_EXECUTABLE} ${miopen_plugin_export_script}
+                        --nm ${CMAKE_NM} $<TARGET_FILE:miopen_plugin>)
+            list(APPEND miopen_plugin_export_tests ${PROJECT_NAME}-plugin-export-check)
+            if(TARGET miopen_plugin_public_stand_in)
+                add_test(NAME ${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin
+                    COMMAND ${Python3_EXECUTABLE} ${miopen_plugin_export_script}
+                            --nm ${CMAKE_NM} $<TARGET_FILE:miopen_plugin_public_stand_in>)
+                set_tests_properties(${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin
+                    PROPERTIES
+                        PASS_REGULAR_EXPRESSION
+                            "plugin exports check: REJECT: .+ exports [0-9]+ symbols other than "
+                        FAIL_REGULAR_EXPRESSION "plugin exports check: ERROR")
+                list(APPEND miopen_plugin_export_tests
+                     ${PROJECT_NAME}-plugin-export-check-rejects-unscripted-plugin)
+            elseif(NOT TARGET MIOpen_private)
+                message(STATUS "miopen-provider: plugin export negative control not registered: "
+                               "miopen_plugin_public_stand_in not built (MIOpen_private target "
+                               "not found)")
+            else()
+                message(STATUS "miopen-provider: plugin export negative control not registered: "
+                               "miopen_plugin_public_stand_in not built "
+                               "(${miopen_plugin_abi_script} not found)")
+            endif()
+        elseif(NOT WIN32)
+            message(STATUS "miopen-provider: plugin export check not registered: CMAKE_NM not set")
+        endif()
+        # -B keeps the test run from writing bytecode into the source tree.
+        add_test(NAME ${PROJECT_NAME}-plugin-export-check-script-test
+            COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
+                    -s ${CMAKE_CURRENT_SOURCE_DIR}/cmake -p test_check_plugin_exports.py)
+        list(APPEND miopen_plugin_export_tests ${PROJECT_NAME}-plugin-export-check-script-test)
+        if(MIOPENPROVIDER_YAML_CATEGORIZATION_ENABLED)
+            apply_ctest_category_labels("${MIOPENPROVIDER_CTEST_CATEGORIES_YAML}"
+                                        EXPLICIT_TESTS ${miopen_plugin_export_tests})
+        endif()
+    else()
+        message(STATUS "miopen-provider: plugin export checks not registered: Python3 not found")
     endif()
 
     # Install the ctest files. When YAML-based categorization is active, install the

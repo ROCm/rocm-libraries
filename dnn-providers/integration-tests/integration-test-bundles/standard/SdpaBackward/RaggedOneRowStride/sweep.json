@@ -1,0 +1,707 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "h2_s1_d64_fp16_ragged_seqstride_68",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              136,
+              64,
+              68,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              136,
+              64,
+              68,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              136,
+              64,
+              68,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 3,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              136,
+              64,
+              68,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 4,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              136,
+              64,
+              68,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 5,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              136,
+              64,
+              68,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 6,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              136,
+              64,
+              68,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 7,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              136,
+              64,
+              68,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 8,
+            "dims": [
+              2,
+              2,
+              1,
+              1
+            ],
+            "strides": [
+              4,
+              2,
+              1,
+              1
+            ],
+            "data_type": "float",
+            "ragged_offset_multiplier": 1
+          },
+          {
+            "uid": 10,
+            "dims": [
+              2,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 11,
+            "dims": [
+              2,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 16,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 17,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 18,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 19,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 20,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 21,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 22,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 23,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 24,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          }
+        ],
+        "attributes": {
+          "parameters__diagonal_alignment": "TOP_LEFT",
+          "parameters__left_bound": null,
+          "parameters__right_bound": null
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "hand-authored",
+        "reference_source": "none: expected_rejection bundle, never executed",
+        "operation": "SdpaBackward+RaggedOneRowStride",
+        "purpose": "probe",
+        "notes": "ragged data tensors with a one-row sequence axis (S_max = 1) and a sequence-axis stride of 68 elements, which is not a positive multiple of the 16-byte vector width: enforces the FlyDSL SDPA backward matcher's PV-3 sequence-stride rule (other current SDPA backward engines also decline this ragged layout); the multiplier 8 is aligned, so only the stride is at fault",
+        "expected_rejection": true
+      }
+    },
+    {
+      "id": "h2_s1_d64_fp16_ragged_seqstride_0",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              0,
+              64,
+              0,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 1,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              0,
+              64,
+              0,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 2,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              0,
+              64,
+              0,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 3,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              0,
+              64,
+              0,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 4,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              0,
+              64,
+              0,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 5,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              0,
+              64,
+              0,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 6,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              0,
+              64,
+              0,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 7,
+            "dims": [
+              2,
+              2,
+              1,
+              64
+            ],
+            "strides": [
+              0,
+              64,
+              0,
+              1
+            ],
+            "data_type": "half",
+            "ragged_offset_multiplier": 8
+          },
+          {
+            "uid": 8,
+            "dims": [
+              2,
+              2,
+              1,
+              1
+            ],
+            "strides": [
+              4,
+              2,
+              1,
+              1
+            ],
+            "data_type": "float",
+            "ragged_offset_multiplier": 1
+          },
+          {
+            "uid": 10,
+            "dims": [
+              2,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 11,
+            "dims": [
+              2,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 16,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 17,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 18,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 19,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 20,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 21,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 22,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 23,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          },
+          {
+            "uid": 24,
+            "dims": [
+              3,
+              1,
+              1,
+              1
+            ],
+            "strides": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "data_type": "int32"
+          }
+        ],
+        "attributes": {
+          "parameters__diagonal_alignment": "TOP_LEFT",
+          "parameters__left_bound": null,
+          "parameters__right_bound": null
+        }
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "hand-authored",
+        "reference_source": "none: expected_rejection bundle, never executed",
+        "operation": "SdpaBackward+RaggedOneRowStride",
+        "purpose": "probe",
+        "notes": "ragged data tensors with a one-row sequence axis (S_max = 1) and a sequence-axis stride of 0, which is not a positive multiple of the 16-byte vector width: enforces the FlyDSL SDPA backward matcher's PV-3 sequence-stride rule (other current SDPA backward engines also decline this ragged layout); the multiplier 8 is aligned, so only the stride is at fault",
+        "expected_rejection": true
+      }
+    }
+  ]
+}
