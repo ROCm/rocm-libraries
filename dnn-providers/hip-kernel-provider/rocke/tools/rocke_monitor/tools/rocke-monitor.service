@@ -1,0 +1,22 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# rocke-monitor.service: the rocKE monitor's team dashboard and its priority requests, a systemd user
+# unit on the web host, with the @...@ values taken from your confirmed deploy settings (the site folder, the requests
+# file, the team dashboard's public address: its port and origin) and from the deployment's mark when `rkmon web-host
+# install` installs it (rkmon_lib/web_host_install.py). It serves the site folder on the page's port, which it needs
+# to itself, plus POST .../priority-request (tools/webhost_server.py: other teams may request priority, and their
+# clicks wait for the operator's OK). The requests file lies at the top of the home folder, outside the served
+# directory. The mark's line below tells this deployment's unit from any other: the install replaces a unit only when
+# it carries that deployment's own mark, or, left by an install that wrote no mark, has this text, comments aside.
+# rocKE monitor mark: @MARK@
+[Unit]
+Description=rocKE monitor dashboard (static site and priority requests)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/env python3 %h/@BASE@/webhost_server.py --directory %h/@SITE@ --requests %h/@REQUESTS@ --port @PORT@ --bind @BIND@ --origin @ORIGIN@
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

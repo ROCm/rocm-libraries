@@ -153,6 +153,7 @@ __all__ = [
     "PendingTest",
     "QuarantinedTest",
     "held_out_test_count",
+    "is_under_test_file_roots",
     "measured_budget_kernels",
     "measured_budget",
     "measured_scratch_allowance",
@@ -533,6 +534,12 @@ QUARANTINE_CAP = 10
 QUARANTINE_SKIP_PREFIX = "quarantined: "
 # Where test files live, relative to the rocke directory.
 TEST_FILE_ROOTS: tuple[str, ...] = ("platform", "library")
+
+
+def is_under_test_file_roots(path: str) -> bool:
+    """Whether ``path`` (relative to the rocke directory, ``/`` separators) is
+    under one of :data:`TEST_FILE_ROOTS`."""
+    return any(path.startswith(f"{root}/") for root in TEST_FILE_ROOTS)
 
 
 @dataclass(frozen=True)
@@ -2219,8 +2226,7 @@ def python_files_under_test_roots(rocke_dir: Path) -> list[str]:
     return [
         path
         for path in source_files(rocke_dir)
-        if path.endswith(".py")
-        and any(path.startswith(f"{root}/") for root in TEST_FILE_ROOTS)
+        if path.endswith(".py") and is_under_test_file_roots(path)
     ]
 
 

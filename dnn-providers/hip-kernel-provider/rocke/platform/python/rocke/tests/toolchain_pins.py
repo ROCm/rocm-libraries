@@ -25,12 +25,15 @@ in strings, comments and docstrings is not code::
     from rocke.core.lower_llvm import _detect_llvm_flavor  # PRIVATE_IMPORT
 
 Test code is every file under a ``tests`` directory, and every ``test_*.py`` and
-``conftest.py``; library code is every file under ``library/``. Both are held to
-the first three kinds. PRIVATE_IMPORT applies to library code only: the
-platform's own tests may test its private helpers. The platform's unit tests of
-compiler detection (:data:`DETECTOR_TESTS`) stub the compiler and check what the
-detector reports, which is the detector's contract rather than a pin, so they
-are not read.
+``conftest.py``, in rocKE's test file roots (``TEST_FILE_ROOTS`` of
+:mod:`rocke.tests.pending_lanes`); library code is every file under
+``library/``. Both are held to the first three kinds. PRIVATE_IMPORT applies to
+library code only: the platform's own tests may test its private helpers. The
+platform's unit tests of compiler detection (:data:`DETECTOR_TESTS`) stub the
+compiler and check what the detector reports, which is the detector's contract
+rather than a pin, so they are not read. Files outside the test file roots,
+such as a tool's own tests under ``tools/`` (the rocKE monitor's, which run
+with its own runner against fakes), are not rocKE's tests and are not read.
 
 What the checker does not see: a flavor read kept in a local variable and
 compared later, a ``match`` on a flavor, names reached through ``getattr`` or
@@ -52,9 +55,9 @@ from pathlib import Path, PurePosixPath
 
 from ..assets import platform_root
 from . import source_allowlist
+from .pending_lanes import is_under_test_file_roots, python_files_under_test_roots
 from .source_allowlist import AllowlistEntry
 from .source_ast import dotted_name, string_constant
-from .source_tree import source_files
 
 __all__ = [
     "DETECTOR_TESTS",
@@ -141,12 +144,13 @@ _ENVIRONMENT_SETTERS = frozenset({"setenv", "putenv", "setdefault"})
 
 def checked_kinds(path: str) -> frozenset[ToolchainPinKind]:
     """The kinds the gate checks in ``path`` (relative to the rocke directory,
-    ``/`` separators): none outside test and library code, and none in
+    ``/`` separators): none outside test and library code, none outside
+    :data:`~rocke.tests.pending_lanes.TEST_FILE_ROOTS`, and none in
     :data:`DETECTOR_TESTS`."""
     parts = PurePosixPath(path)
-    if path in DETECTOR_TESTS:
+    if path in DETECTOR_TESTS or not is_under_test_file_roots(path):
         return frozenset()
-    if parts.parts and parts.parts[0] == _LIBRARY_ROOT:
+    if parts.parts[0] == _LIBRARY_ROOT:
         return _PINS_IN_LIBRARY
     if "tests" in parts.parts[:-1] or parts.name.startswith("test_"):
         return _PINS_IN_TESTS
@@ -444,13 +448,9 @@ def toolchain_pins_in_python(
 
 def tree_files(root: Path) -> list[str]:
     """The Python files under ``root`` that the gate reads: the test and library
-    code of :func:`~rocke.tests.source_tree.source_files`, relative POSIX paths,
-    sorted."""
-    return [
-        path
-        for path in source_files(root)
-        if path.endswith(".py") and checked_kinds(path)
-    ]
+    code of :func:`~rocke.tests.pending_lanes.python_files_under_test_roots`,
+    relative POSIX paths, sorted."""
+    return [path for path in python_files_under_test_roots(root) if checked_kinds(path)]
 
 
 def tree_toolchain_pins(root: Path) -> dict[str, list[ToolchainPin]]:

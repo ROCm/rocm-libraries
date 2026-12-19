@@ -1,0 +1,343 @@
+{
+  "folders": [
+    "dnn-providers/hip-kernel-provider/rocke"
+  ],
+  "values": {
+    "test_sparse": [
+      "shared/ctest"
+    ],
+    "tree_checks": {
+      "pending_registries": [],
+      "pending_whole_file": "",
+      "scheduled_labels": [
+        "comprehensive",
+        "full"
+      ],
+      "project_roots": [
+        "dnn-providers/hip-kernel-provider"
+      ],
+      "golden_files": [
+        "<ROCKE_PATH>/platform/tests/golden/rocke_representative_ir_sha256/*.json",
+        "<ROCKE_PATH>/platform/tests/instances/differential/golden/*.json",
+        "<ROCKE_PATH>/library/tests/parity/golden/*.json"
+      ],
+      "numeric_tests": [
+        "<ROCKE_PATH>/*numeric*.py"
+      ],
+      "golden_family": "^(?:flavors/[^/]+/cases|ll/[^/]+|ir_canonical)/([A-Za-z0-9_]+)",
+      "sibling_groups": [
+        [
+          "gfx942",
+          "gfx950"
+        ]
+      ]
+    },
+    "gpu": {
+      "skip_pattern": "(?i)\\b(gpus?|devices?|gfx[0-9a-f]+x?|hip|hipcc|rocm|rocminfo|amdgpu|hsa|comgr)\\b",
+      "base_env": {
+        "ROCKE_BACKEND": "python"
+      }
+    },
+    "hot_spots": {
+      "RG": [
+        "<ROCKE_PATH>/platform/tests/golden/rocke_representative_ir_sha256.json",
+        "<ROCKE_PATH>/platform/tests/golden/rocke_representative_ir_sha256/"
+      ],
+      "DG": "<ROCKE_PATH>/platform/tests/instances/differential/golden/llvm_gfx_all.json",
+      "ABI": "<ROCKE_PATH>/platform/cpp/include/rocke/abi.h",
+      "CAT": "<ROCKE_PATH>/platform/cpp/core/arch/data.cpp",
+      "CMK": "<ROCKE_PATH>/platform/CMakeLists.txt"
+    },
+    "ci_test_tiers": [
+      {
+        "jobs": "TheRock Test hipkernelprovider shards",
+        "tree": "installed",
+        "tier": "standard",
+        "exclude": [
+          "ex_gpu"
+        ]
+      }
+    ],
+    "ci_absent_modules": [
+      "torch",
+      "matplotlib",
+      "rocke_engine",
+      "rocke_library_engine"
+    ],
+    "ci_infra_signatures": [
+      {
+        "pattern": "Executing the custom container implementation failed",
+        "note": "the external repository's checkout hung (often after its 10-minute checkout timeout)"
+      },
+      {
+        "pattern": "The action 'Test' has timed out after 30 minutes",
+        "jobs": "shard",
+        "unless": "\\*\\*\\*(?:Failed|Exception)|\\((?:Failed|Exception|SEGFAULT)\\)|\\bFAILED \\S+::\\S+",
+        "note": "a shard's Test step limit with no failed test: the pool's, unless the PR's entries add the time (rk shard-times N)"
+      },
+      {
+        "pattern": "The self-hosted runner lost communication with the server",
+        "note": "the runner was lost; its log reads 404"
+      },
+      {
+        "pattern": "The runner has received a shutdown signal",
+        "note": "the runner was shut down (exit 130)"
+      },
+      {
+        "pattern": "Network is unreachable|Temporary failure resolving",
+        "regex": true,
+        "jobs": "hipdnn",
+        "note": "no network while installing the build tools (apt exit 100): no build ran"
+      },
+      {
+        "pattern": "\\(exited (?:404|429)\\)",
+        "regex": true,
+        "jobs": "windows",
+        "note": "a Chocolatey download failed (404, or 429 rate limit) installing the requirements or build tools"
+      },
+      {
+        "pattern": "(?s)therock-dvc.{0,4000}?\\[Errno 13\\] Permission denied",
+        "regex": true,
+        "jobs": "windows",
+        "note": "the DVC fetch could not write its cache (Windows compiler runtime)"
+      },
+      {
+        "pattern": "(?s)fetch_sources\\.py.{0,4000}?Segmentation fault",
+        "regex": true,
+        "note": "the source fetch crashed (emulation)"
+      },
+      {
+        "pattern": "killed outside the job",
+        "note": "the runner's pod died during the build"
+      },
+      {
+        "pattern": "clean_configure_test_project.cmake:49",
+        "note": "the examples test's own project configure step"
+      },
+      {
+        "pattern": "getIDToken call failed",
+        "note": "the runner's OIDC token request failed"
+      },
+      {
+        "pattern": "No matching artifacts found",
+        "note": "an artifact download found nothing to fetch"
+      },
+      {
+        "pattern": "\\bHTTP 50[03]\\b",
+        "regex": true,
+        "jobs": "gate|bot",
+        "note": "GitHub answered 500 or 503 to a gate or bot workflow's gh call"
+      },
+      {
+        "pattern": "pwsh: command not found",
+        "jobs": "windows",
+        "note": "a Windows runner without PowerShell; a site sets ends_at to the develop commit that moves the step to bash"
+      }
+    ],
+    "drift_extract": [
+      "*",
+      "{provider}/*",
+      "{provider}/src",
+      "shared/ctest",
+      "projects/hipdnn/tools/IngestorGenerator/configs"
+    ],
+    "develop_watched_workflows": [
+      "TheRock Multi-Arch CI",
+      "Component CI",
+      "pre-commit",
+      "HipDNN Linux Superbuild",
+      "HipDNN Windows Superbuild"
+    ],
+    "develop_rocke_job_pattern": "hipkernelprovider|hip-kernel-provider|hipdnn|rocke",
+    "peer_checks": {
+      "env_prefix": "ROCKE_",
+      "env_doc": "platform/dsl_docs/reference/env_flags.md",
+      "listed_test_folders": [
+        "library/tests"
+      ],
+      "library_code": [
+        "library/",
+        "platform/python/"
+      ],
+      "layers": [
+        {
+          "from": "platform/",
+          "to": "library",
+          "packages": [
+            "rocke_library*",
+            "library",
+            "kernels",
+            "dispatch",
+            "builders",
+            "benchmarks"
+          ],
+          "bare": [
+            "rocke_library*"
+          ],
+          "paths": [
+            "tests",
+            "kernels",
+            "dispatch",
+            "builders",
+            "benchmarks"
+          ],
+          "ignore": [
+            "tests/library/tests/"
+          ]
+        }
+      ],
+      "abi": {
+        "version": "\\w*ABI\\w*|abi_version",
+        "layout": "(?<!\\w)(?:signature|kernargs?|kernel_args|arg_types)\\s*=(?!=)|\\bKernelArg\\s*\\(|\\bkernargs?\\.(?:append|extend|insert)\\("
+      },
+      "optional_modules": [
+        "ml_dtypes",
+        "scipy",
+        "triton",
+        "aiter",
+        "flash_attn",
+        "matplotlib",
+        "transformers",
+        "numba",
+        "hypothesis"
+      ],
+      "paired_changes": [
+        {
+          "changed": "platform/(?:python/rocke/core/lower_\\w+\\.py|cpp/core/lower_\\w+/)",
+          "changed_name": "lowerer",
+          "pair": "/parity/\\w+_emit\\.(?:py|c)$",
+          "pair_name": "parity *_emit.{py,c} pair"
+        }
+      ],
+      "project_rules": [
+        {
+          "paths": "^dnn-providers/hip-kernel-provider/rocke/library/.*\\.py$",
+          "added": "torch/lib\\b|\\b_rocm_sdk_\\w*|runtime_coexistence\\._\\w+|\\bruntime_coexistence\\s+import\\s+\\(?\\s*_\\w+",
+          "what": "the library reaches torch's bundled libraries or a private runtime_coexistence helper: the library and its tests depend on no torch and pin no compiler"
+        },
+        {
+          "paths": "(?:^|/)no_torch_allowlist\\.txt$",
+          "added": "^\\s*[^#\\s]",
+          "growth": true,
+          "what": "an entry added to the no-torch allowlist: remove the torch dependency instead"
+        },
+        {
+          "paths": "^dnn-providers/hip-kernel-provider/(?!rocke/)(?:.*/)?(?:CMakeLists\\.txt|[^/]+\\.cmake)$",
+          "added": "(?i)find_package\\s*\\(\\s*pybind11\\b|\\b\\w*pybind11\\w*\\s*\\(|\\bset\\s*\\(\\s*\\w*PYBIND\\w*\\s+ON\\b",
+          "unless": "(?i)option\\s*\\(\\s*\\w*(?:PYBIND|PYTHON)\\w*[^)]*\\bOFF\\s*\\)",
+          "what": "the provider build looks for pybind11, builds a Python module or turns one on with no default-off option gating it: the build then varies with the host's packages"
+        },
+        {
+          "paths": "^dnn-providers/hip-kernel-provider/src/engines/.*\\.(?:cpp|cc|hpp|h)$",
+          "added": "\\bDeviceTables\\b|\\bhip(?:Malloc|Memcpy|Free)\\s*\\(",
+          "what": "engine code reaches DeviceTables or a blocking hipMalloc, hipMemcpy or hipFree, which breaks stream capture on other threads: a known hazard, so link its tracking issue"
+        },
+        {
+          "paths": "^dnn-providers/hip-kernel-provider/rocke/(?:.*/)?tests?/.*\\.py$",
+          "added": "\\b(?:np|numpy|torch|cp|cupy)\\.(?:testing\\.)?(?:assert_allclose|allclose)\\s*\\(|(?<![\\w.])assert_allclose\\s*\\(",
+          "needs": "dnn-providers/hip-kernel-provider/rocke/platform/python/rocke/numeric/compare.py",
+          "what": "a bare allclose: compare through rocke.numeric.compare, which checks each element and refuses NaN"
+        },
+        {
+          "paths": "^dnn-providers/hip-kernel-provider/rocke/(?:.*/)?(?:tests?/.*|test_[^/]*)\\.py$",
+          "added": "\\bsys\\.executable\\s*,\\s*[\"']-c[\"']",
+          "what": "a test's child python -c through sys.executable: launch it through rocke_python_command, so the child imports the same rocke"
+        },
+        {
+          "paths": "^dnn-providers/hip-kernel-provider/rocke/.*\\.py$",
+          "added": "\\bsubprocess\\.(?:run|call|check_call|check_output)\\s*\\(",
+          "near": [
+            "\\btimeout\\s*=",
+            "(?i)(?<![\\w.])(?:hipcc|clang\\+\\+|clang|amdclang\\+\\+|amdclang|ld\\.lld|llc)(?!\\w)|\\bcompiler\\b|\\bcomgr\\b"
+          ],
+          "unless": "\\bdef\\s+run_bounded\\b",
+          "what": "a compiler launched through subprocess with a timeout, which kills the driver alone and leaves its children running: launch it through run_bounded, which kills the whole group"
+        },
+        {
+          "paths": "^dnn-providers/hip-kernel-provider/rocke/.*\\.py$",
+          "added": "\\.gcnArchName\\b",
+          "unless": "\\bversion\\.hip\\b|\\bis_hip\\b|getattr\\([^)]*[\"']gcnArchName|\\bhipGetDeviceProperties\\b|\\bhipDeviceProp",
+          "what": "gcnArchName exists only on a ROCm build of torch: check torch.version.hip first"
+        }
+      ],
+      "enumerated_values": "(?i:b?fp?(?:8|16|32|64)|bfloat16|float(?:16|32|64)|half|double|u?int(?:4|8|16|32|64)|(?:fp8_?)?e[45]m[23]\\w*|gfx\\d{2,4}[a-z]?)|FLOAT",
+      "strict_gates": [
+        "require_tools_or_skip"
+      ],
+      "ci_reuse": [
+        {
+          "file": ".github/actions/ci-env/action.yml",
+          "pin": "^\\s*baseline-run-id:",
+          "flags": "THEROCK_FLAG_\\w+|extra_cmake_options"
+        }
+      ],
+      "evidence_rules": [
+        {
+          "what": "a heuristic model binding",
+          "changed": "(?:^|/)descriptors/[^/]+/([^/]+)/heuristics/(?:.+/)?model\\.bin\\.dvc$",
+          "body_refuses": {
+            "that an acceptance bar is not met": "(?i)\\b(?:bars?|acceptance\\s+(?:criteri(?:on|a)|thresholds?|targets?))\\b(?!\\s*(?:charts?|graphs?|plots?)\\b)(?:[^.;\\n]|\\.\\d){0,160}?(?:(?:\\bnot\\s+(?:yet\\s+|quite\\s+|fully\\s+|always\\s+)?|n't\\s+(?:yet\\s+|quite\\s+|fully\\s+)?|\\bnever\\s+)(?:been\\s+)?(?:met|reached|cleared|satisfied|achieved)\\b|\\bun(?:met|reached|satisfied|achieved)\\b|\\b(?:falls?|fell|falling)\\s+short\\b|\\bmet\\b(?:[^.\\n]|\\.\\d){0,80}?\\bnot\\s+(?:on|for|in|at|with|by|across)\\b)|(?:(?:\\bnot\\s+(?:yet\\s+|quite\\s+|fully\\s+|always\\s+)?|n't\\s+(?:yet\\s+|quite\\s+)?|\\bcannot\\s+|\\bnever\\s+|\\bfail(?:s|ed|ing)?\\s+to\\s+|\\bunable\\s+to\\s+)(?:meet|meets|reach|reaches|clear|clears|pass|passes|satisfy|satisfies|achieve|achieves)\\b|\\b(?:falls?|fell|falling)\\s+short\\s+of\\b|\\bbelow\\b|\\bmiss(?:es|ed)?\\b)\\s+(?:(?:the|its|their|our|this|that|an?|each|every|any)\\s+)?(?:(?!(?:and|but|or|nor|so|yet|while|whereas|then|though|although)\\b)[\\w%-]+\\s+){0,2}?(?:bars?|acceptance\\s+(?:criteri(?:on|a)|thresholds?|targets?))\\b(?!\\s*(?:charts?|graphs?|plots?)\\b)",
+            "that graphs run slower than the engine's own pick": "(?i)(?<!never )\\bslower than (?:the )?(?:engine'?s own |native |engine'?s )?pick\\b"
+          }
+        }
+      ],
+      "evidence_lead_rules": [
+        {
+          "what": "a heuristic model binding",
+          "changed": "(?:^|/)descriptors/[^/]+/([^/]+)/heuristics/(?:.+/)?model\\.bin\\.dvc$",
+          "tree_needs": {
+            "DVC-tracked training data of its engine (descriptor-packaging/training/<engine>/)": "(?:^|/)descriptor-packaging/training/@1/.+\\.dvc$",
+            "training or judging scripts of its engine (descriptor-packaging/training/<engine>/)": "(?:^|/)descriptor-packaging/training/@1/.+\\.(?:py|sh)$"
+          }
+        },
+        {
+          "what": "relative performance figures in the description",
+          "body": "(?i)\\b\\d+(?:\\.\\d+)?\\s?(?:x|\u00d7)(?!\\w)[^\\n]{0,80}\\b(?:faster|slower|speed-?ups?)\\b|\\b(?:faster|slower|speed-?ups?)\\b[^\\n]{0,80}\\b\\d+(?:\\.\\d+)?\\s?(?:x|\u00d7|%)(?!\\w)",
+          "body_needs": {
+            "that every compared arm passed an on-silicon numeric gate in the measured run": "(?i)\\bnumeric(?:al)?[- ]gates?\\b|\\b(?:every|each|all|both)\\s+(?:compared\\s+)?arms?\\b[^.\\n]{0,120}\\b(?:matched|passed|pass)\\b"
+          },
+          "body_refuses": {
+            "that a compared arm did not pass its numeric gate": "(?i)\\b(?:neither|no|none of the)\\s+(?:compared\\s+)?arms?\\b[^.\\n]{0,40}\\bpass|\\bnumeric(?:al)?[- ]gates?\\b[^.\\n]{0,60}\\b(?:failed|skipped|not run|did not run)\\b"
+          }
+        },
+        {
+          "what": "a performance change to kernel code",
+          "title": "^perf\\b",
+          "changed": "^library/kernels/.+\\.py$",
+          "body_needs": {
+            "register and scratch figures (VGPRs, scratch)": "(?is)^(?=.*\\bvgprs?\\b)(?=.*\\bscratch\\b)"
+          },
+          "pr_needs": {
+            "note under platform/dsl_docs/optimization/ of what the change teaches": "^platform/dsl_docs/optimization/"
+          }
+        }
+      ],
+      "split_owners": 3,
+      "ci_tests": {
+        "jobs": "\\bTest hipkernelprovider\\b",
+        "skips_by_design": "^waits for (source-tree|runner-hardware):"
+      },
+      "entry_times": {
+        "file": "tools/entry_times.json",
+        "changed": "^tools/check_entry_times\\.py$",
+        "times": "seconds",
+        "systems": {
+          "linux": "^Linux::",
+          "windows": "^Windows::"
+        },
+        "entries": "^rocke_",
+        "split": "--rocke-shard-from-gtest-env\\b"
+      }
+    },
+    "incident_issue": {
+      "time_limit_labels": [
+        "test-timeout"
+      ],
+      "title_pattern": "rocke|hip-kernel-provider|hipkernelprovider",
+      "test_name_pattern": "\\b(?:rocke_\\w{4,}|hkp-[\\w-]{4,})",
+      "umbrella_test_names": [
+        "rocke_pytest"
+      ]
+    }
+  }
+}
