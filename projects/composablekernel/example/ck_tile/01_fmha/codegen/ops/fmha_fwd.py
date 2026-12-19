@@ -1694,7 +1694,11 @@ class KernelComponentFactoryGfx11(CompatibilityRuleFactory):
 
 
 class KernelComponentFactoryGfx115(KernelComponentFactoryGfx11):
-    arch = ArchTrait("gfx115")
+    # gfx1151 has its own factory (KernelComponentFactoryGfx1151).
+    arch = ArchTrait(
+        "gfx115",
+        preprocessor_check="defined(__gfx115__) && !defined(__gfx1151__)",
+    )
 
     @staticmethod
     def check_d64_tile(tile, pipeline) -> bool:
@@ -1738,6 +1742,51 @@ class KernelComponentFactoryGfx115(KernelComponentFactoryGfx11):
             result[(128, 128)] = [FmhaFwdTileSize(128,  64,  32, 128,  32,  128,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,   6),
                                  FmhaFwdTileSize(128,  64,  64, 128,  32,  128,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,   6)]  # fmt: skip
             result[(256, 256)][0] = FmhaFwdTileSize(128,  64,  32, 256,  32,  256,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,  -1)  # fmt: skip
+        return result
+
+
+class KernelComponentFactoryGfx1151(KernelComponentFactoryGfx115):
+    arch = ArchTrait("gfx1151")
+
+    @staticmethod
+    def _stages_whole_k(tile) -> bool:
+        # One K LDS stage per key step (bk0 = head dim).
+        return tile.F_bk0 == tile.F_bk0max
+
+    @staticmethod
+    def _is_biased(pipeline) -> bool:
+        # Measured faster only with elementwise bias and no dropout or head padding;
+        # plain, masked-only and ALiBi inputs keep the gfx115 tiles.
+        return (
+            pipeline.F_bias == "bias"
+            and pipeline.F_dropout == "f"
+            and pipeline.F_dpad == "f"
+        )
+
+    @classmethod
+    def check_d128_tile(cls, tile, pipeline) -> bool:
+        if cls._stages_whole_k(tile):
+            return cls._is_biased(pipeline)
+        return super().check_d128_tile(tile, pipeline)
+
+    @classmethod
+    def get_hdim_tile_size_dict(cls, dtype: str) -> Optional[dict]:
+        result = super().get_hdim_tile_size_dict(dtype)
+        if dtype in cls._DT_FP16_BF16:
+            # With elementwise bias and 64 <= Q <= 384 (not a single row): 64 rows and 32-key
+            # steps, staging K once per step. Longer queries and long keys keep the gfx115
+            # tiles: a 128-row whole-K tile is slower for fp16 and with a causal mask.
+            m64_d128_constraint = (
+                "t.bias_type == bias_enum::elementwise_bias && "
+                "a.max_seqlen_q >= 64 && a.max_seqlen_q <= 384 && a.seqlen_k <= 4096"
+            )
+            m64 = FmhaFwdTileSize( 64,  32, 128, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 16,  16, 16, 16,  -1, CppConstraint(m64_d128_constraint))  # fmt: skip
+            # Tiles stay ordered by bm0; any family M64 tile keeps priority.
+            tiles = result[(128, 128)]
+            first_m128 = next(
+                (i for i, t in enumerate(tiles) if t.F_bm0 >= 128), len(tiles)
+            )
+            result[(128, 128)] = tiles[:first_m128] + [m64] + tiles[first_m128:]
         return result
 
 
@@ -3172,6 +3221,8 @@ def _tune_config_pick_base(target: str):
         return KernelComponentFactoryGfx950
     if target.startswith("gfx9"):
         return KernelComponentFactoryGfx9
+    if target.startswith("gfx1151"):
+        return KernelComponentFactoryGfx1151
     if target.startswith("gfx115"):
         return KernelComponentFactoryGfx115
     if target.startswith(("gfx117", "gfx11-7-generic")):
@@ -3306,6 +3357,13 @@ def _build_custom_tune_factory(cfg: dict):
     if not target:
         raise ValueError("[CustomTuneFactory] JSON 'target' field is required")
     base = _tune_config_pick_base(target)
+    if base is KernelComponentFactoryGfx1151:
+        # User tiles are not restricted to the elementwise-bias pipelines.
+        base = type(
+            "KernelComponentFactoryGfx1151Tune",
+            (KernelComponentFactoryGfx115,),
+            {"arch": KernelComponentFactoryGfx1151.arch},
+        )
 
     tiles_by_dtype = _parse_tune_config_tiles(cfg.get("tiles", {}))
     dtypes_whitelist = tuple(cfg.get("dtypes", ()))
@@ -3317,7 +3375,11 @@ def _build_custom_tune_factory(cfg: dict):
     )
 
     class CustomTuneFactory(base):
-        # arch inherited from base
+        # arch inherited from base, except that a gfx115 config also covers gfx1151,
+        # which the gfx115 factory itself leaves to KernelComponentFactoryGfx1151.
+        arch = (
+            ArchTrait("gfx115") if base is KernelComponentFactoryGfx115 else base.arch
+        )
 
         @classmethod
         def supported_dtypes(cls) -> Tuple[str]:
@@ -3346,6 +3408,17 @@ def _build_custom_tune_factory(cfg: dict):
     return CustomTuneFactory
 
 
+def _expand_family_targets(targets: List[str]) -> List[str]:
+    # The gfx115 family target also covers gfx1151, which has its own factory.
+    # A tune config replaces the factories, so there is nothing to add.
+    expanded = list(targets)
+    if _load_custom_tune_config() is not None:
+        return expanded
+    if "gfx115" in expanded and "gfx1151" not in expanded:
+        expanded.append("gfx1151")
+    return expanded
+
+
 def get_factory(target: str):
     # Highest priority: JSON-driven tune-config factory.
     tune_cfg = _load_custom_tune_config()
@@ -3361,6 +3434,8 @@ def get_factory(target: str):
         return KernelComponentFactoryGfx950
     if target.startswith("gfx9"):
         return KernelComponentFactoryGfx9
+    if target.startswith("gfx1151"):
+        return KernelComponentFactoryGfx1151
     if target.startswith("gfx115"):
         return KernelComponentFactoryGfx115
     if target.startswith(("gfx117", "gfx11-7-generic")):
@@ -3597,7 +3672,7 @@ def get_fwd_blobs(
     padding_replacements = {}
     api_pool = FmhaFwdApiPool()
 
-    factories = get_factories_for_targets(targets, get_factory)
+    factories = get_factories_for_targets(_expand_family_targets(targets), get_factory)
 
     for factory, dtype in ((f, t) for f in factories for t in f.supported_dtypes()):
         d = factory.get_hdim_tile_size_dict(dtype)
