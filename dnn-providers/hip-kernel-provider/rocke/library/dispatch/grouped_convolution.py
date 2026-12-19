@@ -1418,6 +1418,39 @@ def _wgrad_reduce_grid_reason(ident: KernelIdentity, req: ConvGroupedRequest) ->
     return wgrad_reduce_grid_reason(_wgrad_reduce_spec(ident, req))
 
 
+def _wgrad_reduce_step(
+    reduce_id: "KernelIdentity", reduce_spec, ws_buf: str
+) -> "ConvLaunchStep":
+    """Stage 2 (``direct_wgrad_reduce``) launch step for a two-stage wgrad plan.
+
+    Reads ``reduce_id``'s grid, block and signature from ``reduce_spec``
+    (:class:`~kernels.common.conv_wgrad_workspace_reduce.WgradReduceSpec`) and
+    binds the workspace buffer named ``ws_buf`` as the input.  The output is
+    always ``"dw"``.  Called from every two-stage plan site so the kernargs
+    structure has one home."""
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        wgrad_reduce_grid,
+        wgrad_reduce_signature,
+    )
+
+    return ConvLaunchStep(
+        identity=reduce_id,
+        grid=wgrad_reduce_grid(reduce_spec),
+        block=(reduce_spec.block_size, 1, 1),
+        signature=tuple(wgrad_reduce_signature(reduce_spec)),
+        buffers=(ws_buf, None, "dw"),
+        kernargs=(
+            ("buf", ws_buf, 0),
+            ("buf", "dw", 0),
+            ("i32", reduce_spec.wg_M),
+            ("i32", reduce_spec.wg_N),
+            ("bytes", ws_buf),
+            ("bytes", "dw"),
+            ("i32", reduce_spec.groups),
+        ),
+    )
+
+
 def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
     assert isinstance(req, ConvGroupedRequest)
     if spec.is_direct:
@@ -1636,32 +1669,13 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             from kernels.common.conv_implicit_gemm_wgrad_two_stage import (
                 wgrad_workspace_nbytes,
             )
-            from kernels.common.conv_wgrad_workspace_reduce import (
-                wgrad_reduce_grid,
-                wgrad_reduce_signature,
-            )
 
             (reduce_id,) = spec.helpers
             p = _conv_problem(req)
             reduce_spec = _wgrad_reduce_spec(ident, req)
             ws_bytes = wgrad_workspace_nbytes(p, reduce_spec.ws_replicas)
             s1 = dataclasses.replace(step(args), ws_buffer="ws")
-            s2 = ConvLaunchStep(
-                identity=reduce_id,
-                grid=wgrad_reduce_grid(reduce_spec),
-                block=(reduce_spec.block_size, 1, 1),
-                signature=tuple(wgrad_reduce_signature(reduce_spec)),
-                buffers=("ws", None, "dw"),
-                kernargs=(
-                    ("buf", "ws", 0),
-                    ("buf", "dw", 0),
-                    ("i32", reduce_spec.wg_M),
-                    ("i32", reduce_spec.wg_N),
-                    ("bytes", "ws"),
-                    ("bytes", "dw"),
-                    ("i32", p.groups),
-                ),
-            )
+            s2 = _wgrad_reduce_step(reduce_id, reduce_spec, "ws")
             return ConvLaunchPlan(
                 (s1, s2),
                 workspaces={"ws": ws_bytes},
@@ -1742,11 +1756,6 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         # The pass adds into ws_replicas fp32 copies of dW in a zeroed
         # workspace; direct_wgrad_reduce folds them into the fp32 dW, as
         # benchmarks/common/direct_kernel_sweep.direct_plan's two-stage leg.
-        from kernels.common.conv_wgrad_workspace_reduce import (
-            wgrad_reduce_grid,
-            wgrad_reduce_signature,
-        )
-
         (reduce_id,) = spec.helpers
         launch_spec, _ = _direct_launch_spec(ident, req)
         args = ConvArgs.from_problem(problem, direction="wgrad")
@@ -1754,22 +1763,7 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         reduce_spec = direct_wgrad_reduce_spec(
             ident.algorithm, problem, direct_wgrad_replicas(launch_spec)
         )
-        fold = ConvLaunchStep(
-            identity=reduce_id,
-            grid=wgrad_reduce_grid(reduce_spec),
-            block=(reduce_spec.block_size, 1, 1),
-            signature=tuple(wgrad_reduce_signature(reduce_spec)),
-            buffers=("ws_wgrad", None, "dw"),
-            kernargs=(
-                ("buf", "ws_wgrad", 0),
-                ("buf", "dw", 0),
-                ("i32", reduce_spec.wg_M),
-                ("i32", reduce_spec.wg_N),
-                ("bytes", "ws_wgrad"),
-                ("bytes", "dw"),
-                ("i32", reduce_spec.groups),
-            ),
-        )
+        fold = _wgrad_reduce_step(reduce_id, reduce_spec, "ws_wgrad")
         workspaces = direct_wgrad_workspaces(ident.algorithm, launch_spec)
         return ConvLaunchPlan(
             (conv, fold),
@@ -2020,11 +2014,7 @@ def _gfx942_wgrad_two_stage_plan(
     from kernels.common.conv_implicit_gemm_wgrad_two_stage import (
         wgrad_workspace_nbytes,
     )
-    from kernels.common.conv_wgrad_workspace_reduce import (
-        WgradReduceSpec,
-        wgrad_reduce_grid,
-        wgrad_reduce_signature,
-    )
+    from kernels.common.conv_wgrad_workspace_reduce import WgradReduceSpec
 
     (reduce_id,) = spec.helpers
     reduce_spec = WgradReduceSpec(
@@ -2033,22 +2023,7 @@ def _gfx942_wgrad_two_stage_plan(
         groups=problem.groups,
         ws_replicas=_ws_replicas(spec.identity),
     )
-    fold = ConvLaunchStep(
-        reduce_id,
-        wgrad_reduce_grid(reduce_spec),
-        (reduce_spec.block_size, 1, 1),
-        tuple(wgrad_reduce_signature(reduce_spec)),
-        ("ws", None, "dw"),
-        kernargs=(
-            ("buf", "ws", 0),
-            ("buf", "dw", 0),
-            ("i32", reduce_spec.wg_M),
-            ("i32", reduce_spec.wg_N),
-            ("bytes", "ws"),
-            ("bytes", "dw"),
-            ("i32", problem.groups),
-        ),
-    )
+    fold = _wgrad_reduce_step(reduce_id, reduce_spec, "ws")
     ws_bytes = wgrad_workspace_nbytes(problem, _ws_replicas(spec.identity))
     return ConvLaunchPlan(
         (dataclasses.replace(conv, ws_buffer="ws"), fold),
