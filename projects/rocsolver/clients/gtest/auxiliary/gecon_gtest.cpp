@@ -52,7 +52,10 @@ const vector<vector<int>> matrix_size_range = {
     // normal (valid) samples
     {12, 12},
     {20, 25},
-    {33, 50}};
+    {33, 50},
+    // several waves (the LACN2 iteration is shared by the threads of a block)
+    {65, 65},
+    {100, 120}};
 
 const vector<vector<int64_t>> matrix_size_range_64 = {
     // quick return
@@ -63,14 +66,17 @@ const vector<vector<int64_t>> matrix_size_range_64 = {
     // normal (valid) samples
     {12, 12},
     {20, 25},
-    {33, 50}};
+    {33, 50},
+    // several waves (the LACN2 iteration is shared by the threads of a block)
+    {65, 65},
+    {100, 120}};
 
 // for daily_lapack tests
 const vector<vector<int>> large_matrix_size_range
-    = {{192, 192}, {640, 800}, {1024, 1200}, {2048, 2050}};
+    = {{192, 192}, {257, 260}, {640, 800}, {1024, 1200}, {2048, 2050}};
 
 const vector<vector<int64_t>> large_matrix_size_range_64
-    = {{192, 192}, {640, 800}, {1024, 1200}, {2547, 2550}};
+    = {{192, 192}, {257, 260}, {640, 800}, {1024, 1200}, {2547, 2550}};
 
 template <typename I>
 Arguments gecon_setup_arguments(gecon_tuple<I> tup)
