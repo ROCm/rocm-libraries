@@ -665,10 +665,12 @@ inline hipError_t segmented_radix_sort_impl(
 /// \param [in] end_offsets iterator to the first element in the range of ending offsets.
 /// \param [in] begin_bit [optional] index of the first (least significant) bit used in
 /// key comparison. Must be in range <tt>[0; 8 * sizeof(Key))</tt>. Default value: \p 0.
-/// Non-default value not supported for floating-point key-types.
+/// For floating-point keys, the bits are those of the order-preserving encoding of the key:
+/// the sign bit is set for non-negative keys, all bits are flipped for negative keys, and -0.0 is
+/// encoded as +0.0.
 /// \param [in] end_bit [optional] past-the-end index (most significant) bit used in
 /// key comparison. Must be in range <tt>(begin_bit; 8 * sizeof(Key)]</tt>. Default
-/// value: \p <tt>8 * sizeof(Key)</tt>. Non-default value not supported for floating-point key-types.
+/// value: \p <tt>8 * sizeof(Key)</tt>.
 /// \param [in] stream [optional] HIP stream object. Default is \p 0 (default stream).
 /// \param [in] debug_synchronous [optional] If true, synchronization after every kernel
 /// launch is forced in order to check for errors. Default value is \p false.
@@ -800,10 +802,12 @@ inline hipError_t segmented_radix_sort_keys(void*              temporary_storage
 /// \param [in] end_offsets iterator to the first element in the range of ending offsets.
 /// \param [in] begin_bit [optional] index of the first (least significant) bit used in
 /// key comparison. Must be in range <tt>[0; 8 * sizeof(Key))</tt>. Default value: \p 0.
-/// Non-default value not supported for floating-point key-types.
+/// For floating-point keys, the bits are those of the order-preserving encoding of the key:
+/// the sign bit is set for non-negative keys, all bits are flipped for negative keys, and -0.0 is
+/// encoded as +0.0.
 /// \param [in] end_bit [optional] past-the-end index (most significant) bit used in
 /// key comparison. Must be in range <tt>(begin_bit; 8 * sizeof(Key)]</tt>. Default
-/// value: \p <tt>8 * sizeof(Key)</tt>. Non-default value not supported for floating-point key-types.
+/// value: \p <tt>8 * sizeof(Key)</tt>.
 /// \param [in] stream [optional] HIP stream object. Default is \p 0 (default stream).
 /// \param [in] debug_synchronous [optional] If true, synchronization after every kernel
 /// launch is forced in order to check for errors. Default value is \p false.
@@ -940,10 +944,12 @@ inline hipError_t segmented_radix_sort_keys_desc(void*              temporary_st
 /// \param [in] end_offsets iterator to the first element in the range of ending offsets.
 /// \param [in] begin_bit [optional] index of the first (least significant) bit used in
 /// key comparison. Must be in range <tt>[0; 8 * sizeof(Key))</tt>. Default value: \p 0.
-/// Non-default value not supported for floating-point key-types.
+/// For floating-point keys, the bits are those of the order-preserving encoding of the key:
+/// the sign bit is set for non-negative keys, all bits are flipped for negative keys, and -0.0 is
+/// encoded as +0.0.
 /// \param [in] end_bit [optional] past-the-end index (most significant) bit used in
 /// key comparison. Must be in range <tt>(begin_bit; 8 * sizeof(Key)]</tt>. Default
-/// value: \p <tt>8 * sizeof(Key)</tt>. Non-default value not supported for floating-point key-types.
+/// value: \p <tt>8 * sizeof(Key)</tt>.
 /// \param [in] stream [optional] HIP stream object. Default is \p 0 (default stream).
 /// \param [in] debug_synchronous [optional] If true, synchronization after every kernel
 /// launch is forced in order to check for errors. Default value is \p false.
@@ -1093,10 +1099,12 @@ inline hipError_t segmented_radix_sort_pairs(void*                temporary_stor
 /// \param [in] end_offsets iterator to the first element in the range of ending offsets.
 /// \param [in] begin_bit [optional] index of the first (least significant) bit used in
 /// key comparison. Must be in range <tt>[0; 8 * sizeof(Key))</tt>. Default value: \p 0.
-/// Non-default value not supported for floating-point key-types.
+/// For floating-point keys, the bits are those of the order-preserving encoding of the key:
+/// the sign bit is set for non-negative keys, all bits are flipped for negative keys, and -0.0 is
+/// encoded as +0.0.
 /// \param [in] end_bit [optional] past-the-end index (most significant) bit used in
 /// key comparison. Must be in range <tt>(begin_bit; 8 * sizeof(Key)]</tt>. Default
-/// value: \p <tt>8 * sizeof(Key)</tt>. Non-default value not supported for floating-point key-types.
+/// value: \p <tt>8 * sizeof(Key)</tt>.
 /// \param [in] stream [optional] HIP stream object. Default is \p 0 (default stream).
 /// \param [in] debug_synchronous [optional] If true, synchronization after every kernel
 /// launch is forced in order to check for errors. Default value is \p false.
@@ -1236,10 +1244,12 @@ inline hipError_t segmented_radix_sort_pairs_desc(void*                temporary
 /// \param [in] end_offsets iterator to the first element in the range of ending offsets.
 /// \param [in] begin_bit [optional] index of the first (least significant) bit used in
 /// key comparison. Must be in range <tt>[0; 8 * sizeof(Key))</tt>. Default value: \p 0.
-/// Non-default value not supported for floating-point key-types.
+/// For floating-point keys, the bits are those of the order-preserving encoding of the key:
+/// the sign bit is set for non-negative keys, all bits are flipped for negative keys, and -0.0 is
+/// encoded as +0.0.
 /// \param [in] end_bit [optional] past-the-end index (most significant) bit used in
 /// key comparison. Must be in range <tt>(begin_bit; 8 * sizeof(Key)]</tt>. Default
-/// value: \p <tt>8 * sizeof(Key)</tt>. Non-default value not supported for floating-point key-types.
+/// value: \p <tt>8 * sizeof(Key)</tt>.
 /// \param [in] stream [optional] HIP stream object. Default is \p 0 (default stream).
 /// \param [in] debug_synchronous [optional] If true, synchronization after every kernel
 /// launch is forced in order to check for errors. Default value is \p false.
@@ -1373,10 +1383,12 @@ inline hipError_t segmented_radix_sort_keys(void*               temporary_storag
 /// \param [in] end_offsets iterator to the first element in the range of ending offsets.
 /// \param [in] begin_bit [optional] index of the first (least significant) bit used in
 /// key comparison. Must be in range <tt>[0; 8 * sizeof(Key))</tt>. Default value: \p 0.
-/// Non-default value not supported for floating-point key-types.
+/// For floating-point keys, the bits are those of the order-preserving encoding of the key:
+/// the sign bit is set for non-negative keys, all bits are flipped for negative keys, and -0.0 is
+/// encoded as +0.0.
 /// \param [in] end_bit [optional] past-the-end index (most significant) bit used in
 /// key comparison. Must be in range <tt>(begin_bit; 8 * sizeof(Key)]</tt>. Default
-/// value: \p <tt>8 * sizeof(Key)</tt>. Non-default value not supported for floating-point key-types.
+/// value: \p <tt>8 * sizeof(Key)</tt>.
 /// \param [in] stream [optional] HIP stream object. Default is \p 0 (default stream).
 /// \param [in] debug_synchronous [optional] If true, synchronization after every kernel
 /// launch is forced in order to check for errors. Default value is \p false.
@@ -1514,10 +1526,12 @@ inline hipError_t segmented_radix_sort_keys_desc(void*               temporary_s
 /// \param [in] end_offsets iterator to the first element in the range of ending offsets.
 /// \param [in] begin_bit [optional] index of the first (least significant) bit used in
 /// key comparison. Must be in range <tt>[0; 8 * sizeof(Key))</tt>. Default value: \p 0.
-/// Non-default value not supported for floating-point key-types.
+/// For floating-point keys, the bits are those of the order-preserving encoding of the key:
+/// the sign bit is set for non-negative keys, all bits are flipped for negative keys, and -0.0 is
+/// encoded as +0.0.
 /// \param [in] end_bit [optional] past-the-end index (most significant) bit used in
 /// key comparison. Must be in range <tt>(begin_bit; 8 * sizeof(Key)]</tt>. Default
-/// value: \p <tt>8 * sizeof(Key)</tt>. Non-default value not supported for floating-point key-types.
+/// value: \p <tt>8 * sizeof(Key)</tt>.
 /// \param [in] stream [optional] HIP stream object. Default is \p 0 (default stream).
 /// \param [in] debug_synchronous [optional] If true, synchronization after every kernel
 /// launch is forced in order to check for errors. Default value is \p false.
@@ -1666,10 +1680,12 @@ inline hipError_t segmented_radix_sort_pairs(void*                 temporary_sto
 /// \param [in] end_offsets iterator to the first element in the range of ending offsets.
 /// \param [in] begin_bit [optional] index of the first (least significant) bit used in
 /// key comparison. Must be in range <tt>[0; 8 * sizeof(Key))</tt>. Default value: \p 0.
-/// Non-default value not supported for floating-point key-types.
+/// For floating-point keys, the bits are those of the order-preserving encoding of the key:
+/// the sign bit is set for non-negative keys, all bits are flipped for negative keys, and -0.0 is
+/// encoded as +0.0.
 /// \param [in] end_bit [optional] past-the-end index (most significant) bit used in
 /// key comparison. Must be in range <tt>(begin_bit; 8 * sizeof(Key)]</tt>. Default
-/// value: \p <tt>8 * sizeof(Key)</tt>. Non-default value not supported for floating-point key-types.
+/// value: \p <tt>8 * sizeof(Key)</tt>.
 /// \param [in] stream [optional] HIP stream object. Default is \p 0 (default stream).
 /// \param [in] debug_synchronous [optional] If true, synchronization after every kernel
 /// launch is forced in order to check for errors. Default value is \p false.

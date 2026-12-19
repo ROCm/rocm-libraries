@@ -109,20 +109,37 @@ auto invoke_merge_sort_block_merge(
 {
     using key_type = typename std::iterator_traits<KeysIterator>::value_type;
     (void)decomposer;
-    (void)bit;
-    (void)current_radix_bits;
-    return merge_sort_block_merge<Config>(temporary_storage,
-                                          storage_size,
-                                          keys_output,
-                                          values_output,
-                                          size,
-                                          sort_items_per_block,
-                                          radix_merge_compare<Descending, false, key_type>(),
-                                          stream,
-                                          debug_synchronous,
-                                          keys_buffer,
-                                          values_buffer,
-                                          no_allocate_tmp_buffer);
+    if(current_radix_bits == sizeof(key_type) * 8)
+    {
+        return merge_sort_block_merge<Config>(temporary_storage,
+                                              storage_size,
+                                              keys_output,
+                                              values_output,
+                                              size,
+                                              sort_items_per_block,
+                                              radix_merge_compare<Descending, false, key_type>(),
+                                              stream,
+                                              debug_synchronous,
+                                              keys_buffer,
+                                              values_buffer,
+                                              no_allocate_tmp_buffer);
+    }
+    else
+    {
+        return merge_sort_block_merge<Config>(
+            temporary_storage,
+            storage_size,
+            keys_output,
+            values_output,
+            size,
+            sort_items_per_block,
+            radix_merge_compare_float_bits<Descending, key_type>(bit, current_radix_bits),
+            stream,
+            debug_synchronous,
+            keys_buffer,
+            values_buffer,
+            no_allocate_tmp_buffer);
+    }
 }
 
 template<class Config,
