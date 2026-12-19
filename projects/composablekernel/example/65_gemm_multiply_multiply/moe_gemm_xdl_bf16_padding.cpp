@@ -12,6 +12,7 @@
 #include <iostream>
 #include <numeric>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,10 @@
 
 #ifndef MOE_STAGE
 #define MOE_STAGE 1
+#endif
+// Stage-1 activation (ck::Activation): 1 is silu_and_mul, 4 is gelu_tanh_and_mul.
+#ifndef MOE_ACTOP
+#define MOE_ACTOP 1
 #endif
 
 template <ck::index_t... Is>
@@ -49,7 +54,22 @@ struct TypeCast
     }
 };
 
-static constexpr bool IsStage1 = MOE_STAGE == 1;
+static constexpr bool IsStage1     = MOE_STAGE == 1;
+static constexpr ck::index_t ActOP = MOE_ACTOP;
+static_assert(ActOP == ck::Activation::silu_and_mul || ActOP == ck::Activation::gelu_tanh_and_mul,
+              "the reference implements silu_and_mul and gelu_tanh_and_mul only");
+// MOE_NO_SCALES leaves out the scale code, so the instance must reject scale pointers.
+#ifdef MOE_NO_SCALES
+static constexpr bool HasScales = false;
+#else
+static constexpr bool HasScales = true;
+#endif
+// MOE_UNIFORM_ROWS gives each stage-2 wave whole output rows, so the epilogue preloads token ids.
+#ifdef MOE_UNIFORM_ROWS
+using CDEClusterStage2 = S<1, 4, 1, 64>;
+#else
+using CDEClusterStage2 = S<1, 8, 1, 32>;
+#endif
 static constexpr auto GemmSpec = ck::tensor_operation::device::GemmSpecialization::NKPadding;
 static constexpr ck::index_t MPerBlock = IsStage1 ? 32 : 64;
 static constexpr ck::index_t NPerXdl   = 16;
@@ -65,7 +85,7 @@ using DeviceOpStage1 = ck::tensor_operation::device::DeviceMoeGemm<
     S<8, 32, 1>, S<1, 0, 2>, S<1, 0, 2>, 2, 8, 8, 0,
     2, 1, S<1, 32, 1, 8>, S<8, 1, 8>,
     ck::BlockGemmPipelineScheduler::Intrawave, ck::BlockGemmPipelineVersion::v1,
-    ck::Activation::silu_and_mul, false, true, false, true, ck::index_t, BF16>;
+    ActOP, false, true, false, true, ck::index_t, BF16, BF16, BF16, BF16, false, HasScales>;
 
 using DeviceOpStage2 = ck::tensor_operation::device::DeviceMoeGemm<
     Row, Col, DsLayout, Row, BF16, BF16, DsDataType, BF16, F32, F32,
@@ -73,9 +93,9 @@ using DeviceOpStage2 = ck::tensor_operation::device::DeviceMoeGemm<
     256, 64, 128, 64, 8, 8, 16, 16, 4, 2,
     S<8, 32, 1>, S<1, 0, 2>, S<1, 0, 2>, 2, 8, 8, 0,
     S<8, 32, 1>, S<1, 0, 2>, S<1, 0, 2>, 2, 8, 8, 0,
-    2, 2, S<1, 8, 1, 32>, S<2, 1, 2, 1>,
+    2, 2, CDEClusterStage2, S<2, 1, 2, 1>,
     ck::BlockGemmPipelineScheduler::Intrawave, ck::BlockGemmPipelineVersion::v3,
-    0, false, false, true, true, ck::index_t, BF16>;
+    0, false, false, true, true, ck::index_t, BF16, BF16, BF16, BF16, false, HasScales>;
 // clang-format on
 
 using DeviceOpInstance = std::conditional_t<IsStage1, DeviceOpStage1, DeviceOpStage2>;
@@ -212,35 +232,65 @@ int main(int argc, char* argv[])
     b_dev.ToDevice(b_preshuffled.data());
     e_dev.SetZero(); // stage 2 accumulates with atomic adds
 
-    auto device_op = DeviceOpInstance{};
-    auto invoker   = device_op.MakeInvoker();
-    auto argument  = device_op.MakeArgument(
-        sorted_token_ids_dev.GetDeviceBuffer(),
-        sorted_expert_ids_dev.GetDeviceBuffer(),
-        max_token_id_dev.GetDeviceBuffer(),
-        a_dev.GetDeviceBuffer(),
-        b_dev.GetDeviceBuffer(),
-        std::array<const void*, 3>{
-            nullptr, nullptr, IsStage1 ? nullptr : sorted_weights_dev.GetDeviceBuffer()},
-        e_dev.GetDeviceBuffer(),
-        tokens,
-        topk,
-        sorted_size,
-        N,
-        K,
-        K,
-        K,
-        std::array<ck::index_t, 3>{1, 1, 0},
-        N,
-        1,
-        PassThrough{},
-        PassThrough{},
-        TypeCast{});
+    auto device_op     = DeviceOpInstance{};
+    auto invoker       = device_op.MakeInvoker();
+    auto make_argument = [&](const std::array<const void*, 3>& p_ds) {
+        return device_op.MakeArgument(sorted_token_ids_dev.GetDeviceBuffer(),
+                                      sorted_expert_ids_dev.GetDeviceBuffer(),
+                                      max_token_id_dev.GetDeviceBuffer(),
+                                      a_dev.GetDeviceBuffer(),
+                                      b_dev.GetDeviceBuffer(),
+                                      p_ds,
+                                      e_dev.GetDeviceBuffer(),
+                                      tokens,
+                                      topk,
+                                      sorted_size,
+                                      N,
+                                      K,
+                                      K,
+                                      K,
+                                      std::array<ck::index_t, 3>{1, 1, 0},
+                                      N,
+                                      1,
+                                      PassThrough{},
+                                      PassThrough{},
+                                      TypeCast{});
+    };
+    // No A or B scales; stage 2 multiplies by the routed weights.
+    const std::array<const void*, 3> p_ds{
+        nullptr, nullptr, IsStage1 ? nullptr : sorted_weights_dev.GetDeviceBuffer()};
+    auto argument = make_argument(p_ds);
 
     if(!device_op.IsSupportedArgument(argument))
     {
         std::cout << device_op.GetTypeString() << " does not support this problem" << std::endl;
         return 1;
+    }
+
+    // An A or B scale pointer is accepted with scale code and rejected without it, also at launch.
+    const auto rejected = [&](const auto& arg) {
+        if(device_op.IsSupportedArgument(arg))
+            return false;
+        try
+        {
+            invoker.Run(arg, StreamConfig{nullptr, false});
+        }
+        catch(const std::runtime_error&)
+        {
+            return true;
+        }
+        return false;
+    };
+    for(int i = 0; i < 2; ++i)
+    {
+        auto p_ds_scaled = p_ds;
+        p_ds_scaled[i]   = sorted_weights_dev.GetDeviceBuffer();
+        if(rejected(make_argument(p_ds_scaled)) == HasScales)
+        {
+            std::cout << "Error: scale pointer " << i << " is "
+                      << (HasScales ? "rejected" : "accepted") << std::endl;
+            return 1;
+        }
     }
 
     invoker.Run(argument, StreamConfig{nullptr, false});
@@ -270,8 +320,13 @@ int main(int argc, char* argv[])
                             gate += to_f32(x[k]) * to_f32(wg[k]);
                             up += to_f32(x[k]) * to_f32(wu[k]);
                         }
-                        e_ref[(static_cast<size_t>(t) * topk + j) * N + n] =
-                            gate / (1.f + std::exp(-gate)) * up;
+                        const float act =
+                            ActOP == ck::Activation::gelu_tanh_and_mul
+                                ? 0.5f * gate *
+                                      (1.f + std::tanh(0.7978845608f *
+                                                       (gate + 0.044715f * gate * gate * gate)))
+                                : gate / (1.f + std::exp(-gate));
+                        e_ref[(static_cast<size_t>(t) * topk + j) * N + n] = act * up;
                     }
                     else
                     {
