@@ -713,6 +713,8 @@ hiptensorStatus_t hiptensor::ckbackend::contract(hiptensorHandle_t            ha
         return checkResult;
     }
 
+    // The solution this call runs, and its part in Plan Cache autotuning. Taken after the checks,
+    // because a call they refuse would count as a failed run of the candidate it reserved.
     auto trial = autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
         hiptensor::AutotuneOps::Autotune_Contraction, handle, plan);
 

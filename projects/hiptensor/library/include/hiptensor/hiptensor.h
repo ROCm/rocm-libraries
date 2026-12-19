@@ -157,7 +157,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] descC Tensor descriptor for C.
 //! @param[in] modeC Array with `nmodeC` entries representing tensor C's modes.
 //! @param[in] opC Unary operator applied to each element of C. Not checked when `descC` is NULL.
-//! @param[in] descD Tensor descriptor for D. Its modes and extents must match C's; its strides and mode order may differ, except for complex types
+//! @param[in] descD Tensor descriptor for D. Its modes and extents must match C's; its strides and mode order may differ, except for complex types.
 //! @param[in] modeD Array with `nmodeD` entries representing tensor D's modes.
 //! @param[in] descCompute Data type used for intermediate computation of \f$T = A * B\f$.
 //! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When data type combinations or operations aren't supported.
@@ -414,7 +414,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorContract(const hiptensorHandle_t han
 //! @param[in] descD Tensor descriptor for D.
 //! @param[in] modeD Array representing tensor D's modes.
 //! @param[in] opD Unary operator applied to each element of D. Not checked when `descD` is NULL.
-//! @param[in] descE Tensor descriptor for E (output). Its modes and extents must match D's; its strides and mode order may differ, except for complex types on the Composable Kernel backend.
+//! @param[in] descE Tensor descriptor for E (output). Its modes and extents must match D's; its strides and mode order may differ, except for complex types.
 //! @param[in] modeE Array representing tensor E's modes.
 //! @param[in] descCompute Data type used for intermediate computation.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.

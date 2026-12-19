@@ -103,7 +103,7 @@ namespace hiptensor
                        || hasSameLayout(in.modes, in.strides, out.modes, out.extents, out.strides);
             }
 
-            // Tells whether a scale removes its term from the result: a term with a sero scale does
+            // Tells whether a scale removes its term from the result: a term with a zero scale does
             // not take part in it. Reads the host scalar in the plan's compute type; a complex
             // scalar is zero when both of its parts are. A null scalar is not zero.
             bool isZero(void const* value, hiptensorComputeDescriptor_t compute)
