@@ -230,18 +230,20 @@ namespace rocalution
     {
         log_debug(this, "PairwiseAMG::ClearLocal()", this->build_);
 
-        if(this->build_ == true)
+        if(!this->build_ && this->hierarchy_)
         {
-            for(int i = 0; i < this->levels_ - 1; ++i)
-            {
-                free_host(&this->rG_level_[i]);
-            }
-
-            this->dim_level_.clear();
-            this->Gsize_level_.clear();
-            this->rGsize_level_.clear();
-            this->rG_level_.clear();
+            // Build() will reuse this hierarchy, including its maps for ReBuildNumeric().
+            return;
         }
+
+        for(auto& map : this->rG_level_)
+        {
+            free_host(&map);
+        }
+        this->dim_level_.clear();
+        this->Gsize_level_.clear();
+        this->rGsize_level_.clear();
+        this->rG_level_.clear();
     }
 
     template <class OperatorType, class VectorType, typename ValueType>
