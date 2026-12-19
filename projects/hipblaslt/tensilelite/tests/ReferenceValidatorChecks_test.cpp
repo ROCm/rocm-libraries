@@ -25,6 +25,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include <cmath>
 #include <complex>
 #include <cstdlib>
 #include <iostream>
@@ -342,7 +343,8 @@ namespace
         std::vector<T>   ref(n), res(n);
         for(size_t i = 0; i < n; i++)
             ref[i] = res[i] = typedValue<T>(int(i));
-        res[5] = T(ref[5].real(), static_cast<typename T::value_type>(7));
+        res[5] = static_cast<T>(
+            std::complex<float>(static_cast<std::complex<float>>(ref[5]).real(), 7.0f));
 
         std::string const oneWrong = "Found 1 incorrect values in "
                                      + std::to_string(tensor.totalLogicalElements())
@@ -361,6 +363,35 @@ namespace
         EXPECT_TRUE(failed);
         EXPECT_NE(out.find("Check failed in output tensor"), std::string::npos) << out;
         EXPECT_EQ(countOccurrences(out, oneWrong), 1u) << out;
+    }
+
+    // A ComplexHalf or ComplexBFloat16 result one unit in the last place from the reference
+    // is within the component's tolerance, which is wider than the ComplexFloat tolerance.
+    template <typename T>
+    void checkComponentTolerance(ReferenceValidator& v, rocisa::DataType type, float spacingAtThree)
+    {
+        SCOPED_TRACE(ToString(type) + " component tolerance");
+        TensorDescriptor tensor("D", type, {4, 3});
+        size_t const     n = tensor.totalAllocatedElements();
+        std::vector<T>   ref(n), res(n);
+        for(size_t i = 0; i < n; i++)
+            ref[i] = res[i] = typedValue<T>(int(i));
+        ASSERT_EQ(static_cast<std::complex<float>>(ref[5]), std::complex<float>(3.0f, 0.0f));
+        res[5] = T(3.0f + spacingAtThree, 0.0f);
+        ASSERT_NE(res[5], ref[5]);
+
+        bool failed = true;
+        auto out    = captureOut([&] {
+            failed = v.checkResults(tensor,
+                                    ref.data(),
+                                    res.data(),
+                                    n,
+                                    false,
+                                    IndexRange::all(n),
+                                    -1.0,
+                                    BoundsCheckMode::Disable);
+        });
+        EXPECT_FALSE(failed) << out;
     }
 
     struct ValidationOutcome
@@ -416,9 +447,18 @@ TEST_F(ReferenceValidatorChecksTest, CheckResultsEveryOutputType)
     checkType<int64_t>(*h.validator, rocisa::DataType::Int64);
     checkType<BFloat16>(*h.validator, rocisa::DataType::BFloat16);
     checkType<int8_t>(*h.validator, rocisa::DataType::Int8);
+    checkType<ComplexHalf>(*h.validator, rocisa::DataType::ComplexHalf);
+    checkType<ComplexBFloat16>(*h.validator, rocisa::DataType::ComplexBFloat16);
 
     checkImaginaryOnly<std::complex<float>>(*h.validator, rocisa::DataType::ComplexFloat);
     checkImaginaryOnly<std::complex<double>>(*h.validator, rocisa::DataType::ComplexDouble);
+    checkImaginaryOnly<ComplexHalf>(*h.validator, rocisa::DataType::ComplexHalf);
+    checkImaginaryOnly<ComplexBFloat16>(*h.validator, rocisa::DataType::ComplexBFloat16);
+
+    checkComponentTolerance<ComplexHalf>(
+        *h.validator, rocisa::DataType::ComplexHalf, std::ldexp(1.0f, -9));
+    checkComponentTolerance<ComplexBFloat16>(
+        *h.validator, rocisa::DataType::ComplexBFloat16, std::ldexp(1.0f, -6));
 }
 
 TEST_F(ReferenceValidatorChecksTest, CheckResultsRejectsUnsupportedAndMissingData)
