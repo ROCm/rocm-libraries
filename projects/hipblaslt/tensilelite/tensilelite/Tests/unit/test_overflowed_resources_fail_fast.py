@@ -281,6 +281,9 @@ _DIRECT_ASSIGNMENT_ALLOWLIST = {
     ("KernelWriter.py", "KernelWriter.kernelBody"),
     # Runs inside _initKernel, which ductile calls alone; _getKernelSource stops after it.
     ("Components/Subtile/SubtileLdsLayout.py", "applyLdsLayout"),
+    # Raises at once; _getKernelSource catches it and generates the kernel again without the
+    # PAP next-tile record, so it is a retry, not a rejection to report.
+    ("Components/PersistentLoop.py", "PersistentKernelState.papReclaimRecord"),
 }
 
 
