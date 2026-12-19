@@ -166,6 +166,9 @@ static inline constexpr bool stores_output_via_tdm_v = []() {
 }();
 
 template <typename T>
+using has_virtual_sink_flag = decltype(T::kEnableVirtualSink);
+
+template <typename T>
 using has_global_causal_order = decltype(T::kUsesGlobalCausalOrder);
 
 template <typename T>
@@ -1780,15 +1783,7 @@ struct FmhaFwdKernel
             // Scheduled TDM tiles require exact Q/V head dimensions matching the tile shape.
             if(kargs.hdim_q != FmhaPipeline::kQKHeaddim || kargs.hdim_v != FmhaPipeline::kN1)
                 return false;
-            // The generated no-virtual-sink specialization omits the finite
-            // sink normalization. kHasSink controls retained mask tokens and
-            // cannot be used to infer whether sink_ptr is present.
-            if constexpr(!FmhaPipeline::kEnableVirtualSink)
-            {
-                if(kargs.sink_ptr != nullptr)
-                    return false;
-            }
-            // Codegen repeats the head-dim, sink_ptr, and async O-store checks below so the
+            // Codegen repeats the head-dim, sink_ptr, and async O-store checks so the
             // dispatcher falls back to qr_tdm when they are not satisfied.
             if constexpr(kUseAsyncLdsOStore)
             {
@@ -1865,6 +1860,15 @@ struct FmhaFwdKernel
                         bits(kargs.batch_stride_q_descale) | bits(kargs.batch_stride_k_descale);
                 if(offsets % FmhaPipeline::kMxQkScaleAlign != 0)
                     return reject("MX Q/K descale pointers and strides must align to a scale row.");
+            }
+        }
+        else if constexpr(is_detected<detail::has_virtual_sink_flag, FmhaPipeline>::value)
+        {
+            // kHasSink controls retained mask tokens, independently of the virtual sink logit.
+            if constexpr(!FmhaPipeline::kEnableVirtualSink)
+            {
+                if(kargs.sink_ptr != nullptr)
+                    return false;
             }
         }
 
