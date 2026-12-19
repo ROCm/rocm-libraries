@@ -11,16 +11,14 @@ triggers it, so the table cannot drift from the decline text.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import pytest
 
 from dispatch.attention_spec import load_spec
 from dispatch.attention_spec.explain import explain
+from rocke.assets import library_root
 
-README = (
-    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "README.md"
-)
+README = library_root() / "dispatch" / "attention_spec" / "README.md"
 
 _BASE = {
     "schema_version": 1, "dtype": "bf16", "batch": 2, "heads": {"q": 8},

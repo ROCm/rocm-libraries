@@ -1402,7 +1402,9 @@ def request_document(
     """Build the Form B JSON document corresponding to ``tailored`` (from :func:`.tailor.tailor`).
 
     ``load_request(request_document(tailor(spec)))`` produces requests equal to
-    ``tailor(spec)``.
+    ``tailor(spec)``. Raises :class:`SpecError` for tailoring declines and for
+    ``inputs.bias_key_lengths``, a padding-bias hint Form B cannot carry
+    (dropping it would change the generated bias).
     """
     if not tailored:
         raise SpecError("request", "tailored mapping must not be empty")
@@ -1440,6 +1442,12 @@ def request_document(
         inputs = spec.inputs
     elif first.doc is not None:
         inputs = first.doc.inputs
+    if inputs is not None and inputs.bias_key_lengths is not None:
+        raise SpecError(
+            "inputs.bias_key_lengths",
+            "cannot export the padding-bias hint: Form B inputs carry seed and "
+            "std only, and dropping it would change the generated bias",
+        )
 
     doc = RequestDoc(
         fwd=fwd_entry,

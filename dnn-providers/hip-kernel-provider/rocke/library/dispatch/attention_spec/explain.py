@@ -325,29 +325,50 @@ def asked_band_for_request(req):
     from dispatch.attention.common import Alignment, AttentionBand
     from rocke.numeric.sdpa_reference import window_to_hipdnn_left
 
+    mask_type = AttentionMaskType(req.mask_type)
+    causal_kind = mask_type in (
+        AttentionMaskType.TOP_LEFT_CAUSAL,
+        AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+    )
     explicit_window = (
         req.window_left is not None
         or (req.window_right is not None and int(req.window_right) >= 0)
         or bool(req.window_bottom_right)
     )
     if explicit_window:
-        left = (
-            None
-            if req.window_left is None
-            else window_to_hipdnn_left(int(req.window_left))
-        )
-        right = (
-            None
-            if req.window_right is None or int(req.window_right) < 0
-            else int(req.window_right)
-        )
-        align = (
-            Alignment.BOTTOM_RIGHT
-            if bool(req.window_bottom_right)
-            else Alignment.TOP_LEFT
-        )
+        # The window_* fields are the RDNA kernels' own API, so their defaults
+        # are the ones ``dispatch.attention.gfx1151._window_bounds`` /
+        # ``mask_arguments`` define: an unset ``window_right`` is 0 for a
+        # causal kind or under a left bound, and a causal kind sets the
+        # alignment (the request checks keep right_bound / diagonal_alignment
+        # unset beside these fields).
+        if req.window_left is not None:
+            left = window_to_hipdnn_left(int(req.window_left))
+        elif int(req.sliding_window) > 0:
+            left = int(req.sliding_window)
+        else:
+            left = None
+        if req.window_right is not None:
+            right = None if int(req.window_right) < 0 else int(req.window_right)
+        elif causal_kind or left is not None:
+            right = 0
+        else:
+            right = None
+        if causal_kind:
+            align = (
+                Alignment.BOTTOM_RIGHT
+                if mask_type == AttentionMaskType.BOTTOM_RIGHT_CAUSAL
+                else Alignment.TOP_LEFT
+            )
+        else:
+            align = (
+                Alignment.BOTTOM_RIGHT
+                if bool(req.window_bottom_right)
+                else Alignment.TOP_LEFT
+            )
+        if left is None and right is None:
+            return AttentionBand(None, None, Alignment.BOTTOM_RIGHT)
         return AttentionBand(left, right, align)
-    mask_type = AttentionMaskType(req.mask_type)
     left = int(req.sliding_window) if int(req.sliding_window) > 0 else None
     if mask_type == AttentionMaskType.TOP_LEFT_CAUSAL:
         return AttentionBand(left, 0, Alignment.TOP_LEFT)
@@ -407,9 +428,13 @@ def _request_band_refusal(req, runtime: RequestRuntime | None, result) -> str | 
     )
 
 
-def kernel_name(result, path: str) -> str:
+def kernel_name(result, path: str, total_q: int | None = None) -> str:
     """The kernel a forward dispatch result launches on ``path`` (what
     ``explain`` reports as ``selected.kernel`` and ``run`` as ``kernels``).
+
+    ``total_q``: the real number of query tokens (``sum(seq_lens_q)`` for a
+    ragged / paged request), the count the unified route's launch uses to pick
+    its path. ``None`` keeps the request's ``batch * seqlen_q``.
 
     The generic unified route (``attention_unified_2d`` / ``_3d``) has no
     launcher of its own: its callers run ``run_unified_attention_torch`` with
@@ -435,9 +460,10 @@ def kernel_name(result, path: str) -> str:
             UNIFIED_2D_ALGORITHM,
             UNIFIED_3D_ALGORITHM,
         )
-        return unified_kernel_name(
-            attention_problem(request), "auto" if generic else path, request.arch
-        )
+        problem = attention_problem(request)
+        if total_q is not None:
+            problem = dataclasses.replace(problem, total_q=int(total_q))
+        return unified_kernel_name(problem, "auto" if generic else path, request.arch)
     name = getattr(spec, "kernel_name", None)
     if callable(name):
         try:
@@ -447,14 +473,14 @@ def kernel_name(result, path: str) -> str:
     return str(getattr(spec, "name", type(spec).__name__))
 
 
-def _fwd_selected(result) -> dict[str, Any]:
+def _fwd_selected(result, total_q: int | None = None) -> dict[str, Any]:
     path = str(getattr(result.spec, "path", "") or "")
     return {
         "candidate": result.candidate.name,
         "algorithm": result.candidate.algorithm,
         "spec_id": result.candidate.spec_id,
         "path": path,
-        "kernel": kernel_name(result, path),
+        "kernel": kernel_name(result, path, total_q),
         "kernel_id": _plain(dataclasses.asdict(result.kernel_id)),
         "explanation": list(result.explanation),
     }
@@ -477,6 +503,8 @@ def explain_fwd(
         entry = resolved.fwd
         assert entry is not None
         req = entry.request
+        rt = entry.runtime
+        total_q = sum(rt.seq_lens_q) if rt is not None and rt.seq_lens_q else None
         return _explain(
             "fwd",
             req,
@@ -485,11 +513,12 @@ def explain_fwd(
             dispatch=dispatch_attention,
             unsupported=unsupported,
             check=lambda result: _request_band_refusal(req, entry.runtime, result),
-            selected=_fwd_selected,
+            selected=lambda result: _fwd_selected(result, total_q),
             form="request",
             filled=entry.filled,
         )
     req = tailor_fwd(spec, arch=arch, num_cus=num_cus)
+    spec_total_q = sum(spec.varlen.seq_lens_q) if spec.varlen is not None else None
     return _explain(
         "fwd",
         req,
@@ -499,7 +528,7 @@ def explain_fwd(
         unsupported=unsupported,
         declines=fwd_declines(spec),
         check=lambda result: _band_refusal(spec, result),
-        selected=_fwd_selected,
+        selected=lambda result: _fwd_selected(result, spec_total_q),
     )
 
 

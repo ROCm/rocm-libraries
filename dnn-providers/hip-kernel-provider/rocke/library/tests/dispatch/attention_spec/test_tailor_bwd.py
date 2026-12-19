@@ -8,7 +8,6 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,10 +26,9 @@ from dispatch.attention_spec.tailor_bwd import (
 from kernels.common.attention_bwd_plan import AttnBwdRequest
 from kernels.common.attention_bwd_unified_plan import AttnBwdUnifiedRequest
 from rocke.numeric.sdpa_reference import keep
+from rocke.assets import library_root
 
-EXAMPLES = (
-    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
-)
+EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
 
 B, HQ, HKV, SQ, D = 2, 8, 2, 64, 128
 

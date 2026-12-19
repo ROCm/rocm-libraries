@@ -16,7 +16,7 @@ import pytest
 from benchmarks.common import attention_legacy_cli as L
 from benchmarks.common import attention_spec_convert as C
 
-BENCHMARKS = Path(C.__file__).resolve().parents[1]
+BENCHMARKS = C.BENCHMARKS
 
 
 class _Harness:
@@ -302,3 +302,33 @@ def test_sdpa_runs_the_gfx1151_list_checked():
     assert _option(argv, "--batches") == ["3"]
     assert _option(argv, "--arch") == ["gfx1151"]
     assert _option(argv, "--timing") == ["graph"]  # the script timed HIP graphs
+
+
+# ------------------------------------------------------------ correctness
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1250"])
+def test_prefill2d_checks_correctness_by_default(arch):
+    """The old script compared every variant to the reference: the wrapper
+    must not time a wrong kernel."""
+    h = _Harness()
+    assert L.prefill2d_main(arch, ["--limit", "1"], run_bench=h) == 0
+    assert h.runs
+    for _, argv in h.runs:
+        assert "--check" in argv
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_dense_checks_correctness_by_default(arch):
+    """The old dense script was the kernel's numeric gate."""
+    h = _Harness()
+    assert L.dense_main(arch, [], run_bench=h) == 0
+    _, argv = h.only
+    assert "--check" in argv
+
+
+def test_bench_arg_no_check_opts_out_last():
+    h = _Harness()
+    L.dense_main("gfx950", ["--bench-arg=--no-check"], run_bench=h)
+    _, argv = h.only
+    assert argv.index("--no-check") > argv.index("--check")

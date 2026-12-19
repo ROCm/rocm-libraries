@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from dispatch.attention_spec.spec import SpecList, load_spec
+from rocke.assets import library_root
 
 __all__ = [
     "ConversionError",
@@ -1093,7 +1094,7 @@ def shape_line_specs(
 
 # ----------------------------------------------------- the committed lists
 
-BENCHMARKS = Path(__file__).resolve().parents[1]
+BENCHMARKS = library_root() / "benchmarks"
 SPECS_DIR = BENCHMARKS / "specs"
 
 

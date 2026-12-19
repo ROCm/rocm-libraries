@@ -172,3 +172,36 @@ def test_explained_kernel_name_matches_production_builder(
     assert production.name == base_name + suffix
     assert kernel_name(result, result.spec.path) == production.name
     assert au.tiled_2d_kernel_name(problem, request.arch) == production.name
+
+
+def test_kernel_name_uses_the_real_query_token_count(monkeypatch):
+    """A ragged / paged request routes on ``sum(seq_lens_q)`` (what the launch
+    uses), not ``batch * seqlen_q``: ``kernel_name`` must name the kernel for
+    the same problem."""
+    import dispatch.attention.common as common
+
+    request = AttentionRequest(
+        batch=4,
+        nhead_q=8,
+        nhead_k=2,
+        seqlen_q=4096,
+        seqlen_k=4096,
+        hdim_q=128,
+        hdim_v=128,
+        dtype="bf16",
+        arch="gfx942",
+        num_cus=304,
+        mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+    )
+    result = dispatch_attention(request)
+    seen = []
+    real = common.unified_kernel_name
+
+    def spy(problem, path, arch):
+        seen.append(problem.total_q)
+        return real(problem, path, arch)
+
+    monkeypatch.setattr(common, "unified_kernel_name", spy)
+    kernel_name(result, result.spec.path)
+    kernel_name(result, result.spec.path, 4096 + 3)
+    assert seen == [4 * 4096, 4096 + 3]

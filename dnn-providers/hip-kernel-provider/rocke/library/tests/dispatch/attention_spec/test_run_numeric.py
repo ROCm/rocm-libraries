@@ -39,7 +39,6 @@ entry's per-test limit.
 from __future__ import annotations
 
 import dataclasses
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -48,6 +47,7 @@ from dispatch.attention_spec import load_spec, load_spec_list
 from dispatch.attention_spec.explain import explain
 from dispatch.attention_spec.run import NotRunnable
 from dispatch.attention_spec.spec import SeqLen, Target, Varlen
+from rocke.assets import library_root
 
 
 def _device_arch() -> str | None:
@@ -67,9 +67,7 @@ pytestmark = [
     pytest.mark.skipif(_ARCH is None, reason="needs a HIP device"),
 ]
 
-EXAMPLES = (
-    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
-)
+EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
 
 # Per arch, the examples allowed to skip (a direction declined, or not run
 # yet), and why.

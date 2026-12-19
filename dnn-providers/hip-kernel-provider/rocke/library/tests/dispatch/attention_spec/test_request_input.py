@@ -9,7 +9,6 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -41,10 +40,9 @@ from dispatch.attention_spec.spec import Inputs, SpecError
 from dispatch.attention_spec.tailor import tailor
 from kernels.common.attention_bwd_plan import AttnBwdRequest
 from kernels.common.attention_bwd_unified_plan import AttnBwdUnifiedRequest
+from rocke.assets import library_root
 
-EXAMPLES = (
-    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
-)
+EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
 _PACKAGE = EXAMPLES.parent
 _REQUEST_SCHEMA = json.loads(
     (_PACKAGE / "schema_request_v1.json").read_text(encoding="utf-8")
@@ -633,7 +631,7 @@ class TestRoundTripAndExplain:
         spec["bias"] = {"dtype": "fp32"}
         spec["inputs"] = {"seed": 17, "bias_key_lengths": [32] * spec["batch"]}
         spec = load_spec(spec)
-        with pytest.raises(SpecError, match="inputs.bias_key_lengths"):
+        with pytest.raises(SpecError, match="inputs.bias_key_lengths.*padding-bias"):
             request_document(tailor(spec, arch="gfx950", num_cus=256))
 
     @pytest.mark.parametrize(

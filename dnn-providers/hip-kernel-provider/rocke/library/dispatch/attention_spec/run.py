@@ -1644,7 +1644,7 @@ def _run_fwd(
     if _doc_fp8(spec):
         scalars.update(k_scale=1.0, v_scale=1.0)
     path = str(getattr(result.spec, "path", "") or "")
-    kernel = kernel_name(result, path)
+    kernel = kernel_name(result, path, sum(shapes.lens_q))
     close = None
 
     def make_launch(stream: int):

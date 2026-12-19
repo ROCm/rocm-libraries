@@ -15,7 +15,6 @@ import math
 import subprocess
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
@@ -23,10 +22,9 @@ from benchmarks.common import attention_spec_bench as B
 from benchmarks.common.attention_baselines import BaselineResult, load_baselines
 from dispatch.attention_spec.run import DirectionRun
 from dispatch.attention_spec.spec import SpecError, load_spec
+from rocke.assets import library_root
 
-EXAMPLES = (
-    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
-)
+EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
 _BASE = {
     "schema_version": 1, "dtype": "bf16", "batch": 1, "heads": {"q": 1},
     "seq_len": {"q": 4, "kv": 6}, "head_dim": 1, "fwd": {},

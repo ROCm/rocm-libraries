@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -14,10 +13,9 @@ from dispatch.attention_spec import SpecError, load_spec
 from dispatch.attention_spec.explain import explain, explain_fwd, supports, supports_fwd
 from dispatch.attention_spec.request_input import load_request, request_document
 from dispatch.attention_spec.tailor import tailor
+from rocke.assets import library_root
 
-EXAMPLES = (
-    Path(__file__).resolve().parents[3] / "dispatch" / "attention_spec" / "examples"
-)
+EXAMPLES = library_root() / "dispatch" / "attention_spec" / "examples"
 
 
 def _spec(**fields):
@@ -310,3 +308,83 @@ class TestCombined:
         assert json.loads(json.dumps(info)) == info
         ok = all(i["supported"] for i in info.values())
         assert ok == (name != "softcap_sinks" or arch == "gfx1151"), info
+
+
+class TestVarlenKernelName:
+    def test_selected_kernel_uses_the_real_query_token_count(self, monkeypatch):
+        """The unified route launches a varlen spec with ``total_q =
+        sum(seq_lens_q)``; explain must name the kernel for that problem."""
+        import dispatch.attention_spec.explain as E
+
+        seen = []
+        real = E.kernel_name
+
+        def spy(result, path, total_q=None):
+            seen.append(total_q)
+            return real(result, path, total_q)
+
+        monkeypatch.setattr(E, "kernel_name", spy)
+        spec = load_spec(EXAMPLES / "varlen_prefill.json")
+        info = explain_fwd(spec, arch="gfx950", num_cus=256)
+        assert info["supported"], info["reason"]
+        assert seen == [512 + 1024 + 2048]
+
+
+class TestRdnaExplicitWindowBand:
+    """``asked_band_for_request`` reads the RDNA ``window_*`` fields with the
+    defaults the RDNA kernels define (``gfx1151._window_bounds`` /
+    ``mask_arguments``), so a valid request is not declined with ``mask:``."""
+
+    @pytest.mark.parametrize(
+        "fields, want",
+        [
+            # causal kind + window_left, window_right unset: right = 0, kind's alignment
+            (dict(mask_type="BOTTOM_RIGHT_CAUSAL", window_left=127), (128, 0, "BR")),
+            (dict(mask_type="TOP_LEFT_CAUSAL", window_left=63), (64, 0, "TL")),
+            # causal kind with an unbounded left side is plain causal
+            (dict(mask_type="BOTTOM_RIGHT_CAUSAL", window_left=-1), (None, 0, "BR")),
+            # sliding window + window_left, window_right unset: right = 0
+            (dict(mask_type="SLIDING_WINDOW", window_left=31), (32, 0, "TL")),
+            (
+                dict(
+                    mask_type="SLIDING_WINDOW", window_left=31, window_bottom_right=True
+                ),
+                (32, 0, "BR"),
+            ),
+            # an explicit window_right = -1 keeps the right side unbounded
+            (
+                dict(mask_type="SLIDING_WINDOW", window_left=31, window_right=-1),
+                (32, None, "TL"),
+            ),
+            (dict(mask_type="NO_MASK", window_right=16), (None, 16, "TL")),
+        ],
+    )
+    def test_matches_the_rdna_kernel_band(self, fields, want):
+        from dispatch.attention import AttentionMaskType, AttentionRequest
+        from dispatch.attention.common import Alignment, AttentionBand
+        from dispatch.attention.gfx1151 import mask_arguments
+        from dispatch.attention_spec.explain import asked_band_for_request
+        from rocke.numeric.sdpa_reference import window_to_hipdnn_left
+
+        fields = dict(fields, mask_type=AttentionMaskType[fields["mask_type"]])
+        req = AttentionRequest(
+            batch=1,
+            nhead_q=8,
+            nhead_k=8,
+            seqlen_q=1024,
+            seqlen_k=1024,
+            hdim_q=64,
+            hdim_v=64,
+            dtype="fp16",
+            arch="gfx1151",
+            **fields,
+        )
+        align = {"BR": Alignment.BOTTOM_RIGHT, "TL": Alignment.TOP_LEFT}
+        asked = asked_band_for_request(req)
+        assert asked == AttentionBand(want[0], want[1], align[want[2]])
+        bottom_right, left, right = mask_arguments(req)
+        assert asked == AttentionBand(
+            window_to_hipdnn_left(left),
+            None if right < 0 else right,
+            Alignment.BOTTOM_RIGHT if bottom_right else Alignment.TOP_LEFT,
+        )

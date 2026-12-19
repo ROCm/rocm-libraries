@@ -327,9 +327,12 @@ def prefill2d_main(
     dtype = None if args.dtype == "all" else args.dtype
     doc = _select(doc, dtype=dtype, stride=args.stride, limit=args.limit)
 
+    # The old script compared every variant to the reference (--tol 0.05):
+    # never time a wrong kernel. ``--bench-arg=--no-check`` opts out.
     common = [
         "--direction",
         "fwd",
+        "--check",
         "--num-cus",
         str(args.num_cus),
         *_common_argv(arch, args),
@@ -471,7 +474,9 @@ def dense_main(
         mode=args.mode,
         pins=C.DENSE_PINS[arch],
     ).to_json()
-    options = ["--direction", "fwd", *_common_argv(arch, args)]
+    # The old script was the kernel's numeric gate: check by default
+    # (``--bench-arg=--no-check`` opts out).
+    options = ["--direction", "fwd", "--check", *_common_argv(arch, args)]
     if gfx950:
         for flag, knob in _DENSE_KNOBS.items():
             value = getattr(args, flag)
