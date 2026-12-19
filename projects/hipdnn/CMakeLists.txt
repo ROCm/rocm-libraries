@@ -75,6 +75,21 @@ else()
     message(STATUS "hipDNN: kernel ingestor disabled")
 endif()
 
+# Builds the UHD `onnx` adapter (RFC 0019 §7) against an installed ONNX Runtime that hipDNN
+# never fetches. Off by default: the runtime is a large dependency. When ON, the interface
+# target hipdnn_plugin_sdk_uhd_onnx exports HIPDNN_UHD_ENABLE_ONNX and the ONNX Runtime link.
+# A target that scores `onnx` models links it, in this tree or through the installed package
+# (find_package(hipdnn_plugin_sdk), then link hipdnn_plugin_sdk_uhd_onnx). hipdnn_plugin_sdk
+# itself carries neither, so libhipdnn_backend does not need the runtime to load. A binary that
+# does not link that target, and every binary when the option is OFF, refuses an `onnx`
+# descriptor by name.
+option(HIPDNN_ENABLE_UHD_ONNX
+    "Build the UHD onnx adapter against an installed ONNX Runtime (RFC 0019 §7)" OFF
+)
+if(HIPDNN_ENABLE_UHD_ONNX AND NOT HIPDNN_ENABLE_KERNEL_INGESTOR)
+    message(FATAL_ERROR "HIPDNN_ENABLE_UHD_ONNX=ON needs HIPDNN_ENABLE_KERNEL_INGESTOR=ON")
+endif()
+
 # uhd_gen's tests (tools/CMakeLists.txt) and TestUhdGenArtifact skip when the trainer's Python
 # dependencies or hipdnn_uhd_features are missing, so a local build without them still passes.
 # Set in CI so a missing prerequisite fails configure or the test instead of passing silently.
