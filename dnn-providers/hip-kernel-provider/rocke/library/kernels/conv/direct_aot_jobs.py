@@ -2862,11 +2862,14 @@ _DW_GEOMS.update(
         "w56v8": (8, 56, 4, 8, 32),
         "w56v8h16": (16, 56, 4, 8, 16),
         "t8p8": (8, 8, 2, 4, 8),
+        "w56v8r2": (8, 56, 2, 8, 16),
+        "w64v8r2": (16, 64, 2, 8, 8),
     }
 )
 _NCHW_DW_DOT2: Dict[str, Dict[Tuple[int, int], Tuple[str, ...]]] = {
     DIRECT_NCHW_DW_FWD: {
         (3, 1): ("big", "mid", "small", "w56v8", "w56v8h16"),
+        (3, 2): ("big", "w56v8r2", "w64v8r2"),
         (5, 2): ("mid", "t8p8"),
         (7, 1): ("small", "h28", "w56v8"),
     },
