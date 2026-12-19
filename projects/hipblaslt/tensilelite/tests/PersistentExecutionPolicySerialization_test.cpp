@@ -269,12 +269,14 @@ namespace
             ContractionSolution solution;
             solution.sizeMapping.workAssignment = assignment;
             solution.internalArgsSupport.version = 3;
-            EXPECT_NO_THROW(solution.validatePersistentLoopArgs());
+            EXPECT_NO_THROW(solution.validateKernelArgumentDescriptor());
             EXPECT_FALSE(solution.sizeMapping.hasStaticAssignment());
             EXPECT_FALSE(solution.sizeMapping.hasDynamicAssignment());
             EXPECT_FALSE(solution.sizeMapping.hasHybridAssignment());
-            solution.internalArgsSupport.persistentLoopArgsVersion = 1;
-            EXPECT_THROW(solution.validatePersistentLoopArgs(), std::runtime_error);
+            auto dataParallelV1 = ContractionSolution::Create({}, 1);
+            dataParallelV1->sizeMapping.workAssignment = assignment;
+            dataParallelV1->internalArgsSupport.version = 3;
+            EXPECT_THROW(dataParallelV1->validateKernelArgumentDescriptor(), std::runtime_error);
         }
     }
 
@@ -340,6 +342,14 @@ namespace
 #endif
             Serialization::MappingTraits<T, Serialization::PolicyMappingOutput>::mapping(writer, value);
             return writer.fields;
+        }
+
+        // The internalArgsSupport map a solution writes.
+        ObjectMap outputInternalArgs(ContractionSolution const& solution)
+        {
+            Serialization::InternalArgsSupportRecord record{
+                solution.internalArgsSupport, solution.persistentLoopArgsVersion()};
+            return output(record);
         }
 
         SizeMapping readSize()
@@ -459,7 +469,7 @@ namespace
             defaults.matrixInstruction = {16, 16, 4, 1};
             defaults.waveGroup         = {2, 2};
             size                       = output(defaults);
-            ContractionSolution::InternalArgsSupport args;
+            Serialization::InternalArgsSupportRecord args;
             internalArgs = output(args);
             ContractionSolution::ProblemType type;
             type.operationIdentifier = "Contraction_l_Ailk_Bljk_Cijk_Dijk";
@@ -545,7 +555,7 @@ namespace
             problem["useScaleAlphaVec"] = object(mode);
             auto decoded = readSolution();
             EXPECT_EQ(decoded->problemType.useScaleAlphaVec, mode);
-            internalArgs = output(decoded->internalArgsSupport);
+            internalArgs = outputInternalArgs(*decoded);
             EXPECT_EQ(internalArgs.count("deviceScalarAlpha"), 0u);
             problem = output(decoded->problemType);
             EXPECT_EQ(readSolution()->problemType.useScaleAlphaVec, mode);
@@ -748,7 +758,7 @@ namespace
         for(const auto& policy : policies)
         {
             canonical(policy);
-            EXPECT_EQ(readSolution()->internalArgsSupport.persistentLoopArgsVersion, 0);
+            EXPECT_EQ(readSolution()->persistentLoopArgsVersion(), 0);
         }
     }
 
@@ -773,9 +783,9 @@ namespace
     TEST_F(PersistentExecutionPolicySerializationTest, OccupancyProbeRoundTrips)
     {
         canonical(policies[4]);
-        ContractionSolution::InternalArgsSupport args;
-        args.occupancyProbe = true;
-        internalArgs        = output(args);
+        Serialization::InternalArgsSupportRecord args;
+        args.support.occupancyProbe = true;
+        internalArgs                = output(args);
         EXPECT_TRUE(readSolution()->internalArgsSupport.occupancyProbe);
     }
 
@@ -794,7 +804,7 @@ namespace
         {
             canonical(policy);
             if(std::string(policy.strategy) == "DataParallel")
-                EXPECT_EQ(readSolution()->internalArgsSupport.persistentLoopArgsVersion, 1);
+                EXPECT_EQ(readSolution()->persistentLoopArgsVersion(), 1);
             else
                 EXPECT_THROW(readSolution(), std::runtime_error);
         }
@@ -813,7 +823,7 @@ namespace
         internalArgs["version"] = object(3);
         auto decoded = readSolution();
         EXPECT_EQ(decoded->internalArgsSupport.version, 3);
-        EXPECT_EQ(decoded->internalArgsSupport.persistentLoopArgsVersion, 1);
+        EXPECT_EQ(decoded->persistentLoopArgsVersion(), 1);
     }
 
     TEST_F(PersistentExecutionPolicySerializationTest, UnknownArgumentLayoutVersionsAreRejected)
@@ -879,7 +889,7 @@ namespace
             internalArgs[c.key] = object(true);
             auto loaded         = readSolution();
             EXPECT_TRUE(loaded->internalArgsSupport.*c.member);
-            internalArgs = output(loaded->internalArgsSupport);
+            internalArgs = outputInternalArgs(*loaded);
             EXPECT_TRUE(readSolution()->internalArgsSupport.*c.member);
 
             // Older logic files omit the field: off.
@@ -914,26 +924,27 @@ namespace
         EXPECT_EQ(loaded->kernelName, "prebuilt_kernel_SK3_DP1");
         EXPECT_EQ(loaded->index, 17);
         EXPECT_EQ(loaded->internalArgsSupport.version, 2);
-        EXPECT_EQ(loaded->internalArgsSupport.persistentLoopArgsVersion, 0);
+        EXPECT_EQ(loaded->persistentLoopArgsVersion(), 0);
         EXPECT_TRUE(loaded->internalArgsSupport.perTileExtraIters);
         EXPECT_FALSE(loaded->internalArgsSupport.useUniversalArgs);
-        EXPECT_EQ(loaded->customKernel.name, descriptor.name);
-        EXPECT_TRUE(loaded->customKernel.generated);
-        EXPECT_EQ(loaded->customKernel.grid.x, CustomGridSize::StreamKWithBatch);
-        EXPECT_EQ(loaded->customKernel.grid.y, CustomGridSize::One);
-        EXPECT_EQ(loaded->customKernel.grid.z, CustomGridSize::One);
-        EXPECT_EQ(loaded->customKernel.macrotile.x, 128u);
-        EXPECT_EQ(loaded->customKernel.macrotile.y, 64u);
-        EXPECT_EQ(loaded->customKernel.threads.x, 256u);
-        ASSERT_EQ(loaded->customKernel.args.size(), descriptor.args.size());
+        EXPECT_EQ(loaded->getCustomKernel().name, descriptor.name);
+        EXPECT_TRUE(loaded->getCustomKernel().generated);
+        EXPECT_EQ(loaded->getCustomKernel().grid.x, CustomGridSize::StreamKWithBatch);
+        EXPECT_EQ(loaded->getCustomKernel().grid.y, CustomGridSize::One);
+        EXPECT_EQ(loaded->getCustomKernel().grid.z, CustomGridSize::One);
+        EXPECT_EQ(loaded->getCustomKernel().macrotile.x, 128u);
+        EXPECT_EQ(loaded->getCustomKernel().macrotile.y, 64u);
+        EXPECT_EQ(loaded->getCustomKernel().threads.x, 256u);
+        ASSERT_EQ(loaded->getCustomKernel().args.size(), descriptor.args.size());
         for(size_t i = 0; i < descriptor.args.size(); ++i)
         {
-            EXPECT_EQ(loaded->customKernel.args[i].type, descriptor.args[i].type);
-            EXPECT_EQ(loaded->customKernel.args[i].semantic, descriptor.args[i].semantic);
-            EXPECT_EQ(loaded->customKernel.args[i].padding, descriptor.args[i].padding);
-            EXPECT_EQ(loaded->customKernel.args[i].index, descriptor.args[i].index);
+            EXPECT_EQ(loaded->getCustomKernel().args[i].type, descriptor.args[i].type);
+            EXPECT_EQ(loaded->getCustomKernel().args[i].semantic, descriptor.args[i].semantic);
+            EXPECT_EQ(loaded->getCustomKernel().args[i].padding, descriptor.args[i].padding);
+            EXPECT_EQ(loaded->getCustomKernel().args[i].index, descriptor.args[i].index);
         }
-        auto emittedDescriptor = output(loaded->customKernel);
+        CustomKernel loadedDescriptor = loaded->getCustomKernel();
+        auto emittedDescriptor = output(loadedDescriptor);
         auto grid              = emittedDescriptor.at("grid").as<std::vector<std::string>>();
         EXPECT_EQ(grid, (std::vector<std::string>{"StreamKWithBatch", "One", "One"}));
     }
@@ -943,7 +954,7 @@ namespace
         size["clusterDim"] = object(std::vector<uint32_t>{2, 4, 1});
         auto legacy = readSolution();
         EXPECT_FALSE(legacy->usesStreamKSpatialCluster());
-        EXPECT_EQ(legacy->internalArgsSupport.persistentLoopArgsVersion, 0);
+        EXPECT_EQ(legacy->persistentLoopArgsVersion(), 0);
         EXPECT_EQ(legacy->sizeMapping.clusterDim.x, 2u);
         EXPECT_EQ(legacy->sizeMapping.clusterDim.y, 4u);
         internalArgs["persistentLoopArgsVersion"] = object(2);
@@ -957,8 +968,8 @@ namespace
         EXPECT_TRUE(decoded->usesStreamKSpatialCluster());
         EXPECT_EQ(decoded->sizeMapping.clusterDim.x, 2u);
         EXPECT_EQ(decoded->sizeMapping.clusterDim.y, 4u);
-        EXPECT_EQ(decoded->internalArgsSupport.persistentLoopArgsVersion, 2);
-        internalArgs = output(decoded->internalArgsSupport);
+        EXPECT_EQ(decoded->persistentLoopArgsVersion(), 2);
+        internalArgs = outputInternalArgs(*decoded);
         size = output(decoded->sizeMapping);
         EXPECT_TRUE(readSolution()->usesStreamKSpatialCluster());
     }

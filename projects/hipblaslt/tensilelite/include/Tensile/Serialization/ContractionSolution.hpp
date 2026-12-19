@@ -37,15 +37,12 @@ namespace TensileLite
 {
     namespace Serialization
     {
-        template <typename IO>
-        struct MappingTraits<std::shared_ptr<ContractionSolution>, IO>
+        // The serialized internalArgsSupport map. It also carries the persistent
+        // loop argument layout, which a solution takes only through Create().
+        struct InternalArgsSupportRecord
         {
-            static void mapping(IO& io, std::shared_ptr<ContractionSolution>& p)
-            {
-                PointerMappingTraits<ContractionSolution, IO>::mapping(io, p);
-            }
-
-            const static bool flow = false;
+            ContractionSolution::InternalArgsSupport support;
+            int                                      persistentLoopArgsVersion = 0;
         };
 
         template <typename IO>
@@ -53,6 +50,16 @@ namespace TensileLite
         {
             using iot = IOTraits<IO>;
             static void mapping(IO& io, ContractionSolution& s)
+            {
+                if(!iot::outputting(io))
+                {
+                    iot::setError(io, "Read ContractionSolution through its shared_ptr mapping.");
+                    return;
+                }
+                mapFields(io, s, true);
+            }
+
+            static void mapFields(IO& io, ContractionSolution& s, bool writing)
             {
                 iot::mapRequired(io, "name", s.solutionName);
                 iot::mapRequired(io, "kernelName", s.kernelName);
@@ -69,15 +76,45 @@ namespace TensileLite
                 iot::mapOptional(io, "linearModel", s.linearModel);
 
                 iot::mapRequired(io, "sizeMapping", s.sizeMapping);
-                iot::mapOptional(io, "customKernel", s.customKernel);
-                iot::mapRequired(io, "internalArgsSupport", s.internalArgsSupport);
-                // Read path only: this throws, and a throw out of a trait on the
-                // write path leaves the output half-built and bypasses the error
-                // list that finish() reports through. Re-encoding a solution that
-                // already loaded must not fail for a reason unrelated to encoding.
-                if(!iot::outputting(io))
-                    s.validatePersistentLoopArgs();
+                if(writing)
+                {
+                    // Reads take these two first, for Create().
+                    CustomKernel descriptor = s.getCustomKernel();
+                    iot::mapOptional(io, "customKernel", descriptor);
+                    InternalArgsSupportRecord internalArgsSupport{
+                        s.internalArgsSupport, s.persistentLoopArgsVersion()};
+                    iot::mapRequired(io, "internalArgsSupport", internalArgsSupport);
+                }
                 iot::mapRequired(io, "problemType", s.problemType);
+            }
+
+            const static bool flow = false;
+        };
+
+        template <typename IO>
+        struct MappingTraits<std::shared_ptr<ContractionSolution>, IO>
+        {
+            using iot = IOTraits<IO>;
+            static void mapping(IO& io, std::shared_ptr<ContractionSolution>& p)
+            {
+                if(iot::outputting(io))
+                {
+                    PointerMappingTraits<ContractionSolution, IO>::mapping(io, p);
+                    return;
+                }
+
+                CustomKernel descriptor;
+                iot::mapOptional(io, "customKernel", descriptor);
+                // Create() checks the descriptor's scheduling arguments against this version.
+                InternalArgsSupportRecord internalArgsSupport;
+                iot::mapRequired(io, "internalArgsSupport", internalArgsSupport);
+                auto solution = ContractionSolution::Create(
+                    std::move(descriptor), internalArgsSupport.persistentLoopArgsVersion);
+                solution->internalArgsSupport = internalArgsSupport.support;
+                MappingTraits<ContractionSolution, IO>::mapFields(io, *solution, false);
+                // mapFields has read the problem type, which the checks need.
+                solution->validateKernelArgumentDescriptor();
+                p = std::move(solution);
             }
 
             const static bool flow = false;
@@ -160,7 +197,7 @@ namespace TensileLite
                 {
                     // Validate names before ignoring inactive assignments or
                     // replacing selectors with their legacy equivalents.
-                    auto parsedStrategy = parseTileProcessingStrategy(strategy);
+                    auto parsedStrategy = enumFromString<TileProcessingStrategy>(strategy);
                     auto parsedAssignment = parseWorkAssignment(assignment);
                     // Prebuilt compatibility boundary: preserve names and ABI metadata.
                     bool hasLegacy = iot::hasKey(io, "streamK") || iot::hasKey(io, "streamKForceDPOnly");
@@ -267,13 +304,15 @@ namespace TensileLite
         };
 
         template <typename IO>
-        struct MappingTraits<ContractionSolution::InternalArgsSupport, IO>
+        struct MappingTraits<InternalArgsSupportRecord, IO>
         {
             using iot = IOTraits<IO>;
-            static void mapping(IO& io, ContractionSolution::InternalArgsSupport& s)
+            static void mapping(IO& io, InternalArgsSupportRecord& record)
             {
+                auto& s = record.support;
                 iot::mapRequired(io, "version", s.version);
-                iot::mapOptional(io, "persistentLoopArgsVersion", s.persistentLoopArgsVersion, 0);
+                iot::mapOptional(
+                    io, "persistentLoopArgsVersion", record.persistentLoopArgsVersion, 0);
                 iot::mapRequired(io, "gsu", s.gsu);
                 iot::mapRequired(io, "wgm", s.wgm);
                 iot::mapRequired(io, "staggerU", s.staggerU);

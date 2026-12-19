@@ -51,7 +51,7 @@ namespace TensileLite
      *    ClusterDim that is not x by y by 1 with x and y powers of two up to 8
      *    and 2 to 16 CUs in all, StreamKAtomic or PrefetchAcrossPersistent set,
      *    OutputAmaxD, a bias gradient, or a hand-written custom kernel
-     *    (ContractionSolution::validatePersistentLoopArgs);
+     *    (ContractionSolution::validateKernelArgumentDescriptor);
      *  - a custom kernel with a PersistentGrid argument at
      *    PersistentLoopArgsVersion 0, or at version 1 without ItersPerTile and
      *    PersistentGrid as adjacent unpadded uint32 arguments, with a legacy

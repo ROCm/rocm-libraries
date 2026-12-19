@@ -19,6 +19,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <set>
 #include <string>
 #ifndef _WIN32
@@ -113,8 +114,43 @@ namespace
         return files;
     }
 
-    void mutateEntries(const fs::path&                                               root,
-                       const std::function<void(TensileLite::ContractionSolution&)>& mutate)
+    // A solution's descriptor is fixed once the solution exists, so build a new
+    // one from a copy of the descriptor with one declared argument dropped. The
+    // other fields are the ones the library file stores.
+    std::shared_ptr<Solution> withoutArgument(const Solution&                      solution,
+                                              TensileLite::CustomArgSemantic const semantic)
+    {
+        auto       descriptor = solution.getCustomKernel();
+        auto&      args       = descriptor.args;
+        const auto dropped    = std::find_if(
+            args.begin(), args.end(), [&](const auto& arg) { return arg.semantic == semantic; });
+        JIT_REQUIRE("The stored record has no such semantic", dropped != args.end());
+        args.erase(dropped);
+
+        auto rebuilt
+            = Solution::Create(std::move(descriptor), solution.persistentLoopArgsVersion());
+        rebuilt->solutionName        = solution.solutionName;
+        rebuilt->kernelName          = solution.kernelName;
+        rebuilt->index               = solution.index;
+        rebuilt->solutionUid         = solution.solutionUid;
+        rebuilt->hardwarePredicate   = solution.hardwarePredicate;
+        rebuilt->problemPredicate    = solution.problemPredicate;
+        rebuilt->taskPredicate       = solution.taskPredicate;
+        rebuilt->debugKernel         = solution.debugKernel;
+        rebuilt->libraryLogicIndex   = solution.libraryLogicIndex;
+        rebuilt->ideals              = solution.ideals;
+        rebuilt->linearModel         = solution.linearModel;
+        rebuilt->sizeMapping         = solution.sizeMapping;
+        rebuilt->internalArgsSupport = solution.internalArgsSupport;
+        rebuilt->problemType         = solution.problemType;
+        rebuilt->validateKernelArgumentDescriptor();
+        return rebuilt;
+    }
+
+    // Replaces every solution in each published entry with what `rebuild` returns.
+    void rewriteEntries(
+        const fs::path&                                                            root,
+        const std::function<std::shared_ptr<Solution>(const Solution&)>& rebuild)
     {
         using Rows    = TensileLite::ProblemSelectionLibrary<Gemm, Solution>;
         using Single  = TensileLite::SingleSolutionLibrary<Gemm, Solution>;
@@ -135,11 +171,14 @@ namespace
             }
             auto master = std::dynamic_pointer_cast<hj::GemmMaster>(loaded);
             JIT_REQUIRE("The entry is not a solution library: " + file.string(), master != nullptr);
-            std::set<Solution*> seen;
-            auto                once = [&](const std::shared_ptr<Solution>& solution) {
-                if(!solution || !seen.insert(solution.get()).second)
+            std::map<Solution*, std::shared_ptr<Solution>> rebuilt;
+            auto once = [&](std::shared_ptr<Solution>& solution) {
+                if(!solution)
                     return;
-                mutate(*solution);
+                auto [entry, inserted] = rebuilt.try_emplace(solution.get());
+                if(inserted)
+                    entry->second = rebuild(*solution);
+                solution = entry->second;
             };
             for(auto& item : master->solutions)
                 once(item.second);
@@ -150,7 +189,7 @@ namespace
                 for(auto& row : rows->rows)
                     if(auto single = std::dynamic_pointer_cast<Single>(row.second))
                         once(single->solution);
-            JIT_REQUIRE("The entry has no solution to edit: " + file.string(), !seen.empty());
+            JIT_REQUIRE("The entry has no solution to edit: " + file.string(), !rebuilt.empty());
             const auto    bytes = TensileLite::MessagePackWriteLibraryData(*master);
             std::ofstream out(file, std::ios::binary | std::ios::trunc);
             out.write(reinterpret_cast<const char*>(bytes.data()),
@@ -264,13 +303,8 @@ TEST_CASE("an entry that lost AddressD is not reused in this revision", "[jit-gp
         JIT_REQUIRE("The code object does not declare AddressD",
                     text.find("AddressD") != std::string::npos);
     }
-    mutateEntries(revision, [](Solution& solution) {
-        auto&      args     = solution.customKernel.args;
-        const auto addressD = std::find_if(args.begin(), args.end(), [](const auto& arg) {
-            return arg.semantic == TensileLite::CustomArgSemantic::AddressD;
-        });
-        JIT_REQUIRE("The stored record has no AddressD semantic", addressD != args.end());
-        args.erase(addressD);
+    rewriteEntries(revision, [](const Solution& solution) {
+        return withoutArgument(solution, TensileLite::CustomArgSemantic::AddressD);
     });
 
     hj::JitLibrary fresh(root);

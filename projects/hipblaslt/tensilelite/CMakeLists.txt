@@ -101,6 +101,8 @@ set(TENSILELITE_HOST_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/EmbeddedData.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/EmbeddedLibrary.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/KernelArguments.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/KernelArguments/Rocroller/RocRollerSolution.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/KernelArguments/Rocroller/RocRollerStreamKArgs.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/KernelLanguageTypes.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/MLFeatures.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/MLPNet.cpp"

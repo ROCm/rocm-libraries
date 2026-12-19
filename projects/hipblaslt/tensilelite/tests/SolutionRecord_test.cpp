@@ -228,7 +228,7 @@ namespace
         auto const& args = solution.internalArgsSupport;
         add("internalArgsSupport.version", jsonNumber(args.version));
         add("internalArgsSupport.persistentLoopArgsVersion",
-            jsonNumber(args.persistentLoopArgsVersion));
+            jsonNumber(solution.persistentLoopArgsVersion()));
         add("internalArgsSupport.gsu", jsonBool(args.gsu));
         add("internalArgsSupport.wgm", jsonBool(args.wgm));
         add("internalArgsSupport.staggerU", jsonBool(args.staggerU));
@@ -311,7 +311,7 @@ namespace
 
         // Python records `customKernel: {}` for a state without one, which the
         // library reads as a default CustomKernel.
-        auto const&        kernel = solution.customKernel;
+        auto const&        kernel = solution.getCustomKernel();
         CustomKernel const none;
         if(kernel.name == none.name && kernel.args.empty() && kernel.macrotile == none.macrotile
            && kernel.threads == none.threads && kernel.grid == none.grid
