@@ -132,20 +132,22 @@ struct FlydslSdpaBwdDispatch
     std::string_view versioned;
 };
 
-const std::array<FlydslSdpaBwdDispatch, 11> FLYDSL_SDPA_BWD_DISPATCHES = {{
+const std::array<FlydslSdpaBwdDispatch, 12> FLYDSL_SDPA_BWD_DISPATCHES = {{
     {"hipkernel.flydsl_sdpa_bwd_split.prep.dispatch",
      FLYDSL_SDPA_BWD_SPLIT_PREP_DISPATCH_SYMBOL_V1},
     {"hipkernel.flydsl_sdpa_bwd_split.prep_sink.dispatch",
-     FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2},
+     FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V3},
     {"hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch",
      FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1},
     {"hipkernel.flydsl_sdpa_bwd_split.dkdv_split_q.dispatch",
-     FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1},
+     FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V2},
+    {"hipkernel.flydsl_sdpa_bwd_split.dkdv_u2_split_q.dispatch",
+     FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_SPLIT_Q_DISPATCH_SYMBOL_V1},
     {"hipkernel.flydsl_sdpa_bwd_split.dq.dispatch", FLYDSL_SDPA_BWD_SPLIT_DQ_DISPATCH_SYMBOL_V1},
     {"hipkernel.flydsl_sdpa_bwd_split.dq_reduce.dispatch",
      FLYDSL_SDPA_BWD_SPLIT_DQ_REDUCE_DISPATCH_SYMBOL_V1},
     {"hipkernel.flydsl_sdpa_bwd_split.dq_split_kv.dispatch",
-     FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1},
+     FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V2},
     {"hipkernel.flydsl_sdpa_bwd_split.dkdv_u2.dispatch",
      FLYDSL_SDPA_BWD_SPLIT_DKDV_U2_DISPATCH_SYMBOL_V1},
     {"hipkernel.flydsl_sdpa_bwd_split.dq_u2.dispatch",
@@ -169,11 +171,18 @@ TEST(TestIngestorDispatchAliases,
         EXPECT_TRUE(handler->supportsSavingAllLaunches()) << unversioned;
     }
 
-    const auto* prepSinkV1 = DispatchRegistry<Handle>::tryResolve(
-        std::string(FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1));
-    ASSERT_NE(prepSinkV1, nullptr);
-    EXPECT_TRUE(prepSinkV1->supportsSaving());
-    EXPECT_TRUE(prepSinkV1->supportsSavingAllLaunches());
+    for(const auto legacySymbol : {
+            FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1,
+            FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2,
+            FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1,
+            FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1,
+        })
+    {
+        const auto* legacy = DispatchRegistry<Handle>::tryResolve(std::string(legacySymbol));
+        ASSERT_NE(legacy, nullptr) << legacySymbol;
+        EXPECT_TRUE(legacy->supportsSaving()) << legacySymbol;
+        EXPECT_TRUE(legacy->supportsSavingAllLaunches()) << legacySymbol;
+    }
 }
 #endif // HIPDNN_ENGINE_FLYDSL
 

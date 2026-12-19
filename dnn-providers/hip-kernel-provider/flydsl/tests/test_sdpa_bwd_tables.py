@@ -48,7 +48,7 @@ DOMAIN = {
     "gqa_pack": {-1, 1},
     "sink": {-1, 1},
     "vec_tail": {-1, 1},
-    "bias_stage": {"auto", "direct"},
+    "bias_stage": {"auto", "direct", "lds"},
     "role_order": {"auto", "concat", "lpt"},
     "bias_f32": {-1, 1},
     "u2": {"auto", "dk", "dv", "dq"},
@@ -172,17 +172,17 @@ def test_the_superseded_pins_are_replaced_in_the_tables_and_the_reference(
 ) -> None:
     """Asserted against literals, not against the generator's own filter: a regression there would feed both sides."""
     in_tables = {to_spec(i, "gfx950").hash() for rows in tables.values() for i in rows}
-    assert sum(len(rows) for rows in tables.values()) == 2753
+    assert sum(len(rows) for rows in tables.values()) == 2789
     assert {op: len(rows) for op, rows in tables.items()} == {
         "sdpa_bwd_prep": 108,
-        "sdpa_bwd_dkdv": 1351,
-        "sdpa_bwd_dq": 954,
+        "sdpa_bwd_dkdv": 1383,
+        "sdpa_bwd_dq": 958,
         "sdpa_bwd_merged": 334,
         "sdpa_bwd_dbias_reduce": 3,
         "sdpa_bwd_dsink_reduce": 3,
     }
     for held in (in_tables, _reference().keys()):
-        assert len(held) == 2753
+        assert len(held) == 2789
         assert not held & SUPERSEDED.keys()
         assert set(SUPERSEDED.values()) <= held
 
@@ -302,8 +302,8 @@ def test_the_engines_pack_bound_covers_every_packed_row(tables, monkeypatch) -> 
 GFX11 = "gfx11-generic"
 GFX12 = "gfx12-generic"
 GENERIC_ARCHES = {
-    GFX11: ("sdpa_bwd_gfx11_reference.csv", [66, 274, 244, 3, 3], 86),
-    GFX12: ("sdpa_bwd_gfx12_reference.csv", [84, 356, 298, 3, 3], 104),
+    GFX11: ("sdpa_bwd_gfx11_reference.csv", [66, 296, 244, 3, 3], 86),
+    GFX12: ("sdpa_bwd_gfx12_reference.csv", [84, 380, 298, 3, 3], 104),
 }
 GFX11_SPLIT_OPS = [f"sdpa_bwd_{k}" for k in ("prep", "dkdv", "dq")]
 generic_arches = pytest.mark.parametrize("arch", GENERIC_ARCHES)

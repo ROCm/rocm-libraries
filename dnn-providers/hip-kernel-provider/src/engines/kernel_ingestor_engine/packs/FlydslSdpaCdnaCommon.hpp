@@ -141,9 +141,8 @@ inline constexpr std::string_view DIAG_OFFSET_TOKEN = "flydsl_sdpa_cdna.diag_off
 inline constexpr std::string_view WINDOW_TOKEN = "flydsl_sdpa_cdna.window_lo";
 /// The uid of the softmax-statistics (LSE) output, or NO_STATS when the graph wants none.
 inline constexpr std::string_view STATS_TOKEN = "flydsl_sdpa_cdna.stats.uid";
-/// 1 when the LSE output is the packed [B, H, Sq] the dual-wave kernel writes (or there is
-/// none); 0 when it has strides of its own, which only the generic kernel takes
-/// (vendored-kernel modification 20).
+/// 1 when the LSE output is packed [B, H, Sq] (or there is none); 0 when it has strides of
+/// its own, served by both the generic and dual-wave kernels.
 inline constexpr std::string_view STATS_PACKED_TOKEN = "flydsl_sdpa_cdna.stats.packed";
 /// 1 when V's strides differ from K's at an equal head dim. The generic kernel's
 /// direct-to-LDS path reads V through K's descriptor, so only the objects built on its
@@ -846,8 +845,9 @@ struct CdnaMask
  * mask at all), whose clamp shows each row every key to its right. An offset past Skv - Sq -- top-left with more queries than keys, or a band wider
  * than that -- lets the last rows' diagonals pass the keys: the generic kernel's prefill
  * objects clamp each row's diagonal to the last key (vendored-kernel modification 30), so
- * those rows see every key and the last KV tile's padding stays masked; the dual-wave and
- * split decode objects do not, and their kernel matchers decline such an offset
+ * those rows see every key and the last KV tile's padding stays masked; the dual-wave objects
+ * serve unpadded diagonals past the keys for `seqLenKv >= 256` (masking KV tail padding on
+ * causal builds too), while the split decode objects decline any such offset
  * (`diagonalPassesTheKeys`). An offset past
  * Skv - 1 shows every row every key, as Skv - 1 does, so it is stored as Skv - 1 and
  * stays within int32.
@@ -1396,6 +1396,8 @@ struct CdnaTile
     int64_t dvTile = 0;
     /// Explicit workgroup thread count when it differs from blockM * THREADS_PER_ROW (0 = default).
     int64_t blockThreads = 0;
+    int64_t blockN = SPLIT_TILE;
+    bool qkMask = false;
 };
 
 inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, CdnaFamily family)
@@ -1433,20 +1435,33 @@ inline std::optional<CdnaTile> candidateTile(const KernelDefinition& kernel, Cdn
         }
         dvTile = *headDimV / *dvSplit;
     }
+    const auto blockN = integerMetadata(kernel, BLOCK_N_FIELD);
+    if(blockN.has_value() && *blockN <= 0)
+    {
+        return std::nullopt;
+    }
+    const int64_t resolvedBlockN = blockN.value_or(SPLIT_TILE);
+    const bool qkMask = integerMetadata(kernel, QK_MASK_FIELD).value_or(0) != 0;
     int64_t blockThreads = 0;
     if(*splitKv == 0 && *dvSplit == 1 && (*blockM == 32 || *blockM == 64) && *packGqa == 0
        && integerMetadata(kernel, HEAD_DIM_FIELD).value_or(0) == 512
-       && integerMetadata(kernel, HEAD_DIM_V_FIELD).value_or(0) == 512
-       && integerMetadata(kernel, BLOCK_N_FIELD).value_or(64) == 32
-       && integerMetadata(kernel, QK_MASK_FIELD).value_or(0) == 0
-       && integerMetadata(kernel, HAS_BIAS_FIELD).value_or(0) == 0
+       && integerMetadata(kernel, HEAD_DIM_V_FIELD).value_or(0) == 512 && resolvedBlockN == 32
+       && !qkMask && integerMetadata(kernel, HAS_BIAS_FIELD).value_or(0) == 0
        && integerMetadata(kernel, HAS_SINK_FIELD).value_or(0) == 0
        && integerMetadata(kernel, HAS_DROPOUT_FIELD).value_or(0) == 0
        && stringMetadata(kernel, DTYPE_FIELD).value_or("") != "f32")
     {
         blockThreads = (*blockM / 16) * 64;
     }
-    return CdnaTile{false, *blockM, *splitKv == 1, *packGqa == 1, *dvSplit, dvTile, blockThreads};
+    return CdnaTile{false,
+                    *blockM,
+                    *splitKv == 1,
+                    *packGqa == 1,
+                    *dvSplit,
+                    dvTile,
+                    blockThreads,
+                    resolvedBlockN,
+                    qkMask};
 }
 
 /// Work-items per workgroup: blockM rows, each served by a fixed thread count per kernel family
@@ -1542,31 +1557,53 @@ inline int64_t candidateSplits(const SdpaProblem& problem,
         effectiveKvLen
             = std::clamp(std::min(problem.seqLenKv, maxKey), int64_t{1}, problem.seqLenKv);
     }
-    if(effectiveKvLen <= 128)
+    const int64_t effectiveSplitTile
+        = (causal != 0 && problem.headDim == 128 && problem.headDimV == 128 && !tile.qkMask
+           && tile.dvSplit == 1)
+              ? 128
+              : tile.blockN;
+    const int64_t minKvForSplit
+        = (problem.seqLenQ == 1 && windowLo == NO_WINDOW) ? effectiveSplitTile : 128;
+    if(effectiveKvLen <= minKvForSplit)
     {
         return 1;
     }
     const int64_t cu = computeUnits > 0 ? computeUnits : SPLIT_FALLBACK_COMPUTE_UNITS;
     const int64_t totalGrid = std::max<int64_t>(1, (*grid)[0]) * std::max<int64_t>(1, (*grid)[2]);
-    if(totalGrid >= 2 * cu)
+    const int64_t noSplitGridLimit
+        = (problem.seqLenQ == 1 && effectiveKvLen >= 512) ? (4 * cu) : (2 * cu);
+    if(totalGrid >= noSplitGridLimit)
     {
         return 1;
     }
     int64_t wgPerCu = 4;
-    if(effectiveKvLen < 512)
-    {
-        wgPerCu = SPLIT_WORKGROUPS_PER_UNIT;
-    }
-    else if(totalGrid <= cu && problem.seqLenQ == 1)
+    if(problem.seqLenQ == 1 && totalGrid <= cu)
     {
         wgPerCu = 6;
     }
+    else if(effectiveKvLen < 512)
+    {
+        wgPerCu = SPLIT_WORKGROUPS_PER_UNIT;
+    }
     const int64_t units = cu * wgPerCu;
     const int64_t byDevice = std::max<int64_t>(1, units / totalGrid);
-    const int64_t tiles = (effectiveKvLen + SPLIT_TILE - 1) / SPLIT_TILE;
-    const int64_t byWork = std::max<int64_t>(1, tiles / SPLIT_MIN_TILES);
-    const int64_t splitCap = (problem.seqLenQ == 1) ? 32 : 16;
+    const int64_t tiles = (effectiveKvLen + effectiveSplitTile - 1) / effectiveSplitTile;
+    int64_t minTiles = SPLIT_MIN_TILES;
+    if(problem.seqLenQ == 1 && totalGrid <= cu)
+    {
+        minTiles = 1;
+    }
+    else if(problem.seqLenQ == 1 && effectiveKvLen < 512)
+    {
+        minTiles = 2;
+    }
+    const int64_t byWork = std::max<int64_t>(1, tiles / minTiles);
+    const int64_t splitCap = (problem.seqLenQ == 1) ? 64 : 16;
     int64_t splits = std::min({byDevice, byWork, splitCap});
+    if(problem.seqLenQ == 1 && effectiveKvLen >= 2048 && totalGrid < 4 * cu)
+    {
+        splits = std::min({std::max<int64_t>(splits, 2), byWork, splitCap});
+    }
     if(problem.seqLenQ > 1)
     {
         constexpr size_t MAX_CHUNKED_WORKSPACE_BYTES = size_t{32} * 1024 * 1024;
@@ -1761,26 +1798,6 @@ inline bool familyKernelMatches(const MatchContext& context,
     {
         return false;
     }
-    const auto anyDiagonal = familyKnob(kernel, ANY_DIAGONAL_FIELD, family);
-    if(!anyDiagonal.has_value()
-       || (*anyDiagonal == 0 && (*diagOffset != 0 || *windowLo != NO_WINDOW)))
-    {
-        return false;
-    }
-    // The dual-wave and split decode objects mask the last KV tile's padding with their
-    // causal compare alone, so they serve only a diagonal that stays inside the keys (the
-    // generic prefill objects clamp it, vendored-kernel modification 30, at any query
-    // length).
-    if((tile->dualwave || tile->splitKv) && *boundCausal != 0
-       && diagonalPassesTheKeys(problem, *diagOffset))
-    {
-        return false;
-    }
-    // Padding runs on the generic kernel, whose objects read per-batch lengths (vendored-
-    // kernel modification 32); the dual-wave kernel takes none. The split decode objects
-    // keep the plain causal compare, so under padding they serve a bottom-right diagonal
-    // only, held inside the keys above and so inside every batch's own; a top-left one
-    // passes the keys of any batch with more queries than keys.
     const auto& varlenTokens = cdnaVarlenTokens();
     const auto seqLenQ = tryGetBoundInt(bound, varlenTokens.seqLenQ);
     const auto bottomRight = tryGetBoundInt(bound, DIAG_BOTTOM_RIGHT_TOKEN);
@@ -1789,7 +1806,26 @@ inline bool familyKernelMatches(const MatchContext& context,
         return false;
     }
     const bool padded = *seqLenQ != NO_SEQ_LEN;
-    if(padded && (tile->dualwave || (tile->splitKv && *boundCausal != 0 && *bottomRight == 0)))
+    const auto anyDiagonal = familyKnob(kernel, ANY_DIAGONAL_FIELD, family);
+    if(!anyDiagonal.has_value()
+       || (*anyDiagonal == 0
+           && (*diagOffset != 0 || *windowLo != NO_WINDOW || (padded && *boundCausal != 0))))
+    {
+        return false;
+    }
+    // Split decode objects mask the last KV tile's padding with their causal compare alone,
+    // so they serve only a diagonal that stays inside the keys. Dual-wave masks trailing KV
+    // padding explicitly and admits diagonals passing the keys when seqLenKv >= 256;
+    // shorter key lengths stay on the generic 64-row kernel to avoid 4-tile padding overhead.
+    if(*boundCausal != 0 && diagonalPassesTheKeys(problem, *diagOffset)
+       && (tile->splitKv || (tile->dualwave && problem.seqLenKv < 256)))
+    {
+        return false;
+    }
+    // Both generic and dual-wave kernels read per-batch lengths under padding; dual-wave and
+    // split decode objects keep the plain causal compare, so under padding they serve a
+    // bottom-right diagonal only (top-left passes the keys when a batch has Sq_b > Skv_b).
+    if(padded && (tile->dualwave || tile->splitKv) && *boundCausal != 0 && *bottomRight == 0)
     {
         return false;
     }
@@ -1848,14 +1884,13 @@ inline bool familyKernelMatches(const MatchContext& context,
     {
         return false;
     }
-    // Dual-wave supports causal SWA on any_diagonal=1 objects, but not non-causal SWA or an LSE
-    // with strides of its own (modification 20).
+    // Dual-wave supports causal SWA on any_diagonal=1 objects, but not non-causal SWA.
     if(tile->dualwave && *windowLo != NO_WINDOW && (*boundCausal == 0 || *anyDiagonal == 0))
     {
         return false;
     }
     const auto statsPacked = tryGetBoundInt(bound, STATS_PACKED_TOKEN);
-    if(!statsPacked.has_value() || (*statsPacked == 0 && tile->dualwave))
+    if(!statsPacked.has_value())
     {
         return false;
     }
@@ -1955,6 +1990,49 @@ inline bool isPreferredFor(const SdpaProblem& problem, const KernelDefinition& k
     return *value >= *low && (*high == 0 || *value < *high);
 }
 
+/// Scores a decode candidate: prefers the narrow 1-wave tile (`block_m == 32`) when the
+/// packed GQA query rows (`seq_len_q * (num_heads / num_kv_heads)`) fit in 32 rows.
+inline double decodeScore(const MatchContext& context, const KernelDefinition& kernel)
+{
+    auto score = static_cast<double>(kernel.priority);
+    const auto* attributes = sdpaNode(context);
+    if(attributes == nullptr)
+    {
+        return score;
+    }
+    const auto* q = findTensor(context, attributes->q_tensor_uid());
+    const auto* k = findTensor(context, attributes->k_tensor_uid());
+    if(q == nullptr || k == nullptr)
+    {
+        return score;
+    }
+    const auto problem = problemFor(*q, *k, findTensor(context, attributes->v_tensor_uid()));
+    const auto tile = candidateTile(kernel, CdnaFamily::DECODE);
+    if(!tile.has_value())
+    {
+        return score;
+    }
+    if(tile->qkMask)
+    {
+        const int64_t width
+            = std::max<int64_t>(integerMetadata(kernel, HEAD_DIM_FIELD).value_or(0), 1);
+        score -= static_cast<double>(width) * (PREFERRED_BONUS * 2.0);
+    }
+    if(problem.headDim == 512)
+    {
+        return score;
+    }
+    const int64_t gqa = problem.numHeads / std::max<int64_t>(1, problem.numKvHeads);
+    const auto packedQ = checkedProduct({problem.seqLenQ, gqa});
+    const bool preferNarrow = packedQ.has_value() && *packedQ <= 32;
+    if((preferNarrow && tile->blockM == 32 && tile->blockN == 32 && !tile->qkMask)
+       || (!preferNarrow && tile->blockM >= 64))
+    {
+        score += PREFERRED_BONUS;
+    }
+    return score;
+}
+
 // ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
@@ -1994,8 +2072,10 @@ inline FlydslLayout4 bshdLayout(int64_t batch, int64_t sequence, int64_t heads, 
  * seq_len_kv, stride_q_n, stride_kv_n, head_dim_runtime, block_table_stride,
  * bias_stride0, alibi_stride_b (i32); sm_scale (f32); num_heads_q, num_heads_kv, lse_on,
  * diag_offset, then the strides stride_q_b, stride_q_h, stride_o_b, stride_o_n,
- * stride_o_h, stride_kv_b, stride_kv_h, stride_bias_b, stride_bias_h (i32); its bias
- * row stride is bias_stride0. Generic (flash_attn_generic.py): Q, K, V, O,
+ * stride_o_h, stride_kv_b, stride_kv_h, stride_bias_b, stride_bias_h, window_lo,
+ * stride_v_n, stride_v_b, stride_v_h, sink_stride, sink_on, stride_lse_b, stride_lse_h,
+ * stride_lse_n, varlen_flags (i32); its bias row stride is bias_stride0. Generic
+ * (flash_attn_generic.py): Q, K, V, O,
  * LSE; seq_len, seq_len_kv (i32); SeqLenQ, SeqLenKv (upstream's cu_seqlens slots, a padded
  * launch's per-batch lengths), BlockTable; varlen_flags (the page-table stride's slot; i32);
  * sm_scale (f32); num_heads_q, num_heads_kv, stride_q_n, stride_kv_n, lse_on, diag_offset
@@ -2043,7 +2123,7 @@ inline std::vector<KernelArgument> signatureOf(std::initializer_list<ArgumentRun
 
 inline const std::vector<KernelArgument>& dualwaveSignature()
 {
-    static const std::vector<KernelArgument> s_signature = signatureOf({{12, true}, {28, false}});
+    static const std::vector<KernelArgument> s_signature = signatureOf({{12, true}, {32, false}});
     return s_signature;
 }
 
@@ -2216,6 +2296,151 @@ inline CdnaDropoutArgs cdnaDropoutArgs(const FlydslSdpaCdnaBinding& binding,
     }
     args.threshold = dropoutThreshold(binding.dropoutProbability);
     args.scale = dropoutScale(binding.dropoutProbability);
+    return args;
+}
+
+/// Host-constructible arguments of a `sdpa_cdna_dualwave` launch, in `dualwaveSignature()` order.
+struct DualwaveLaunchArgs
+{
+    void* q = nullptr;
+    FlydslLayout4 qLayout{};
+    void* k = nullptr;
+    FlydslLayout4 kvLayout{};
+    void* v = nullptr;
+    void* o = nullptr;
+    void* lse = nullptr;
+    void* seqLensQ = nullptr;
+    void* seqLensKv = nullptr;
+    void* bias = nullptr;
+    void* sink = nullptr;
+    int32_t seqLenQ = 0;
+    int32_t seqLenKv = 0;
+    int32_t strideQSeq = 0;
+    int32_t strideKvSeq = 0;
+    int32_t headDim = 0;
+    int32_t strideBiasQ = 0;
+    float scale = 0.0F;
+    int32_t numHeads = 0;
+    int32_t numKvHeads = 0;
+    int32_t lseFlag = 0;
+    int32_t diagOffset = 0;
+    int32_t strideQBatch = 0;
+    int32_t strideQHead = 0;
+    int32_t strideOBatch = 0;
+    int32_t strideOSeq = 0;
+    int32_t strideOHead = 0;
+    int32_t strideKvBatch = 0;
+    int32_t strideKvHead = 0;
+    int32_t strideBiasBatch = 0;
+    int32_t strideBiasHead = 0;
+    int32_t windowLo = 0;
+    int32_t strideVSeq = 0;
+    int32_t strideVBatch = 0;
+    int32_t strideVHead = 0;
+    int32_t sinkStride = 0;
+    int32_t sinkOn = 0;
+    int32_t strideLseBatch = 0;
+    int32_t strideLseHead = 0;
+    int32_t strideLseSeq = 0;
+    int32_t varlenFlags = 0;
+};
+
+inline DualwaveLaunchArgs buildDualwaveLaunchArgs(const FlydslSdpaCdnaBinding& binding,
+                                                  const SdpaProblem& problem,
+                                                  const ViewStrides& strides,
+                                                  const BiasStrides& biasStrides,
+                                                  float scale,
+                                                  const hipdnnPluginDeviceBuffer_t* deviceBuffers,
+                                                  uint32_t numDeviceBuffers,
+                                                  void* biasOverride = nullptr)
+{
+    const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
+    DualwaveLaunchArgs args;
+    args.q = hipdnn_plugin_sdk::findDeviceBuffer(binding.q, deviceBuffers, numDeviceBuffers).ptr;
+    args.k = hipdnn_plugin_sdk::findDeviceBuffer(binding.k, deviceBuffers, numDeviceBuffers).ptr;
+    args.v = hipdnn_plugin_sdk::findDeviceBuffer(binding.v, deviceBuffers, numDeviceBuffers).ptr;
+    args.o = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, deviceBuffers, numDeviceBuffers).ptr;
+    const bool lseOn = binding.stats != NO_STATS;
+    args.lse
+        = lseOn
+              ? hipdnn_plugin_sdk::findDeviceBuffer(binding.stats, deviceBuffers, numDeviceBuffers)
+                    .ptr
+              : args.o;
+    args.lseFlag = lseOn ? 1 : 0;
+    if(biasOverride != nullptr)
+    {
+        args.bias = biasOverride;
+    }
+    else if(binding.bias != NO_BIAS)
+    {
+        args.bias
+            = hipdnn_plugin_sdk::findDeviceBuffer(binding.bias, deviceBuffers, numDeviceBuffers)
+                  .ptr;
+    }
+    else
+    {
+        args.bias = args.o;
+    }
+    const bool hasSink = binding.sink != NO_SINK;
+    args.sink
+        = hasSink
+              ? hipdnn_plugin_sdk::findDeviceBuffer(binding.sink, deviceBuffers, numDeviceBuffers)
+                    .ptr
+              : args.o;
+    args.seqLensQ = binding.padded()
+                        ? queryLengthsArgument(hipdnn_plugin_sdk::findDeviceBuffer(
+                                                   binding.seqLenQ, deviceBuffers, numDeviceBuffers)
+                                                   .ptr,
+                                               binding.seqLenQ,
+                                               binding.raggedOffsetQ,
+                                               binding.queryCumulative)
+                        : args.o;
+    args.seqLensKv = binding.padded() ? hipdnn_plugin_sdk::findDeviceBuffer(
+                                            binding.seqLenKv, deviceBuffers, numDeviceBuffers)
+                                            .ptr
+                                      : args.o;
+    const bool perSequence = binding.padded() || binding.packed();
+    args.varlenFlags
+        = (binding.padded() ? VARLEN_PADDED : 0) | (binding.packed() ? VARLEN_PACKED : 0)
+          | (perSequence && binding.bottomRight != 0 ? VARLEN_BOTTOM_RIGHT : 0)
+          | (binding.packed()
+                     && queryLengthsFromOffsets(
+                         binding.seqLenQ, binding.raggedOffsetQ, binding.queryCumulative)
+                 ? VARLEN_QUERY_FROM_TABLE
+                 : 0)
+          | (binding.queryCumulative ? VARLEN_CU_SEQ_Q : 0)
+          | (binding.keyCumulative ? VARLEN_CU_SEQ_KV : 0);
+    args.qLayout = bshdLayout(problem.batch, problem.seqLenQ, problem.numHeads, problem.headDim);
+    args.kvLayout
+        = bshdLayout(problem.batch, problem.seqLenKv, problem.numKvHeads, problem.headDim);
+    args.seqLenQ = i32(problem.seqLenQ);
+    args.seqLenKv = i32(problem.seqLenKv);
+    args.strideQSeq = i32(strides.q.sequence);
+    args.strideKvSeq = i32(strides.kv.sequence);
+    args.headDim = i32(problem.headDim);
+    args.strideBiasQ = i32(biasStrides.query);
+    args.scale = scale;
+    args.numHeads = i32(problem.numHeads);
+    args.numKvHeads = i32(problem.numKvHeads);
+    args.diagOffset = i32(binding.diagOffset);
+    args.strideQBatch = i32(strides.q.batch);
+    args.strideQHead = i32(strides.q.head);
+    args.strideOBatch = i32(strides.o.batch);
+    args.strideOSeq = i32(strides.o.sequence);
+    args.strideOHead = i32(strides.o.head);
+    args.strideKvBatch = i32(strides.kv.batch);
+    args.strideKvHead = i32(strides.kv.head);
+    args.strideBiasBatch = i32(biasStrides.batch);
+    args.strideBiasHead = i32(biasStrides.head);
+    args.windowLo = i32(binding.windowLo);
+    args.strideVSeq = i32(strides.v.sequence);
+    args.strideVBatch = i32(strides.v.batch);
+    args.strideVHead = i32(strides.v.head);
+    args.sinkStride = i32(binding.sinkStride);
+    args.sinkOn = binding.sinkOn();
+    args.strideLseBatch = i32(strides.lse.batch);
+    args.strideLseHead = i32(strides.lse.head);
+    args.strideLseSeq = i32(strides.lse.sequence);
     return args;
 }
 
@@ -2748,60 +2973,71 @@ public:
         // dualwaveSignature() / genericSignature() with them.
         if(preparedSdpa.dualwave())
         {
-            const auto headDim = static_cast<int32_t>(problem.headDim);
+            const auto dw = buildDualwaveLaunchArgs(binding,
+                                                    problem,
+                                                    strides,
+                                                    biasStrides,
+                                                    scale,
+                                                    deviceBuffers,
+                                                    numDeviceBuffers,
+                                                    bias);
             kernel.launch(handle.getStream(),
-                          q,
-                          qLayout,
-                          k,
-                          kvLayout,
-                          v,
-                          kvLayout,
-                          o,
-                          qLayout,
-                          lse,
-                          qLayout, // read for its pointer only
-                          o, // DebugCounts
-                          qLayout,
-                          o, // CuSeqQ
-                          qLayout,
-                          o, // CuSeqKv
-                          qLayout,
-                          o, // BlockTable
-                          qLayout,
-                          bias,
-                          qLayout, // read for its pointer only
-                          o, // AlibiSlopes
-                          qLayout,
-                          sink,
-                          qLayout,
-                          seqLenQ,
-                          seqLenKv,
-                          i32(strides.q.sequence),
-                          i32(strides.kv.sequence),
-                          headDim,
+                          dw.q,
+                          dw.qLayout,
+                          dw.k,
+                          dw.kvLayout,
+                          dw.v,
+                          dw.kvLayout,
+                          dw.o,
+                          dw.qLayout,
+                          dw.lse,
+                          dw.qLayout, // read for its pointer only
+                          dw.o, // DebugCounts
+                          dw.qLayout,
+                          dw.seqLensQ,
+                          dw.qLayout, // read for its pointer only
+                          dw.seqLensKv,
+                          dw.qLayout, // read for its pointer only
+                          dw.o, // BlockTable
+                          dw.qLayout,
+                          dw.bias,
+                          dw.qLayout, // read for its pointer only
+                          dw.o, // AlibiSlopes
+                          dw.qLayout,
+                          dw.sink,
+                          dw.qLayout,
+                          dw.seqLenQ,
+                          dw.seqLenKv,
+                          dw.strideQSeq,
+                          dw.strideKvSeq,
+                          dw.headDim,
                           zero,
-                          i32(biasStrides.query),
+                          dw.strideBiasQ,
                           zero,
-                          scale,
-                          numHeads,
-                          numKvHeads,
-                          lseFlag,
-                          diagOffset,
-                          i32(strides.q.batch),
-                          i32(strides.q.head),
-                          i32(strides.o.batch),
-                          i32(strides.o.sequence),
-                          i32(strides.o.head),
-                          i32(strides.kv.batch),
-                          i32(strides.kv.head),
-                          i32(biasStrides.batch),
-                          i32(biasStrides.head),
-                          static_cast<int32_t>(binding.windowLo),
-                          i32(strides.v.sequence),
-                          i32(strides.v.batch),
-                          i32(strides.v.head),
-                          sinkStride,
-                          sinkOn);
+                          dw.scale,
+                          dw.numHeads,
+                          dw.numKvHeads,
+                          dw.lseFlag,
+                          dw.diagOffset,
+                          dw.strideQBatch,
+                          dw.strideQHead,
+                          dw.strideOBatch,
+                          dw.strideOSeq,
+                          dw.strideOHead,
+                          dw.strideKvBatch,
+                          dw.strideKvHead,
+                          dw.strideBiasBatch,
+                          dw.strideBiasHead,
+                          dw.windowLo,
+                          dw.strideVSeq,
+                          dw.strideVBatch,
+                          dw.strideVHead,
+                          dw.sinkStride,
+                          dw.sinkOn,
+                          dw.strideLseBatch,
+                          dw.strideLseHead,
+                          dw.strideLseSeq,
+                          dw.varlenFlags);
             return;
         }
         kernel.launch(handle.getStream(),

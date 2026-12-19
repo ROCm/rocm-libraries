@@ -262,5 +262,11 @@ sink) and O is 0.
   null. Its words fill each group of 4 keys in order, as AOTriton's `fast_philox` from 0.14.1 on
   (0.11.1, which PyTorch 2.10 bundles, swaps words 1 and 2).
 
+- **Canonical cross-shard S reduction (`fmha_reduce_canonical.py`).** `reduce_s_across_shards`
+  reads shards `0..num_shards-1` in fixed canonical order from LDS under
+  `arith.fastmath(arith.FastMathFlags.none)` instead of starting from each wave's own VGPR
+  and cycling `(shard_id + k + 1) % num_shards`, ensuring every shard wave computes the
+  exact same reduced `S` tile on 2-shard (`D=384`) and 4-shard (`D=512`) padded builds.
+
 The repository's `black` hook reformats these files on commit; that changes
 formatting only (the syntax trees are unchanged).

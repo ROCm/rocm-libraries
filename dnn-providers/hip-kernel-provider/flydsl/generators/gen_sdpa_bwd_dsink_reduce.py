@@ -19,6 +19,7 @@ untouched. It takes no reference directory.
 
 from __future__ import annotations
 
+from . import _sdpa_bwd_split_ext as _split_ext  # noqa: F401
 from ._sdpa_bwd_cdna_build import generate as _generate, run_op
 
 OP = "sdpa_bwd_dsink_reduce"

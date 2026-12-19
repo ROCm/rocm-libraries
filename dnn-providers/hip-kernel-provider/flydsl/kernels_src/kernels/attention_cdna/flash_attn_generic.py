@@ -29,6 +29,8 @@ import os
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
+from flydsl._mlir import ir
+from flydsl._mlir.dialects import scf as _scf
 from flydsl.compiler.kernel_function import CompilationContext
 from flydsl.expr import const_expr, gpu, range_constexpr, rocdl
 from flydsl.runtime.device import get_rocm_arch as get_hip_arch
@@ -44,6 +46,7 @@ from kernels.attention_cdna.flash_attn_utils import (
     SINK_F32,
     SINK_OTHER_16BIT,
     SINK_QUERY_DTYPE,
+    Vec,
     _is_gfx942_class,
     _load_seq_lens,
     _make_flash_attn_generic_traits,
@@ -524,6 +527,33 @@ def build_flash_attn_func_module_primary(
         ctx.init_lds_view(SharedStorage)
         ctx.init_thread_mapping()
         ctx.init_block_mapping()
+        # Schedule heavy bottom causal Q-tiles first across all batches so CUs
+        # overlap long causal tiles early and finish with short top tiles in the tail.
+        if const_expr(
+            traits.CAUSAL
+            and traits.HEAD_DIM == 128
+            and traits.DTYPE_STR != "f32"
+            and not traits.PACK_GQA
+            and not traits.SPLIT_KV
+            and not traits.VARLEN
+            and not traits.PAGED
+            and not has_dropout
+            and not bias_kstrided
+        ):
+            _num_q_i32 = fx.Int32(ctx.num_q_tiles)
+            _nhq_i32 = (
+                ctx.num_heads_q_i32
+                if ctx.runtime_heads
+                else fx.Int32(traits.NUM_HEADS_Q)
+            )
+            _batch_i32 = fx.Int32(gpu.grid_dim.x) // (_num_q_i32 * _nhq_i32)
+            _bqt_i32 = fx.Int32(ctx.batch_q_tile_id)
+            _qt_fwd = fx.Index(_bqt_i32 // _batch_i32)
+            ctx.batch_idx = fx.Index(_bqt_i32 % _batch_i32)
+            ctx.q_tile_idx = (ctx.num_q_tiles - fx.Index(1)) - _qt_fwd
+            ctx.q_start = ctx.q_tile_idx * traits.BLOCK_M
+            ctx.pos_first = ctx.q_start
+            ctx.pos_end = ctx.q_start + traits.BLOCK_M
         # Packed sequences (modification 34) on the prefill builds; a split or packed-GQA
         # (decode) build reads no row offsets.
         ctx.init_sequence_lengths(
@@ -567,11 +597,41 @@ def build_flash_attn_func_module_primary(
         if const_expr(traits.ENABLE_DMA):
             kv_gmem_to_lds.init_dma()
 
-        # ---- Preload Q^T B-operand packs once (register-resident) ----
+        # Hoist KV bounds before Q/K loads so empty-tile workgroups (causal / split-KV)
+        # skip Q/K loads and the KV loop while falling into finalize_o (O=0, LSE=-inf/sink).
+        # f32 and high-occupancy (wpe > 2) or non-causal non-split builds keep top-level
+        # CFG to stay within their VGPR budget; their 0-iteration loop still exits cleanly
+        # into finalize_o with O=0, and any pre-loop DMA K preload is guarded below.
         ctx.init_q_row()
+        ctx.init_constants(sm_scale)
+        ctx.init_kv_bounds()
+        kv_upper = ctx.kv_upper
+
+        _skip_empty_qk = (
+            (traits.CAUSAL or traits.SPLIT_KV)
+            and traits.DTYPE_STR != "f32"
+            and traits.WAVES_PER_EU <= 2
+            and not (traits.BLOCK_M >= 256 and traits.HEAD_DIM > 128)
+        )
+        _kv_if = None
+        _kv_ip = None
+        if const_expr(_skip_empty_qk):
+            _v16_ty = as_mlir_value(ctx.c_zero_v16f32).type
+            _res_tys = [
+                as_mlir_value(ctx.c_neg_inf).type,
+                as_mlir_value(ctx.c_zero_f).type,
+            ] + [_v16_ty for _ in range_constexpr(traits.D_CHUNKS)]
+            _kv_if = _scf.IfOp(
+                as_mlir_value(kv_upper > ctx.kv_lower),
+                results_=_res_tys,
+                has_else=True,
+            )
+            _kv_ip = ir.InsertionPoint(_kv_if.then_block)
+            _kv_ip.__enter__()
+
+        # ---- Preload Q^T B-operand packs once (register-resident) ----
         q_b_packs = q_loader.load_all(ctx.q_rsrc, ctx.q_row)
 
-        ctx.init_constants(sm_scale)
         if const_expr(has_dropout):
             # The Philox key, the row's first counter, the threshold and the scale
             # (modification 33); every other object takes the arguments unread.
@@ -583,8 +643,6 @@ def build_flash_attn_func_module_primary(
                 idropout_p,
                 dropout_scale,
             )
-        ctx.init_kv_bounds()
-        kv_upper = ctx.kv_upper
         if const_expr(traits.ENABLE_DMA and traits.CAUSAL):
             kv_gmem_to_lds.init_dma_v_window()
         if const_expr(not has_bias):
@@ -606,8 +664,19 @@ def build_flash_attn_func_module_primary(
             init_args.append(ctx.c_zero_v16f32)
         if const_expr(_use_dma_dbuf):
             init_args.append(fx.Index(0))
-            kv_gmem_to_lds.coop_dma_k(ctx.kv_lower, buf_id=0)
-            rocdl.s_waitcnt(0)
+            if const_expr(_skip_empty_qk):
+                kv_gmem_to_lds.coop_dma_k(ctx.kv_lower, buf_id=0)
+                rocdl.s_waitcnt(0)
+            else:
+                _dma_if = _scf.IfOp(
+                    as_mlir_value(kv_upper > ctx.kv_lower),
+                    results_=[],
+                    has_else=False,
+                )
+                with ir.InsertionPoint(_dma_if.then_block):
+                    kv_gmem_to_lds.coop_dma_k(ctx.kv_lower, buf_id=0)
+                    rocdl.s_waitcnt(0)
+                    _scf.YieldOp([])
         if const_expr(_pipe_k):
             _k0_vecs = kv_gmem_to_lds.coop_load_k_global(ctx.kv_lower)
             for _kb in range_constexpr(traits.NUM_BATCHES_KV):
@@ -914,6 +983,30 @@ def build_flash_attn_func_module_primary(
                 for _kb in range_constexpr(traits.NUM_BATCHES_KV):
                     _yield_args.append(_next_k_vecs[_kb])
             loop_results = yield _yield_args
+
+        if const_expr(_skip_empty_qk):
+            _scf.YieldOp(
+                [
+                    as_mlir_value(loop_results[i])
+                    for i in range_constexpr(2 + traits.D_CHUNKS)
+                ]
+            )
+            _kv_ip.__exit__(None, None, None)
+            with ir.InsertionPoint(_kv_if.else_block):
+                _e_neg = as_mlir_value(fx.Float32(float("-inf")))
+                _e_zero = as_mlir_value(fx.Float32(0.0))
+                _e_v16 = as_mlir_value(Vec.filled(16, 0.0, fx.Float32))
+                _scf.YieldOp(
+                    [_e_neg, _e_zero]
+                    + [_e_v16 for _ in range_constexpr(traits.D_CHUNKS)]
+                )
+            loop_results = [
+                fx.Float32(_kv_if.results[0]),
+                fx.Float32(_kv_if.results[1]),
+            ] + [_kv_if.results[2 + i] for i in range_constexpr(traits.D_CHUNKS)]
+            if const_expr(has_dropout):
+                # Re-bind dropout_scale in the outer block so it dominates finalize_o.
+                ctx.dropout_scale = fx.Float32(dropout_scale)
 
         # ---- Normalize and store O (128-bit buffer_store_dwordx4) ----
         store_helper.finalize_o(loop_results)

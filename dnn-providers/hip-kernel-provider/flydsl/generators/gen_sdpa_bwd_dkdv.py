@@ -17,6 +17,7 @@ must be its S1 pin.
 from __future__ import annotations
 
 from . import _sdpa_bwd_rdna_build as _rdna
+from . import _sdpa_bwd_split_ext as _split_ext  # noqa: F401
 from . import _sdpa_bwd_split_build as _split
 from ._sdpa_bwd_cdna_build import generate as _generate, run_op
 from ._sdpa_bwd_split_reduce import companion_entries as _split_reduce

@@ -282,18 +282,18 @@ NO_ROW = "no_row"
 #   MW-11 dropout with a bottom-right causal mask; DT-5 unequal Dqk and Dv; DT-6 any group size; DT-8 odd D at stride ceil8(D).
 
 
-def bundle_rule(code, row):
+def bundle_rule(code, row, max_head_dim=512):
     """The matcher rule ID of a bundle refusal; NO_ROW when the matcher accepts the graph and no object serves it.
 
-    hd_lt_1: the matcher's SH-1 (non-positive extent). hd_gt_256: the matcher's MAX_HEAD_DIM is 512 (the gfx950 ladder), so only
-    DT-4 (above 512) names the decline; 257..512 passes the matcher and no gfx11 object serves it (NO_ROW).
+    hd_lt_1: the matcher's SH-1 (non-positive extent). hd_gt_256: DT-4 whenever max(Dqk, Dv) exceeds the target's
+    max_head_dim (256 on gfx11, 512 on gfx12/CDNA).
     bias_varlen: PV-10 (bias with padding_mask). bias_mask: MW-10. bias_q_bcast_dbias: BI-4 (q-broadcast = row-broadcast bias).
     hdim_gt_tile, tile_not_rung, dtype_not_shipped: a request parameter or an FP8/FLOAT64-class dtype, never a row of this table.
     """
     if code == "hd_lt_1":
         return "SH-1"
     if code == "hd_gt_256":
-        return "DT-4" if max(row["dqk"], row["dv"]) > 512 else NO_ROW
+        return "DT-4" if max(row["dqk"], row["dv"]) > max_head_dim else NO_ROW
     return {"bias_varlen": "PV-10", "bias_mask": "MW-10", "bias_q_bcast_dbias": "BI-4"}[
         code
     ]
@@ -361,11 +361,11 @@ def layout_rule(dtype, extents, stride, dim, query):
     return ""
 
 
-def matcher_rule(r):
+def matcher_rule(r, max_head_dim=512):
     """The first rule of the matcher documentation that declines the graph, '' if none."""
     if min(r["dqk"], r["dv"], r["hq"], r["hk"], r["b"], r["sq"], r["sk"]) <= 0:
         return "SH-1"
-    if max(r["dqk"], r["dv"]) > 512:
+    if max(r["dqk"], r["dv"]) > max_head_dim:
         return "DT-4"
     if r["hq"] % r["hk"]:
         return "DT-6"
@@ -612,9 +612,10 @@ def expect(r, sel, model=GFX11, small=None):
         refusal = None
     except RoutingRefusal as e:
         refusal = e.code
-    rule = matcher_rule(r)
+    max_head_dim = max(max(v) for v in ladders.values())
+    rule = matcher_rule(r, max_head_dim)
     if refusal is not None:
-        expected = bundle_rule(refusal, r)
+        expected = bundle_rule(refusal, r, max_head_dim)
         assert (rule or NO_ROW) == expected, (r["id"], refusal, rule, expected)
         basis = f"check_request:{refusal}" + (f";contract:{rule}" if rule else "")
         return ("declined", "", "", "", "", expected, basis)

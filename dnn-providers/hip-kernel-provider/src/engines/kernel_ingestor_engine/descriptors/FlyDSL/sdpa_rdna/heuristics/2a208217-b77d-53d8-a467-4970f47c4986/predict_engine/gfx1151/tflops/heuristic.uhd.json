@@ -1045,9 +1045,21 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/34ec0a135fa4871016d2a80d2d5b175bede7b634fedcb9c668ddeff938e8f0db",
+    "selector_revision": "generic-untuned-v1/6ef6ecadcb2b47a2c3993d17b3359217472760579cbd6b5fab605cd647e1b273",
     "codegen_revision": "generic-codegen-v1/0660bb3843a0de5eee22719ac263d00b24e7700dc48b12f0d4298d63d61f954e",
-    "feature_semantics_revision": 2
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/34ec0a135fa4871016d2a80d2d5b175bede7b634fedcb9c668ddeff938e8f0db",
+        "to": "generic-untuned-v1/6ef6ecadcb2b47a2c3993d17b3359217472760579cbd6b5fab605cd647e1b273",
+        "proof": "forced",
+        "reason": "PR #18142 expanded FlyDSL SDPA forward/backward catalogs and regenerated non-gfx1250 SDPA objects (including gfx12-generic R-MIR tracker overrides); re-stamped after merging origin/develop (#18170) so shipped L1 predictors remain active pending post-merge UHD retraining.",
+        "unproven": [
+          "PR #18142 regenerated non-gfx1250 SDPA code objects and expanded descriptors; retrain post-merge via UHD pipeline"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {

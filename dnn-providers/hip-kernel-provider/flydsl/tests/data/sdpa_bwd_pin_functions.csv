@@ -337,9 +337,9 @@ d8096769b1c2,"dq,fp32,96,bias,bk,1,1,g1,0,1;arch=gfx90a;block_m=16",32d1c9ec1cfc
 cfe23f562f83,"dq,fp32,96,bias,bk,1,1,g1,0,1;arch=gfx942;block_m=16",c7b15d051e4ccfad7c3923728c8c360c3885970a271ce42deb8e162c6fdb43f3
 f4cadf0908ce,"dq,fp32,96,bias,bk,1,1,g1,64,1;block_m=16;block_n=16",533926d5632f59bd0db32a6d8c8052dcf266d798c3f23a93565fe5073e45259a
 ce3b5fecdba0,"dq,fp32,96,bias,bk,1,1,g1,64,1;block_m=32;block_n=16",44e70b5c39055f354d77ff507b7d4998d499e998d71475388e48887e2bac6ec7
-34902dd91db1,"dsink_reduce,bf16,32,plain,bk,0,0,tail,0,1",67af5136aeb4e473503676d8d7eb3c99223a53e451ca26ce44f13c33c027577e
-185bcc2fd31d,"dsink_reduce,f16,32,plain,bk,0,0,tail,0,1",23117f0354dc527ed47db85cbc6e7224326095b2cccc2419715a1b31f3b635ec
-2e574bf6bb32,"dsink_reduce,fp32,32,plain,bk,0,0,tail,0,1",f5e186e214c713b43cdf9df7754e7d504dfb8a6d9e43cc232902a31bf3614374
+34902dd91db1,"dsink_reduce,bf16,32,plain,bk,0,0,tail,0,1",fc342cbe623be407410aa3715dda80b4e0242787acd825b7547b25e76dc1cb21
+185bcc2fd31d,"dsink_reduce,f16,32,plain,bk,0,0,tail,0,1",595db308e10ee2bb45d0fb3d2fbc3c2800ffef119e537704e02e88be9f83d8ca
+2e574bf6bb32,"dsink_reduce,fp32,32,plain,bk,0,0,tail,0,1",3799a2a7d0f7ffabbe0adf170eb2c6b54de56d503ab4a42b676f3cf19c9d5d5c
 33d3a5c694cc,"merged,bf16,128,bias,bk,0,0,tail,0,1",d56d17d43037b0d270c3cd1fb7fd00d83462ae422f6c83d0b3dc2a41393caa4c
 eb4c5adf9d7e,"merged,bf16,128,bias,bk,0,0,tail,0,1;gqa_pack=1",0ffd38be03157ca55469597d95be1f55bb866cb8c0faa6002cd84e80733bd751
 74cc610070f7,"merged,bf16,128,bias,bk,0,0,tail,0,1;role_order=lpt",cd360b9095f887fbcacef5131019d72f1b323a69dfffe380c4b54d51b6b562e1

@@ -782,6 +782,26 @@ TEST(TestFlydslSdpaBwdSplitGraph, ServesPaddedVarlenWithEverySlotsObject)
     }
 }
 
+TEST(TestFlydslSdpaBwdSplitGraph, DeclinesGfx11HeadDimsAbove256)
+{
+    const auto matchOnArch = [](const SdpaBwdSpec& spec, const std::string& arch) {
+        auto props = testDeviceProperties();
+        props.gcnArchName = arch;
+        const GraphFixture fixture(buildSdpaBwdGraph(spec), std::move(props));
+        return matchesGraph(splitSymbols(Slot::PREP), fixture.context());
+    };
+
+    for(const char* arch : {"gfx1100", "gfx1151"})
+    {
+        EXPECT_FALSE(matchOnArch(withHeadDims(baseSpec(), 384, 384), arch).has_value()) << arch;
+        EXPECT_FALSE(matchOnArch(withHeadDims(baseSpec(), 512, 512), arch).has_value()) << arch;
+        EXPECT_FALSE(matchOnArch(withHeadDims(baseSpec(), 256, 384), arch).has_value()) << arch;
+        EXPECT_TRUE(matchOnArch(withHeadDims(baseSpec(), 256, 256), arch).has_value()) << arch;
+    }
+    EXPECT_TRUE(matchOnArch(withHeadDims(baseSpec(), 512, 512), "gfx1201").has_value());
+    EXPECT_TRUE(matchOnArch(withHeadDims(baseSpec(), 512, 512), "gfx950").has_value());
+}
+
 TEST(TestFlydslSdpaBwdSplitGraphFp32, ServesTheGraphsTheMergedEngineDeclines)
 {
     for(const auto& spec : {fp32Spec(), withBias(fp32Spec(), true), withCausal(fp32Spec())})
@@ -2910,9 +2930,14 @@ TEST(TestFlydslSdpaBwdSplitKernel, APackedDkdvObjectServesDenseGqaOnly)
     EXPECT_TRUE(serves(Slot::DKDV, grouped, packed));
     EXPECT_FALSE(serves(Slot::DKDV, baseSpec(), packed));
     EXPECT_TRUE(serves(Slot::DKDV, grouped, plainRow()));
-    // Packing is dense only: padded varlen is served unpacked.
-    EXPECT_FALSE(serves(Slot::DKDV, withPaddedVarlen(grouped), packed));
-    EXPECT_TRUE(serves(Slot::DKDV, withPaddedVarlen(grouped), plainRow()));
+    // Padded varlen without dropout is packed; padded varlen with dropout is served unpacked.
+    RowSpec dropoutUnpacked = plainRow();
+    dropoutUnpacked.dropout = 1;
+    RowSpec dropoutPacked = packed;
+    dropoutPacked.dropout = 1;
+    EXPECT_TRUE(serves(Slot::DKDV, withPaddedVarlen(grouped), packed));
+    EXPECT_FALSE(serves(Slot::DKDV, withDropout(withPaddedVarlen(grouped)), dropoutPacked));
+    EXPECT_TRUE(serves(Slot::DKDV, withDropout(withPaddedVarlen(grouped)), dropoutUnpacked));
     // A query tile past the span bound is not served, and a packed row must record its tile
     // (C2): none, a non-positive one and one above the bound serve nothing, the bound itself
     // is served.
@@ -3650,7 +3675,7 @@ TEST(TestFlydslSdpaBwdSplitLaunch, TheDsinkReduceSumsTheSinktermIntoDsinkOneBloc
     const auto dump = dumpOf(Slot::PREP, spec, twinRow());
     ASSERT_TRUE(dump.dsink);
     EXPECT_TRUE(dump.sinktermZeroed);
-    EXPECT_EQ(dump.dsinkBlock, 64U);
+    EXPECT_EQ(dump.dsinkBlock, 256U);
     EXPECT_EQ(dump.dsinkGrid, (std::array<unsigned int, 3>{5, 1, 1}));
     const auto dsink = dsinkValuesOf(dump);
     EXPECT_EQ(dsink.at("SinkTerm"), sinkterm);
@@ -5279,38 +5304,93 @@ TEST(TestFlydslSdpaBwdSplitKernel, DirectGraphMatcherDeclinesUnsupportedShapes)
 TEST(TestFlydslSdpaBwdSplitEngine, SplitQHeuristicMatchesVerdictCases)
 {
     // GQA 16:1, B=1, S=2048, D=128, plain -> activates (> 1) on both arches
-    EXPECT_GT(flydsl_sdpa_bwd_native::computeSplitQ(
-                  1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, true, "gfx942", 304),
-              1);
-    EXPECT_GT(flydsl_sdpa_bwd_native::computeSplitQ(
-                  1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, true, "gfx950", 256),
-              1);
-
-    // Saturated control: wgs > 512 -> 1
-    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
-                  4, 32, 8, 4096, 4096, 128, 128, 32, 64, false, false, false, true, "gfx942", 304),
-              1);
-
-    // dBias (shares scratchOffset), dropout, and non-dense (varlen) decline (-> 1)
-    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
-                  1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, true, false, true, "gfx950", 256),
-              1);
-    // hasBias && !hasDbias activates (B=3, Hq=12, Hkv=2, S=750, D=64 -> 16 splits)
-    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
-                  3, 12, 2, 750, 750, 64, 64, 32, 64, false, false, false, true, "gfx942", 304),
-              16);
-    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
-                  1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, false, true, true, "gfx950", 256),
-              1);
-    EXPECT_EQ(
+    EXPECT_GT(
         flydsl_sdpa_bwd_native::computeSplitQ(
-            1, 16, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, false, "gfx950", 256),
+            1, 16, 1, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, true, "gfx942", 304),
+        1);
+    EXPECT_GT(
+        flydsl_sdpa_bwd_native::computeSplitQ(
+            1, 16, 1, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, true, "gfx950", 256),
         1);
 
-    // gfx950 D >= 256 caps wgs at 288: wgs=512 -> 1
+    // Saturated control: wgs > 512 -> 1
+    EXPECT_EQ(
+        flydsl_sdpa_bwd_native::computeSplitQ(
+            4, 32, 8, 8, 4096, 4096, 128, 128, 32, 64, false, false, false, true, "gfx942", 304),
+        1);
+
+    // dBias and non-dense (varlen) now activate (> 1); dropout still declines (-> 1)
+    EXPECT_GT(
+        flydsl_sdpa_bwd_native::computeSplitQ(
+            1, 16, 1, 1, 2048, 2048, 128, 128, 32, 64, false, true, false, true, "gfx950", 256),
+        1);
+    // hasBias && !hasDbias activates (B=3, Hq=12, Hkv=2, S=750, D=64 -> 16 splits)
     EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
-                  2, 32, 8, 2048, 4096, 256, 256, 32, 64, false, false, false, true, "gfx950", 256),
+                  3, 12, 2, 2, 750, 750, 64, 64, 32, 64, false, false, false, true, "gfx942", 304),
+              16);
+    EXPECT_EQ(
+        flydsl_sdpa_bwd_native::computeSplitQ(
+            1, 16, 1, 1, 2048, 2048, 128, 128, 32, 64, false, false, true, true, "gfx950", 256),
+        1);
+    EXPECT_GT(
+        flydsl_sdpa_bwd_native::computeSplitQ(
+            1, 16, 1, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, false, "gfx950", 256),
+        1);
+
+    // gfx90a D=160 declines (-> 1)
+    EXPECT_EQ(
+        flydsl_sdpa_bwd_native::computeSplitQ(
+            1, 16, 1, 1, 2048, 2048, 160, 160, 32, 64, false, false, false, true, "gfx90a", 110),
+        1);
+}
+
+TEST(TestFlydslSdpaBwdSplitEngine, SplitQHeuristicClampsWindowSpan)
+{
+    // Unwindowed: B=1, Hq=2, Hkv=1, S=2048 -> 16 splits.
+    EXPECT_EQ(
+        flydsl_sdpa_bwd_native::computeSplitQ(
+            1, 2, 1, 1, 2048, 2048, 128, 128, 32, 64, false, false, false, true, "gfx950", 256),
+        16);
+    // Small window clamps effQBlocks to 1 (totalQEff=2 < 4) -> declines split_q (1).
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(1,
+                                                    2,
+                                                    1,
+                                                    1,
+                                                    2048,
+                                                    2048,
+                                                    128,
+                                                    128,
+                                                    32,
+                                                    64,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    true,
+                                                    "gfx950",
+                                                    256,
+                                                    32,
+                                                    0),
               1);
+    // Wider GQA (Hq=16, Hkv=1) with windowLeft=32 clamps totalQEff=16 -> capped at 4 splits.
+    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(1,
+                                                    16,
+                                                    1,
+                                                    1,
+                                                    2048,
+                                                    2048,
+                                                    128,
+                                                    128,
+                                                    32,
+                                                    64,
+                                                    false,
+                                                    false,
+                                                    false,
+                                                    true,
+                                                    "gfx950",
+                                                    256,
+                                                    32,
+                                                    0),
+              4);
 }
 
 TEST(TestFlydslSdpaBwdSplitEngine, SplitKvHeuristicGfx942D16)
@@ -5337,8 +5417,8 @@ TEST(TestFlydslSdpaBwdSplitEngine, SplitWorkspaceAndReduceGrid)
 {
     size_t dkBytes = 0;
     size_t dvBytes = 0;
-    const auto total
-        = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(8, 1, 1, 2048, 128, 128, &dkBytes, &dvBytes);
+    const auto total = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(
+        8, 1, 1, 1, 2048, 128, 128, &dkBytes, &dvBytes);
     ASSERT_TRUE(total.has_value());
     EXPECT_EQ(dkBytes, size_t{8} * 1 * 1 * 2048 * 128 * 4);
     EXPECT_EQ(dvBytes, size_t{8} * 1 * 1 * 2048 * 128 * 4);
@@ -5359,8 +5439,8 @@ TEST(TestFlydslSdpaBwdSplitEngine, SplitWorkspacePadsRowStrideToMultipleOfEight)
     size_t dkBytes = 0;
     size_t dvBytes = 0;
     // D_qk=65 -> padded 72, D_v=70 -> padded 72
-    const auto total
-        = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(4, 1, 2, 1024, 65, 70, &dkBytes, &dvBytes);
+    const auto total = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(
+        4, 1, 2, 2, 1024, 65, 70, &dkBytes, &dvBytes);
     ASSERT_TRUE(total.has_value());
     EXPECT_EQ(dkBytes, size_t{4} * 1 * 2 * 1024 * 72 * 4);
     EXPECT_EQ(dvBytes, size_t{4} * 1 * 2 * 1024 * 72 * 4);
@@ -5372,17 +5452,72 @@ TEST(TestFlydslSdpaBwdSplitEngine, SplitWorkspacePadsRowStrideToMultipleOfEight)
     EXPECT_EQ(*dqBytes, size_t{8} * 1 * 1 * 8 * 16 * 4);
 }
 
+TEST(TestFlydslSdpaBwdSplitEngine, DkdvU2SplitQPlansWorkspaceDvonlyGridAndSplitReduceDvNumHead)
+{
+    const PackSymbols dkdvU2SplitQ{"hipkernel:flydsl_sdpa_bwd_split",
+                                   "hipkernel.flydsl_sdpa_bwd_split.graph_match",
+                                   "",
+                                   "hipkernel.flydsl_sdpa_bwd_split.dkdv.kernel_match",
+                                   "",
+                                   "hipkernel.flydsl_sdpa_bwd_split.dkdv_u2_split_q.dispatch",
+                                   "",
+                                   "",
+                                   ""};
+    const auto spec = withValueHeads(dimsSpec(1, 8, 256, 128, 64), 1, 2);
+    auto props = testDeviceProperties();
+    props.gcnArchName = "gfx950";
+    props.multiProcessorCount = 256;
+    const GraphFixture fixture(buildSdpaBwdGraph(spec), std::move(props));
+    const auto bound = matchesGraph(dkdvU2SplitQ, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+
+    RowSpec row = dkRow(64);
+    row.blockKv = 32;
+    row.blockQ = 64;
+    row.gqaPack = 1;
+    auto kernel = makeRow(Slot::DKDV, row);
+    kernel.metadata["split_q"] = int64_t{1};
+    ASSERT_TRUE(matchesKernel(dkdvU2SplitQ, fixture.context(), kernel, *bound));
+
+    const auto launchDump = describeFlydslSdpaBwdSplitLaunchForTesting(
+        Slot::DKDV, fixture.context(), *bound, kernel, buffersFor(), asPointer(WORKSPACE));
+    const auto reduceDump = flydsl_sdpa_bwd_native::describeFlydslSdpaBwdSplitReduceForTesting(
+        true, fixture.context(), *bound, kernel, buffersFor(), asPointer(WORKSPACE));
+
+    ASSERT_TRUE(reduceDump.splitQ);
+    ASSERT_GT(reduceDump.numSplits, 1);
+    EXPECT_EQ(launchDump.dvonlyGrid, reduceDump.dvonlyGrid);
+    const unsigned int expectedKvBlocks = (128U - 1U) / 32U + 1U;
+    EXPECT_EQ(reduceDump.dvonlyGrid,
+              (std::array<unsigned int, 3>{
+                  static_cast<unsigned int>(2 * reduceDump.numSplits), expectedKvBlocks, 1U}));
+
+    size_t dkBytes = 0;
+    size_t dvBytes = 0;
+    const auto expectedWs = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(
+        reduceDump.numSplits, 1, 1, 2, 128, 64, 64, &dkBytes, &dvBytes);
+    ASSERT_TRUE(expectedWs.has_value());
+    EXPECT_EQ(launchDump.scratchBytes, *expectedWs);
+    EXPECT_EQ(reduceDump.scratchBytes, *expectedWs);
+
+    ASSERT_TRUE(reduceDump.splitReduce.has_value());
+    ASSERT_TRUE(reduceDump.splitReduceDv.has_value());
+    EXPECT_EQ(reduceDump.splitReduce->numHead, 1);
+    EXPECT_EQ(reduceDump.splitReduceDv->numHead, 2);
+}
+
 TEST(TestFlydslSdpaBwdSplitEngine, SplitHeuristicsAndWorkspaceRejectOverflow)
 {
     constexpr int64_t HUGE = std::numeric_limits<int64_t>::max() / 4;
-    EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitQ(
-                  1, 16, 1, 2048, HUGE, 128, 128, 32, 64, false, false, false, true, "gfx950", 256),
-              1);
+    EXPECT_EQ(
+        flydsl_sdpa_bwd_native::computeSplitQ(
+            1, 16, 1, 1, 2048, HUGE, 128, 128, 32, 64, false, false, false, true, "gfx950", 256),
+        1);
     EXPECT_EQ(flydsl_sdpa_bwd_native::computeSplitKv(
                   1, 1, HUGE, 4096, 16, 16, 64, false, false, false, true, "gfx942"),
               1);
     EXPECT_FALSE(
-        flydsl_sdpa_bwd_native::splitQWorkspaceBytes(8, HUGE, 1, 2048, 128, 128).has_value());
+        flydsl_sdpa_bwd_native::splitQWorkspaceBytes(8, HUGE, 1, 1, 2048, 128, 128).has_value());
     EXPECT_FALSE(flydsl_sdpa_bwd_native::splitKvWorkspaceBytes(8, HUGE, 1, 2048, 16).has_value());
 }
 

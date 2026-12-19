@@ -240,7 +240,8 @@ void expectUniqueObjectsAndOneTopServeAllPerClass(const CdnaEngine& engine)
 }
 
 /// Dual-wave: 12 tensors, then 8 i32, the f32 scale, the two head counts, lse_on,
-/// diag_offset, seven operand strides and two bias strides. Generic (prefill and decode
+/// diag_offset, seven operand strides, two bias strides, window_lo, three V strides,
+/// sink_stride, sink_on, three LSE strides, and varlen_flags. Generic (prefill and decode
 /// alike): 5 tensors, 2 i32, 3 tensors, then 1 i32, the f32 scale, the two head counts, the
 /// two token strides, lse_on, diag_offset and the same seven strides, the window, the bias,
 /// its three strides, V's three strides and the Q/K head dim, then the split workspace's two
@@ -273,7 +274,7 @@ void expectEveryKernelDeclaresItsFamilysSignature(const CdnaEngine& engine)
     if(engine.dualwave)
     {
         tensors(12);
-        scalars(28);
+        scalars(32);
     }
     else
     {

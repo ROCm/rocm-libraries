@@ -102,6 +102,8 @@ def build_flash_attn_dualwave_swp_module(
     _xcd_swizzle=False,
     num_waves=8,
     qk_mask=False,
+    head_dim_v=None,
+    causal_headtail=None,
 ):
     """Build an DUALWAVE_SWP flash_attn launcher for D=64/128 bf16/f16 on gfx950.
 
@@ -140,6 +142,17 @@ def build_flash_attn_dualwave_swp_module(
     if dtype_str not in ("bf16", "f16"):
         raise RuntimeError(
             f"flash_attn_dualwave_swp supports bf16/f16 only, got dtype={dtype_str}"
+        )
+    head_dim_v = head_dim if head_dim_v is None else int(head_dim_v)
+    if head_dim_v != head_dim and (head_dim, head_dim_v) != (192, 128):
+        raise RuntimeError(
+            f"flash_attn_dualwave_swp asymmetric head_dim_v only supports 192x128, "
+            f"got head_dim={head_dim}, head_dim_v={head_dim_v}"
+        )
+    if qk_mask and head_dim_v != head_dim:
+        raise RuntimeError(
+            f"flash_attn_dualwave_swp qk_mask requires head_dim_v == head_dim, "
+            f"got head_dim={head_dim}, head_dim_v={head_dim_v}"
         )
 
     if num_kv_heads is None:
@@ -198,14 +211,23 @@ def build_flash_attn_dualwave_swp_module(
         return_lse=return_lse,
         xcd_swizzle=_xcd_swizzle,
         num_waves=num_waves,
+        head_dim_v=head_dim_v,
     )
     traits.BLOCK_N_OUT // traits.BLOCK_N
+
+    use_causal_headtail = (
+        (traits.CAUSAL and traits.BLOCK_M == 256 and not traits.SPLITK)
+        if causal_headtail is None
+        else (bool(causal_headtail) and traits.CAUSAL and not traits.SPLITK)
+    )
 
     _dualwave_swp_cache_tag = (traits.cache_tag, HAS_BIAS, HAS_ALIBI, HAS_SINK)
     if num_waves != 8:
         _dualwave_swp_cache_tag += (num_waves,)
     if qk_mask:
         _dualwave_swp_cache_tag += ("qkm1",)
+    if use_causal_headtail:
+        _dualwave_swp_cache_tag += ("headtail",)
 
     # Shared-memory layout: one 16B-aligned K/V region (K0/V0/K1/V1).
     _lds_elem_dtype = dtype_to_elem_type(traits.DTYPE_STR)
@@ -283,6 +305,10 @@ def build_flash_attn_dualwave_swp_module(
         stride_v_h: fx.Int32,
         sink_stride: fx.Int32,
         sink_on: fx.Int32,
+        stride_lse_b: fx.Int32,
+        stride_lse_h: fx.Int32,
+        stride_lse_n: fx.Int32,
+        varlen_flags: fx.Int32,
     ):
         ctx = DualwaveKernelContext(
             traits,
@@ -320,11 +346,31 @@ def build_flash_attn_dualwave_swp_module(
             window_lo=window_lo,
             stride_v_n=stride_v_n,
             qk_mask=qk_mask,
+            lse_strides=(stride_lse_b, stride_lse_h, stride_lse_n),
+            varlen_flags=varlen_flags,
         )
         ctx.init_types_and_constants(scaled_scores=HAS_BIAS)
         ctx.init_runtime_indices()
         ctx.init_lds(SharedStorage)
         ctx.init_thread_mapping()
+        if const_expr(use_causal_headtail):
+            _y = fx.Index(
+                rocdl.readfirstlane(fx.T.i32, fx.Int32(ctx.q_block_idx).ir_value())
+            )
+            _ny = (fx.Index(seq_len) + fx.Index(traits.BLOCK_M - 1)) // fx.Index(
+                traits.BLOCK_M
+            )
+            _half = _y // fx.Index(2)
+            _is_even = (_y % fx.Index(2)) == fx.Index(0)
+            ctx.q_block_idx = fx.Index(
+                rocdl.readfirstlane(
+                    fx.T.i32,
+                    fx.Int32(
+                        _is_even.select(_half, _ny - fx.Index(1) - _half)
+                    ).ir_value(),
+                )
+            )
+            ctx.q_start = ctx.q_block_idx * traits.BLOCK_M
         ctx.init_sequence_lengths()
         ctx.init_descriptors()
         ctx.init_workspace()
@@ -364,12 +410,17 @@ def build_flash_attn_dualwave_swp_module(
             # bounded at its last element, (_tile_q_rows - 1) * bias_stride0 +
             # seq_len_kv, so rows and columns past the scores read as zero; a stride of
             # 0 broadcasts that axis (modification 8).
+            _bias_row_keys = (
+                ctx.seq_len_kv_v if ctx.varlen_flags is not None else ctx.seqlen_kv_v
+            )
             _tile_q_rows_v = _tile_q_rows(ctx.seqlen_q_v, ctx.q_start, traits.BLOCK_M)
             _bias_span = (_tile_q_rows_v - fx.Index(1)) * fx.Index(
                 bias_stride0
-            ) + ctx.seqlen_kv_v
+            ) + _bias_row_keys
             _bias_elems = fx.Index(
-                (_tile_q_rows_v > fx.Index(0)).select(_bias_span, fx.Index(0))
+                (
+                    (_tile_q_rows_v > fx.Index(0)) & (ctx.seqlen_kv_v > fx.Index(0))
+                ).select(_bias_span, fx.Index(0))
             )
             _bias_div = _make_rebased_view(
                 fx.get_iter(Bias),
@@ -612,14 +663,13 @@ def build_flash_attn_dualwave_swp_module(
                     v_s_0 = softmax_helper.causal_mask_split_prologue_if_needed(v_s_0)
                 else:
                     v_s_0 = softmax_helper.causal_mask_prologue_if_needed(v_s_0)
+            # Tile-0 padding must also be masked for causal launches when Sq > Skv.
+            if const_expr(traits.SPLITK or traits.CROSS_SEQLEN):
+                v_s_0 = softmax_helper.seq_pad_mask_if_needed(
+                    v_s_0, softmax_helper.split_tile(0)
+                )
             else:
-                # Non-causal tiny seq_len needs tile-0 padding masked before the full-tile no-op gate.
-                if const_expr(traits.SPLITK):
-                    v_s_0 = softmax_helper.seq_pad_mask_if_needed(
-                        v_s_0, softmax_helper.split_tile(0)
-                    )
-                else:
-                    v_s_0 = softmax_helper.seq_pad_mask_if_needed(v_s_0, fx.Index(0))
+                v_s_0 = softmax_helper.seq_pad_mask_if_needed(v_s_0, fx.Index(0))
             m_row_pro = softmax_helper.reduce_max(v_s_0)
             if const_expr(traits.CAUSAL or HAS_BIAS):
                 # Floor fully-masked rows (-inf) to finite so exp2 yields 0, not NaN; a
@@ -902,8 +952,7 @@ def build_flash_attn_dualwave_swp_module(
                     max_m3,
                     kv_end_tile=max_m2,
                 )
-            else:
-                v_s_1 = softmax_helper.seq_pad_mask_if_needed(v_s_1, max_m3)
+            v_s_1 = softmax_helper.seq_pad_mask_if_needed(v_s_1, max_m3)
             _s_waitcnt(traits.LGKMCNT_0_ONLY)
             _waitcnt_vm_n(ctx.NUM_DMA_K + ctx.NUM_DMA_V)
             _dualwave_sync_barrier()
@@ -968,8 +1017,7 @@ def build_flash_attn_dualwave_swp_module(
                     max_m2,
                     kv_end_tile=max_m1,
                 )
-            else:
-                v_s_0 = softmax_helper.seq_pad_mask_if_needed(v_s_0, max_m2)
+            v_s_0 = softmax_helper.seq_pad_mask_if_needed(v_s_0, max_m2)
             _s_waitcnt(traits.LGKMCNT_0_ONLY)
             _waitcnt_vm_n(ctx.NUM_DMA_V)
             _dualwave_sync_barrier()
@@ -1040,8 +1088,7 @@ def build_flash_attn_dualwave_swp_module(
                     max_m1,
                     kv_end_tile=split_t_end,
                 )
-            else:
-                v_s_1 = softmax_helper.seq_pad_mask_if_needed(v_s_1, max_m1)
+            v_s_1 = softmax_helper.seq_pad_mask_if_needed(v_s_1, max_m1)
             _s_waitcnt(traits.LGKMCNT_0_ONLY)
             _waitcnt_vm_n(0)
             _dualwave_sync_barrier()
@@ -1119,7 +1166,10 @@ def build_flash_attn_dualwave_swp_module(
             else:
                 output_store.store_splitk_partial_o(v_o, m_row, l_row, ctx.q_row)
 
-        if const_expr(traits.CAUSAL and traits.CROSS_SEQLEN and not traits.SPLITK):
+        if const_expr(not traits.SPLITK) and (
+            const_expr(traits.CAUSAL and traits.CROSS_SEQLEN)
+            or ctx.varlen_flags is not None
+        ):
             output_store.zero_o_block_if_needed(
                 sink_val=(
                     _load_sink_val()
@@ -1144,7 +1194,7 @@ def build_flash_attn_dualwave_swp_module(
 
     # Combine kernel computes weighted split-K O, with one wave row covering four cols per lane.
     COMBINE_BLOCK = 256
-    COMBINE_LANES_PER_ROW = traits.HEAD_DIM // 4
+    COMBINE_LANES_PER_ROW = traits.HEAD_DIM_V // 4
     COMBINE_ROWS_PER_BLOCK = COMBINE_BLOCK // COMBINE_LANES_PER_ROW
 
     @flyc.kernel(known_block_size=[COMBINE_BLOCK, 1, 1])
@@ -1223,6 +1273,10 @@ def build_flash_attn_dualwave_swp_module(
         stride_v_h: fx.Int32,
         sink_stride: fx.Int32,
         sink_on: fx.Int32,
+        stride_lse_b: fx.Int32,
+        stride_lse_h: fx.Int32,
+        stride_lse_n: fx.Int32,
+        varlen_flags: fx.Int32,
         stream: fx.Stream = fx.Stream(None),
     ):
         # Make shape/mode traits visible to the JIT cache key.
@@ -1284,6 +1338,10 @@ def build_flash_attn_dualwave_swp_module(
             stride_v_h,
             sink_stride,
             sink_on,
+            stride_lse_b,
+            stride_lse_h,
+            stride_lse_n,
+            varlen_flags,
             value_attrs={
                 "rocdl.waves_per_eu": traits.WAVES_PER_EU,
                 "rocdl.flat_work_group_size": f"{traits.BLOCK_SIZE},{traits.BLOCK_SIZE}",
@@ -1499,19 +1557,23 @@ def build_flash_attn_dualwave_swp_module(
                     seq_len_kv - seq_len,
                     seq_len * stride_q_n,
                     traits.HEAD_DIM,
-                    seq_len * stride_q_n,
-                    stride_q_n,
-                    traits.HEAD_DIM,
+                    seq_len * (traits.NUM_HEADS_Q * traits.HEAD_DIM_V),
+                    traits.NUM_HEADS_Q * traits.HEAD_DIM_V,
+                    traits.HEAD_DIM_V,
                     seq_len_kv * stride_kv_n,
                     traits.HEAD_DIM,
                     0,
                     0,
                     -(1 << 30),
-                    stride_kv_n,
-                    seq_len_kv * stride_kv_n,
-                    traits.HEAD_DIM,
+                    traits.NUM_HEADS_KV * traits.HEAD_DIM_V,
+                    seq_len_kv * (traits.NUM_HEADS_KV * traits.HEAD_DIM_V),
+                    traits.HEAD_DIM_V,
                     1,
                     2 if HAS_SINK else 0,
+                    traits.NUM_HEADS_Q * seq_len,
+                    seq_len,
+                    1,
+                    0,
                 )
             return launch_flash_attn_dualwave_swp(
                 Q,
@@ -1542,19 +1604,23 @@ def build_flash_attn_dualwave_swp_module(
                 seq_len_kv - seq_len,
                 seq_len * stride_q_n,
                 traits.HEAD_DIM,
-                seq_len * stride_q_n,
-                stride_q_n,
-                traits.HEAD_DIM,
+                seq_len * (traits.NUM_HEADS_Q * traits.HEAD_DIM_V),
+                traits.NUM_HEADS_Q * traits.HEAD_DIM_V,
+                traits.HEAD_DIM_V,
                 seq_len_kv * stride_kv_n,
                 traits.HEAD_DIM,
                 0,
                 0,
                 -(1 << 30),
-                stride_kv_n,
-                seq_len_kv * stride_kv_n,
-                traits.HEAD_DIM,
+                traits.NUM_HEADS_KV * traits.HEAD_DIM_V,
+                seq_len_kv * (traits.NUM_HEADS_KV * traits.HEAD_DIM_V),
+                traits.HEAD_DIM_V,
                 1,
                 2 if HAS_SINK else 0,
+                traits.NUM_HEADS_Q * seq_len,
+                seq_len,
+                1,
+                0,
                 stream=stream,
             )
 
@@ -1651,19 +1717,23 @@ def build_flash_attn_dualwave_swp_module(
                 seq_len_kv - seq_len,
                 seq_len * stride_q_n,
                 traits.HEAD_DIM,
-                seq_len * stride_q_n,
-                stride_q_n,
-                traits.HEAD_DIM,
+                seq_len * (traits.NUM_HEADS_Q * traits.HEAD_DIM_V),
+                traits.NUM_HEADS_Q * traits.HEAD_DIM_V,
+                traits.HEAD_DIM_V,
                 seq_len_kv * stride_kv_n,
                 traits.HEAD_DIM,
                 0,
                 0,
                 -(1 << 30),
-                stride_kv_n,
-                seq_len_kv * stride_kv_n,
-                traits.HEAD_DIM,
+                traits.NUM_HEADS_KV * traits.HEAD_DIM_V,
+                seq_len_kv * (traits.NUM_HEADS_KV * traits.HEAD_DIM_V),
+                traits.HEAD_DIM_V,
                 1,
                 2 if HAS_SINK else 0,
+                traits.NUM_HEADS_Q * seq_len,
+                seq_len,
+                1,
+                0,
                 fx.Stream(stream),
                 compile_only=True,
             )

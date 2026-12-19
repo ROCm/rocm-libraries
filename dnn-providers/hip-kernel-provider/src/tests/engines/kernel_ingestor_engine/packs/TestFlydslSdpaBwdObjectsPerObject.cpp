@@ -532,7 +532,8 @@ std::vector<BwdCase>
                !u2Role.empty() && u2Role != "none")
             {
                 // A `u2` object serves a V with fewer heads than K; a `none` object declines it.
-                c.valueHeads = std::max<int64_t>(1, c.kvHeads / 2);
+                c.kvHeads = std::max<int64_t>(c.kvHeads, 2);
+                c.valueHeads = c.kvHeads / 2;
             }
         }
         if(slot == ObjectSlot::PREP && intField(kernel, "sink") == 1)
@@ -1553,6 +1554,11 @@ protected:
 template <class Body>
 void withStagedMergedObject(const std::string& name, Body&& body)
 {
+    if(name == NO_MERGED_OBJECTS)
+    {
+        reportUnstaged("sdpa_bwd_merged", "this build staged no merged objects");
+        return;
+    }
     const auto* kernel = stagedMergedObject(name);
     if(kernel == nullptr)
     {

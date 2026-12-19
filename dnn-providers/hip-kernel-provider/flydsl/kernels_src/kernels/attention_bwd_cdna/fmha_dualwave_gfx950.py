@@ -2571,17 +2571,24 @@ class ParityStoreHelper(dualwave.DualwaveStoreHelper):
     def _final_o_base(self, q_row):
         return q_row * self.stride_o_seq_v + self.lane_div_32 * 8
 
-    def _store_final_o_128(self, v_o, dc, g, o_base):
+    def _store_final_o_128(self, v_o, dc, g, o_base, row_live=None):
         if const_expr(not self.PADDED_HEAD):
-            super()._store_final_o_128(v_o, dc, g, o_base)
+            super()._store_final_o_128(v_o, dc, g, o_base, row_live=row_live)
             return
+        pack = dualwave._packed_o_128_vec(
+            self.traits, v_o, dc, g, self.lane_div_32, self.elem_dtype
+        )
+        if row_live is not None:
+            c_zero_i = fx.Int32(0)
+            pack = Vec.from_elements(
+                [row_live.select(pack[i], c_zero_i) for i in range_constexpr(4)],
+                fx.Int32,
+            )
         col = fx.Index(
             dc * self.traits.D_CHUNK + 2 * g * 8
         ) + self.lane_div_32 * fx.Index(8)
         store_o_chunk_exact(
-            dualwave._packed_o_128_vec(
-                self.traits, v_o, dc, g, self.lane_div_32, self.elem_dtype
-            ),
+            pack,
             div=self.o_div,
             off=self._final_o_global(o_base, dc, g),
             col=col,

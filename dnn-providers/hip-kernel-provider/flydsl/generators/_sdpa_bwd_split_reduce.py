@@ -22,13 +22,14 @@ from pathlib import Path
 
 from . import _flydsl_env as env
 from . import _sdpa_bwd_cdna_build as cdna
+from . import _sdpa_bwd_split_ext as _split_ext  # noqa: F401
 from ._codeobject import GeneratorError, describe, verify_arch, verify_generic
 from ._extract_hsaco import HsacoExtractionError, hsaco_from_compiled
 from ._instances import SDPA_BWD_TARGET
 from ._manifest import FLYDSL_DIR, sha256
 
 ROLE = "split_reduce"
-DTYPES = ("f16", "bf16")
+DTYPES = ("f16", "bf16", "fp32")
 ARCHES = (SDPA_BWD_TARGET, "gfx942", "gfx90a", "gfx11-generic", "gfx12-generic")
 _GATED_ARCHES = (SDPA_BWD_TARGET, "gfx942", "gfx90a")
 SYMBOL = "fmha_bwd_dkdv_split_reduce_kernel_0"

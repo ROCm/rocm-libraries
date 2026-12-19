@@ -750,7 +750,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/1e17556215890cb4a260bf6a9124666fa1a62843809759df4b2ff63f405a2dd8",
+    "selector_revision": "generic-untuned-v1/ece7d76aab9b8da0d6badb7b4d2a8883adda77b5b8053fd16043ac2b8607c4f7",
     "codegen_revision": "generic-codegen-v1/9bcb674e59966d6e73a2a8c14aa2aaa2523062088b4e4e3b54befc5a4248e5ea",
     "feature_semantics_revision": 2,
     "x-restamps": [
@@ -776,6 +776,16 @@
         "reason": "PR #17711 added default-0 bwd_policy KMD/UED knob for gfx1250 backward schedules; non-gfx1250 code objects (identical codegen_revision), matchers, and rankers are unchanged.",
         "unproven": [
           "4 change(s) in 2 group(s) are not covered by a rule of this tool"
+        ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/1e17556215890cb4a260bf6a9124666fa1a62843809759df4b2ff63f405a2dd8",
+        "to": "generic-untuned-v1/ece7d76aab9b8da0d6badb7b4d2a8883adda77b5b8053fd16043ac2b8607c4f7",
+        "proof": "forced",
+        "reason": "PR #18142 expanded FlyDSL SDPA forward/backward catalogs and regenerated non-gfx1250 SDPA objects (including gfx12-generic R-MIR tracker overrides); re-stamped after merging origin/develop (#18170) so shipped L1 predictors remain active pending post-merge UHD retraining.",
+        "unproven": [
+          "PR #18142 regenerated non-gfx1250 SDPA code objects and expanded descriptors; retrain post-merge via UHD pipeline"
         ]
       }
     ]
