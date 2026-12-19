@@ -137,8 +137,6 @@ TYPED_TEST(RocprimDeviceSegmentedScan, InclusiveScan)
 
     scan_op_type scan_op;
 
-    std::default_random_engine gen(get_random_device_seed());
-
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -155,6 +153,8 @@ TYPED_TEST(RocprimDeviceSegmentedScan, InclusiveScan)
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {
@@ -308,8 +308,6 @@ TYPED_TEST(RocprimDeviceSegmentedScan, ExclusiveScan)
 
     scan_op_type scan_op;
 
-    std::default_random_engine gen(get_random_device_seed());
-
     common::uniform_int_distribution<size_t> segment_length_dis(
         TestFixture::params::min_segment_length,
         TestFixture::params::max_segment_length);
@@ -326,6 +324,8 @@ TYPED_TEST(RocprimDeviceSegmentedScan, ExclusiveScan)
         unsigned int seed_value
             = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine gen(seed_value);
 
         for(size_t size : test_utils::get_sizes(seed_value))
         {
