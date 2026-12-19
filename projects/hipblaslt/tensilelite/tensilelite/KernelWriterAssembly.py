@@ -8944,7 +8944,14 @@ class KernelWriterAssembly(KernelWriter):
     skipInitCVmovLabel = None
     if initCIterWmma:
       loopIdx = 0
-      EndCounter = self.unrollLoopEntryEndCounter(kernel)  # match openLoop's loop-entry guard
+      singleIter = kernel["InitCIterWmma"] == 2
+      if singleIter:
+        # K <= DepthU: the one K iteration is the no-load loop, which zeroes C itself.
+        assert not kernel["SuppressNoLoadLoop"] and not kernel["UseCustomMainLoopSchedule"], \
+            "InitCIterWmma=2 needs the TensileLite no-load loop"
+        EndCounter = 0
+      else:
+        EndCounter = self.unrollLoopEntryEndCounter(kernel)  # match openLoop's loop-entry guard
       loopCounter = self.loopCounter(kernel, loopIdx)
       loopChar = self.states.indexChars[ \
           kernel["ProblemType"]["IndicesSummation"][loopIdx]]
@@ -8954,7 +8961,7 @@ class KernelWriterAssembly(KernelWriter):
               src1=hex(EndCounter), \
               comment="LoopCounter%s < EndCounter"%(loopChar) ))
       module.add(SCBranchSCC0(labelName=skipInitCVmovLabel.getLabelName(), \
-          comment="skip v_mov initC (WMMA initC will run in main loop)"))
+          comment="skip v_mov initC (WMMA initC will run in %s)" % ("no-load loop" if singleIter else "main loop")))
 
     # Must mirror the add in defineAndResources exactly; a remove that spans
     # registers which were never added raises "already unavailable" warnings.
@@ -14575,7 +14582,7 @@ class KernelWriterAssembly(KernelWriter):
   ##############################################################################
   # MFMA Iteration
   ##############################################################################
-  def mfmaIter(self, kernel, tPA, tPB, u, innerUnroll, vregSetIdx, unrollLoopIdx = 0, unrollIdx = 0, tail = False, firstIter = False, postShiftK = Module()):
+  def mfmaIter(self, kernel, tPA, tPB, u, innerUnroll, vregSetIdx, unrollLoopIdx = 0, unrollIdx = 0, tail = False, zeroC = False, postShiftK = Module()):
     imod = Module("mi")
     shiftK = Module("shiftK")
     m = (u) % (self.states.numVgprBuffer) # local to use for MACs
@@ -15598,6 +15605,8 @@ class KernelWriterAssembly(KernelWriter):
                            comment="left value = %s[%u+%u:%u+%u]" % (accumRegType, accStart, accStoreCIdx, accEnd, accStoreCIdx)))
             else:
               acc2_args = {"acc2": self.accVgprReadWriteIndex(kernel, accStart, (accEnd-accStart+1))}
+              if zeroC and u == 0 and iui == 0:
+                acc2_args = {"acc2_imm": 0}
 
               if kernel["UseF32XEmulation"]:
                 abOffsetStr = "+" + str(vgprPerInputA // 2)

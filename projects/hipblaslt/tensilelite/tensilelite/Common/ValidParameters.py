@@ -1264,7 +1264,11 @@ validParameters = { # we need to make sure this matches develop
     # -1: auto-detect
     #  0: force disable
     #  1: force enable (rejected if the auto-disable conditions are met)
-    "InitCIterWmma": [-1, 0, 1],
+    #  2: K <= DepthU: the no-load loop is the one K iteration, so its first WMMAs take
+    #     src C=0 and v_mov runs only when LoopCounter == 0. Needs AssertSizeEqual or
+    #     AssertSizeLessThan to bound K to DepthU (their predicates keep larger K away);
+    #     auto picks it whenever they do.
+    "InitCIterWmma": [-1, 0, 1, 2],
     # Enable LDS Transpose Instruction
     "LDSTrInst": [False, True],
     # False: Use LocalSplitU. Number of WorkGroup[2] WorkItems (wave or thread) will compute the same output elements (matrix D) along different

@@ -651,6 +651,18 @@ def separateEpilogueLdsOverlap(state, epilogueSize):
   return None
 
 
+def assertedSizeMax(state, index):
+  """Largest size of dimension index admitted by AssertSizeEqual/AssertSizeLessThan, or None."""
+  bounds = []
+  for key, below in (("AssertSizeEqual", 0), ("AssertSizeLessThan", 1)):
+    sizes = state.get(key, -1)
+    # JSON logic files carry the keys as strings
+    value = {int(k): v for k, v in sizes.items()}.get(index, -1) if isinstance(sizes, dict) else -1
+    if value != -1:
+      bounds.append(value - below)
+  return min(bounds) if bounds else None
+
+
 def _disableRuntimeStaggerU(state):
   state["StaggerU"] = 0
   state["StaggerUMapping"] = 0
@@ -9360,18 +9372,33 @@ class Solution(collections.abc.Mapping):
          state["ProblemType"]["DataType"].isDouble():
       state["LdsInitCVgprs"] = True
 
-    # Resolve InitCIterWmma (-1=auto, 0=disable, 1=force enable).
+    # Resolve InitCIterWmma (-1=auto, 0=disable, 1=force enable, 2=single K iteration).
     autoInitCIterWmma = state["EnableMatrixInstruction"] and not state["LdsInitCVgprs"] \
                         and not state["ForceUnrollSubIter"] \
                         and not state["ProblemType"]["DataType"].isComplex() \
                         and not state["ProblemType"]["Sparse"] \
                         and state["ProblemType"]["NumIndicesSummation"] == 1 \
                         and isaInfoMap[isa].asmCaps.get("HasWMMA_AccImmZero", False)
+    # 2 zeroes src C on the first MAC of each no-load loop (OptNLL and ordinary), so the
+    # asserted K has to fit one DepthU and that loop has to be the TensileLite NLL that runs
+    # once and alone: no HalfPLR (it suppresses the NLL below), no DTV odd-even pair, no
+    # subtile kernel, one WMMA per accumulator per MAC (not the F32X triple), and no
+    # persistent tile loop. CMS (gfx950 only) never has HasWMMA_AccImmZero.
+    kMax = assertedSizeMax(state, state["ProblemType"]["IndicesSummation"][0])
+    singleIterInitC = autoInitCIterWmma and kMax is not None and kMax <= state["DepthU"] \
+                      and state["PrefetchGlobalRead"] and not state["SuppressNoLoadLoop"] \
+                      and not state["HalfPLR"] and not state["DirectToVgprA"] and not state["DirectToVgprB"] \
+                      and not state["UseSubtileImpl"] and not state["UseF32XEmulation"] and not isPersistent(state)
     if state["InitCIterWmma"] == -1:
-      state["InitCIterWmma"] = 1 if autoInitCIterWmma else 0
+      state["InitCIterWmma"] = 2 if singleIterInitC else 1 if autoInitCIterWmma else 0
     elif state["InitCIterWmma"] == 1 and not autoInitCIterWmma:
       reject(state, printRejectionReason,
              "InitCIterWmma=1 requires EnableMatrixInstruction/HasWMMA_AccImmZero, single summation index, and not LdsInitCVgprs/ForceUnrollSubIter/Complex/Sparse")
+      return
+    elif state["InitCIterWmma"] == 2 and not singleIterInitC:
+      reject(state, printRejectionReason,
+             "InitCIterWmma=2 requires the InitCIterWmma=1 conditions, AssertSizeEqual/AssertSizeLessThan bounding K to DepthU, "
+             "PGR>0 with a no-load loop, and no HalfPLR/DirectToVgpr/UseSubtileImpl/UseF32XEmulation/persistent kernel")
       return
 
     # force MIArchVgpr when using WMMA
