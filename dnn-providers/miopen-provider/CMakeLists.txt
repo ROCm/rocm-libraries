@@ -221,6 +221,9 @@ add_library(
     engines/plans/MiopenConvBwdPlan.cpp
     engines/plans/MiopenConvFwdBiasActivPlan.cpp
     engines/plans/MiopenConvFwdBiasActivPlanBuilder.cpp
+    engines/plans/MiopenConvFwdBiasResAddActivChecks.cpp
+    engines/plans/MiopenConvFwdBiasResAddActivPlan.cpp
+    engines/plans/MiopenConvFwdBiasResAddActivPlanBuilder.cpp
     engines/plans/MiopenConvFwdPlan.cpp
     engines/plans/MiopenConvPlanBuilder.cpp
     engines/plans/MiopenConvWrwPlan.cpp
