@@ -193,9 +193,9 @@ DefaultSolution:
   ScheduleLocalWrite: 1
   SourceSwap: false
   SpaceFillingAlgo: []
-  StaggerU: 32
+  StaggerU: 0
   StaggerUMapping: 0
-  StaggerUStride: 256
+  StaggerUStride: 0
   StorePriorityOpt: false
   StoreRemapVectorWidth: 0
   StoreSyncOpt: 0
@@ -276,8 +276,8 @@ Solutions:
   GuaranteeNoPartialB: true
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseUniversalArgs: true}
   Kernel: true
   LSCA: 128
   LSCB: 128
@@ -363,9 +363,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreSyncOpt: 1
   StoreVectorWidth: 4
@@ -444,8 +444,8 @@ Solutions:
   GuaranteeNoPartialB: true
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseUniversalArgs: true}
   Kernel: true
   LSCA: 128
   LSCB: 128
@@ -532,9 +532,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 512
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: true
   StoreVectorWidth: 4
   StreamK: 5
@@ -574,7 +574,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 2
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -610,8 +610,8 @@ Solutions:
   GuaranteeNoPartialB: true
   GuaranteeNoPartialMetadata: true
   ISA: [9, 5, 0]
-  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true,
-    SupportUserGSU: false, UseUniversalArgs: true}
+  InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: false,
+    UseUniversalArgs: true}
   Kernel: true
   LSCA: 128
   LSCB: 128
@@ -698,7 +698,7 @@ Solutions:
   PrefetchGlobalRead: 2
   SourceSwap: true
   StaggerU: 0
-  StaggerUMapping: 1
+  StaggerUMapping: 0
   StaggerUStride: 0
   StoreSwapAddr: true
   StoreVectorWidth: 4

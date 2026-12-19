@@ -203,9 +203,9 @@ DefaultSolution:
   ScheduleLocalWrite: 1
   SourceSwap: false
   SpaceFillingAlgo: []
-  StaggerU: 32
+  StaggerU: 0
   StaggerUMapping: 0
-  StaggerUStride: 256
+  StaggerUStride: 0
   StorePriorityOpt: false
   StoreRemapVectorWidth: 0
   StoreSyncOpt: 0
@@ -380,9 +380,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreVectorWidth: 4
   StreamK: 3
@@ -549,8 +549,8 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
+  StaggerU: 0
+  StaggerUMapping: 0
   StoreSwapAddr: false
   StoreVectorWidth: 1
   StreamK: 3
@@ -589,7 +589,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: 0
@@ -886,9 +886,9 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreSyncOpt: 1
   StoreVectorWidth: 2
@@ -1056,8 +1056,8 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
+  StaggerU: 0
+  StaggerUMapping: 0
   StoreSwapAddr: true
   StoreVectorWidth: 4
   StreamK: 3
@@ -1097,7 +1097,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: 0
@@ -2927,9 +2927,9 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreSyncOpt: 4
   StoreVectorWidth: 4
@@ -3273,9 +3273,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 512
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreSyncOpt: 1
   StoreVectorWidth: 4
@@ -3317,7 +3317,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 2
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -4644,9 +4644,9 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 512
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreSyncOpt: 1
   StoreVectorWidth: 1
@@ -4687,7 +4687,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 2
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: 0
@@ -5159,9 +5159,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreVectorWidth: 1
   StreamK: 3
@@ -6027,9 +6027,9 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreVectorWidth: 2
   StreamK: 3
@@ -6550,8 +6550,8 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
+  StaggerU: 0
+  StaggerUMapping: 0
   StoreSwapAddr: false
   StoreVectorWidth: 1
   StreamK: 3
@@ -7075,9 +7075,9 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: false
   StoreVectorWidth: 2
@@ -7253,9 +7253,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 512
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: false
   StoreSyncOpt: 1
@@ -7301,7 +7301,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 2
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: 0
@@ -8488,9 +8488,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: false
   StoreVectorWidth: 1
@@ -9019,8 +9019,8 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
+  StaggerU: 0
+  StaggerUMapping: 0
   StorePriorityOpt: true
   StoreSwapAddr: true
   StoreSyncOpt: 1
@@ -12534,8 +12534,8 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
+  StaggerU: 0
+  StaggerUMapping: 0
   StorePriorityOpt: true
   StoreSwapAddr: false
   StoreVectorWidth: 1
@@ -13041,8 +13041,8 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
+  StaggerU: 0
+  StaggerUMapping: 0
   StoreSwapAddr: false
   StoreSyncOpt: 1
   StoreVectorWidth: 2
@@ -13720,9 +13720,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: false
   StoreVectorWidth: 1
@@ -14072,8 +14072,8 @@ Solutions:
   PrefetchGlobalRead: 2
   PrefetchLocalRead: 0
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
+  StaggerU: 0
+  StaggerUMapping: 0
   StorePriorityOpt: true
   StoreSwapAddr: true
   StoreVectorWidth: 4
@@ -14120,7 +14120,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -14248,9 +14248,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: false
   StoreSyncOpt: 4
@@ -15118,8 +15118,8 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
+  StaggerU: 0
+  StaggerUMapping: 0
   StoreSwapAddr: false
   StoreSyncOpt: 1
   StoreVectorWidth: 2
@@ -15168,7 +15168,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: 0
@@ -15654,9 +15654,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 8
-  StaggerUMapping: 1
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: false
   StoreSyncOpt: 1
@@ -15834,9 +15834,9 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   SourceSwap: true
-  StaggerU: 16
-  StaggerUMapping: 1
-  StaggerUStride: 512
+  StaggerU: 0
+  StaggerUMapping: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreSyncOpt: 1
   StoreVectorWidth: 2
@@ -15885,7 +15885,7 @@ Solutions:
   _VectorStore: 1
   _WorkspaceSizePerElemBias: 0
   _WorkspaceSizePerElemC: 4
-  _staggerStrideShift: 2
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -16936,7 +16936,7 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 4
   ScheduleGROverBarrier: 0
-  StaggerU: 8
+  StaggerU: 0
   StoreSwapAddr: false
   StoreVectorWidth: 1
   StreamK: 3
@@ -19129,7 +19129,7 @@ Solutions:
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 1
   SourceSwap: true
-  StaggerU: 16
+  StaggerU: 0
   StorePriorityOpt: true
   StoreSwapAddr: true
   StoreSyncOpt: 1
@@ -21418,7 +21418,7 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 1
-  StaggerU: 8
+  StaggerU: 0
   StoreSwapAddr: false
   StoreSyncOpt: 1
   StoreVectorWidth: 4
@@ -21471,7 +21471,7 @@ Solutions:
   _WorkspaceSizePerElemC: 4
   _inputVWA_was_auto: true
   _inputVWB_was_auto: true
-  _staggerStrideShift: 1
+  _staggerStrideShift: 0
   enableGLTrA: false
   enableGLTrB: false
   enableLDSTrA: false
@@ -21638,8 +21638,8 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
-  StaggerU: 8
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StorePriorityOpt: true
   StoreSwapAddr: false
   StoreSyncOpt: 4
@@ -22083,8 +22083,8 @@ Solutions:
   PackedC1IndicesX: [1]
   PrefetchGlobalRead: 2
   ScheduleGROverBarrier: 0
-  StaggerU: 16
-  StaggerUStride: 128
+  StaggerU: 0
+  StaggerUStride: 0
   StoreSwapAddr: false
   StoreSyncOpt: 4
   StoreVectorWidth: 4
