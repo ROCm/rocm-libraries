@@ -193,6 +193,14 @@ _SEMANTIC_FIELDS = frozenset(
         "right_bound",
         "emit_lse",
         "lse_layout",
+        "runtime_flags",
+        "runtime_profiles",
+        "runtime_branch_before_prefetch",
+        "runtime_merged_score_bias",
+        "runtime_mask_limit_split",
+        "runtime_selector",
+        "runtime_cjump_profiles",
+        "presence_mode",
     }
 )
 

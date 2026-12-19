@@ -362,6 +362,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_tiled_3d_scalar_reduce.py"
     "test_attention_unified_masked_tile_ir.py"
     "test_attention_unified_2d_lse_ir.py"
+    "test_attention_tiled_2d_runtime_flags.py"
     "test_gfx942_cfvst_i64_kv_addr.py"
     "test_d256_gfx942_fast_routing.py"
     "test_gfx1250_tiled_3d_bounds.py"
