@@ -32,6 +32,7 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
+from builders.mla import ref_mla_attn
 from builders.mla.ref_mla_attn import (
     _PREFILL_HEADS_PER_PIECE,
     DEFAULT_ROPE_LAYOUT,
@@ -502,6 +503,22 @@ class TestPagedGather:
 
 
 class TestSoftmaxAndLse:
+    def test_head_pieces_match_all_heads_at_once(self, monkeypatch):
+        """Expanding K_nope/V and taking the softmax a piece of heads at a time is
+        the all-heads-at-once computation, causal with S_q > S_k, so the first
+        rows see no key and keep the fully-masked-row guard (lse -inf, out 0)."""
+        num_heads = 2 * _PREFILL_HEADS_PER_PIECE + 5
+        p = make_problem(num_heads=num_heads, q_lens=(23,), k_lens=(17,))
+        pieces_out, pieces_lse = ref_mla_prefill(**p.kwargs())
+        monkeypatch.setattr(ref_mla_attn, "_PREFILL_HEADS_PER_PIECE", num_heads)
+        whole_out, whole_lse = ref_mla_prefill(**p.kwargs())
+
+        masked = slice(0, 23 - 17)
+        assert np.isneginf(pieces_lse[masked]).all()
+        assert not pieces_out[masked].any()
+        np.testing.assert_array_equal(pieces_out, whole_out)
+        np.testing.assert_array_equal(pieces_lse, whole_lse)
+
     # Two full groups of the heads the oracle takes through its softmax at once
     # and a short last group, so the grouping is covered.
     @pytest.mark.parametrize("num_heads", [4, 2 * _PREFILL_HEADS_PER_PIECE + 5])

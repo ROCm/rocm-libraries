@@ -463,8 +463,9 @@ def _expand_latent_kv(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-head latent expansion of one sequence's dense ``c_kv``.
 
-    ``W_UK`` is ``[H_q, r_KV, d_nope + d_V]``, so the head axis survives into
-    both outputs: ``K_nope [S_k, H_q, d_nope]`` and ``V [S_k, H_q, d_V]``.
+    ``W_UK`` is ``[H, r_KV, d_nope + d_V]`` (all ``H_q`` heads or a slice of
+    them), so the head axis survives into both outputs: ``K_nope [S_k, H,
+    d_nope]`` and ``V [S_k, H, d_V]``.
     """
     latent_f = latent.astype(np.float32)
     w = w_uk.astype(np.float32)
@@ -473,9 +474,10 @@ def _expand_latent_kv(
     return k_nope, v
 
 
-# How many heads ref_mla_prefill takes through its softmax at once. Its score
-# arrays are [S_q, heads, S_k] float32: for one 512-query sequence over 4096
-# keys, a gigabyte each at 128 heads, a few hundred megabytes at this count.
+# How many heads ref_mla_prefill expands K_nope/V for and takes through its
+# softmax at once. Its score arrays are [S_q, heads, S_k] float32: for one
+# 512-query sequence over 4096 keys, a gigabyte each at 128 heads, a few hundred
+# megabytes at this count.
 _PREFILL_HEADS_PER_PIECE = 16
 
 
@@ -601,16 +603,16 @@ def ref_mla_prefill(
         q_lo, q_hi = int(cu_q[b]), int(cu_q[b + 1])
         if q_hi == q_lo:
             continue
-        k_nope, v = _expand_latent_kv(latent, w_uk, geom)
-        # A few heads at a time: every head's softmax is its own, and the
-        # [S_q, heads, S_k] arrays of all heads at once would be the oracle's
-        # largest allocation by far.
+        # A few heads at a time: every head's expansion and softmax is its own,
+        # and the [S_k, heads, d] expansions and [S_q, heads, S_k] arrays of all
+        # heads at once would be the oracle's largest allocations by far.
         for h_lo in range(0, geom.num_heads, _PREFILL_HEADS_PER_PIECE):
             heads = slice(h_lo, h_lo + _PREFILL_HEADS_PER_PIECE)
+            k_nope, v = _expand_latent_kv(latent, w_uk[heads], geom)
             s = _sequence_scores(  # [S_q, heads, S_k], -inf where masked
                 q_nope[q_lo:q_hi, heads],
                 q_rope[q_lo:q_hi, heads],
-                k_nope[:, heads],
+                k_nope,
                 rope,
                 scale,
                 causal,
@@ -625,7 +627,7 @@ def ref_mla_prefill(
             p = np.where(np.isfinite(s), p, np.float32(0.0))
             denom = p.sum(axis=-1)  # [S_q, heads]
 
-            acc = np.einsum("ths,shv->thv", p, v[:, heads], optimize=True)
+            acc = np.einsum("ths,shv->thv", p, v, optimize=True)
             safe_denom = np.where(alive, denom, np.float32(1.0))
             acc = acc / safe_denom[:, :, None]
 
