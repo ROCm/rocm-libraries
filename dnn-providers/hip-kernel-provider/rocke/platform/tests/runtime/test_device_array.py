@@ -177,6 +177,7 @@ def test_raw_bit_hosts_need_an_element_type():
         (np.float32, "bf16", "uint16 or a 2-byte"),
         (np.float32, "i32", "int32 or a 4-byte"),
         (np.int8, "fp16", "float16 or a 2-byte"),
+        (np.uint16, "fp8e4m3fnuz", "uint8 or a 1-byte"),
     ],
 )
 def test_element_type_must_match_the_host_dtype(host, dtype, expected):
@@ -187,6 +188,14 @@ def test_element_type_must_match_the_host_dtype(host, dtype, expected):
         "integer type holding its raw bits",
     ):
         DeviceArray(np.zeros(4, host), dtype)
+
+
+@pytest.mark.parametrize("dtype", ["fp8e4m3fnuz", "bf8e5m2fnuz"])
+def test_an_fnuz_encoding_is_held_as_raw_bytes(dtype):
+    """gfx942's FNUZ fp8 has no IR element type; a raw-byte host names it and the
+    array reports it, as a torch FNUZ tensor's ``ArrayInfo`` does."""
+    assert DeviceArray._element_type(np.dtype(np.uint8), dtype) == dtype
+    assert DeviceArray._element_type(np.dtype(np.int8), dtype) == dtype
 
 
 def test_view_shape_must_fit_the_host():

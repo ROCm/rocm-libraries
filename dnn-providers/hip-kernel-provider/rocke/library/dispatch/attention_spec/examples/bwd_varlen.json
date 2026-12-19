@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "bwd_varlen",
+  "label": "Variable-length backward",
+  "dtype": "fp16",
+  "heads": {"q": 8},
+  "varlen": {"seq_lens_q": [256, 777, 1024]},
+  "head_dim": 128,
+  "mask": "causal",
+  "bwd": {}
+}

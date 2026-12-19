@@ -248,6 +248,40 @@ class TestAttentionBand(unittest.TestCase):
                 self.assertEqual("full_attention" in feats, want.is_full)
                 self.assertEqual("causal" in feats, want.is_causal)
 
+    def test_int32_max_right_bound_normalizes_to_unbounded(self):
+        """A ``right_bound`` of ``2**31 - 1`` is past ``I32_FAR`` and normalizes
+        to unbounded, so it cannot wrap in int32 tiled IR. (A window that far
+        is refused instead: ``test_invalid_bands_are_rejected_with_a_reason``.)"""
+        req = _req(
+            arch="gfx950",
+            seqlen_q=33,
+            seqlen_k=41,
+            mask_type=NO_MASK,
+            right_bound=2**31 - 1,
+            diagonal_alignment=BR_ALIGN,
+        )
+        self.assertEqual(normalize_band(req), AttentionBand(None, None, BR))
+        problem = attention_problem(req)
+        self.assertEqual(problem.right_bound, -1)
+        self.assertEqual(problem.sliding_window, 0)
+
+    def test_lengths_whose_indices_could_wrap_are_refused(self):
+        half = 2**29
+        for arch in ("gfx942", "gfx950", "gfx1250"):
+            with self.subTest(arch=arch):
+                req = _req(arch=arch, seqlen_q=half, seqlen_k=half)
+                with self.assertRaisesRegex(
+                    ValueError, "seqlen_q \\+ seqlen_k must be below 2\\*\\*30"
+                ):
+                    normalize_band(req)
+                ok = _req(
+                    arch=arch,
+                    seqlen_q=half,
+                    seqlen_k=half - 1,
+                    mask_type=BOTTOM_RIGHT,
+                )
+                self.assertEqual(normalize_band(ok).right_bound, 0)
+
 
 class TestBandInputRules(unittest.TestCase):
     """Inputs that would otherwise be silently ignored or loosely accepted."""

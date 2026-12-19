@@ -3,7 +3,9 @@
 
 """Host-only checks for the dense prefill benchmarks' ``--emit-shapes``.
 
-The emit path must run without torch: IngestorGenerator's ``mine_shapes.py`` reads
+The benchmarks are wrappers over ``rocke-attention-bench``; ``--emit-shapes``
+writes ``attention_spec_convert.dense_shape_records``. The emit path must run
+without torch: IngestorGenerator's ``mine_shapes.py`` reads
 its output on hosts with no GPU stack. Each benchmark runs in a subprocess with
 ``sys.modules['torch'] = None``, so a module-scope ``import torch`` fails here.
 """
@@ -39,18 +41,20 @@ _KEYS = {
     "has_sinks",
 }
 
-#: Run a benchmark's main() with torch unimportable, then print, as JSON, the
-#: number of configs its _configs() yields over the modes it emits.
+#: Run a benchmark wrapper as a script with torch unimportable, then print, as
+#: JSON, the number of configs the converter yields over the modes it emits.
 _DRIVER = """
 import json, runpy, sys
 sys.modules["torch"] = None
-bench, modes, argv = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3:]
-module = runpy.run_path(bench, run_name="emit_shapes_test")
-sys.argv = ["bench", *argv]
-code = module["main"]()
-if code:
-    sys.exit(code)
-print(json.dumps(sum(len(module["_configs"](m, 128, 8, 128)) for m in modes)))
+bench, arch, modes, argv = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4:]
+sys.argv = [bench, *argv]
+try:
+    runpy.run_path(bench, run_name="__main__")
+except SystemExit as exit:
+    if exit.code:
+        raise
+from benchmarks.common.attention_spec_convert import _dense_configs
+print(json.dumps(sum(len(_dense_configs(arch, m, 128, 8, 128)) for m in modes)))
 """
 
 
@@ -71,7 +75,15 @@ def _run(arch: str, modes: list[str], *argv: str) -> subprocess.CompletedProcess
         [str(_LIBROOT), str(_PYROOT), env.get("PYTHONPATH", "")]
     )
     return subprocess.run(
-        [sys.executable, "-c", _DRIVER, str(_bench(arch)), json.dumps(modes), *argv],
+        [
+            sys.executable,
+            "-c",
+            _DRIVER,
+            str(_bench(arch)),
+            arch,
+            json.dumps(modes),
+            *argv,
+        ],
         capture_output=True,
         text=True,
         env=env,

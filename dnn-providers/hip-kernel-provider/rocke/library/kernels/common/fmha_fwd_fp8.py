@@ -96,6 +96,14 @@ class FmhaFwdFp8Spec:
 _FNUZ_FP8_TARGET_FAMILIES = frozenset({"gfx9_mfma"})
 
 
+def fp8_is_fnuz(arch: str) -> bool:
+    """Whether ``arch`` decodes FP8 bytes as FNUZ (e4m3fnuz / e5m2fnuz) rather
+    than OCP. Raises ``KeyError`` for an arch ``ArchTarget`` does not know."""
+    from rocke.core.arch import ArchTarget
+
+    return ArchTarget.from_gfx(arch).target_family in _FNUZ_FP8_TARGET_FAMILIES
+
+
 def is_valid_spec(spec: FmhaFwdFp8Spec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for one FP8 FMHA fwd config on ``arch``.
 
@@ -146,7 +154,7 @@ def is_valid_spec(spec: FmhaFwdFp8Spec, arch: str = "gfx950") -> Tuple[bool, str
 
     # G3: OCP-fp8 K/V on a fnuz-decoding target is silently wrong. Reject
     # unless the caller declares fnuz-quantised inputs (``fp8_fnuz=True``).
-    if target.target_family in _FNUZ_FP8_TARGET_FAMILIES and not spec.fp8_fnuz:
+    if fp8_is_fnuz(arch) and not spec.fp8_fnuz:
         return False, (
             f"fp8 K/V on {arch} (target_family={target.target_family!r}) "
             f"decodes via the native e4m3fnuz/e5m2fnuz format, not OCP "

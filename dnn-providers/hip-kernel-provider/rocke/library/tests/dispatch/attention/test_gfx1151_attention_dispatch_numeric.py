@@ -14,8 +14,8 @@ multi-wave prefill (``wmma_fmha_fwd_v2``) and the split-KV decode
 bind an explicit (wider) head-width bucket directly through the two binders.
 
 Tensors are lightweight duck-typed views (``shape``/``dtype``/``stride``/
-``data_ptr``/``device``) over real HIP buffers allocated by the frozen
-benchmark harness's ``DeviceBuffers`` -- deliberately not ``torch``, since
+``data_ptr``/``device``) over real HIP buffers allocated by
+``benchmarks/gfx1151/attention/_device.py``'s ``DeviceBuffers`` -- deliberately not ``torch``, since
 ``bindings.py`` never imports it and this is the proof that holds.
 
 The trailing ``TestMetadataSafety`` class needs no GPU: it calls
@@ -253,9 +253,7 @@ def _tensors_for(buffers, case) -> dict:
 
 
 # ---------------------------------------------------------------------
-# Non-default HIP stream (mirrors HipGraphs' minimal ctypes pattern in
-# benchmarks/gfx1151/attention/benchmark_sdpa.py -- not a benchmark edit,
-# just the same small stream-lifecycle idiom used there).
+# Non-default HIP stream: the minimal ctypes stream-lifecycle idiom.
 # ---------------------------------------------------------------------
 
 
@@ -328,7 +326,7 @@ def _launch_and_check(
     binding; the output is poisoned between launches) and check every result
     against the CPU oracle and the first launch. Returns ``(output,
     binding)``."""
-    from benchmarks.gfx1151.attention.benchmark_sdpa import DeviceBuffers
+    from benchmarks.gfx1151.attention._device import DeviceBuffers
     from benchmarks.gfx1151.attention.cases import make_inputs, reference
     from rocke.runtime.launcher import release_retained_for_stream
     from rocke.runtime.torch_interop import resolve_stream
@@ -783,7 +781,7 @@ def _run_dense_direct(request, q, k, v, *, scale, kv_store=None):
 
     ``kv_store`` optionally holds larger ``(k, v)`` allocations whose leading
     ``[:, :Sk]`` slice is the logical K/V, so the batch stride has a gap."""
-    from benchmarks.gfx1151.attention.benchmark_sdpa import _host_bytes
+    from benchmarks.gfx1151.attention._device import _host_bytes
     from rocke.runtime.launcher import release_retained_for_stream
     from rocke.runtime.torch_interop import resolve_stream
 
@@ -911,6 +909,65 @@ def test_dispatch_two_sided_local_window(mask, sq, sk, left, right, algorithm):
     np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-2, equal_nan=False)
 
 
+_SW = AttentionMaskType.SLIDING_WINDOW
+_NO = AttentionMaskType.NO_MASK
+
+
+@pytest.mark.gpu
+@_NEEDS_GPU
+@_BOTH_KERNELS
+@pytest.mark.parametrize(
+    "sq,sk,fields",
+    [
+        (33, 41, dict(mask_type=_SW, sliding_window=16, right_bound=4)),
+        (
+            33,
+            41,
+            dict(mask_type=_SW, sliding_window=16, right_bound=4, diagonal_alignment=1),
+        ),
+        (48, 64, dict(mask_type=_NO, right_bound=4)),
+        (41, 33, dict(mask_type=_SW, sliding_window=16, right_bound=4)),
+        (33, 41, dict(mask_type=_SW, sliding_window=16, diagonal_alignment=0)),
+        (33, 41, dict(mask_type=_SW, sliding_window=16, diagonal_alignment=1)),
+        (33, 41, dict(mask_type=_NO, right_bound=2**31 - 1, diagonal_alignment=1)),
+    ],
+    ids=[
+        "window_right4",
+        "window_right4_bottom_right",
+        "no_mask_right4",
+        "tall_window_right4",
+        "window_unbounded_right",
+        "window_unbounded_right_bottom_right",
+        "right_bound_past_every_key",
+    ],
+)
+def test_dispatch_band_fields(sq, sk, fields, algorithm):
+    """The band arches' cuDNN fields (``right_bound`` / ``diagonal_alignment``)
+    run the band ``normalize_band`` names for them on the band arches,
+    checked against the windowed reference on silicon."""
+    from dispatch.attention.common import normalize_band
+
+    hq, hkv, dim = 4, 2, 64
+    q, k, v = _random_qkv(203, 2, sq, sk, hq, hkv, dim, dim)
+    scale = 1.0 / np.sqrt(dim)
+    request = _dense_direct_request(
+        2, sq, sk, hq, hkv, dim, dim, algorithm=algorithm, **fields
+    )
+    band = normalize_band(dataclasses.replace(request, arch="gfx950"))
+    ctx = 0 if band.top_left else sk - sq
+    actual = _run_dense_direct(request, q, k, v, scale=scale)
+    expected = _windowed_reference(
+        q,
+        k,
+        v,
+        scale=scale,
+        ctx=ctx,
+        left=band.left_bound or 0,
+        right=band.kernel_right_bound,
+    )
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-2, equal_nan=False)
+
+
 @pytest.mark.gpu
 @_NEEDS_GPU
 @_BOTH_KERNELS
@@ -987,7 +1044,7 @@ def _run_dense_views(request, q, k, v, *, scale, out_bhsd=False):
     Each of ``q``/``k``/``v`` is a ``[B, S, H, D]``-shaped view; its element
     strides and byte offset into the root array are forwarded unchanged, so
     permuted (BHSD-backed) and packed-QKV views reach the binder as-is."""
-    from benchmarks.gfx1151.attention.benchmark_sdpa import _host_bytes
+    from benchmarks.gfx1151.attention._device import _host_bytes
     from rocke.runtime.launcher import release_retained_for_stream
     from rocke.runtime.torch_interop import resolve_stream
 
@@ -1114,7 +1171,7 @@ def _launch_np(
     (expanded, permuted or padded layouts). An explicit ``spec`` binds through
     ``bind_rdna_prefill_torch`` / ``bind_rdna_decode_torch`` instead of the
     dispatch-selected object."""
-    from benchmarks.gfx1151.attention.benchmark_sdpa import _host_bytes
+    from benchmarks.gfx1151.attention._device import _host_bytes
     from rocke.runtime.launcher import release_retained_for_stream
     from rocke.runtime.torch_interop import resolve_stream
 
@@ -1318,7 +1375,7 @@ def test_dispatch_dense_lse_gapped_batch_stride_uses_runtime_stride(algorithm):
 
 def _launch_views_lse(request, q, k, v, out, lse, *, scale):
     """Launch over numpy views of larger backing arrays and return ``lse``."""
-    from benchmarks.gfx1151.attention.benchmark_sdpa import _host_bytes
+    from benchmarks.gfx1151.attention._device import _host_bytes
     from rocke.runtime.launcher import release_retained_for_stream
     from rocke.runtime.torch_interop import resolve_stream
 
@@ -1760,7 +1817,7 @@ def test_dispatch_ragged_attn_bias_uses_within_sequence_positions(
 def test_dispatch_bhsd_head96_noncausal_window_with_lse(algorithm):
     """Exercise BHSD plus independently padded Q/K/V/O/LSE strides (row pads
     keep the 16-byte row alignment the kernels load with)."""
-    from benchmarks.gfx1151.attention.benchmark_sdpa import DeviceBuffers
+    from benchmarks.gfx1151.attention._device import DeviceBuffers
     from benchmarks.gfx1151.attention.cases import CaseInputs
 
     batch, heads_q, heads_kv, sq, sk, dim = 2, 4, 2, 17, 23, 96
@@ -2801,13 +2858,21 @@ class TestMetadataSafety:
         k = _fake_tensor((2, 64, 2, 64))
         tensors = {"q": q, "k": k, "v": k, "out": q}
         cases = (
-            # Legacy left width: keys (q + ctx - 128, q + ctx].
+            # Legacy left width below seqlen_q + seqlen_k: keys (q + ctx - 16, q + ctx].
+            (
+                dict(
+                    mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
+                    sliding_window=16,
+                ),
+                (1, 15, 0),
+            ),
+            # A bound >= seqlen_q + seqlen_k (96) reaches past every key and binds as -1.
             (
                 dict(
                     mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
                     sliding_window=128,
                 ),
-                (1, 127, 0),
+                (1, -1, 0),
             ),
             (dict(mask_type=AttentionMaskType.TOP_LEFT_CAUSAL), (0, -1, 0)),
             (dict(mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL), (1, -1, 0)),

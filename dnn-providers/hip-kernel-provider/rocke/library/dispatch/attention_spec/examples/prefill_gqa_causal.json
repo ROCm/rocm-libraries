@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "prefill_gqa_causal",
+  "label": "Llama-3 8B prefill, GQA 32/8, causal",
+  "dtype": "bf16",
+  "batch": 4,
+  "heads": {"q": 32, "kv": 8},
+  "seq_len": {"q": 4096},
+  "head_dim": 128,
+  "mask": "causal",
+  "fwd": {}
+}

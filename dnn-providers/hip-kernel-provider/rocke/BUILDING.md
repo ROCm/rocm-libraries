@@ -92,7 +92,7 @@ This produces `build/rocke-pyenv/`, a virtualenv with `platform` and `library`
 editable-installed. Use it directly:
 
 ```sh
-build/rocke-pyenv/bin/python -m builders.gfx950.attention.benchmark_prefill2d_live --help
+build/rocke-pyenv/bin/python -m benchmarks.gfx950.attention.prefill.benchmark_prefill2d_live --help
 build/rocke-pyenv/bin/python -m pytest rocke/library/tests
 ```
 

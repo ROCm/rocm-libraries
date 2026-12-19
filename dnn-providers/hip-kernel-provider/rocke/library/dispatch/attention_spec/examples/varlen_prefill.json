@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "varlen_prefill",
+  "label": "Variable-length prefill, three packed sequences",
+  "dtype": "fp16",
+  "heads": {"q": 16},
+  "varlen": {"seq_lens_q": [512, 1024, 2048]},
+  "head_dim": 64,
+  "mask": "causal",
+  "fwd": {"lse": true}
+}
