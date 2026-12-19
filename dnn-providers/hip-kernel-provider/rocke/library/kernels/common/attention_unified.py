@@ -1498,9 +1498,10 @@ def _d128_gfx942_swa_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool
 
     Scope: **D128, sliding-window (``sliding_window > 0``), bf16 + fp16,
     outside the window ring** (:func:`_gfx942_window_ring_prefill` takes GQA
-    windows up to 512 without sinks), so MHA, windows over 512 and windowed
-    sinks. The 4-warp kernel applies the windowed mask + windowed KV-skip
-    in-kernel.
+    windows up to 512 without sinks), so MHA and windows over 512. Sinks never
+    reach it (:func:`_gfx942_4warp_eligible` excludes them); they take
+    :func:`_gfx942_sink_prefill`. The 4-warp kernel applies the windowed mask +
+    windowed KV-skip in-kernel.
 
     Perf (4-warp vs the non-ring wide flash it replaces; both routes, same
     inputs/node/HIP-event timer; gfx942, GQA 32/8, window 4096; every
