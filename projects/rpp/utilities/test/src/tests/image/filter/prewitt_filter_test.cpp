@@ -25,6 +25,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -107,6 +108,84 @@ void run_prewitt_filter(const TestConfig& cfg, const PrewittFilterParams& op) {
                                kPrewittFilterTolerance(cfg.dtype)));
 }
 
+// The image edge the ROI hangs over. The config's Full or Partial ROI is shifted by half the image
+// past the bottom-right corner, or back before the top-left corner.
+enum class RoiOverhang { BottomRight, TopLeft };
+
+struct PrewittFilterRoiClipParams {
+    RoiOverhang overhang;
+    std::string name() const {
+        return overhang == RoiOverhang::BottomRight ? "overBottomRight" : "overTopLeft";
+    }
+};
+
+std::vector<RpptROI> make_overhanging_roi(const RpptDesc& d, Roi mode, RoiOverhang overhang) {
+    std::vector<RpptROI> roi = make_roi(d, mode);
+    const int sign = (overhang == RoiOverhang::BottomRight) ? 1 : -1;
+    for (RpptROI& r : roi) {
+        r.xywhROI.xy.x += sign * static_cast<int>(d.w / 2);
+        r.xywhROI.xy.y += sign * static_cast<int>(d.h / 2);
+    }
+    return roi;
+}
+
+// The region RPP filters for an overhanging ROI, as HOST computes it in
+// compute_roi_boundary_check_host: the origin is clamped to the image and the size is capped at the
+// image edge.
+std::vector<RpptROI> clip_roi_to_image(const RpptDesc& d, std::vector<RpptROI> roi) {
+    for (RpptROI& r : roi) {
+        const int x = std::max(0, r.xywhROI.xy.x);
+        const int y = std::max(0, r.xywhROI.xy.y);
+        r.xywhROI.roiWidth = std::min(static_cast<int>(d.w) - x, r.xywhROI.roiWidth);
+        r.xywhROI.roiHeight = std::min(static_cast<int>(d.h) - y, r.xywhROI.roiHeight);
+        r.xywhROI.xy.x = x;
+        r.xywhROI.xy.y = y;
+    }
+    return roi;
+}
+
+// An ROI that extends past the image must be filtered as its clipped region, and the kernel must
+// not read outside the source. src is allocated tightly (no border pad) so an unclipped read lands
+// outside the image. The whole destination is compared, so a write beyond the clipped region also
+// fails.
+template <typename T>
+void run_prewitt_filter_roi_clip(const TestConfig& cfg, const PrewittFilterRoiClipParams& op) {
+    constexpr Rpp32u kGradXY = 2;  // reads both gradients, so every neighbour of the window counts
+    RpptDesc srcDesc = make_src_descriptor(cfg);
+    RpptDesc dstDesc = make_dst_descriptor(cfg);
+    const std::size_t count = element_count(srcDesc);
+    const std::size_t imageBytes = count * dtype_size(cfg.dtype);
+
+    const std::vector<RpptROI> roiVec = make_overhanging_roi(srcDesc, cfg.roi, op.overhang);
+    const std::vector<RpptROI> clippedRoi = clip_roi_to_image(srcDesc, roiVec);
+    PinnedArray<RpptROI> roi(cfg.backend, cfg.size.n);
+    for (Rpp32u i = 0; i < cfg.size.n; ++i) roi[i] = roiVec[i];
+
+    std::vector<T> src(count), dstInit(count), golden(count), actual(count);
+    fill_input<T>(src.data(), count, cfg.dtype);
+    fill_input<T>(dstInit.data(), count, cfg.dtype, /*salt=*/1);
+    golden = dstInit;
+    prewitt_filter_reference<T>(src.data(), srcDesc, golden.data(), dstDesc, cfg.dtype,
+                                clippedRoi.data(), XYWH, kGradXY);
+
+    DeviceTensor srcDev(cfg.backend, imageBytes);
+    DeviceTensor dst(cfg.backend, imageBytes);
+    srcDev.write(src.data(), imageBytes);
+    dst.write(dstInit.data(), imageBytes);
+
+    RppHandle handle(cfg.backend, cfg.size.n);
+    ASSERT_EQ(rppt_prewitt_filter(srcDev.ptr(), &srcDesc, dst.ptr(), &dstDesc, kGradXY,
+                                  RpptImageBorderType::REPLICATE, roi.data(), XYWH, handle.get(),
+                                  cfg.backend),
+              RPP_SUCCESS);
+    handle.sync();
+    dst.read(actual.data(), imageBytes);
+
+    const std::vector<RpptROI> wholeDst = make_roi(dstDesc, Roi::Full);
+    EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), dstDesc, wholeDst.data(), XYWH,
+                               kPrewittFilterTolerance(cfg.dtype)));
+}
+
 // One out-of-contract argument per case. Argument validation is dtype- and layout-independent, so
 // the arguments are the grid axis here.
 struct PrewittFilterNegativeParams {
@@ -178,6 +257,26 @@ INSTANTIATE_TEST_SUITE_P(
         }),
         {PrewittFilterParams{0}, PrewittFilterParams{1}, PrewittFilterParams{2}})),
     op_config_name<PrewittFilterParams>);
+
+// Full name:
+// Image_Filter/PrewittFilterRoiClipTest.Correctness/<Backend>_<DType>to<DType>_<Layout>_<Roi>_<Size>_over<Edge>
+class PrewittFilterRoiClipTest : public SkipListTest<WithParams<PrewittFilterRoiClipParams>> {};
+
+TEST_P(PrewittFilterRoiClipTest, Correctness) {
+    const auto& p = GetParam();
+    dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(p.cfg.dtype, [&](auto tag) {
+        run_prewitt_filter_roi_clip<Element<decltype(tag)>>(p.cfg, p.op);
+    });
+}
+
+INSTANTIATE_TEST_SUITE_P(Image_Filter, PrewittFilterRoiClipTest,
+                         ::testing::ValuesIn(with_params<PrewittFilterRoiClipParams>(
+                             make_configs(presets::kDefaultDTypes, presets::kLayoutsFull,
+                                          {Roi::Full, Roi::Partial},
+                                          {presets::kDefaultSize, presets::kSubVectorSize}),
+                             {PrewittFilterRoiClipParams{RoiOverhang::BottomRight},
+                              PrewittFilterRoiClipParams{RoiOverhang::TopLeft}})),
+                         op_config_name<PrewittFilterRoiClipParams>);
 
 // Full name:
 // Image_Filter/PrewittFilterNegativeTest.Negative/<Backend>_U8toU8_PKD3_FullRoi_<Size>_type<T>[_constant][_dstC1]
