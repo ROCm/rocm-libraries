@@ -3755,11 +3755,13 @@ def write_blobs(
     optdim_list,
     mask_impl,
 ) -> None:
+    from codegen.batch_utils import combine_templates, group_kernels
+
     api_pool, kernels = get_fwd_blobs(
         targets, kernel_filter, receipt, optdim_list, mask_impl
     )
-    for kernel in kernels:
-        write_single_fwd_kernel(kernel, output_dir)
+    for fname, chunk in group_kernels(kernels):
+        update_file(output_dir / fname, combine_templates(chunk, lambda k: k.render()))
     write_fwd_api(api_pool, output_dir)
 
 
@@ -3771,10 +3773,12 @@ def list_blobs(
     optdim_list,
     mask_impl,
 ) -> None:
+    from codegen.batch_utils import group_kernels
+
     with file_path.open("a") as f:
         _, kernels = get_fwd_blobs(
             targets, kernel_filter, receipt, optdim_list, mask_impl
         )
-        for kernel in kernels:
-            f.write((file_path.parent / GEN_DIR / kernel.filename).as_posix() + "\n")
+        for fname, _ in group_kernels(kernels):
+            f.write((file_path.parent / GEN_DIR / fname).as_posix() + "\n")
         f.write((file_path.parent / GEN_DIR / FMHA_FWD_API_FILENAME).as_posix() + "\n")

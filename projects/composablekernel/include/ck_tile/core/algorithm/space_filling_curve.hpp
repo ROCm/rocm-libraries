@@ -35,11 +35,6 @@ struct space_filling_curve
     static constexpr auto ordered_access_lengths =
         container_reorder_given_new2old(access_lengths, dim_access_order);
 
-    static constexpr auto to_index_adaptor = make_single_stage_tensor_adaptor(
-        make_tuple(make_merge_transform(ordered_access_lengths)),
-        make_tuple(typename arithmetic_sequence_gen<0, nDim, 1>::type{}),
-        make_tuple(sequence<0>{}));
-
     static constexpr auto I0 = number<0>{};
     static constexpr auto I1 = number<1>{};
 
@@ -81,85 +76,78 @@ struct space_filling_curve
         return get_step_between(number<AccessIdx1d>{}, number<AccessIdx1d - 1>{});
     }
 
-    // Do not use this function directly!
-    // TODO: can refactor into generic lambda in the future
+    static CK_TILE_HOST_DEVICE constexpr Index _get_index_val(index_t idx_1d)
+    {
+        index_t ord_len[nDim] = {};
+        index_t order[nDim]   = {};
+        index_t spv[nDim]     = {};
+        for(index_t d = 0; d < nDim; ++d)
+        {
+            ord_len[d] = ordered_access_lengths[d];
+            order[d]   = dim_access_order[d];
+            spv[d]     = ScalarsPerAccess::at(d);
+        }
+
+        index_t strides[nDim] = {};
+        strides[nDim - 1]     = 1;
+        for(index_t d = nDim - 2; d >= 0; --d)
+        {
+            strides[d] = strides[d + 1] * ord_len[d + 1];
+        }
+
+        index_t ord_idx[nDim] = {};
+        index_t rem           = idx_1d;
+        for(index_t d = 0; d < nDim; ++d)
+        {
+            ord_idx[d] = rem / strides[d];
+            rem -= ord_idx[d] * strides[d];
+        }
+
+        index_t snaked[nDim] = {};
+        snaked[0]            = ord_idx[0];
+        for(index_t d = 1; d < nDim; ++d)
+        {
+            if constexpr(SnakeCurved)
+            {
+                index_t tmp = ord_idx[0];
+                for(index_t j = 1; j < d; ++j)
+                {
+                    tmp = tmp * ord_len[j] + ord_idx[j];
+                }
+                snaked[d] = (tmp % 2 == 0) ? ord_idx[d] : (ord_len[d] - 1 - ord_idx[d]);
+            }
+            else
+            {
+                snaked[d] = ord_idx[d];
+            }
+        }
+
+        Index idx_md{};
+        for(index_t d = 0; d < nDim; ++d)
+        {
+            idx_md[order[d]] = snaked[d] * spv[order[d]];
+        }
+        return idx_md;
+    }
+
     template <index_t AccessIdx1d>
     static CK_TILE_HOST_DEVICE constexpr Index _get_index(number<AccessIdx1d>)
     {
-#if 0
-        /*
-         * \todo: tensor_adaptor::calculate_bottom_index does NOT return constexpr as expected.
-         */
-        constexpr auto ordered_access_idx = to_index_adaptor.calculate_bottom_index(make_multi_index(number<AccessIdx1d>{}));
-#else
+        return _get_index_val(AccessIdx1d);
+    }
 
-        constexpr auto access_strides =
-            container_reverse_exclusive_scan(ordered_access_lengths, multiplies<>{}, number<1>{});
-
-        constexpr auto idx_1d = number<AccessIdx1d>{};
-        // Given tensor strides \p access_lengths, and 1D index of space-filling-curve, compute the
-        // idim-th element of multidimensional index.
-        // All constexpr variables have to be captured by VALUE.
-        constexpr auto compute_index = [idx_1d, access_strides](auto idim) constexpr {
-            constexpr auto compute_index_impl = [idx_1d, access_strides](auto jdim) constexpr {
-                auto res = idx_1d.value;
-                auto id  = 0;
-
-                static_for<0, jdim.value + 1, 1>{}([&](auto kdim) {
-                    id = res / access_strides[kdim].value;
-                    res -= id * access_strides[kdim].value;
-                });
-
-                return id;
-            };
-
-            constexpr auto id = compute_index_impl(idim);
-            return number<id>{};
-        };
-
-        constexpr auto ordered_access_idx = generate_tuple(compute_index, number<nDim>{});
-#endif
-        constexpr auto forward_sweep = [&]() {
-            statically_indexed_array<bool, nDim> forward_sweep_;
-
-            forward_sweep_(I0) = true;
-
-            static_for<1, nDim, 1>{}([&](auto idim) {
-                index_t tmp = ordered_access_idx[I0];
-
-                static_for<1, idim, 1>{}(
-                    [&](auto j) { tmp = tmp * ordered_access_lengths[j] + ordered_access_idx[j]; });
-
-                forward_sweep_(idim) = tmp % 2 == 0;
-            });
-
-            return forward_sweep_;
-        }();
-
-        // calculate multi-dim tensor index
-        auto idx_md = [&]() {
-            Index ordered_idx;
-
-            static_for<0, nDim, 1>{}([&](auto idim) {
-                ordered_idx(idim) =
-                    !SnakeCurved || forward_sweep[idim]
-                        ? ordered_access_idx[idim]
-                        : ordered_access_lengths[idim] - 1 - ordered_access_idx[idim];
-            });
-
-            return container_reorder_given_old2new(ordered_idx, dim_access_order) *
-                   ScalarsPerAccess{};
-        }();
-        return idx_md;
+    template <index_t AccessIdx1d, std::size_t... Is>
+    static CK_TILE_HOST_DEVICE constexpr auto _get_index_tuple_impl(std::index_sequence<Is...>)
+    {
+        constexpr auto idx = _get_index_val(AccessIdx1d);
+        return make_tuple(number<idx[Is]>{}...);
     }
 
     // FIXME: return tuple of number<>, which is compile time only variable
     template <index_t AccessIdx1d>
     static CK_TILE_HOST_DEVICE constexpr auto get_index(number<AccessIdx1d>)
     {
-        constexpr auto idx = _get_index(number<AccessIdx1d>{});
-
-        return generate_tuple([&](auto i) { return number<idx[i]>{}; }, number<nDim>{});
+        return _get_index_tuple_impl<AccessIdx1d>(std::make_index_sequence<nDim>{});
     }
 };
 
