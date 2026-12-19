@@ -10,6 +10,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Removed
 ### Optimized
 ### Resolved issues
+
+* Fixed incorrect eigenvalues being returned by SYEVDX/HEEVDX for n > 1024 with batch_count = 1.
+
 ### Known issues
 ### Upcoming changes
 
