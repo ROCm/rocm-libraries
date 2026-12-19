@@ -2013,6 +2013,260 @@ rocblas_status rocblas_internal_trsm_template_mem(rocblas_handle              ha
  *
  *  Uses the substitution method to solve a small problem AX = B.
  */
+template <typename T, const int NB>
+__device__ void rocblas_trsm_small_right_device_calc(rocblas_fill      uplo,
+                                                     rocblas_operation transA,
+                                                     rocblas_diagonal  diag,
+                                                     int               m,
+                                                     int               n,
+                                                     T                 alpha,
+                                                     const T*          A,
+                                                     int               lda,
+                                                     T*                B,
+                                                     int               ldb)
+{
+    bool      LOWER = uplo == rocblas_fill_lower;
+    bool      CONJ  = transA == rocblas_operation_conjugate_transpose;
+    const int tx    = threadIdx.x;
+    const int bx    = blockIdx.x;
+
+    int       maxColA = NB - 1 > n - 1 ? n - 1 : NB - 1;
+    const int maxColB = (bx < gridDim.x - 1) ? NB : m - bx * NB;
+
+    B += size_t(bx) * NB;
+
+    __shared__ T sA[NB * NB];
+    __shared__ T sB[NB * NB];
+
+    T resB[4];
+
+    if(tx <= maxColA)
+    {
+        // Load A into sA, handle conjugation if necessary
+        for(int i = 0; i <= maxColA; i++)
+            sA[i * NB + tx] = (CONJ) ? conj(A[i * size_t(lda) + tx]) : A[i * size_t(lda) + tx];
+
+        // set unit diagonal if needed
+        if(diag == rocblas_diagonal_unit)
+            sA[tx * NB + tx] = T(1.0);
+    }
+
+    if(tx < maxColB)
+    {
+        // Load B into sB and multiply by alpha
+        for(int i = 0; i < n; i++)
+            sB[i * NB + tx] = alpha * B[i * size_t(ldb) + tx];
+    }
+    __syncthreads();
+
+    // Solve for B in shared memory
+    if(transA == rocblas_operation_none && uplo == rocblas_fill_upper)
+    {
+        int i;
+        for(i = 0; i + 3 <= maxColA; i += 4)
+        {
+            // Subtract previously solved parts
+            resB[0] = sB[(i + 0) * NB + tx];
+            resB[1] = sB[(i + 1) * NB + tx];
+            resB[2] = sB[(i + 2) * NB + tx];
+            resB[3] = sB[(i + 3) * NB + tx];
+
+            for(int j = 0; j < i; j++)
+            {
+                T sB_reg = sB[j * NB + tx];
+                resB[0] -= sB_reg * sA[(i + 0) * NB + j];
+                resB[1] -= sB_reg * sA[(i + 1) * NB + j];
+                resB[2] -= sB_reg * sA[(i + 2) * NB + j];
+                resB[3] -= sB_reg * sA[(i + 3) * NB + j];
+            }
+
+            resB[0] /= sA[(i + 0) * NB + (i + 0)];
+            sB[(i + 0) * NB + tx] = resB[0];
+
+            resB[1] -= resB[0] * sA[(i + 1) * NB + (i + 0)];
+            resB[1] /= sA[(i + 1) * NB + (i + 1)];
+            sB[(i + 1) * NB + tx] = resB[1];
+
+            resB[2] -= resB[0] * sA[(i + 2) * NB + (i + 0)];
+            resB[2] -= resB[1] * sA[(i + 2) * NB + (i + 1)];
+            resB[2] /= sA[(i + 2) * NB + (i + 2)];
+            sB[(i + 2) * NB + tx] = resB[2];
+
+            resB[3] -= resB[0] * sA[(i + 3) * NB + (i + 0)];
+            resB[3] -= resB[1] * sA[(i + 3) * NB + (i + 1)];
+            resB[3] -= resB[2] * sA[(i + 3) * NB + (i + 2)];
+            resB[3] /= sA[(i + 3) * NB + (i + 3)];
+            sB[(i + 3) * NB + tx] = resB[3];
+        }
+
+        // tail end if not divisible by 4
+        for(; i <= maxColA; i++)
+        {
+            resB[0] = sB[i * NB + tx];
+            for(int j = 0; j < i; j++)
+            {
+                resB[0] -= sB[j * NB + tx] * sA[i * NB + j];
+            }
+            sB[i * NB + tx] = resB[0] / sA[i * NB + i];
+        }
+    }
+    else if(transA == rocblas_operation_none && uplo == rocblas_fill_lower)
+    {
+        int i;
+        for(i = maxColA; i >= 3; i -= 4)
+        {
+            resB[0] = sB[(i - 0) * NB + tx];
+            resB[1] = sB[(i - 1) * NB + tx];
+            resB[2] = sB[(i - 2) * NB + tx];
+            resB[3] = sB[(i - 3) * NB + tx];
+
+            for(int j = maxColA; j > i; j--)
+            {
+                T sB_reg = sB[j * NB + tx];
+                resB[0] -= sB_reg * sA[(i - 0) * NB + j];
+                resB[1] -= sB_reg * sA[(i - 1) * NB + j];
+                resB[2] -= sB_reg * sA[(i - 2) * NB + j];
+                resB[3] -= sB_reg * sA[(i - 3) * NB + j];
+            }
+
+            resB[0] /= sA[(i - 0) * NB + (i - 0)];
+            sB[(i - 0) * NB + tx] = resB[0];
+
+            resB[1] -= resB[0] * sA[(i - 1) * NB + (i - 0)];
+            resB[1] /= sA[(i - 1) * NB + (i - 1)];
+            sB[(i - 1) * NB + tx] = resB[1];
+
+            resB[2] -= resB[0] * sA[(i - 2) * NB + (i - 0)];
+            resB[2] -= resB[1] * sA[(i - 2) * NB + (i - 1)];
+            resB[2] /= sA[(i - 2) * NB + (i - 2)];
+            sB[(i - 2) * NB + tx] = resB[2];
+
+            resB[3] -= resB[0] * sA[(i - 3) * NB + (i - 0)];
+            resB[3] -= resB[1] * sA[(i - 3) * NB + (i - 1)];
+            resB[3] -= resB[2] * sA[(i - 3) * NB + (i - 2)];
+            resB[3] /= sA[(i - 3) * NB + (i - 3)];
+            sB[(i - 3) * NB + tx] = resB[3];
+        }
+
+        for(; i >= 0; i--)
+        {
+            resB[0] = sB[i * NB + tx];
+            for(int j = maxColA; j > i; j--)
+            {
+                resB[0] -= sB[j * NB + tx] * sA[i * NB + j];
+            }
+            sB[i * NB + tx] = resB[0] / sA[i * NB + i];
+        }
+    }
+    else if(uplo == rocblas_fill_upper)
+    {
+        int i;
+        for(i = maxColA; i >= 3; i -= 4)
+        {
+            resB[0] = sB[(i - 0) * NB + tx];
+            resB[1] = sB[(i - 1) * NB + tx];
+            resB[2] = sB[(i - 2) * NB + tx];
+            resB[3] = sB[(i - 3) * NB + tx];
+
+            for(int j = maxColA; j > i; j--)
+            {
+                rocblas_int col_off = j * NB;
+                T           sB_reg  = sB[col_off + tx];
+                resB[0] -= sB_reg * sA[col_off + (i - 0)];
+                resB[1] -= sB_reg * sA[col_off + (i - 1)];
+                resB[2] -= sB_reg * sA[col_off + (i - 2)];
+                resB[3] -= sB_reg * sA[col_off + (i - 3)];
+            }
+
+            resB[0] /= sA[(i - 0) * NB + (i - 0)];
+            sB[(i - 0) * NB + tx] = resB[0];
+
+            resB[1] -= resB[0] * sA[(i - 0) * NB + (i - 1)];
+            resB[1] /= sA[(i - 1) * NB + (i - 1)];
+            sB[(i - 1) * NB + tx] = resB[1];
+
+            resB[2] -= resB[0] * sA[(i - 0) * NB + (i - 2)];
+            resB[2] -= resB[1] * sA[(i - 1) * NB + (i - 2)];
+            resB[2] /= sA[(i - 2) * NB + (i - 2)];
+            sB[(i - 2) * NB + tx] = resB[2];
+
+            resB[3] -= resB[0] * sA[(i - 0) * NB + (i - 3)];
+            resB[3] -= resB[1] * sA[(i - 1) * NB + (i - 3)];
+            resB[3] -= resB[2] * sA[(i - 2) * NB + (i - 3)];
+            resB[3] /= sA[(i - 3) * NB + (i - 3)];
+            sB[(i - 3) * NB + tx] = resB[3];
+        }
+
+        for(; i >= 0; i--)
+        {
+            resB[0] = sB[i * NB + tx];
+            for(int j = maxColA; j > i; j--)
+            {
+                resB[0] -= sB[j * NB + tx] * sA[j * NB + i];
+            }
+            sB[i * NB + tx] = resB[0] / sA[i * NB + i];
+        }
+    }
+    else // lower (conjugate-)transpose
+    {
+        int i;
+        for(i = 0; i + 3 <= maxColA; i += 4)
+        {
+            // Subtract previously solved parts
+            resB[0] = sB[(i + 0) * NB + tx];
+            resB[1] = sB[(i + 1) * NB + tx];
+            resB[2] = sB[(i + 2) * NB + tx];
+            resB[3] = sB[(i + 3) * NB + tx];
+
+            for(int j = 0; j < i; j++)
+            {
+                rocblas_int col_off = j * NB;
+                T           sB_reg  = sB[col_off + tx];
+                resB[0] -= sB_reg * sA[col_off + (i + 0)];
+                resB[1] -= sB_reg * sA[col_off + (i + 1)];
+                resB[2] -= sB_reg * sA[col_off + (i + 2)];
+                resB[3] -= sB_reg * sA[col_off + (i + 3)];
+            }
+
+            resB[0] /= sA[(i + 0) * NB + (i + 0)];
+            sB[(i + 0) * NB + tx] = resB[0];
+
+            resB[1] -= resB[0] * sA[(i + 0) * NB + (i + 1)];
+            resB[1] /= sA[(i + 1) * NB + (i + 1)];
+            sB[(i + 1) * NB + tx] = resB[1];
+
+            resB[2] -= resB[0] * sA[(i + 0) * NB + (i + 2)];
+            resB[2] -= resB[1] * sA[(i + 1) * NB + (i + 2)];
+            resB[2] /= sA[(i + 2) * NB + (i + 2)];
+            sB[(i + 2) * NB + tx] = resB[2];
+
+            resB[3] -= resB[0] * sA[(i + 0) * NB + (i + 3)];
+            resB[3] -= resB[1] * sA[(i + 1) * NB + (i + 3)];
+            resB[3] -= resB[2] * sA[(i + 2) * NB + (i + 3)];
+            resB[3] /= sA[(i + 3) * NB + (i + 3)];
+            sB[(i + 3) * NB + tx] = resB[3];
+        }
+
+        // tail end if not divisible by 4
+        for(; i <= maxColA; i++)
+        {
+            resB[0] = sB[i * NB + tx];
+            for(int j = 0; j < i; j++)
+            {
+                resB[0] -= sB[j * NB + tx] * sA[j * NB + i];
+            }
+            sB[i * NB + tx] = resB[0] / sA[i * NB + i];
+        }
+    }
+
+    // Save shared memory back into B
+    if(tx < maxColB)
+    {
+        for(int i = 0; i < n; i++)
+            B[i * size_t(ldb) + tx] = sB[i * NB + tx];
+    }
+}
+
 template <typename T, typename SCAL, typename ATYPE, typename BTYPE, const int NB>
 ROCBLAS_KERNEL(NB)
 rocblas_trsm_small_right_device(rocblas_fill      uplo,
@@ -2034,256 +2288,11 @@ rocblas_trsm_small_right_device(rocblas_fill      uplo,
     auto alpha = load_scalar(alpha_dev_host);
 
     uint32_t batch = blockIdx.z;
-
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
-
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
-
-        bool      LOWER = uplo == rocblas_fill_lower;
-        bool      CONJ  = transA == rocblas_operation_conjugate_transpose;
-        const int tx    = threadIdx.x;
-        const int bx    = blockIdx.x;
-
-        // max A column to read from
-        int maxColA = NB - 1 > n - 1 ? n - 1 : NB - 1;
-        // NB columns, unless last block, then do leftover
-        const int maxColB = (bx < gridDim.x - 1) ? NB : m - bx * NB;
-
-        // offset B into correct block row
-        B += size_t(bx) * NB;
-
-        __shared__ T sA[NB * NB];
-        __shared__ T sB[NB * NB];
-
-        T resB[4];
-
-        if(tx <= maxColA)
-        {
-            // Load A into sA, handle conjugation if necessary
-            for(int i = 0; i <= maxColA; i++)
-                sA[i * NB + tx] = (CONJ) ? conj(A[i * size_t(lda) + tx]) : A[i * size_t(lda) + tx];
-
-            // set unit diagonal if needed
-            if(diag == rocblas_diagonal_unit)
-                sA[tx * NB + tx] = T(1.0);
-        }
-
-        if(tx < maxColB)
-        {
-            // Load B into sB and multiply by alpha
-            for(int i = 0; i < n; i++)
-                sB[i * NB + tx] = alpha * B[i * size_t(ldb) + tx];
-        }
-        __syncthreads();
-
-        // Solve for B in shared memory
-        if(transA == rocblas_operation_none && uplo == rocblas_fill_upper)
-        {
-            int i;
-            for(i = 0; i + 3 <= maxColA; i += 4)
-            {
-                // Subtract previously solved parts
-                resB[0] = sB[(i + 0) * NB + tx];
-                resB[1] = sB[(i + 1) * NB + tx];
-                resB[2] = sB[(i + 2) * NB + tx];
-                resB[3] = sB[(i + 3) * NB + tx];
-
-                for(int j = 0; j < i; j++)
-                {
-                    T sB_reg = sB[j * NB + tx];
-                    resB[0] -= sB_reg * sA[(i + 0) * NB + j];
-                    resB[1] -= sB_reg * sA[(i + 1) * NB + j];
-                    resB[2] -= sB_reg * sA[(i + 2) * NB + j];
-                    resB[3] -= sB_reg * sA[(i + 3) * NB + j];
-                }
-
-                resB[0] /= sA[(i + 0) * NB + (i + 0)];
-                sB[(i + 0) * NB + tx] = resB[0];
-
-                resB[1] -= resB[0] * sA[(i + 1) * NB + (i + 0)];
-                resB[1] /= sA[(i + 1) * NB + (i + 1)];
-                sB[(i + 1) * NB + tx] = resB[1];
-
-                resB[2] -= resB[0] * sA[(i + 2) * NB + (i + 0)];
-                resB[2] -= resB[1] * sA[(i + 2) * NB + (i + 1)];
-                resB[2] /= sA[(i + 2) * NB + (i + 2)];
-                sB[(i + 2) * NB + tx] = resB[2];
-
-                resB[3] -= resB[0] * sA[(i + 3) * NB + (i + 0)];
-                resB[3] -= resB[1] * sA[(i + 3) * NB + (i + 1)];
-                resB[3] -= resB[2] * sA[(i + 3) * NB + (i + 2)];
-                resB[3] /= sA[(i + 3) * NB + (i + 3)];
-                sB[(i + 3) * NB + tx] = resB[3];
-            }
-
-            // tail end if not divisible by 4
-            for(; i <= maxColA; i++)
-            {
-                resB[0] = sB[i * NB + tx];
-                for(int j = 0; j < i; j++)
-                {
-                    resB[0] -= sB[j * NB + tx] * sA[i * NB + j];
-                }
-                sB[i * NB + tx] = resB[0] / sA[i * NB + i];
-            }
-        }
-        else if(transA == rocblas_operation_none && uplo == rocblas_fill_lower)
-        {
-            int i;
-            for(i = maxColA; i >= 3; i -= 4)
-            {
-                resB[0] = sB[(i - 0) * NB + tx];
-                resB[1] = sB[(i - 1) * NB + tx];
-                resB[2] = sB[(i - 2) * NB + tx];
-                resB[3] = sB[(i - 3) * NB + tx];
-
-                for(int j = maxColA; j > i; j--)
-                {
-                    T sB_reg = sB[j * NB + tx];
-                    resB[0] -= sB_reg * sA[(i - 0) * NB + j];
-                    resB[1] -= sB_reg * sA[(i - 1) * NB + j];
-                    resB[2] -= sB_reg * sA[(i - 2) * NB + j];
-                    resB[3] -= sB_reg * sA[(i - 3) * NB + j];
-                }
-
-                resB[0] /= sA[(i - 0) * NB + (i - 0)];
-                sB[(i - 0) * NB + tx] = resB[0];
-
-                resB[1] -= resB[0] * sA[(i - 1) * NB + (i - 0)];
-                resB[1] /= sA[(i - 1) * NB + (i - 1)];
-                sB[(i - 1) * NB + tx] = resB[1];
-
-                resB[2] -= resB[0] * sA[(i - 2) * NB + (i - 0)];
-                resB[2] -= resB[1] * sA[(i - 2) * NB + (i - 1)];
-                resB[2] /= sA[(i - 2) * NB + (i - 2)];
-                sB[(i - 2) * NB + tx] = resB[2];
-
-                resB[3] -= resB[0] * sA[(i - 3) * NB + (i - 0)];
-                resB[3] -= resB[1] * sA[(i - 3) * NB + (i - 1)];
-                resB[3] -= resB[2] * sA[(i - 3) * NB + (i - 2)];
-                resB[3] /= sA[(i - 3) * NB + (i - 3)];
-                sB[(i - 3) * NB + tx] = resB[3];
-            }
-
-            for(; i >= 0; i--)
-            {
-                resB[0] = sB[i * NB + tx];
-                for(int j = maxColA; j > i; j--)
-                {
-                    resB[0] -= sB[j * NB + tx] * sA[i * NB + j];
-                }
-                sB[i * NB + tx] = resB[0] / sA[i * NB + i];
-            }
-        }
-        else if(uplo == rocblas_fill_upper)
-        {
-            int i;
-            for(i = maxColA; i >= 3; i -= 4)
-            {
-                resB[0] = sB[(i - 0) * NB + tx];
-                resB[1] = sB[(i - 1) * NB + tx];
-                resB[2] = sB[(i - 2) * NB + tx];
-                resB[3] = sB[(i - 3) * NB + tx];
-
-                for(int j = maxColA; j > i; j--)
-                {
-                    rocblas_int col_off = j * NB;
-                    T           sB_reg  = sB[col_off + tx];
-                    resB[0] -= sB_reg * sA[col_off + (i - 0)];
-                    resB[1] -= sB_reg * sA[col_off + (i - 1)];
-                    resB[2] -= sB_reg * sA[col_off + (i - 2)];
-                    resB[3] -= sB_reg * sA[col_off + (i - 3)];
-                }
-
-                resB[0] /= sA[(i - 0) * NB + (i - 0)];
-                sB[(i - 0) * NB + tx] = resB[0];
-
-                resB[1] -= resB[0] * sA[(i - 0) * NB + (i - 1)];
-                resB[1] /= sA[(i - 1) * NB + (i - 1)];
-                sB[(i - 1) * NB + tx] = resB[1];
-
-                resB[2] -= resB[0] * sA[(i - 0) * NB + (i - 2)];
-                resB[2] -= resB[1] * sA[(i - 1) * NB + (i - 2)];
-                resB[2] /= sA[(i - 2) * NB + (i - 2)];
-                sB[(i - 2) * NB + tx] = resB[2];
-
-                resB[3] -= resB[0] * sA[(i - 0) * NB + (i - 3)];
-                resB[3] -= resB[1] * sA[(i - 1) * NB + (i - 3)];
-                resB[3] -= resB[2] * sA[(i - 2) * NB + (i - 3)];
-                resB[3] /= sA[(i - 3) * NB + (i - 3)];
-                sB[(i - 3) * NB + tx] = resB[3];
-            }
-
-            for(; i >= 0; i--)
-            {
-                resB[0] = sB[i * NB + tx];
-                for(int j = maxColA; j > i; j--)
-                {
-                    resB[0] -= sB[j * NB + tx] * sA[j * NB + i];
-                }
-                sB[i * NB + tx] = resB[0] / sA[i * NB + i];
-            }
-        }
-        else // lower (conjugate-)transpose
-        {
-            int i;
-            for(i = 0; i + 3 <= maxColA; i += 4)
-            {
-                // Subtract previously solved parts
-                resB[0] = sB[(i + 0) * NB + tx];
-                resB[1] = sB[(i + 1) * NB + tx];
-                resB[2] = sB[(i + 2) * NB + tx];
-                resB[3] = sB[(i + 3) * NB + tx];
-
-                for(int j = 0; j < i; j++)
-                {
-                    rocblas_int col_off = j * NB;
-                    T           sB_reg  = sB[col_off + tx];
-                    resB[0] -= sB_reg * sA[col_off + (i + 0)];
-                    resB[1] -= sB_reg * sA[col_off + (i + 1)];
-                    resB[2] -= sB_reg * sA[col_off + (i + 2)];
-                    resB[3] -= sB_reg * sA[col_off + (i + 3)];
-                }
-
-                resB[0] /= sA[(i + 0) * NB + (i + 0)];
-                sB[(i + 0) * NB + tx] = resB[0];
-
-                resB[1] -= resB[0] * sA[(i + 0) * NB + (i + 1)];
-                resB[1] /= sA[(i + 1) * NB + (i + 1)];
-                sB[(i + 1) * NB + tx] = resB[1];
-
-                resB[2] -= resB[0] * sA[(i + 0) * NB + (i + 2)];
-                resB[2] -= resB[1] * sA[(i + 1) * NB + (i + 2)];
-                resB[2] /= sA[(i + 2) * NB + (i + 2)];
-                sB[(i + 2) * NB + tx] = resB[2];
-
-                resB[3] -= resB[0] * sA[(i + 0) * NB + (i + 3)];
-                resB[3] -= resB[1] * sA[(i + 1) * NB + (i + 3)];
-                resB[3] -= resB[2] * sA[(i + 2) * NB + (i + 3)];
-                resB[3] /= sA[(i + 3) * NB + (i + 3)];
-                sB[(i + 3) * NB + tx] = resB[3];
-            }
-
-            // tail end if not divisible by 4
-            for(; i <= maxColA; i++)
-            {
-                resB[0] = sB[i * NB + tx];
-                for(int j = 0; j < i; j++)
-                {
-                    resB[0] -= sB[j * NB + tx] * sA[j * NB + i];
-                }
-                sB[i * NB + tx] = resB[0] / sA[i * NB + i];
-            }
-        }
-
-        // Save shared memory back into B
-        if(tx < maxColB)
-        {
-            for(int i = 0; i < n; i++)
-                B[i * size_t(ldb) + tx] = sB[i * NB + tx];
-        }
+        rocblas_trsm_small_right_device_calc<T, NB>(uplo, transA, diag, m, n, alpha, A, lda, B, ldb);
     }
 }
 
@@ -2292,6 +2301,108 @@ rocblas_trsm_small_right_device(rocblas_fill      uplo,
  *  less shared memory for double complex types (currently this means not using
  *  shared memory for A).
  */
+template <typename T, const int NB>
+__device__ void rocblas_trsm_small_64_right_device_calc(rocblas_fill      uplo,
+                                                        rocblas_operation transA,
+                                                        rocblas_diagonal  diag,
+                                                        int               m,
+                                                        int               n,
+                                                        T                 alpha,
+                                                        const T*          A,
+                                                        int               lda,
+                                                        T*                B,
+                                                        int               ldb)
+{
+    bool      LOWER = uplo == rocblas_fill_lower;
+    bool      CONJ  = transA == rocblas_operation_conjugate_transpose;
+    const int tx    = threadIdx.x;
+    const int bx    = blockIdx.x;
+
+    int       maxColA = NB - 1 > n - 1 ? n - 1 : NB - 1;
+    const int maxColB = (bx < gridDim.x - 1) ? NB : m - bx * NB;
+
+    B += bx * size_t(NB);
+
+    __shared__ T sB[NB * NB];
+
+    if(tx < maxColB)
+    {
+        // Load B into sB and multiply by alpha
+        for(int i = 0; i < n; i++)
+            sB[i * NB + tx] = alpha * B[i * size_t(ldb) + tx];
+    }
+    __syncthreads();
+
+    // Solve for B in shared memory
+    if(transA == rocblas_operation_none && uplo == rocblas_fill_upper)
+    {
+        for(int i = 0; i <= maxColA; i++)
+        {
+            T temp_reg_B = sB[i * NB + tx];
+            for(int j = 0; j < i; j++)
+            {
+                T valA = A[i * size_t(lda) + j];
+                temp_reg_B -= sB[j * NB + tx] * valA;
+            }
+            sB[i * NB + tx] = temp_reg_B;
+            if(diag != rocblas_diagonal_unit)
+                sB[i * NB + tx] /= A[i * size_t(lda) + i];
+        }
+    }
+    else if(transA == rocblas_operation_none && uplo == rocblas_fill_lower)
+    {
+        for(int i = maxColA; i >= 0; i--)
+        {
+            T temp_reg_B = sB[i * NB + tx];
+            for(int j = maxColA; j > i; j--)
+            {
+                T valA = A[i * size_t(lda) + j];
+                temp_reg_B -= sB[j * NB + tx] * valA;
+            }
+            sB[i * NB + tx] = temp_reg_B;
+            if(diag != rocblas_diagonal_unit)
+                sB[i * NB + tx] /= A[i * size_t(lda) + i];
+        }
+    }
+    else if(uplo == rocblas_fill_upper)
+    {
+        for(int i = maxColA; i >= 0; i--)
+        {
+            T temp_reg_B = sB[i * NB + tx];
+            for(int j = maxColA; j > i; j--)
+            {
+                T valA = CONJ ? conj(A[j * size_t(lda) + i]) : A[j * size_t(lda) + i];
+                temp_reg_B -= sB[j * NB + tx] * valA;
+            }
+            sB[i * NB + tx] = temp_reg_B;
+            if(diag != rocblas_diagonal_unit)
+                sB[i * NB + tx] /= CONJ ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
+        }
+    }
+    else // lower (conjugate-)transpose
+    {
+        for(int i = 0; i <= maxColA; i++)
+        {
+            T temp_reg_B = sB[i * NB + tx];
+            for(int j = 0; j < i; j++)
+            {
+                T valA = CONJ ? conj(A[j * size_t(lda) + i]) : A[j * size_t(lda) + i];
+                temp_reg_B -= sB[j * NB + tx] * valA;
+            }
+            sB[i * NB + tx] = temp_reg_B;
+            if(diag != rocblas_diagonal_unit)
+                sB[i * NB + tx] /= CONJ ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
+        }
+    }
+
+    // Save shared memory back into B
+    if(tx < maxColB)
+    {
+        for(int i = 0; i < n; i++)
+            B[i * size_t(ldb) + tx] = sB[i * NB + tx];
+    }
+}
+
 template <typename T, typename SCAL, typename ATYPE, typename BTYPE, const int NB>
 ROCBLAS_KERNEL(NB)
 rocblas_trsm_small_64_right_device(rocblas_fill      uplo,
@@ -2313,107 +2424,12 @@ rocblas_trsm_small_64_right_device(rocblas_fill      uplo,
     auto alpha = load_scalar(alpha_dev_host);
 
     uint32_t batch = blockIdx.z;
-
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
-
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
-
-        bool      LOWER = uplo == rocblas_fill_lower;
-        bool      CONJ  = transA == rocblas_operation_conjugate_transpose;
-        const int tx    = threadIdx.x;
-        const int bx    = blockIdx.x;
-
-        // max A column to read from
-        int maxColA = NB - 1 > n - 1 ? n - 1 : NB - 1;
-        // NB columns, unless last block, then do leftover
-        const int maxColB = (bx < gridDim.x - 1) ? NB : m - bx * NB;
-
-        // offset B into correct block row
-        B += bx * size_t(NB);
-
-        __shared__ T sB[NB * NB];
-
-        if(tx < maxColB)
-        {
-            // Load B into sB and multiply by alpha
-            for(int i = 0; i < n; i++)
-                sB[i * NB + tx] = alpha * B[i * size_t(ldb) + tx];
-        }
-        __syncthreads();
-        // Solve for B in shared memory
-        if(transA == rocblas_operation_none && uplo == rocblas_fill_upper)
-        {
-            // Note: I didn't find that using 4 registers (as in the above function) to be noticeably faster in this version
-
-            for(int i = 0; i <= maxColA; i++)
-            {
-                // Subtract previously solved parts
-                T temp_reg_B = sB[i * NB + tx];
-                for(int j = 0; j < i; j++)
-                {
-                    T valA = A[i * size_t(lda) + j];
-                    temp_reg_B -= sB[j * NB + tx] * valA;
-                }
-                // Solve
-                sB[i * NB + tx] = temp_reg_B;
-                if(diag != rocblas_diagonal_unit)
-                    sB[i * NB + tx] /= A[i * size_t(lda) + i];
-            }
-        }
-        else if(transA == rocblas_operation_none && uplo == rocblas_fill_lower)
-        {
-            for(int i = maxColA; i >= 0; i--)
-            {
-                T temp_reg_B = sB[i * NB + tx];
-                for(int j = maxColA; j > i; j--)
-                {
-                    T valA = A[i * size_t(lda) + j];
-                    temp_reg_B -= sB[j * NB + tx] * valA;
-                }
-                sB[i * NB + tx] = temp_reg_B;
-                if(diag != rocblas_diagonal_unit)
-                    sB[i * NB + tx] /= A[i * size_t(lda) + i];
-            }
-        }
-        else if(uplo == rocblas_fill_upper)
-        {
-            for(int i = maxColA; i >= 0; i--)
-            {
-                T temp_reg_B = sB[i * NB + tx];
-                for(int j = maxColA; j > i; j--)
-                {
-                    T valA = CONJ ? conj(A[j * size_t(lda) + i]) : A[j * size_t(lda) + i];
-                    temp_reg_B -= sB[j * NB + tx] * valA;
-                }
-                sB[i * NB + tx] = temp_reg_B;
-                if(diag != rocblas_diagonal_unit)
-                    sB[i * NB + tx] /= CONJ ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
-            }
-        }
-        else // lower (conjugate-)transpose
-        {
-            for(int i = 0; i <= maxColA; i++)
-            {
-                T temp_reg_B = sB[i * NB + tx];
-                for(int j = 0; j < i; j++)
-                {
-                    T valA = CONJ ? conj(A[j * size_t(lda) + i]) : A[j * size_t(lda) + i];
-                    temp_reg_B -= sB[j * NB + tx] * valA;
-                }
-                sB[i * NB + tx] = temp_reg_B;
-                if(diag != rocblas_diagonal_unit)
-                    sB[i * NB + tx] /= CONJ ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
-            }
-        }
-
-        // Save shared memory back into B
-        if(tx < maxColB)
-        {
-            for(int i = 0; i < n; i++)
-                B[i * size_t(ldb) + tx] = sB[i * NB + tx];
-        }
+        rocblas_trsm_small_64_right_device_calc<T, NB>(
+            uplo, transA, diag, m, n, alpha, A, lda, B, ldb);
     }
 }
 
@@ -2424,6 +2440,190 @@ rocblas_trsm_small_64_right_device(rocblas_fill      uplo,
  *
  * Uses the substitution method to solve a small problem XA = B.
  */
+template <const int NB, const int STEP_SIZE, bool LOWER, typename T>
+__device__ void rocblas_trsm_small_left_device_calc(rocblas_operation transA,
+                                                    rocblas_diagonal  diag,
+                                                    int               m,
+                                                    int               n,
+                                                    T                 alpha,
+                                                    const T*          A,
+                                                    int               lda,
+                                                    T*                B,
+                                                    int               ldb)
+{
+    bool CONJ = transA == rocblas_operation_conjugate_transpose;
+
+    const int tx = threadIdx.x;
+    const int bx = blockIdx.x;
+
+    int           maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
+    const int     maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
+
+    constexpr int num_step_sizes = 3;
+    constexpr int step_size_1    = STEP_SIZE;
+    constexpr int step_size_2    = STEP_SIZE < NB ? (4) : // special case for NB = 64
+                                    (NB - 4) > 0 ? (NB - 4)
+                                                    : 1;
+    constexpr int step_sizes[]   = {step_size_1, step_size_2, 1};
+
+    B += (tx + bx * NB) * size_t(ldb);
+
+    __shared__ T sA[NB * NB];
+    T            resB[step_size_1];
+
+    if(tx <= maxColA)
+    {
+        for(int i = 0; i <= maxColA; i++)
+        {
+            // indexing will be transposed for lower-transpose and upper-non-transpose for better memory access
+            sA[i * NB + tx] = (CONJ) ? conj(A[i * size_t(lda) + tx]) : A[i * size_t(lda) + tx];
+        }
+
+        // set unit diagonal if needed
+        if(diag == rocblas_diagonal_unit)
+            sA[tx * NB + tx] = T(1.0);
+        else
+            sA[tx * NB + tx]
+                = T(1.0)
+                  / sA[tx * NB + tx]; // invert diagonal here so just have to multiply later
+    }
+    __syncthreads();
+
+    if(tx >= maxColB)
+        return;
+
+    // Solve for B in shared memory
+    if(LOWER && transA == rocblas_operation_none)
+    {
+        int i = 0;
+        for(int idx = 0; idx < num_step_sizes; idx++)
+        {
+            const int step_size = step_sizes[idx];
+            for(; i + (step_size - 1) <= maxColA; i += step_size)
+            {
+                // Subtract previously solved parts
+                for(int j = 0; j < step_size; j++)
+                    resB[j] = alpha * B[i + j];
+
+                for(int j1 = 0; j1 < i; j1++)
+                {
+                    rocblas_int col_off = j1 * NB;
+                    T           sB_reg  = B[j1];
+                    for(int j2 = 0; j2 < step_size; j2++)
+                        resB[j2] -= sB_reg * sA[col_off + i + j2];
+                }
+
+                for(int j1 = 0; j1 < step_size; j1++)
+                {
+                    for(int j2 = 0; j2 < j1; j2++)
+                        resB[j1] -= resB[j2] * sA[(i + j2) * NB + (i + j1)];
+
+                    resB[j1] *= sA[(i + j1) * NB + (i + j1)];
+                    B[i + j1] = resB[j1];
+                }
+            }
+            if(i > maxColA)
+                break;
+        }
+    }
+    else if(!LOWER && transA == rocblas_operation_none)
+    {
+        int i = maxColA;
+        for(int idx = 0; idx < num_step_sizes; idx++)
+        {
+            const int step_size = step_sizes[idx];
+            for(; i >= (step_size - 1); i -= step_size)
+            {
+                for(int j = 0; j < step_size; j++)
+                    resB[j] = alpha * B[i - j];
+
+                for(int j1 = maxColA; j1 > i; j1--)
+                {
+                    rocblas_int col_off = j1;
+                    T           sB_reg  = B[j1];
+                    for(int j2 = 0; j2 < step_size; j2++)
+                        resB[j2] -= sB_reg * sA[(col_off * NB + (i - j2))];
+                }
+
+                for(int j1 = 0; j1 < step_size; j1++)
+                {
+                    for(int j2 = 0; j2 < j1; j2++)
+                        resB[j1] -= resB[j2] * sA[(i - j1) + NB * (i - j2)];
+
+                    resB[j1] *= sA[(i - j1) + NB * (i - j1)];
+                    B[i - j1] = resB[j1];
+                }
+            }
+            if(i < 0)
+                break;
+        }
+    }
+    else if(LOWER)
+    {
+        int i = maxColA;
+        for(int idx = 0; idx < num_step_sizes; idx++)
+        {
+            const int step_size = step_sizes[idx];
+            for(; i >= (step_size - 1); i -= step_size)
+            {
+                for(int j = 0; j < step_size; j++)
+                    resB[j] = alpha * B[i - j];
+
+                for(int j1 = maxColA; j1 > i; j1--)
+                {
+                    rocblas_int col_off = j1;
+                    T           sB_reg  = B[j1];
+                    for(int j2 = 0; j2 < step_size; j2++)
+                        resB[j2] -= sB_reg * sA[(i - j2) * NB + j1];
+                }
+
+                for(int j1 = 0; j1 < step_size; j1++)
+                {
+                    for(int j2 = 0; j2 < j1; j2++)
+                        resB[j1] -= resB[j2] * sA[(i - j2) + NB * (i - j1)];
+
+                    resB[j1] *= sA[(i - j1) + NB * (i - j1)];
+                    B[i - j1] = resB[j1];
+                }
+            }
+            if(i < 0)
+                break;
+        }
+    }
+    else if(!LOWER)
+    {
+        int i = 0;
+        for(int idx = 0; idx < num_step_sizes; idx++)
+        {
+            const int step_size = step_sizes[idx];
+            for(; i + (step_size - 1) <= maxColA; i += step_size)
+            {
+                // Subtract previously solved parts
+                for(int j = 0; j < step_size; j++)
+                    resB[j] = alpha * B[i + j];
+
+                for(int j1 = 0; j1 < i; j1++)
+                {
+                    T sB_reg = B[j1];
+                    for(int j2 = 0; j2 < step_size; j2++)
+                        resB[j2] -= sB_reg * sA[(i + j2) * NB + j1];
+                }
+
+                for(int j1 = 0; j1 < step_size; j1++)
+                {
+                    for(int j2 = 0; j2 < j1; j2++)
+                        resB[j1] -= resB[j2] * sA[(i + j1) * NB + (i + j2)];
+
+                    resB[j1] *= sA[(i + j1) * NB + (i + j1)];
+                    B[i + j1] = resB[j1];
+                }
+            }
+            if(i > maxColA)
+                break;
+        }
+    }
+}
+
 template <const int NB,
           const int STEP_SIZE,
           bool      LOWER,
@@ -2448,189 +2648,211 @@ rocblas_trsm_small_left_device(rocblas_fill      uplo,
                                rocblas_stride    stride_B,
                                int               batch_count)
 {
-    bool CONJ  = transA == rocblas_operation_conjugate_transpose;
     auto alpha = load_scalar(alpha_dev_host);
 
     uint32_t batch = blockIdx.z;
-
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
+        rocblas_trsm_small_left_device_calc<NB, STEP_SIZE, LOWER, T>(
+            transA, diag, m, n, alpha, A, lda, B, ldb);
+    }
+}
 
-        const int tx = threadIdx.x;
-        const int bx = blockIdx.x;
+template <const int NB, const int STEP_SIZE, bool LOWER, typename T>
+__device__ void rocblas_trsm_small_left_device_sharedB_calc(rocblas_operation transA,
+                                                            rocblas_diagonal  diag,
+                                                            int               m,
+                                                            int               n,
+                                                            T                 alpha,
+                                                            const T*          A,
+                                                            int               lda,
+                                                            T*                B,
+                                                            int               ldb)
+{
+    bool CONJ = transA == rocblas_operation_conjugate_transpose;
 
-        // max A column to read from
-        int maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
-        // NB columns, unless last block, then do leftover
-        const int maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
+    const int tx = threadIdx.x;
+    const int bx = blockIdx.x;
 
-        constexpr int num_step_sizes = 3;
-        constexpr int step_size_1    = STEP_SIZE;
-        constexpr int step_size_2    = STEP_SIZE < NB ? (4) : // special case for NB = 64
-                                        (NB - 4) > 0 ? (NB - 4)
-                                                        : 1;
-        constexpr int step_sizes[]   = {step_size_1, step_size_2, 1};
+    int           maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
+    const int     maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
 
-        // offset B into correct block column
-        B += (tx + bx * NB) * size_t(ldb);
+    constexpr int num_step_sizes = 3;
+    constexpr int step_size_1    = STEP_SIZE;
+    constexpr int step_size_2    = STEP_SIZE < NB ? (4) : // special case for NB = 64
+                                    (NB - 4) > 0 ? (NB - 4)
+                                                    : 1;
+    constexpr int step_sizes[]   = {step_size_1, step_size_2, 1};
 
-        // shared A, registers for B
-        __shared__ T sA[NB * NB];
-        T            resB[step_size_1];
+    B += (bx * NB) * size_t(ldb);
 
-        if(tx <= maxColA)
+    __shared__ T sA[NB * NB];
+    __shared__ T sB[NB * NB];
+    T            resB[step_size_1];
+
+    if(tx <= maxColA)
+    {
+        for(int i = 0; i <= maxColA; i++)
         {
-            for(int i = 0; i <= maxColA; i++)
-            {
-                // indexing will be transposed for lower-transpose and upper-non-transpose for better memory access
-                sA[i * NB + tx] = (CONJ) ? conj(A[i * size_t(lda) + tx]) : A[i * size_t(lda) + tx];
-            }
-
-            // set unit diagonal if needed
-            if(diag == rocblas_diagonal_unit)
-                sA[tx * NB + tx] = T(1.0);
-            else
-                sA[tx * NB + tx]
-                    = T(1.0)
-                      / sA[tx * NB + tx]; // invert diagonal here so just have to multiply later
+            // indexing will be transposed for lower-transpose and upper-non-transpose for better memory access
+            sA[i * NB + tx] = (CONJ) ? conj(A[i * size_t(lda) + tx]) : A[i * size_t(lda) + tx];
         }
-        __syncthreads();
 
-        if(tx >= maxColB)
-            continue;
+        // set unit diagonal if needed
+        if(diag == rocblas_diagonal_unit)
+            sA[tx * NB + tx] = T(1.0);
+        else
+            sA[tx * NB + tx]
+                = T(1.0)
+                  / sA[tx * NB + tx]; // invert diagonal here so just have to multiply later
+    }
 
-        // Solve for B in shared memory
-        if(LOWER && transA == rocblas_operation_none)
+    // Load B into sB and multiply by alpha, transpose for better mem. access
+    if(tx < maxColB)
+        for(int i = 0; i <= maxColA; i++)
+            sB[tx + NB * i] = alpha * B[i + tx * size_t(ldb)];
+    __syncthreads();
+
+    // Solve for B in shared memory
+    if(LOWER && transA == rocblas_operation_none)
+    {
+        int i = 0;
+        for(int idx = 0; idx < num_step_sizes; idx++)
         {
-            int i = 0;
-            for(int idx = 0; idx < num_step_sizes; idx++)
+            const int step_size = step_sizes[idx];
+            for(; i + (step_size - 1) <= maxColA; i += step_size)
             {
-                const int step_size = step_sizes[idx];
-                for(; i + (step_size - 1) <= maxColA; i += step_size)
+                // Subtract previously solved parts
+                for(int j = 0; j < step_size; j++)
+                    resB[j] = sB[tx + NB * (i + j)];
+
+                for(int j1 = 0; j1 < i; j1++)
                 {
-                    // Subtract previously solved parts
-                    for(int j = 0; j < step_size; j++)
-                        resB[j] = alpha * B[i + j];
-
-                    for(int j1 = 0; j1 < i; j1++)
-                    {
-                        rocblas_int col_off = j1 * NB;
-                        T           sB_reg  = B[j1];
-                        for(int j2 = 0; j2 < step_size; j2++)
-                            resB[j2] -= sB_reg * sA[col_off + i + j2];
-                    }
-
-                    for(int j1 = 0; j1 < step_size; j1++)
-                    {
-                        for(int j2 = 0; j2 < j1; j2++)
-                            resB[j1] -= resB[j2] * sA[(i + j2) * NB + (i + j1)];
-
-                        resB[j1] *= sA[(i + j1) * NB + (i + j1)];
-                        B[i + j1] = resB[j1];
-                    }
+                    rocblas_int col_off = j1 * NB;
+                    T           sB_reg  = sB[tx + NB * j1];
+                    for(int j2 = 0; j2 < step_size; j2++)
+                        resB[j2] -= sB_reg * sA[col_off + i + j2];
                 }
-                if(i > maxColA)
-                    break;
-            }
-        }
-        else if(!LOWER && transA == rocblas_operation_none)
-        {
-            int i = maxColA;
-            for(int idx = 0; idx < num_step_sizes; idx++)
-            {
-                const int step_size = step_sizes[idx];
-                for(; i >= (step_size - 1); i -= step_size)
+
+                for(int j1 = 0; j1 < step_size; j1++)
                 {
-                    for(int j = 0; j < step_size; j++)
-                        resB[j] = alpha * B[i - j];
+                    for(int j2 = 0; j2 < j1; j2++)
+                        resB[j1] -= resB[j2] * sA[(i + j2) * NB + (i + j1)];
 
-                    for(int j1 = maxColA; j1 > i; j1--)
-                    {
-                        rocblas_int col_off = j1;
-                        T           sB_reg  = B[j1];
-                        for(int j2 = 0; j2 < step_size; j2++)
-                            resB[j2] -= sB_reg * sA[(col_off * NB + (i - j2))];
-                    }
-
-                    for(int j1 = 0; j1 < step_size; j1++)
-                    {
-                        for(int j2 = 0; j2 < j1; j2++)
-                            resB[j1] -= resB[j2] * sA[(i - j1) + NB * (i - j2)];
-
-                        resB[j1] *= sA[(i - j1) + NB * (i - j1)];
-                        B[i - j1] = resB[j1];
-                    }
+                    resB[j1] *= sA[(i + j1) * NB + (i + j1)];
+                    sB[tx + NB * (i + j1)] = resB[j1];
                 }
-                if(i < 0)
-                    break;
             }
+            if(i > maxColA)
+                break;
         }
-        else if(LOWER)
+    }
+    else if(!LOWER && transA == rocblas_operation_none)
+    {
+        int i = maxColA;
+        for(int idx = 0; idx < num_step_sizes; idx++)
         {
-            int i = maxColA;
-            for(int idx = 0; idx < num_step_sizes; idx++)
+            const int step_size = step_sizes[idx];
+            for(; i >= (step_size - 1); i -= step_size)
             {
-                const int step_size = step_sizes[idx];
-                for(; i >= (step_size - 1); i -= step_size)
+                for(int j = 0; j < step_size; j++)
+                    resB[j] = sB[tx + NB * (i - j)];
+
+                for(int j1 = maxColA; j1 > i; j1--)
                 {
-                    for(int j = 0; j < step_size; j++)
-                        resB[j] = alpha * B[i - j];
-
-                    for(int j1 = maxColA; j1 > i; j1--)
-                    {
-                        rocblas_int col_off = j1;
-                        T           sB_reg  = B[j1];
-                        for(int j2 = 0; j2 < step_size; j2++)
-                            resB[j2] -= sB_reg * sA[(i - j2) * NB + j1];
-                    }
-
-                    for(int j1 = 0; j1 < step_size; j1++)
-                    {
-                        for(int j2 = 0; j2 < j1; j2++)
-                            resB[j1] -= resB[j2] * sA[(i - j2) + NB * (i - j1)];
-
-                        resB[j1] *= sA[(i - j1) + NB * (i - j1)];
-                        B[i - j1] = resB[j1];
-                    }
+                    rocblas_int col_off = j1;
+                    T           sB_reg  = sB[tx + NB * j1];
+                    for(int j2 = 0; j2 < step_size; j2++)
+                        resB[j2] -= sB_reg * sA[(col_off * NB + (i - j2))];
                 }
-                if(i < 0)
-                    break;
+
+                for(int j1 = 0; j1 < step_size; j1++)
+                {
+                    for(int j2 = 0; j2 < j1; j2++)
+                        resB[j1] -= resB[j2] * sA[(i - j1) + NB * (i - j2)];
+
+                    resB[j1] *= sA[(i - j1) + NB * (i - j1)];
+                    sB[tx + NB * (i - j1)] = resB[j1];
+                }
             }
+            if(i < 0)
+                break;
         }
-        else if(!LOWER)
+    }
+    else if(LOWER)
+    {
+        int i = maxColA;
+        for(int idx = 0; idx < num_step_sizes; idx++)
         {
-            int i = 0;
-            for(int idx = 0; idx < num_step_sizes; idx++)
+            const int step_size = step_sizes[idx];
+            for(; i >= (step_size - 1); i -= step_size)
             {
-                const int step_size = step_sizes[idx];
-                for(; i + (step_size - 1) <= maxColA; i += step_size)
+                for(int j = 0; j < step_size; j++)
+                    resB[j] = sB[tx + NB * (i - j)];
+
+                for(int j1 = maxColA; j1 > i; j1--)
                 {
-                    // Subtract previously solved parts
-                    for(int j = 0; j < step_size; j++)
-                        resB[j] = alpha * B[i + j];
-
-                    for(int j1 = 0; j1 < i; j1++)
-                    {
-                        T sB_reg = B[j1];
-                        for(int j2 = 0; j2 < step_size; j2++)
-                            resB[j2] -= sB_reg * sA[(i + j2) * NB + j1];
-                    }
-
-                    for(int j1 = 0; j1 < step_size; j1++)
-                    {
-                        for(int j2 = 0; j2 < j1; j2++)
-                            resB[j1] -= resB[j2] * sA[(i + j1) * NB + (i + j2)];
-
-                        resB[j1] *= sA[(i + j1) * NB + (i + j1)];
-                        B[i + j1] = resB[j1];
-                    }
+                    rocblas_int col_off = j1;
+                    T           sB_reg  = sB[tx + NB * j1];
+                    for(int j2 = 0; j2 < step_size; j2++)
+                        resB[j2] -= sB_reg * sA[(i - j2) * NB + j1];
                 }
-                if(i > maxColA)
-                    break;
+
+                for(int j1 = 0; j1 < step_size; j1++)
+                {
+                    for(int j2 = 0; j2 < j1; j2++)
+                        resB[j1] -= resB[j2] * sA[(i - j2) + NB * (i - j1)];
+
+                    resB[j1] *= sA[(i - j1) + NB * (i - j1)];
+                    sB[tx + NB * (i - j1)] = resB[j1];
+                }
             }
+            if(i < 0)
+                break;
         }
+    }
+    else if(!LOWER)
+    {
+        int i = 0;
+        for(int idx = 0; idx < num_step_sizes; idx++)
+        {
+            const int step_size = step_sizes[idx];
+            for(; i + (step_size - 1) <= maxColA; i += step_size)
+            {
+                // Subtract previously solved parts
+                for(int j = 0; j < step_size; j++)
+                    resB[j] = sB[tx + NB * (i + j)];
+
+                for(int j1 = 0; j1 < i; j1++)
+                {
+                    T sB_reg = sB[tx + NB * j1];
+                    for(int j2 = 0; j2 < step_size; j2++)
+                        resB[j2] -= sB_reg * sA[(i + j2) * NB + j1];
+                }
+
+                for(int j1 = 0; j1 < step_size; j1++)
+                {
+                    for(int j2 = 0; j2 < j1; j2++)
+                        resB[j1] -= resB[j2] * sA[(i + j1) * NB + (i + j2)];
+
+                    resB[j1] *= sA[(i + j1) * NB + (i + j1)];
+                    sB[tx + NB * (i + j1)] = resB[j1];
+                }
+            }
+            if(i > maxColA)
+                break;
+        }
+    }
+
+    __syncthreads();
+
+    // Save shared memory back into B
+    if(tx < maxColB)
+    {
+        for(int i = 0; i <= maxColA; i++)
+            B[i + tx * size_t(ldb)] = sB[i * NB + tx];
     }
 }
 
@@ -2658,201 +2880,15 @@ rocblas_trsm_small_left_device_sharedB(rocblas_fill      uplo,
                                        rocblas_stride    stride_B,
                                        int               batch_count)
 {
-    bool CONJ  = transA == rocblas_operation_conjugate_transpose;
     auto alpha = load_scalar(alpha_dev_host);
 
     uint32_t batch = blockIdx.z;
-
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
-
-        const int tx = threadIdx.x;
-        const int bx = blockIdx.x;
-
-        // max A column to read from
-        int maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
-        // NB columns, unless last block, then do leftover
-        const int maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
-
-        constexpr int num_step_sizes = 3;
-        constexpr int step_size_1    = STEP_SIZE;
-        constexpr int step_size_2    = STEP_SIZE < NB ? (4) : // special case for NB = 64
-                                        (NB - 4) > 0 ? (NB - 4)
-                                                        : 1;
-        constexpr int step_sizes[]   = {step_size_1, step_size_2, 1};
-
-        // offset B into correct block column
-        B += (bx * NB) * size_t(ldb);
-
-        // shared A, registers for B
-        __shared__ T sA[NB * NB];
-        __shared__ T sB[NB * NB];
-        T            resB[step_size_1];
-
-        if(tx <= maxColA)
-        {
-            for(int i = 0; i <= maxColA; i++)
-            {
-                // indexing will be transposed for lower-transpose and upper-non-transpose for better memory access
-                sA[i * NB + tx] = (CONJ) ? conj(A[i * size_t(lda) + tx]) : A[i * size_t(lda) + tx];
-            }
-
-            // set unit diagonal if needed
-            if(diag == rocblas_diagonal_unit)
-                sA[tx * NB + tx] = T(1.0);
-            else
-                sA[tx * NB + tx]
-                    = T(1.0)
-                      / sA[tx * NB + tx]; // invert diagonal here so just have to multiply later
-        }
-
-        // Load B into sB and multiply by alpha, transpose for better mem. access
-        if(tx < maxColB)
-            for(int i = 0; i <= maxColA; i++)
-                sB[tx + NB * i] = alpha * B[i + tx * size_t(ldb)];
-        __syncthreads();
-
-        // Solve for B in shared memory
-        if(LOWER && transA == rocblas_operation_none)
-        {
-            int i = 0;
-            for(int idx = 0; idx < num_step_sizes; idx++)
-            {
-                const int step_size = step_sizes[idx];
-                for(; i + (step_size - 1) <= maxColA; i += step_size)
-                {
-                    // Subtract previously solved parts
-                    for(int j = 0; j < step_size; j++)
-                        resB[j] = sB[tx + NB * (i + j)];
-
-                    for(int j1 = 0; j1 < i; j1++)
-                    {
-                        rocblas_int col_off = j1 * NB;
-                        T           sB_reg  = sB[tx + NB * j1];
-                        for(int j2 = 0; j2 < step_size; j2++)
-                            resB[j2] -= sB_reg * sA[col_off + i + j2];
-                    }
-
-                    for(int j1 = 0; j1 < step_size; j1++)
-                    {
-                        for(int j2 = 0; j2 < j1; j2++)
-                            resB[j1] -= resB[j2] * sA[(i + j2) * NB + (i + j1)];
-
-                        resB[j1] *= sA[(i + j1) * NB + (i + j1)];
-                        sB[tx + NB * (i + j1)] = resB[j1];
-                    }
-                }
-                if(i > maxColA)
-                    break;
-            }
-        }
-        else if(!LOWER && transA == rocblas_operation_none)
-        {
-            int i = maxColA;
-            for(int idx = 0; idx < num_step_sizes; idx++)
-            {
-                const int step_size = step_sizes[idx];
-                for(; i >= (step_size - 1); i -= step_size)
-                {
-                    for(int j = 0; j < step_size; j++)
-                        resB[j] = sB[tx + NB * (i - j)];
-
-                    for(int j1 = maxColA; j1 > i; j1--)
-                    {
-                        rocblas_int col_off = j1;
-                        T           sB_reg  = sB[tx + NB * j1];
-                        for(int j2 = 0; j2 < step_size; j2++)
-                            resB[j2] -= sB_reg * sA[(col_off * NB + (i - j2))];
-                    }
-
-                    for(int j1 = 0; j1 < step_size; j1++)
-                    {
-                        for(int j2 = 0; j2 < j1; j2++)
-                            resB[j1] -= resB[j2] * sA[(i - j1) + NB * (i - j2)];
-
-                        resB[j1] *= sA[(i - j1) + NB * (i - j1)];
-                        sB[tx + NB * (i - j1)] = resB[j1];
-                    }
-                }
-                if(i < 0)
-                    break;
-            }
-        }
-        else if(LOWER)
-        {
-            int i = maxColA;
-            for(int idx = 0; idx < num_step_sizes; idx++)
-            {
-                const int step_size = step_sizes[idx];
-                for(; i >= (step_size - 1); i -= step_size)
-                {
-                    for(int j = 0; j < step_size; j++)
-                        resB[j] = sB[tx + NB * (i - j)];
-
-                    for(int j1 = maxColA; j1 > i; j1--)
-                    {
-                        rocblas_int col_off = j1;
-                        T           sB_reg  = sB[tx + NB * j1];
-                        for(int j2 = 0; j2 < step_size; j2++)
-                            resB[j2] -= sB_reg * sA[(i - j2) * NB + j1];
-                    }
-
-                    for(int j1 = 0; j1 < step_size; j1++)
-                    {
-                        for(int j2 = 0; j2 < j1; j2++)
-                            resB[j1] -= resB[j2] * sA[(i - j2) + NB * (i - j1)];
-
-                        resB[j1] *= sA[(i - j1) + NB * (i - j1)];
-                        sB[tx + NB * (i - j1)] = resB[j1];
-                    }
-                }
-                if(i < 0)
-                    break;
-            }
-        }
-        else if(!LOWER)
-        {
-            int i = 0;
-            for(int idx = 0; idx < num_step_sizes; idx++)
-            {
-                const int step_size = step_sizes[idx];
-                for(; i + (step_size - 1) <= maxColA; i += step_size)
-                {
-                    // Subtract previously solved parts
-                    for(int j = 0; j < step_size; j++)
-                        resB[j] = sB[tx + NB * (i + j)];
-
-                    for(int j1 = 0; j1 < i; j1++)
-                    {
-                        T sB_reg = sB[tx + NB * j1];
-                        for(int j2 = 0; j2 < step_size; j2++)
-                            resB[j2] -= sB_reg * sA[(i + j2) * NB + j1];
-                    }
-
-                    for(int j1 = 0; j1 < step_size; j1++)
-                    {
-                        for(int j2 = 0; j2 < j1; j2++)
-                            resB[j1] -= resB[j2] * sA[(i + j1) * NB + (i + j2)];
-
-                        resB[j1] *= sA[(i + j1) * NB + (i + j1)];
-                        sB[tx + NB * (i + j1)] = resB[j1];
-                    }
-                }
-                if(i > maxColA)
-                    break;
-            }
-        }
-
-        __syncthreads();
-
-        // Save shared memory back into B
-        if(tx < maxColB)
-        {
-            for(int i = 0; i <= maxColA; i++)
-                B[i + tx * size_t(ldb)] = sB[i * NB + tx];
-        }
+        rocblas_trsm_small_left_device_sharedB_calc<NB, STEP_SIZE, LOWER, T>(
+            transA, diag, m, n, alpha, A, lda, B, ldb);
     }
 }
 
@@ -2861,6 +2897,109 @@ rocblas_trsm_small_left_device_sharedB(rocblas_fill      uplo,
  *  less shared memory for double complex types (currently this means not using
  *  shared memory for A).
  */
+template <typename T, const int NB>
+__device__ void rocblas_trsm_small_64_left_device_calc(rocblas_fill      uplo,
+                                                       rocblas_operation transA,
+                                                       rocblas_diagonal  diag,
+                                                       int               m,
+                                                       int               n,
+                                                       T                 alpha,
+                                                       const T*          A,
+                                                       int               lda,
+                                                       T*                B,
+                                                       int               ldb)
+{
+    bool      LOWER = uplo == rocblas_fill_lower;
+    bool      CONJ  = transA == rocblas_operation_conjugate_transpose;
+    const int tx    = threadIdx.x;
+    const int bx    = blockIdx.x;
+
+    int       maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
+    const int maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
+
+    B += bx * NB * size_t(ldb);
+
+    __shared__ T sB[NB * NB];
+    if(tx <= maxColA)
+    {
+        // Load B into sB and multiply by alpha
+        for(int i = 0; i < maxColB; i++)
+            sB[i * NB + tx] = alpha * B[i * size_t(ldb) + tx];
+    }
+    __syncthreads();
+
+    // Solve for B in shared memory
+    if(LOWER && transA == rocblas_operation_none)
+    {
+        for(int i = 0; i <= maxColA; i++)
+        {
+            for(int j = 0; j < i; j++)
+            {
+                T valA = A[j * size_t(lda) + i];
+                sB[tx * NB + i] -= sB[tx * NB + j] * valA;
+            }
+            if(diag != rocblas_diagonal_unit)
+                sB[tx * NB + i] /= A[i * size_t(lda) + i];
+        }
+    }
+    else if(!LOWER && transA == rocblas_operation_none)
+    {
+        for(int i = maxColA; i >= 0; i--)
+        {
+            T temp_reg_B = sB[tx * NB + i];
+            for(int j = maxColA; j > i; j--)
+            {
+                T valA = A[j * size_t(lda) + i];
+                temp_reg_B -= sB[tx * NB + j] * valA;
+            }
+            sB[tx * NB + i] = temp_reg_B;
+            if(diag != rocblas_diagonal_unit)
+                sB[tx * NB + i] /= A[i * size_t(lda) + i];
+        }
+    }
+    else if(LOWER)
+    {
+        for(int i = maxColA; i >= 0; i--)
+        {
+            T temp_reg_B = sB[tx * NB + i];
+            for(int j = maxColA; j > i; j--)
+            {
+                T valA = (CONJ) ? conj(A[i * size_t(lda) + j]) : A[i * size_t(lda) + j];
+                temp_reg_B -= sB[tx * NB + j] * valA;
+            }
+            sB[tx * NB + i] = temp_reg_B;
+            if(diag != rocblas_diagonal_unit)
+                sB[tx * NB + i]
+                    /= (CONJ) ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
+        }
+    }
+    else if(!LOWER)
+    {
+        for(int i = 0; i <= maxColA; i++)
+        {
+            T temp_reg_B = sB[tx * NB + i];
+            for(int j = 0; j < i; j++)
+            {
+                T valA = (CONJ) ? conj(A[i * size_t(lda) + j]) : A[i * size_t(lda) + j];
+                temp_reg_B -= sB[tx * NB + j] * valA;
+            }
+            sB[tx * NB + i] = temp_reg_B;
+            if(diag != rocblas_diagonal_unit)
+                sB[tx * NB + i]
+                    /= (CONJ) ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
+        }
+    }
+
+    __syncthreads();
+
+    // Save shared memory back into B
+    if(tx < m)
+    {
+        for(int i = 0; i < maxColB; i++)
+            B[i * size_t(ldb) + tx] = sB[i * NB + tx];
+    }
+}
+
 template <typename T, typename SCAL, typename ATYPE, typename BTYPE, const int NB>
 ROCBLAS_KERNEL(NB)
 rocblas_trsm_small_64_left_device(rocblas_fill      uplo,
@@ -2882,108 +3021,12 @@ rocblas_trsm_small_64_left_device(rocblas_fill      uplo,
     auto alpha = load_scalar(alpha_dev_host);
 
     uint32_t batch = blockIdx.z;
-
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
-
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
-
-        bool      LOWER = uplo == rocblas_fill_lower;
-        bool      CONJ  = transA == rocblas_operation_conjugate_transpose;
-        const int tx    = threadIdx.x;
-        const int bx    = blockIdx.x;
-
-        // max A column to read from
-        int maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
-        // NB columns, unless last block, then do leftover
-        const int maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
-
-        // offset B into correct block column
-        B += bx * NB * size_t(ldb);
-
-        // shared B
-        __shared__ T sB[NB * NB];
-        if(tx <= maxColA)
-        {
-            // Load B into sB and multiply by alpha
-            for(int i = 0; i < maxColB; i++)
-                sB[i * NB + tx] = alpha * B[i * size_t(ldb) + tx];
-        }
-        __syncthreads();
-
-        // Solve for B in shared memory
-        if(LOWER && transA == rocblas_operation_none)
-        {
-            // Note: I didn't find that using 4 registers (as in the above function) to be noticeably faster in this version
-            for(int i = 0; i <= maxColA; i++)
-            {
-                // Subtract previously solved parts
-                for(int j = 0; j < i; j++)
-                {
-                    T valA = A[j * size_t(lda) + i];
-                    sB[tx * NB + i] -= sB[tx * NB + j] * valA;
-                }
-                if(diag != rocblas_diagonal_unit)
-                    sB[tx * NB + i] /= A[i * size_t(lda) + i];
-            }
-        }
-        else if(!LOWER && transA == rocblas_operation_none)
-        {
-            for(int i = maxColA; i >= 0; i--)
-            {
-                T temp_reg_B = sB[tx * NB + i];
-                for(int j = maxColA; j > i; j--)
-                {
-                    T valA = A[j * size_t(lda) + i];
-                    temp_reg_B -= sB[tx * NB + j] * valA;
-                }
-                sB[tx * NB + i] = temp_reg_B;
-                if(diag != rocblas_diagonal_unit)
-                    sB[tx * NB + i] /= A[i * size_t(lda) + i];
-            }
-        }
-        else if(LOWER)
-        {
-            for(int i = maxColA; i >= 0; i--)
-            {
-                T temp_reg_B = sB[tx * NB + i];
-                for(int j = maxColA; j > i; j--)
-                {
-                    T valA = (CONJ) ? conj(A[i * size_t(lda) + j]) : A[i * size_t(lda) + j];
-                    temp_reg_B -= sB[tx * NB + j] * valA;
-                }
-                sB[tx * NB + i] = temp_reg_B;
-                if(diag != rocblas_diagonal_unit)
-                    sB[tx * NB + i]
-                        /= (CONJ) ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
-            }
-        }
-        else if(!LOWER)
-        {
-            for(int i = 0; i <= maxColA; i++)
-            {
-                T temp_reg_B = sB[tx * NB + i];
-                for(int j = 0; j < i; j++)
-                {
-                    T valA = (CONJ) ? conj(A[i * size_t(lda) + j]) : A[i * size_t(lda) + j];
-                    temp_reg_B -= sB[tx * NB + j] * valA;
-                }
-                sB[tx * NB + i] = temp_reg_B;
-                if(diag != rocblas_diagonal_unit)
-                    sB[tx * NB + i]
-                        /= (CONJ) ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
-            }
-        }
-
-        __syncthreads();
-
-        // Save shared memory back into B
-        if(tx < m)
-        {
-            for(int i = 0; i < maxColB; i++)
-                B[i * size_t(ldb) + tx] = sB[i * NB + tx];
-        }
+        rocblas_trsm_small_64_left_device_calc<T, NB>(
+            uplo, transA, diag, m, n, alpha, A, lda, B, ldb);
     }
 }
 
