@@ -443,10 +443,12 @@ namespace
         device_vector<int32_t> d_offs{slice_offsets};
         device_vector<int32_t> d_cols{col_ind};
         device_vector<float>   d_vals{val};
-        ASSERT_TRUE(d_offs.ptr && d_cols.ptr && d_vals.ptr);
+        // An empty product (no stored entries) has no column / value arrays to upload.
+        ASSERT_TRUE(d_offs.ptr);
+        ASSERT_TRUE(col_ind.empty() || (d_cols.ptr && d_vals.ptr));
 
         const int64_t nnz = count_nonneg(col_ind);
-        ASSERT_GT(nnz, 0);
+        ASSERT_GE(nnz, 0);
 
         level2::spmat_guard A;
         ASSERT_EQ(rocsparse_create_sell_descr(&A.d,
@@ -1047,4 +1049,41 @@ TEST_F(SellMv, transpose_nonzero_beta_wide)
 
     ASSERT_NO_FATAL_FAILURE(
         check_banded_sellmv(handle, rocsparse_operation_transpose, m, n, 32, 2, 2.0f, 3.0f, hy0));
+}
+
+// An empty product (nnz == 0) never reads the matrix, but y still has to be scaled by beta:
+// y = beta * y over the whole of y (m entries, or n for the transpose), nothing past it.
+// This is the quick return of sellmv_template. Its guard needs both y and beta to be valid.
+// Through the generic API a null beta and a null y are rejected before the quick return
+// (rocsparse_v2_spmv checks beta, and the dense vector descriptor checks its values), so
+// only the valid call can be driven from here.
+TEST_F(SellMv, empty_product_scales_y_by_beta)
+{
+    const int64_t m = 40, n = 72, slice = 32;
+    const float   alpha = 2.0f, beta = 3.0f;
+
+    for(rocsparse_operation trans : {rocsparse_operation_none, rocsparse_operation_transpose})
+    {
+        SCOPED_TRACE(testing::Message() << "trans = " << trans);
+
+        const int64_t y_size = (trans == rocsparse_operation_none) ? m : n;
+        const int64_t x_size = (trans == rocsparse_operation_none) ? n : m;
+
+        // No stored entries: every slice offset is 0, and there are no column / value arrays.
+        const std::vector<int32_t> offs(static_cast<size_t>(m + 1), 0);
+        const std::vector<int32_t> cols;
+        const std::vector<float>   vals;
+
+        std::vector<float> hx(static_cast<size_t>(x_size), 1.0f);
+        std::vector<float> hy0(static_cast<size_t>(y_size));
+        std::vector<float> expected(static_cast<size_t>(y_size));
+        for(int64_t i = 0; i < y_size; ++i)
+        {
+            hy0[static_cast<size_t>(i)]      = static_cast<float>(i + 1);
+            expected[static_cast<size_t>(i)] = beta * static_cast<float>(i + 1);
+        }
+
+        ASSERT_NO_FATAL_FAILURE(run_v2_spmv_sell(
+            handle, trans, m, n, offs, cols, vals, slice, hx, alpha, beta, hy0, expected));
+    }
 }

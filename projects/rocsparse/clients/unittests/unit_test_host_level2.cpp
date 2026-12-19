@@ -1283,6 +1283,118 @@ namespace
     }
 
     // -----------------------------------------------------------------------
+    // Empty-product quick return of ellmv, bsrmv, gebsrmv and hybmv. The matrix is
+    // never read but y still has to be scaled by beta, so y and beta must each be
+    // validated: a null beta or a null y returns invalid_pointer instead of
+    // dereferencing the null scalar, and a valid call scales y.
+    // -----------------------------------------------------------------------
+    template <typename T>
+    void run_mv_quickreturn_null_scalars(rocsparse_handle handle)
+    {
+        const rocsparse_int m     = 3;
+        const T             alpha = scalar<T>(2), beta = scalar<T>(3);
+
+        rocsparse_mat_descr descr = nullptr;
+        ASSERT_EQ(rocsparse_create_mat_descr(&descr), rocsparse_status_success);
+
+        device_vector<rocsparse_int> empty_ptr{std::vector<rocsparse_int>(m + 1, 0)};
+        device_vector<rocsparse_int> dummy_ind{std::vector<rocsparse_int>(1, 0)};
+        device_vector<T>             dummy_val{std::vector<T>(1, scalar<T>(0))};
+        device_vector<T>             x{std::vector<T>(m, scalar<T>(1))};
+        ASSERT_TRUE(empty_ptr.ptr && dummy_ind.ptr && dummy_val.ptr && x.ptr);
+
+        // Runs `call(beta, y)` with each pointer null in turn, then a valid control that
+        // has to scale y = 1 by beta = 3.
+        auto check = [&](auto&& call) {
+            device_vector<T> y{std::vector<T>(m, scalar<T>(1))};
+            ASSERT_TRUE(y.ptr);
+
+            UT_EXPECT_ROC(call(static_cast<const T*>(nullptr), static_cast<T*>(y)),
+                          rocsparse_status_invalid_pointer);
+            UT_EXPECT_ROC(call(&beta, static_cast<T*>(nullptr)), rocsparse_status_invalid_pointer);
+
+            UT_EXPECT_ROC(call(&beta, static_cast<T*>(y)), rocsparse_status_success);
+            ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+            std::vector<T> hy(m);
+            ASSERT_EQ(hipMemcpy(hy.data(), y, sizeof(T) * m, hipMemcpyDeviceToHost), hipSuccess);
+            for(rocsparse_int i = 0; i < m; ++i)
+            {
+                EXPECT_TRUE(hy[i] == scalar<T>(3)) << "y[" << i << "] was not scaled by beta";
+            }
+        };
+
+        // ellmv: ell_width == 0.
+        check([&](const T* b, T* y) {
+            return ut_ellmv(handle,
+                            rocsparse_operation_none,
+                            m,
+                            m,
+                            &alpha,
+                            descr,
+                            static_cast<const T*>(nullptr),
+                            static_cast<const rocsparse_int*>(nullptr),
+                            0,
+                            x,
+                            b,
+                            y);
+        });
+
+        // bsrmv: nnzb == 0.
+        check([&](const T* b, T* y) {
+            return ut_bsrmv(handle,
+                            rocsparse_direction_row,
+                            rocsparse_operation_none,
+                            m,
+                            m,
+                            0,
+                            &alpha,
+                            descr,
+                            static_cast<const T*>(dummy_val),
+                            static_cast<const rocsparse_int*>(empty_ptr),
+                            static_cast<const rocsparse_int*>(dummy_ind),
+                            1,
+                            nullptr,
+                            x,
+                            b,
+                            y);
+        });
+
+        // gebsrmv: nnzb == 0 (the quick return needs mb == 0 or nb == 0 here, so use
+        // an empty column space with a non-empty y).
+        check([&](const T* b, T* y) {
+            return ut_gebsrmv(handle,
+                              rocsparse_direction_row,
+                              rocsparse_operation_none,
+                              m,
+                              0,
+                              0,
+                              &alpha,
+                              descr,
+                              static_cast<const T*>(dummy_val),
+                              static_cast<const rocsparse_int*>(empty_ptr),
+                              static_cast<const rocsparse_int*>(dummy_ind),
+                              1,
+                              1,
+                              x,
+                              b,
+                              y);
+        });
+
+        // hybmv: hyb matrix built from an empty CSR matrix.
+        rocsparse_hyb_mat hyb = nullptr;
+        ASSERT_EQ(rocsparse_create_hyb_mat(&hyb), rocsparse_status_success);
+        ASSERT_EQ(ut_csr2hyb(handle, m, m, descr, dummy_val, empty_ptr, dummy_ind, hyb),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        check([&](const T* b, T* y) {
+            return ut_hybmv(handle, rocsparse_operation_none, &alpha, descr, hyb, x, b, y);
+        });
+
+        EXPECT_EQ(rocsparse_destroy_hyb_mat(hyb), rocsparse_status_success);
+        EXPECT_EQ(rocsparse_destroy_mat_descr(descr), rocsparse_status_success);
+    }
+
+    // -----------------------------------------------------------------------
     // gebsrmv with row_block_dim in {9..16} and col_block_dim in
     // {1..8, 10, 16, 17}. row_block_dim != col_block_dim routes through the
     // gebsrmv_template_row_block_dim_9_12 / _13_16 dispatch cascades, so this
@@ -1713,6 +1825,9 @@ class Level2Hybmv : public HandleTest
 class Level2GebsrmvBlockDim : public HandleTest
 {
 };
+class Level2MvQuickReturn : public HandleTest
+{
+};
 class Level2BsrsvBufferSize : public HandleTest
 {
 };
@@ -1735,6 +1850,7 @@ UT_L2_ALL_PRECISIONS(Level2Gemvi, run_gemvi)
 UT_L2_ALL_PRECISIONS(Level2Csrsv, run_csrsv)
 UT_L2_ALL_PRECISIONS(Level2Bsrsv, run_bsrsv)
 UT_L2_ALL_PRECISIONS(Level2Hybmv, run_hybmv)
+UT_L2_ALL_PRECISIONS(Level2MvQuickReturn, run_mv_quickreturn_null_scalars)
 
 #define UT_L2_GEBSRMV_BLOCK_DIM(FIXTURE, FN)                                                 \
     TEST_F(FIXTURE, all_precisions)                                                          \

@@ -317,25 +317,20 @@ namespace rocsparse
         if(mb == 0 || n == 0 || kb == 0)
         {
             // matrix never accessed however still need to update C matrix
-            const int64_t m      = block_dim * mb;
-            const int64_t k      = block_dim * kb;
-            const int64_t C_size = m * n;
+            const int64_t m = block_dim * mb;
+            const int64_t k = block_dim * kb;
+
+            // C is op(A) * B, so it has k rows when A is transposed.
+            const int64_t C_rows = (trans_A == rocsparse_operation_none) ? m : k;
+            const int64_t C_size = C_rows * n;
             if(C_size > 0)
             {
-                if(dense_C == nullptr && beta == nullptr)
+                if(dense_C == nullptr || beta == nullptr)
                 {
                     RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_pointer);
                 }
-                RETURN_IF_ROCSPARSE_ERROR(
-                    rocsparse::scale_2d_array(handle,
-                                              (trans_A == rocsparse_operation_none) ? m : k,
-                                              n,
-                                              ldc,
-                                              batch_count_C,
-                                              batch_stride_C,
-                                              beta,
-                                              dense_C,
-                                              order_C));
+                RETURN_IF_ROCSPARSE_ERROR(rocsparse::scale_2d_array(
+                    handle, C_rows, n, ldc, batch_count_C, batch_stride_C, beta, dense_C, order_C));
             }
 
             return rocsparse_status_success;
