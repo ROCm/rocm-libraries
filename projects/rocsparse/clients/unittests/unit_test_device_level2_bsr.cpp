@@ -728,6 +728,87 @@ namespace
         }
     }
 
+    // nb == 0 with beta == 0: y is set to zero without being read, so a NaN or an Inf
+    // already in y does not survive as beta * y. Rows outside the mask are untouched.
+    template <typename T>
+    void check_bsrxmv_empty_matrix_beta_zero(rocsparse_handle handle)
+    {
+        const int32_t mb = 5;
+        const int32_t bd = 3;
+
+        for(const bool device : {false, true})
+            for(const bool masked : {false, true})
+                for(const int base : {0, 1})
+                {
+                    SCOPED_TRACE("device=" + std::to_string(device) + " masked="
+                                 + std::to_string(masked) + " base=" + std::to_string(base));
+
+                    const std::vector<int32_t> rows
+                        = masked ? std::vector<int32_t>{4, 1} : all_rows(mb);
+
+                    // The rows to update hold a NaN or an Inf, the others a finite value.
+                    std::vector<T> y0   = make_vector<T>(static_cast<size_t>(mb) * bd, 3);
+                    std::vector<T> want = y0;
+                    for(const int32_t r : rows)
+                        for(int32_t k = 0; k < bd; ++k)
+                        {
+                            const size_t i = static_cast<size_t>(r) * bd + k;
+                            y0[i]          = rocsparse_ut::scalar<T>(
+                                (i % 2 == 0) ? std::numeric_limits<float>::quiet_NaN()
+                                                      : std::numeric_limits<float>::infinity());
+                            want[i] = T{};
+                        }
+
+                    std::vector<rocsparse_int> mask_host;
+                    for(const int32_t r : rows)
+                        mask_host.push_back(r + base);
+
+                    mat_descr descr;
+                    ASSERT_NE(descr.d, nullptr);
+                    ASSERT_EQ(rocsparse_set_mat_index_base(descr, to_base(base)),
+                              rocsparse_status_success);
+                    device_vector<rocsparse_int> ptr(std::vector<rocsparse_int>(mb + 1, base));
+                    device_vector<rocsparse_int> mask(mask_host);
+                    device_vector<T>             x(std::vector<T>(1, T{}));
+                    device_vector<T>             y(y0);
+                    const T                      alpha = rocsparse_ut::scalar<T>(1.5f);
+                    const T                      beta  = T{};
+                    device_vector<T>             dalpha(std::vector<T>(1, alpha));
+                    device_vector<T>             dbeta(std::vector<T>(1, beta));
+                    ASSERT_TRUE(ptr.ptr && mask.ptr && x.ptr && y.ptr && dalpha.ptr && dbeta.ptr);
+
+                    scoped_pointer_mode mode(handle, device);
+                    ASSERT_EQ(bsrxmv<T>(handle,
+                                        rocsparse_direction_row,
+                                        rocsparse_operation_none,
+                                        masked ? static_cast<rocsparse_int>(rows.size()) : 0,
+                                        mb,
+                                        0,
+                                        0,
+                                        device ? dalpha.ptr : &alpha,
+                                        descr,
+                                        nullptr,
+                                        masked ? mask.ptr : nullptr,
+                                        ptr.ptr,
+                                        ptr.ptr + 1,
+                                        nullptr,
+                                        bd,
+                                        x.ptr,
+                                        device ? dbeta.ptr : &beta,
+                                        y.ptr),
+                              rocsparse_status_success);
+                    EXPECT_TRUE(expect_near(want, to_host(y), "bsrxmv beta zero, empty matrix"));
+                }
+    }
+
+    TEST_F(L2DeviceBsrxmv, empty_matrix_beta_zero_clears_non_finite_y)
+    {
+        check_bsrxmv_empty_matrix_beta_zero<float>(handle);
+        check_bsrxmv_empty_matrix_beta_zero<double>(handle);
+        check_bsrxmv_empty_matrix_beta_zero<rocsparse_float_complex>(handle);
+        check_bsrxmv_empty_matrix_beta_zero<rocsparse_double_complex>(handle);
+    }
+
     class L2DeviceBsrmv : public L2DeviceBsrxmv
     {
     };
