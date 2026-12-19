@@ -631,9 +631,10 @@ def _parser() -> argparse.ArgumentParser:
 
 def resolve_base(requested: str | None) -> tuple[str | None, str]:
     """The base a change is measured against: ``requested`` when given, else
-    the merge-base of HEAD with its upstream; or None and why not."""
+    the merge-base of HEAD with its upstream; or None and why not. A named
+    base is given as its commit, so the attestation names a fixed point."""
     if requested:
-        return requested, ""
+        return _git("rev-parse", "--verify", f"{requested}^{{commit}}") or requested, ""
     upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
     if not upstream:
         return None, (
