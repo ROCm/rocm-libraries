@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2021 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -70,6 +70,12 @@ namespace rocalution
         virtual void MoveToAcceleratorLocalData_(void);
 
     private:
+        bool CheckTrueResidual_(const VectorType& rhs, const VectorType& x);
+        bool CheckIteration_(const VectorType& rhs,
+                             const VectorType& x,
+                             ValueType         tau,
+                             bool&             residual_confirmed);
+
         VectorType r0_, r_;
         VectorType t_, p_;
         VectorType v_, d_;

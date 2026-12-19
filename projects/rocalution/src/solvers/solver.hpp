@@ -403,6 +403,22 @@ namespace rocalution
 
         /** \brief Computes the vector norm */
         ValueType Norm_(const VectorType& vec);
+
+        /** \brief When to check for NaNs skipped by the infinity-norm reduction. */
+        enum ResidualCheck
+        {
+            CheckAlways, /**< Check initial residuals and every confirmation. */
+            CheckOnStop /**< On FixedPoint updates, check proposed stops and apparent zeros. */
+        };
+
+        /** \brief Measure a residual, checking for NaNs skipped by Amax. */
+        ValueType ResidualNorm_(const VectorType& residual, ResidualCheck check = CheckAlways);
+
+        /** \brief Recompute rhs - A x and measure its norm. */
+        double ComputeResidual_(const VectorType& rhs,
+                                const VectorType& x,
+                                VectorType*       residual,
+                                ResidualCheck     check = CheckAlways);
     };
 
     /** \ingroup solver_module

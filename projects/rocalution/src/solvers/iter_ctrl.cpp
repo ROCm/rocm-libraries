@@ -242,6 +242,17 @@ namespace rocalution
         return this->CheckResidualNoCount(res);
     }
 
+    void IterationControl::ConfirmResidual(double res, int64_t index)
+    {
+        this->CheckResidualNoCount(res, index);
+
+        // A breakdown before the first update has no estimate to replace.
+        if(this->rec_ && this->iteration_ > 0 && !this->residual_history_.empty())
+        {
+            this->residual_history_.back() = res;
+        }
+    }
+
     void IterationControl::UpdateResidual(double res, int64_t index)
     {
         assert(this->init_res_ == true);
@@ -251,47 +262,64 @@ namespace rocalution
         this->reached_       = 0;
     }
 
+    int IterationControl::ConvergenceStatus(double res) const
+    {
+        if(std::abs(res) <= this->absolute_tol_)
+        {
+            return 1;
+        }
+
+        if(this->relative_baseline_ != 0.0 && res / this->relative_baseline_ <= this->relative_tol_)
+        {
+            return 2;
+        }
+
+        return 0;
+    }
+
+    int IterationControl::ResidualStatus(double res, int iteration) const
+    {
+        if(iteration >= this->minimum_iter_)
+        {
+            const int status = this->ConvergenceStatus(res);
+            if(status != 0)
+            {
+                return status;
+            }
+
+            if(iteration >= this->maximum_iter_)
+            {
+                return 4;
+            }
+        }
+
+        if(this->relative_baseline_ != 0.0
+           && res / this->relative_baseline_ >= this->divergence_tol_)
+        {
+            return 3;
+        }
+
+        return 0;
+    }
+
+    bool IterationControl::WouldStop(double res, int pending) const
+    {
+        assert(this->init_res_ && pending >= 0);
+        return !rocalution_is_finite(res)
+               || this->ResidualStatus(res, this->iteration_ + pending) != 0;
+    }
+
     bool IterationControl::CheckResidualNoCount(double res, int64_t index)
     {
         this->UpdateResidual(res, index);
-
-        if((std::abs(res) == std::numeric_limits<double>::infinity()) || // infinity
-           (res != res))
-        { // not a number (NaN)
-
+        if(!rocalution_is_finite(res))
+        {
             LOG_INFO("Residual = " << res << " !!!");
             return true;
         }
 
-        const double baseline = this->relative_baseline_;
-        if(this->iteration_ >= this->minimum_iter_)
-        {
-            if(std::abs(res) <= this->absolute_tol_)
-            {
-                this->reached_ = 1;
-                return true;
-            }
-
-            if(baseline != 0.0 && res / baseline <= this->relative_tol_)
-            {
-                this->reached_ = 2;
-                return true;
-            }
-
-            if(this->iteration_ >= this->maximum_iter_)
-            {
-                this->reached_ = 4;
-                return true;
-            }
-        }
-
-        if(baseline != 0.0 && res / baseline >= this->divergence_tol_)
-        {
-            this->reached_ = 3;
-            return true;
-        }
-
-        return false;
+        this->reached_ = this->ResidualStatus(res, this->iteration_);
+        return this->reached_ != 0;
     }
 
     bool IterationControl::CheckMaximumIterNoCount(void)

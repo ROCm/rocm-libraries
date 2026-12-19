@@ -5,19 +5,28 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ## (Unreleased) rocALUTION 4.2.0
 
 ### Changed
+* HIP builds now require rocBLAS 4.1.0 or later for 64-bit `Asum()` support.
 * `LocalMatrix::Apply()` and `LocalMatrix::ApplyAdd()` now assert that the input and output vectors are distinct.
 * `LocalMatrix::ExtractSubMatrix()` now asserts that offsets and sizes are non-negative and the entire sub-matrix lies within the matrix.
 * `LocalMatrix::CMK()` and `LocalMatrix::RCMK()` now assert that the matrix is square. The same check applies when pairwise aggregation uses these orderings.
 
 ### Resolved issues
+* Fixed `Apply()` and `ApplyAdd()` for a one-point `Laplace2D` stencil. The only coefficient on this grid is the diagonal `4`.
+* Fixed `Apply()` adding the matrix-vector product to the previous output instead of overwriting it for HYB matrices with an empty ELL part, on both the host and the accelerator.
 * Fixed `GetCurrentResidual()` and, for the infinity norm, `GetAmaxResidualIndex()` reporting stale values when a solver stops at the initial residual. This also affected `FixedPoint` with an iteration limit of zero.
 * Fixed distributed solvers aborting when evaluating the infinity norm. `GlobalVector::Amax()` now returns the first global index of the maximum modulus.
 * Fixed `Amax()` truncating lengths and indices of real vectors with more than `INT_MAX` local entries on the accelerator.
+* Fixed `Asum()` truncating the length of real accelerator vectors with more than `INT_MAX` local entries. This could also hide NaNs from infinity-norm residual checks.
 * Fixed `FixedPoint::SolveZeroSol()` and `VariablePreconditioner::SolveZeroSol()` passing the previous contents of the output vector to an iterative preconditioner as its initial guess.
 * Fixed `FixedPoint` smoothers and multigrid preconditioners reporting a residual of `1.0` without measuring one. Their residual history is now empty.
+* Fixed `FixedPoint::Solve()` and `SolveZeroSol()` omitting the last update from the iteration count, residual and maximum residual index at the iteration limit. Smoothing still skips residual checks.
 * Fixed Krylov solvers, Chebyshev, `MixedPrecisionDC` and multigrid solvers performing an iteration and changing the initial guess when the maximum number of iterations was zero. Krylov and Chebyshev smoothers now also skip smoothing when configured for zero steps.
 * Fixed `CG`, `CR`, `FCG`, `GMRES`, `FGMRES`, `BiCGStab` and `BiCGStab(l)` reporting false convergence or producing nonfinite solutions when a preconditioner returns a zero correction. `CG` also stops before dividing by a dot product that underflows to zero.
 * Fixed `QMRCGStab` discarding a valid half-step when the stabilization coefficient is zero.
+* Fixed `GMRES` and `FGMRES` overwriting the solution when back substitution produces a nonfinite coefficient. The solvers now apply, count and record only the usable leading columns.
+* `BiCGStab` and `QMRCGStab` now stop if `alpha` or `beta` is nonfinite. `QMRCGStab` also rejects nonfinite direction scales and first half-step residual estimates before updating the solution, and no longer advances a variable preconditioner when `rho` is zero or the first half-step solves the system.
+* Fixed `QMRCGStab` stopping early when the actual residual contradicts an estimate of convergence or divergence. On breakdown, the residual history now records the final measurement instead of the estimate for that step.
+* Fixed `QMRCGStab` and `FixedPoint` reporting convergence or reaching the iteration limit when the initial or recomputed infinity norm skipped NaN entries. `QMRCGStab` also checks for NaNs when confirming an estimate or measuring the residual at breakdown. A NaN residual has no maximum index (`-1`).
 * Fixed `CR` advancing a `VariablePreconditioner` when stopping at the initial residual.
 * Fixed `RecordHistory()` aborting when a solve recorded only the initial residual and took no iterations.
 * Fixed `IterativeLinearSolver::Init()` rejecting a valid pair of iteration limits when the new minimum exceeded the previous maximum. A nonzero initial residual within absolute tolerance no longer bypasses a positive minimum.

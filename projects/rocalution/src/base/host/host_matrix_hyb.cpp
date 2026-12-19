@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -82,9 +82,9 @@ namespace rocalution
     template <typename ValueType>
     void HostMatrixHYB<ValueType>::Info(void) const
     {
-        LOG_INFO("HostMatrixHYB<ValueType>"
-                 << " ELL nnz=" << this->ell_nnz_ << " ELL max row=" << this->mat_.ELL.max_row
-                 << " COO nnz=" << this->coo_nnz_);
+        LOG_INFO("HostMatrixHYB<ValueType>" << " ELL nnz=" << this->ell_nnz_
+                                            << " ELL max row=" << this->mat_.ELL.max_row
+                                            << " COO nnz=" << this->coo_nnz_);
     }
 
     template <typename ValueType>
@@ -354,6 +354,11 @@ namespace rocalution
                         }
                     }
                 }
+            }
+            else
+            {
+                // Without an ELL product the COO sum must start from zero.
+                set_to_zero_host(this->nrow_, cast_out->vec_);
             }
 
             // COO

@@ -34,7 +34,9 @@
 #include "../utils/log.hpp"
 #include "../utils/math_functions.hpp"
 
+#include <cmath>
 #include <complex>
+#include <limits>
 
 namespace rocalution
 {
@@ -473,6 +475,37 @@ namespace rocalution
     }
 
     template <class OperatorType, class VectorType, typename ValueType>
+    ValueType IterativeLinearSolver<OperatorType, VectorType, ValueType>::ResidualNorm_(
+        const VectorType& residual, ResidualCheck check)
+    {
+        const ValueType norm = this->Norm_(residual);
+        // Always check initial and confirmation measurements. Amax can skip
+        // NaNs and return a finite value that would not itself trigger a stop.
+        if(this->res_norm_type_ == 3
+           && (check == CheckAlways || norm == ValueType(0)
+               || this->iter_ctrl_.WouldStop(std::abs(norm), 1)))
+        {
+            // Some backends return NaN directly. Otherwise a sum of finite
+            // magnitudes can overflow, but cannot be NaN.
+            if(std::isnan(std::abs(norm)) || std::isnan(std::abs(residual.Asum())))
+            {
+                this->index_ = -1;
+                return static_cast<ValueType>(std::numeric_limits<double>::quiet_NaN());
+            }
+        }
+        return norm;
+    }
+
+    template <class OperatorType, class VectorType, typename ValueType>
+    double IterativeLinearSolver<OperatorType, VectorType, ValueType>::ComputeResidual_(
+        const VectorType& rhs, const VectorType& x, VectorType* residual, ResidualCheck check)
+    {
+        this->op_->Apply(x, residual);
+        residual->ScaleAdd(static_cast<ValueType>(-1), rhs);
+        return std::abs(this->ResidualNorm_(*residual, check));
+    }
+
+    template <class OperatorType, class VectorType, typename ValueType>
     void IterativeLinearSolver<OperatorType, VectorType, ValueType>::Solve(const VectorType& rhs,
                                                                            VectorType*       x)
     {
@@ -745,7 +778,7 @@ namespace rocalution
             this->op_->Apply(*x, &this->x_res_);
             this->x_res_.ScaleAdd(static_cast<ValueType>(-1), rhs);
 
-            ValueType res = this->Norm_(this->x_res_);
+            const ValueType res = this->ResidualNorm_(this->x_res_);
 
             if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
             {
@@ -761,22 +794,9 @@ namespace rocalution
                 // x = x + omega * x_old
                 x->AddScale(this->x_old_, this->omega_);
 
-                // Check if maximum number of iterations have been reached,
-                // as we do not need to compute the residual in that case.
-                // This will significantly improve smoother applications.
-                // Note: This check will not increment iteration count!
-                if(this->iter_ctrl_.CheckMaximumIterNoCount() == true)
-                {
-                    break;
-                }
-
-                // x_res = b - Ax
-                this->op_->Apply(*x, &this->x_res_);
-                this->x_res_.ScaleAdd(static_cast<ValueType>(-1), rhs);
-
-                res = this->Norm_(this->x_res_);
-
-                if(this->iter_ctrl_.CheckResidual(std::abs(res), this->index_) == true)
+                const double norm
+                    = this->ComputeResidual_(rhs, *x, &this->x_res_, this->CheckOnStop);
+                if(this->iter_ctrl_.CheckResidual(norm, this->index_))
                 {
                     break;
                 }
@@ -842,7 +862,7 @@ namespace rocalution
             // x^(k+1) = x^k + omega * (rhs - Ax^k)
 
             // inital residual x_res = rhs
-            ValueType res = this->Norm_(rhs);
+            const ValueType res = this->ResidualNorm_(rhs);
 
             if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
             {
@@ -857,32 +877,20 @@ namespace rocalution
             // x *= omega
             x->Scale(this->omega_);
 
-            if(this->iter_ctrl_.CheckMaximumIterNoCount() != true)
+            while(true)
             {
-                while(true)
+                const double norm
+                    = this->ComputeResidual_(rhs, *x, &this->x_res_, this->CheckOnStop);
+                if(this->iter_ctrl_.CheckResidual(norm, this->index_))
                 {
-                    // x_res = rhs - Ax
-                    this->op_->Apply(*x, &this->x_res_);
-                    this->x_res_.ScaleAdd(static_cast<ValueType>(-1), rhs);
-
-                    res = this->Norm_(this->x_res_);
-
-                    if(this->iter_ctrl_.CheckResidual(std::abs(res), this->index_) == true)
-                    {
-                        break;
-                    }
-
-                    // Solve M x_old = x_res
-                    this->precond_->SolveZeroSol(this->x_res_, &this->x_old_);
-
-                    // x = x + omega * x_old
-                    x->AddScale(this->x_old_, this->omega_);
-
-                    if(this->iter_ctrl_.CheckMaximumIterNoCount() == true)
-                    {
-                        break;
-                    }
+                    break;
                 }
+
+                // Solve M x_old = x_res
+                this->precond_->SolveZeroSol(this->x_res_, &this->x_old_);
+
+                // x = x + omega * x_old
+                x->AddScale(this->x_old_, this->omega_);
             }
         }
 
