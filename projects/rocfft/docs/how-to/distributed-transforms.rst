@@ -109,6 +109,13 @@ following additional steps are required:
    For in-place transforms, only pass the input pointers and use an
    empty array of output pointers.
 
+   As with single-device transforms, :cpp:func:`rocfft_execute` is
+   asynchronous: it enqueues the work for the transform and returns
+   without waiting for that work to complete. To wait for completion
+   of that work, synchronize the streams set with
+   :cpp:func:`rocfft_execution_info_set_stream`, or synchronize the
+   devices if no streams were set.
+
 #. When the transforms are done and the plans are destroyed, each rank must
    call :cpp:func:`rocfft_cleanup` before calling ``MPI_Finalize``.
    In builds with ``ROCFFT_RCCL_ENABLE=ON``, :cpp:func:`rocfft_cleanup`
