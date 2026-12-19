@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2019-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -120,6 +120,22 @@ rocblas_status rocblas_internal_trmm_launcher(rocblas_handle    handle,
                                               rocblas_stride    stride_c,
                                               rocblas_int       batch_count);
 
+/*! \brief Internal TRMM templates, also called by other libraries such as rocSOLVER.
+    These notes apply to rocblas_internal_trmm_template, rocblas_internal_trmm_batched_template
+    and their _64 variants.
+
+    - Pointer mode: alpha follows the handle's pointer mode, and the handle's pointer mode is
+      unchanged on return.
+    - Per-batch device alpha: with the handle in device pointer mode, stride_alpha != 0 and
+      batch_count > 1, rocblas_status_not_implemented is returned when the triangular dimension
+      (m for side left, n for side right) exceeds ROCBLAS_SDTRMM_NB (real) or ROCBLAS_CZTRMM_NB
+      (complex), because the internal GEMM sub-calls take a single alpha. Smaller problems are
+      supported.
+    - HIP graph capture: in device pointer mode, calls whose triangular dimension exceeds
+      ROCBLAS_SDTRMM_NB (real) or ROCBLAS_CZTRMM_NB (complex), or ROCBLAS_TRMM_OUTOFPLACE_NB for
+      the non-batched out-of-place case (dB != dC, batch_count == 1), cannot be stream captured.
+      The internal GEMM sub-calls copy alpha and beta to the host and synchronize the stream.
+******************************************************************************************/
 template <typename T>
 ROCBLAS_INTERNAL_EXPORT_NOINLINE rocblas_status
     rocblas_internal_trmm_template(rocblas_handle    handle,
