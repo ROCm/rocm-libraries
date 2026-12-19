@@ -10,6 +10,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 ### Removed
 ### Optimized
 ### Resolved issues
+
+* Fixed GPU memory faults and "Cannot find Symbol" errors in host-only AddressSanitizer builds, caused by host and device code selecting different ASan kernel parameters.
+
 ### Known issues
 ### Upcoming changes
 
