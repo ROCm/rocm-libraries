@@ -160,8 +160,8 @@ bool ConvBinWinogradRxSf2x3g1Fused::IsApplicable(const FusionContext& context,
 
     if(conv_problem.IsFp16() &&
        !(StartsWith(name, "gfx906") || StartsWith(name, "gfx908") || StartsWith(name, "gfx90a") ||
-         StartsWith(name, "gfx942") || StartsWith(name, "gfx1011") || StartsWith(name, "gfx1012") ||
-         StartsWith(name, "gfx103") || StartsWith(name, "gfx11") || StartsWith(name, "gfx120")))
+         StartsWith(name, "gfx942") || StartsWith(name, "gfx10") || StartsWith(name, "gfx11") ||
+         StartsWith(name, "gfx120")))
         return false;
 
     // clang-format off
