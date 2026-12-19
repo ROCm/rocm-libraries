@@ -71,7 +71,7 @@ void rocsolver_sytrd_hetrd_getMemorySize(const rocblas_int n,
     if(n > xxTRD_xxTD2_SWITCHSIZE)
     {
         // size required to store temporary matrix W
-        s1 = n * xxTRD_BLOCKSIZE;
+        s1 = n * sizeof(xxTRD_BLOCKSIZE);
         s1 *= sizeof(T) * batch_count;
 
         // extra requirements to call latrd_forsytrd
