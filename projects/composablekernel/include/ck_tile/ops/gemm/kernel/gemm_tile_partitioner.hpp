@@ -167,8 +167,8 @@ struct GemmTile1DPartitioner
      * @param N     GEMM's N dimension.
      */
     CK_TILE_HOST_DEVICE GemmTile1DPartitioner([[maybe_unused]] index_t M, index_t N) noexcept
+        : N_(N)
     {
-        N_ = N;
     }
 
     /**
@@ -203,8 +203,8 @@ struct GemmTile1DPartitioner
      * @param blockIdx      WGP's index.
      * @return const tuple<index_t, index_t>    Tuple containing 2D output C-tile index.
      */
-    CK_TILE_DEVICE static auto
-    GetOutputTileIndex(index_t blockIdx) noexcept -> const tuple<index_t, index_t>
+    CK_TILE_DEVICE auto
+    GetOutputTileIndex(index_t blockIdx) const noexcept -> const tuple<index_t, index_t>
     {
         const index_t NBlocks = integer_divide_ceil(N_, NPerBlock);
 
@@ -214,7 +214,7 @@ struct GemmTile1DPartitioner
     }
 
     private:
-    CK_TILE_DEVICE static index_t N_;
+    index_t N_;
 };
 
 /**

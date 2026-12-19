@@ -26,6 +26,8 @@
 
 #include <gtest/gtest.h>
 
+#include <vector>
+
 namespace {
 
 using ALayout     = ck_tile::tensor_layout::gemm::RowMajor;
@@ -341,7 +343,59 @@ bool RunSingleGroupABQuantSplitK(ck_tile::index_t M,
         c_m_n_dev_result, c_m_n_host_ref, "Grouped ABQuant SplitK mismatch", rtol, atol);
 }
 
+constexpr int kNumPartitioners = 3;
+constexpr int kNumBlocks       = 40;
+
+// Builds all partitioners before querying any, so a shared N would be overwritten.
+__global__ void PartitionerPerInstanceNKernel(ck_tile::index_t* out)
+{
+    if(threadIdx.x != 0)
+        return;
+    TilePartitioner p0{256, 128};
+    TilePartitioner p1{256, 1024};
+    TilePartitioner p2{256, 384};
+    for(int b = 0; b < kNumBlocks; ++b)
+    {
+        const auto [m0, n0] = p0.GetOutputTileIndex(b);
+        const auto [m1, n1] = p1.GetOutputTileIndex(b);
+        const auto [m2, n2] = p2.GetOutputTileIndex(b);
+        ck_tile::index_t* o = out + b * kNumPartitioners * 2;
+        o[0]                = m0;
+        o[1]                = n0;
+        o[2]                = m1;
+        o[3]                = n1;
+        o[4]                = m2;
+        o[5]                = n2;
+    }
+}
+
 } // namespace
+
+TEST(GroupedABQuantSplitKSmoke, TilePartitionerKeepsPerInstanceN)
+{
+    const ck_tile::index_t Ns[kNumPartitioners] = {128, 1024, 384};
+    constexpr size_t count                      = kNumBlocks * kNumPartitioners * 2;
+    ck_tile::index_t* d_out                     = nullptr;
+    HIP_CHECK_ERROR(hipMalloc(&d_out, count * sizeof(ck_tile::index_t)));
+    PartitionerPerInstanceNKernel<<<1, 64>>>(d_out);
+    HIP_CHECK_ERROR(hipGetLastError());
+    std::vector<ck_tile::index_t> h_out(count);
+    HIP_CHECK_ERROR(
+        hipMemcpy(h_out.data(), d_out, count * sizeof(ck_tile::index_t), hipMemcpyDeviceToHost));
+    HIP_CHECK_ERROR(hipFree(d_out));
+
+    for(int g = 0; g < kNumPartitioners; ++g)
+    {
+        const ck_tile::index_t nblocks = (Ns[g] + N_Tile - 1) / N_Tile;
+        for(int b = 0; b < kNumBlocks; ++b)
+        {
+            EXPECT_EQ(h_out[(b * kNumPartitioners + g) * 2], b / nblocks)
+                << "iM, group " << g << " block " << b;
+            EXPECT_EQ(h_out[(b * kNumPartitioners + g) * 2 + 1], b % nblocks)
+                << "iN, group " << g << " block " << b;
+        }
+    }
+}
 
 TEST(GroupedABQuantSplitKSmoke, AcceptsKBatch1)
 {
