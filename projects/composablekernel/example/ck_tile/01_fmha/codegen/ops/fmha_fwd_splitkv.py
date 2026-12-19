@@ -97,7 +97,7 @@ using fmha_variant_{F_idx} = ck_tile::ComposedAttention<{F_logits} * ck_tile::LO
 using fmha_mask_{F_idx} = {F_mask};
 
 namespace {{
-template <bool kHasUnevenSplits, bool kMergeNumHeadGroupsSeqLenQ = false>
+template <bool kHasUnevenSplits, bool kMergeNumHeadGroupsSeqLenQ = false{F_merge_q_param}>
 struct instance {{
 using fmha_block_tile = ck_tile::sequence<{F_bm0}, {F_bn0}, {F_bk0}, {F_bn1}, {F_bk1}, {F_bk0max}>;
 
@@ -122,7 +122,7 @@ using fmha_trait = ck_tile::TileFmhaFwdSplitKVTraits<{F_spad},
                                                      kMergeNumHeadGroupsSeqLenQ,
                                                      {F_occupancy},
                                                      {F_sink},
-                                                     {F_page_shorter_than_tile}{F_qscale}{F_kvlayout}>;
+                                                     {F_page_shorter_than_tile}{F_qscale}{F_kvlayout}{F_merge_q_arg}>;
 
 using fmha_pipeline_problem = ck_tile::BlockFmhaFwdSplitKVPipelineProblem<
     typename FmhaFwdTypeConfig<fmha_dtype_{F_idx}>::QDataType,
@@ -154,24 +154,30 @@ using fmha_epilogue =
 using fmha_kernel =
     ck_tile::FmhaFwdSplitKVKernel<fmha_pipeline, fmha_epilogue{F_final_o}>;
 
-// Splits run() puts into one workgroup cluster (decode: one query token); the kernel then
-// writes the output itself. num_splits: one cluster a tile. A divisor of num_splits: several
-// clusters a tile, which takes a.split_counters_ptr. 0: no cluster, the combine kernel takes
-// every split.
+// Splits run() puts into one workgroup cluster (merged-head decode: one query token, or up to a
+// tile of them merged too); the kernel then writes the output itself. num_splits: one cluster a
+// tile. A divisor of num_splits: several clusters a tile, which takes a.split_counters_ptr. 0: no
+// cluster, the combine kernel takes every split.
 static int cluster_splits(const fmha_fwd_splitkv_args& a)
 {{
 #if CK_TILE_ENABLE_CLUSTER_LAUNCH
     using k_ = fmha_kernel;
     // split_counters_ptr is sized with kMaxClusterWorkgroups and indexed with kMaxClusterSplits
     static_assert(k_::kMaxClusterSplits == ck_tile::kMaxClusterWorkgroups);
-    // the entries that combine take one query token and no sink
-    if(!k_::kClusterCombine || a.max_seqlen_q != 1 || a.o_ptr == nullptr || a.sink_ptr != nullptr)
+    // the entries that combine take one query token, or up to a tile of them merged with the q
+    // heads (kMergeSeqLenQ), and no sink
+    if(!k_::kClusterCombine || (a.max_seqlen_q != 1 && !k_::kMergeSeqLenQ) || a.o_ptr == nullptr ||
+       a.sink_ptr != nullptr)
         return 0;
-    // the combine addresses the partials of a head group with 32-bit byte offsets
+    // the combine addresses the partials of a head group with 32-bit byte offsets: rows of its
+    // q heads, and with merged queries of their tokens (stride_o_acc, and one LSE, apart)
     const int64_t num_rows   = a.nhead_q / a.nhead_k;
+    const int64_t num_tokens = k_::kMergeSeqLenQ ? a.seqlen_q : 0;
     constexpr int64_t kLimit = int64_t{{1}} << 29; // elements of 4 bytes
-    if(a.num_splits * int64_t{{a.split_stride_o_acc}} + num_rows * a.nhead_stride_o_acc >= kLimit ||
-       a.num_splits * int64_t{{a.split_stride_lse_acc}} + num_rows * a.nhead_stride_lse_acc >= kLimit)
+    if(a.num_splits * int64_t{{a.split_stride_o_acc}} + num_rows * a.nhead_stride_o_acc +
+           num_tokens * a.stride_o_acc >= kLimit ||
+       a.num_splits * int64_t{{a.split_stride_lse_acc}} + num_rows * a.nhead_stride_lse_acc +
+           num_tokens >= kLimit)
         return 0;
     const int max_cluster = std::min<int>(ck_tile::get_max_cluster_size(), k_::kMaxClusterSplits);
     if(a.num_splits <= max_cluster)
@@ -217,8 +223,7 @@ static void run(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a)
                 kargs.combine.counters_ptr  = static_cast<int32_t*>(a.split_counters_ptr);
                 kargs.combine.counter_heads = grids.y;
             }}
-            // the leading words preload into SGPRs (see FmhaFwdSplitKVKernel::PreloadKargs)
-            std::apply([&](auto... words) {{
+            const auto launch = [&](auto... words) {{
                 const ck_tile::stream_config stream{{s.stream_id_}};
                 if(several_clusters)
                     ck_tile::make_cluster_kernel<kBlockPerCu, attr_>(
@@ -228,7 +233,15 @@ static void run(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a)
                         k_{{}}, dim3(cluster, 1, 1), grids, blocks, 0, words..., kargs)(stream);
                 else
                     ck_tile::make_kernel<kBlockPerCu, attr_>(k_{{}}, grids, blocks, 0, words..., kargs)(stream);
-            }}, k_::MakePreloadWords(kargs));
+            }};
+            // merged query tokens: launched without the preloaded words, which take seqlen_q == 1
+            if constexpr(k_::kMergeSeqLenQ) {{
+                kargs.combine.stride_o = a.stride_o;
+                launch();
+            }} else {{
+                // the leading words preload into SGPRs (see FmhaFwdSplitKVKernel::PreloadKargs)
+                std::apply(launch, k_::MakePreloadWords(kargs));
+            }}
             return;
         }}
     }}
@@ -255,7 +268,7 @@ void run_instance(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a) {{
         // The instances that combine in the kernel also take one q head a kv head as a head
         // group (of one row).
         using merged_ = instance<kHasUnevenSplits, /*kMergeNumHeadGroupsSeqLenQ=*/true>;
-        if (a.max_seqlen_q == 1 && (a.nhead_k < a.nhead_q ||
+        {F_merge_q_branch}if (a.max_seqlen_q == 1 && (a.nhead_k < a.nhead_q ||
                                     (a.nhead_k == a.nhead_q && merged_::fmha_kernel::kClusterCombine))) {{
             merged_::run(s, a);
         }} else {{
@@ -277,7 +290,7 @@ int instance_cluster_splits(const fmha_fwd_splitkv_args& a) {{
                   && (std::is_same_v<{F_mask}, ck_tile::SimplifiedGenericAttentionMask<false>>
                       || std::is_same_v<{F_mask}, FmhaMasks::NoMask> || {F_merge_masked})) {{
         using merged_ = instance</*kHasUnevenSplits=*/true, /*kMergeNumHeadGroupsSeqLenQ=*/kMerged>;
-        if (a.max_seqlen_q == 1 && (a.nhead_k < a.nhead_q ||
+        {F_merge_q_cluster_branch}if (a.max_seqlen_q == 1 && (a.nhead_k < a.nhead_q ||
                                     (a.nhead_k == a.nhead_q && merged_::fmha_kernel::kClusterCombine)))
             return merged_::cluster_splits(a);
     }}
@@ -456,10 +469,11 @@ float fmha_fwd_splitkv_(const ck_tile::stream_config& s, fmha_fwd_splitkv_args a
 float fmha_fwd_splitkv(fmha_fwd_splitkv_traits t, fmha_fwd_splitkv_args a, const ck_tile::stream_config& s) {{
     float r = -1;
 
-    // the vectorized pages (sglang's 5D shuffle): the fp8bf16 d128 batch-mode instances only, one 64-token page per tile,
-    // lengths from seqlen_k_ptr, and one page / head offset for K and V
+    // the vectorized pages (sglang's 5D shuffle): the fp8bf16 d64 / d128 batch-mode instances only, one 64-token page per
+    // tile, lengths from seqlen_k_ptr, and one page / head offset for K and V
     if(t.kv_memory_layout != ck_tile::BlockAttentionKVCacheMemoryLayoutEnum::LINEAR_LAYOUT &&
-       !(t.data_type == "fp8bf16" && t.hdim_q == 128 && t.hdim_v == 128 && !t.is_group_mode &&
+       !(t.data_type == "fp8bf16" && (t.hdim_q == 64 || t.hdim_q == 128) && t.hdim_v == t.hdim_q &&
+         !t.is_group_mode &&
          !t.has_sink &&
          (t.qscale_type == quant_scale_enum::pertensor ||
           t.qscale_type == quant_scale_enum::dynamic_q) &&
@@ -905,6 +919,11 @@ class FmhaFwdSplitKVKernel:
     @property
     def template(self) -> str:
         assert self.F_pipeline.F_lse == "t"
+        # the decode pipeline also merges the rows of up to a tile of query tokens (the
+        # trailing kMergeSeqLenQ of its traits)
+        merge_q = self.F_pipeline.tag == "qr_tdm_decode_pagedkv"
+        # run_instance and instance_cluster_splits must take the same instance
+        merge_q_cond = f"1 < a.max_seqlen_q && a.max_seqlen_q <= {self.F_tile.F_bm0} && a.nhead_k < a.nhead_q"
         return FMHA_FWD_KERNEL_HEADER + FMHA_FWD_SPLITKV_KERNEL_BODY.format(
             F_idx=self.F_idx,
             F_arch=self.F_arch,
@@ -972,6 +991,24 @@ class FmhaFwdSplitKVKernel:
                 and self.F_pipeline.F_sink == "f"
             ],
             F_merge_sink=BOOL_MAP[self.F_pipeline.tag in TDM_PIPELINES_TAG],
+            F_merge_q_param=", bool kMergeSeqLenQ = false" if merge_q else "",
+            F_merge_q_arg=", kMergeSeqLenQ" if merge_q else "",
+            F_merge_q_branch=(
+                f"if ({merge_q_cond}) {{\n"
+                "            instance<kHasUnevenSplits, /*kMergeNumHeadGroupsSeqLenQ=*/true, /*kMergeSeqLenQ=*/true>::run(s, a);\n"
+                "        } else "
+            )
+            if merge_q
+            else "",
+            F_merge_q_cluster_branch=(
+                "if constexpr (kMerged) {\n"
+                f"            if ({merge_q_cond})\n"
+                "                return instance</*kHasUnevenSplits=*/true, kMerged, /*kMergeSeqLenQ=*/true>::cluster_splits(a);\n"
+                "        }\n"
+                "        "
+            )
+            if merge_q
+            else "",
         )
 
     @property
@@ -1229,7 +1266,7 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
                 pipelines.append(Pipeline("qr", "row", "t", "t", "f", "f", logits, bias, "t", squant, "f", "f", mask))  # fmt: skip
         elif dtype == "fp8bf16":
             # per-tensor q/k/v descales; squant is the combine's fp8 output quantization
-            if hdim == 128:
+            if hdim in (64, 128):
                 # the padded seqlen_k entry alone: it serves every length as fast as an unpadded one
                 for mask in get_mask_map(mask_impl).keys():
                     pipelines.append(Pipeline("qr_tdm_pingpong", "row", "t", "t", "f", "f", "f", "no", "t", "f", "f", "f", mask, "pertensor"))  # fmt: skip
@@ -1259,7 +1296,10 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
     @staticmethod
     def get_combine_hdim_tile_size_dict(dtype: str) -> Optional[dict]:
         if dtype == "fp8bf16":
-            return {"128": FmhaFwdSplitKVCombineTileSize(32, -1)}
+            return {
+                "64": FmhaFwdSplitKVCombineTileSize(32, -1),
+                "128": FmhaFwdSplitKVCombineTileSize(32, -1),
+            }
         return KernelComponentFactoryBase.get_combine_hdim_tile_size_dict(dtype)
 
     @staticmethod
@@ -1282,10 +1322,12 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
                 "128": FmhaFwdTileSize( 64,  64,  64, 128,  64,  128,  4, 1, 1,  4, 1, 1,  16, 16, 64,  16, 16, 64,  -1),
             }  # fmt: skip
         elif dtype in ["fp8bf16"]:
-            # Linear K/V: 128 keys per tile, which halves the barriers of the cooperative loop
-            # against 64. Vectorized pages: a 64-key page per tile.
+            # Linear K/V at d128: 128 keys per tile, which halves the barriers of the cooperative
+            # loop against 64. d64 and vectorized pages: 64 keys (a page) per tile.
             return {
                 #                      bm0, bn0, bk0, bn1, bk1,
+                "64" : [FmhaFwdTileSize(16,  64,  64,  64,  64,   64,  1, 4, 1,  1, 4, 1,  16, 16,  64,  16, 16,  64,  -1, CppConstraint(), "qr_tdm_pingpong"),
+                        FmhaFwdTileSize(16,  64,  64,  64,  64,   64,  1, 4, 1,  1, 4, 1,  16, 16,  64,  16, 16,  64,  -1, CppConstraint(), "qr_tdm_decode_pagedkv")],
                 "128": [FmhaFwdTileSize(16, 128, 128, 128, 128,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16, 128,  -1, CppConstraint(), "qr_tdm_pingpong"),
                         FmhaFwdTileSize(16,  64, 128, 128,  64,  128,  1, 4, 1,  1, 4, 1,  16, 16, 128,  16, 16,  64,  -1, CppConstraint(), "qr_tdm_decode_pagedkv")],
             }  # fmt: skip

@@ -83,6 +83,7 @@ struct FmhaFwdSplitKVKernel
     using QInputDataType = remove_cvref_t<typename FmhaPipeline::Problem::QInputDataType>;
     static constexpr bool kMergeNumHeadGroupsSeqLenQ =
         FmhaPipeline::Problem::kMergeNumHeadGroupsSeqLenQ;
+    static constexpr bool kMergeSeqLenQ = FmhaPipeline::Problem::kMergeSeqLenQ;
     using AttentionVariant = ck_tile::remove_cvref_t<typename FmhaPipeline::AttentionVariant>;
     using FmhaMask         = ck_tile::remove_cvref_t<typename FmhaPipeline::FmhaMask>;
     static constexpr bool kHasMask = FmhaMask::IsMasking;
@@ -161,6 +162,9 @@ struct FmhaFwdSplitKVKernel
     static_assert(!kClusterCombine ||
                       (kMergeNumHeadGroupsSeqLenQ && !kIsGroupMode && kUsesTdmAffineDramPath),
                   "cluster combine: merged-head batch mode on the gfx1250 TDM pipelines");
+    static_assert(!kMergeSeqLenQ ||
+                      (kPadSeqLenQ && kMergeNumHeadGroupsSeqLenQ && kIsVectorizedLayout),
+                  "merged seqlen_q > 1: the padded, merged-head vectorized decode");
     // splits one cluster combines; a cluster holds at most 16 workgroups
     static constexpr index_t kMaxClusterSplits = 16;
     // the combine of the splits of a tile by the workgroups of its cluster(s); kBlockSize is the
@@ -170,7 +174,8 @@ struct FmhaFwdSplitKVKernel
                                                            FinalO,
                                                            LSEDataType,
                                                            FmhaPipeline::kM0,
-                                                           kBlockSize>;
+                                                           kBlockSize,
+                                                           kMergeSeqLenQ>;
     static_assert(kMaxClusterSplits == ClusterCombiner<int>::kMaxShares);
     // The combine takes whole rows of one kN1 tile (see GetTileIndex), the partials share the
     // workspace the kernel addresses in ODataType, and the stores of the rows drop those past
@@ -376,11 +381,17 @@ struct FmhaFwdSplitKVKernel
         // more than half of kMaxClusterSplits, and num_splits is a multiple of it. 0: one cluster.
         ck_tile::index_t group_splits = 0;
         // Several clusters only. counters_ptr: one int32 per (batch, grid y, m tile, split of a
-        // cluster), which fits in batch * nhead_q * kMaxClusterSplits; zero before the launch,
-        // which leaves them zero; launches that share them must not overlap. counter_heads: the
-        // grid's y.
+        // cluster), which fits in batch * nhead_q * kMaxClusterSplits (merged queries: as long as
+        // seqlen_q <= kM0, a head group has no more m tiles than q heads); zero before the
+        // launch, which leaves them zero; launches that share them must not overlap.
+        // counter_heads: the grid's y.
         int32_t* counters_ptr          = nullptr;
         ck_tile::index_t counter_heads = 0;
+    };
+    // merged seqlen_q > 1: the output rows of a q head are stride_o apart
+    struct MergedQueriesCombineKargs : ClusterCombineKargs
+    {
+        ck_tile::index_t stride_o = 0;
     };
 
     struct BatchModeKargs
@@ -406,7 +417,11 @@ struct FmhaFwdSplitKVKernel
         ck_tile::index_t batch_stride_lse_acc;
         ck_tile::index_t batch_stride_o_acc;
 
-        std::conditional_t<kClusterCombine, ClusterCombineKargs, EmptyKargs<6>> combine = {};
+        std::conditional_t<
+            kClusterCombine,
+            std::conditional_t<kMergeSeqLenQ, MergedQueriesCombineKargs, ClusterCombineKargs>,
+            EmptyKargs<6>>
+            combine = {};
         // divisions by seqlen_q (the merged-row views) and by num_splits (the grid's x), set up
         // by MakeKargs: computed on the device the magic numbers are a 64-bit division
         mdiv2 seqlen_q_mdiv   = {};
@@ -499,6 +514,9 @@ struct FmhaFwdSplitKVKernel
               const void* k_descale_ptr = nullptr,
               const void* v_descale_ptr = nullptr)
     {
+        // merged queries: the mask of a tile and the counters' size both take seqlen_q <= kM0
+        if constexpr(kMergeSeqLenQ)
+            assert(seqlen_q <= FmhaPipeline::kM0);
         Kargs kargs{{q_ptr,
                      k_ptr,
                      v_ptr,
@@ -934,6 +952,7 @@ struct FmhaFwdSplitKVKernel
     CK_TILE_DEVICE static Kargs WithPreload(Kargs kargs, Words... w)
     {
         static_assert(sizeof...(Words) == kPreloadWords);
+        static_assert(!kMergeSeqLenQ, "the preloaded entries take seqlen_q == 1");
         const uint64_t words[kPreloadWords] = {w...};
         PreloadKargs p;
         __builtin_memcpy(&p, words, sizeof(p));
@@ -1657,24 +1676,32 @@ struct FmhaFwdSplitKVKernel
             }
             else
             {
-                return FmhaPipeline{}(q_dram_input,
-                                      k_dram_window_lengths,
-                                      k_page_block_navigator,
-                                      v_dram_window_lengths,
-                                      v_page_block_navigator,
-                                      bias_dram_window,
-                                      lse_acc_dram_window,
-                                      num_splits,
-                                      i_split_,
-                                      mask,
-                                      position_encoding,
-                                      kargs.scale_s,
-                                      variant,
-                                      variant_params,
-                                      block_indices,
-                                      kv_l2p_offset,
-                                      smem_ptr,
-                                      sink_v);
+                // merged queries: the rows' query positions take the magic numbers of seqlen_q
+                const auto run = [&](const auto&... seqlen_q_mdiv) {
+                    return FmhaPipeline{}(q_dram_input,
+                                          k_dram_window_lengths,
+                                          k_page_block_navigator,
+                                          v_dram_window_lengths,
+                                          v_page_block_navigator,
+                                          bias_dram_window,
+                                          lse_acc_dram_window,
+                                          num_splits,
+                                          i_split_,
+                                          mask,
+                                          position_encoding,
+                                          kargs.scale_s,
+                                          variant,
+                                          variant_params,
+                                          block_indices,
+                                          kv_l2p_offset,
+                                          smem_ptr,
+                                          sink_v,
+                                          seqlen_q_mdiv...);
+                };
+                if constexpr(kMergeSeqLenQ)
+                    return run(kargs.seqlen_q_mdiv);
+                else
+                    return run();
             }
         }();
 
@@ -1729,17 +1756,35 @@ struct FmhaFwdSplitKVKernel
             {
                 using FinalODataType = FinalODataType_;
                 static_assert(sizeof(FinalODataType) <= sizeof(OaccDataType));
-                // Stores the tile in the output's type to the head group's rows at ptr, row_stride
-                // elements apart. seqlen_q is 1 here (see ClusterCombine), so a row is a Q head of
-                // the group and the view needs no merged-row transform.
-                const auto store_rows = [&](FinalODataType* ptr, index_t row_stride) {
+                // Stores the tile in the output's type to the head group's rows at ptr, Q heads
+                // row_stride elements apart. With merged queries, the query tokens of a Q head are
+                // seq_stride apart; without, seqlen_q is 1 (see ClusterCombine), so a row is a Q
+                // head of the group and the view needs no merged-row transform.
+                const auto store_rows = [&](FinalODataType* ptr,
+                                            index_t row_stride,
+                                            [[maybe_unused]] index_t seq_stride) {
+                    const auto rows_dram_naive = [&] {
+                        if constexpr(kMergeSeqLenQ)
+                            return transform_tensor_view(
+                                make_naive_tensor_view<address_space_enum::global>(
+                                    ptr,
+                                    make_tuple(kargs.nhead_ratio_qk, kargs.seqlen_q, kargs.hdim_v),
+                                    make_tuple(row_stride, seq_stride, 1),
+                                    number<FmhaPipeline::kAlignmentOacc>{},
+                                    number<1>{}),
+                                make_tuple(merge_rows, make_pass_through_transform(kargs.hdim_v)),
+                                make_tuple(sequence<0, 1>{}, sequence<2>{}),
+                                make_tuple(sequence<0>{}, sequence<1>{}));
+                        else
+                            return make_naive_tensor_view<address_space_enum::global>(
+                                ptr,
+                                make_tuple(kargs.nhead_ratio_qk, kargs.hdim_v),
+                                make_tuple(row_stride, 1),
+                                number<FmhaPipeline::kAlignmentOacc>{},
+                                number<1>{});
+                    }();
                     const auto rows_dram = pad_tensor_view(
-                        make_naive_tensor_view<address_space_enum::global>(
-                            ptr,
-                            make_tuple(kargs.nhead_ratio_qk, kargs.hdim_v),
-                            make_tuple(row_stride, 1),
-                            number<FmhaPipeline::kAlignmentOacc>{},
-                            number<1>{}),
+                        rows_dram_naive,
                         make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
                         sequence<kPadSeqLenQ, kPadHeadDimV>{});
                     auto rows_dram_window = make_tile_window(
@@ -1752,24 +1797,42 @@ struct FmhaFwdSplitKVKernel
                 // the split takes the general path, which copies the LSE.)
                 if(kargs.num_splits == 1 && kargs.combine.lse_ptr == nullptr)
                 {
+                    const index_t seq_stride_o = [&] {
+                        if constexpr(kMergeSeqLenQ)
+                            return kargs.combine.stride_o;
+                        else
+                            return index_t{0};
+                    }();
                     store_rows(reinterpret_cast<FinalODataType*>(kargs.combine.o_ptr) +
                                    static_cast<long_index_t>(i_nhead) * kargs.nhead_ratio_qk *
                                        kargs.combine.nhead_stride_o +
                                    static_cast<long_index_t>(i_batch) *
                                        kargs.combine.batch_stride_o,
-                               kargs.combine.nhead_stride_o);
+                               kargs.combine.nhead_stride_o,
+                               seq_stride_o);
                     return;
                 }
                 // The cluster combines the partials itself: they are stored in the output's
                 // type, in the leading bytes of the rows the workspace has for this split.
                 constexpr index_t kScale = sizeof(OaccDataType) / sizeof(FinalODataType);
                 store_rows(reinterpret_cast<FinalODataType*>(o_acc_ptr),
-                           kargs.nhead_stride_o_acc * kScale);
+                           kargs.nhead_stride_o_acc * kScale,
+                           kargs.stride_o_acc * kScale);
 
                 // The workgroups of the tile's cluster combine the partials: launch with cluster
                 // x = the splits of one (<= kMaxClusterSplits).
                 const auto parts = MakeCombinePartials(kargs, i_nhead, i_batch);
                 const auto out   = MakeCombineOutput(kargs, i_nhead, i_batch);
+                // the padding rows past the head group's are never stored
+                const index_t num_group_rows =
+                    kMergeSeqLenQ ? kargs.nhead_ratio_qk * kargs.seqlen_q : kargs.nhead_ratio_qk;
+                const auto queries = [&] {
+                    if constexpr(kMergeSeqLenQ)
+                        return typename ClusterCombiner<>::Queries{kargs.seqlen_q,
+                                                                   kargs.seqlen_q_mdiv};
+                    else
+                        return typename ClusterCombiner<>::Queries{};
+                }();
                 if constexpr(kSeveralClusters)
                     ClusterCombiner<>::CombineClusters(
                         parts,
@@ -1778,7 +1841,7 @@ struct FmhaFwdSplitKVKernel
                         i_split,
                         kargs.combine.group_splits,
                         kargs.num_splits,
-                        kargs.nhead_ratio_qk,
+                        num_group_rows,
                         kargs.hdim_v,
                         kargs.combine.counters_ptr +
                             ((static_cast<long_index_t>(i_batch) * kargs.combine.counter_heads +
@@ -1786,15 +1849,17 @@ struct FmhaFwdSplitKVKernel
                                  NumTilesM(kargs) +
                              i_tile_m) *
                                 kMaxClusterSplits,
-                        smem_ptr);
+                        smem_ptr,
+                        queries);
                 else
                     ClusterCombiner<>::Combine(parts,
                                                out,
                                                i_m0,
                                                i_split,
                                                kargs.num_splits,
-                                               kargs.nhead_ratio_qk,
-                                               kargs.hdim_v);
+                                               num_group_rows,
+                                               kargs.hdim_v,
+                                               queries);
                 return;
             }
         }
@@ -1814,16 +1879,23 @@ struct FmhaFwdSplitKVKernel
     MakeCombinePartials(const Kargs& kargs, index_t i_nhead, index_t i_batch)
     {
         const long_index_t i_head0 = static_cast<long_index_t>(i_nhead) * kargs.nhead_ratio_qk;
-        return {reinterpret_cast<OaccDataType*>(kargs.o_acc_ptr) +
-                    i_head0 * kargs.nhead_stride_o_acc +
-                    static_cast<long_index_t>(i_batch) * kargs.batch_stride_o_acc,
-                reinterpret_cast<LSEDataType*>(kargs.lse_acc_ptr) +
-                    i_head0 * kargs.nhead_stride_lse_acc +
-                    static_cast<long_index_t>(i_batch) * kargs.batch_stride_lse_acc,
-                kargs.nhead_stride_o_acc,
-                kargs.nhead_stride_lse_acc,
-                kargs.split_stride_o_acc,
-                kargs.split_stride_lse_acc};
+        typename ClusterCombiner<>::Partials parts{
+            reinterpret_cast<OaccDataType*>(kargs.o_acc_ptr) + i_head0 * kargs.nhead_stride_o_acc +
+                static_cast<long_index_t>(i_batch) * kargs.batch_stride_o_acc,
+            reinterpret_cast<LSEDataType*>(kargs.lse_acc_ptr) +
+                i_head0 * kargs.nhead_stride_lse_acc +
+                static_cast<long_index_t>(i_batch) * kargs.batch_stride_lse_acc,
+            kargs.nhead_stride_o_acc,
+            kargs.nhead_stride_lse_acc,
+            kargs.split_stride_o_acc,
+            kargs.split_stride_lse_acc};
+        // merged queries: the query tokens of the o_acc and lse_acc views
+        if constexpr(kMergeSeqLenQ)
+        {
+            parts.seq_stride_o   = kargs.stride_o_acc;
+            parts.seq_stride_lse = 1;
+        }
+        return parts;
     }
     template <bool Cond = kClusterCombine>
     CK_TILE_DEVICE static std::enable_if_t<Cond, typename ClusterCombiner<>::Output>
@@ -1831,16 +1903,25 @@ struct FmhaFwdSplitKVKernel
     {
         using FinalODataType       = FinalODataType_;
         const long_index_t i_head0 = static_cast<long_index_t>(i_nhead) * kargs.nhead_ratio_qk;
-        return {reinterpret_cast<FinalODataType*>(kargs.combine.o_ptr) +
-                    i_head0 * kargs.combine.nhead_stride_o +
-                    static_cast<long_index_t>(i_batch) * kargs.combine.batch_stride_o,
-                kargs.combine.lse_ptr == nullptr
-                    ? nullptr
-                    : reinterpret_cast<LSEDataType*>(kargs.combine.lse_ptr) +
-                          i_head0 * kargs.combine.nhead_stride_lse +
-                          static_cast<long_index_t>(i_batch) * kargs.combine.batch_stride_lse,
-                kargs.combine.nhead_stride_o,
-                kargs.combine.nhead_stride_lse};
+        typename ClusterCombiner<>::Output out{
+            reinterpret_cast<FinalODataType*>(kargs.combine.o_ptr) +
+                i_head0 * kargs.combine.nhead_stride_o +
+                static_cast<long_index_t>(i_batch) * kargs.combine.batch_stride_o,
+            kargs.combine.lse_ptr == nullptr
+                ? nullptr
+                : reinterpret_cast<LSEDataType*>(kargs.combine.lse_ptr) +
+                      i_head0 * kargs.combine.nhead_stride_lse +
+                      static_cast<long_index_t>(i_batch) * kargs.combine.batch_stride_lse,
+            kargs.combine.nhead_stride_o,
+            kargs.combine.nhead_stride_lse};
+        // merged queries: O's query tokens stride_o apart, the LSE's (as the combine kernel's)
+        // next to each other
+        if constexpr(kMergeSeqLenQ)
+        {
+            out.seq_stride_o   = kargs.combine.stride_o;
+            out.seq_stride_lse = 1;
+        }
+        return out;
     }
 };
 

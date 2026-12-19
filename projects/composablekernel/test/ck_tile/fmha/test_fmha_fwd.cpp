@@ -4239,6 +4239,13 @@ struct VectorizedKVCase
     int cluster_splits = -1;
     // the splits the launch takes, when not num_splits; -1: not checked
     int splits_taken = -1;
+    int hdim         = 128;
+    // query tokens a sequence, Q / O layout (bhsd, or bshd) and Q descale
+    int seqlen_q       = 1;
+    bool i_perm        = true;
+    bool o_perm        = true;
+    std::string qscale = "pt"; // pt | dynq
+    fmha_fwd_dynq_options dynq{};
 };
 
 // The cluster_splits the api printed for the first launch; -1 without one.
@@ -4281,6 +4288,48 @@ static Case With(Case c, Edit&& edit)
     return c;
 }
 
+// The cases again at d64, each named d64_<name>
+template <typename Case>
+static std::vector<Case> WithD64(std::vector<Case> cases)
+{
+    const std::size_t n = cases.size();
+    for(std::size_t i = 0; i < n; ++i)
+        cases.push_back(With(cases[i], [](auto& c) {
+            c.name = "d64_" + c.name;
+            c.hdim = 64;
+        }));
+    return cases;
+}
+
+// seqlen_q tokens a sequence over 2 kv heads, named d64_<name> at d64; pack_gqa 0
+static VectorizedKVCase MultiQVectorizedKV(std::string name,
+                                           int hdim,
+                                           int seqlen_q,
+                                           int nhead,
+                                           int batch,
+                                           std::vector<int> seqlen_k,
+                                           int num_splits,
+                                           std::string mask)
+{
+    auto c     = VectorizedKV((hdim == 64 ? "d64_" : "") + std::move(name),
+                          batch,
+                          2,
+                          std::move(seqlen_k),
+                          num_splits,
+                          std::move(mask));
+    c.hdim     = hdim;
+    c.seqlen_q = seqlen_q;
+    c.nhead    = nhead;
+    c.pack_gqa = 0;
+    return c;
+}
+
+// the tile of the fp8bf16 decode instances
+static std::string Fp8Bf16DecodeTile(int hdim)
+{
+    return hdim == 64 ? "_b16x64x64x64x64x64_" : "_b16x64x128x128x64x128_";
+}
+
 static std::vector<VectorizedKVCase> VectorizedKVCases()
 {
     const std::string no_mask = "0";
@@ -4296,7 +4345,7 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
     const auto fault       = [](auto& c) { c.kv.bt_fill = "fault"; };
     const auto diff_linear = [](auto& c) { c.kv.diff_linear = true; };
     const auto clusters    = [](int n) { return [n](auto& c) { c.cluster_splits = n; }; };
-    return {
+    auto cases             = WithD64(std::vector<VectorizedKVCase>{
         // one sequence: 129 over 3 splits ends a split inside the last page, 2080 ends a tile at
         // 32 keys, 3000 starts the window mid page, ctx 1 over 32 splits leaves 31 empty
         VectorizedKV("ctx1_ns1", 1, 1, {1}, 1, no_mask),
@@ -4393,7 +4442,254 @@ static std::vector<VectorizedKVCase> VectorizedKVCases()
              }),
         With(VectorizedKV("gqa34_hk2_ns0_swa", 2, 2, {5000, 9000}, 0, swa),
              [](auto& c) { c.nhead = 68; }),
+    });
+    // d64 decode of 16 q heads over 2 kv heads at the deployment's split counts, bs16 and bs64
+    const auto d64 = [](auto& c) { c.hdim = 64; };
+    for(int b : {16, 64})
+        for(const auto& [mask_name, mask] : {std::pair{"swa", swa}, std::pair{"full", no_mask}})
+            cases.push_back(
+                With(VectorizedKV("d64_hk2_b" + std::to_string(b) + "_ctx8192_ns0_" + mask_name,
+                                  b,
+                                  2,
+                                  std::vector<int>(b, 8192),
+                                  0,
+                                  mask),
+                     d64));
+    // Speculative decoding's verify: seqlen_q tokens a sequence, causal from the bottom right (row
+    // s sees keys up to seqlen_k - seqlen_q + s). Up to a 16-row tile of them, the decode instances
+    // merge the q heads of a kv head into the rows (h * seqlen_q + s), each row on the mask of its
+    // query token. pack_gqa 0: the runner leaves the heads apart for the kernel to merge.
+    const auto multi_q = MultiQVectorizedKV;
+    const std::vector<int> b16(16, 8192);
+    const auto bshd = [](auto& c) {
+        c.i_perm = false;
+        c.o_perm = false;
     };
+    // a Q scale a row, amax 2^-8 .. 2^7 by row, and a Q head of zeros
+    const auto dynq_range = [](auto& c) {
+        c.qscale          = "dynq";
+        c.dynq.q_fill     = "range";
+        c.dynq.zero_heads = {3};
+    };
+    const auto dynq = [](auto& c) { c.qscale = "dynq"; };
+    for(int hdim : {64, 128})
+    {
+        // 70 keys: the last row reaches the second tile, the first does not
+        cases.push_back(multi_q("sq8_hk2_ctx70_ns1_causal", hdim, 8, 16, 1, {70}, 1, causal));
+        cases.push_back(multi_q("sq8_hk2_ctx129_ns2_causal", hdim, 8, 16, 1, {129}, 2, causal));
+        // a head group (6) apart from seqlen_q (3): 18 rows over two tiles
+        cases.push_back(multi_q("sq3_h12_hk2_ctx70_ns1_causal", hdim, 3, 12, 1, {70}, 1, causal));
+        // the window's left end per row: 60 for row 0, 67 for row 7
+        cases.push_back(multi_q("sq8_hk2_ctx2115_ns2_swa", hdim, 8, 16, 1, {2115}, 2, swa));
+        cases.push_back(
+            With(multi_q("sq8_hk2_ctx2115_ns2_swa_dynq_range", hdim, 8, 16, 1, {2115}, 2, swa),
+                 dynq_range));
+    }
+    for(auto c : std::vector<VectorizedKVCase>{
+            multi_q("sq8_hk2_ctx70_ns2_causal", 64, 8, 16, 1, {70}, 2, causal),
+            multi_q("sq8_hk2_ctx129_ns1_causal", 64, 8, 16, 1, {129}, 1, causal),
+            multi_q("sq3_h12_hk2_ctx2115_ns2_swa", 64, 3, 12, 1, {2115}, 2, swa),
+            // the window's left end around a tile edge, for row 0 and for row 7
+            multi_q("sq8_hk2_ctx2114_ns2_swa", 64, 8, 16, 1, {2114}, 2, swa),
+            multi_q("sq8_hk2_ctx2116_ns2_swa", 64, 8, 16, 1, {2116}, 2, swa),
+            multi_q("sq8_hk2_ctx2119_ns2_swa", 64, 8, 16, 1, {2119}, 2, swa),
+            multi_q("sq8_hk2_ctx2115_ns4_swa", 64, 8, 16, 1, {2115}, 4, swa),
+            // the magic numbers of seqlen_q; 16 tokens fill the tile, 17 are not merged
+            multi_q("sq3_hk2_ctx129_ns2_causal", 64, 3, 16, 1, {129}, 2, causal),
+            multi_q("sq5_hk2_ctx129_ns2_causal", 64, 5, 16, 1, {129}, 2, causal),
+            multi_q("sq7_hk2_ctx129_ns2_causal", 64, 7, 16, 1, {129}, 2, causal),
+            multi_q("sq16_hk2_ctx129_ns2_causal", 64, 16, 16, 1, {129}, 2, causal),
+            multi_q("sq17_hk2_ctx129_ns2_causal", 64, 17, 16, 1, {129}, 2, causal),
+            // batches at the runner's split counts
+            multi_q("sq8_hk2_b16_ctx8192_ns0_swa", 64, 8, 16, 16, b16, 0, swa),
+            multi_q("sq8_hk2_b16_ctx8192_ns0_causal", 64, 8, 16, 16, b16, 0, causal),
+            With(multi_q("sq8_hk2_b4_ns0_swa_dynq", 64, 8, 16, 4, {70, 2115, 3000, 9000}, 0, swa),
+                 dynq),
+            With(multi_q("sq8_hk2_ctx129_ns2_causal_dynq_range", 64, 8, 16, 1, {129}, 2, causal),
+                 dynq_range),
+            // bshd Q and O
+            With(multi_q("sq8_hk2_ctx129_ns1_causal_bshd", 64, 8, 16, 1, {129}, 1, causal), bshd),
+            With(multi_q("sq8_hk2_ctx2115_ns2_swa_bshd", 64, 8, 16, 1, {2115}, 2, swa), bshd),
+            With(multi_q("sq3_h12_hk2_ctx70_ns2_causal_bshd", 64, 3, 12, 1, {70}, 2, causal), bshd),
+            With(multi_q("sq8_hk2_ctx129_ns2_causal_bshd_dynq", 64, 8, 16, 1, {129}, 2, causal),
+                 [&](auto& c) {
+                     bshd(c);
+                     dynq_range(c);
+                 }),
+            // without a mask: the kernel merges (pack_gqa 0), or the runner folds the heads into
+            // 64 rows of one head, which the kernel does not merge (pack_gqa 1)
+            multi_q("sq8_hk2_ctx129_ns2_nomask_nopack", 64, 8, 16, 1, {129}, 2, no_mask),
+            With(multi_q("sq8_hk2_ctx129_ns2_nomask_pack", 64, 8, 16, 1, {129}, 2, no_mask),
+                 [](auto& c) { c.pack_gqa = 1; }),
+        })
+        cases.push_back(std::move(c));
+    // One split without an LSE output writes the merged rows to O itself (cluster_splits 1); an
+    // LSE output or more splits combine in the kernel as well. The reruns start from a NaN O.
+    const auto nolse = [](int cluster_splits) {
+        return [cluster_splits](auto& c) {
+            c.lse            = false;
+            c.cluster_splits = cluster_splits;
+        };
+    };
+    for(int hdim : {64, 128})
+    {
+        cases.push_back(With(
+            multi_q("sq8_hk2_ctx70_ns1_causal_nolse", hdim, 8, 16, 1, {70}, 1, causal), nolse(1)));
+        cases.push_back(
+            With(multi_q("sq3_h12_hk2_ctx70_ns1_causal_nolse", hdim, 3, 12, 1, {70}, 1, causal),
+                 [&](auto& c) {
+                     nolse(1)(c);
+                     c.rerun = 1;
+                 }));
+        cases.push_back(With(
+            multi_q("sq3_h12_hk2_ctx70_ns1_causal_bshd_nolse", hdim, 3, 12, 1, {70}, 1, causal),
+            [&](auto& c) {
+                bshd(c);
+                nolse(1)(c);
+                c.rerun = 1;
+            }));
+    }
+    for(auto c : std::vector<VectorizedKVCase>{
+            With(multi_q("sq8_hk2_ctx2115_ns1_swa_nolse", 64, 8, 16, 1, {2115}, 1, swa), nolse(1)),
+            With(multi_q("sq8_hk2_ctx129_ns1_nomask_nopack_nolse", 64, 8, 16, 1, {129}, 1, no_mask),
+                 nolse(1)),
+            With(multi_q("sq8_hk2_ctx129_ns1_causal_bshd_nolse", 64, 8, 16, 1, {129}, 1, causal),
+                 [&](auto& c) {
+                     bshd(c);
+                     nolse(1)(c);
+                 }),
+            With(multi_q("sq8_hk2_ctx2115_ns1_swa_bshd_nolse", 64, 8, 16, 1, {2115}, 1, swa),
+                 [&](auto& c) {
+                     bshd(c);
+                     nolse(1)(c);
+                 }),
+            // bhsd Q, bshd O
+            With(multi_q("sq3_h12_hk2_ctx70_ns1_causal_obshd_nolse", 64, 3, 12, 1, {70}, 1, causal),
+                 [&](auto& c) {
+                     c.o_perm = false;
+                     nolse(1)(c);
+                 }),
+            With(multi_q(
+                     "sq8_hk2_ctx129_ns1_causal_dynq_range_nolse", 64, 8, 16, 1, {129}, 1, causal),
+                 [&](auto& c) {
+                     dynq_range(c);
+                     nolse(1)(c);
+                 }),
+            With(multi_q("sq8_hk2_ctx129_ns2_causal_nolse", 64, 8, 16, 1, {129}, 2, causal),
+                 nolse(2)),
+            With(multi_q("sq8_hk2_ctx70_ns1_causal_lse", 64, 8, 16, 1, {70}, 1, causal),
+                 clusters(1)),
+        })
+        cases.push_back(std::move(c));
+    // The splits of the merged rows combine in the kernel: a cluster of them, or several
+    // clusters a tile. 18 rows (6 q heads x 3 tokens) leave 14 padding rows in the second tile,
+    // which no share may store; 3 and 12 splits a cluster take shares of rows that do not
+    // divide the tile.
+    const auto clusters_rerun = [](int n) {
+        return [n](auto& c) {
+            c.cluster_splits = n;
+            c.rerun          = 1;
+        };
+    };
+    const auto obshd = [](auto& c) { c.o_perm = false; };
+    for(auto c : std::vector<VectorizedKVCase>{
+            With(multi_q("sq3_h12_hk2_ctx1000_ns1_causal_obshd", 64, 3, 12, 1, {1000}, 1, causal),
+                 [&](auto& c) {
+                     obshd(c);
+                     clusters_rerun(1)(c);
+                 }),
+            With(multi_q("sq3_h12_hk2_ctx1000_ns2_causal_obshd", 64, 3, 12, 1, {1000}, 2, causal),
+                 [&](auto& c) {
+                     obshd(c);
+                     clusters_rerun(2)(c);
+                 }),
+            With(multi_q("sq3_h12_hk2_ctx1000_ns4_causal_obshd", 64, 3, 12, 1, {1000}, 4, causal),
+                 [&](auto& c) {
+                     obshd(c);
+                     clusters_rerun(4)(c);
+                 }),
+            With(multi_q("sq3_h12_hk2_ctx3000_ns4_causal_obshd", 128, 3, 12, 1, {3000}, 4, causal),
+                 [&](auto& c) {
+                     obshd(c);
+                     clusters_rerun(4)(c);
+                 }),
+            // the LSE output of the merged rows
+            With(multi_q("sq8_hk2_ctx1000_ns2_causal_lse", 64, 8, 16, 1, {1000}, 2, causal),
+                 clusters(2)),
+            // bshd Q and O
+            With(multi_q("sq8_hk2_ctx1000_ns1_causal_bshd", 64, 8, 16, 1, {1000}, 1, causal),
+                 [&](auto& c) {
+                     bshd(c);
+                     clusters(1)(c);
+                 }),
+            With(multi_q("sq8_hk2_ctx1000_ns2_causal_bshd", 64, 8, 16, 1, {1000}, 2, causal),
+                 [&](auto& c) {
+                     bshd(c);
+                     clusters(2)(c);
+                 }),
+            With(multi_q("sq8_hk2_ctx1000_ns2_causal_bshd_nolse", 64, 8, 16, 1, {1000}, 2, causal),
+                 [&](auto& c) {
+                     bshd(c);
+                     nolse(2)(c);
+                 }),
+            With(multi_q("sq3_h12_hk2_ctx3000_ns2_causal", 64, 3, 12, 1, {3000}, 2, causal),
+                 clusters_rerun(2)),
+            With(multi_q("sq3_h12_hk2_ctx3000_ns3_causal", 64, 3, 12, 1, {3000}, 3, causal),
+                 clusters_rerun(3)),
+            With(multi_q("sq3_h12_hk2_ctx3000_ns4_causal", 64, 3, 12, 1, {3000}, 4, causal),
+                 clusters_rerun(4)),
+            With(multi_q("sq3_h12_hk2_ctx3000_ns8_causal", 64, 3, 12, 1, {3000}, 8, causal),
+                 clusters_rerun(8)),
+            With(multi_q("sq3_h12_hk2_ctx3000_ns16_causal", 64, 3, 12, 1, {3000}, 16, causal),
+                 clusters_rerun(16)),
+            // several clusters a tile; the reruns take the counters the launch before left
+            With(multi_q("sq3_h12_hk2_ctx20000_ns32_causal", 64, 3, 12, 1, {20000}, 32, causal),
+                 [](auto& c) {
+                     c.cluster_splits = 16;
+                     c.rerun          = 2;
+                 }),
+            With(multi_q("sq3_h12_hk2_ctx20000_ns24_causal", 64, 3, 12, 1, {20000}, 24, causal),
+                 clusters_rerun(12)),
+            With(multi_q("sq8_hk2_ctx20000_ns32_causal_bshd", 64, 8, 16, 1, {20000}, 32, causal),
+                 [&](auto& c) {
+                     bshd(c);
+                     clusters(16)(c);
+                 }),
+            // 25 splits: no cluster size divides them, so the launch takes 24, as 2 x 12
+            With(multi_q("sq3_h12_hk2_ctx20000_ns25_causal", 64, 3, 12, 1, {20000}, 25, causal),
+                 [](auto& c) {
+                     c.cluster_splits = 12;
+                     c.splits_taken   = 24;
+                 }),
+            // causal from the top left: the keys of the second split are masked in every row
+            With(multi_q("sq8_hk2_ctx1000_ns2_t", 64, 8, 16, 1, {1000}, 2, "t"), clusters(2)),
+        })
+        cases.push_back(std::move(c));
+    // 16 tokens: a head group takes as many m tiles as it has q heads, the counters all of theirs
+    for(int hdim : {64, 128})
+    {
+        cases.push_back(With(multi_q("sq16_hk2_b2_ctx20000_ns32_causal_bshd",
+                                     hdim,
+                                     16,
+                                     16,
+                                     2,
+                                     {20000, 20000},
+                                     32,
+                                     causal),
+                             [&](auto& c) {
+                                 bshd(c);
+                                 c.cluster_splits = 16;
+                                 c.rerun          = 2;
+                             }));
+        cases.push_back(
+            With(multi_q("sq16_hk1_ctx20000_ns32_causal", hdim, 16, 16, 1, {20000}, 32, causal),
+                 [](auto& c) {
+                     c.nhead_k        = 1;
+                     c.cluster_splits = 16;
+                     c.rerun          = 2;
+                 }));
+    }
+    return cases;
 }
 
 class SplitKVVectorizedKV : public TestWithParam<VectorizedKVCase>
@@ -4422,31 +4718,31 @@ TEST_P(SplitKVVectorizedKV, DataTypeConfig)
         c.batch,
         c.nhead,
         c.nhead_k,
-        {1},
+        {c.seqlen_q},
         c.seqlen_k,
-        128,
-        128,
-        0,     // seqlen_knew
-        {-1},  // seqlen_qpads
-        {-1},  // seqlen_kpads
-        {},    // q_eff_lens_per_batch
-        {},    // kv_eff_lens_per_batch
-        0,     // rotary_dim
-        true,  // i_perm
-        true,  // o_perm
-        0,     // scale_s
-        0,     // logits_soft_cap
-        true,  // is_v_rowmajor
-        c.lse, // lse
-        64,    // page_block_size
-        false, // use_cache_batch_idx
-        "n",   // bias_str
-        0.0f,  // p_drop
-        0,     // drop_seed
-        0,     // drop_offset
-        false, // drop_prefs
+        c.hdim,
+        c.hdim,
+        0,        // seqlen_knew
+        {-1},     // seqlen_qpads
+        {-1},     // seqlen_kpads
+        {},       // q_eff_lens_per_batch
+        {},       // kv_eff_lens_per_batch
+        0,        // rotary_dim
+        c.i_perm, // i_perm
+        c.o_perm, // o_perm
+        0,        // scale_s
+        0,        // logits_soft_cap
+        true,     // is_v_rowmajor
+        c.lse,    // lse
+        64,       // page_block_size
+        false,    // use_cache_batch_idx
+        "n",      // bias_str
+        0.0f,     // p_drop
+        0,        // drop_seed
+        0,        // drop_offset
+        false,    // drop_prefs
         c.mask,
-        "pt",
+        c.qscale,
         true, // is_rotary_interleaved
         c.num_splits,
         "3",
@@ -4461,12 +4757,16 @@ TEST_P(SplitKVVectorizedKV, DataTypeConfig)
         c.kv,
         // every case is also replayed from a HIP graph of a few calls: the splits of a tile are
         // a workgroup cluster, which the capture has to keep
-        fmha_fwd_splitkv_options{c.rerun, 4});
+        fmha_fwd_splitkv_options{c.rerun, 4},
+        c.dynq);
     const std::string out = testing::internal::GetCapturedStdout();
     ASSERT_EQ(result, fwd_result::success) << out;
     // the vectorized instance ran, through the split-kv api even with one split
-    EXPECT_NE(out.find("_b16x64x128x128x64x128_"), std::string::npos) << out;
-    EXPECT_NE(out.find("_pagedkv_nsink_pertensor_vectorized"), std::string::npos) << out;
+    EXPECT_NE(out.find(Fp8Bf16DecodeTile(c.hdim)), std::string::npos) << out;
+    EXPECT_NE(out.find("_pagedkv_nsink_" + std::string(c.qscale == "dynq" ? "dynq" : "pertensor") +
+                       "_vectorized"),
+              std::string::npos)
+        << out;
     if(0 <= c.cluster_splits && HasFullCluster())
         EXPECT_EQ(PrintedClusterSplits(out), c.cluster_splits) << out;
     if(0 <= c.splits_taken && HasFullCluster())
@@ -4646,12 +4946,12 @@ static std::vector<VectorizedKVRejectCase> VectorizedKVRejectCases()
     // instances, R14 leaves out a descale the kernel would read
     return {
         {"R1_fp16", [](auto& traits, auto&) { traits.data_type = "fp16"; }},
-        {"R2_hdim64",
+        {"R2_hdim96",
          [](auto& traits, auto& args) {
-             traits.hdim_q = 64;
-             traits.hdim_v = 64;
-             args.hdim_q   = 64;
-             args.hdim_v   = 64;
+             traits.hdim_q = 96;
+             traits.hdim_v = 96;
+             args.hdim_q   = 96;
+             args.hdim_v   = 96;
          }},
         {"R3_group", [](auto& traits, auto&) { traits.is_group_mode = true; }},
         {"R4_sink", [](auto& traits, auto&) { traits.has_sink = true; }},
@@ -4720,6 +5020,7 @@ struct DynQCase
     bool lse           = true;
     float p_drop       = 0.0f;
     int cluster_splits = -1; // see VectorizedKVCase
+    int hdim           = 128;
 };
 
 static DynQCase DynQ(std::string name,
@@ -4751,7 +5052,7 @@ static std::vector<DynQCase> DynQCases()
         c.dynq.k_descale = 0.25f;
         c.dynq.diff_pt   = true;
     };
-    return {
+    return WithD64(std::vector<DynQCase>{
         // linear K/V: one split (still on the split-kv kernel), a partial last tile, an unpadded
         // seqlen_k (2048), 32 splits
         DynQ("lin_ctx1_ns1", 1, 1, {1}, 1, no_mask, false),
@@ -4790,7 +5091,7 @@ static std::vector<DynQCase> DynQCases()
         With(DynQ("lin_ctx1000_nsauto_dropout", 1, 1, {1000}, 0, no_mask, false),
              [](auto& c) { c.p_drop = 0.1f; }),
         DynQ("v5_ctx1000_nsauto", 1, 1, {1000}, 0, no_mask, true),
-    };
+    });
 }
 
 class SplitKVDynQ : public TestWithParam<DynQCase>
@@ -4825,8 +5126,8 @@ TEST_P(SplitKVDynQ, DataTypeConfig)
         c.nhead_k,
         {1},
         c.seqlen_k,
-        128,
-        128,
+        c.hdim,
+        c.hdim,
         0,     // seqlen_knew
         {-1},  // seqlen_qpads
         {-1},  // seqlen_kpads
@@ -4865,7 +5166,9 @@ TEST_P(SplitKVDynQ, DataTypeConfig)
     const std::string out = testing::internal::GetCapturedStdout();
     ASSERT_EQ(result, fwd_result::success) << out;
     // the dynamic Q instance ran, through the split-kv api even with one split
-    EXPECT_NE(out.find(c.vectorized ? "_b16x64x128x128x64x128_" : "_b16x128x128x128x128x128_"),
+    // linear K/V at d128 runs on the 128-key tile
+    EXPECT_NE(out.find(!c.vectorized && c.hdim == 128 ? std::string("_b16x128x128x128x128x128_")
+                                                      : Fp8Bf16DecodeTile(c.hdim)),
               std::string::npos)
         << out;
     const std::string kernel_tail = c.vectorized ? "_nsink_dynq_vectorized, " : "_nsink_dynq, ";
@@ -5313,6 +5616,28 @@ TEST_P(SplitKVFp8Vectorized, LargeScores)
 }
 
 #endif // CK_TILE_FMHA_FWD_SPLITKV_API
+
+// An error bound of 48.5 rounds e^(-48.5) - 1 to -1, the bound must stay finite all the same.
+TEST(TestCkTileFmhaFwd, LseErrorBounds)
+{
+    constexpr double kInf = std::numeric_limits<double>::infinity();
+
+    lse_error_bounds one_key;
+    one_key.add(100, 48.5);
+    for(double o : {100., 51.5, 148.5})
+        EXPECT_TRUE(one_key.contains(o, 100)) << o;
+    for(double o : {0., 51., 149., std::nan(""), kInf, -kInf})
+        EXPECT_FALSE(one_key.contains(o, 100)) << o;
+
+    lse_error_bounds sink;
+    sink.add(2, 0);
+    EXPECT_TRUE(sink.contains(2, 2));
+    EXPECT_FALSE(sink.contains(2.01, 2));
+
+    // every key masked
+    EXPECT_TRUE(lse_error_bounds{}.contains(-kInf, -kInf));
+    EXPECT_FALSE(lse_error_bounds{}.contains(0, -kInf));
+}
 
 #if CK_TILE_FMHA_FWD_APPENDKV_API
 
