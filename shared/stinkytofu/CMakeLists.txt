@@ -134,23 +134,30 @@ endif()
 ##===----------------------------------------------------------------------===##
 # Code coverage
 ##===----------------------------------------------------------------------===##
-# LLVM source-based coverage for amdclang/Clang (gcov-style for GCC). Applied
-# globally (before any targets are defined) so the library, tools, and tests are
-# all instrumented — the FileCheck and Python tests exercise library code via
-# separate processes, so the library itself must carry the instrumentation.
-# Drive it with `invoke coverage`; reports filter out tests/examples/deps.
-option(STINKYTOFU_CODE_COVERAGE "Build with code coverage instrumentation" OFF)
-if(STINKYTOFU_CODE_COVERAGE)
+# A fresh configure accepts the legacy option as the default. An explicit
+# STINKYTOFU_ENABLE_COVERAGE (including one set by a parent) takes precedence.
+set(_stinkytofu_coverage_default OFF)
+if(DEFINED STINKYTOFU_CODE_COVERAGE)
+    message(DEPRECATION "Use STINKYTOFU_ENABLE_COVERAGE instead of STINKYTOFU_CODE_COVERAGE.")
+    set(_stinkytofu_coverage_default "${STINKYTOFU_CODE_COVERAGE}")
+endif()
+option(STINKYTOFU_ENABLE_COVERAGE "Build with code coverage instrumentation"
+    "${_stinkytofu_coverage_default}")
+if(STINKYTOFU_ENABLE_COVERAGE)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
-        add_link_options(-fprofile-instr-generate -fcoverage-mapping)
+        set(_stinkytofu_coverage_link_flag -fprofile-instr-generate)
+        # The profile runtime needs both on manylinux (glibc 2.28).
+        find_package(Threads REQUIRED)
+        link_libraries(${CMAKE_DL_LIBS} Threads::Threads)
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         add_compile_options(--coverage)
-        add_link_options(--coverage)
+        set(_stinkytofu_coverage_link_flag --coverage)
     else()
         message(FATAL_ERROR
-            "STINKYTOFU_CODE_COVERAGE is not supported for compiler: ${CMAKE_CXX_COMPILER_ID}")
+            "STINKYTOFU_ENABLE_COVERAGE is not supported for compiler: ${CMAKE_CXX_COMPILER_ID}")
     endif()
+    add_link_options("${_stinkytofu_coverage_link_flag}")
     message(STATUS "StinkyTofu: code coverage instrumentation enabled")
 endif()
 
@@ -286,6 +293,10 @@ set_target_properties(stinkytofu PROPERTIES
     INSTALL_RPATH_USE_LINK_PATH ${STINKYTOFU_INSTALL_RPATH_USE_LINK_PATH})
 if(NOT BUILD_SHARED_LIBS)
     target_compile_definitions(stinkytofu PUBLIC STINKYTOFU_STATIC)
+    if(STINKYTOFU_ENABLE_COVERAGE)
+        # Static archives do not link the profiling runtime. Their users do.
+        target_link_options(stinkytofu INTERFACE "${_stinkytofu_coverage_link_flag}")
+    endif()
 endif()
 
 # Namespaced alias so add_subdirectory consumers use the same target name as

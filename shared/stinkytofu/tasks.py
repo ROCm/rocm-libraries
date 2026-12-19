@@ -265,7 +265,7 @@ def build(
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         *cmake_build_args(tests=tests, python=not no_python, shared=not static),
         "-DSTINKYTOFU_ENABLE_WERROR=ON",
-        f"-DSTINKYTOFU_CODE_COVERAGE={'ON' if coverage else 'OFF'}",
+        f"-DSTINKYTOFU_ENABLE_COVERAGE={'ON' if coverage else 'OFF'}",
         f"-DSTINKYTOFU_ENABLE_ASAN={'ON' if asan else 'OFF'}",
     ]
 
