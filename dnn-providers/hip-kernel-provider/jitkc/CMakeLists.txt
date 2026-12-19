@@ -327,6 +327,19 @@ function(jitkc_set_build_rpath target)
   endif()
   set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "${_jitkc_llvm_libdir}" "$<TARGET_FILE_DIR:amd_comgr>")
 endfunction()
+include(CheckLinkerFlag)
+check_linker_flag(CXX "-fno-rtlib-add-rpath" JITKC_HAVE_NO_RTLIB_ADD_RPATH)
+# ROCm's clang turns on -frtlib-add-rpath in its driver configuration (lib/llvm/bin/rocm.cfg): every link gets an
+# absolute -rpath to the compiler's runtime directories (lib/llvm/lib/clang/<ver>/lib/<triple>,
+# lib/llvm/lib/<triple>), outside CMake's RPATH handling, so the installed binaries would name the build machine's
+# SDK. jitkc needs no shared library from them (it links the system libstdc++ and libgcc_s; the clang_rt objects
+# are static), so its installed binaries and library opt out.
+function(jitkc_no_rtlib_rpath target)
+  if(JITKC_HAVE_NO_RTLIB_ADD_RPATH AND NOT WIN32 AND NOT APPLE)
+    target_link_options(${target} PRIVATE "-fno-rtlib-add-rpath")
+  endif()
+endfunction()
+jitkc_no_rtlib_rpath(jitkc)
 if(WIN32)
   # Build-time SDK DLL directories (pipe-separated: '|' is illegal in Windows paths and never splits CMake lists).
   target_compile_definitions(
@@ -355,6 +368,7 @@ function(jitkc_worker_dll_loading target)
 endfunction()
 jitkc_worker_dll_loading(jitkc-worker)
 jitkc_set_build_rpath(jitkc-worker)
+jitkc_no_rtlib_rpath(jitkc-worker)
 if(WIN32)
   jitkc_set_install_rpath(jitkc-worker "${CMAKE_INSTALL_BINDIR}")
 else()
@@ -379,6 +393,7 @@ add_dependencies(jitkc_cli jitkc-worker)
 jitkc_set_install_rpath(jitkc_cli "${CMAKE_INSTALL_BINDIR}")
 jitkc_worker_dll_loading(jitkc_cli)
 jitkc_set_build_rpath(jitkc_cli)
+jitkc_no_rtlib_rpath(jitkc_cli)
 
 # Install: the library, its header, jitkc, and jitkc-std's sources at <prefix>/share/jitkc/std (for
 # reading and for an explicit std_dir; the compiler itself uses the std compiled into it).
