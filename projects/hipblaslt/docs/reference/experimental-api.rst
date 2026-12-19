@@ -273,7 +273,7 @@ Every rank of a group does the following on its own handle:
 
 #. Allocate its flag region, of ``hipblasLtExperimentalDeviceCommFlagBytes`` bytes, make the
    regions of all ranks addressable from every rank (HIP IPC, RCCL symmetric windows or rocSHMEM),
-   and register them once with ``hipblasLtExperimentalSetDeviceComm``.
+   and register them once with ``hipblasLtExperimentalSetDeviceComm_v2``.
 #. Create a fusion descriptor with ``hipblasLtExperimentalFusionCreate``, add the epilogue or
    prologue stage, and set its attributes with ``hipblasLtExperimentalFusionSetAttribute``.
 #. Attach the descriptor to the matmul descriptor through
@@ -306,6 +306,8 @@ only with ``-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS=ON`` (the sample also needs
 .. doxygenstruct:: hipblasLtExperimentalSdmaQueue_t
     :members:
 
+.. doxygenenum:: hipblasLtExperimentalPeerRelation_t
+
 .. doxygentypedef:: hipblasLtExperimentalFusionDescriptor_t
 
 .. doxygendefine:: HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD
@@ -314,7 +316,7 @@ only with ``-DHIPBLASLT_ENABLE_A2A_SDMA_CLIENTS=ON`` (the sample also needs
 
 .. doxygenfunction:: hipblasLtExperimentalDeviceCommFlagBytes
 
-.. doxygenfunction:: hipblasLtExperimentalSetDeviceComm
+.. doxygenfunction:: hipblasLtExperimentalSetDeviceComm_v2
 
 .. doxygenfunction:: hipblasLtExperimentalFusionCreate
 

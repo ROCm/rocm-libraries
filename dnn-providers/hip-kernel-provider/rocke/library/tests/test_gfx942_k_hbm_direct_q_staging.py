@@ -166,9 +166,9 @@ def test_k_from_hbm_refuses_i64_kv_addressing():
         dataclasses.replace(i64_spec, use_k_hbm_direct=True)
     assert str(refusal.value) == (
         "gfx942 tiled 2D spec failed - use_i64_kv_addr=True with "
-        "use_k_hbm_direct=True, expected use_k_hbm_direct=False: the "
-        "direct K read is an i32 offset into one K cache buffer "
-        "resource, which cannot reach pages past 2 GiB"
+        "use_k_hbm_direct=True, expected use_k_hbm_direct=False: the direct K "
+        "read is an i32 offset into one K cache buffer resource, which cannot "
+        "reach pages past 2 GiB"
     )
 
 

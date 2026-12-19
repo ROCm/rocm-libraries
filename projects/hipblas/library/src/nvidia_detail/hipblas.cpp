@@ -16620,6 +16620,8 @@ hipblasStatus_t hipblasZsyrkStridedBatched_64(hipblasHandle_t         handle,
 }
 
 // syrk_ex
+// cublasCsyrkEx: A in {CUDA_C_8I, CUDA_C_32F}, C = CUDA_C_32F, scalars and
+// computation in cuComplex. Every other combination is not supported.
 hipblasStatus_t hipblasSyrkEx(hipblasHandle_t    handle,
                               hipblasFillMode_t  uplo,
                               hipblasOperation_t transa,
@@ -16636,7 +16638,24 @@ hipblasStatus_t hipblasSyrkEx(hipblasHandle_t    handle,
                               hipDataType        compute_type)
 try
 {
-    // complex support when added will have overlap in future
+    if(compute_type == HIP_C_32F && c_type == HIP_C_32F
+       && (a_type == HIP_C_8I || a_type == HIP_C_32F))
+    {
+        return hipblasConvertStatus(cublasCsyrkEx((cublasHandle_t)handle,
+                                                  hipblasConvertFill(uplo),
+                                                  hipblasConvertOperation(transa),
+                                                  n,
+                                                  k,
+                                                  (const cuComplex*)alpha,
+                                                  A,
+                                                  hipblasConvertDatatype(a_type),
+                                                  lda,
+                                                  (const cuComplex*)beta,
+                                                  (cuComplex*)C,
+                                                  hipblasConvertDatatype(c_type),
+                                                  ldc));
+    }
+
     return HIPBLAS_STATUS_NOT_SUPPORTED;
 }
 catch(...)
@@ -16645,6 +16664,8 @@ catch(...)
 }
 
 // herk_ex
+// cublasCherkEx: A in {CUDA_C_8I, CUDA_C_32F}, C = CUDA_C_32F, computation in
+// cuComplex, with real float alpha and beta. Every other combination is not supported.
 hipblasStatus_t hipblasHerkEx(hipblasHandle_t    handle,
                               hipblasFillMode_t  uplo,
                               hipblasOperation_t transa,
@@ -16661,7 +16682,24 @@ hipblasStatus_t hipblasHerkEx(hipblasHandle_t    handle,
                               hipDataType        compute_type)
 try
 {
-    // complex support when added will have overlap in future
+    if(compute_type == HIP_C_32F && c_type == HIP_C_32F
+       && (a_type == HIP_C_8I || a_type == HIP_C_32F))
+    {
+        return hipblasConvertStatus(cublasCherkEx((cublasHandle_t)handle,
+                                                  hipblasConvertFill(uplo),
+                                                  hipblasConvertOperation(transa),
+                                                  n,
+                                                  k,
+                                                  (const float*)alpha,
+                                                  A,
+                                                  hipblasConvertDatatype(a_type),
+                                                  lda,
+                                                  (const float*)beta,
+                                                  (cuComplex*)C,
+                                                  hipblasConvertDatatype(c_type),
+                                                  ldc));
+    }
+
     return HIPBLAS_STATUS_NOT_SUPPORTED;
 }
 catch(...)

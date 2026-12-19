@@ -18,11 +18,13 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 ### Resolved issues
 
 - HIP `rppt_non_silent_region_detection` could return a wrong or all-silent begin/length, varying from run to run, because results were read before every wavefront in the block had finished its search.
+- HIP `rppt_pre_emphasis_filter` no longer reads and writes up to 7 values past a sample's length when the length is not a multiple of 8.
 - HIP `rppt_audio_tensor_add_tensor` no longer reads and writes up to 7 values past a sample's length when the length is not a multiple of 8.
 
 ### Removed
 
 - The standalone handle and backend-macro tests under `test/` have been merged into the GoogleTest suite in `utilities/test/`, and the `test/` directory has been removed. The HIP allocation-failure fault-injection cases were not carried over.
+- `rppGetKernelTime()` and `rppEnableProfiling()` have been removed from `rpp.h`. They were declared for HIP builds but never defined, so any caller that used them failed at link time. Use `rocprofv3` for kernel timing instead.
 
 ## RPP 3.2.0 for ROCm 10.2.0
 

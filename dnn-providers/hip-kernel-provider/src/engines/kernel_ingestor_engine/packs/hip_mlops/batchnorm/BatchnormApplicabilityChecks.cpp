@@ -729,13 +729,15 @@ void BatchnormValidator::checkBwdActivationTensorConfigSupported(
 void BatchnormValidator::checkFwdActivationModeSupported(
     const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& activAttr)
 {
-    checkNormalizationActivationModeSupported(activAttr, false, "Batchnorm");
+    checkNormalizationActivationModeSupported(
+        activAttr, false, "Batchnorm", /*allowExplicitZeroSlope=*/true);
 }
 
 void BatchnormValidator::checkBwdActivationModeSupported(
     const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes& activAttr)
 {
-    checkNormalizationActivationModeSupported(activAttr, true, "Batchnorm");
+    checkNormalizationActivationModeSupported(
+        activAttr, true, "Batchnorm", /*allowExplicitZeroSlope=*/true);
 }
 
 namespace batchnorm
@@ -959,8 +961,9 @@ bool isNodeActivFwd(const hipdnn_flatbuffers_sdk::data_objects::PointwiseAttribu
     // - Standard ReLU (no parameters)
     // - Clipped ReLU (relu_upper_clip only)
     // - CLAMP (relu_lower_clip, with an optional relu_upper_clip)
-    // But does NOT support Leaky ReLU (relu_lower_clip_slope)
-    return !attr.relu_lower_clip_slope();
+    // But does NOT support Leaky ReLU (non-zero relu_lower_clip_slope)
+    const auto slope = attr.relu_lower_clip_slope();
+    return !slope.has_value() || *slope == 0.0f;
 }
 
 void checkRunningStatisticsTensorVirtuality(

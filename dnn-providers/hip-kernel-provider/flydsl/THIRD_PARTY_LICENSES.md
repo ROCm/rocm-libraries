@@ -229,9 +229,11 @@ The License it refers to:
 
 ## AITER
 
-- **Version:** commit 8253efc4059516f492df597b80ce5311e9fda8bd
-- **License:** MIT (the repository); the vendored file carries its own Apache-2.0
-  header (FlyDSL Project Contributors), covered by the License above
+- **Versions:** commits `8253efc4059516f492df597b80ce5311e9fda8bd` (RDNA source)
+  and `88f8a553860199ee1194e6d92a5fb547417ab861` (gfx1250 prefill source)
+- **License:** MIT (the repository and gfx1250 compute/managers); the RDNA
+  source and gfx1250 `buffer_ops.py` carry Apache-2.0 FlyDSL contributor
+  notices, covered by the License above
 - **Project:** https://github.com/ROCm/aiter
 - **Use:** `flydsl/kernels_src/kernels/attention_rdna/flash_attn_func_rdna.py` is
   vendored from AITER's `aiter/ops/flydsl/kernels/flash_attn_func_gfx1201.py`, with the
@@ -239,6 +241,25 @@ The License it refers to:
   this provider and reuses its operand layouts, masking and online softmax. The
   `hipkernel:flydsl_sdpa_rdna` and `hipkernel:flydsl_sdpa_rdna_decode` code objects are
   compiled from them.
+- **gfx1250 use:** `attention_gfx1250_prefill/` derives its compute,
+  buffer managers and utilities from
+  [`aiter/ops/flydsl/kernels/fmha_gfx1250/`](https://github.com/ROCm/aiter/tree/88f8a553860199ee1194e6d92a5fb547417ab861/aiter/ops/flydsl/kernels/fmha_gfx1250).
+  Its isolated `buffer_ops.py` comes from AITER's FlyDSL kernel helpers;
+  `kernels_common.py` extracts the required pointer helpers from
+  `kernels_common.py` and `tensor_shim.py`. Per-file headers record the source
+  paths, immutable revision and local adaptations. No framework wrappers
+  or paged gather shim are included.
+- **gfx1250 general use:** `attention_gfx1250/flash_attn_func_gfx1250.py`
+  derives from this provider's Apache-2.0 RDNA forward source at the first
+  AITER revision above. Its header records that provider source's SHA256,
+  the gfx1250 WMMA fragment authorities and the retained forward semantics.
+- **gfx1250 backward use:** `attention_bwd_gfx1250/` derives its FP16/BF16
+  and FP32 backward kernels from this provider's Apache-2.0 RDNA forward
+  source at the first AITER revision above and the provider's gfx950/gfx1201
+  backward schedules (following AOTriton's backward loop dataflow as
+  referenced in per-file headers). Provider-authored helpers (`prep`,
+  `dbias_reduce`, `tailzero`, `decode`, `c2_merge`) carry MIT or
+  not-vendored notices in their headers.
 
 ```
 Copyright © Advanced Micro Devices, Inc. All rights reserved.

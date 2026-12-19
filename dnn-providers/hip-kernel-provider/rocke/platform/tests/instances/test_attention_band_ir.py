@@ -15,7 +15,13 @@ import pytest
 
 from rocke.core.ir import F32, I32, IRBuilder
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python as lower
-from rocke.helpers.attention_band import AttnRuntimeBounds, BandEmitter
+from rocke.helpers.attention_band import (
+    I32_FAR,
+    AttnRuntimeBounds,
+    BandEmitter,
+    is_band_bound_below_i32_far,
+    is_sliding_window_below_i32_far,
+)
 
 
 @pytest.mark.parametrize("field", ["left_bound", "right_bound"])
@@ -28,6 +34,36 @@ def test_static_bound_below_minus_one_is_rejected(field, value):
 @pytest.mark.parametrize("value", [-1, 0, 3])
 def test_static_bounds_accepted(value):
     AttnRuntimeBounds(8, 8, left_bound=value, right_bound=value)
+
+
+def test_band_bound_check_refuses_from_i32_far_up_only():
+    """The spec validators' band-bound check: below I32_FAR passes (the lower side
+    is the caller's), I32_FAR and up are refused with the bound's name, the
+    caller's spelling of "no bound" and the value."""
+    for value in (-1, 0, I32_FAR - 1):
+        assert is_band_bound_below_i32_far(
+            "right_bound", value, unbounded_hint="-1 for unbounded"
+        ) == (True, "")
+    for value in (I32_FAR, 2**31 - 1):
+        assert is_band_bound_below_i32_far(
+            "right_bound", value, unbounded_hint="-1 for unbounded"
+        ) == (
+            False,
+            (
+                "right_bound must be < 1073741824 (2**30): a larger bound is past "
+                "every key and would overflow the i32 band arithmetic; use -1 for "
+                f"unbounded, got {value}"
+            ),
+        )
+    assert is_sliding_window_below_i32_far(I32_FAR - 1) == (True, "")
+    assert is_sliding_window_below_i32_far(I32_FAR) == (
+        False,
+        (
+            "sliding_window must be < 1073741824 (2**30): a larger bound is past "
+            "every key and would overflow the i32 band arithmetic; use 0 for no "
+            f"window, got {I32_FAR}"
+        ),
+    )
 
 
 def _builder(name="band"):

@@ -2,120 +2,80 @@
 // SPDX-License-Identifier:  MIT
 
 #include <miopen/filesystem_checker.hpp>
+#include <miopen/tmp_dir.hpp>
 #include <gtest/gtest.h>
-#include <gmock/gmock.h>
+#include "gtest_common.hpp"
 
-using ::testing::_;
-using ::testing::Return;
+#ifdef __linux__
+#include <cstdlib>
+#include <linux/magic.h>
+#include <sys/vfs.h>
 
-// Mock implementation of IFilesystemChecker for testing
-class MockFilesystemChecker : public miopen::IFilesystemChecker
-{
-public:
-    MOCK_METHOD(bool, IsNetworkedFilesystem, (const miopen::fs::path& path), (const, override));
-};
-
-// Helper to automatically restore the default checker after tests
-class FilesystemCheckerGuard
-{
-public:
-    FilesystemCheckerGuard(miopen::IFilesystemChecker* checker)
-    {
-        miopen::SetFilesystemChecker(checker);
-    }
-
-    ~FilesystemCheckerGuard() { miopen::SetFilesystemChecker(nullptr); }
-};
+namespace fs = miopen::fs;
 
 using CPU_FilesystemChecker_NONE = testing::TestWithParam<int>;
 
-TEST_P(CPU_FilesystemChecker_NONE, DefaultCheckerWorks)
+TEST_P(CPU_FilesystemChecker_NONE, LocalFilesystemAndMissingAbsoluteAncestor)
 {
-    // The default checker should be available
-    auto& checker = miopen::GetFilesystemChecker();
+    // procfs provides a local, read-only filesystem without requiring CI to mount one.
+    const fs::path ancestor = "/proc/self";
+    struct statfs stat;
+    if(statfs(ancestor.c_str(), &stat) != 0 || stat.f_type != PROC_SUPER_MAGIC)
+        GTEST_SKIP() << "procfs is unavailable";
 
-    // This will use the real implementation
-    // We can't predict the result, but it shouldn't crash
-    miopen::fs::path test_path = "/tmp";
-    auto result                = checker.IsNetworkedFilesystem(test_path);
+    const auto missing = ancestor / "miopen-filesystem-checker-missing" / "cache";
+    ASSERT_FALSE(fs::exists(missing.parent_path()));
+    const auto& checker = miopen::GetFilesystemChecker();
+    ScopedEnvironment<std::string> log_level{MIOPEN_LOG_LEVEL, "3"};
 
-    // Verify at compile-time that it returns a boolean type
-    static_assert(std::is_same<decltype(result), bool>::value,
-                  "IsNetworkedFilesystem must return bool");
+    testing::internal::CaptureStderr();
+    const bool ancestor_is_networked = checker.IsNetworkedFilesystem(ancestor);
+    const bool missing_is_networked  = checker.IsNetworkedFilesystem(missing);
+    const auto errors                = testing::internal::GetCapturedStderr();
+
+    EXPECT_FALSE(ancestor_is_networked);
+    EXPECT_FALSE(missing_is_networked);
+    EXPECT_TRUE(errors.empty()) << errors;
+    EXPECT_FALSE(fs::exists(missing.parent_path()));
 }
 
-TEST_P(CPU_FilesystemChecker_NONE, MockCheckerCanBeInjected)
+TEST_P(CPU_FilesystemChecker_NONE, MissingRelativePathUsesCurrentFilesystem)
 {
-    MockFilesystemChecker mock;
-    miopen::fs::path test_path = "/some/test/path";
+    const fs::path missing = "miopen-filesystem-checker-missing-relative/cache";
+    ASSERT_FALSE(fs::exists(missing.parent_path()));
+    const auto& checker = miopen::GetFilesystemChecker();
+    ScopedEnvironment<std::string> log_level{MIOPEN_LOG_LEVEL, "3"};
 
-    // Set expectation: IsNetworkedFilesystem will be called once with test_path and return true
-    EXPECT_CALL(mock, IsNetworkedFilesystem(test_path)).WillOnce(Return(true));
+    testing::internal::CaptureStderr();
+    const bool current_is_networked = checker.IsNetworkedFilesystem(fs::current_path());
+    const bool missing_is_networked = checker.IsNetworkedFilesystem(missing);
+    const auto errors               = testing::internal::GetCapturedStderr();
 
-    FilesystemCheckerGuard guard(&mock);
-
-    auto& checker = miopen::GetFilesystemChecker();
-    bool result   = checker.IsNetworkedFilesystem(test_path);
-
-    // Verify the mock returned the expected value
-    EXPECT_TRUE(result);
+    EXPECT_EQ(missing_is_networked, current_is_networked);
+    EXPECT_TRUE(errors.empty()) << errors;
+    EXPECT_FALSE(fs::exists(missing.parent_path()));
 }
 
-TEST_P(CPU_FilesystemChecker_NONE, MockCheckerReturnsNonNetworked)
+#if GTEST_HAS_DEATH_TEST
+TEST_P(CPU_FilesystemChecker_NONE, MissingRelativePathWithRemovedCurrentDirectory)
 {
-    MockFilesystemChecker mock;
-    miopen::fs::path test_path = "/another/test/path";
+    const miopen::TmpDir temp{"removed_current_directory"};
+    const auto cwd = temp.path / "cwd";
+    fs::create_directory(cwd);
 
-    // Set expectation: IsNetworkedFilesystem will be called once with test_path and return false
-    EXPECT_CALL(mock, IsNetworkedFilesystem(test_path)).WillOnce(Return(false));
-
-    FilesystemCheckerGuard guard(&mock);
-
-    auto& checker = miopen::GetFilesystemChecker();
-    bool result   = checker.IsNetworkedFilesystem(test_path);
-
-    // Verify the mock returned the expected value
-    EXPECT_FALSE(result);
+    EXPECT_EXIT(
+        {
+            fs::current_path(cwd);
+            fs::remove(cwd);
+            const bool networked =
+                miopen::GetFilesystemChecker().IsNetworkedFilesystem("missing/cache");
+            std::_Exit(networked ? EXIT_FAILURE : EXIT_SUCCESS);
+        },
+        testing::ExitedWithCode(EXIT_SUCCESS),
+        "");
 }
-
-TEST_P(CPU_FilesystemChecker_NONE, DefaultCheckerRestoredAfterTest)
-{
-    {
-        MockFilesystemChecker mock;
-
-        // Set expectation: IsNetworkedFilesystem will be called once and return true
-        EXPECT_CALL(mock, IsNetworkedFilesystem(miopen::fs::path("/test"))).WillOnce(Return(true));
-
-        FilesystemCheckerGuard guard(&mock);
-
-        // Inside this scope, mock is active
-        EXPECT_TRUE(miopen::GetFilesystemChecker().IsNetworkedFilesystem("/test"));
-    }
-
-    // After guard goes out of scope, default checker should be restored
-    // We can't predict the result, but it should work without crashing
-    miopen::fs::path test_path = "/tmp";
-    auto result                = miopen::GetFilesystemChecker().IsNetworkedFilesystem(test_path);
-    static_assert(std::is_same<decltype(result), bool>::value,
-                  "IsNetworkedFilesystem must return bool");
-}
-
-TEST_P(CPU_FilesystemChecker_NONE, MultiplePathsCanBeChecked)
-{
-    MockFilesystemChecker mock;
-
-    // Set expectations: IsNetworkedFilesystem will be called three times with specific paths
-    EXPECT_CALL(mock, IsNetworkedFilesystem(miopen::fs::path("/path1"))).WillOnce(Return(true));
-    EXPECT_CALL(mock, IsNetworkedFilesystem(miopen::fs::path("/path2"))).WillOnce(Return(false));
-    EXPECT_CALL(mock, IsNetworkedFilesystem(miopen::fs::path("/path3"))).WillOnce(Return(true));
-
-    FilesystemCheckerGuard guard(&mock);
-
-    auto& checker = miopen::GetFilesystemChecker();
-
-    EXPECT_TRUE(checker.IsNetworkedFilesystem("/path1"));
-    EXPECT_FALSE(checker.IsNetworkedFilesystem("/path2"));
-    EXPECT_TRUE(checker.IsNetworkedFilesystem("/path3"));
-}
+#endif
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_FilesystemChecker_NONE, testing::Values(0));
+
+#endif // __linux__
