@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2016-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2016-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -67,6 +67,42 @@ rocblas_status rocblas_internal_dot_launcher_64(rocblas_handle __restrict__ hand
             memset(&results[0], 0, batch_count_64 * sizeof(T));
         }
 
+        return rocblas_status_success;
+    }
+
+    // gfx125x large-N path: the persistent kernel takes a 64-bit n, so each batch
+    // chunk is a single launch plus one small reduction instead of n / 2^28 passes
+    // (each with its own launch and part2) followed by a pass-major reduction.
+    // Only the batch dimension is chunked, to stay within the grid.z limit.
+    bool is_vectorizable = incx_64 == 1 && incy_64 == 1
+                           && (reinterpret_cast<uintptr_t>(x) % 16 == 0)
+                           && (reinterpret_cast<uintptr_t>(y) % 16 == 0);
+    if((handle->getArch() == 1250 || handle->getArch() == 1251) && is_vectorizable
+       && n_64 > sddot_gfx1250_lower_threshold)
+    {
+        for(int64_t b_base = 0; b_base < batch_count_64; b_base += c_i64_grid_YZ_chunk)
+        {
+            auto    x_ptr       = adjust_ptr_batch(x, b_base, stridex);
+            auto    y_ptr       = adjust_ptr_batch(y, b_base, stridey);
+            int32_t batch_count = int32_t(std::min(batch_count_64 - b_base, c_i64_grid_YZ_chunk));
+
+            rocblas_status status
+                = rocblas_internal_dot_vectorize_launch<CONJ, T, U, V>(handle,
+                                                                       n_64,
+                                                                       x_ptr,
+                                                                       offsetx,
+                                                                       incx_64,
+                                                                       stridex,
+                                                                       y_ptr,
+                                                                       offsety,
+                                                                       incy_64,
+                                                                       stridey,
+                                                                       batch_count,
+                                                                       results + b_base,
+                                                                       workspace);
+            if(status != rocblas_status_success)
+                return status;
+        }
         return rocblas_status_success;
     }
 
