@@ -45,6 +45,10 @@ What fails (exit 1), besides budgets and ISA rules:
   `why`). E.g. "at least 4 v_mfma per loop", "no accvgpr copies in the hot loop", "no 32-bit LDS reads". A failure
   names the kernel, target, rule, observed value and toolchain. Not applied to `--vectors` (other knob vectors have
   other loops).
+- **SGPR cap guard** (`check` only, a gate): a kernel x target within --sgpr-cap-margin (default 8) of the SGPR cap
+  (106) in its recorded or new statistics fails when its SGPR lane spills or an innermost loop's lane reads
+  (v_readlane_b32) grow over the recorded values. At the cap the SGPR count stays put and longer SGPR live ranges
+  show only as lane spills read back in the loops. An intended growth is recorded with `update`.
 - **Change report** (information only): <kernel>.golden.json beside the descriptor records, per kernel x target at
   descriptor-default knobs, the resources (VGPR/SGPR/AGPR, LDS, scratch, spills, occupancy) and instruction counts
   (totals and per innermost loop) from `jitkc compile --emit isa` + kb/tools/isa_stats.py. `check` prints what changed
@@ -88,6 +92,7 @@ RESOURCE_KEYS = (
 )
 COUNT_KEYS = re.compile(
     r"^(instructions|matrix|valu|salu|barrier|s_waitcnt|scratch_ops|branch|scalar_load|cache_invalidate|vopd_pairs|"
+    r"readlane|writelane|"
     r"(global|buffer|flat|scratch|lds)\.\w+\.\w+)$"
 )
 SCHEMA = "jitkc.golden/v0"
@@ -408,6 +413,58 @@ def check_isa(kernel, target, isa, rules, tc):
     return out
 
 
+# ------------------------------------------------------------------------------------------- SGPR cap guard
+# The code-object SGPR count (resources.sgpr) at which LLVM's allocator has no SGPR left and spills to VGPR lanes:
+# 106 on every table target (CDNA kernels with lane spills report 106 on gfx90a / gfx942 / gfx950; RDNA allocates
+# up to 106 with no spill).
+SGPR_CAP = 106
+# Default --sgpr-cap-margin: a kernel whose recorded or new SGPR count is within this many of SGPR_CAP is near the cap.
+SGPR_CAP_MARGIN = 8
+
+
+def check_sgpr_growth(kernel, target, old, new, margin, tc):
+    """-> failure lines for a kernel near the SGPR cap (old or new SGPRs >= SGPR_CAP - margin) whose SGPR lane spills
+    or innermost-loop lane reads (v_readlane_b32) grew over its recorded statistics. Near the cap, a codegen change
+    that lengthens SGPR live ranges shows only as lane spills read back in the loops (resources.sgpr stays at the
+    cap), which the change report records as information only. Loops are compared by index when both have as many,
+    else by their maximum. A golden recorded before the loop lane-read statistic (no totals.readlane key) checks
+    lane spills only."""
+    ro, rn = old.get("resources", {}), new.get("resources", {})
+    if max(ro.get("sgpr", 0), rn.get("sgpr", 0)) < SGPR_CAP - margin:
+        return []
+    out = []
+    head = "SGPR %s on %s (SGPRs %s -> %s, within %d of the cap %d)" % (
+        kernel,
+        target,
+        ro.get("sgpr"),
+        rn.get("sgpr"),
+        margin,
+        SGPR_CAP,
+    )
+    lo, ln = ro.get("sgpr_spill_lanes", 0), rn.get("sgpr_spill_lanes", 0)
+    if ln > lo:
+        out.append(
+            "%s: SGPR lane spills grew %d -> %d [toolchain %s]" % (head, lo, ln, tc)
+        )
+    if "readlane" in old.get("totals", {}):
+        la = [l.get("readlane", 0) for l in old.get("loops", [])]
+        lb = [l.get("readlane", 0) for l in new.get("loops", [])]
+        if len(la) == len(lb):
+            grew = [(i, a, b) for i, (a, b) in enumerate(zip(la, lb)) if b > a]
+        else:
+            grew = (
+                [("max", max(la or [0]), max(lb or [0]))]
+                if max(lb or [0]) > max(la or [0])
+                else []
+            )
+        for i, a, b in grew:
+            out.append(
+                "%s: loop[%s] lane reads (v_readlane_b32) grew %d -> %d [toolchain %s]"
+                % (head, i, a, b, tc)
+            )
+    return out
+
+
 # ------------------------------------------------------------------------------------------- drift
 def diff_entry(old, new):
     lines = []
@@ -558,6 +615,10 @@ def cmd_check(a, tc, drift=True):
                     % (kernel, target)
                 )
                 continue
+            if "resources" in old and "resources" in new:
+                fails += check_sgpr_growth(
+                    kernel, target, old, new, a.sgpr_cap_margin, toolchain_str(tc)
+                )
             d = diff_entry(old, new)
             if d:
                 drifts.append(
@@ -723,6 +784,14 @@ def main():
         "kernel x target: every value of every knob at least once, then a seeded random fill)",
     )
     p.add_argument("--seed", type=int, default=1, help="the sample's random fill")
+    p.add_argument(
+        "--sgpr-cap-margin",
+        type=int,
+        default=SGPR_CAP_MARGIN,
+        help="check: a kernel within this many SGPRs of the cap (%d) fails when its SGPR lane spills or its loops' "
+        "lane reads grow over the recorded statistics (default %d)"
+        % (SGPR_CAP, SGPR_CAP_MARGIN),
+    )
     a = p.parse_args()
     if a.vectors != "defaults" and not (
         a.vectors == "all" or re.fullmatch(r"sample:\d+", a.vectors)

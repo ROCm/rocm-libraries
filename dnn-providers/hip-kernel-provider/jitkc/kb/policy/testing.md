@@ -143,6 +143,11 @@ test for its kernels, `golden.py budgets` in `jitkc_std_budgets` for the std sel
   - `kb/tools/kernel_policy.py` validates the default and every kernel test file under `B/tests` and the kernel
     trees (part of `jitkc_check_kb`), and `golden.py` validates each test file it reads.
   - A budget failure names the kernel, the target, the value, the limit and the toolchain.
+  - **SGPR cap guard** (`check`, against the recorded statistics). A kernel x target within `--sgpr-cap-margin`
+    (default 8) of the SGPR cap (106) in its recorded or new statistics fails when its `sgpr_spill_lanes` grow, or
+    when an innermost loop's lane reads (`readlane`, v_readlane_b32) grow. At the cap the SGPR count cannot move,
+    so a change that lengthens SGPR live ranges shows only as lane spills read back in the loops. A kernel whose
+    budget allows lane spills is still held to its recorded count. Record an intended growth with `update`.
   - Budgets hold on every supported LLVM (23 and 24). A pinned value is the largest value among them, and its `why`
     gives each LLVM's value. An overrun on a newer LLVM needs a root cause before any limit moves: a legitimate
     allocation change moves the pin with its reason; a codegen regression keeps failing and is reported to LLVM.

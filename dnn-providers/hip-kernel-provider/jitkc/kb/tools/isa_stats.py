@@ -10,7 +10,8 @@ Counts, per kernel and per innermost loop body:
   s_delay_alu, VOPD dual-issue pairs, scalar loads, VALU/SALU totals,
   MFMA / SMFMAC operands by register file (`matrix.dst.agpr` / `.vgpr`, `matrix.srcc.agpr` / `.vgpr` / `.const`,
   `matrix.srcab.agpr` / `.vgpr`: A and B counted separately) and AGPR moves (`accvgpr_read`, `accvgpr_write`,
-  `accvgpr_mov`; also counted in `valu`),
+  `accvgpr_mov`; also counted in `valu`), lane reads and writes (`readlane`, `writelane`: v_readlane_b32 /
+  v_writelane_b32, where SGPR lane spills show; also counted in `valu`),
 and the resource lines the compiler prints (VGPR, SGPR, spills, scratch, LDS, occupancy).
 parse(path, text=True) also keeps each kernel's and loop's instructions as "mnemonic operands" strings (`text`),
 for the ISA rules of tools/golden.py.
@@ -162,6 +163,9 @@ def classify(mn, ops, c):
                 "v_accvgpr_write_b32": "accvgpr_write",
             }.get(mn, "accvgpr_mov")
         ] += 1
+    if mn in ("v_readlane_b32", "v_writelane_b32"):
+        # SGPR lane spills read back and written (and any lane access a kernel does on purpose)
+        c[mn[2:-4]] += 1
     if mn.startswith("v_"):
         c["valu"] += 1
         if "cvt" in mn:

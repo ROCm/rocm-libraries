@@ -6,7 +6,8 @@ hazard counts (hazard.valu_to_mfma, hazard.mfma_to_valu) of isa_stats.
 
 1. Units on a hand-written listing: each selector (count, glob of counts, mnemonic, match) and scope (kernel,
    each_loop, loop[N]), min and max, a rule that finds no loop, the failure text (kernel, target, rule, observed
-   value), MFMA operand register files and AGPR moves, and the test-file validation of malformed rules.
+   value), MFMA operand register files and AGPR moves, and the test-file validation of malformed rules. The SGPR
+   cap guard (golden.check_sgpr_growth) on planted golden / new entries, and the lane read / write counts.
 2. Mutations through golden.py on gemm_blocks (gfx942): its own rules pass; a planted rule the ISA breaks fails;
    a planted kernel change (the default K tile halved) fails its real rules.
 
@@ -280,6 +281,78 @@ def main():
                 any(want in x for x in e),
                 "; ".join(e) or "accepted",
             )
+
+        # SGPR cap guard (golden.check_sgpr_growth): lane spills and loop lane reads of a kernel near the cap may
+        # not grow over the recorded statistics; far from the cap, or with no growth, nothing fails.
+        def entry(sgpr, lanes, loops, recorded=True):
+            totals = {"instructions": 100}
+            if recorded:
+                totals["readlane"] = sum(loops)
+            return {
+                "resources": {"sgpr": sgpr, "sgpr_spill_lanes": lanes},
+                "totals": totals,
+                "loops": [{"readlane": r} if r else {} for r in loops],
+            }
+
+        cap, m = golden.SGPR_CAP, golden.SGPR_CAP_MARGIN
+
+        def growth(old, new, margin=m):
+            return golden.check_sgpr_growth("k", "gfx950", old, new, margin, "tc")
+
+        g = growth(entry(cap, 58, [0, 1]), entry(cap, 69, [0, 9]))
+        expect(
+            "near the cap: lane spill and loop lane-read growth fail",
+            len(g) == 2
+            and "SGPR lane spills grew 58 -> 69" in g[0]
+            and "loop[1] lane reads (v_readlane_b32) grew 1 -> 9" in g[1]
+            and "SGPR k on gfx950" in g[0],
+            "; ".join(g),
+        )
+        expect(
+            "near the cap: no growth passes",
+            growth(entry(cap, 58, [0, 1]), entry(cap, 57, [0, 1])) == [],
+        )
+        expect(
+            "within the margin counts as near the cap (old or new)",
+            len(growth(entry(cap - m, 0, [0]), entry(cap - m - 4, 2, [0]))) == 1
+            and len(growth(entry(cap - m - 4, 0, [0]), entry(cap - m, 2, [0]))) == 1,
+        )
+        expect(
+            "far from the cap: growth is the change report's, not a failure",
+            growth(entry(cap - m - 1, 0, [0]), entry(cap - m - 1, 3, [4])) == [],
+        )
+        expect(
+            "a wider margin reaches further",
+            len(growth(entry(cap - 20, 0, [0]), entry(cap - 20, 3, [0]), margin=20))
+            == 1,
+        )
+        g = growth(entry(cap, 4, [1, 2]), entry(cap, 4, [3]))
+        expect(
+            "different loop counts compare the loops' maximum",
+            len(g) == 1 and "loop[max] lane reads (v_readlane_b32) grew 2 -> 3" in g[0],
+            "; ".join(g),
+        )
+        expect(
+            "a golden recorded before the lane-read statistic checks lane spills only",
+            growth(entry(cap, 4, [1], recorded=False), entry(cap, 4, [5])) == []
+            and len(growth(entry(cap, 4, [1], recorded=False), entry(cap, 5, [5])))
+            == 1,
+        )
+        lst = os.path.join(tmp, "lanes.s")
+        open(lst, "w", newline="\n").write(
+            "k:\n\tv_writelane_b32 v1, s4, 0\n.LBB0_1:                                ; =>This Inner Loop Header: "
+            "Depth=1\n\tv_readlane_b32 s4, v1, 0\n\ts_cbranch_scc1 .LBB0_1\n\ts_endpgm\n"
+        )
+        st = isa_stats.parse(lst)["k"]
+        expect(
+            "isa_stats counts lane reads and writes (kernel and loop)",
+            st["totals"].get("readlane") == 1
+            and st["totals"].get("writelane") == 1
+            and st["inner_loops"][0]["counts"].get("readlane") == 1
+            and golden.COUNT_KEYS.match("readlane")
+            and golden.COUNT_KEYS.match("writelane"),
+            json.dumps(st["totals"]),
+        )
 
         # Mutations end to end (golden.py on a copy of gemm_blocks, gfx942)
         tree = os.path.join(tmp, "tree")
