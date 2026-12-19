@@ -102,6 +102,7 @@ from dispatch.grouped_convolution import (
     DEFAULT_LLVM_FLAVORS,
     DEFAULT_LLVM_FLAVORS_BY_DIRECTION,
     ConvGroupedRequest,
+    default_llvm_flavor as _default_llvm_flavor,
 )
 from dispatch.grouped_convolution import direct_geometry as _direct_geometry
 from kernels.common import conv_direct_grouped as _direct
@@ -280,7 +281,7 @@ TARGETS = {
         arch="gfx950",
         engine="hipkernel:Gfx950ConvWgradAot",
         wave_size=64,
-        llvm_flavor=DEFAULT_LLVM_FLAVORS_BY_DIRECTION[("gfx950", "wgrad")],
+        llvm_flavor=_default_llvm_flavor("gfx950", "wgrad"),
         direct_variants=_DIRECT_VARIANTS,
         # direct_wgrad_tiled other than its dw16 mode (fp32_dw_replicas).
         fp32_dw_variants=(DIRECT_VARIANT_WGRAD_TILED,),
@@ -294,7 +295,7 @@ TARGETS = {
         arch="gfx1250",
         engine="hipkernel:Gfx1250ConvWgradAot",
         wave_size=32,
-        llvm_flavor=DEFAULT_LLVM_FLAVORS["gfx1250"],
+        llvm_flavor=_default_llvm_flavor("gfx1250", "wgrad"),
         direct_variants=_GFX1250_DIRECT_VARIANTS,
         fp32_dw_variants=(DIRECT_VARIANT_WGRAD_WMMA, *_DIRECT_WGRAD_TWO_STAGE),
         runtime_channel_variants=(DIRECT_VARIANT_WGRAD, DIRECT_VARIANT_WGRAD_WMMA),
@@ -1467,6 +1468,118 @@ def _check_knob_fields() -> None:
 
 
 _check_knob_fields()
+
+#: Implicit-GEMM fields carried verbatim from the identity into the spec.
+_IMPLICIT_CARRIED: tuple[str, ...] = (
+    "tile_m",
+    "tile_n",
+    "tile_k",
+    "warp_m",
+    "warp_n",
+    "warp_tile_m",
+    "warp_tile_n",
+    "warp_tile_k",
+    "pipeline",
+    "epilogue",
+    "vector_size_a",
+    "vector_size_b",
+    "vector_size_c",
+    "group_merge",
+    "ws_replicas",
+    "split_k",
+    "lds_k_pad",
+    "lds_layout",
+)
+
+#: Implicit-GEMM boolean fields carried from the identity as int(bool).
+_IMPLICIT_FLAGS: tuple[str, ...] = (
+    "lds_k_outer",
+    "grouped",
+    "prefetch_addr",
+    "prefetch_global_regs",
+    "two_stage",
+    "async_dma",
+    "unroll_k",
+)
+
+
+def conv_wgrad_aot_spec_for_identity(
+    identity, *, arch: str | None = None
+) -> "tuple[ConvWgradAotSpec | None, str]":
+    """``(instance, "")`` for a packageable rocKE wgrad identity, else
+    ``(None, reason)``; with ``arch``, only an identity of that engine's arch is
+    packageable.
+
+    Packageable: an implicit-GEMM wgrad identity of a :data:`SPEC_CLASSES` arch
+    in fp16 or bf16, with no field the packaged engine does not model, or a
+    direct/helper identity whose algorithm the arch's target packages.
+    Refused, each with its reason:
+
+    * the wrong arch (``arch`` kwarg or no engine for ``identity.arch``);
+    * mixed operand dtypes;
+    * an identity field not carried by the spec (``supports_conv_wgrad_aot``);
+    * a direct algorithm the target does not package.
+
+    The returned spec's ``instance_id`` equals ``identity.stable_hash()``.
+    """
+    spec_class = SPEC_CLASSES.get(getattr(identity, "arch", None))
+    if spec_class is None:
+        return None, (
+            f"no packaged wgrad engine for arch {getattr(identity, 'arch', None)!r} "
+            f"(supported: {sorted(SPEC_CLASSES)})"
+        )
+    if arch is not None and identity.arch != arch:
+        return None, f"not a {arch} wgrad identity (got arch={identity.arch!r})"
+    if not identity.dtype_a == identity.dtype_b == identity.dtype_d:
+        return None, "mixed operand dtypes are not packaged"
+    if not identity.is_direct:
+        values = {name: getattr(identity, name) for name in _IMPLICIT_CARRIED}
+        values.update({name: int(getattr(identity, name)) for name in _IMPLICIT_FLAGS})
+        for name in spec_class.IMPLICIT_EXTRA_FIELDS:
+            value = getattr(identity, name)
+            values[name] = 0 if value is None else value
+        # An async_dma identity may leave vector widths unset (None); the spec
+        # stores 0 for those (the async copy picks its own widths).
+        if identity.async_dma:
+            for name in ("vector_size_a", "vector_size_b"):
+                if values[name] is None:
+                    values[name] = 0
+        spec = spec_class(
+            dtype=identity.dtype_a,
+            wave_size=identity.wave_size,
+            instance_id=identity.stable_hash(),
+            **values,
+        )
+    else:
+        try:
+            fields_ = aot_wgrad_direct_instance_fields(identity)
+        except (LookupError, TypeError, ValueError) as exc:
+            return None, str(exc)
+        spec = spec_class(
+            dtype=identity.dtype_a,
+            wave_size=identity.wave_size,
+            instance_id=identity.stable_hash(),
+            **_DIRECT_PLACEHOLDERS,
+            **fields_,
+        )
+    ok, reason = supports_conv_wgrad_aot(spec)
+    if not ok:
+        return None, reason
+    return spec, ""
+
+
+def gfx950_conv_wgrad_aot_spec_for_identity(
+    identity,
+) -> "tuple[Gfx950ConvWgradAotSpec | None, str]":
+    """:func:`conv_wgrad_aot_spec_for_identity` for hipkernel:Gfx950ConvWgradAot."""
+    return conv_wgrad_aot_spec_for_identity(identity, arch="gfx950")
+
+
+def gfx1250_conv_wgrad_aot_spec_for_identity(
+    identity,
+) -> "tuple[Gfx1250ConvWgradAotSpec | None, str]":
+    """:func:`conv_wgrad_aot_spec_for_identity` for hipkernel:Gfx1250ConvWgradAot."""
+    return conv_wgrad_aot_spec_for_identity(identity, arch="gfx1250")
 
 
 def _fold_knobs(spec: ConvWgradAotSpec, filter_h: int, filter_w: int, cpg: int) -> dict:
