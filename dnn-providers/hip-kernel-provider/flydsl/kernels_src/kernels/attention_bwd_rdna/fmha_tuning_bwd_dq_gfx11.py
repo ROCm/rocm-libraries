@@ -82,6 +82,7 @@ POLICY = {
 # that are not policy fields (`waves_per_eu`, `kt_lds_layout`, `lpt_tile_order`; at 80, 160, 192 and 512) are spelled in every key of the rung.
 POLICY_GFX12 = {
     **POLICY,
+    32: (1, 8, 32, "", "staged"),
     160: (1, 4, 16),
     192: (1, 16, 32),
     256: (2, 16, 16),
@@ -97,7 +98,7 @@ POLICY_MFMA16 = {
     16: (1, 4, 32),
     32: (1, 4, 32),
     48: (1, 4, 32),
-    64: (1, 4, 32),
+    64: (1, 4, 32, "", "staged"),
     80: (1, 4, 16),
     96: (1, 4, 16),
     128: (1, 4, 16),
@@ -106,6 +107,9 @@ POLICY_MFMA16 = {
     224: (1, 8, 32),
     256: (1, 8, 32),
     512: (2, 8, 16),
+}
+POLICY_MFMA16_GFX942 = {
+    **POLICY_MFMA16,
 }
 DEFAULT_WAVES_PER_EU = 2
 # The values of a policy row's `sched_strategy`: `max-memory-clause` (AOTriton's value at hd 512) and the dK/dV knob's
@@ -140,6 +144,7 @@ _PINS = (
     "rne",
     "bias_f32",
     "u2",
+    "split_kv",
 )
 U2_ROLES = ("", "dq")
 
@@ -170,6 +175,7 @@ class BwdDqKnobsGfx11:
     u2: str = ""  # "dq": V heads (`num_head_v` kernarg); "" otherwise
     # The LLVM `amdgpu-sched-strategy` of the build; "" leaves the option unset.
     sched_strategy: str = ""
+    split_kv: bool = False
 
     @property
     def block_size(self):
@@ -230,9 +236,13 @@ def bwd_dq_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **pi
     if cls not in ("plain", "causal", "bias"):
         why.append(f"class {cls!r}")
     policy = (
-        POLICY_MFMA16
-        if arch in MFMA16_ARCHES
-        else POLICY_GFX12 if arch == GFX12_ARCH else POLICY
+        POLICY_MFMA16_GFX942
+        if arch == "gfx942"
+        else (
+            POLICY_MFMA16
+            if arch in MFMA16_ARCHES
+            else POLICY_GFX12 if arch == GFX12_ARCH else POLICY
+        )
     )
     base = policy.get(tile, (1, 8, 32))
     sched_strategy = base[3] if len(base) > 3 else ""
@@ -268,7 +278,12 @@ def bwd_dq_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **pi
         why.append(
             f"contraction_shards {shards} leaves a {tile / shards:g}-column slice at tile {tile}: it must be a multiple of 16"
         )
-    kt = pins.get("kt_lds_layout", DEFAULT_KT_LDS_LAYOUT)
+    kt_default = base[4] if len(base) > 4 else DEFAULT_KT_LDS_LAYOUT
+    if kt_default not in KT_LDS_LAYOUTS:
+        raise ValueError(
+            f"kt_lds_layout {kt_default!r} of the {arch} dQ policy row {tile} is not one of {KT_LDS_LAYOUTS}"
+        )
+    kt = pins.get("kt_lds_layout", kt_default)
     if kt not in KT_LDS_LAYOUTS:
         why.append(f"kt_lds_layout {kt!r} is not one of {KT_LDS_LAYOUTS}")
     has_bias = cls == "bias"
@@ -317,5 +332,7 @@ def bwd_dq_knobs(arch, dtype, tile, cls, dropout, padded, hdim_qk, hdim_vo, **pi
         why="; ".join(why),
         bias_f32=bias_f32,
         u2=u2,
+        # split_kv added below
         sched_strategy=sched_strategy,
+        split_kv=bool(pins.get("split_kv", False)),
     )

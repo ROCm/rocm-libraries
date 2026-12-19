@@ -10,6 +10,8 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -155,45 +157,32 @@ protected:
     }
 };
 
-/// A case that runs on a gfx950 device only: no other architecture ships its content.
-class Gfx950SaveLoad : public FlydslSdpaBwdDevice
+class TestGpuFlydslSdpaBwdSaveLoadMerged : public FlydslSdpaBwdDevice
 {
 protected:
-    explicit Gfx950SaveLoad(const std::vector<std::string_view>& ops)
-        : FlydslSdpaBwdDevice(ops)
+    TestGpuFlydslSdpaBwdSaveLoadMerged()
+        : FlydslSdpaBwdDevice(MERGED_OPS)
+    {
+    }
+};
+
+/// The split engine's plan for a graph with a dSink: ships the prep sink twin and its
+/// dsink_reduce kernel.
+class TestGpuFlydslSdpaBwdSaveLoadSink : public FlydslSdpaBwdDevice
+{
+protected:
+    TestGpuFlydslSdpaBwdSaveLoadSink()
+        : FlydslSdpaBwdDevice(SPLIT_OPS)
     {
     }
 
     void SetUp() override
     {
-        SKIP_IF_NO_DEVICES();
-        const auto arch = deviceArch();
-        if(arch.rfind("gfx950", 0) != 0)
-        {
-            GTEST_SKIP() << "this round trip runs on a gfx950 device; " << arch
-                         << " ships no such content";
-        }
         FlydslSdpaBwdDevice::SetUp();
-    }
-};
-
-class TestGpuFlydslSdpaBwdSaveLoadMerged : public Gfx950SaveLoad
-{
-protected:
-    TestGpuFlydslSdpaBwdSaveLoadMerged()
-        : Gfx950SaveLoad(MERGED_OPS)
-    {
-    }
-};
-
-/// The split engine's plan for a graph with a dSink: only the gfx950 content ships the prep sink
-/// twin and its dsink_reduce kernel.
-class TestGpuFlydslSdpaBwdSaveLoadSink : public Gfx950SaveLoad
-{
-protected:
-    TestGpuFlydslSdpaBwdSaveLoadSink()
-        : Gfx950SaveLoad(SPLIT_OPS)
-    {
+        if(!IsSkipped() && deviceArch().rfind("gfx1250", 0) == 0)
+        {
+            GTEST_SKIP() << "prep sink_v2 / dsink_reduce is not shipped on gfx1250";
+        }
     }
 };
 
@@ -463,11 +452,19 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, FreshPlanOutputIsBitReproducible)
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, FreshPlanOutputIsBitReproducibleWithItsReduceKernel)
 {
+    if(!flydslMergedShipsBias())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no bias kernels";
+    }
     expectBitReproducible(MERGED_ENGINE, broadcastBiasCase());
 }
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, FreshPlanOutputIsBitReproducibleWithRuntimeScalars)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout kernels";
+    }
     expectBitReproducible(MERGED_ENGINE, plainCase(), BwdScalarMode::RUNTIME);
 }
 
@@ -659,6 +656,7 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, RoundTripsAMergedPlanWithAndWithoutIt
         EXPECT_EQ(header.kind, IngestorPlanKind::SINGLE_KERNEL_PLAN);
         EXPECT_EQ(header.formatMinor, serialization::INGESTOR_PLAN_SINGLE_KERNEL_MINOR);
     }
+    if(flydslMergedShipsBias())
     {
         SCOPED_TRACE("with a broadcast dBias: the reduce kernel runs, a kind 2 payload");
         std::vector<uint8_t> bytes;
@@ -915,11 +913,19 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsRuntimePassByValueScalarsWithABro
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, RoundTripsRuntimePassByValueScaleSeedAndOffset)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout kernels";
+    }
     expectRuntimeScalarsRoundTrip(MERGED_ENGINE, plainCase());
 }
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, RoundTripsRuntimePassByValueScalarsWithABroadcastBias)
 {
+    if(!flydslMergedShipsBias() || !flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no bias and dropout kernels";
+    }
     expectRuntimeScalarsRoundTrip(MERGED_ENGINE, broadcastBiasWithDropoutObjectCase());
 }
 
@@ -933,6 +939,10 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsRuntimePassByValueScalarsWithRagg
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, RoundTripsRuntimePassByValueScalarsWithRaggedOffsets)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout kernels";
+    }
     expectRuntimeScalarsRoundTrip(MERGED_ENGINE, raggedQuerySideCase());
 }
 
@@ -962,6 +972,10 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, SavedBytesDoNotDependOnTheUserSuppliedValue
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, SavedBytesDoNotDependOnTheUserSuppliedValues)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout kernels";
+    }
     expectSavedBytesIgnoreUserValues(MERGED_ENGINE);
 }
 
@@ -1033,6 +1047,10 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsABakedScalarFromItsSavedValue)
 
 TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, RoundTripsABakedScalarFromItsSavedValue)
 {
+    if(!flydslMergedShipsDropout())
+    {
+        GTEST_SKIP() << "this device's merged catalog ships no dropout kernels";
+    }
     expectBakedScalarsRoundTrip(MERGED_ENGINE);
 }
 
@@ -1184,44 +1202,35 @@ public:
     void build(const BwdCase& c)
     {
         ASSERT_TRUE(c.dsink);
-        ASSERT_EQ(c.dtype, DataType::HALF) << "the rig builds half-precision cases";
-        ASSERT_TRUE(!c.bias || c.biasDtype() == DataType::HALF)
-            << "the rig stages a half-precision bias";
         ASSERT_NO_FATAL_FAILURE(_enginePlan.build(SPLIT_ENGINE, specOf(c)));
-
-        using T = hipdnn_data_sdk::types::half;
-        const auto host = hostStagingOf<T, T>(c);
-        _device = uploadStaging(host);
-        _buffers = bufferListOf<T>(host.views, _device);
-        _dq = _device[host.views.dq.group].get();
-        _dk = _device[host.views.dk.group].get();
-        _dv = _device[host.views.dv.group].get();
-
-        // The sink and dSink are 16-byte aligned (hipMalloc) and at least one vector long.
-        const auto elements = static_cast<size_t>((c.heads + 7) / 8 * 8);
-        std::vector<T> sinkHost(elements, T(0.0F));
-        for(size_t head = 0; head < host.in.sink.size(); ++head)
+        const bool floatBias = c.bias && c.biasDtype() == DataType::FLOAT;
+        switch(c.dtype)
         {
-            sinkHost[head] = T(static_cast<float>(host.in.sink[head]));
-        }
-        _sink = std::make_unique<DeviceBuffer>(elements * sizeof(T));
-        _sink->upload(sinkHost);
-        _dsink = std::make_unique<DeviceBuffer>(elements * sizeof(T));
-        _buffers.push_back({uid::SINK, _sink->get()});
-        _buffers.push_back({uid::DSINK, _dsink->get()});
-
-        if(c.bias)
-        {
-            const auto biasBytes = biasViewOf(c).extent() * sizeof(T);
-            _bias = std::make_unique<DeviceBuffer>(host.bias.size() * sizeof(T));
-            EXPECT_EQ(_bias->bytes(), biasBytes);
-            _bias->upload(host.bias);
-            _buffers.push_back({uid::BIAS, _bias->get()});
-            if(c.dbias)
+        case DataType::HALF:
+            if(floatBias)
             {
-                _dbias = std::make_unique<DeviceBuffer>(host.bias.size() * sizeof(T));
-                _buffers.push_back({uid::DBIAS, _dbias->get()});
+                buildTyped<hipdnn_data_sdk::types::half, float>(c);
             }
+            else
+            {
+                buildTyped<hipdnn_data_sdk::types::half, hipdnn_data_sdk::types::half>(c);
+            }
+            break;
+        case DataType::BFLOAT16:
+            if(floatBias)
+            {
+                buildTyped<hipdnn_data_sdk::types::bfloat16, float>(c);
+            }
+            else
+            {
+                buildTyped<hipdnn_data_sdk::types::bfloat16, hipdnn_data_sdk::types::bfloat16>(c);
+            }
+            break;
+        case DataType::FLOAT:
+            buildTyped<float, float>(c);
+            break;
+        default:
+            FAIL() << "unexpected dtype in DsinkRoundTripRig";
         }
     }
 
@@ -1271,6 +1280,58 @@ public:
         for(const auto* result : results)
         {
             outputs.push_back(result->download<uint8_t>());
+        }
+    }
+
+    template <typename T, typename B>
+    void buildTyped(const BwdCase& c)
+    {
+        const auto host = hostStagingOf<T, B>(c);
+        _device = uploadStaging(host);
+        _buffers = bufferListOf<T>(host.views, _device);
+        _dq = _device[host.views.dq.group].get();
+        _dk = _device[host.views.dk.group].get();
+        _dv = _device[host.views.dv.group].get();
+
+        // The sink and dSink are 16-byte aligned (hipMalloc) and at least one vector long.
+        const auto elements = static_cast<size_t>((c.heads + 7) / 8 * 8);
+        if(c.sinkDtype() == DataType::FLOAT)
+        {
+            std::vector<float> sinkHost(elements, 0.0F);
+            for(size_t head = 0; head < host.in.sink.size(); ++head)
+            {
+                sinkHost[head] = static_cast<float>(host.in.sink[head]);
+            }
+            _sink = std::make_unique<DeviceBuffer>(elements * sizeof(float));
+            _sink->upload(sinkHost);
+            _dsink = std::make_unique<DeviceBuffer>(elements * sizeof(float));
+        }
+        else
+        {
+            std::vector<T> sinkHost(elements, T(0.0F));
+            for(size_t head = 0; head < host.in.sink.size(); ++head)
+            {
+                sinkHost[head] = T(static_cast<float>(host.in.sink[head]));
+            }
+            _sink = std::make_unique<DeviceBuffer>(elements * sizeof(T));
+            _sink->upload(sinkHost);
+            _dsink = std::make_unique<DeviceBuffer>(elements * sizeof(T));
+        }
+        _buffers.push_back({uid::SINK, _sink->get()});
+        _buffers.push_back({uid::DSINK, _dsink->get()});
+
+        if(c.bias)
+        {
+            const auto biasBytes = biasViewOf(c).extent() * sizeof(B);
+            _bias = std::make_unique<DeviceBuffer>(host.bias.size() * sizeof(B));
+            EXPECT_EQ(_bias->bytes(), biasBytes);
+            _bias->upload(host.bias);
+            _buffers.push_back({uid::BIAS, _bias->get()});
+            if(c.dbias)
+            {
+                _dbias = std::make_unique<DeviceBuffer>(host.bias.size() * sizeof(B));
+                _buffers.push_back({uid::DBIAS, _dbias->get()});
+            }
         }
     }
 
@@ -1337,10 +1398,11 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkThroughTheSin
     ASSERT_EQ(payload.stages.size(), 3U);
     const auto* prep = stageOf(payload, "prep");
     ASSERT_NE(prep, nullptr);
-    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2);
     EXPECT_EQ(launchNamesOfStage(*prep), (std::vector<std::string>{"prep", "dsink_reduce"}));
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink.uid")), uid::SINK);
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("dsink.uid")), uid::DSINK);
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink_element_bytes")), 2);
     for(const auto slot : {"dkdv", "dq"})
     {
         const auto* stage = stageOf(payload, slot);
@@ -1390,10 +1452,11 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithADsinkAndABroadcast
     ASSERT_EQ(payload.stages.size(), 3U);
     const auto* prep = stageOf(payload, "prep");
     ASSERT_NE(prep, nullptr);
-    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2);
     EXPECT_EQ(launchNamesOfStage(*prep), (std::vector<std::string>{"prep", "dsink_reduce"}));
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink.uid")), uid::SINK);
     EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("dsink.uid")), uid::DSINK);
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink_element_bytes")), 2);
     const auto* dkdv = stageOf(payload, "dkdv");
     ASSERT_NE(dkdv, nullptr);
     EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_DISPATCH_SYMBOL_V1);
@@ -1442,6 +1505,480 @@ TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RefusesALoadWhoseSinkTwinStageLacksItsD
                              "for the saved problem");
 }
 
+TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAGraphWithAnF32SinkBesideAHalfPrecisionQuery)
+{
+    auto c = dsinkCase();
+    c.sinkType = DataType::FLOAT;
+    DsinkRoundTripRig rig;
+    ASSERT_NO_FATAL_FAILURE(rig.build(c));
+
+    Outputs fresh;
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), fresh));
+    ASSERT_NO_FATAL_FAILURE(expectDsinkOutputsWritten(fresh, DSINK_OUTPUT_NAMES));
+
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(hooks::save(rig.handle(), rig.context(), bytes));
+    IngestorMultiKernelPayload payload;
+    ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
+    const auto* prep = stageOf(payload, "prep");
+    ASSERT_NE(prep, nullptr);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2);
+    EXPECT_EQ(launchNamesOfStage(*prep), (std::vector<std::string>{"prep", "dsink_reduce"}));
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("element_bytes")), 2);
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink_element_bytes")), 4);
+
+    const auto loadHandle = hooks::makeHandle();
+    hooks::LoadedPlan loaded(*loadHandle);
+    ASSERT_NO_FATAL_FAILURE(loaded.load(bytes));
+    EXPECT_EQ(loaded.plan().getWorkspaceSize(*loadHandle),
+              rig.plan().getWorkspaceSize(rig.handle()));
+    Outputs got;
+    ASSERT_NO_FATAL_FAILURE(rig.run(loaded.plan(), *loadHandle, got));
+    ASSERT_NO_FATAL_FAILURE(expectSameOutputs(got, fresh, "loaded plan", DSINK_OUTPUT_NAMES));
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoadSink, RoundTripsAFloat32GraphWithADsink)
+{
+    auto c = dsinkCase();
+    c.dtype = DataType::FLOAT;
+    c.sinkType = DataType::FLOAT;
+    DsinkRoundTripRig rig;
+    ASSERT_NO_FATAL_FAILURE(rig.build(c));
+
+    Outputs fresh;
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), fresh));
+    ASSERT_NO_FATAL_FAILURE(expectDsinkOutputsWritten(fresh, DSINK_OUTPUT_NAMES));
+
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(hooks::save(rig.handle(), rig.context(), bytes));
+    IngestorMultiKernelPayload payload;
+    ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
+    const auto* prep = stageOf(payload, "prep");
+    ASSERT_NE(prep, nullptr);
+    EXPECT_EQ(prep->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_PREP_SINK_DISPATCH_SYMBOL_V2);
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("element_bytes")), 4);
+    EXPECT_EQ(std::get<int64_t>(prep->launchValues.at("sink_element_bytes")), 4);
+
+    const auto loadHandle = hooks::makeHandle();
+    hooks::LoadedPlan loaded(*loadHandle);
+    ASSERT_NO_FATAL_FAILURE(loaded.load(bytes));
+    Outputs got;
+    ASSERT_NO_FATAL_FAILURE(rig.run(loaded.plan(), *loadHandle, got));
+    ASSERT_NO_FATAL_FAILURE(expectSameOutputs(got, fresh, "loaded plan", DSINK_OUTPUT_NAMES));
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQ)
+{
+    if(deviceArch().rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "dkdv_split_q is not shipped on gfx1250";
+    }
+    auto c = plainCase();
+    c.batch = 1;
+    c.heads = 8;
+    c.kvHeads = 1;
+    c.seqQ = 256;
+    c.seqKv = 128;
+    c.headDim = 64;
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(expectRoundTrip(SPLIT_ENGINE, c, bytes));
+
+    IngestorMultiKernelPayload payload;
+    ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
+    const auto* dkdv = stageOf(payload, "dkdv");
+    ASSERT_NE(dkdv, nullptr);
+    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*dkdv), (std::vector<std::string>{"dkdv", "split_reduce"}));
+    EXPECT_GT(std::get<int64_t>(dkdv->launchValues.at("num_splits")), 1);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDkdvSplitQUnequalPaddedHeadDims)
+{
+    if(deviceArch().rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "dkdv_split_q is not shipped on gfx1250";
+    }
+    auto c = plainCase();
+    c.batch = 1;
+    c.heads = 8;
+    c.kvHeads = 1;
+    c.seqQ = 256;
+    c.seqKv = 128;
+    c.headDim = 60;
+    c.headDimV = 44;
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(expectRoundTrip(SPLIT_ENGINE, c, bytes));
+
+    IngestorMultiKernelPayload payload;
+    ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
+    const auto* dkdv = stageOf(payload, "dkdv");
+    ASSERT_NE(dkdv, nullptr);
+    EXPECT_EQ(dkdv->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DKDV_SPLIT_Q_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*dkdv), (std::vector<std::string>{"dkdv", "split_reduce"}));
+    const auto numSplits = std::get<int64_t>(dkdv->launchValues.at("num_splits"));
+    EXPECT_GT(numSplits, 1);
+    EXPECT_EQ(std::get<int64_t>(dkdv->launchValues.at("head_dim_qk")), 60);
+    EXPECT_EQ(std::get<int64_t>(dkdv->launchValues.at("head_dim_v")), 44);
+    const auto expectedSplitWs = flydsl_sdpa_bwd_native::splitQWorkspaceBytes(
+        static_cast<int32_t>(numSplits), c.batch, c.kvHeads, c.seqKv, c.headDim, c.headDimV);
+    ASSERT_TRUE(expectedSplitWs.has_value());
+    EXPECT_GE(payload.workspaceBytes, *expectedSplitWs);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, RoundTripsASlottedPlanWithDqSplitKv)
+{
+    const auto arch = deviceArch();
+    if(arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx1250", 0) == 0)
+    {
+        GTEST_SKIP() << "dq_split_kv is not used on " << arch;
+    }
+    auto c = plainCase();
+    c.batch = 1;
+    c.heads = 1;
+    c.kvHeads = 1;
+    c.seqQ = 8;
+    c.seqKv = 4096;
+    c.headDim = 16;
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(expectRoundTrip(SPLIT_ENGINE, c, bytes));
+
+    IngestorMultiKernelPayload payload;
+    ASSERT_NO_FATAL_FAILURE(hooks::decodeMultiKernel(bytes, payload));
+    const auto* dq = stageOf(payload, "dq");
+    ASSERT_NE(dq, nullptr);
+    EXPECT_EQ(dq->dispatchSymbol, FLYDSL_SDPA_BWD_SPLIT_DQ_SPLIT_KV_DISPATCH_SYMBOL_V1);
+    EXPECT_EQ(launchNamesOfStage(*dq), (std::vector<std::string>{"dq", "split_reduce"}));
+    EXPECT_GT(std::get<int64_t>(dq->launchValues.at("num_splits")), 1);
+}
+
+// ---------------------------------------------------------------------------
+// HIP graph capture and concurrent replay (TESTB-1..4)
+// ---------------------------------------------------------------------------
+
+struct HipStreamDeleter
+{
+    void operator()(hipStream_t stream) const noexcept
+    {
+        if(stream != nullptr)
+        {
+            static_cast<void>(hipStreamDestroy(stream));
+        }
+    }
+};
+using HipStreamGuard = std::unique_ptr<std::remove_pointer_t<hipStream_t>, HipStreamDeleter>;
+
+HipStreamGuard makeNonBlockingStream()
+{
+    hipStream_t raw = nullptr;
+    EXPECT_EQ(hipStreamCreateWithFlags(&raw, hipStreamNonBlocking), hipSuccess);
+    return HipStreamGuard(raw);
+}
+
+struct HipGraphDeleter
+{
+    void operator()(hipGraph_t graph) const noexcept
+    {
+        if(graph != nullptr)
+        {
+            static_cast<void>(hipGraphDestroy(graph));
+        }
+    }
+};
+using HipGraphGuard = std::unique_ptr<std::remove_pointer_t<hipGraph_t>, HipGraphDeleter>;
+
+struct HipGraphExecDeleter
+{
+    void operator()(hipGraphExec_t exec) const noexcept
+    {
+        if(exec != nullptr)
+        {
+            static_cast<void>(hipGraphExecDestroy(exec));
+        }
+    }
+};
+using HipGraphExecGuard
+    = std::unique_ptr<std::remove_pointer_t<hipGraphExec_t>, HipGraphExecDeleter>;
+
+BwdCase graphCaptureCase(int64_t batch = 1, int64_t seqQ = 32, int64_t seqKv = 32)
+{
+    auto c = plainCase();
+    c.batch = batch;
+    c.heads = 2;
+    c.kvHeads = 2;
+    c.seqQ = seqQ;
+    c.seqKv = seqKv;
+    c.headDim = 64;
+    return c;
+}
+
+void capturePlanExecute(const hipdnn_plugin_sdk::IPlan<Handle>& plan,
+                        const Handle& handle,
+                        hipStream_t stream,
+                        BwdStagedInputs& inputs,
+                        const GuardedWorkspace& workspace,
+                        HipGraphExecGuard& outExec)
+{
+    inputs.poisonOutputs();
+    const size_t wsBytes = plan.getWorkspaceSize(handle);
+    if(wsBytes > 0)
+    {
+        ASSERT_EQ(hipMemset(workspace.get(), 0xFF, wsBytes), hipSuccess);
+    }
+    // poisonOutputs() and workspace hipMemset enqueue on the default stream; synchronize it so
+    // non-blocking capture/replay streams cannot race with pending memsets.
+    ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
+    ASSERT_EQ(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal), hipSuccess);
+    const auto& buffers = inputs.buffers();
+    ASSERT_NO_THROW(plan.execute(
+        handle, buffers.data(), static_cast<uint32_t>(buffers.size()), workspace.get()));
+    hipGraph_t rawGraph = nullptr;
+    ASSERT_EQ(hipStreamEndCapture(stream, &rawGraph), hipSuccess);
+    const HipGraphGuard graph(rawGraph);
+    ASSERT_NE(graph.get(), nullptr);
+
+    hipGraphExec_t rawExec = nullptr;
+    ASSERT_EQ(hipGraphInstantiate(&rawExec, graph.get(), nullptr, nullptr, 0), hipSuccess);
+    outExec.reset(rawExec);
+    ASSERT_NE(outExec.get(), nullptr);
+}
+
+void expectLoadedPlanFirstExecuteCaptured(std::string_view engine)
+{
+    const auto c = graphCaptureCase();
+    BwdRoundTripRig rig;
+    Outputs eager;
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(buildRunAndSave(rig, engine, c, nullptr, bytes, eager));
+
+    const auto captureStream = makeNonBlockingStream();
+    ASSERT_NE(captureStream.get(), nullptr);
+    const auto loadHandle = hooks::makeHandle();
+    loadHandle->setStream(captureStream.get());
+    hooks::LoadedPlan loaded(*loadHandle);
+    ASSERT_NO_FATAL_FAILURE(loaded.load(bytes));
+
+    BwdStagedInputs inputs;
+    ASSERT_NO_FATAL_FAILURE(inputs.stage(c));
+    const GuardedWorkspace workspace(loaded.plan().getWorkspaceSize(*loadHandle));
+
+    HipGraphExecGuard graphExec;
+    ASSERT_NO_FATAL_FAILURE(capturePlanExecute(
+        loaded.plan(), *loadHandle, captureStream.get(), inputs, workspace, graphExec));
+
+    inputs.poisonOutputs();
+    ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
+    ASSERT_EQ(hipGraphLaunch(graphExec.get(), captureStream.get()), hipSuccess);
+    ASSERT_EQ(hipStreamSynchronize(captureStream.get()), hipSuccess);
+    EXPECT_EQ(workspace.overwrittenGuardBytes(), 0U);
+
+    const auto captured = inputs.outputs();
+    ASSERT_NO_FATAL_FAILURE(expectWritten(captured));
+    ASSERT_NO_FATAL_FAILURE(expectSameOutputs(captured, eager, "captured loaded first execute"));
+}
+
+void expectCaptureWithConcurrentPlanBuildOnOtherThread(std::string_view engine)
+{
+    const auto c = graphCaptureCase();
+    BwdRoundTripRig rig;
+    Outputs eager;
+    ASSERT_NO_FATAL_FAILURE(rig.build(engine, c));
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), nullptr, eager));
+    ASSERT_NO_FATAL_FAILURE(expectWritten(eager));
+
+    const auto streamA = makeNonBlockingStream();
+    ASSERT_NE(streamA.get(), nullptr);
+    rig.handle().setStream(streamA.get());
+
+    BwdStagedInputs inputsA;
+    ASSERT_NO_FATAL_FAILURE(inputsA.stage(c));
+    inputsA.poisonOutputs();
+    const size_t wsBytes = rig.plan().getWorkspaceSize(rig.handle());
+    const GuardedWorkspace workspaceA(wsBytes);
+    if(wsBytes > 0)
+    {
+        ASSERT_EQ(hipMemset(workspaceA.get(), 0xFF, wsBytes), hipSuccess);
+    }
+    ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
+
+    ASSERT_EQ(hipStreamBeginCapture(streamA.get(), hipStreamCaptureModeGlobal), hipSuccess);
+    const auto& buffersA = inputsA.buffers();
+    ASSERT_NO_THROW(rig.plan().execute(
+        rig.handle(), buffersA.data(), static_cast<uint32_t>(buffersA.size()), workspaceA.get()));
+
+    // Build and destroy a separate plan for the same engine on a second thread while capture is open.
+    bool otherPlanValid = false;
+    std::thread worker([&]() {
+        BwdEnginePlan otherPlan;
+        otherPlan.build(engine, specOf(graphCaptureCase(1, 64, 64)));
+        otherPlanValid = otherPlan.context().hasValidPlan();
+    });
+    worker.join();
+    ASSERT_TRUE(otherPlanValid);
+
+    hipGraph_t rawGraph = nullptr;
+    ASSERT_EQ(hipStreamEndCapture(streamA.get(), &rawGraph), hipSuccess);
+    const HipGraphGuard graph(rawGraph);
+    ASSERT_NE(graph.get(), nullptr);
+
+    hipGraphExec_t rawExec = nullptr;
+    ASSERT_EQ(hipGraphInstantiate(&rawExec, graph.get(), nullptr, nullptr, 0), hipSuccess);
+    const HipGraphExecGuard graphExec(rawExec);
+    ASSERT_NE(graphExec.get(), nullptr);
+
+    inputsA.poisonOutputs();
+    ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
+    ASSERT_EQ(hipGraphLaunch(graphExec.get(), streamA.get()), hipSuccess);
+    ASSERT_EQ(hipStreamSynchronize(streamA.get()), hipSuccess);
+    EXPECT_EQ(workspaceA.overwrittenGuardBytes(), 0U);
+
+    const auto captured = inputsA.outputs();
+    ASSERT_NO_FATAL_FAILURE(expectWritten(captured));
+    ASSERT_NO_FATAL_FAILURE(
+        expectSameOutputs(captured, eager, "captured after concurrent plan build"));
+}
+
+void expectEagerLargerShapeAfterCapture(std::string_view engine)
+{
+    const auto smallCase = graphCaptureCase(1, 32, 32);
+    BwdRoundTripRig rig;
+    Outputs eagerSmall;
+    ASSERT_NO_FATAL_FAILURE(rig.build(engine, smallCase));
+    ASSERT_NO_FATAL_FAILURE(rig.run(rig.plan(), rig.handle(), nullptr, eagerSmall));
+
+    const auto captureStream = makeNonBlockingStream();
+    ASSERT_NE(captureStream.get(), nullptr);
+    rig.handle().setStream(captureStream.get());
+
+    BwdStagedInputs smallInputs;
+    ASSERT_NO_FATAL_FAILURE(smallInputs.stage(smallCase));
+    const GuardedWorkspace smallWorkspace(rig.plan().getWorkspaceSize(rig.handle()));
+
+    HipGraphExecGuard graphExec;
+    ASSERT_NO_FATAL_FAILURE(capturePlanExecute(
+        rig.plan(), rig.handle(), captureStream.get(), smallInputs, smallWorkspace, graphExec));
+
+    smallInputs.poisonOutputs();
+    ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
+    ASSERT_EQ(hipGraphLaunch(graphExec.get(), captureStream.get()), hipSuccess);
+    ASSERT_EQ(hipStreamSynchronize(captureStream.get()), hipSuccess);
+    ASSERT_NO_FATAL_FAILURE(
+        expectSameOutputs(smallInputs.outputs(), eagerSmall, "small captured replay"));
+
+    const auto largeCase = graphCaptureCase(2, 64, 64);
+    expectCase(engine, largeCase);
+}
+
+void expectConcurrentGraphReplays(std::string_view engine)
+{
+    const auto case1 = graphCaptureCase(1, 32, 32);
+    const auto case2 = graphCaptureCase(2, 64, 64);
+
+    BwdRoundTripRig rig1;
+    BwdRoundTripRig rig2;
+    Outputs eager1;
+    Outputs eager2;
+    ASSERT_NO_FATAL_FAILURE(rig1.build(engine, case1));
+    ASSERT_NO_FATAL_FAILURE(rig1.run(rig1.plan(), rig1.handle(), nullptr, eager1));
+    ASSERT_NO_FATAL_FAILURE(rig2.build(engine, case2));
+    ASSERT_NO_FATAL_FAILURE(rig2.run(rig2.plan(), rig2.handle(), nullptr, eager2));
+
+    const auto stream1 = makeNonBlockingStream();
+    const auto stream2 = makeNonBlockingStream();
+    ASSERT_NE(stream1.get(), nullptr);
+    ASSERT_NE(stream2.get(), nullptr);
+    rig1.handle().setStream(stream1.get());
+    rig2.handle().setStream(stream2.get());
+
+    BwdStagedInputs inputs1;
+    BwdStagedInputs inputs2;
+    ASSERT_NO_FATAL_FAILURE(inputs1.stage(case1));
+    ASSERT_NO_FATAL_FAILURE(inputs2.stage(case2));
+    const GuardedWorkspace workspace1(rig1.plan().getWorkspaceSize(rig1.handle()));
+    const GuardedWorkspace workspace2(rig2.plan().getWorkspaceSize(rig2.handle()));
+
+    HipGraphExecGuard exec1;
+    HipGraphExecGuard exec2;
+    ASSERT_NO_FATAL_FAILURE(
+        capturePlanExecute(rig1.plan(), rig1.handle(), stream1.get(), inputs1, workspace1, exec1));
+    ASSERT_NO_FATAL_FAILURE(
+        capturePlanExecute(rig2.plan(), rig2.handle(), stream2.get(), inputs2, workspace2, exec2));
+
+    inputs1.poisonOutputs();
+    inputs2.poisonOutputs();
+    ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
+
+    hipError_t err1 = hipSuccess;
+    hipError_t err2 = hipSuccess;
+    std::thread t1([&]() {
+        err1 = hipGraphLaunch(exec1.get(), stream1.get());
+        if(err1 == hipSuccess)
+        {
+            err1 = hipStreamSynchronize(stream1.get());
+        }
+    });
+    std::thread t2([&]() {
+        err2 = hipGraphLaunch(exec2.get(), stream2.get());
+        if(err2 == hipSuccess)
+        {
+            err2 = hipStreamSynchronize(stream2.get());
+        }
+    });
+    t1.join();
+    t2.join();
+
+    ASSERT_EQ(err1, hipSuccess);
+    ASSERT_EQ(err2, hipSuccess);
+    EXPECT_EQ(workspace1.overwrittenGuardBytes(), 0U);
+    EXPECT_EQ(workspace2.overwrittenGuardBytes(), 0U);
+
+    const auto got1 = inputs1.outputs();
+    const auto got2 = inputs2.outputs();
+    ASSERT_NO_FATAL_FAILURE(expectWritten(got1));
+    ASSERT_NO_FATAL_FAILURE(expectWritten(got2));
+    ASSERT_NO_FATAL_FAILURE(expectSameOutputs(got1, eager1, "concurrent replay 1"));
+    ASSERT_NO_FATAL_FAILURE(expectSameOutputs(got2, eager2, "concurrent replay 2"));
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, DeserializedPlanFirstExecuteCapturesAndReplays)
+{
+    expectLoadedPlanFirstExecuteCaptured(SPLIT_ENGINE);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, DeserializedPlanFirstExecuteCapturesAndReplays)
+{
+    expectLoadedPlanFirstExecuteCaptured(MERGED_ENGINE);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, CaptureAllowsConcurrentPlanBuildOnSecondThread)
+{
+    expectCaptureWithConcurrentPlanBuildOnOtherThread(SPLIT_ENGINE);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, CaptureAllowsConcurrentPlanBuildOnSecondThread)
+{
+    expectCaptureWithConcurrentPlanBuildOnOtherThread(MERGED_ENGINE);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, EagerLargerShapeMatchesReferenceAfterSmallCapture)
+{
+    expectEagerLargerShapeAfterCapture(SPLIT_ENGINE);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, EagerLargerShapeMatchesReferenceAfterSmallCapture)
+{
+    expectEagerLargerShapeAfterCapture(MERGED_ENGINE);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoad, ConcurrentGraphReplaysMatchReference)
+{
+    expectConcurrentGraphReplays(SPLIT_ENGINE);
+}
+
+TEST_F(TestGpuFlydslSdpaBwdSaveLoadMerged, ConcurrentGraphReplaysMatchReference)
+{
+    expectConcurrentGraphReplays(MERGED_ENGINE);
+}
+
 // ---------------------------------------------------------------------------
 // The engines report the note
 // ---------------------------------------------------------------------------
@@ -1473,7 +2010,7 @@ TEST(TestFlydslSdpaBwdSaveLoad, SplitEngineReportsThePlanSerializationNoteOnItsL
 
 TEST(TestFlydslSdpaBwdSaveLoad, MergedEngineReportsThePlanSerializationNoteOnItsLoadedSet)
 {
-    expectLoadedSetReportsTheNote(MERGED_ENGINE, "gfx950", "sdpa_bwd_merged");
+    expectLoadedSetReportsTheNote(MERGED_ENGINE, "gfx950, gfx942 and gfx90a", "sdpa_bwd_merged");
 }
 
 } // namespace
