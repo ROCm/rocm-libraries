@@ -392,6 +392,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     if not state.get("MXScaleVgprInterleaveExtraVgpr", False):
       requiredParametersTemp.discard("MXScaleVgprInterleaveExtraVgpr")
 
+    # ScalarLoadB=0 (B through LDS) is the default; naming it would rename every kernel.
+    if not state.get("ScalarLoadB", 0):
+      requiredParametersTemp.difference_update({"ScalarLoadB", "ScalarLoadBPrefetch"})
+
     # An equal pair says nothing the scalar does not, so it collapses onto it; a differing pair
     # REPLACES the scalar, which could not have said it. Either way the name states it once.
     for _scalar in ("PrefetchLocalRead", "ClusterLocalRead"):
