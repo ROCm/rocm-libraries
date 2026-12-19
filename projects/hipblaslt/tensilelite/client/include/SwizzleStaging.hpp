@@ -78,6 +78,12 @@ namespace TensileLite
                     MiK  = 32;
                     MiKv = 16;
                     break;
+                case rocisa::DataType::Float6:
+                case rocisa::DataType::BFloat6:
+                    MiK   = 128;
+                    MiKv  = 32;
+                    PackK = 1;
+                    return;
                 default:
                     throw std::runtime_error("unsupported datatype for swizzling");
                 }

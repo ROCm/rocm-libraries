@@ -284,23 +284,23 @@ def isPlsinSubtilePath(kernel) -> bool:
         return False
 
 
-def isSubtileSwizzledTensor(kernel) -> bool:
-    """Scope gate for the subtile global read of a host-swizzled A or B.
+def isSubtileSwizzledTensor(kernel, tc) -> bool:
+    """Whether operand tc is host-swizzled and read by the subtile path, for either type (MXF4 or fp6)."""
+    return isSubtileSwizzledMxf4Tensor(kernel, tc) or isSubtileSwizzledFp6Tensor(kernel, tc)
 
-    Named off SwizzleTensorA/B, the parameters this reads downstream: the scale
-    blocks have their own swizzle (HasMXScaleSwizzle, graTileAssignmentScaleSwizzled)
-    on a separate layout and a separate read, and nothing here applies to it.
 
-    Distinct from isMxf4SubtilePath even though it currently answers the same
-    question. Nothing about reading a pre-swizzled operand is tied to MXF4 or to
-    a bf16 output -- the layout and the K step are functions of the element size
-    and the matrix instruction, so MXFP8 and BF16 would work the same way. They
-    are simply untuned and untested here, and out of scope for this change, so
-    the narrower gate stands in. Widening is then one edit in one place rather
-    than three, and it will not disturb the store and schedule work, which is
-    genuinely MXF4-and-bf16 specific and stays on isMxf4SubtilePath.
+def isSubtileSwizzledMxf4Tensor(kernel, tc) -> bool:
+    """Whether operand tc is host-swizzled (SwizzleTensor) on the MXF4 subtile path.
+
+    The swizzled read depends only on the element size and the matrix
+    instruction; it is gated on isMxf4SubtilePath because MXF4 is the type
+    validated on it.  The MX scale blocks have their own swizzle.
     """
-    return isMxf4SubtilePath(kernel)
+    try:
+        swizzled = bool(kernel["ProblemType"].get("SwizzleTensor%s" % tc))
+    except (KeyError, TypeError, AttributeError):
+        return False
+    return swizzled and isMxf4SubtilePath(kernel)
 
 
 def plsinStoreScope(kernel) -> bool:
@@ -323,6 +323,16 @@ def plsinStoreScope(kernel) -> bool:
     if isMxf4SubtilePath(kernel):
         return True
     return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
+
+
+def isSubtileSwizzledFp6Tensor(kernel, tc) -> bool:
+    """Whether operand tc is a pre-shuffled (SwizzleTensor) fp6 tensor read by the subtile path."""
+    try:
+        pt = kernel["ProblemType"]
+        return (bool(kernel.get("UseSubtileImpl")) and bool(pt.get("SwizzleTensor%s" % tc))
+                and pt["DataType%s" % tc].is6bitFloat())
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 def plsinBlockSchedTile(kernel) -> bool:
@@ -807,6 +817,14 @@ SWIZZLE_LOAD_BYTES = 16
 # an oversized step would be emitted verbatim rather than rejected.
 SWIZZLE_DTL_OFFSET12_MAX = 4095
 
+# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand) is the other types'
+# pre-shuffle: for each 16-row panel, its 128-K steps in turn, each
+# SWIZZLE_FP6_BLOCK_BYTES of every MFMA lane's 32 K (24 B) in lane order. Block
+# (panel p, K step s) starts at (p * K / 128 + s) * SWIZZLE_FP6_BLOCK_BYTES, so a
+# panel is 12 * K bytes, which plays the part of a leading dimension.
+SWIZZLE_FP6_BLOCK_K = 128
+SWIZZLE_FP6_BLOCK_BYTES = SWIZZLE_BLOCK_ROWS * SWIZZLE_FP6_BLOCK_K * 6 // 8
+
 
 def swizzleTensorMaxDepthU(rowsPerBlock: int, bpe: float) -> int:
     """Largest DepthU the read of a swizzled A or B can encode.
@@ -842,26 +860,35 @@ def swizzleGeometry(solution, tc: str) -> dict:
     bpe       = solution["ProblemType"][f"DataType{tc}"].numBytes()
     miInput   = solution[f"MIInputPerThread{tc}"]
     miMorN    = solution["MatrixInstM"] if tc == "A" else solution["MatrixInstN"]
-    # Pack several MI steps into one load when one operand is narrower than a dwordx4.
-    packK     = max(1, int(SWIZZLE_LOAD_BYTES // (miInput * bpe)))
-    miOperand = miInput * packK
-    # Elements the host pre-swizzle vectorises over per lane: half a dwordx4.
-    miKv      = max(1, int(SWIZZLE_LOAD_BYTES // 2 // bpe))
-    laneSize  = min(miOperand, int(SWIZZLE_LOAD_BYTES // bpe))
+    is6bit    = solution["ProblemType"][f"DataType{tc}"].is6bitFloat()
+    if is6bit:
+        # A 6-bit lane (24 B) is not built from dwordx4 pieces: a block row is one
+        # lane's whole operand.
+        packK = 1
+        miOperand = miKv = laneSize = miInput
+    else:
+        # Pack several MI steps into one load when one operand is narrower than a dwordx4.
+        packK     = max(1, int(SWIZZLE_LOAD_BYTES // (miInput * bpe)))
+        miOperand = miInput * packK
+        # Elements the host pre-swizzle vectorises over per lane: half a dwordx4.
+        miKv      = max(1, int(SWIZZLE_LOAD_BYTES // 2 // bpe))
+        laneSize  = min(miOperand, int(SWIZZLE_LOAD_BYTES // bpe))
     # Elements the wave holds vs. distinct elements the instruction consumes.
     dupFactor = max(1, (solution["WavefrontSize"] * miInput) // (miMorN * solution["MatrixInstK"]))
     lanesUsed = solution["WavefrontSize"] // dupFactor
+    swizzleK  = max(1, lanesUsed // miMorN) * laneSize
     return {
         "packK":        packK,
         "laneSize":     laneSize,
-        "swizzleK":     max(1, lanesUsed // miMorN) * laneSize,
+        "swizzleK":     swizzleK,
         # K granularity the host pre-swizzle pads to before reshaping.  It packs
         # SWIZZLE_LOAD_BYTES per lane out of miKv-element vectors, so the step is
         # miInput * SWIZZLE_LOAD_BYTES / (miKv * bpe) elements.  This is the
         # pre-shuffled 16-row block stride and is not swizzleK, which covers a
         # whole wave and is larger; rounding K to swizzleK instead puts every
         # block after the first at the wrong offset.
-        "layoutK":      int(miInput * SWIZZLE_LOAD_BYTES // (miKv * bpe)),
+        # A 6-bit block is the MFMA's K, padded to as a whole.
+        "layoutK":      swizzleK if is6bit else int(miInput * SWIZZLE_LOAD_BYTES // (miKv * bpe)),
         "lanesUsed":    lanesUsed,
         "dupFactor":    dupFactor,
         "loadsPerLane": miOperand // laneSize,

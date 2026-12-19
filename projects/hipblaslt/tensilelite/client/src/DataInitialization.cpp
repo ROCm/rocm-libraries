@@ -158,6 +158,9 @@ namespace TensileLite
             case rocisa::DataType::E8:
             case rocisa::DataType::E5M3:
                 return 8;
+            case rocisa::DataType::Float6:
+            case rocisa::DataType::BFloat6:
+                return 6;
             case rocisa::DataType::Float4:
                 return 4;
             default:

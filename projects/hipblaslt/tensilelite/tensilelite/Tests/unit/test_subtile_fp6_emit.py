@@ -11,7 +11,7 @@ import re
 
 import pytest
 
-from subtile_fp6_test_helpers import emit
+from subtile_fp6_test_helpers import emit, solve
 
 pytestmark = pytest.mark.unit
 
@@ -68,3 +68,38 @@ def test_e3m2_and_mixed_types(gp_gfx950, gfx950_iim, assembler, problem, cbsz, b
     assert "A: fp6 packed-row GR offsets" in src and "B: fp6 packed-row GR offsets" in src
     formats = set(re.findall(r"v_mfma_scale_f32_16x16x128_f8f6f4 .* cbsz:(\d) blgp:(\d)", src))
     assert formats == {(str(cbsz), str(blgp))}
+
+
+_STA = {"SwizzleTensorA": True}
+_STB = {"SwizzleTensorB": True}
+
+
+def _dtlLoads(src, tc):
+    return [l for l in src.splitlines() if re.search(r"buffer_load_dwordx4 .*Srd%s.* lds" % tc, l)]
+
+
+@pytest.mark.parametrize("mi,problem,tc,other", [
+    (_MT32x32, _STA, "A", "B"),
+    (_MT64x64, _STB, "B", "A"),
+])
+def test_pre_shuffled_operand_reads_by_panel(gp_gfx950, gfx950_iim, assembler, mi, problem, tc, other):
+    # A lane's global offset is its tile's panel plus its chunk.
+    src = emit(gfx950_iim, assembler, mi, problem=problem)
+    stride = "StrideA0I" if tc == "A" else "StrideB1J"
+    panel = re.search(r"s_mul_i32 (s\d+), s\[sgpr%s\], 12 +// %s: bytes of a 16-row panel" % (stride, tc), src)
+    assert panel
+    assert re.search(r"v_mul_lo_u32 v\d+, %s, v\d+" % panel.group(1), src)
+    assert "%s: bytes of a 16-row panel" % other not in src
+
+
+def test_pre_shuffled_operand_reads_its_lane_bytes(gp_gfx950, gfx950_iim, assembler):
+    src = emit(gfx950_iim, assembler, _MT32x32, problem=_STA)
+    assert "A: pre-shuffled operand = 24 * lane" in src
+    assert "B: canonical operand" in src
+    assert "A: canonical operand" not in src
+
+
+def test_pre_shuffled_depth_u_stops_at_the_load_immediate(gfx950_iim, assembler):
+    # A pre-shuffled K step is 1536 B; at DepthU 512 the fourth passes the 12-bit load immediate.
+    assert solve(gfx950_iim, assembler, _MT64x64, 256, _STA).get("Valid")
+    assert not solve(gfx950_iim, assembler, _MT64x64, 512, _STA).get("Valid")
