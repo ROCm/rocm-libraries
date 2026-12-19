@@ -82,6 +82,7 @@ struct fmha_bwd_capture
 
     size_t workspace_size           = 0;
     ck_tile::index_t decode_max_seq = 0; // > 0: a decode (QrQtrDor) kernel set was selected
+    ck_tile::index_t max_seqlen_k   = 0; // the seqlen_k the dispatcher saw
     bool runs_identical             = true;
     std::vector<uint8_t> dq, dk, dv, d_sink;
 };
@@ -441,6 +442,7 @@ bwd_result fmha_bwd_run(mode_enum mode,
     {
         capture->workspace_size = ws_size;
         capture->decode_max_seq = launcher.selected_max_seqlen_q();
+        capture->max_seqlen_k   = max_seqlen_k;
     }
 
     // Stage seqstart to device before prepare_workspace_async (read on-device in group mode).
