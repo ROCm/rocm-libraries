@@ -97,6 +97,15 @@ struct rand_int_zero_one_functor
 };
 
 template <typename T>
+struct pos_inf_functor
+{
+    __device__ T operator()(size_t, size_t, size_t, rocblas_int, rocblas_int, bool)
+    {
+        return T(__builtin_inf());
+    }
+};
+
+template <typename T>
 struct rand_nan_functor
 {
     template <typename UINT_T, int SIG, int EXP, typename REAL_T = T>
@@ -396,6 +405,10 @@ void rocblas_init_matrix(rocblas_handle                  handle,
     else if(arg.initialization == rocblas_initialization::zero)
     {
         CHECK_HIP_ERROR(hipMemset(dA[0], 0, sizeof(T) * dA.nmemb()));
+    }
+    else if(arg.initialization == rocblas_initialization::pos_inf)
+    {
+        CHECK_HIP_ERROR(rocblas_init_matrix_template(pos_inf_functor<T>(), handle, arg.uplo, matrix_type, dA));
     }
     else
     {
