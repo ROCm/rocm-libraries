@@ -20,6 +20,8 @@ subtrees:
     title: Use rocSOLVER
   - file: howto/memory
     title: Apply the memory model
+  - file: howto/graphs
+    title: Use HIP graphs
   - file: howto/logging
     title: Use multi-level logging
   - file: howto/clients
