@@ -500,6 +500,21 @@ def test_the_forecast_needs_an_install_and_reports_its_counts(tmp_path, monkeypa
     assert found["exit_status"] == 1 and found["shown"] == ["grew: rocke_x"]
 
 
+def test_only_per_instance_skips_count_as_idle():
+    results = {
+        "library/tests/test_conv_instance_numeric.py::test_instance_matches_reference[NOTSET]": Outcome(
+            "skipped", "got empty parameter set for (instance)"
+        ),
+        "library/tests/test_conv_instance_health.py::test_x": Outcome("passed"),
+        "library/tests/test_conv_a.py::test_y": Outcome(
+            "skipped", "got empty parameter set for (x)"
+        ),
+    }
+    assert conv_check.idle_instance_skips(results) == {
+        "library/tests/test_conv_instance_numeric.py::test_instance_matches_reference[NOTSET]"
+    }
+
+
 def test_cache_counters_are_summed_over_sessions(tmp_path):
     for session, (hits, misses) in {"s1": (3, 1), "s2": (0, 2)}.items():
         (tmp_path / f"{session}.json").write_text(

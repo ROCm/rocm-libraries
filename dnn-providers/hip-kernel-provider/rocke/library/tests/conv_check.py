@@ -933,7 +933,18 @@ def main(argv: list[str] | None = None) -> int:
                 seconds[_to_node_id(row["file"], row["node"])] += row["seconds"]
     local = pre["arches"]
     patterns = scope.expected_skip_patterns(pre)
-    groups_of_skips = skip_groups(results, local, patterns)
+    skip_results = results
+    if instance_extra and not touched:
+        # The change touched no instance: the per-instance cases have none
+        # to run (an empty parameter set skips), as they should.
+        idle = idle_instance_skips(results)
+        skip_results = {n: o for n, o in results.items() if n not in idle}
+        if idle:
+            not_proven.append(
+                f"{len(idle)} per-instance case(s) with no instance to run: the "
+                "change touched no catalog instance's IR"
+            )
+    groups_of_skips = skip_groups(skip_results, local, patterns)
     counts = entry_counts(results, entry_of)
     planned_files = set().union(*(e.files for e in planned)) if planned else set()
     flags = file_flags(results, planned_files, local, patterns)
@@ -1175,6 +1186,16 @@ def main(argv: list[str] | None = None) -> int:
     _say(f"\nsummary: {out / 'summary.json'}\n")
     _say(block)
     return 1 if verdict == "RED" else 0
+
+
+def idle_instance_skips(results: dict) -> set[str]:
+    """The skipped cases of the per-instance tests: with no instance selected
+    (a change that touched none), they are the empty parameter sets."""
+    return {
+        node
+        for node, outcome in results.items()
+        if outcome.state == "skipped" and node.split("::", 1)[0] in _INSTANCE_TESTS
+    }
 
 
 def _deselected_as_exhaustive(reason: str) -> bool:
