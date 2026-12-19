@@ -26,6 +26,7 @@
 #include "../../utils/def.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/math_functions.hpp"
+#include "../../utils/type_traits.hpp"
 #include "../matrix_formats_ind.hpp"
 #include "host_conversion.hpp"
 #include "host_io.hpp"
@@ -449,11 +450,14 @@ namespace rocalution
                             -= sum * v.vec_[ai - i];
                     }
                 }
+            }
 
-                for(int k = i + 1; k < this->nrow_; ++k)
-                {
-                    this->mat_.val[DENSE_IND(k, i, this->nrow_, this->ncol_)] = v.vec_[k - i];
-                }
+            // Store a zero tail for an identity reflector, even if the original
+            // subdiagonal entries were nonzero but their squares underflowed.
+            for(int k = i + 1; k < this->nrow_; ++k)
+            {
+                this->mat_.val[DENSE_IND(k, i, this->nrow_, this->ncol_)]
+                    = beta == ValueType(0) ? ValueType(0) : v.vec_[k - i];
             }
         }
 
@@ -478,39 +482,40 @@ namespace rocalution
 
         int size = (this->nrow_ < this->ncol_) ? this->nrow_ : this->ncol_;
 
-        // Apply Q^T on copy_in
+        // Apply Q^H to the right-hand side. Each reflector is I - beta v v^H
+        // with an implicit leading 1 in v.
+        using RealType = numeric_traits_t<ValueType>;
         for(int i = 0; i < size; ++i)
         {
-            ValueType sum = static_cast<ValueType>(1);
+            ValueType dot           = copy_in.vec_[i];
+            RealType  norm2         = 1;
+            bool      has_reflector = false;
             for(int j = i + 1; j < this->nrow_; ++j)
             {
-                sum += this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)]
-                       * this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)];
+                const ValueType v = this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)];
+                if(v != ValueType(0))
+                {
+                    has_reflector = true;
+                    norm2 += std::norm(v);
+                    dot += rocalution_conj(v) * copy_in.vec_[j];
+                }
             }
 
-            sum = static_cast<ValueType>(2) / sum;
-
-            if(sum != static_cast<ValueType>(2))
+            // A nonzero tail still requires the reflection when beta rounds to 2.
+            if(has_reflector)
             {
-                ValueType sum2 = copy_in.vec_[i];
-                for(int j = i + 1; j < this->nrow_; ++j)
-                {
-                    sum2 += this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)]
-                            * copy_in.vec_[j];
-                }
-
-                sum2 *= sum;
-                copy_in.vec_[i] -= sum2;
+                const ValueType scale = (RealType(2) / norm2) * dot;
+                copy_in.vec_[i] -= scale;
 
                 for(int j = i + 1; j < this->nrow_; ++j)
                 {
                     copy_in.vec_[j]
-                        -= sum2 * this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)];
+                        -= scale * this->mat_.val[DENSE_IND(j, i, this->nrow_, this->ncol_)];
                 }
             }
         }
 
-        // Backsolve Rx = Q^T b
+        // Backsolve Rx = Q^H b
         for(int i = size - 1; i >= 0; --i)
         {
             ValueType sum = static_cast<ValueType>(0);
