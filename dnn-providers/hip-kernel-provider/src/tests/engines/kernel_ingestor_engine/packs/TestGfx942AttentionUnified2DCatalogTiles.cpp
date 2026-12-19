@@ -266,11 +266,11 @@ TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3d
             const auto cell = headCell(kernel);
             ASSERT_TRUE(cell.has_value())
                 << "Unified2D kernel '" << kernel.name << "' does not carry its cell";
-            // The same rule Unified2D's graph match applies before declining decode.
-            if(!gfx942Unified3dServesHeadSizeRatio(std::get<0>(*cell), std::get<1>(*cell)))
-            {
-                continue;
-            }
+            // The same rule Unified2D's graph match applies before declining decode: every
+            // cell this catalog ships must be one Unified3d serves.
+            EXPECT_TRUE(gfx942Unified3dServesHeadSizeRatio(std::get<0>(*cell), std::get<1>(*cell)))
+                << "Unified2D ships kernel '" << kernel.name
+                << "' at a cell Unified3d does not serve";
             handedOff.insert(*cell);
             const auto& [headSize, ratio, dtype] = *cell;
             EXPECT_EQ(unified3dCells.count(*cell), 1U)
@@ -279,8 +279,7 @@ TEST(TestGfx942AttentionUnified2DDecodeHandoff, EveryDecodeCellHandedToUnified3d
                 << "') and hands it to Unified3d, which ships no kernel for that cell";
         }
     }
-    // Every group the 2D catalog ships is one Unified3d serves, so every cell is handed off:
-    // none handed off means the rule or a catalog changed.
+    // Every cell the 2D catalog ships is handed off; none means the catalogs are empty.
     EXPECT_FALSE(handedOff.empty()) << "no Unified2D cell is handed to Unified3d at decode";
 }
 

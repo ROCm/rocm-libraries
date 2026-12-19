@@ -409,21 +409,6 @@ TEST(TestGfx942AttentionUnified2DGeometry, TheSplitKvEngineServesDecodeAtTheRati
     }
 }
 
-/// The handoff only removes overlap while every cell this engine ships is one the split-KV
-/// engine serves: a 2D cell the shared rule refuses would stay here by accident, and a ratio
-/// added to this catalog without a split-KV cell would change a route.
-TEST(TestGfx942AttentionUnified2DGeometry, EveryShippedCellIsOneTheSplitKvEngineServes)
-{
-    for(const int64_t headSize : {64, 128})
-    {
-        for(const int64_t ratio : GFX942_UNIFIED_2D_SHIPPED_RATIOS)
-        {
-            EXPECT_TRUE(gfx942Unified3dServesHeadSizeRatio(headSize, ratio))
-                << "D" << headSize << " ratio " << ratio;
-        }
-    }
-}
-
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR
