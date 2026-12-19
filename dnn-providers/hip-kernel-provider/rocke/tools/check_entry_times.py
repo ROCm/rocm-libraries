@@ -655,7 +655,14 @@ def split_entry_shard_seconds(
             for key in on_shard
             if any(test not in keys.run_alone_cases for test in tests_of[key])
         ]
-        worker_of = worker_keys(worked, dict(keys.worker_costs), workers)
+        # One key per test the workers split, as each worker passes them.
+        worked_tests = [
+            key
+            for key in worked
+            for test in tests_of[key]
+            if test not in keys.run_alone_cases
+        ]
+        worker_of = worker_keys(worked_tests, dict(keys.worker_costs), workers)
         load = [0.0] * workers
         for key in worked:
             load[worker_of[key]] += on_worker[key]
