@@ -370,12 +370,12 @@ namespace hipblaslt::client
             auto&       preparedProblem = preparation.problems[index];
 
             set_alpha_type(
-                preparedProblem.alpha, arguments, dataTypes.computeScalar, problem.a.apiType);
+                preparedProblem.alpha, arguments, dataTypes.computeScalar, dataTypes.coefficient);
             set_beta_type(
-                preparedProblem.beta, arguments, dataTypes.computeScalar, problem.a.apiType);
+                preparedProblem.beta, arguments, dataTypes.computeScalar, dataTypes.coefficient);
             if(arguments.scaleAlpha_vector)
                 set_compute_type_value_from_double(
-                    preparedProblem.alpha, 1.0, dataTypes.computeScalar, problem.a.apiType);
+                    preparedProblem.alpha, 1.0, dataTypes.computeScalar, dataTypes.coefficient);
 
             preparedProblem.a.elements    = problem.a.allocationElements;
             preparedProblem.a.batchStride = problem.a.batchStride();

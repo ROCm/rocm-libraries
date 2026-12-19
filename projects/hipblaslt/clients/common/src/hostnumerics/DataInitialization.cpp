@@ -573,6 +573,52 @@ namespace hipblaslt::hostnumerics
                 }
         }
 
+        // The accumulator probe for complex FP16 and BF16 components stored as rows: A = 1 + i,
+        // C = 0, and B is real, c for the first half of K and -c for the second. The exact
+        // result is 0, but the running sum leaves the FP16 range (complex FP16) or BF16
+        // precision (complex BF16) before it cancels, also when a kernel keeps its accumulator
+        // in reduced precision only between chunks of K of up to 128 (K >= 1024).
+        void initializeInterleavedComplexAccumulatorProbe(const Tensor& destination,
+                                                          MatrixRole    role)
+        {
+            double magnitude = 0.0;
+            switch(destination.type())
+            {
+            case ScalarType::Float16:
+                // 32 * 2048 already exceeds the FP16 range.
+                magnitude = 2048.0;
+                break;
+            case ScalarType::BFloat16:
+                // Multiples of 1 + 2^-7 need more than the 8 significant bits of BF16.
+                magnitude = 1.0078125;
+                break;
+            default:
+                throw std::runtime_error(
+                    "The complex accumulator probe requires FP16 or BF16 components.");
+            }
+            if(role != MatrixRole::B)
+            {
+                generate(
+                    destination,
+                    GenerationRecipe::realOnly(
+                        GenerationRecipe::constant({.value = role == MatrixRole::A ? 1.0 : 0.0}),
+                        0,
+                        roc::hostnumerics::LastDimensionFastest{}));
+                return;
+            }
+            // Row 2k holds the real part of B's row k, and row 2k + 1 its imaginary part.
+            const size_t reduction = destination.shape()[0] / 2;
+            generate(
+                destination,
+                [&](std::span<const size_t> indices) {
+                    const size_t row = indices[0];
+                    if(row % 2 != 0)
+                        return 0.0;
+                    return row / 2 < reduction / 2 ? magnitude : -magnitude;
+                },
+                castConversion);
+        }
+
         void injectOneSpecial(Tensor view, std::optional<OneSpecialValue> requestedValue)
         {
             const size_t logicalElements = view.shape().elementCount();
@@ -886,7 +932,13 @@ namespace hipblaslt::hostnumerics
                           uint64_t                           seed,
                           const MatrixInitializationOptions& options)
     {
-        const auto& [forceNaN, oneSpecialValue, positiveOnly, integerExact, batchIndex] = options;
+        const auto& [forceNaN,
+                     oneSpecialValue,
+                     positiveOnly,
+                     integerExact,
+                     batchIndex,
+                     interleavedComplexRows]
+            = options;
         validateInitialization(role, initialization, oneSpecialValue, positiveOnly);
         if(integerExact.pattern != IntegerExactPattern::Standard
            && initialization != hipblaslt_initialization::integer_exact)
@@ -905,6 +957,12 @@ namespace hipblaslt::hostnumerics
            && role == MatrixRole::A)
         {
             initializeSparseK(destination, seed, integerExact.reductionAxis);
+            return;
+        }
+        if(!forceNaN && interleavedComplexRows
+           && initialization == hipblaslt_initialization::fp16_accumulator_probe)
+        {
+            initializeInterleavedComplexAccumulatorProbe(destination, role);
             return;
         }
         const auto order = roc::hostnumerics::Permutation::reverse(destination.shape().rank());
