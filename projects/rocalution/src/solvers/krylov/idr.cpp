@@ -38,20 +38,24 @@
 #include "../../utils/log.hpp"
 #include "../../utils/math_functions.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <math.h>
 #include <time.h>
+#include <type_traits>
 
 namespace rocalution
 {
+    constexpr int default_shadow_space = 4;
 
     template <class OperatorType, class VectorType, typename ValueType>
     IDR<OperatorType, VectorType, ValueType>::IDR()
     {
         log_debug(this, "IDR::IDR()", "default constructor");
 
-        this->s_    = 4;
-        this->seed_ = time(NULL);
+        this->s_             = default_shadow_space;
+        this->use_default_s_ = true;
+        this->seed_          = time(NULL);
 
         this->kappa_ = static_cast<ValueType>(0.7f);
 
@@ -129,6 +133,12 @@ namespace rocalution
         assert(this->op_ != NULL);
         assert(this->op_->GetM() == this->op_->GetN());
         assert(this->op_->GetM() > 0);
+
+        if(this->use_default_s_)
+        {
+            this->s_ = static_cast<int>(std::min<int64_t>(default_shadow_space, this->op_->GetM()));
+        }
+
         assert(static_cast<int64_t>(this->s_) <= this->op_->GetM());
 
         this->r_.CloneBackend(*this->op_);
@@ -145,6 +155,14 @@ namespace rocalution
         this->U_ = new VectorType*[this->s_];
         this->P_ = new VectorType*[this->s_];
 
+        unsigned int rank      = 0;
+        unsigned int num_procs = 1;
+        if constexpr(std::is_same_v<OperatorType, GlobalMatrix<ValueType>>)
+        {
+            rank      = this->op_->pm_->GetRank();
+            num_procs = this->op_->pm_->GetNumProcs();
+        }
+
         for(int i = 0; i < this->s_; ++i)
         {
             this->G_[i] = new VectorType;
@@ -159,7 +177,16 @@ namespace rocalution
             this->U_[i]->Allocate("u", this->op_->GetM());
             this->P_[i]->Allocate("P", this->op_->GetM());
 
-            this->P_[i]->SetRandomNormal((i + 1) * this->seed_, 0.0, 1.0);
+            auto seed = (i + 1) * this->seed_;
+            if(num_procs > 1)
+            {
+                // Give each rank a disjoint set of nonzero seeds even when callers supply
+                // different seeds. Stay within the unsigned int accepted by host srand().
+                const auto count  = std::numeric_limits<unsigned int>::max() / num_procs;
+                const auto stream = (this->seed_ % count + i) % count;
+                seed              = 1 + rank + stream * num_procs;
+            }
+            this->P_[i]->SetRandomNormal(seed, 0.0, 1.0);
         }
 
         if(this->precond_ != NULL)
@@ -271,7 +298,8 @@ namespace rocalution
         assert(this->op_ != NULL);
         assert(static_cast<int64_t>(s) <= this->op_->GetM());
 
-        this->s_ = s;
+        this->s_             = s;
+        this->use_default_s_ = false;
     }
 
     template <class OperatorType, class VectorType, typename ValueType>

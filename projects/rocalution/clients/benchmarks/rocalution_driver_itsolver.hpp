@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2022-2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,6 +24,8 @@
 #pragma once
 
 #include "rocalution_driver_itsolver_template.hpp"
+
+#include <cmath>
 
 //
 // @brief This structure is responsible of providing a base implementation
@@ -244,17 +246,24 @@ struct rocalution_driver_itsolver_default : rocalution_driver_itsolver_base<ITSO
         }
         case rocalution_enum_preconditioner::chebyshev:
         {
-            // Chebyshev preconditioner
-
-            // Determine min and max eigenvalues
-            T lambda_min;
-            T lambda_max;
-
+            T lambda_min = 0;
+            T lambda_max = 0;
             A.Gershgorin(lambda_min, lambda_max);
+
+            // For these positive bounds the magnitude of the scale of D is at most
+            // c = 1 / sqrt(lower * lambda_max). Avoid forming the product, as in Build().
+            const T lower = lambda_max / 7;
+            if(!std::isfinite(lambda_max) || !(lower > 0 && lower < lambda_max)
+               || !std::isfinite((T(1) / std::sqrt(lower)) / std::sqrt(lambda_max)))
+            {
+                rocalution_bench_errmsg << "Invalid Chebyshev bounds: " << lower << ", "
+                                        << lambda_max << std::endl;
+                return false;
+            }
 
             auto* p = new rocalution::
                 AIChebyshev<rocalution::LocalMatrix<T>, rocalution::LocalVector<T>, T>;
-            p->Set(3, lambda_max / 7.0, lambda_max);
+            p->Set(3, lower, lambda_max);
             this->m_preconditioner = p;
             break;
         }
@@ -391,9 +400,17 @@ struct rocalution_driver_itsolver_default : rocalution_driver_itsolver_base<ITSO
         }
         case rocalution_enum_preconditioner::MCGS:
         {
+            const T omega = static_cast<T>(parameters.Get(params_t::mcgs_relax));
+            if(!(omega > 0 && omega < 2))
+            {
+                rocalution_bench_errmsg << "--mcgs-relax must be strictly between 0 and 2."
+                                        << std::endl;
+                return false;
+            }
+
             auto* p = new rocalution::
                 MultiColoredGS<rocalution::LocalMatrix<T>, rocalution::LocalVector<T>, T>;
-            p->SetRelaxation(parameters.Get(params_t::mcgs_relax));
+            p->SetRelaxation(omega);
             this->m_preconditioner = p;
             break;
         }

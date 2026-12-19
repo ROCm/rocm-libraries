@@ -191,7 +191,9 @@ IDR
 ---
 The Induced Dimension Reduction method is a Krylov subspace method for solving sparse (non) symmetric linear systems :math:`Ax=b`. IDR(s) generates residuals in a sequence of nested subspaces.
 
-The dimension of the shadow space can be set by :cpp:func:`rocalution::IDR::SetShadowSpace`. The default size of the shadow space is 4.
+By default, each ``Build()`` sets the shadow space dimension to the smaller of 4 and the number of rows in the operator.
+To keep a fixed dimension across builds, call :cpp:func:`rocalution::IDR::SetShadowSpace` after ``SetOperator()`` and before ``Build()``.
+The dimension must be positive and must not exceed the number of rows on any build.
 
 :cpp:class:`rocalution::IDR`
 
@@ -216,7 +218,9 @@ The Bi-Conjugate Gradient Stabilized (l) method is a generalization of BiCGStab 
 Chebyshev iteration scheme
 ==========================
 
-The Chebyshev Iteration scheme (also known as acceleration scheme) is similar to the CG method but requires minimum and maximum eigenvalues of the operator. With a preconditioner, these are the eigenvalues of the preconditioned operator. The bounds can be given in either order. For real bounds, which includes complex values with an imaginary part of exactly 0, if the maximum eigenvalue is positive, a minimum eigenvalue that is not positive, such as the lower bound of :cpp:func:`rocalution::LocalMatrix::Gershgorin`, is replaced by the maximum eigenvalue divided by 30, which assumes that the operator is positive definite. Likewise, a maximum eigenvalue of 0 with a negative minimum eigenvalue is replaced by the minimum eigenvalue divided by 30. Bounds with a nonzero imaginary part are used as they are. If a bound is not finite or the segment between the bounds still contains 0, the program is terminated. The iteration can diverge if the maximum eigenvalue is underestimated.
+The Chebyshev Iteration scheme (also known as acceleration scheme) is similar to the CG method but requires minimum and maximum eigenvalues of the operator. With a preconditioner, these are the eigenvalues of the preconditioned operator. The bounds can be given in either order. For real bounds, which includes complex values with an imaginary part of exactly 0, if the maximum eigenvalue is positive, a minimum eigenvalue that is not positive, such as the lower bound of :cpp:func:`rocalution::LocalMatrix::Gershgorin`, is replaced by the maximum eigenvalue divided by 30, which assumes that the operator is positive definite. Likewise, a maximum eigenvalue of 0 with a negative minimum eigenvalue is replaced by the minimum eigenvalue divided by 30. Bounds with a nonzero imaginary part are used as they are.
+
+The program terminates if the segment between the resulting bounds contains 0 or if either bound, the computed midpoint, or its reciprocal is not finite. The iteration can diverge if the maximum eigenvalue is underestimated.
 
 :cpp:class:`rocalution::Chebyshev`
 

@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2021 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -59,10 +59,16 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual void Clear(void);
 
-        /** \brief Set the size of the Shadow Space */
+        /** \brief Set the shadow space dimension after SetOperator() and before Build().
+          * \details The dimension must be positive and at most the number of rows.
+          * By default, each Build() uses the smaller of 4 and the number of rows.
+          */
         ROCALUTION_EXPORT
         void SetShadowSpace(int s);
-        /** \brief Set random seed for ONB creation (seed must be greater than 0) */
+        /** \brief Set the positive random seed for the shadow space basis.
+          * \details For distributed operators, each MPI rank draws from a disjoint set of
+          * seeds. Callers can supply the same seed on all ranks or a separate seed per rank.
+          */
         ROCALUTION_EXPORT
         void SetRandomSeed(unsigned long long seed);
 
@@ -78,6 +84,7 @@ namespace rocalution
 
     private:
         int                s_;
+        bool               use_default_s_;
         unsigned long long seed_;
 
         ValueType kappa_;

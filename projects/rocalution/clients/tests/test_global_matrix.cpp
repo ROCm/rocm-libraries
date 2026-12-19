@@ -98,6 +98,18 @@ TEST_P(parameterized_global_matrix_ghost_order, ghost_order_double)
 INSTANTIATE_TEST_CASE_P(global_matrix,
                         parameterized_global_matrix_ghost_order,
                         testing::Combine(testing::Bool(), testing::Bool(), testing::Bool()));
+
+class parameterized_global_matrix_idr : public testing::TestWithParam<bool>
+{
+};
+
+TEST_P(parameterized_global_matrix_idr, idr_with_one_row_per_rank_double)
+{
+    testing_global_matrix_idr<double>(GetParam());
+}
+
+INSTANTIATE_TEST_CASE_P(global_matrix, parameterized_global_matrix_idr, testing::Bool());
+
 /*
 TEST_P(parameterized_backend, backend)
 {

@@ -41,6 +41,18 @@ def runCI =
     {
         platform, project->
 
+        // Direct GoogleTest runs miss the benchmark CLI and skip multi-rank tests.
+        if (label in ['Host', 'MPI'])
+        {
+            def pattern = label == 'Host' ? '^rocalution-bench-invalid-' : '^rocalution-test-mpi-np2$'
+            platform.runCommand(this, """#!/usr/bin/env bash
+                set -ex
+                cd "${project.paths.project_build_prefix}/build/release"
+                export LD_LIBRARY_PATH="\$PWD/src\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+                ctest -R '${pattern}' --no-tests=error --output-on-failure
+            """)
+        }
+
         def gfilter = "*checkin*"
         // Host and MPI builds are CPU-only, so the gfx90a XNACK runs add nothing there.
         commonGroovy.runTestCommand(platform, project, gfilter, !(label in ['Host', 'MPI']))

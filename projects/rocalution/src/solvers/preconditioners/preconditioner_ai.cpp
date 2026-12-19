@@ -30,12 +30,45 @@
 #include "../../base/local_vector.hpp"
 
 #include "../../utils/log.hpp"
+#include "../../utils/math_functions.hpp"
 
+#include <cmath>
 #include <complex>
-#include <math.h>
 
 namespace rocalution
 {
+    namespace
+    {
+        template <typename T>
+        struct AIChebyshevCoefficients
+        {
+            T q;
+            T c;
+            T scale;
+
+            AIChebyshevCoefficients(T a, T b)
+            {
+                // Use one continuous square-root branch along the whole segment.
+                const T sign = static_cast<T>(rocalution_segment_root_sign(a, b));
+                const T u    = std::sqrt(sign * a);
+                const T v    = std::sqrt(sign * b);
+                const T sum  = u + v;
+                q            = (v - u) / sum;
+                c            = (sign / u) / v;
+
+                // Cancel b - a in D = -2qZ using (v - u)(v + u) = sign (b - a).
+                // Divide twice to avoid forming a possibly unrepresentable square.
+                scale = (static_cast<T>(-4) * sign / sum) / sum;
+            }
+
+            bool is_finite() const
+            {
+                // For complex bounds the scale of D can overflow even when c is finite.
+                return rocalution_is_finite(c) && rocalution_is_finite(scale)
+                       && rocalution_is_finite(q);
+            }
+        };
+    }
 
     template <class OperatorType, class VectorType, typename ValueType>
     AIChebyshev<OperatorType, VectorType, ValueType>::AIChebyshev()
@@ -76,8 +109,10 @@ namespace rocalution
         log_debug(this, "AIChebyshev::Set()", p, lambda_min, lambda_max);
 
         assert(p > 0);
-        assert(lambda_min != static_cast<ValueType>(0));
-        assert(lambda_max != static_cast<ValueType>(0));
+        assert(rocalution_is_finite(lambda_min) && rocalution_is_finite(lambda_max));
+        assert(lambda_min != lambda_max);
+        assert(!rocalution_segment_contains_zero(lambda_min, lambda_max));
+        assert(AIChebyshevCoefficients<ValueType>(lambda_min, lambda_max).is_finite());
         assert(this->build_ == false);
 
         this->p_          = p;
@@ -96,69 +131,64 @@ namespace rocalution
         }
 
         assert(this->build_ == false);
+        assert(this->op_ != NULL);
+        assert(this->p_ > 0);
         this->build_ = true;
 
-        assert(this->op_ != NULL);
+        const ValueType a        = this->lambda_min_;
+        const ValueType b        = this->lambda_max_;
+        const ValueType half     = static_cast<ValueType>(0.5);
+        const ValueType one      = static_cast<ValueType>(1);
+        const ValueType two      = static_cast<ValueType>(2);
+        const ValueType midpoint = half * b + half * a;
 
-        ValueType q = (static_cast<ValueType>(1) - sqrt(this->lambda_min_ / this->lambda_max_))
-                      / (static_cast<ValueType>(1) + sqrt(this->lambda_min_ / this->lambda_max_));
-        ValueType c = static_cast<ValueType>(1) / sqrt(this->lambda_min_ * this->lambda_max_);
+        const AIChebyshevCoefficients<ValueType> coeff(a, b);
 
-        // Shifting
-        // Z = 2/(beta-alpha) [A-(beta+alpha)/2]
-        OperatorType Z;
-        Z.CloneFrom(*this->op_);
+        // Z = 2(A - midpoint I)/(b - a) can overflow even when q rounds to zero.
+        // Form D = -2qZ directly so small products survive.
+        OperatorType D;
+        D.CloneFrom(*this->op_);
+        D.AddScalarDiagonal(-midpoint);
+        D.Scale(coeff.scale);
 
-        Z.AddScalarDiagonal(static_cast<ValueType>(-1) * (this->lambda_max_ + this->lambda_min_)
-                            / (static_cast<ValueType>(2)));
-        Z.Scale(static_cast<ValueType>(2) / (this->lambda_max_ - this->lambda_min_));
+        // Accumulate w I + sum S_k, where S_k = 2w (-q)^k T_k(Z).
+        // For small c, halve the series to leave room for large terms. Otherwise
+        // keep the full terms so we neither lose tiny products nor need to form 2c.
+        const ValueType w  = std::abs(coeff.c) < 1 ? half : one;
+        const ValueType q2 = coeff.q * coeff.q;
+        OperatorType    Skm2;
+        Skm2.CloneFrom(D);
+        if(w != one)
+        {
+            Skm2.Scale(w);
+        }
 
-        // Chebyshev formula/series of 1/x on [alpha, beta]
-        // ai = I c_0 / 2 + sum_{k = 1}^{p + 1} c_k T_k, with c_k = 2 c (-q)^k
-        // Tk = 2 Z T_k-1 - T_k-2
+        // S_k = D S_{k-1} - q^2 S_{k-2}, starting with S_0 = 2w I and S_1 = w D.
+        OperatorType Skm1;
+        Skm1.CloneBackend(*this->op_);
+        Skm1.MatrixMult(D, Skm2);
+        Skm1.AddScalarDiagonal(-two * w * q2);
 
-        // 1st and 2nd term
-        // T_0 = I, T_1 = Z
-        // ai = I c_0 / 2 + c_1 Z
-        ValueType c0_half = c;
-        c                 = c * static_cast<ValueType>(-2) * q;
+        this->AIChebyshev_.CloneFrom(Skm2);
+        this->AIChebyshev_.AddScalarDiagonal(w);
+        this->AIChebyshev_.MatrixAdd(Skm1, one, one, true);
 
-        this->AIChebyshev_.CloneFrom(Z);
-        this->AIChebyshev_.Scale(c);
-        this->AIChebyshev_.AddScalarDiagonal(c0_half);
-
-        OperatorType Tkm2;
-        Tkm2.CloneFrom(Z);
-
-        // T_2 = 2*Z*Z - I
-        // + c (2*Z*Z - I)
-        OperatorType Tkm1;
-        Tkm1.CloneBackend(*this->op_);
-        Tkm1.MatrixMult(Z, Z);
-        Tkm1.Scale(static_cast<ValueType>(2));
-        Tkm1.AddScalarDiagonal(static_cast<ValueType>(-1));
-
-        c = c * static_cast<ValueType>(-1) * q;
-        this->AIChebyshev_.MatrixAdd(Tkm1, static_cast<ValueType>(1), c, true);
-
-        // T_k = 2 Z T_k-1 - T_k-2
-        OperatorType Tk;
-        Tk.CloneBackend(*this->op_);
+        OperatorType Sk;
+        Sk.CloneBackend(*this->op_);
 
         for(int i = 2; i <= this->p_; ++i)
         {
-            Tk.MatrixMult(Z, Tkm1);
-            Tk.MatrixAdd(Tkm2, static_cast<ValueType>(2), static_cast<ValueType>(-1), true);
-
-            c = c * static_cast<ValueType>(-1) * q;
-            this->AIChebyshev_.MatrixAdd(Tk, static_cast<ValueType>(1), c, true);
+            Sk.MatrixMult(D, Skm1);
+            Sk.MatrixAdd(Skm2, one, -q2, true);
+            this->AIChebyshev_.MatrixAdd(Sk, one, one, true);
 
             if(i + 1 <= this->p_)
             {
-                Tkm2.CloneFrom(Tkm1);
-                Tkm1.CloneFrom(Tk);
+                Skm2.CloneFrom(Skm1);
+                Skm1.CloneFrom(Sk);
             }
         }
+        this->AIChebyshev_.Scale(coeff.c / w);
 
         log_debug(this, "AIChebyshev::Build()", this->build_, " #*# end");
     }

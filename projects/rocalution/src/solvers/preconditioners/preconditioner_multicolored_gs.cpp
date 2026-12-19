@@ -32,6 +32,7 @@
 #include "../../base/local_vector.hpp"
 
 #include "../../utils/log.hpp"
+#include "../../utils/math_functions.hpp"
 
 #include <complex>
 
@@ -63,6 +64,11 @@ namespace rocalution
 
         // Without decomposition, Build applies omega to the matrix
         assert(this->build_ == false || this->decomp_ == true);
+        assert(rocalution_is_finite(omega));
+        if(std::imag(omega) == 0)
+        {
+            assert(std::real(omega) > 0 && std::real(omega) < 2);
+        }
 
         this->omega_ = omega;
     }
