@@ -3411,7 +3411,8 @@ namespace rocalution
     bool HIPAcceleratorMatrixCSR<ValueType>::ExtractInverseDiagonal(
         BaseVector<ValueType>* vec_inv_diag) const
     {
-        if(this->nnz_ > 0)
+        const int ndiag = std::min(this->nrow_, this->ncol_);
+        if(ndiag > 0)
         {
             assert(vec_inv_diag != NULL);
 
@@ -3419,11 +3420,10 @@ namespace rocalution
                 = dynamic_cast<HIPAcceleratorVector<ValueType>*>(vec_inv_diag);
 
             assert(cast_vec_inv_diag != NULL);
-            assert(cast_vec_inv_diag->size_ >= std::min(this->nrow_, this->ncol_));
+            assert(cast_vec_inv_diag->size_ >= ndiag);
 
-            int  nrow = this->nrow_;
             dim3 BlockSize(this->local_backend_.HIP_block_size);
-            dim3 GridSize(nrow / this->local_backend_.HIP_block_size + 1);
+            dim3 GridSize((ndiag - 1) / this->local_backend_.HIP_block_size + 1);
 
             int* d_detect_zero_diag = NULL;
             allocate_hip(1, &d_detect_zero_diag);
@@ -3433,7 +3433,7 @@ namespace rocalution
                 GridSize,
                 BlockSize,
                 0,
-                HIPSTREAM(_get_backend_descriptor()->HIP_stream_current)>>>(nrow,
+                HIPSTREAM(_get_backend_descriptor()->HIP_stream_current)>>>(ndiag,
                                                                             this->mat_.row_offset,
                                                                             this->mat_.col,
                                                                             this->mat_.val,
@@ -3448,8 +3448,8 @@ namespace rocalution
             {
                 LOG_VERBOSE_INFO(
                     2,
-                    "*** warning: in HIPAcceleratorMatrixCSR::ExtractInverseDiagonal() a zero has "
-                    "been detected on the diagonal. It has been replaced with one to avoid inf");
+                    "*** warning: in HIPAcceleratorMatrixCSR::ExtractInverseDiagonal() missing or "
+                    "zero diagonal entries have been replaced with one");
             }
             free_hip(&d_detect_zero_diag);
             CHECK_HIP_ERROR(__FILE__, __LINE__);

@@ -1196,6 +1196,67 @@ TYPED_TEST(preconditioners, jacobi_scales_by_the_inverse_diagonal)
     expect_near(values_of(*out), jacobi(ref, r), scaled_tol<T>(1e-15));
 }
 
+TYPED_TEST(preconditioners, jacobi_and_tns_treat_missing_and_stored_zero_diagonals_as_one)
+{
+    using T = typename TypeParam::value_type;
+    // The reference matrices have ones where the inputs have a zero diagonal.
+    // For TNS, cover K = I - L + L^2 also when L^2 or L itself has no entries.
+    const std::vector<std::pair<std::string, Csr<T>>> cases = {
+        {"one zero", from_dense<T>(3, 3, {2, -1, 0, -1, 1, -1, 0, -1, 4})},
+        {"empty middle row", from_dense<T>(3, 3, {2, 0, -1, 0, 1, 0, -1, 0, 4})},
+        {"zero diagonal", from_dense<T>(2, 2, {1, -1, -1, 1})},
+        {"upper triangular", from_dense<T>(2, 2, {1, 1, 0, 2})},
+        {"zero matrix", from_dense<T>(2, 2, {1, 0, 0, 1})},
+    };
+    for(const auto& [name, ref] : cases)
+    {
+        SCOPED_TRACE(name);
+        const auto stored
+            = transformed(ref, [](int i, int j, T v) { return i == j && v == T(1) ? T(0) : v; });
+        const auto           missing = filtered(stored, [](int, int, T v) { return v != T(0); });
+        const std::vector<T> r(ref.n, 2);
+        const auto           expected_jacobi = jacobi(ref, r);
+        const auto           expected_tns    = truncated_neumann(ref, r);
+
+        auto check = [&](const Csr<T>& input, Format f) {
+            SCOPED_TRACE(format_name(f));
+            auto A = this->make(input, f);
+            ASSERT_EQ(A->GetFormat(), f.id);
+
+            rocalution::Jacobi<Matrix<T>, Vector<T>, T> p;
+            p.SetOperator(*A);
+            p.Build();
+            expect_near(apply(p, *A, r), expected_jacobi, 0.0);
+            EXPECT_EQ(A->GetFormat(), f.id);
+
+            for(bool implicit : {true, false})
+            {
+                SCOPED_TRACE(implicit ? "implicit" : "explicit");
+                rocalution::TNS<Matrix<T>, Vector<T>, T> tns;
+                tns.Set(implicit);
+                tns.SetOperator(*A);
+                // The second build reuses L_, which can retain the input format even when empty.
+                for(int pass = 0; pass < 2; ++pass)
+                {
+                    SCOPED_TRACE(pass);
+                    tns.Build();
+                    expect_near(apply(tns, *A, r), expected_tns, 0.0);
+                    EXPECT_EQ(A->GetFormat(), f.id);
+                }
+            }
+        };
+
+        for(bool store_zero : {true, false})
+        {
+            SCOPED_TRACE(store_zero ? "stored zero" : "missing diagonal");
+            const auto& input = store_zero ? stored : missing;
+            check(input, {rocalution::CSR, 1});
+            check(input, {rocalution::COO, 1});
+            check(input, {rocalution::ELL, 1});
+        }
+    }
+}
+
 // Without entries there is no inverse diagonal, and Solve copies the right-hand side
 TYPED_TEST(preconditioners, jacobi_of_a_matrix_without_entries_is_the_identity)
 {
@@ -1955,6 +2016,47 @@ TYPED_TEST(preconditioners, tns_applies_the_truncated_neumann_series)
         p.SetOperator(*A);
         p.Build();
         expect_near(apply(p, *A, r), truncated_neumann(ref, r), scaled_tol<T>(1e-14));
+    }
+}
+
+TYPED_TEST(preconditioners, tns_keeps_both_lower_entries_with_descending_dia_offsets)
+{
+    using T = typename TypeParam::value_type;
+    // The last row has no diagonal and its two lower entries arrive in column order 1, 0.
+    const std::vector<T> dense = {1, 0, 1, 0, 1, 2, 1, 2, 0};
+    const int            n = 3, ndiag = 5;
+    int*                 offset = nullptr;
+    T*                   val    = nullptr;
+    rocalution::allocate_host(ndiag, &offset);
+    rocalution::allocate_host(n * ndiag, &val);
+    for(int d = 0; d < ndiag; ++d)
+    {
+        offset[d] = n - 1 - d;
+        for(int i = 0; i < n; ++i)
+        {
+            const int j    = i + offset[d];
+            val[d * n + i] = j >= 0 && j < n ? dense[i * n + j] : T(0);
+        }
+    }
+
+    Matrix<T> A;
+    A.SetDataPtrDIA(&offset, &val, "descending", n * ndiag, n, n, ndiag);
+    if(this->backend() == Backend::Accelerator)
+    {
+        A.MoveToAccelerator();
+    }
+
+    // Dinv = I and L^2 = 0, so applying (I - L)^T (I - L) to e_2 gives [-1, -2, 1].
+    const std::vector<T> r = {0, 0, 1};
+    for(bool implicit : {true, false})
+    {
+        SCOPED_TRACE(implicit ? "implicit" : "explicit");
+        rocalution::TNS<Matrix<T>, Vector<T>, T> p;
+        p.Set(implicit);
+        p.SetOperator(A);
+        p.Build();
+        EXPECT_EQ(apply(p, A, r), (std::vector<T>{-1, -2, 1}));
+        EXPECT_EQ(A.GetFormat(), rocalution::DIA);
     }
 }
 
