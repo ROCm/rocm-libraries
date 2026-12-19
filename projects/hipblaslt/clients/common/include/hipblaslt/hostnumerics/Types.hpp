@@ -8,6 +8,7 @@
 #include "datatype_interface.hpp"
 
 #include <complex>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <hip/hip_bfloat16.h>
@@ -15,12 +16,14 @@
 #include <hipblaslt/hipblaslt-export.h>
 #include <hipblaslt/hipblaslt-types.h>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <roc/hostnumerics/tensor.hpp>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace hipblaslt::hostnumerics
 {
@@ -106,6 +109,29 @@ namespace hipblaslt::hostnumerics
         if(const auto mapped = getScalarType(type))
             return *mapped;
         throw std::runtime_error("hipBLASLt data type has no HostNumerics scalar mapping.");
+    }
+
+    // HIP_C_16F and HIP_C_16BF elements interleave an FP16 or BF16 real and imaginary
+    // component and have no HostNumerics scalar type. The client initializes, stores and
+    // checks their components and computes with exactly decoded ComplexFloat32 values.
+    inline std::optional<ScalarType> getInterleavedComplexComponentType(hipDataType type) noexcept
+    {
+        switch(type)
+        {
+        case HIP_C_16F:
+            return ScalarType::Float16;
+        case HIP_C_16BF:
+            return ScalarType::BFloat16;
+        default:
+            return std::nullopt;
+        }
+    }
+
+    // The type that holds values of `type` in host computations.
+    inline ScalarType decodedScalarType(hipDataType type)
+    {
+        return getInterleavedComplexComponentType(type) ? ScalarType::ComplexFloat32
+                                                        : scalarType(type);
     }
 
     template <typename T>
@@ -218,6 +244,92 @@ namespace hipblaslt::hostnumerics
     inline ScalarType referenceComputeType(hipDataType type)
     {
         return type == HIP_R_32I ? ScalarType::Float64 : scalarType(type);
+    }
+
+    namespace detail
+    {
+        inline ptrdiff_t componentOffset(ptrdiff_t elementOffset)
+        {
+            if(elementOffset > std::numeric_limits<ptrdiff_t>::max() / 2
+               || elementOffset < std::numeric_limits<ptrdiff_t>::min() / 2)
+                throw std::overflow_error("Interleaved complex component offset overflows.");
+            return 2 * elementOffset;
+        }
+    } // namespace detail
+
+    // Views the interleaved complex elements of a column-major `layout` as a real matrix with
+    // twice as many rows: element (i, j) has its real component in row 2i and its imaginary
+    // component in row 2i + 1.
+    inline Layout interleavedComplexRowsLayout(const Layout& layout)
+    {
+        const auto elementDimensions = layout.shape().dimensions();
+        if(elementDimensions.empty() || (elementDimensions[0] > 1 && layout.stride(0) != 1))
+            throw std::invalid_argument("Interleaved complex rows require a unit row stride.");
+        if(elementDimensions[0] > std::numeric_limits<size_t>::max() / 2)
+            throw std::overflow_error("Interleaved complex row count overflows.");
+        std::vector<size_t>    dimensions(elementDimensions.begin(), elementDimensions.end());
+        std::vector<ptrdiff_t> strides{1};
+        dimensions[0] *= 2;
+        for(size_t axis = 1; axis < dimensions.size(); ++axis)
+            strides.push_back(detail::componentOffset(layout.stride(axis)));
+        return Layout(::roc::hostnumerics::Shape(std::move(dimensions)),
+                      std::move(strides),
+                      detail::componentOffset(layout.offset()));
+    }
+
+    // Adds a trailing axis of extent 2 that selects the real or the imaginary component of
+    // each interleaved complex element of `layout`.
+    inline Layout interleavedComplexComponentsLayout(const Layout& layout)
+    {
+        const auto             elementDimensions = layout.shape().dimensions();
+        std::vector<size_t>    dimensions(elementDimensions.begin(), elementDimensions.end());
+        std::vector<ptrdiff_t> strides;
+        strides.reserve(dimensions.size() + 1);
+        for(size_t axis = 0; axis < dimensions.size(); ++axis)
+            strides.push_back(detail::componentOffset(layout.stride(axis)));
+        dimensions.push_back(2);
+        strides.push_back(1);
+        return Layout(::roc::hostnumerics::Shape(std::move(dimensions)),
+                      std::move(strides),
+                      detail::componentOffset(layout.offset()));
+    }
+
+    // Decodes components laid out by interleavedComplexComponentsLayout exactly to
+    // contiguous ComplexFloat32 values with the leading shape.
+    inline Tensor decodeInterleavedComplex(const Tensor& components)
+    {
+        const auto componentDimensions = components.shape().dimensions();
+        if(componentDimensions.empty() || componentDimensions.back() != 2)
+            throw std::invalid_argument(
+                "Interleaved complex components require a trailing axis of extent 2.");
+        auto widened = std::make_shared<Tensor>(
+            components.copyConvertedTo(ScalarType::Float32,
+                                       Layout::contiguousLastDimensionFastest(components.shape()),
+                                       castConversion));
+        const std::vector<size_t> dimensions(componentDimensions.begin(),
+                                             componentDimensions.end() - 1);
+        const auto                storage = widened->rawEncodedBackingStorage();
+        return Tensor::shareExternalMutableBackingStorage(
+            ScalarType::ComplexFloat32,
+            Layout::contiguousLastDimensionFastest(::roc::hostnumerics::Shape(dimensions)),
+            std::move(widened),
+            storage);
+    }
+
+    // Rounds each component of the ComplexFloat32 `values` once into `components`, which has
+    // the shape of `values` and a trailing axis of extent 2.
+    inline void encodeInterleavedComplex(const Tensor& values, const Tensor& components)
+    {
+        if(values.type() != ScalarType::ComplexFloat32)
+            throw std::invalid_argument("Interleaved complex values must be ComplexFloat32.");
+        // A ComplexFloat32 element stores its real and imaginary Float32 components in order.
+        const Tensor parts = Tensor::shareExternalMutableBackingStorage(
+            ScalarType::Float32,
+            interleavedComplexComponentsLayout(values.layout()),
+            std::make_shared<Tensor>(values),
+            values.rawEncodedBackingStorage());
+        components.copyLogicalElementsFrom(
+            parts.copyConvertedTo(components.type(), castConversion));
     }
 
     // Copies an encoded buffer into Tensor-owned storage. The explicit-byte

@@ -301,6 +301,33 @@ TEST(HostUnitMatmulDataTypes, smoke_PreservesImplicitComplexComputeInputs)
     EXPECT_EQ(doubleDataTypes.coefficient, HIP_C_64F);
 }
 
+// The device keeps the real compute input type; alpha and beta are complex FP32.
+TEST(HostUnitMatmulDataTypes, smoke_ComplexLowPrecisionTakesComplexFloatCoefficients)
+{
+    for(const hipDataType type : {HIP_C_16F, HIP_C_16BF})
+    {
+        auto arguments   = baseArguments();
+        arguments.a_type = type;
+        arguments.b_type = type;
+        arguments.c_type = type;
+        arguments.d_type = type;
+        arguments.alpha  = 2;
+        arguments.alphai = -3;
+        arguments.beta   = 0.5;
+        arguments.betai  = 4;
+
+        const auto dataTypes = hipblaslt::client::resolveMatmulDataTypes(arguments);
+        EXPECT_EQ(dataTypes.computeInputA, HIP_R_32F);
+        EXPECT_EQ(dataTypes.computeInputB, HIP_R_32F);
+        EXPECT_EQ(dataTypes.coefficient, HIP_C_32F);
+
+        const auto preparation = prepare(arguments);
+        ASSERT_EQ(preparation.problems.size(), 1);
+        EXPECT_EQ(preparation.problems.front().alpha.cf, std::complex<float>(2.0f, -3.0f));
+        EXPECT_EQ(preparation.problems.front().beta.cf, std::complex<float>(0.5f, 4.0f));
+    }
+}
+
 TEST(HostUnitMatmulProblem, smoke_PreservesZeroBatchAsEmptyWork)
 {
     auto arguments        = baseArguments();

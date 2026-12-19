@@ -174,9 +174,11 @@ namespace hipblaslt::client
         MatmulDataTypes types;
         types.computeScalar = computeTypeToRealDataType(arguments.compute_type);
         std::tie(types.computeInputA, types.computeInputB) = resolveComputeInputTypes(arguments);
+        // Complex FP16 and BF16 GEMMs take complex FP32 alpha and beta.
         types.coefficient = arguments.a_type == HIP_C_32F || arguments.a_type == HIP_C_64F
                                 ? arguments.a_type
-                                : types.computeScalar;
+                            : hipblaslt_complex::is_lowp(arguments.a_type) ? HIP_C_32F
+                                                                           : types.computeScalar;
         types.bias        = derive_unset_bias_type(arguments);
         types.auxiliary   = resolveAuxiliaryType(arguments);
 
