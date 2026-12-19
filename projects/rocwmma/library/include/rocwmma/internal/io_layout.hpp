@@ -465,7 +465,13 @@ namespace rocwmma
                                                        : RegisterLayout::Format::SOA_INT>;
 
         // Fragments will keep storage register layout.
-        using FragmentLayout = StorageLayout;
+        // Without a data layout (void), there is no storage register layout. These fragments
+        // are loaded and stored through row_major or col_major fragments, so they adopt the
+        // row_major storage register layout which is the mma-friendly SOA format.
+        using FragmentLayout
+            = conditional_t<is_same_v<DataLayoutT, void>,
+                            RegisterLayout::Storage<MatrixLayout, ::rocwmma::DataLayout::RowMajor>,
+                            StorageLayout>;
 
         // Vector size properties derived from the matrix layout
         constexpr static uint32_t MaxVW = layout_traits<MatrixLayout>::MaxVectorWidth;
@@ -491,10 +497,11 @@ namespace rocwmma
         using DataLayout = DataLayout::template Array1d<DataLayoutT>;
 
         // Matrix Layouts
+        // Without a data layout (void), select the col_major matrix layout (see FragmentLayout).
         using BaseMatrixLayout
-            = conditional_t<is_same_v<DataLayoutT, col_major>,
-                            MatrixLayout::RowOrthoInt<BlockDim, BlockK, DataT, MmaDim, SplitK>,
-                            MatrixLayout::RowInlineInt<BlockDim, BlockK, DataT, MmaDim, SplitK>>;
+            = conditional_t<is_same_v<DataLayoutT, row_major>,
+                            MatrixLayout::RowInlineInt<BlockDim, BlockK, DataT, MmaDim, SplitK>,
+                            MatrixLayout::RowOrthoInt<BlockDim, BlockK, DataT, MmaDim, SplitK>>;
 
         // Select final matrix layout from cooperative mode
         using MatrixLayout = conditional_t<
@@ -514,7 +521,13 @@ namespace rocwmma
                                                        ? RegisterLayout::Format::WMMA_INPUT_GFX11
                                                        : RegisterLayout::Format::SOA_INT>;
         // Fragments will keep storage register layout.
-        using FragmentLayout = StorageLayout;
+        // Without a data layout (void), there is no storage register layout. These fragments
+        // are loaded and stored through row_major or col_major fragments, so they adopt the
+        // col_major storage register layout which is the mma-friendly SOA format.
+        using FragmentLayout
+            = conditional_t<is_same_v<DataLayoutT, void>,
+                            RegisterLayout::Storage<MatrixLayout, ::rocwmma::DataLayout::ColMajor>,
+                            StorageLayout>;
 
         // Vector size properties derived from the matrix layout
         constexpr static uint32_t MaxVW = layout_traits<MatrixLayout>::MaxVectorWidth;
@@ -563,9 +576,16 @@ namespace rocwmma
                                                      ? RegisterLayout::Format::WMMA_ACC_GFX11
                                                      : RegisterLayout::Format::ACC_INT_A_MAJOR>;
 
-        // Fragments will keep mma register layout.
-        using FragmentLayout
+        // Fragments will keep mma register layout, unless they can't be mma operands:
+        // - Cooperative fragments only hold a part of the block in each wave (see MmaConfig).
+        // - Small block sizes have no valid mma register layout (e.g., MmaDim < 16).
+        // These keep the storage register layout instead.
+        using MmaFragmentLayout
             = RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>;
+        using FragmentLayout = conditional_t<SchedulerTraits::is_cooperative
+                                                 || !layout_traits<MmaFragmentLayout>::is_valid,
+                                             StorageLayout,
+                                             MmaFragmentLayout>;
 
         // Vector size properties derived from the matrix layout
         constexpr static uint32_t MaxVW = layout_traits<MatrixLayout>::MaxVectorWidth;
@@ -575,6 +595,8 @@ namespace rocwmma
     template <uint32_t BlockDim, uint32_t BlockK, typename DataT, typename Scheduler>
     struct IOLayoutInt<accumulator, BlockDim, BlockK, DataT, void, Scheduler>
     {
+        using SchedulerTraits = scheduler_traits<Scheduler>;
+
         // Select an appropriate MmaDim
         constexpr static uint32_t MmaDim = detail::MmaDimSelector<BlockDim, DataT>::Result;
 
@@ -590,9 +612,16 @@ namespace rocwmma
                                                      ? RegisterLayout::Format::WMMA_ACC_GFX11
                                                      : RegisterLayout::Format::ACC_INT_A_MAJOR>;
 
-        // Fragments will keep mma interleaved layout.
-        using FragmentLayout
+        // Fragments will keep mma interleaved layout, unless they can't be mma operands
+        // (see above). These are loaded and stored through row_major or col_major fragments,
+        // so they adopt the row_major storage register layout.
+        using MmaFragmentLayout
             = RegisterLayout::MmaAcc<MmaDim, DataT, true, RegisterLayout::Format::ACC_INT_A_MAJOR>;
+        using FragmentLayout = conditional_t<
+            SchedulerTraits::is_cooperative || !layout_traits<MmaFragmentLayout>::is_valid,
+            typename IOLayoutInt<accumulator, BlockDim, BlockK, DataT, row_major, Scheduler>::
+                StorageLayout,
+            MmaFragmentLayout>;
     };
 
 } // namespace rocwmma

@@ -196,6 +196,55 @@ namespace rocwmma
         }
     }
 
+    template <uint32_t BlockM,
+              uint32_t BlockN,
+              typename DataT,
+              typename DataLayout,
+              typename Scheduler>
+    __global__ void
+        LoadStoreMatrixCoopSyncAcc(uint32_t m, uint32_t n, DataT const* in, DataT* out, uint32_t ld)
+    {
+        if constexpr(FragSize_guard<BlockM,
+                                    BlockN,
+                                    DataT,
+                                    DataLayout,
+                                    Constants::AMDGCN_WAVE_SIZE,
+                                    Constants::AMDGCN_CURRENT_ARCH_ID>::enable()
+                     && CooperativePredicates<accumulator, BlockM, BlockN, DataT, Scheduler>::
+                         enable())
+        {
+            // Mapping:
+            // Incoming -> Matrix C (Row4T)
+            // BlockM -> BlockM
+            // BlockN -> BlockN
+            // <Dummy> -> BlockK
+            auto frag = fragment<accumulator, BlockM, BlockN, 1, DataT, DataLayout, Scheduler>();
+
+            using Mapping = MappingUtil<BlockM, BlockN, DataT, DataLayout>;
+
+            auto workgroupDim      = Mapping::workgroupDim();
+            auto waveCoord         = Mapping::waveCoord();
+            auto currentBlockCoord = Mapping::blockCoord();
+
+            // Start at the first block in WG coverage
+            auto startBlockCoord = currentBlockCoord - waveCoord;
+
+            // Do cooperative loads for all blocks covered by WG
+            for(int i = 0; i < get<0>(workgroupDim); i++)
+            {
+                for(int j = 0; j < get<1>(workgroupDim); j++)
+                {
+                    // Map, load and store.
+                    auto  blockCoord = startBlockCoord + make_coord2d(i, j);
+                    auto* read       = Mapping::dataCoord(in, Mapping::matrixCoord(blockCoord), ld);
+                    auto* write = Mapping::dataCoord(out, Mapping::matrixCoord(blockCoord), ld);
+                    load_matrix_sync(frag, read, ld);
+                    store_matrix_sync(write, frag, ld);
+                }
+            }
+        }
+    }
+
 } // namespace rocwmma
 
 #endif // ROCWMMA_DEVICE_LOAD_STORE_MATRIX_COOP_SYNC_HPP
