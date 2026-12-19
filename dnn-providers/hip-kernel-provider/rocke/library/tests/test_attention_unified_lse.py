@@ -176,7 +176,8 @@ def test_gfx942_4warp_cohort_is_ineligible_when_lse_is_on():
         num_seqs=1,
         max_seqlen_q=256,
         max_seqlen_k=256,
-        sliding_window=64,
+        # GQA D128 windows up to 512 take the K-sliced ring instead.
+        sliding_window=600,
     )
     assert au._gfx942_4warp_route(swa, "gfx942") is not None
     assert au._gfx942_4warp_route(replace(swa, emit_lse=True), "gfx942") is None

@@ -2258,7 +2258,7 @@ policy back into the source.
 | `_select_2d_block_m_per_warp(problem)` | 16 / 32 |
 | `_select_2d_waves_per_eu(problem)` | None / 2 / 3 |
 | `_enable_mfma_32x32(problem)` | True for bf16 long-prefill no-SW |
-| `_enable_transposed_qk_32x32(problem)` | gated on dtype, head_size, seq lens, sinks, softcap, sliding_window |
+| `_enable_transposed_qk_32x32(problem)` | gated on dtype, head_size, seq lens, sinks (bar the gfx950 multi-batch sink cohort), softcap, sliding_window |
 | `_enable_register_pv(problem)` | currently hard-disabled; lift carefully |
 | `_enable_fp8_mfma_qk(problem)` | requires `kv_storage_dtype = "fp8e4m3"` |
 | `use_2d_kernel(problem)` | 2D vs 3D split-KV — depends on `num_2d_prgms` vs target |

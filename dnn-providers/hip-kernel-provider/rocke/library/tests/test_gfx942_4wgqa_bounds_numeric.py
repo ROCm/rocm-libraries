@@ -4,10 +4,12 @@
 or block-table entries.
 
 The lean natural-QK body (head_size 192 and 256 bf16 causal prefill) walks 64-key
-tiles and 128-row Q blocks; the D128 body (sliding-window prefill, and any D128
-shape the 4-warp tuning spec is pinned to, decode included) walks 32- or 64-key
-tiles and 128-row Q blocks (32 tokens when head-folded). When a sequence length is
-not a tile multiple, the last tile covers keys and rows past the sequence.
+tiles and 128-row Q blocks; the D128 body (GQA sliding-window prefill with a window
+over 512, and any D128 shape the 4-warp tuning spec is pinned to, decode included)
+walks 32- or 64-key tiles and 128-row Q blocks (32 tokens when head-folded). GQA
+D128 windows up to 512 run the K-sliced ring body instead, which walks 64-key tiles.
+When a sequence length is not a tile multiple, the last tile covers keys and rows
+past the sequence.
 
 Q: the rows past the sequence are never stored, but their loads must stay inside Q. An over-read
 only faults when it leaves Q's allocation and the pages behind it are unmapped. That is only
@@ -56,35 +58,47 @@ _TAIL_MIN_BYTES = 12 << 20
 _TAIL_ALIGN_BYTES = 2 << 20
 
 
-def _tail_array(values, dtype: str) -> DeviceArray:
-    """``values`` (float32, exact in ``dtype``) as a device array at the very end of its own
-    allocation. Allocate it before anything else in the process."""
-    host = encode_half(values, dtype)
+def _tail_device(host: np.ndarray, dtype: str | None = None) -> DeviceArray:
+    """``host`` as a device array at the very end of its own allocation. Allocate it
+    before anything else in the process."""
     span = (
         -(-max(_TAIL_MIN_BYTES, host.nbytes) // _TAIL_ALIGN_BYTES) * _TAIL_ALIGN_BYTES
     )
     buffer = np.zeros(span // host.itemsize, host.dtype)
     buffer[buffer.size - host.size :] = host.reshape(-1)
-    return DeviceArray(buffer, dtype).view(host.shape, offset=buffer.size - host.size)
+    device = DeviceArray(buffer) if dtype is None else DeviceArray(buffer, dtype)
+    return device.view(host.shape, offset=buffer.size - host.size)
+
+
+def _tail_array(values, dtype: str) -> DeviceArray:
+    """``values`` (float32, exact in ``dtype``) as a device array at the very end of its own
+    allocation. Allocate it before anything else in the process."""
+    return _tail_device(encode_half(values, dtype), dtype)
 
 
 def _paged_inputs(c):
     """Q at the end of its allocation (made first), random K/V (float32 values exact in the
     dtype), each sequence's own blocks in a poisoned block table, and the sequence lengths.
+    With ``exact_table`` the block table is made first instead, at the end of its
+    allocation, one entry per block of the longest sequence and no padding: a page-id read
+    past the last sequence's blocks leaves the allocation.
     """
     seqs, hq, hkv, d, bs, dt = c["seqs"], c["hq"], c["hkv"], c["d"], c["bs"], c["dt"]
     rng = np.random.default_rng(c["seed"])
     total_q = sum(s for s, _ in seqs)
-    q = round_to_half(rng.standard_normal((total_q, hq, d), dtype=np.float32), dt)
-    q_device = _tail_array(q, dt)
     kv_lens = [k for _, k in seqs]
     pages = [-(-k // bs) for k in kv_lens]
     nblocks = sum(pages) + 3
+    bt = own_blocks(kv_lens, bs, nblocks, rng)
+    bt_device = _tail_device(bt) if c.get("exact_table") else None
+    q = round_to_half(rng.standard_normal((total_q, hq, d), dtype=np.float32), dt)
+    q_device = DeviceArray(encode_half(q, dt), dt) if bt_device else _tail_array(q, dt)
     kc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
     vc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
-    bt = own_blocks(kv_lens, bs, nblocks, rng)
     k_store, v_store = encode_half(kc, dt), encode_half(vc, dt)
     poisoned = poison(k_store, v_store, bt, kv_lens, bs, c["poison"], dt)
+    if bt_device is None:
+        bt_device = DeviceArray(poisoned)
     return SimpleNamespace(
         q=q,
         q_device=q_device,
@@ -93,7 +107,7 @@ def _paged_inputs(c):
         k_device=DeviceArray(k_store, dt),
         v_device=DeviceArray(v_store, dt),
         bt=bt,
-        bt_device=DeviceArray(poisoned),
+        bt_device=bt_device,
         pages=pages,
         nblocks=nblocks,
         dtype=dt,
@@ -121,9 +135,11 @@ def _launch_production(x, seqs, hq, hkv, d, bs, window):
     """Launch through the production route; return O and the name of the kernel that ran (the
     case runs in a fresh process, so the kernel caches hold only what it launched)."""
     problem = _problem(x, seqs, hq, hkv, d, bs, window)
-    assert (
-        au._gfx942_4warp_route(problem, "gfx942") is not None
-    ), "case must exercise a 4-warp body"
+    assert au._gfx942_4warp_route(
+        problem, "gfx942"
+    ) is not None or au._gfx942_window_ring_prefill(
+        problem, "gfx942"
+    ), "case must exercise a 4-warp or window-ring body"
     out = launch_unified(
         problem,
         x.q_device,
@@ -243,6 +259,11 @@ LEAN = [
     _case("d256_kv_far", [(232, 232)], 8, 2, 256, 16, "_4wgqa"),
 ]
 
+# A window over 512 keeps GQA D128 prefill on the 4-warp body; it still clips the
+# longer sequences.
+_D128_4WARP_WINDOW = 600
+_RING = "_ksring_rd2"
+
 D128_SWA = [
     _case(
         f"{_seqs_id(seqs)}_{dt}_h{hq}_{hkv}_bs{bs}",
@@ -253,7 +274,7 @@ D128_SWA = [
         bs,
         suffix,
         dt=dt,
-        window=64,
+        window=_D128_4WARP_WINDOW,
     )
     for seqs in ([(129, 129)], [(339, 367)], [(513, 513), (77, 2001), (1023, 1023)])
     for dt, hq, hkv, bs, suffix in [
@@ -263,7 +284,7 @@ D128_SWA = [
         ("bf16", 32, 8, 64, "_4wgqa"),
     ]
 ] + [
-    _case(id, seqs, 8, 2, 128, bs, suffix, window=64, poison=mode)
+    _case(id, seqs, 8, 2, 128, bs, suffix, window=_D128_4WARP_WINDOW, poison=mode)
     for id, seqs, bs, suffix, mode in [
         ("fold_q_tail", [(240, 512)], 16, "_4wgqa_fold", "far"),
         ("fold_ragged_q_tail", [(100, 128), (240, 512)], 16, "_4wgqa_fold", "far"),
@@ -273,6 +294,56 @@ D128_SWA = [
         ("fold_ragged_kv_nan", [(100, 100), (232, 232)], 16, "_4wgqa_fold", "nan"),
         ("nonfold_bs64_kv_nan", [(232, 232)], 64, "_4wgqa", "nan"),
     ]
+]
+
+D128_SWA_RING = [
+    _case(
+        f"ring_{_seqs_id(seqs)}_{dt}_h{hq}_{hkv}_bs{bs}",
+        seqs,
+        hq,
+        hkv,
+        128,
+        bs,
+        _RING,
+        dt=dt,
+        window=64,
+    )
+    for seqs in ([(129, 129)], [(339, 367)], [(513, 513), (77, 2001), (1023, 1023)])
+    for dt, hq, hkv, bs in [
+        ("bf16", 32, 8, 16),
+        ("fp16", 32, 8, 16),
+        ("bf16", 64, 8, 32),
+        ("bf16", 32, 8, 64),
+    ]
+] + [
+    _case(f"ring_{id}", seqs, 8, 2, 128, bs, _RING, window=64, poison=mode)
+    for id, seqs, bs, mode in [
+        ("q_tail", [(240, 512)], 16, "far"),
+        ("ragged_q_tail", [(100, 128), (240, 512)], 16, "far"),
+        ("bs64_q_tail", [(240, 512)], 64, "far"),
+        ("kv_nan", [(232, 232)], 16, "nan"),
+        ("kv_far", [(232, 232)], 16, "far"),
+        ("ragged_kv_nan", [(100, 100), (232, 232)], 16, "nan"),
+        ("bs64_kv_nan", [(232, 232)], 64, "nan"),
+        ("bs32_kv_nan", [(232, 232)], 32, "nan"),
+        ("bs32_kv_far", [(232, 232)], 32, "far"),
+    ]
+]
+# The last 64-key tile spans 4 (bs16) or 2 (bs32) block-table entries, the last ones
+# past the sequence's blocks and past the table's allocation.
+D128_SWA_RING += [
+    _case(
+        f"ring_exact_table_bs{bs}",
+        [(2001, 2001)],
+        8,
+        2,
+        128,
+        bs,
+        _RING,
+        window=64,
+        exact_table=True,
+    )
+    for bs in (16, 32)
 ]
 
 # KV lengths in (4064, 4096) that are not tile multiples: the gfx942 decode tuning shape that
@@ -351,6 +422,11 @@ def test_lean_body_reads_in_bounds(case, results):
 
 @pytest.mark.parametrize("case", D128_SWA, ids=lambda c: c["id"])
 def test_d128_swa_reads_in_bounds(case, results):
+    _check(results, case)
+
+
+@pytest.mark.parametrize("case", D128_SWA_RING, ids=lambda c: c["id"])
+def test_d128_swa_ring_reads_in_bounds(case, results):
     _check(results, case)
 
 

@@ -769,6 +769,10 @@ def supports_native_unified_attention_tiled(
         if gfx942_flash
         else _select_2d_num_warps(problem, arch)
     )
+    # The gfx942 window-ring and sink-prefill cohorts build on the generic
+    # geometry with transposed-x8 pins, which the LDS estimate has to see.
+    cohort = _gfx942_cohort_spec_overrides(problem, arch)
+    x8 = gfx942_flash or bool(cohort)
     return supports_tiled_2d(
         head_size=problem.head_size,
         block_size=problem.block_size,
@@ -783,11 +787,17 @@ def supports_native_unified_attention_tiled(
         kv_storage_dtype=_kv_storage_dtype(problem),
         tile_size=_select_2d_tile_size(problem, arch),
         arch=arch,
-        use_mfma_32x32x8=gfx942_flash,
-        use_transposed_qk_32x32=gfx942_flash,
+        use_mfma_32x32x8=x8,
+        use_transposed_qk_32x32=x8,
         use_k_single_buffer=gfx942_flash and _gfx942_flash_use_single_buffer(problem),
-        use_conflict_free_v_store=gfx942_flash and _gfx942_flash_use_cfvst(problem),
-        use_k_sliced_ring=_enable_gfx942_flash_k_sliced_ring(problem, arch),
+        use_conflict_free_v_store=(
+            (gfx942_flash and _gfx942_flash_use_cfvst(problem))
+            or cohort.get("use_conflict_free_v_store", False)
+        ),
+        use_k_sliced_ring=(
+            _enable_gfx942_flash_k_sliced_ring(problem, arch)
+            or cohort.get("use_k_sliced_ring", False)
+        ),
         use_d256_fast=_gfx942_4warp_fast(problem, arch),
         # The LDS-budget gate sizes the ring's K staging from these, so they have
         # to be the same values _tiled_spec_from_problem will put on the spec or
@@ -803,8 +813,12 @@ def supports_native_unified_attention_tiled(
         # unbuildable combo.
         **(
             {
-                "ring_depth": _select_gfx942_flash_ring_depth(problem, arch),
-                "k_slice_hd": _select_gfx942_flash_k_slice_hd(problem),
+                "ring_depth": cohort.get(
+                    "ring_depth", _select_gfx942_flash_ring_depth(problem, arch)
+                ),
+                "k_slice_hd": cohort.get(
+                    "k_slice_hd", _select_gfx942_flash_k_slice_hd(problem)
+                ),
             }
             if arch == "gfx942"
             else {}
@@ -1037,6 +1051,249 @@ def _d256_gfx950_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool:
     return arch == "gfx950" and _d256_gfx950_cohort(problem)
 
 
+def _gfx950_multibatch_sink_prefill(
+    problem: "UnifiedAttentionProblem", arch: str
+) -> bool:
+    """gfx950 multi-batch attention-sink prefill without a sliding window.
+
+    These requests take the transposed 32x32 path, whose default multi-batch
+    geometry (one warp, the 128-key tile) under-fills the CU. Four warps on the
+    64-key tile with the invariant hoist and the mode-2 softmax/MFMA interleave
+    is the measured winner. Scoped to the measured configurations: bf16/fp16,
+    head_size 64/128, block_size 64, causal or full mask, no score bias.
+    """
+    return (
+        arch == "gfx950"
+        and problem.num_seqs >= 2
+        and problem.max_seqlen_q > 256
+        and problem.use_sinks
+        and problem.sliding_window == 0
+        and problem.dtype in ("bf16", "fp16")
+        and not problem.use_fp8
+        and problem.softcap == 0
+        and not _has_score_bias(problem)
+        and problem.head_size in (64, 128)
+        and problem.block_size == 64
+    )
+
+
+def _gfx950_d64_window_prefill(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """gfx950 single-batch head_size-64 sliding-window prefill, GQA >= 4.
+
+    The single-batch combo gives these the 128-key tile at waves_per_eu=2. The
+    64-key tile at waves_per_eu=4 is faster across the measured windows,
+    sequence lengths and both sink settings. MHA and block_size 32 (the bf16
+    GQA-8 combo route) measured slower and keep the previous pick.
+    """
+    return (
+        _enable_single_batch_combo(problem, arch)
+        and problem.head_size == 64
+        and problem.sliding_window > 0
+        and problem.num_queries_per_kv >= 4
+        and problem.block_size in (16, 64)
+        and not _has_score_bias(problem)
+    )
+
+
+# Query rows x query heads at or below which gfx950 single-batch D64 prefill
+# is too small to fill the device with the combo's 4-warp, 32-row CTAs.
+_GFX950_D64_SMALL_WORK = 1 << 15
+
+
+def _gfx950_d64_small_prefill(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """gfx950 single-batch D64 GQA (4 to 16 query heads per KV head) prefill past
+    256 query tokens whose query rows times query heads stay at or below
+    ``_GFX950_D64_SMALL_WORK``. Shared scope of the two small-work rules below;
+    it does not read the combo predicate, which declines the windowed half."""
+    return (
+        arch == "gfx950"
+        and problem.num_seqs == 1
+        and problem.dtype in ("bf16", "fp16")
+        and not problem.use_fp8
+        and problem.softcap == 0
+        and problem.head_size == 64
+        and 4 <= problem.num_queries_per_kv <= 16
+        and problem.block_size in (16, 64)
+        and not _has_score_bias(problem)
+        and problem.max_seqlen_q > 256
+        and problem.max_seqlen_q * problem.num_query_heads <= _GFX950_D64_SMALL_WORK
+    )
+
+
+def _gfx950_d64_window_narrow(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """Small-work gfx950 single-batch D64 sliding-window prefill leaves the combo
+    for the narrow 16x16 path at two warps, the 64-key tile and waves_per_eu 4,
+    which is faster at every measured window, sink setting, sequence length and
+    head count in scope. Larger work keeps the combo."""
+    return problem.sliding_window > 0 and _gfx950_d64_small_prefill(problem, arch)
+
+
+def _gfx950_d64_sink_small(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """Small-work gfx950 single-batch D64 sink prefill without a window stays on
+    the combo at one warp, waves_per_eu 4 and no V double-buffer, which is faster
+    at every measured sequence length and head count in scope."""
+    return (
+        problem.use_sinks
+        and problem.sliding_window == 0
+        and _gfx950_d64_small_prefill(problem, arch)
+    )
+
+
+def _gfx950_d128_window_prefill(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """gfx950 single-batch head_size-128 sliding-window prefill.
+
+    On the single-batch combo, K single-buffer with Q gathered straight to
+    registers and the 16-half K LDS pad is faster at every measured window
+    (128 to 4096), sequence length (512 to 16384), block size, head count and
+    sink setting. Q in registers is what lets K single-buffer run at
+    block_m > tile_size: nothing aliases the lone K slot.
+    """
+    return (
+        _enable_single_batch_combo(problem, arch)
+        and problem.head_size == 128
+        and problem.sliding_window > 0
+        and not _has_score_bias(problem)
+    )
+
+
+def _gfx950_d128_window_spec_overrides() -> dict:
+    """Codegen pins for :func:`_gfx950_d128_window_prefill`."""
+    return dict(
+        use_k_single_buffer=True,
+        use_q_direct_reg=True,
+        use_kq_lds_pad=True,
+        kq_lds_pad_halves=16,
+    )
+
+
+def _gfx950_multibatch_sink_spec_overrides() -> dict:
+    """Codegen pins for :func:`_gfx950_multibatch_sink_prefill`, applied on top
+    of the transposed 32x32 sub-flags the cohort already takes."""
+    return dict(
+        use_transposed_invariant_hoist=True,
+        use_softmax_mfma_interleave=True,
+        softmax_interleave_mode=2,
+        softmax_interleave_groups=4,
+    )
+
+
+def _gfx942_window_ring_prefill(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """gfx942 GQA sliding-window prefill without sinks, on the sliced-K ring.
+
+    Four warps of 32 rows on the 64-key tile, with the conflict-free V store, a
+    depth-2 sliced-K ring and waves_per_eu=4, beat the narrow default (head size
+    64) and the 4-warp route (head size 128). Scoped to the measured range:
+    head size 64 with windows up to 4096, head size 128 with windows up to 512
+    (wider windows measured slower than the 4-warp route), GQA only (MHA
+    measured slower), bf16/fp16, block_size 16/32/64, no score bias.
+    """
+    return (
+        arch == "gfx942"
+        and problem.dtype in ("bf16", "fp16")
+        and not problem.use_fp8
+        and not problem.use_sinks
+        and problem.softcap == 0
+        and not _has_score_bias(problem)
+        and problem.max_seqlen_q > 1
+        and problem.num_queries_per_kv > 1
+        and problem.block_size in (16, 32, 64)
+        and (
+            (problem.head_size == 64 and 0 < problem.sliding_window <= 4096)
+            or (problem.head_size == 128 and 0 < problem.sliding_window <= 512)
+        )
+    )
+
+
+# The sliced-K ring both gfx942 cohorts take: the conflict-free V store and a
+# depth-2 ring of 32-wide K slices.
+_GFX942_RING_PINS = dict(
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    ring_depth=2,
+    k_slice_hd=32,
+)
+
+
+def _gfx942_window_ring_spec_overrides(problem: "UnifiedAttentionProblem") -> dict:
+    """Codegen pins for :func:`_gfx942_window_ring_prefill`. bf16 adds the
+    scalar softmax state, faster on every measured bf16 shape; fp16 is mixed
+    with it, so it stays off."""
+    return dict(
+        use_mfma_32x32x8=True,
+        use_transposed_qk_32x32=True,
+        **_GFX942_RING_PINS,
+        use_transposed_scalar_state=problem.dtype == "bf16",
+    )
+
+
+def _gfx942_sink_prefill(problem: "UnifiedAttentionProblem", arch: str) -> bool:
+    """gfx942 attention-sink prefill on the transposed-x8 path.
+
+    The generic narrow default runs these well below the transposed 32x32x8
+    atom with the scalar softmax state, which is also the only layout that
+    seeds the sink on the right rows. Scoped to the measured range: bf16/fp16,
+    head size 64/128, block_size 16/32/64, any batch, GQA and MHA, causal, full
+    or windowed masks, no score bias.
+    """
+    return (
+        arch == "gfx942"
+        and problem.use_sinks
+        and problem.dtype in ("bf16", "fp16")
+        and not problem.use_fp8
+        and problem.softcap == 0
+        and not _has_score_bias(problem)
+        and problem.max_seqlen_q > 1
+        and problem.head_size in (64, 128)
+        and problem.block_size in (16, 32, 64)
+    )
+
+
+# Query elements (rows x heads x head size) up to which the two-warp body beats
+# the sliced-K ring: below it the four-warp ring launches too few CTAs.
+_GFX942_SINK_RING_MIN_Q_ELEMS = 1 << 21
+
+
+def _gfx942_sink_ring(problem: "UnifiedAttentionProblem") -> bool:
+    """Whether a :func:`_gfx942_sink_prefill` problem takes the four-warp
+    sliced-K ring rather than the two-warp body."""
+    return (
+        problem.total_q * problem.num_query_heads * problem.head_size
+        > _GFX942_SINK_RING_MIN_Q_ELEMS
+    )
+
+
+def _gfx942_sink_prefill_spec_overrides(problem: "UnifiedAttentionProblem") -> dict:
+    """Codegen pins for :func:`_gfx942_sink_prefill`. The mask limit needs no
+    window, and on the ring it only pays at head size 128."""
+    no_window = problem.sliding_window == 0
+    overrides = dict(
+        use_mfma_32x32x8=True,
+        use_transposed_qk_32x32=True,
+        use_transposed_scalar_state=True,
+        use_transposed_invariant_hoist=True,
+        use_transposed_mask_once=True,
+        use_transposed_mask_limit=no_window,
+    )
+    if _gfx942_sink_ring(problem):
+        overrides.update(
+            use_transposed_mask_limit=no_window and problem.head_size == 128,
+            **_GFX942_RING_PINS,
+        )
+    return overrides
+
+
+def _gfx942_cohort_spec_overrides(
+    problem: "UnifiedAttentionProblem", arch: str
+) -> dict:
+    """The codegen pins of the gfx942 window-ring or sink-prefill cohort the
+    problem falls in (the two are disjoint on sinks), else an empty dict."""
+    if _gfx942_window_ring_prefill(problem, arch):
+        return _gfx942_window_ring_spec_overrides(problem)
+    if _gfx942_sink_prefill(problem, arch):
+        return _gfx942_sink_prefill_spec_overrides(problem)
+    return {}
+
+
 def _d256_gfx950_spec_overrides() -> dict:
     """Single source of truth for the D256 gfx950 bf16 prefill knob constellation.
 
@@ -1239,8 +1496,12 @@ def _d128_gfx942_swa_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool
     natural-QK (``S = Q @ K^T``) paged kernel (``build_gfx942_4warp_gqa``), ported
     from the D256 fast path.
 
-    Scope: **D128, sliding-window (``sliding_window > 0``), bf16 + fp16.** The
-    4-warp kernel applies the windowed mask + windowed KV-skip in-kernel.
+    Scope: **D128, sliding-window (``sliding_window > 0``), bf16 + fp16,
+    outside the window ring** (:func:`_gfx942_window_ring_prefill` takes GQA
+    windows up to 512 without sinks), so MHA and windows over 512. Sinks never
+    reach it (:func:`_gfx942_4warp_eligible` excludes them); they take
+    :func:`_gfx942_sink_prefill`. The 4-warp kernel applies the windowed mask +
+    windowed KV-skip in-kernel.
 
     Perf (4-warp vs the non-ring wide flash it replaces; both routes, same
     inputs/node/HIP-event timer; gfx942, GQA 32/8, window 4096; every
@@ -1263,6 +1524,7 @@ def _d128_gfx942_swa_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool
         and problem.dtype in ("bf16", "fp16")
         and problem.sliding_window > 0
         and problem.block_size in (16, 32, 64)
+        and not _gfx942_window_ring_prefill(problem, arch)
     )
 
 
@@ -1338,6 +1600,12 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     """
     if _d256_gfx950_fast(problem, arch):
         return 64
+    if _gfx950_multibatch_sink_prefill(problem, arch):
+        return 64
+    if _gfx942_window_ring_prefill(problem, arch) or _gfx942_sink_prefill(
+        problem, arch
+    ):
+        return 64
     route = _gfx942_4warp_route(problem, arch)
     if route is not None:
         # BLOCK_N discriminator: 32 for bs16/32, 64 for bs64 (T % bs == 0).
@@ -1354,10 +1622,6 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # faster and often incorrect under hipcc).
     if problem.use_fp8 and problem.sliding_window > 0 and problem.max_seqlen_q > 256:
         return problem.block_size
-    # gfx942 full-causal sink prefill: T=2*block_size (paired with mw16, LDS still
-    # fits) feeds the KV loop better than the narrow single-block oracle.
-    if _enable_gfx942_sink_prefill_tuned(problem, arch):
-        return 2 * problem.block_size
     # gfx942 D64. The flash/L4 regime (use_mfma_32x32x8 + sliced-K ring) requires
     # T in {64,128} and a multiple of 32, so force T=64 there (mirrors the D128
     # flash rule below); otherwise paged block_size in {16,32} would yield T=16/32
@@ -1378,6 +1642,12 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # gate rejects it and the dispatcher drops to the (far slower) scalar
     # kernel. T=64 fits the narrow 16x16x16 path (nw<=2 after the LDS step-down).
     if arch == "gfx942" and problem.head_size == 128:
+        return 64
+    # gfx950 single-batch D64 windows (the combo cohort and its small-work
+    # narrow path): the 64-key tile.
+    if _gfx950_d64_window_prefill(problem, arch) or _gfx950_d64_window_narrow(
+        problem, arch
+    ):
         return 64
     # bf16 transposed-combo sliding-window. Paired with the combo's
     # ``num_warps=2`` (BLOCK_M=64) prelude-light geometry, the smaller
@@ -1519,6 +1789,14 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
     """
     if _d256_gfx950_fast(problem, arch):
         return 2
+    if _gfx950_multibatch_sink_prefill(problem, arch):
+        return 4
+    if _gfx942_window_ring_prefill(problem, arch):
+        return 4
+    if _gfx942_sink_prefill(problem, arch):
+        return 4 if _gfx942_sink_ring(problem) else 2
+    if _gfx950_d64_window_narrow(problem, arch):
+        return 2
     route = _gfx942_4warp_route(problem, arch)
     if route is not None:
         # Cache-key discriminator only; the real launch (block=(256,1,1) /
@@ -1550,10 +1828,6 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
     # key, so a drift would silently launch the wrong CTA count, not rebuild).
     if _enable_gfx942_l4(problem, arch):
         return _select_gfx942_flash_num_warps(problem, arch)
-    # gfx942 full-causal sink prefill: nw2 (with mw16/T32/register_pv) beats the
-    # nw4 D64 oracle.
-    if _enable_gfx942_sink_prefill_tuned(problem, arch):
-        return 2
     # gfx942 D64 oracle.
     #   * prefill: num_warps=4 (BLOCK_M=128) + mw=32, four waves fit the gfx942
     #     64 KB LDS budget and match the direct gfx942 harness.
@@ -1604,7 +1878,9 @@ def _select_2d_num_warps(problem: UnifiedAttentionProblem, arch: str) -> int:
         # (V+A=173, LDS=24 KB). So when the small-tile cohort is active, force
         # nw=2 here, overriding the S>=2048 -> nw=4 rule. When the small-tile
         # gate is OFF this branch is byte-for-byte the prior behavior.
-        if problem.head_size == 64:
+        if _gfx950_d64_sink_small(problem, arch):
+            target = 1
+        elif problem.head_size == 64:
             target = 4
         elif _enable_softmax_mfma_interleave(problem, arch):
             # d128 softmax-MFMA-interleave cohort: widen to nw=4. The interleaved
@@ -1854,6 +2130,10 @@ def _tiled_cache_key(problem: UnifiedAttentionProblem, arch: str) -> Tuple:
         # deliberately lives ABOVE the autotuner-regenerable `_enable_*` helpers
         # below; keying on the predicate (not the flags) keeps that layering.
         _d256_gfx950_fast(problem, arch),
+        _gfx950_multibatch_sink_prefill(problem, arch),
+        _gfx950_d128_window_prefill(problem, arch),
+        _gfx942_window_ring_prefill(problem, arch),
+        _gfx942_sink_prefill(problem, arch),
         # Selects the distinct natural-QK 4-warp GQA builder (build_gfx942_4warp_gqa)
         # in `_get_2d_launcher`; keyed so its HSACO never shares a cache slot with
         # the default gfx942 builder for the same geometry.
@@ -1983,6 +2263,18 @@ def _select_2d_waves_per_eu(
         return problem.waves_per_eu
     if problem.waves_per_eu is not None:
         return problem.waves_per_eu
+    # The window and sink cohorts: wpe=4 (gfx950 single-batch D64 windows and
+    # small-work sinks, the gfx942 window ring), and on gfx942 sinks wpe=4 on the
+    # ring, 2 on the two-warp body.
+    if (
+        _gfx950_d64_window_prefill(problem, arch)
+        or _gfx950_d64_window_narrow(problem, arch)
+        or _gfx950_d64_sink_small(problem, arch)
+        or _gfx942_window_ring_prefill(problem, arch)
+    ):
+        return 4
+    if _gfx942_sink_prefill(problem, arch):
+        return 4 if _gfx942_sink_ring(problem) else 2
     # Single-batch (num_seqs == 1) d128/d64 prefill full-combo cohort
     # (re-tuned by the joint num_warps x schedule sweep): wpe=2 across all
     # seqlens. The prior wpe=3-at-S>=4096 rule REGRESSED the single-batch
@@ -2142,6 +2434,8 @@ def _enable_single_batch_combo(problem: UnifiedAttentionProblem, arch: str) -> b
         return False
     if problem.softcap > 0:
         return False
+    if _gfx950_d64_window_narrow(problem, arch):
+        return False
     # FP8 K/V rides the combo through the sync-dequant loader (K/V land in LDS
     # at the working dtype), with no sliding window and no sinks.
     if problem.use_fp8 and (problem.sliding_window > 0 or problem.use_sinks):
@@ -2192,6 +2486,8 @@ def _enable_v_double_buffer(problem: UnifiedAttentionProblem, arch: str) -> bool
     if problem.use_fp8:
         return False
     if _enable_early_v_schedule(problem, arch):
+        return False
+    if _gfx950_d64_sink_small(problem, arch):
         return False
     # d128: vdbuf is a net drag (see docstring) -- OFF; the nw=2 / no-prefetch
     # path is the winner. This also auto-disables sched_barrier. d192 follows
@@ -2310,11 +2606,13 @@ def _enable_transposed_qk_32x32(problem: UnifiedAttentionProblem, arch: str) -> 
         fp8 K/V cache path still uses the default kernel.
       * no FP8 K/V (transposed path doesn't dequant K/V from fp8 yet)
       * head_size in {64, 128} (hd=256 not benchmarked yet)
-      * no softcap / sinks (not wired into transposed softmax yet)
+      * no softcap; no sinks outside :func:`_gfx950_multibatch_sink_prefill`
+        (which takes the scalar-state layout)
       * ALiBi / QQ bias ARE admitted: ``_enable_combo_2d`` and
         ``_enable_single_batch_combo`` short-circuit to True for biased
         problems, routing them onto the transposed path (whose softmax body
-        applies bias per-score). Only softcap/sinks stay excluded below.
+        applies bias per-score). Softcap and sinks outside that cohort stay
+        excluded below.
 
     The validated ``_enable_combo_2d`` family is a superset that DOES wire
     sinks (and sliding window) through the transposed softmax, so it
@@ -2338,9 +2636,12 @@ def _enable_transposed_qk_32x32(problem: UnifiedAttentionProblem, arch: str) -> 
         return False
     if problem.use_fp8:
         return False
-    # Only softcap/sinks gated here — alibi/qq_bias are handled by the
-    # transposed softmax body, so do NOT add them to this check.
-    if problem.softcap > 0 or problem.use_sinks:
+    # Softcap is gated here; alibi/qq_bias are handled by the transposed softmax
+    # body. Sinks stay off except the measured multi-batch sink cohort, which takes
+    # the scalar-state layout (it seeds the sink on the right rows).
+    if problem.softcap > 0:
+        return False
+    if problem.use_sinks and not _gfx950_multibatch_sink_prefill(problem, arch):
         return False
     if problem.head_size not in (64, 128):
         return False
@@ -2380,31 +2681,6 @@ def _enable_gfx942_small_q_narrow(problem: UnifiedAttentionProblem, arch: str) -
         and 1 < problem.max_seqlen_q <= 768
         and problem.sliding_window == 0
         and not problem.use_sinks
-        and problem.softcap == 0
-        and not _has_score_bias(problem)
-    )
-
-
-def _enable_gfx942_sink_prefill_tuned(
-    problem: UnifiedAttentionProblem, arch: str
-) -> bool:
-    """gfx942 full-causal bf16 attention-sink prefill -> nw2/mw16/T32 + register_pv.
-
-    GPU-verified faster than the shipped nw4/mw32 config, bit-exact
-    (max_abs=0), holding under batch. Full-causal only: register_pv is full-mask
-    (v1 rejects sliding_window), and SWA gains are a wash at long context. Decode
-    (q==1) routes to the 3D path, so it is excluded here.
-    """
-    return (
-        arch == "gfx942"
-        and problem.dtype == "bf16"
-        and not problem.use_fp8
-        and problem.head_size == 64
-        and problem.block_size == 16
-        and problem.num_seqs <= 1
-        and problem.max_seqlen_q > 1
-        and problem.use_sinks
-        and problem.sliding_window == 0
         and problem.softcap == 0
         and not _has_score_bias(problem)
     )
@@ -2467,6 +2743,7 @@ def _enable_gfx942_fp16_flash(problem: UnifiedAttentionProblem, arch: str) -> bo
             _enable_gfx942_small_q_narrow(problem, arch)
             and problem.num_queries_per_kv > 1
         )
+        and not _gfx942_window_ring_prefill(problem, arch)
     )
 
 
@@ -2513,6 +2790,7 @@ def _enable_gfx942_bf16_flash(problem: UnifiedAttentionProblem, arch: str) -> bo
         # both GQA and MHA — to the narrow light path until D128 bf16 ring
         # is fixed in the kernel generator.
         and not _enable_gfx942_small_q_narrow(problem, arch)
+        and not _gfx942_window_ring_prefill(problem, arch)
     )
 
 
@@ -2911,7 +3189,7 @@ def _enable_register_pv(problem: UnifiedAttentionProblem, arch: str) -> bool:
     """
     if problem.dtype != "bf16":
         return False
-    if problem.use_sinks and not _enable_gfx942_sink_prefill_tuned(problem, arch):
+    if problem.use_sinks:
         return False
     if problem.sliding_window > 0:
         return False
@@ -3551,6 +3829,10 @@ def _select_2d_block_m_per_warp(problem: UnifiedAttentionProblem, arch: str) -> 
     """
     if _d256_gfx950_fast(problem, arch):
         return 32
+    if _gfx942_window_ring_prefill(problem, arch) or _gfx942_sink_prefill(
+        problem, arch
+    ):
+        return 32
     route = _gfx942_4warp_route(problem, arch)
     if route is not None:
         # Cache-key discriminator only; the 4-warp kernel uses BLOCK_M=128
@@ -3579,8 +3861,6 @@ def _select_2d_block_m_per_warp(problem: UnifiedAttentionProblem, arch: str) -> 
     if _enable_gfx942_small_q_narrow(problem, arch) and not _enable_gfx942_fp16_flash(
         problem, arch
     ):
-        return 16
-    if _enable_gfx942_sink_prefill_tuned(problem, arch):
         return 16
     if arch == "gfx942" and problem.head_size == 64:
         return 32

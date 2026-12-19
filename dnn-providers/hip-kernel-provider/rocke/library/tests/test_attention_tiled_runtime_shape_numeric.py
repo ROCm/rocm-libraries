@@ -82,7 +82,8 @@ _D64_BATCH_KV = [300, 600, 400, 800, 350, 310, 500, 290, 330]
 _D64_BATCH_Q = [300, 280, 400, 260, 350, 310, 270, 290, 330]
 
 # (arch, id, path, route, (d, bs, dtype), first shape, second shape).
-# gfx942: ``route`` is the 4-warp GQA cohort both 2D shapes take, or None for
+# gfx942: ``route`` is the 4-warp GQA cohort both 2D shapes take, an
+# attention_unified predicate both satisfy off the 4-warp route, or None for
 # the plain tiled kernel. gfx950: ``route`` names an attention_unified selector
 # both shapes must satisfy, or None for no check. gfx950 pairs sit on one side
 # of every seqlen threshold the selectors read (combo above 256 query tokens,
@@ -127,6 +128,22 @@ _CASES = (
         "4warp-fold-window",
         "2d",
         "gfx942_d128_swa",
+        (128, 16, "bf16"),
+        _shape([1024], [1024], 32, 8, 1024),
+        _shape(
+            [200, 300, 150, 250, 180, 220, 260, 140, 310],
+            [400, 300, 950, 250, 180, 720, 260, 140, 310],
+            16,
+            4,
+            600,
+        ),
+    ),
+    # GQA D128 windows up to 512 take the K-sliced ring body instead.
+    (
+        "gfx942",
+        "2d-window-ring",
+        "2d",
+        "_gfx942_window_ring_prefill",
         (128, 16, "bf16"),
         _shape([1024], [1024], 32, 8, 512),
         _shape(
@@ -252,7 +269,10 @@ def _key(problem, path, arch):
 
 
 def _check_route(arch, path, route, problem):
-    if arch == "gfx942":
+    if arch == "gfx942" and route is not None and hasattr(au, route):
+        assert au._gfx942_4warp_route(problem, arch) is None
+        assert getattr(au, route)(problem, arch)
+    elif arch == "gfx942":
         found = au._gfx942_4warp_route(problem, arch) if path == "2d" else None
         assert (found.cohort if found else None) == route
     elif route is not None:

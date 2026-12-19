@@ -624,7 +624,7 @@ _CONFIGS = {
         use_mfma_32x32x8=True,
         use_transposed_qk_32x32=True,
     ),
-    # --- gpt-oss sink prefill: register_pv WITH sinks (full-causal cohort) ---
+    # --- register_pv WITH sinks, gpt-oss shaped (pinned; not the sink default) ---
     50: dict(
         head_size=64,
         block_size=16,
