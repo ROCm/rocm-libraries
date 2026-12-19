@@ -336,14 +336,21 @@ def main_kernel(row: C.CatalogRow) -> dict:
 
 
 def trained_rankers(path: Path = TRAINED_RANKERS) -> dict:
-    """The main slot's `heuristics` / `trained_catalog_sha256` entries from @p path.
+    """The main slot's `heuristics` / `trained_catalog_sha256` / `trained_codegen` entries
+    from @p path.
 
     An empty file adds nothing to the config. A binding must carry the fingerprint of the
     catalog its models were trained on, for exactly the arches it binds (the config loader
     enforces the key match; requiring the fingerprint at all is stricter, so a bound ranker
-    is never left without the retrain gate), and a fingerprint needs a binding."""
+    is never left without the retrain gate), and a fingerprint needs a binding. The
+    `trained_codegen` record covers exactly the bound arches too: the config loader refuses
+    a rocke slot binding without it and checks each entry's fields."""
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    unknown = set(raw) - {"sort_kernel_catalog", "trained_catalog_sha256"}
+    unknown = set(raw) - {
+        "sort_kernel_catalog",
+        "trained_catalog_sha256",
+        "trained_codegen",
+    }
     if unknown:
         raise CatalogError(f"{path.name}: unknown keys {sorted(unknown)}")
     bound = raw.get("sort_kernel_catalog") or {}
@@ -354,10 +361,19 @@ def trained_rankers(path: Path = TRAINED_RANKERS) -> dict:
             f"trained_catalog_sha256 records {sorted(fingerprints)}; bind each arch with "
             f"the fingerprint of the catalog its model was trained on, or neither"
         )
+    codegen = raw.get("trained_codegen") or {}
+    if set(codegen) != set(bound):
+        raise CatalogError(
+            f"{path.name}: trained_codegen records {sorted(codegen)} but "
+            f"sort_kernel_catalog binds {sorted(bound)}; record the codegen fingerprint "
+            f"for exactly the bound arches"
+        )
     out = {}
     if bound:
         out["heuristics"] = {"sort_kernel_catalog": dict(bound)}
         out["trained_catalog_sha256"] = dict(fingerprints)
+    if codegen:
+        out["trained_codegen"] = {arch: dict(entry) for arch, entry in codegen.items()}
     return out
 
 

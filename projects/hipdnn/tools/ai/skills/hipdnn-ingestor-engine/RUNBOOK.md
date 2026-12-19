@@ -1098,8 +1098,11 @@ so the engine now binds a per-arch list beside `default` and carries an installe
 `heuristics/<ued-id>/` subtree. The next regeneration therefore faces a real choice, and
 `engine.trained_catalog_sha256` is what forces it: the fingerprint is of the catalog
 those models were measured against, so a regeneration that changes the catalog fails the
-generator's gate until the choice is made. An empty inventory is a fact about one moment,
-not a property of the engine.
+generator's gate until the choice is made. `engine.trained_codegen` does the same for a
+change to the kernels' code that leaves the catalog as it was, except that during development
+the record may be marked stale (`tools/ranker_records.py mark-stale`) and fixed before the
+release. An empty inventory is a fact
+about one moment, not a property of the engine.
 
 Never splice a scratch UED over a live one carrying role maps, and never edit
 `trained_against` to match: it records what the model was measured against, and

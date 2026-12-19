@@ -25,6 +25,7 @@ import functools
 import json
 import subprocess
 import textwrap
+import warnings
 from collections.abc import Callable, Iterator
 from unittest import mock
 
@@ -33,6 +34,8 @@ from rocke.core.ir import KernelDef, Region
 from rocke.helpers.compile import (
     KernelModule,
     accepted_comgr_options,
+    comgr_isa_name,
+    comgr_options_for_kernel,
     compile_kernel,
     compile_module,
     lower_kernel_for_comgr,
@@ -335,6 +338,73 @@ def test_options_without_mllvm_need_no_compiler_identity() -> None:
     table.require_accepted(["-O3"], compiler=_compiler(), needed_by="k")
     with pytest.raises(ValueError, match="LLVM version is unknown"):
         table.require_accepted(["-mllvm", OPTION], compiler=_compiler(), needed_by="k")
+
+
+# --- the options a kernel implies, without a compiler ---------------------------------
+
+
+def _kernel_with(**attrs: object) -> KernelDef:
+    kernel = KernelDef("k", [], Region("entry"))
+    kernel.attrs.update(attrs)
+    return kernel
+
+
+@pytest.mark.parametrize(
+    ("attrs", "expected"),
+    [
+        ({}, ["-O3"]),
+        ({"mfma_vgpr_form": True}, ["-O3", "-mllvm", OPTION]),
+        ({"agpr_alloc": (0, 0)}, ["-O3", "-mllvm", OPTION]),
+        ({"agpr_alloc": "0,0"}, ["-O3", "-mllvm", OPTION]),
+        ({"agpr_alloc": (0, 256)}, ["-O3"]),
+        ({"agpr_alloc": "0"}, ["-O3"]),
+    ],
+    ids=[
+        "default",
+        "vgpr_form",
+        "zero_agprs",
+        "zero_agprs_text",
+        "some_agprs",
+        "one_bound",
+    ],
+)
+def test_comgr_options_for_kernel_follows_the_kernel_attrs(
+    attrs: dict[str, object], expected: list[str]
+) -> None:
+    assert comgr_options_for_kernel(_kernel_with(**attrs)) == expected
+
+
+def test_comgr_options_for_kernel_needs_no_compiler() -> None:
+    """A host without COMGR still gets the options; only the accepted check
+    needs the loaded compiler."""
+    kernel = _vgpr_form_kernel("k_vgpr_form")
+    with mock.patch.object(comgr, "loaded_compiler_info", return_value=None):
+        assert comgr_options_for_kernel(kernel) == ["-O3", "-mllvm", OPTION]
+        with pytest.raises(comgr.ComgrError):
+            accepted_comgr_options(kernel)
+
+
+@pytest.mark.parametrize(
+    ("arch", "llvm_major", "isa"),
+    [
+        ("gfx942", None, "amdgcn-amd-amdhsa--gfx942"),
+        ("gfx950", 24, "amdgcn-amd-amdhsa--gfx950"),
+        ("gfx1100", 20, "amdgcn-amd-amdhsa--gfx1100"),
+        ("gfx942:sramecc+:xnack-", 24, "amdgcn-amd-amdhsa--gfx942:sramecc+:xnack-"),
+        ("gfx1154-strict:xnack-", 20, "amdgcn-amd-amdhsa--gfx11-generic:xnack-"),
+        ("gfx1154-strict:xnack-", 23, "amdgcn-amd-amdhsa--gfx11-generic:xnack-"),
+        ("gfx1154-strict:xnack-", 24, "amdgcn-amd-amdhsa--gfx1154:xnack-"),
+        ("gfx1154-strict:xnack-", None, "amdgcn-amd-amdhsa--gfx1154:xnack-"),
+    ],
+)
+def test_comgr_isa_name_names_the_compiler_target(
+    arch: str, llvm_major: int | None, isa: str
+) -> None:
+    """The processor keeps its name and features, unless the compiler's lane
+    does not accept it: then its generic target (gfx1154 before LLVM 24)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert comgr_isa_name(arch, llvm_major) == isa
 
 
 # --- every public entry point refuses, in this process ------------------------------
