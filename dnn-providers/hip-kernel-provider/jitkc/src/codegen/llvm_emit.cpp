@@ -835,11 +835,15 @@ private:
     // top on every trip (its state merges the preheader's with the backedge's), and as scalar loads can return
     // out of order, the loop's first counted LDS wait becomes lgkmcnt(0): the first LDS reads of every trip are
     // drained instead of counted down. With the statement the loads complete before the loop. An argument the
-    // loop uses is live through the loop anyway. The statement also takes the arguments the code after the loop
-    // uses up to and including the next loop of its region (a prologue's setup and the main loop after a zeroing
-    // loop): sunk past this loop, their loads would issue after it and be waited on at once, a second round trip
-    // where one suffices. Arguments used only before the loop, or only after the last loop of its region, are
-    // not taken.
+    // loop uses is live through the loop anyway. When the next loop of its region also has LDS operations, the
+    // statement also takes the arguments the code after the loop uses up to and including that loop (a prologue's
+    // setup and the main loop after a zeroing loop): sunk past this loop, their loads would issue after it and be
+    // waited on at once, a second round trip where one suffices. Not when the next loop has no LDS operations (an
+    // epilogue or a fix-up pass, often under a rarely taken branch): there is no drain to avoid after this loop, the
+    // loads cost one round trip once, while holding them across this loop takes SGPRs from it on every trip; a
+    // kernel at the SGPR cap spills them to VGPR lanes and reads them back in its hot loop (a Winograd forward
+    // kernel with 56 argument dwords at 106 SGPRs: 60 -> 69 lane spills, 2 -> 9 v_readlane in its channel loop).
+    // Arguments used only before the loop, or only after the last loop of its region, are not taken.
     // Only loops with LDS operations (usesLdsCounter): elsewhere the in-flight load costs at most one wait a
     // trip with nothing else outstanding, and moving the loads would only reshuffle the code. Not on targets
     // whose scalar loads have a counter of their own (gfx12 and later: kmcnt beside dscnt), where a pending
@@ -924,9 +928,10 @@ private:
             }
         };
         walk(loop);
-        // The ops after the loop up to and including the next loop of its region: a kernel-argument load whose
-        // first use is there is sunk past this loop, issued after it and waited on at once.
-        bool nextLoop = false;
+        // The ops after the loop up to and including the next loop of its region, when that loop has LDS operations
+        // too: a kernel-argument load whose first use is there is sunk past this loop, issued after it and waited on
+        // at once (that loop's own statement), a second round trip before the next LDS loop.
+        bool nextLdsLoop = false;
         std::unordered_set<uint32_t> after;
         std::swap(used, after);
         for(const Op* o : _rest)
@@ -934,12 +939,12 @@ private:
             walk(*o);
             if(containsLoop(*o))
             {
-                nextLoop = true;
+                nextLdsLoop = usesLdsCounter(*o);
                 break;
             }
         }
         std::swap(used, after);
-        if(nextLoop)
+        if(nextLdsLoop)
         {
             used.insert(after.begin(), after.end());
         }

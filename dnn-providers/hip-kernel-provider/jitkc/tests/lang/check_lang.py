@@ -678,6 +678,25 @@ check(
     trips,
 )
 
+# --- ... but not the arguments of code after the loop whose next loop has no LDS operations (a fix-up pass under a
+# branch): the statement before the main LDS loop takes only the two arguments the loop uses (out, n), not flag, m
+# and fix, which held across the main loop would take its SGPRs (lane spills at the SGPR cap).
+KE = os.path.join(B, "tests", "kernels", "load_order", "kernarg_epilogue.jitkcd.json")
+stmts = {}
+for t in ("gfx950", "gfx942", "gfx1151"):
+    o = os.path.join(tmp, "kernarg_epilogue." + t)
+    jitkc("compile", KE, "--target", t, "-o", o, "--emit", "llvm")
+    ll = open(o + ".ll").read() if os.path.exists(o + ".ll") else ""
+    stmts[t] = re.findall(r'asm sideeffect "", "([s,]*)"\((.*)\)', ll)
+check(
+    "kernarg epilogue: the main loop's statement takes only out and n",
+    all(
+        len(v) == 1 and v[0][0] == "s,s" and "%out" in v[0][1] and "%n" in v[0][1]
+        for v in stmts.values()
+    ),
+    stmts,
+)
+
 # --- a load whose result is used only under a branch: LLVM sinks it into the branch behind later loads, and the
 # branch waits vmcnt(0), unless an asm statement that takes the load's base and clobbers memory follows it. A bare
 # memory clobber does not hold the load (the base is a noalias parameter), nor does std.sched.fence()
