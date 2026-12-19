@@ -894,7 +894,8 @@ class ArchFilter:
         with cshuffle), intrawave, unpadded tiles and, for comp_tdm_v2, exactly
         four waves, for comp_tdm_pc, at most 256 fp32 accumulators per lane; only
         the plain and preshuffle GEMM operators can use them, plus Stream-K GEMM
-        (below).
+        (below) and multi-D GEMM (the TDM pipelines but comp_tdm_v3, with a TDM
+        epilogue).
         Non-MX comp_async GEMM on gfx1250 needs the cshuffle
         epilogue, an rc A/B layout, pad_m=pad_n=pad_k=True and, for fp8/bf8,
         warp_tile_k >= 128 and a 16x16 warp tile (32x32 does not compile).
@@ -941,6 +942,7 @@ class ArchFilter:
             waves=(config.warp_m, config.warp_n, config.warp_k),
             tile_k=config.tile_k,
             ring=(config.num_slots, config.ring_param),
+            d_tensors=config.operator == OperatorType.GEMM_MULTI_D,
         )
         if reason:
             result.add_error(reason)

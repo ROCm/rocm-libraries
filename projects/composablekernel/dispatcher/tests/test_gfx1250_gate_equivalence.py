@@ -549,7 +549,9 @@ class TestCompTdmRaRejectedOutsidePlainGfx1250(unittest.TestCase):
     """Every layer that can produce or select a comp_tdm_ra kernel (Tile Engine
     trait + tile rules, ArchFilter, the gemm_utils sweep gate and ctypes_utils
     validate_kernel_config) accepts it for plain gfx1250 GEMM with warp_k=1 and
-    rejects it on other archs, other GEMM variants and warp_k=2."""
+    rejects it on other archs, other GEMM variants and warp_k=2. The dispatcher
+    layers also accept multi-D GEMM (GemmKernelMultiD with TdmMultiDEpilogue),
+    which the Tile Engine gemm_multi_d builder does not emit."""
 
     def _layers(self, arch, variant, name, t, dtype="fp16"):
         """{layer: accepts} for one config; layers that do not model it are absent."""
@@ -666,6 +668,10 @@ class TestCompTdmRaRejectedOutsidePlainGfx1250(unittest.TestCase):
             if variant == "standard":
                 continue
             got = self._layers(ARCH, variant, name, RA_TILE)
+            if variant == "multi_d":
+                self.assertFalse(got.pop("tile_engine"), name)
+                self.assertTrue(all(got.values()), (variant, name, got))
+                continue
             self.assertFalse(any(got.values()), (variant, name, got))
 
     def test_warp_k2_rejected(self):

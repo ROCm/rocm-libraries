@@ -1,7 +1,11 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #pragma once
+#include <algorithm>
+#include <memory>
+#include <numeric>
 #include <sstream>
+#include <vector>
 #include <gtest/gtest.h>
 
 #include "ck_tile/core.hpp"
@@ -85,6 +89,15 @@ enum class MultiDFill
                       // small ramp in n around that identity
 };
 
+// How D0 varies over the batch in TestCkTileGemmMultiD::RunBatched. D1 is always a full M x N
+// tensor per batch (an N-vector per batch if it is row-broadcast).
+enum class D0Batch
+{
+    Full,       // a full M x N D0 per batch
+    Bias,       // an N-vector per batch: row stride 0, batch stride N
+    SharedBias, // one N-vector for every batch: row stride 0, batch stride 0
+};
+
 template <typename ADataType,
           typename BDataType,
           typename AccDataType,
@@ -147,6 +160,49 @@ class TestCkTileGemmMultiD : public ::testing::Test
     static constexpr bool kD0RowBroadcast = (kDsRowBroadcastMask & 1) != 0;
     static constexpr bool kD1RowBroadcast = (kDsRowBroadcastMask & 2) != 0;
 
+    // RunBatched launches the same pipeline and epilogue through BatchedGemmKernel.
+    template <typename HostArgs>
+    static constexpr bool kIsBatchedArgs =
+        std::is_same_v<HostArgs, ck_tile::BatchedGemmMultiDHostArgs<DsDataType::size()>>;
+
+    template <typename TilePartitioner,
+              typename GemmPipeline,
+              typename GemmEpilogue,
+              typename HostArgs = ck_tile::GemmMultiDHostArgs<DsDataType::size()>>
+    using KernelFor =
+        std::conditional_t<kIsBatchedArgs<HostArgs>,
+                           ck_tile::BatchedGemmKernel<TilePartitioner, GemmPipeline, GemmEpilogue>,
+                           ck_tile::GemmKernelMultiD<TilePartitioner, GemmPipeline, GemmEpilogue>>;
+
+    template <typename Kernel, int kBlockPerCu, typename HostArgs>
+    static void launch_kernel_checked(const HostArgs& args, const ck_tile::stream_config& s)
+    {
+        auto kargs        = Kernel::MakeKernelArgs(args);
+        const dim3 blocks = Kernel::BlockSize();
+        const dim3 grids  = [&] {
+            if constexpr(kIsBatchedArgs<HostArgs>)
+                return Kernel::GridSize(args.M, args.N, args.k_batch, args.batch_count);
+            else
+                return Kernel::GridSize(args.M, args.N, args.k_batch);
+        }();
+
+        if(!Kernel::IsSupportedArgument(kargs))
+        {
+            throw std::runtime_error("Wrong! Arguments not supported! Skipping gemm!\n");
+        }
+
+        if(s.log_level_ > 0)
+        {
+            std::cout << "Launching kernel with args: " << Kernel::GetName() << '\n'
+                      << "grid: {" << grids.x << ", " << grids.y << ", " << grids.z << "}"
+                      << ", blocks: {" << blocks.x << ", " << blocks.y << ", " << blocks.z << "}"
+                      << std::endl;
+        }
+
+        ck_tile::ignore = ck_tile::launch_kernel(
+            s, ck_tile::make_kernel<kBlockPerCu>(Kernel{}, grids, blocks, 0, kargs));
+    }
+
 #if CK_TILE_USE_WMMA
     struct GemmWarpConfig_Wmma
     {
@@ -180,9 +236,9 @@ class TestCkTileGemmMultiD : public ::testing::Test
               typename BLayout,
               typename DsLayout,
               typename ELayout,
-              typename CDEElementWise = ck_tile::element_wise::PassThrough>
-    void invoke_gemm_multi_d(const ck_tile::GemmMultiDHostArgs<DsDataType::size()>& args,
-                             const ck_tile::stream_config& s)
+              typename CDEElementWise = ck_tile::element_wise::PassThrough,
+              typename HostArgs>
+    void invoke_gemm_multi_d(const HostArgs& args, const ck_tile::stream_config& s)
     {
         constexpr ck_tile::index_t M_Tile = GemmWarpConfig::M_Tile;
         constexpr ck_tile::index_t N_Tile = GemmWarpConfig::N_Tile;
@@ -275,29 +331,8 @@ class TestCkTileGemmMultiD : public ::testing::Test
         using GemmEpilogue =
             std::conditional_t<UseCshuffleEpilog::value, CShuffleGemmEpilogue, DefaultGemmEpilogue>;
 
-        using Kernel = ck_tile::GemmKernelMultiD<TilePartitioner, GemmPipeline, GemmEpilogue>;
-        auto kargs   = Kernel::MakeKernelArgs(args);
-
-        const dim3 grids  = Kernel::GridSize(args.M, args.N, args.k_batch);
-        const dim3 blocks = Kernel::BlockSize();
-
-        if(!Kernel::IsSupportedArgument(kargs))
-        {
-            throw std::runtime_error("Wrong! Arguments not supported! Skipping gemm!\n");
-        }
-
-        if(s.log_level_ > 0)
-        {
-            std::cout << "Launching kernel with args: " << Kernel::GetName() << '\n'
-                      << "shape: " << GemmShape::GetName() << '\n'
-                      << "pipeline: " << GemmPipeline::GetName() << '\n'
-                      << "grid: {" << grids.x << ", " << grids.y << ", " << grids.z << "}"
-                      << ", blocks: {" << blocks.x << ", " << blocks.y << ", " << blocks.z << "}"
-                      << std::endl;
-        }
-
-        ck_tile::ignore = ck_tile::launch_kernel(
-            s, ck_tile::make_kernel<kBlockPerCu>(Kernel{}, grids, blocks, 0, kargs));
+        using Kernel = KernelFor<TilePartitioner, GemmPipeline, GemmEpilogue, HostArgs>;
+        launch_kernel_checked<Kernel, kBlockPerCu>(args, s);
     }
 
     // TDM kernel: CompTDMV1/V2/ProducerConsumer pipeline, no padding (TDM clips A/B/E), double LDS
@@ -401,30 +436,80 @@ class TestCkTileGemmMultiD : public ::testing::Test
     template <typename TdmSelector = UseCshuffleEpilog>
     using TdmKernel = typename TdmKernelBuilder<TdmSelector>::Kernel;
 
-    void invoke_gemm_multi_d_tdm(const ck_tile::GemmMultiDHostArgs<DsDataType::size()>& args,
-                                 const ck_tile::stream_config& s)
+    template <typename HostArgs>
+    void invoke_gemm_multi_d_tdm(const HostArgs& args, const ck_tile::stream_config& s)
     {
-        using Kernel = TdmKernel<>;
-        auto kargs   = Kernel::MakeKernelArgs(args);
+        using B      = TdmKernelBuilder<>;
+        using Kernel = KernelFor<typename B::TilePartitioner,
+                                 typename B::GemmPipeline,
+                                 typename B::GemmEpilogue,
+                                 HostArgs>;
+        launch_kernel_checked<Kernel, 1>(args, s);
+    }
 
-        const dim3 grids  = Kernel::GridSize(args.M, args.N, args.k_batch);
-        const dim3 blocks = Kernel::BlockSize();
-
-        if(!Kernel::IsSupportedArgument(kargs))
+    // The TDM or CompV3 multi-D kernel for HostArgs (GemmKernelMultiD or BatchedGemmKernel).
+    template <typename HostArgs>
+    void launch_multi_d(const HostArgs& args)
+    {
+        const ck_tile::stream_config s{nullptr, false};
+        if constexpr(kIsTdm)
         {
-            throw std::runtime_error("Wrong! Arguments not supported! Skipping gemm!\n");
+            invoke_gemm_multi_d_tdm(args, s);
         }
-
-        if(s.log_level_ > 0)
+        else
         {
-            std::cout << "Launching kernel with args: " << Kernel::GetName() << '\n'
-                      << "grid: {" << grids.x << ", " << grids.y << ", " << grids.z << "}"
-                      << ", blocks: {" << blocks.x << ", " << blocks.y << ", " << blocks.z << "}"
-                      << std::endl;
+#if CK_TILE_USE_WMMA
+            invoke_gemm_multi_d<GemmWarpConfig_Wmma,
+                                ADataType,
+                                BDataType,
+                                DsDataType,
+                                AccDataType,
+                                EDataType,
+                                ALayout,
+                                BLayout,
+                                DsLayout,
+                                ELayout,
+                                CDElementWiseFn>(args, s);
+#else
+            invoke_gemm_multi_d<GemmWarpConfig_Mfma,
+                                ADataType,
+                                BDataType,
+                                DsDataType,
+                                AccDataType,
+                                EDataType,
+                                ALayout,
+                                BLayout,
+                                DsLayout,
+                                ELayout,
+                                CDElementWiseFn>(args, s);
+#endif
         }
+    }
 
-        ck_tile::ignore =
-            ck_tile::launch_kernel(s, ck_tile::make_kernel<1>(Kernel{}, grids, blocks, 0, kargs));
+    template <typename Layout>
+    static auto host_tensor_descriptor(std::size_t row, std::size_t col, std::size_t stride, Layout)
+    {
+        using namespace ck_tile::literals;
+        if constexpr(std::is_same_v<Layout, ck_tile::tensor_layout::gemm::RowMajor>)
+        {
+            return ck_tile::HostTensorDescriptor({row, col}, {stride, 1_uz});
+        }
+        else
+        {
+            return ck_tile::HostTensorDescriptor({row, col}, {1_uz, stride});
+        }
+    }
+
+    // The packed stride for a stride of 0.
+    template <typename Layout>
+    static std::size_t default_stride(std::size_t row, std::size_t col, std::size_t stride, Layout)
+    {
+        if(stride != 0)
+            return stride;
+        if constexpr(std::is_same_v<Layout, ck_tile::tensor_layout::gemm::RowMajor>)
+            return col;
+        else
+            return row;
     }
 
     public:
@@ -478,56 +563,24 @@ class TestCkTileGemmMultiD : public ::testing::Test
     {
         using namespace ck_tile::literals;
 
-        auto f_host_tensor_descriptor = [](std::size_t row,
-                                           std::size_t col,
-                                           std::size_t stride,
-                                           auto layout) {
-            if constexpr(std::is_same_v<decltype(layout), ck_tile::tensor_layout::gemm::RowMajor>)
-            {
-                return ck_tile::HostTensorDescriptor({row, col}, {stride, 1_uz});
-            }
-            else
-            {
-                return ck_tile::HostTensorDescriptor({row, col}, {1_uz, stride});
-            }
-        };
-
-        auto f_get_default_stride =
-            [](std::size_t row, std::size_t col, std::size_t stride, auto layout) {
-                if(stride == 0)
-                {
-                    if constexpr(std::is_same_v<decltype(layout),
-                                                ck_tile::tensor_layout::gemm::RowMajor>)
-                    {
-                        return col;
-                    }
-                    else
-                    {
-                        return row;
-                    }
-                }
-                else
-                    return stride;
-            };
-
-        StrideA = f_get_default_stride(M, K, StrideA, ALayout{});
-        StrideB = f_get_default_stride(K, N, StrideB, BLayout{});
+        StrideA = default_stride(M, K, StrideA, ALayout{});
+        StrideB = default_stride(K, N, StrideB, BLayout{});
         // A stride-0 D0 is one N-vector repeated over the rows (a bias); a row-broadcast D0
         // requires it.
-        StrideD0 = d0_stride0 ? 0 : f_get_default_stride(M, N, StrideD0, D0Layout{});
-        StrideD1 = kD1RowBroadcast ? 0 : f_get_default_stride(M, N, StrideD1, D1Layout{});
-        StrideE  = f_get_default_stride(M, N, StrideE, ELayout{});
+        StrideD0 = d0_stride0 ? 0 : default_stride(M, N, StrideD0, D0Layout{});
+        StrideD1 = kD1RowBroadcast ? 0 : default_stride(M, N, StrideD1, D1Layout{});
+        StrideE  = default_stride(M, N, StrideE, ELayout{});
 
         ck_tile::HostTensor<ADataType> a_m_k_tesnor(
-            f_host_tensor_descriptor(M, K, StrideA, ALayout{}));
+            host_tensor_descriptor(M, K, StrideA, ALayout{}));
         ck_tile::HostTensor<BDataType> b_k_n_tensors(
-            f_host_tensor_descriptor(K, N, StrideB, BLayout{}));
+            host_tensor_descriptor(K, N, StrideB, BLayout{}));
         ck_tile::HostTensor<D0DataType> d0_m_n_tensors(
-            f_host_tensor_descriptor(M, N, StrideD0, D0Layout{}));
+            host_tensor_descriptor(M, N, StrideD0, D0Layout{}));
         ck_tile::HostTensor<D1DataType> d1_m_n_tensors(
-            f_host_tensor_descriptor(M, N, StrideD1, D1Layout{}));
+            host_tensor_descriptor(M, N, StrideD1, D1Layout{}));
         ck_tile::HostTensor<EDataType> e_m_n_device_result(
-            f_host_tensor_descriptor(M, N, StrideE, ELayout{}));
+            host_tensor_descriptor(M, N, StrideE, ELayout{}));
 
         // zero_a: E is the D fusion alone, so the reference is small and so is the tolerance.
         if(zero_a)
@@ -601,38 +654,7 @@ class TestCkTileGemmMultiD : public ::testing::Test
                                                               StrideB,
                                                               stridesDs,
                                                               StrideE});
-        if constexpr(kIsTdm)
-        {
-            invoke_gemm_multi_d_tdm(args, ck_tile::stream_config{nullptr, false});
-        }
-        else
-        {
-#if CK_TILE_USE_WMMA
-            invoke_gemm_multi_d<GemmWarpConfig_Wmma,
-                                ADataType,
-                                BDataType,
-                                DsDataType,
-                                AccDataType,
-                                EDataType,
-                                ALayout,
-                                BLayout,
-                                DsLayout,
-                                ELayout,
-                                CDElementWiseFn>(args, ck_tile::stream_config{nullptr, false});
-#else
-            invoke_gemm_multi_d<GemmWarpConfig_Mfma,
-                                ADataType,
-                                BDataType,
-                                DsDataType,
-                                AccDataType,
-                                EDataType,
-                                ALayout,
-                                BLayout,
-                                DsLayout,
-                                ELayout,
-                                CDElementWiseFn>(args, ck_tile::stream_config{nullptr, false});
-#endif
-        }
+        launch_multi_d(args);
 
         std::cout << "Run kernel with M =" << M << " N =" << N << " K =" << K
                   << " StrideA =" << StrideA << " StrideB =" << StrideB << " StrideE =" << StrideE
@@ -642,7 +664,7 @@ class TestCkTileGemmMultiD : public ::testing::Test
         bool pass = true;
 
         ck_tile::HostTensor<EDataType> e_m_n_host_ref(
-            f_host_tensor_descriptor(M, N, StrideE, ELayout{}));
+            host_tensor_descriptor(M, N, StrideE, ELayout{}));
         e_m_n_host_ref.SetZero();
 
         ck_tile::reference_gemm_multiple_d<ADataType,
@@ -671,7 +693,7 @@ class TestCkTileGemmMultiD : public ::testing::Test
         {
             // The D fusion must have an effect: compare against the GEMM without Ds.
             ck_tile::HostTensor<EDataType> e_m_n_plain(
-                f_host_tensor_descriptor(M, N, StrideE, ELayout{}));
+                host_tensor_descriptor(M, N, StrideE, ELayout{}));
             e_m_n_plain.SetZero();
             ck_tile::reference_gemm<ADataType, BDataType, AccDataType, EDataType>(
                 a_m_k_tesnor, b_k_n_tensors, e_m_n_plain);
@@ -702,6 +724,145 @@ class TestCkTileGemmMultiD : public ::testing::Test
             pass = pass && (num_diff >= num_elems / 2) && (num_nonzero >= num_elems / 2);
         }
 
+        return pass;
+    }
+
+    template <typename T, typename Layout>
+    static std::vector<ck_tile::HostTensor<T>>
+    make_batches(int count, std::size_t row, std::size_t col, std::size_t stride, Layout layout)
+    {
+        std::vector<ck_tile::HostTensor<T>> v;
+        for(int i = 0; i < count; ++i)
+            v.emplace_back(host_tensor_descriptor(row, col, stride, layout));
+        return v;
+    }
+
+    // Stores the tensors back to back in one device buffer; the batch stride is the element space
+    // of one tensor.
+    template <typename T>
+    static std::unique_ptr<ck_tile::DeviceMem>
+    upload_batches(const std::vector<ck_tile::HostTensor<T>>& tensors)
+    {
+        std::vector<T> staging;
+        for(const auto& t : tensors)
+            staging.insert(staging.end(), t.mData.begin(), t.mData.end());
+        auto buf = std::make_unique<ck_tile::DeviceMem>(staging.size() * sizeof(T));
+        buf->ToDevice(staging.data());
+        return buf;
+    }
+
+    // batch_count GEMMs through BatchedGemmKernel, each with its own A, B, D1 and E stored back to
+    // back, and D0 per batch or shared (d0_batch). Each batch is checked against its own
+    // reference, so a wrong batch offset of any tensor fails. Throws if the kernel rejects the
+    // arguments.
+    bool RunBatched(const int M,
+                    const int N,
+                    const int K,
+                    const int batch_count,
+                    const D0Batch d0_batch,
+                    const int k_batch = 1)
+    {
+        const bool d0_vector       = d0_batch != D0Batch::Full;
+        const std::size_t StrideA  = default_stride(M, K, 0, ALayout{});
+        const std::size_t StrideB  = default_stride(K, N, 0, BLayout{});
+        const std::size_t StrideD0 = d0_vector ? 0 : default_stride(M, N, 0, D0Layout{});
+        const std::size_t StrideD1 = kD1RowBroadcast ? 0 : default_stride(M, N, 0, D1Layout{});
+        const std::size_t StrideE  = default_stride(M, N, 0, ELayout{});
+
+        const int num_d0 = d0_batch == D0Batch::SharedBias ? 1 : batch_count;
+        auto a           = make_batches<ADataType>(batch_count, M, K, StrideA, ALayout{});
+        auto b           = make_batches<BDataType>(batch_count, K, N, StrideB, BLayout{});
+        auto d0          = make_batches<D0DataType>(num_d0, M, N, StrideD0, D0Layout{});
+        auto d1          = make_batches<D1DataType>(batch_count, M, N, StrideD1, D1Layout{});
+        uint32_t seed    = 11939u;
+        for(int i = 0; i < batch_count; ++i)
+        {
+            ck_tile::FillUniformDistribution<ADataType>{-5.f, 5.f, seed++}(a[i]);
+            ck_tile::FillUniformDistribution<BDataType>{-5.f, 5.f, seed++}(b[i]);
+            ck_tile::FillUniformDistribution<D1DataType>{-1.f, 1.f, seed++}(d1[i]);
+        }
+        for(auto& t : d0)
+            ck_tile::FillUniformDistribution<D0DataType>{-1.f, 1.f, seed++}(t);
+
+        const auto batch_stride = [](const auto& tensors) {
+            return static_cast<ck_tile::index_t>(tensors[0].get_element_space_size());
+        };
+        const ck_tile::index_t BatchStrideD0 =
+            d0_batch == D0Batch::SharedBias ? 0 : batch_stride(d0);
+        const ck_tile::index_t BatchStrideE = static_cast<ck_tile::index_t>(
+            host_tensor_descriptor(M, N, StrideE, ELayout{}).get_element_space_size());
+
+        auto a_buf  = upload_batches(a);
+        auto b_buf  = upload_batches(b);
+        auto d0_buf = upload_batches(d0);
+        auto d1_buf = upload_batches(d1);
+        ck_tile::DeviceMem e_buf(static_cast<std::size_t>(BatchStrideE) * batch_count *
+                                 sizeof(EDataType));
+        e_buf.SetZero();
+
+        ck_tile::BatchedGemmMultiDHostArgs<DsDataType::size()> args(
+            a_buf->GetDeviceBuffer(),
+            b_buf->GetDeviceBuffer(),
+            {d0_buf->GetDeviceBuffer(), d1_buf->GetDeviceBuffer()},
+            e_buf.GetDeviceBuffer(),
+            k_batch,
+            M,
+            N,
+            K,
+            StrideA,
+            StrideB,
+            {static_cast<ck_tile::index_t>(StrideD0), static_cast<ck_tile::index_t>(StrideD1)},
+            StrideE,
+            batch_stride(a),
+            batch_stride(b),
+            {BatchStrideD0, batch_stride(d1)},
+            BatchStrideE,
+            batch_count);
+        launch_multi_d(args);
+
+        std::vector<EDataType> e_all(static_cast<std::size_t>(BatchStrideE) * batch_count);
+        e_buf.FromDevice(e_all.data());
+
+        bool pass = true;
+        for(int i = 0; i < batch_count; ++i)
+        {
+            ck_tile::HostTensor<EDataType> e_dev(host_tensor_descriptor(M, N, StrideE, ELayout{}));
+            std::copy_n(e_all.begin() + static_cast<std::size_t>(i) * BatchStrideE,
+                        e_dev.mData.size(),
+                        e_dev.mData.begin());
+            ck_tile::HostTensor<EDataType> e_ref(host_tensor_descriptor(M, N, StrideE, ELayout{}));
+            e_ref.SetZero();
+            ck_tile::reference_gemm_multiple_d<ADataType,
+                                               BDataType,
+                                               DsDataType,
+                                               AccDataType,
+                                               EDataType,
+                                               CDElementWiseFn>(
+                a[i], b[i], {d0[i % num_d0], d1[i]}, e_ref);
+
+            const float max_accumulated_value = std::accumulate(
+                e_ref.mData.begin(), e_ref.mData.end(), 0.0f, [](float acc, auto v) {
+                    return std::max(acc, std::abs(ck_tile::type_convert<float>(v)));
+                });
+            const auto rtol_atol =
+                calculate_rtol_atol<ADataType, BDataType, AccDataType, EDataType, DsDataType>(
+                    K, k_batch, max_accumulated_value);
+            // CShuffleEpilogue rounds the accumulator to EDataType before it adds the Ds and
+            // rounds again after, one E rounding more than the reference (the TDM epilogue adds
+            // the Ds in fp32). With a bf16 E this is a 2-ULP difference on gfx12.
+            const double epilogue_rtol =
+                kIsTdm ? 0.0 : ck_tile::get_relative_threshold<EDataType, EDataType, EDataType>();
+            const double epilogue_atol =
+                kIsTdm ? 0.0
+                       : ck_tile::get_absolute_threshold<EDataType, EDataType, EDataType>(
+                             max_accumulated_value);
+            pass = ck_tile::check_err(e_dev,
+                                      e_ref,
+                                      "Error: Incorrect results in batch " + std::to_string(i),
+                                      rtol_atol.at(ck_tile::number<0>{}) + epilogue_rtol,
+                                      rtol_atol.at(ck_tile::number<1>{}) + epilogue_atol) &&
+                   pass;
+        }
         return pass;
     }
 };

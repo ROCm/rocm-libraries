@@ -34,6 +34,13 @@
  * problem: it launches with ``ck_tile::StreamKHostArgs`` carrying the batch
  * count and strides, no split-K, and the workgroup budget the Stream-K library
  * reads (CK_TILE_STREAMK_BUDGET_PCT, percent of CUs x occupancy, default 100).
+ *
+ * A kernel with D tensors (E = elementwise_op(A @ B, D0, D1, ...), the codegen's
+ * batched variant with batched_d_config) runs through
+ * ``dispatcher_run_batched_multi_d``, which also takes the D host buffers with
+ * their leading and batch strides (0 = a bias / shared across the batch, see
+ * d_tensor_bridge_common.hpp), and launches with
+ * ``ck_tile::BatchedGemmMultiDHostArgs<NumDTensor>``.
  */
 
 #include <hip/hip_runtime.h>
@@ -48,6 +55,7 @@
 #include "ck_tile/core.hpp"
 #include "ck_tile/host.hpp"
 #include "ck_tile/ops/gemm.hpp"
+#include "d_tensor_bridge_common.hpp"
 #include "streamk_budget_env.hpp"
 
 // Kernel header included via -include compiler flag under
@@ -98,6 +106,17 @@ default_stride(std::int64_t rows, std::int64_t cols, std::int64_t provided, bool
     return provided;
 }
 
+// D tensors of the force-included kernel (exported by the codegen for a batched
+// kernel with D tensors; none otherwise). Every D_i is a CDataType operand.
+#ifdef GEMM_KEY_NUM_D_TENSORS
+constexpr ck_tile::index_t kNumD = NumDTensor;
+constexpr const char* kLayoutD   = GEMM_KEY_D_LAYOUT;
+#else
+constexpr ck_tile::index_t kNumD = 0;
+constexpr const char* kLayoutD   = "r";
+#endif
+using DeviceDs = DeviceDTensors<CDataType, kNumD>;
+
 // Per-operand layout is emitted by the codegen as single-char strings
 // GEMM_KEY_LAYOUT_A/B/C ("r"/"c"). The generated header only exports the data
 // types (not the layout aliases) into the global namespace, so we read layout
@@ -115,10 +134,12 @@ struct is_streamk_kernel<Kernel, std::void_t<typename Kernel::StreamKGemmKernel>
 };
 
 // Launches Kernel on device buffers: a Stream-K kernel with StreamKHostArgs (no split-K, the
-// workgroup budget from CK_TILE_STREAMK_BUDGET_PCT), any other with BatchedGemmHostArgs.
+// workgroup budget from CK_TILE_STREAMK_BUDGET_PCT), a kernel with D tensors with
+// BatchedGemmMultiDHostArgs, any other with BatchedGemmHostArgs.
 template <typename Kernel>
 float launch_batched(const void* a,
                      const void* b,
+                     const DeviceDs& ds,
                      void* c,
                      ck_tile::index_t k_batch,
                      ck_tile::index_t M,
@@ -159,6 +180,28 @@ float launch_batched(const void* a,
                 "CK_TILE_STREAMK_BUDGET_PCT must be an integer in [1, 100]");
         }
         return Kernel::launch(args, stream, budget_pct);
+    }
+    else if constexpr(kNumD > 0)
+    {
+        return Kernel::launch(
+            ck_tile::BatchedGemmMultiDHostArgs<kNumD>{a,
+                                                      b,
+                                                      ds.ds_ptr,
+                                                      c,
+                                                      k_batch,
+                                                      M,
+                                                      N,
+                                                      K,
+                                                      stride_a,
+                                                      stride_b,
+                                                      ds.stride_Ds,
+                                                      stride_c,
+                                                      static_cast<ck_tile::index_t>(batch_stride_a),
+                                                      static_cast<ck_tile::index_t>(batch_stride_b),
+                                                      ds.batch_stride_Ds,
+                                                      static_cast<ck_tile::index_t>(batch_stride_c),
+                                                      batch_count},
+            stream);
     }
     else
     {
@@ -238,37 +281,53 @@ int dispatcher_get_kernel_name_at(int index, char* buffer, int buffer_size)
 int dispatcher_get_kernel_count() { return 1; }
 
 /**
- * Run a batched GEMM on the GPU via the force-included kernel.
+ * Number of D tensors the force-included kernel fuses (0 without D tensors).
+ */
+int dispatcher_get_num_d_tensors() { return static_cast<int>(kNumD); }
+
+/**
+ * Run a batched GEMM with D tensors on the GPU via the force-included kernel.
  *
  * Takes HOST pointers and manages GPU memory internally (hipMalloc/hipMemcpy/
  * hipFree), matching the single-problem GEMM ABI. The per-batch strides let the
  * caller lay out A/B/C as [batch_count, rows, cols] tensors; a stride argument
  * of 0 falls back to the packed/default stride.
  *
+ * `d_ptrs` holds `num_d` host D buffers (CDataType) with leading strides
+ * `stride_Ds` and batch strides `batch_stride_Ds`; for D tensors 0 is not a
+ * packed default: a leading stride of 0 is a bias and a batch stride of 0
+ * shares D_i across the batch. `num_d` MUST equal dispatcher_get_num_d_tensors().
+ *
  * Returns: 0 on success; -1 on a HIP error or bad/guarded arguments (incl. an
  * out-of-range 32-bit index); -2 if the kernel launch throws.
  */
-int dispatcher_run_batched(const void* A,
-                           const void* B,
-                           void* C,
-                           std::int64_t M,
-                           std::int64_t N,
-                           std::int64_t K,
-                           std::int64_t batch_count,
-                           std::int64_t k_batch,
-                           std::int64_t stride_A,
-                           std::int64_t stride_B,
-                           std::int64_t stride_C,
-                           std::int64_t batch_stride_A,
-                           std::int64_t batch_stride_B,
-                           std::int64_t batch_stride_C,
-                           std::int64_t warmup,
-                           std::int64_t repeat,
-                           std::int64_t flush_cache,
-                           std::int64_t rotating_count,
-                           float* time_ms)
+int dispatcher_run_batched_multi_d(const void* A,
+                                   const void* B,
+                                   const void* const* d_ptrs,
+                                   const std::int64_t* stride_Ds,
+                                   const std::int64_t* batch_stride_Ds,
+                                   int num_d,
+                                   void* C,
+                                   std::int64_t M,
+                                   std::int64_t N,
+                                   std::int64_t K,
+                                   std::int64_t batch_count,
+                                   std::int64_t k_batch,
+                                   std::int64_t stride_A,
+                                   std::int64_t stride_B,
+                                   std::int64_t stride_C,
+                                   std::int64_t batch_stride_A,
+                                   std::int64_t batch_stride_B,
+                                   std::int64_t batch_stride_C,
+                                   std::int64_t warmup,
+                                   std::int64_t repeat,
+                                   std::int64_t flush_cache,
+                                   std::int64_t rotating_count,
+                                   float* time_ms)
 {
-    if(!g_initialized || !A || !B || !C || M <= 0 || N <= 0 || K <= 0 || batch_count <= 0)
+    if(!g_initialized || !A || !B || !C || M <= 0 || N <= 0 || K <= 0 || batch_count <= 0 ||
+       num_d != static_cast<int>(kNumD) ||
+       (kNumD > 0 && (!d_ptrs || !stride_Ds || !batch_stride_Ds)))
     {
         if(time_ms)
         {
@@ -393,6 +452,7 @@ int dispatcher_run_batched(const void* A,
     ADataType* A_dev = nullptr;
     BDataType* B_dev = nullptr;
     CDataType* C_dev = nullptr;
+    DeviceDs D_dev;
 
     auto cleanup = [&]() {
         if(A_dev)
@@ -435,6 +495,13 @@ int dispatcher_run_batched(const void* A,
         cleanup();
         return fail_hip("hipMemset(C)", err);
     }
+    if(!D_dev.upload(
+           d_ptrs, stride_Ds, batch_stride_Ds, M, N, batch_count, operand_is_row_major(kLayoutD)))
+    {
+        std::cerr << "dispatcher_run_batched: invalid D stride or D upload failed\n";
+        cleanup();
+        return -1;
+    }
 
     float exec_time = -1.0f;
     try
@@ -462,6 +529,7 @@ int dispatcher_run_batched(const void* A,
                                             /*rotating_count=*/n_rotating};
         exec_time = launch_batched<SelectedKernel>(A_dev,
                                                    B_dev,
+                                                   D_dev,
                                                    C_dev,
                                                    kbatch,
                                                    static_cast<ck_tile::index_t>(M),
@@ -511,6 +579,54 @@ int dispatcher_run_batched(const void* A,
 
     cleanup();
     return 0;
+}
+
+/**
+ * Run a batched GEMM without D tensors; see dispatcher_run_batched_multi_d.
+ */
+int dispatcher_run_batched(const void* A,
+                           const void* B,
+                           void* C,
+                           std::int64_t M,
+                           std::int64_t N,
+                           std::int64_t K,
+                           std::int64_t batch_count,
+                           std::int64_t k_batch,
+                           std::int64_t stride_A,
+                           std::int64_t stride_B,
+                           std::int64_t stride_C,
+                           std::int64_t batch_stride_A,
+                           std::int64_t batch_stride_B,
+                           std::int64_t batch_stride_C,
+                           std::int64_t warmup,
+                           std::int64_t repeat,
+                           std::int64_t flush_cache,
+                           std::int64_t rotating_count,
+                           float* time_ms)
+{
+    return dispatcher_run_batched_multi_d(A,
+                                          B,
+                                          nullptr,
+                                          nullptr,
+                                          nullptr,
+                                          0,
+                                          C,
+                                          M,
+                                          N,
+                                          K,
+                                          batch_count,
+                                          k_batch,
+                                          stride_A,
+                                          stride_B,
+                                          stride_C,
+                                          batch_stride_A,
+                                          batch_stride_B,
+                                          batch_stride_C,
+                                          warmup,
+                                          repeat,
+                                          flush_cache,
+                                          rotating_count,
+                                          time_ms);
 }
 
 void dispatcher_cleanup() { g_initialized = false; }

@@ -35,6 +35,7 @@ import json
 import multiprocessing
 import subprocess
 import tempfile
+import threading
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
@@ -401,9 +402,13 @@ class GemmKernelConfig:
     # --- Multi-D only (variant=="multi_d") ---------------------------------
     #   elementwise_op: "MultiDAdd" | "MultiDMultiply" | "PassThrough"
     #   d_layout      : row/col of every D tensor (row for the TE multi_d builder)
+    #   d_row_broadcast_mask: bit i set = D_i is a bias (row stride 0) that the
+    #                   TDM epilogue reads once (codegen_common.
+    #                   d_row_broadcast_mask_reject_reason); in the name if != 0
     # num_d_tensors (above) is reused as the fused-D operand count for multi_d.
     elementwise_op: str = "PassThrough"
     d_layout: str = "row"
+    d_row_broadcast_mask: int = 0
 
     # ------------------------------------------------------------------ #
     # Derived string fragments
@@ -432,7 +437,9 @@ class GemmKernelConfig:
         """
         if self.variant == "multi_abd":
             return self.layout4
-        if self.variant == "multi_d":
+        if self.variant == "multi_d" or (
+            self.variant == "batched" and self.num_d_tensors > 0
+        ):
             return self.layout + _LAYOUT_CHAR[self.d_layout]
         return self.layout
 
@@ -543,7 +550,9 @@ class GemmKernelConfig:
         # This mirrors KernelNaming.generate in the codegen.
         if self.variant == "multi_abd":
             layout_str = self.layout4
-        elif self.variant == "multi_d":
+        elif self.variant == "multi_d" or (
+            self.variant == "batched" and self.num_d_tensors > 0
+        ):
             layout_str = self.layout + _LAYOUT_CHAR[self.d_layout]
         else:
             layout_str = self.layout
@@ -577,11 +586,28 @@ class GemmKernelConfig:
                 f"_{self.cde_elementwise_op}"
             )
         elif self.variant == "multi_d":
-            # Mirror KernelNaming.generate: "_multid_{elementwise_op}_d{num_d}".
-            name += f"_multid_{self.elementwise_op}_d{self.num_d_tensors}"
+            name += self.d_tensor_name_suffix
         elif self.variant == "grouped":
             name += "_grouped"
         return name
+
+    @property
+    def d_tensor_name_suffix(self) -> str:
+        """Kernel-name suffix of the fused D tensors, as KernelNaming.generate
+        spells it: "_multid_{elementwise_op}_d{num_d}[_bcast{mask}]"."""
+        return _codegen_common().multi_d_name_suffix(
+            self.elementwise_op, self.num_d_tensors, self.d_row_broadcast_mask
+        )
+
+    @property
+    def d_tensor_codegen_config(self) -> Dict[str, List[Any]]:
+        """The codegen's D-tensor block (multi_d_config / batched_d_config) that
+        pins this config's single op, D count and row-broadcast mask."""
+        return {
+            "elementwise_ops": [self.elementwise_op],
+            "num_d_tensors": [self.num_d_tensors],
+            "d_row_broadcast_mask": [self.d_row_broadcast_mask],
+        }
 
     @property
     def kernel_config(self) -> "GemmKernelConfig":
@@ -653,13 +679,11 @@ class GemmKernelConfig:
                 "cde_elementwise_op": self.cde_elementwise_op,
             }
         # Multi-D signature: the codegen expands its multi_d variant over the
-        # (elementwise_op x num_d_tensors) product, so pin both to this config's
-        # single values. Only emitted for multi_d (ignored elsewhere).
+        # (elementwise_op x num_d_tensors x d_row_broadcast_mask) product, so pin
+        # them to this config's single values. Only emitted for multi_d (ignored
+        # elsewhere).
         if self.variant == "multi_d":
-            cfg["multi_d_config"] = {
-                "elementwise_ops": [self.elementwise_op],
-                "num_d_tensors": [self.num_d_tensors],
-            }
+            cfg["multi_d_config"] = self.d_tensor_codegen_config
         return cfg
 
     def to_dict(self) -> Dict[str, Any]:
@@ -688,6 +712,9 @@ class GemmKernelConfig:
     def to_ctypes_config(self) -> "_cu.KernelConfig":
         """Convert to the ctypes_utils.KernelConfig used by the codegen/validate
         helpers. ctypes_utils renames the MFMA triple ``warp_*`` (no _tile)."""
+        has_d = self.variant == "multi_d" or (
+            self.variant == "batched" and self.num_d_tensors > 0
+        )
         return _cu.KernelConfig(
             dtype_a=self.dtype_a,
             dtype_b=self.dtype_b,
@@ -714,6 +741,8 @@ class GemmKernelConfig:
             gfx_arch=self.gfx_arch,
             variant=self.variant,
             persistent=self.persistent,
+            d_layout=_LAYOUT_CHAR[self.d_layout] if has_d else "",
+            num_d_tensors=self.num_d_tensors if has_d else 0,
         )
 
 
@@ -914,6 +943,21 @@ class GemmDispatcherLib:
                 ctypes.POINTER(ctypes.c_float),  # time_ms
             ]
             lib.dispatcher_run_multi_d_gemm.restype = ctypes.c_int
+            if hasattr(lib, "dispatcher_run_multi_d_gemm_strided"):
+                # Same, with the leading stride of every D (0 = a bias).
+                lib.dispatcher_run_multi_d_gemm_strided.argtypes = [
+                    ctypes.c_void_p,  # A (host)
+                    ctypes.c_void_p,  # B (host)
+                    ctypes.POINTER(ctypes.c_void_p),  # D_ptrs[] (host)
+                    ctypes.POINTER(ctypes.c_int64),  # stride_Ds[]
+                    ctypes.c_int,  # num_d
+                    ctypes.c_void_p,  # C (host)
+                    ctypes.c_int64,  # M
+                    ctypes.c_int64,  # N
+                    ctypes.c_int64,  # K
+                    ctypes.POINTER(ctypes.c_float),  # time_ms
+                ]
+                lib.dispatcher_run_multi_d_gemm_strided.restype = ctypes.c_int
             if hasattr(lib, "dispatcher_get_num_d_tensors"):
                 lib.dispatcher_get_num_d_tensors.argtypes = []
                 lib.dispatcher_get_num_d_tensors.restype = ctypes.c_int
@@ -986,12 +1030,14 @@ class GemmDispatcherLib:
         M: int,
         N: int,
         K: int,
+        stride_ds: Optional[List[int]] = None,
     ) -> Tuple[int, float]:
         """Run a multi_d GEMM: E = elementwise_op(A@B, D0, D1, ...).
 
-        ``Ds`` is a list of ``num_d_tensors`` host arrays (each MxN, same element
-        type as C). Pointers are collected into a ctypes ``c_void_p`` array; the
-        .so owns all device memory.
+        ``Ds`` is a list of ``num_d_tensors`` host arrays (same element type as
+        C): each MxN, or, with ``stride_ds``, laid out with leading stride
+        ``stride_ds[i]`` (0 = a bias, see d_tensor_elems). Pointers are collected
+        into a ctypes ``c_void_p`` array; the .so owns all device memory.
         """
         if not self._has_multi_d:
             raise RuntimeError(
@@ -1001,17 +1047,22 @@ class GemmDispatcherLib:
         d_arr_t = ctypes.c_void_p * max(num_d, 1)
         d_arr = d_arr_t(*[d.ctypes.data_as(ctypes.c_void_p) for d in Ds])
         time_ms = ctypes.c_float(0.0)
-        status = self._lib.dispatcher_run_multi_d_gemm(
-            A.ctypes.data_as(ctypes.c_void_p),
-            B.ctypes.data_as(ctypes.c_void_p),
-            d_arr,
-            num_d,
-            C.ctypes.data_as(ctypes.c_void_p),
-            M,
-            N,
-            K,
-            ctypes.byref(time_ms),
-        )
+        ab = (A.ctypes.data_as(ctypes.c_void_p), B.ctypes.data_as(ctypes.c_void_p))
+        c_ptr = C.ctypes.data_as(ctypes.c_void_p)
+        if stride_ds is None:
+            status = self._lib.dispatcher_run_multi_d_gemm(
+                *ab, d_arr, num_d, c_ptr, M, N, K, ctypes.byref(time_ms)
+            )
+        else:
+            if len(stride_ds) != num_d:
+                raise ValueError(
+                    f"stride_ds must have {num_d} entries (one per D tensor), "
+                    f"got {len(stride_ds)}"
+                )
+            strides = (ctypes.c_int64 * max(num_d, 1))(*stride_ds)
+            status = self._lib.dispatcher_run_multi_d_gemm_strided(
+                *ab, d_arr, strides, num_d, c_ptr, M, N, K, ctypes.byref(time_ms)
+            )
         return status, time_ms.value
 
     def run_grouped(
@@ -1414,7 +1465,8 @@ def _encode_operand(
 # Operands of the one shape a tile_engine sweep worker (run_one_gemm_kernel.py,
 # run_one_streamk_gemm_kernel.py, run_one_batched_gemm_kernel.py) is measuring:
 # "ab" its seeded fp32 inputs, "enc" their host buffers for the last kernel
-# dtype/layout, "ref" the verify reference and max|ref| for the last encoding.
+# dtype/layout, "ref" the verify reference and max|ref| for the last encoding,
+# "matmul" A @ B for the D-tensor reference (d_tensor_max_rel).
 # Every kernel of the shape reuses them; the next shape frees them before drawing
 # its own, so one shape's operands are alive at a time. Only these (A, B) are
 # cached: arrays from any other caller may change between runs and are encoded
@@ -1540,14 +1592,15 @@ def _dtype_from_kernel_name(name: str) -> str:
 
 
 def _layout_from_kernel_name(name: str) -> str:
-    """Extract the 3-char layout token (e.g. 'rcr') from a kernel name.
+    """Extract the 3-char A/B/C layout token (e.g. 'rcr') from a kernel name.
 
     Name format is ``gemm_<dtype>_<layout>_...``; each char is 'r' (row-major)
-    or 'c' (column-major) for operands A, B, C respectively.
+    or 'c' (column-major) for operands A, B, C (plus optional D for 4-char
+    multi-D / batched-with-D names).
     """
     parts = name.split("_")
-    if len(parts) > 2 and len(parts[2]) == 3 and set(parts[2]) <= {"r", "c"}:
-        return parts[2]
+    if len(parts) > 2 and len(parts[2]) in (3, 4) and set(parts[2]) <= {"r", "c"}:
+        return parts[2][:3]
     return "rcr"
 
 
@@ -1754,17 +1807,249 @@ class GpuGroupedGemmRunner:
 # ============================================================================
 
 
+# ============================================================================
+# D tensors of a problem (multi_d, batched GEMM with D)
+# ============================================================================
+
+
+_D_DTYPE_ALIASES = {
+    **_DTYPE_ALIASES,
+    "fp32": "fp32",
+    "f32": "fp32",
+    "float": "fp32",
+    "float32": "fp32",
+}
+
+
+def problem_d_strides(
+    problem: Dict[str, Any],
+    batched: bool = False,
+    output_dtype: Optional[str] = None,
+) -> Optional[List[Tuple[int, int]]]:
+    """(row stride, batch stride) of every D tensor in a problem's ``d_tensors``.
+
+    The single mapping from a problem JSON entry (``d_tensors``: ``shape``,
+    ``stride``, ``dtype``) to the D strides of the bridge ABI. C and every D are
+    row-major with unit innermost stride. GEMM: shape [N] or [1, N] is a bias
+    (0, 0); [M, N] has row stride stride[0]. Batched: shape [B_d, X] with
+    B_d in (1, batch_count) and stride [s0, 1] is a per-batch bias (0, bs) when
+    X == N and a per-batch M x N tensor (N, bs) when X >= M * N (a larger slice
+    uses its first M * N elements), with batch stride bs = 0 when B_d == 1 else
+    s0. Integer tensors (e.g. the int64 indices of an index_select) are not
+    epilogue operands and are skipped: the gather is treated as identity. When
+    ``output_dtype`` is given, every remaining D tensor's dtype must match it.
+    None when the problem has no ``d_tensors``.
+    """
+    if "d_tensors" not in problem:
+        return None
+    M, N = int(problem["M"]), int(problem["N"])
+    B = int(problem.get("batch_count", 1))
+    if batched and B < 1:
+        raise ValueError(f"batched problem requires batch_count >= 1, got {B}")
+    want_dtype = (
+        _D_DTYPE_ALIASES.get(str(output_dtype).lower(), str(output_dtype).lower())
+        if output_dtype is not None
+        else None
+    )
+    out = []
+    for d in problem["d_tensors"]:
+        d_dtype = str(d["dtype"]).lower()
+        if "int" in d_dtype:
+            continue
+        if want_dtype is not None:
+            got_dtype = _D_DTYPE_ALIASES.get(d_dtype, d_dtype)
+            if got_dtype != want_dtype:
+                raise ValueError(
+                    f"D tensor dtype {d['dtype']!r} does not match output dtype "
+                    f"{output_dtype!r}"
+                )
+        shape, stride = list(d["shape"]), list(d["stride"])
+        contiguous_n = (
+            len(stride) == len(shape) and len(shape) >= 1 and stride[-1] == 1
+        )
+        if not batched and contiguous_n and shape in ([N], [1, N]):
+            out.append((0, 0))
+        elif not batched and contiguous_n and shape == [M, N] and stride[0] >= N:
+            out.append((stride[0], 0))
+        elif (
+            batched
+            and contiguous_n
+            and len(shape) == 2
+            and shape[0] in (1, B)
+            and (shape[0] == 1 or stride[0] >= 0)
+            and shape[1] == N
+        ):
+            out.append((0, 0 if shape[0] == 1 else stride[0]))
+        elif (
+            batched
+            and contiguous_n
+            and len(shape) == 2
+            and shape[0] in (1, B)
+            and (shape[0] == 1 or stride[0] >= 0)
+            and shape[1] >= M * N
+        ):
+            out.append((N, 0 if shape[0] == 1 else stride[0]))
+        else:
+            raise ValueError(
+                f"unsupported D tensor shape {shape} stride {stride} for "
+                f"{'batched B=' + str(B) + ' ' if batched else ''}M={M} N={N}"
+            )
+    return out
+
+
+def d_tensor_elems(
+    M: int, N: int, row_stride: int, batch_count: int = 1, batch_stride: int = 0
+) -> int:
+    """Elements a row-major D tensor spans (d_tensor_bridge_common.hpp)."""
+    return (batch_count - 1) * batch_stride + (M - 1) * row_stride + N
+
+
+_D_TENSOR_CACHE_LOCK = threading.Lock()
+_D_TENSOR_CACHE: Dict[str, Any] = {"shape": None, "bufs": {}}
+
+
+def d_tensor_inputs(
+    M: int, N: int, d_strides: List[Tuple[int, int]], batch_count: int = 1
+) -> List[np.ndarray]:
+    """Seeded fp32 host buffers (standard normal * 0.1) for D tensors laid out
+    with ``d_strides`` [(row stride, batch stride)], one per D. Buffers for the
+    active ``(M, N, batch_count)`` shape are cached per D index and stride pair
+    (read-only) so alternating D-count kernels share D0 without eviction while
+    peak RAM stays bounded to one problem shape."""
+    shape_key = (int(M), int(N), int(batch_count))
+    with _D_TENSOR_CACHE_LOCK:
+        if _D_TENSOR_CACHE["shape"] != shape_key:
+            _D_TENSOR_CACHE["shape"] = shape_key
+            _D_TENSOR_CACHE["bufs"].clear()
+        bufs = _D_TENSOR_CACHE["bufs"]
+        out: List[np.ndarray] = []
+        for i, (rs, bs) in enumerate(d_strides):
+            slot = (i, int(rs), int(bs))
+            d = bufs.get(slot)
+            if d is None:
+                rng = np.random.default_rng(7 + i)
+                d = rng.standard_normal(
+                    d_tensor_elems(M, N, rs, batch_count, bs), np.float32
+                )
+                d *= 0.1
+                d.flags.writeable = False
+                bufs[slot] = d
+            out.append(d)
+        return out
+
+
+def filter_d_tensor_pairs(
+    problems: List[Dict[str, Any]],
+    pairs: List[List[int]],
+    built_kernels: List[Tuple[GemmKernelConfig, Any]],
+    d_strides_list: List[Optional[List[Tuple[int, int]]]],
+    requested_indices: Optional[set] = None,
+) -> Tuple[List[List[int]], List[int]]:
+    """Filter per-problem candidate kernel indices by ``d_tensor_fits``.
+
+    Returns ``(filtered_pairs, uncovered_indices)`` where ``uncovered_indices``
+    lists every requested problem index whose filtered candidate list is empty,
+    and prints a warning naming each uncovered problem.
+    """
+    filtered = [
+        [i for i in idx if d_tensor_fits(built_kernels[i][0], ds)]
+        for idx, ds in zip(pairs, d_strides_list)
+    ]
+    uncovered = [
+        i
+        for i, idx in enumerate(filtered)
+        if not idx and (requested_indices is None or i in requested_indices)
+    ]
+    for i in uncovered:
+        p = problems[i]
+        shape = f"{p['M']}x{p['N']}x{p['K']}"
+        if "batch_count" in p:
+            shape = f"batch={p['batch_count']} {shape}"
+        print(
+            f"  WARNING: problem #{i} ({shape}, d_strides={d_strides_list[i]}) "
+            f"has no compatible built kernel after D-tensor filtering"
+        )
+    return filtered, uncovered
+
+
+def d_tensor_fits(
+    config: GemmKernelConfig, d_strides: Optional[List[Tuple[int, int]]]
+) -> bool:
+    """True when ``config`` runs a problem whose D tensors have ``d_strides``
+    (problem_d_strides): as many D tensors, the problems' element-wise op (Add)
+    and row stride 0 for every D of the row-broadcast mask. A problem without
+    ``d_tensors`` (None) receives packed MxN Ds (row stride N), so it fits only
+    kernels with ``d_row_broadcast_mask == 0``."""
+    mask = config.d_row_broadcast_mask
+    if d_strides is None:
+        return mask == 0
+    return (
+        config.num_d_tensors == len(d_strides)
+        and (not d_strides or config.elementwise_op == "MultiDAdd")
+        and all(rs == 0 for i, (rs, _) in enumerate(d_strides) if mask >> i & 1)
+    )
+
+
+def _elementwise_op_from_kernel_name(name: str) -> str:
+    """The CDE element-wise op of a kernel with D tensors, from the
+    ``..._multid_<op>_d<num_d>`` part of its name. Falls back to MultiDAdd."""
+    parts = name.split("_")
+    if "multid" in parts:
+        i = parts.index("multid")
+        if i + 1 < len(parts):
+            return parts[i + 1]
+    return "MultiDAdd"
+
+
+def d_tensor_max_rel(
+    runner,
+    A: np.ndarray,
+    B: np.ndarray,
+    Ds: List[np.ndarray],
+    d_strides: List[Tuple[int, int]],
+    output: np.ndarray,
+) -> float:
+    """Verify metric ``max|output - ref| / max|ref|`` of a kernel with D tensors.
+
+    ``ref = op(A @ B, D0, D1, ...)`` in fp32 on the values the kernel reads:
+    ``runner.reference`` for A @ B (leading batch axes broadcast) and each D
+    buffer rounded through the C dtype and viewed with its (row stride, batch
+    stride), so a bias broadcasts over M and a batch stride of 0 over the batch.
+    A @ B is computed once per sweep shape and encoding (see _sweep_max_rel).
+    """
+    dtype = _dtype_from_kernel_name(runner.kernel_name)
+    key = _encoding(dtype, runner._use_ocp)
+    (ab,) = _sweep_cached(A, B, "matmul", key, lambda: (runner.reference(A, B),))
+    *lead, M, N = ab.shape
+    batch = lead[0] if lead else 1
+    encode, decode = _input_codec(_output_dtype(dtype))
+    views = []
+    for d, (rs, bs) in zip(Ds, d_strides):
+        dq = decode(encode(d, None), None).astype(np.float32)
+        isz = dq.itemsize
+        views.append(
+            np.lib.stride_tricks.as_strided(
+                dq, (batch, M, N), (bs * isz, rs * isz, isz), writeable=False
+            ).reshape(ab.shape)
+        )
+    ref = _cde_reference(_elementwise_op_from_kernel_name(runner.kernel_name), ab, views)
+    denom = float(np.max(np.abs(ref))) or 1.0
+    return float(np.max(np.abs(output.astype(np.float32) - ref)) / denom)
+
+
 @dataclass
 class MultiDGemmProblem:
     """A multi_d GEMM problem: E[MxN] = op(A[MxK] @ B[KxN], D0, D1, ...).
 
-    ``num_d`` D tensors, each MxN and stored in the output (C) element dtype.
+    ``num_d`` D tensors stored in the output (C) element dtype: each MxN, or, with
+    ``stride_ds``, row-major with leading stride ``stride_ds[i]`` (0 = a bias).
     """
 
     M: int
     N: int
     K: int
     num_d: int = 2
+    stride_ds: Optional[List[int]] = None
 
     @property
     def flops(self) -> float:
@@ -1792,6 +2077,10 @@ class MultiDGemmResult:
         return self.status == STATUS_UNSUPPORTED
 
 
+# Input dtypes of the multi_d bridge (the CDE ops run on fp16/bf16 D and C).
+MULTI_D_DTYPES = ("fp16", "bf16")
+
+
 def _multi_d_layout_from_kernel_name(name: str) -> str:
     """Extract the 4-char layout (e.g. 'rcrr') from a multi_d kernel name.
 
@@ -1808,11 +2097,15 @@ class GpuMultiDGemmRunner:
     """High-level runner for the multi_d bridge .so.
 
     Constructed from a .so path; call ``run(A, B, Ds, problem)`` with logical
-    row-major A (MxK), B (KxN) and a list of row-major D tensors (each MxN). The
-    kernel's compiled dtype/layout (from its name) dictates operand memory
-    layout; the C ABI owns all device memory. fp16-only for now (the TE multi_d
-    op supports only fp16).
+    row-major A (MxK), B (KxN) and a list of row-major D tensors (each MxN, or
+    laid out with ``problem.stride_ds``). The kernel's compiled dtype/layout (from
+    its name) dictates operand memory layout; the C ABI owns all device memory.
+    fp16 and bf16 (MULTI_D_DTYPES).
     """
+
+    # A/B rounded as the kernel reads them (fp16/bf16 need no fp8 format).
+    reference = GpuGemmRunner.reference
+    _use_ocp = None
 
     def __init__(self, lib_path: Path):
         self.lib = GemmDispatcherLib(lib_path)
@@ -1846,31 +2139,50 @@ class GpuMultiDGemmRunner:
         layout4 = _multi_d_layout_from_kernel_name(self._kernel_name)
         la, lb, lc, ld = layout4[0], layout4[1], layout4[2], layout4[3]
 
-        if dtype != "fp16":
+        if dtype not in MULTI_D_DTYPES:
             raise ValueError(
-                f"multi_d bridge currently supports fp16 only, got {dtype}"
+                f"multi_d bridge supports {list(MULTI_D_DTYPES)}, got {dtype}"
             )
         if len(Ds) != self._num_d:
             raise ValueError(f"kernel expects {self._num_d} D tensors, got {len(Ds)}")
+        if problem.stride_ds is not None:
+            # The .so copies exactly d_tensor_elems elements of each D buffer.
+            if ld != "r":
+                raise ValueError("strided D tensors must be row-major")
+            if len(problem.stride_ds) != len(Ds):
+                raise ValueError(
+                    f"problem.stride_ds must have {len(Ds)} entries (one per D tensor), "
+                    f"got {len(problem.stride_ds)}"
+                )
+            for d, rs in zip(Ds, problem.stride_ds):
+                if d.size < d_tensor_elems(M, N, rs):
+                    raise ValueError(
+                        f"D buffer of {d.size} elements is short of "
+                        f"d_tensor_elems({M}, {N}, {rs})"
+                    )
 
         # A/B host buffers, transposed for column-major operands (see GpuGemmRunner).
         A_lay = A if la == "r" else A.T
         B_lay = B if lb == "r" else B.T
-        A_h = np.ascontiguousarray(A_lay, dtype=np.float16)
-        B_h = np.ascontiguousarray(B_lay, dtype=np.float16)
+        A_h = _encode_operand(A_lay, dtype)
+        B_h = _encode_operand(B_lay, dtype)
 
         # C and D are row-major (last two layout chars are 'r' for the TE
-        # multi_d builder); keep them MxN contiguous.
+        # multi_d builder); keep them MxN contiguous. D is stored as C.
+        out_dtype, c_np = _c_numpy_dtype(dtype)
         C_shape = (M, N) if lc == "r" else (N, M)
-        C_h = np.zeros(C_shape, dtype=np.float16)
+        C_h = np.zeros(C_shape, dtype=c_np)
         D_h = []
         for d in Ds:
             d_lay = d if ld == "r" else d.T
-            D_h.append(np.ascontiguousarray(d_lay, dtype=np.float16))
+            D_h.append(_encode_operand(d_lay, out_dtype))
 
-        status, time_ms = self.lib.run_multi_d(A_h, B_h, D_h, C_h, M, N, K)
+        status, time_ms = self.lib.run_multi_d(
+            A_h, B_h, D_h, C_h, M, N, K, problem.stride_ds
+        )
 
-        C_out = C_h if lc == "r" else C_h.T
+        C_dec = _decode_c(C_h, out_dtype)
+        C_out = C_dec if lc == "r" else C_dec.T
         tflops = (problem.flops / (time_ms * 1e-3)) / 1e12 if time_ms > 0 else 0.0
         return MultiDGemmResult(
             output=C_out,
@@ -2894,6 +3206,8 @@ def _gfx1250_pipeline_supported(
     tile_mn: Optional[Tuple[int, int]] = None,
     tile_k: Optional[int] = None,
     ring: Tuple[int, int] = (0, 0),
+    d_tensors: bool = False,
+    d_layout: str = "",
 ) -> bool:
     """False iff the (pipeline, epilogue) pair is a gfx1250 combination that
     the codegen would reject for this arch/variant/trait.
@@ -2906,7 +3220,8 @@ def _gfx1250_pipeline_supported(
     ``tile_mn`` feeds the comp_tdm_pc accumulator rule and ``tile_k`` the
     comp_tdm_v3 K-tile rule; None skips them. ``ring`` is the (num_slots,
     ring_param) of split_pipeline_ring: the comp_tdm_pc PublishLag or the
-    comp_tdm_ra RunAhead; (0, 0) is the default."""
+    comp_tdm_ra RunAhead; (0, 0) is the default. ``d_tensors`` marks a batched
+    kernel with D tensors (multi_d always has them)."""
     reason = _codegen_common().gfx1250_pipeline_reject_reason(
         arch,
         pipeline,
@@ -2930,6 +3245,8 @@ def _gfx1250_pipeline_supported(
         waves=(wave_m, wave_n, wave_k),
         tile_k=tile_k,
         ring=ring,
+        d_tensors=d_tensors or variant == "multi_d",
+        d_layout=d_layout,
     )
     return not reason
 
@@ -2990,7 +3307,7 @@ def _arch_filter_accepts(
         pipeline=pipeline,
         epilogue=epilogue,
         scheduler=scheduler,
-        layout=layout[:3],
+        layout=layout[:4] if variant == "multi_d" else layout[:3],
         operator=operator,
         num_slots=num_slots,
         ring_param=ring_param,
@@ -3040,6 +3357,8 @@ def streamk_work_units(problems, pairs, built_kernels, batch_size, budget_pcts, 
     units = []
     for prob_idx, (prob, idx) in enumerate(zip(problems, pairs)):
         prob_dict = {k: int(prob[k]) for k in dims}
+        if prob.get("d_strides") is not None:  # problem_d_strides, for the worker
+            prob_dict["d_strides"] = prob["d_strides"]
         for budgets, streamk in ((budget_pcts, True), ([None], False)):
             kernels = [
                 i for i in idx if (built_kernels[i][0].variant == "stream_k") == streamk
@@ -3151,6 +3470,7 @@ def expand_sweep(
     vector_sizes: Optional[List[Tuple[int, int, int]]] = None,
     rejects: Optional[Dict[str, int]] = None,
     reduction_strategies: Optional[Union[str, List[str]]] = None,
+    d_tensors: bool = False,
 ) -> List[GemmKernelConfig]:
     """Expand a Tile Engine GEMM JSON sweep config into GemmKernelConfig list.
 
@@ -3168,7 +3488,9 @@ def expand_sweep(
     onto every produced config so they participate in the kernel name. For
     ``variant='multi_d'`` the ``layout`` may be 4-char (4th char = D-tensor
     layout) and each base config is further expanded over ``multi_d_config``
-    (elementwise_ops x num_d_tensors), mirroring the codegen's multi_d expansion.
+    (elementwise_ops x num_d_tensors x d_row_broadcast_mask), mirroring the
+    codegen's multi_d expansion. ``d_tensors`` applies the gfx1250 rules of a
+    kernel with D tensors to another variant (batched GEMM with D).
 
     ``arch`` may be ``None`` (or omitted): it is resolved once here via
     :func:`_resolve_arch` (rocminfo-detect + validate) so every produced config
@@ -3283,8 +3605,10 @@ def expand_sweep(
     # Multi-ABD carries a 4th (D) layout char; default D to C's layout otherwise.
     ld = layout[3] if (variant == "multi_abd" and len(layout) >= 4) else lc
 
-    # Multi-D: 4th layout char (if present) is the D-tensor layout; default row.
-    d_layout_char = layout[3] if (variant == "multi_d" and len(layout) >= 4) else "r"
+    # Multi-D / batched-with-D: 4th layout char (if present) is the D layout; default to C.
+    d_layout_char = (
+        layout[3] if ((variant == "multi_d" or d_tensors) and len(layout) >= 4) else lc
+    )
     d_layout_word = _LAYOUT_WORD[d_layout_char]
 
     # Multi-ABD (B2): the tensor counts and per-group element-wise ops are a real
@@ -3352,15 +3676,17 @@ def expand_sweep(
             )
         ]
 
-    # Multi-D expansion combos (elementwise_op, num_d); a single ("PassThrough",0)
-    # entry for non-multi_d variants keeps the loop below variant-agnostic.
+    # Multi-D expansion combos (elementwise_op, num_d, row-broadcast mask); a
+    # single ("PassThrough", 0, 0) entry for non-multi_d variants keeps the loop
+    # below variant-agnostic.
     if variant == "multi_d":
         mdc = cfg.get("multi_d_config", {})
         md_ops = _expand_values(mdc.get("elementwise_ops"), ["MultiDAdd"])
         md_nds = _expand_values(mdc.get("num_d_tensors"), [2])
-        md_combos = list(itertools.product(md_ops, md_nds))
+        md_masks = _expand_values(mdc.get("d_row_broadcast_mask"), [0])
+        md_combos = list(itertools.product(md_ops, md_nds, md_masks))
     else:
-        md_combos = [("PassThrough", 0)]
+        md_combos = [("PassThrough", 0, 0)]
 
     configs: List[GemmKernelConfig] = []
     for (
@@ -3452,6 +3778,8 @@ def expand_sweep(
             tile_mn=(tm, tn),
             tile_k=tk,
             ring=(num_slots, ring_param),
+            d_tensors=d_tensors,
+            d_layout=d_layout_char if variant == "multi_d" else "",
         ):
             continue
         if epi == "cshuffle" and not _cshuffle_store_ok(
@@ -3469,7 +3797,11 @@ def expand_sweep(
             continue
 
         for m_na, m_nb, m_nd, m_aop, m_bop, m_cdeop in mabd_combos:
-            for ew_op, md_nd in md_combos:
+            for ew_op, md_nd, md_mask in md_combos:
+                if _codegen_common().d_row_broadcast_mask_reject_reason(
+                    md_mask, md_nd, epi
+                ):
+                    continue
                 c = GemmKernelConfig(
                     dtype_a=dtype,
                     dtype_b=dtype,
@@ -3501,13 +3833,22 @@ def expand_sweep(
                     permute_n=permute_n,
                     num_a_tensors=m_na,
                     num_b_tensors=m_nb,
-                    num_d_tensors=(md_nd if variant == "multi_d" else m_nd),
+                    num_d_tensors=(
+                        md_nd
+                        if variant == "multi_d"
+                        else (
+                            m_nd
+                            if variant == "multi_abd"
+                            else (1 if d_tensors else 0)
+                        )
+                    ),
                     a_elementwise_op=m_aop,
                     b_elementwise_op=m_bop,
                     cde_elementwise_op=m_cdeop,
                     layout_d=_LAYOUT_WORD[ld],
                     elementwise_op=ew_op,
                     d_layout=d_layout_word,
+                    d_row_broadcast_mask=md_mask,
                 )
                 # gfx1250 preshuffle pipelines (arch/layout/pad/wave/dtype
                 # rules): same helper the codegen applies, so the sweep never

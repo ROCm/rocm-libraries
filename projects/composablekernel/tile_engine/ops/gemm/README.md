@@ -169,7 +169,10 @@ measures and reports exactly as described above.
   configuration, and exit without building. Use it to see the size of a sweep
   before running it, or as the candidate list for choosing kernels another way.
 - `--pairs PATH` — measure only the listed pairs. The file maps `"MxNxK"` to a
-  list of kernel names, or to `"*"`; a `--list-pairs` file is accepted. Expansion
+  list of kernel names, or to `"*"`; a `--list-pairs` file is accepted. A
+  `gemm_multi_d` problem with D tensors is keyed `"MxNxK:d=<row>/<batch>,..."`
+  (its D strides), so equal-shaped problems with different D layouts stay
+  distinct; the key is printed by `--list-pairs`. Expansion
   still uses the full config and problems files, so the fixed-vector-width
   kernels are the same as in a full run, but only what the list needs is built.
   A listed problem or kernel the run does not have is an error. A listed kernel

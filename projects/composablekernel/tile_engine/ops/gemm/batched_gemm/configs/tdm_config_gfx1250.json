@@ -5,6 +5,8 @@
         "comp_tdm_v3 with the cshuffle epilogue (its wave maps are 2x2x1 and 4x4x1; comp_tdm_v2",
         "takes 4 waves). Unpadded: TDM clips every shape, except that the CShuffle epilogue of",
         "comp_tdm_v3 needs N to be a multiple of tile_n.",
+        "With D tensors (problems with d_tensors) comp_tdm_v3 is dropped and batched_d_config",
+        "adds a kernel whose tdm epilogue reads a bias D_0 once (row-broadcast mask 1).",
         "Usage: python batched_gemm_full_benchmark.py batched_gemm/configs/tdm_config_gfx1250.json",
         "  --arch gfx1250 --dtype bf16 --layout rcr --verify"
     ],
@@ -100,6 +102,14 @@
         "persistent": {
             "values": [
                 false
+            ]
+        }
+    },
+    "batched_d_config": {
+        "d_row_broadcast_mask": {
+            "values": [
+                0,
+                1
             ]
         }
     },

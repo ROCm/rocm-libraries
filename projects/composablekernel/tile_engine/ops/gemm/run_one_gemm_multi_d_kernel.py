@@ -19,6 +19,11 @@ Input JSON format (only these fields are consumed):
              "kernel_name": "..."}
     Batch:  {"items": [ {single-item fields}, ... ]}
 
+The problem may carry ``d_strides`` ([[row stride, batch stride], ...], see
+gemm_utils.problem_d_strides): D_i then has that row stride (0 = a bias added to
+every row), through the strided ABI. Without it every D is a packed M x N tensor,
+through the original ABI.
+
 The D-tensor count is read off the .so (``dispatcher_get_num_d_tensors``) and the
 element-wise op is parsed from ``kernel_name`` (``..._multid_<op>_d<num_d>``), so
 no ``num_d`` / ``elementwise_op`` need be supplied -- any such keys are ignored.
@@ -47,40 +52,11 @@ if gemm_pypath:
 from gemm_utils import (  # noqa: E402
     MultiDGemmProblem,
     GpuMultiDGemmRunner,
+    _sweep_inputs,
+    d_tensor_inputs,
+    d_tensor_max_rel,
 )
 import numpy as np  # noqa: E402
-
-
-def _elementwise_op_from_kernel_name(name: str) -> str:
-    """Extract the elementwise op token from a multi_d kernel name.
-
-    Name ends with ``..._multid_<op>_d<num_d>`` (op = MultiDAdd / MultiDMultiply
-    / PassThrough). Falls back to MultiDAdd.
-    """
-    parts = name.split("_")
-    if "multid" in parts:
-        i = parts.index("multid")
-        if i + 1 < len(parts):
-            return parts[i + 1]
-    return "MultiDAdd"
-
-
-def _reference(op: str, ab: np.ndarray, Ds) -> np.ndarray:
-    """fp32 reference of the fused multi_d epilogue: E = op(A@B, D0, D1, ...).
-
-    MultiDAdd sums all D tensors onto the GEMM; MultiDMultiply multiplies them
-    in; PassThrough ignores D. Matches ck_tile::reference_gemm_multiple_d.
-    """
-    out = ab.astype(np.float32).copy()
-    if op == "MultiDMultiply":
-        for d in Ds:
-            out = out * d.astype(np.float32)
-    elif op == "PassThrough":
-        pass
-    else:  # MultiDAdd (default)
-        for d in Ds:
-            out = out + d.astype(np.float32)
-    return out
 
 
 def _run_one(idx, so_path, prob_dict, kernel_name, verify=False, verify_tol=2e-2):
@@ -94,20 +70,26 @@ def _run_one(idx, so_path, prob_dict, kernel_name, verify=False, verify_tol=2e-2
         # dtype + layout off the kernel name and the D-tensor count off the .so.
         runner = GpuMultiDGemmRunner(lib_path=so_path)
         num_d = runner.num_d_tensors  # authoritative: baked into the kernel
-        problem = MultiDGemmProblem(M=M, N=N, K=K, num_d=num_d)
+        # No d_strides: packed M x N Ds through the original ABI, so a library
+        # without the strided entry point still runs.
+        given = prob_dict.get("d_strides")
+        d_strides = given or [(N, 0)] * num_d
+        problem = MultiDGemmProblem(
+            M=M,
+            N=N,
+            K=K,
+            num_d=num_d,
+            stride_ds=[rs for rs, _ in given] if given else None,
+        )
 
-        # Cache host matrices so batch mode doesn't regenerate huge inputs per
-        # kernel: A/B keyed by shape, Ds by (shape, num_d).
-        cache = getattr(_run_one, "_abd_cache", {})
-        key = (M, N, K, num_d)
-        if key not in cache:
-            rng = np.random.RandomState(42)
-            A = (rng.randn(M, K) * 0.1).astype(np.float32)
-            B = (rng.randn(K, N) * 0.1).astype(np.float32)
-            Ds = [(rng.randn(M, N) * 0.1).astype(np.float32) for _ in range(num_d)]
-            cache[key] = (A, B, Ds)
-            _run_one._abd_cache = cache
-        A, B, Ds = cache[key]
+        # Shared sweep inputs, so the verify reference GEMM is reused across the
+        # kernels of a shape (gemm_utils._sweep_cached).
+        A, B = _sweep_inputs((M, K), (K, N))
+        Ds = d_tensor_inputs(M, N, d_strides)
+        if not given:
+            # Packed defaults are logical (M, N) matrices so column-major D
+            # kernels (e.g. rccc) transpose them in GpuMultiDGemmRunner.run.
+            Ds = [d.reshape(M, N) for d in Ds]
 
         result = runner.run(A, B, Ds, problem)
 
@@ -126,16 +108,9 @@ def _run_one(idx, so_path, prob_dict, kernel_name, verify=False, verify_tol=2e-2
                 "kernel": kernel_name,
             }
             if verify:
-                # fp16 inputs: quantize A/B/D exactly as the device sees them so
-                # the metric isolates compute error from input quantization.
-                op = _elementwise_op_from_kernel_name(runner.kernel_name)
-                Aq = A.astype(np.float16).astype(np.float32)
-                Bq = B.astype(np.float16).astype(np.float32)
-                Dq = [d.astype(np.float16).astype(np.float32) for d in Ds]
-                ref = _reference(op, Aq @ Bq, Dq)
-                got = result.output.astype(np.float32)
-                denom = float(np.max(np.abs(ref))) or 1.0
-                max_rel = float(np.max(np.abs(got - ref)) / denom)
+                # A/B/D quantized exactly as the device sees them, so the metric
+                # isolates compute error from input quantization.
+                max_rel = d_tensor_max_rel(runner, A, B, Ds, d_strides, result.output)
                 out["max_rel"] = max_rel
                 out["verified"] = bool(max_rel <= verify_tol)
             print(json.dumps(out), flush=True)

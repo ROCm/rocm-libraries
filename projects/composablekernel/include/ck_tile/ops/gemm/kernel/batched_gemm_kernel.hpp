@@ -9,14 +9,66 @@
 
 namespace ck_tile {
 
-/// @brief The Batched GEMM kernel host arguments.
+/// @brief The Batched GEMM kernel host arguments with NumDTensor D tensors.
 ///
 /// @par Overview
 ///      This structure is passed to @ref BatchedGemmKernel "BatchedGemmKernel" when creating kernel
 ///      arguments object. It contain all necessary information required to build proper kernel
 ///      argument and launch kernel on GPU. This structure defines the GEMM problem configuration by
 ///      stating all required information like M,N,K sizes and respective strides.
-struct BatchedGemmHostArgs : public ck_tile::UniversalGemmHostArgs<>
+///      The D tensors are fused in the epilogue (E = CDElementwise(A * B, D0, D1, ...)). Batch b of
+///      D_i starts at ds_ptr[i] + b * batch_stride_Ds[i], so a batch stride of 0 shares D_i
+///      across the batch, and a row stride (stride_Ds[i]) of 0 adds one N-vector to every row
+///      (a bias).
+template <index_t NumDTensor>
+struct BatchedGemmMultiDHostArgs : public ck_tile::UniversalGemmHostArgs<1, 1, NumDTensor>
+{
+    CK_TILE_HOST BatchedGemmMultiDHostArgs(const void* a_ptr_,
+                                           const void* b_ptr_,
+                                           const std::array<const void*, NumDTensor>& ds_ptr_,
+                                           void* c_ptr_,
+                                           ck_tile::index_t k_batch_,
+                                           ck_tile::index_t M_,
+                                           ck_tile::index_t N_,
+                                           ck_tile::index_t K_,
+                                           ck_tile::index_t stride_A_,
+                                           ck_tile::index_t stride_B_,
+                                           const std::array<index_t, NumDTensor>& stride_Ds_,
+                                           ck_tile::index_t stride_C_,
+                                           ck_tile::index_t batch_stride_A_,
+                                           ck_tile::index_t batch_stride_B_,
+                                           const std::array<index_t, NumDTensor>& batch_stride_Ds_,
+                                           ck_tile::index_t batch_stride_C_,
+                                           ck_tile::index_t batch_count_)
+        : UniversalGemmHostArgs<1, 1, NumDTensor>({a_ptr_},
+                                                  {b_ptr_},
+                                                  ds_ptr_,
+                                                  c_ptr_,
+                                                  k_batch_,
+                                                  M_,
+                                                  N_,
+                                                  K_,
+                                                  {stride_A_},
+                                                  {stride_B_},
+                                                  stride_Ds_,
+                                                  stride_C_),
+          batch_stride_A(batch_stride_A_),
+          batch_stride_B(batch_stride_B_),
+          batch_stride_E(batch_stride_C_),
+          batch_count(batch_count_),
+          batch_stride_Ds(batch_stride_Ds_)
+    {
+    }
+
+    ck_tile::index_t batch_stride_A;
+    ck_tile::index_t batch_stride_B;
+    ck_tile::index_t batch_stride_E;
+    ck_tile::index_t batch_count;
+    std::array<index_t, NumDTensor> batch_stride_Ds;
+};
+
+/// @brief The Batched GEMM kernel host arguments without D tensors.
+struct BatchedGemmHostArgs : public BatchedGemmMultiDHostArgs<0>
 {
     CK_TILE_HOST explicit BatchedGemmHostArgs(const void* a_ptr_,
                                               const void* b_ptr_,
@@ -32,29 +84,25 @@ struct BatchedGemmHostArgs : public ck_tile::UniversalGemmHostArgs<>
                                               ck_tile::index_t batch_stride_B_,
                                               ck_tile::index_t batch_stride_C_,
                                               ck_tile::index_t batch_count_)
-        : UniversalGemmHostArgs<>({a_ptr_},
-                                  {b_ptr_},
-                                  {/*ds_ptr*/},
-                                  c_ptr_,
-                                  k_batch_,
-                                  M_,
-                                  N_,
-                                  K_,
-                                  {stride_A_},
-                                  {stride_B_},
-                                  {/*stride_Ds_*/},
-                                  stride_C_),
-          batch_stride_A(batch_stride_A_),
-          batch_stride_B(batch_stride_B_),
-          batch_stride_E(batch_stride_C_),
-          batch_count(batch_count_)
+        : BatchedGemmMultiDHostArgs<0>(a_ptr_,
+                                       b_ptr_,
+                                       {},
+                                       c_ptr_,
+                                       k_batch_,
+                                       M_,
+                                       N_,
+                                       K_,
+                                       stride_A_,
+                                       stride_B_,
+                                       {},
+                                       stride_C_,
+                                       batch_stride_A_,
+                                       batch_stride_B_,
+                                       {},
+                                       batch_stride_C_,
+                                       batch_count_)
     {
     }
-
-    ck_tile::index_t batch_stride_A;
-    ck_tile::index_t batch_stride_B;
-    ck_tile::index_t batch_stride_E;
-    ck_tile::index_t batch_count;
 };
 
 template <typename TilePartitioner_, typename GemmPipeline_, typename EpiloguePipeline_>
@@ -99,12 +147,37 @@ struct BatchedGemmKernel
                   "Batched GEMM does not support this pipeline (validated with the plain GEMM "
                   "kernel only)");
 
-    struct BatchedGemmKernelArgs : ck_tile::UniversalGemmKernelArgs<>
+    /// @brief The D tensors fused in the epilogue, if any (see BatchedGemmMultiDHostArgs).
+    using DsDataType                    = remove_cvref_t<typename EpiloguePipeline::DsDataType>;
+    static constexpr index_t NumDTensor = UniversalGemmKernel::NumDTensor;
+
+    // With D tensors, the same pipeline and epilogue rules as GemmKernelMultiD.
+    static_assert(NumDTensor == 0 || !UniversalGemmKernel::kIsPlainGemmOnlyPipeline ||
+                      UniversalGemmKernel::kPipelineSupportsMultiD,
+                  "Batched GEMM with D tensors does not support this pipeline (plain GEMM only)");
+    static_assert(NumDTensor == 0 || !UniversalGemmKernel::kIsTdmPipeline ||
+                      UniversalGemmKernel::kIsTdmMultiDEpilogue,
+                  "Batched GEMM with D tensors and a TDM pipeline requires TdmMultiDEpilogue");
+    static_assert(NumDTensor == 0 || !UniversalGemmKernel::kIsTdmPipeline ||
+                      std::is_same_v<CLayout, tensor_layout::gemm::RowMajor>,
+                  "Batched GEMM with D tensors and a TDM pipeline supports only row-major E");
+    static_assert(NumDTensor == 0 || !UniversalGemmKernel::kIsTdmPipeline ||
+                      !UniversalGemmKernel::ClusterLaunch,
+                  "Batched GEMM with D tensors and a TDM pipeline does not support cluster launch");
+    // TDM clips A/B/E against the tensor-view extents, so padded views would move the clip
+    // bound past the real M/N/K and let tail tiles touch adjacent data.
+    static_assert(NumDTensor == 0 || !UniversalGemmKernel::kIsTdmPipeline ||
+                      (!GemmPipeline::kPadM && !GemmPipeline::kPadN && !GemmPipeline::kPadK),
+                  "Batched GEMM with D tensors and a TDM pipeline requires kPadM, kPadN and kPadK "
+                  "== false");
+
+    struct BatchedGemmKernelArgs : UniversalGemmKernel::KernelArgs
     {
         index_t batch_stride_A;
         index_t batch_stride_B;
         index_t batch_stride_E;
         index_t batch_count;
+        std::array<index_t, NumDTensor> batch_stride_Ds{};
     };
 
     using KernelArgs = BatchedGemmKernelArgs;
@@ -139,7 +212,7 @@ struct BatchedGemmKernel
     }
 
     CK_TILE_HOST static constexpr BatchedGemmKernelArgs
-    MakeKernelArgs(const BatchedGemmHostArgs& hostArgs)
+    MakeKernelArgs(const BatchedGemmMultiDHostArgs<NumDTensor>& hostArgs)
     {
         return BatchedGemmKernelArgs{{hostArgs.as_ptr,
                                       hostArgs.bs_ptr,
@@ -156,7 +229,8 @@ struct BatchedGemmKernel
                                      hostArgs.batch_stride_A,
                                      hostArgs.batch_stride_B,
                                      hostArgs.batch_stride_E,
-                                     hostArgs.batch_count};
+                                     hostArgs.batch_count,
+                                     hostArgs.batch_stride_Ds};
     }
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
@@ -202,6 +276,24 @@ struct BatchedGemmKernel
             }
             return false;
         }
+        if constexpr(NumDTensor > 0)
+        {
+            if(!UniversalGemmKernel::IsDsArgumentSupported("Batched GEMM", kargs))
+            {
+                return false;
+            }
+            for(index_t i = 0; i < NumDTensor; ++i)
+            {
+                if(kargs.batch_stride_Ds[i] < 0)
+                {
+                    if(ck_tile::EnvIsEnabled(CK_TILE_ENV(CK_TILE_LOGGING)))
+                    {
+                        CK_TILE_ERROR("Conditions not met: batch_stride_Ds must be non-negative!");
+                    }
+                    return false;
+                }
+            }
+        }
         return UniversalGemmKernel::IsSupportedArgument(kargs);
     }
 
@@ -231,11 +323,19 @@ struct BatchedGemmKernel
         const auto batch_offset_C = amd_wave_read_first_lane(i_batch * batch_stride_E);
         CDataType* c_ptr          = static_cast<CDataType*>(kargs.e_ptr) + batch_offset_C;
 
+        std::array<const void*, NumDTensor> ds_ptr{};
+        static_for<0, NumDTensor, 1>{}([&](auto i) {
+            using DDataType           = remove_cvref_t<std::tuple_element_t<i.value, DsDataType>>;
+            const auto batch_offset_D = amd_wave_read_first_lane(
+                static_cast<long_index_t>(i_batch) * kargs.batch_stride_Ds[i]);
+            ds_ptr[i] = static_cast<const DDataType*>(kargs.ds_ptr[i]) + batch_offset_D;
+        });
+
         // allocate LDS
         __shared__ char smem_ptr[GetSmemSize()];
         UniversalGemmKernel::RunGemm({a_ptr},
                                      {b_ptr},
-                                     {/*ds_ptr*/},
+                                     ds_ptr,
                                      c_ptr,
                                      smem_ptr,
                                      kargs,

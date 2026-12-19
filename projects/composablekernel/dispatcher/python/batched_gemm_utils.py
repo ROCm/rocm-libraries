@@ -14,6 +14,12 @@ kernel directly via ``SelectedKernel::launch(BatchedGemmHostArgs{...}, ...)``
 ``stream_config`` the Tile Engine batched_gemm profiler uses, so A/B timing is
 fair; ``k_batch`` mirrors Old-TE's split-K support.
 
+A batched kernel with D tensors (``num_d_tensors`` > 0) fuses them in the
+epilogue, E[b] = op(A[b] @ B[b], D0[b], ...), and runs through
+``dispatcher_run_batched_multi_d``, which also carries every D's row and batch
+stride (0 = a bias / shared across the batch). Its name inserts the D suffix
+(``_multid_<op>_d<n>[_bcast<mask>]``) before ``_batched``.
+
 Stream-K runs batched problems too: a ``BatchedGemmKernelConfig`` with
 ``variant="stream_k"`` is the codegen's Stream-K kernel (StreamKKernel folds the
 batch into its tile space) built into this batched ABI. Its .so name appends
@@ -44,6 +50,7 @@ from __future__ import annotations
 from dispatcher_common import unified_framework_flags, arch_feature_defines
 
 import ctypes
+import itertools
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
@@ -196,6 +203,15 @@ class BatchedGemmKernelConfig(_gu.GemmKernelConfig):
 
     variant: str = "batched"
     gfx_arch: Optional[str] = None  # type: ignore[assignment]
+    # No D tensors unless asked for (the parent's 2 is the multi-ABD default).
+    num_d_tensors: int = 0
+    elementwise_op: str = "MultiDAdd"
+
+    def to_codegen_json(self) -> Dict[str, Any]:
+        cfg = super().to_codegen_json()
+        if self.num_d_tensors:
+            cfg["batched_d_config"] = self.d_tensor_codegen_config
+        return cfg
 
 
 # Extend GemmKernelConfig.name handling for the batched variant. The parent
@@ -204,7 +220,9 @@ class BatchedGemmKernelConfig(_gu.GemmKernelConfig):
 def _batched_header_stem(self: BatchedGemmKernelConfig) -> str:
     """The codegen's kernel name (the generated header's stem)."""
     base = _gu.GemmKernelConfig.name.fget(self)  # type: ignore[attr-defined]
-    return base + "_batched" if self.variant == "batched" else base
+    if self.variant != "batched":
+        return base
+    return base + (self.d_tensor_name_suffix if self.num_d_tensors else "") + "_batched"
 
 
 def _batched_name(self: BatchedGemmKernelConfig) -> str:  # pragma: no cover - thin
@@ -223,32 +241,45 @@ BatchedGemmKernelConfig.name = property(_batched_name)  # type: ignore[assignmen
 
 @dataclass
 class BatchedGemmProblem:
-    """A batched GEMM problem: C[b,M,N] = A[b,M,K] @ B[b,K,N] for b in [0,batch)."""
+    """A batched GEMM problem: C[b,M,N] = A[b,M,K] @ B[b,K,N] for b in [0,batch).
+
+    ``d_strides`` lists the (row stride, batch stride) of every D tensor of a
+    kernel with D tensors (gemm_utils.problem_d_strides).
+    """
 
     batch_count: int
     M: int
     N: int
     K: int
+    d_strides: Optional[List[Tuple[int, int]]] = None
 
     @property
     def flops(self) -> float:
         return 2.0 * self.batch_count * self.M * self.N * self.K
 
-    def to_dict(self) -> Dict[str, int]:
-        return {
+    def to_dict(self) -> Dict[str, Any]:
+        out = {
             "batch_count": self.batch_count,
             "M": self.M,
             "N": self.N,
             "K": self.K,
         }
+        if self.d_strides is not None:
+            out["d_strides"] = [list(ds) for ds in self.d_strides]
+        return out
 
     @classmethod
-    def from_dict(cls, d: Dict[str, int]) -> "BatchedGemmProblem":
+    def from_dict(cls, d: Dict[str, Any]) -> "BatchedGemmProblem":
         return cls(
             batch_count=int(d["batch_count"]),
             M=int(d["M"]),
             N=int(d["N"]),
             K=int(d["K"]),
+            d_strides=(
+                [tuple(ds) for ds in d["d_strides"]]
+                if d.get("d_strides") is not None
+                else None
+            ),
         )
 
 
@@ -328,6 +359,23 @@ class BatchedGemmDispatcherLib:
         ]
         lib.dispatcher_run_batched.restype = ctypes.c_int
 
+        # Same plus the D tensors (host buffers, row and batch strides).
+        if hasattr(lib, "dispatcher_run_batched_multi_d"):
+            run_args = list(lib.dispatcher_run_batched.argtypes)
+            lib.dispatcher_run_batched_multi_d.argtypes = (
+                run_args[:2]
+                + [
+                    ctypes.POINTER(ctypes.c_void_p),  # D_ptrs[] (host)
+                    ctypes.POINTER(ctypes.c_int64),  # stride_Ds[]
+                    ctypes.POINTER(ctypes.c_int64),  # batch_stride_Ds[]
+                    ctypes.c_int,  # num_d
+                ]
+                + run_args[2:]
+            )
+            lib.dispatcher_run_batched_multi_d.restype = ctypes.c_int
+            lib.dispatcher_get_num_d_tensors.argtypes = []
+            lib.dispatcher_get_num_d_tensors.restype = ctypes.c_int
+
         lib.dispatcher_cleanup.argtypes = []
         lib.dispatcher_cleanup.restype = None
 
@@ -340,6 +388,12 @@ class BatchedGemmDispatcherLib:
 
     def get_kernel_count(self) -> int:
         return int(self._lib.dispatcher_get_kernel_count())
+
+    def num_d_tensors(self) -> int:
+        """Number of D tensors the kernel fuses (0 without D tensors)."""
+        if hasattr(self._lib, "dispatcher_get_num_d_tensors"):
+            return int(self._lib.dispatcher_get_num_d_tensors())
+        return 0
 
     @property
     def kernel_names(self) -> List[str]:
@@ -369,11 +423,31 @@ class BatchedGemmDispatcherLib:
         repeat: int = 100,
         flush_cache: bool = True,
         rotating_count: int = 1000,
+        Ds: Optional[List[np.ndarray]] = None,
+        d_strides: Optional[List[Tuple[int, int]]] = None,
     ) -> Tuple[int, float]:
+        """Run the kernel; ``Ds`` (host buffers in the C element dtype) with their
+        ``d_strides`` [(row stride, batch stride)] go to a kernel with D tensors."""
         time_ms = ctypes.c_float(0.0)
-        status = self._lib.dispatcher_run_batched(
-            A.ctypes.data_as(ctypes.c_void_p),
-            B.ctypes.data_as(ctypes.c_void_p),
+        ab = (A.ctypes.data_as(ctypes.c_void_p), B.ctypes.data_as(ctypes.c_void_p))
+        if Ds:
+            n = len(Ds)
+            if d_strides is None or len(d_strides) != n:
+                raise ValueError(
+                    f"d_strides must have {n} entries (one per D tensor), "
+                    f"got {None if d_strides is None else len(d_strides)}"
+                )
+            run, d_args = self._lib.dispatcher_run_batched_multi_d, (
+                (ctypes.c_void_p * n)(*[d.ctypes.data_as(ctypes.c_void_p) for d in Ds]),
+                (ctypes.c_int64 * n)(*[rs for rs, _ in d_strides]),
+                (ctypes.c_int64 * n)(*[bs for _, bs in d_strides]),
+                n,
+            )
+        else:
+            run, d_args = self._lib.dispatcher_run_batched, ()
+        status = run(
+            *ab,
+            *d_args,
             C.ctypes.data_as(ctypes.c_void_p),
             M,
             N,
@@ -444,8 +518,13 @@ class GpuBatchedGemmRunner:
         repeat: int = 100,
         flush_cache: bool = True,
         rotating_count: int = 1000,
+        Ds: Optional[List[np.ndarray]] = None,
     ) -> BatchedGemmResult:
         """Run a batched GEMM.
+
+        ``Ds`` (fp32 host buffers, laid out with ``problem.d_strides``, see
+        gemm_utils.d_tensor_inputs) feed a kernel with D tensors; they are stored
+        in the C element dtype.
 
         ``k_batch`` selects split-K (default 1 == no split, matching Old-TE).
 
@@ -504,6 +583,26 @@ class GpuBatchedGemmRunner:
                 f"sizeof(CDataType) {_C_SIZEOF[out_dtype]} bytes"
             )
 
+        Ds = Ds or []
+        if len(Ds) != self.lib.num_d_tensors():
+            raise ValueError(
+                f"kernel expects {self.lib.num_d_tensors()} D tensors, got {len(Ds)}"
+            )
+        if Ds:
+            if _gu._multi_d_layout_from_kernel_name(self._kernel_name)[3] != "r":
+                raise ValueError("batched D tensors must be row-major")
+            if problem.d_strides is None or len(problem.d_strides) != len(Ds):
+                raise ValueError(
+                    f"problem.d_strides must have {len(Ds)} entries (one per D tensor), "
+                    f"got {None if problem.d_strides is None else len(problem.d_strides)}"
+                )
+            # The .so copies exactly d_tensor_elems elements of each D buffer.
+            for d, (rs, bs) in zip(Ds, problem.d_strides):
+                if d.size < _gu.d_tensor_elems(M, N, rs, batch, bs):
+                    raise ValueError(f"D buffer of {d.size} elements is too short")
+        D_h = [_gu._encode_operand(d, out_dtype) for d in Ds]
+        d_args = dict(Ds=D_h, d_strides=problem.d_strides)
+
         # Packed per-batch slab element counts (row-major flattened).
         slab_A = M * K
         slab_B = K * N
@@ -546,6 +645,7 @@ class GpuBatchedGemmRunner:
                 repeat,
                 flush_cache,
                 rotating_count,
+                **d_args,
             )
             # Gather the C slabs back out of their padded slots.
             C_h = np.empty((batch, slab_C), dtype=c_np)
@@ -568,6 +668,7 @@ class GpuBatchedGemmRunner:
                 repeat=repeat,
                 flush_cache=flush_cache,
                 rotating_count=rotating_count,
+                **d_args,
             )
 
         C_dec = _gu._decode_c(C_h, out_dtype)
@@ -708,7 +809,7 @@ def setup_multiple_batched_gemm_dispatchers(
                 "codegen_script": str(codegen_script),
                 "output_dir": str(output_dir),
                 "dtype": c.dtype_a,
-                "layout": c.layout,
+                "layout": c.codegen_layout,
                 "gpu_target": gpu_target,
                 "tile_config_json": c.to_codegen_json(),
                 "hpp_glob_pattern": f"{c.header_stem}.hpp",
@@ -801,6 +902,7 @@ def expand_sweep(
     dtype: str = "fp16",
     layout: str = "rcr",
     reduction_strategies: Optional[List[str]] = None,
+    num_d_tensors: int = 0,
     **vector_kwargs,
 ) -> List[BatchedGemmKernelConfig]:
     """Expand a Tile Engine batched GEMM JSON sweep config into
@@ -813,7 +915,11 @@ def expand_sweep(
     ``arch`` is resolved via ``_get_arch()`` (rocminfo) when omitted and
     validated against the supported set otherwise -- never a silent gfx942
     default. ``vector_kwargs`` (``vector_sizes``/``rejects``) is forwarded to
-    gemm_utils.expand_sweep for misaligned-problem vector widths."""
+    gemm_utils.expand_sweep for misaligned-problem vector widths.
+
+    ``num_d_tensors`` > 0 makes every kernel fuse that many D tensors, once per
+    element-wise op and row-broadcast mask of the config's optional
+    ``batched_d_config`` block (default MultiDAdd, mask 0)."""
     arch = _resolve_arch(arch)
     # Match Old-TE's validated set EXACTLY (the batched_gemm instance builder's
     # --datatype/--layout choices, kept equal by a unit test) so the bridge never
@@ -831,12 +937,25 @@ def expand_sweep(
         vector_kwargs["reduction_strategies"] = reduction_strategies
     elif reduction_strategies:
         raise ValueError(f"reduction_strategies needs a Stream-K config, not {config_path}")
+    d_combos = [("MultiDAdd", 0)]
+    if num_d_tensors:
+        if variant != "batched":
+            raise ValueError(f"D tensors need a batched config, not {config_path}")
+        with open(config_path) as f:
+            d_cfg = json.load(f).get("batched_d_config", {})
+        d_combos = list(
+            itertools.product(
+                _gu._expand_values(d_cfg.get("elementwise_ops"), ["MultiDAdd"]),
+                _gu._expand_values(d_cfg.get("d_row_broadcast_mask"), [0]),
+            )
+        )
     base_configs = _gu.expand_sweep(
         config_path,
         arch,
         dtype=dtype,
         layout=layout,
         variant=variant,
+        d_tensors=num_d_tensors > 0,
         **vector_kwargs,
     )
     out: List[BatchedGemmKernelConfig] = []
@@ -862,11 +981,21 @@ def expand_sweep(
             b.warp_tile_n,
         ):
             continue
-        c = BatchedGemmKernelConfig(
-            **{f.name: getattr(b, f.name) for f in fields(_gu.GemmKernelConfig)}
-        )
-        if c.name in seen:
-            continue
-        seen.add(c.name)
-        out.append(c)
+        for op, mask in d_combos:
+            if _gu._codegen_common().d_row_broadcast_mask_reject_reason(
+                mask, num_d_tensors, b.epilogue
+            ):
+                continue
+            c = BatchedGemmKernelConfig(
+                **{
+                    **{f.name: getattr(b, f.name) for f in fields(_gu.GemmKernelConfig)},
+                    "num_d_tensors": num_d_tensors,
+                    "elementwise_op": op,
+                    "d_row_broadcast_mask": mask,
+                }
+            )
+            if c.name in seen:
+                continue
+            seen.add(c.name)
+            out.append(c)
     return out

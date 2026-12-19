@@ -40,6 +40,10 @@ from codegen_common import (
     TDM_PAD_REJECT_REASON,  # noqa: F401 (re-exported)
     TDM_PIPELINES,
     COMP_TDM_V3,
+    d_row_broadcast_mask_reject_reason,
+    d_tensor_layout_reject_reason,
+    multi_d_name_suffix,
+    tdm_multi_d_layout_reject_reason,
     tdm_pipeline_epilogue,
     TDM_STAGED_EPILOGUE,
     TDM_STAGED_LAYOUT_REJECT_REASON,  # noqa: F401 (re-exported)
@@ -179,6 +183,10 @@ class KernelConfig:
     elementwise_op: str = "PassThrough"
     num_d_tensors: int = 0
     d_layout: str = "r"  # Layout for D tensors (r=row, c=col) - same for all D tensors
+    # Bit i set: D_i is a bias (row stride 0) that TdmMultiDEpilogue reads once
+    # and broadcasts over M (TDM epilogues only, see
+    # codegen_common.d_row_broadcast_mask_reject_reason).
+    d_row_broadcast_mask: int = 0
     # Stream-K reduction strategy: "atomic" (partials atomic-add into C),
     # "linear", or "tree" (partials accumulate through a device workspace).
     reduction_strategy: str = "atomic"
@@ -196,6 +204,13 @@ class KernelConfig:
     block_size: int = 256
     k_block_per_cu: int = 1
     num_wave_groups: int = 1
+
+    @property
+    def has_d_tensors(self) -> bool:
+        """True for a kernel that fuses D tensors: multi_d, or batched with D."""
+        return self.variant == GemmVariant.MULTI_D or (
+            self.variant == GemmVariant.BATCHED and self.num_d_tensors > 0
+        )
 
     def name(self, datatype: str, layout: str) -> str:
         """C++ alias for template instance"""
@@ -257,11 +272,14 @@ class KernelConfig:
         if self.variant == GemmVariant.BATCHED:
             parts.append("batched")
 
-        # Multi-D variant: include elementwise op, num tensors, and D layout
-        if self.variant == GemmVariant.MULTI_D:
+        # D tensors (multi_d, batched with D): elementwise op, num tensors, D
+        # layout and a non-zero row-broadcast mask
+        if self.has_d_tensors:
             parts.append(f"ew_{self.elementwise_op}")
             parts.append(f"nd{self.num_d_tensors}")
             parts.append(f"dly_{self.d_layout}")
+            if self.d_row_broadcast_mask:
+                parts.append(f"bcast{self.d_row_broadcast_mask}")
 
         # Multi-ABD variant: include per-group tensor counts, all three
         # element-wise ops, and the D layout. Every one of these changes the
@@ -314,10 +332,13 @@ class KernelNaming:
         t = config.tile
         tr = config.trait
 
-        # For multi-d / multi-abd, use 4-char layout (abcd), otherwise 3-char (abc).
-        # For multi-abd the 4th char is the D layout (A,B,E,D convention); the
-        # incoming ``layout`` is the 3-char A,B,E slice.
-        if config.variant in (GemmVariant.MULTI_D, GemmVariant.MULTI_ABD):
+        # For multi-d / multi-abd (and batched with D tensors), use 4-char
+        # layout (abcd), otherwise 3-char (abc). For multi-abd the 4th char is
+        # the D layout (A,B,E,D convention); ``layout`` is the 3-char slice.
+        if (
+            config.variant in (GemmVariant.MULTI_D, GemmVariant.MULTI_ABD)
+            or config.has_d_tensors
+        ):
             full_layout = layout + config.d_layout  # e.g., "rcr" + "r" = "rcrr"
         else:
             full_layout = layout
@@ -333,13 +354,17 @@ class KernelNaming:
         name += gemm_vector_size_suffix(tr.vector_sizes)
         name += tr.ring_suffix
 
-        # Add variant suffix
+        # D tensors (multi_d, batched with D), then the variant suffix
+        if config.has_d_tensors:
+            name += multi_d_name_suffix(
+                config.elementwise_op,
+                config.num_d_tensors,
+                config.d_row_broadcast_mask,
+            )
         if config.variant == GemmVariant.PRESHUFFLE:
             name += "_preshuffle"
             if config.permute_n:
                 name += "_permuteN"
-        elif config.variant == GemmVariant.MULTI_D:
-            name += f"_multid_{config.elementwise_op}_d{config.num_d_tensors}"
         elif config.variant == GemmVariant.BATCHED:
             name += "_batched"
         elif config.variant == GemmVariant.MULTI_ABD:
@@ -407,6 +432,8 @@ class CKTileKernelGenerator:
             includes += """
 #include "ck_tile/ops/epilogue/tdm_epilogue.hpp"
 """
+            if config.has_d_tensors:
+                includes += '#include "ck_tile/ops/epilogue/tdm_multi_d_epilogue.hpp"\n'
         if config.trait.pipeline == "preshuffle_tdm":
             includes += '#include "ck_tile/ops/gemm/pipeline/wp_pipeline_agmem_bgmem_creg_tdm.hpp"\n'
 
@@ -443,6 +470,10 @@ class CKTileKernelGenerator:
             includes += """
 #include "ck_tile/ops/gemm/kernel/batched_gemm_kernel.hpp"
 """
+            if config.has_d_tensors:
+                includes += (
+                    '#include "ck_tile/ops/elementwise/unary_element_wise_operation.hpp"\n'
+                )
 
         if config.variant == GemmVariant.STREAM_K:
             includes += """
@@ -484,9 +515,18 @@ using namespace ck_tile;
 """
 
     def _multi_d_types(self, config: KernelConfig) -> str:
-        """Generate multi-d type definitions (inside namespace to avoid conflicts)"""
-        if config.variant != GemmVariant.MULTI_D:
+        """Generate multi-d type definitions (inside namespace to avoid conflicts).
+
+        Multi-D and batched GEMM with D tensors share them; GemmMultiDArgs is the
+        host-args type the launch takes (BatchedGemmMultiDHostArgs for batched).
+        """
+        if not config.has_d_tensors:
             return ""
+        args_type = (
+            "BatchedGemmMultiDHostArgs"
+            if config.variant == GemmVariant.BATCHED
+            else "GemmMultiDHostArgs"
+        )
 
         d_types = ", ".join(["CDataType"] * config.num_d_tensors)
         d_layout_ck = self.tm.LAYOUT_TO_CK[config.d_layout]
@@ -499,7 +539,7 @@ using DLayout = {d_layout_ck};  // D tensor layout (can differ from C)
 using DsLayout = tuple<{d_layouts}>;
 using ElementWiseFn = element_wise::{config.elementwise_op};
 static constexpr index_t NumDTensor = {config.num_d_tensors};
-using GemmMultiDArgs = GemmMultiDHostArgs<NumDTensor>;
+using GemmMultiDArgs = {args_type}<NumDTensor>;
 """
 
     def _multi_d_single_include(self, config: KernelConfig) -> str:
@@ -512,9 +552,10 @@ using GemmMultiDArgs = GemmMultiDHostArgs<NumDTensor>;
         elementwise-op signature fields at global scope. These live in the
         kernel's private namespace by default; re-export them here (guarded by
         CK_TILE_SINGLE_KERNEL_INCLUDE) so single-include builds can reach them.
-        Standard/preshuffle configs emit nothing extra.
+        Batched GEMM with D tensors exports the same symbols for
+        batched_gemm_ctypes_lib.cpp. Configs without D tensors emit nothing extra.
         """
-        if config.variant != GemmVariant.MULTI_D:
+        if not config.has_d_tensors:
             return ""
         ns_name = "ns_" + KernelNaming.generate(
             config, self.datatype, self.layout
@@ -883,10 +924,14 @@ using CLayout = {ns_name}::CLayout;
           * builds ``ck_tile::BatchedGemmKernel`` and sizes the grid with the
             4-arg ``GridSize(M, N, k_batch, batch_count)``.
         Unlike the standard path there is no hot-loop TailHandler branch -- the
-        batched kernel launches directly, matching Old-TE.
+        batched kernel launches directly, matching Old-TE. A kernel with D tensors
+        takes ``GemmMultiDArgs`` (``BatchedGemmMultiDHostArgs<NumDTensor>``).
         """
+        args_type = (
+            "GemmMultiDArgs" if config.has_d_tensors else "ck_tile::BatchedGemmHostArgs"
+        )
         return f"""
-    static float launch(const ck_tile::BatchedGemmHostArgs& args, const stream_config& stream) {{
+    static float launch(const {args_type}& args, const stream_config& stream) {{
         float ave_time{{0}};
 
         constexpr auto scheduler = {self.tm.SCHEDULER_TO_CK[config.trait.scheduler]};
@@ -1410,10 +1455,28 @@ using CLayout = {ns_name}::CLayout;
             f"true, {vc}",
         )
 
+    @staticmethod
+    def _epilogue_ds(config: KernelConfig) -> Tuple[str, str, str]:
+        """(DsDataType, DsLayout, CDE element-wise op) of the epilogue problem:
+        the multi-D types of a kernel with D tensors, else no Ds and PassThrough."""
+        if config.has_d_tensors:
+            return "DsDataType", "DsLayout", "ElementWiseFn"
+        return "tuple<>", "tuple<>", "element_wise::PassThrough"
+
     def _epilogue_code(self, config: KernelConfig) -> str:
         """Generate epilogue code"""
+        reason = d_row_broadcast_mask_reject_reason(
+            config.d_row_broadcast_mask, config.num_d_tensors, config.trait.epilogue
+        )
+        if reason:
+            raise ValueError(reason)
         if config.trait.epilogue in TDM_EPILOGUES:
             return self._tdm_epilogue_code(config)
+        if config.has_d_tensors:
+            layout_reason = d_tensor_layout_reject_reason(self.layout, config.d_layout)
+            if layout_reason:
+                raise ValueError(layout_reason)
+        ds_type, ds_layout, ds_op = self._epilogue_ds(config)
         if config.variant == GemmVariant.BATCHED:
             # Respect the requested epilogue: the batched sweep space includes
             # BOTH "cshuffle" and "default" (see the shipped default_config.json
@@ -1437,16 +1500,16 @@ using CLayout = {ns_name}::CLayout;
                     transpose_c_tail = "UniversalGemmProblem::TransposeC"
                 return f"""
         using EpilogueProblem = CShuffleEpilogueProblem<
-            ADataType, BDataType, tuple<>, AccDataType, CDataType,
-            tuple<>, CLayout, element_wise::PassThrough,
+            ADataType, BDataType, {ds_type}, AccDataType, CDataType,
+            {ds_layout}, CLayout, {ds_op},
             TilePartitioner::MPerBlock, TilePartitioner::NPerBlock,
             WarpPerBlock_M, WarpPerBlock_N, WarpTileM, WarpTileN, WarpTileK,
             {transpose_c_tail}>;
         using GemmEpilogue = CShuffleEpilogue<EpilogueProblem>;"""
-            return """
+            return f"""
         using EpilogueProblem = DefaultGemm2DEpilogueProblem<
-            ADataType, BDataType, tuple<>, AccDataType, CDataType,
-            tuple<>, CLayout, element_wise::PassThrough,
+            ADataType, BDataType, {ds_type}, AccDataType, CDataType,
+            {ds_layout}, CLayout, {ds_op},
             TilePartitioner::MPerBlock, TilePartitioner::NPerBlock,
             kPadM, kPadN, WarpTileM, WarpTileN, WarpTileK, TransposeC>;
         using GemmEpilogue = DefaultGemm2DEpilogue<EpilogueProblem>;"""
@@ -1500,10 +1563,13 @@ using CLayout = {ns_name}::CLayout;
         "tdm" emits TdmEpilogue; "tdmstaged" emits
         TdmEpilogueStagedForPipeline<EpilogueProblem, 1, GemmPipeline>, so every
         launcher must define GemmPipeline before the epilogue. Only the plain,
-        preshuffle and batched GEMM variants can host both; Stream-K hosts tdm only
-        (its launcher names the pipeline SkGemmPipeline, and it pairs tdm with
-        linear/tree reduction only, see streamk_trait_reject_reason). The TDM
-        epilogues have no D tensors and ignore the split-K memory operation.
+        preshuffle, multi_d and batched GEMM variants can host both; Stream-K hosts
+        tdm only (its launcher names the pipeline SkGemmPipeline, and it pairs tdm
+        with linear/tree reduction only, see streamk_trait_reject_reason). A kernel
+        with D tensors (multi_d, batched with D) takes TdmMultiDEpilogue /
+        TdmMultiDEpilogueStagedForPipeline with its row-broadcast mask instead:
+        TdmEpilogue has no D tensors. The TDM epilogues ignore the split-K memory
+        operation.
         """
         epilogue = config.trait.epilogue
         if config.trait.pipeline not in TDM_PIPELINES:
@@ -1514,6 +1580,12 @@ using CLayout = {ns_name}::CLayout;
         staged_reason = tdm_staged_layout_reject_reason(epilogue, self.layout)
         if staged_reason:
             raise ValueError(staged_reason)
+        if config.has_d_tensors:
+            multi_d_reason = tdm_multi_d_layout_reject_reason(
+                epilogue, self.layout, config.d_layout
+            )
+            if multi_d_reason:
+                raise ValueError(multi_d_reason)
         if epilogue == TDM_STAGED_EPILOGUE and config.variant == GemmVariant.STREAM_K:
             raise ValueError(f"epilogue={epilogue} is not supported for stream_k")
         if config.variant == GemmVariant.BATCHED:
@@ -1523,6 +1595,7 @@ using CLayout = {ns_name}::CLayout;
             GemmVariant.STANDARD,
             GemmVariant.PRESHUFFLE,
             GemmVariant.STREAM_K,
+            GemmVariant.MULTI_D,
         ):
             transpose_c = "TransposeC"
             num_wave_groups = "NumWaveGroups"
@@ -1530,15 +1603,26 @@ using CLayout = {ns_name}::CLayout;
             raise ValueError(
                 f"epilogue={epilogue} is not supported for GEMM variant {config.variant.value}"
             )
-        gemm_epilogue = (
-            "TdmEpilogueStagedForPipeline<EpilogueProblem, 1, GemmPipeline>"
-            if epilogue == TDM_STAGED_EPILOGUE
-            else "TdmEpilogue<EpilogueProblem>"
-        )
+        staged = epilogue == TDM_STAGED_EPILOGUE
+        if config.has_d_tensors:
+            mask = config.d_row_broadcast_mask
+            gemm_epilogue = (
+                "TdmMultiDEpilogueStagedForPipeline"
+                f"<EpilogueProblem, 1, GemmPipeline, {mask}>"
+                if staged
+                else f"TdmMultiDEpilogue<EpilogueProblem, {mask}>"
+            )
+        else:
+            gemm_epilogue = (
+                "TdmEpilogueStagedForPipeline<EpilogueProblem, 1, GemmPipeline>"
+                if staged
+                else "TdmEpilogue<EpilogueProblem>"
+            )
+        ds_type, ds_layout, ds_op = self._epilogue_ds(config)
         return f"""
         using EpilogueProblem = CShuffleEpilogueProblem<
-            ADataType, BDataType, tuple<>, AccDataType, CDataType,
-            tuple<>, CLayout, element_wise::PassThrough,
+            ADataType, BDataType, {ds_type}, AccDataType, CDataType,
+            {ds_layout}, CLayout, {ds_op},
             TilePartitioner::MPerBlock, TilePartitioner::NPerBlock,
             WarpPerBlock_M, WarpPerBlock_N, WarpTileM, WarpTileN, WarpTileK,
             {transpose_c}, {num_wave_groups}, false, 1, 1, DoubleSmemBuffer>;
@@ -1914,6 +1998,7 @@ class UnifiedGemmCodegen:
         # Get base configs
         tile_configs = self._get_tile_configs()
         trait_configs = self._get_trait_configs()
+        d_cfg = self._d_tensor_config(variant)
         if variant == GemmVariant.PRESHUFFLE:
             # A standard (non-preshuffle) sweep collapses onto one preshufflev2 kernel (its
             # compv3/intrawave anchor); preshufflev2 keeps the default scheduler
@@ -1977,7 +2062,10 @@ class UnifiedGemmCodegen:
                 # sweep -- it only differs in the launch/kernel type.
                 if trait.epilogue == "cshuffle" and not self._cshuffle_repeat_ok(tile):
                     continue
-                configs.append(KernelConfig(tile=tile, trait=trait, variant=variant))
+                if d_cfg is not None:
+                    configs.extend(self._d_tensor_configs(tile, trait, variant, d_cfg))
+                else:
+                    configs.append(KernelConfig(tile=tile, trait=trait, variant=variant))
 
             elif variant == GemmVariant.STREAM_K:
                 # Stream-K reuses the standard trait space. Each reduction strategy
@@ -2061,21 +2149,7 @@ class UnifiedGemmCodegen:
                 # (swept) epilogue is cshuffle; the default epilogue is exempt.
                 if trait.epilogue == "cshuffle" and not self._cshuffle_repeat_ok(tile):
                     continue
-                multi_d = self.config.get("multi_d_config", {})
-                for ew_op, num_d in itertools.product(
-                    multi_d.get("elementwise_ops", ["MultiDAdd"]),
-                    multi_d.get("num_d_tensors", [1]),
-                ):
-                    configs.append(
-                        KernelConfig(
-                            tile=tile,
-                            trait=trait,
-                            variant=variant,
-                            elementwise_op=ew_op,
-                            num_d_tensors=num_d,
-                            d_layout=self.d_layout,  # Use extracted D layout
-                        )
-                    )
+                configs.extend(self._d_tensor_configs(tile, trait, variant, d_cfg))
 
             elif variant == GemmVariant.MULTI_ABD:
                 # Multi-ABD always uses the CShuffle epilogue (it fuses the D
@@ -2114,6 +2188,51 @@ class UnifiedGemmCodegen:
             log.info(f"Rejected {count} {variant.value} config(s): {reason}")
         # Width canonicalization / forced padding can map several requests onto one kernel.
         return list({repr(c): c for c in configs}.values())
+
+    def _d_tensor_config(self, variant: GemmVariant) -> Optional[Dict]:
+        """The D-tensor block of the config for ``variant``, None without D tensors.
+
+        multi_d reads ``multi_d_config``; batched GEMM fuses D tensors only when
+        the config has a ``batched_d_config`` block. Both blocks list
+        ``elementwise_ops``, ``num_d_tensors`` and ``d_row_broadcast_mask``.
+        """
+        if variant == GemmVariant.MULTI_D:
+            return self.config.get("multi_d_config", {})
+        if variant == GemmVariant.BATCHED:
+            return self.config.get("batched_d_config")
+        return None
+
+    def _d_tensor_configs(
+        self, tile: TileConfig, trait: TraitConfig, variant: GemmVariant, d_cfg: Dict
+    ) -> List[KernelConfig]:
+        """One config per (elementwise op, num D tensors, row-broadcast mask) of
+        ``d_cfg``, without layouts or masks the kernel/epilogue cannot take."""
+        layout_reason = d_tensor_layout_reject_reason(self.layout, self.d_layout)
+        if layout_reason:
+            log.debug(f"Rejected {variant.value}: {layout_reason}")
+            return []
+        configs = []
+        for ew_op, num_d, mask in itertools.product(
+            d_cfg.get("elementwise_ops", ["MultiDAdd"]),
+            d_cfg.get("num_d_tensors", [1]),
+            d_cfg.get("d_row_broadcast_mask", [0]),
+        ):
+            reason = d_row_broadcast_mask_reject_reason(mask, num_d, trait.epilogue)
+            if reason:
+                log.debug(f"Rejected {variant.value}: {reason}")
+                continue
+            configs.append(
+                KernelConfig(
+                    tile=tile,
+                    trait=trait,
+                    variant=variant,
+                    elementwise_op=ew_op,
+                    num_d_tensors=num_d,
+                    d_layout=self.d_layout,  # Use extracted D layout
+                    d_row_broadcast_mask=mask,
+                )
+            )
+        return configs
 
     def _resolve_vector_sizes(
         self, tile: TileConfig, trait: TraitConfig, variant: GemmVariant
@@ -2255,6 +2374,8 @@ class UnifiedGemmCodegen:
             waves=(tile.warp_m, tile.warp_n, tile.warp_k),
             tile_k=tile.tile_k,
             ring=(trait.num_slots, trait.ring_param),
+            d_tensors=self._d_tensor_config(variant) is not None,
+            d_layout=self.d_layout,
         )
 
     def _is_tile_arch_valid(
@@ -2334,7 +2455,12 @@ class UnifiedGemmCodegen:
             pipeline=pipeline,
             epilogue=epilogue,
             scheduler=scheduler,
-            layout=self.layout,
+            layout=(
+                self.layout + self.d_layout
+                if variant == GemmVariant.MULTI_D
+                or self._d_tensor_config(variant) is not None
+                else self.layout
+            ),
             operator=operator,
             num_slots=num_slots,
             ring_param=ring_param,

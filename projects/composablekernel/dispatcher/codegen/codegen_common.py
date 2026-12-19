@@ -1447,6 +1447,76 @@ def tdm_staged_layout_reject_reason(epilogue: str, layout: str) -> str:
     return ""
 
 
+TDM_MULTI_D_LAYOUT_REJECT_REASON = (
+    "TdmMultiDEpilogue requires row-major E and row-major D tensors"
+)
+
+
+def tdm_multi_d_layout_reject_reason(
+    epilogue: str, layout: str, d_layout: str = ""
+) -> str:
+    """Reason string if TdmMultiDEpilogue gets a column-major E or D, else "".
+
+    TdmMultiDEpilogue static_asserts both row-major E (``layout[2]``) and
+    row-major D (``d_layout`` or ``layout[3]``). An empty layout means the
+    caller did not provide one and is not checked.
+    """
+    if epilogue not in TDM_EPILOGUES:
+        return ""
+    if layout[2:3] not in ("", "r"):
+        return TDM_MULTI_D_LAYOUT_REJECT_REASON
+    d_char = (d_layout[:1] or layout[3:4]).lower()
+    if d_char and d_char != "r":
+        return TDM_MULTI_D_LAYOUT_REJECT_REASON
+    return ""
+
+
+def d_tensor_layout_reject_reason(layout: str, d_layout: str = "") -> str:
+    """Reason string if D tensor layout mismatches C layout, else "".
+
+    UniversalGemmKernel::IsSupportedArgument rejects any launch whose D layout
+    differs from C layout (universal_gemm_kernel.hpp:1181-1201).
+    """
+    c_char = layout[2:3].lower()
+    d_char = (d_layout[:1] or layout[3:4]).lower()
+    if c_char and d_char and d_char != c_char:
+        return (
+            f"D tensor layout ({d_char!r}) must match C layout ({c_char!r}); "
+            f"UniversalGemmKernel::IsSupportedArgument rejects mismatched C/D layouts"
+        )
+    return ""
+
+
+def d_row_broadcast_mask_reject_reason(mask: int, num_d: int, epilogue: str) -> str:
+    """Reason string if a D row-broadcast mask is rejected, else "".
+
+    Bit i set: TdmMultiDEpilogue reads D_i once as an N-vector (a bias) and
+    broadcasts it over M, so the kernel then requires row stride 0 for D_i. Only
+    the TDM epilogues take the mask (CShuffle and the default epilogue read a
+    stride-0 D correctly without one), and it may set bits of existing Ds only.
+    """
+    if not mask:
+        return ""
+    if epilogue not in TDM_EPILOGUES:
+        return (
+            f"d_row_broadcast_mask={mask} requires a TDM epilogue {TDM_EPILOGUES}, "
+            f"got epilogue={epilogue}"
+        )
+    if not 0 < mask < (1 << num_d):
+        return f"d_row_broadcast_mask={mask} sets bits beyond num_d_tensors={num_d}"
+    return ""
+
+
+def multi_d_name_suffix(
+    elementwise_op: str, num_d: int, row_broadcast_mask: int = 0
+) -> str:
+    """Kernel-name suffix of the fused D tensors: "_multid_{op}_d{num_d}", plus
+    "_bcast{mask}" for a non-zero row-broadcast mask. Shared by the codegen
+    (KernelNaming) and python/gemm_utils so both spell the name the same way."""
+    suffix = f"_multid_{elementwise_op}_d{num_d}"
+    return suffix + (f"_bcast{row_broadcast_mask}" if row_broadcast_mask else "")
+
+
 def gemm_pipeline_skips_launch_checks(pipeline: str) -> bool:
     """Mirror of a pipeline's ``skipCheckValidLaunchParams`` (the TDM pipelines).
 
@@ -1523,6 +1593,15 @@ COMP_TDM_RA_BATCHED_REJECT_REASON = (
 COMP_TDM_RA_WARP_K_REJECT_REASON = (
     "comp_tdm_ra requires warp_k=1: it is validated with K-wave-free layouts "
     "(2x2x1, 1x1x1) only"
+)
+
+# GEMM kernels that fuse D tensors in the epilogue (multi_d, batched with D):
+# GemmKernelMultiD and BatchedGemmKernel take a TDM pipeline only with
+# TdmMultiDEpilogue (a TDM epilogue), and never comp_tdm_v3, which is plain-GEMM
+# only. Multi-D GEMM has no comp_async kernel.
+D_TENSORS_COMP_TDM_V3_REJECT_REASON = (
+    "comp_tdm_v3 is plain-GEMM only: it has no kernel with D tensors "
+    "(multi_d, batched with D)"
 )
 
 # Ring-configurable TDM pipelines. Configs name a non-default ring as a pipeline
@@ -1938,6 +2017,8 @@ def gfx1250_pipeline_reject_reason(
     waves: Optional[Sequence[int]] = None,
     tile_k: Optional[int] = None,
     ring: Tuple[int, int] = (0, 0),
+    d_tensors: bool = False,
+    d_layout: str = "",
 ) -> str:
     """Why a comp_async / comp_tdm* / TDM-epilogue (or gfx1250 compv5) GEMM config is rejected.
 
@@ -1971,6 +2052,9 @@ def gfx1250_pipeline_reject_reason(
     rules, and empty dtypes skip the 8-bit warp_tile_k and warp_tile_m/n rules.
     ``warp_tile_m``/``warp_tile_n`` of 0 (unknown) skip the 8-bit
     warp_tile_m/n rule.
+    ``d_tensors`` marks a kernel that fuses D tensors (multi_d, batched with D):
+    it takes the TDM pipelines but comp_tdm_v3 (even when ``variant_supported``
+    is False, as for multi_d) and only with a TDM epilogue.
     """
     is_tdm = pipeline in TDM_PIPELINES
     is_tdm_epilogue = epilogue in TDM_EPILOGUES
@@ -1989,10 +2073,12 @@ def gfx1250_pipeline_reject_reason(
         return f"pipeline={pipeline} requires scheduler=intrawave"
     if streamk and pipeline not in STREAMK_GFX1250_PIPELINES:
         return f"pipeline={pipeline} is not supported for stream_k"
-    if not variant_supported:
+    if not variant_supported and not (d_tensors and is_tdm):
         return f"pipeline={pipeline} is not supported for {variant_name}"
     if batched and pipeline == COMP_TDM_RA:
         return COMP_TDM_RA_BATCHED_REJECT_REASON
+    if d_tensors and pipeline == COMP_TDM_V3:
+        return D_TENSORS_COMP_TDM_V3_REJECT_REASON
     if is_tdm:
         # StreamKKernel takes a TDM pipeline with either epilogue and persistent or not;
         # streamk_trait_reject_reason decides the epilogue per reduction strategy. Plain
@@ -2004,6 +2090,7 @@ def gfx1250_pipeline_reject_reason(
             epilogue == "cshuffle"
             and pipeline in GEMM_TDM_CSHUFFLE_PIPELINES
             and not batched
+            and not d_tensors
         )
         if not streamk and epilogue not in want_epilogues and not cshuffle_ok:
             return (
@@ -2012,6 +2099,12 @@ def gfx1250_pipeline_reject_reason(
         staged_reason = tdm_staged_layout_reject_reason(epilogue, layout)
         if staged_reason:
             return staged_reason
+        if d_tensors:
+            multi_d_reason = tdm_multi_d_layout_reject_reason(
+                epilogue, layout, d_layout
+            )
+            if multi_d_reason:
+                return multi_d_reason
         if not streamk and persistent:
             return f"pipeline={pipeline} does not support the persistent kernel"
         if streamk and layout[2:3] not in ("", "r"):
@@ -2037,7 +2130,7 @@ def gfx1250_pipeline_reject_reason(
                     return reason
         if pipeline == COMP_TDM_RA and warp_k is not None and warp_k != 1:
             return COMP_TDM_RA_WARP_K_REJECT_REASON
-        if "fp32" in (dtype_a, dtype_b) and layout and layout != "rcr":
+        if "fp32" in (dtype_a, dtype_b) and layout and layout[:3] != "rcr":
             return GFX1250_TDM_FP32_LAYOUT_REJECT_REASON
         return ""
     # Only the cshuffle epilogue carries DoubleSmemBuffer, matching the Tile

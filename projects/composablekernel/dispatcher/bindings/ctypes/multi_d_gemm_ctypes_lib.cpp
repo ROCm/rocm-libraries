@@ -42,6 +42,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "d_tensor_bridge_common.hpp"
+
 // Kernel header included via -include compiler flag (with CK_TILE_SINGLE_KERNEL_INCLUDE).
 // Defines: ADataType, BDataType, CDataType, AccDataType, SelectedKernel, KERNEL_NAME,
 // NumDTensor, DsDataType, DsLayout, DLayout, ElementWiseFn, GemmMultiDArgs, and
@@ -123,29 +125,34 @@ int dispatcher_get_num_d_tensors() { return static_cast<int>(NumDTensor); }
  * Run multi-D GEMM on GPU by launching the force-included kernel directly.
  *
  * hipMalloc A/B/C plus `num_d` D buffers, copy A/B and each D host->device,
- * memset C, build a GemmMultiDArgs with strides derived from the compile-time
- * ALayout/BLayout/CLayout/DLayout of the -include'd header (k_batch=1), launch,
- * then copy C back.
+ * memset C, build a GemmMultiDArgs with A/B/C strides derived from the
+ * compile-time ALayout/BLayout/CLayout of the -include'd header (k_batch=1),
+ * launch, then copy C back.
  *
  * Layout contract: A is MxK, B is KxN, C and every D are MxN; leading
  * dimensions follow each operand's row/col-major layout. C and D are row-major
  * for the TE multi_d builder (4-char layout, last two chars 'r').
  *
- * `d_ptrs` points to `num_d` host buffers (each MxN, element type == CDataType).
- * `num_d` MUST equal dispatcher_get_num_d_tensors(); a mismatch returns -1.
+ * `d_ptrs` points to `num_d` host buffers (element type == CDataType) and
+ * `stride_Ds` to their `num_d` leading strides: 0 repeats one N-vector over the
+ * rows of a row-major D (a bias), nullptr means packed (the DLayout-derived
+ * stride). D_i holds (outer - 1) * stride_Ds[i] + inner elements (see
+ * d_tensor_bridge_common.hpp). `num_d` MUST equal dispatcher_get_num_d_tensors();
+ * a mismatch returns -1.
  *
- * Returns: 0 on success, -1 on HIP error / bad args / generic throw, -2 if the
+ * Returns: 0 on success, -1 on HIP error / bad args / generic throw, -3 if the
  * kernel reports the arguments are unsupported.
  */
-int dispatcher_run_multi_d_gemm(const void* A,
-                                const void* B,
-                                const void** d_ptrs,
-                                int num_d,
-                                void* C,
-                                int64_t M,
-                                int64_t N,
-                                int64_t K,
-                                float* time_ms)
+int dispatcher_run_multi_d_gemm_strided(const void* A,
+                                        const void* B,
+                                        const void** d_ptrs,
+                                        const int64_t* stride_Ds,
+                                        int num_d,
+                                        void* C,
+                                        int64_t M,
+                                        int64_t N,
+                                        int64_t K,
+                                        float* time_ms)
 {
     if(!g_initialized || !A || !B || !C || M <= 0 || N <= 0 || K <= 0)
     {
@@ -163,9 +170,7 @@ int dispatcher_run_multi_d_gemm(const void* A,
     ADataType* A_dev = nullptr;
     BDataType* B_dev = nullptr;
     CDataType* C_dev = nullptr;
-    std::array<CDataType*, NumDTensor> D_dev{};
-    for(std::size_t i = 0; i < NumDTensor; ++i)
-        D_dev[i] = nullptr;
+    DeviceDTensors<CDataType, NumDTensor> D_dev;
 
     auto cleanup_gpu_mem = [&]() {
         if(A_dev)
@@ -174,9 +179,6 @@ int dispatcher_run_multi_d_gemm(const void* A,
             (void)hipFree(B_dev);
         if(C_dev)
             (void)hipFree(C_dev);
-        for(std::size_t i = 0; i < NumDTensor; ++i)
-            if(D_dev[i])
-                (void)hipFree(D_dev[i]);
     };
 
     if(hipMalloc(&A_dev, M * K * sizeof(ADataType)) != hipSuccess)
@@ -194,19 +196,6 @@ int dispatcher_run_multi_d_gemm(const void* A,
         cleanup_gpu_mem();
         return -1;
     }
-    for(std::size_t i = 0; i < NumDTensor; ++i)
-    {
-        if(!d_ptrs[i])
-        {
-            cleanup_gpu_mem();
-            return -1;
-        }
-        if(hipMalloc(&D_dev[i], M * N * sizeof(CDataType)) != hipSuccess)
-        {
-            cleanup_gpu_mem();
-            return -1;
-        }
-    }
 
     if(hipMemcpy(A_dev, A, M * K * sizeof(ADataType), hipMemcpyHostToDevice) != hipSuccess)
     {
@@ -223,22 +212,13 @@ int dispatcher_run_multi_d_gemm(const void* A,
         cleanup_gpu_mem();
         return -1;
     }
-    for(std::size_t i = 0; i < NumDTensor; ++i)
-    {
-        if(hipMemcpy(D_dev[i], d_ptrs[i], M * N * sizeof(CDataType), hipMemcpyHostToDevice) !=
-           hipSuccess)
-        {
-            cleanup_gpu_mem();
-            return -1;
-        }
-    }
 
     // Derive leading dimensions from the compile-time layouts the kernel was
     // generated with (ALayout/BLayout/CLayout/DLayout from the -include'd
     // header), matching Old-TE gemm_validation_utils.get_abc_layouts:
     //   stride_A = ALayout row-major ? K : M
     //   stride_B = BLayout row-major ? N : K
-    //   stride_D = DLayout row-major ? N : M  (row-major for multi_d)
+    //   stride_D = DLayout row-major ? N : M  (row-major for multi_d; packed D only)
     //   stride_E = CLayout row-major ? N : M  (row-major for multi_d)
     using RowMajor      = ck_tile::tensor_layout::gemm::RowMajor;
     const auto stride_A = std::is_same_v<ALayout, RowMajor> ? static_cast<ck_tile::index_t>(K)
@@ -247,21 +227,24 @@ int dispatcher_run_multi_d_gemm(const void* A,
                                                             : static_cast<ck_tile::index_t>(K);
     const auto stride_E = std::is_same_v<CLayout, RowMajor> ? static_cast<ck_tile::index_t>(N)
                                                             : static_cast<ck_tile::index_t>(M);
-    const auto stride_D = std::is_same_v<DLayout, RowMajor> ? static_cast<ck_tile::index_t>(N)
-                                                            : static_cast<ck_tile::index_t>(M);
+    constexpr bool d_row_major = std::is_same_v<DLayout, RowMajor>;
 
-    std::array<const void*, NumDTensor> ds_ptr{};
-    std::array<ck_tile::index_t, NumDTensor> stride_Ds{};
+    std::array<int64_t, NumDTensor> d_strides{};
+    const std::array<int64_t, NumDTensor> d_batch_strides{};
     for(std::size_t i = 0; i < NumDTensor; ++i)
     {
-        ds_ptr[i]    = static_cast<const void*>(D_dev[i]);
-        stride_Ds[i] = stride_D;
+        d_strides[i] = stride_Ds ? stride_Ds[i] : (d_row_major ? N : M);
+    }
+    if(!D_dev.upload(d_ptrs, d_strides.data(), d_batch_strides.data(), M, N, 1, d_row_major))
+    {
+        cleanup_gpu_mem();
+        return -1;
     }
 
     // k_batch=1 for numeric parity (multi_d kernel requires k_batch == 1).
     GemmMultiDArgs args(static_cast<const void*>(A_dev),
                         static_cast<const void*>(B_dev),
-                        ds_ptr,
+                        D_dev.ds_ptr,
                         static_cast<void*>(C_dev),
                         /*k_batch=*/1,
                         static_cast<ck_tile::index_t>(M),
@@ -269,7 +252,7 @@ int dispatcher_run_multi_d_gemm(const void* A,
                         static_cast<ck_tile::index_t>(K),
                         stride_A,
                         stride_B,
-                        stride_Ds,
+                        D_dev.stride_Ds,
                         stride_E);
 
     ck_tile::stream_config stream_cfg;
@@ -317,6 +300,22 @@ int dispatcher_run_multi_d_gemm(const void* A,
 
     cleanup_gpu_mem();
     return 0;
+}
+
+/**
+ * Run multi-D GEMM with packed (MxN) D tensors; see dispatcher_run_multi_d_gemm_strided.
+ */
+int dispatcher_run_multi_d_gemm(const void* A,
+                                const void* B,
+                                const void** d_ptrs,
+                                int num_d,
+                                void* C,
+                                int64_t M,
+                                int64_t N,
+                                int64_t K,
+                                float* time_ms)
+{
+    return dispatcher_run_multi_d_gemm_strided(A, B, d_ptrs, nullptr, num_d, C, M, N, K, time_ms);
 }
 
 /**

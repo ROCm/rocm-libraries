@@ -1,0 +1,119 @@
+{
+    "_comment": [
+        "Multi-D GEMM on the gfx1250 TDM pipelines with the tdm epilogue (TdmMultiDEpilogue):",
+        "comp_tdm, comp_tdm_v2 (4 waves), comp_tdm_pc and comp_tdm_ra; comp_tdm_v3 has no",
+        "multi-D kernel. Unpadded: TDM clips every shape. d_row_broadcast_mask 1 adds kernels",
+        "that read a bias D_0 (row stride 0) once per tile.",
+        "Usage: python gemm_multi_d_full_benchmark.py gemm_multi_d/configs/tdm_config_gfx1250.json",
+        "  --arch gfx1250 --dtype bf16 --layout rcrr --problems <problems.json> --verify"
+    ],
+    "tile_config": {
+        "tile_m": {
+            "values": [
+                128,
+                256
+            ]
+        },
+        "tile_n": {
+            "values": [
+                128,
+                256
+            ]
+        },
+        "tile_k": {
+            "values": [
+                64
+            ]
+        },
+        "warp_m": {
+            "values": [
+                2
+            ]
+        },
+        "warp_n": {
+            "values": [
+                2
+            ]
+        },
+        "warp_k": {
+            "values": [
+                1
+            ]
+        },
+        "warp_tile_m": {
+            "values": [
+                16
+            ]
+        },
+        "warp_tile_n": {
+            "values": [
+                16
+            ]
+        },
+        "warp_tile_k": {
+            "values": [
+                32
+            ]
+        }
+    },
+    "trait_config": {
+        "pipeline": {
+            "values": [
+                "comp_tdm",
+                "comp_tdm_v2",
+                "comp_tdm_pc",
+                "comp_tdm_ra"
+            ]
+        },
+        "scheduler": {
+            "values": [
+                "intrawave"
+            ]
+        },
+        "epilogue": {
+            "values": [
+                "tdm"
+            ]
+        },
+        "pad_m": {
+            "values": [
+                false
+            ]
+        },
+        "pad_n": {
+            "values": [
+                false
+            ]
+        },
+        "pad_k": {
+            "values": [
+                false
+            ]
+        },
+        "persistent": {
+            "values": [
+                false
+            ]
+        }
+    },
+    "multi_d_config": {
+        "elementwise_ops": {
+            "values": [
+                "MultiDAdd"
+            ]
+        },
+        "num_d_tensors": {
+            "values": [
+                1,
+                2
+            ]
+        },
+        "d_row_broadcast_mask": {
+            "values": [
+                0,
+                1
+            ]
+        }
+    },
+    "k_block_per_cu": 1
+}
