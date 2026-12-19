@@ -130,3 +130,87 @@ def test_find_mi_for_size_refine_filter_level2(monkeypatch, tmp_path: Path) -> N
     assert max_tiles >= 0
     # Level-2 filter should still leave at least one candidate.
     assert len(mfma_list) >= 1
+
+
+def test_local_split_changes_waves_not_workgroup_count() -> None:
+    # 8x8 output tiles, batch 2 and two global splits launch 256 workgroups.
+    def grid(lsu):
+        return mid.MIDesign.calculate_granularities(32, 32, 256, 256, 2, 512, lsu, 2, (1, 1))
+
+    single, local = grid(1), grid(4)
+    assert single.TotalTiles == local.TotalTiles == 256
+    assert single.CUGranularity == local.CUGranularity == 0.5
+    assert (single.waveGranularity, local.waveGranularity) == (0.25, 1.0)
+
+
+def test_balanced_split_does_not_evict_unsplit_tile(tmp_path: Path) -> None:
+    # 192 unsplit tiles occupy 3/4 of the CUs. The alternative fills the
+    # machine only with two splits (128x2) and requires a reduction.
+    cfg = _config()
+    cfg['MI_FILTER'] = 2
+    design = mid.MIDesign(tmp_path, cfg)
+    unsplit = mid.MFMA(16, 16, 16, 1, 1, 1, 2, 2, 2)
+    split = mid.MFMA(16, 16, 16, 1, 1, 1, 3, 2, 2)
+    found, _ = design._find_mi_for_size([unsplit, split], 16, 16, (256, 1536, 1, 512))
+    assert {(unsplit, 1), (split, 2)} <= {(c.mfma, c.GSU) for c in found}
+
+
+def test_clean_two_wave_tile_competes_without_relaxing_all_edges(tmp_path: Path) -> None:
+    cfg = _config(streamk=True)
+    cfg['MI_FILTER'] = 2
+    design = mid.MIDesign(tmp_path, cfg)
+    clean = mid.MFMA(16, 16, 16, 1, 1, 1, 5, 2, 1)  # 32 x 80
+    edge = mid.MFMA(16, 16, 16, 1, 1, 1, 7, 2, 1)  # 32 x 112
+    found, _ = design._find_mi_for_size([clean, edge], 16, 16, (4096, 160, 1, 512))
+    assert [(c.mfma, c.LSU, c.GSU) for c in found] == [(clean, 1, 1)]
+
+
+def test_proxy_pruning_preserves_real_split_options(tmp_path: Path) -> None:
+    # A one-CU grid with a padded edge never reaches totalGranularity == 1.
+    tile = mid.MFMA(16, 16, 16, 1, 1, 1, 1, 2, 2)
+    for streamk, per_mi in ((True, False), (True, True), (False, False)):
+        cfg = dict(_config(streamk), CUs=1, GSU_PER_MI=per_mi)
+        design = mid.MIDesign(tmp_path, cfg)
+        found, _ = design._find_mi_for_size([tile], 16, 16, (63, 64, 1, 2048))
+        assert [c.GSU for c in found] == ([1] if streamk and not per_mi else list(range(1, 9)))
+
+
+def test_streamk_ranks_by_unsplit_grid_without_rewriting_cost_metadata(tmp_path: Path) -> None:
+    design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
+    # The 120-tile option can fill 240 slots only with a hypothetical split.
+    # Both are admitted; the actual 210-tile grid should be presented first.
+    design._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 1, n, 2, 2) for n in (5, 3)]
+    groups = design.generate_for_size((960, 640, 1, 512))
+    metadata = [g['MatrixInstruction'].metadata for g in groups]
+    assert [(m['MT'], m['GSU']) for m in metadata] == [((32, 96), 1), ((32, 160), 2)]
+    assert all('GlobalSplitU' not in g for g in groups)
+
+
+def test_large_tile_does_not_set_round_budget_for_smaller_tiles(tmp_path: Path) -> None:
+    design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
+    # The 320x320 grid takes three rounds. The other two need four and five.
+    tiles = [mid.MFMA(16, 16, 16, 1, 1, m, n, 2, 2) for m, n in [(10, 10), (8, 8), (8, 7)]]
+    found, _ = design._find_mi_for_size(tiles, 16, 16, (8192, 8192, 1, 256))
+    assert {c.mfma for c in found} == set(tiles)
+
+
+def test_local_reduction_does_not_evict_whole_tile_grid(tmp_path: Path) -> None:
+    design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
+    split = mid.MFMA(16, 16, 16, 1, 1, 1, 6, 1, 1)  # 16x96 LSU=4, 256 WGs
+    whole = mid.MFMA(16, 16, 16, 1, 1, 1, 2, 2, 2)  # 32x64 LSU=1, 192 WGs
+    found, _ = design._find_mi_for_size([split, whole], 16, 16, (32, 12288, 1, 256))
+    # The narrow-grid exception also admits the one-wave, LSU=1 variant.
+    assert {(c.mfma, c.LSU) for c in found} == {(split, 1), (split, 4), (whole, 1)}
+
+
+def test_narrow_admission_respects_tile_area_and_long_grid(tmp_path: Path) -> None:
+    design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
+    # Both two-wave tiles give a whole round, but only one fits the narrow
+    # area limit. The single-wave 16x16 tile has many rounds of work already.
+    small = mid.MFMA(16, 16, 16, 1, 1, 1, 8, 2, 1)
+    large = mid.MFMA(16, 16, 16, 1, 1, 1, 32, 2, 1)
+    tiny = mid.MFMA(16, 16, 16, 1, 1, 1, 1, 1, 1)
+    found, _ = design._find_mi_for_size([small, large, tiny], 16, 16, (32, 32768, 1, 256))
+    assert (small, 1) in {(c.mfma, c.LSU) for c in found}
+    assert all(c.mfma != large or c.LSU != 1 for c in found)
+    assert all(c.mfma != tiny for c in found)
