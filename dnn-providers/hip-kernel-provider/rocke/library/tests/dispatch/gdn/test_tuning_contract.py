@@ -43,6 +43,7 @@ _REFUSED = (
     {"waves_per_eu": None},
     {"waves_per_eu": 4.0},
     {"dpp_reduce": "true"},
+    {"state_saddr": "true"},
     # Refused even where row_loads is out of scope, never read as a value.
     {"row_loads": "early"},
     {"row_loads": 1},
@@ -125,11 +126,12 @@ def _expected_configs_per_tile(req: GdnDecodeRequest, kernel) -> int:
     norm_gate_once legal only under it (fuse_out_norm), dpp_reduce where the
     in-group sum has an xor-4 stage, xcd_remap, stream_rows where a lane owns
     several state rows, interleave_cols with an f32 state and more than one K
-    lane, out_lds with fuse_out_norm, and the two production waves_per_eu
-    values (0 and 4). One wave with fuse_conv adds row_loads' forced order
-    where it is not auto's: one per knob set at each waves_per_eu value
-    ("first", except "late" with conv_once at DK = DV = 128 and WTK 4 / 8 at
-    waves_per_eu 0, where auto loads first)."""
+    lane, out_lds with fuse_out_norm, state_saddr on every warp-tiled kernel,
+    and the two production waves_per_eu values (0 and 4). One wave with
+    fuse_conv adds row_loads' forced order where it is not auto's: one per
+    knob set at each waves_per_eu value ("first", except "late" with
+    conv_once at DK = DV = 128 and WTK 4 / 8 at waves_per_eu 0, where auto
+    loads first)."""
     hints = 2 * 2
     if req.fuse_conv:
         conv = 3 if req.fuse_out_norm else 2
@@ -142,7 +144,8 @@ def _expected_configs_per_tile(req: GdnDecodeRequest, kernel) -> int:
     ic = 2 if req.state_dtype == "f32" and kernel.warp_threads_k > 1 else 1
     olds = 2 if req.fuse_out_norm else 1
     xcd = 2
-    knob_sets = hints * dpp * xcd * stream * ic * olds * conv
+    saddr = 2
+    knob_sets = hints * dpp * xcd * stream * ic * olds * conv * saddr
     orders = 2 if req.fuse_conv and kernel.num_warps == 1 else 1
     return knob_sets * 2 * orders
 
@@ -606,6 +609,154 @@ def test_pinned_xcd_remap_keeps_the_launch_grid():
         assert dict(on.spec.knobs) == {"xcd_remap": True}, req
         assert on.grid == gdn_decode_grid(req.batch, on.spec.kernel_spec), req
         assert on.grid == base.grid and on.block == base.block, req
+
+
+def test_state_saddr_is_discoverable_and_pinnable():
+    """``state_saddr`` stays off in ``auto``, is exposed in the sweep space
+    for every warp-tiled candidate, and replays cleanly when pinned."""
+    for req in (
+        _req(gate_kind="gdn"),
+        _req(gate_kind="kda", state_dtype="f32"),
+        _req(gate_kind="gdn", state_dtype="f32", heads=16, **_FUSED),
+    ):
+        auto = dispatch_gdn_decode(req)
+        assert auto.spec.kernel_spec.state_saddr is False
+        spec_id = auto.candidate.spec_id
+        pinned = dispatch_gdn_decode(
+            replace(req, spec_id=spec_id, tuning_knobs={"state_saddr": True})
+        )
+        assert dict(pinned.spec.knobs) == {"state_saddr": True}, req
+        assert pinned.spec.kernel_spec.state_saddr is True
+        assert pinned.spec.kernel_spec.state_saddr_on is True
+        assert pinned.spec.config_key != auto.spec.config_key, req
+        assert pinned.kernel_id.spec_hash != auto.kernel_id.spec_hash, req
+        assert pinned.kernel_id.compile_key != auto.kernel_id.compile_key, req
+        assert pinned.spec.identity().get("state_saddr") is True, req
+        assert dispatch_gdn_decode(pinned.request).spec == pinned.spec
+        listed = [
+            r.spec
+            for r in dispatch_gdn_decode_all(req)
+            if r.candidate.spec_id == spec_id
+        ]
+        assert pinned.spec in listed, req
+
+
+# Stored ``origin/develop`` GDN/KDA pins recorded before ``state_saddr``
+# existed: ``(req, expected_tuning_id, expected_spec_hash)``.
+_PRE_STATE_SADDR_PINS = (
+    (
+        _req(),
+        "nw2_wtk16_bpv8_wpe0@8f4ae5f26e036e83",
+        "7da588c368f90901",
+    ),
+    (
+        _req(gate_kind="kda", state_dtype="f32"),
+        "kda_nw1_wtk16_bpv16_wpe0@609358d8d46d77ba",
+        "b401617a02fb3f4b",
+    ),
+    (
+        _req(heads=16, state_dtype="f32", **_FUSED),
+        "nw8_wtk16_bpv1_wpe4@dd013011f08f87e7",
+        "4bd7bfa834c5452f",
+    ),
+    (
+        _req(gate_kind="kda", state_dtype="f32", **_FUSED),
+        "kda_nw4_wtk8_bpv1_wpe0@f5a4ad8382264dbc",
+        "0ff132bc562b9e91",
+    ),
+    (
+        _req(spec_id="nw2_wtk16_bpv8"),
+        "nw2_wtk16_bpv8_wpe0@b8f1d65300e2477a",
+        "fc5637b56d3ed0c7",
+    ),
+    (
+        _req(
+            gate_kind="kda",
+            state_dtype="f32",
+            spec_id="kda_nw4_wtk16_bpv1",
+            tuning_knobs={
+                "dpp_reduce": True,
+                "state_load_hint": "streaming",
+                "waves_per_eu": 4,
+            },
+            **_FUSED,
+        ),
+        "kda_nw4_wtk16_bpv1_wpe4@5c445a62ec310f44",
+        "e4e9fa9ce1270da6",
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "req,expected_tid,expected_spec_hash",
+    _PRE_STATE_SADDR_PINS,
+    ids=[tid.split("@", 1)[0] for _, tid, _ in _PRE_STATE_SADDR_PINS],
+)
+def test_state_saddr_off_preserves_stored_develop_pins_and_identities(
+    req, expected_tid, expected_spec_hash
+):
+    """Default-off ``state_saddr=False`` is omitted from both
+    ``GdnDecodeSpace.defaults()`` and ``GdnDecodeTunedSpec.identity()``, so
+    every stored ``origin/develop`` pin keeps its ``config_key``,
+    ``tuning_id``, ``spec_hash`` and ``compile_key`` and replays directly."""
+    got = dispatch_gdn_decode(req)
+    assert got.spec.kernel_spec.state_saddr is False
+    assert "state_saddr" not in rules._SPEC_DEFAULTS
+    assert "state_saddr" not in got.spec.identity()
+    assert got.spec.tuning_id == expected_tid
+    assert got.spec.config_key == expected_tid.rsplit("@", 1)[1]
+    assert got.kernel_id.spec_hash == expected_spec_hash
+    assert (
+        got.kernel_id.compile_key == f"{ARCH}:rocke-gdn-decode/v1:{expected_spec_hash}"
+    )
+    # Stored (spec_id, tuning_id, knobs) and bare (spec_id, tuning_id) pins
+    # from origin/develop replay identically.
+    replayed_both = dispatch_gdn_decode(
+        replace(
+            req,
+            spec_id=got.candidate.spec_id,
+            tuning_id=expected_tid,
+            tuning_knobs=got.spec.knobs,
+        )
+    )
+    replayed_bare = dispatch_gdn_decode(
+        replace(
+            req,
+            spec_id=got.candidate.spec_id,
+            tuning_id=expected_tid,
+            tuning_knobs=(),
+        )
+    )
+    assert replayed_both.spec == got.spec
+    assert replayed_bare.spec == got.spec
+    assert replayed_both.kernel_id.spec_hash == expected_spec_hash
+    assert replayed_bare.kernel_id.spec_hash == expected_spec_hash
+
+
+def test_resolve_cache_does_not_alias_int_and_float_waves_per_eu():
+    """Caching a valid ``waves_per_eu=4`` pin must not admit ``4.0``, and
+    caching a refused ``4.0`` pin must not poison ``4``."""
+    spec_id = "kda_nw2_wtk4_bpv2"
+    req = _req(gate_kind="kda")
+    valid = dispatch_gdn_decode(
+        replace(req, spec_id=spec_id, tuning_knobs={"waves_per_eu": 4})
+    )
+    assert dict(valid.spec.knobs) == {"waves_per_eu": 4}
+    with pytest.raises(PinRefused, match="waves_per_eu=4.0 is a float"):
+        dispatch_gdn_decode(
+            replace(req, spec_id=spec_id, tuning_knobs={"waves_per_eu": 4.0})
+        )
+    # Reverse order on an uncached request (distinct batch): refused 4.0 must
+    # not poison valid 4.
+    rev_req = _req(batch=63, gate_kind="kda")
+    with pytest.raises(PinRefused, match="waves_per_eu=4.0 is a float"):
+        dispatch_gdn_decode(
+            replace(rev_req, spec_id=spec_id, tuning_knobs={"waves_per_eu": 4.0})
+        )
+    rev_valid = dispatch_gdn_decode(
+        replace(rev_req, spec_id=spec_id, tuning_knobs={"waves_per_eu": 4})
+    )
+    assert dict(rev_valid.spec.knobs) == {"waves_per_eu": 4}
 
 
 @pytest.mark.parametrize(
