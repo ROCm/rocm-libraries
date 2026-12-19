@@ -146,6 +146,14 @@ _CASES: tuple[dict, ...] = (
     dict(chiplet_num_xcds=-1),
     dict(nonpersist_decode="hq_minor_swz", num_query_heads=7, num_kv_heads=1),
     dict(persistent=True, persist_decode="hq_minor_swz", num_persistent=257),
+    dict(persistent=True, persist_decode="xcd_local", num_persistent=257),
+    dict(
+        persistent=True,
+        persist_decode="xcd_local",
+        num_persistent=256,
+        num_query_heads=12,
+        num_kv_heads=2,
+    ),
     dict(
         persistent=True, persist_decode="hq_minor_swz", num_persistent=256, seqlen_q=768
     ),
@@ -197,6 +205,10 @@ _CASES: tuple[dict, ...] = (
     dict(sliding_window=-64),
     dict(causal=False, sliding_window=64),
     dict(sliding_window=100),
+    # The window cap (I32_FAR): it comes before the block_n multiple check.
+    dict(sliding_window=1 << 30),
+    dict(sliding_window=2147483647),
+    dict(sliding_window=(1 << 30) - 64),
     dict(varlen=True, persistent=True),
     dict(varlen=True, causal=False),
     dict(waves_per_eu=0),
@@ -365,6 +377,7 @@ _CASES: tuple[dict, ...] = (
     ),
     dict(persistent=True, num_persistent=4, persist_decode="gqa_pair"),
     dict(persistent=True, num_persistent=8, persist_decode="gqa_pair_2phase"),
+    dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
     dict(batch=64, seqlen_q=4096, num_query_heads=8, num_kv_heads=8),
     # The auto persist decode one CTA either side of its threshold.
     dict(persistent=True, num_persistent=32, batch=8),
@@ -478,6 +491,8 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
             persistent=True, num_persistent=4, persist_decode="gqa_pair", right_bound=64
         ),
         dict(persist_decode="bogus"),  # the gfx950 decode set, in the reason
+        # gfx950's persist set has no xcd_local: rejected where the base accepts.
+        dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
         dict(lds_k_row_pad=16, lds_v_row_pad=16),  # layout parts; shape parts off
         dict(right_bound=64),  # band part
         dict(sliding_window=256, right_bound=64),  # band part with shape parts on
@@ -512,6 +527,7 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         dict(persistent=True, num_persistent=4, persist_decode="gqa_pair"),
         dict(persistent=True, num_persistent=8, persist_decode="gqa_pair_2phase"),
         dict(persistent=True, num_persistent=256, persist_decode="hq_minor_swz"),
+        dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
         dict(persistent=True, num_persistent=304),
         dict(nonpersist_decode="bt_hkv_minor"),
         dict(causal=False, sliding_window=128),  # no noncausal window on gfx942
@@ -1068,6 +1084,13 @@ _GFX950_SEED = 2711
 _GFX950_COUNT = 192
 
 
+def _gfx950_persist_decodes():
+    """The persist orders gfx950's spec accepts, in registry order (the shared
+    registry also holds gfx942's xcd_local)."""
+    accepted = _G950.supported_persist_decodes()
+    return [d for d in PERSIST_DECODES if d in accepted]
+
+
 def _gfx950_cases():
     cases = [dict(c) for c in _CASES if all(v is not None for v in c.values())]
     cases += [
@@ -1114,6 +1137,8 @@ def _gfx950_cases():
         ),
         dict(right_bound=1, varlen=True),
         dict(right_bound=2147483647),
+        dict(right_bound=1 << 30),
+        dict(right_bound=(1 << 30) - 1),
         dict(
             paged=True,
             causal=False,
@@ -1216,6 +1241,18 @@ def _gfx950_cases():
         dict(seqlen_kv=1 << 22),
         dict(fp8, seqlen_kv=1 << 22),
         dict(fp8, seqlen_kv=1 << 23),
+        # The additive bias runs on the grid body only, and not with paged K/V, a
+        # KV split or fp8 K/V: one case per refusal, and the plain bias spec.
+        dict(use_additive_bias=True),
+        *[
+            dict(use_additive_bias=True, **extra)
+            for extra in (
+                dict(persistent=True),
+                dict(paged=True, block_size=16, num_kv_blocks=64),
+                dict(kv_segments=2),
+                fp8,
+            )
+        ],
         # Physical cache (16 rows/block), not logical sequence length. At
         # 2^18 blocks only fp8 gets as far as the concrete paged rejection.
         dict(paged=True, block_size=16, num_kv_blocks=1 << 18),
@@ -1227,7 +1264,10 @@ def _gfx950_cases():
             for n in (32, 64)
         ],
     ]
-    for persistent, decodes in ((True, PERSIST_DECODES), (False, NONPERSIST_DECODES)):
+    for persistent, decodes in (
+        (True, _gfx950_persist_decodes()),
+        (False, NONPERSIST_DECODES),
+    ):
         for decode in decodes:
             cases.append(
                 dict(
@@ -1254,8 +1294,42 @@ def _gfx950_cases():
         "pv_sched_fence_mask": (0, 2047),
         "pv_sched_group_ds_read": (1, 3),
         "o_store_width": (1, 2),
+        "scalar_dma_offset": (True,),
+        "scalar_mask_key": (True,),
     }.items():
         cases.extend({key: v} for v in values)
+    cases += [
+        dict(scalar_dma_offset=True, paged=True, block_size=16, num_kv_blocks=64),
+        dict(
+            scalar_dma_offset=True,
+            persistent=True,
+            num_persistent=16,
+            wide_lds_dma=True,
+        ),
+        dict(scalar_dma_offset=True, kv_storage_dtype="fp8e4m3"),
+        # scalar_dma_offset i32 soff_bytes prefetch headroom boundary:
+        # D=64, Hkv=1, bf16 (128 B/row), block_n=64 => 2*block_n = 128 rows headroom.
+        # 16777088 + 128 = 16777216 = 2^31 / 128 -> refused (catches > and 1*block_n);
+        # 16777024 + 128 = 16777152 < 16777216 -> admitted.
+        dict(
+            scalar_dma_offset=True,
+            batch=1,
+            head_size=64,
+            num_kv_heads=1,
+            dtype="bf16",
+            block_n=64,
+            seqlen_kv=16_777_088,
+        ),
+        dict(
+            scalar_dma_offset=True,
+            batch=1,
+            head_size=64,
+            num_kv_heads=1,
+            dtype="bf16",
+            block_n=64,
+            seqlen_kv=16_777_024,
+        ),
+    ]
     for dtype in ("bf16", "fp16"):
         for d in (64, 128):
             for bm in (128, 256):
@@ -1412,7 +1486,7 @@ def test_gfx950_vectors_cover_host_boundaries():
     ]
     supported = [c for c in cases if c["expect"]["supports"]]
     for persistent, key, decodes in (
-        (True, "resolved_persist_decode", PERSIST_DECODES),
+        (True, "resolved_persist_decode", _gfx950_persist_decodes()),
         (False, "resolved_nonpersist_decode", NONPERSIST_DECODES),
     ):
         got = {
@@ -1425,6 +1499,16 @@ def test_gfx950_vectors_cover_host_boundaries():
     assert any(c["spec"]["wide_lds_dma"] for c in supported)
     assert any(c["expect"]["lds_bytes"] == 163840 for c in supported)
     assert any("static LDS" in (c["expect"]["supports_reason"] or "") for c in cases)
+    assert any(
+        "scalar_dma_offset soff_bytes limit" in (c["expect"]["supports_reason"] or "")
+        for c in cases
+    )
+    assert any(
+        c["spec"]["scalar_dma_offset"]
+        and c["spec"]["seqlen_kv"] == 16_777_024
+        and c["expect"]["supports"]
+        for c in cases
+    )
     assert {c["spec"]["kv_segments"] for c in supported} >= {1, 3, 64}
     assert {c["spec"]["dtype"] for c in supported} == {"bf16", "fp16"}
     assert {c["spec"]["head_size"] for c in supported} == {64, 128}

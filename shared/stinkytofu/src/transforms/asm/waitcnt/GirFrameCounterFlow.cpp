@@ -95,15 +95,27 @@ struct Potential {
 struct RequirementSummary {
     int strictest = WaitCountSpec::kUnused;
     std::map<BasicBlock*, int, std::less<BasicBlock*>> byPred;
+    // The same requirement expressed where a per-edge drain would actually SIT: at the tail of
+    // the arm, not at the consumer. The two differ by whatever issues on the same counter between
+    // them, which is why the arm's own number has to be carried rather than reconstructed.
+    std::map<BasicBlock*, int, std::less<BasicBlock*>> tailByPred;
+    std::set<BasicBlock*, std::less<BasicBlock*>> tailUnproven;
     std::set<IssueKey> producers;
     std::map<BasicBlock*, std::set<IssueKey>, std::less<BasicBlock*>> producersByPred;
     std::set<GirHazardKind> kinds;
 
-    void record(BasicBlock* pred, int wait, const IssueKey& producer, GirHazardKind kind) {
+    void record(BasicBlock* pred, int wait, int tailWait, const IssueKey& producer,
+                GirHazardKind kind) {
         if (wait < 0) return;
         if (strictest == WaitCountSpec::kUnused || wait < strictest) strictest = wait;
         auto [it, inserted] = byPred.emplace(pred, wait);
         if (!inserted) it->second = std::min(it->second, wait);
+        if (tailWait < 0) {
+            tailUnproven.insert(pred);
+        } else {
+            auto [tail, fresh] = tailByPred.emplace(pred, tailWait);
+            if (!fresh) tail->second = std::min(tail->second, tailWait);
+        }
         producers.insert(producer);
         producersByPred[pred].insert(producer);
         kinds.insert(kind);
@@ -262,18 +274,27 @@ struct SpanResult {
 /// cheapest path makes the answer depend on which of several equal paths the walk happened to
 /// reach first -- and that order follows heap addresses, so the same kernel compiled twice got
 /// different waits.
+///
+/// `perPredTail` is the same minimum taken where the path LEFT its arm.  A per-edge drain sits at
+/// the arm's tail, so that is the point its number has to be measured at; the count at the
+/// consumer is a different quantity whenever anything issues on the same counter in between.
 template <class RetireAt, class RetireAtEnd>
 SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
                     const GirFrameNode& producerNode, size_t producerIndex, int gap,
                     const StinkyInstruction* anchor, const GirFrameNode& anchorNode,
                     size_t anchorIndex, RetireAt retireAt, RetireAtEnd retireAtEnd,
-                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred) {
+                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred,
+                    std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail) {
     struct Step {
         GirFrameNode node;
         size_t index = 0;
         int steps = 0;
         int count = 0;
         BasicBlock* pred = nullptr;
+        // `count` frozen at the end of `pred`, or -1 before this path has left an arm. Carried
+        // rather than recomputed: the blocks between the arm and the anchor are exactly what a
+        // reader standing at either end cannot see.
+        int armCount = -1;
         // Discharged by a wait already standing in the IR. The hazard model measured its gap
         // without seeing that wait, so such a path must still be WALKED -- it just stops
         // contributing a count.
@@ -284,7 +305,7 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
     int best = -1;
     bool reached = false;  // the traversal got to the anchor, discharged or not
     bool unaccounted = false;
-    std::deque<Step> work{{producerNode, producerIndex + 1, 0, 1, nullptr, false}};
+    std::deque<Step> work{{producerNode, producerIndex + 1, 0, 1, nullptr, -1, false}};
     // The frame graph is a graph, so the same state is reachable many ways and an unmemoised walk
     // re-expands it exponentially.  Truncating that with a budget is what made the answer depend
     // on exploration order; deduplicating the state makes the walk finite AND complete, because a
@@ -294,7 +315,8 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
         size_t key = GirFrameNodeHash{}(step.node);
         for (const size_t part :
              {step.index, static_cast<size_t>(step.steps), static_cast<size_t>(step.count),
-              static_cast<size_t>(step.spent), std::hash<BasicBlock*>{}(step.pred)})
+              static_cast<size_t>(step.armCount), static_cast<size_t>(step.spent),
+              std::hash<BasicBlock*>{}(step.pred)})
             key = key * 1099511628211ULL ^ part;
         return key;
     };
@@ -323,6 +345,12 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
                     if (perPred) {
                         auto [entry, inserted] = perPred->emplace(step.pred, step.count);
                         if (!inserted) entry->second = std::min(entry->second, step.count);
+                    }
+                    // A path that never left an arm proves nothing about an arm's tail, and
+                    // recording it as 0 would plant a drain no path has to run.
+                    if (perPredTail && step.armCount >= 0) {
+                        auto [entry, inserted] = perPredTail->emplace(step.pred, step.armCount);
+                        if (!inserted) entry->second = std::min(entry->second, step.armCount);
                     }
                 }
                 retired = true;  // this path is answered; do not walk past its own anchor
@@ -365,7 +393,30 @@ SpanResult walkSpan(const GirFrameAnalysis::Result& frames, CounterKind counter,
             if (!holds(successor)) continue;
             const int advance = costOf(successor);
             if (step.steps + advance > span) continue;
-            Step next{successor, 0, step.steps + advance, step.count, step.node.block, step.spent};
+            // Which ARM this path took, recorded going forward, because that is the direction the
+            // walk runs. The block one step back is not it: a branch's arms rejoin before the
+            // anchor through blocks the model forwards over, so reading the anchor's predecessors
+            // finds the block they share and nothing that tells them apart.
+            //
+            // Every edge where this path parts from another names a new arm, and the LAST one
+            // wins: that is the last point the path is still alone, and a drain any earlier
+            // retires copies the arm has not reached its consumer for yet. On a split descriptor
+            // those are the other regions, so draining at the first guard would leave the short
+            // trip running as if it had never split.
+            //
+            // Two kinds of parting, because a guard shows up as neither branch nor frame alone: a
+            // node with several successors is one the frame keeps open, while a guard has already
+            // refused the arm it decided against, leaving one successor whose FRAME has moved.
+            // The anchor's own block is never an arm -- entering a loop body is a choice both arms
+            // face, and taking it would name the block the wait is already in.
+            const bool parts = successors->second.size() > 1 ||        // a branch the frame keeps
+                               !(successor.frame == step.node.frame);  // or one a guard decided
+            BasicBlock* arm =
+                parts && successor.block != anchorNode.block ? successor.block : step.pred;
+            // Leaving the arm is the one moment its tail count is in hand: the block just
+            // scanned IS the arm, so `count` is what stands outstanding at the drain's seat.
+            const int armCount = arm == step.node.block ? step.count : step.armCount;
+            Step next{successor, 0, step.steps + advance, step.count, arm, armCount, step.spent};
             if (visited.insert(stateKey(next)).second) work.push_back(std::move(next));
         }
     }
@@ -379,7 +430,8 @@ SpanResult countAcrossSpan(const GirFrameAnalysis::Result& frames, const Decisio
                            const GirFrameNode& producerNode, const Potential& potential,
                            StinkyInstruction* anchor, const GirFrameNode& anchorNode,
                            size_t anchorIndex,
-                           std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred) {
+                           std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPred,
+                           std::map<BasicBlock*, int, std::less<BasicBlock*>>* perPredTail) {
     auto retireAt = [&](const StinkyInstruction& inst, int count) {
         for (const int keep :
              {decisionFor(decisions, const_cast<StinkyInstruction*>(&inst), counter),
@@ -393,7 +445,7 @@ SpanResult countAcrossSpan(const GirFrameAnalysis::Result& frames, const Decisio
     };
 
     return walkSpan(frames, counter, producerNode, potential.producerIndex, potential.anchorGap,
-                    anchor, anchorNode, anchorIndex, retireAt, retireAtEnd, perPred);
+                    anchor, anchorNode, anchorIndex, retireAt, retireAtEnd, perPred, perPredTail);
 }
 
 RequirementMap simulate(Function& function, const GirFrameAnalysis::Result& frames,
@@ -424,9 +476,10 @@ RequirementMap simulate(Function& function, const GirFrameAnalysis::Result& fram
                 if (producers == nodesByKey.end()) continue;
                 for (const GirFrameNode& producerNode : producers->second) {
                     std::map<BasicBlock*, int, std::less<BasicBlock*>> perPred;
+                    std::map<BasicBlock*, int, std::less<BasicBlock*>> perPredTail;
                     const SpanResult span = countAcrossSpan(
                         frames, decisions, tailDecisions, site.counter, producerNode, potential,
-                        site.anchor, anchorNode, anchorIndex, &perPred);
+                        site.anchor, anchorNode, anchorIndex, &perPred, &perPredTail);
                     // Only a walk that reached the anchor on NO path and ended some path by
                     // exhaustion is a modelling failure.  In a branching graph most paths simply
                     // lead elsewhere, so counting every one of those measures the graph, not a bug.
@@ -445,10 +498,15 @@ RequirementMap simulate(Function& function, const GirFrameAnalysis::Result& fram
                              " counter=" + (site.counter == CK_DS ? "ds" : "tensor"))
                                 .c_str());
                     if (span.count <= 0) continue;
-                    for (const auto& [pred, arrived] : perPred)
+                    for (const auto& [pred, arrived] : perPred) {
+                        auto tail = perPredTail.find(pred);
+                        const int atTail = tail == perPredTail.end()
+                                               ? -1
+                                               : waitToDrain(site.counter, tail->second);
                         requirements[{site.anchor, site.counter}].record(
-                            pred, waitToDrain(site.counter, arrived), potential.producer,
+                            pred, waitToDrain(site.counter, arrived), atTail, potential.producer,
                             potential.kind);
+                    }
                 }
             }
         }
@@ -490,16 +548,18 @@ void attachTensorTokens(WaitCountSpec& spec, const RequirementSummary& summary) 
     attachTensorTokens(spec, summary.producers);
 }
 
-std::pair<int, bool> prefixIssuesBefore(StinkyInstruction* anchor, CounterKind counter) {
-    int issues = 0;
+/// Does a wait on this counter already stand ahead of \p anchor in its own block?
+///
+/// Such a wait has already moved the counter, so the requirement recorded at the anchor is the
+/// residue after it and says nothing about what an arm further back owes.
+bool waitStandsBefore(StinkyInstruction* anchor, CounterKind counter) {
     for (IRBase& node : *anchor->getParent()) {
         auto* inst = dyn_cast<StinkyInstruction>(&node);
         if (!inst) continue;
         if (inst == anchor) break;
-        if (observedWait(*inst, counter) >= 0) return {issues, true};
-        if (classifyMemOp(*inst) == counter) ++issues;
+        if (observedWait(*inst, counter) >= 0) return true;
     }
-    return {issues, false};
+    return false;
 }
 
 using TailKindMap = std::map<TailSite, std::set<GirHazardKind>>;
@@ -511,6 +571,31 @@ struct PromotionPlan {
     TailKindMap tailKinds;
 };
 
+bool forwardReaches(BasicBlock* from, BasicBlock* to) {
+    std::set<BasicBlock*> seen{from};
+    std::deque<BasicBlock*> work{from};
+    while (!work.empty()) {
+        BasicBlock* here = work.front();
+        work.pop_front();
+        for (BasicBlock* successor : here->getSuccessors()) {
+            if (successor == to) return true;
+            if (seen.insert(successor).second) work.push_back(successor);
+        }
+    }
+    return false;
+}
+
+/// May a wait at the end of \p arm answer for the paths through it into \p block?
+///
+/// Every path from \p arm into \p block runs that wait, so the requirement is covered; a path
+/// out of \p arm that goes elsewhere -- the loop opener's zero-trip exit is one -- never runs the
+/// consumer, so the wait is early there and nothing more. What the wait must NOT do is end up
+/// inside the loop it is waiting for, so \p arm has to be a block \p block cannot reach back to.
+bool armOnlyReaches(BasicBlock* arm, BasicBlock* block) {
+    if (arm == block) return false;
+    return forwardReaches(arm, block) && !forwardReaches(block, arm);
+}
+
 PromotionPlan derivePromotions(const RequirementMap& requirements, const DecisionMap& decisions,
                                const std::function<bool(const BasicBlock&)>& covers) {
     PromotionPlan result;
@@ -518,16 +603,14 @@ PromotionPlan derivePromotions(const RequirementMap& requirements, const Decisio
         auto current = decisions.find(site);
         if (current == decisions.end() || summary.strictest == WaitCountSpec::kUnused) continue;
         BasicBlock* block = site.anchor->getParent();
-        const auto& predecessors = block->getPredecessors();
-        size_t constrainedPredecessors = 0;
-        for (const auto& [pred, wait] : summary.byPred) {
+        size_t constrainedArms = 0;
+        for (const auto& [arm, wait] : summary.byPred) {
             (void)wait;
-            if (pred) ++constrainedPredecessors;
+            if (arm) ++constrainedArms;
         }
-        if (predecessors.size() <= 1 || constrainedPredecessors < 2) continue;
+        if (constrainedArms < 2) continue;
 
-        const auto [prefixIssues, prefixHasWait] = prefixIssuesBefore(site.anchor, site.counter);
-        if (prefixHasWait) continue;
+        if (waitStandsBefore(site.anchor, site.counter)) continue;
 
         int common = WaitCountSpec::kUnused;
         for (const auto& [pred, wait] : summary.byPred)
@@ -538,12 +621,20 @@ PromotionPlan derivePromotions(const RequirementMap& requirements, const Decisio
         bool valid = true;
         for (const auto& [pred, need] : summary.byPred) {
             if (!pred || need >= common) continue;
-            if (!covers(*pred) || pred->getSuccessors().size() != 1 ||
-                pred->getSuccessors().front() != block) {
+            if (!covers(*pred) || !armOnlyReaches(pred, block)) {
                 valid = false;
                 break;
             }
-            const int edgeWait = need - prefixIssues;
+            // The arm's OWN number, not the consumer's rebased by what shares the consumer's
+            // block. Anything issued on this counter between the two sits in neither, and a drain
+            // reframed across it waits for a depth the arm has not reached: too weak, and the
+            // re-close then has to take the strict shared wait back, leaving a dead instruction.
+            auto atTail = summary.tailByPred.find(pred);
+            if (summary.tailUnproven.count(pred) != 0 || atTail == summary.tailByPred.end()) {
+                valid = false;
+                break;
+            }
+            const int edgeWait = atTail->second;
             if (edgeWait < 0) {
                 valid = false;
                 break;
@@ -813,7 +904,7 @@ int girFrameIssuesAcrossSpan(const GirFrameAnalysis::Result& frames, CounterKind
             const int keep = observedWait(inst, counter);
             return keep >= 0 && count > keep;
         },
-        [](BasicBlock*, int) { return false; }, nullptr);
+        [](BasicBlock*, int) { return false; }, nullptr, nullptr);
     if (result.count < 0 && result.unaccounted)
         STINKY_UNREACHABLE(("GIR fence placement found no path for a hazard it was given: anchor=" +
                             anchorNode.block->getLabel() + "#" + std::to_string(anchorIndex) +
@@ -898,6 +989,14 @@ WaitInsertionPlan buildGirFrameWaitPlan(
         for (const auto& [site, edgeKinds] : promotions.tailKinds)
             tailKinds[site].insert(edgeKinds.begin(), edgeKinds.end());
         if (!changed) break;
+        // Closure only ever LOWERS a site, and the first one ran with no drain placed anywhere.
+        // A path that was still undrained then forced its anchor low, and the drain this round
+        // puts on that path makes the requirement looser -- which a falling-only decision can
+        // never take back. Re-derive every site this round did not promote: starting from unused
+        // is the fixpoint for the drains now in hand, and the promoted ones are the values this
+        // round just asserted.
+        for (auto& [site, wait] : decisions)
+            if (!promotions.anchors.contains(site)) wait = WaitCountSpec::kUnused;
         requirements = closeDecisions(function, frames, potentials, decisions, tailDecisions);
     }
 

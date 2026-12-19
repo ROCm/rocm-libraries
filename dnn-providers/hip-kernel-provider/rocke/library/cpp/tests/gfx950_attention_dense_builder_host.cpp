@@ -65,6 +65,24 @@ bool capacity_refused(rocke_ir_builder_t& b, const Spec& spec)
         b, kernel, ROCKE_ERR_VALUE, "gfx950 dense: tile exceeds native builder capacity");
 }
 
+// At head size 128 one narrow K/V DMA issue covers one row, so every lane is in
+// it: asking for the lane's row refuses, with the Python engine's message.
+bool one_row_issue_has_no_lane_row(rocke_ir_builder_t& b)
+{
+    auto* kernel = ckc::guard_builder(&b, [&]() -> rocke_kernel_def_t* {
+        if(rocke_ir_builder_init(&b, "one_row_issue") != ROCKE_OK)
+            return nullptr;
+        rocke_dense_gfx950::narrow_dma_lane_position(&b, rocke_b_lane_id(&b), 128, 1).row();
+        return rocke_ir_builder_ok(&b) ? rocke_ir_builder_kernel(&b) : nullptr;
+    });
+    return check_refusal(
+        b,
+        kernel,
+        ROCKE_ERR_VALUE,
+        "DMA lane row failed - rows in the issue=1, expected more than 1 (every lane is in "
+        "the issue's first row; add no lane row term)");
+}
+
 // Preserve the serializer's own bytes independently of the arena.
 Text snapshot(rocke_ir_builder_t& b, rocke_kernel_def_t* kernel, const char* label)
 {
@@ -131,6 +149,9 @@ int main()
                 nullptr,
                 ROCKE_ERR_VALUE,
                 "unsupported gfx950 attention_dense spec: kv_segments"))
+        return 1;
+
+    if(!one_row_issue_has_no_lane_row(b))
         return 1;
 
     for(const Spec* seed : {&grid, &persistent})
