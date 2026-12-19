@@ -30,6 +30,7 @@ from enum import IntEnum
 from .Common.GlobalParameters import internalParameters
 from .KernelWriterBetaOnly import KernelWriterBetaOnly
 from .KernelWriterConversion import KernelWriterConversion
+from . import KernelWriterConversionAsm
 from .KernelWriterActivationEnumHeader import KernelWriterActivationEnumHeader
 from .KernelWriterActivationFunction import KernelWriterActivationFunction
 from .KernelWriterReduction import KernelWriterReduction
@@ -243,7 +244,9 @@ def initConversionKernelObjects(solution, isaInfoMap):
   elif solution["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel" and solution["AdaptiveGemmGSUA"] == 0:
     return conversionKernelObjects
   gateList = solution["ProblemType"]["GateResidualDataTypeList"] if solution["ProblemType"]["UseGateResidual"] else [None]
+  asmPGR = KernelWriterConversionAsm.asmGlobalSplitUPGR(solution["ProblemType"])
   def appendConversionKernel(state, vw):
+    state["AsmGlobalSplitUPGR"] = asmPGR
     for gtype in gateList:
       if len(gateList) > 1:
         gstate = deepcopy(state)

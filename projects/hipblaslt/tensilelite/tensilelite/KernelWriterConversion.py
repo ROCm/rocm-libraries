@@ -30,7 +30,9 @@ from .KernelWriterBase import KernelWriterBase
 from .Common.Architectures import archMacroNames
 from .Common import INDEX_CHARS, IsaInfo
 from .Common.DataType import DataType
+from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
+from . import KernelWriterConversionAsm as PostGSUAsm
 
 class KernelWriterConversion(KernelWriterBase):
 
@@ -77,6 +79,15 @@ class KernelWriterConversion(KernelWriterBase):
       while pgrgsu > 1:
         self.gsuKernels.append(pgrgsu)
         pgrgsu = int(pgrgsu / 2)
+    # (GlobalSplitU, UnrollOnly) of the kernels past GlobalSplitU that exist only in
+    # assembly: PostGSU32 (one batch) and the largest, which reloads.
+    self.asmOnlyGsuKernels = []
+    asmPGR = state.get("AsmGlobalSplitUPGR", 0)
+    if self.state["GenPGRPostKernels"] and asmPGR > self.state["GlobalSplitU"]:
+      gsu = self.state["GlobalSplitU"] * 2
+      while gsu <= asmPGR:
+        self.asmOnlyGsuKernels.append((gsu, gsu != asmPGR))
+        gsu *= 2
 
   def deviceScalarAlphaEnabled(self):
     return scaleAlphaSupportsDeviceScalar(self.state["ProblemType"]["UseScaleAlphaVec"])
@@ -1042,8 +1053,34 @@ class KernelWriterConversion(KernelWriterBase):
     return fileString
 
 
-  def getSourceFileString(self):
-    fileString = ""
+  def asmIsas(self):
+    """ISAs on which the current kernel (state["GlobalSplitU"], GroupedGemm) is
+    generated in assembly instead of HIP. Only the MultipleBuffer PostGSU<n>
+    kernels, n > 1, are candidates."""
+    if globalParameters["PostGSUKernelLanguage"] != "Assembly":
+      return []
+    if self.state["GlobalSplitU"] <= 1:
+      return []
+    problemType = self.state["ProblemType"]
+    if not PostGSUAsm.supportsProblemType(problemType):
+      return []
+    if problemType["UseBias"] and not PostGSUAsm.supportsBiasDataType(problemType["BiasDataType"]):
+      return []
+    return [isa for isa in self.isaInfoMap if tuple(isa) in PostGSUAsm.SUPPORTED_ISAS]
+
+  def asmGuard(self):
+    """(start, end) excluding the HIP body of the current kernel where it is assembly."""
+    macros = [m for isa in self.asmIsas() for m in archMacroNames(isa)]
+    if not macros:
+      return "", ""
+    cond = " && ".join("!defined(%s)" % m for m in macros)
+    # Starts a line of its own: the helper written before may not end its last line.
+    return "%s#if %s // assembly PostGSU kernel%s" % (self.endLine, cond, self.endLine), \
+           "#endif // assembly PostGSU kernel%s" % self.endLine
+
+  def _forEachKernel(self, emit):
+    """Calls emit(gateDataType) with the state set up for each kernel this object
+    writes, in the order of the header and source files."""
     backupGSU    = self.state["GlobalSplitU"]
     backupUnroll = self.state["UnrollOnly"]
     backupGateList = self.state["ProblemType"]["GateResidualDataTypeList"]
@@ -1056,18 +1093,56 @@ class KernelWriterConversion(KernelWriterBase):
           self.state["GlobalSplitU"] = gsu
           self.state["ProblemType"]["GroupedGemm"] = toggle
           self.kernelName = self.getKernelName()
-          guardStart, guardEnd = self.f8MacroGuard(gd)
-          fileString += guardStart
-          fileString += self.functionSignature()
-          fileString += self.kernelBody()
-          fileString += guardEnd
+          emit(gd)
       if not self.state["UnrollOnly"]:
         self.state["UnrollOnly"] = True
     self.state["ProblemType"]["GateResidualDataTypeList"] = backupGateList
     self.state["GlobalSplitU"] = backupGSU
     self.state["UnrollOnly"] = backupUnroll
 
-    return (0, fileString)
+  def getSourceFileString(self):
+    parts = []
+    def emit(gd):
+      guardStart, guardEnd = self.f8MacroGuard(gd)
+      asmStart, asmEnd = self.asmGuard()
+      parts.append(guardStart + asmStart + self.functionSignature() + self.kernelBody() + asmEnd + guardEnd)
+    self._forEachKernel(emit)
+    return (0, "".join(parts))
+
+  def getAsmSourceFiles(self):
+    """[(isa, kernelName, assembly source)] of the kernels generated in assembly,
+    the assembly-only ones (asmOnlyGsuKernels) included."""
+    sources = []
+    def emit(gd):
+      problemType = self.state["ProblemType"]
+      fusedActivation = problemType["ActivationType"] != 'none' and self.state["ActivationFused"]
+      for isa in self.asmIsas():
+        spec = PostGSUAsm.PostGSUAsmSpec(kernelName=self.kernelName,
+                                         isa=tuple(isa),
+                                         vw=self.num_elements_load,
+                                         gsu=self.state["GlobalSplitU"],
+                                         unrollOnly=self.state["UnrollOnly"],
+                                         groupedGemm=problemType["GroupedGemm"],
+                                         destDataType=problemType["DestDataType"],
+                                         biasDataType=problemType["BiasDataType"] if problemType["UseBias"] else None,
+                                         scaleAlphaVec=bool(problemType["UseScaleAlphaVec"]),
+                                         activation=problemType["ActivationType"].value if fusedActivation else "none",
+                                         activationGuard=not problemType["ActivationNoGuard"],
+                                         preloadKernArgs=PostGSUAsm.preloadKernArgsSupported())
+        sources.append((isa, self.kernelName, PostGSUAsm.PostGSUAsmWriter(spec).generate()))
+    self._forEachKernel(emit)
+    backupGSU, backupUnroll = self.state["GlobalSplitU"], self.state["UnrollOnly"]
+    backupGG = self.state["ProblemType"]["GroupedGemm"]
+    for gsu, unrollOnly in self.asmOnlyGsuKernels:
+      for toggle in self.groupedGemmModes():
+        self.state["GlobalSplitU"], self.state["UnrollOnly"] = gsu, unrollOnly
+        self.state["ProblemType"]["GroupedGemm"] = toggle
+        self.kernelName = self.getKernelName()
+        emit(None)
+    self.state["GlobalSplitU"], self.state["UnrollOnly"] = backupGSU, backupUnroll
+    self.state["ProblemType"]["GroupedGemm"] = backupGG
+    self.kernelName = self.getKernelName()
+    return sources
 
   def getAsm(self, defineStr, castToIntermidate, gsuIdx, space=""):
     kStr = ""
