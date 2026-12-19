@@ -354,3 +354,34 @@ def test_terminated_changed_leaves_no_tree_and_no_collector(tmp_path):
     assert run.returncode != 0
     assert sorted(p.name for p in tmp_path.glob("conv_health_*")) == []
     assert _processes_naming(str(tmp_path)) == []
+
+
+def test_diff_changed_only_writes_findings_and_touched_ids(tmp_path, monkeypatch):
+    """``diff --changed-only --json F --touched T``: one run gives the
+    markdown, the JSON findings and the ids ``changed`` would print."""
+    from benchmarks.common.conv_health import changed as changed_mod
+
+    ir = {"instances": {i: {"status": collect.OK, "ir_sha256": i} for i in "abc"}}
+    head_ir = copy.deepcopy(ir)
+    head_ir["instances"]["b"]["ir_sha256"] = "moved"
+    head_ir["instances"]["d"] = {"status": collect.OK, "ir_sha256": "d"}
+    spilled = _clean_record()
+    spilled["resources"].update(vgpr_spill=2)
+    monkeypatch.setattr(changed_mod, "ir_reports", lambda *a, **k: (ir, head_ir))
+    monkeypatch.setattr(
+        changed_mod,
+        "full_reports",
+        lambda *a, **k: (
+            {"instances": {"b": _clean_record()}},
+            {"instances": {"b": spilled, "d": _clean_record()}},
+        ),
+    )
+    argv = ["diff", "--base", "HEAD", "--changed-only", "--fail-on", "none"]
+    outputs = ["-o", str(tmp_path / "d.md"), "--json", str(tmp_path / "d.json")]
+    touched = ["--touched", str(tmp_path / "ids.txt")]
+    assert cli.main([*argv, *outputs, *touched]) == 0
+    assert (tmp_path / "ids.txt").read_text().split() == ["b", "d"]
+    assert "| new spill | regression | 1 |" in (tmp_path / "d.md").read_text()
+    found = json.loads((tmp_path / "d.json").read_text())
+    assert found["summary"] == {"instance added": 1, "new spill": 1}
+    assert cli.main(["diff", "--base", "HEAD", *touched]) == 2
