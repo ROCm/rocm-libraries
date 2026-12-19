@@ -31,7 +31,7 @@ from kernels.common.conv_direct_wgrad_tiled import (
     is_valid_wgrad_tiled_spec,
 )
 
-from ._dense_ir_integer_walk import IntegerThread, path_walk, walk_ops
+from ._dense_ir_integer_walk import BlockValues, IntegerThread, path_walk, walk_ops
 
 _U32 = 0xFFFFFFFF
 
@@ -94,8 +94,9 @@ def _dma_bytes(spec: DirectWgradTiledSpec):
     (blocks, _, _), (threads, _, _) = spec.launch_geometry()
     out = []
     for bx in range(blocks):
+        shared = BlockValues()
         for tid in range(threads):
-            thread = IntegerThread(params, (bx, 0, 0), tid)
+            thread = IntegerThread(params, (bx, 0, 0), tid, shared)
 
             def visit(op, th, loops, bx=bx, tid=tid):
                 rsrc = op.operands[0].op
