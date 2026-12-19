@@ -441,6 +441,9 @@ def test_the_base_is_the_named_one_or_the_upstream_merge_base(monkeypatch):
         conv_check, "_git", lambda *arguments: answers.get(arguments[0], "")
     )
     assert conv_check.resolve_base("origin/x") == ("origin/x", "")
+    answers["rev-parse"] = "0123abc"
+    assert conv_check.resolve_base("HEAD~1") == ("0123abc", "")
+    del answers["rev-parse"]
     base, why = conv_check.resolve_base(None)
     assert base is None and "no upstream" in why
     with pytest.raises(SystemExit, match="--changed: this branch has no upstream"):
