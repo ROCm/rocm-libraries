@@ -47071,6 +47071,38 @@
     WorkGroupMapping: 1
     WorkGroupMappingType: B
     _staggerStrideShift: 1
+  - Architecture: gfx90c
+    ContractionPattern: Ailk_Bjlk
+    DataType: S
+    DepthU: 16
+    FamilyLabel: SS
+    GlobalLoadVectorWidthA: 2
+    GlobalLoadVectorWidthB: 2
+    GlobalSplitU: 1
+    KernelLanguage: Assembly
+    MacroTile: [96, 96]
+    ProblemType: derive
+    ScheduleName: isa
+    SolutionIndex: 292
+    ThreadTile: [6, 6]
+    VectorWidth: 2
+    WorkGroup: [16, 16, 1]
+  - Architecture: gfx90c
+    ContractionPattern: Ailk_Bjlk
+    DataType: S
+    DepthU: 8
+    FamilyLabel: SS
+    GlobalLoadVectorWidthA: 4
+    GlobalLoadVectorWidthB: 4
+    GlobalSplitU: 1
+    KernelLanguage: Assembly
+    MacroTile: [128, 128]
+    ProblemType: derive
+    ScheduleName: isa
+    SolutionIndex: 293
+    ThreadTile: [8, 8]
+    VectorWidth: 4
+    WorkGroup: [16, 16, 1]
 - [2, 3, 0, 1]
 - - - [1024, 128, 1, 128]
     - [8, 1551.29]
@@ -48102,8 +48134,6 @@
     - [54, 9710.72]
   - - [1856, 5888, 1, 256]
     - [55, 10647.4]
-  - - [256, 256, 1, 256]
-    - [20, 1969.39]
   - - [256, 64, 1, 128]
     - [8, 202.213]
   - - [4288, 4288, 1, 3328]
@@ -48418,8 +48448,6 @@
     - [49, 5200.29]
   - - [704, 3584, 1, 256]
     - [49, 9406.32]
-  - - [1024, 1024, 1, 1024]
-    - [55, 9406.25]
   - - [704, 2944, 1, 3328]
     - [55, 10455.2]
   - - [6784, 1024, 1, 128]
@@ -51119,7 +51147,7 @@
   - - [1856, 5888, 1, 256]
     - [201, 10647.4]
   - - [256, 256, 1, 256]
-    - [166, 1969.39]
+    - [292, 412.1]
   - - [256, 64, 1, 128]
     - [154, 202.213]
   - - [4288, 4288, 1, 3328]
@@ -51435,7 +51463,7 @@
   - - [704, 3584, 1, 256]
     - [195, 9406.32]
   - - [1024, 1024, 1, 1024]
-    - [201, 9406.25]
+    - [293, 1209.6]
   - - [704, 2944, 1, 3328]
     - [201, 10455.2]
   - - [6784, 1024, 1, 128]
@@ -53104,4 +53132,16 @@
     - [290, 4203.93]
   - - [1024, 4096, 1, 6336]
     - [289, 4853.07]
+  - - [512, 512, 1, 512]
+    - [293, 880.5]
+  - - [768, 768, 1, 768]
+    - [293, 1111.0]
+  - - [1000, 1000, 1, 1000]
+    - [293, 1153.2]
+  - - [1365, 1365, 1, 1365]
+    - [293, 1114.5]
+  - - [2048, 2048, 1, 2048]
+    - [293, 1226.9]
+  - - [4096, 4096, 1, 4096]
+    - [293, 1242.2]
 - null
