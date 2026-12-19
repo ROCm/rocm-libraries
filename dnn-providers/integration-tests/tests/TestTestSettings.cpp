@@ -1936,6 +1936,360 @@ TEST(TestSettingsParser, RejectsAnArchTableWithAnEmptyName)
     EXPECT_NE(message.find("conv_wrw_tolerance.half"), std::string::npos) << message;
 }
 
+// ---------------------------------------------------------------------------
+// 17-op dynamic tolerance registry
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+constexpr std::array<hipdnn_integration_tests::OpToleranceKind, 17> ALL_OP_KINDS = {
+    hipdnn_integration_tests::OpToleranceKind::CONV_FWD,
+    hipdnn_integration_tests::OpToleranceKind::CONV_DGRAD,
+    hipdnn_integration_tests::OpToleranceKind::CONV_WRW,
+    hipdnn_integration_tests::OpToleranceKind::MATMUL,
+    hipdnn_integration_tests::OpToleranceKind::REDUCTION,
+    hipdnn_integration_tests::OpToleranceKind::RESAMPLE_FWD,
+    hipdnn_integration_tests::OpToleranceKind::RESAMPLE_BWD,
+    hipdnn_integration_tests::OpToleranceKind::POINTWISE,
+    hipdnn_integration_tests::OpToleranceKind::BATCHNORM_INF,
+    hipdnn_integration_tests::OpToleranceKind::BATCHNORM_TRAIN,
+    hipdnn_integration_tests::OpToleranceKind::BATCHNORM_BWD,
+    hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD,
+    hipdnn_integration_tests::OpToleranceKind::LAYERNORM_BWD,
+    hipdnn_integration_tests::OpToleranceKind::RMSNORM_FWD,
+    hipdnn_integration_tests::OpToleranceKind::RMSNORM_BWD,
+    hipdnn_integration_tests::OpToleranceKind::SDPA_FWD,
+    hipdnn_integration_tests::OpToleranceKind::SDPA_BWD,
+};
+
+} // namespace
+
+TEST(TestSettingsParser, OpToleranceCoefficientsAreUnsetAcrossAllTablesWhenFileSaysNothing)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+)");
+    const TestSettings settings(file.path());
+    for(const auto kind : ALL_OP_KINDS)
+    {
+        for(const auto type : hipdnn_integration_tests::K_OP_TOLERANCE_TYPES)
+        {
+            const auto c = settings.opToleranceCoefficients(kind, type, NO_ARCH);
+            EXPECT_FALSE(c.summationOrder.has_value());
+            EXPECT_FALSE(c.lambda.has_value());
+            EXPECT_FALSE(c.lambdaPerQuarticRootK.has_value());
+            EXPECT_FALSE(c.lambdaMax.has_value());
+        }
+    }
+}
+
+TEST(TestSettingsParser, EveryOpTableAndTypeKeepsItsOwnCoefficients)
+{
+    std::string body;
+    double next = 1.0;
+    for(const auto table : hipdnn_integration_tests::K_OP_TOLERANCE_TABLES)
+    {
+        for(const auto type : hipdnn_integration_tests::K_OP_TOLERANCE_TYPES)
+        {
+            const bool allowsSummationOrder
+                = (table != "batchnorm_inf_tolerance" && table != "pointwise_tolerance");
+            body += "[" + std::string(table) + "." + std::string(type) + "]\n";
+            if(allowsSummationOrder)
+            {
+                body += "summation_order = " + std::to_string(next++) + "\n";
+            }
+            body += "lambda = " + std::to_string(next++) + "\n";
+            body += "lambda_per_quartic_root_k = " + std::to_string(next++) + "\n";
+            body += "lambda_max = " + std::to_string(next++) + "\n\n";
+        }
+    }
+
+    const TempTomlFile file("[meta]\nversion = 1\n\n" + body);
+    const TestSettings settings(file.path());
+
+    double expected = 1.0;
+    for(const auto kind : ALL_OP_KINDS)
+    {
+        for(const auto type : hipdnn_integration_tests::K_OP_TOLERANCE_TYPES)
+        {
+            const auto c = settings.opToleranceCoefficients(kind, type, NO_ARCH);
+            const bool expectsSummationOrder
+                = (kind != hipdnn_integration_tests::OpToleranceKind::BATCHNORM_INF
+                   && kind != hipdnn_integration_tests::OpToleranceKind::POINTWISE);
+            if(expectsSummationOrder)
+            {
+                ASSERT_TRUE(c.summationOrder.has_value()) << type;
+                EXPECT_DOUBLE_EQ(*c.summationOrder, expected++) << type;
+            }
+            else
+            {
+                EXPECT_FALSE(c.summationOrder.has_value()) << type;
+            }
+            ASSERT_TRUE(c.lambda.has_value()) << type;
+            EXPECT_DOUBLE_EQ(*c.lambda, expected++) << type;
+            ASSERT_TRUE(c.lambdaPerQuarticRootK.has_value()) << type;
+            EXPECT_DOUBLE_EQ(*c.lambdaPerQuarticRootK, expected++) << type;
+            ASSERT_TRUE(c.lambdaMax.has_value()) << type;
+            EXPECT_DOUBLE_EQ(*c.lambdaMax, expected++) << type;
+        }
+    }
+}
+
+TEST(TestSettingsParser, NewOpTableArchOverrideReplacesTypeTableWhole)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[matmul_tolerance.half]
+lambda = 12.0
+lambda_per_quartic_root_k = 2.0
+lambda_max = 30.0
+
+[matmul_tolerance.half.gfx90a]
+lambda = 25.0
+
+[sdpa_bwd_tolerance.bfloat16]
+lambda = 4.0
+
+[sdpa_bwd_tolerance.bfloat16.gfx90a]
+lambda = 15.0
+lambda_max = 40.0
+)");
+    const TestSettings settings(file.path());
+
+    const auto matmul90a = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::MATMUL, "half", GFX90A);
+    ASSERT_TRUE(matmul90a.lambda.has_value());
+    EXPECT_DOUBLE_EQ(*matmul90a.lambda, 25.0);
+    EXPECT_FALSE(matmul90a.lambdaPerQuarticRootK.has_value());
+    EXPECT_FALSE(matmul90a.lambdaMax.has_value());
+
+    const auto matmul942 = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::MATMUL, "half", GFX942);
+    ASSERT_TRUE(matmul942.lambda.has_value());
+    EXPECT_DOUBLE_EQ(*matmul942.lambda, 12.0);
+    ASSERT_TRUE(matmul942.lambdaPerQuarticRootK.has_value());
+    EXPECT_DOUBLE_EQ(*matmul942.lambdaPerQuarticRootK, 2.0);
+    ASSERT_TRUE(matmul942.lambdaMax.has_value());
+    EXPECT_DOUBLE_EQ(*matmul942.lambdaMax, 30.0);
+
+    const auto sdpa90a = settings.opToleranceCoefficients(
+        hipdnn_integration_tests::OpToleranceKind::SDPA_BWD, "bfloat16", GFX90A);
+    ASSERT_TRUE(sdpa90a.lambda.has_value());
+    EXPECT_DOUBLE_EQ(*sdpa90a.lambda, 15.0);
+    ASSERT_TRUE(sdpa90a.lambdaMax.has_value());
+    EXPECT_DOUBLE_EQ(*sdpa90a.lambdaMax, 40.0);
+}
+
+TEST(TestSettingsParser, NewOpTablesDetectArchCollisionsOnLoadAndLookup)
+{
+    for(const char* section : {"matmul_tolerance.half", "sdpa_bwd_tolerance.bfloat16"})
+    {
+        const std::string body = "[" + std::string(section) + ".gfx9]\nlambda = 1.0\n\n["
+                                 + std::string(section) + ".gfx90a]\nlambda = 2.0\n";
+        const auto message = loadErrorOf(body);
+        EXPECT_NE(message.find(std::string(section) + ".gfx9]"), std::string::npos) << message;
+        EXPECT_NE(message.find(std::string(section) + ".gfx90a]"), std::string::npos) << message;
+    }
+
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[layernorm_fwd_tolerance.float.gfx90a]
+lambda = 5.0
+
+[layernorm_fwd_tolerance.float."sramecc+"]
+lambda = 7.0
+)");
+    const TestSettings settings(file.path());
+    try
+    {
+        static_cast<void>(settings.opToleranceCoefficients(
+            hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD, "float", GFX90A));
+        ADD_FAILURE() << "two matching arch tables did not throw";
+    }
+    catch(const std::runtime_error& e)
+    {
+        const std::string message = e.what();
+        EXPECT_NE(message.find("layernorm_fwd_tolerance.float.gfx90a]"), std::string::npos)
+            << message;
+        EXPECT_NE(message.find("layernorm_fwd_tolerance.float.sramecc+]"), std::string::npos)
+            << message;
+    }
+}
+
+TEST(TestSettingsParser, NewOpTablesEnforceStrictCoefficientValidation)
+{
+    for(const char* table : {"matmul_tolerance",
+                             "sdpa_bwd_tolerance",
+                             "batchnorm_inf_tolerance",
+                             "layernorm_fwd_tolerance"})
+    {
+        const std::string t(table);
+        EXPECT_NE(loadErrorOf("[" + t + ".float]\nlambda_max = 5.0\n").find("needs 'lambda'"),
+                  std::string::npos);
+        EXPECT_NE(
+            loadErrorOf("[" + t + ".half]\nlambda = 5.0\nlambda_max = 4.0\n").find("lambda_max"),
+            std::string::npos);
+
+        // lambda_max with lambda and without lambda_per_quartic_root_k is valid.
+        const TempTomlFile valid("[meta]\nversion = 1\n\n[" + t
+                                 + ".half]\nlambda = 5.0\nlambda_max = 10.0\n");
+        EXPECT_NO_THROW(const TestSettings settings(valid.path())) << t;
+    }
+
+    const std::array<std::pair<const char*, hipdnn_integration_tests::OpToleranceKind>, 3>
+        accumulatingOps = {{
+            {"matmul_tolerance", hipdnn_integration_tests::OpToleranceKind::MATMUL},
+            {"sdpa_bwd_tolerance", hipdnn_integration_tests::OpToleranceKind::SDPA_BWD},
+            {"layernorm_fwd_tolerance", hipdnn_integration_tests::OpToleranceKind::LAYERNORM_FWD},
+        }};
+    for(const auto& [table, kind] : accumulatingOps)
+    {
+        const std::string t(table);
+        for(const char* type : {"half", "bfloat16"})
+        {
+            const TempTomlFile valid("[meta]\nversion = 1\n\n[" + t + "." + type
+                                     + "]\nsummation_order = 2.0\n");
+            const TestSettings settings(valid.path());
+            const auto c = settings.opToleranceCoefficients(kind, type, NO_ARCH);
+            ASSERT_TRUE(c.summationOrder.has_value()) << t << "." << type;
+            EXPECT_DOUBLE_EQ(*c.summationOrder, 2.0) << t << "." << type;
+
+            const auto zeroMsg = loadErrorOf("[" + t + "." + type + "]\nsummation_order = 0.0\n");
+            EXPECT_NE(zeroMsg.find(t + "." + type), std::string::npos) << zeroMsg;
+        }
+    }
+
+    for(const char* type : {"float", "half", "bfloat16"})
+    {
+        const auto msg = loadErrorOf(std::string("[batchnorm_inf_tolerance.") + type
+                                     + "]\nsummation_order = 2.0\n");
+        EXPECT_NE(msg.find(std::string("batchnorm_inf_tolerance.") + type), std::string::npos)
+            << msg;
+        EXPECT_NE(msg.find("'summation_order'"), std::string::npos) << msg;
+    }
+
+    const auto unknownMsg = loadErrorOf("[matmul_fwd_tolerance.float]\nlambda = 1.0\n");
+    EXPECT_NE(unknownMsg.find("matmul_fwd_tolerance"), std::string::npos) << unknownMsg;
+}
+
+TEST(TestSettingsParser, RejectsSummationOrderForNonAccumulatingOperations)
+{
+    for(const char* section : {"batchnorm_inf_tolerance.float",
+                               "batchnorm_inf_tolerance.half",
+                               "batchnorm_inf_tolerance.bfloat16",
+                               "pointwise_tolerance.float",
+                               "pointwise_tolerance.half",
+                               "pointwise_tolerance.bfloat16",
+                               "batchnorm_inf_tolerance.float.gfx942",
+                               "batchnorm_inf_tolerance.half.gfx942",
+                               "batchnorm_inf_tolerance.bfloat16.gfx942",
+                               "pointwise_tolerance.float.gfx90a",
+                               "pointwise_tolerance.half.gfx90a",
+                               "pointwise_tolerance.bfloat16.gfx90a"})
+    {
+        const auto message = loadErrorOf(std::string("[") + section + "]\nsummation_order = 2.0\n");
+        EXPECT_NE(message.find(section), std::string::npos) << message;
+        EXPECT_NE(message.find("'summation_order'"), std::string::npos) << message;
+    }
+}
+
+TEST(TestSettingsParser, SdpaBwdPerGradientAndRefCoefficientsParseAndIsolateToSdpaBwd)
+{
+    const TempTomlFile valid(R"(
+[meta]
+version = 1
+
+[sdpa_bwd_tolerance.bfloat16]
+lambda = 7.5
+dq_lambda = 3.5
+dk_lambda = 2.0
+dv_lambda = 1.4
+dbias_lambda = 1.5
+dsink_lambda = 1.2
+ref_lambda = 0.60
+ref_dq_lambda = 0.55
+ref_dk_lambda = 0.48
+ref_dv_lambda = 0.52
+ref_dbias_lambda = 0.30
+ref_dsink_lambda = 0.50
+
+[sdpa_bwd_tolerance.bfloat16.gfx90a]
+dq_lambda = 4.0
+ref_dq_lambda = 0.70
+)");
+    const TestSettings settings(valid.path());
+
+    const auto gfx942 = settings.sdpaBwdToleranceCoefficients("bfloat16", GFX942);
+    EXPECT_EQ(gfx942.lambda, std::optional<double>(7.5));
+    EXPECT_EQ(gfx942.dqLambda, std::optional<double>(3.5));
+    EXPECT_EQ(gfx942.dkLambda, std::optional<double>(2.0));
+    EXPECT_EQ(gfx942.dvLambda, std::optional<double>(1.4));
+    EXPECT_EQ(gfx942.dbiasLambda, std::optional<double>(1.5));
+    EXPECT_EQ(gfx942.dsinkLambda, std::optional<double>(1.2));
+    EXPECT_EQ(gfx942.refLambda, std::optional<double>(0.60));
+    EXPECT_EQ(gfx942.refDqLambda, std::optional<double>(0.55));
+    EXPECT_EQ(gfx942.refDkLambda, std::optional<double>(0.48));
+    EXPECT_EQ(gfx942.refDvLambda, std::optional<double>(0.52));
+    EXPECT_EQ(gfx942.refDbiasLambda, std::optional<double>(0.30));
+    EXPECT_EQ(gfx942.refDsinkLambda, std::optional<double>(0.50));
+
+    // Arch table replaces parent table whole.
+    const auto gfx90a = settings.sdpaBwdToleranceCoefficients("bfloat16", GFX90A);
+    EXPECT_FALSE(gfx90a.lambda.has_value());
+    EXPECT_EQ(gfx90a.dqLambda, std::optional<double>(4.0));
+    EXPECT_EQ(gfx90a.refDqLambda, std::optional<double>(0.70));
+    EXPECT_FALSE(gfx90a.dvLambda.has_value());
+
+    // SDPA backward keys are rejected under non-SDPA-Bwd op tables.
+    EXPECT_NE(loadErrorOf("[matmul_tolerance.half]\nref_dq_lambda = 0.5\n").find("unknown key"),
+              std::string::npos);
+    EXPECT_NE(loadErrorOf("[matmul_tolerance.half]\nref_lambda = 0.5\n").find("unknown key"),
+              std::string::npos);
+    EXPECT_NE(loadErrorOf("[sdpa_fwd_tolerance.bfloat16]\ndq_lambda = 1.0\n").find("unknown key"),
+              std::string::npos);
+    EXPECT_NE(
+        loadErrorOf("[sdpa_fwd_tolerance.bfloat16]\nref_dq_lambda = 0.5\n").find("unknown key"),
+        std::string::npos);
+    EXPECT_NE(
+        loadErrorOf("[sdpa_bwd_tolerance.bfloat16]\nref_dv_lambda = -0.5\n").find("not negative"),
+        std::string::npos);
+}
+
+TEST(TestSettingsParser, SdpaFwdRefLambdaParsesWithArchReplacementAndRejectsNegative)
+{
+    const TempTomlFile valid(R"(
+[meta]
+version = 1
+
+[sdpa_fwd_tolerance.bfloat16]
+lambda = 1.0
+ref_lambda = 0.55
+
+[sdpa_fwd_tolerance.bfloat16.gfx90a]
+lambda = 1.2
+)");
+    const TestSettings settings(valid.path());
+
+    const auto gfx942 = settings.sdpaFwdToleranceCoefficients("bfloat16", GFX942);
+    EXPECT_EQ(gfx942.lambda, std::optional<double>(1.0));
+    EXPECT_EQ(gfx942.refLambda, std::optional<double>(0.55));
+
+    // Arch table replaces parent table whole (omitting ref_lambda reverts gfx90a to pure O(1)).
+    const auto gfx90a = settings.sdpaFwdToleranceCoefficients("bfloat16", GFX90A);
+    EXPECT_EQ(gfx90a.lambda, std::optional<double>(1.2));
+    EXPECT_FALSE(gfx90a.refLambda.has_value());
+
+    EXPECT_NE(
+        loadErrorOf("[sdpa_fwd_tolerance.bfloat16]\nref_lambda = -0.1\n").find("not negative"),
+        std::string::npos);
+}
+
 TEST(TestSettingsParser, FindsUnconditionalWildcardSkipForMatchingArch)
 {
     const TempTomlFile file(R"(

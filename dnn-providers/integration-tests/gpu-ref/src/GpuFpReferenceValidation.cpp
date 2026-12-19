@@ -4,10 +4,12 @@
 #include <hipdnn-gpu-ref/GpuFpReferenceValidation.hpp>
 
 #include <cstdint>
+#include <cstring>
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
+#include <limits>
 #include <stdexcept>
 
 namespace hipdnn_gpu_ref
@@ -89,11 +91,57 @@ bool GpuFpReferenceValidation<T>::gpuAllClose(
     return hostFlag == 0;
 }
 
+template <class T>
+double gpuMaxAbs(hipdnn_data_sdk::utilities::ITensor& tensor)
+{
+    if(tensor.raggedIterationInfo().has_value())
+    {
+        throw std::invalid_argument("ragged tensors are not supported by the device validator");
+    }
+
+    const auto totalElements = static_cast<int64_t>(tensor.elementCount());
+    if(totalElements == 0)
+    {
+        return 0.0;
+    }
+
+    hipdnn_data_sdk::utilities::MigratableMemory<detail::MaxAbsAccumulators> accumulators(1);
+    *accumulators.hostData() = detail::MaxAbsAccumulators{};
+
+    detail::MaxAbsArgs args{};
+    args.tensor = tensor.rawDeviceData();
+    args.accumulators = static_cast<detail::MaxAbsAccumulators*>(accumulators.deviceData());
+    args.totalElements = totalElements;
+    detail::setSingleStridedLayout(args, tensor);
+
+    const auto defines = detail::buildValidatorDefines(detail::HipRtcTypeName<T>::VALUE, "double");
+    auto& kernel = detail::GpuRefKernelCompiler::instance().getOrCompile(
+        "GpuRefValidator.cpp", defines, "validateMaxAbs");
+
+    detail::launchMaxAbsKernel(kernel.function(), totalElements, args);
+
+    accumulators.markDeviceModified();
+    const auto& result = *accumulators.hostData();
+    if(result.nanOrInf != 0)
+    {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+
+    double maxAbs = 0.0;
+    std::memcpy(&maxAbs, &result.maxAbsBits, sizeof(maxAbs));
+    return maxAbs;
+}
+
 // --- Explicit template instantiations ---
 
 template class GpuFpReferenceValidation<float>;
 template class GpuFpReferenceValidation<hipdnn_data_sdk::types::half>;
 template class GpuFpReferenceValidation<hipdnn_data_sdk::types::bfloat16>;
 template class GpuFpReferenceValidation<double>;
+
+template double gpuMaxAbs<float>(hipdnn_data_sdk::utilities::ITensor&);
+template double gpuMaxAbs<hipdnn_data_sdk::types::half>(hipdnn_data_sdk::utilities::ITensor&);
+template double gpuMaxAbs<hipdnn_data_sdk::types::bfloat16>(hipdnn_data_sdk::utilities::ITensor&);
+template double gpuMaxAbs<double>(hipdnn_data_sdk::utilities::ITensor&);
 
 } // namespace hipdnn_gpu_ref

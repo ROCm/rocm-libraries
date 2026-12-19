@@ -31,6 +31,36 @@ std::vector<std::string> buildValidatorDefines(const char* dataType, const char*
 
 void launchValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args);
 void launchValidatorKernel(hipFunction_t function, int64_t totalElements, RmsValidatorArgs& args);
+void launchMaxAbsKernel(hipFunction_t function, int64_t totalElements, MaxAbsArgs& args);
+
+// Fills the strided-layout fields of MaxAbsArgs for a single dense tensor.
+// Leaves ndim == 0 when packed so validateMaxAbs uses flat linear indexing.
+inline void setSingleStridedLayout(MaxAbsArgs& args,
+                                   const hipdnn_data_sdk::utilities::ITensor& tensor)
+{
+    if(tensor.raggedIterationInfo().has_value())
+    {
+        throw std::invalid_argument("ragged tensors are not supported by the device validator");
+    }
+    if(tensor.isPacked())
+    {
+        return;
+    }
+    const auto& dims = tensor.dims();
+    const auto& strides = tensor.strides();
+    const auto ndim = dims.size();
+    if(ndim > 8)
+    {
+        throw std::runtime_error("GPU validator supports up to 8 dimensions, got "
+                                 + std::to_string(ndim));
+    }
+    args.ndim = static_cast<int>(ndim);
+    for(size_t d = 0; d < ndim; ++d)
+    {
+        args.strides[d] = static_cast<long long>(strides[d]);
+        args.dims[d] = static_cast<long long>(dims[d]);
+    }
+}
 
 // The kernels index every logical position of the padded dims, which for a ragged
 // tensor aliases other batches' rows or runs past the end of its buffer.

@@ -50,6 +50,8 @@ add_executable(
     utilities/TestDynamicTolerancesMatmul.cpp
     utilities/TestDynamicTolerancesPointwise.cpp
     utilities/TestDynamicTolerancesRMSNorm.cpp
+    utilities/TestDynamicTolerancesReduction.cpp
+    utilities/TestDynamicTolerancesResample.cpp
     utilities/TestDynamicTolerancesSdpa.cpp
     utilities/TestGraphTestHelpers.cpp
     utilities/TestFlatbufferDatatypeMapping.cpp

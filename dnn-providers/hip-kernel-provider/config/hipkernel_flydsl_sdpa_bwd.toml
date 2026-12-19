@@ -17,12 +17,13 @@ version = 1
 # so SDPA backward gradients (dQ/dK/dV) get their own entries here.
 #
 # Generated sweep cases (their ids end in a tolerance class token) take the per-class
-# rows of the block below, as in ASM_SDPA_ENGINE.toml. The two rows before the block
-# cover the single-graph bundles (SdpaBackward/bhsd/{fp16,bf16}/..., whose test name is
-# the graph's file name and carries no class token) and the Golden suites
+# rows of the block below, as in hipkernel_AttentionGeneralBwd.toml. The two rows before
+# the block cover the single-graph bundles (SdpaBackward/bhsd/{fp16,bf16}/..., whose test
+# name is the graph's file name and carries no class token) and the Golden fp16 suites
 # (quick_SdpaBackward_Golden_*, whose ids have no "." after the dtype token, so the fp16
-# row names them separately): the bf16 row equals the default (the Golden bf16 ids take
-# the default) and the fp16 row tightens it. They were calibrated against bundles that
+# row names them separately); Golden bf16 cases fall through to the dynamic
+# [sdpa_bwd_tolerance.bfloat16] table at the bottom of this file. The two hand rows were
+# calibrated against bundles that
 # derive O and the LSE from the forward, on gfx1100 (split engine only: merged has no
 # gfx11 objects; host input fill) and gfx950 (device and host input fill), with both
 # references: every case passes at fp16 2.5e-3 and bf16 5e-3 (bf16 dV differs by up to
@@ -134,3 +135,19 @@ rtol = 1.6e-2
 archs = ["gfx90a"]
 filters = ["full_SdpaBackward_Default.x06_b1h1k1v1_64x65536_d128_fp16_none_dom128to128_told"]
 reason = "gfx90a MFMA flushes fp16 subnormal operands: P is about 1.5e-5 (below 2^-14) for this shape, so dV is 0"
+
+# -- Dynamic Tolerance Allowances --
+# Golden bfloat16 backward cases (quick_SdpaBackward_Golden_*) carry no
+# tolerance_overrides row and fall through to the dynamic tolerance.
+# Hybrid per-gradient allowances matching ASM_SDPA_ENGINE.toml (16-bit P/dS MFMA rounding).
+[sdpa_bwd_tolerance.bfloat16]
+dq_lambda = 3.5
+dk_lambda = 2.0
+dv_lambda = 1.4
+dbias_lambda = 1.5
+dsink_lambda = 1.5
+ref_dq_lambda = 0.55
+ref_dk_lambda = 0.48
+ref_dv_lambda = 0.55
+ref_dbias_lambda = 0.30
+ref_dsink_lambda = 0.55

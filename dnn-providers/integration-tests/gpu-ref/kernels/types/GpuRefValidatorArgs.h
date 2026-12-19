@@ -53,6 +53,29 @@ struct RmsValidatorArgs
     long long dims[8];
     int ndim;
 };
+
+// Accumulators for the single-tensor max|x| reduction kernel.
+// maxAbsBits holds the IEEE-754 double bit pattern of max|x| (non-negative doubles
+// order identically as unsigned 64-bit integers). nanOrInf is set to 1 if any NaN/Inf
+// is encountered.
+struct MaxAbsAccumulators
+{
+    unsigned long long maxAbsBits;
+    int nanOrInf;
+};
+
+struct MaxAbsArgs
+{
+    const void* tensor;
+    MaxAbsAccumulators* accumulators;
+    long long totalElements;
+
+    // Same layout contract as ValidatorArgs: ndim == 0 is packed.
+    long long strides[8];
+    long long dims[8];
+    int ndim;
+};
 // NOLINTEND(misc-non-private-member-variables-in-classes,
+
 //           readability-identifier-naming,
 //           modernize-avoid-c-arrays)
