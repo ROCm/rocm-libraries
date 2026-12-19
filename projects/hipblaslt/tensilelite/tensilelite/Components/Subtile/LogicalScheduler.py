@@ -832,6 +832,8 @@ class SchedulerConfig:
     # pi+1 in the same MT; the final partition wraps to partition 0 of MT n+1.
     # This is intentionally independent of PGR's global-read lookahead.
     prefetchNextPartition: bool = False
+    # Allocate each partition-coloured operand set only as far as the piece it holds.
+    trimOperandSets: bool = False
     # Emit one complete A/B epoch at the configured PGR distance instead of
     # deriving the epoch from partition-ring wrap.  For PGR2 partition
     # prefetch, the legacy ring produces a diagonal stream (non-wrapping
@@ -2817,6 +2819,8 @@ class LogicalScheduler:
         def _tile_id(tensor, set_idx, pos):
             return set_idx * max_groups[tensor] + pos
 
+        used_tile_ids = {t: set() for t in self.tensors}
+
         for unroll_iter in range(unroll_factor):
             for pi, slots in enumerate(self._partitions):
                 for slot in slots:
@@ -2843,6 +2847,7 @@ class LogicalScheduler:
                                 self.scaleSchemeUnserved.add(tensor)
                             slot.mfma.vgpr_tile_maps.setdefault(
                                 tensor, []).append(tile_map)
+                            used_tile_ids[tensor].update(tile_map.values())
 
                     for lr in slot.lrs:
                         tensor = lr.tensor
@@ -2860,9 +2865,15 @@ class LogicalScheduler:
                             pos = group_to_pos[tensor][group]
                             tile_map[group] = _tile_id(tensor, set_idx, pos)
                         lr.vgpr_tile_map.append(tile_map)
+                        used_tile_ids[tensor].update(tile_map.values())
 
         self.tile_peaks = {t: (1 if pgr0 else num_sets[t]) * max_groups[t]
                            for t in self.tensors}
+        if partition_sets and cfg.trimOperandSets:
+            # A set holds one partition's piece only, so the ids past the last set's piece are never mapped.
+            for t in self.tensors:
+                if used_tile_ids[t]:
+                    self.tile_peaks[t] = min(self.tile_peaks[t], max(used_tile_ids[t]) + 1)
         self.compact_b_overlay = False
         self.unroll_factor = unroll_factor
         self.needs_unrolling = unroll_factor > 1
