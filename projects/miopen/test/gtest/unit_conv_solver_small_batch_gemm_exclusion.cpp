@@ -7,6 +7,10 @@
 // Mocked devices keep the result deterministic on any host GPU.
 
 #include "unit_conv_solver.hpp"
+#include <miopen/conv/solver_finders.hpp>
+#include <miopen/convolution.hpp>
+
+#include <algorithm>
 
 namespace {
 
@@ -35,6 +39,59 @@ auto MakeProblem(miopen::ExecutionContext& ctx,
 } // namespace
 
 using CPU_UnitTestConvSolverSmallBatchGemmExclusion_NONE = testing::TestWithParam<int>;
+
+TEST_P(CPU_UnitTestConvSolverSmallBatchGemmExclusion_NONE, ExplicitGemmRequiresQualifiedTarget)
+{
+    using miopen::conv::Direction;
+    using TestCase = miopen::unit_tests::ConvTestCase;
+
+    auto qualified = MockHandle{DevDescription{"gfx942", 304, 64}, true};
+    auto unknown   = MockHandle{DevDescription{"gfx000", 304, 64}, true};
+    const auto tc  = TestCase{{4, 8, 8, 8},
+                              {8, 8, 3, 3},
+                              {1, 1},
+                              {1, 1},
+                              {1, 1},
+                             miopenFloat,
+                             miopenTensorNCHW};
+
+    for(const auto dir : {Direction::Forward, Direction::BackwardData, Direction::BackwardWeights})
+    {
+        for(auto* handle : {&qualified, &unknown})
+        {
+            SCOPED_TRACE(handle->GetDeviceName());
+            auto ctx     = miopen::ExecutionContext{handle};
+            auto problem = tc.GetProblemDescription(dir);
+            problem.SetupFloats(ctx);
+            problem.SetupComputeType(ctx);
+
+            const bool expect_disabled = (handle != &qualified) || !MIOPEN_USE_GEMM;
+            EXPECT_EQ(miopen::conv::IsAlgorithmDisabled(miopenConvolutionAlgoGEMM, ctx, problem),
+                      expect_disabled);
+
+            if(handle == &unknown)
+            {
+                miopen::FallbackPath fallback{};
+                const auto solutions = problem.GetConv().GetSolutions(ctx, problem, 64, &fallback);
+                EXPECT_TRUE(std::none_of(solutions.begin(), solutions.end(), [](const auto& s) {
+                    return s.algorithm == miopenConvolutionAlgoGEMM;
+                }));
+            }
+        }
+    }
+
+#if MIOPEN_USE_GEMM
+    const auto fwd = tc.GetProblemDescription(Direction::Forward);
+    const auto bwd = tc.GetProblemDescription(Direction::BackwardData);
+    const auto wrw = tc.GetProblemDescription(Direction::BackwardWeights);
+    EXPECT_NO_THROW(fwd.GetConv().GetForwardSolutionWorkspaceSize(
+        unknown, fwd.GetWeights(), fwd.GetIn(), fwd.GetOut(), miopen::solver::Id{"GemmFwdRest"}));
+    EXPECT_NO_THROW(bwd.GetConv().GetBackwardSolutionWorkspaceSize(
+        unknown, bwd.GetIn(), bwd.GetWeights(), bwd.GetOut(), miopen::solver::Id{"GemmBwdRest"}));
+    EXPECT_NO_THROW(wrw.GetConv().GetWrwSolutionWorkspaceSize(
+        unknown, wrw.GetIn(), wrw.GetOut(), wrw.GetWeights(), miopen::solver::Id{"GemmWrwUniversal"}));
+#endif
+}
 
 TEST_P(CPU_UnitTestConvSolverSmallBatchGemmExclusion_NONE, Wrw)
 {

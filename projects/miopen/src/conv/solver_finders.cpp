@@ -24,6 +24,7 @@
 #include <miopen/conv/problem_description.hpp>
 #include <miopen/conv/wrw_invoke_params.hpp>
 #include <miopen/solution.hpp>
+#include <miopen/solver/gemm_common.hpp>
 #include <miopen/solver/problem_description_interpreter.hpp>
 #include <miopen/utility/modified_z.hpp>
 
@@ -146,11 +147,12 @@ protected:
             ConvolutionAlgoToDirectionalString(miopenConvolutionAlgoGEMM, problem.GetDirection())};
     }
 
-    bool IsEnabled(const ExecutionContext& /*ctx*/,
-                   const ProblemDescription& /*problem*/,
+    bool IsEnabled(const ExecutionContext& ctx,
+                   const ProblemDescription& problem,
                    const ConvFindParameters& parameters) const override
     {
-        return !parameters.use_winograd_only && !env::disabled(MIOPEN_DEBUG_CONV_GEMM);
+        return !parameters.use_winograd_only &&
+               !IsAlgorithmDisabled(miopenConvolutionAlgoGEMM, ctx, problem);
     }
 
     std::vector<solver::ConvSolution> FindImpl(const ExecutionContext& ctx,
@@ -776,6 +778,16 @@ bool IsAlgorithmDisabled(miopenConvAlgorithm_t algo, const ProblemDescription& p
 
     // Disable future algos by default to enforce explicit handling
     return true;
+}
+
+bool IsAlgorithmDisabled(miopenConvAlgorithm_t algo,
+                         const ExecutionContext& ctx,
+                         const ProblemDescription& problem)
+{
+    if(algo == miopenConvolutionAlgoGEMM &&
+       !solver::conv::gemm::IsArchitectureQualified(ctx.GetStream()))
+        return true;
+    return IsAlgorithmDisabled(algo, problem);
 }
 
 namespace {

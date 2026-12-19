@@ -31,6 +31,8 @@
 #include <miopen/generic_search.hpp>
 #include <miopen/any_solver.hpp>
 #include <miopen/solver/ck_impl_lib_loader.hpp>
+#include <miopen/solver/gemm_common.hpp>
+#include <miopen/solver_id.hpp>
 
 #include "unit_conv_solver.hpp"
 
@@ -959,8 +961,14 @@ void RunSolver(const miopen::solver::conv::ConvSolverInterface& solver,
 
 } // namespace
 
-void UnitTestConvSolverBase::SetUpImpl(const UnitTestConvSolverParams& params)
+void UnitTestConvSolverBase::SetUpImpl(const UnitTestConvSolverParams& params,
+                                       bool is_explicit_gemm)
 {
+    if(is_explicit_gemm && !solver::conv::gemm::IsArchitectureQualified(get_handle()))
+    {
+        GTEST_SKIP() << "Explicit convolution GEMM is not qualified for "
+                     << get_handle().GetDeviceName();
+    }
     if(!IsTestSupportedByDevice(params.supported_devs))
     {
         GTEST_SKIP();
@@ -1023,10 +1031,8 @@ void UnitTestConvSolverDevApplicabilityBase::RunTestImpl(
         if(params.uses_ck_dynamic_lib && current_dev_base_name != dev_descr.name)
             continue;
 
-        const auto supported = IsDeviceSupported(params, dev, dev_descr.name, false);
-        // std::cout << "Test " << dev_descr << " (supported: " << supported << ")" << std::endl;
-
-        auto handle    = MockHandle{dev_descr, params.check_xnack_disabled};
+        auto handle = MockHandle{dev_descr, params.check_xnack_disabled};
+        const bool supported = IsDeviceSupported(params, dev, dev_descr.name, false);
         const auto ctx = [&] {
             auto tmp = miopen::ExecutionContext{&handle};
             problem.SetupFloats(tmp);

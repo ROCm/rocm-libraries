@@ -220,7 +220,7 @@ public:
                      miopenConvAlgorithm_t algo);
 
 protected:
-    void SetUpImpl(const UnitTestConvSolverParams& params);
+    void SetUpImpl(const UnitTestConvSolverParams& params, bool is_explicit_gemm = false);
 };
 
 template <miopen::conv::Direction direction>
@@ -242,9 +242,8 @@ public:
 protected:
     void SetUp() override
     {
-        UnitTestConvSolverParams params;
-        std::tie(params, std::ignore, std::ignore) = GetParam();
-        this->SetUpImpl(params);
+        this->SetUpImpl(std::get<0>(GetParam()),
+                        std::get<1>(GetParam()) == miopenConvolutionAlgoGEMM);
     }
 };
 

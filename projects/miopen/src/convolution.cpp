@@ -18,6 +18,7 @@
 #include <miopen/tensor_layout.hpp>
 #include <miopen/algorithm.hpp>
 #include <miopen/conv/solver_finders.hpp>
+#include <miopen/solver/gemm_common.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -109,7 +110,8 @@ std::size_t GetWorkSpaceSizeGEMM(const miopen::ExecutionContext& ctx,
                                  const conv::ProblemDescription& problem)
 {
 #if MIOPEN_USE_GEMM
-    if(env::disabled(MIOPEN_DEBUG_CONV_GEMM))
+    if(env::disabled(MIOPEN_DEBUG_CONV_GEMM) ||
+       !solver::conv::gemm::IsArchitectureQualified(ctx.GetStream()))
         return 0;
 
     auto sizes = AllGemmWorkspaceSize(ctx, problem);
@@ -546,7 +548,7 @@ void ConvolutionDescriptor::GetWorkSpaceSizeRange(ExecutionContext ctx,
     for(const auto& solver_id : solver::GetSolversByPrimitive(solver::Primitive::Convolution))
     {
         const auto algo = solver_id.GetAlgo();
-        if(conv::IsAlgorithmDisabled(algo, problem))
+        if(conv::IsAlgorithmDisabled(algo, ctx, problem))
             continue;
         const auto& s = solver_id.GetSolver();
         if(s.IsEmpty() || !s.IsApplicable(ctx, problem))
