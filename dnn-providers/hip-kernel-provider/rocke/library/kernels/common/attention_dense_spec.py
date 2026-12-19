@@ -854,6 +854,9 @@ def require_fp8_kv_scale(name: str, value, label: str) -> float:
 # fingerprints while False, so existing stored spec hashes and pins stay valid.
 # qk_lookahead is a gfx942 spec field; the others are gfx950's.
 DEFAULT_OFF_DENSE_OPTIONS = ("scalar_dma_offset", "scalar_mask_key", "qk_lookahead")
+# Opt-in features that leave the cache identity while off, so specs without them keep
+# the identity (cache_key, tuning_id, spec_hash) they had before the feature existed.
+DEFAULT_OFF_DENSE_FEATURES = ("dropout", "dropout_mask")
 
 
 def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
@@ -894,7 +897,10 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
         (f.name, _value(f.name))
         for f in _dataclass_fields(spec)
         if f.name not in skip
-        and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and _value(f.name) is False)
+        and not (
+            f.name in DEFAULT_OFF_DENSE_OPTIONS + DEFAULT_OFF_DENSE_FEATURES
+            and _value(f.name) is False
+        )
     )
     return (arch, type(spec), rest)
 

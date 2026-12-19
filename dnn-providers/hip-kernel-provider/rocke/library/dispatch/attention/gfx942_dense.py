@@ -31,6 +31,7 @@ from rocke.dispatch.core import CandidateRegistry, KernelCandidate
 from .candidate import make_dense_candidate
 from .dense_rules import dense_paged_fields, dense_paged_tile_fits
 from .common import (
+    DROPOUT_FEATURES,
     AttentionMaskType,
     AttentionRequest,
     _parse_attention_mask_type,
@@ -78,6 +79,10 @@ _AOT_GRIDS = (
 # block_n (KV tile) the default spec ships; 64 is the resource-efficient peak
 # (see AttentionDenseSpec.block_n). The knob space sweeps block_m / block_n.
 _DENSE_BLOCK_N = 64
+_INGESTOR_FEATURES = (
+    frozenset({"causal", "causal_bottom_right", "sliding_window", "sinks", "lse"})
+    | DROPOUT_FEATURES
+)
 # Persistent-grid CTA count of the default spec: gfx942's largest part has 304
 # CUs. The knob space sweeps it.
 _GFX942_NUM_PERSISTENT = 304
@@ -259,8 +264,13 @@ def tuned_base_spec(req: AttentionRequest):
         _DENSE_BLOCK_N,
         persistent=head_size == 128 and not paged,
     )
-    # Not with a bias: the segment store returns before the bias epilogue.
-    if spec.causal_bottom_right and not spec.use_additive_bias:
+    # The KV split serves chunked prefill (inference); its spec refuses dropout.
+    # Not with a bias either: the segment store returns before the bias epilogue.
+    if (
+        spec.causal_bottom_right
+        and not (spec.dropout or spec.dropout_mask)
+        and not spec.use_additive_bias
+    ):
         from kernels.common.attention_dense_kv_split import (
             max_kv_segments_for_extent,
         )
@@ -409,6 +419,8 @@ def _make_spec(
             else waves_per_eu
         ),
         emit_lse=bool(req.emit_lse),
+        dropout=req.dropout_p > 0.0,
+        dropout_mask=req.dropout_mask,
         causal_bottom_right=bottom_right,
         causal_diag_split=diag_split,
         window_wave_skip=window_wave_skip,
@@ -452,9 +464,9 @@ def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
         supports=_supports,
         # Dense: causal (top-left or bottom-right), sliding-window and sinks (alone
         # or combined), optional LSE output, fp32 additive bias (both grids; see
-        # ``tuned_base_spec``) and paged K/V. The spec refuses a bias with paged K/V,
-        # so a request for both is reported as a refused pin. Head size stays out:
-        # D64/D128 coverage is ``supports_attention_dense``'s call.
+        # ``tuned_base_spec``), dropout and paged K/V. The spec refuses a bias with
+        # paged K/V, so a request for both is reported as a refused pin. Head size
+        # stays out: D64/D128 coverage is ``supports_attention_dense``'s call.
         features=frozenset(
             {
                 "causal",
@@ -465,7 +477,8 @@ def _make_gfx942_attention_dense_candidate() -> KernelCandidate:
                 "attn_bias",
                 "layout_paged",
             }
-        ),
+        )
+        | DROPOUT_FEATURES,
         # tuned_base_spec picks these from the dtype, head size, work count and window.
         recorded=frozenset(
             {"persistent", "waves_per_eu", "block_m", "block_n", "window_wave_skip"}
@@ -484,16 +497,7 @@ def _make_gfx942_attention_dense_qbminor_candidate() -> KernelCandidate:
         variant_id=_QBMINOR_VARIANT_ID,
         base_spec=_qbminor_base_spec,
         supports=_supports,
-        features=frozenset(
-            {
-                "causal",
-                "causal_bottom_right",
-                "sliding_window",
-                "sinks",
-                "lse",
-                "attn_bias",
-            }
-        ),
+        features=_INGESTOR_FEATURES | {"attn_bias"},
         recorded=frozenset({"waves_per_eu"}),
         pinned_axes=_PINNED_GRID_AXES,
     )
@@ -522,9 +526,7 @@ def _make_gfx942_attention_dense_aot_candidate(
             nonpersist_decode=nonpersist_decode,
         ),
         supports=_supports,
-        features=frozenset(
-            {"causal", "causal_bottom_right", "sliding_window", "sinks", "lse"}
-        ),
+        features=_INGESTOR_FEATURES,
         recorded=frozenset({"waves_per_eu"}),
         axis_names=None if persistent else frozenset(),
         pinned_axes=_PINNED_GRID_AXES,

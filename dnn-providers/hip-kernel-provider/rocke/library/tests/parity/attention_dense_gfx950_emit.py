@@ -197,6 +197,30 @@ _CONFIGS = (
         scalar_dma_offset=True,
         **_PERSIST,
     ),  # 110: persistent ragged baked-shape scalar DMA rebase
+    # ---- dropout on P: Philox (dropout) and the explicit mask (dropout_mask) ----
+    dict(dropout=True),  # 111: runtime-shape cohort
+    dict(dropout_mask=True),  # 112
+    dict(dropout=True, emit_lse=True),  # 113
+    # 114
+    dict(dropout_mask=True, emit_lse=True, seqlen_q=500, seqlen_kv=500, ragged=True),
+    dict(dropout=True, **_PAGED),  # 115
+    # 116: varlen dropout needs tile-multiple lengths (here 512).
+    dict(dropout=True, varlen=True, batch=2),
+    dict(dropout=True, head_size=64, dtype="fp16", causal=False),  # 117
+    dict(dropout=True, head_size=64, block_m=256, block_n=256),  # 118: all subtiles
+    dict(dropout=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 119
+    dict(dropout=True, **_PERSIST),  # 120
+    dict(dropout_mask=True, emit_lse=True, **_PERSIST),  # 121
+    dict(dropout=True, seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST),  # 122
+    dict(dropout=True, **_WIDE),  # 123
+    # The mask hook in the forms rows 112, 114 and 121 leave out.
+    dict(dropout_mask=True, varlen=True, batch=2),  # 124
+    dict(dropout_mask=True, **_PAGED),  # 125
+    dict(dropout_mask=True, **_WIDE),  # 126
+    dict(dropout_mask=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 127
+    # Dropout with the additive bias: the bias joins S before the softmax.
+    dict(dropout=True, emit_lse=True, **_BIAS),  # 128
+    dict(dropout_mask=True, seqlen_q=500, seqlen_kv=500, ragged=True, **_BIAS),  # 129
 )
 
 

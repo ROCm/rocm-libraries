@@ -347,6 +347,8 @@ _PRIVATE_PERTURBATIONS = {
     "window_wave_skip": (True,),  # legal only with a causal window -> the *_swa base
     "emit_lse": (True, False),
     "kv_segments": (2, 4),  # default grid only; skipped on the persistent base
+    "dropout": (True,),
+    "dropout_mask": (True,),
     "use_additive_bias": (True,),
     # Legal only with use_additive_bias=True -> the *_bias bases. A value equal to the
     # policy's verdict is the same body and name, so on the bases where the policy picks
@@ -2054,10 +2056,12 @@ def test_bias_x4_policy_ignores_runtime_shape_fields():
 #     always <= 0), so it is a perf A/B, not a correctness or tile-exactness
 #     hazard. Gating it would make the config unsweepable.
 #   emit_lse: an optional extra output, legal on every config the body accepts.
+#   dropout, dropout_mask: their refusals (kv_segments > 1, each other) are the
+#     constructor's, so no supports() row can reach them.
 #   use_bias_x4: its one illegal value, a non-None choice with the bias off, fails in
 #     __post_init__ before supports() runs; both forms are legal on every bias body.
 _TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset(
-    {"use_exp2_fast", "emit_lse", "use_bias_x4"}
+    {"use_exp2_fast", "emit_lse", "dropout", "dropout_mask", "use_bias_x4"}
 )
 
 # Rows are kwargs for a single :class:`Gfx942AttentionDenseSpec` -- there is one spec
@@ -2173,6 +2177,12 @@ _CONTRACT_GRID = [
     # --- private: emit_lse (no rejected region -- see the comment above) ---
     dict(emit_lse=False),
     dict(emit_lse=True, persistent=True, num_persistent=304),
+    # --- private: dropout (no rejected region -- see the comment above) ---
+    dict(dropout=True),
+    dict(dropout=True, persistent=True, num_persistent=304),
+    # --- private: dropout_mask (no rejected region -- see the comment above) ---
+    dict(dropout_mask=True),
+    dict(dropout_mask=True, persistent=True, num_persistent=304),
     # --- private: use_additive_bias (both grids; refused where the body cannot honour
     #     it: KV segments, the KDB/VPF pipeline) and use_bias_x4 (bias only) ---
     dict(use_additive_bias=False),

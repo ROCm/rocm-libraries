@@ -140,6 +140,11 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
     for(r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
         ctx->rcp_l[r] = rocke_b_rcp(b, ctx->l_final[r]);
     for(r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
+        ctx->rcp_l[r] = rocke_fold_dropout_scale(b,
+                                                 ctx->rcp_l[r],
+                                                 ctx->spec->dropout ? &ctx->drop : NULL,
+                                                 ctx->spec->dropout_mask ? &ctx->dmask : NULL);
+    for(r = 0; r < SOFTMAX_STATE_SLOTS; ++r)
         ctx->l_zero[r] = rocke_b_fcmp(b, "oeq", ctx->l_final[r], zero_f);
 
     /* lane_col = lane % 16 ; lane_col32 = lane % 32. Reuse the cached prologue
@@ -193,6 +198,10 @@ rocke_kernel_def_t* rocke_gfx942_attn2d_emit_epilogue(rocke_gfx942_attn2d_build_
                 = epilogue_q_desc_offset(ctx, op_token_t, op_qh_t, rocke_b_const_i32(b, 0));
 
             rocke_value_t* inv_l_t = rocke_b_rcp(b, ctx->l_final[0]);
+            inv_l_t = rocke_fold_dropout_scale(b,
+                                               inv_l_t,
+                                               ctx->spec->dropout ? &ctx->drop : NULL,
+                                               ctx->spec->dropout_mask ? &ctx->dmask : NULL);
             rocke_value_t* l_zero_t = rocke_b_fcmp(b, "oeq", ctx->l_final[0], zero_f);
             if(ctx->spec->emit_lse)
             {

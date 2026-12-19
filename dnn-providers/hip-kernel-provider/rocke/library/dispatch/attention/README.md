@@ -380,6 +380,22 @@ Selection pins a spec the same way for dense and unified:
   The caller passes the buffer to `bind_torch` as `tensors["lse"]`; the runner
   validates its shape, dtype, device and overlap. The unified layout is
   `[total_q, Hq, 1]`.
+- `dropout_p > 0` (Philox) or `dropout_mask=True` (a caller-owned mask) asks
+  for dropout on P; candidates that serve it declare `DROPOUT_FEATURES`. Like
+  `emit_lse`, the fields are semantic, so sweeps never vary them.
+  - Served by the dense candidates and the unified tiled 2D ones on gfx942 and
+    gfx950. Refused (the request is declined, never run without the mask) by
+    split-KV (`attention_unified_3d`, `*_u3d_*`), the scalar fallback, the gfx942
+    4-warp GQA builder, the non-transposed 32x32 codepaths, dense KV segments
+    > 1 and FP8 K/V.
+  - Seed, offset, mask and scale are launch inputs, not request fields, read on
+    every launch, so one kernel serves every training step. Philox takes
+    `tensors["dropout_seed"]` and `tensors["dropout_offset"]` (Python ints or
+    one-element device int64 arrays); the mask form takes
+    `tensors["dropout_mask"]` and `tensors["dropout_scale"]`. Inputs of the
+    other form, or of a request with dropout off, are refused.
+  - `tensors["rng_dump"]` also writes the keep mask; it needs Philox
+    (`dropout_p > 0`).
 - `use_attn_bias=True` (fp32 `attn_bias_dtype` only) is served on gfx950 dense by
   the grid candidates alone (`gfx950_dense_grid` and `gfx950_dense_qbminor`, the
   one the hipDNN ingestor pins); the persistent ones do not

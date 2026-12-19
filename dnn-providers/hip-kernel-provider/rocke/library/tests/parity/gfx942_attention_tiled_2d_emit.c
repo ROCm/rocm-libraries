@@ -1138,6 +1138,73 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(57, s);
         s->use_v_hbm_direct = true;
         break;
+
+    /* --- idx61-66: dropout on P (lockstep with the Python _CONFIGS[61..66]),
+     *     each an existing config plus dropout. 61: transposed 32x32x8 (5);
+     *     62: transposed + cfvst (18);
+     *     63: transposed + LSE (13); 64: 16x16 register-PV (7); 65: 64 with
+     *     block_m_per_warp=32; 66: 16x16 P_lds fp16 (1). */
+    case 61:
+    case 62:
+    case 63:
+    case 64:
+    case 65:
+    case 66:
+    {
+        static const int base[] = {5, 18, 13, 7, 7, 1};
+        make_spec(base[idx - 61], s);
+        if(idx == 65)
+            s->block_m_per_warp = 32;
+        s->dropout = true;
+        break;
+    }
+    /* 67: 16x16 register-PV D256, GQA 8, tile 32, LSE (7's geometry). */
+    case 67:
+        make_spec(7, s);
+        s->head_size = 256;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 2;
+        s->num_seqs = 1;
+        s->tile_size = 32;
+        s->use_i64_kv_addr = false;
+        s->emit_lse = true;
+        s->dropout = true;
+        break;
+
+    /* --- idx68-75: explicit dropout mask (lockstep with the Python
+     *     _CONFIGS[68..75]), each an existing config plus dropout_mask. */
+    case 68:
+    case 69:
+    case 70:
+    {
+        static const int mask_base[] = {5, 18, 7};
+        make_spec(mask_base[idx - 68], s);
+        s->dropout_mask = true;
+        break;
+    }
+    case 71:
+        make_spec(7, s);
+        s->block_m_per_warp = 32;
+        s->dropout_mask = true;
+        break;
+    case 72:
+        make_spec(67, s);
+        s->dropout = false;
+        s->dropout_mask = true;
+        break;
+    case 73:
+        make_spec(1, s);
+        s->dropout_mask = true;
+        break;
+    case 74:
+        make_spec(3, s);
+        s->dropout_mask = true;
+        break;
+    case 75:
+        make_spec(5, s);
+        s->sliding_window = 1024;
+        s->dropout_mask = true;
+        break;
     default:
         return -1;
     }

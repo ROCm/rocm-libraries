@@ -185,8 +185,20 @@ extern "C" {
  *     rocke_gfx950_attention_dense_spec_t gained use_additive_bias and
  *     rocke_gfx950_dense_runtime_args_t holds 23 items (the 12 dense strides
  *     follow the shape kernargs), which changes their sizes, and
- *     rocke_attention_dense_check_kv_segments takes the additive bias. */
-#define ROCKE_ABI_VERSION 23
+ *     rocke_attention_dense_check_kv_segments takes the additive bias.
+ * 24: rocke_attention_tiled_2d_spec_t gained dropout and dropout_mask, bools
+ *     after use_additive_bias in its tail padding, and
+ *     rocke_gfx950_attention_dense_spec_t gained dropout and dropout_mask,
+ *     bools after emit_lse in its padding: sizes and offsets unchanged, but an
+ *     old caller leaves those bytes unset.
+ *     rocke_unified_attention_problem_t gained dropout and dropout_mask, bools
+ *     after use_additive_bias in its tail padding: size and offsets unchanged,
+ *     but an old caller leaves those bytes unset.
+ *     rocke_attention_dense_check_kv_segments takes bool dropout after
+ *     additive_bias, which changes its signature. rocke_opcode_t gained
+ *     ROCKE_OP_ARITH_BITOP3_B32 before ROCKE_OP__COUNT, which moves
+ *     ROCKE_OP__COUNT. */
+#define ROCKE_ABI_VERSION 24
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

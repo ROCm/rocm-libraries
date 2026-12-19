@@ -2067,6 +2067,70 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_k_single_buffer = false;
         s->use_v_double_buffer = true;
         break;
+
+    /* --- idx124-131: dropout on P (lockstep with the Python
+     *     _CONFIGS[124..131]), each an existing config plus dropout.
+     *     124: transposed32, one 32-key sub-tile (68); 125: transposed32 + LSE,
+     *     two sub-tiles (64); 126: transposed32 invariant hoist, D128 (44);
+     *     127: 16x16 register-PV bf16 (29); 128: 16x16 P_lds fp16, four PV K
+     *     steps (23); 129: 16x16 PV_K_STEP=16 (3); 130: 129 + LSE (66);
+     *     131: 16x16 with two M atoms per warp (5 + block_m_per_warp=32). */
+    case 124:
+    case 125:
+    case 126:
+    case 127:
+    case 128:
+    case 129:
+    case 130:
+    {
+        static const int base[] = {68, 64, 44, 29, 23, 3, 66};
+        make_spec(base[idx - 124], s);
+        s->dropout = true;
+        break;
+    }
+    case 131:
+        make_spec(5, s);
+        s->block_m_per_warp = 32;
+        s->dropout = true;
+        break;
+
+    /* --- idx132-139: explicit dropout mask (lockstep with the Python
+     *     _CONFIGS[132..139]), each an existing config plus dropout_mask. */
+    case 132:
+    case 133:
+    case 134:
+    case 135:
+    case 136:
+    {
+        static const int mask_base[] = {68, 64, 29, 23, 3};
+        make_spec(mask_base[idx - 132], s);
+        s->dropout_mask = true;
+        break;
+    }
+    case 137:
+        make_spec(5, s);
+        s->block_m_per_warp = 32;
+        s->dropout_mask = true;
+        break;
+    case 138:
+        make_spec(62, s);
+        s->dropout_mask = true;
+        break;
+    case 139:
+        make_spec(6, s);
+        s->dropout_mask = true;
+        break;
+
+    /* --- idx140-141: dropout with the additive bias (lockstep with the Python
+     *     _CONFIGS[140..141]). */
+    case 140:
+        make_spec(109, s);
+        s->dropout = true;
+        break;
+    case 141:
+        make_spec(117, s);
+        s->dropout_mask = true;
+        break;
     default:
         return -1;
     }

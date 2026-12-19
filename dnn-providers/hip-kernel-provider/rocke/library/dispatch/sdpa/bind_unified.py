@@ -51,6 +51,7 @@ from dispatch.attention import (
 from dispatch.attention.common import Alignment, AttentionBand
 from kernels.common._attention_additive_bias import ADDITIVE_BIAS_INDEX_LIMIT
 from kernels.common._attention_bias_convert import convert_bias_to_f32
+from kernels.common._attention_dropout import dropout_mask_shape
 from kernels.common._sdpa_seqlen import validate_lengths
 
 from .bind_shared import (
@@ -61,6 +62,9 @@ from .bind_shared import (
     band_text,
     check_dtype,
     declined_table,
+    dropout_launch_inputs,
+    dropout_dump_input,
+    dropout_dump_others,
     keeps_asked_keys,
     launch_stream,
     nonfinite_scale_reject,
@@ -117,6 +121,10 @@ SDPA_UNIFIED_FEATURES = frozenset(
         "lse",
         "bias",
         "bias_broadcast",
+        "dropout",
+        "dropout_mask",
+        "dropout_scale",
+        "rng_dump",
         "mma_core_mode",
         "implementation_hint",
     }
@@ -134,7 +142,6 @@ _DECLINED = declined_table(
         "scale_tensor",
         "alibi",
         "sinks",
-        "dropout",
         "paged",
         "block_mask",
         "fp8",
@@ -295,8 +302,14 @@ def sdpa_unified_admits(req: SdpaRequest) -> tuple[bool, str]:
         return rejected
     if _unified_supported(req):
         return True, "ok"
-    path = ("LSE " if req.stats is not None else "") + (
-        "bias " if req.bias is not None else ""
+    path = "".join(
+        f"{name} "
+        for name, on in (
+            ("LSE", req.stats is not None),
+            ("bias", req.bias is not None),
+            ("dropout", req.dropout),
+        )
+        if on
     )
     return False, (
         f"no unified {path}candidate covers arch={req.arch!r} "
@@ -472,6 +485,9 @@ class _LaunchPlan:
         attn = to_attention_request(req)
         self.block = int(attn.kv_block_size)
         self.pages = max(1, -(-req.s_kv // self.block))
+        # max_seqlen_q/k stay the declared s_q/s_kv, not the longest sequence:
+        # a dropout launch takes them as the mask's extents (SEM-015), so the
+        # padded, ragged and dense forms of one problem draw the same mask.
         self.problem = dataclasses.replace(attention_problem(attn), total_q=cu[-1])
 
         self.q_packed = self.q.packed_view(cu)
@@ -626,7 +642,10 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
     tiled 2D and split-KV (3D) both write LSE on gfx942/gfx950, so the launch
     defers to the kernel's own path selection rather than re-deciding it here.
 
-    Lengths and offsets are read once, here; rebind after changing them.
+    A dropout request also takes ``dropout_seed`` and ``dropout_offset``, or
+    ``dropout_mask`` and ``dropout_scale``, read at every launch (see
+    :func:`~dispatch.sdpa.bind_shared.dropout_launch_inputs`). Lengths and
+    offsets are read once, here; rebind after changing them.
     Raises ``ValueError`` with the admission reason for a declined request.
     ``launch(stream=...)`` accepts only the current stream; see
     :func:`~dispatch.sdpa.bind_shared.launch_stream`.
@@ -638,15 +657,31 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
     from dispatch.attention.bindings import validate_tuning_attention_tensors
     from kernels.common.attention_unified import run_unified_attention_torch
 
+    dropout_launch_inputs(req, tensors)
+    rng_dump = dropout_dump_input(req, tensors)
     plan = _LaunchPlan(req, tensors)
     if plan.problem.total_q:
         validate_tuning_attention_tensors(plan.problem, plan.kernel_tensors())
     scale = float(req.scale)
     device = tensors["q"].device
+    dump = None
+    if rng_dump is not None:
+        from kernels.common.attention_dropout_dump import prepare_dropout_dump
+
+        problem = plan.problem
+        dump = prepare_dropout_dump(
+            rng_dump,
+            arch=req.arch,
+            mask_shape=dropout_mask_shape(problem),
+            others=dropout_dump_others(tensors),
+        )
 
     def launch(*, stream: Any = None) -> None:
         """Pack, launch and unpack, all on the current stream."""
         launch_on = launch_stream(stream, device, "unified")
+        dropout = dropout_launch_inputs(req, tensors)
+        if "dropout_seed" in dropout:
+            dropout["dropout_p"] = req.dropout.probability
         plan.pack(launch_on)
         if plan.problem.total_q:
             run_unified_attention_torch(
@@ -658,7 +693,11 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
                 stream=launch_on,
                 lse=plan.lse,
                 **({} if plan.bias is None else plan.bias.kernel_args()),
+                **dropout,
             )
+        if dump is not None:
+            # Also with no query token: the dump covers the declared extents.
+            dump(stream=launch_on, **dropout)
         plan.unpack(launch_on)
 
     return TorchBinding(launch=launch, grid=(0, 0, 0), block=(0, 0, 0))

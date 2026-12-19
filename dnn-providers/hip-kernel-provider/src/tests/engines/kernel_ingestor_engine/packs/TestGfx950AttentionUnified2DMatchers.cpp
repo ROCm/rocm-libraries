@@ -186,6 +186,21 @@ TEST(TestGfx950AttentionUnified2DMatchers, DeclinesARaggedOperand)
     expectEveryCaseDeclines(cases);
 }
 
+/// A runtime pass-by-value operand is a host scalar, not a buffer the kernel can address.
+TEST(TestGfx950AttentionUnified2DMatchers, DeclinesAPassByValueOperand)
+{
+    ASSERT_TRUE(graphMatches(GraphSpec{}));
+    std::vector<DeclineCase> cases;
+    for(const auto& [role, uid] : std::vector<std::pair<std::string, int64_t>>{
+            {"Q", Q_UID}, {"K", K_UID}, {"V", V_UID}, {"O", O_UID}})
+    {
+        GraphSpec spec;
+        spec.passByValueOperand = uid;
+        cases.push_back({"pass-by-value " + role, spec});
+    }
+    expectEveryCaseDeclines(cases);
+}
+
 /// A single head is byte-identically BSHD and BHSD while the two spellings disagree on the head
 /// stride, so declining it would refuse a graph the kernel serves perfectly.
 TEST(TestGfx950AttentionUnified2DMatchers, AcceptsASingleHeadInEitherSpelling)
@@ -389,11 +404,6 @@ TEST(TestGfx950AttentionUnified2DMatchers, DeclinesEveryOptionalFeatureTheKernel
     withExtra("seq_len_kv tensor", [](auto& b) { b.add_seq_len_kv_tensor_uid(EXTRA_UID); });
     withExtra("cu_seq_len_q tensor", [](auto& b) { b.add_cu_seq_len_q_tensor_uid(EXTRA_UID); });
     withExtra("cu_seq_len_kv tensor", [](auto& b) { b.add_cu_seq_len_kv_tensor_uid(EXTRA_UID); });
-    withExtra("seed tensor", [](auto& b) { b.add_seed_tensor_uid(EXTRA_UID); });
-    withExtra("offset tensor", [](auto& b) { b.add_offset_tensor_uid(EXTRA_UID); });
-    withExtra("dropout mask", [](auto& b) { b.add_dropout_mask_tensor_uid(EXTRA_UID); });
-    withExtra("dropout scale", [](auto& b) { b.add_dropout_scale_tensor_uid(EXTRA_UID); });
-    withExtra("dropout probability", [](auto& b) { b.add_dropout_probability(0.1F); });
     withExtra("page table K", [](auto& b) { b.add_page_table_k_tensor_uid(EXTRA_UID); });
     withExtra("page table V", [](auto& b) { b.add_page_table_v_tensor_uid(EXTRA_UID); });
     withExtra("max_seq_len_kv", [](auto& b) { b.add_max_seq_len_kv(512); });
@@ -794,6 +804,24 @@ TEST(TestGfx950AttentionUnified2DMatchers, DeclinesAStatsOutputTheKernelCannotWr
         b.add_stats_tensor_uid(EXTRA_UID);
     };
     cases.push_back({"stats uid naming no tensor", missing});
+    expectEveryCaseDeclines(cases);
+}
+
+/// The kernel writes the stats through a device pointer: a pass-by-value stats tensor would
+/// bind a host scalar's address as lse_ptr, and a virtual one has no buffer.
+TEST(TestGfx950AttentionUnified2DMatchers, DeclinesAStatsOutputThatIsNotADeviceTensor)
+{
+    GraphSpec served;
+    served.stats = true;
+    ASSERT_TRUE(graphMatches(served));
+
+    std::vector<DeclineCase> cases;
+    GraphSpec byValue = served;
+    byValue.statsPassByValue = true;
+    cases.push_back({"pass-by-value stats", byValue});
+    GraphSpec isVirtual = served;
+    isVirtual.statsVirtual = true;
+    cases.push_back({"virtual stats", isVirtual});
     expectEveryCaseDeclines(cases);
 }
 

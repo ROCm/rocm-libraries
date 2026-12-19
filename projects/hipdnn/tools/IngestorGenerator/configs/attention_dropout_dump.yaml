@@ -1,0 +1,39 @@
+# The dropout dump op of the rocKE attention engines on gfx942 and gfx950: one kernel that
+# writes the dropout keep mask to a graph's rng_dump tensor
+# (kernels/common/attention_dropout_dump.py). hkp_pack builds it per arch shard, so each arch
+# gets the Philox instruction forms its attention kernels use.
+# Its engine serves no graph; the dense and unified 2D natives launch the kernel after the
+# attention kernel when a dropping graph names an rng_dump, and find its KDP beside their own
+# (packs/AttentionDropoutDump.hpp). The KDP is small enough to stay in git.
+#
+#     python generate.py --config configs/attention_dropout_dump.yaml --output-dir <scratch>
+
+dialect: packaged
+authored_subpath: rocKE/attention_dropout_dump
+engine:
+  name: hipkernel:AttentionDropoutDump
+  sdk_version: 1.0.0
+  behavior_notes: [supports_graph_capture]
+  numerical_notes: []
+  heuristic: native
+kmd_fields:
+- name: block_threads
+  type: int
+  default_value: 256
+specialization:
+  metadata_fields: [block_threads]
+  bindings:
+    block_threads: {field: block_threads}
+kernel_source_kind: rocke
+workspace_policy: none
+packs:
+- name: attention_dropout_dump
+  arch: [gfx942, gfx950]
+  kernels:
+  - name: rocke_attention_dropout_dump
+    kernel_source:
+      kind: rocke
+      source: kernels/common/attention_dropout_dump.py
+      builder: build_attention_dropout_dump
+      spec: {block_threads: 256}
+    metadata: {block_threads: 256}

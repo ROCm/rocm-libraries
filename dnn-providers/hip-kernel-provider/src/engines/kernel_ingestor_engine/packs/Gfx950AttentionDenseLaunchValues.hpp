@@ -124,6 +124,15 @@ inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_STRIDED
                                       attention_dense::AttentionDenseContractRole::BIAS)
           .symbol;
 
+/// The dropout contracts: the current contract's arguments and values with a dropout kernel's
+/// block before the twelve strides and the `dropout.*` values of its form:
+/// drawn from a probability, seed and offset (`.dropout.v1`), or read from the graph's mask and
+/// scale (`.dropout_mask.v1`). New dropout plans are saved under them.
+inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1
+    = "hipkernel.gfx950_attention_dense.dispatch.dropout.v1";
+inline constexpr std::string_view GFX950_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1
+    = "hipkernel.gfx950_attention_dense.dispatch.dropout_mask.v1";
+
 /// Everything a gfx950 dense-attention launch is computed from.
 using Gfx950AttentionDenseLaunchInputs = AttentionDenseLaunchInputs;
 
@@ -132,11 +141,11 @@ using Gfx950AttentionDenseLaunchInputs = AttentionDenseLaunchInputs;
 /// shared matching and dispatch apply. Process-lifetime.
 const attention_dense::AttentionDenseArch& gfx950AttentionDenseArch();
 
-/// Reads the values of the strided contract, the strided bias contract, or of the
-/// `hipkernel.gfx950_attention_dense.dispatch.v1`, `.v2` or `.v3` contract (v1 and v2 share
-/// one value set and differ only in the kernel arguments the launch passes; v3 adds the bias
-/// values). `block_m` must be 128 or 256, the two gfx950 builds. For every other rule, the
-/// strides and the bias values included, and the one gfx950 exception to them, see
+/// Reads the values of the strided contract, the strided bias contract, a dropout contract (which
+/// adds its form's values), or of the `hipkernel.gfx950_attention_dense.dispatch.v1`, `.v2` or
+/// `.v3` contract (v1 and v2 share one value set and differ only in the kernel arguments the launch
+/// passes; v3 adds the bias values). `block_m` must be 128 or 256, the two gfx950 builds. For every
+/// other rule, the strides and the bias values included, and the one gfx950 exception to them, see
 /// attention_dense::readLaunchInputs.
 ///
 /// @throws HipdnnPluginException with a load refusal when the dispatch name is none of

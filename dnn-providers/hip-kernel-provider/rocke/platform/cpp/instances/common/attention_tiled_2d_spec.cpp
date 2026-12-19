@@ -84,6 +84,8 @@ rocke_attention_tiled_2d_spec_t rocke_attention_tiled_2d_spec_default(void)
     s.causal_top_left = false;
     s.right_bound = 0;
     s.use_additive_bias = false;
+    s.dropout = false;
+    s.dropout_mask = false;
     return s;
 }
 

@@ -75,14 +75,18 @@ constexpr const char* ARCH_WILDCARD = "*";
 constexpr std::array<const char*, 1> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_attention_unified_2d",
 };
-constexpr std::array<const char*, 95> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 113> ARCH0_KERNEL_NAMES = {
     "attention_unified_2d.bf16_d128_g16_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g16_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g16_m2_bs16_t32_nw2_mw32_x11_f00000.gfx942",
+    "attention_unified_2d.bf16_d128_g16_m2_bs16_t32_nw2_mw32_x11_f00000_dropout.gfx942",
+    "attention_unified_2d.bf16_d128_g16_m2_bs16_t32_nw2_mw32_x11_f00000_dropout_mask.gfx942",
     "attention_unified_2d.bf16_d128_g16_m2_bs16_t64_nw2_mw32_x11_f00011.gfx942",
     "attention_unified_2d.bf16_d128_g1_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g1_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g1_m2_bs16_t32_nw2_mw32_x11_f00000.gfx942",
+    "attention_unified_2d.bf16_d128_g1_m2_bs16_t32_nw2_mw32_x11_f00000_dropout.gfx942",
+    "attention_unified_2d.bf16_d128_g1_m2_bs16_t32_nw2_mw32_x11_f00000_dropout_mask.gfx942",
     "attention_unified_2d.bf16_d128_g1_m2_bs16_t64_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g1_m2_bs16_t64_nw2_mw32_x11_f00011.gfx942",
     "attention_unified_2d.bf16_d128_g2_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942",
@@ -92,11 +96,15 @@ constexpr std::array<const char*, 95> ARCH0_KERNEL_NAMES = {
     "attention_unified_2d.bf16_d128_g4_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g4_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g4_m2_bs16_t32_nw2_mw32_x11_f00000.gfx942",
+    "attention_unified_2d.bf16_d128_g4_m2_bs16_t32_nw2_mw32_x11_f00000_dropout.gfx942",
+    "attention_unified_2d.bf16_d128_g4_m2_bs16_t32_nw2_mw32_x11_f00000_dropout_mask.gfx942",
     "attention_unified_2d.bf16_d128_g4_m2_bs16_t64_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g4_m2_bs16_t64_nw2_mw32_x11_f00011.gfx942",
     "attention_unified_2d.bf16_d128_g8_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g8_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d128_g8_m2_bs16_t32_nw2_mw32_x11_f00000.gfx942",
+    "attention_unified_2d.bf16_d128_g8_m2_bs16_t32_nw2_mw32_x11_f00000_dropout.gfx942",
+    "attention_unified_2d.bf16_d128_g8_m2_bs16_t32_nw2_mw32_x11_f00000_dropout_mask.gfx942",
     "attention_unified_2d.bf16_d128_g8_m2_bs16_t64_nw2_mw32_x11_f00011.gfx942",
     "attention_unified_2d.bf16_d64_g16_m2_bs16_t16_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d64_g16_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
@@ -121,15 +129,21 @@ constexpr std::array<const char*, 95> ARCH0_KERNEL_NAMES = {
     "attention_unified_2d.bf16_d64_g8_m2_bs16_t16_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d64_g8_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.bf16_d64_g8_m2_bs16_t64_nw4_mw32_x11_f00000.gfx942",
+    "attention_unified_2d.bf16_d64_g8_m2_bs16_t64_nw4_mw32_x11_f00000_dropout.gfx942",
+    "attention_unified_2d.bf16_d64_g8_m2_bs16_t64_nw4_mw32_x11_f00000_dropout_mask.gfx942",
     "attention_unified_2d.bf16_d64_g8_m2_bs16_t64_nw4_mw32_x11_f11111.gfx942",
     "attention_unified_2d.fp16_d128_g16_m2_bs16_t16_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g16_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g16_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g16_m2_bs16_t32_nw2_mw32_x11_f00000.gfx942",
+    "attention_unified_2d.fp16_d128_g16_m2_bs16_t32_nw2_mw32_x11_f00000_dropout.gfx942",
+    "attention_unified_2d.fp16_d128_g16_m2_bs16_t32_nw2_mw32_x11_f00000_dropout_mask.gfx942",
     "attention_unified_2d.fp16_d128_g16_m2_bs16_t64_nw4_mw32_x11_f10111.gfx942",
     "attention_unified_2d.fp16_d128_g1_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g1_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g1_m2_bs16_t32_nw2_mw32_x11_f00000.gfx942",
+    "attention_unified_2d.fp16_d128_g1_m2_bs16_t32_nw2_mw32_x11_f00000_dropout.gfx942",
+    "attention_unified_2d.fp16_d128_g1_m2_bs16_t32_nw2_mw32_x11_f00000_dropout_mask.gfx942",
     "attention_unified_2d.fp16_d128_g1_m2_bs16_t64_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g1_m2_bs16_t64_nw4_mw32_x11_f10111.gfx942",
     "attention_unified_2d.fp16_d128_g2_m2_bs16_t16_nw1_mw16_x00_f00000.gfx942",
@@ -140,11 +154,15 @@ constexpr std::array<const char*, 95> ARCH0_KERNEL_NAMES = {
     "attention_unified_2d.fp16_d128_g4_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g4_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g4_m2_bs16_t32_nw2_mw32_x11_f00000.gfx942",
+    "attention_unified_2d.fp16_d128_g4_m2_bs16_t32_nw2_mw32_x11_f00000_dropout.gfx942",
+    "attention_unified_2d.fp16_d128_g4_m2_bs16_t32_nw2_mw32_x11_f00000_dropout_mask.gfx942",
     "attention_unified_2d.fp16_d128_g4_m2_bs16_t64_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g4_m2_bs16_t64_nw4_mw32_x11_f10111.gfx942",
     "attention_unified_2d.fp16_d128_g8_m2_bs16_t16_nw2_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g8_m2_bs16_t32_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g8_m2_bs16_t32_nw2_mw32_x11_f00000.gfx942",
+    "attention_unified_2d.fp16_d128_g8_m2_bs16_t32_nw2_mw32_x11_f00000_dropout.gfx942",
+    "attention_unified_2d.fp16_d128_g8_m2_bs16_t32_nw2_mw32_x11_f00000_dropout_mask.gfx942",
     "attention_unified_2d.fp16_d128_g8_m2_bs16_t64_nw1_mw16_x00_f00000.gfx942",
     "attention_unified_2d.fp16_d128_g8_m2_bs16_t64_nw4_mw32_x11_f10111.gfx942",
     "attention_unified_2d.fp16_d64_g16_m2_bs16_t16_nw1_mw16_x00_f00000.gfx942",
@@ -291,7 +309,7 @@ TEST_F(TestGfx942AttentionUnified2DPacks, EveryKernelDeclaresTheEmittedRuntimeSo
 
 TEST_F(TestGfx942AttentionUnified2DPacks, DeclaresTheConfiguredSdkVersion)
 {
-    EXPECT_EQ(_set->engine.sdkVersion, hipdnn_data_sdk::utilities::Version{std::string("1.0.0")});
+    EXPECT_EQ(_set->engine.sdkVersion, hipdnn_data_sdk::utilities::Version{std::string("1.2.0")});
 }
 
 TEST_F(TestGfx942AttentionUnified2DPacks, ExposesTheConfiguredKnobs)

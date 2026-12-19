@@ -2,7 +2,7 @@
   "version": "1.0",
   "id": "800f4c70-d2e0-4a34-ab93-08fb527e2d82",
   "name": "hipkernel:Gfx950AttentionUnified2D",
-  "sdk_version": "1.0.0",
+  "sdk_version": "1.2.0",
   "graph_match": {
     "native": "hipkernel.gfx950_attention_unified_2d.graph_match"
   },

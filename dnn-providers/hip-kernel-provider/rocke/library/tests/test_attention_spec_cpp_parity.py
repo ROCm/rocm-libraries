@@ -334,3 +334,27 @@ def test_3d_hook_rejects_other_arch_and_bad_fields(engine, arch):
             hook(band, arch)
     with pytest.raises(ValueError):
         hook(dict(p, num_kv_heads=3), arch)
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_2d_spec_carries_dropout(engine, arch):
+    """The C++ spec selector sets the dropout flags like Python's, instead of
+    refusing them."""
+    base = next(itertools.islice(_problems_2d(), 0, None, 41))
+    _check_spec(
+        engine,
+        arch,
+        [replace(base, dropout=True), replace(base, dropout_mask=True)],
+    )
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+@pytest.mark.parametrize("flag", ["dropout", "dropout_mask"])
+def test_3d_spec_refuses_dropout_like_python(engine, arch, flag):
+    hook = getattr(engine, f"{arch}_attn_tiled_3d_spec_from_problem")
+    p = replace(next(_problems_3d()), **{flag: True})
+    with pytest.raises(NotImplementedError) as py_err:
+        _tiled_3d_spec_from_problem(p, arch)
+    with pytest.raises(NotImplementedError) as cpp_err:
+        hook(asdict(p), arch)
+    assert str(cpp_err.value) == str(py_err.value)

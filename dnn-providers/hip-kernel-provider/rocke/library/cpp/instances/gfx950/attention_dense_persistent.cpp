@@ -7,6 +7,7 @@
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
 #include "rocke/instance_attention_dense_strides.h"
+#include "rocke/instance_attention_dropout_internal.h"
 #include "rocke/instance_lse_store_internal.h"
 #include <cassert>
 
@@ -74,8 +75,12 @@ struct Persistent
     V s_q{}, s_o{};
     V zero_soff{}, q_rsrc{}, k_lane_grp{}, k_sub_col{};
 
+    rocke_dropout_state_t drop{};
+    rocke_dropout_mask_state_t dmask{};
+
     // Re-established per work item, inside the grid-stride loop.
     V q_tok0{}, k_base{}, vline{}, velem_lane{};
+    V drop_row[2]{}, dmask_row{};
     std::array<V, max_head_size / 16> q_packs{};
     int rescale_id = 0;
 
@@ -180,6 +185,10 @@ struct Persistent
             sinks = pointer_param(b, "sink_ptr", dtype, false, 16);
         if(s.emit_lse)
             lse = pointer_param(b, "lse_ptr", rocke_f32(), true, 4);
+        if(s.dropout)
+            rocke_declare_dropout_params(b, "gfx950", false, &drop);
+        if(s.dropout_mask)
+            rocke_declare_dropout_mask_params(b, &dmask);
         // The 12 stride params, last; only the strided body reads them.
         stride_args = rocke_declare_dense_stride_params(b);
         qk_scale = OP(fmul, scale, f(log2e));
@@ -301,6 +310,29 @@ struct Persistent
         }
     }
 
+    static V c_row_key(void* user, int slot)
+    {
+        auto* self = static_cast<Persistent*>(user);
+        return rocke__mfma_32x32_c_row(self->b, self->lane, slot);
+    }
+
+    void with_dropout(Scores& probs, V tile_idx)
+    {
+        if(!s.dropout && !s.dropout_mask)
+            return;
+        V tile_key0 = OP(mul, tile_idx, c(bn));
+        const rocke_dropout_slot_key_t slot_key = {c_row_key, this};
+        if(s.dropout_mask)
+        {
+            V seqlen_kv = skv();
+            rocke_apply_dropout_mask_tile(
+                b, dmask_row, probs.data(), n_sub, 16, tile_key0, slot_key, 32, seqlen_kv);
+        }
+        else
+            rocke_apply_dropout_tile(
+                b, &drop, drop_row, probs.data(), n_sub, 16, tile_key0, slot_key, 32);
+    }
+
     void wait_barrier(int vmcnt)
     {
         OP(s_waitcnt, vmcnt, -1, -1);
@@ -314,6 +346,21 @@ struct Persistent
         if(!work.hkv)
             work.hkv = decode_hkv(b, s, rt, work.hq);
         q_tok0 = OP(add, OP(mul, work.qb, c(bm)), OP(mul, wave, c(32)));
+        if(s.dropout)
+        {
+            V query = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+            V heads = hq_count();
+            V seqlen_q = sq();
+            V seqlen_kv = skv();
+            rocke_dropout_query_counter(
+                b, &drop, work.bt, work.hq, query, heads, seqlen_q, seqlen_kv, drop_row);
+        }
+        if(s.dropout_mask)
+        {
+            V query = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+            V seqlen_q = sq();
+            dmask_row = rocke_dropout_mask_row(b, &dmask, work.bt, work.hq, query, seqlen_q);
+        }
         if(strided)
         {
             // This work item's slabs: Q from its slab with its own token stride, K and V
@@ -911,6 +958,7 @@ struct Persistent
             next[1] = OP(fadd, OP(fmul, carry[1], update.alpha), l_tile);
             rescale_o(o_acc, o_acc, update.alpha);
         }
+        with_dropout(scores, j);
         relayout_p(o_acc + d_tiles, scores);
         OP(s_barrier_bare);
         if(early_k)
@@ -972,6 +1020,7 @@ struct Persistent
         init[1] = p.use_sinks ? OP(fadd, l_tile, OP(fmul, one_f, update.alpha)) : l_tile;
         for(int dt = 0; dt < d_tiles; ++dt)
             init[2 + dt] = OP(zero_vec_f32, 16);
+        with_dropout(scores, start);
         relayout_p(init.data() + 2 + d_tiles, scores);
     }
 
@@ -1057,6 +1106,8 @@ struct Persistent
         }
         else
             rcp_l = OP(rcp, l_i);
+        rcp_l = rocke_fold_dropout_scale(
+            b, rcp_l, s.dropout ? &drop : nullptr, s.dropout_mask ? &dmask : nullptr);
         if(empty_rows && !runtime)
             rcp_l = OP(select, OP(fcmp, "ogt", m_i, f(-1e29)), rcp_l, f(0.0));
 

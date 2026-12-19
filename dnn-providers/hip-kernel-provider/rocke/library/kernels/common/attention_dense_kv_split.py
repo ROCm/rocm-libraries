@@ -79,12 +79,15 @@ def max_kv_segments_for_extent(
 def kv_split_admits(spec) -> bool:
     """Whether ``spec``'s grid and features admit ``kv_segments > 1``: the default
     grid only, without a sliding window, sinks, LSE output or an additive bias
-    (each would need its own segment rule), ragged, varlen or paged."""
+    (each would need its own segment rule), ragged, varlen or paged, and without
+    dropout (the split is an inference form)."""
     return not (
         spec.persistent
         or spec.sliding_window
         or spec.use_sinks
         or spec.emit_lse
+        or spec.dropout
+        or spec.dropout_mask
         # The gfx950 and gfx942 dense specs carry the field; the base spec does not.
         or getattr(spec, "use_additive_bias", False)
         or spec.ragged
@@ -101,7 +104,7 @@ def check_kv_segments(spec) -> tuple[bool, str]:
     if s > 1 and not kv_split_admits(spec):
         return False, (
             "kv_segments > 1 runs on the default grid only, without sliding window, "
-            "sinks, LSE output, additive bias, ragged, varlen or paged"
+            "sinks, LSE output, additive bias, dropout, ragged, varlen or paged"
         )
     extent = segment_extent(
         spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size, s

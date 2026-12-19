@@ -1,0 +1,10 @@
+{
+  "version": "1.0",
+  "id": "ea5c15e6-91e1-4f4c-b0bb-ca0e8629d4b4",
+  "name": "AttentionDropoutDump selector",
+  "adapter": "native",
+  "objective": "max",
+  "native": {
+    "symbol": "hipkernel.attention_dropout_dump.score"
+  }
+}

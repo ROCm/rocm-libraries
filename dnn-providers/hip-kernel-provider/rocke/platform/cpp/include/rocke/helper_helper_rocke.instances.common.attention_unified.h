@@ -95,16 +95,21 @@ typedef struct rocke_unified_attention_problem
     bool causal_top_left; /* default false (bottom-right diagonal)       */
     int right_bound; /* default 0 (causal); -1 = unbounded           */
     bool emit_lse; /* default false; FP32 LSE output, split-KV only */
-    /* gfx950 tiled kernels only; the scalar path refuses it. Kept last:
-     * inserting a field moves every later one (abi.h). */
+    /* gfx950 tiled kernels only; the scalar path refuses it. */
     bool use_additive_bias; /* default false                                */
+    /* Dropout on P (tiled 2D only; every other path refuses it) and dropout by a
+     * caller mask; at most one. New fields go last, in the tail padding where
+     * possible: inserting one moves every later offset (abi.h 24). */
+    bool dropout; /* default false                                        */
+    bool dropout_mask; /* default false                                   */
 } rocke_unified_attention_problem_t;
 
 /* Default-constructed problem (Python field defaults). The required positional
  * fields are zeroed; the caller fills them before use. */
 rocke_unified_attention_problem_t rocke_unified_attention_problem_default(void);
 
-/* __post_init__'s band rules, in Python's order: right_bound >= -1, then both
+/* __post_init__'s rules, in Python's order: dropout and dropout_mask are not
+ * both set, right_bound >= -1, then both
  * band bounds below I32_FAR (rocke_is_unified_band_below_i32_far). Returns true
  * when the problem passes; otherwise false with the Python ValueError text in
  * the caller-owned `reason` (NULL or 0 writes nothing). The scalar entries run

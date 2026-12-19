@@ -43,6 +43,13 @@ from kernels.gfx942.attention_dense import (
 )
 
 from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
+from ._dense_dropout_gpu import (
+    check_explicit_mask,
+    check_keyless_lse,
+    check_mask,
+    check_output_and_lse,
+    check_paged,
+)
 from ._dense_numeric_gpu import (
     Alias,
     assert_close,
@@ -2406,6 +2413,124 @@ def test_cfvst_kdb_vpf_pipeline_reuses_runtime_shape_binary():
             _DENSE_LAUNCHER_CACHE[keys[0]] = old_entry
 
 
+class TestDenseDropoutNumericGfx942:
+    """Dropout on both grids against the oracle mask."""
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    @pytest.mark.parametrize("d,form", [(128, "value"), (128, "device"), (64, "mixed")])
+    def test_mask_bit_exact(self, persistent, d, form):
+        spec = _spec("bf16", d, 4, 2, persistent, batch=2, sq=256, sk=d)
+        check_mask(
+            run_attention_dense_torch,
+            dataclasses.replace(spec, dropout=True),
+            form=form,
+        )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    def test_mask_bit_exact_every_key(self, persistent):
+        """Skv = 3 * D: the mask is read off one window of D keys per launch, so
+        keys past the first D are checked bit for bit too. Skv is not a tile
+        multiple, so the last key tile is partial."""
+        spec = _spec("bf16", 64, 4, 2, persistent, batch=2, sq=256, sk=192)
+        check_mask(
+            run_attention_dense_torch,
+            dataclasses.replace(spec, dropout=True),
+            form="mixed",
+        )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    def test_lse_matches_dropout_off_at_keyless_rows(self, persistent):
+        """Sq > Skv + window - 1: the trailing rows see no key. LSE is taken
+        before dropout, so it equals the dropout-off launch there as well."""
+        spec = _spec(
+            "bf16", 128, 4, 2, persistent, batch=2, sq=512, sk=256, sliding_window=128
+        )
+        spec = dataclasses.replace(spec, dropout=True, emit_lse=True)
+        check_keyless_lse(run_attention_dense_torch, spec, form="device", p=0.3)
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    @pytest.mark.parametrize(
+        "s,causal,p,form",
+        [(512, True, 0.1, "device"), (768, False, 0.5, "value")],
+        ids=["s512-causal", "s768"],
+    )
+    def test_output_and_lse(self, persistent, s, causal, p, form):
+        spec = _spec("bf16", 128, 8, 2, persistent, batch=2, sq=s, causal=causal)
+        spec = dataclasses.replace(spec, dropout=True, emit_lse=True)
+        check_output_and_lse(
+            run_attention_dense_torch,
+            spec,
+            form=form,
+            p=p,
+            tol=attention_tolerance("bf16"),
+        )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    def test_mask_bit_exact_on_the_xcd_local_decode(self):
+        """xcd_local places work items in its own order; the mask must still follow
+        each row and key."""
+        spec = dataclasses.replace(
+            _qkla_spec(2, 512, 8, skv=256), qk_lookahead=False, dropout=True
+        )
+        assert spec.persist_decode == "xcd_local"
+        check_mask(run_attention_dense_torch, spec, form="mixed")
+
+
+class TestDenseDropoutMaskNumericGfx942:
+    """Explicit-mask dropout on both grids against the reference."""
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
+    @pytest.mark.parametrize(
+        "s,causal,kind,scale_form,broadcast",
+        [
+            (512, True, "binary", "value", (False, False)),
+            (768, False, "real", "device", (True, True)),
+            (512, True, "real", "value", (False, True)),
+        ],
+        ids=["s512-causal-binary", "s768-real-bcast-bh", "s512-causal-bcast-h"],
+    )
+    def test_output_and_lse(self, persistent, s, causal, kind, scale_form, broadcast):
+        spec = _spec("bf16", 128, 8, 2, persistent, batch=2, sq=s, causal=causal)
+        spec = dataclasses.replace(spec, dropout_mask=True, emit_lse=True)
+        check_explicit_mask(
+            run_attention_dense_torch,
+            spec,
+            kind=kind,
+            scale_form=scale_form,
+            broadcast=broadcast,
+            tol=attention_tolerance("bf16"),
+        )
+
+    @requires_gfx942_gpu
+    @pytest.mark.gpu
+    def test_explicit_mask_on_the_xcd_local_decode(self):
+        spec = dataclasses.replace(
+            _qkla_spec(2, 512, 8, skv=256),
+            qk_lookahead=False,
+            dropout_mask=True,
+            emit_lse=True,
+        )
+        check_explicit_mask(
+            run_attention_dense_torch,
+            spec,
+            kind="real",
+            scale_form="device",
+            broadcast=(False, False),
+            tol=attention_tolerance("bf16"),
+        )
+
+
 # --------------------------------------------------------------------------- #
 # QK lookahead (qk_lookahead) and the xcd_local persistent decode
 # --------------------------------------------------------------------------- #
@@ -2759,6 +2884,30 @@ _XCD_LOCAL_CONFIGS = (
     (3, 2048, 64, 8),
     (1, 768, 8, 1),
 )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "flag,form,explicit",
+    [("dropout", "mixed", False), ("dropout_mask", "device", True)],
+    ids=["philox", "mask"],
+)
+def test_dropout_paged_matches_contiguous(flag, form, explicit):
+    shipped = _spec("bf16", 128, 8, 2, False, sq=512, kv_block_size=16)
+    paged = dataclasses.replace(shipped, **{flag: True})
+    contiguous = dataclasses.replace(
+        paged, paged=False, block_size=0, num_kv_blocks=0, use_cfvst=False
+    )
+    check_paged(
+        run_attention_dense_torch,
+        paged,
+        contiguous,
+        form=form,
+        p=0.3,
+        tol=attention_tolerance("bf16"),
+        explicit=explicit,
+    )
 
 
 @requires_gfx942_gpu

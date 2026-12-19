@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+#include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
@@ -23,6 +24,7 @@
 
 #include "engines/kernel_ingestor_engine/packs/AttentionDensePersistent.hpp"
 #include "engines/kernel_ingestor_engine/packs/AttentionDenseStrides.hpp"
+#include "engines/kernel_ingestor_engine/packs/AttentionDropout.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
 /**
@@ -37,7 +39,9 @@
  * serves both engines. What differs per arch reaches it through the descriptor: the tile
  * rules and launch geometry, whether a causal sliding window is served, whether the
  * candidate's head counts are compared, the launch grids its catalog carries
- * (AttentionDensePersistent.hpp), and the launch contracts. Scoring and
+ * (AttentionDensePersistent.hpp), and the launch contracts. A graph with dropout
+ * launches a kernel built with it under a dropout contract of its own, which adds the
+ * dropout arguments to the current contract's, before the twelve strides. Scoring and
  * every read of a KMD field only one engine declares stay in that engine's own
  * `Gfx9xxAttentionDenseNative.cpp`, which also owns the module cache and registration.
  */
@@ -80,6 +84,10 @@ struct AttentionDenseBinding
     /// The stats output the kernel writes the LSE to, or ATTENTION_DENSE_NO_STATS. Only an
     /// arch that serves stats (AttentionDenseArch::servesStats) ever binds one.
     int64_t stats = ATTENTION_DENSE_NO_STATS;
+    /// The dropout the graph asks for, and the tensors it reads; form NONE for none.
+    attention_dropout::AttentionDropout dropout{};
+    /// The rng_dump the dump kernel writes after the attention launch, or NO_DROPOUT_DUMP.
+    int64_t dropoutDump = attention_dropout::NO_DROPOUT_DUMP;
     /// The element strides the kernel addresses Q, K, V and O with, in
     /// attention_dense::DENSE_STRIDE_NAMES order, in canonical form
     /// (attention_dense::canonicalDenseStrides: an extent-1 axis carries 0, or the head size
@@ -102,6 +110,8 @@ struct AttentionDenseBinding
     std::optional<AttentionDenseBias> bias = std::nullopt;
 };
 
+using AttentionDenseDropoutLaunch = attention_dropout::DropoutLaunch;
+
 /// The graph facts the matcher and prepare() both need, derived once from the tensors by
 /// sdpa_graph::problemFor().
 using AttentionDenseProblem = sdpa_graph::SdpaShape;
@@ -115,6 +125,8 @@ struct AttentionDenseLaunchInputs
     /// The candidate's launch grid: the qb_minor grid unless its arch reads another
     /// (AttentionDenseArch::candidateGrid).
     attention_dense::AttentionDenseGrid grid;
+    /// Read only when binding.dropout.form is not NONE.
+    AttentionDenseDropoutLaunch dropout{};
 };
 
 namespace attention_dense
@@ -153,6 +165,35 @@ inline constexpr std::string_view STATS_UID_VALUE = "stats.uid";
 inline constexpr std::string_view GRID_ORDER_VALUE = "grid_order";
 inline constexpr std::string_view PERSIST_DECODE_VALUE = "persist_decode";
 inline constexpr std::string_view NUM_PERSISTENT_VALUE = "num_persistent";
+/// The dropout values, saved only under a dropout contract. `dropout.form` is the
+/// DropoutForm (1 PHILOX, 2 MASK). PHILOX saves the probability (a double holding the f32),
+/// and per seed and offset its uid, its source (DROPOUT_DEVICE_SOURCE, DROPOUT_VALUE_SOURCE
+/// or DROPOUT_RUNTIME_VALUE_SOURCE), its data type (INT64 or INT32) and its value (the baked
+/// value of a `value` source, 0 for the others). MASK saves the mask's uid and element
+/// strides, and the scale's uid, source and value (a double holding the f32; 0 unless the
+/// source is `value`).
+inline constexpr std::string_view DROPOUT_FORM_VALUE = "dropout.form";
+inline constexpr std::string_view DROPOUT_PROBABILITY_VALUE = "dropout.probability";
+inline constexpr std::string_view DROPOUT_SEED_UID_VALUE = "dropout.seed.uid";
+inline constexpr std::string_view DROPOUT_SEED_SOURCE_VALUE = "dropout.seed.source";
+inline constexpr std::string_view DROPOUT_SEED_DATA_TYPE_VALUE = "dropout.seed.data_type";
+inline constexpr std::string_view DROPOUT_SEED_VALUE_VALUE = "dropout.seed.value";
+inline constexpr std::string_view DROPOUT_OFFSET_UID_VALUE = "dropout.offset.uid";
+inline constexpr std::string_view DROPOUT_OFFSET_SOURCE_VALUE = "dropout.offset.source";
+inline constexpr std::string_view DROPOUT_OFFSET_DATA_TYPE_VALUE = "dropout.offset.data_type";
+inline constexpr std::string_view DROPOUT_OFFSET_VALUE_VALUE = "dropout.offset.value";
+inline constexpr std::string_view DROPOUT_MASK_UID_VALUE = "dropout.mask.uid";
+inline constexpr std::string_view DROPOUT_MASK_STRIDE_B_VALUE = "dropout.mask.stride_b";
+inline constexpr std::string_view DROPOUT_MASK_STRIDE_H_VALUE = "dropout.mask.stride_h";
+inline constexpr std::string_view DROPOUT_MASK_STRIDE_Q_VALUE = "dropout.mask.stride_q";
+inline constexpr std::string_view DROPOUT_SCALE_UID_VALUE = "dropout.scale.uid";
+inline constexpr std::string_view DROPOUT_SCALE_SOURCE_VALUE = "dropout.scale.source";
+inline constexpr std::string_view DROPOUT_SCALE_VALUE_VALUE = "dropout.scale.value";
+/// The sources a saved seed, offset or scale names: a device tensor, a value baked into
+/// the plan, or a value the variant pack supplies at execute.
+inline constexpr std::string_view DROPOUT_DEVICE_SOURCE = "device";
+inline constexpr std::string_view DROPOUT_VALUE_SOURCE = "value";
+inline constexpr std::string_view DROPOUT_RUNTIME_VALUE_SOURCE = "runtime_value";
 /// The additive bias's uid and its batch, query-head and query-row element strides, saved
 /// only by an arch that serves a bias and only for a plan that has one (its bias contract).
 inline constexpr std::string_view BIAS_UID_VALUE = "bias.uid";
@@ -247,6 +288,8 @@ struct AttentionDenseContract
 {
     std::string_view symbol;
     AttentionDenseAbi abi = AttentionDenseAbi::RUNTIME_HEAD_COUNTS;
+    /// The dropout arguments appended last, and the dropout values saved; NONE for neither.
+    attention_dropout::DropoutForm dropout = attention_dropout::DropoutForm::NONE;
 };
 
 /// How many superseded contracts an arch can keep restoring (AttentionDenseArch). A change of the
@@ -334,6 +377,7 @@ struct AttentionDenseTokens
     /// The stats output's uid, or ATTENTION_DENSE_NO_STATS. Bound only by an arch that
     /// serves stats; empty for one that does not.
     std::string_view stats;
+    attention_dropout::DropoutTokenNames dropout;
     /// 1 when the graph carries an additive bias (attn_mask), else 0. Bound only by an arch
     /// that serves a bias; empty for one that does not. The four tokens below are bound only
     /// when it is 1.
@@ -438,6 +482,12 @@ struct AttentionDenseArch
     /// versioned with currentContract: a change that needs a new current version needs a new
     /// bias version too, and both superseded ones become legacy rows.
     AttentionDenseContract biasContract;
+    /// The contracts a plan with dropout is saved under: currentContract's arguments and values
+    /// plus PHILOX's, and plus MASK's (an empty symbol for an arch without dropout kernels).
+    /// Like the bias contract, the current handler launches, saves and restores under them,
+    /// since a catalog dispatch reaches it alone, and they are versioned with currentContract.
+    AttentionDenseContract dropoutContract;
+    AttentionDenseContract dropoutMaskContract;
 
     /// Fills currentContract, biasContract and legacyContracts from @p table, the arch's one
     /// list of its contracts (isContractTable). Legacy rows keep their table order.
@@ -463,7 +513,7 @@ struct AttentionDenseArch
     }
 
     /// The contract plans saved under @p symbol restore through: the current one, the bias
-    /// one (where served) or a legacy one; nullptr for any other name, the unversioned one
+    /// one (where served), a dropout one or a legacy one; nullptr for any other name, the unversioned one
     /// included.
     constexpr const AttentionDenseContract* contractNamed(std::string_view symbol) const
     {
@@ -474,6 +524,13 @@ struct AttentionDenseArch
         if(servesBias() && symbol == biasContract.symbol)
         {
             return &biasContract;
+        }
+        for(const auto* dropout : {&dropoutContract, &dropoutMaskContract})
+        {
+            if(!dropout->symbol.empty() && symbol == dropout->symbol)
+            {
+                return dropout;
+            }
         }
         for(const auto& legacy : legacyContracts)
         {
@@ -543,6 +600,18 @@ struct AttentionDenseArch
         {
             return false;
         }
+        // A dropout contract launches currentContract's arguments plus its form's block, so it
+        // must carry that form and currentContract's kernel arguments.
+        for(const auto& [dropout, form] :
+            {std::pair{dropoutContract, attention_dropout::DropoutForm::PHILOX},
+             std::pair{dropoutMaskContract, attention_dropout::DropoutForm::MASK}})
+        {
+            if(!dropout.symbol.empty()
+               && (dropout.dropout != form || dropout.abi != currentContract.abi))
+            {
+                return false;
+            }
+        }
         return contractNamesAreDistinct();
     }
 
@@ -551,12 +620,19 @@ private:
     /// have pairwise distinct names.
     constexpr bool contractNamesAreDistinct() const
     {
-        std::array<std::string_view, ATTENTION_DENSE_MAX_LEGACY_CONTRACTS + 2> names{};
+        std::array<std::string_view, ATTENTION_DENSE_MAX_LEGACY_CONTRACTS + 4> names{};
         std::size_t count = 0;
         names.at(count++) = currentContract.symbol;
         if(servesBias())
         {
             names.at(count++) = biasContract.symbol;
+        }
+        for(const auto* dropout : {&dropoutContract, &dropoutMaskContract})
+        {
+            if(!dropout->symbol.empty())
+            {
+                names.at(count++) = dropout->symbol;
+            }
         }
         for(const auto& legacy : legacyContracts)
         {
@@ -767,13 +843,17 @@ AttentionDenseLaunchInputs
  * q_ptr, k_ptr, v_ptr, o_ptr, scale, batch, seqlen_q, seqlen_kv; then num_query_heads and
  * num_kv_heads unless the ABI bakes them; on the persistent grid (gfx942 only) a
  * `<d>_magic`, `<d>_shift` i32 pair per fast-division divisor of its decode; lse_ptr for a
- * kernel that writes LSE (gfx942 only); under a bias ABI the bias pointer and its three i32
- * strides; and under RUNTIME_STRIDES and RUNTIME_STRIDES_WITH_BIAS the twelve
+ * kernel that writes LSE (gfx942 only); with @p dropout its form's block
+ * (attention_dropout::appendDropoutArguments); under a bias ABI the bias pointer and its three
+ * i32 strides; and under RUNTIME_STRIDES and RUNTIME_STRIDES_WITH_BIAS the twelve
  * DENSE_STRIDE_NAMES i32 strides last. The names are the rocKE builder's own (see the
  * definition for why they are load-bearing); the offsets mirror the packed kernarg layout.
  */
 std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>
-    kernelSignature(AttentionDenseAbi abi, const AttentionDenseGrid& grid, bool writesLse);
+    kernelSignature(AttentionDenseAbi abi,
+                    const AttentionDenseGrid& grid,
+                    bool writesLse,
+                    attention_dropout::DropoutForm dropout = attention_dropout::DropoutForm::NONE);
 
 /**
  * @brief The kernel arguments one launch passes, in kernelSignature's order, and the
@@ -782,7 +862,8 @@ std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>
  * Built from a launch's inputs and the ABI of the contract its code object was checked
  * against: the four operand pointers (@p operands, in the order q, k, v, o) and scale; batch,
  * seqlen_q and seqlen_kv; the head counts unless the ABI bakes them; @p fastDiv's pairs (empty
- * off the persistent grid); @p lse when the binding has a stats output; under a bias ABI
+ * off the persistent grid); @p lse when the binding has a stats output; @p dropout's block
+ * of @p dropoutForm (NONE for none, the contract's form); under a bias ABI
  * @p bias and the binding's three bias strides; and under a strides ABI the binding's twelve
  * strides. A plan restored under a legacy contract therefore passes exactly its own older
  * kernel's arguments; one without strides passes none.
@@ -808,7 +889,10 @@ public:
                                   const std::array<void*, 4>& operands,
                                   void* lse,
                                   void* bias,
-                                  std::string_view archLabel);
+                                  std::string_view archLabel,
+                                  attention_dropout::DropoutForm dropoutForm
+                                  = attention_dropout::DropoutForm::NONE,
+                                  const attention_dropout::DropoutArguments& dropout = {});
     AttentionDenseKernelArguments(const AttentionDenseKernelArguments&) = delete;
     AttentionDenseKernelArguments& operator=(const AttentionDenseKernelArguments&) = delete;
     AttentionDenseKernelArguments(AttentionDenseKernelArguments&&) = delete;
@@ -833,6 +917,7 @@ private:
     std::array<int32_t, 5> _shape;
     std::vector<AttentionDenseFastDivPair> _fastDiv;
     void* _lse;
+    attention_dropout::DropoutArguments _dropout;
     void* _bias;
     std::array<int32_t, 3> _biasStrides{};
     std::array<int32_t, ATTENTION_DENSE_STRIDE_COUNT> _strides{};
@@ -845,19 +930,22 @@ private:
 /// their DENSE_STRIDE_NAMES, then `block_n` and `reads_strides`; every other contract saves
 /// `stride_layout` (`bshd`) instead. One that adds a bias (addsBias) also saves the binding's
 /// `bias.*` values. `stats.uid` follows where the arch serves stats, and `grid_order`,
-/// `persist_decode` and `num_persistent` where it serves grids past qb_minor.
+/// `persist_decode` and `num_persistent` where it serves grids past qb_minor. A binding with
+/// dropout also saves the `dropout.*` values of its form, taken from @p dropout.
 hipdnn_plugin_sdk::ingestor::MetadataValues launchValues(const AttentionDenseBinding& binding,
                                                          const AttentionDenseProblem& problem,
                                                          int64_t blockM,
                                                          const AttentionDenseArch& arch,
                                                          const AttentionDenseContract& contract,
-                                                         const AttentionDenseGrid& grid = {});
+                                                         const AttentionDenseGrid& grid = {},
+                                                         const AttentionDenseDropoutLaunch& dropout
+                                                         = {});
 
 /**
  * @brief Reads @p arch's launch values back into the launch state.
  *
  * The dispatch name must be one of the arch's contracts (the current one, the bias one where
- * served, or a legacy one); anything else, including the unversioned name, is refused against
+ * served, a dropout one, or a legacy one); anything else, including the unversioned name, is refused against
  * the current one. The value set is that contract's (launchValues). `batch`, `seqlen_q`,
  * `seqlen_kv`, the head counts and `head_size` must be in [1, INT32_MAX]; the kernel takes the
  * first three as 32-bit integers. `block_m` must be one the arch's geometry accepts; a contract
@@ -900,6 +988,10 @@ hipdnn_plugin_sdk::ingestor::MetadataValues launchValues(const AttentionDenseBin
  * gridIllegality). The restore selects the kernel's argument list from the saved stats uid
  * and grid before this reader runs, so its signature check, which this reader does not
  * see, refuses a kernel whose LSE output or grid disagrees with the plan.
+ *
+ * A dropout contract also reads the `dropout.*` values of its form, and every other
+ * contract refuses them as extra values. A device seed or offset must be INT64: the kernels
+ * read 8 bytes there. The dropout contract itself selects the kernel's argument list.
  *
  * An arch that serves a bias also reads, under its bias contract (and only there), the
  * bias's `bias.uid` and its three strides, each in [0, MAX_BIAS_INDEX]; the largest bias

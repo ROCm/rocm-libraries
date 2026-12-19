@@ -40,7 +40,8 @@
  * (the qb_minor, bt_hkv_minor or hq_minor_swz block order, or the D128 persistent grid),
  * and the launch contracts: the strided one the catalog dispatches through (a kernel with an
  * additive bias takes its own strided bias contract: the bias pointer and its strides before
- * the twelve), and the legacy v1 (no bias) and v2 (bias) ones older plans restore through.
+ * the twelve, and a dropout kernel one of the two dropout contracts: its form's block before
+ * them), and the legacy v1 (no bias) and v2 (bias) ones older plans restore through.
  * The bias itself (fp32 attn_mask) is matched and launched by the shared code, as on gfx950;
  * its body addresses packed Q/K/V/O and ignores the strides.
  *
@@ -234,6 +235,13 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     arch.tokens.slidingWindow = "gfx942_attention_dense.sliding_window";
     arch.tokens.scaleBits = "gfx942_attention_dense.scale_bits";
     arch.tokens.stats = "gfx942_attention_dense.stats.uid";
+    arch.tokens.dropout.form = "gfx942_attention_dense.dropout.form";
+    arch.tokens.dropout.probabilityBits = "gfx942_attention_dense.dropout.probability_bits";
+    arch.tokens.dropout.seed = "gfx942_attention_dense.dropout.seed.uid";
+    arch.tokens.dropout.offset = "gfx942_attention_dense.dropout.offset.uid";
+    arch.tokens.dropout.mask = "gfx942_attention_dense.dropout.mask.uid";
+    arch.tokens.dropout.scale = "gfx942_attention_dense.dropout.scale.uid";
+    arch.tokens.dropout.dump = "gfx942_attention_dense.dropout.dump.uid";
     arch.tokens.bias = "gfx942_attention_dense.bias";
     arch.tokens.biasUid = "gfx942_attention_dense.bias.uid";
     arch.tokens.biasStrideBatch = "gfx942_attention_dense.bias.stride_batch";
@@ -258,6 +266,15 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     // A bias kernel takes the strided arguments and the bias's before the strides, so its
     // plans are saved under their own name; the current handler serves both.
     arch.setContracts(GFX942_ATTENTION_DENSE_CONTRACTS);
+    // A dropout kernel takes the current contract's arguments with its form's block before the
+    // strides, so its plans are saved under a contract of their own; the current handler serves
+    // them too.
+    arch.dropoutContract = {GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_V1,
+                            arch.currentContract.abi,
+                            attention_dropout::DropoutForm::PHILOX};
+    arch.dropoutMaskContract = {GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_DROPOUT_MASK_V1,
+                                arch.currentContract.abi,
+                                attention_dropout::DropoutForm::MASK};
     return arch;
 }
 

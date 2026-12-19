@@ -39,6 +39,8 @@ typedef struct rocke_gfx950_attention_dense_spec
     int lds_v_row_pad; /* 32 */
     bool wide_lds_dma; /* false */
     bool emit_lse; /* false */
+    bool dropout; /* false */
+    bool dropout_mask; /* false */
     int right_bound; /* 0 */
     int kv_segments; /* 1 */
     bool use_additive_bias; /* false */

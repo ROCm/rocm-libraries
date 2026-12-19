@@ -122,6 +122,34 @@ static bool reject_mask_on_arch(const rocke_unified_attention_problem_t* p,
     return false;
 }
 
+/* Python's _reject_dropout: only the tiled 2D kernels draw the mask. */
+static bool reject_dropout(const rocke_unified_attention_problem_t* p,
+                           const char* arch,
+                           const char* path,
+                           char* reason,
+                           size_t reason_cap)
+{
+    if(p->dropout && p->dropout_mask)
+    {
+        gate_reason(reason, reason_cap, "dropout and dropout_mask are exclusive");
+        return true;
+    }
+    if(!p->dropout && !p->dropout_mask)
+        return false;
+    const char* name = p->dropout ? "dropout" : "dropout_mask";
+    if(!streq(path, "tiled 2D"))
+        gate_reason(
+            reason, reason_cap, "%s is not implemented on the %s attention path", name, path);
+    else if(!streq(arch, "gfx942") && !streq(arch, "gfx950"))
+        gate_reason(
+            reason, reason_cap, "%s is not implemented on %s tiled 2D attention", name, arch);
+    else if(p->use_fp8)
+        gate_reason(reason, reason_cap, "%s is not implemented with FP8 K/V", name);
+    else
+        return false;
+    return true;
+}
+
 /* path is "3d" (split-KV) or "tiled 2D"; any other label names a path that
  * writes no LSE and is refused. */
 static bool reject_lse(const rocke_unified_attention_problem_t* p,
@@ -311,6 +339,7 @@ bool rocke_unified_attention_supports_tiled_2d(const rocke_unified_attention_pro
     }
 
     if(reject_lse(p, arch, "tiled 2D", reason, reason_cap)
+       || reject_dropout(p, arch, "tiled 2D", reason, reason_cap)
        || rocke_attn_unified_reject_mask_semantics(p, reason, reason_cap)
        || reject_mask_on_arch(p, arch, reason, reason_cap)
        || rocke_attn_unified_reject_fp8_format_arch_mismatch(p, arch, reason, reason_cap))
@@ -363,6 +392,7 @@ bool rocke_unified_attention_supports_tiled_3d(const rocke_unified_attention_pro
     }
 
     if(reject_lse(p, arch, "3d", reason, reason_cap)
+       || reject_dropout(p, arch, "split-KV", reason, reason_cap)
        || rocke_attn_unified_reject_mask_semantics(p, reason, reason_cap)
        || reject_mask_on_arch(p, arch, reason, reason_cap)
        || rocke_attn_unified_reject_fp8_format_arch_mismatch(p, arch, reason, reason_cap))

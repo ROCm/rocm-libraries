@@ -361,6 +361,7 @@ itself is measured with the Python lowerer at one LLVM flavor.
 package emits gets a lowering test parametrized over `ENGINES`.
 
 ---
+
 ## Structural debt (not per-family gaps)
 
 These are codebase-level risks worth tracking independently of any single

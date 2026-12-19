@@ -18,10 +18,12 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
+#include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestGraphs.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/AttentionDropoutDumpTestSupport.hpp"
 
 /**
  * @file TestAttentionDenseMatchers.cpp
@@ -51,6 +53,7 @@ namespace
 {
 
 using namespace attention_dense_graphs;
+using attention_dropout::DropoutForm;
 
 /// The kernel's 32-bit offset limit: K/V bytes and Q/O elements must stay below it.
 constexpr int64_t OFFSET_LIMIT = int64_t{1} << 31;
@@ -764,6 +767,150 @@ TEST_P(TestAttentionDenseMatch, DeclinesMixedOperandDataTypes)
 }
 
 // =============================================================================
+// Dropout. The admission rules are TestAttentionDropout.cpp's; here, that each form the
+// packs launch is served, and that a candidate pairs only with a graph of its own form,
+// since the form decides the kernel's arguments.
+// =============================================================================
+
+namespace
+{
+
+/// The bound DropoutForm: 0 none, 1 Philox, 2 explicit mask.
+std::optional<int64_t> boundDropoutForm(const AttentionDenseTestArch& arch, const GraphSpec& spec)
+{
+    const auto bound = matchGraph(arch, spec);
+    if(!bound.has_value())
+    {
+        return std::nullopt;
+    }
+    return hipdnn_plugin_sdk::ingestor::tryGetBoundInt(
+        *bound, std::string(arch.tokenPrefix) + ".dropout.form");
+}
+
+} // namespace
+
+TEST_P(TestAttentionDenseMatch, ServesEachDropoutFormWithACandidateOfThatForm)
+{
+    const std::vector<std::pair<const char*, GraphSpec>> graphs{
+        {"philox, device seed and offset", withPhiloxDropout(baseGraph())},
+        {"philox, seed and offset by value", withPhiloxDropout(baseGraph(), /*byValue=*/true)},
+        {"explicit mask", withMaskDropout(baseGraph())}};
+    for(const auto& [what, spec] : graphs)
+    {
+        SCOPED_TRACE(what);
+        const auto form = spec.dropoutMaskUid.has_value() ? DropoutForm::MASK : DropoutForm::PHILOX;
+        EXPECT_EQ(boundDropoutForm(arch(), spec), static_cast<int64_t>(form));
+        EXPECT_TRUE(matchesKernel(arch(), spec, withDropoutForm(makeKernel(arch(), spec), form)));
+    }
+    EXPECT_EQ(boundDropoutForm(arch(), baseGraph()), int64_t{0});
+}
+
+TEST_P(TestAttentionDenseMatch, DeclinesAnOverrideShapeGraph)
+{
+    auto spec = withPhiloxDropout(baseGraph(), /*byValue=*/true);
+    ASSERT_TRUE(matchGraph(arch(), spec).has_value());
+    spec.overrideShape = true;
+    EXPECT_EQ(loggedDecline(arch(), spec).cause, "override_shape");
+}
+
+/// The pairing rules are TestAttentionDropout.cpp's; this checks the matcher applies them.
+TEST_P(TestAttentionDenseMatch, PairsACandidateOnlyWithAGraphOfItsDropoutForm)
+{
+    const auto kernel = makeKernel(arch(), baseGraph());
+    EXPECT_FALSE(matchesKernel(
+        arch(), withPhiloxDropout(baseGraph()), withDropoutForm(kernel, DropoutForm::MASK)));
+}
+
+/// Stats beside dropout is served exactly where stats is (gfx942); gfx950 declines the
+/// stats output, not the dropout.
+TEST_P(TestAttentionDenseMatch, ServesDropoutWithStatsWhereStatsIsServed)
+{
+    const auto spec = withStats(withPhiloxDropout(baseGraph()));
+    if(arch().bindsStats)
+    {
+        EXPECT_EQ(boundDropoutForm(arch(), spec), static_cast<int64_t>(DropoutForm::PHILOX));
+    }
+    else
+    {
+        EXPECT_EQ(loggedDecline(arch(), spec).cause, "stats");
+    }
+}
+
+/// The dump op writes the rng_dump after the attention launch (its rules are
+/// TestAttentionDropoutDump.cpp's): the match binds it, and a candidate serves it only from a
+/// shard that ships the dump op.
+TEST_P(TestAttentionDenseMatch, BindsTheDropoutDumpAndNeedsTheDumpOpInTheShard)
+{
+    const std::string token = std::string(arch().tokenPrefix) + ".dropout.dump.uid";
+    const auto philox = withPhiloxDropout(baseGraph());
+    const auto dumping = withDropoutDump(philox);
+    const auto bound = matchGraph(arch(), dumping);
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, token), DROPOUT_DUMP_UID);
+    const auto plainBound = matchGraph(arch(), philox);
+    ASSERT_TRUE(plainBound.has_value());
+    EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*plainBound, token),
+              attention_dropout::NO_DROPOUT_DUMP);
+
+    const auto kernel = withDropoutForm(makeKernel(arch(), dumping), DropoutForm::PHILOX);
+    EXPECT_FALSE(matchesKernel(arch(), dumping, kernel));
+    EXPECT_TRUE(matchesKernel(arch(), dumping, withDropoutDumpPack(kernel)));
+}
+
+namespace
+{
+
+/// A dropout request the kernels cannot serve, the cause graph match logs for it, and its
+/// control: the same request without the defect, which must be served, so the case cannot
+/// pass on an earlier, unrelated decline.
+struct DropoutDecline
+{
+    const char* name;
+    GraphSpec graph;
+    std::string cause;
+    GraphSpec control;
+};
+
+std::vector<DropoutDecline> dropoutDeclines()
+{
+    const auto base = baseGraph();
+    auto maskWithProbability = withMaskDropout(base);
+    maskWithProbability.dropoutProbability = 0.2F;
+    auto probabilityAlone = base;
+    probabilityAlone.dropoutProbability = 0.2F;
+    const auto zeroProbability = withPhiloxDropout(base, false, 0.0F);
+    return {
+        {"DumpWithoutDropout", withDropoutDump(base), "dropout_dump", base},
+        {"DumpOfAnExplicitMask",
+         withDropoutDump(withMaskDropout(base)),
+         "dropout",
+         withDropoutDump(withPhiloxDropout(base))},
+        {"DumpAtProbabilityZero",
+         withDropoutDump(zeroProbability),
+         "dropout",
+         withDropoutDump(withPhiloxDropout(base))},
+        {"MaskWithAProbability", maskWithProbability, "dropout", withMaskDropout(base)},
+        {"ProbabilityWithoutSeedAndOffset", probabilityAlone, "dropout", withPhiloxDropout(base)},
+        {"ProbabilityOne",
+         withPhiloxDropout(base, false, 1.0F),
+         "dropout",
+         withPhiloxDropout(base)},
+    };
+}
+
+} // namespace
+
+TEST_P(TestAttentionDenseMatch, DeclinesEachDropoutTheKernelsCannotServeByItsCause)
+{
+    for(const auto& decline : dropoutDeclines())
+    {
+        SCOPED_TRACE(decline.name);
+        ASSERT_TRUE(matchGraph(arch(), decline.control).has_value());
+        EXPECT_EQ(loggedDecline(arch(), decline.graph).cause, decline.cause);
+    }
+}
+
+// =============================================================================
 // Features the packs decline. Each is one rule of the shared graph match, so a decline
 // that regressed would regress on both arches. Every case reads the cause the matcher
 // logged, so a graph declined for an earlier, unrelated reason cannot pass for the
@@ -817,13 +964,6 @@ TEST_P(TestAttentionDenseMatch, DeclinesPagedKv)
     auto spec = baseGraph();
     spec.pageTableKUid = EXTRA_UID;
     EXPECT_EQ(loggedDecline(arch(), spec).cause, "paged_kv");
-}
-
-TEST_P(TestAttentionDenseMatch, DeclinesDropout)
-{
-    auto spec = baseGraph();
-    spec.dropoutProbability = 0.1F;
-    EXPECT_EQ(loggedDecline(arch(), spec).cause, "dropout");
 }
 
 /// The kernel takes the softmax scale as a host value, so a device-resident scale tensor
@@ -1978,6 +2118,45 @@ TEST_P(TestAttentionDenseBiasMatch, ServesNoBiasGraphWithASlidingWindowFromTheSh
         // So the matcher is not what refuses the combination: a bias kernel built with the
         // window would serve it, and its absence from the catalog is what leaves none.
         EXPECT_TRUE(servedBy(biasWindowGraph, candidate(1, WINDOW)));
+    }
+}
+
+/// No dense kernel takes an additive bias together with dropout, so a graph with both must
+/// find no candidate among the shipped kernels (the bias kernels without dropout of the home
+/// catalog and the dropout kernels without a bias of its satellite) and the engine declines it.
+/// Each half is served alone (the controls that keep this from passing for an unrelated
+/// reason). A record carrying both, which no catalog ships, is declined too: the dropout
+/// contract would otherwise launch it without the bias arguments.
+TEST_P(TestAttentionDenseBiasMatch, ServesNoBiasGraphWithDropoutFromTheShippedKernels)
+{
+    const auto candidate = [&](int64_t bias, DropoutForm form) {
+        auto kernel = withDropoutForm(makeKernel(arch(), baseGraph()), form);
+        kernel.metadata[std::string("use_additive_bias")] = bias;
+        return kernel;
+    };
+    const auto servedBy = [&](const GraphSpec& spec, const KernelDefinition& kernel) {
+        return matchesKernel(arch(), spec, kernel);
+    };
+
+    for(const auto form : {DropoutForm::PHILOX, DropoutForm::MASK})
+    {
+        SCOPED_TRACE(form == DropoutForm::PHILOX ? "philox" : "explicit mask");
+        const auto biasGraph = withBias({BATCH, HEADS, SEQ, SEQ});
+        const auto dropoutGraph = withDropout(baseGraph(), form);
+        const auto both = withDropout(biasGraph, form);
+        ASSERT_TRUE(matchGraph(arch(), both).has_value());
+
+        // The shipped kernels: bias without dropout, dropout without bias, and plain.
+        for(const auto& kernel :
+            {candidate(1, DropoutForm::NONE), candidate(0, form), candidate(0, DropoutForm::NONE)})
+        {
+            EXPECT_FALSE(servedBy(both, kernel));
+        }
+        EXPECT_FALSE(servedBy(both, candidate(1, form)));
+
+        // Controls: each half is served by the candidate built for it.
+        EXPECT_TRUE(servedBy(dropoutGraph, candidate(0, form)));
+        EXPECT_TRUE(servedBy(biasGraph, candidate(1, DropoutForm::NONE)));
     }
 }
 

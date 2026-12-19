@@ -168,6 +168,25 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
         ROW(109, b->varlen = true; b->batch = 2; s->scalar_dma_offset = true);
         ROW(110, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
             s->scalar_dma_offset = true);
+        ROW(111, s->dropout = true);
+        ROW(112, s->dropout_mask = true);
+        ROW(113, s->dropout = true; s->emit_lse = true);
+        ROW(114, s->dropout_mask = true; s->emit_lse = true; LENGTHS(500, 500); b->ragged = true);
+        ROW(115, s->dropout = true; PAGED; b->sliding_window = 256);
+        ROW(116, s->dropout = true; b->varlen = true; b->batch = 2);
+        ROW(117, s->dropout = true; b->head_size = 64; b->dtype = "fp16"; b->causal = false);
+        ROW(118, s->dropout = true; b->head_size = 64; b->block_m = 256; b->block_n = 256);
+        ROW(119, s->dropout = true; OPT(exp_per_pv_step, 2); s->pv_loop_order = "k_major");
+        ROW(120, s->dropout = true; PERSIST(256));
+        ROW(121, s->dropout_mask = true; s->emit_lse = true; PERSIST(256));
+        ROW(122, s->dropout = true; PERSIST(256); LENGTHS(500, 500); b->ragged = true);
+        ROW(123, s->dropout = true; WIDE);
+        ROW(124, s->dropout_mask = true; b->varlen = true; b->batch = 2);
+        ROW(125, s->dropout_mask = true; PAGED; b->sliding_window = 256);
+        ROW(126, s->dropout_mask = true; WIDE);
+        ROW(127, s->dropout_mask = true; OPT(exp_per_pv_step, 2); s->pv_loop_order = "k_major");
+        ROW(128, BIAS; s->dropout = true; s->emit_lse = true);
+        ROW(129, BIAS; s->dropout_mask = true; LENGTHS(500, 500); b->ragged = true);
     default:
         return -1;
     }

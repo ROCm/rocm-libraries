@@ -1,4 +1,37 @@
 {
-  "claims": {},
+  "claims": {
+    "hipkernel:Gfx942AttentionDense": [
+      {
+        "cases": [
+          "bf16_006d160cb767a2cf",
+          "bf16_5b5e36f0b5350101",
+          "bf16_5ef46e78a01d2498",
+          "bf16_ca45fb81a6d64d94",
+          "bf16_e737aa7ceaf915a3"
+        ],
+        "support": {
+          "gfx942": [
+            "linux"
+          ]
+        }
+      }
+    ],
+    "hipkernel:Gfx950AttentionDense": [
+      {
+        "cases": [
+          "bf16_006d160cb767a2cf",
+          "bf16_5b5e36f0b5350101",
+          "bf16_5ef46e78a01d2498",
+          "bf16_ca45fb81a6d64d94",
+          "bf16_e737aa7ceaf915a3"
+        ],
+        "support": {
+          "gfx950": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
   "version": 1
 }

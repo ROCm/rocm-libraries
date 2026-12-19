@@ -21,6 +21,7 @@ from kernels.common.attention_unified import (
     _canonical_arch_for_selection,
     _gfx942_4warp_fast,
     _reject_fp8_format_arch_mismatch,
+    _reject_dropout,
     _reject_lse,
     _reject_mask_on_arch,
     _reject_mask_semantics,
@@ -187,11 +188,28 @@ def _lse_variants():
         yield replace(base, emit_lse=True, **kw)
 
 
+def _dropout_variants():
+    for base, kw in itertools.product(
+        (_problem(), _problem(max_seqlen_q=64, head_size=64, dtype="fp16")),
+        (
+            {"dropout": True},
+            {"dropout_mask": True},
+            {"dropout": True, "use_fp8": True},
+            {"dropout_mask": True, "use_fp8": True},
+            {"dropout": True, "emit_lse": True},
+            {"dropout": True, "use_sinks": True},
+            {"dropout_mask": True, "right_bound": -1},
+        ),
+    ):
+        yield replace(base, **kw)
+
+
 def _gate_problems():
     yield from _shape_variants()
     for base in (_problem(), _problem(head_size=96)):
         yield from _flag_variants(base)
     yield from _lse_variants()
+    yield from _dropout_variants()
 
 
 def _python_gate(fn, p, arch):
@@ -275,6 +293,7 @@ def _expected_tiled_2d(p: UnifiedAttentionProblem, arch: str):
         # C++ has no gfx1250 tiled 2D: only the shared rejects run first.
         rejected = (
             _reject_lse(p, canon, "tiled 2D")
+            or _reject_dropout(p, canon, "tiled 2D")
             or _reject_mask_semantics(p)
             or _reject_mask_on_arch(p, canon)
             or _reject_fp8_format_arch_mismatch(p, canon)
@@ -382,3 +401,30 @@ def test_tiled_2d_admitted_problems_build(engine):
         seen.add(key)
         assert lower(spec, arch), (p, arch, spec)
     assert four_warp, "no 4-warp GQA problem was admitted"
+
+
+def test_dropout_gates_match_python(engine):
+    """Verdict and reason of every C++ gate on dropout problems, including the
+    arch (gfx1250) the C++ tiled 2D gate refuses after the shared rejects."""
+    for p, arch in itertools.product(
+        _dropout_variants(), ("gfx942", "gfx950", "gfx1250")
+    ):
+        ok, reason = engine.unified_attention_supports_scalar(asdict(p), arch)
+        assert (ok, reason) == _python_gate(supports_native_unified_attention, p, arch)
+        _check_tiled_3d(engine, [(p, arch)])
+        _check_tiled_2d(engine, [p], [arch])
+
+
+def test_dropout_forms_are_exclusive(engine):
+    """Python refuses both forms at construction (ValueError), so the dict is
+    hand-built; every C++ gate gives that text."""
+    d = {**asdict(_problem()), "dropout": True, "dropout_mask": True}
+    for gate in (
+        engine.unified_attention_supports_scalar,
+        engine.unified_attention_supports_tiled_2d,
+        engine.unified_attention_supports_tiled_3d,
+    ):
+        assert tuple(gate(d, "gfx942")) == (
+            False,
+            "dropout and dropout_mask are exclusive",
+        )

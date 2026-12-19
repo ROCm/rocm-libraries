@@ -240,6 +240,24 @@ from kernels.common.attention_dense_spec import (
 # C-output lane maps: IDENTICAL between the 32x32x8 (gfx942) and 32x32x16 (gfx950)
 # atoms (mfma_atom_catalog.md), so the softmax reductions + epilogue port verbatim.
 from kernels.gfx942.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
+from kernels.common._attention_dropout import (
+    dropout_form,
+    dropout_keep_run,
+    dropout_tile_counter,
+    declare_dropout_mask_params,
+    declare_dropout_params,
+    fold_dropout_scale,
+    dropout_launch_args,
+    dropout_mask_shape,
+    dropout_mask_launch_args,
+    refuse_dropout_input_aliasing,
+    dropout_mask_mul,
+    dropout_mask_row,
+    dropout_mask_signature,
+    dropout_query_counter,
+    dropout_signature,
+    load_dropout_mask_tile,
+)
 from kernels.common._attention_dense_paged import (
     declare_paged_params,
     paged_cache_bytes,
@@ -564,6 +582,10 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   count for short query lengths over long KV (chunked prefill), where one CTA
     #   per (query block, head) leaves most CUs idle. 1 (default) emits nothing new.
     kv_segments: int = field(default=1, kw_only=True)
+    # Dropout on P (kernels.common._attention_dropout).
+    dropout: bool = field(default=False, kw_only=True)
+    # Dropout by a caller mask tensor and scale instead of drawn bits.
+    dropout_mask: bool = field(default=False, kw_only=True)
     # use_additive_bias: add an fp32 bias ``[B|1, Hq|1, Sq|1, Skv]`` (a size-1 axis
     #   broadcasts) to the scaled scores, ``QK * scale + bias``, indexed by query
     #   head, before the mask. Appends four kernel params after all others (see
@@ -615,6 +637,10 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     def __post_init__(self) -> None:
         # The base refuses every non-bool flag of this class too.
         super().__post_init__()
+        # The KV split serves chunked prefill (inference), where no engine offers dropout.
+        name = dropout_form(self)
+        if name and self.kv_segments != 1:
+            raise ValueError(f"{name} is not supported with kv_segments > 1")
         if type(self.lds_num_buffers) is not int:
             raise ValueError(
                 "lds_num_buffers must be an int, got "
@@ -877,6 +903,10 @@ def _tuning_name_tags(spec: "Gfx942AttentionDenseSpec") -> str:
         parts.append("wskip")
     if spec.emit_lse:
         parts.append("lse")
+    if spec.dropout:
+        parts.append("do")
+    if spec.dropout_mask:
+        parts.append("dmask")
     if spec.kv_segments != 1:
         parts.append(f"kvs{spec.kv_segments}")
     if spec.use_additive_bias:
@@ -1605,6 +1635,10 @@ def supports_attention_dense(
             "NOT_YET_IMPLEMENTED: qk_lookahead supports block_m 256 only, without "
             "LSE, paging or KV segments"
         )
+    # The pipelined body issues its score MFMAs in its own order, which the mask's
+    # key map does not follow yet: a dropout run would drop the wrong keys.
+    if spec.qk_lookahead and (spec.dropout or spec.dropout_mask):
+        return False, "NOT_YET_IMPLEMENTED: qk_lookahead does not draw dropout"
     # qk_lookahead stores O through LDS, so the store width is a no-op there;
     # reject an explicit width rather than silently ignoring it.
     if spec.qk_lookahead and spec.o_store_width != _DEFAULT_O_STORE_WIDTH:
@@ -2009,6 +2043,8 @@ def _build_attention_dense_single_buffer(
     KVS = spec.kv_segments
     if KVS > 1:
         segment_params = declare_segment_params(b)
+    drop = declare_dropout_params(b, arch="gfx942") if spec.dropout else None
+    dmask = declare_dropout_mask_params(b) if spec.dropout_mask else None
     USE_BIAS = spec.use_additive_bias
     if USE_BIAS:
         # After every other param; attention_dense_signature appends the same four.
@@ -2512,6 +2548,32 @@ def _build_attention_dense_single_buffer(
             hkv = b.div(hq, gqa_p if spec.runtime_shape else b.const_i32(gqa))
         diag_off = _diag_off() if BR else None
         q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
+
+        def drop_slot_key(slot):
+            return _mfma_32x32_c_row(b, lane, slot)
+
+        if drop is not None:
+            RT = spec.runtime_shape
+            drop_row = dropout_query_counter(
+                b,
+                drop,
+                batch=bt,
+                head=hq,
+                query=b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
+                num_heads=hq_p if RT else b.const_i32(Hq),
+                seqlen_q=seqlen_q_p if RT else b.const_i32(Sq),
+                seqlen_kv=seqlen_kv_p if RT else b.const_i32(Skv),
+            )
+        if dmask is not None:
+            dmask_row = dropout_mask_row(
+                b,
+                dmask,
+                batch=bt,
+                head=hq,
+                query=b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0)),
+                seqlen_q=seqlen_q_p if spec.runtime_shape else b.const_i32(Sq),
+            )
+
         if STRIDED:
             # One slab per tensor and work item: K and V get their own buffer
             # resource, Q its own slab pointer (O's is formed at the epilogue), each
@@ -3144,14 +3206,44 @@ def _build_attention_dense_single_buffer(
                 o_acc = _rescale_o(o_acc)
             l_local = b.const_f32(0.0)
             p_packs = []
+            if drop is not None:
+                drop_tile = dropout_tile_counter(
+                    b, drop_row, b.mul(j, b.const_i32(BN)), drop_slot_key
+                )
+            if dmask is not None:
+                dmask_tile = load_dropout_mask_tile(
+                    b,
+                    dmask_row,
+                    nsub=N_SUB,
+                    slots=16,
+                    tile_key0=b.mul(j, b.const_i32(BN)),
+                    slot_key=drop_slot_key,
+                    sub_keys=32,
+                    seqlen_kv=seqlen_kv_p if spec.runtime_shape else b.const_i32(Skv),
+                )
             n_pv = 0
             for kk in range(KK_STEPS):
                 nsub = kk // 4
                 base_i = (kk % 4) * 4
+                if drop is not None:
+                    # Pack kk holds slots base_i .. base_i + 3: one Philox call.
+                    keep = dropout_keep_run(
+                        b,
+                        drop,
+                        drop_tile,
+                        nsub=nsub,
+                        g=kk % 4,
+                        slot_key=drop_slot_key,
+                        sub_keys=32,
+                    )
                 elems = []
                 for j2 in range(4):
                     pv = exp2(b.fsub(s[nsub][base_i + j2], m_new))
                     l_local = b.fadd(l_local, pv)
+                    if drop is not None:
+                        pv = b.select(keep[j2], pv, b.const_f32(0.0))
+                    if dmask is not None:
+                        pv = dropout_mask_mul(b, pv, dmask_tile[nsub][base_i + j2])
                     elems.append(pv if PACK_P_BF16 else b.cast_f32_to(pv, dtype))
                 if PACK_P_BF16:
                     p_packs.append(_pack_p_bf16(b, elems))
@@ -4229,6 +4321,7 @@ def _build_attention_dense_single_buffer(
             rcp_l = b.rcp(b.select(positive_l, l_i, b.const_f32(1.0)))
         else:
             rcp_l = b.rcp(l_i)
+        rcp_l = fold_dropout_scale(b, rcp_l, drop, dmask)
         if USE_BIAS:
             # Bias on, a row with no live key (see _BIAS_LIVE_ROW_MIN) stores zeros,
             # and with LSE its LSE is -inf. That covers every way a row loses all its
@@ -4503,8 +4596,11 @@ def attention_dense_signature(spec: AttentionDenseSpec):
     ``spec.use_sinks``, ``block_tables``/``kv_lens`` (i32 pointers) and
     ``block_table_stride`` (i32) when ``spec.paged``, an f32 ``lse_ptr`` when
     ``spec.emit_lse``, in that order, then the KV-segment workspace pointers when
-    ``spec.kv_segments > 1``, the additive-bias pointer and its three i32 strides
-    when ``spec.use_additive_bias``, and last the 12 i32 stride scalars of
+    ``spec.kv_segments > 1``, the dropout params
+    (``_attention_dropout.DROPOUT_PARAMS``) when ``spec.dropout``, the
+    explicit-mask params (``DROPOUT_MASK_PARAMS``) when ``spec.dropout_mask``, the
+    additive-bias pointer and its three i32 strides when
+    ``spec.use_additive_bias``, and last the 12 i32 stride scalars of
     :data:`~kernels.common._attention_dense_strides.DENSE_STRIDE_NAMES`.
 
     THE single definition of this kernel's ABI -- the builder and the benchmark both
@@ -4544,6 +4640,10 @@ def attention_dense_signature(spec: AttentionDenseSpec):
     if _as_gfx942_spec(spec).kv_segments > 1:
         for name in SEGMENT_PARAMS:
             sig = sig.ptr(name, "f32")
+    if getattr(spec, "dropout", False):
+        sig = dropout_signature(sig)
+    if getattr(spec, "dropout_mask", False):
+        sig = dropout_mask_signature(sig)
     if _as_gfx942_spec(spec).use_additive_bias:
         # Mirrors the four params declared after every other one, before the strides.
         append_additive_bias_signature(sig)
@@ -4597,6 +4697,11 @@ def run_attention_dense_torch(
     block_tables=None,
     kv_lens=None,
     validate_paged: bool = True,
+    dropout_seed=None,
+    dropout_offset=None,
+    dropout_p: float | None = None,
+    dropout_mask=None,
+    dropout_scale=None,
 ):
     """High-level framework entry: compile (cached) + launch the gfx942 dense prefill
     kernel on caller-owned device arrays: torch tensors or
@@ -4673,7 +4778,16 @@ def run_attention_dense_torch(
     with LSE on the LSE buffer may not overlap the bias either. ``ValueError`` for a
     missing, unexpected or malformed bias,
     ``NotImplementedError`` when its largest element index reaches 2**31 (the kernel
-    indexes it in i32)."""
+    indexes it in i32).
+
+    Dropout (``spec.dropout``): pass ``dropout_seed`` and ``dropout_offset``
+    (an ``int`` or a device int64 array of one element each) and the drop
+    probability ``dropout_p``; required iff ``spec.dropout``, see
+    :func:`kernels.common._attention_dropout.dropout_launch_args`.
+
+    Explicit mask (``spec.dropout_mask``): pass ``dropout_mask`` and
+    ``dropout_scale``; required iff ``spec.dropout_mask``, see
+    :func:`kernels.common._attention_dropout.dropout_mask_launch_args`."""
     spec = _as_gfx942_spec(spec)
     ok, why = supports_attention_dense(spec, arch=arch)
     if not ok:
@@ -4706,6 +4820,25 @@ def run_attention_dense_torch(
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime import KernelLauncher, LaunchConfig
 
+    mask_shape = dropout_mask_shape(spec)
+    drop_vals = dropout_launch_args(
+        spec.dropout,
+        dropout_seed=dropout_seed,
+        dropout_offset=dropout_offset,
+        dropout_p=dropout_p,
+        q=q,
+        mask_shape=mask_shape,
+    )
+    drop_vals.update(
+        dropout_mask_launch_args(
+            spec.dropout_mask,
+            dropout_mask=dropout_mask,
+            dropout_scale=dropout_scale,
+            q=q,
+            mask_shape=mask_shape,
+        )
+    )
+    refuse_dropout_input_aliasing(drop_vals, out=out, lse=lse)
     key = attention_dense_cache_key(spec, arch=arch)
     launcher = _DENSE_LAUNCHER_CACHE.get(key)
     if launcher is None:
@@ -4734,6 +4867,7 @@ def run_attention_dense_torch(
         vals.update(paged_launch_args(block_tables, kv_lens))
     if spec.emit_lse:
         vals["lse_ptr"] = lse
+    vals.update(drop_vals)
     if spec.kv_segments > 1:
         workspace = allocate_segment_workspace(spec, q, workspace_allocator)
         vals.update(workspace)

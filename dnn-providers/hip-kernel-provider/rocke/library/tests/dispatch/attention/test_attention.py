@@ -27,11 +27,16 @@ from dispatch.attention.common import ATTENTION_FEATURES
 # whose kernels write LSE (dense, RDNA WMMA, ``attention_unified_2d``,
 # ``attention_unified_3d`` and every unified tuning candidate except the gfx942
 # 4-warp GQA one) declare it, so every other candidate must keep declining it.
+# ``dropout`` and ``dropout_mask`` follow the same pattern: the gfx942/gfx950 dense candidates,
+# ``attention_unified_2d`` and the gfx942/gfx950 tiled 2D tuning candidates
+# except the 4-warp GQA and non-transposed 32x32 ones.
 # The generated tuning candidates are not in this map; their feature set is
 # checked in the tuning-candidate test below.
 _GFX950_DENSE_FEATURES = {
     "band",
     "causal",
+    "dropout",
+    "dropout_mask",
     "full_attention",
     "layout_dense",
     "layout_ragged",
@@ -86,6 +91,8 @@ EXPECTED_FEATURES = {
         "layout_ragged",
         "layout_paged",
         "lse",
+        "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -96,6 +103,8 @@ EXPECTED_FEATURES = {
         "layout_dense",
         "layout_ragged",
         "lse",
+        "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -105,6 +114,8 @@ EXPECTED_FEATURES = {
         "layout_dense",
         "layout_ragged",
         "lse",
+        "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -114,6 +125,8 @@ EXPECTED_FEATURES = {
         "layout_dense",
         "layout_ragged",
         "lse",
+        "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -123,6 +136,8 @@ EXPECTED_FEATURES = {
         "layout_dense",
         "layout_ragged",
         "lse",
+        "dropout",
+        "dropout_mask",
         "sinks",
         "sliding_window",
     },
@@ -158,6 +173,8 @@ EXPECTED_FEATURES = {
         "sinks",
         "sliding_window",
         "lse",
+        "dropout",
+        "dropout_mask",
     },
     "attention_unified_3d": {
         "attn_bias",
@@ -317,6 +334,7 @@ _REQUEST_BOOL_FLAGS = (
     "runtime_head_dims",
     "dense_q",
     "seqused_q",
+    "dropout_mask",
 )
 
 
@@ -630,13 +648,17 @@ class TestAttentionDispatch(unittest.TestCase):
         self.assertEqual(actual, EXPECTED_FEATURES)
         tuning = [c for c in attention_candidates() if c.algorithm == "unified_tuning"]
         self.assertTrue(tuning)
+        dropout_bodies = ("_u2d_narrow_", "_u2d_transposed")
         for candidate in tuning:
-            # Every unified geometry writes LSE except the gfx942 4-warp GQA one,
-            # and every gfx950 geometry but the non-transposed 32x32 one takes
-            # an additive bias.
+            # Every unified geometry writes LSE except the gfx942 4-warp GQA one;
+            # dropout is on the 16x16 and transposed 32x32 tiled 2D bodies, and
+            # every gfx950 geometry but the non-transposed 32x32 one takes an
+            # additive bias.
             expected = set(ATTENTION_FEATURES) | (
                 set() if "_u2d_gfx942_4warp_" in candidate.name else {"lse"}
             )
+            if any(body in candidate.name for body in dropout_bodies):
+                expected |= {"dropout", "dropout_mask"}
             if candidate.name.startswith("attention_gfx950_") and (
                 "_wide32_" not in candidate.name
             ):

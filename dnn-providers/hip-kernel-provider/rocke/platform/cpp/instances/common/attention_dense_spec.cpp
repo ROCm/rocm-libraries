@@ -1212,6 +1212,7 @@ bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t*
                                              int segments,
                                              bool emit_lse,
                                              bool additive_bias,
+                                             bool dropout,
                                              char* reason,
                                              size_t cap)
 {
@@ -1225,11 +1226,11 @@ bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t*
                         segments);
     if(segments > 1
        && (s->persistent || s->sliding_window || s->use_sinks || emit_lse || additive_bias
-           || s->ragged || s->varlen || s->paged))
+           || dropout || s->ragged || s->varlen || s->paged))
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "kv_segments > 1 runs on the default grid only, without sliding window, "
-                        "sinks, LSE output, additive bias, ragged, varlen or paged");
+                        "sinks, LSE output, additive bias, dropout, ragged, varlen or paged");
     if(segments > 1)
     {
         const ExactProduct extent(

@@ -20,7 +20,6 @@ import pytest
 from dispatch.attention.unified_rules import TUNING_ALGORITHM
 from dispatch.sdpa import (
     SdpaBias,
-    SdpaDropout,
     dispatch_sdpa_all,
     registered_sdpa_combos,
     sdpa_sweep_space,
@@ -29,7 +28,13 @@ from dispatch.sdpa.bind_dense import sdpa_dense_candidates
 from dispatch.sdpa.bind_unified import sdpa_unified_candidates
 from rocke.helpers.attention_band import I32_FAR
 
-from tests.sdpa.request_cases import make_request, packed, paged
+from tests.sdpa.request_cases import (
+    explicit_dropout,
+    make_request,
+    packed,
+    paged,
+    seeded_dropout,
+)
 
 ARCHES = ("gfx942", "gfx950")
 
@@ -198,7 +203,10 @@ def test_dispatch_all_matches_registered_combos(arch):
 def _declined_by_both(arch):
     base = _ADMITTED[arch]
     return {
-        "dropout": replace(base, dropout=SdpaDropout(0.1)),
+        # A served mask plus a probability names two dropout forms.
+        "dropout_mask": replace(
+            base, dropout=replace(explicit_dropout(), probability=0.1)
+        ),
         "block_mask": replace(base, block_mask=packed((2, 4, 1, 1), "uint8")),
         "paged": paged(base),
     }
@@ -221,6 +229,27 @@ def test_all_three_are_empty_when_both_gates_decline(arch, feature):
     assert registered_sdpa_combos(req) == ()
     assert tuple(sdpa_sweep_space(req)) == ()
     assert dispatch_sdpa_all(req) == ()
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize(
+    "group,flag,other",
+    [
+        (seeded_dropout, "dropout", "dropout_mask"),
+        (explicit_dropout, "dropout_mask", "dropout"),
+    ],
+    ids=["seeded", "mask"],
+)
+def test_dropout_reaches_only_its_own_specs(arch, group, flag, other):
+    """Dropout off, Philox and explicit mask are distinct kernels: every combo
+    a dropout request reaches builds the kernel of its own form."""
+    req = replace(_ADMITTED[arch], dropout=group())
+    combos = registered_sdpa_combos(req)
+    assert combos
+    for _, spec in combos:
+        assert getattr(spec.kernel_spec, flag), spec
+        assert not getattr(spec.kernel_spec, other), spec
+    assert len(dispatch_sdpa_all(req)) == len(combos)
 
 
 def test_a_bias_reaches_the_unified_combos_where_the_arch_has_bias():
