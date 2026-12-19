@@ -113,6 +113,9 @@ COMPONENTS = {
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels.py",
         "projects/hipblaslt/tensilelite/tensilelite/CustomKernels/**",
         "projects/hipblaslt/tensilelite/tensilelite/LibraryIO.py",
+        # valid_library_shape.py asks compareDestFolderToYaml whether a library
+        # type belongs in its folder.
+        "projects/hipblaslt/tensilelite/tensilelite/merge_library.py",
         "projects/hipblaslt/tensilelite/tensilelite/resources.py",
         "projects/hipblaslt/tensilelite/rocisa/rocisa/include/hardware_caps.hpp",
         # matrixInstructionMnemonic() spells the mnemonic the matrix-instruction
