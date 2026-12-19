@@ -32,8 +32,7 @@ def test_classify_follows_both_kinds_of_improving_neighbor(monkeypatch, winning_
     refused = {**seed, "GlobalReadVectorWidthA": 1}  # repair measures {A: 4} before the walk
     witness = {**seed, "GlobalReadVectorWidthA": winning_widths[0], "GlobalReadVectorWidthB": winning_widths[1],
                "1LDSBuffer": 1}
-    monkeypatch.setattr(search, "presets", lambda _mi, entry: [refused] if entry == seed[group] else [])
-    monkeypatch.setattr(search, "core", lambda _mi, entry: [seed] if entry == seed[group] else [])
+    monkeypatch.setattr(search, "core", lambda _mi, entry: [refused, seed] if entry == seed[group] else [])
     monkeypatch.setattr(verdict, "MULTI_STARTS", 1)  # walk from the seed only
     lds = {(2, 2): 120, (4, 2): 110, (2, 4): 115}  # the repaired neighbor improves most
 

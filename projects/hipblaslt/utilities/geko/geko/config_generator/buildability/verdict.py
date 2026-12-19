@@ -20,7 +20,7 @@ from geko.config_generator.mi_candidates import MI
 class Verdict:
     mi: MI
     buildable: bool
-    stage: str  # preset / core / repair / one-at-a-time / "" (unbuildable)
+    stage: str  # core / repair / one-at-a-time / "" (unbuildable)
     checks: int
     witness: Dict[str, Any] = field(default_factory=dict)
     overflow: float = math.inf  # closest kernel's Measurement.overflow() (unbuildable MIs)
@@ -106,15 +106,11 @@ def classify(checker: CodegenChecker, search: SettingSearch, mi: MI) -> Verdict:
         return None
 
     def stages() -> Optional[Verdict]:
-        for stage, perms in (
-            ("preset", lambda e: search.presets(mi, e)),
-            ("core", lambda e: search.core(mi, e)),
-        ):
-            for entry in entries:
-                v = attempt(perms(entry), stage)
-                if v:
-                    return v
-        # Refused settings give stage 3 no distance: repair one per (MI entry, DepthU, rule), numbers masked
+        for entry in entries:
+            v = attempt(search.core(mi, entry), "core")
+            if v:
+                return v
+        # Refused settings give one-at-a-time no distance: repair one per (MI entry, DepthU, rule), numbers masked
         # so one rule broken with different values counts once.
         repaired, before_repair = set(), len(failures)
         for s, reason in list(refused):
@@ -127,8 +123,8 @@ def classify(checker: CodegenChecker, search: SettingSearch, mi: MI) -> Verdict:
             v = attempt(repair(checker, search, s, reason, entries, accepted), "repair")
             if v:
                 return v
-        # The failures stages 1-2 measured come first, so repair-generated kernels never crowd out a start
-        # the search would have used without them; repair-generated ones fill the remaining slots.
+        # The failures the core factorial measured come first, so repair-generated kernels never crowd out a
+        # start the search would have used without them; repair-generated ones fill the remaining slots.
         starts = _starts(failures[:before_repair])
         starts += [s for s in _starts(failures[before_repair:]) if not any(s is t for t in starts)]
         # The best newly measured neighbor and the best neighbor overall need not lead to the

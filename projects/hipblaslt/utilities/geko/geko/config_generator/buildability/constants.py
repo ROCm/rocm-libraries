@@ -1,56 +1,10 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Settings of the buildability search: the probe, the presets and base values every kernel starts from, and the
-search limits."""
-
-from geko.config_generator.fork_params.hw_profiles.gfx942.optimization_param import GFX942GAParams
-from geko.config_generator.fork_params.hw_profiles.gfx950.optimization_param import GFX950GAParams
-from geko.config_generator.fork_params.hw_profiles.gfx1250.optimization_param import GFX1250GAParams
+"""Settings of the buildability search: the probe, base values every kernel starts from, and search limits."""
 
 # Any ordinary size: the generic ranges do not depend on it (M or N = 1 drops DepthU on gfx942).
 PROBE_SIZE = [4096, 4096, 1, 4096]
-
-# Settings tried first, per generic (GA) profile: DepthU "K" = the smallest legal DepthU, positive read widths in
-# 2-byte elements. They only order the search; a profile without an entry starts from the factorial.
-_GFX9_PRESETS = [
-    {
-        "DepthU": "K",
-        "PrefetchGlobalRead": 2,
-        "1LDSBuffer": 0,
-        "ClusterLocalRead": 1,
-        "GlobalReadVectorWidthA": -1,
-        "GlobalReadVectorWidthB": -1,
-        "DirectToLds": 1,
-        "UseSgprForGRO": 0,
-    },
-    {
-        "DepthU": "K",
-        "PrefetchGlobalRead": 1,
-        "1LDSBuffer": 1,
-        "ClusterLocalRead": 1,
-        "GlobalReadVectorWidthA": -1,
-        "GlobalReadVectorWidthB": -1,
-        "DirectToLds": 0,
-        "UseSgprForGRO": 0,
-    },
-    {
-        "DepthU": "K",
-        "PrefetchGlobalRead": 1,
-        "1LDSBuffer": 0,
-        "ClusterLocalRead": 1,
-        "GlobalReadVectorWidthA": 2,
-        "GlobalReadVectorWidthB": 2,
-        "DirectToLds": 1,
-        "UseSgprForGRO": 0,
-    },
-]
-LIST_PRESETS = {
-    GFX950GAParams: _GFX9_PRESETS,
-    GFX942GAParams: _GFX9_PRESETS,
-    # HalfPLR x ClusterLocalRead: the only register levers gfx1250's space tunes (sweeps over 220 MIs, 6 non-FP4 types).
-    GFX1250GAParams: [{"DepthU": "K", "HalfPLR": h, "ClusterLocalRead": c} for c in (0, 1) for h in (0, 2, 1, 3)],
-}
 
 # Base value of each parameter outside the factorial: the cheapest the space allows (parameters a space does not tune
 # are ignored). Every kernel the search tries starts from these values, so they shape what it reaches, not just order.

@@ -1,30 +1,26 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""The kernels to try for one MI: presets, the core factorial, single changes (stage 3), and repair of settings
-TensileLite refused."""
+"""The kernels to try for one MI: the core factorial, single changes, and repair of settings TensileLite refused."""
 
 from __future__ import annotations
 
 import itertools
 import json
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 from geko.config_generator.buildability.codegen import CodegenChecker, TuningSpace
 from geko.config_generator.buildability.constants import (
-    LIST_PRESETS,
-    LIST_SEARCH_SPACE,
     LOW_RESOURCE,
     REPAIR_KEEP,
     REPAIR_PAIRS,
 )
 from geko.config_generator.constants import dataSize
-from geko.config_generator.fork_params import get_profile_class
 from geko.config_generator.mi_candidates import MI
 
 
 class SettingSearch:
-    """The kernels to try for one MI, in order: presets, core factorial, then changes of one or two parameters.
+    """The kernels to try for one MI, in order: core factorial, then changes of one or two parameters.
 
     Each kernel is a full GA sample: every fork parameter, one entry of every group, and one of the MI
     group entries MI Designer can emit for the MI (``mi_entries``).
@@ -34,7 +30,6 @@ class SettingSearch:
         self.space = space
         self.gemm_type = config["GemmProblems"][0].gemm_type
         self.elem_bytes = dataSize[self.gemm_type.data_type]
-        self.presets_table = LIST_PRESETS.get(get_profile_class(config["ARCH"], LIST_SEARCH_SPACE), [])
 
     @staticmethod
     def _min_depthu(entry: Dict[str, Any]) -> int:
@@ -82,43 +77,6 @@ class SettingSearch:
             s[g] = entries[0]
         s[self.space.mi_group] = entry
         return s
-
-    def _group_with(self, name: str) -> Optional[str]:
-        return next(
-            (g for g, entries in self.space.groups.items() if any(name in e for e in entries)), None
-        )
-
-    def presets(self, mi: MI, entry: Dict[str, Any]) -> List[Dict[str, Any]]:
-        out = []
-        legal_du = self._legal_depthu(entry)
-        for p in self.presets_table:
-            s = self._base(entry)
-            ok = True
-            for name, v in p.items():
-                if name == "DepthU":
-                    v = legal_du[0] if legal_du else None
-                elif name.startswith("GlobalReadVectorWidth") and v > 0:
-                    v = self.read_width(v)
-                if name in self.space.fork:
-                    if v not in self.space.fork[name]:
-                        ok = False
-                        break
-                    s[name] = v
-                    continue
-                g = self._group_with(name)
-                if g is None:
-                    continue  # not tuned in this space: its default applies
-                match = next(
-                    (e for e in self.space.groups[g] if all(e[k] == p[k] for k in e if k in p)),
-                    None,
-                )
-                if match is None:
-                    ok = False
-                    break
-                s[g] = match
-            if ok and s not in out:
-                out.append(s)
-        return out
 
     def core(self, mi: MI, entry: Dict[str, Any]) -> Iterable[Dict[str, Any]]:
         env = self.space.fork

@@ -10,19 +10,18 @@ Lists are generated with StreamK off, which also covers StreamK-on runs; heurist
 same list. Subtile kernels are not covered.
 
 Search per MI, stopping at the first kernel that builds:
-  1. Presets: settings that build most tiles.
-  2. Factorial: every combination of the parameters that decide register and LDS use, over the
+  1. Factorial: every combination of the parameters that decide register and LDS use, over the
      values the architecture's space tunes.
   R. Repair: the nearest settings TensileLite accepts to each refused one (validation only), code-generated.
-  3. One parameter at a time, starting from the kernels closest to fitting.
+  2. One parameter at a time, starting from the kernels closest to fitting.
 An MI is excluded only when a measured kernel shows it over a limit. One for which TensileLite refused every
 setting before code generation was never measured and stays in the list (Verdict.unmeasured).
 
 Modules:
-  constants    probe size, presets, base values, search limits
+  constants    probe size, base values, search limits
   measurement  Measurement: one kernel's resource use, or why it was refused
   codegen      write_probe_config, TuningSpace, CodegenChecker (TensileLite set up as ``--cpu-only``)
-  search       SettingSearch (presets, factorial, single changes) and repair
+  search       SettingSearch (factorial, single changes) and repair
   verdict      Verdict, classify (the search for one MI)
   driver       classify_candidates: every candidate MI of a GEMM type, in parallel
   output       write_buildable_list, write_report
@@ -31,7 +30,6 @@ Modules:
 from geko.config_generator.buildability.codegen import CodegenChecker, TuningSpace, write_probe_config
 from geko.config_generator.buildability.constants import (
     EARLY_EXIT_MARGIN,
-    LIST_PRESETS,
     LIST_SEARCH_SPACE,
     LIST_STREAMK,
     LOW_RESOURCE,
@@ -50,7 +48,6 @@ from geko.config_generator.buildability.verdict import Verdict, classify
 
 __all__ = [
     "EARLY_EXIT_MARGIN",
-    "LIST_PRESETS",
     "LIST_SEARCH_SPACE",
     "LIST_STREAMK",
     "LOW_RESOURCE",

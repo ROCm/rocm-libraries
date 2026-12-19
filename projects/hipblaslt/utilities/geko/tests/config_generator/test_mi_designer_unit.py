@@ -106,7 +106,7 @@ def test_generated_lists_read_back_even_when_no_mi_builds(tmp_path: Path) -> Non
     from geko.config_generator import buildability as B
 
     mi = (16, 16, 4, 1, 1, 1, 1, 4, 1)
-    built = B.Verdict(mi, True, "preset", 1)
+    built = B.Verdict(mi, True, "core", 1)
     rejected = B.Verdict((16, 16, 4, 1, 1, 1, 2, 4, 1), False, "", 9, overflow=0.1, reason="too many vgprs")
     for verdicts, listed in (([built, rejected], [mi]), ([rejected], [])):
         path = tmp_path / "SSS_NN.yaml"
@@ -123,7 +123,7 @@ def test_mi_refused_without_a_measured_kernel_stays_listed(tmp_path: Path) -> No
     built, refused, over = (16, 16, 4, 1, 1, 1, 1, 4, 1), (16, 16, 4, 1, 1, 1, 2, 4, 1), (16, 16, 4, 1, 1, 1, 3, 4, 1)
     verdicts = [
         B.Verdict(refused, False, "", 0, reason="TDMFuse=1 needs more than one wave: use TDMFuse=0"),
-        B.Verdict(built, True, "preset", 1),
+        B.Verdict(built, True, "core", 1),
         B.Verdict(over, False, "", 9, overflow=0.1, reason="too many vgprs"),
     ]
     path = tmp_path / "SSS_NN.yaml"
