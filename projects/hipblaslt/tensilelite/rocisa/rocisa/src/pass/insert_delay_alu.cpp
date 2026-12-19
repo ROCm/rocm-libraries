@@ -171,11 +171,14 @@ namespace rocisa
 
             // TODO: confirm this is best strategy
             // Prefer registers present in last_dst_inst_idx; if both are present, select the one with the higher index.
+            // A source with no producer ranks below every source that has one.
+            auto producerRank = [&last_dst_inst_idx](const auto& reg) -> size_t {
+                auto it = last_dst_inst_idx.find(reg);
+                return it == last_dst_inst_idx.end() ? 0 : it->second + 1;
+            };
             auto src_it = std::max_element(
-                srcs.begin(), srcs.end(), [&last_dst_inst_idx](const auto& a, const auto& b) {
-                    return last_dst_inst_idx.find(a) != last_dst_inst_idx.end()
-                           && (last_dst_inst_idx.find(b) == last_dst_inst_idx.end()
-                               || last_dst_inst_idx[a] < last_dst_inst_idx[b]);
+                srcs.begin(), srcs.end(), [&producerRank](const auto& a, const auto& b) {
+                    return producerRank(a) < producerRank(b);
                 });
 
             do
@@ -193,8 +196,21 @@ namespace rocisa
 
                 size_t last_idx     = last_dst_inst_idx[src];
                 auto   dep_alu_type = inst_idx_delay_info[last_idx].type;
-                auto   inst_cnt     = delay_info[dep_alu_type].type_count
-                                - inst_idx_delay_info[last_idx].type_count;
+                // Distance in producer-type instructions, counting the producer itself. The
+                // running count already includes the current instruction only when it has
+                // the producer's type; otherwise the producer would read as distance 0.
+                auto inst_cnt = delay_info[dep_alu_type].type_count
+                                - inst_idx_delay_info[last_idx].type_count
+                                + (alu_type == dep_alu_type ? 0u : 1u);
+                if(dep_alu_type == DelayALUType::SALU)
+                {
+                    // SALU_CYCLE_n stalls issue for the cycles the scalar result still
+                    // needs, and those elapse with every instruction issued after the
+                    // producer, whatever its type. total_count already includes the
+                    // current instruction, so an immediate consumer is 1 away and any
+                    // later one has nothing left to wait for.
+                    inst_cnt = total_count - inst_idx_delay_info[last_idx].total_count;
+                }
                 if(inst_cnt > aluDepMax.at(dep_alu_type))
                 {
                     break;
