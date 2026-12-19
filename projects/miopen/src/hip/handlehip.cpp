@@ -1352,6 +1352,9 @@ rocblas_handle_ptr Handle::CreateRocblasHandle(miopenAcceleratorQueue_t stream) 
     rocblas_create_handle(&x);
     auto result = rocblas_handle_ptr{x};
     rocblas_set_stream(result.get(), stream);
+    // rocBLAS no longer allows atomics by default, which rules out its fast kernels for small m and n
+    // with a large k. CallGemm still turns them off for deterministic problems.
+    rocblas_set_atomics_mode(result.get(), rocblas_atomics_allowed);
     return result;
 }
 #endif
