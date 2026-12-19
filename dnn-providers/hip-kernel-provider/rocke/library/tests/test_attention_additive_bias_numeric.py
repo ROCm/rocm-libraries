@@ -69,6 +69,7 @@ from kernels import UnifiedAttentionProblem, run_unified_attention_torch
 from kernels.common.attention_unified import select_auto_path
 from rocke.numeric import storage
 from rocke.numeric.compare import assert_within_tolerance, tolerance_excess
+from rocke.numeric.fp8 import fp8e4m3fnuz_decode_table, fp8e4m3fnuz_round
 from rocke.runtime.device_array import DeviceArray
 from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch, current_device_arch_in
@@ -501,11 +502,14 @@ _FP8_KV_DTYPE_FNUZ = "fp8e4m3fnuz"  # gfx942 reads fnuz only
 def _fp8_cache(cache, scale, kv_dtype=_FP8_KV_DTYPE):
     """``cache / scale`` quantised to fp8: the device array the kernel reads and
     the float32 values it dequantises them to (codes * ``scale``)."""
-    codes = storage.encode(cache / scale, kv_dtype)
-    return (
-        DeviceArray(codes, kv_dtype),
-        storage.decode(codes, kv_dtype) * scale,
-    )
+    if kv_dtype == _FP8_KV_DTYPE_FNUZ:
+        # The shared storage codec has no fnuz type.
+        codes = np.asarray(fp8e4m3fnuz_round(cache / scale), np.uint8)
+        values = np.asarray(fp8e4m3fnuz_decode_table())[codes].astype(np.float32)
+    else:
+        codes = storage.encode(cache / scale, kv_dtype)
+        values = storage.decode(codes, kv_dtype)
+    return DeviceArray(codes, kv_dtype), values * scale
 
 
 def _nan_lse(total_q, hq):
