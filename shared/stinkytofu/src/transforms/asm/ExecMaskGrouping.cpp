@@ -94,33 +94,40 @@ void collapseExecMaskedRegions(BasicBlock& bb, AsmIRBuilder& builder, uint32_t w
             continue;
         }
 
-        int depth = 1;
+        bool sawSequentialNarrow = false;
         auto spanEnd = std::next(it);
         for (; spanEnd != bb.end(); ++spanEnd) {
             auto* cur = dyn_cast<StinkyInstruction>(spanEnd.getNodePtr());
             if (!cur) continue;
             if (isFullMaskReset(*cur, execReg)) {
-                if (--depth == 0) break;
+                break;
             } else if (isExecNarrowWrite(*cur, execReg)) {
-                ++depth;
+                // A sequential narrow write merges into the current span rather than
+                // opening a nested scope — both runs share a single EXEC_GROUP so the
+                // DAG scheduler sees one group boundary with no exposed narrow-mask gap.
+                sawSequentialNarrow = true;
             }
             // Other exec writes (s_or, s_and, saveexec, ...) are ignored as span
             // boundaries and fall naturally into the current span's children.
         }
-        if (spanEnd == bb.end()) {
+        if (spanEnd == bb.end() && !sawSequentialNarrow) {
+            // Simple unmatched span with no sequential replacement: leave flat.
             PASS_DEBUG(std::cerr << "[collapseExecMaskedRegions] unmatched exec narrow write, "
                                     "leaving ungrouped\n");
             ++it;
             continue;
         }
-        ++spanEnd;
+        // Advance past the closing full-mask reset.  For a trailing run with no
+        // reset (spanEnd == bb.end()) the group covers through bb.end() as-is.
+        if (spanEnd != bb.end())
+            ++spanEnd;
 
         std::vector<StinkyInstruction*> children;
         std::vector<StinkyRegister> unionSrc, unionDest;
         int totalIssue = 0, totalLatency = 0;
         for (auto cIt = it; cIt != spanEnd; ++cIt) {
             auto* child = dyn_cast<StinkyInstruction>(cIt.getNodePtr());
-            assert(child && "exec-masked span must contain only StinkyInstructions");
+            if (!child) continue;  // skip AsmDirective and other non-instruction IR
             children.push_back(child);
             unionSrc.insert(unionSrc.end(), child->getSrcRegs().begin(), child->getSrcRegs().end());
             unionDest.insert(unionDest.end(), child->getDestRegs().begin(),
