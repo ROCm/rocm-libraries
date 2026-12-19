@@ -956,6 +956,9 @@ inline auto GetCasesReduceCustomTestSet2()
         std::make_tuple(std::vector<size_t>{12, 11, 1}, std::vector<int>{0, 1, 2}, add, nan, noind, alphabeta),
         std::make_tuple(std::vector<size_t>{13, 4, 7, 7},std::vector<int>{0, 1, 2, 3}, add, nan, noind, alphabeta),
         std::make_tuple(std::vector<size_t>{64, 3, 280, 81}, std::vector<int>{0}, add, nonan, noind, alphabeta),
+        // blockwise with indices over more than one 512-element tile
+        std::make_tuple(std::vector<size_t>{300, 2, 400}, std::vector<int>{1, 2}, min, nonan, ind, alphabeta),
+        std::make_tuple(std::vector<size_t>{300, 2, 400}, std::vector<int>{1, 2}, max, nonan, ind, alphabeta),
     };
     // clang-format on
 
