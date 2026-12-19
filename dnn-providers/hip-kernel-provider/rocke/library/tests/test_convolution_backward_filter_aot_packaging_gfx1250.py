@@ -31,9 +31,9 @@ import json
 
 import pytest
 from builders.common.convolution_backward_filter import (
-    _DIRECT_PLACEHOLDERS,
     ABI_FOLD,
     ABI_WGRAD_REDUCE,
+    DIRECT_VARIANT_WGRAD_TILED,
     HELPER_VARIANT_FOLD,
     HELPER_VARIANT_WGRAD_REDUCE,
     KERNEL_FAMILY_WGRAD_HELPER,
@@ -47,8 +47,10 @@ from builders.common.convolution_backward_filter import (
     conv_wgrad_aot_reduce_fields,
     conv_wgrad_aot_runtime_candidates,
     conv_wgrad_aot_step_signature,
+    conv_wgrad_aot_spec_for_identity,
     fp32_dw_replicas,
     gfx1250_conv_wgrad_aot_problem_for_request,
+    gfx1250_conv_wgrad_aot_spec_for_identity,
     supports_conv_wgrad_aot,
     supports_gfx1250_conv_wgrad_aot,
     supports_gfx1250_conv_wgrad_aot_problem,
@@ -56,63 +58,15 @@ from builders.common.convolution_backward_filter import (
 from dispatch import grouped_convolution as gc
 
 _ARCH = "gfx1250"
-_IMPLICIT_CARRIED = (
-    "tile_m",
-    "tile_n",
-    "tile_k",
-    "warp_m",
-    "warp_n",
-    "warp_tile_m",
-    "warp_tile_n",
-    "warp_tile_k",
-    "pipeline",
-    "epilogue",
-    "vector_size_a",
-    "vector_size_b",
-    "vector_size_c",
-    "group_merge",
-    "ws_replicas",
-    "split_k",
-    "lds_k_pad",
-    "lds_layout",
-)
-_IMPLICIT_FLAGS = (
-    "lds_k_outer",
-    "grouped",
-    "prefetch_addr",
-    "prefetch_global_regs",
-    "two_stage",
-    "async_dma",
-    "unroll_k",
-)
 
 
 def _spec(identity) -> Gfx1250ConvWgradAotSpec:
     """The packaged instance of ``identity``, as make_conv_wgrad_aot_config
-    builds it."""
-    if not identity.is_direct:
-        values = {name: getattr(identity, name) for name in _IMPLICIT_CARRIED}
-        values.update({name: int(getattr(identity, name)) for name in _IMPLICIT_FLAGS})
-        extra = Gfx1250ConvWgradAotSpec.IMPLICIT_EXTRA_FIELDS
-        values.update({name: getattr(identity, name) for name in extra})
-        if identity.async_dma:
-            # The async copy picks its own A/B widths; the identity leaves them unset.
-            for name in ("vector_size_a", "vector_size_b"):
-                if values[name] is None:
-                    values[name] = 0
-        return Gfx1250ConvWgradAotSpec(
-            dtype=identity.dtype_a,
-            wave_size=identity.wave_size,
-            instance_id=identity.stable_hash(),
-            **values,
-        )
-    return Gfx1250ConvWgradAotSpec(
-        dtype=identity.dtype_a,
-        wave_size=identity.wave_size,
-        instance_id=identity.stable_hash(),
-        **_DIRECT_PLACEHOLDERS,
-        **aot_wgrad_direct_instance_fields(identity),
-    )
+    builds it.  Delegates to :func:`gfx1250_conv_wgrad_aot_spec_for_identity`."""
+    spec, reason = gfx1250_conv_wgrad_aot_spec_for_identity(identity)
+    if spec is None:
+        raise ValueError(f"not a packageable gfx1250 wgrad identity: {reason}")
+    return spec
 
 
 def _packaged_helpers(identity) -> list:
@@ -439,3 +393,97 @@ def test_the_wmma_default_epilogue_needs_no_cshuffle_for_the_packed_atomic():
     assert not TARGETS[_ARCH].packed_atomic_needs_cshuffle
     for spec in split:
         assert supports_gfx1250_conv_wgrad_aot(spec)[0]
+
+
+def test_aot_wgrad_direct_instance_fields_refuses_unsupported_arch():
+    """aot_wgrad_direct_instance_fields refuses an identity whose arch has no
+    packaged engine (line :841 of the adapter): a gfx1250 identity patched to an
+    unknown arch name raises ValueError naming the bad arch."""
+    import dataclasses
+
+    spec = next(s for s in _catalog() if s.is_direct and not s.is_helper)
+    identity = dataclasses.replace(spec.to_identity(), arch="gfx9999")
+    with pytest.raises(ValueError, match="gfx9999"):
+        aot_wgrad_direct_instance_fields(identity)
+
+
+def test_aot_wgrad_direct_instance_fields_refuses_gfx950_only_algorithm():
+    """aot_wgrad_direct_instance_fields refuses a gfx1250 identity whose
+    algorithm (direct_wgrad_tiled) is not in gfx1250's direct_variants (line
+    :848 of the adapter): the error names the algorithm and the arch."""
+    import dataclasses
+
+    spec = next(
+        s for s in _catalog() if s.is_direct and s.direct_variant == "direct_wgrad"
+    )
+    tiled_identity = dataclasses.replace(
+        spec.to_identity(), algorithm=DIRECT_VARIANT_WGRAD_TILED
+    )
+    with pytest.raises(ValueError, match="no packaged wgrad launch"):
+        aot_wgrad_direct_instance_fields(tiled_identity)
+
+
+def test_aot_wgrad_direct_instance_fields_refuses_wave_size_knob_mismatch():
+    """A gfx1250 wave32 identity whose knobs state wave_size=64 is refused by
+    aot_wgrad_direct_instance_fields (line :877 of the adapter): the knob must
+    match the identity's own wave_size field."""
+    import dataclasses
+    import json
+
+    # direct_wgrad is in _GFX1250_WAVE_KNOB_VARIANTS so its identity carries
+    # wave_size as a knob; replace it with 64 (gfx1250 is wave32 → mismatch).
+    spec = next(
+        s for s in _catalog() if s.is_direct and s.direct_variant == "direct_wgrad"
+    )
+    identity = spec.to_identity()
+    knobs = json.loads(identity.knobs)
+    assert knobs.get("wave_size") == identity.wave_size  # sanity: knob is there
+    bad_knobs = dict(knobs, wave_size=64)
+    bad_identity = dataclasses.replace(
+        identity, knobs=json.dumps(bad_knobs, sort_keys=True)
+    )
+    with pytest.raises(ValueError, match="wave_size"):
+        aot_wgrad_direct_instance_fields(bad_identity)
+
+
+def test_async_chunk_nonzero_on_direct_spec_is_refused():
+    """A direct instance must leave IMPLICIT_EXTRA_FIELDS (async_chunk_a,
+    async_chunk_b) at 0 (line :1614 of the adapter): a nonzero value is refused
+    by supports_gfx1250_conv_wgrad_aot even if async_dma is not set."""
+    spec = next(s for s in _catalog() if s.is_direct and not s.is_helper)
+    assert spec.async_chunk_a == 0 and spec.async_chunk_b == 0  # sanity
+    bad = dataclasses.replace(spec, async_chunk_a=4)
+    ok, why = supports_gfx1250_conv_wgrad_aot(bad)
+    assert not ok and "async_chunk_a" in why, why
+
+
+def test_async_dma_without_chunk_width_is_refused():
+    """An implicit-GEMM instance with async_dma set must supply a positive
+    async_chunk_a and async_chunk_b (line :1848 of the adapter): async_dma=1
+    with async_chunk_a=0 is refused by supports_gfx1250_conv_wgrad_aot."""
+    spec = next(
+        s for s in _catalog() if not s.is_direct and not s.two_stage and s.async_dma
+    )
+    assert spec.async_chunk_a > 0 and spec.async_chunk_b > 0  # sanity
+    bad = dataclasses.replace(spec, async_chunk_a=0)
+    ok, why = supports_gfx1250_conv_wgrad_aot(bad)
+    assert not ok and "async_chunk_a" in why, why
+
+
+def test_direct_ws_replicas_zero_is_refused_on_two_stage_direct():
+    """A two-stage direct family in fp32_dw_variants requires direct_ws_replicas
+    >= 1 (line :1704 of the adapter): direct_ws_replicas=0 is refused for
+    direct_wgrad instances on gfx1250."""
+    # direct_wgrad is in both DIRECT_WGRAD_TWO_STAGE and fp32_dw_variants on gfx1250
+    spec = next(
+        s
+        for s in _catalog()
+        if s.is_direct
+        and not s.is_helper
+        and s.direct_variant == "direct_wgrad"
+        and s.direct_ws_replicas >= 1
+    )
+    assert supports_gfx1250_conv_wgrad_aot(spec)[0]  # sanity: good spec passes
+    bad = dataclasses.replace(spec, direct_ws_replicas=0)
+    ok, why = supports_gfx1250_conv_wgrad_aot(bad)
+    assert not ok and "direct_ws_replicas" in why, why

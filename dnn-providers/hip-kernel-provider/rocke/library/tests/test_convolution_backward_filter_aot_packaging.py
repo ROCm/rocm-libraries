@@ -28,7 +28,6 @@ import functools
 
 import pytest
 from builders.common.convolution_backward_filter import (
-    _DIRECT_PLACEHOLDERS,
     ABI_FOLD,
     ABI_WGRAD_REDUCE,
     HELPER_VARIANT_FOLD,
@@ -43,61 +42,21 @@ from builders.common.convolution_backward_filter import (
     gfx950_conv_wgrad_aot_reduce_fields,
     gfx950_conv_wgrad_aot_runtime_candidates,
     gfx950_conv_wgrad_aot_split_k,
+    gfx950_conv_wgrad_aot_spec_for_identity,
     gfx950_conv_wgrad_aot_step_signature,
     supports_gfx950_conv_wgrad_aot,
     supports_gfx950_conv_wgrad_aot_problem,
 )
 from dispatch import grouped_convolution as gc
 
-_IMPLICIT_CARRIED = (
-    "tile_m",
-    "tile_n",
-    "tile_k",
-    "warp_m",
-    "warp_n",
-    "warp_tile_m",
-    "warp_tile_n",
-    "warp_tile_k",
-    "pipeline",
-    "epilogue",
-    "vector_size_a",
-    "vector_size_b",
-    "vector_size_c",
-    "group_merge",
-    "ws_replicas",
-    "split_k",
-    "lds_k_pad",
-    "lds_layout",
-)
-_IMPLICIT_FLAGS = (
-    "lds_k_outer",
-    "grouped",
-    "prefetch_addr",
-    "prefetch_global_regs",
-    "two_stage",
-    "async_dma",
-    "unroll_k",
-)
-
 
 def _spec(identity) -> Gfx950ConvWgradAotSpec:
     """The packaged instance of ``identity``, as make_conv_wgrad_aot_config
-    builds it."""
-    if not identity.is_direct:
-        return Gfx950ConvWgradAotSpec(
-            dtype=identity.dtype_a,
-            wave_size=identity.wave_size,
-            instance_id=identity.stable_hash(),
-            **{name: getattr(identity, name) for name in _IMPLICIT_CARRIED},
-            **{name: int(getattr(identity, name)) for name in _IMPLICIT_FLAGS},
-        )
-    return Gfx950ConvWgradAotSpec(
-        dtype=identity.dtype_a,
-        wave_size=identity.wave_size,
-        instance_id=identity.stable_hash(),
-        **_DIRECT_PLACEHOLDERS,
-        **aot_wgrad_direct_instance_fields(identity),
-    )
+    builds it.  Delegates to :func:`gfx950_conv_wgrad_aot_spec_for_identity`."""
+    spec, reason = gfx950_conv_wgrad_aot_spec_for_identity(identity)
+    if spec is None:
+        raise ValueError(f"not a packageable gfx950 wgrad identity: {reason}")
+    return spec
 
 
 def _packaged_helper(identity):

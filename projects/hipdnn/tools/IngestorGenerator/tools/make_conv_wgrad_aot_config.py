@@ -365,9 +365,7 @@ def instance_spec(identity_dict: dict, arch: str = DEFAULT_ARCH):
             None,
             f"not an identity of the {arch} wgrad engine (arch {identity.arch!r})",
         )
-    if identity.is_direct:
-        return _direct_instance_spec(identity)
-    return _implicit_instance_spec(identity)
+    return _adapter().conv_wgrad_aot_spec_for_identity(identity, arch=arch)
 
 
 def instance_specs(identities: list, jobs: int = 1, arch: str = DEFAULT_ARCH) -> list:
@@ -376,118 +374,6 @@ def instance_specs(identities: list, jobs: int = 1, arch: str = DEFAULT_ARCH) ->
     return _common.map_identities(
         functools.partial(instance_spec, arch=arch), identities, jobs
     )
-
-
-def _checked(spec):
-    adapter = _adapter()
-    ok, reason = adapter.supports_conv_wgrad_aot(spec)
-    return (spec, "") if ok else (None, reason)
-
-
-_IMPLICIT_CARRIED = (
-    "tile_m",
-    "tile_n",
-    "tile_k",
-    "warp_m",
-    "warp_n",
-    "warp_tile_m",
-    "warp_tile_n",
-    "warp_tile_k",
-    "pipeline",
-    "epilogue",
-    "vector_size_a",
-    "vector_size_b",
-    "vector_size_c",
-    "group_merge",
-    "ws_replicas",
-    "split_k",
-    "lds_k_pad",
-    "lds_layout",
-)
-_IMPLICIT_FLAGS = (
-    "lds_k_outer",
-    "grouped",
-    "prefetch_addr",
-    "prefetch_global_regs",
-    "two_stage",
-    "async_dma",
-    "unroll_k",
-)
-
-
-def _implicit_instance_spec(identity):
-    if (identity.direction, identity.algorithm) != ("wgrad", "implicit_gemm"):
-        return None, (
-            f"not a wgrad implicit-GEMM identity "
-            f"({identity.arch}, {identity.direction}, {identity.algorithm})"
-        )
-    if not identity.dtype_a == identity.dtype_b == identity.dtype_d:
-        return None, "mixed operand dtypes are not packaged"
-    if identity.dtype_a not in _common.DTYPES:
-        return None, "the packaged wgrad contract supports fp16 or bf16 only"
-    values = {name: getattr(identity, name) for name in _IMPLICIT_CARRIED}
-    values.update({name: int(getattr(identity, name)) for name in _IMPLICIT_FLAGS})
-    extra = _implicit_extra_fields(identity.arch)
-    values.update({name: getattr(identity, name) for name in extra})
-    if identity.async_dma and extra:
-        # The async copy picks its own A/B widths; the identity leaves them unset.
-        for name in ("vector_size_a", "vector_size_b"):
-            if values[name] is None:
-                values[name] = 0
-    spec = _spec_cls(identity.arch)(
-        dtype=identity.dtype_a,
-        wave_size=identity.wave_size,
-        instance_id=identity.stable_hash(),
-        **values,
-    )
-    return _checked(spec)
-
-
-def _direct_instance_spec(identity):
-    """A wgrad direct or helper identity: the direct sweep must be able to
-    build it, and the packaged launch must run (or load) its algorithm."""
-    from benchmarks.common.direct_kernel_sweep import direct_job_for_identity
-
-    adapter = _adapter()
-    if identity.algorithm not in adapter.AOT_WGRAD_DIRECT_ALGORITHMS:
-        return None, (
-            f"direct algorithm {identity.algorithm!r} has no packaged wgrad launch "
-            f"(supported: {sorted(adapter.AOT_WGRAD_DIRECT_ALGORITHMS)})"
-        )
-    if not identity.dtype_a == identity.dtype_b == identity.dtype_d:
-        return None, "mixed operand dtypes are not packaged"
-    try:
-        direct_job_for_identity(identity)
-        fields = adapter.aot_wgrad_direct_instance_fields(identity)
-    except (LookupError, TypeError, ValueError) as exc:
-        return None, str(exc)
-    spec = _spec_cls(identity.arch)(
-        dtype=identity.dtype_a,
-        tile_m=0,
-        tile_n=0,
-        tile_k=0,
-        warp_m=0,
-        warp_n=0,
-        warp_tile_m=0,
-        warp_tile_n=0,
-        warp_tile_k=0,
-        wave_size=identity.wave_size,
-        pipeline="direct",
-        epilogue="direct",
-        vector_size_a=0,
-        vector_size_b=0,
-        vector_size_c=0,
-        lds_k_outer=0,
-        grouped=0,
-        # The dataclass default (-1) is the implicit-GEMM "auto, unresolved"
-        # sentinel; a direct instance's placeholder is 1 ("no split" -- see
-        # _DIRECT_PLACEHOLDERS), the only value a descriptor may ship for a
-        # field a binary did not leave undecided.
-        split_k=1,
-        instance_id=identity.stable_hash(),
-        **fields,
-    )
-    return _checked(spec)
 
 
 # ---------------------------------------------------------------------------
