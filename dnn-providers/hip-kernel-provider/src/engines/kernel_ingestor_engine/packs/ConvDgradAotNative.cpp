@@ -782,7 +782,8 @@ std::optional<direct_label::Instance> directLabelInstance(const KernelDefinition
            && instance->family != direct_label::Family::WIN_DGRAD
            && instance->family != direct_label::Family::SMALLC_DGRAD
            && instance->family != direct_label::Family::RR
-           && instance->family != direct_label::Family::TAP1D)
+           && instance->family != direct_label::Family::TAP1D
+           && instance->family != direct_label::Family::PP_FWD)
        || instance->label.dtype != *dtype
        || (instance->family == direct_label::Family::RR) == kernel.sources.empty())
     {
@@ -905,7 +906,8 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched,
                              const dgrad::Plan& plan,
                              bool dxInPlace,
                              bool flipFilter = false,
-                             bool wInPlace = false)
+                             bool wInPlace = false,
+                             bool flipFromNhwc = false)
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
@@ -918,7 +920,8 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched,
                             p.c / p.groups,
                             p.y * p.x,
                             g.tensorBytes[1],
-                            flipFilter},
+                            flipFilter,
+                         flipFromNhwc},
          conv_nchw::Operand{dxInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
                             false,
                             p.n,
@@ -1156,10 +1159,22 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     const bool prepFlip = (prepared.flex && !prepared.flex->ds && !prepared.flex->wt
                            && kernel.sources.empty())
                           || (prepared.label
-                              && prepared.label->family == direct_label::Family::TAP1D);
+                              && (prepared.label->family == direct_label::Family::TAP1D
+                                  || prepared.label->family == direct_label::Family::PP_FWD));
+    // On an NHWC graph the same filter copy is made from KYXC (one prep launch).
+    const bool flipNhwc = prepFlip && matched.layouts[0] == conv_aot::Layout::NHWC
+                          && matched.layouts[1] == conv_aot::Layout::NHWC
+                          && matched.layouts[2] == conv_aot::Layout::NHWC;
+    // The pp forward label serves NHWC graphs only (NCHW graphs keep their candidate set).
+    if(prepared.label && prepared.label->family == direct_label::Family::PP_FWD && !flipNhwc)
+    {
+        return std::nullopt;
+    }
     if(prepFlip
-       && (matched.layouts[0] != conv_aot::Layout::NCHW
-           || matched.layouts[1] != conv_aot::Layout::NCHW || matched.problem.groups != 1
+       && ((!flipNhwc
+            && (matched.layouts[0] != conv_aot::Layout::NCHW
+                || matched.layouts[1] != conv_aot::Layout::NCHW))
+           || matched.problem.groups != 1
            || !conv_nchw::flipFilterServed(E.name, archiveOf(kernel))))
     {
         return std::nullopt;
@@ -1218,7 +1233,7 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    auto staging = stagingOf(matched, *plan, outNchw > 0, prepFlip, patchNchw);
+    auto staging = stagingOf(matched, *plan, outNchw > 0, prepFlip, patchNchw, flipNhwc);
     if(!conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
     {
         return std::nullopt;

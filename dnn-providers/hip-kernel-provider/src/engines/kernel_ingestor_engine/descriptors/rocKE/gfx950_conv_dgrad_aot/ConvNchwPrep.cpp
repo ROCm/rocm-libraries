@@ -431,7 +431,8 @@ extern "C" __global__ void __launch_bounds__(prep::BLOCK_THREADS)
             const int64_t rest = i / k;
             const int64_t ci = rest / taps;
             const int64_t tap = rest % taps;
-            dst[i] = src[(ki * c + ci) * taps + (taps - 1 - tap)];
+            dst[i] = task.variant == 0 ? src[(ki * c + ci) * taps + (taps - 1 - tap)]
+                                       : src[(ki * taps + (taps - 1 - tap)) * c + ci];
         }
         break;
     }

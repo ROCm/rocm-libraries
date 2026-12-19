@@ -76,6 +76,9 @@ LABEL_ALGORITHMS = {
         # the 1-D stride-1 dgrad as the tap1d forward over dY: the engine's NCHW prep launch
         # flips the filter (taps reversed, C and K swapped), so NCHW graphs only
         "direct_fwd_tap1d_mfma",
+        # the stride-1 dgrad as the pp forward over dY, reading the filter the engine's prep
+        # launch flips (NHWC and NCHW graphs)
+        "direct_fwd_pp_mfma",
     ),
 }
 

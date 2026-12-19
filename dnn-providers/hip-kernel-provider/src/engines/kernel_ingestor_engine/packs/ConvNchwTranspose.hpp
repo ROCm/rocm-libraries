@@ -91,6 +91,9 @@ struct Operand
     /// A dgrad filter whose NHWC copy is the filter of the forward problem over dY (taps
     /// reversed, channels swapped: prep::Kind::FLIP_SWAP) instead of the plain transpose.
     bool flipFilter = false;
+    /// With flipFilter: the graph's filter is NHWC (KYXC), so the NHWC copy is made from it
+    /// (an NCHW operand's copy is made from KCYX); the one operand of an NHWC graph staged.
+    bool flipFromNhwc = false;
 
     /// The transpose between the graph's NCHW tensor and its NHWC copy: NCHW to NHWC for
     /// an input, NHWC to NCHW for an output.
@@ -112,6 +115,8 @@ struct StagedOperand
     /// The copy is the flipped, channel-swapped filter (Operand::flipFilter); only the
     /// merged ConvNchwPrep launch makes it.
     bool flip = false;
+    /// With flip: the source filter is NHWC (KYXC).
+    bool flipFromNhwc = false;
 };
 
 /// The NHWC copies of a convolution's NCHW operands. The convolution's own workspace keeps
@@ -148,13 +153,18 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
     for(size_t i = 0; i < operands.size(); ++i)
     {
         const auto& operand = operands[i];
-        if(operand.layout != Layout::NCHW)
+        if(operand.layout != Layout::NCHW && !operand.flipFromNhwc)
         {
             continue;
         }
         const auto offset = alignStaging(end);
-        staging.operands.push_back(
-            {i, operand.input, operand.transpose(), offset, operand.bytes, operand.flipFilter});
+        staging.operands.push_back({i,
+                                    operand.input,
+                                    operand.transpose(),
+                                    offset,
+                                    operand.bytes,
+                                    operand.flipFilter,
+                                    operand.flipFromNhwc});
         end = offset + operand.bytes;
     }
     staging.workspaceBytes = end;
@@ -745,6 +755,7 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
             task->batch = static_cast<int32_t>(f.batch);
             task->rows = static_cast<int32_t>(f.rows);
             task->cols = static_cast<int32_t>(f.cols);
+            task->variant = operand.flipFromNhwc ? 1 : 0;
             plan.transposes.push_back(operand);
             continue;
         }
@@ -801,7 +812,9 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
         std::copy(table.begin(), table.end(), plan.args.words);
         plan.tableTask = count - 1;
     }
-    if(count < 2)
+    // An NHWC graph's only task is its filter's flipped copy: nothing to merge, one launch.
+    const bool nhwcFlipOnly = count == 1 && !plan.transposes.empty() && plan.transposes[0].flipFromNhwc;
+    if(count < 2 && !nhwcFlipOnly)
     {
         return std::nullopt;
     }

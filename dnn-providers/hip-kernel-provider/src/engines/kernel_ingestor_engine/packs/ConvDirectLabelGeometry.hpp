@@ -793,7 +793,8 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         plan.kernargs = detail::dgradKernargs(*p);
         return plan;
     }
-    if(s.family != Family::PP_DGRAD && s.family != Family::RR && s.family != Family::TAP1D)
+    if(s.family != Family::PP_DGRAD && s.family != Family::PP_FWD && s.family != Family::RR
+       && s.family != Family::TAP1D)
     {
         return std::nullopt;
     }
@@ -840,6 +841,13 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
             return std::nullopt;
         }
         return detail::forwardOn(s, t);
+    }
+    // pp_fwd: the forward pp kernel over dY on the transposed problem (its caps are the
+    // transposed problem's), reading the filter the engine's prep launch flips; ungrouped.
+    if(s.family == Family::PP_FWD
+       && (p->groups != 1 || !detail::capsServe(s.label.caps, t) || !detail::dimsServe(t)))
+    {
+        return std::nullopt;
     }
     // The forward validator on the transposed problem: stride 1, undilated, square odd
     // 'same' filters (baked), so the transposed output is dX's extent.
