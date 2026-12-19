@@ -6,6 +6,7 @@
 #include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace hn     = roc::hostnumerics;
 namespace client = hipblaslt::hostnumerics;
@@ -38,5 +39,52 @@ TEST(HostUnitMatrixInitialization, MixedInfinitiesRejectIntegerStorage)
                                               {.forceNaN = forceNaN}),
                      std::invalid_argument)
             << "forceNaN = " << forceNaN;
+    }
+}
+
+// Complex FP16 and BF16 matrices are initialized as rows of components: row 2k holds the real
+// parts of complex row k and row 2k + 1 the imaginary parts.
+TEST(HostUnitMatrixInitialization, ComplexAccumulatorProbeFillsInterleavedComponents)
+{
+    constexpr hn::ScalarConversionOptions exact{hn::IntegerRounding::TowardZero,
+                                                hn::IntegerOverflow::ModuloWrap};
+    // K = 4 complex rows of B in 3 columns with a leading dimension of 5.
+    const hn::Layout b(hn::Shape{4, 3}, {1, 5}, 0);
+    const hn::Layout a(hn::Shape{2, 4}, {1, 2}, 0);
+    for(const auto [type, magnitude] :
+        {std::pair{HIP_C_16F, 2048.0}, std::pair{HIP_C_16BF, 1.0078125}})
+    {
+        SCOPED_TRACE(static_cast<int>(type));
+        const auto component = *client::getInterleavedComplexComponentType(type);
+        const auto rowsB     = client::interleavedComplexRowsLayout(b);
+        ASSERT_TRUE(rowsB.shape() == (hn::Shape{8, 3}));
+        EXPECT_EQ(rowsB.stride(0), 1);
+        EXPECT_EQ(rowsB.stride(1), 10);
+
+        const auto initialize = [&](client::MatrixRole role, const hn::Layout& rows) {
+            hn::Tensor tensor(component, rows);
+            client::initializeMatrix(tensor,
+                                     role,
+                                     hipblaslt_initialization::fp16_accumulator_probe,
+                                     0,
+                                     {.interleavedComplexRows = true});
+            return tensor;
+        };
+        const auto probeB = initialize(client::MatrixRole::B, rowsB);
+        for(size_t i = 0; i < 8; ++i)
+            for(size_t j = 0; j < 3; ++j)
+                EXPECT_EQ(probeB.loadAs<double>({i, j}, exact),
+                          i % 2 != 0 ? 0.0 : (i / 2 < 2 ? magnitude : -magnitude))
+                    << i << ", " << j;
+
+        const auto rowsA  = client::interleavedComplexRowsLayout(a);
+        const auto probeA = initialize(client::MatrixRole::A, rowsA);
+        const auto probeC = initialize(client::MatrixRole::C, rowsA);
+        for(size_t i = 0; i < 4; ++i)
+            for(size_t j = 0; j < 4; ++j)
+            {
+                EXPECT_EQ(probeA.loadAs<double>({i, j}, exact), 1.0);
+                EXPECT_EQ(probeC.loadAs<double>({i, j}, exact), 0.0);
+            }
     }
 }

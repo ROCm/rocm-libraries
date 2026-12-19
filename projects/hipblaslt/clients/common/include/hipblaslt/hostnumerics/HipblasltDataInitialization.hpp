@@ -140,6 +140,9 @@ namespace hipblaslt::hostnumerics
         IntegerExactOptions            integerExact;
         // The batch index of the tensor's first batch, which MAF seeds use.
         size_t batchIndex = 0;
+        // The destination holds interleaved complex FP16 or BF16 components as rows (see
+        // interleavedComplexRowsLayout). Only fp16_accumulator_probe depends on this.
+        bool interleavedComplexRows = false;
     };
 
     void initializeMatrix(::roc::hostnumerics::Tensor        destination,
