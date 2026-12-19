@@ -176,6 +176,7 @@ set(_ROCKE_LIBRARY_HOST_TESTS
     "test_build_time_imports.py"
     "dispatch/test_core_helpers.py"
     "test_early_stop.py"
+    "test_bench_dense_qkla_combine.py"
     "test_calibrate_occupancy.py")
 rocke_library_pytest_entry(rocke_library_host_pytest
   TESTS ${_ROCKE_LIBRARY_HOST_TESTS}
