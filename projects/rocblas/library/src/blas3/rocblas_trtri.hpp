@@ -596,6 +596,7 @@ rocblas_trtri_diagonal_kernel(rocblas_fill     uplo,
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
 
         // each hip thread Block compute a inverse of a IB * IB diagonal block of A
 
