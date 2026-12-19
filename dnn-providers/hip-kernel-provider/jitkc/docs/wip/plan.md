@@ -2,12 +2,12 @@
 
 # Plan
 
-This is the single plan for jitkc. Each item ends with its **gate**: the check that closes it. What works today
+This is the single plan for jitKC. Each item ends with its **gate**: the check that closes it. What works today
 is in [status](status.md); open questions are in [open decisions](open-decisions.md).
 
 ## Goal
 
-- **jitkc is hipDNN's kernel compiler,** designed so it could grow into a product later. Its first consumer is
+- **jitKC is hipDNN's kernel compiler,** designed so it could grow into a product later. Its first consumer is
   hipDNN, through the hip kernel provider.
 - **What it gives hipDNN:**
   - **build-time AOT from source:** kernels compile during the hipDNN build, so no prebuilt code objects are
@@ -19,68 +19,68 @@ is in [status](status.md); open questions are in [open decisions](open-decisions
 
 ## MVP: what this branch needs before it lands
 
-jitkc lands with `HIPKERNELPROVIDER_ENABLE_JITKC` off, so the MVP proves two things: with the flag off nothing
-changes, and with it on the trial engines work. Everything that only matters for turning the flag on by default
-is under [Before default on](#before-default-on).
+jitKC lands as a core library: the compiler, the standard library, the knowledge base, their tools and tests, and the
+hip kernel provider's generic jitKC adapter. **No engine ships in this pull request.** The production kernels arrive
+in separate pull requests, each with its engines in the provider: the convolutions, then the normalizations. jitKC
+lands with `HIPKERNELPROVIDER_ENABLE_JITKC` off.
+
+The MVP gates involve no engine runs. They are test coverage and successful test runs. Everything that only matters
+for turning the flag on by default is under [Before default on](#before-default-on).
 
 | Item | State |
 |---|---|
-| 6, 7, 8 | Done |
-| 9 | Done in substance: every gap the trial found is fixed on this branch |
-| 1, 3, 4, 5 | Built and tested during development; to be confirmed at the landing tip, where CI and GPU validation are pending |
-| 2 | Pending: the flag-off package comparison with `develop` has not been run |
+| 7, 8, 9 | Done |
+| 1, 2, 3, 6 | To be confirmed at the landing tip |
+| 4 | Pending: the scheduled GPU run of the test kernels on each supported family |
+| 5 | Pending: the flag-off comparison with `develop` |
 | 10 | In review: licence coverage, README and docs brought to the tip |
 | 11 | Pending: the deep review of the landing branch |
 | 12 | Pending: the landing PR |
 
-1. **Trial engines with AOT and JIT fallback.** `jitkc:rmsnorm` and the convolution engines (one
-   `hkp_engine.cmake` each), built by `HkpJitkcAot.cmake` under `HIPKERNELPROVIDER_ENABLE_JITKC`. Unfused
-   graphs run the shipped object; fused graphs and knob vectors outside the catalog compile JIT.
-   - **Gate:** the provider builds with the option on and off; every `jitkc_aot_verify_<engine>` check passes.
-2. **Nothing changes with jitkc off.** The provider's build, packed content and packages match `develop`, and
-   the existing engines, convolutions included, behave as before.
-   - **Gate:** with the flag off, the packed content and packages match `develop`, and hipDNN's convolution test
-     bundles give the same results as on `develop`.
-   - **State:** pending.
-3. **TheRock multi-arch dry run, jitkc off.** TheRock's multi-arch CI builds the branch.
-   - **Gate:** the dry run is green and its packages match `develop`.
-   - **State:** to be confirmed at the tip.
-4. **CI.** The Linux superbuild lane builds jitkc and runs its `nogpu` tests and the AOT verify checks (slow
-   tests nightly). The Windows lane builds with jitkc off and guards that build.
-   - **Gate:** both lanes are green on the landing PR.
-   - **State:** to be confirmed at the tip.
-5. **GPU validation on gfx950, gfx942 and gfx1151.**
-   - **Gate:** on each GPU, jitkc's `gpu` tests and the jitkc integration lanes pass; each engine runs its AOT
-     object for an unfused graph and compiles JIT for a fused graph or an uncatalogued knob vector, both
-     matching the reference.
-   - **State:** to be confirmed at the tip.
-6. **The kernel language.** Done: kernel code is jkl, run by jitkc's own interpreter (`src/jkl`), with no
+1. **Every layer has its assigned tests, each with an oracle.** The compiler, the standard library, the tools,
+   the kernel-tree contract (`tests/kernel_tree`) and the provider's adapter each have the suites the
+   [testing strategy](testing-strategy.md#structure) assigns them, and every test names its oracle
+   ([`kb/policy/testing.md`](../../kb/policy/testing.md)).
+   - **Gate:** every compiler path a removed or future kernel depends on is exercised by a test kernel; every std
+     module has a self-test.
+2. **The test-signal rules hold.** No snapshot gates, nothing passes by doing nothing, registered means run, no
+   skip counted as a pass ([keeping CI green](testing-strategy.md#keeping-ci-green)).
+   - **Gate:** a review of the registered tests finds none that can pass without checking anything.
+3. **Superbuild CI.** The hipDNN superbuild CI builds jitKC in its Linux and Windows jobs and runs its `nogpu`
+   tests, with slow tests nightly. Every TheRock build has jitKC off; a dispatch of TheRock Multi-Arch CI with
+   `enable_jitkc` set builds it on for one run.
+   - **Gate:** the jitKC steps are green on the landing PR and on the nightly.
+4. **GPU runs of the test kernels.** jitKC's `gpu`-labelled tests (C API, standard-library self-tests,
+   `jitkc-tools run` on the test kernels, the kernel tree example) on each supported family.
+   - **Gate:** a scheduled run on each supported family is green.
+5. **Nothing changes with jitKC off.** The provider's build, packed content and packages match `develop`, and the
+   existing engines behave as before.
+   - **Gate:** with the flag off, the build, the packed content and the packages match `develop`; TheRock's
+     multi-arch dry run is green.
+6. **The generic adapter, end to end, with a test-only kernel.** The provider's adapter (matching, the JIT, AOT and
+   prebuilt paths, worker discovery, `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`) runs jitKC's test kernel `rownorm`,
+   which no engine ships: host cases from jitKC's source tree, device cases on its AOT objects packed into the
+   `jitkc_fixtures` test root.
+   - **Gate:** the adapter's host and device cases pass on each supported family.
+7. **The kernel language.** Done: kernel code is jkl, run by jitKC's own interpreter (`src/jkl`), with no
    third-party language runtime ([jkl.md](../../kb/language/jkl.md)).
-7. **Device `while_`, `break_` and `continue_`.** Loops with a data-dependent end and early exits (persistent and
+8. **Device `while_`, `break_` and `continue_`.** Loops with a data-dependent end and early exits (persistent and
    stream-K tile loops, skipping masked or empty work, searches), on every supported target, with the
-   `for_`-style explicit carried values. The new convolutions use them.
+   `for_`-style explicit carried values.
    - **Gate:** existing kernels keep identical code objects; the new tests (uniform and divergent conditions,
      nesting, carried values, zero-trip loops, one decline per misuse) pass, and the GPU tests pass on gfx950,
      gfx942 and gfx1151.
    - **State:** done.
-8. **Windows guardrails.** jitkc's output does not depend on the OS, and what breaks Windows fails on Linux too.
-   - One portability check over all of jitkc's C and C++ and std's jkl (`jitkc_portable`): compiler extensions,
+9. **Windows guardrails.** jitKC's output does not depend on the OS, and what breaks Windows fails on Linux too.
+   - One portability check over all of jitKC's C and C++ and std's jkl (`jitkc_portable`): compiler extensions,
      platform code outside the platform layer, the environment, locale, paths, C runtime text for doubles and
-     inexact generation-time math (kernel trees: `jitkc_kernels_tree`).
-   - Doubles print through jitkc's own formatter (`src/core/float_text.h`) in jkl, BIR and code-object
+     inexact generation-time math (kernel trees: `check_kernel_tree.py`).
+   - Doubles print through jitKC's own formatter (`src/core/float_text.h`) in jkl, BIR and code-object
      metadata, recorded against Lua 5.4.7 (`jitkc_float_text`, the `float_text_*` jkl cases).
    - The worker's failure exit is 70, so a crash is classified the same on Linux and Windows.
    - **Gate:** `jitkc_portable`, `jitkc_float_text` and the jkl semantics pass; compile, enumerate and
-     `jitkc hipdnn` output on Linux is byte-identical to the previous tip; jitkc's `nogpu` tests pass on Windows.
+     `jitkc hipdnn` output on Linux is byte-identical to the previous tip; jitKC's `nogpu` tests pass on Windows.
    - **State:** done.
-9. **Conv trial port (input to the MVP).** Before the MVP lands, the new convolutions are ported on a branch off
-   this one, as a test that jitkc provides everything those kernels need. Findings feed fixes into the MVP
-   branch.
-   - **Gate:** the trial found no missing core functionality, or each gap is fixed on the MVP branch or
-     scheduled.
-   - **State:** done in substance. Every gap the trial found is fixed on this branch, among them the launch and
-     integer-parameter range checks, the convolution operations for `jitkc-tools run`, the emulator test tooling
-     and KB pitfalls 43 and 44.
 10. **Licensing, README and docs.** `THIRD_PARTY_LICENSES.md` covers every derived file (today only
     `src/jkl/sort_lua_derived.cpp`, from Lua's `ltablib.c`, MIT); the README, the docs and the
     [reviewer guide](../reviewer-guide.md) match the landing tip.
@@ -95,35 +95,36 @@ is under [Before default on](#before-default-on).
 
 ## Before default on
 
-These follow the MVP. Each matters once jitkc is built on.
+These follow the MVP. Each matters once jitKC is built on.
 
-1. **TheRock multi-arch build with jitkc on.**
+1. **TheRock multi-arch build with jitKC on**, through a dispatch with `enable_jitkc` set.
    - **Gate:** the multi-arch build passes and each architecture's AOT catalog builds.
-2. **Packages with jitkc on.** The Linux and Windows wheels, and the tar.gz, deb and rpm packages.
-   - **Gate:** each installs and runs a jitkc engine from the installed tree.
-3. **Windows build and install in TheRock** with jitkc on. Today the Windows lane builds with it off.
-   - **Gate:** TheRock's Windows build installs hipDNN with jitkc on; the full suite on Windows is phase 10 of
+2. **Packages with jitKC on.** The Linux and Windows wheels, and the tar.gz, deb and rpm packages.
+   - **Gate:** each installs and runs a jitKC engine from the installed tree.
+3. **Windows build and install in TheRock** with jitKC on. Every TheRock build, Windows included, has it off.
+   - **Gate:** TheRock's Windows build installs hipDNN with jitKC on; the full suite on Windows is phase 10 of
      the longer term.
-4. **Install layout.** jitkc's parts sit beside the hip kernel provider and are found as its peers, never
-   preloaded: `jitkc-worker` beside the plugin (installed there today), the jitkc client in or beside the
+4. **Install layout.** jitKC's parts sit beside the hip kernel provider and are found as its peers, never
+   preloaded: `jitkc-worker` beside the plugin (installed there today), the jitKC client in or beside the
    plugin, the standard library under the install prefix.
    - **Gate:** an installed tree, with no build or source tree and no `LD_LIBRARY_PATH` or `LD_PRELOAD`, compiles
      and runs a JIT kernel.
 5. **Hermetic dependencies.** Every build dependency comes from the ROCm SDK or is declared to DevOps: the LLVM
-   shared library (`libLLVM.so`, or `LLVM-C.dll` on Windows), `amd_comgr` and `nlohmann_json`. jitkc vendors no
+   shared library (`libLLVM.so`, or `LLVM-C.dll` on Windows), `amd_comgr` and `nlohmann_json`. jitKC vendors no
    third-party runtime.
-   - **Gate:** TheRock's hermetic build with jitkc on finds every dependency in its own SDK.
+   - **Gate:** TheRock's hermetic build with jitKC on finds every dependency in its own SDK.
 6. **Hardening and testing.** Signing of the shipped binaries (the plugin, `jitkc-worker`, the CLI), an ASAN
    lane, test projects arranged as hipDNN's are, and device tests on every architecture the multi-arch build
    targets.
    - **Gate:** the ASAN lane is clean; the signed binaries load; the device tests pass on every target in the
      multi-arch set.
-7. **Default on.** jitkc turns on by default, either everywhere or in rocm-libraries builds only.
+7. **Default on.** jitKC turns on by default, either everywhere or in rocm-libraries builds only.
    - **Gate:** items 1 to 6 are closed for the chosen scope, and the owning teams decide.
 
-## Next: the new convolutions on jitkc
+## Next: the new convolutions on jitKC
 
-The conv port lands separately, after the MVP, from the trial branch above.
+The convolution kernels and their engines land in their own pull request after the MVP; the normalization
+kernels and engines in another.
 
 - Each convolution is a `.jitkc` kernel plus descriptor, with only the knobs that change the time.
 - `jitkc hipdnn` generates its hipDNN files.
@@ -167,7 +168,7 @@ Ordered; each phase starts when the one before it passes its gate, unless noted.
      kernels beat the unfused sequence.
 6. **More kernel families.** GEMM (batched, grouped, split-K, stream-K, explicit TF32); convolution in every
    direction, NCHW and NHWC, every target including those without matrix cores; attention, normalization,
-   reductions and softmax, resampling. Ported kernels move into their families with independent references.
+   reductions and softmax, resampling, each with independent references.
    - **Gate, per family:** reference-checked on hardware for its target set; at or above the best hipDNN engine
      under autotuning; hipDNN bundles pass.
 7. **Low precision, mixture of experts and serving.** fp8, fp6, fp4, MX scales and int4 per the
@@ -185,10 +186,10 @@ Ordered; each phase starts when the one before it passes its gate, unless noted.
    - **Gate:** generated operators pass against the framework reference, with launch overhead at or below a
      native framework operator.
 10. **Windows.** The compiler, worker and hipDNN integration built and tested on native Windows.
-    - **Gate:** the full suite passes on a Windows CI lane with jitkc on.
-11. **ROCm-wide integration.** jitkc as an optional ROCm build component; other consumers of the C API, such as
+    - **Gate:** the full suite passes on a Windows CI lane with jitKC on.
+11. **ROCm-wide integration.** jitKC as an optional ROCm build component; other consumers of the C API, such as
     a tensor-contraction library, with free strides, workspace reporting and the β = 0 rule.
     - **Gate:** the [requirements](requirements.md) are signed off by the owning teams.
-12. **A possible product path.** jitkc as a standalone, modular kernel compiler, with hipDNN integration as one
+12. **A possible product path.** jitKC as a standalone, modular kernel compiler, with hipDNN integration as one
     extension.
     - **Gate:** a decision by the owning teams, taken on the evidence of phases 1 to 11.

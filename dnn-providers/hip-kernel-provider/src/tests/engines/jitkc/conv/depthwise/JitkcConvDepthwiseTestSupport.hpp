@@ -60,9 +60,9 @@ inline PackSymbols packOf(const std::string& name)
 /// without the tree beside it.
 inline std::filesystem::path descriptorDirectory(const std::string& name)
 {
-#ifdef HKP_JITKC_CONV_DIR
+#ifdef HKP_JITKC_ENGINES_DIR
     std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "depthwise" / "kernels" / name;
+        = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "depthwise" / "kernels" / name;
     if(std::filesystem::is_regular_file(directory / (name + ".jitkcd.json")))
     {
         return directory;

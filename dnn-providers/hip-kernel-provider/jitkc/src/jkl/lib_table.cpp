@@ -43,6 +43,7 @@ int tblConcat(jkl_State* l)
     last = jklL_optinteger(l, 4, last);
     std::string b;
     const auto add = [&](jkl_Integer k) {
+        jkl_step(l);
         jkl_geti(l, 1, k);
         if(jkl_isstring(l, -1) == 0)
         {
@@ -88,6 +89,7 @@ int tblInsert(jkl_State* l)
         }
         for(jkl_Integer i = e; i > pos; --i)
         {
+            jkl_step(l);
             jkl_geti(l, 1, i - 1);
             jkl_seti(l, 1, i);
         }
@@ -111,6 +113,7 @@ int tblRemove(jkl_State* l)
     jkl_geti(l, 1, pos);
     for(; pos < size; ++pos)
     {
+        jkl_step(l);
         jkl_geti(l, 1, pos + 1);
         jkl_seti(l, 1, pos);
     }
@@ -142,6 +145,7 @@ int tblMove(jkl_State* l)
         {
             for(jkl_Integer i = 0; i < n; ++i)
             {
+                jkl_step(l);
                 jkl_geti(l, 1, f + i);
                 jkl_seti(l, tt, t + i);
             }
@@ -150,6 +154,7 @@ int tblMove(jkl_State* l)
         {
             for(jkl_Integer i = n - 1; i >= 0; --i)
             {
+                jkl_step(l);
                 jkl_geti(l, 1, f + i);
                 jkl_seti(l, tt, t + i);
             }
@@ -181,8 +186,9 @@ int tblUnpack(jkl_State* l)
     {
         return 0;
     }
-    const jkl_Unsigned n = static_cast<jkl_Unsigned>(e) - static_cast<jkl_Unsigned>(i) + 1U;
-    if(n > static_cast<unsigned int>(INT_MAX) || jkl_checkstack(l, static_cast<int>(n)) == 0)
+    // e - i before the + 1, as in Lua: the full integer range would wrap n to 0.
+    const jkl_Unsigned n = static_cast<jkl_Unsigned>(e) - static_cast<jkl_Unsigned>(i);
+    if(n >= static_cast<unsigned int>(INT_MAX) || jkl_checkstack(l, static_cast<int>(n + 1U)) == 0)
     {
         return jklL_error(l, "too many results to unpack");
     }
@@ -191,7 +197,7 @@ int tblUnpack(jkl_State* l)
         jkl_geti(l, 1, i);
     }
     jkl_geti(l, 1, e);
-    return static_cast<int>(n);
+    return static_cast<int>(n + 1U);
 }
 
 } // namespace

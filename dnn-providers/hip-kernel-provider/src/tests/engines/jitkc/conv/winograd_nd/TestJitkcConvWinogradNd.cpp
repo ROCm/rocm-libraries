@@ -106,9 +106,9 @@ std::optional<jitkc_conv::ConvProblem> problemOf(const ConvGraphSpec& spec)
 
 std::filesystem::path ndDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    auto directory = std::filesystem::path(HKP_JITKC_CONV_DIR) / "winograd_nd" / "kernels"
-                     / "conv_winograd_nd";
+#ifdef HKP_JITKC_ENGINES_DIR
+    auto directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "winograd_nd"
+                     / "kernels" / "conv_winograd_nd";
     if(std::filesystem::is_regular_file(directory / "conv_winograd_nd_fwd.jitkcd.json"))
     {
         return directory;

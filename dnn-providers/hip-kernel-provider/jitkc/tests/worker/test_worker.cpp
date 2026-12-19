@@ -29,6 +29,7 @@
 #include "codegen/toolchain.h"
 #include "core/env.h"
 #include "core/local_compiler.h"
+#include "core/secure_env.h"
 #include "jitkc/jitkc.h"
 #include "runtime/hip_runtime.h"
 #include "worker/client.h"
@@ -202,7 +203,11 @@ Res compileDesc(jitkcContext_t* ctx,
     jitkcKnobsCreate(k, &kn);
     if(!knobsJson.empty())
     {
-        jitkcKnobsSetJson(kn, knobsJson.c_str(), nullptr);
+        if(jitkcKnobsSetJson(kn, knobsJson.c_str(), nullptr) != JITKC_STATUS_SUCCESS)
+        {
+            std::fprintf(stderr, "FAIL: knobs %s rejected\n", knobsJson.c_str());
+            std::exit(1);
+        }
     }
     const jitkcCompileOptions_t opts{
         .structSize = sizeof(opts), .emit = emit, .fusionJson = nullptr};
@@ -1699,6 +1704,13 @@ int testDllDirs()
     // 7b. jitkc::getEnv rejects nullptr and empty variable names on every platform.
     CHECK(!jitkc::getEnv(nullptr).has_value(), "jitkc::getEnv(nullptr) must return nullopt");
     CHECK(!jitkc::getEnv("").has_value(), "jitkc::getEnv(\"\") must return nullopt");
+    // 7c. getSecureEnv: unset in secure execution (the test process is not), the plain value otherwise.
+    CHECK(!jitkc::isSecureExecution(), "the test process must not run in secure execution");
+    CHECK(jitkc::getEnv("PATH").has_value(), "PATH must be set");
+    CHECK(jitkc::getSecureEnv("PATH") == jitkc::getEnv("PATH"),
+          "getSecureEnv must return the variable outside secure execution");
+    CHECK(!jitkc::getSecureEnv("PATH", true).has_value(),
+          "getSecureEnv must ignore the environment in secure execution");
 
 #if defined(_WIN32)
     // 8. Live workerDllDirectories() returns only existing absolute directories, selfDir first.
@@ -2191,6 +2203,30 @@ int run(int argc, char** argv)
         return hostDeathChild(argc > 3 ? argv[3] : "hang");
     }
     const bool all = cmd == "all";
+    // A mode name that matches no test runs nothing; it must not report "0 failure(s)".
+    static const std::array<const char*, 13> MODES = {"faults",
+                                                      "gating",
+                                                      "unavailable",
+                                                      "fds",
+                                                      "junk",
+                                                      "env",
+                                                      "cache",
+                                                      "shared",
+                                                      "dll_dirs",
+                                                      "hostdeath",
+                                                      "equivalence",
+                                                      "concurrency",
+                                                      "overhead"};
+    if(!all && std::ranges::find(MODES, cmd) == MODES.end())
+    {
+        std::fprintf(stderr, "FAIL: unknown mode '%s'; modes: all", cmd.c_str());
+        for(const char* m : MODES)
+        {
+            std::fprintf(stderr, " %s", m);
+        }
+        std::fprintf(stderr, "\n");
+        return 2;
+    }
     if(all || cmd == "faults")
     {
         testFaults();

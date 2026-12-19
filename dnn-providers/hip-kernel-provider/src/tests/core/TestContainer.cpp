@@ -35,8 +35,8 @@
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
-#ifdef HIPDNN_ENGINE_JITKC_CONV
-#include "engines/jitkc/conv/common/JitkcConvRegistry.hpp"
+#ifdef HIPDNN_ENGINE_JITKC
+#include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
 #endif
 #include "tests/engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
 #ifdef HIPDNN_ENGINE_FLYDSL
@@ -109,19 +109,17 @@ static std::vector<std::string> expectedEngineNames()
 /// MLOps operations on the ingestor nine.
 constexpr uint32_t BASE_EXPECTED_ENGINES = 48;
 
-/// Upper bound for the engine buffers below: BASE_EXPECTED_ENGINES, plus jitkc:rmsnorm in a build
-/// with jitkc and every registered jitkc convolution engine (jitkc_conv::engines(), one per
-/// direction and precision class of each family) in a build with them. The jitkc share follows
-/// the registry, so a new convolution engine needs no edit here.
+/// Upper bound for the engine buffers below: BASE_EXPECTED_ENGINES, plus, in a build with jitkc,
+/// every engine a jitkc pack registers (jitkcEnginePacks(): one dispatch symbol per engine). The
+/// jitkc share follows the packs, so a new jitkc engine needs no edit here.
 static uint32_t maxExpectedEngines()
 {
     uint32_t bound = BASE_EXPECTED_ENGINES;
 #ifdef HIPDNN_ENGINE_JITKC
-    bound += 1;
-#endif
-#ifdef HIPDNN_ENGINE_JITKC_CONV
-    bound += static_cast<uint32_t>(
-        hip_kernel_provider::kernel_ingestor_engine::jitkc_conv::engines().size());
+    for(const auto& pack : hip_kernel_provider::kernel_ingestor_engine::jitkcEnginePacks())
+    {
+        bound += static_cast<uint32_t>(pack.dispatchSymbols.size());
+    }
 #endif
     return bound;
 }

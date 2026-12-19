@@ -134,6 +134,12 @@ int strRep(jkl_State* l)
         return jklL_error(l, "resulting string too large");
     }
     const size_t total = static_cast<size_t>(n) * len + static_cast<size_t>(n - 1) * lsep;
+    if(total == 0)
+    {
+        // rep("", n) or rep("", 1, sep): no allocation (a zero-byte one fails) and no loop over n
+        jkl_pushstring(l, "");
+        return 1;
+    }
     // the budgeted allocation fails before any of a too-large result is built
     l->allocCheck(total);
     std::string r;

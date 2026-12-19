@@ -1,0 +1,39 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier:  MIT
+#
+# Appended to every jitkc convolution engine's integration lanes (hkp_jitkc_engine(... LANE_TOML)).
+# Half allowances (lambda, eps * sigma0) beyond the SDK's half lambda of 0 (a834f96043a), by hardware
+# effect; integration-tests/docs/tolerances.md has the evidence. Each is added to the form's value, as an
+# arch table replaces the type's.
+# - gfx90a and gfx908 fp16 MFMA flush subnormal operands (|v| < 2^-14) to zero; the references keep them.
+#   A flushed tap moves an output by at most 2^-14 * max|other operand|: minNormal covers one, lambda 1
+#   two more for unit-range operands at any K.
+# - gfx11 and gfx12 WMMA forward: the accumulation is not the IEEE round-to-nearest f32 sum (gfx12
+#   rounds toward minus infinity at about fp32 precision; the long-K misses on gfx1201 all lean
+#   negative). Measured need 0.012 (gfx1201, K = 18432) and about 0.04 (gfx1151): lambda 1.
+# Winograd engines' transform error is not an allowance here: the harness adds the term of the
+# numerical notes they state (tolerances.md, "Winograd engines").
+
+[conv_fwd_tolerance.half.gfx90a]
+lambda = 1.0
+
+[conv_fwd_tolerance.half.gfx908]
+lambda = 1.0
+
+[conv_dgrad_tolerance.half.gfx90a]
+lambda = 1.0
+
+[conv_dgrad_tolerance.half.gfx908]
+lambda = 1.0
+
+[conv_wrw_tolerance.half.gfx90a]
+lambda = 1.0
+
+[conv_wrw_tolerance.half.gfx908]
+lambda = 1.0
+
+[conv_fwd_tolerance.half.gfx11]
+lambda = 1.0
+
+[conv_fwd_tolerance.half.gfx12]
+lambda = 1.0

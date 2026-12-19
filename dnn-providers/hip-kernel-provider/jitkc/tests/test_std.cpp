@@ -5,7 +5,8 @@
 //   jitkc_test_std <tests/std dir> [target] [name...]
 //
 // 1. tests/std/std_selftest: the RDNA wave32 shuffle / buffer / swizzled-LDS checks with expected values
-//    held here (skipped on other targets).
+//    held here. It must compile on RDNA wave32 targets and decline elsewhere (target facts is_rdna and
+//    wave_size, what its constraints read); either other outcome fails.
 // 2. Every tests/std/selftest/<module>.jitkcd.json (or the names given): a module self-test kernel. Each one
 //    computes, per slot s and thread t, the module's result `got[s * NT + t]` and an independently
 //    computed reference `want[s * NT + t]` (plain jitkc ops, or a closed form), both as i32 bit patterns;
@@ -14,7 +15,9 @@
 //    x[i] = splitmix32(i)), n (4096), scratch (ptr<i32,global>, 4096 zeros), tol (ptr<i32,global>, per
 //    slot and thread: 0 = bits must match, k > 0 = f32 values within k ulps, same sign). One workgroup per launch
 //    (the descriptor's launch.workgroup; a test may size it from target.wave_size). A target the test
-//    declines (constraints, jitkc.require) is SKIP. Adding a module test needs no change here.
+//    module self-test must compile on every target: none declines on any target in jitkc's table, so a decline
+//    (constraints, jitkc.require) fails, and so does a run with no module test passed. Adding a module test
+//    needs no change here.
 #include "jitkc/jitkc.h"
 
 #include <hip/hip_runtime_api.h>
@@ -38,7 +41,7 @@ struct Loaded
     hipFunction_t fn{};
 };
 
-// Compiles and loads; returns 0 ok, 1 error, 2 unsupported (skip).
+// Compiles and loads; returns 0 ok, 1 error, 2 declined (UNSUPPORTED).
 int build(jitkcContext_t* ctx, const std::string& desc, const std::string& target, Loaded& l)
 {
     jitkcKernel_t* k;
@@ -104,14 +107,28 @@ void launch(Loaded& l, jitkcArgs_t* a, uint32_t* threads)
 int legacy(jitkcContext_t* ctx, const std::string& root, const std::string& target)
 {
     Loaded l;
+    const nlohmann::json facts = jitkc_test::targetFacts(target);
+    const bool rdna32 = facts.value("is_rdna", false) && facts.value("wave_size", 0) == 32;
     const int b = build(ctx, root + "/std_selftest.jitkcd.json", target, l);
+    if(b == 2 && !rdna32)
+    {
+        std::printf("std_selftest           n/a (declined as expected: not RDNA wave32)\n");
+        return 0;
+    }
     if(b == 2)
     {
-        std::printf("std_selftest           SKIP\n");
-        return 0;
+        std::printf("std_selftest           FAIL (declined on an RDNA wave32 target)\n");
+        return 1;
     }
     if(b != 0)
     {
+        return 1;
+    }
+    if(!rdna32)
+    {
+        std::printf("std_selftest           FAIL (compiled on a target that is not RDNA wave32)\n");
+        (void)hipModuleUnload(l.mod);
+        jitkcArtifactDestroy(l.art);
         return 1;
     }
     const int slots = 16;
@@ -268,7 +285,7 @@ const char* emulatorDivergence(const std::string& module, size_t slot)
     return nullptr;
 }
 
-// One module self-test: 0 pass, 1 fail, 2 skip.
+// One module self-test: 0 pass, 1 fail (a decline included).
 int moduleTest(jitkcContext_t* ctx, const std::string& desc, const std::string& target)
 {
     const std::string name = std::filesystem::path(desc).stem().stem().string();
@@ -276,8 +293,9 @@ int moduleTest(jitkcContext_t* ctx, const std::string& desc, const std::string& 
     const int b = build(ctx, desc, target, l);
     if(b == 2)
     {
-        std::printf("%-22s SKIP\n", name.c_str());
-        return 2;
+        std::printf("%-22s FAIL (declined: module self-tests must compile on every target)\n",
+                    name.c_str());
+        return 1;
     }
     if(b != 0)
     {
@@ -410,7 +428,6 @@ int main(int argc, char** argv)
     jitkcContextCreate(nullptr, &ctx);
     jitkc_test::requireJit(ctx, "test_std");
     int failures = 0;
-    int skipped = 0;
     int passed = 0;
     if(only.empty())
     {
@@ -441,15 +458,14 @@ int main(int argc, char** argv)
     for(const std::string& d : descs)
     {
         const int r = moduleTest(ctx, d, target);
-        failures += static_cast<int>(r == 1);
-        skipped += static_cast<int>(r == 2);
+        failures += static_cast<int>(r != 0);
         passed += static_cast<int>(r == 0);
     }
-    std::printf("%s on %s: %d module tests passed, %d failed, %d skipped\n",
-                (failures != 0) ? "FAILED" : "ALL PASS",
+    const bool ok = failures == 0 && passed > 0;
+    std::printf("%s on %s: %d module tests passed, %d failed\n",
+                ok ? "ALL PASS" : "FAILED",
                 target.c_str(),
                 passed,
-                failures,
-                skipped);
-    return static_cast<int>(failures != 0);
+                failures);
+    return static_cast<int>(!ok);
 }

@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 # The jitkc convolution kernel tree: every family's kernels/ under src/engines/jitkc/conv, tested like any external
 # kernel tree, through the jitkc package interface only. The hip kernel provider adds this directory with jitkc's own
-# tests (HIPKERNELPROVIDER_JITKC_TESTS and HIPKERNELPROVIDER_ENABLE_JITKC_CONV); it also configures on its own
-# against an installed jitkc (find_package(jitkc)), with HKP_JITKC_CONV_DIR naming the tree.
+# tests (HIPKERNELPROVIDER_JITKC_TESTS; hkp_add_jitkc_kernel_trees, docs/jitkc-engines.md), passing
+# HKP_JITKC_ENGINES_DIR; it also configures on its own against an installed jitkc (find_package(jitkc)), with
+# HKP_JITKC_CONV_DIR naming the tree.
 #
 # Tests (labels jitkc and jitkc_conv plus nogpu / gpu / slow):
 #   jitkc_test_<name>        src/tests/engines/jitkc/conv/<family>/kernels/test_<name>.cpp (jitkc_add_kernel_tests),
@@ -26,7 +27,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 get_filename_component(_tests "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
-if(NOT HKP_JITKC_CONV_DIR)
+if(NOT HKP_JITKC_CONV_DIR AND HKP_JITKC_ENGINES_DIR)
+  set(HKP_JITKC_CONV_DIR "${HKP_JITKC_ENGINES_DIR}/conv")
+elseif(NOT HKP_JITKC_CONV_DIR)
   get_filename_component(HKP_JITKC_CONV_DIR "${_tests}/../../../../engines/jitkc/conv" ABSOLUTE)
 endif()
 get_filename_component(_hkp "${HKP_JITKC_CONV_DIR}/../../../.." ABSOLUTE)

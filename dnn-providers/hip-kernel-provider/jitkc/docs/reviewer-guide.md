@@ -1,38 +1,42 @@
 # Reviewer guide
 
-This page is for people reviewing jitkc. It explains what jitkc is, names its parts, shows how it plugs into
+This page is for people reviewing jitKC. It explains what jitKC is, names its parts, shows how it plugs into
 hipDNN, suggests a reading order, and lists the known gaps.
 
-## What jitkc is
+## What jitKC is
 
-jitkc is hipDNN's internal just-in-time (JIT) kernel compiler. It takes two inputs:
+jitKC is hipDNN's internal just-in-time (JIT) kernel compiler. It takes two inputs:
 
 - a **descriptor** (`.jitkcd.json`): the kernel's contract. It declares the parameters, the knobs and their legal
   values, constraints, applicability, launch geometry and fusion hooks.
-- a **kernel source file** (`.jitkc`): a `code:` section in jkl, jitkc's kernel language (a source-compatible subset of Lua 5.4)
+- a **kernel source file** (`.jitkc`): a `code:` section in jkl, jitKC's kernel language (a source-compatible subset of Lua 5.4)
   ([kb/language/jkl.md](../kb/language/jkl.md)), that builds the kernel at compile time.
 
-Given knob values, a target such as `gfx942`, and optionally a fusion request, jitkc produces an AMD code object
+Given knob values, a target such as `gfx942`, and optionally a fusion request, jitKC produces an AMD code object
 (HSACO) and the metadata needed to launch it. The same inputs always produce the same bytes.
 
 Ahead-of-time (AOT) compilation is the same compile, run at build time instead of at plan build.
 
-jitkc's first and only consumer is hipDNN, through the hip kernel provider. The provider builds jitkc only when
+jitKC's first and only consumer is hipDNN, through the hip kernel provider. The provider builds jitKC only when
 configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`, which is off by default.
+
+jitKC is a core library: it provides the tools to create kernels, and this pull request ships no production kernel
+and no engine. The production kernels arrive in separate pull requests, each with its engines in the provider
+(convolution, normalization).
 
 ## The parts
 
 | Part | Where | What it does |
 |---|---|---|
-| Compiler core | `src/` | The front end and its kernel-language interpreter (`src/jkl`), BIR (jitkc's intermediate representation), fusion, code generation through the LLVM C API, the final link through comgr |
+| Compiler core | `src/` | The front end and its kernel-language interpreter (`src/jkl`), BIR (jitKC's intermediate representation), fusion, code generation through the LLVM C API, the final link through comgr |
 | C API | `include/jitkc/jitkc.h` | The public interface: load, check, compile, cache, pack arguments, launch. Links no LLVM |
-| Compile worker | `jitkc-worker` (`tools/jitkc_worker.cpp`) | A sandboxed, supervised process that runs every compile, so a compiler crash or hang never takes down the host |
+| Compile worker | `jitkc-worker` (`tools/jitkc_worker.cpp`) | A supervised process (time and memory limits, reduced environment) that runs every compile, so a compiler crash or hang never takes down the host. It runs with the host user's privileges; it is not a security sandbox |
 | Command line | `jitkc` (`tools/jitkc.cpp`) | Compiles to files, checks knobs, enumerates variants; `jitkc hipdnn` writes hipDNN descriptor files, for JIT or prebuilt (`--aot`) |
 | Standard library | `std/` | Layered kernel building blocks, written in the kernel language |
-| Operation library | `ops/` | One definition per operation (RMSNorm, convolution, attention, ...): roles, references, tolerances, smoke problems |
+| Operation library | `ops/` | One definition per operation (RMSNorm, convolution, GEMM, ...): roles, references, tolerances, smoke problems |
 | Developer tools | `tools/` | `jitkc-tools` (run, check and time one variant; resource budgets; LDS conflicts), determinism and boundary checks. Never in the compile path |
 | Knowledge base | `kb/` | Language reference, playbooks, GPU facts and test policy, for agents and people |
-| Kernel trees | `kernels/`, `ported/` | Native kernels by family (RMSNorm, and direct, small-group and 3-D convolution) and the hip kernel provider's convolution kernels ported to jitkc. hipDNN's jitkc engines use RMSNorm, the attention forward and the two ported convolutions. Built with jitkc, not part of it |
+| Test kernels | `tests/kernels/`, `tests/std/selftest/`, `tests/kernel_tree/` | jitKC's own small kernels, for its tests; `tests/kernel_tree/` is the kernel tree example, built through the package interface alone. No production kernel |
 
 The [design](design.md) explains why the parts are separate and the rules that keep them apart.
 
@@ -46,8 +50,11 @@ On the provider side (paths under `dnn-providers/hip-kernel-provider/src/engines
 
 - `JitkcKernelCode.{hpp,cpp}` is the adapter. It checks a UKD against a problem without compiling, compiles it
   at plan build through the C API, and launches it.
-- `packs/Jitkc*.cpp` are the per-engine packs: RMSNorm and convolution. Each matches graphs, binds tensors to
-  kernel parameters, and translates fused pointwise operations into a jitkc fusion request.
+- No engine pack ships with it. An engine's pack matches graphs, binds tensors to kernel parameters and translates
+  fused pointwise operations into a jitKC fusion request; each engine lands with its kernels in its own pull request.
+- The adapter is tested with jitKC's test kernel `rownorm`, which no engine ships
+  (`src/tests/engines/kernel_ingestor_engine/TestJitkcPrebuilt.cpp`): host cases read its descriptor from jitKC's
+  source tree, device cases run its AOT objects from the `jitkc_fixtures` test descriptor root.
 
 The [hipDNN integration](hipdnn-integration.md) page covers the details.
 
@@ -64,7 +71,7 @@ The [hipDNN integration](hipdnn-integration.md) page covers the details.
 7. The compile pipeline: `src/core/compiler.cpp`, then `src/core/generate.cpp`, then
    `src/codegen/llvm_emit.cpp`.
 8. Worker supervision: `src/worker/client.cpp`, `src/worker/process.cpp` and `tools/jitkc_worker.cpp`.
-9. A small kernel and a kernel built from standard-library blocks: `kernels/norm/rmsnorm/` and the test kernel
+9. A small kernel and a kernel built from standard-library blocks: the test kernels `tests/kernels/rownorm/` and
    `tests/kernels/gemm_blocks/`; then `std/reduce.lua` and `std/block/gemm.lua`.
 10. [Kernel development best practices](kernel-best-practices.md) and [`kb/AGENTS.md`](../kb/AGENTS.md).
 
@@ -87,7 +94,8 @@ The main CTest labels:
 | `nogpu` | Runs without a GPU. This is the CPU gate |
 | `gpu` | Needs a HIP device. Use `-L '^gpu$'`: `-L` is a regular expression, and plain `gpu` also matches `nogpu` |
 | `slow` | Takes more than about 30 seconds. `-L nogpu -LE slow` is the quick loop |
-| `jitkc` | Every jitkc test, and every `jitkc_aot_verify_*` check a host registers. Selects them in a host build such as the hip kernel provider's |
+| `kernel_tree` | The kernel tree example (`tests/kernel_tree`) |
+| `jitkc` | Every jitKC test, and every `jitkc_aot_verify_*` check a host registers. Selects them in a host build such as the hip kernel provider's |
 | `emulated` | A `gpu` test run on the rocjitsu emulator (`-DJITKC_TEST_EMULATOR=<profile>`) instead of a GPU |
 
 GPU tests compile for and run on `JITKC_TEST_TARGET` (default `gfx1151`). Set it to your GPU. They take the lock
@@ -95,18 +103,17 @@ file `JITKC_GPU_LOCK` names (default `/tmp/jitkc-gpu.lock`; the environment vari
 
 ## Known gaps
 
-- **GPU validation.** The branch tip has not yet been validated on gfx950, gfx942 and gfx1151 (AOT objects, JIT
-  fallback, the provider's jitkc lanes). It is a landing gate in the [plan](wip/plan.md).
-- **Bundle files and the descriptor loader.** A prebuilt catalog ships its jitkc descriptor and
+- **GPU validation.** A scheduled GPU run of the test kernels on each supported family, and the adapter's device
+  cases, are landing gates in the [plan](wip/plan.md).
+- **Bundle files and the descriptor loader.** A prebuilt catalog ships its jitKC descriptor and
   `jitkc_modules/digests.json` beside the hipDNN descriptors; hipDNN's loader logs one warning for each per catalog
   load, because neither is a hipDNN descriptor type.
 - **`metadata_knobs` with artifact fields.** `jitkc hipdnn --aot --artifact-fields` rejects a descriptor with
   `hipdnn.metadata_knobs`. No engine needs the combination yet.
 - **Generic targets with artifact fields.** An artifact names one processor, so `--artifact-fields` rejects
   `-generic` targets; list the processors instead.
-- **Ranking.** A jitkc engine ranks after the shipped engines it overlaps until measurements justify otherwise.
 - **Recorded codegen statistics.** Each kernel's recorded statistics (`<kernel>.golden.json`) come from one
-  toolchain, a TheRock nightly with LLVM 24. jitkc also builds against LLVM 23, whose code differs; there
+  toolchain, a TheRock nightly with LLVM 24. jitKC also builds against LLVM 23, whose code differs; there
   `tools/golden.py` reports the toolchain mismatch with any difference.
 - **Windows.** The compile worker and the full test suite are not validated on native Windows.
 

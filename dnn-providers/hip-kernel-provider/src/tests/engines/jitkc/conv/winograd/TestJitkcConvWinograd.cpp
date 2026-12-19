@@ -595,9 +595,9 @@ TEST(TestJitkcConvWinogradWrw, Fp32F34NeedsTwoThousandFortyEightProducts)
 
 std::filesystem::path winogradDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    auto directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "winograd" / "kernels" / "conv_winograd";
+#ifdef HKP_JITKC_ENGINES_DIR
+    auto directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "winograd"
+                     / "kernels" / "conv_winograd";
     if(std::filesystem::is_regular_file(directory / "conv_winograd_fwd.jitkcd.json"))
     {
         return directory;

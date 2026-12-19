@@ -1,0 +1,26 @@
+{
+ "id": 20,
+ "seed": "wmma_tile",
+ "what": [
+  "target:gfx1201"
+ ],
+ "desc": "{\n  \"schema\": \"jitkc.descriptor/v0\",\n  \"name\": \"wmma_tile\",\n  \"kernel\": \"wmma_tile.jitkc\",\n  \"params\": [\n    {\n      \"name\": \"a\",\n      \"type\": \"ptr<f16,global>\",\n      \"noalias\": true,\n      \"readonly\": true\n    },\n    {\n      \"name\": \"b\",\n      \"type\": \"ptr<f16,global>\",\n      \"noalias\": true,\n      \"readonly\": true\n    },\n    {\n      \"name\": \"c\",\n      \"type\": \"ptr<f32,global>\",\n      \"noalias\": true,\n      \"writeonly\": true\n    }\n  ],\n  \"constraints\": [\n    \"target.has_wmma\",\n    \"target.wave_size == 32\"\n  ],\n  \"launch\": {\n    \"workgroup\": [\n      \"32\"\n    ],\n    \"grid\": [\n      \"1\"\n    ]\n  }\n}\n",
+ "kernel": "# One 16x16x16 f16 WMMA per wave, written with the gfx11 operand shape (16 f16 per lane for A and B).\nkernel: wmma_tile\nlanguage: jkl\ncode:\n  local lane = jitkc.thread_id(0)\n  local av = a:load(lane * 16, \"vec<f16,16>\")\n  local bv = b:load(lane * 16, \"vec<f16,16>\")\n  local acc = jitkc.splat(jitkc.const(\"f32\", 0.0), 8)\n  local d = jitkc.intrinsic(\"llvm.amdgcn.wmma.f32.16x16x16.f16.v8f32.v16f16\", \"vec<f32,8>\", av, bv, acc)\n  c:store(lane * 8, d)\n",
+ "target": "gfx1201",
+ "knobs": null,
+ "fusion": null,
+ "md_seed": 0,
+ "md_mutate": false,
+ "found": {
+  "class": "crash",
+  "how": "signal SIGABRT",
+  "stderr": [
+   "LLVM ERROR: Cannot select: intrinsic %llvm.amdgcn.wmma.f32.16x16x16.f16"
+  ]
+ },
+ "expect": [
+  "diagnosed",
+  "ok"
+ ],
+ "note": "gfx11 and gfx12 WMMA take different A/B operand widths; the gfx11 shape on a gfx12 target must be diagnosed by the intrinsic target table, not reach LLVM instruction selection"
+}

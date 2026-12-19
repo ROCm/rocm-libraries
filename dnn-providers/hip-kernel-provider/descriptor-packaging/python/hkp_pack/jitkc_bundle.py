@@ -12,7 +12,7 @@ A UKD names a jitkc descriptor (`<name>.jitkcd.json`) in one of two ways:
 A UKD may also name the descriptors of its engine's auxiliary kernels (pre-passes,
 reductions) in the string metadata field `jitkc_auxiliaries`, a JSON object
 {name: path}; each is a bundle of its own (`jitkc hipdnn` writes them under
-`aux/<name>/`).
+`jitkc_aux/<name>/`).
 
 Either path is relative to the descriptor holding the UKD. The bundle is that
 jitkc descriptor, the kernel file it names (`kernel`, defaulting to

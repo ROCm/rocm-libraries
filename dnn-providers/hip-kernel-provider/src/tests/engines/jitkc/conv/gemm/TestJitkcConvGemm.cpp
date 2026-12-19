@@ -125,8 +125,9 @@ ConvShape pointwise(bool channelsLast = true)
 
 std::filesystem::path gemmDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    auto directory = std::filesystem::path(HKP_JITKC_CONV_DIR) / "gemm" / "kernels" / "conv_gemm";
+#ifdef HKP_JITKC_ENGINES_DIR
+    auto directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "gemm" / "kernels"
+                     / "conv_gemm";
     if(std::filesystem::is_regular_file(directory / "conv_gemm_fwd.jitkcd.json"))
     {
         return directory;

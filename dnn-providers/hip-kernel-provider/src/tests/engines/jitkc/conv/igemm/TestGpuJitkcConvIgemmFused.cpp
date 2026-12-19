@@ -130,9 +130,9 @@ std::vector<Config> configsFor(DataType type)
 std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition> igemmForwardKernel(DataType type,
                                                                                 const Config& c)
 {
-#ifdef HKP_JITKC_CONV_DIR
-    const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "igemm" / "kernels" / "conv_igemm";
+#ifdef HKP_JITKC_ENGINES_DIR
+    const std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                            / "igemm" / "kernels" / "conv_igemm";
     if(std::filesystem::is_regular_file(directory / "conv_igemm_fwd.jitkcd.json"))
     {
         hipdnn_plugin_sdk::ingestor::KernelDefinition kernel;

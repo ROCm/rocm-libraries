@@ -25,8 +25,8 @@ jitkcArtifact_t* compileVecadd(jitkcContext_t* ctx, jitkcKernel_t* k, const char
     jitkcKnobs_t* kn;
     jitkcKnobsCreate(k, &kn);
     jitkcDiag_t* d = nullptr;
-    jitkcKnobsSetInt(kn, "block", block, &d);
-    jitkcKnobsSetEnum(kn, "dtype", "f32", &d);
+    KNOB_OK(jitkcKnobsSetInt(kn, "block", block, &d));
+    KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", "f32", &d));
     const jitkcCompileOptions_t o{
         .structSize = sizeof(jitkcCompileOptions_t), .emit = 0, .fusionJson = nullptr};
     jitkcArtifact_t* a = nullptr;

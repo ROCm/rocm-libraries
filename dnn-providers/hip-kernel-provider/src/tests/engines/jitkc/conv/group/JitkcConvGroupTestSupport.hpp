@@ -55,9 +55,9 @@ inline PackSymbols groupPack(const std::string& name)
 /// The conv_group directory of the jitkc source tree, or empty when this binary runs without it.
 inline std::filesystem::path groupDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "group" / "kernels" / "conv_group";
+#ifdef HKP_JITKC_ENGINES_DIR
+    std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                      / "group" / "kernels" / "conv_group";
     if(std::filesystem::is_regular_file(directory / "conv_group_fwd.jitkcd.json"))
     {
         return directory;

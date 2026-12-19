@@ -232,9 +232,9 @@ std::vector<KernelDefinition> catalogKernels(const std::string& dtype, const std
 {
     std::vector<KernelDefinition> kernels;
     const auto tiles = catalogTiles();
-#ifdef HKP_JITKC_CONV_DIR
-    const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "group_valu" / "kernels" / "conv_group_valu";
+#ifdef HKP_JITKC_ENGINES_DIR
+    const std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                            / "group_valu" / "kernels" / "conv_group_valu";
     if(!std::filesystem::is_regular_file(directory / "conv_group_valu_fwd.jitkcd.json"))
     {
         return kernels;

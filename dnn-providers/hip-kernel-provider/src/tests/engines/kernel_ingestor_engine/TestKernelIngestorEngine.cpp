@@ -46,10 +46,10 @@
 #include "core/Context.hpp"
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
-#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
-#ifdef HIPDNN_ENGINE_JITKC_CONV
-#include "engines/jitkc/conv/common/JitkcConvRegistry.hpp"
+#ifdef HIPDNN_ENGINE_JITKC
+#include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
 #endif
+#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdTestGraphs.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
@@ -738,7 +738,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
     using hipdnn_plugin_sdk::ingestor::SavedKernelCode;
     using hipdnn_plugin_sdk::ingestor::SavedLaunchInputs;
 
-    const std::vector<std::string_view> packDispatchSymbols{
+    std::vector<std::string_view> packDispatchSymbols{
         "hipkernel.pointwise.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v1",
         "hipkernel.batchnorm_inference_pointwise.dispatch",
@@ -758,16 +758,6 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx942_attention_unified3d.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v2",
 
-#ifdef HIPDNN_ENGINE_JITKC
-        // jitkc's packs, compiled in whenever the build enables the jitkc engine.
-        "jitkc.rmsnorm.dispatch",
-#endif
-#ifdef HIPDNN_ENGINE_JITKC_CONV
-        // The jitkc:conv row registers every jitkc convolution engine, each under its own
-        // handler: the naive forward engine (every arch) stands for the row, and every
-        // engine's handler is probed beside it (convDispatchSymbols below).
-        "jitkc.conv_naive_fwd.dispatch",
-#endif
 #ifdef HIPDNN_ENGINE_FLYDSL
         // FlyDSL's packs, compiled in whenever the production root has FlyDSL content.
         "hipkernel.flydsl_rmsnorm.dispatch",
@@ -796,7 +786,18 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.attention_general_bwd.main_dispatch",
     };
     // Standalone pointwise retains the v1 handler for saved plans.
-    EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size() + 1)
+    size_t listedPacks = packDispatchSymbols.size();
+#ifdef HIPDNN_ENGINE_JITKC
+    // The jitkc packs (JitkcEnginePacks.hpp) state their own dispatch symbols, one per engine.
+    for(const auto& jitkc : jitkcEnginePacks())
+    {
+        EXPECT_FALSE(jitkc.dispatchSymbols.empty()) << jitkc.pack.label;
+        packDispatchSymbols.insert(
+            packDispatchSymbols.end(), jitkc.dispatchSymbols.begin(), jitkc.dispatchSymbols.end());
+        ++listedPacks;
+    }
+#endif
+    EXPECT_EQ(listedPacks, ingestorPacks().size() + 1)
         << "add the dispatch symbol of each new pack to this list";
 #ifdef HIPDNN_ENGINE_FLYDSL
     // The slot handlers beside the first slot's, which a pack above stands for. The census
@@ -811,22 +812,6 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
     };
 #else
     const std::vector<std::string_view> slotDispatchSymbols;
-#endif
-#ifdef HIPDNN_ENGINE_JITKC_CONV
-    // Every jitkc convolution engine's handler: `<engine name, ':' as '.'>.dispatch`
-    // (registerEngine, JitkcConvEngine.hpp), read from the registry so a new engine is probed
-    // without an edit here.
-    std::vector<std::string> convDispatchNames;
-    for(const auto& entry : jitkc_conv::engines())
-    {
-        std::string symbol(entry.engine);
-        std::replace(symbol.begin(), symbol.end(), ':', '.');
-        convDispatchNames.push_back(symbol + ".dispatch");
-    }
-    const std::vector<std::string_view> convDispatchSymbols(convDispatchNames.begin(),
-                                                            convDispatchNames.end());
-#else
-    const std::vector<std::string_view> convDispatchSymbols;
 #endif
 
     // Each handler once, with the first symbol that resolved to it.
@@ -854,7 +839,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         }
     }
     registerNativeIngestorSymbols();
-    for(const auto& symbols : {packDispatchSymbols, slotDispatchSymbols, convDispatchSymbols})
+    for(const auto& symbols : {packDispatchSymbols, slotDispatchSymbols})
     {
         for(const auto symbol : symbols)
         {

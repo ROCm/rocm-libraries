@@ -82,6 +82,8 @@ std::string jitkcWorkerUnavailableReason();
 /// jitkcContextJitAvailable() and memoizing per JITKC_WORKER_PATH), and for an unfused JIT
 /// entry declines if its unfused compile failed earlier in this process. An unfused prebuilt
 /// entry needs no worker and never triggers a worker probe or declines on compile failures.
+/// With HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1 (the jitkc integration lanes), a missing worker
+/// does not decline: the entry matches and its plan build fails with the worker's diagnostic.
 std::string checkJitkcMatch(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                             const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
                             const jitkcArgs_t& problem,

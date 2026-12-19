@@ -2,21 +2,21 @@
 
 The doctrine is adapted from Loom's agent-driven kernel development workflow. The loop skeleton, bottleneck
 classification and failure modes come from an internal optimization runbook (internal prior art). The method holds for any GPU kernel
-compiler; the commands for jitkc are in the boxes headed "How to do it with jitkc". The skill
+compiler; the commands for jitKC are in the boxes headed "How to do it with jitkc". The skill
 `skills/jitkc-optimize-kernel` is the step-by-step procedure; this page explains why.
 The human-level description of the same process, including how expertise in a family is built over time, is
 `B/docs/optimization-process.md`.
 
 ## Start from what the family already knows
 
-Before §1, read the family's `NOTES.md` (`kernels/<family>/NOTES.md`, one file for every algorithm in the
+Before §1, read the family's `NOTES.md` (`<tree>/<family>/NOTES.md`, one file for every algorithm in the
 family; `policy/notes.md`). Its findings, technique catalogue and journal
 say what was tried, what bound it, and what was dropped and why. Do not re-test a dropped hypothesis without
 new evidence that changes its premise. Every round of this loop writes a journal entry there (§14).
 
 ## 1. Three kinds of evidence, never interchangeable
 
-| Evidence | Question | jitkc producers | Does not prove |
+| Evidence | Question | jitKC producers | Does not prove |
 |---|---|---|---|
 | Numerical | Does it compute the operation? | the kernel's `jitkc_test_*` against a CPU reference; fused cases; tail and padding shapes | speed |
 | Compiler | What was built? | `jitkc compile --emit bir,llvm,isa`, the `resources` block, `kb/tools/isa_stats.py` (also `--diff`) | latency, bandwidth, overlap |
@@ -64,10 +64,10 @@ Missing any of these keeps the work in baseline reproduction.
   An unexplained large gap (say 3x behind the oracle) stops local tuning: go back to the algorithm,
   reuse policy and schedule (§13).
 
-> **How to do it with jitkc.** The proxy pattern is a `probe` knob. To add one, copy the kernel's directory to
+> **How to do it with jitKC.** The proxy pattern is a `probe` knob. To add one, copy the kernel's directory to
 > `/tmp`, add a `probe` knob to the copy's descriptor and branch on it in the copy's `.jitkc`; time the copy next to
-> the original with `jitkc-tools run --time`, or for a convolution with
-> `kernels/tools/bench_vs_torch.py conv --cand TAG@/tmp/.../X.jitkcd.json:probe=1 --nocheck TAG`.
+> the original with `jitkc-tools run --time`, or for a convolution with the conv timing harness against PyTorch,
+> naming the copy as a candidate.
 
 ## 4. Step 0: sweep what already exists
 
@@ -97,7 +97,7 @@ the search. Most knobs turn out dead, some are rules in disguise, and a few matt
   together. On gfx1151 prefill the
   K/V pad amounts and the lazy-rescale switch were dead.
 
-> **How to do it with jitkc.** `jitkc enumerate` gives the valid space; time a bounded subset within the
+> **How to do it with jitKC.** `jitkc enumerate` gives the valid space; time a bounded subset within the
 > 20 s GPU budget per locked run. Pinned knobs become descriptor defaults; derived values move into the
 > engine's planner; a preset knob is one enumerated knob in the descriptor.
 
@@ -130,7 +130,7 @@ mechanism appear: a change that does not move the per-iteration ISA almost certa
 attention variant timed "within noise" had a byte-identical hot loop). Check spills, scratch and the
 compiler's occupancy line every time.
 
-> **How to do it with jitkc.**
+> **How to do it with jitKC.**
 > ```
 > jitkc compile D.jitkcd.json --target gfx1151 --knob ... --emit isa -o base
 > jitkc compile D.jitkcd.json --target gfx1151 --knob ... --emit isa -o cand
@@ -161,7 +161,7 @@ compiler's occupancy line every time.
 - Record every measurement: kernel, knobs, shape, time, TFLOP/s or GB/s, baseline, method, compiler,
   hypothesis, verdict. Speedup = baseline time / candidate time.
 
-> **How to do it with jitkc.** Time under `flock /tmp/jitkc-gpu.lock`, at most ~20 s of GPU time per run,
+> **How to do it with jitKC.** Time under `flock /tmp/jitkc-gpu.lock`, at most ~20 s of GPU time per run,
 > with the `jitkc_test_*` pattern or `B/tools/jitkc-tools run --time`. Record with `kb/tools/perf_record.py add`.
 
 ## 8. Reject attractive non-evidence
@@ -236,7 +236,7 @@ Approximate patterns from the internal runbook's attention pass; calibrate thres
 | a bandwidth-bound kernel whose operands are read once, at sizes well past the last-level cache | cache pollution may cost a little | std.buffer `policy = "stream"` on those loads / stores only, measured: a copy kernel gained 1.13x on gfx942 at 1 GiB, nothing on gfx950 or gfx1201, and lost up to 29% at cache-resident sizes on all three (`gpu/cdna-common.md` §Cache policy). Never on operands other workgroups or the next kernel reuse (rocKE's square GEMM ran 9% faster without streaming on B). Default stays "default" |
 | many address `v_cndmask_b32` per load, under a condition that is the same for the whole wave (a whole row or image inside or outside) | a wave-uniform condition evaluated as a per-lane select: every lane pays for both sides | branch on it instead: `jitkc.if_` on a condition built from params, constants, `jitkc.block_id` or `jitkc.uniform` values is a scalar branch that skips the work. Selects per lane are for conditions that differ between lanes |
 
-> **How to do it with jitkc.** Spills and scratch are the `resources` fields `vgpr_spill` and
+> **How to do it with jitKC.** Spills and scratch are the `resources` fields `vgpr_spill` and
 > `scratch_bytes`; per-loop counts come from `kb/tools/isa_stats.py`.
 
 ## 10. Failure modes to check when a candidate is wrong or slow
@@ -244,7 +244,7 @@ Approximate patterns from the internal runbook's attention pass; calibrate thres
 - Correctness: fragment lane map or element order; upper half-wave not replicated (gfx11 WMMA); boundary
   values not zero before a prologue; stale LDS (missing barrier between write and read, or before overwrite);
   tail tiles; accumulator not reset; signed overflow in `i32` offsets; module cache returning an old object
-  (the jitkc key covers source text, so this means a stale *binary*, not stale source).
+  (the jitKC key covers source text, so this means a stale *binary*, not stale source).
 - Performance: scalar (b16/b32) global stores where vector stores fit (the WMMA C layout stores 2-byte values
   per lane unless reshaped); `s_waitcnt vmcnt(0)` inside the loop (no overlap); a `jitkc.barrier()` that should be
   `jitkc.barrier("lds")`; bank conflicts; spills; < 4 waves with no ILP; too little work per workgroup.
@@ -283,7 +283,7 @@ when all of these hold:
 
 Then: estimate each candidate algorithm's data movement and compute for the shape class before building it
 (bytes per output, L2 and LDS traffic per MFMA, arithmetic per output, workspace), using the family's technique
-catalogue (`kernels/<family>/NOTES.md` and the family playbook, e.g. `playbooks/conv.md` "Algorithm
+catalogue (`<tree>/<family>/NOTES.md` and the family playbook, e.g. `playbooks/conv.md` "Algorithm
 catalogue"). Build the one whose estimate removes the binding mechanism. Explore structurally different
 candidates, not only neighbours of the current one; "three structurally different designs within noise"
 (§11) is the stop reason, not three tile sizes.

@@ -254,10 +254,10 @@ struct ReduceBlend
 
 TEST(TestGpuJitkcConvPlan, TheMainLaunchTakesAnOverlaidKnobFloatParamsAndAPointerOffset)
 {
-#ifndef HKP_JITKC_CONV_DIR
+#ifndef HKP_JITKC_ENGINES_DIR
     GTEST_SKIP() << "the jitkc source tree is not beside this binary";
 #else
-    const auto tree = std::filesystem::path(HKP_JITKC_CONV_DIR);
+    const auto tree = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv");
     const auto directory = tree / "common" / "kernels" / "conv_split_reduce";
     if(!std::filesystem::is_regular_file(directory / "conv_split_reduce.jitkcd.json"))
     {

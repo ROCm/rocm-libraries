@@ -4,7 +4,7 @@ A convenience index of AMD matrix instructions, sourced from public XML
 instruction and encoding records. The paired WMMA scale-load entries are sourced
 separately from pinned LLVM definitions. The tables are not exhaustive. Sources: an internal matrix-instruction
 summary (internal prior art); in
-jitkc every instruction here is reachable through `jitkc.intrinsic` with its LLVM intrinsic name.
+jitKC every instruction here is reachable through `jitkc.intrinsic` with its LLVM intrinsic name.
 
 ## Contents
 
@@ -331,11 +331,11 @@ Same WMMA set and opcodes as RDNA3.
 Adds **FP8/BF8** WMMA, larger-K IU4, and the **SWMMAC** sparse engine.
 
 **Operand layout differs from RDNA3** (VERIFIED 2026-11-16 on gfx1201 / RX 9070 XT, TheRock nightly 10.3.0a20261116,
-by a jitkc WMMA GEMM kernel against a CPU reference; intrinsic types from a HIP builtin probe):
+by a jitKC WMMA GEMM kernel against a CPU reference; intrinsic types from a HIP builtin probe):
 `llvm.amdgcn.wmma.f32.16x16x16.f16` takes `<8 x half>` A/B (bf16: `<8 x i16>`) and `<8 x float>` C. Lane l holds row
 (A) or column (B) l%16 with K values 8*(l/16)..+7; result element r is row r + 8*(l/16), column l%16. RDNA3's form
 (`<16 x half>` operands, upper half-wave replicating the lower) fails instruction selection on gfx12 with
-`LLVM ERROR: Cannot select`, which aborts the compiling process. jitkc exposes the family as `target.wmma_layout`.
+`LLVM ERROR: Cannot select`, which aborts the compiling process. jitKC exposes the family as `target.wmma_layout`.
 
 ### WMMA
 | Opcode | Instruction |

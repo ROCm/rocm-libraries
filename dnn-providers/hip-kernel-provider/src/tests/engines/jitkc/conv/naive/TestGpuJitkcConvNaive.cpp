@@ -105,10 +105,10 @@ PackSymbols naivePack(ConvDirection direction)
 std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition> naiveKernel(ConvDirection direction,
                                                                          DataType dataType)
 {
-#ifdef HKP_JITKC_CONV_DIR
+#ifdef HKP_JITKC_ENGINES_DIR
     const auto name = naiveName(direction);
     const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "naive" / "kernels" / name;
+        = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "naive" / "kernels" / name;
     if(std::filesystem::is_regular_file(directory / (name + ".jitkcd.json")))
     {
         hipdnn_plugin_sdk::ingestor::KernelDefinition kernel;

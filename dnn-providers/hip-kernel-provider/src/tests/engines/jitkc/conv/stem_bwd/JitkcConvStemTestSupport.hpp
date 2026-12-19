@@ -63,9 +63,9 @@ inline std::string familyOf(const std::string& name)
 /// The directory of descriptor @p name in the jitkc source tree; empty without the tree.
 inline std::filesystem::path descriptorDirectory(const std::string& name)
 {
-#ifdef HKP_JITKC_CONV_DIR
-    const auto directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / familyOf(name) / "kernels" / name;
+#ifdef HKP_JITKC_ENGINES_DIR
+    const auto directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / familyOf(name)
+                           / "kernels" / name;
     if(std::filesystem::is_regular_file(directory / (name + ".jitkcd.json")))
     {
         return directory;

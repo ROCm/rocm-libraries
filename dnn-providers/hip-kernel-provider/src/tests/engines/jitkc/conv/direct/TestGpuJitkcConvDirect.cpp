@@ -64,8 +64,9 @@ using BFloat16 = hipdnn_data_sdk::types::bfloat16;
 
 std::filesystem::path directDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    auto dir = std::filesystem::path(HKP_JITKC_CONV_DIR) / "direct" / "kernels" / "conv_direct";
+#ifdef HKP_JITKC_ENGINES_DIR
+    auto dir = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "direct" / "kernels"
+               / "conv_direct";
     if(std::filesystem::is_regular_file(dir / "conv_direct_fwd.jitkcd.json"))
     {
         return dir;

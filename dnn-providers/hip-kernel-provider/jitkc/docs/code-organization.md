@@ -1,6 +1,6 @@
 # Code organization
 
-This page is a tour of the jitkc source tree, directory by directory. It says what each part does,
+This page is a tour of the jitKC source tree, directory by directory. It says what each part does,
 how the parts depend on each other, and where to start reading. The reasons behind the structure are in
 the [design](design.md).
 
@@ -17,13 +17,12 @@ the [design](design.md).
 | [`tests/`](#tests) | The compiler and standard-library tests, with their own test kernels in `tests/kernels/` |
 | [`examples/`](#examples) | Example kernels and small programs that use the C API |
 | [`cmake/`](#cmake) | The CMake package (`find_package(jitkc)`), its functions, test registration and the library's export list |
-| [`kernels/`](#kernels) | A separate kernel tree: native kernels by operation family |
-| [`ported/`](#ported) | A separate, temporary kernel tree: kernels brought in from other projects |
 
-The first nine are jitkc: the compiler, the standard library, the knowledge base and the operation library, with
-their tools, tests and examples. `kernels/` and `ported/` are kernel trees built against jitkc through its CMake package, as a
-tree in another repository would be ([design §3](design.md#3-separate-parts-and-kernels-outside-them)). Nothing in
-the first ten refers to them, and jitkc builds and passes its tests without them.
+That is all of jitKC: the compiler, the standard library, the knowledge base and the operation library, with their
+tools, tests and examples. jitKC ships no production kernel and no engine. Kernels live in kernel trees with the
+libraries that ship them, built against jitKC through its CMake package
+([design §3](design.md#3-separate-parts-and-kernels-outside-them)); `tests/kernel_tree/` is the one example of such a
+tree, built from the test kernels. Nothing in jitKC refers to a kernel tree.
 
 ## `include/`
 
@@ -45,7 +44,7 @@ kernel file (.jitkc) ──────────────┘    ▲
 | Subdirectory | What it does | Main files |
 |---|---|---|
 | `desc/` | Parses and validates descriptors; the one expression language used for constraints, applicability, parameter facts and launch formulas; the target table | `descriptor.{h,cpp}`, `expr.{h,cpp}` |
-| `ir/` | BIR, jitkc's kernel intermediate representation: typed SSA values in structured regions, one kernel per module, with a verifier, a printer for the readable text form, and the size limits that bound compile time | `ir.{h,cpp}` |
+| `ir/` | BIR, jitKC's kernel intermediate representation: typed SSA values in structured regions, one kernel per module, with a verifier, a printer for the readable text form, and the size limits that bound compile time | `ir.{h,cpp}` |
 | `front/` | The front end. It runs a kernel file's `code:` section in a sandboxed interpreter state that sees the descriptor's parameters, the knob values, the target facts and the `jitkc` builder, and builds BIR. Language control flow runs at compile time; device control flow is built with `jitkc.if_`, `jitkc.for_`, `jitkc.while_`, `jitkc.break_` and `jitkc.continue_` | `jkl_front.cpp` |
 | `jkl/` | jkl, the kernel language's interpreter ([kb/language/jkl.md](../kb/language/jkl.md)): lexer, parser, evaluator, the base / table / string / math libraries, and the embedding API the front end calls | `parse.cpp`, `interp.cpp`, `capi.cpp`, `api.h` |
 | `core/` | The compile pipeline: resolving knobs, the fusion request and imported modules; the content key; generation (front end to verified BIR); the fusion emitter that fills every hook; the per-target table of allowed intrinsics | `compiler.{h,cpp}`, `generate.cpp`, `fusion.{h,cpp}`, `modules.{h,cpp}`, `intrinsics.{h,cpp}` |
@@ -88,8 +87,8 @@ with the knowledge-base tools and policy files they read) and take a build direc
 |---|---|
 | `jitkc-tools`, `jitkc_run/` | `jitkc-tools run`: launches, checks and times one variant with no test harness. The descriptor names the operation the kernel computes; the operation's references, tolerance classes and smoke problems come from the operation library (`ops/`). Also `jitkc-tools golden` and `jitkc-tools lds`. A developer tool, not part of the compile path |
 | `golden.py` | Resource budgets (a gate) and the codegen change report for every kernel under the given directories; statistics are recorded in `<kernel>.golden.json` beside each descriptor |
-| `check_determinism.py` | Every kernel under the given directories compiles to the same bytes, key and metadata in four processes; also reports compile latency |
-| `check_isa_listing.py` | Every kernel under the given directories: the ISA text (`--emit isa`) leaves the code object, key and metadata unchanged and is LLVM's listing checked against the code object, and the disassembly fallback reports the listing's occupancy |
+| `check_determinism.py` | Every kernel under the given directories compiles to the same bytes, key and metadata in four processes; a compile that fails without declining, or a kernel that compiles on no target, fails; also reports compile latency |
+| `check_isa_listing.py` | Every kernel under the given directories: the ISA text (`--emit isa`) leaves the code object, key and metadata unchanged and is LLVM's listing checked against the code object, and the disassembly fallback reports the listing's occupancy; a compile that fails without declining, or a kernel that compiles on no target, fails |
 | `run_cases.py` | `jitkc-tools run` over a kernel tree: GPU runs against their references (cases files, or every per-kernel `<kernel>.cases.json` under a directory), or a dry run of every kernel that names an operation |
 | `check_kernel_tree.py` | A kernel tree's layout: per-kernel files beside their descriptor, every kernel file used, test files valid, `NOTES.md` sections and paths, and each operation stated once (no run file beside a descriptor whose operation is in the library) |
 | `check_boundaries.py` | The [boundary rules](design.md#3-separate-parts-and-kernels-outside-them), with no allowed violations (the `jitkc_check_boundaries` test) |
@@ -129,7 +128,7 @@ The knowledge base. [`kb/AGENTS.md`](../kb/AGENTS.md) is the entry point and rou
 ## `ops/`
 
 The operation library: one JSON file per operation a kernel computes (`rmsnorm.json`, `conv2d_fwd.json`,
-`sdpa_fwd.json`, ...). Each gives the operation's roles (its scalars, and its tensors with their logical axes and
+`gemm.json`, ...). Each gives the operation's roles (its scalars, and its tensors with their logical axes and
 default layouts), the tolerance class and reduction length of each output, input ranges, the FLOP count, smoke
 problems, and the names of its float64 NumPy and PyTorch references (in `tools/jitkc_run/refs.py`). A kernel's
 descriptor names its operation and binds its parameters to the roles (`op`); `jitkc-tools run` reads both, so a kernel's
@@ -150,56 +149,22 @@ cross-correlation, channels-last forms. They share the same references.
 Not covered: alpha/beta scaling (hipDNN's conv nodes have none), fp8/int8 data and DOUBLE/INT32 compute (no
 hipDNN conv reference serves them), and output padding (a dgrad problem gives dx's extents directly).
 
-## `kernels/`
-
-A kernel tree of native kernels, laid out by operation family and then by algorithm:
-
-```text
-kernels/
-  CMakeLists.txt        the tree's own project: find_package(jitkc) when built on its own
-  conv/                 NOTES.md; direct/, grouped/, zring/; tests/
-  norm/                 NOTES.md; rmsnorm/; tests/
-  tests/, tools/        tree-wide run cases and the PyTorch comparison tool
-```
-
-An algorithm directory holds the kernels that share it: a descriptor (`<name>.jitkcd.json`) and a kernel file
-(`<name>.jitkc`) per kernel, plus the kernel's own files beside them: its catalog of shipped variants, its test file
-(`<name>.test.json`: tolerance rows, resource budgets and ISA rules) and its recorded codegen statistics (`<name>.golden.json`).
-The operation a kernel computes is not a kernel file: its descriptor names it, and the operation is defined once in
-the operation library (`ops/`); a `<name>.run.py` beside the descriptor defines an operation the library does not
-have. Adding or changing a kernel edits no shared file (see the
-[design](design.md#2-the-descriptor-is-the-single-source-of-truth)). An operation that takes several launches keeps
-each kernel in its own descriptor and kernel file, in the same directory. Each family keeps one `NOTES.md` with its
-findings, its catalogue of techniques and its decision journal ([kernel optimization and expertise](optimization-process.md)),
-and a `tests/` directory with the family's GPU tests (`test_<name>.cpp`, each run on the family directory).
-
-The tree builds through the jitkc CMake package only: `jitkc_add_kernel_tests` builds and registers the tests,
-and the tree adds budget, determinism, layout and `jitkc-tools run` tests with the package's tools. Its tests carry the
-label `kernels`. It would eventually move out to the libraries that ship its kernels.
-
-## `ported/`
-
-Every kernel brought in from another project, grouped by origin: today the hip kernel provider's HIP kernels
-(`ported/hipdnn/`). They stay here until the production set is decided.
-They show that jitkc matches
-existing implementations: each port keeps the original's kernel symbol, argument list and launch geometry, so the
-original's host code can launch it, and it is compared with the original's output or code object. Some are used by
-hipDNN engines. The tree is temporary: each kernel moves to its family under `kernels/` with clean tests and an
-independent reference, or is removed.
-
-- `ported/hipdnn/`: `conv_igemm/`, `conv_naive_*/` and `conv_depthwise_*/` (with their shared module in
-  `conv_depthwise_common/`), ports of the hip kernel provider's HIP convolution kernels, with their tests and the
-  benchmark against the HIP originals.
-
-Like `kernels/`, it is its own CMake project on the package interface; its tests carry the label `ported`.
-`kb/tools/jitkc_reuse.py` reports, per kernel set, how much of each set is built from the standard library.
-
 ## `tests/`
 
-The compiler and standard-library tests. They use only jitkc's own kernels: the small test kernels in
+The compiler and standard-library tests. They use only jitKC's own kernels: the small test kernels in
 `tests/kernels/` (for example `vadd`, `rownorm`, `rowsoftmax`, `stencil2d`, `gemm_blocks`, `rows_bwd`, `rows_quant`,
 `unrolled` for long compiles and `llvm_opts` for LLVM backend options) and the kernels beside the tests that use
-them (`std/`, `lang/`, `mm/`, `diagnostics/`). They pass with no kernel tree present.
+them (`std/`, `lang/`, `mm/`, `diagnostics/`).
+
+`tests/kernel_tree/` is the kernel tree example: its own CMake project on the package interface alone
+(`find_package(jitkc)` when built on its own), with jitKC's test kernels as its kernels. Its GPU test
+(`tests/test_rownorm.cpp`, through `jitkc_add_kernel_tests` and `jitkc::test_support`), its layout check
+(`check_kernel_tree.py`) and its `jitkc-tools run` cases (`run_cases.py`, dry and on the GPU) are what any kernel tree
+registers. A kernel tree lays out its kernels by operation family and then by algorithm (design, "Kernel directory
+convention"): per kernel a descriptor (`<name>.jitkcd.json`) and a kernel file (`<name>.jitkc`), with its own files
+beside them (catalog, `<name>.test.json`, `<name>.golden.json`), one `NOTES.md` per family
+([kernel optimization and expertise](optimization-process.md)) and the family's GPU tests in `tests/`.
+`kb/tools/jitkc_reuse.py` reports, per kernel tree root, how much of each is built from the standard library.
 
 Tests are registered with CTest in `cmake/JitkcTests.cmake`. Each `tests/test_<name>.cpp` is found by glob
 (`jitkc_add_kernel_tests`), built as `jitkc_test_<name>` and registered as a `gpu` test on `tests/kernels`, so adding a
@@ -214,11 +179,12 @@ with the reason). Labels select what runs:
 | `slow` | Takes more than about 30 seconds. `ctest -L nogpu -LE slow` is the quick loop |
 | `worker` | The compile-worker suite |
 | `kb` | Knowledge-base drift checks (also `ninja jitkc_check_kb`) |
-| `kernels`, `ported` | Tests of a kernel tree, when the build includes it: `ctest -LE 'kernels\|ported'` runs jitkc's own suites only |
+| `kernel_tree` | The kernel tree example (`tests/kernel_tree`) |
 
 | Path | What it tests |
 |---|---|
 | `kernels/` | The test kernels, each naming its operation, with its recorded codegen statistics |
+| `kernel_tree/` | The kernel tree example: the package interface and the kernel-tree tools, on the test kernels |
 | `test_*.cpp` | The C API launch path (`test_launch`), memory-model constructs (`test_mm`), standard-library self-tests (`test_std`) and a C++-built kernel (`test_vecadd_native`) on the GPU |
 | `common/` | Shared test helpers, installed with the package for kernel tests (`jitkc::test_support`): HIP checks, host f16/bf16 conversion, device buffers, compile-and-launch wrappers, error budgets, the generated default tolerance table |
 | `robust/` | Robustness: a fuzzer over the test kernels, regression inputs from earlier findings, determinism and key sensitivity, concurrency, LLVM option isolation, and an intrinsic matrix over every target |
@@ -236,7 +202,7 @@ same tools on its own kernels. `jitkc_check_boundaries` checks the boundary rule
 
 ## `examples/`
 
-Example kernels and programs that show jitkc in use, built with the tests (they need HIP) and registered as
+Example kernels and programs that show jitKC in use, built with the tests (they need HIP) and registered as
 `gpu` tests. [`vector_add`](../examples/vector_add/vector_add.jitkc) is the smallest complete kernel, with its run
 spec. [`c_api_vecadd`](../examples/c_api_vecadd/main.c) compiles it, with and without a fusion request, launches it
 with HIP, and saves and reloads an artifact. The [C API guide](c-api.md) walks through it.
@@ -248,12 +214,12 @@ with HIP, and saves and reloads an artifact. The [C API guide](c-api.md) walks t
 | `jitkcConfig.cmake.in` | The installed package configuration: imported targets `jitkc::jitkc`, `jitkc::jitkc-worker`, `jitkc::jitkc_cli` and `jitkc::test_support`, and the `JITKC_*` locations (std, tools, the SDK) |
 | `Jitkc.cmake` | `jitkc_add_aot_catalog`, which builds a prebuilt catalog at build time (see the [command line guide](cli.md#prebuilt-catalogs-in-cmake)) |
 | `JitkcTesting.cmake` | `jitkc_add_kernel_tests` (glob registration of a directory's `test_*.cpp`), `jitkc_gpu_test` and `jitkc_linux_only_test` |
-| `JitkcTests.cmake` | jitkc's own CTest registration and labels |
+| `JitkcTests.cmake` | jitKC's own CTest registration and labels |
 | `jitkc.map` | The version script that exports only the C API (`jitkc[A-Z]*`) from `libjitkc` |
 | `build_id.cmake` | Writes the compiler build id (`jitkcBuildId()`) at build time |
 | `embed_std.cmake` | Generates the table that compiles `std/` into the client library |
 
-The jitkc build defines the same targets (as aliases), variables and functions, so a kernel tree added with
+The jitKC build defines the same targets (as aliases), variables and functions, so a kernel tree added with
 `add_subdirectory` sees exactly what `find_package(jitkc)` gives it.
 
 ## Build outputs
@@ -271,4 +237,4 @@ A build produces:
 | kernel-test helpers | `tests/common` headers (`jitkc::test_support`) | `include/jitkc/testing/` |
 | developer tools | the Python tools in `tools/`, with `kb/tools` and `kb/policy` | `share/jitkc/tools/`, `share/jitkc/kb/` |
 
-Tests, examples, kernel trees and robustness tools are built in the build tree and not installed.
+Tests, examples, the kernel tree example and robustness tools are built in the build tree and not installed.

@@ -113,8 +113,9 @@ PackSymbols fftPack(ConvDirection direction)
 
 std::filesystem::path fftDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    auto directory = std::filesystem::path(HKP_JITKC_CONV_DIR) / "fft" / "kernels" / "conv_fft";
+#ifdef HKP_JITKC_ENGINES_DIR
+    auto directory
+        = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "fft" / "kernels" / "conv_fft";
     if(std::filesystem::is_regular_file(directory / "conv_fft_fwd.jitkcd.json"))
     {
         return directory;

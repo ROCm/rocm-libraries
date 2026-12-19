@@ -1561,6 +1561,32 @@ void State::pushArgs(const std::vector<Expr*>& args, Frame& f)
     }
 }
 
+// Bounds the native recursion of eval/evalMulti (MAX_EVAL_DEPTH) so a long left-deep chain fails with a jkl
+// error instead of overflowing the host stack.
+struct EvalDepth
+{
+    State& s;
+    EvalDepth(State& st, const State::Frame& f, const Expr* e)
+        : s(st)
+    {
+        if(++s._evalDepth >= MAX_EVAL_DEPTH)
+        {
+            --s._evalDepth;
+            if(e->line > 0)
+            {
+                s.setLine(f, e->line);
+            }
+            s.runError("C stack overflow");
+        }
+    }
+    ~EvalDepth()
+    {
+        --s._evalDepth;
+    }
+    EvalDepth(const EvalDepth&) = delete;
+    EvalDepth& operator=(const EvalDepth&) = delete;
+};
+
 int State::evalCall(const Expr* e, Frame& f)
 {
     const size_t fi = stack.size();
@@ -1589,6 +1615,7 @@ int State::evalCall(const Expr* e, Frame& f)
 
 int State::evalMulti(const Expr* e, Frame& f)
 {
+    const EvalDepth depth(*this, f, e);
     switch(e->k)
     {
     case EK::CALL:
@@ -1636,6 +1663,7 @@ bool State::compare(Op op, const Value& a, const Value& b)
 
 Value State::eval(const Expr* e, Frame& f)
 {
+    const EvalDepth depth(*this, f, e);
     // Steps count the operations a Lua compiler emits instructions for (not reads of locals, upvalues and
     // constants), so the budget is not tighter than the reference implementation's instruction count.
     if(e->k >= EK::FUNC && e->k != EK::LOCAL && e->k != EK::UPVAL && e->k != EK::PAREN)

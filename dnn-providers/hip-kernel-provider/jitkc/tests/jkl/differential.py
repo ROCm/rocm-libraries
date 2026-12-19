@@ -7,14 +7,17 @@ jkl_mock_front runs a kernel's code as jitkc's front end does, with recording st
 prints a trace: every builder call and device-value operation with its arguments and source location, print()
 output, and the error with its traceback.
 
-- The semantic cases (tests/jkl/cases) against their recorded outputs (semantics.expected; recorded from Lua 5.4.7,
-  which jkl matches):
+- The semantic cases (tests/jkl/cases) against their recorded outputs (semantics.expected: the maintained record of
+  jkl's semantics, kb/language/jkl.md). Every case needs a recorded output and every recorded output a case:
     differential.py MOCK --expected tests/jkl/cases/semantics.expected
 - Two builds of the mock (before and after an interpreter change) on every kernel source and std module the
   descriptors in the tree reach, on every target, with the descriptor defaults and optionally knob vectors from a
   corpus file (JSON lines with desc, target, knobs, kind), plus the regression cases and tests/jkl/cases:
     differential.py MOCK_NEW MOCK_OLD [--corpus corpus.jsonl] [--per-desc N] [-j N] [--show N]
 - Record the cases' outputs of a build: differential.py MOCK_OLD MOCK_OLD --cases-only --write-expected FILE
+  Rewriting semantics.expected changes jkl's recorded semantics: every changed output must be explained in the
+  commit that changes it.
+A run with no case fails.
 """
 import argparse
 import concurrent.futures as cf
@@ -232,6 +235,14 @@ def compare(tmp):
         if missing:
             print("no stored output for: " + ", ".join(missing))
             return 1
+        orphans = sorted(set(stored) - set(c[0] for c in cases))
+        if orphans:
+            # a case deleted, renamed or no longer parsed ("-- @@" header) must not drop out silently
+            print("stored output with no case: " + ", ".join(orphans))
+            return 1
+    if not cases:
+        print("differential: no cases to run")
+        return 1
 
     def one(c):
         if a.write_expected:

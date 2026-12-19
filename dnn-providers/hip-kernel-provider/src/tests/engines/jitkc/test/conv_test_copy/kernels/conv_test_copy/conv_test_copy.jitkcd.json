@@ -1,0 +1,36 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "conv_test_copy",
+  "std": "1",
+  "kernel": "conv_test_copy.jitkc",
+  "doc": "Test fixture of the hip kernel provider, never shipped: copies a packed y-shaped tensor. Its engine's plan runs the naive forward convolution as an auxiliary pre-pass into a workspace region, then this kernel copies the region to y, so a provider test can run a pre-pass engine from a packed descriptor tree.",
+  "knobs": [
+    {"name": "dtype", "type": "enum", "values": ["f32", "f16", "bf16"], "default": "f32", "role": "semantic",
+     "doc": "element type of x and y"}
+  ],
+  "params": [
+    {"name": "x", "type": "ptr<${dtype},global>", "readonly": true, "doc": "source, packed, N * K * Z * P * Q elements"},
+    {"name": "y", "type": "ptr<${dtype},global>", "writeonly": true, "doc": "destination, packed like x"},
+    {"name": "N", "type": "i64", "facts": ["N >= 1"]},
+    {"name": "K", "type": "i64", "facts": ["K >= 1"]},
+    {"name": "Z", "type": "i64", "facts": ["Z >= 1"]},
+    {"name": "P", "type": "i64", "facts": ["P >= 1"]},
+    {"name": "Q", "type": "i64", "facts": ["Q >= 1"]}
+  ],
+  "let": {"total": "N * K * Z * P * Q"},
+  "launch": {"workgroup": ["256"], "grid": ["min(ceil_div(total, 256), 1048576)"]},
+  "hipdnn": {
+    "engine": "test:conv_test_copy",
+    "sdk_version": "1.2.0",
+    "behavior_notes": ["runtime_compilation"],
+    "numerical_notes": [],
+    "doc": "Test fixture only; packed into an isolated test root that no engine list loads.",
+    "auxiliaries": ["../../../../../../../engines/jitkc/conv/naive/kernels/conv_naive_fwd/conv_naive_fwd.jitkcd.json"],
+    "symbols": {
+      "graph_match": "jitkc.conv_test_copy.graph_match",
+      "kernel_match": "jitkc.conv_test_copy.kernel_match",
+      "score": "jitkc.conv_test_copy.score",
+      "dispatch": "jitkc.conv_test_copy.dispatch"
+    }
+  }
+}

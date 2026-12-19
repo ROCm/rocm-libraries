@@ -22,7 +22,7 @@ A native-feeling Python loop for kernel authors and framework users, not thin C 
 - promote the same kernel into a hipDNN engine without changing its source.
 
 Non-goals: a Python kernel language (kernels stay `.jitkc` plus descriptor); replacing hipDNN's graph-level
-selection, partitioning and heuristics; making a framework compiler generate jitkc source.
+selection, partitioning and heuristics; making a framework compiler generate jitKC source.
 
 ## API sketch
 
@@ -30,7 +30,7 @@ selection, partitioning and heuristics; making a framework compiler generate jit
 import torch
 import jitkc
 
-k = jitkc.load("kernels/norm/rmsnorm/rmsnorm.jitkcd.json")   # parses the descriptor; no compile
+k = jitkc.load("tests/kernels/rownorm/rownorm.jitkcd.json")   # parses the descriptor; no compile
 k.params        # name, type, role (input / output / in-place / scalar), dims, strides
 k.knobs         # domains, defaults, roles (semantic / bucket / tuning)
 k.variants(target="gfx942")                          # valid knob vectors, no compile
@@ -67,7 +67,7 @@ best = k.autotune(x, gamma, eps=1e-6, budget="30s")   # bounded variant space, c
 
 **Errors** are a small hierarchy (`jitkc.Error` with `DescriptorError`, `KernelSourceError`, `CompileError`,
 `Unsupported`, `BindError`, `FusionError`, `CaptureError`, `LaunchError`), and print in compiler format,
-`rmsnorm.jitkc:23:5: error: ...`, so editors and agents can parse them.
+`rownorm.jitkc:23:5: error: ...`, so editors and agents can parse them.
 
 **Binding** happens by descriptor name. Tensor dimensions named in the descriptor are unified across tensors, so a
 mismatch is a clear `BindError` (`param 'gamma': dim 'cols' = 9 but already bound to 8`). The stream is the
@@ -94,7 +94,7 @@ y = torch.ops.mylib.rmsnorm(x, gamma, 1e-6)
   per-version wheels and no Python in the call. The fake function and autograd stay in Python, where they are
   generated anyway.
 - **`torch.compile`.** The operator is an opaque leaf: Dynamo traces it with no graph breaks, and Inductor emits an
-  external call while still generating its own kernels around it. Fusion *into* a jitkc kernel comes from a
+  external call while still generating its own kernels around it. Fusion *into* a jitKC kernel comes from a
   post-grad graph pass that rewrites "jitkc op followed by a pointwise chain" into a fused variant, using the
   same fusion request any other consumer sends. Shapes reach kernels as arguments, never as compile keys, so a
   new batch size or sequence length is a new argument value, not a compile.
@@ -112,13 +112,13 @@ A separate `vllm-jitkc` package, loaded through vLLM's `vllm.general_plugins` en
    on demand otherwise);
 2. registers operators in a `jitkc` namespace, with schema and fake functions generated from the descriptors;
 3. registers out-of-tree `CustomOp` replacements (for example RMSNorm, SiLU-and-multiply, rotary embedding)
-   whose ROCm forward calls the jitkc operator, keeping the native forward as the reference;
+   whose ROCm forward calls the jitKC operator, keeping the native forward as the reference;
 4. supplies a warmup helper that compiles every specialization a model needs **before** CUDA-graph capture,
    keyed by semantic knobs, bucket knobs and target, never by token counts or batch sizes.
 
 Points that must hold under vLLM's compile and graph modes:
 
-- vLLM disables custom operators under Inductor by default, so jitkc replacements are enabled explicitly.
+- vLLM disables custom operators under Inductor by default, so jitKC replacements are enabled explicitly.
 - Attention backends for full-graph modes must read per-step metadata (sequence lengths, block tables) from
   device memory and keep the grid a function of the captured batch size. This is a descriptor-level rule (see
   "static" and "device" parameters below).
@@ -198,5 +198,5 @@ the [design](../design.md#7-the-c-api-works-on-single-kernels) gives the C API.
 - Should the Python package also offer a hipDNN-backed operator from the start, or only after the next
   descriptor version?
 - What is the tuning-record format, and how do records move into hipDNN's heuristics?
-- Will vLLM accept plugin-registered fusion passes, so that fused jitkc kernels can be matched in its graphs?
+- Will vLLM accept plugin-registered fusion passes, so that fused jitKC kernels can be matched in its graphs?
 - How is the worker packaged in a wheel (it loads the SDK's libLLVM / LLVM-C.dll and comgr), and who publishes it?

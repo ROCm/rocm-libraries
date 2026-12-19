@@ -35,4 +35,16 @@ std::string
 // True for a diagnostic inputLimitDiagnostic made.
 bool isInputLimitDiagnostic(const std::string& msg);
 
+// The deepest JSON nesting (objects and arrays) a host input may have. nlohmann's copy, compare and dump
+// recurse once per level, so a deep document within the size limits would overflow the stack; jitkc's own
+// documents nest under 15 levels.
+constexpr int JSON_NESTING_LIMIT = 64;
+
+// Every host JSON input (descriptor, fusion request, artifact metadata, knob and problem JSON, module digest
+// lists, catalogs) passes this before nlohmann sees it. "" when text nests at most maxDepth levels, else
+// "<what> nests deeper than <maxDepth> levels". A scan of the text only: malformed JSON is left to the parser.
+std::string jsonNestingError(const std::string& text,
+                             const std::string& what,
+                             int maxDepth = JSON_NESTING_LIMIT);
+
 } // namespace jitkc

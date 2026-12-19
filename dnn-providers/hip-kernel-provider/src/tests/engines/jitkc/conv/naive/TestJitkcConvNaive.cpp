@@ -638,9 +638,9 @@ std::string naiveName(ConvDirection direction)
 /// runs without the source tree beside it.
 std::filesystem::path naiveDirectory(ConvDirection direction)
 {
-#ifdef HKP_JITKC_CONV_DIR
-    std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "naive" / "kernels" / naiveName(direction);
+#ifdef HKP_JITKC_ENGINES_DIR
+    std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                      / "naive" / "kernels" / naiveName(direction);
     if(std::filesystem::is_regular_file(directory / (naiveName(direction) + ".jitkcd.json")))
     {
         return directory;

@@ -6,8 +6,9 @@
   test_jitkc_run.py BUILD                 nogpu: oracle/ErrorBudget/policy, fusion interpreter, dtypes, expressions,
                                         the operation library, and every pre-GPU rejection of the CLI (with the
                                         GPU lock held elsewhere: a rejected request must not wait for it)
-  test_jitkc_run.py BUILD --gpu TARGET    gpu: runs of jitkc's test kernels against their CPU references, a fused
-                                        run, a differential (variant) run and a timed run
+  test_jitkc_run.py BUILD --gpu TARGET    gpu: runs of jitkc's test kernels against their CPU references, fused runs
+                                        (the fusion vocabulary on stencil2d: FUSION_CASES; dry runs of each in the nogpu
+                                        part), a differential (variant) run and a timed run
 
 Every kernel used here is a test kernel (tests/kernels; their descriptors name operations of the library in ops/). A
 kernel tree runs its own kernels with tools/run_cases.py.
@@ -306,7 +307,6 @@ def unit():
             "conv_fprop",
             "conv_dgrad",
             "conv_wgrad",
-            "sdpa_fwd",
         }
         <= set(lib),
         "operation library lists its operations (%s)" % ", ".join(sorted(lib)),
@@ -777,10 +777,14 @@ def golden_failures(build):
             text=True,
             env=env,
         )
-    got = json.loads(r.stdout or "{}").get("unsupported", "")
+    res = json.loads(r.stdout or "{}")
+    got = res.get("error", "")
     check(
-        "JIT unavailable" in got and not got.startswith("{"),
-        "golden.py measure without a worker names the reason (%r)" % got,
+        "JIT unavailable" in got
+        and not got.startswith("{")
+        and "unsupported" not in res,
+        "golden.py measure without a worker is an error, not a decline, and names the reason (%r)"
+        % res,
     )
 
 
@@ -1207,6 +1211,16 @@ def cli(build):
                 "dry run stencil2d as conv_fprop, %s (%.1f s) %s"
                 % (what, dt, "" if code == 0 else json.dumps(rec.get("error"))),
             )
+        # the fused stencil2d runs of the GPU suite (FUSION_CASES): every chain compiles and binds
+        for what, args in fusion_runs():
+            code, rec, dt = jitkc_tools_run(
+                build, "--target", "gfx1151", *args, "--dry-run", lock_path=lk
+            )
+            check(
+                code == 0 and rec.get("phase") == "compiled",
+                "dry run %s (%.1f s) %s"
+                % (what, dt, "" if code == 0 else json.dumps(rec.get("error"))),
+            )
         code, rec, _ = jitkc_tools_run(
             build, kdesc("vadd"), "--validate-only", lock_path=lk
         )
@@ -1268,6 +1282,119 @@ def cli(build):
 
 
 # ------------------------------------------------------------------------------------------- gpu
+# The fusion vocabulary on a test kernel: stencil2d (a direct 2-D convolution with prologue hook x on its input, vector
+# axis c, and epilogue hook y on its output) under one chain per case, against the reference jitkc-tools run builds
+# from the same request (tools/jitkc_run/fusion.py: the chains at the hooks' compute type, with the kernel's
+# rounding). Together they cover every activation and its attributes (constants and a by-value param), the binary
+# ops with every operand form (constant, by-value scalar, per-channel tensor, device scalar, a residual indexed by
+# several coordinates with stride params and a padded channel pitch, the reversed form), and prologues: a per-channel
+# tensor on the vector axis and f(0) != 0 on the padded input, which the hook's valid handling keeps zero.
+FUSION_PROBLEM = {"N": 2, "H": 9, "W": 9, "C": 8, "K": 16}
+FUSION_CASES = [
+    (
+        "activations: relu lo / hi / slope",
+        {"y": [{"op": "relu", "lo": -0.5, "hi": 2.0, "slope": 0.1}]},
+        [],
+        {},
+    ),
+    (
+        "activations: relu lo from a by-value param",
+        {"y": [{"op": "relu", "lo": {"param": "lo"}}]},
+        [{"name": "lo", "type": "f32"}],
+        {"lo": -0.25},
+    ),
+    (
+        "activations: elu, gelu (erf)",
+        {"y": [{"op": "elu", "alpha": 0.5}, {"op": "gelu_erf"}]},
+        [],
+        {},
+    ),
+    (
+        "activations: softplus, swish",
+        {"y": [{"op": "softplus", "beta": 2.0}, {"op": "swish", "beta": 1.5}]},
+        [],
+        {},
+    ),
+    (
+        "activations: sigmoid, tanh, gelu (tanh), clamp",
+        {
+            "y": [
+                {"op": "sigmoid"},
+                {"op": "tanh"},
+                {"op": "gelu_tanh"},
+                {"op": "clamp", "lo": -1.0, "hi": 1.5},
+            ]
+        },
+        [],
+        {},
+    ),
+    (
+        "operands: bias[k], residual {n,p,q,k}, device scalar, reversed by-value sub, constant div",
+        {
+            "y": [
+                {"op": "add", "rhs": {"param": "bias", "index": ["k"]}},
+                {
+                    "op": "add",
+                    "rhs": {
+                        "param": "r",
+                        "index": ["n", "p", "q", "k"],
+                        "strides": ["rs_n", "rs_p", "rs_q", 1],
+                    },
+                },
+                {"op": "mul", "rhs": {"param": "s", "index": []}},
+                {"op": "sub", "rhs": {"param": "sb"}, "reverse": True},
+                {"op": "div", "rhs": 3.0},
+            ]
+        },
+        [
+            {"name": "bias", "type": "ptr<f32,global>"},
+            {"name": "r", "type": "ptr<f16,global>"},
+            {"name": "s", "type": "ptr<f32,global>"},
+            {"name": "rs_n", "type": "i32"},
+            {"name": "rs_p", "type": "i32"},
+            {"name": "rs_q", "type": "i32"},
+            {"name": "sb", "type": "f32"},
+        ],
+        # P = Q = 9 output positions, K = 16 channels at a pitch of 20
+        {"rs_n": 1620, "rs_p": 180, "rs_q": 20, "sb": 0.5},
+    ),
+    (
+        "prologue: per-channel scale on the vector axis, add 1 (padding stays zero); relu",
+        {
+            "x": [
+                {"op": "mul", "rhs": {"param": "xs", "index": ["c"]}},
+                {"op": "add", "rhs": 1.0},
+            ],
+            "y": [{"op": "relu"}],
+        },
+        [{"name": "xs", "type": "ptr<f32,global>"}],
+        {},
+    ),
+]
+
+
+def fusion_runs():
+    """(what, jitkc-tools run arguments) for each of FUSION_CASES, on stencil2d's default knobs (f16, 3 x 3, pad 1)."""
+    out = []
+    for what, hooks, params, values in FUSION_CASES:
+        request = {"schema": "jitkc.fusion/v0", "hooks": hooks}
+        if params:
+            request["params"] = params
+        out.append(
+            (
+                "fusion on stencil2d f16, " + what,
+                [
+                    kdesc("stencil2d"),
+                    "--problem",
+                    json.dumps(dict(FUSION_PROBLEM, **values)),
+                    "--fusion",
+                    json.dumps(request),
+                ],
+            )
+        )
+    return out
+
+
 def gpu(build, target):
     runs = [
         ("pointwise: vadd f32", [kdesc("vadd"), "--problem", '{"n": 1000003}']),
@@ -1315,6 +1442,7 @@ def gpu(build, target):
             ],
         ),
     ]
+    runs += fusion_runs()
     for what, args in runs:
         code, rec, dt = jitkc_tools_run(build, "--target", target, *args, timeout=900)
         outs = rec.get("check", {}).get("outputs", {})

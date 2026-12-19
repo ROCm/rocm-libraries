@@ -1,6 +1,6 @@
-# Building and testing jitkc
+# Building and testing jitKC
 
-This page covers what jitkc needs, how to build and test it on Linux and Windows, and how to fix the
+This page covers what jitKC needs, how to build and test it on Linux and Windows, and how to fix the
 common build problems.
 
 ## What you need
@@ -8,7 +8,7 @@ common build problems.
 | Requirement | Notes |
 |---|---|
 | A ROCm SDK | A TheRock SDK or an equivalent installation; the ROCm Python wheels (`rocm[devel]`, after `rocm-sdk init`) also work, on Linux and on Windows ([below](#what-you-need-on-windows)). It must provide the items in the rows below. Point `ROCM_PATH` at its root (for the wheels, `rocm-sdk path --root`): LLVM and comgr then come from it only. With an empty `ROCM_PATH` (`-DROCM_PATH=`, as TheRock configures its projects), CMake's own search finds them: `<prefix>/lib/llvm` under `CMAKE_PREFIX_PATH` (or `LLVM_DIR`) and comgr's CMake package. |
-| LLVM 23 or 24, with the C API headers | Linux: the shared library `lib/llvm/lib/libLLVM.so`. Windows: LLVM's C API library `lib/llvm/bin/LLVM-C.dll` with its import library `lib/llvm/lib/LLVM-C.lib`, which TheRock's Windows SDKs ship from 10.x (LLVM 24); 7.x Windows SDKs have none and are not supported. Headers: `lib/llvm/include/llvm-c/`. jitkc uses only LLVM's C API. See [Supported LLVM versions](#supported-llvm-versions). |
+| LLVM 23 or 24, with the C API headers | Linux: the shared library `lib/llvm/lib/libLLVM.so`. Windows: LLVM's C API library `lib/llvm/bin/LLVM-C.dll` with its import library `lib/llvm/lib/LLVM-C.lib`, which TheRock's Windows SDKs ship from 10.x (LLVM 24); 7.x Windows SDKs have none and are not supported. Headers: `lib/llvm/include/llvm-c/`. jitKC uses only LLVM's C API. See [Supported LLVM versions](#supported-llvm-versions). |
 | comgr | `amd_comgr`, with its CMake package (`lib/cmake/amd_comgr`), from the same SDK as LLVM. Used only for the final link of each code object. |
 | nlohmann/json | The SDK usually ships it (`include/nlohmann/json.hpp`, `share/cmake/nlohmann_json`). Otherwise install it (for example `nlohmann-json3-dev`) or pass `-DJITKC_NLOHMANN_INCLUDE_DIR=<directory containing nlohmann/>`. |
 | CMake 3.25 or later, and Ninja | |
@@ -18,7 +18,7 @@ common build problems.
 
 ## Supported LLVM versions
 
-jitkc builds and runs against LLVM 23 and LLVM 24: TheRock 7.13 SDKs ship LLVM 23, TheRock nightlies
+jitKC builds and runs against LLVM 23 and LLVM 24: TheRock 7.13 SDKs ship LLVM 23, TheRock nightlies
 (10.x) ship LLVM 24. One build uses the LLVM it was built against. The compiler adapts at run time to the
 differences between the two:
 
@@ -57,22 +57,21 @@ ctest --test-dir build -L '^gpu$'           # GPU tests on your GPU
 
 ## Kernel trees
 
-`kernels/` (native kernels by family) and `ported/` (kernels brought in from the hip kernel provider) are kernel trees, each
-its own CMake project built through the jitkc CMake package. With `JITKC_BUILD_TESTS` on, the jitkc build
-adds both (`-DJITKC_BUILD_KERNEL_TREES=OFF` leaves them out), so one build and one `ctest` run everything. Their tests
-carry the labels `kernels` and `ported`:
+jitKC holds no kernel tree: kernels live with the libraries that ship them, each in a kernel tree built through the
+jitKC CMake package. `tests/kernel_tree/` is the example: its own CMake project on the package interface alone, built
+from jitKC's test kernels. With `JITKC_BUILD_TESTS` on, the jitKC build adds it; its tests carry the label
+`kernel_tree`:
 
 ```bash
-ctest --test-dir build -L nogpu -LE 'kernels|ported'    # jitkc's own CPU suites
-ctest --test-dir build -L kernels                       # the native kernel tree
+ctest --test-dir build -L kernel_tree                    # the kernel tree example
 ```
 
-A kernel tree also builds on its own against an installed jitkc, as a tree in another repository would:
+A kernel tree also builds on its own against an installed jitKC, as a tree in another library does:
 
 ```bash
 cmake --install build --prefix /path/to/jitkc-install
-cmake -S kernels -B build-kernels -G Ninja -DCMAKE_PREFIX_PATH=/path/to/jitkc-install
-ninja -C build-kernels && ctest --test-dir build-kernels
+cmake -S tests/kernel_tree -B build-tree -G Ninja -DCMAKE_PREFIX_PATH=/path/to/jitkc-install
+ninja -C build-tree && ctest --test-dir build-tree
 ```
 
 `find_package(jitkc)` provides the imported targets `jitkc::jitkc`, `jitkc::jitkc-worker`,
@@ -82,9 +81,10 @@ ninja -C build-kernels && ctest --test-dir build-kernels
 
 ## Windows
 
-> **Status: validated by hand, no CI lane yet.** With MSVC 14.44, against the TheRock 10.3 Windows Python wheels
-> (`rocm-sdk-devel`, nothing else) on a gfx1151 machine, the build is clean and `-L nogpu` and `-L "^gpu$"` pass,
-> except the tests that report themselves Linux-only.
+> **Status.** The hipDNN superbuild CI's Windows job builds jitKC and runs its `nogpu` tests. The `gpu` tests run
+> by hand only: with MSVC 14.44, against the TheRock 10.3 Windows Python wheels (`rocm-sdk-devel`, nothing else)
+> on a gfx1151 machine, the build is clean and `-L nogpu` and `-L "^gpu$"` pass, except the tests that report
+> themselves Linux-only.
 
 ### What you need on Windows
 
@@ -97,7 +97,7 @@ ninja -C build-kernels && ctest --test-dir build-kernels
   `rocm-sdk path --root`). It needs, under the SDK root:
   - `bin`: `amdhip64_7.dll` and comgr (`amd_comgr<version>.dll`);
   - `lib\llvm\bin\LLVM-C.dll` and its import library `lib\llvm\lib\LLVM-C.lib`: LLVM's C API as one DLL. The rest
-    of the Windows SDK's LLVM is static, and jitkc links none of it;
+    of the Windows SDK's LLVM is static, and jitKC links none of it;
   - `lib\llvm\include\llvm-c`: the C API headers; `lib\llvm\bin\llvm-readobj.exe` for the linkage tests;
   - `lib\cmake\amd_comgr`: comgr's CMake package.
 
@@ -149,29 +149,29 @@ ninja -C build-kernels && ctest --test-dir build-kernels
   `LLVM-C.dll` beside them: both copied in a standalone build; inside the hip kernel provider comgr is staged by
   `stage_shadowed_rocm_dlls` and `LLVM-C.dll` copied.
 - **nlohmann/json from the SDK.** The Windows SDK's `nlohmann_json` package names a `nlohmann_json.natvis`
-  (a debugger visualizer) it does not ship. jitkc drops interface sources that do not exist, so generation does
+  (a debugger visualizer) it does not ship. jitKC drops interface sources that do not exist, so generation does
   not stop on it.
 - **The C API example needs clang.** HIP's headers do not compile as C under `cl.exe`, so with MSVC the
   example `jitkc_example_c_api_vecadd` is not built; with the SDK's `clang` or `clang-cl` it is.
 - **The GPU lock.** Windows has no `flock`, so each GPU test takes the lock through `tools\gpu_lock.py`, on
   `JITKC_GPU_LOCK` (default `%TEMP%\jitkc-gpu.lock`). Do not wrap `ctest` itself in a lock.
 - **Line endings.** Kernel sources, descriptors, catalogs and standard-library modules are part of the content
-  key. `.gitattributes` checks them out with LF line endings whatever `core.autocrlf` says, and jitkc reads a
+  key. `.gitattributes` checks them out with LF line endings whatever `core.autocrlf` says, and jitKC reads a
   CRLF kernel file, module or descriptor as its LF form (`src/core/line_endings.h`), so a CRLF copy compiles to
   the same key, code object and diagnostic lines; `jitkc hipdnn` ships LF copies.
 - **No `_Float16` in MSVC.** The client library avoids compiler extensions; `test_portable_math` checks exact
   reference values instead of comparing against `_Float16`.
 - **Linux-only tests.** A few tests need Linux: the fuzzing harness, checks that read `/proc`, and the ELF
   run-path check. On Windows they report `skipped: Linux-only (<reason>)`.
-- **hipDNN on Windows.** When running hipDNN's tests against a build that includes jitkc, put that build's own
+- **hipDNN on Windows.** When running hipDNN's tests against a build that includes jitKC, put that build's own
   `bin` and `lib` directories first on `PATH`, so an older `hipdnn_backend` from the SDK does not shadow it.
 
 ### Writing code that also runs on Windows
 
-jitkc's C++, CMake, Python tools and tests run on Windows as well as Linux, built with MSVC, `clang-cl` and the
+jitKC's C++, CMake, Python tools and tests run on Windows as well as Linux, built with MSVC, `clang-cl` and the
 ROCm SDK's `clang++` (whose GNU-style driver leaves CMake's `MSVC` unset), and produce the same output on both.
 Each item below broke a Windows build or test once, or made its output differ. The items marked *(checked)* are
-checked on every platform by `jitkc_portable` (`tests/portability/check_portable.py`), which scans all of jitkc's
+checked on every platform by `jitkc_portable` (`tests/portability/check_portable.py`), which scans all of jitKC's
 C and C++ and the standard library's jkl; a use that is right for its file is listed there with the reason.
 
 - **Toolchain checks.** Test `WIN32`, not `MSVC`, for anything every Windows toolchain needs (delay-loading,
@@ -186,7 +186,7 @@ C and C++ and the standard library's jkl; a use that is right for its file is li
   that platform. Other code calls the process layer (`proc::currentPid()`, not `getpid()`).
 - **Environment and locale** *(checked)*. Read the environment with `jitkc::getEnv` (`src/core/env.h`; `getenv`
   is deprecated under the MSVC runtime); tests set it with `setEnv` (`tests/worker/test_platform.h`). Never set a
-  locale: jitkc's text does not depend on one.
+  locale: jitKC's text does not depend on one.
 - **Stack.** Windows gives each thread 1 MiB, Linux 8 MiB. Recursive code (jkl walks the syntax tree) must fit
   its limits in 8 MiB, which CMake sets for every executable that links `jitkc_jkl` (`/STACK`). A new thread
   that runs jkl must not ask for a smaller stack.
@@ -203,7 +203,7 @@ C and C++ and the standard library's jkl; a use that is right for its file is li
 - **Paths** *(checked)*. Accept both `/` and `\`: `find_last_of("/\\")` or `std::filesystem`, never
   `find_last_of('/')`. In Python, `os.path.relpath` fails across drives (`C:` and `D:`); fall back to the
   absolute path.
-- **Line endings.** Python's text mode writes CRLF on Windows: write files jitkc parses or compares with
+- **Line endings.** Python's text mode writes CRLF on Windows: write files jitKC parses or compares with
   `newline="\n"`. A C or C++ program whose stdout a harness compares byte for byte sets it to binary
   (`_setmode(_fileno(stdout), _O_BINARY)`).
 - **DLLs.** System32 comes before `PATH`, and the AMD driver keeps an older `amd_comgr.dll` there: the worker
@@ -212,7 +212,7 @@ C and C++ and the standard library's jkl; a use that is right for its file is li
   (that can be the executable's own delay-load stub).
 - **Process exit.** `abort()` exits with 3 under the runtime's default handler and with `STATUS_BREAKPOINT`
   under LLVM's; `raise(SIGSEGV)` does not fault (it exits with 3). Only a real access violation gives
-  `0xc0000005`. The host reads exit code 3 as an abort, so no jitkc process exits with 3 on purpose:
+  `0xc0000005`. The host reads exit code 3 as an abort, so no jitKC process exits with 3 on purpose:
   `jitkc-worker` ends with 70 after a failure it cannot recover from, which the host reads as a crash on
   every OS (the `quit` case of `jitkc_worker_faults`).
 - **Windows-only APIs.** Some have no import library in the Windows SDK (`CompareObjectHandles`): resolve them
@@ -220,9 +220,13 @@ C and C++ and the standard library's jkl; a use that is right for its file is li
 
 ## Inside hipDNN
 
-The hip kernel provider builds jitkc when configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`
+The hip kernel provider builds jitKC when configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`
 (which needs `-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON`), with `JITKC_BUILD_TESTS` off, so neither kernel tree is built.
 The provider ships `jitkc-worker` beside its plugin. See [hipDNN integration](hipdnn-integration.md).
+
+In CI, the hipDNN superbuild's Linux and Windows jobs build the provider with jitKC on and run jitKC's `nogpu`
+tests. Every TheRock build has it off; a dispatch of TheRock Multi-Arch CI with the `enable_jitkc` input set
+turns it on for that run.
 
 ## Build id
 
@@ -230,7 +234,7 @@ Every artifact key and the worker handshake carry the compiler's build id. Confi
 (`-- jitkc build id: ...`) and picks the first of these that applies:
 
 1. `-DJITKC_BUILD_ID=<id>`: packagers, for example a release version or the commit a source archive was made from.
-2. A git checkout: the last commit that touched the jitkc tree (12 hex digits). The id gets `-dirty` when tracked
+2. A git checkout: the last commit that touched the jitKC tree (12 hex digits). The id gets `-dirty` when tracked
    files under it differ from that commit. Commits elsewhere in the repository do not change the id.
 3. No git, or a tree outside a checkout (a source archive): `src-` and 12 hex digits of a SHA-256 over the
    compiler's sources. Those are every file under `src/`, `std/`, `include/` and `cmake/`, plus `CMakeLists.txt`

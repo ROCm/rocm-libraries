@@ -211,10 +211,25 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     endif()
 
     add_subdirectory(engines/kernel_ingestor_engine)
-    if(HIPKERNELPROVIDER_ENABLE_JITKC_CONV)
-        # The jitkc convolution engines' host tests (their kernel-tree tests are added with jitkc's
-        # own tests, from the provider's CMakeLists.txt).
-        add_subdirectory(engines/jitkc/conv)
+
+    # The jitkc engines' unit tests (docs/jitkc-engines.md): every Test*.cpp under
+    # engines/jitkc/<family>/..., and, when the test-only engines are read
+    # (HIPKERNELPROVIDER_JITKC_TESTS), every Test*.cpp under engines/jitkc/test/....
+    if(HIPKERNELPROVIDER_ENABLE_JITKC)
+        file(GLOB_RECURSE _hkp_jitkc_engine_tests CONFIGURE_DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/engines/jitkc/Test*.cpp")
+        set(_hkp_jitkc_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/engines/jitkc/test/")
+        foreach(_hkp_jitkc_test IN LISTS _hkp_jitkc_engine_tests)
+            string(FIND "${_hkp_jitkc_test}" "${_hkp_jitkc_test_dir}" _hkp_at)
+            if(_hkp_at EQUAL 0 AND NOT HIPKERNELPROVIDER_JITKC_TESTS)
+                list(REMOVE_ITEM _hkp_jitkc_engine_tests "${_hkp_jitkc_test}")
+            endif()
+        endforeach()
+        list(SORT _hkp_jitkc_engine_tests)
+        target_sources(hip_kernel_provider_tests PRIVATE ${_hkp_jitkc_engine_tests})
+        # Each registered engine's directory and AOT arches (HKP_JITKC_ENGINE_DIR_<NAME>,
+        # HKP_JITKC_AOT_ARCHS_<NAME>, HKP_JITKC_ENGINES_DIR; cmake/HkpJitkcAot.cmake).
+        hkp_jitkc_engine_test_definitions(hip_kernel_provider_tests)
     endif()
 
     # descriptorSearchDirectory()'s tests assert which of its three sources answered, and
@@ -354,7 +369,8 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     endif()
 
     # The packed jitkc test fixtures (hkp_add_jitkc_test_fixtures): read by this binary alone,
-    # binary-relative like the sets above; the cases skip when this configuration packs none.
+    # binary-relative like the sets above. Without them the device cases that read them are
+    # not compiled.
     if(TARGET hkp_packaging_jitkc_fixtures)
         target_compile_definitions(hip_kernel_provider_tests PRIVATE
             HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/jitkc_fixtures")
@@ -962,7 +978,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         EveryCellShipsItsHeadSizesDefaultGeometry
         EveryCellShipsAProductionStackKernel
         EveryShippedKernelIsBottomRightCausalWithoutAWindow
-        EveryShippedGqaRatioIsOneGraphMatchServes)
+        TheShippedGqaRatioListIsTheCatalogsRatios)
     set(_hkp_model_binding_cases_gfx942_unified_2d
         TheBoundL2TflopsRankerLoads
         TheBoundL1EnginePredictorLoadsAndMatchesThisBuild)
@@ -1091,7 +1107,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         )
     endif()
 
-    # The same boundary on gfx942: Unified2D hands decode at every GQA group Unified3d serves to
+    # The same boundary on gfx942: Unified2D hands decode at every GQA group Unified3d ships to
     # Unified3d, so with both engines shipped each such 2D cell must have a 3D kernel.
     if(_hkp_gfx942_attention_unified_2d AND _hkp_gfx942_attention_unified_3d)
         hkp_register_census_tests(

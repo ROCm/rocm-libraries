@@ -16,6 +16,10 @@ bitcode writer behaves differently in a process's first compile). Checks:
 3. fallback occupancy: the disassembly (`jitkc compile --emit isa` with JITKC_ISA_DISASSEMBLE=1) reports,
    for every kernel, the occupancy LLVM's listing reports ("; Occupancy: N").
 
+A job's compile either succeeds or declines (JITKC_STATUS_UNSUPPORTED: the generator's jitkc.require, after
+jitkcCheck passed); any other failure fails the run, and so do a descriptor jitkcCheck accepts on none of the
+targets, a descriptor whose every job declines, and a run with no job compiled.
+
 --allow-disassembly N lets up to N jobs fail check 2 (a tree that knows of listings that differ); the default
 is none. Any tree can run it; jitkc registers it for its own test kernels and its kernel trees.
 """
@@ -36,6 +40,7 @@ DEFAULT_TARGETS = ["gfx90a", "gfx942", "gfx950", "gfx1151", "gfx11-generic", "gf
 EMIT_ISA = 1 << 2
 CHECKED = "; jitkc: LLVM's listing"
 DISASSEMBLED = "; jitkc: the shipped code object, disassembled"
+UNSUPPORTED = 3  # JITKC_STATUS_UNSUPPORTED: a decline, never a failure
 
 
 def descriptors(roots):
@@ -207,13 +212,32 @@ def main():
     with open(jf, "w", newline="\n") as f:
         json.dump(jobs, f)
     print("%d jobs (default knobs on %s)" % (len(jobs), ",".join(targets)))
+    # "compile": failed compiles that are not declines, descriptors that never compile, an empty run
+    support = []
+    paths = descriptors(a.roots)
+    for path in paths:
+        if not any(j[1] == path for j in jobs):
+            support.append(
+                "%s: jitkcCheck accepts its default knobs on none of %s"
+                % (path, ",".join(targets))
+            )
+    if not jobs:
+        support.append("no jobs: nothing to check under %s" % " ".join(a.roots))
     env = dict(os.environ)
     env.pop("JITKC_ISA_DISASSEMBLE", None)
-    main_run = run_child(
-        a.build, jf, os.path.join(tmp, "listing.json"), ["plain", "isa"], env
+    main_run = (
+        run_child(a.build, jf, os.path.join(tmp, "listing.json"), ["plain", "isa"], env)
+        if jobs
+        else {}
     )
-    fails = {"side output": [], "listing": [], "fallback occupancy": []}
+    fails = {
+        "compile": support,
+        "side output": [],
+        "listing": [],
+        "fallback occupancy": [],
+    }
     compiled = 0
+    declined = {}
     for job in jobs:
         label = job[0]
         plain, isa = main_run[label]["plain"], main_run[label]["isa"]
@@ -222,6 +246,12 @@ def main():
                 fails["side output"].append(
                     "%s: only the --emit isa compile succeeds" % label
                 )
+            elif plain["status"] != UNSUPPORTED:
+                fails["compile"].append(
+                    "%s: status %s: %s" % (label, plain["status"], plain.get("diag"))
+                )
+            else:
+                declined.setdefault(job[1], []).append(label)
             continue
         fresh = cli_isa(a.build, job, tmp, False)
         dis = cli_isa(a.build, job, tmp, True)
@@ -263,22 +293,41 @@ def main():
             fails["fallback occupancy"].append(
                 "%s: LLVM's listing %s, disassembly %s" % (label, want, got)
             )
+    for path, labels in sorted(declined.items()):
+        if len(labels) == sum(1 for j in jobs if j[1] == path):
+            fails["compile"].append(
+                "%s: declines on every target jitkcCheck accepts" % path
+            )
+    if jobs and compiled == 0 and not fails["side output"]:
+        fails["compile"].append("no job compiled")
     bad = 0
     for what, lines in fails.items():
         allowed = a.allow_disassembly if what == "listing" else 0
         status = "PASS" if len(lines) <= allowed else "FAIL"
         if status == "FAIL":
             bad += 1
-        print(
-            "%s %s: %d of %d jobs differ%s"
-            % (
-                status,
-                what,
-                len(lines),
-                len(jobs) if what == "side output" else compiled,
-                " (%d allowed)" % allowed if allowed else "",
+        if what == "compile":
+            print(
+                "%s compile: %d failure(s); %d of %d jobs compiled, %d declined by the generator"
+                % (
+                    status,
+                    len(lines),
+                    compiled,
+                    len(jobs),
+                    sum(map(len, declined.values())),
+                )
             )
-        )
+        else:
+            print(
+                "%s %s: %d of %d jobs differ%s"
+                % (
+                    status,
+                    what,
+                    len(lines),
+                    len(jobs) if what == "side output" else compiled,
+                    " (%d allowed)" % allowed if allowed else "",
+                )
+            )
         for line in lines:
             print("  " + line)
     return 1 if bad else 0

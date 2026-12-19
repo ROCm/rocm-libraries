@@ -2,7 +2,7 @@
 
 # Testing strategy
 
-This page describes how jitkc is tested: what each part of the project must prove, how tests are
+This page describes how jitKC is tested: what each part of the project must prove, how tests are
 organized and tiered, and what work remains to get there. The day-to-day mechanics (labels, `jitkc-tools run`,
 resource budgets, tolerances) are in [`kb/policy/testing.md`](../../kb/policy/testing.md) and
 [`kb/policy/tolerances.md`](../../kb/policy/tolerances.md).
@@ -52,8 +52,8 @@ covers every convolution kernel (direct, implicit GEMM, Winograd, depthwise, any
 reference covers every attention kernel; and so on for GEMM, normalization, pointwise and reductions. A
 family also shares its problem sets for each tier and its edge-case generators.
 
-hipDNN already maintains both kinds of reference for most of these operations. jitkc copies them
-instead of writing its own, and takes no dependency on hipDNN, because hipDNN builds on jitkc and not
+hipDNN already maintains both kinds of reference for most of these operations. jitKC copies them
+instead of writing its own, and takes no dependency on hipDNN, because hipDNN builds on jitKC and not
 the other way round. The references copied:
 
 - **CPU references** in hipDNN's test SDK: convolution, matrix multiply, scaled dot-product attention
@@ -74,7 +74,7 @@ step.
 What it must prove: the compiler accepts exactly the valid programs, generates correct code for every
 construct on every target, fails cleanly on everything else, and is deterministic.
 
-The compiler's tests live in `tests/` and use only jitkc's own test kernels (`tests/kernels/` and the
+The compiler's tests live in `tests/` and use only jitKC's own test kernels (`tests/kernels/` and the
 kernels beside each suite), so they pass with no kernel tree present.
 
 | Suite | Needs | What it covers |
@@ -105,12 +105,12 @@ Its tests live in `tests/std/`, with self-test kernels there and the block-level
 What it must prove: each kernel computes the right answer for every variant and problem it accepts, never
 claims a problem it cannot run, and stays within its resource budget.
 
-Kernel tests live in the kernel trees, never in jitkc: a native family's in `kernels/<family>/tests/`, a
-port's in `ported/<origin>/tests/`. Each tree also runs the shared tools on its own kernels
-(resource budgets, determinism, `jitkc-tools run` dry runs and reference runs, its layout check), labelled `kernels` or
-`ported`.
+Kernel tests live in the kernel trees, with the libraries that ship the kernels, never in jitKC: a family's in
+`<tree>/<family>/tests/`. Each tree also runs the shared tools on its own kernels (resource budgets, determinism,
+`jitkc-tools run` dry runs and reference runs, its layout check) under a label of its own. jitKC's kernel tree
+example, `tests/kernel_tree` (label `kernel_tree`), shows the registration on jitKC's test kernels.
 
-Each kernel family directory (for example `kernels/conv/`) holds what its kernels share:
+Each kernel family directory (for example `<tree>/conv/`) holds what its kernels share:
 
 - the binding to the family's reference;
 - problem sets for each tier;
@@ -141,7 +141,7 @@ runner cannot express.
 
 | Suite | Needs | What it covers |
 |---|---|---|
-| hipDNN | CPU and GPU | Generated descriptor sets load; graphs reach the right engines; hipDNN's test bundles pass for every engine that uses jitkc kernels; prebuilt catalogs load and run |
+| hipDNN | CPU and GPU | Generated descriptor sets load; graphs reach the right engines; hipDNN's test bundles pass for every engine that uses jitKC kernels; prebuilt catalogs load and run |
 | Python (planned) | CPU and GPU | The Python API, and framework operators compared with the framework's own reference |
 | Packaging | CPU | A clean install builds and compiles a kernel with no source tree present; CMake integration rebuilds only what changed |
 
@@ -169,7 +169,7 @@ wide tier.
 Another kernel project in this repository spent months with red CI. Its test history over five months shows
 which causes matter most: tier time budgets, goldens tied to incidental output, two changes that pass
 separately but fail together, toolchain updates, and tests that were registered but never run. The usual
-response was to re-run until green, which hid the causes. jitkc's design already removes some
+response was to re-run until green, which hid the causes. jitKC's design already removes some
 causes: there is no textual IR and no code-object manager, compiles run in a supervised worker, and there
 is no Python in the compile path. The rules below address the rest.
 
@@ -190,7 +190,7 @@ is no Python in the compile path. The rules below address the rest.
 - **A canary lane runs the next compiler.** A nightly, non-blocking lane builds and tests against the
   newest toolchain, so LLVM changes, including changed intrinsic signatures, are seen before they are
   adopted.
-- **Changes land against the current base.** jitkc paths use a merge queue or require an up-to-date
+- **Changes land against the current base.** jitKC paths use a merge queue or require an up-to-date
   base, so two changes that pass separately cannot break the main branch together.
 - **Tier budgets hold on the slowest runner.**
   - Budgets are measured on the slowest supported runner.
@@ -216,8 +216,8 @@ is no Python in the compile path. The rules below address the rest.
 
 ## Today
 
-- **Labels.** CTest separates `nogpu` from `gpu` and marks `slow`, `worker`, `kb` and `jitkc` tests; a kernel
-  tree's tests also carry `kernels` or `ported`. There are no tier labels.
+- **Labels.** CTest separates `nogpu` from `gpu` and marks `slow`, `worker`, `kb`, `kernel_tree` and `jitkc` tests.
+  There are no tier labels.
 - **Compiler.** Tested end to end through `jitkc` and the C API:
   - language checks, diagnostics, fuzzing and regression inputs;
   - an intrinsic matrix, determinism, and a worker fault suite;
@@ -229,25 +229,27 @@ is no Python in the compile path. The rules below address the rest.
   - GPU self-tests exist for a subset of modules, at both wave sizes.
   - Byte identity of kernel code objects is checked when modules change.
   - There is no compile matrix of module × target × data type.
-- **Kernels.**
-  - The kernel trees have hand-written C++ GPU tests with CPU references, in each family's `tests/`
-    directory. Problem sizes and references live in the test code, not the kernel directory.
-  - Kernels that name their operation (`op`) are also checked by `jitkc-tools run` against the operation
-    library's references (`ops/`).
-  - Every kernel, including the test kernels, has resource budgets; changes in its recorded resources and
-    instruction counts (`<kernel>.golden.json`) are reported, not failed.
-- **CI.** The Linux hipDNN superbuild lane builds jitkc and runs its `nogpu` tests and the
-  `jitkc_aot_verify_<engine>` checks, with slow tests nightly. No CI lane runs jitkc's GPU tests. There is no
+- **Kernels.** jitKC ships no production kernel; its test kernels (`tests/kernels/`) stand in for them.
+  - Test kernels that name their operation (`op`) are checked by `jitkc-tools run` against the operation
+    library's references (`ops/`), on the GPU and as CPU dry runs; the fusion vocabulary runs on `stencil2d`.
+  - The kernel tree example (`tests/kernel_tree`) has a hand-written C++ GPU test with a CPU reference, on
+    `rownorm`.
+  - Every test kernel has resource budgets; changes in its recorded resources and instruction counts
+    (`<kernel>.golden.json`) are reported, not failed.
+- **CI.** The hipDNN superbuild CI builds jitKC in its Linux and Windows jobs and runs its `nogpu` tests and
+  any `jitkc_aot_verify_*` checks, with slow tests nightly. Every TheRock build has jitKC off; a
+  dispatch of TheRock Multi-Arch CI with `enable_jitkc` set turns it on for that run. No CI lane runs jitKC's GPU tests. There is no
   mapping from the tiers to the repository's CI tiers.
-- **Integrations.** The hip kernel provider registers integration lanes for the jitkc engines. There is no
-  Python layer. A clean-install test covers the prebuilt-catalog CMake flow.
-- **Hardware.** GPU tests run on one local GPU (`JITKC_TEST_TARGET`). Validation of the branch tip on gfx950,
-  gfx942 and gfx1151 is an MVP gate in the [plan](plan.md).
+- **Integrations.** The hip kernel provider's generic jitKC adapter is tested with the test kernel `rownorm`
+  (host cases, and device cases on AOT objects packed into a test descriptor root); it registers an integration
+  lane per jitKC engine and architecture, and no engine ships with jitKC. There is no Python layer. A clean-install test covers the prebuilt-catalog CMake flow.
+- **Hardware.** GPU tests run on one local GPU (`JITKC_TEST_TARGET`). A scheduled GPU run of the test kernels on
+  each supported family is an MVP gate in the [plan](plan.md).
 - **Windows.** The client library (the C API, compiled into the hip kernel provider) uses no GCC or Clang
   extension, and the public header compiles as C and C++ under MSVC. The test suite is portable: the worker
   suite, the shared-library and AOT CMake checks, the GPU lock and every Python test are registered on
-  Windows, and the few checks that need Linux report `skipped: Linux-only (<reason>)`. None of it has run on
-  Windows yet; the Windows CI lane builds with jitkc off.
+  Windows, and the few checks that need Linux report `skipped: Linux-only (<reason>)`. The hipDNN superbuild
+  CI's Windows job runs the `nogpu` tests; TheRock's Windows build has jitKC off.
 
 ## Work needed
 
@@ -288,7 +290,7 @@ Each item has a size (S, M or L). The [plan](plan.md) schedules them in its long
 13. **Test value review (S, then ongoing).** Record runtime and failure history per test. Cut tests that
     duplicate others' coverage, and collapse variant × shape products to the distinct code paths they
     reach.
-14. **jitkc in CI (M).** Done: the Linux hipDNN superbuild lane runs the `nogpu` tests and the AOT verify
+14. **jitKC in CI (M).** Done: the hipDNN superbuild CI's Linux and Windows jobs run the `nogpu` tests and the AOT verify
     checks, with slow tests nightly. Still to do: GPU tests in CI lanes, and mapping smoke, wide and full to
     the repository's quick, standard and nightly tiers.
 15. **Codegen report in review (S).** Publish the codegen change report on each change, and take the
@@ -301,8 +303,8 @@ Each item has a size (S, M or L). The [plan](plan.md) schedules them in its long
     - Check tier budgets on the slowest runner.
     - Run a watchdog for GPU tests.
     - Declare each test's source-tree or installed-package mode.
-18. **Windows lane and smoke tier (M)** before jitkc joins Windows CI.
-    - Done: all of jitkc's C and C++ is MSVC-clean and platform-neutral outside the platform layer
+18. **Windows lane and smoke tier (M)** before jitKC joins Windows CI.
+    - Done: all of jitKC's C and C++ is MSVC-clean and platform-neutral outside the platform layer
       (`jitkc_portable` scans for the extensions `-Wpedantic` misses, platform code, the environment, locale, paths
       and C runtime text for doubles; `jitkc_portable_math` tests the portable replacements). Doubles print the same
       on every platform (`jitkc_float_text`, the `float_text_*` jkl cases). Every test is
@@ -315,8 +317,9 @@ Each item has a size (S, M or L). The [plan](plan.md) schedules them in its long
       pass both: the SDK's clang++ and MSVC against the TheRock 10.3 Windows tarball, and MSVC against the 10.3
       Python wheels alone (LLVM-C.dll).
     - Linux-only: `jitkc_robust_regressions` and `jitkc_intrinsic_matrix` (`RLIMIT_AS`, `select()` on pipes).
-    - Still to do: a CI lane (MSVC or clang-cl, Ninja, a TheRock 10.x Windows SDK or its Python wheels, with
-      `LLVM-C.dll` and `amd_comgr`); a smoke subset that fits the tier budget once tier labels exist; paths over
+    - CI: the hipDNN superbuild CI's Windows job (a TheRock 10.x Windows SDK, Ninja) builds jitKC and runs the
+      `nogpu` tests.
+    - Still to do: a smoke subset that fits the tier budget once tier labels exist; paths over
       260 characters and text encoding outside Python.
 19. **Python tests (when the Python layer exists).** API unit tests, and operator tests against the
     framework's reference.

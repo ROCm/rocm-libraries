@@ -78,8 +78,9 @@ ConvShape servedShape(bool channelsLast, DataType dataType = DataType::HALF)
 
 std::filesystem::path wrwDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    auto directory = std::filesystem::path(HKP_JITKC_CONV_DIR) / "wrw" / "kernels" / "conv_wrw";
+#ifdef HKP_JITKC_ENGINES_DIR
+    auto directory
+        = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "wrw" / "kernels" / "conv_wrw";
     if(std::filesystem::is_regular_file(directory / "conv_wrw.jitkcd.json"))
     {
         return directory;

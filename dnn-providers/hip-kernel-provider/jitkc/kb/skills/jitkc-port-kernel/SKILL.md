@@ -7,7 +7,7 @@ description: Port an existing GPU kernel (HIP C++, a FlyDSL kernel, another DSL'
 
 The original is the oracle: it defines correctness and the performance target. Read `kb/language/descriptor.md`,
 `kb/language/pitfalls.md`, and `kb/gpu/<target>.md`; use `jitkc-author-kernel` for the file and test mechanics.
-Start with the family's `B/kernels/<family>/NOTES.md` (`kb/policy/notes.md`). When the port is done, add the
+Start with the family's `<tree>/<family>/NOTES.md` (`kb/policy/notes.md`). When the port is done, add the
 kernel to the family's members and its technique row, with the origin cited as repository, path and commit, and
 journal any finding the port produced (for example where it beat or lost to the original, and why).
 

@@ -239,11 +239,11 @@ const char* const IGEMM_AUXILIARIES
 std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition>
     igemmKernel(ConvDirection direction, DataType dataType, const Config& c)
 {
-#ifdef HKP_JITKC_CONV_DIR
+#ifdef HKP_JITKC_ENGINES_DIR
     const auto name = igemmName(direction);
     const bool forward = direction == ConvDirection::FORWARD;
-    const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "igemm" / "kernels" / "conv_igemm";
+    const std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                            / "igemm" / "kernels" / "conv_igemm";
     if(std::filesystem::is_regular_file(directory / (name + ".jitkcd.json")))
     {
         hipdnn_plugin_sdk::ingestor::KernelDefinition kernel;

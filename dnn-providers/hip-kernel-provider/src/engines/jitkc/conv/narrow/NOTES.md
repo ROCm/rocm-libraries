@@ -2,7 +2,8 @@
 
 Design: [DESIGN.md](DESIGN.md) (the engine as it is now). This file is the dated journal.
 
-Lane journal for the NARROW port; the integrator promotes findings to `kernels/conv/NOTES.md` at merge. No
+Lane journal for the NARROW port; the integrator promotes general findings to jitKC's conv playbook
+(`kb/playbooks/conv.md`) at merge. No
 customer shapes: shape classes only.
 
 ## Scope and members

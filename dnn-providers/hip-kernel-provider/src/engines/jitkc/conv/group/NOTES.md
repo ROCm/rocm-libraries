@@ -2,8 +2,8 @@
 
 Design and current status of the engines: [DESIGN.md](DESIGN.md).
 
-Policy for this file: `kb/policy/notes.md`. The K4 lane journals here; the integrator promotes findings to
-`kernels/conv/NOTES.md` at merge. No customer shapes: shape classes only.
+Policy for this file: `kb/policy/notes.md`. The K4 lane journals here; the integrator promotes general findings to
+jitKC's conv playbook (`kb/playbooks/conv.md`) at merge. No customer shapes: shape classes only.
 
 ## Scope and members
 

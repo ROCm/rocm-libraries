@@ -77,10 +77,11 @@ PackSymbols narrowPack(ConvDirection direction)
 
 std::filesystem::path narrowDirectory(ConvDirection direction)
 {
-#ifdef HKP_JITKC_CONV_DIR
+#ifdef HKP_JITKC_ENGINES_DIR
     const std::string dir
         = direction == ConvDirection::BACKWARD_WEIGHTS ? "conv_narrow_wrw" : "conv_narrow";
-    auto directory = std::filesystem::path(HKP_JITKC_CONV_DIR) / "narrow" / "kernels" / dir;
+    auto directory
+        = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "narrow" / "kernels" / dir;
     if(std::filesystem::is_regular_file(directory / (engineName(direction) + ".jitkcd.json")))
     {
         return directory;

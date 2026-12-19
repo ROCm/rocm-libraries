@@ -373,8 +373,8 @@ Stage compilePrepared(const CompileRequest& req,
 
     // Device variables (jitkc.var) are declared storage, not live registers: every jitkc.var is a whole
     // scalar or vector (no dynamic indexing), so SROA/mem2reg promotes all of them to SSA values, and
-    // what the kernel needs in registers is what is live at once (attention kernels that declare
-    // 1-1.5 KiB per lane of loop state allocate under 256 VGPRs). So the declared size is not a
+    // what the kernel needs in registers is what is live at once (a kernel that declares 1-1.5 KiB per
+    // lane of loop state can allocate under 256 VGPRs). So the declared size is not a
     // register-file limit. The hard ceiling is the hardware's: one lane's private (scratch) segment
     // (maxScratchPerLane). Storage beyond it could not be held even if all of it spilled, and LLVM
     // assumes every frame offset is below it (GCNSubtarget::getKnownHighZeroBitsForFrameIndex), so it

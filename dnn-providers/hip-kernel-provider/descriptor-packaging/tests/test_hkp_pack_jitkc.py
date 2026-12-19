@@ -3,7 +3,7 @@
 """jitkc content: the AOT catalog tree `jitkc hipdnn --aot` writes, mounted as an
 extra root.
 
-The fixture under `fixtures/jitkc/rmsnorm/` is that tree written by hand: one AOT
+The fixture under `fixtures/jitkc/rownorm/` is that tree written by hand: one AOT
 KDP per arch holding `hsaco` UKDs that carry the `jitkc_artifact` and
 `jitkc_descriptor` metadata, one JIT KDP holding `jitkc` UKDs, and the descriptor
 bundle (the jitkc descriptor, its kernel file and `jitkc_modules/`). Its code
@@ -34,7 +34,7 @@ pytestmark = pytest.mark.quick
 
 AOT_ARCH = "gfx942"
 JIT_ONLY_ARCH = "gfx950"
-NAME = "rmsnorm"
+NAME = "rownorm"
 FOLDER = f"jitkc/{NAME}"
 CO_NAME = f"{NAME}-0123456789abcdef0123456789abcdef.co"
 AOT_KDP = f"{NAME}.{AOT_ARCH}.kdp.json"
@@ -280,20 +280,22 @@ def test_the_jitkc_descriptor_is_not_read_as_a_descriptor(catalog, source_root):
 
 # --- Auxiliary bundles (hipdnn.auxiliaries) -------------------------------------------
 AUX_NAME = "helper"
-AUX_DESCRIPTOR = f"aux/{AUX_NAME}/{AUX_NAME}.jitkcd.json"
+AUX_DIR = "jitkc_aux"
+AUX_DESCRIPTOR = f"{AUX_DIR}/{AUX_NAME}/{AUX_NAME}.jitkcd.json"
 AUX_BUNDLE = (
     AUX_DESCRIPTOR,
-    f"aux/{AUX_NAME}/{AUX_NAME}.jitkc",
-    f"aux/{AUX_NAME}/jitkc_modules/digests.json",
-    f"aux/{AUX_NAME}/jitkc_modules/std/math.lua",
+    f"{AUX_DIR}/{AUX_NAME}/{AUX_NAME}.jitkc",
+    f"{AUX_DIR}/{AUX_NAME}/jitkc_modules/digests.json",
+    f"{AUX_DIR}/{AUX_NAME}/jitkc_modules/std/math.lua",
 )
 
 
 def _add_auxiliary(catalog, value=None):
-    """Writes an auxiliary bundle under aux/helper/ (a renamed copy of the main one) and
-    names it on every UKD of both KDPs, as `jitkc hipdnn` does for `hipdnn.auxiliaries`.
+    """Writes an auxiliary bundle under jitkc_aux/helper/ (a renamed copy of the main
+    one) and names it on every UKD of both KDPs, as `jitkc hipdnn` does for
+    `hipdnn.auxiliaries`.
     """
-    aux = catalog / "aux" / AUX_NAME
+    aux = catalog / AUX_DIR / AUX_NAME
     (aux / "jitkc_modules" / "std").mkdir(parents=True)
     desc = _read(catalog / DESCRIPTOR)
     desc["name"] = AUX_NAME
@@ -349,7 +351,7 @@ def test_the_auxiliaries_a_ukd_names_ship_as_bundles_beside_it(
 def test_an_auxiliary_bundle_no_ukd_names_does_not_ship(
     tmp_path, source_root, catalog, rocm_kpack_dir
 ):
-    """A stray aux/ folder is not a bundle: nothing names it, so nothing ships it."""
+    """A stray jitkc_aux/ folder is not a bundle: nothing names it, nothing ships it."""
     _add_auxiliary(catalog)
     for kdp in (JIT_KDP, AOT_KDP):
         doc = _read(catalog / kdp)
@@ -365,12 +367,12 @@ def test_an_auxiliary_bundle_no_ukd_names_does_not_ship(
         rocm_kpack_dir=rocm_kpack_dir,
     )
 
-    assert not (_shard(tmp_path, JIT_ONLY_ARCH) / "aux").exists()
+    assert not (_shard(tmp_path, JIT_ONLY_ARCH) / AUX_DIR).exists()
 
 
 def test_a_missing_auxiliary_bundle_file_fails_the_load(source_root, catalog):
     _add_auxiliary(catalog)
-    (catalog / "aux" / AUX_NAME / f"{AUX_NAME}.jitkc").unlink()
+    (catalog / AUX_DIR / AUX_NAME / f"{AUX_NAME}.jitkc").unlink()
 
     with pytest.raises(
         HkpPackError, match="jitkc kernel file 'helper.jitkc' not found"
@@ -392,7 +394,7 @@ def test_a_missing_auxiliary_bundle_file_fails_the_load(source_root, catalog):
             r"must not contain a '\.\.' segment",
         ),
         (
-            json.dumps({AUX_NAME: "aux/helper/helper.json"}),
+            json.dumps({AUX_NAME: f"{AUX_DIR}/helper/helper.json"}),
             r"must name a '\*\.jitkcd\.json' file",
         ),
     ],
@@ -427,8 +429,8 @@ def test_a_non_string_auxiliaries_field_is_refused(source_root, catalog):
 @pytest.mark.parametrize(
     "missing, message",
     [
-        (DESCRIPTOR, "jitkc descriptor 'rmsnorm.jitkcd.json' not found"),
-        (f"{NAME}.jitkc", "jitkc kernel file 'rmsnorm.jitkc' not found"),
+        (DESCRIPTOR, "jitkc descriptor 'rownorm.jitkcd.json' not found"),
+        (f"{NAME}.jitkc", "jitkc kernel file 'rownorm.jitkc' not found"),
         ("jitkc_modules/digests.json", "has no digests.json"),
         ("jitkc_modules/std/math.lua", "module 'std.math' listed in digests.json"),
     ],
@@ -600,9 +602,9 @@ def test_a_missing_bundle_fails_even_for_an_arch_that_does_not_ship_it(
 @pytest.mark.parametrize(
     "descriptor, message",
     [
-        ("../rmsnorm.jitkcd.json", r"must not contain a '\.\.' segment"),
-        ("/abs/rmsnorm.jitkcd.json", "must be relative"),
-        ("rmsnorm.json", r"must name a '\*\.jitkcd\.json' file"),
+        ("../rownorm.jitkcd.json", r"must not contain a '\.\.' segment"),
+        ("/abs/rownorm.jitkcd.json", "must be relative"),
+        ("rownorm.json", r"must name a '\*\.jitkcd\.json' file"),
         ("", "must be a non-empty string"),
     ],
     ids=["dotdot", "absolute", "suffix", "empty"],
@@ -878,9 +880,9 @@ def test_the_cli_mounts_an_extra_root(tmp_path, source_root, catalog, rocm_kpack
 @pytest.mark.parametrize(
     "text, message",
     [
-        ("jitkc/rmsnorm", "is not '<folder>=<dir>'"),
+        ("jitkc/rownorm", "is not '<folder>=<dir>'"),
         ("=dir", "is not '<folder>=<dir>'"),
-        ("jitkc/rmsnorm=", "is not '<folder>=<dir>'"),
+        ("jitkc/rownorm=", "is not '<folder>=<dir>'"),
     ],
 )
 def test_a_malformed_extra_root_is_refused(text, message):

@@ -79,9 +79,9 @@ PackSymbols wrwPack()
 std::vector<KernelDefinition> catalogKernels(const std::string& dtype, const std::string& layout)
 {
     std::vector<KernelDefinition> kernels;
-#ifdef HKP_JITKC_CONV_DIR
-    const std::filesystem::path directory = std::filesystem::path(HKP_JITKC_CONV_DIR) / "group_valu"
-                                            / "kernels" / "conv_group_valu_wrw";
+#ifdef HKP_JITKC_ENGINES_DIR
+    const std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                            / "group_valu" / "kernels" / "conv_group_valu_wrw";
     const auto file = directory / "conv_group_valu_wrw.jitkcd.json";
     if(!std::filesystem::is_regular_file(file))
     {

@@ -102,8 +102,9 @@ ConvShape nhwc3x3()
 
 std::filesystem::path igemmDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    auto directory = std::filesystem::path(HKP_JITKC_CONV_DIR) / "igemm" / "kernels" / "conv_igemm";
+#ifdef HKP_JITKC_ENGINES_DIR
+    auto directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "igemm" / "kernels"
+                     / "conv_igemm";
     if(std::filesystem::is_regular_file(directory / "conv_igemm_fwd.jitkcd.json"))
     {
         return directory;

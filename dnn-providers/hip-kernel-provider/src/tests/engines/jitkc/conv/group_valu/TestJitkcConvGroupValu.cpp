@@ -61,9 +61,9 @@ std::string directionStem(ConvDirection direction)
 /// The descriptor directory in the jitkc source tree; empty without the source tree.
 std::filesystem::path descriptorDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "group_valu" / "kernels" / "conv_group_valu";
+#ifdef HKP_JITKC_ENGINES_DIR
+    std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                      / "group_valu" / "kernels" / "conv_group_valu";
     if(std::filesystem::is_regular_file(directory / "conv_group_valu_fwd.jitkcd.json"))
     {
         return directory;
@@ -198,9 +198,9 @@ TEST(TestJitkcConvGroupValuPlan, PrepareOverlaysOnlyTheStage)
 std::set<std::string> descriptorKnobs(const std::string& stem)
 {
     std::set<std::string> names;
-#ifdef HKP_JITKC_CONV_DIR
-    std::ifstream in(std::filesystem::path(HKP_JITKC_CONV_DIR) / "group_valu" / "kernels"
-                     / "conv_group_valu" / (stem + ".jitkcd.json"));
+#ifdef HKP_JITKC_ENGINES_DIR
+    std::ifstream in((std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "group_valu"
+                     / "kernels" / "conv_group_valu" / (stem + ".jitkcd.json"));
     if(in)
     {
         // Held for the loop: a range-for over parse(in).at(...) iterates a destroyed document.

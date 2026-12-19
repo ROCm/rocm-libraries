@@ -572,8 +572,8 @@ LUA_SNIPPETS = [
     "jitkc.llvm_option('no-such-option', '1')",
     "jitkc.llvm_option('print-after-all', 'true')",
     "jitkc.llvm_option('enable-post-misched', 'false -mllvm -debug')",
-    # Integration round 4 (jitkc-cdna-sdpa, jitkc-wino): struct results, the CDNA attention intrinsics
-    # (permlane swaps, LDS DMA, transposing LDS read, MODE write, f32 MFMA), funnel shift.
+    # Struct results and CDNA intrinsics (permlane swaps, LDS DMA, transposing LDS read, MODE
+    # write, f32 MFMA), funnel shift.
     "local r = jitkc.intrinsic('llvm.amdgcn.permlane32.swap', '{i32,i32}', jitkc.thread_id(0), jitkc.thread_id(0), false, false) local _ = r:extract(1)",
     "local r = jitkc.intrinsic('llvm.amdgcn.permlane16.swap', '{i32,i32}', jitkc.thread_id(0), jitkc.thread_id(0), false, false) local _ = r:extract(0)",
     "local _ = jitkc.intrinsic('llvm.amdgcn.permlane32.swap', '{i32}', jitkc.thread_id(0), jitkc.thread_id(0), false, false)",
@@ -1885,7 +1885,7 @@ class Worker:
                 if st == 7:
                     return "internal", st, where, msg, list(self.errbuf)
                 return (
-                    ("diagnosed" if msg.strip() else "nodiag"),
+                    failure_class(msg) or ("diagnosed" if msg.strip() else "nodiag"),
                     st,
                     where,
                     msg,
@@ -1928,6 +1928,17 @@ class Worker:
                 self.p.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.p.kill()
+                self.p.wait()
+        for f in (self.p.stdin, self.p.stdout, self.p.stderr):
+            if f is not None and not f.closed:
+                f.close()
+
+    def restart(self, build):
+        """A fresh child, after closing this one's process and pipes (a crash class also covers a contained
+        worker failure, where the child is still alive: replacing it without closing leaks its pipes).
+        """
+        self.close()
+        return Worker(build)
 
 
 MATRIX_TARGETS = [
@@ -2002,6 +2013,23 @@ def intrinsic_matrix(a, seeds):
     return run_matrix(a, va, [(None, sn) for sn in snips])
 
 
+def failure_class(msg):
+    """The class of a diagnostic that reports an infrastructure failure, not a diagnosis of the input: compiles run
+    in jitkc-worker, so a crash there (an LLVM crash included) or a worker that never started comes back as a
+    status with a message. None for a real diagnostic. Every mode (random fuzzing, --regressions,
+    --intrinsic-matrix) classifies through this, so none of them can file a crash as "diagnosed".
+    """
+    if msg.startswith(
+        ("compile worker: crash", "compile worker: abort", "JIT unavailable")
+    ):
+        return "crash"
+    if msg.startswith("compile worker: timeout"):
+        return "hang"
+    if "LLVM rejected the kernel with a fatal error" in msg:
+        return "crash"
+    return None
+
+
 def run_matrix(a, va, items):
     """items: (name or None, snippet). One row per snippet; --matrix-json writes {snippet: {target: class}}."""
     worker = Worker(a.build)
@@ -2032,10 +2060,10 @@ def run_matrix(a, va, items):
                 "what": [sn],
             }
             if not worker.alive():
-                worker = Worker(a.build)
+                worker = worker.restart(a.build)
             cls, st, where, msg, err = worker.run(case, a.timeout)
             if cls in ("crash", "hang"):
-                worker = Worker(a.build)
+                worker = worker.restart(a.build)
                 print(
                     "    %s on %s: %s | %s" % (cls, t, msg, " / ".join(err[-4:])[:600])
                 )
@@ -2048,15 +2076,7 @@ def run_matrix(a, va, items):
                 "hang": "H",
             }[cls]
             if "LLVM rejected the kernel with a fatal error" in msg:
-                c = "F"
-            # Compiles run in jitkc-worker (always-worker): an LLVM crash there is a contained worker failure,
-            # still a missing BIR check.
-            if msg.startswith("compile worker: crash") or msg.startswith(
-                "compile worker: abort"
-            ):
-                c = "C"
-            if msg.startswith("compile worker: timeout"):
-                c = "H"
+                c = "F"  # (failure_class: a crash) a caught fatal error, shown apart
             row += c
             table.setdefault(pname or sn, {})[t] = {"class": c, "msg": msg[:300]}
         if any(c in row for c in "FCHni"):
@@ -2080,7 +2100,63 @@ def run_matrix(a, va, items):
     print(
         "%d snippets, %d with a crash, hang or caught fatal error" % (len(items), bad)
     )
+    if a.matrix_baseline:
+        rows = {
+            k: "".join(v[t]["class"] for t in MATRIX_TARGETS) for k, v in table.items()
+        }
+        if a.write_baseline:
+            json.dump(
+                {
+                    "schema": "jitkc.intrinsic-matrix/v0",
+                    "doc": "fuzz.py --intrinsic-matrix classes per snippet, one character per target in "
+                    "`targets` order (. compiles, d diagnosed). Regenerate on purpose only: "
+                    "fuzz.py BUILD --intrinsic-matrix --matrix-baseline <this file> --write-baseline",
+                    "targets": MATRIX_TARGETS,
+                    "rows": rows,
+                },
+                open(a.matrix_baseline, "w", newline="\n"),
+                indent=1,
+                sort_keys=True,
+            )
+            open(a.matrix_baseline, "a", newline="\n").write("\n")
+            print("wrote %d rows to %s" % (len(rows), a.matrix_baseline))
+        else:
+            bad += matrix_vs_baseline(rows, json.load(open(a.matrix_baseline)))
     return 1 if bad else 0
+
+
+def matrix_vs_baseline(rows, base):
+    """Failures against the recorded matrix: a cell that compiled (.) and no longer does, a snippet or target the
+    baseline has and this run does not, or one this run has and the baseline does not. A cell that now compiles
+    where the baseline has a diagnostic is reported, not failed (regenerate the baseline).
+    """
+    fails, better = [], []
+    if base.get("targets") != MATRIX_TARGETS:
+        fails.append("targets %s, baseline %s" % (MATRIX_TARGETS, base.get("targets")))
+    else:
+        for k in sorted(set(base["rows"]) | set(rows)):
+            if k not in rows:
+                fails.append("%s: in the baseline, not in this run" % k[:120])
+                continue
+            if k not in base["rows"]:
+                fails.append("%s: not in the baseline (%s)" % (k[:120], rows[k]))
+                continue
+            for t, was, now in zip(MATRIX_TARGETS, base["rows"][k], rows[k]):
+                if was == "." and now != ".":
+                    fails.append(
+                        "%s on %s: compiled in the baseline, now %s" % (k[:120], t, now)
+                    )
+                elif was != now and now == ".":
+                    better.append("%s on %s: %s -> ." % (k[:120], t, was))
+    for line in better:
+        print("NOTE (now compiles; regenerate the baseline): " + line)
+    for line in fails:
+        print("BASELINE " + line)
+    print(
+        "baseline: %d rows, %d failures, %d cells that now compile"
+        % (len(base.get("rows", {})), len(fails), len(better))
+    )
+    return len(fails)
 
 
 def signature(cls, msg, err):
@@ -2126,6 +2202,16 @@ def main():
         help="--intrinsic-matrix: write {snippet: {target: class, msg}} here",
     )
     ap.add_argument(
+        "--matrix-baseline",
+        help="--intrinsic-matrix: compare the classes with this recorded matrix (fail where a cell that "
+        "compiled no longer does)",
+    )
+    ap.add_argument(
+        "--write-baseline",
+        action="store_true",
+        help="--matrix-baseline: write the file instead of comparing",
+    )
+    ap.add_argument(
         "--corpus",
         nargs="*",
         default=[],
@@ -2158,6 +2244,9 @@ def main():
             c = json.load(open(f))
             c["_file"] = os.path.basename(f)
             cases.append(c)
+        if not cases:
+            print("fuzz: no regression or replay input to run")
+            return 1
         gen = iter(cases)
     else:
 
@@ -2180,12 +2269,14 @@ def main():
         if a.replay is None and not a.regressions and time.time() - t0 > a.seconds:
             break
         if not worker.alive():
-            worker = Worker(a.build)
+            worker = worker.restart(a.build)
         # A regression input may carry its own timeout: two inputs (a large spilling GEMM and a large
-        # unrolled attention) compile successfully but take longer than a fuzz case.
+        # unrolled kernel) compile successfully but take longer than a fuzz case.
         cls, st, where, msg, err = worker.run(
             case, max(a.timeout, case.get("timeout", 0))
         )
+        # (Worker.run classifies a worker crash, timeout or start failure, and an LLVM fatal error the codegen
+        # stage catches, as crash / hang: failure_class.)
         n += 1
         counts[cls] += 1
         by_where[where] += 1
@@ -2223,7 +2314,7 @@ def main():
                 )
                 sys.stdout.flush()
             if cls in ("crash", "hang"):
-                worker = Worker(a.build)
+                worker = worker.restart(a.build)
         if n % 250 == 0:
             print("[%6.0fs] %d cases: %s" % (time.time() - t0, n, dict(counts)))
             sys.stdout.flush()

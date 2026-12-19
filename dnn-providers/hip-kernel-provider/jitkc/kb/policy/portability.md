@@ -1,13 +1,13 @@
 # Same output on every platform
 
-jitkc runs on Linux and Windows, and a kernel must compile to the same code object, BIR and metadata on both.
-This page lists what kernel and module code must do for that. The rules for jitkc's own C++, CMake and Python are
+jitKC runs on Linux and Windows, and a kernel must compile to the same code object, BIR and metadata on both.
+This page lists what kernel and module code must do for that. The rules for jitKC's own C++, CMake and Python are
 in `B/docs/building.md` (§Writing code that also runs on Windows).
 
 ## Generation-time math: exact operations only
 
 Kernel code runs at generation time, and any number it computes can become a constant in the kernel. jkl
-computes these functions with the C library of the platform jitkc runs on, and C libraries differ in the last
+computes these functions with the C library of the platform jitKC runs on, and C libraries differ in the last
 bit of their results:
 
 - `math.exp`, `math.log`, `math.sin`, `math.cos`, `math.tan`, `math.asin`, `math.acos`, `math.atan`;
@@ -21,7 +21,7 @@ A constant computed with them can differ between Linux and Windows, and so can t
 - `2 ^ n` or `2.0 ^ n` with an integer literal `n` (exact on every C library), or `1 << n` for integers.
 
 Device math (`std.math` and the other operations on device values) is unaffected: it runs on the GPU.
-`tools/check_kernel_tree.py` (rule 6, ctest `jitkc_kernels_tree`) and `tests/portability/check_portable.py`
+`tools/check_kernel_tree.py` (rule 6, run by each kernel tree's tests; `jitkc_kernel_tree_layout` on the test kernels) and `tests/portability/check_portable.py`
 (rule `gen-math`, ctest `jitkc_portable`, for `std/`) reject the functions above and any other `^`.
 
 ## Numbers as text

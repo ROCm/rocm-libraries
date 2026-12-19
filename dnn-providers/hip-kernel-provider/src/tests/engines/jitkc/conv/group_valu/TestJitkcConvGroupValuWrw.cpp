@@ -64,9 +64,9 @@ PackSymbols wrwPack()
 
 std::filesystem::path descriptorDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    std::filesystem::path directory = std::filesystem::path(HKP_JITKC_CONV_DIR) / "group_valu"
-                                      / "kernels" / "conv_group_valu_wrw";
+#ifdef HKP_JITKC_ENGINES_DIR
+    std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                      / "group_valu" / "kernels" / "conv_group_valu_wrw";
     if(std::filesystem::is_regular_file(directory / "conv_group_valu_wrw.jitkcd.json"))
     {
         return directory;
@@ -383,9 +383,9 @@ TEST(TestJitkcConvGroupValuWrwPlan, ServesTheBaseProblemWithOverlaysOnly)
 TEST(TestJitkcConvGroupValuWrwPlan, EveryOverlayNamesADescriptorKnob)
 {
     std::set<std::string> knobs;
-#ifdef HKP_JITKC_CONV_DIR
-    std::ifstream in(std::filesystem::path(HKP_JITKC_CONV_DIR) / "group_valu" / "kernels"
-                     / "conv_group_valu_wrw" / "conv_group_valu_wrw.jitkcd.json");
+#ifdef HKP_JITKC_ENGINES_DIR
+    std::ifstream in((std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "group_valu"
+                     / "kernels" / "conv_group_valu_wrw" / "conv_group_valu_wrw.jitkcd.json");
     if(in)
     {
         // Held for the loop: a range-for over parse(in).at(...) iterates a destroyed document.

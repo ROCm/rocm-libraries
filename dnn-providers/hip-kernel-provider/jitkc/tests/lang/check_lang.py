@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 
 """CPU checks of the language features std builds on: stable LDS names, device
-functions, schedule regions, notes, hook introspection, uniform / range / num_groups, the std import and pin,
-the embedded std, jitkc key / bir. usage: check_lang.py BUILD_DIR (ctest jitkc_check_lang).
+functions, schedule regions, notes, hook introspection, uniform / range / num_groups, autovectorize, the std import
+and pin, the embedded std, jitkc key / bir. usage: check_lang.py BUILD_DIR (ctest jitkc_check_lang).
 """
 import json, os, re, subprocess, sys, tempfile
 
@@ -234,6 +234,42 @@ for act in (
             ),
             j if j.get("ok") is not True else sorted(set(isa_ops)),
         )
+# relu, relu with hi and clamp propagate NaN (PyTorch, the unfused pointwise kernels): ordered compares and
+# selects, never minnum / maxnum, which return the non-NaN operand. The rownorm test kernel's output can be NaN
+# (the lang kernel's hook value is a thread id, so LLVM folds the compares away).
+ROWNORM = os.path.join(B, "tests", "kernels", "rownorm", "rownorm.jitkcd.json")
+for name, hook, preds in (
+    ("relu", {"op": "relu"}, {"ole"}),
+    ("relu6", {"op": "relu", "hi": 6.0}, {"ole", "oge"}),
+    ("clamp", {"op": "clamp", "lo": -1.0, "hi": 1.0}, {"olt", "ogt"}),
+):
+    req = os.path.join(tmp, "nan_" + name + ".fusion.json")
+    with open(req, "w", newline="\n") as out:
+        json.dump({"schema": "jitkc.fusion/v0", "hooks": {"y": [hook]}}, out)
+    o = os.path.join(tmp, "nan_" + name)
+    j, _ = jitkc(
+        "compile",
+        ROWNORM,
+        "--target",
+        "gfx942",
+        "--fusion",
+        req,
+        "-o",
+        o,
+        "--emit",
+        "llvm",
+    )
+    ll = open(o + ".ll").read() if os.path.exists(o + ".ll") else ""
+    found = set(re.findall(r"fcmp (?:contract )?(\w+) (?:<\d+ x )?float", ll))
+    check(
+        "hooks: %s propagates NaN (compares, no minnum/maxnum)" % name,
+        j.get("ok") is True
+        and "llvm.maxnum" not in ll
+        and "llvm.minnum" not in ll
+        and preds <= found,
+        j if j.get("ok") is not True else sorted(found),
+    )
+
 j, f = case("std_import")
 md = json.loads(f["json"]) if f["json"] else {}
 check(
@@ -331,6 +367,29 @@ for t, pk in (
         (n_pk, n_fma, j if j.get("ok") is not True else ""),
     )
 
+# --- jitkc.autovectorize(false): two adjacent scalar f32 multiply-adds stay two f32 fmas where the SLP vectorizer
+# would otherwise pack them into one v_pk_fma_f32 (gfx942 has packed f32; gfx1151 does not, so both stay scalar)
+for c, t, pk in (
+    ("autovec_on", "gfx942", True),
+    ("autovec_off", "gfx942", False),
+    ("autovec_off", "gfx1151", False),
+):
+    j, f = case(c, t, emit="isa")
+    isa_ops = [
+        l.split()[0] for l in f.get("s", "").splitlines() if l.strip().startswith("v_")
+    ]
+    n_pk = isa_ops.count("v_pk_fma_f32")
+    n_fma = sum(
+        o.startswith(("v_fma_f32", "v_fmac_f32", "v_fmaak_f32", "v_fmamk_f32"))
+        for o in isa_ops
+    )
+    check(
+        "autovectorize: %s %s %s"
+        % (c, t, "one v_pk_fma_f32" if pk else "two f32 fmas"),
+        j.get("ok") is True and ((n_pk, n_fma) == ((1, 0) if pk else (0, 2))),
+        (n_pk, n_fma, j if j.get("ok") is not True else ""),
+    )
+
 # --- std.lds.read_shifted: 3 dwords and 2 v_alignbyte; at 4-byte alignment ds_read2_b32 + ds_read_b32, at 8
 # ds_read_b64 + ds_read_b32 (the caller's alignment sets the width)
 for c, want in (
@@ -392,6 +451,25 @@ check(
     addr,
 )
 
+
+# --- float to i1 is `fcmp une v, 0` (v != 0), never fptosi/fptoui: 1.0 would be poison, 0.5 false, and bf16
+# would not select
+j, f = case("cast_i1", "gfx942", emit="llvm,isa")
+ll = f["ll"]
+check(
+    "cast: float and bf16 to i1 compare une 0",
+    j.get("ok") is True
+    and re.search(r"fcmp (?:contract )?une float %\w+, 0\.0", ll)
+    and re.search(r"fcmp (?:contract )?une bfloat %\w+, 0\.0", ll)
+    and "fptosi" not in ll
+    and "fptoui" not in ll,
+    [l for l in ll.splitlines() if "fcmp" in l or "fpto" in l] or j,
+)
+check(
+    "cast: a constant to i1 folds to no poison",
+    "store i32" in ll and "poison" not in ll,
+    [l for l in ll.splitlines() if "store" in l or "poison" in l] or ll[-600:],
+)
 
 # --- the default nsw (C's signed int): i32 add / mul / neg and the for_ step carry it, shl does not, a wrap
 # scope removes it and a nuw scope replaces it; "wrap" with "nsw" is an error

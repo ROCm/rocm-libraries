@@ -165,6 +165,7 @@ int runTest(int argc, char** argv)
     const std::string target = argc > 2 ? argv[2] : "gfx1151";
     jitkcContext_t* ctx;
     jitkcContextCreate(nullptr, &ctx);
+    requireJit(ctx, "test_conv_fusion_ops");
     jitkcDiag_t* d = nullptr;
     jitkcKernel_t* igemm;
     jitkcKernel_t* dw;
@@ -185,12 +186,13 @@ int runTest(int argc, char** argv)
     }
     // conv_igemm_fwd's 64 x 64 x 32 tile (2 x 2 waves on a matrix atom; the FMA micro-tiles take no wave
     // grid), on the first of wmma (gfx11 / gfx12), mfma16 (CDNA) and fma (every target) whose unfused
-    // compile succeeds.
-    // When none does, the igemm cases are reported n/a instead of failing.
+    // compile succeeds. An atom the target lacks declines (UNSUPPORTED) and the next is tried; any other
+    // status fails, and so does no atom compiling (fma serves every target).
     std::string igemmAtom;
+    int failures = 0;
     const auto igemmKnobs = [&](jitkcKnobs_t* kn, const std::string& dt, const std::string& atom) {
-        jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
-        jitkcKnobsSetEnum(kn, "atom", atom.c_str(), nullptr);
+        KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
+        KNOB_OK(jitkcKnobsSetEnum(kn, "atom", atom.c_str(), nullptr));
         const int waves = atom == "fma" ? 0 : 2;
         for(auto [n, v] : {std::pair{"bm", 64},
                            {"bn", 64},
@@ -200,7 +202,7 @@ int runTest(int argc, char** argv)
                            {"vec", 8},
                            {"swz", 0}})
         {
-            jitkcKnobsSetInt(kn, n, v, nullptr);
+            KNOB_OK(jitkcKnobsSetInt(kn, n, v, nullptr));
         }
     };
     for(const char* atom : {"wmma", "mfma16", "fma"})
@@ -210,8 +212,16 @@ int runTest(int argc, char** argv)
         igemmKnobs(kn, "f16", atom);
         jitkcArtifact_t* art = nullptr;
         jitkcDiag_t* dg = nullptr;
-        const bool compiled = jitkcCompile(ctx, igemm, kn, target.c_str(), nullptr, &art, &dg)
-                              == JITKC_STATUS_SUCCESS;
+        const jitkcStatus_t st = jitkcCompile(ctx, igemm, kn, target.c_str(), nullptr, &art, &dg);
+        const bool compiled = st == JITKC_STATUS_SUCCESS;
+        if(!compiled && st != JITKC_STATUS_UNSUPPORTED)
+        {
+            std::printf("igemm: FAIL, the default %s compile on %s: %s\n",
+                        atom,
+                        target.c_str(),
+                        (dg != nullptr) ? jitkcDiagMessage(dg) : "");
+            ++failures;
+        }
         if(art != nullptr)
         {
             jitkcArtifactDestroy(art);
@@ -225,11 +235,18 @@ int runTest(int argc, char** argv)
         }
     }
     const bool igemmApplies = !igemmAtom.empty();
-    std::printf(
-        "igemm: %s on %s\n", igemmApplies ? ("atom " + igemmAtom).c_str() : "n/a", target.c_str());
+    if(!igemmApplies)
+    {
+        std::printf("igemm: FAIL, no atom compiles on %s (fma serves every target)\n",
+                    target.c_str());
+        ++failures;
+    }
+    else
+    {
+        std::printf("igemm: atom %s on %s\n", igemmAtom.c_str(), target.c_str());
+    }
     std::mt19937 rng(23);
     std::uniform_real_distribution<float> u(-1.f, 1.f);
-    int failures = 0;
     int runs = 0;
     // igemm: M = N*P*Q = 2*9*11 = 198 (M tail), K = 40 (N tail with bn 64); dw: Q = 13 (tw 8 tail), P = 15 (th 4 tail).
     const ConvShape gs{.n = 2,
@@ -333,12 +350,12 @@ int runTest(int argc, char** argv)
                         dw,
                         [&](jitkcKnobs_t* kn) {
                             // The rowtile variant of the depthwise VALU engine, 4x8 tile, 2 channels a lane.
-                            jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
-                            jitkcKnobsSetEnum(kn, "variant", "rowtile", nullptr);
-                            jitkcKnobsSetEnum(kn, "tile", "t4x8", nullptr);
+                            KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
+                            KNOB_OK(jitkcKnobsSetEnum(kn, "variant", "rowtile", nullptr));
+                            KNOB_OK(jitkcKnobsSetEnum(kn, "tile", "t4x8", nullptr));
                             for(auto [n, v] : {std::pair{"k", 3}, {"stride", 1}, {"vec", 2}})
                             {
-                                jitkcKnobsSetInt(kn, n, v, nullptr);
+                                KNOB_OK(jitkcKnobsSetInt(kn, n, v, nullptr));
                             }
                         },
                         req.c_str(),
@@ -436,7 +453,9 @@ int runTest(int argc, char** argv)
                 run.launch();
                 HIP_OK(hipDeviceSynchronize());
                 y.down();
-                std::vector<double> ref = convRef(s, x, w, scale, bias, ConvFuse::NONE);
+                // Epilogue chains only: no prologue, so the prologue operand type is unused.
+                std::vector<double> ref
+                    = convRef(s, x, w, scale, bias, ConvFuse::NONE, isDw ? "f32" : dt);
                 for(size_t i = 0; i < ref.size(); ++i)
                 {
                     const size_t k = i % s.k;

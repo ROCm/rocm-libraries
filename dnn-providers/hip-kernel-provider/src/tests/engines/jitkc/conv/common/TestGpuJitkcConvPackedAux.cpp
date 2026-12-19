@@ -29,10 +29,10 @@
 
 /**
  * @file TestGpuJitkcConvPackedAux.cpp
- * @brief A pre-pass engine run from a packed descriptor tree: the test fixture conv_test_copy
- *        (src/tests/engines/jitkc/conv/common/jitkc_fixtures/) declares the naive forward
- *        descriptor as its auxiliary; `jitkc hipdnn` bundles it under aux/ and names it on every
- *        UKD, and the packer ships it in the fixture root (hkp_add_jitkc_test_fixtures). The
+ * @brief A pre-pass engine run from a packed descriptor tree: the test-only engine
+ *        test:conv_test_copy (src/tests/engines/jitkc/test/conv_test_copy/) declares the naive
+ *        forward descriptor as its auxiliary; `jitkc hipdnn` bundles it under jitkc_aux/ and names it on
+ *        every UKD, and the packer ships it in the fixture root (hkp_add_jitkc_test_fixtures). The
  *        engine's plan runs the auxiliary (the convolution) into a carved workspace region, then
  *        the UKD's own kernel copies the region to y. Nothing is read from the source tree.
  */
@@ -55,7 +55,7 @@ constexpr int64_t PAD_BYTES = 100;
 /// is a packed copy of it.
 struct PrepassCopy
 {
-    static constexpr std::string_view ENGINE = "jitkc:conv_test_copy";
+    static constexpr std::string_view ENGINE = "test:conv_test_copy";
     static constexpr jitkc_conv::ConvDirection DIRECTION = jitkc_conv::ConvDirection::FORWARD;
 
     static std::string admits(const ConvProblem& /*problem*/,
@@ -132,10 +132,10 @@ TEST(TestGpuJitkcConvPackedAux, APrePassShipsAndRunsFromThePackedTree)
         root, "conv_test_copy.kdp.json", kernel));
     ASSERT_EQ(kernel.getStringMetadata("dtype"), "f32");
     ASSERT_EQ(kernel.getStringMetadata(jitkc_conv::AUXILIARIES_FIELD),
-              R"({"conv_naive_fwd":"aux/conv_naive_fwd/conv_naive_fwd.jitkcd.json"})");
+              R"({"conv_naive_fwd":"jitkc_aux/conv_naive_fwd/conv_naive_fwd.jitkcd.json"})");
     // The auxiliary's bundle shipped beside the KDP.
-    for(const char* file : {"aux/conv_naive_fwd/conv_naive_fwd.jitkcd.json",
-                            "aux/conv_naive_fwd/conv_naive_fwd.jitkc"})
+    for(const char* file : {"jitkc_aux/conv_naive_fwd/conv_naive_fwd.jitkcd.json",
+                            "jitkc_aux/conv_naive_fwd/conv_naive_fwd.jitkc"})
     {
         EXPECT_TRUE(std::filesystem::is_regular_file(kernel.originDirectory / file)) << file;
     }

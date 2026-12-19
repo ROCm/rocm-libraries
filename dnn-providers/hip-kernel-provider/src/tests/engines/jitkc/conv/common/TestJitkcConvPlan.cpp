@@ -262,7 +262,7 @@ TEST(TestJitkcConvPlanLaunch, TheMainLaunchIsTheUkdAndAnAuxiliaryOneNamesItsDesc
     main.metadata = {{"dtype", std::string("f32")},
                      {"tile", int64_t{64}},
                      {jitkc_conv::AUXILIARIES_FIELD,
-                      std::string(R"({"reduce":"aux/reduce/reduce.jitkcd.json"})")}};
+                      std::string(R"({"reduce":"jitkc_aux/reduce/reduce.jitkcd.json"})")}};
     main.originDirectory = "/tree/engine";
     main.treeRoot = "/tree";
 
@@ -277,7 +277,7 @@ TEST(TestJitkcConvPlanLaunch, TheMainLaunchIsTheUkdAndAnAuxiliaryOneNamesItsDesc
     reduce.knobs = {{"dtype", std::string("f32")}};
     const auto aux = jitkc_conv::launchDefinition(main, reduce);
     EXPECT_EQ(aux.source.kind, hipdnn_plugin_sdk::ingestor::KernelSourceKind::JITKC);
-    EXPECT_EQ(aux.source.sourceFile, "aux/reduce/reduce.jitkcd.json");
+    EXPECT_EQ(aux.source.sourceFile, "jitkc_aux/reduce/reduce.jitkcd.json");
     EXPECT_EQ(aux.source.knobs, reduce.knobs);
     EXPECT_EQ(aux.metadata, reduce.knobs); // none of the UKD's own knobs
     EXPECT_EQ(aux.originDirectory, main.originDirectory);
@@ -512,11 +512,11 @@ TEST(TestJitkcConvPlanEngine, AnOverlaidKnobVectorIsCheckedStrictly)
 
 TEST(TestJitkcConvPlanEngine, EveryLaunchsBoundsRunBeforeAnyFullCheck)
 {
-#ifdef HKP_JITKC_CONV_DIR
+#ifdef HKP_JITKC_ENGINES_DIR
     // The stem backward-data UKD and its filter transform, launched before it: a bound of the
     // main kernel (C <= 4) declines a wide problem without the transform's full check, which
     // these launch values fail (its buffer would pass 2^31 elements).
-    const std::filesystem::path convRoot = std::filesystem::path(HKP_JITKC_CONV_DIR);
+    const std::filesystem::path convRoot = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv");
     const auto directory = convRoot / "stem_bwd" / "kernels" / "conv_stem_bwd";
     if(!std::filesystem::is_regular_file(directory / "conv_stem_bwd.jitkcd.json"))
     {

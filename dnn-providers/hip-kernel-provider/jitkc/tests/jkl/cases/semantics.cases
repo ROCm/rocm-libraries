@@ -1,6 +1,7 @@
 -- jkl semantic cases: each "-- @@ name" starts a snippet that tests/jkl/differential.py runs on its own through
 -- jkl_mock_front; the output (print lines with locations, the error and its traceback) must equal the one recorded
--- in semantics.expected (recorded from Lua 5.4.7, which jkl matches).
+-- in semantics.expected, the maintained record of jkl's semantics. A change to a recorded output is a change to
+-- jkl's semantics: the commit that makes it says why, for each case.
 -- @@ arith_nil_local
 local x
 print(1 + x)
@@ -258,6 +259,8 @@ print(string.format("%y", 1))
 print(string.format("%123d", 1))
 -- @@ string_rep_huge
 local s = string.rep("x", 1 << 40)
+-- @@ string_rep_empty
+print(#string.rep("", 1 << 40), #string.rep("", 3), string.rep("", 1, ","), string.rep("", 3, ","))
 -- @@ string_sub_bad
 print(("x"):sub())
 -- @@ string_char_range
@@ -284,6 +287,8 @@ table.insert({1, 2}, 5, 3)
 print(table.unpack({}, 1, 1e6))
 -- @@ table_unpack_nil
 print(table.unpack(nil))
+-- @@ table_unpack_full_range
+print(table.unpack({}, math.mininteger, math.maxinteger))
 -- @@ sort_basic
 local a = {5, 2, 8, 1, 9, 3, 7, 4, 6, 0}
 table.sort(a)
@@ -613,6 +618,12 @@ while true do end
 -- @@ budget_recursive_loop
 local function spin() while true do end end
 spin()
+-- @@ budget_table_move
+table.move({}, 1, 1 << 40, 2)
+-- @@ budget_table_insert
+table.insert(setmetatable({}, {__len = function() return 1 << 40 end}), 1, 0)
+-- @@ budget_table_remove
+table.remove(setmetatable({}, {__len = function() return 1 << 40 end}), 1)
 -- @@ memory_table
 local t = {}
 for i = 1, 1e9 do t[i] = {i} end

@@ -1,16 +1,16 @@
 # Testing strategy: what proves what
 
-The oracle taxonomy is derived from rocKE `TESTING.md` §2, applied to jitkc's artifacts. Tolerances are in
+The oracle taxonomy is derived from rocKE `TESTING.md` §2, applied to jitKC's artifacts. Tolerances are in
 `kb/policy/tolerances.md`.
 
 ## Oracles, strongest first
 
-| Oracle | Proves | jitkc mechanism |
+| Oracle | Proves | jitKC mechanism |
 |---|---|---|
-| **Reference** | the math is right, on the inputs tried | GPU run compared with an independent f64 reference. The kernel tests (`B/kernels/<family>/tests/test_*.cpp`) carry CPU references; `jitkc-tools run --check cpu` uses the operation's `reference`; `jitkc-tools run --check torch` uses its `torch_reference` (torch float64 on the CPU). Both come from the operation library (`B/ops/`, functions in `B/tools/jitkc_run/refs.py`) |
+| **Reference** | the math is right, on the inputs tried | GPU run compared with an independent f64 reference. The kernel tests (`B/tests/test_*.cpp`, and a kernel tree's `<family>/tests/test_*.cpp`) carry CPU references; `jitkc-tools run --check cpu` uses the operation's `reference`; `jitkc-tools run --check torch` uses its `torch_reference` (torch float64 on the CPU). Both come from the operation library (`B/ops/`, functions in `B/tools/jitkc_run/refs.py`) |
 | **Oracle-free (closed form)** | the math is right on constructed inputs, with no reference to share a bug | none yet |
 | **Differential (pseudo-oracle)** | two objects agree | `jitkc-tools run --check variant:'{knobs}'` (another variant, same inputs) or `--check artifact:PREFIX` (an earlier code object, e.g. before a compiler change). It certifies the tolerance only with `--baseline-bound B` (ErrorBudget, `tolerances.md`); otherwise the record says `agreement (pseudo-oracle …)`. `--exact` requires bit-identical outputs. A port's "matches the shipped object" check is this oracle |
-| **Regression / characterization** | the compiled object did not change, or kept a stated property | resource budgets and ISA rules (`B/tools/golden.py`, below; the recorded statistics are a report, not a check), `B/tools/check_determinism.py` (byte-identical code objects across processes) |
+| **Regression / characterization** | the compiled object did not change, or kept a stated property | resource budgets and ISA rules (`B/tools/golden.py`, below; the recorded statistics are a report, not a check), `B/tools/check_determinism.py` (byte-identical code objects across processes); `jitkc_jkl_semantics` against `B/tests/jkl/cases/semantics.expected`, the maintained record of jkl's semantics (a commit that changes a recorded output explains it; `kb/language/jkl.md`) |
 | **Implicit** | no crash, NaN, hang or unwritten output | `jitkc-tools run` and the C++ tests pre-fill outputs with `0xff` (NaN), and `relmax1` counts non-finite elements; the worker tests (`jitkc_test_worker`) cover compiler crashes and hangs |
 
 Agreement is not correctness: only the reference and oracle-free rows establish ground truth, and only on hardware.
@@ -19,12 +19,11 @@ Agreement is not correctness: only the reference and oracle-free rows establish 
 
 ```bash
 export JITKC_BUILD=<build dir>
-B/tools/jitkc-tools run B/ported/hipdnn/conv_igemm/conv_igemm_fwd.jitkcd.json --target gfx1151 \
-    --knobs '{"atom": "wmma", "bm": 64, "bn": 64, "wm": 2, "wn": 2}' \
+B/tools/jitkc-tools run B/tests/kernels/stencil2d/stencil2d.jitkcd.json --target gfx1151 \
     --problem '{"N": 2, "C": 64, "H": 14, "W": 14, "K": 96}'                                    # check vs CPU reference
-B/tools/jitkc-tools run …/rmsnorm.jitkcd.json --fusion @req.json                                 # fused: the reference applies the chain
-B/tools/jitkc-tools run …/rmsnorm.jitkcd.json --check 'variant:{"vec":2}' --time                # differential + interleaved timing
-B/tools/jitkc-tools run …/conv_igemm_fwd.jitkcd.json --dry-run                                  # validate + compile only, no GPU
+B/tools/jitkc-tools run …/rownorm.jitkcd.json --fusion @req.json                                 # fused: the reference applies the chain
+B/tools/jitkc-tools run …/rownorm.jitkcd.json --check 'variant:{"vec":2}' --time                # differential + interleaved timing
+B/tools/jitkc-tools run …/stencil2d.jitkcd.json --dry-run                                        # validate + compile only, no GPU
 ```
 
 - **Before the GPU lock.** In this order, every failure is caught before the lock is taken:
@@ -69,11 +68,11 @@ B/tools/jitkc-tools run …/conv_igemm_fwd.jitkcd.json --dry-run                
 
 ## CTest labels (`B/cmake/JitkcTests.cmake`)
 
-Every `test_<name>.cpp` in jitkc's `B/tests/` and in a kernel family's `tests/` directory is built and registered by
+Every `test_<name>.cpp` in jitKC's `B/tests/` and in a kernel family's `tests/` directory is built and registered by
 glob (`jitkc_add_kernel_tests`, `B/cmake/JitkcTesting.cmake`) as the `gpu` test `jitkc_test_<name>`, run on the test
 kernels or on its family directory. A `// jitkc-ctest:` line in the test source adjusts it (`labels=slow`, `dir=<path>`,
 `link=compiler`, `linux-only(<why>)`, or `off (<why>)`); no shared list names the kernel tests. A kernel tree's tests
-also carry the label `kernels` or `ported`.
+carry the tree's own label; the kernel tree example (`B/tests/kernel_tree`) uses `kernel_tree`.
 
 | label | what | command |
 |---|---|---|
@@ -82,6 +81,7 @@ also carry the label `kernels` or `ported`.
 | `slow` | over ~30 s | `ctest -L nogpu -LE slow` is the quick loop |
 | `worker` | the compile-worker suite (`tests/worker`) | `ctest -L worker` |
 | `kb` | KB drift checks | also `ninja jitkc_check_kb` |
+| `kernel_tree` | the kernel tree example (`tests/kernel_tree`: the package interface and the tree tools, on the test kernels) | `ctest -L kernel_tree` |
 
 ### The GPU lock
 
@@ -106,10 +106,22 @@ children and handle inheritance on both platforms). Python tests run with `PYTHO
 
 ## Resource budgets, ISA rules and the codegen change report (`B/tools/golden.py`)
 
-`golden.py check BUILD ROOT...` (ctest `jitkc_kernels_budgets` and `jitkc_ported_budgets` for the kernel trees,
-`jitkc_resource_budgets` for the test kernels, `golden.py budgets` in `jitkc_std_budgets` for the std self-tests; all
-`nogpu`) does three things. Only budgets and ISA rules can fail.
-None needs a GPU.
+`golden.py check BUILD ROOT...` (ctest `jitkc_resource_budgets` for the test kernels, and a kernel tree's own budgets
+test for its kernels, `golden.py budgets` in `jitkc_std_budgets` for the std self-tests; all
+`nogpu`) does three things: budgets and ISA rules (gates) and a change report (information only). None needs a GPU.
+
+- **What else fails.** A compile is either measured or a decline: the CLI's status `unsupported`, from the
+  descriptor's constraints or the generator's `jitkc.require`. Any other failed compile (a worker crash, an internal
+  or LLVM error, no JIT) fails, and so do: a kernel x target the recorded statistics show compiling that now
+  declines (record an intended change with `golden.py update`); a kernel that compiles on none of its checked
+  targets; a run that checks no kernel x target; a `--kernels` name no descriptor has; a compile record without a
+  resource key, or a budget on a value it does not have; an ISA listing with no kernel body; and a
+  `<kernel>.test.json` that `kb/tools/kernel_policy.py` rejects. With `--vectors`, a `jitkc enumerate` failure and a
+  kernel x target whose every checked vector declines fail too. `--exclude <dir name>` skips a negative suite
+  (`jitkc_std_budgets` skips `tests/std/negative`).
+- **Targets.** The default targets (gfx1151, gfx11-generic, gfx942, gfx950), plus every target a kernel's
+  `<kernel>.test.json` names exactly in a budget or rule, so a rule for another target (valu_gemm's gfx1201 rules)
+  runs. `--targets` replaces the list.
 
 - **Budgets: the gate.** Budgets are hand-written statements of what a kernel must keep.
   - The default for every kernel × target is `scratch_bytes <= 0`, `vgpr_spill <= 0`, `sgpr_spill_lanes <= 0` and
@@ -128,8 +140,8 @@ None needs a GPU.
     per kernel and target: every value of every knob at least once, then a seeded random fill (`--seed`). Use it
     on a catalog before shipping it, since a spilling vector away from the defaults passes `check`. ctest
     `jitkc_catalog_budgets` runs a sample over the test kernels.
-  - `kb/tools/kernel_policy.py` validates the default (part of `jitkc_check_kb`) and every kernel test file of a kernel
-    tree (`B/tools/check_kernel_tree.py`).
+  - `kb/tools/kernel_policy.py` validates the default and every kernel test file under `B/tests` and the kernel
+    trees (part of `jitkc_check_kb`), and `golden.py` validates each test file it reads.
   - A budget failure names the kernel, the target, the value, the limit and the toolchain.
   - Budgets hold on every supported LLVM (23 and 24). A pinned value is the largest value among them, and its `why`
     gives each LLVM's value. An overrun on a newer LLVM needs a root cause before any limit moves: a legitimate
@@ -165,15 +177,16 @@ None needs a GPU.
   - isa_stats finds a loop by its backward branch to an llc `Loop Header` label; a loop whose latch is laid out
     before its header (LLVM does this after some rotations) is not found, and an `each_loop` rule then fails with
     "none to check": make the rule's `where` match the kernel's real loops.
-- **Change report: information only.** `B/<kernel dir>/<kernel>.golden.json` (written by `golden.py update BUILD ROOT`) records,
-  for each target (gfx1151, gfx11-generic, gfx942, gfx950) at descriptor-default knobs:
+- **Change report: information only.** `B/<kernel dir>/<kernel>.golden.json` (written by `golden.py update BUILD ROOT`,
+  which writes nothing when a compile fails) records, for each checked target at descriptor-default knobs:
   - the resources: VGPR/SGPR/AGPR, LDS, scratch, spills, occupancy;
   - the instruction counts (totals, plus each innermost loop) from `jitkc compile --emit isa` and `isa_stats.py`;
   - the unsupported reason, for a target the defaults do not compile for;
   - the toolchain.
 
   `check` prints every difference per field (`resources.vgpr: 116 -> 120 (+4)`, `loop[0].matrix: 8 -> 6 (-2)`), so a
-  reviewer can see what a change did to generated code. A difference never fails the check: it cannot tell an
+  reviewer can see what a change did to generated code. A difference in these statistics never fails the check (a
+  target that stops compiling does, above): it cannot tell an
   intended change from a regression, and failing on every change produces false alarms that teach people to
   re-record without looking. If a value matters, write it as a budget with a reason.
 - **Do not add snapshot gates.** Exact-match checks of compiler output (hashes of IR or ISA, recorded instruction
@@ -192,7 +205,9 @@ None needs a GPU.
 - `tests/robust/determinism.py`: byte-identical code objects across processes, plus key sensitivity.
 - `tests/diagnostics/check_diagnostics.py`: diagnostics.
 - `tests/robust/fuzz.py --regressions / --intrinsic-matrix`: every crash input found so far is now diagnosed; intrinsic
-  table rows.
+  table rows. A worker crash, timeout or start failure is a crash or hang in every mode, never "diagnosed"; a
+  regressions run with no input fails; the matrix is compared with `tests/robust/intrinsic_matrix.baseline.json`
+  (a cell that compiled and no longer does fails; regenerate it with `--write-baseline` for an intended change).
 - `tests/cmake_aot/run.py`: the AOT CMake flow is incremental and byte-identical.
 - `kb/tools/jitkc_lds.py --self-test`: the LDS models reproduce their corpora and probe data, and std.lds's cost
   agrees with the tool (`tests/std/selftest/lds_model.jitkc`, compile time, every target).

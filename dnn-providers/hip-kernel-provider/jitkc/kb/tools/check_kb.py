@@ -7,12 +7,12 @@
 2. The tolerance table copies match kb/policy/tolerances.json (gen_tolerances.py --check); the budget and
    tolerance defaults are valid (kernel_policy.py).
 3. Every backticked repository path in kb/**/*.md exists (relative to B or B/kb; templated paths with
-   <...>, {...} or * are skipped; glob paths must match at least one file). A path into a kernel tree
-   (kernels/, ported/) is checked only when that tree is present: the KB check passes without it.
+   <...>, {...} or * are skipped; glob paths must match at least one file).
 4. No machine-local paths (`~/`, /home/) in kb/.
 5. Every tool in kb/AGENTS.md's tool table exists, and every file in kb/tools/ is listed there.
 
-A kernel tree checks its own layout, operation bindings, test files and NOTES.md with tools/check_kernel_tree.py.
+jitkc holds no kernel tree. A kernel tree (outside jitkc) checks its own layout, operation bindings, test files and
+NOTES.md with tools/check_kernel_tree.py.
 """
 import glob
 import os
@@ -26,8 +26,6 @@ PATH = re.compile(
     r"`((?:B/)?(?:kb|tests|tools|src|kernels|ported|examples|std|include|cmake|language|playbooks|skills|gpu|policy)/"
     r"[A-Za-z0-9_./{},*<>-]*)`"
 )
-# Kernel trees: optional (jitkc builds and tests without them).
-KERNEL_TREES = ("kernels", "ported")
 
 
 def md_files():
@@ -43,9 +41,6 @@ def check_paths():
                     continue
                 q = p[2:] if p.startswith("B/") else p
                 q = q.rstrip(".,;:")
-                tree = q.split("/")[0]
-                if tree in KERNEL_TREES and not os.path.isdir(os.path.join(B, tree)):
-                    continue
                 cands = [os.path.join(B, q), os.path.join(KB, q)]
                 if "*" in q:
                     ok = any(glob.glob(c) for c in cands)
@@ -106,7 +101,17 @@ def main():
             "tolerance table copies",
             run([os.path.join(KB, "tools", "gen_tolerances.py"), "--check"]),
         ),
-        ("kernel test files", run([os.path.join(KB, "tools", "kernel_policy.py")])),
+        (
+            "kernel test files",
+            run(
+                # every <kernel>.test.json file: jitkc's own test kernels
+                [
+                    os.path.join(KB, "tools", "kernel_policy.py"),
+                    "--require",
+                    os.path.join(B, "tests"),
+                ]
+            ),
+        ),
         ("repository paths in the KB", check_paths()),
         ("machine-local paths", check_local_paths()),
         ("AGENTS.md tool table", check_tool_table()),

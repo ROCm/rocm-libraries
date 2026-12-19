@@ -2,7 +2,7 @@
 
 # Requirements
 
-These are the requirements jitkc is built against as it grows beyond hipDNN's kernel tool. **MUST** items
+These are the requirements jitKC is built against as it grows beyond hipDNN's kernel tool. **MUST** items
 gate the ROCm-wide release in the [plan](plan.md); **SHOULD** items are targets. The MVP's own gates are in the
 plan. Where a requirement follows from a recorded decision, the [design](../design.md) has the reasoning. For
 what is met today, see [status](status.md).
@@ -61,7 +61,7 @@ what is met today, see [status](status.md).
 
 ## 5. Consumers
 
-jitkc's first consumer is hipDNN. The design keeps room for two more:
+jitKC's first consumer is hipDNN. The design keeps room for two more:
 
 1. **hipDNN**, through its plugin SDK and descriptor files, with on-demand and prebuilt kernels.
 2. **Libraries that call the C API directly,** such as a tensor-contraction library like hipTensor, which

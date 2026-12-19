@@ -1892,6 +1892,9 @@ def check_one(models, jitkc, target, knobs, outdir, log):
                 )
                 continue
             halves.append({"f": f, "k": k, "cls": cls, "addrs": addrs, "used": False})
+    if not note["accesses"]:
+        # a config whose note prices nothing checks nothing (and its ISA may hold no ds_* op either)
+        errors.append("%s: the lds_emitted note lists no priced access" % tag)
     for acc in note["accesses"]:
         want = [None if a < 0 else a for a in acc["addrs"]]
         hit = None
@@ -1989,6 +1992,8 @@ def gate(jitkc):
         print("  " + line)
     for g in gaps:
         print("  PAIR " + g)
+    if not log:
+        errors.append("no priced access matched in any config: nothing was checked")
     for e in errors:
         print("FAIL " + e)
     print(

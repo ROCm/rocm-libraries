@@ -1,7 +1,7 @@
 # Fusion: hook points and fusion requests
 
 Source: `src/core/fusion.{h,cpp}`, `src/core/compiler.cpp` (`gc.hook`, fusion params), `tests/lang/check_lang.py`,
-`ported/hipdnn/tests/test_conv_fusion_ops.cpp`, `kernels/conv/tests/test_conv_fusion.cpp`.
+`tests/run/test_jitkc_run.py` (`FUSION_CASES`), `tests/kernel_tree/tests/test_rownorm.cpp`.
 
 ## Model
 
@@ -48,7 +48,7 @@ local v = jitkc.epilogue("c", d:extract(r), {m = row, n = col})         -- on th
 | Element | Forms |
 |---|---|
 | unary ops | `relu`, `neg`, `abs`, `exp`, `log`, `sqrt`, `rsqrt`, `recip`, `erf`, `sigmoid`, `tanh`, `silu`, `gelu` / `gelu_tanh` (tanh approximation, as `v sigmoid(2u)`), `gelu_erf` (exact form, as `v` times an erfc gate), `identity`. The transcendental ops are built from the hardware exp2, log2 and reciprocal with correction terms and avoid the textbook forms' cancellations (`1 + tanh`, `1 + erf` in the negative tails; `e^v - 1`, `2 sigmoid(2v) - 1` near 0; `log(1 + e)` for small `e`): each is within a few f32 ulp of the exact function (`erf` 5, `gelu_erf` 7; `gelu_tanh` of its formula). Results at the special values are PyTorch's: the gated forms (`silu`, `swish`, both GELUs) give NaN at -inf, signed zeros keep their sign. `exp`, `log` and `recip` stay correctly rounded LLVM operations. |
-| ops with attributes | `relu` {`lo` = 0, `hi` = none, `slope` = 0} with hipDNN/cuDNN semantics (`v <= lo` -> `slope (v - lo) + lo`; `v >= hi` -> `hi`; else `v`); `clamp` {`lo`, `hi`} (both required); `elu` {`alpha` = 1}; `softplus` {`beta` = 1}, PyTorch's: `v` where `beta v > 20`, else `(max(bv,0) + log(1 + e^-abs(bv))) / beta` (no overflow); `swish` {`beta` = 1} (`v sigmoid(beta v)`). An attribute is a number or `{"param": s}` (a by-value fusion param, e.g. a runtime scalar). |
+| ops with attributes | `relu` {`lo` = 0, `hi` = none, `slope` = 0} with hipDNN/cuDNN semantics (`v <= lo` -> `slope (v - lo) + lo`; `v >= hi` -> `hi`; else `v`); `clamp` {`lo`, `hi`} (both required, PyTorch's `min(max(v, lo), hi)`). Both compare (ordered) and select, so NaN propagates as in PyTorch and the unfused pointwise kernels; `elu` {`alpha` = 1}; `softplus` {`beta` = 1}, PyTorch's: `v` where `beta v > 20`, else `(max(bv,0) + log(1 + e^-abs(bv))) / beta` (no overflow); `swish` {`beta` = 1} (`v sigmoid(beta v)`). An attribute is a number or `{"param": s}` (a by-value fusion param, e.g. a runtime scalar). |
 | binary ops | `add`, `sub`, `mul`, `div`, `min`, `max` with `rhs`; `"reverse": true` computes `rhs op v` (e.g. `bias - v`). |
 | `rhs` forms | a number; `{"param": s}` (by-value scalar param); `{"param": t, "index": [c...], "strides": [...]}` (tensor param: element `sum(c_i * stride_i)` over hook coordinates). |
 | tensor operands | `"index": ["k"]` = per-channel broadcast (stride 1 implied for one coordinate); `"index": []` = element 0 (a device scalar); several coordinates need `"strides"`, one per coordinate: an integer constant (0 = broadcast) or the name of an integer param, either a descriptor param (`"K"`) or a by-value fusion param bound at launch (`{"name":"rs_n","type":"i32"}`). Offsets use the coordinates' integer type (i32 in the conv kernels): the caller keeps the largest offset below 2^31. |
@@ -78,9 +78,16 @@ the output-bounds predicate).
 
 - CLI: `jitkc compile D.jitkcd.json --fusion req.json ...`
 - C API: `jitkcCompileOptions_t.fusionJson`. Bind the extra params by name with `jitkcArgsSet*`.
-- Tests: `ported/hipdnn/tests/test_conv_fusion_ops.cpp` (every op and operand form on both conv kernels), `kernels/conv/tests/test_conv_fusion.cpp`, `tests/lang/check_lang.py`.
+- Tests: `tests/run/test_jitkc_run.py` (`FUSION_CASES`: every op, attribute and operand form, and prologues, on the
+  test kernel `tests/kernels/stencil2d` on the GPU against `jitkc-tools run`'s reference; dry runs of each on the CPU),
+  `tests/kernel_tree/tests/test_rownorm.cpp` (an epilogue chain through the C API), `tests/lang/check_lang.py`.
 - Test: compare against a CPU reference that applies the same chain in the compute precision, including a case
-  with padding / partial tiles where `f(0) != 0` (e.g. `add 1.0`), which proves the `valid` handling.
+  with padding / partial tiles where `f(0) != 0` (e.g. `add 1.0`), which proves the `valid` handling. A prologue
+  result goes back to the type of the value the kernel passed in, so the reference rounds it the same way:
+  `jitkc_test::prologueRef` (`tests/common/host_dtype.h`) rounds once to f16 / bf16 when the kernel hooks its
+  loaded 16-bit values (a WMMA kernel feeding the matrix unit) and not at all when it widens them to f32 first (a
+  VALU kernel); a kernel test's CPU reference takes that operand type. `jitkc-tools run` rounds a prologue to the
+  hook's compute type, then to the tensor's storage type.
 
 ## Adding a hook to a kernel
 

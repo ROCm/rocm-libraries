@@ -175,8 +175,9 @@ std::vector<FusedCase> chains()
 
 std::filesystem::path winogradDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    auto dir = std::filesystem::path(HKP_JITKC_CONV_DIR) / "winograd" / "kernels" / "conv_winograd";
+#ifdef HKP_JITKC_ENGINES_DIR
+    auto dir = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "winograd" / "kernels"
+               / "conv_winograd";
     if(std::filesystem::is_regular_file(dir / "conv_winograd_fwd.jitkcd.json"))
     {
         return dir;

@@ -105,9 +105,9 @@ double tolerance()
 
 std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition> naiveForwardKernel(DataType type)
 {
-#ifdef HKP_JITKC_CONV_DIR
-    const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "naive" / "kernels" / "conv_naive_fwd";
+#ifdef HKP_JITKC_ENGINES_DIR
+    const std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                            / "naive" / "kernels" / "conv_naive_fwd";
     if(std::filesystem::is_regular_file(directory / "conv_naive_fwd.jitkcd.json"))
     {
         hipdnn_plugin_sdk::ingestor::KernelDefinition kernel;

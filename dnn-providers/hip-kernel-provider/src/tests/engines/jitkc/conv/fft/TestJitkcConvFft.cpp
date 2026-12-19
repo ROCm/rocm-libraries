@@ -58,9 +58,9 @@ std::string stemOf(ConvDirection direction)
 
 std::filesystem::path descriptorDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
+#ifdef HKP_JITKC_ENGINES_DIR
     std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "fft" / "kernels" / "conv_fft";
+        = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "fft" / "kernels" / "conv_fft";
     if(std::filesystem::is_regular_file(directory / "conv_fft_fwd.jitkcd.json"))
     {
         return directory;

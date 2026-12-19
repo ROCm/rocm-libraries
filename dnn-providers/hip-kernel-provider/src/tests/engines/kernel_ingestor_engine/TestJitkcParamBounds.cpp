@@ -199,8 +199,8 @@ std::vector<std::map<std::string, MetadataValue>>
 
 TEST(TestJitkcParamBounds, ThePreCheckNeverChangesAVerdictOnTheConvPorts)
 {
-#ifdef HKP_JITKC_CONV_DIR
-    const std::filesystem::path convRoot = std::filesystem::path(HKP_JITKC_CONV_DIR);
+#ifdef HKP_JITKC_ENGINES_DIR
+    const std::filesystem::path convRoot = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv");
     const std::vector<std::string> descriptors
         = {"smallc/kernels/conv_smallc_fwd/conv_smallc_fwd",
            "smallc/kernels/conv_smallc_bwd/conv_smallc_bwd",

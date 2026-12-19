@@ -1,8 +1,9 @@
 # Row-wise reductions: norms and softmax (memory-bound)
 
-Kernels: `kernels/norm/rmsnorm`, and the test kernels `tests/kernels/rownorm` and `tests/kernels/rowsoftmax` (shared
-harness `tests/common/rowwise_test_util.h`). Evidence below is from gfx1151, 2026-11-16, under the GPU lock, measured
-on jitkc's native LayerNorm and softmax kernels of that time (not in the kernel trees now).
+Kernels: the test kernels `tests/kernels/rownorm` (an RMSNorm) and `tests/kernels/rowsoftmax` (shared harness
+`tests/common/rowwise_test_util.h`). Production norm kernels live with the library that ships them. Evidence below is
+from gfx1151, 2026-11-16, under the GPU lock, measured on LayerNorm and softmax kernels written for jitKC at that
+time.
 
 ## Regime first
 
@@ -12,7 +13,7 @@ on jitkc's native LayerNorm and softmax kernels of that time (not in the kernel 
 - 128x32768 f16 (16 MB traffic) is **cache-resident**: bandwidth can exceed 400 GB/s and VALU, address math, reductions
   and workgroup residency show up. Treat it as a different regime; never report it as "% of DRAM roofline".
 - Oracle: PyTorch (`F.layer_norm`, `torch.softmax`) from a Python with ROCm PyTorch (`$JITKC_TORCH_PY`), timed with
-  `torch.cuda.Event` around 20 launches after 5 warmups, in the same `flock` session as the jitkc run. It is a
+  `torch.cuda.Event` around 20 launches after 5 warmups, in the same `flock` session as the jitKC run. It is a
   library binary: record its time and GB/s; disassembly is not required.
 
 ## Decomposition that works

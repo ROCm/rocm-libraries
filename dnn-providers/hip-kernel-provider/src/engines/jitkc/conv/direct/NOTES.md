@@ -2,7 +2,7 @@
 
 Design and current status: [DESIGN.md](DESIGN.md). This file is the dated journal.
 
-Policy for this file: `kb/policy/notes.md`. The integrator promotes findings to `kernels/conv/NOTES.md` at merge.
+Policy for this file: `kb/policy/notes.md`. The integrator promotes general findings to jitKC's conv playbook (`kb/playbooks/conv.md`) at merge.
 No customer shapes: shape classes only.
 
 ## Scope and members
@@ -95,7 +95,7 @@ No customer shapes: shape classes only.
   spill (HIP: 211 / 15 spills); gfx950 5x5x5-class: 26 -> 10; MFMA tiles −8 to −13 VGPRs on average per arch.
   The same change in k2.fma's store added 5-11 VGPRs on average: not taken there.
 - Decision: keep (halo); FMA unchanged.
-- KB used: `kernels/conv/zring` (opaque sizes at the store), GAPS NAR2.
+- KB used: the opaque sizes at the store of jitKC's former zring conv kernel (since removed), GAPS NAR2.
 
 ### 2026-12-03  rows, 2-D (pp 0)  [open]
 - Hypothesis: the rows kernel's 2-D form ports with the original's instruction mix: R x FN x PW MFMAs a step, the same LDS

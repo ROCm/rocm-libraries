@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 """Reuse report for jitkc kernels: how much of each kernel set is built from jitkc-std.
 
-Kernel sets: hipdnn (ported/hipdnn/**), native (kernels/**), over the kernel trees
-present. Per set it reports:
+Kernel sets: one per ROOT given, named by its directory (default: jitkc's test kernels, tests/kernels). A
+kernel tree outside jitkc passes its own root. Per set it reports:
   - kernels, kernel code lines (.jitkc, no blank/comment lines), private-module code lines (non-std .lua
     under the set);
   - std modules used, std call sites, private-module call sites, raw intrinsic calls;
@@ -13,7 +13,7 @@ present. Per set it reports:
 `--record F` appends one JSON line (git sha, date, totals) so reuse can be tracked over time.
 `--users [MODULE]` lists, per std module (or for MODULE only), the kernels that import it.
 
-usage: jitkc_reuse.py [--json] [--record FILE] [--users [MODULE]]
+usage: jitkc_reuse.py [--json] [--record FILE] [--users [MODULE]] [ROOT...]
 """
 import argparse
 import collections
@@ -59,11 +59,13 @@ def code_lines(path):
     return out
 
 
-def kernel_set(path):
-    rel = os.path.relpath(path, B)
-    if rel.startswith("ported/"):
-        return "hipdnn" if rel.startswith("ported/hipdnn/") else "ported"
-    return "native"
+def kernel_set(path, trees):
+    """The name of the first root in trees that holds path."""
+    real = os.path.realpath(path)
+    for t in trees:
+        if real.startswith(os.path.realpath(t) + os.sep):
+            return os.path.basename(os.path.normpath(t))
+    return "other"
 
 
 def std_users(jitkc_files):
@@ -89,9 +91,17 @@ def main():
         metavar="MODULE",
         help="list the kernels importing each std module (or MODULE, e.g. std.wmma)",
     )
+    ap.add_argument(
+        "roots",
+        nargs="*",
+        metavar="ROOT",
+        help="kernel tree roots (default: tests/kernels)",
+    )
     a = ap.parse_args()
 
-    trees = [os.path.join(B, t) for t in ("kernels", "ported")]
+    trees = [os.path.abspath(t) for t in a.roots] or [
+        os.path.join(B, "tests", "kernels")
+    ]
     jitkc = sorted(
         sum(
             (
@@ -137,7 +147,7 @@ def main():
     for p in jitkc + priv:
         lines = lines_of[p]
         text = "\n".join(lines)
-        ks = kernel_set(p)
+        ks = kernel_set(p, trees)
         c = sets[ks]
         is_kernel = p.endswith(".jitkc")
         c["kernels" if is_kernel else "private_modules"] += 1

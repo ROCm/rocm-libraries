@@ -7,19 +7,19 @@ The copyable skeleton is `templates/NOTES.md`. The process that produces the ent
 
 ## Where NOTES.md files live
 
-The kernel tree is organized by operation family, then algorithm (`B/docs/design.md`, "Kernel directory
-convention"). Knowledge follows the tree:
+A kernel tree is organized by operation family, then algorithm (`B/docs/design.md`, "Kernel directory
+convention"). jitKC holds no kernel tree: production kernels live with the library that ships them, and their notes
+with them. Knowledge follows the tree:
 
 | Level | File | Holds |
 |---|---|---|
-| Family | `kernels/<family>/NOTES.md` | everything learned about the family, for every algorithm in it: the algorithm portfolio, the technique catalogue, findings (each with its scope) and the journal of all work on the family |
+| Family | `<tree>/<family>/NOTES.md` | everything learned about the family, for every algorithm in it: the algorithm portfolio, the technique catalogue, findings (each with its scope) and the journal of all work on the family |
 | Knowledge base | `kb/` | what applies to every kernel: the language, the standard library, hardware facts, general practices |
 
-Families today: `attention`, `conv`, `norm`. A family's kernels sit in algorithm directories beside its notes
-(`kernels/conv/direct/`, ...); ports stay in the temporary `ported/` tree until they move to their family, and the
-family file lists them as members too.
+A family's kernels sit in algorithm directories beside its notes (`<tree>/conv/direct/`, ...); a kernel ported from
+another project lives with its family too, and records its origin.
 
-**One notes file per family.** All work on a family is journaled in `kernels/<family>/NOTES.md`, whatever the
+**One notes file per family.** All work on a family is journaled in `<tree>/<family>/NOTES.md`, whatever the
 algorithm: Winograd, implicit GEMM and depthwise convolution all go in the convolution notes. Techniques found in
 one algorithm often carry over to others, so the evidence stays together. State each finding's scope (algorithm,
 targets, data types, shape class) in the finding itself.
@@ -44,7 +44,7 @@ Four sections, in this order (the template has them):
    when it applies, where it is implemented (kernel path and knob, or "not implemented"), status (shipped /
    experimental / under evaluation / rejected, with the journal entry), and its sources (papers included).
    Generic algorithm profiles that hold for any implementation live in the family playbook
-   (`playbooks/conv.md` etc.); the family row links there and adds what is specific to jitkc.
+   (`playbooks/conv.md` etc.); the family row links there and adds what is specific to jitKC.
 4. **Decision journal**: chronological, append-only, newest last. One entry per hypothesis tested or decided.
 
 ## Journal entry format
@@ -81,7 +81,7 @@ Every idea has a traceable origin. Use one or more of:
 
 | Source kind | Cite as |
 |---|---|
-| jitkc KB | the file and section, e.g. `playbooks/conv.md` "Algorithm catalogue" |
+| jitKC KB | the file and section, e.g. `playbooks/conv.md` "Algorithm catalogue" |
 | Another NOTES.md | the file and the journal entry's date and title |
 | Another kernel's source | repository, path, commit (and symbol) |
 | A report or study | its title, owner and date, and where the team can find it; never a machine-local path |
@@ -104,7 +104,7 @@ A finding built on model reasoning alone is UNVERIFIED until a measurement confi
 
 ## Checks
 
-`B/tools/check_kernel_tree.py` checks every `NOTES.md` of a kernel tree (the `jitkc_kernels_tree` test for
-`B/kernels/`): the four sections exist, every backticked repository path exists, and there are no machine-local
+`B/tools/check_kernel_tree.py` checks every `NOTES.md` of a kernel tree (each tree registers it as a test of its
+own): the four sections exist, every backticked repository path exists, and there are no machine-local
 paths. Shape hygiene and citation quality are review
 items: a reviewer rejects an entry with a concrete customer shape or an untraceable source.

@@ -130,10 +130,10 @@ std::vector<Config> configsFor(DataType dataType)
 std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition>
     gemmKernel(ConvDirection direction, DataType dataType, const Config& c)
 {
-#ifdef HKP_JITKC_CONV_DIR
+#ifdef HKP_JITKC_ENGINES_DIR
     const auto name = gemmName(direction);
-    const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "gemm" / "kernels" / "conv_gemm";
+    const std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                            / "gemm" / "kernels" / "conv_gemm";
     if(std::filesystem::is_regular_file(directory / (name + ".jitkcd.json")))
     {
         hipdnn_plugin_sdk::ingestor::KernelDefinition kernel;

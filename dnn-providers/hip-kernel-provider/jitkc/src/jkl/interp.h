@@ -35,6 +35,9 @@ enum Status : int
 constexpr int MULTRET = -1;
 constexpr int MAX_C_LEVELS = 200; // nested host calls and syntax levels ("C stack overflow")
 constexpr int MAX_LUA_DEPTH = 1000; // nested language calls ("stack overflow")
+// Nested expression evaluations, across calls ("C stack overflow"). Left-deep chains (a + a + ..., t.b.b...,
+// f()()...) parse without nesting but evaluate recursively, so the parser's MAX_C_LEVELS cannot bound them.
+constexpr int MAX_EVAL_DEPTH = 4000;
 constexpr size_t MAX_STACK = 1000000;
 
 // An error unwinding to the innermost protected call; the error value is State::errorValue().
@@ -248,6 +251,12 @@ public:
     {
         return _hookTarget;
     }
+    // Counts one operation of a host-library loop (table.move, sort, ...) toward the count hook, so a loop
+    // inside one host call stays within the step budget.
+    void chargeStep()
+    {
+        step();
+    }
     Value unaryOp(Op op, const Value& a)
     {
         return unary(op, a, nullptr);
@@ -343,11 +352,13 @@ private:
     CallSite _tailSite;
     int _nCcalls = 0;
     int _luaDepth = 0;
+    int _evalDepth = 0;
     size_t _retFirst = 0;
 
     template <class T>
     friend struct StateAlloc;
     friend void releaseObj(Obj* o);
+    friend struct EvalDepth;
 };
 
 // The value's name in diagnostics ("local 'x'", "field 'y'"), from the expression that produced it.

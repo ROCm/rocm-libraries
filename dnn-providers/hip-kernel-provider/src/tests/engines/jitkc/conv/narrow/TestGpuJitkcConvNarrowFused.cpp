@@ -177,9 +177,9 @@ PackSymbols narrowFwdPack()
 /// The descriptor directory of conv_narrow_fwd in the jitkc source tree, or empty.
 std::filesystem::path narrowDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    auto directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "narrow" / "kernels" / "conv_narrow";
+#ifdef HKP_JITKC_ENGINES_DIR
+    auto directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / "narrow" / "kernels"
+                     / "conv_narrow";
     if(std::filesystem::is_regular_file(directory / "conv_narrow_fwd.jitkcd.json"))
     {
         return directory;

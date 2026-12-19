@@ -2478,10 +2478,11 @@ function(hkp_add_packaging)
         PACK_JOBS 1
         ${_root_args})
 
-    # The jitkc test fixtures (HKP_TEST_JITKC_EXTRA_ROOTS, set by hkp_add_jitkc_test_fixtures): trees
-    # `jitkc hipdnn` generates at build time, packed alone over an empty source root. Not under the
-    # unit or the integration root, so no Container loads them; the unit binary reads the packed tree
-    # (a pre-pass engine's auxiliary kernel shipped beside its main one). The extra roots precede
+    # The jitkc test fixtures (HKP_TEST_JITKC_EXTRA_ROOTS, set by hkp_add_jitkc_test_fixtures
+    # in cmake/HkpJitkcAot.cmake): trees `jitkc hipdnn` generates at build time, packed alone
+    # over an empty source root. Not under the unit or the integration root, so no Container
+    # loads them; the unit binary reads the packed tree (a pre-pass engine's auxiliary kernel
+    # shipped beside its main one). The extra roots precede
     # ${_root_args}, whose first item ends DEPENDS.
     if(HKP_TEST_JITKC_EXTRA_ROOTS)
         _hkp_wire_root(

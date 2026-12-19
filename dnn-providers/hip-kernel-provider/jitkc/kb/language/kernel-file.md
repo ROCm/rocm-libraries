@@ -17,7 +17,7 @@ code:
 ```
 
 - Header: `key: value` lines and `#` comments before `code:`. `language` defaults to `jkl` (the only one):
-  jitkc's kernel language, a source-compatible subset of Lua 5.4 (`jkl.md`). `language: lua` is rejected.
+  jitKC's kernel language, a source-compatible subset of Lua 5.4 (`jkl.md`). `language: lua` is rejected.
   Other keys are kept but unused today; `kernel:` is documentation.
 - `code:` must be alone on its line (`code: |` is accepted). Everything after it is code; the common
   indentation is removed, so indent the block under `code:`.
@@ -57,7 +57,6 @@ code:
   `jitkc.vec(table.unpack(t))`; then `jitkc.splat(c, V) + lanes`. Vector compares give `vec<i1,V>` for `jitkc.select`.
 - Bool knobs in descriptor expressions: `causal || !skip_masked` (forbid a knob that only means something with another).
 
-See `ported/hipdnn/conv_igemm/conv_igemm.jitkc` (LDS-tiled implicit GEMM on MFMA, WMMA or FMA atoms, one forward
-and one backward-data descriptor over one kernel file, epilogue hook), `kernels/norm/rmsnorm/rmsnorm.jitkc` (vector loads, LDS tree reduction, vector
-epilogue hook) and `kernels/conv/direct/conv2d_fwd_nhwc.jitkc` (baked filter loops, prologue hook with a validity
-predicate).
+See jitKC's test kernels: `tests/kernels/gemm_sched/gemm_sched_wmma.jitkc` (LDS-tiled WMMA GEMM on std blocks, with
+schedule hints), `tests/kernels/rownorm/rownorm.jitkc` (vector loads, LDS tree reduction, vector epilogue hook) and
+`tests/kernels/stencil2d/stencil2d.jitkc` (baked filter loops, prologue hook with a validity predicate).

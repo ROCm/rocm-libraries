@@ -88,17 +88,27 @@ TEST(TestJitkcConvRegistry, ListsEachEngineOnceUnderAJitkcConvName)
     }
 }
 
-TEST(TestJitkcConvRegistry, TheProviderAppliesTheRegistrysRulesAfterItsOwn)
+// The registry's rules reach the provider through the jitkc:conv pack (common/JitkcConvPack.cpp):
+// engineOrderRules() applies the jitkc packs' rules, in pack-label order, before its own table, and
+// jitkc:conv's label sorts first, so they are its first rules, in the registry's order, and the
+// table's rules are its last.
+TEST(TestJitkcConvRegistry, TheProviderAppliesTheRegistrysRulesBeforeItsOwn)
 {
     const auto& all = engines::engineOrderRules();
     const auto& own = engines::ENGINE_ORDER_RULES;
     const auto& conv = jitkc_conv::engineOrderRules();
-    ASSERT_EQ(all.size(), own.size() + conv.size());
-    for(size_t i = 0; i < all.size(); ++i)
+    ASSERT_GE(all.size(), own.size() + conv.size());
+    for(size_t i = 0; i < conv.size(); ++i)
     {
-        const auto& expected = i < own.size() ? own.at(i) : conv.at(i - own.size());
-        EXPECT_EQ(all.at(i).preferred, expected.preferred) << i;
-        EXPECT_EQ(all.at(i).other, expected.other) << i;
+        EXPECT_EQ(all.at(i).preferred, conv.at(i).preferred) << i;
+        EXPECT_EQ(all.at(i).other, conv.at(i).other) << i;
+        EXPECT_EQ(all.at(i).appliesTo, conv.at(i).appliesTo) << i;
+    }
+    const size_t first = all.size() - own.size();
+    for(size_t i = 0; i < own.size(); ++i)
+    {
+        EXPECT_EQ(all.at(first + i).preferred, own.at(i).preferred) << i;
+        EXPECT_EQ(all.at(first + i).other, own.at(i).other) << i;
     }
 }
 

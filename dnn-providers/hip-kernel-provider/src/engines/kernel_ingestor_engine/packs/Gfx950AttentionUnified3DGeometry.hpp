@@ -198,12 +198,11 @@ inline std::optional<Gfx950Unified3DWorkspaceLayout>
 }
 
 /**
- * @brief The identity paged-KV metadata at the head of the workspace, as bytes, exactly as
- *        gfx950Unified2DWorkspaceImage() builds it: the host reference for what launch() has
- *        the identity-metadata kernel write.
+ * @brief The bytes launch() copies into the head of the workspace: the identity paged-KV
+ *        metadata, exactly as gfx950Unified2DWorkspaceImage() builds it.
  *
  * Its size is `layout.identity.totalBytes`, which is `layout.segmOutputOffset`: the scratch
- * after it is the kernels' own.
+ * after it is not copied.
  */
 inline std::optional<std::vector<unsigned char>> gfx950Unified3DWorkspaceImage(int64_t batch,
                                                                                int64_t seqLenQ,

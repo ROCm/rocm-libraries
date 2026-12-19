@@ -1,13 +1,13 @@
 # Memory caps: a hit is a defect to root-cause
 
-Every jitkc process that runs compiler work has a memory cap, so no kernel, descriptor or knob vector can take
+Every jitKC process that runs compiler work has a memory cap, so no kernel, descriptor or knob vector can take
 the host down:
 
 | Process | Cap | Change it | At the cap |
 |---|---|---|---|
 | `jitkc-worker` (every compile: front end, BIR, LLVM, comgr link) | 4 GiB (Linux: address space, `RLIMIT_AS`; Windows: private commit, Job Object) | `JITKC_WORKER_MEMORY_MB`, `jitkcContextOptions_t::workerMemoryCapBytes` | the compile fails with `JITKC_FAILURE_MEMORY`; the diagnostic names the phase, the worker's peak RSS and the size the cap measures, and the kernel, target and knob vector |
 | `jitkc` (the CLI: descriptor work, `enumerate`, `hipdnn` catalogs, and `bir`, which runs the front end in its own process) | 16 GiB (Linux: address space, soft `RLIMIT_AS`; Windows: private commit, a Job Object) | `--memory-cap-mb N`, `JITKC_MEMORY_CAP_MB=N` (0: none) | the run prints one JSON result, `{"ok": false, "stage": "memory", "memory": {"phase", "cap_mib", "peak_rss_mib", "size_mib", "size_measure", "command", "descriptor", "target", "knobs"}}` (`size_measure`: `address space` or `private commit`), and exits with code 86. A cap the OS refuses (a runner that forbids nested Job Objects) is a warning on stderr; the run continues uncapped |
-| a C API host (hipDNN's kernel provider) | none from jitkc: a library does not cap its application | | every compile runs in the worker, under its cap; the host itself only parses descriptors and kernel files, resolves modules, evaluates descriptor expressions and packs arguments |
+| a C API host (hipDNN's kernel provider) | none from jitKC: a library does not cap its application | | every compile runs in the worker, under its cap; the host itself only parses descriptors and kernel files, resolves modules, evaluates descriptor expressions and packs arguments |
 
 Two bounds stop work before memory grows, with diagnostics of their own:
 
@@ -15,6 +15,7 @@ Two bounds stop work before memory grows, with diagnostics of their own:
 |---|---|---|---|
 | Knob-space walk (`jitkc enumerate`, `jitkc hipdnn`): visited nodes | 2^25 | `--walk-budget N`, `JITKC_KNOB_WALK_BUDGET=N` (0: none) | `{"stage": "knob space", "visited", "space"}`, naming the descriptor and target(s). The walk materialises nothing: it prunes on constraints and catalog entries and streams the valid vectors |
 | Input sizes (C API and CLI) | descriptor, kernel file, module 4 MiB; modules 64 MiB and 1,024; fusion request, knob JSON 1 MiB; hipdnn catalog file 64 MiB | `JITKC_INPUT_LIMITS`, `--input-limits` | `input limit: <input> is N bytes, more than the limit of M on <kind>`; C API failure class `JITKC_FAILURE_INPUT_LIMIT` |
+| JSON nesting (C API and CLI): descriptor, fusion request, artifact metadata, knob and problem JSON, module digest lists, catalogs | 64 levels of objects and arrays | fixed | `<input>: <what> nests deeper than 64 levels`, before the JSON is parsed |
 
 A walk budget hit is the same kind of defect as a cap hit: a constraint that only decides late, a catalog entry
 that leaves knobs unnamed (it spans their whole domains), or a knob that multiplies the space for nothing.
@@ -33,9 +34,9 @@ verify and bitcode round trip`, `LLVM optimization (O3)`, `LLVM code generation`
 
 ## Policy
 
-A cap is a fuse, not a budget. **Hitting one is a defect** in jitkc, in a std module or in the kernel, never an
+A cap is a fuse, not a budget. **Hitting one is a defect** in jitKC, in a std module or in the kernel, never an
 expected outcome: raising the cap or skipping the knob vector is not a fix. Every hit gets a root cause and a fix,
-recorded in the family's `NOTES.md` journal (kernel or std cause) or in the commit that fixes jitkc.
+recorded in the family's `NOTES.md` journal (kernel or std cause) or in the commit that fixes jitKC.
 
 ## Root-cause steps
 
@@ -54,7 +55,7 @@ recorded in the family's `NOTES.md` journal (kernel or std cause) or in the comm
      descriptor constraint that keeps `enumerate` from proposing the vector;
    - an enumeration or catalog explosion (a knob space scanned point by point): bound it in the tool (a limit, a
      constraint the tool can apply per knob) and say so in the diagnostic;
-   - an LLVM pass that grows on a pattern jitkc emits: change what jitkc emits, or turn the pass off for that
+   - an LLVM pass that grows on a pattern jitKC emits: change what jitKC emits, or turn the pass off for that
      pattern, with a test that compiles the pattern under a small cap;
    - a host-side structure that grows with the input: give it a size limit with its own diagnostic.
    Where no cause can be removed, replace the cap hit with a **precise budget and diagnostic** at the point that

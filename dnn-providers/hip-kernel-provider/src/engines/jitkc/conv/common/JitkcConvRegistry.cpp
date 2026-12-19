@@ -5,12 +5,9 @@
 
 #include "engines/jitkc/conv/common/JitkcConvRegistry.hpp"
 
-#include <exception>
 #include <optional>
 #include <string_view>
 #include <utility>
-
-#include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
 #include "engines/jitkc/conv/common/JitkcConvEngineFiles.hpp"
 #include "engines/jitkc/conv/depthwise/JitkcConvDepthwise.hpp"
@@ -18,8 +15,9 @@
 
 /**
  * @file JitkcConvRegistry.cpp
- * @brief The `jitkc:conv` pack: the engines of the generated JitkcConvEngines.inc (one line
- *        per `src/engines/jitkc/conv/<family>/JitkcConv<Stem>.cpp`, written by CMake in the build tree).
+ * @brief The jitkc convolution engines of the generated JitkcConvEngines.inc (one line per
+ *        `src/engines/jitkc/conv/<family>/JitkcConv<Stem>.cpp`, written by CMake in the build tree)
+ *        and their order rules; common/JitkcConvPack.cpp folds them into the `jitkc:conv` pack.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::jitkc_conv
 {
@@ -146,26 +144,6 @@ const std::vector<EngineOrderRule>& engineOrderRules()
         return rules;
     }();
     return s_rules;
-}
-
-void registerEngines(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& /*scope*/)
-{
-    for(const auto& entry : engines())
-    {
-        hipdnn_plugin_sdk::ingestor::SymbolScope<Handle> own;
-        try
-        {
-            entry.registerSymbols(own);
-            own.commit();
-        }
-        catch(const std::exception& error)
-        {
-            HIPDNN_PLUGIN_LOG_ERROR("ingestor: engine '"
-                                    << entry.engine
-                                    << "' failed to register its native symbols and is excluded: "
-                                    << error.what());
-        }
-    }
 }
 
 void resetModuleCaches()

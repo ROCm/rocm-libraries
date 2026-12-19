@@ -75,9 +75,9 @@ const PackSymbols& igemmNchwPack()
 
 std::filesystem::path descriptorDirectory()
 {
-#ifdef HKP_JITKC_CONV_DIR
-    std::filesystem::path directory = std::filesystem::path(HKP_JITKC_CONV_DIR) / "igemm_nchw"
-                                      / "kernels" / "conv_igemm_nchw_bwd";
+#ifdef HKP_JITKC_ENGINES_DIR
+    std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                      / "igemm_nchw" / "kernels" / "conv_igemm_nchw_bwd";
     if(std::filesystem::is_regular_file(directory / "conv_igemm_nchw_bwd.jitkcd.json"))
     {
         return directory;

@@ -170,9 +170,9 @@ std::vector<KernelDefinition>
     catalogKernels(ConvDirection direction, const std::string& dtype, const std::string& layout)
 {
     std::vector<KernelDefinition> kernels;
-#ifdef HKP_JITKC_CONV_DIR
-    const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / "group_valu" / "kernels" / "conv_group_valu";
+#ifdef HKP_JITKC_ENGINES_DIR
+    const std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
+                                            / "group_valu" / "kernels" / "conv_group_valu";
     if(!std::filesystem::is_regular_file(directory / (directionStem(direction) + ".jitkcd.json")))
     {
         return kernels;

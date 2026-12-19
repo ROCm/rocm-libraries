@@ -1,14 +1,17 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// Shared GPU test helpers: HIP error checks, f16/bf16 host conversion, device buffers, target gates.
+// Shared GPU test helpers: HIP error checks, device buffers, target gates; f16/bf16 host conversion and
+// prologueRef come from host_dtype.h.
 #pragma once
 
 #include <hip/hip_runtime_api.h>
 
 #include "jitkc/jitkc.h"
 
+#include "common/host_dtype.h" // toBits / fromBits / roundTo / prologueRef (no HIP)
 #include "core/env.h" // jitkc::getEnv (no std::getenv: MSVC deprecates it); src/core, part of jitkc::test_support
-#include "core/portable_math.h" // f16 <-> f32 without _Float16 (MSVC has none); src/core, part of jitkc::test_support
+
+#include <nlohmann/json.hpp>
 
 #include <cstdio>
 #include <cstdlib>
@@ -29,6 +32,19 @@
             std::fprintf(stderr, "%s: %s\n", #x, hipGetErrorString(e_)); \
             std::exit(1);                                                \
         }                                                                \
+    } while(0)
+
+// A knob setter's status (jitkcKnobsSetInt / SetEnum): a misspelt knob name or a value of the wrong type is an
+// error, and a test that ignored it would compile the defaults and report the variant it meant to run.
+#define KNOB_OK(x)                                                                   \
+    do                                                                               \
+    {                                                                                \
+        const jitkcStatus_t s_ = (x);                                                \
+        if(s_ != JITKC_STATUS_SUCCESS)                                               \
+        {                                                                            \
+            std::fprintf(stderr, "FAIL: %s: status %d\n", #x, static_cast<int>(s_)); \
+            std::exit(1);                                                            \
+        }                                                                            \
     } while(0)
 
 namespace jitkc_test
@@ -104,17 +120,42 @@ inline void requireJit(jitkcContext_t* ctx, const char* test)
     std::exit(skip ? SKIP_EXIT : 1);
 }
 
-// For a test whose kernels are written for RDNA WMMA only: exits with SKIP_EXIT unless `target` has WMMA with
-// one of `layouts` (target.wmma_layout: "gfx11", "gfx12"), the same facts the kernels' constraints read.
-inline void requireWmmaLayout(const std::string& target, std::initializer_list<const char*> layouts)
+// The target's facts (jitkcTargetFactsJson: the facts the kernels' constraints read). A target the table does not
+// know (a misspelt JITKC_TEST_TARGET, a trailing space) fails the test (exit 1): it is not a target the test
+// does not apply to.
+inline nlohmann::json targetFacts(const std::string& target)
 {
     const char* facts = jitkcTargetFactsJson(target.c_str());
-    const std::string f = (facts != nullptr) ? facts : "";
-    if(f.find("\"has_wmma\":true") != std::string::npos)
+    if(facts == nullptr)
     {
+        std::fprintf(
+            stderr, "FAIL: unknown target '%s' (not in jitkc's target table)\n", target.c_str());
+        std::exit(1);
+    }
+    nlohmann::json f = nlohmann::json::parse(facts, nullptr, false);
+    if(f.is_discarded() || !f.is_object())
+    {
+        std::fprintf(stderr,
+                     "FAIL: target facts of '%s' are not a JSON object: %s\n",
+                     target.c_str(),
+                     facts);
+        std::exit(1);
+    }
+    return f;
+}
+
+// For a test whose kernels are written for RDNA WMMA only: exits with SKIP_EXIT unless `target` has WMMA with
+// one of `layouts` (target.wmma_layout: "gfx11", "gfx12"), the same facts the kernels' constraints read. An
+// unknown target fails (targetFacts).
+inline void requireWmmaLayout(const std::string& target, std::initializer_list<const char*> layouts)
+{
+    const nlohmann::json f = targetFacts(target);
+    if(f.value("has_wmma", false))
+    {
+        const std::string layout = f.value("wmma_layout", "");
         for(const char* l : layouts)
         {
-            if(f.find(std::string(R"("wmma_layout":")") + l + "\"") != std::string::npos)
+            if(layout == l)
             {
                 return;
             }
@@ -128,28 +169,6 @@ inline void requireWmmaLayout(const std::string& target, std::initializer_list<c
     std::printf(
         "skipped: RDNA WMMA test (wmma_layout %s); target %s\n", want.c_str(), target.c_str());
     std::exit(SKIP_EXIT);
-}
-
-inline uint16_t toBits(float f, const std::string& dt)
-{
-    if(dt == "f16")
-    {
-        return jitkc::floatToHalfBits(f);
-    }
-    uint32_t u;
-    std::memcpy(&u, &f, 4);
-    return static_cast<uint16_t>((u + 0x7fff + ((u >> 16) & 1)) >> 16);
-}
-inline float fromBits(uint16_t b, const std::string& dt)
-{
-    if(dt == "f16")
-    {
-        return jitkc::halfBitsToFloat(b);
-    }
-    uint32_t u = static_cast<uint32_t>(b) << 16;
-    float f;
-    std::memcpy(&f, &u, 4);
-    return f;
 }
 
 // Device memory for tests: hipMalloc / hipFree, except under emuCases(), where freed blocks are kept and reused

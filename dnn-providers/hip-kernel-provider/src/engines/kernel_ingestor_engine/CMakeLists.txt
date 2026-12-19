@@ -2,18 +2,9 @@
 # SPDX-License-Identifier:  MIT
 
 # The plugin resolves kpack descriptors, which read their kernel code from an archive on
-# disk, so nothing is embedded there -- except the HipMlops bundles below and one helper
-# kernel. The unit-test binary resolves both kinds: it reads kpack descriptors from a staged
-# archive, and for embedded_source descriptors it links this engine statically and embeds its
-# own copy of the kernel sources.
-#
-# The helper kernel is one the packs launch themselves: the unified attention packs write
-# their identity paged-KV metadata on the device with it, so their launch path never copies
-# from the host (UnifiedAttentionIdentityMetadata.hpp).
-include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/KernelEmbedding.cmake")
-add_kernels_for_embedding(
-    TARGET hip_kernel_provider_impl
-    FILES ${CMAKE_CURRENT_SOURCE_DIR}/packs/kernels/UnifiedAttentionIdentityMetadata.cpp)
+# disk, so nothing is embedded there -- except the HipMlops bundles below. The unit-test binary resolves both kinds: it reads
+# kpack descriptors from a staged archive, and for embedded_source descriptors it links
+# this engine statically and embeds its own copy of the kernel sources.
 
 target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/IngestorPacks.cpp
@@ -231,9 +222,33 @@ if(HIPKERNELPROVIDER_ENABLE_JITKC)
     # jitkc: kernels shipped prebuilt or compiled at plan build from descriptor + kernel files.
     target_sources(hip_kernel_provider_impl PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/JitkcKernelCode.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/packs/JitkcRmsNormNative.cpp)
-    # The jitkc convolution engines (HIPKERNELPROVIDER_ENABLE_JITKC_CONV) build into this library from
-    # src/engines/jitkc/conv/ (its CMakeLists.txt, added by src/engines/CMakeLists.txt).
+        ${CMAKE_CURRENT_SOURCE_DIR}/JitkcEnginePacks.cpp)
+    # The jitkc engines' packs (hkp_jitkc_pack in each engine's hkp_engine.cmake, read by
+    # hkp_add_jitkc_aot: HKP_JITKC_PACKS, in label order): their host code builds into this
+    # library, and JitkcEnginePacks.inc, generated here with one
+    # HKP_JITKC_ENGINE_PACK(<Pack>, "<label>") line per pack, lists them for JitkcEnginePacks.cpp
+    # and the registration test. Each pack's sources get its label as HKP_JITKC_PACK_LABEL.
+    # Nothing is checked in; with no engine the list is empty.
+    set(_jitkc_packs_inc "")
+    foreach(_pack IN LISTS HKP_JITKC_PACKS)
+        string(APPEND _jitkc_packs_inc
+            "HKP_JITKC_ENGINE_PACK(${_pack}, \"${HKP_JITKC_PACK_LABEL_${_pack}}\")\n")
+        target_sources(hip_kernel_provider_impl PRIVATE ${HKP_JITKC_PACK_SOURCES_${_pack}})
+        set_property(SOURCE ${HKP_JITKC_PACK_SOURCES_${_pack}}
+            TARGET_DIRECTORY hip_kernel_provider_impl APPEND PROPERTY
+            COMPILE_DEFINITIONS "HKP_JITKC_PACK_LABEL=\"${HKP_JITKC_PACK_LABEL_${_pack}}\"")
+        if(HKP_JITKC_PACK_INCLUDE_DIRS_${_pack})
+            target_include_directories(hip_kernel_provider_impl PUBLIC
+                ${HKP_JITKC_PACK_INCLUDE_DIRS_${_pack}})
+        endif()
+    endforeach()
+    set(_jitkc_generated "${CMAKE_CURRENT_BINARY_DIR}/jitkc_generated")
+    # Written through a copy so an unchanged list leaves the file (and its users) untouched.
+    file(WRITE "${_jitkc_generated}/JitkcEnginePacks.inc.in" "${_jitkc_packs_inc}")
+    configure_file("${_jitkc_generated}/JitkcEnginePacks.inc.in"
+        "${_jitkc_generated}/JitkcEnginePacks.inc" COPYONLY)
+    # PUBLIC: the unit tests include JitkcEnginePacks.hpp too.
+    target_include_directories(hip_kernel_provider_impl PUBLIC "${_jitkc_generated}")
     target_compile_definitions(hip_kernel_provider_impl PUBLIC HIPDNN_ENGINE_JITKC=1)
     target_link_libraries(hip_kernel_provider_impl PUBLIC jitkc_client)
     # JIT compiles always run in jitkc-worker, found beside the plugin; without it a compile fails
@@ -293,6 +308,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/batchnorm/BatchnormFwdTrainingKernel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/batchnorm/BatchnormBwdKernel.cpp
 )
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/KernelEmbedding.cmake")
 add_kernels_for_embedding(
     TARGET hip_kernel_provider_impl
     FILES "${HKP_HIP_MLOPS_INGESTOR_DIR}/resample_fwd/kernels/ResampleFwd.cpp"

@@ -68,8 +68,8 @@ PackSymbols ndPack()
 
 std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition> ndKernel(int64_t bm, int64_t chunk)
 {
-#ifdef HKP_JITKC_CONV_DIR
-    const std::filesystem::path directory = std::filesystem::path(HKP_JITKC_CONV_DIR)
+#ifdef HKP_JITKC_ENGINES_DIR
+    const std::filesystem::path directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv")
                                             / "winograd_nd" / "kernels" / "conv_winograd_nd";
     if(std::filesystem::is_regular_file(directory / "conv_winograd_nd_fwd.jitkcd.json"))
     {

@@ -4,9 +4,9 @@ Read `kb/gpu/gfx1151.md` (WMMA lane maps, LDS banks, occupancy) and `optimizatio
 Sources: internal optimization runbooks and a gfx1151 fused-convolution case study (internal prior art).
 Citation: `LP` = Loom KB `device/rdna3/prefill.md`. Lessons measured on CDNA only are marked [CDNA].
 
-## Where jitkc stood (2026-11-17, gfx1151)
+## Where jitKC stood (2026-11-17, gfx1151)
 
-The jitkc GEMM kernels measured here are no longer in the kernel trees; the numbers remain the reference for a WMMA
+The jitKC GEMM kernels measured here are not in jitKC (it ships no production kernel); the numbers remain the reference for a WMMA
 GEMM. Baseline: PyTorch `a @ b.t()` (rocBLAS/Tensile `MT128x128x32`, 4 waves of 64x64, double-buffered LDS, buffer
 loads) timed in the same process, interleaved, random data.
 
@@ -249,7 +249,7 @@ On 16-bit pointwise-convolution GEMMs (NCHW, the activation as the K-major opera
 engine's best `std.block.gemm` tile ran 0.66x (gfx950) and 0.73x (gfx942) of hipBLASLt's heuristic kernel.
 The ISA and counters of both sides name the causes, largest first. VERIFIED(ISA, counters, MI355X / MI325X).
 
-| Cause | jitkc tile | hipBLASLt | Fix in `std.block.gemm` |
+| Cause | jitKC tile | hipBLASLt | Fix in `std.block.gemm` |
 |---|---|---|---|
 | gfx950 ran the CDNA3-rate `v_mfma_f32_32x32x8_f16` | 1.94x the MFMA-busy cycles for the same FLOPs | `16x16x32` / `32x32x16` (double-K) | default atom in its double-K form (below) |
 | The K-major operand's fragments gathered with `ds_read_u16` | 64-128 a K loop; `SQ_WAIT_INST_LDS` 36x | gfx942: 16-byte global loads packed with `v_perm` (~1 VALU per 4 MFMAs); gfx950: loaded straight to LDS, read with `ds_read_b128` | gfx950: k-major tile read with `ds_read_b64_tr_b16`; gfx942: the operand loaded into registers (`kmajor = "regs"`, below) |

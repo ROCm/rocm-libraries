@@ -1,6 +1,6 @@
 # The command line: `jitkc`
 
-`jitkc` is jitkc's compiler as a command. Build systems use it to compile kernels ahead of time and to
+`jitkc` is jitKC's compiler as a command. Build systems use it to compile kernels ahead of time and to
 write hipDNN descriptor files; kernel authors use it to check knobs, list variants and inspect what the compiler
 built. Every compile runs in `jitkc-worker`, exactly as it does for a [C API](c-api.md) host: the same limits and
 the same bytes.
@@ -18,7 +18,7 @@ Every command except a successful `bir` prints one JSON object on standard outpu
 gives the `stage` that failed, the `status` and the `diagnostic`, and exits with status 1. A usage error exits
 with status 2.
 
-The examples below run from the jitkc source directory, with the build in `build/`.
+The examples below run from the jitKC source directory, with the build in `build/`.
 
 ## Common options
 
@@ -36,7 +36,7 @@ Knobs not given take the descriptor's defaults.
 ## `schema`: what a kernel declares
 
 ```bash
-build/jitkc schema kernels/norm/rmsnorm/rmsnorm.jitkcd.json
+build/jitkc schema tests/kernels/rownorm/rownorm.jitkcd.json
 ```
 
 Prints the kernel's knobs (type, domain, default, role), parameters (type, facts), constraints and applicability
@@ -45,8 +45,8 @@ expressions.
 ## `check`: validate knobs for a target, without compiling
 
 ```bash
-build/jitkc check kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 --knob dtype=bf16 --knob vec=8
-build/jitkc check kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 --knob dtype=f32 --knob vec=8
+build/jitkc check tests/kernels/rownorm/rownorm.jitkcd.json --target gfx942 --knob dtype=bf16 --knob vec=8
+build/jitkc check tests/kernels/rownorm/rownorm.jitkcd.json --target gfx942 --knob dtype=f32 --knob vec=8
 ```
 
 The first succeeds. The second fails, naming the constraint:
@@ -63,13 +63,13 @@ The first succeeds. The second fails, naming the constraint:
 ## `enumerate`: list the valid variants
 
 ```bash
-build/jitkc enumerate kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942
-build/jitkc enumerate kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 --limit 3
+build/jitkc enumerate tests/kernels/rownorm/rownorm.jitkcd.json --target gfx942
+build/jitkc enumerate tests/kernels/rownorm/rownorm.jitkcd.json --target gfx942 --limit 3
 ```
 
 Walks the Cartesian product of the knob domains and keeps every vector that passes `check` for the target, in
 index order (the first knob varies fastest). The result gives the size of the space, how many vectors were rejected,
-and the valid ones (`variants`). For `rmsnorm` on gfx942 the space is 60 vectors, 5 are rejected and 55 are valid.
+and the valid ones (`variants`). For `rownorm` on gfx942 the space is 60 vectors, 5 are rejected and 55 are valid.
 `--limit N` stops after `N` valid vectors (default 100,000; `rejected` then counts the vectors up to the last one
 kept). `enumerate` lists the whole space; `--knob` does not filter it.
 
@@ -83,25 +83,27 @@ too) and the same budget. A budget hit is a defect to root-cause ([memory policy
 ## `compile`: produce a code object
 
 ```bash
-build/jitkc compile kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx942 \
-    --knobs '{"dtype": "bf16", "block": 256, "vec": 8}' -o out/rmsnorm
+build/jitkc compile tests/kernels/rownorm/rownorm.jitkcd.json --target gfx942 \
+    --knobs '{"dtype": "bf16", "block": 256, "vec": 8}' -o out/rownorm
 ```
 
-This writes `out/rmsnorm.co` (the code object) and `out/rmsnorm.json` (the launch metadata, the same JSON as
+This writes `out/rownorm.co` (the code object) and `out/rownorm.json` (the launch metadata, the same JSON as
 `jitkcArtifactMetadataJson`), creating `out/` if needed, and prints a summary (a file that cannot be written fails
-the command, with `"stage": "write"`):
+the command, with `"stage": "write"`). Without `-o` the files are `<kernel name>.<target>.co` and `.json` in the
+current directory; a kernel name that is not portable (a Windows device name such as `aux`, see
+[`hipdnn`](#hipdnn-hipdnn-descriptor-files)) then fails the command, and `-o` names the files instead:
 
 ```json
 {
   "bytes": 6336,
   "compile_ms": 55.3,
-  "files": ["out/rmsnorm.co", "out/rmsnorm.json"],
+  "files": ["out/rownorm.co", "out/rownorm.json"],
   "key": "014e627656cef6afceb62a0b0990e89f",
   "knobs": {"block": 256, "dtype": "bf16", "vec": 8},
   "ok": true,
   "resources": {"agpr": 0, "lds_bytes": 1024, "scratch_bytes": 0, "sgpr": 32, "sgpr_spill": 0,
                 "vgpr": 31, "vgpr_spill": 0, "wavefront_size": 64},
-  "symbol": "rmsnorm",
+  "symbol": "rownorm",
   "target": "gfx942",
   "warnings": []
 }
@@ -123,11 +125,11 @@ build/jitkc compile examples/vector_add/vector_add.jitkcd.json --target gfx1151 
 ### `--emit`: see what the compiler built
 
 ```bash
-build/jitkc compile kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx1151 --knob dtype=bf16 \
-    --emit bir,llvm,isa -o out/rmsnorm-gfx1151
+build/jitkc compile tests/kernels/rownorm/rownorm.jitkcd.json --target gfx1151 --knob dtype=bf16 \
+    --emit bir,llvm,isa -o out/rownorm-gfx1151
 ```
 
-Adds `out/rmsnorm-gfx1151.bir` (jitkc's own IR, as the front end built it), `.ll` (the optimized LLVM IR)
+Adds `out/rownorm-gfx1151.bir` (jitKC's own IR, as the front end built it), `.ll` (the optimized LLVM IR)
 and `.s` (the code object's code). The `.s` is a side output, made after the code object is final: asking for it
 never changes the code object, its key or a cache entry, and it is never assembled. It is LLVM's annotated
 listing (block names, loop headers, `; Occupancy:`) from a second codegen run that starts from the same input as
@@ -166,7 +168,7 @@ inline frames at each call). Profilers that read line tables then name a source 
 
 ### `--fusion`: compile with a fusion request
 
-Given `relu_scale.json`, which multiplies `rmsnorm`'s output by a per-column scale and applies ReLU:
+Given `relu_scale.json`, which multiplies `rownorm`'s output by a per-column scale and applies ReLU:
 
 ```json
 {"schema": "jitkc.fusion/v0",
@@ -176,7 +178,7 @@ Given `relu_scale.json`, which multiplies `rmsnorm`'s output by a per-column sca
 ```
 
 ```bash
-build/jitkc compile kernels/norm/rmsnorm/rmsnorm.jitkcd.json --target gfx1151 --fusion relu_scale.json -o out/rmsnorm-fused
+build/jitkc compile tests/kernels/rownorm/rownorm.jitkcd.json --target gfx1151 --fusion relu_scale.json -o out/rownorm-fused
 ```
 
 The added parameter `scale` follows the descriptor's parameters in the kernel arguments (offset 40 here), and the
@@ -202,7 +204,8 @@ the modules of one kernel 64 MiB together and 1,024 in number, fusion request 1 
 file 64 MiB. `--input-limits` or `JITKC_INPUT_LIMITS` changes them (`descriptor=8MiB,module_count=2048`; kinds
 `descriptor`, `kernel`, `module`, `modules`, `module_count`, `fusion`, `knobs`, `catalog`; sizes in bytes or with
 `K`/`KiB`, `M`/`MiB`, `G`/`GiB`). An input over its limit fails with a diagnostic `input limit: <input> is N bytes,
-more than the limit of M on <kind> (...)`.
+more than the limit of M on <kind> (...)`. A JSON input nested deeper than 64 levels (objects and arrays) fails with
+a diagnostic `... nests deeper than 64 levels`.
 
 `jitkc` caps its own memory too, for the work it does itself (descriptors, `enumerate`, `hipdnn` catalogs, and
 the front end for `bir`): 16 GiB by default (address space on Linux, private commit on Windows), `--memory-cap-mb N` or `JITKC_MEMORY_CAP_MB=N` to
@@ -213,12 +216,12 @@ is a defect to root-cause ([memory policy](../kb/policy/memory.md)).
 
 ## `hipdnn`: hipDNN descriptor files
 
-`jitkc hipdnn` turns a jitkc descriptor into the descriptor files hipDNN's kernel provider loads: the
+`jitkc hipdnn` turns a jitKC descriptor into the descriptor files hipDNN's kernel provider loads: the
 engine (UED), knob metadata (KMD), kernel matcher (UMD), heuristic (UHD), dispatch (UDD), and a kernel descriptor
 pack (KDP) listing one kernel descriptor (UKD) per variant. The [hipDNN integration](hipdnn-integration.md) guide
 explains how hipDNN uses them.
 
-The jitkc descriptor needs a `hipdnn` section. Its fields:
+The jitKC descriptor needs a `hipdnn` section. Its fields:
 
 | Field | Meaning |
 |---|---|
@@ -228,7 +231,7 @@ The jitkc descriptor needs a `hipdnn` section. Its fields:
 | `catalog` | Optional filter: which enumerated vectors ship. Each entry names some knobs with one value or a list |
 | `metadata_knobs` | Optional: which knobs appear in the KMD (default all). Not allowed with `--aot --artifact-fields` |
 | `behavior_notes` | Optional: the UED's behavior notes, copied as written (`runtime_compilation`, `supports_graph_capture`). An engine that compiles at plan build says `runtime_compilation`, so a caller who deselects that note does not get it |
-| `auxiliaries` | Optional: paths (relative to this descriptor) of the descriptors of auxiliary kernels the engine launches beside this one (a pre-pass, a transform, a reduction). Each ships as its own bundle (descriptor, kernel file, `jitkc_modules/`) in `<out>/aux/<name>/`, and every UKD names them in the KMD string field `jitkc_auxiliaries`: a JSON object `{name: "aux/<name>/<file>"}`, relative to the UKD's directory. Two auxiliaries with one name, one with this descriptor's name, or a kernel file outside its descriptor's directory is an error |
+| `auxiliaries` | Optional: paths (relative to this descriptor) of the descriptors of auxiliary kernels the engine launches beside this one (a pre-pass, a transform, a reduction). Each ships as its own bundle (descriptor, kernel file, `jitkc_modules/`) in `<out>/jitkc_aux/<name>/`, beside `jitkc_modules/`, and every UKD names them in the KMD string field `jitkc_auxiliaries`: a JSON object `{name: "jitkc_aux/<name>/<file>"}`, relative to the UKD's directory. Two auxiliaries with one name, one with this descriptor's name, a name that is not portable (see below), or a kernel file outside its descriptor's directory is an error |
 | `numerical_notes` | Optional: the UED's numerical notes, copied as written (hipDNN's ten cuDNN names, such as `nondeterministic`, `tensor_core`). Present, even empty, it is the engine's claim; absent, the engine makes none. An unknown or repeated note in either list is an error, since hipDNN's loader would drop the engine |
 
 A descriptor may also name a per-target catalog file (`"catalog"` at the top level) that lists the variants to
@@ -242,16 +245,30 @@ compiles or writes anything, when two UKDs of one KDP (AOT or JIT) carry the sam
 out `jitkc_artifact` and `jitkc_descriptor` (`jitkc_auxiliaries` is one value for every UKD). This happens when `metadata_knobs` leaves out a knob that tells two
 variants apart: add that knob to the KMD. The report lists every such UKD under `failures`.
 
+Every name in the output tree must be one Windows, Linux and macOS can all create, open and check in: the
+descriptor's name (it starts every output file's name), each auxiliary's name (its `jitkc_aux/<name>/` folder),
+the descriptor and kernel file names, and each imported module's path under `jitkc_modules/`. `jitkc hipdnn`
+fails, before it writes anything, when a name
+
+- is a Windows device name, in any case, alone or before an extension: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`,
+  `CONOUT$`, `COM0`-`COM9`, `LPT0`-`LPT9`, or `COM`/`LPT` with a superscript `¹`, `²` or `³` (so `aux`, `Con.x` and
+  a module `mylib.nul`, bundled as `nul.lua`, are all refused);
+- ends in a dot or a space;
+- holds `<`, `>`, `:`, `"`, `|`, `?`, `*`, `/`, `\` or a control character;
+- differs from another path of the tree only in case (two auxiliaries `Reduce` and `reduce`).
+
+jitkc never renames such a file; rename the kernel, auxiliary or module.
+
 ### Compile on demand (JIT)
 
 ```bash
-build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o out/rmsnorm-jit --arch gfx1151,gfx942
+build/jitkc hipdnn tests/kernels/rownorm/rownorm.jitkcd.json -o out/rownorm-jit --arch gfx1151,gfx942
 ```
 
-- Each UKD has `"kernel_source": {"kind": "jitkc", "descriptor": "rmsnorm.jitkcd.json"}` and its knob vector as
+- Each UKD has `"kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json"}` and its knob vector as
   metadata. hipDNN compiles it when a plan is built.
 - `--emit-knobs` (off by default) also writes each JIT UKD's full knob vector into its kernel source:
-  `"kernel_source": {"kind": "jitkc", "descriptor": "rmsnorm.jitkcd.json", "knobs": {"block": 64, "dtype": "f16",
+  `"kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json", "knobs": {"block": 64, "dtype": "f16",
   "vec": 1}}`. The provider then compiles that vector, not the metadata, so the metadata may hold only the KMD
   fields: knobs that `metadata_knobs` leaves out are still compiled at their shipped values, not their defaults.
   It applies to the JIT UKDs of `--aot` too; prebuilt (`hsaco`) UKDs never carry `knobs`. Without the flag the
@@ -263,13 +280,13 @@ build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o out/rmsnorm-jit -
 - The output directory is self-contained: it holds copies of the descriptor and kernel file and, under
   `jitkc_modules/`, every module the kernel imports, so it compiles without the source tree.
 
-For `rmsnorm`, this writes 55 UKDs.
+For `rownorm`, this writes 55 UKDs.
 
 ### Prebuilt (AOT): `--aot`
 
 ```bash
-build/jitkc hipdnn kernels/norm/rmsnorm/rmsnorm.jitkcd.json -o out/rmsnorm-aot --arch gfx1151,gfx942 \
-    --aot --manifest out/rmsnorm-aot.manifest.json --verify --cache out/cache --depfile out/rmsnorm-aot.d
+build/jitkc hipdnn tests/kernels/rownorm/rownorm.jitkcd.json -o out/rownorm-aot --arch gfx1151,gfx942 \
+    --aot --manifest out/rownorm-aot.manifest.json --verify --cache out/cache --depfile out/rownorm-aot.d
 ```
 
 The variants that **ship** on a target are the same as for JIT: the catalog file's list for that target, or the
@@ -293,11 +310,11 @@ compiling on demand:
   UKD. Each code object holds one kernel and is named `<kernel>-<key>.co` by its content key:
 
   ```json
-  {"version": "1.0", "id": "...", "name": "rmsnorm.dtype=f16_block=256_vec=4", "arch": ["gfx942"],
-   "kernel_source": {"kind": "hsaco", "file": "rmsnorm-<key>.co", "symbol": "<symbol>"},
+  {"version": "1.0", "id": "...", "name": "rownorm.dtype=f16_block=256_vec=4", "arch": ["gfx942"],
+   "kernel_source": {"kind": "hsaco", "file": "rownorm-<key>.co", "symbol": "<symbol>"},
    "metadata": {"dtype": "f16", "block": 256, "vec": 4,
                 "jitkc_artifact": "{\"applicability\":[...],...,\"schema\":\"jitkc.artifact/v0\",...}",
-                "jitkc_descriptor": "rmsnorm.jitkcd.json"},
+                "jitkc_descriptor": "rownorm.jitkcd.json"},
    "priority": 0}
   ```
 
@@ -318,10 +335,10 @@ compiling on demand:
 - **The bundle** (the descriptor, the kernel file and `jitkc_modules/`), when the KMD has the artifact fields or a
   JIT KDP is written.
 - **The manifest**, last. With `--aot` it also maps each code object to its SHA-256:
-  `"objects": {"rmsnorm-<key>.co": "<sha256>", ...}`. The packer writes the same digest into the object's kernel
+  `"objects": {"rownorm-<key>.co": "<sha256>", ...}`. The packer writes the same digest into the object's kernel
   pack entry.
 
-For `rmsnorm` on two targets with `--aot-select all`, this compiles 110 code objects. `--depfile` writes a
+For `rownorm` on two targets with `--aot-select all`, this compiles 110 code objects. `--depfile` writes a
 Make-style dependency file: the descriptor, the kernel file, any catalog, and every imported module.
 
 `--verify` and `--verify-only` check, from the files on disk:
@@ -353,23 +370,23 @@ is a manifest an earlier run left in `-o`. Artifact metadata in the output names
 
 ## Prebuilt catalogs in CMake
 
-The jitkc CMake package provides `jitkc_add_aot_catalog` (`cmake/Jitkc.cmake`), which runs
+The jitKC CMake package provides `jitkc_add_aot_catalog` (`cmake/Jitkc.cmake`), which runs
 `jitkc hipdnn --aot` at build time:
 
 ```cmake
 find_package(jitkc REQUIRED)     # an installed jitkc (CMAKE_PREFIX_PATH)
-jitkc_add_aot_catalog(NAME rmsnorm_aot
-                    DESCRIPTOR kernels/norm/rmsnorm/rmsnorm.jitkcd.json
+jitkc_add_aot_catalog(NAME rownorm_aot
+                    DESCRIPTOR tests/kernels/rownorm/rownorm.jitkcd.json
                     ARCHS gfx1151 gfx942
-                    OUTPUT_DIR aot/rmsnorm
-                    MANIFEST aot_stamps/rmsnorm.manifest.json
+                    OUTPUT_DIR aot/rownorm
+                    MANIFEST aot_stamps/rownorm.manifest.json
                     VERIFY)
 ```
 
 | Argument | Meaning |
 |---|---|
 | `NAME` | The custom target to create (built by `all`) |
-| `DESCRIPTOR` | The jitkc descriptor |
+| `DESCRIPTOR` | The jitKC descriptor |
 | `ARCHS` | Targets to compile for. `JITKC_TARGETS` lists every target `jitkc` knows |
 | `OUTPUT_DIR` | Where to write; relative paths are under the current binary directory |
 | `MANIFEST` | Optional: passed as `--manifest`; relative paths are under the current binary directory. Default: in `OUTPUT_DIR` |
@@ -378,7 +395,7 @@ jitkc_add_aot_catalog(NAME rmsnorm_aot
 | `VERIFY` | Optional: run `--verify` in the build step, and register a CTest (labels `nogpu;jitkc`) that runs `--verify-only` |
 | `TEST_NAME` | Optional: the name of that CTest. Default: `jitkc_aot_verify_<NAME>` |
 | `DEPENDS` | Optional: targets or files the build step runs after, such as generator checks |
-| `JITKC` | Optional: a `jitkc` path or target. Default: the `jitkc` target if this project builds jitkc, else the package's `jitkc::jitkc_cli`, else `jitkc` on the path |
+| `JITKC` | Optional: a `jitkc` path or target. Default: the `jitkc` target if this project builds jitKC, else the package's `jitkc::jitkc_cli`, else `jitkc` on the path |
 | `CACHE_DIR` | Optional: passed as `--cache` |
 
 - It sets `<NAME>_MANIFEST` and `<NAME>_DIR` in the caller's scope, and the target properties `JITKC_AOT_DIR` and
@@ -390,5 +407,5 @@ jitkc_add_aot_catalog(NAME rmsnorm_aot
   are byproducts, so deleting the output tree also reruns the rule. The `jitkc_cmake_aot` test checks all of
   this, the output shapes above, `--verify` and `--verify-only` against changed inputs, a changed object, a stray
   object, changed metadata and a missing module, and the option errors.
-- `jitkc`'s build id is the last commit that touched the jitkc directory, so commits elsewhere in the repository do
+- `jitkc`'s build id is the last commit that touched the jitKC directory, so commits elsewhere in the repository do
   not change any content key or rebuild any catalog. `-DJITKC_BUILD_ID=<id>` sets it.

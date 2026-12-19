@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "core/fusion.h"
+#include "core/input_limits.h"
 
 #include <nlohmann/json.hpp>
 
@@ -47,6 +48,10 @@ std::string parseRequest(const std::string& text, const std::vector<HookDecl>& h
 
 static std::string parseHooksJson(const std::string& descriptorJson, std::vector<HookDecl>& out)
 {
+    if(auto err = jsonNestingError(descriptorJson, "the document"); !err.empty())
+    {
+        return "descriptor: " + err;
+    }
     const json j = json::parse(descriptorJson, nullptr, false);
     if(j.is_discarded())
     {
@@ -147,6 +152,10 @@ std::string parseValue(const json& v,
 static std::string
     parseRequestJson(const std::string& text, const std::vector<HookDecl>& hooks, Request& out)
 {
+    if(auto err = jsonNestingError(text, "the request"); !err.empty())
+    {
+        return "fusion request: " + err;
+    }
     const json j = json::parse(text, nullptr, false);
     if(j.is_discarded())
     {
@@ -858,19 +867,20 @@ Value* chain(Builder& b,
         }
         if(f.op == "relu")
         {
-            // hipDNN/cuDNN relu: v <= lo -> slope * (v - lo) + lo; v >= hi -> hi; else v.
-            Value* upper
-                = (f.attrs.contains("hi")) ? b.binary(OpKind::MIN, x, attr(f, "hi", 0.0)) : x;
-            if(isConst(f, "lo", 0.0) && isConst(f, "slope", 0.0))
+            // hipDNN/cuDNN relu: v <= lo -> slope * (v - lo) + lo; v >= hi -> hi; else v. The
+            // compares are ordered, so NaN falls through to v and propagates, as in PyTorch and the
+            // unfused pointwise kernels (minnum/maxnum would turn it into lo or hi).
+            Value* upper = x;
+            if(f.attrs.contains("hi"))
             {
-                x = b.binary(OpKind::MAX, upper, c(0.0));
+                Value* hi = attr(f, "hi", 0.0);
+                upper = b.select(b.cmp(CmpPred::GE, x, hi), hi, x);
             }
-            else
-            {
-                Value* lo = attr(f, "lo", 0.0);
-                Value* below = b.fma(attr(f, "slope", 0.0), b.binary(OpKind::SUB, x, lo), lo);
-                x = b.select(b.cmp(CmpPred::LE, x, lo), below, upper);
-            }
+            Value* lo = attr(f, "lo", 0.0);
+            Value* below = isConst(f, "slope", 0.0)
+                               ? lo
+                               : b.fma(attr(f, "slope", 0.0), b.binary(OpKind::SUB, x, lo), lo);
+            x = b.select(b.cmp(CmpPred::LE, x, lo), below, upper);
         }
         else if(f.op == "neg")
         {
@@ -941,8 +951,12 @@ Value* chain(Builder& b,
         }
         else if(f.op == "clamp")
         {
-            x = b.binary(
-                OpKind::MIN, b.binary(OpKind::MAX, x, attr(f, "lo", 0.0)), attr(f, "hi", 0.0));
+            // PyTorch's clamp: min(max(v, lo), hi) with NaN propagating (ordered compares let NaN
+            // through; minnum/maxnum would not).
+            Value* lo = attr(f, "lo", 0.0);
+            Value* hi = attr(f, "hi", 0.0);
+            Value* t = b.select(b.cmp(CmpPred::LT, x, lo), lo, x);
+            x = b.select(b.cmp(CmpPred::GT, t, hi), hi, t);
         }
         else
         {

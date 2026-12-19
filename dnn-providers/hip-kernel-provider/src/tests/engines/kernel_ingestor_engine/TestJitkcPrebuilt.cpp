@@ -28,9 +28,8 @@
 #include <jitkc/jitkc.h>
 
 #include "TestDescriptorRoot.hpp"
-#include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/JitkcKernelCode.hpp"
-#ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
+#ifdef HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR
 #include "PackedKernelSource.hpp"
 #endif
 
@@ -40,8 +39,10 @@
  *        `jitkc_descriptor` runs its shipped object for an unfused plan on its target and is
  *        JIT-compiled from its descriptor otherwise; a `jitkc` UKD is always JIT-compiled.
  *
- * The host cases read the rmsnorm descriptor from the jitkc source tree and never load
- * code. The device cases read the AOT rmsnorm KDP this build packed for the local arch.
+ * Both use rownorm, a test kernel of jitkc (jitkc/tests/kernels/rownorm) that no engine ships.
+ * The host cases read its descriptor from the jitkc source tree and never load code. The
+ * device cases read the AOT rownorm KDP this build packed for the local arch into the jitkc
+ * test fixture root (hkp_add_jitkc_test_fixtures, HkpJitkcAot.cmake), which no Container loads.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -57,7 +58,7 @@ using hipdnn_plugin_sdk::ingestor::MatchContext;
 /// A fusion request jitkc refuses (no such op), so its compile always fails and declines.
 constexpr const char* FAILING_FUSION
     = R"({"schema":"jitkc.fusion/v0","hooks":{"y":[{"op":"no_such_op"}]}})";
-/// A fusion request the rmsnorm descriptor serves.
+/// A fusion request the rownorm descriptor serves.
 constexpr const char* RELU_FUSION = R"({"schema":"jitkc.fusion/v0","hooks":{"y":[{"op":"relu"}]}})";
 
 /// An empty graph: the adapter reads only the device from a MatchContext.
@@ -93,8 +94,8 @@ private:
     int _deviceId;
 };
 
-/// Problem values every rmsnorm knob vector serves (cols divides by every vec).
-JitkcArgs rmsnormProblem()
+/// Problem values every rownorm knob vector serves (cols divides by every vec).
+JitkcArgs rownormProblem()
 {
     auto args = makeJitkcArgs();
     jitkcArgsSetInt(args.get(), "rows", 8);
@@ -115,20 +116,20 @@ hipdnnPluginStatus_t statusOf(const std::function<void()>& call)
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
-#ifdef HKP_JITKC_KERNELS_DIR
+#ifdef HKP_JITKC_TEST_KERNELS_DIR
 
-/// The rmsnorm descriptor's directory in the jitkc source tree, or empty when this binary
+/// The rownorm descriptor's directory in the jitkc source tree, or empty when this binary
 /// runs without the source tree beside it.
-std::filesystem::path rmsnormSourceDirectory()
+std::filesystem::path rownormSourceDirectory()
 {
     const std::filesystem::path directory
-        = std::filesystem::path(HKP_JITKC_KERNELS_DIR) / "norm" / "rmsnorm";
-    return std::filesystem::is_regular_file(directory / "rmsnorm.jitkcd.json")
+        = std::filesystem::path(HKP_JITKC_TEST_KERNELS_DIR) / "rownorm";
+    return std::filesystem::is_regular_file(directory / "rownorm.jitkcd.json")
                ? directory
                : std::filesystem::path{};
 }
 
-#define SKIP_WITHOUT_RMSNORM_SOURCE(directory)                                 \
+#define SKIP_WITHOUT_ROWNORM_SOURCE(directory)                                 \
     do                                                                         \
     {                                                                          \
         if((directory).empty())                                                \
@@ -137,15 +138,15 @@ std::filesystem::path rmsnormSourceDirectory()
         }                                                                      \
     } while(false)
 
-/// A `jitkc` UKD: one knob vector of the rmsnorm descriptor. The KMD fields `jitkc_*` hold
+/// A `jitkc` UKD: one knob vector of the rownorm descriptor. The KMD fields `jitkc_*` hold
 /// their empty defaults, as the loader fills them for a JIT UKD.
 KernelDefinition jitDefinition(const std::filesystem::path& directory, uint8_t id)
 {
     KernelDefinition kernel;
     kernel.kernelId[0] = id;
-    kernel.name = "rmsnorm.jit";
+    kernel.name = "rownorm.jit";
     kernel.source.kind = KernelSourceKind::JITKC;
-    kernel.source.sourceFile = "rmsnorm.jitkcd.json";
+    kernel.source.sourceFile = "rownorm.jitkcd.json";
     kernel.metadata = {{"dtype", std::string("f16")},
                        {"block", int64_t{256}},
                        {"vec", int64_t{4}},
@@ -156,7 +157,7 @@ KernelDefinition jitDefinition(const std::filesystem::path& directory, uint8_t i
     return kernel;
 }
 
-/// A `kpack` UKD naming the rmsnorm descriptor through `jitkc_descriptor`, its artifact
+/// A `kpack` UKD naming the rownorm descriptor through `jitkc_descriptor`, its artifact
 /// compiled for @p target from @p artifactKnobs. The archive does not exist: no host case
 /// loads code.
 KernelDefinition aotDefinition(const std::filesystem::path& directory,
@@ -165,20 +166,20 @@ KernelDefinition aotDefinition(const std::filesystem::path& directory,
                                const nlohmann::json& artifactKnobs)
 {
     const nlohmann::json artifact = {{"schema", "jitkc.artifact/v0"},
-                                     {"symbol", "rmsnorm"},
+                                     {"symbol", "rownorm"},
                                      {"target", target},
                                      {"knobs", artifactKnobs}};
     KernelDefinition kernel;
     kernel.kernelId[0] = id;
-    kernel.name = "rmsnorm.aot";
+    kernel.name = "rownorm.aot";
     kernel.source.kind = KernelSourceKind::KPACK;
     kernel.source.library = "../kpack/absent.kpack";
-    kernel.source.symbol = "rmsnorm";
+    kernel.source.symbol = "rownorm";
     kernel.metadata = {{"dtype", std::string("f16")},
                        {"block", int64_t{256}},
                        {"vec", int64_t{4}},
                        {"jitkc_artifact", artifact.dump()},
-                       {"jitkc_descriptor", std::string("rmsnorm.jitkcd.json")}};
+                       {"jitkc_descriptor", std::string("rownorm.jitkcd.json")}};
     kernel.originDirectory = directory;
     kernel.treeRoot = directory.parent_path();
     return kernel;
@@ -191,10 +192,10 @@ nlohmann::json defaultKnobs()
 
 TEST(TestJitkcPrebuilt, KpackEntryResolvesItsDescriptorThroughJitkcDescriptor)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
-    const auto problem = rmsnormProblem();
+    const auto problem = rownormProblem();
 
     EXPECT_EQ(checkJitkcMatch(context.get(),
                               aotDefinition(directory, 0x01, "gfx942", defaultKnobs()),
@@ -212,62 +213,62 @@ TEST(TestJitkcPrebuilt, KpackEntryResolvesItsDescriptorThroughJitkcDescriptor)
 
 TEST(TestJitkcPrebuilt, KpackEntryWithoutJitkcDescriptorIsRefused)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     auto kernel = aotDefinition(directory, 0x03, "gfx942", defaultKnobs());
     kernel.metadata["jitkc_descriptor"] = std::string();
-    EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rmsnormProblem()); }),
+    EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rownormProblem()); }),
               HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
 }
 
 TEST(TestJitkcPrebuilt, DescriptorOutsideTheTreeIsRefused)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     auto kernel = aotDefinition(directory, 0x04, "gfx942", defaultKnobs());
     kernel.treeRoot = directory;
-    kernel.metadata["jitkc_descriptor"] = std::string("../rmsnorm/../../outside.jitkcd.json");
-    EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rmsnormProblem()); }),
+    kernel.metadata["jitkc_descriptor"] = std::string("../rownorm/../../outside.jitkcd.json");
+    EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rownormProblem()); }),
               HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
 
     auto jit = jitDefinition(directory, 0x05);
     jit.treeRoot = directory;
     jit.source.sourceFile = "../outside.jitkcd.json";
-    EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), jit, *rmsnormProblem()); }),
+    EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), jit, *rownormProblem()); }),
               HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
 }
 
 TEST(TestJitkcPrebuilt, MalformedArtifactIsRefused)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     for(const std::string& text :
         {std::string("not json"),
-         std::string(R"({"symbol":"rmsnorm","target":"gfx942"})"),
+         std::string(R"({"symbol":"rownorm","target":"gfx942"})"),
          std::string(R"({"symbol":1,"target":"gfx942","knobs":{}})"),
          // A knob value jitkc has no setter for is refused, not
          // dropped from the vector.
-         std::string(R"({"symbol":"rmsnorm","target":"gfx942",)"
+         std::string(R"({"symbol":"rownorm","target":"gfx942",)"
                      R"("knobs":{"dtype":"f16","block":2.5,"vec":4}})"),
-         std::string(R"({"symbol":"rmsnorm","target":"gfx942",)"
+         std::string(R"({"symbol":"rownorm","target":"gfx942",)"
                      R"("knobs":{"dtype":"f16","block":[256],"vec":4}})")})
     {
         SCOPED_TRACE(text);
         auto kernel = aotDefinition(directory, 0x06, "gfx942", defaultKnobs());
         kernel.metadata["jitkc_artifact"] = text;
-        EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rmsnormProblem()); }),
+        EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rownormProblem()); }),
                   HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
     }
 }
 
-/// Copies the rmsnorm descriptor and its kernel file into @p directory.
+/// Copies the rownorm descriptor and its kernel file into @p directory.
 void copyRmsnormBundle(const std::filesystem::path& source, const std::filesystem::path& directory)
 {
     std::filesystem::create_directories(directory);
-    for(const char* file : {"rmsnorm.jitkcd.json", "rmsnorm.jitkc"})
+    for(const char* file : {"rownorm.jitkcd.json", "rownorm.jitkc"})
     {
         std::filesystem::copy_file(source / file, directory / file);
     }
@@ -278,8 +279,8 @@ void copyRmsnormBundle(const std::filesystem::path& source, const std::filesyste
 // starts with two dots is inside the tree.
 TEST(TestJitkcPrebuilt, DescriptorReachedThroughALinkIsRefused)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcprebuilt");
     const std::filesystem::path tree = scratch.path() / "tree";
     ASSERT_NO_THROW(copyRmsnormBundle(directory, tree / "real"));
@@ -302,16 +303,16 @@ TEST(TestJitkcPrebuilt, DescriptorReachedThroughALinkIsRefused)
         auto kernel = aotDefinition(tree, 0x0D, "gfx942", defaultKnobs());
         kernel.originDirectory = tree;
         kernel.treeRoot = tree;
-        kernel.metadata["jitkc_descriptor"] = std::string(through) + "/rmsnorm.jitkcd.json";
-        EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rmsnormProblem()); }),
+        kernel.metadata["jitkc_descriptor"] = std::string(through) + "/rownorm.jitkcd.json";
+        EXPECT_EQ(statusOf([&] { checkJitkcMatch(context.get(), kernel, *rownormProblem()); }),
                   HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
     }
 }
 
 TEST(TestJitkcPrebuilt, DotDotPrefixedDirectoryIsInsideTheTree)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcprebuilt");
     const std::filesystem::path tree = scratch.path() / "tree";
     ASSERT_NO_THROW(copyRmsnormBundle(directory, tree / "..bundle"));
@@ -320,16 +321,16 @@ TEST(TestJitkcPrebuilt, DotDotPrefixedDirectoryIsInsideTheTree)
     auto kernel = aotDefinition(tree, 0x0E, "gfx942", defaultKnobs());
     kernel.originDirectory = tree;
     kernel.treeRoot = tree;
-    kernel.metadata["jitkc_descriptor"] = std::string("..bundle/rmsnorm.jitkcd.json");
-    EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *rmsnormProblem()), "");
+    kernel.metadata["jitkc_descriptor"] = std::string("..bundle/rownorm.jitkcd.json");
+    EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *rownormProblem()), "");
 }
 
 // The descriptor path goes to jitkc as UTF-8: a tree under a directory the Windows ANSI code page
 // cannot represent still loads.
 TEST(TestJitkcPrebuilt, NonAsciiDirectoryLoads)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcprebuilt");
     const std::filesystem::path tree
         = scratch.path() / std::filesystem::path(u8"caf\u00e9-\u65e5\u672c");
@@ -339,14 +340,14 @@ TEST(TestJitkcPrebuilt, NonAsciiDirectoryLoads)
     auto kernel = aotDefinition(tree, 0x0F, "gfx942", defaultKnobs());
     kernel.originDirectory = tree;
     kernel.treeRoot = tree;
-    kernel.metadata["jitkc_descriptor"] = std::string("bundle/rmsnorm.jitkcd.json");
-    EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *rmsnormProblem()), "");
+    kernel.metadata["jitkc_descriptor"] = std::string("bundle/rownorm.jitkcd.json");
+    EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *rownormProblem()), "");
 }
 
 TEST(TestJitkcPrebuilt, JitkcFieldsAreAbsentFromEveryKey)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const auto aot = aotDefinition(directory, 0x07, "gfx942", defaultKnobs());
     const auto jit = jitDefinition(directory, 0x08);
     for(const char* fusion : {static_cast<const char*>(nullptr), RELU_FUSION})
@@ -365,8 +366,8 @@ TEST(TestJitkcPrebuilt, JitkcFieldsAreAbsentFromEveryKey)
 
 TEST(TestJitkcPrebuilt, KeysSeparateFusionAndTarget)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const auto aot = aotDefinition(directory, 0x09, "gfx942", defaultKnobs());
     const std::string unfused = computeJitkcCompileKey(aot, "gfx942", nullptr);
     EXPECT_NE(unfused, computeJitkcCompileKey(aot, "gfx942", RELU_FUSION));
@@ -385,18 +386,18 @@ TEST(TestJitkcPrebuilt, TargetKeepsTheDevicesSrameccAndXnack)
 
     // A kpack entry built for the processor still runs prebuilt on a device reporting features,
     // and the descriptor's checks read the processor's facts.
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const Context context("gfx942:sramecc+:xnack-");
     EXPECT_EQ(checkJitkcMatch(context.get(),
                               aotDefinition(directory, 0x0a, "gfx942", defaultKnobs()),
-                              *rmsnormProblem()),
+                              *rownormProblem()),
               "");
     auto badKnobs = defaultKnobs();
     badKnobs["block"] = 96;
     EXPECT_NE(checkJitkcMatch(context.get(),
                               aotDefinition(directory, 0x0b, "gfx942", badKnobs),
-                              *rmsnormProblem()),
+                              *rownormProblem()),
               "");
     const auto jit = jitDefinition(directory, 0x0c);
     EXPECT_NE(computeJitkcCompileKey(jit, "gfx942", nullptr),
@@ -405,8 +406,8 @@ TEST(TestJitkcPrebuilt, TargetKeepsTheDevicesSrameccAndXnack)
 
 TEST(TestJitkcPrebuilt, ArtifactKnobsAreTheKnobVector)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     // The UKD's metadata holds a subset of the vector the object was compiled from; the key
     // and the JIT compile use the artifact's full vector.
     auto knobs = defaultKnobs();
@@ -417,7 +418,7 @@ TEST(TestJitkcPrebuilt, ArtifactKnobsAreTheKnobVector)
     EXPECT_EQ(key.find("\"block\":256"), std::string::npos) << key;
 }
 
-/// A `jitkc` UKD whose source names its own knob vector: the rmsnorm defaults with @p block.
+/// A `jitkc` UKD whose source names its own knob vector: the rownorm defaults with @p block.
 KernelDefinition
     explicitKnobsDefinition(const std::filesystem::path& directory, uint8_t id, int64_t block)
 {
@@ -428,10 +429,10 @@ KernelDefinition
 
 TEST(TestJitkcPrebuilt, ExplicitKnobsOverrideTheMetadata)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
-    const auto problem = rmsnormProblem();
+    const auto problem = rownormProblem();
 
     // The metadata's block 96 is not one of the descriptor's block values; the source's own
     // knobs say 512, and those are the vector that is checked and keyed.
@@ -448,8 +449,8 @@ TEST(TestJitkcPrebuilt, ExplicitKnobsOverrideTheMetadata)
 
 TEST(TestJitkcPrebuilt, ExplicitKnobsSeparateCompileKeys)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     // Equal metadata, different knob vectors: two compiles.
     const auto block256 = explicitKnobsDefinition(directory, 0x10, 256);
     const auto block512 = explicitKnobsDefinition(directory, 0x11, 512);
@@ -466,10 +467,10 @@ TEST(TestJitkcPrebuilt, ExplicitKnobsSeparateCompileKeys)
 // and is skipped.
 TEST(TestJitkcPrebuilt, ExplicitKnobTheDescriptorCannotTakeIsRefused)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
-    const auto problem = rmsnormProblem();
+    const auto problem = rownormProblem();
 
     auto lenient = jitDefinition(directory, 0x13);
     lenient.metadata["no_such_knob"] = int64_t{1};
@@ -479,7 +480,7 @@ TEST(TestJitkcPrebuilt, ExplicitKnobTheDescriptorCannotTakeIsRefused)
     undeclared.source.knobs["no_such_knob"] = int64_t{1};
     const std::string reason = checkJitkcMatch(context.get(), undeclared, *problem);
     EXPECT_NE(reason.find("no_such_knob"), std::string::npos) << reason;
-    EXPECT_NE(reason.find("rmsnorm.jit"), std::string::npos) << reason;
+    EXPECT_NE(reason.find("rownorm.jit"), std::string::npos) << reason;
     // Declined before any compile starts.
     EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), undeclared, nullptr); }),
               HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
@@ -495,11 +496,11 @@ TEST(TestJitkcPrebuilt, ExplicitKnobTheDescriptorCannotTakeIsRefused)
 // is not marked failed.
 TEST(TestJitkcPrebuilt, FusedFailureLeavesTheUnfusedMatch)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const Context context("gfx942");
     const auto aot = aotDefinition(directory, 0x0B, "gfx942", defaultKnobs());
-    const auto problem = rmsnormProblem();
+    const auto problem = rownormProblem();
 
     EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), aot, FAILING_FUSION); }),
               HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
@@ -517,15 +518,15 @@ TEST(TestJitkcPrebuilt, FusedFailureLeavesTheUnfusedMatch)
 // while unfused prebuilt AOT entries for the device target remain applicable.
 TEST(TestJitkcPrebuilt, MissingWorkerDeclinesJitAndFusedButKeepsPrebuilt)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const bool hadWorkerBefore = jitkcWorkerUnavailableReason().empty();
     {
         const std::string missingPath = (directory / "nonexistent-jitkc-worker").string();
         const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
             "JITKC_WORKER_PATH", missingPath);
         const Context context("gfx942");
-        const auto problem = rmsnormProblem();
+        const auto problem = rownormProblem();
         const auto aotSameArch = aotDefinition(directory, 0x20, "gfx942", defaultKnobs());
         const auto aotOtherArch = aotDefinition(directory, 0x21, "gfx950", defaultKnobs());
         const auto jitOnly = jitDefinition(directory, 0x22);
@@ -546,13 +547,37 @@ TEST(TestJitkcPrebuilt, MissingWorkerDeclinesJitAndFusedButKeepsPrebuilt)
     }
 }
 
+// HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1 (the jitkc integration lanes' environment): a missing worker
+// is not a decline. JIT and fused matches are accepted, and the plan build's compile then fails
+// (NOT_APPLICABLE after acceptance, which an engine-pinned lane reports as a failure).
+TEST(TestJitkcPrebuilt, MissingWorkerWithRequireJitMatchesAndFailsAtPlanBuild)
+{
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    const std::string missingPath = (directory / "nonexistent-jitkc-worker-required").string();
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter missingWorker(
+        "JITKC_WORKER_PATH", missingPath);
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter requireJit(
+        "HIPKERNELPROVIDER_JITKC_REQUIRE_JIT", "1");
+    const Context context("gfx942");
+    const auto problem = rownormProblem();
+    const auto aotSameArch = aotDefinition(directory, 0x23, "gfx942", defaultKnobs());
+    const auto jitOnly = jitDefinition(directory, 0x24);
+
+    EXPECT_NE(jitkcWorkerUnavailableReason(), "");
+    EXPECT_EQ(checkJitkcMatch(context.get(), aotSameArch, *problem, /*requiresJit=*/true), "");
+    EXPECT_EQ(checkJitkcMatch(context.get(), jitOnly, *problem, /*requiresJit=*/false), "");
+    EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), aotSameArch, RELU_FUSION); }),
+              HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+}
+
 // Even when a file exists at JITKC_WORKER_PATH (and is executable on POSIX), jitkcContextJitAvailable
 // detects that it cannot start as a compile worker, so applicability and loadJitkcKernel both
 // decline JIT/fused entries while unfused prebuilt AOT entries remain applicable.
 TEST(TestJitkcPrebuilt, UnrunnableWorkerFileDeclinesJitAndFusedButKeepsPrebuilt)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcunrunnable");
     const std::filesystem::path dummyWorker
         = scratch.path() / hipdnn_data_sdk::utilities::getExecutableName("dummy-jitkc-worker");
@@ -569,7 +594,7 @@ TEST(TestJitkcPrebuilt, UnrunnableWorkerFileDeclinesJitAndFusedButKeepsPrebuilt)
     const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter badWorker(
         "JITKC_WORKER_PATH", dummyWorker.string());
     const Context context("gfx942");
-    const auto problem = rmsnormProblem();
+    const auto problem = rownormProblem();
     const auto aotSameArch = aotDefinition(directory, 0x23, "gfx942", defaultKnobs());
     const auto aotOtherArch = aotDefinition(directory, 0x24, "gfx950", defaultKnobs());
     const auto jitOnly = jitDefinition(directory, 0x25);
@@ -589,11 +614,11 @@ TEST(TestJitkcPrebuilt, UnrunnableWorkerFileDeclinesJitAndFusedButKeepsPrebuilt)
 // leaves the unfused JIT compile key eligible again.
 TEST(TestJitkcPrebuilt, SpawnFailureRecordsWorkerUnavailabilityWithoutPoisoningKey)
 {
-    const auto directory = rmsnormSourceDirectory();
-    SKIP_WITHOUT_RMSNORM_SOURCE(directory);
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
     const bool hadWorkerBefore = jitkcWorkerUnavailableReason().empty();
     const Context context("gfx942");
-    const auto problem = rmsnormProblem();
+    const auto problem = rownormProblem();
     const auto jitOnly = jitDefinition(directory, 0x26);
     {
         const std::string missingPath
@@ -623,11 +648,11 @@ TEST(TestJitkcPrebuilt, SpawnFailureRecordsWorkerUnavailabilityWithoutPoisoningK
     }
 }
 
-#endif // HKP_JITKC_KERNELS_DIR
+#endif // HKP_JITKC_TEST_KERNELS_DIR
 
-#ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
+#ifdef HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR
 
-/// The device cases: the first AOT rmsnorm UKD this build packed for device 0's arch.
+/// The device cases: the first AOT rownorm UKD this build packed for device 0's arch.
 class TestJitkcPrebuiltOnDevice : public ::testing::Test
 {
 protected:
@@ -641,12 +666,24 @@ protected:
         _arch = std::string(hipdnn_plugin_sdk::stripArchFeatures(_deviceArch));
 
         const auto shard
-            = testing::descriptorSetRoot(HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR) / _arch;
-        const auto directory = shard / "jitkc" / "rmsnorm";
-        const std::string kdp = "rmsnorm." + _arch + ".kdp.json";
+            = testing::descriptorSetRoot(HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR) / _arch;
+        const auto directory = shard / "jitkc" / "rownorm";
+        const std::string kdp = "rownorm." + _arch + ".kdp.json";
         if(!std::filesystem::is_regular_file(directory / kdp))
         {
-            GTEST_SKIP() << "this build packed no AOT rmsnorm objects for " << _arch;
+#ifdef HKP_JITKC_AOT_ARCHS_ROWNORM
+            // An arch the rownorm catalog is built for must have its packed objects: their
+            // absence is a packing regression, not an arch this build does not target.
+            const std::string built = std::string(",") + HKP_JITKC_AOT_ARCHS_ROWNORM + ",";
+            if(built.find("," + _arch + ",") != std::string::npos)
+            {
+                GTEST_FAIL() << "the rownorm AOT catalog is built for " << _arch << " ("
+                             << HKP_JITKC_AOT_ARCHS_ROWNORM << "), but " << (directory / kdp)
+                             << " is missing";
+            }
+#endif
+            GTEST_SKIP() << "this build packed no AOT rownorm objects for " << _arch
+                         << " (not an arch the rownorm test catalog is built for)";
         }
         ASSERT_NO_FATAL_FAILURE(testing::readPackedKernelDefinition(shard, kdp, _kernel));
         _context.emplace(_deviceArch);
@@ -715,7 +752,7 @@ void requireJit()
 TEST_F(TestJitkcPrebuiltOnDevice, UnfusedPlanRunsTheShippedObject)
 {
     const auto kernel = variant(0x01);
-    EXPECT_EQ(checkJitkcMatch(context(), kernel, *rmsnormProblem()), "");
+    EXPECT_EQ(checkJitkcMatch(context(), kernel, *rownormProblem()), "");
     std::optional<JitkcLoadedKernel> loaded;
     ASSERT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_TRUE(loaded->prebuilt);
@@ -727,9 +764,9 @@ TEST_F(TestJitkcPrebuiltOnDevice, UnfusedPlanRunsTheShippedObject)
     EXPECT_TRUE(again->prebuilt);
     EXPECT_EQ(again->artifact, loaded->artifact);
 
-    // The pack's module-cache reset forgets the prebuilt artifact: the next load reads the
+    // The adapter's cache reset forgets the prebuilt artifact: the next load reads the
     // object again and builds a new one. The plan holding the old one keeps it.
-    resetJitkcRmsNormModuleCache();
+    resetJitkcPrebuiltCaches();
     std::optional<JitkcLoadedKernel> reloaded;
     ASSERT_EQ(tryLoad(context(), kernel, nullptr, reloaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_TRUE(reloaded->prebuilt);
@@ -800,12 +837,12 @@ TEST_F(TestJitkcPrebuiltOnDevice, FusedFailureThenUnfusedStillRunsPrebuilt)
     std::optional<JitkcLoadedKernel> loaded;
     EXPECT_EQ(tryLoad(context(), kernel, FAILING_FUSION, loaded),
               HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
-    EXPECT_EQ(checkJitkcMatch(context(), kernel, *rmsnormProblem()), "");
+    EXPECT_EQ(checkJitkcMatch(context(), kernel, *rownormProblem()), "");
     ASSERT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_TRUE(loaded->prebuilt);
 }
 
-#endif // HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
+#endif // HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR
 
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine

@@ -35,7 +35,10 @@ if(Python3_FOUND)
   set(_fuzz_why "fuzz.py's harness: RLIMIT_AS memory cap and select() on pipes")
   jitkc_linux_only_test(jitkc_robust_regressions "${_fuzz_why}" ${_py} ${_B}/tests/robust/fuzz.py ${CMAKE_BINARY_DIR} --regressions)
   set_tests_properties(jitkc_robust_regressions PROPERTIES LABELS "nogpu;slow" TIMEOUT 1800)
-  jitkc_linux_only_test(jitkc_intrinsic_matrix "${_fuzz_why}" ${_py} ${_B}/tests/robust/fuzz.py ${CMAKE_BINARY_DIR} --intrinsic-matrix)
+  # Against the recorded classes (intrinsic_matrix.baseline.json): a snippet that compiled and now gets a
+  # diagnostic fails, as does a crash, hang or fatal error.
+  jitkc_linux_only_test(jitkc_intrinsic_matrix "${_fuzz_why}" ${_py} ${_B}/tests/robust/fuzz.py ${CMAKE_BINARY_DIR} --intrinsic-matrix
+                        --matrix-baseline ${_B}/tests/robust/intrinsic_matrix.baseline.json)
   set_tests_properties(jitkc_intrinsic_matrix PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # LLVM options never outlive the compile that set them; comgr's environment is pinned in the worker.
   add_test(NAME jitkc_llvm_option_isolation COMMAND ${_py} ${_B}/tests/robust/llvm_options.py ${CMAKE_BINARY_DIR})
@@ -66,8 +69,15 @@ if(Python3_FOUND)
   add_test(NAME jitkc_resource_budgets COMMAND ${_py} ${_B}/tools/golden.py check ${CMAKE_BINARY_DIR} ${_K})
   set_tests_properties(jitkc_resource_budgets PROPERTIES LABELS "nogpu" TIMEOUT 900)
   # The std self-test kernels keep the same budgets and ISA rules (no change report: they record no statistics).
-  add_test(NAME jitkc_std_budgets COMMAND ${_py} ${_B}/tools/golden.py budgets ${CMAKE_BINARY_DIR} ${_B}/tests/std)
+  # tests/std/negative holds kernels that must fail to compile (jitkc_check_std checks them).
+  add_test(NAME jitkc_std_budgets COMMAND ${_py} ${_B}/tools/golden.py budgets ${CMAKE_BINARY_DIR} ${_B}/tests/std
+                                          --exclude negative)
   set_tests_properties(jitkc_std_budgets PROPERTIES LABELS "nogpu" TIMEOUT 900)
+  # The jitkc-std CPU gate: the std compile matrix against tests/std/support.json, the tests/std/negative suite and
+  # kb/tools/std_index.py (run from the jitkc root).
+  add_test(NAME jitkc_check_std COMMAND ${_py} ${_B}/tests/std/check_std.py $<TARGET_FILE:jitkc_cli>
+           WORKING_DIRECTORY ${_B})
+  set_tests_properties(jitkc_check_std PROPERTIES LABELS "nogpu" TIMEOUT 1800)
 
   add_test(NAME jitkc_run_unit COMMAND ${_py} ${_B}/tests/run/test_jitkc_run.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_run_unit PROPERTIES LABELS "nogpu" TIMEOUT 600)
@@ -220,6 +230,11 @@ if(JITKC_BUILD_TESTS)
   target_include_directories(jitkc_test_float_text PRIVATE ${_B}/src)
   add_test(NAME jitkc_float_text COMMAND jitkc_test_float_text)
   set_tests_properties(jitkc_float_text PROPERTIES LABELS "nogpu" TIMEOUT 120)
+  # The GPU tests' error reduction and ErrorBudget (tests/common/error_budget.h): a NaN or unwritten output fails.
+  add_executable(jitkc_test_error_budget ${_B}/tests/unit/test_error_budget.cpp)
+  target_link_libraries(jitkc_test_error_budget PRIVATE jitkc_test_support)
+  add_test(NAME jitkc_error_budget COMMAND jitkc_test_error_budget)
+  set_tests_properties(jitkc_error_budget PROPERTIES LABELS "nogpu" TIMEOUT 60)
 
   # jkl, the kernel language interpreter (src/jkl, kb/language/jkl.md):
   #   jitkc_jkl_unit          memory accounting and cap, close with cycles, budgets, limits, iteration order, threads

@@ -12,7 +12,7 @@ RDNA section) and `kb/gpu/<target>.md` (on gfx942/gfx950 also `kb/gpu/cdna-commo
 
 ## Before round 1 (no edits yet)
 
-0. **Read what the family knows.** `B/kernels/<family>/NOTES.md`, one file for every algorithm in the
+0. **Read what the family knows.** `<tree>/<family>/NOTES.md`, one file for every algorithm in the
    family (`kb/policy/notes.md`; create from `kb/templates/NOTES.md` if
    missing). Note the findings and dropped hypotheses that apply; do not repeat a dropped one without new
    evidence against its premise. Use the technique catalogue to see which algorithms the family has.
@@ -23,9 +23,9 @@ RDNA section) and `kb/gpu/<target>.md` (on gfx942/gfx950 also `kb/gpu/cdna-commo
    `hipcc -O3 --offload-arch=gfx1151 --genco`, or the reference kernel being ported). Time it on the same shapes
    with the same method, under `flock /tmp/jitkc-gpu.lock`; disassemble it when you have its source or code object
    (a PyTorch op: run it with a Python that has ROCm PyTorch, `$JITKC_TORCH_PY`; no ISA needed). For conv use
-   `B/kernels/tools/bench_vs_torch.py conv`: it launches the jitkc code object and the torch op in one process on one
-   stream, same tensors, burn-in, alternating order, and reports medians, mins and per-round paired ratios
-   (it also drops rounds during which another process held the GPU). Two traps it handles: the first side
+   a harness that launches the jitkc code object and the torch op in one process on one stream, same tensors,
+   burn-in, alternating order, and reports medians, mins and per-round paired ratios (and drops rounds during which
+   another process held the GPU). Two traps it must handle: the first side
    timed after an idle period (e.g. after waiting for the lock) runs on boost clocks the others never see, and
    PyTorch hands channels_last convs to MIOpen as NHWC only with `PYTORCH_MIOPEN_SUGGEST_NHWC=1` (otherwise
    it converts to NCHW). Record with

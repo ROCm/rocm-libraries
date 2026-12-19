@@ -153,6 +153,11 @@ void jkl_sethook(jkl_State* l, jkl_Hook f, int eventMask, int instructions)
     l->setHook(&hookTrampoline, instructions);
 }
 
+void jkl_step(jkl_State* l)
+{
+    l->chargeStep();
+}
+
 // ================================================================ stack
 
 int jkl_absindex(jkl_State* l, int idx)

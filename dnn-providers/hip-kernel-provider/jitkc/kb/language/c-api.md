@@ -24,7 +24,7 @@ optional `jitkcDiag_t**` whose `jitkcDiagMessage(d)` is the same text `jitkc` pr
 ## Reusable harness: `tests/common/rowwise_test_util.h`
 
 There are two helper headers. `tests/common/test_util.h` is the older one (HIP error checks, f16/bf16 host conversion,
-device buffers), used by the kernel trees' conv, norm and attention tests. `tests/common/rowwise_test_util.h` adds compile, launch and
+device buffers), used by kernel tests (`tests/kernel_tree/tests/test_rownorm.cpp`, and kernel trees' own tests). `tests/common/rowwise_test_util.h` adds compile, launch and
 timing wrappers on top of the C API. Merging the two is still open.
 
 Use it instead of re-writing the boilerplate (the compiler tests `tests/test_launch.cpp` and `tests/test_mm.cpp` use it):
@@ -40,7 +40,7 @@ Use it instead of re-writing the boilerplate (the compiler tests `tests/test_lau
 | `rw::maxRelErr(got, ref)` | max `|got-ref| / max(1,|ref|)`, NaN = infinite |
 
 A new `test_<name>.cpp` in a kernel family's `tests/` directory needs no registration: the kernel tree's
-`jitkc_add_kernel_tests` (`B/cmake/JitkcTesting.cmake`, from the jitkc CMake package) globs `test_*.cpp` into
+`jitkc_add_kernel_tests` (`B/cmake/JitkcTesting.cmake`, from the jitKC CMake package) globs `test_*.cpp` into
 `jitkc_test_<name>` (linked with `jitkc::jitkc`, `jitkc::test_support` (the `common/` helpers above) and
 `amdhip64`) and registers it as a `gpu` ctest, `jitkc_test_<name> <family dir> <target>`. An optional `// jitkc-ctest:`
 line in the source changes that: `labels=slow`, `dir=<path under the family>` (or `dir=none`), or `off (<why>)`.

@@ -182,10 +182,11 @@ uint32_t defaultWorkerPoolSize()
     return static_cast<uint32_t>(std::clamp(threads / 2u, 2u, 8u));
 }
 
-/// Reads JITKC_WORKER_PATH from the process environment (matching jitkc::getEnv).
+/// Reads JITKC_WORKER_PATH from the process environment (matching jitkc::getSecureEnv: ignored in secure
+/// execution, since it names the program the compiler runs).
 std::string currentWorkerPathEnv()
 {
-    return hipdnn_data_sdk::utilities::getEnv("JITKC_WORKER_PATH");
+    return hipdnn_data_sdk::utilities::getSecureEnv("JITKC_WORKER_PATH");
 }
 
 /// Process-lifetime compiler state: contexts keyed by JITKC_WORKER_PATH, memoized worker
@@ -1304,6 +1305,19 @@ std::string checkJitkcMatch(const MatchContext& context,
     {
         if(const std::string unavailable = jitkcWorkerUnavailableReason(); !unavailable.empty())
         {
+            // HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1 (set on the jitkc integration lanes): a missing
+            // or unrunnable worker is a broken install, not a graph this kernel does not serve. The
+            // kernel matches, and the plan build's compile fails with the worker's diagnostic, so
+            // the case fails instead of being declined (which a lane reports as a skip).
+            if(hipdnn_data_sdk::utilities::getSecureEnv("HIPKERNELPROVIDER_JITKC_REQUIRE_JIT")
+               == "1")
+            {
+                HIPDNN_PLUGIN_LOG_ERROR(
+                    "jitkc: no compile worker (HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1, "
+                    "so the plan build fails instead of declining): "
+                    << unavailable);
+                return {};
+            }
             return unavailable;
         }
     }

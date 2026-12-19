@@ -109,6 +109,8 @@ jkl_State* jkl_newstate(jkl_Alloc f, void* ud);
 void jkl_close(jkl_State* l);
 jkl_Alloc jkl_getallocf(jkl_State* l, void** ud);
 void jkl_sethook(jkl_State* l, jkl_Hook f, int eventMask, int instructions);
+// Counts one operation toward the count hook; host-library loops call it once per element.
+void jkl_step(jkl_State* l);
 
 // ---- stack
 int jkl_absindex(jkl_State* l, int idx);

@@ -21,8 +21,11 @@
 //   - random inputs: within the rounding bound of the output type and f32 accumulation;
 //   - every variant of a shape gives that shape's reference bits (a schedule hint never changes the arithmetic:
 //     each accumulator sees its MFMAs / WMMAs in the same order).
-// Exit 77 (skipped) on a target with neither kernel. A third argument --compile-only compiles every variant for the
-// target and runs nothing (ctest jitkc_gemm_sched_compile_<target>, label nogpu: the CPU gate of the same variants).
+// Which kernel and variant runs where comes from the target facts (expectedOn), not from what compiles: a variant
+// that declines where it is expected to compile fails, and so does one that compiles where it is expected to
+// decline. Exit 77 (skipped) only on a target with neither kernel. A third argument --compile-only compiles every
+// variant for the target and runs nothing (ctest jitkc_gemm_sched_compile_<target>, label nogpu: the CPU gate of
+// the same variants).
 #include "jitkc/jitkc.h"
 
 #include <hip/hip_runtime_api.h>
@@ -205,6 +208,27 @@ const std::array<Odd, 4> ODD
 
 const std::array<const char*, 2> SHAPES = {"auto", "32x32x8"};
 
+/// Whether `kernel` with these knobs is expected to compile for a target with `facts`: gemm_sched_mfma on MFMA
+/// targets; gemm_sched_wmma on the WMMA layouts it is written for, with its replicated-fragment options (rep other
+/// than lds) on gfx11 only. Returns the reason it is expected to decline, or "" when it is expected to compile.
+std::string expectedDecline(bool mfma, const std::string& knobs, const nlohmann::json& facts)
+{
+    if(mfma)
+    {
+        return facts.value("has_mfma", false) ? "" : "no MFMA";
+    }
+    const std::string layout = facts.value("wmma_layout", "");
+    if(layout != "gfx11" && layout != "gfx12" && layout != "gfx1250")
+    {
+        return "no gfx11, gfx12 or gfx1250 WMMA";
+    }
+    if(knobs.find(R"("rep")") != std::string::npos && layout != "gfx11")
+    {
+        return "rep is a gfx11 WMMA option";
+    }
+    return "";
+}
+
 constexpr int MDEF = 256;
 constexpr int N = 256;
 constexpr int K = 512;
@@ -311,10 +335,60 @@ int main(int argc, char** argv)
     // --compile-only: every variant compiles for `target` (no GPU, no HIP call): the nogpu gate of this test
     const bool compileOnly = argc > 3 && std::string(argv[3]) == "--compile-only";
     const bool gfx11 = target.starts_with("gfx11");
+    const nlohmann::json facts = jitkc_test::targetFacts(target);
     jitkcContext_t* ctx = nullptr;
     jitkcContextCreate(nullptr, &ctx);
+    jitkc_test::requireJit(ctx, "test_gemm_sched");
     int failures = 0;
     int ran = 0;
+    int declined = 0;
+    // r: build's result. Counts an expected decline, fails an unexpected decline or an unexpected compile.
+    // Returns true when the variant compiled (and is expected to).
+    const auto settle = [&](int r,
+                            const std::string& expect,
+                            const std::string& label,
+                            const char* dt,
+                            const std::string& why,
+                            Loaded& l) {
+        if(r == 2 && !expect.empty())
+        {
+            ++declined;
+            return false;
+        }
+        if(r == 2)
+        {
+            std::printf("  %s %s: FAIL (declined, expected to compile: %s)\n",
+                        label.c_str(),
+                        dt,
+                        why.c_str());
+            ++failures;
+            return false;
+        }
+        if(r != 0)
+        {
+            std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
+            ++failures;
+            return false;
+        }
+        if(!expect.empty())
+        {
+            std::printf("  %s %s: FAIL (compiled, expected to decline: %s)\n",
+                        label.c_str(),
+                        dt,
+                        expect.c_str());
+            ++failures;
+            if(l.mod != nullptr)
+            {
+                unload(l);
+            }
+            else
+            {
+                jitkcArtifactDestroy(l.art);
+            }
+            return false;
+        }
+        return true;
+    };
     for(const char* kernel : {"gemm_sched_mfma", "gemm_sched_wmma"})
     {
         const std::string desc = dir + "/" + kernel + ".jitkcd.json";
@@ -348,23 +422,13 @@ int main(int argc, char** argv)
                           + (*kread != '\0' ? std::string(R"(,"kread":")") + kread + "\"" : "")
                           + extra + "}";
                     const int r = build(ctx, desc, knobs, target, l, why, !compileOnly);
-                    if(r == 2)
-                    {
-                        if(first)
-                        {
-                            break; // this kernel is not for this target
-                        }
-                        continue; // this variant is not (gfx11-only options on gfx12)
-                    }
                     const std::string label
                         = std::string(kernel).substr(11) + (!shape.empty() ? "/" + shape : "") + "/"
                           + lds + "/" + sched + (*loop != '\0' ? std::string("/") + loop : "")
                           + (*major != '\0' ? std::string("/kmajor-") + major : "")
                           + (*kread != '\0' ? std::string("/") + kread : "") + extra;
-                    if(r != 0)
+                    if(!settle(r, expectedDecline(mfma, knobs, facts), label, dt, why, l))
                     {
-                        std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
-                        ++failures;
                         continue;
                     }
                     ++ran;
@@ -407,14 +471,8 @@ int main(int argc, char** argv)
                     const std::string label = std::string(kernel).substr(11) + "/" + shape + "/M"
                                               + std::to_string(m) + oknobs;
                     const int r = build(ctx, desc, knobs, target, l, why, !compileOnly);
-                    if(r == 2)
+                    if(!settle(r, expectedDecline(mfma, knobs, facts), label, dt, why, l))
                     {
-                        continue; // not for this target (gfx11-only options on gfx12)
-                    }
-                    if(r != 0)
-                    {
-                        std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
-                        ++failures;
                         continue;
                     }
                     ++ran;
@@ -434,14 +492,19 @@ int main(int argc, char** argv)
         }
     }
     jitkcContextDestroy(ctx);
-    if(ran == 0)
+    if(failures == 0 && ran == 0)
     {
-        std::printf("skipped: no gemm_sched kernel for %s\n", target.c_str());
+        std::printf("skipped: no gemm_sched kernel for %s (%d declines, all expected)\n",
+                    target.c_str(),
+                    declined);
         return jitkc_test::SKIP_EXIT;
     }
-    std::printf("%s on %s: %d failure(s)\n",
+    std::printf("%s on %s: %d compiled%s, %d declined as expected, %d failure(s)\n",
                 failures != 0 ? "FAILED" : "ALL PASS",
                 target.c_str(),
+                ran,
+                compileOnly ? "" : " and run",
+                declined,
                 failures);
     return failures != 0 ? 1 : 0;
 }

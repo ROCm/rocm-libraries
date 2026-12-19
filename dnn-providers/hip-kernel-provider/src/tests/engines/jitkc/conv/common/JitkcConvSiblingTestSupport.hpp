@@ -106,9 +106,9 @@ inline PackSymbols siblingPack(const std::string& name)
 /// without it.
 inline std::filesystem::path siblingDirectory(const SiblingCase& c)
 {
-#ifdef HKP_JITKC_CONV_DIR
-    const auto directory
-        = std::filesystem::path(HKP_JITKC_CONV_DIR) / c.family / "kernels" / c.kernelDirectory;
+#ifdef HKP_JITKC_ENGINES_DIR
+    const auto directory = (std::filesystem::path(HKP_JITKC_ENGINES_DIR) / "conv") / c.family
+                           / "kernels" / c.kernelDirectory;
     if(std::filesystem::is_regular_file(directory / (c.name + ".jitkcd.json")))
     {
         return directory;

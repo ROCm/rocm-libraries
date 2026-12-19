@@ -17,18 +17,19 @@
 
 /**
  * @file JitkcConvRegistry.hpp
- * @brief Every jitkc convolution engine of this build, registered as one pack (`jitkc:conv`).
+ * @brief Every jitkc convolution engine of this build, registered as one pack (`jitkc:conv`,
+ *        common/JitkcConvPack.cpp; docs/jitkc-engines.md).
  *
  * Adding an engine edits no shared file:
  *   - its native half is one file, `src/engines/jitkc/conv/<family>/JitkcConv<Stem>.cpp`, holding the engine
  *     specs (JitkcConvEngine.hpp) and, inside namespace jitkc_conv, the definition of
  *     `std::vector<EngineEntry> enginesOf<Stem>()` (declared by JitkcConvEngineFiles.hpp), which
  *     returns `{engineEntry<Spec>(), ...}`;
- *   - CMake globs those files and generates `JitkcConvEngines.inc` (one
- *     `HKP_JITKC_CONV_ENGINE_FILE(<Stem>)` line per file) in the build tree; the registry
- *     includes it;
- *   - its descriptors ship through its `hkp_engine.cmake` beside the kernel
- *     (cmake/HkpJitkcAot.cmake);
+ *   - the family's hkp_engine.cmake (src/engines/jitkc/conv/) globs those files into the pack and
+ *     generates `JitkcConvEngines.inc` (one `HKP_JITKC_CONV_ENGINE_FILE(<Stem>)` line per file) in
+ *     the build tree; the registry and the pack include it;
+ *   - its descriptors ship through the `hkp_engine.cmake` beside its kernel
+ *     (`<family>/kernels/<kernel>/`, hkp_jitkc_engine; cmake/HkpJitkcAot.cmake);
  *   - its order against the other engines is data on its spec (ORDER_AFTER, COVERAGE_FLOOR),
  *     turned into rules here.
  */
@@ -72,10 +73,6 @@ const std::vector<EngineEntry>& engines();
 /// should name a whole OTHER_*_CONV_ENGINES array, which is in the order the provider's own rules
 /// already keep.
 const std::vector<EngineOrderRule>& engineOrderRules();
-
-/// Registers every engine's symbols. Each engine commits on its own: one that fails to register
-/// is logged and left out, and the others stay registered. @p scope is left empty.
-void registerEngines(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 
 /// Drops the jitkc object caches the engines load through. Tests only.
 void resetModuleCaches();

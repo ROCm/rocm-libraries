@@ -278,23 +278,23 @@ int main(int argc, char** argv)
                 ctx,
                 kern,
                 [&](jitkcKnobs_t* kn) {
-                    jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr);
+                    KNOB_OK(jitkcKnobsSetEnum(kn, "dtype", dt.c_str(), nullptr));
                     if(dw)
                     {
                         // The cfg's R S stride th tw vec as the descriptor's knobs.
-                        jitkcKnobsSetEnum(kn, "variant", "rowtile", nullptr);
-                        jitkcKnobsSetInt(kn, "k", s.r, nullptr);
-                        jitkcKnobsSetInt(kn, "stride", s.sh, nullptr);
+                        KNOB_OK(jitkcKnobsSetEnum(kn, "variant", "rowtile", nullptr));
+                        KNOB_OK(jitkcKnobsSetInt(kn, "k", s.r, nullptr));
+                        KNOB_OK(jitkcKnobsSetInt(kn, "stride", s.sh, nullptr));
                         const std::string tile
                             = "t" + std::to_string(knobs["th"]) + "x" + std::to_string(knobs["tw"]);
-                        jitkcKnobsSetEnum(kn, "tile", tile.c_str(), nullptr);
-                        jitkcKnobsSetInt(kn, "vec", knobs["vec"], nullptr);
+                        KNOB_OK(jitkcKnobsSetEnum(kn, "tile", tile.c_str(), nullptr));
+                        KNOB_OK(jitkcKnobsSetInt(kn, "vec", knobs["vec"], nullptr));
                         return;
                     }
-                    jitkcKnobsSetEnum(kn, "atom", "wmma", nullptr);
+                    KNOB_OK(jitkcKnobsSetEnum(kn, "atom", "wmma", nullptr));
                     for(auto& [k, v] : knobs)
                     {
-                        jitkcKnobsSetInt(kn, k.c_str(), v, nullptr);
+                        KNOB_OK(jitkcKnobsSetInt(kn, k.c_str(), v, nullptr));
                     }
                 },
                 nullptr,
@@ -410,9 +410,10 @@ int main(int argc, char** argv)
                 err = 0;
                 for(size_t i = 0; i < y.n; ++i)
                 {
-                    err = std::max(err,
-                                   double(std::fabs(y.get(i) - yh.get(i)))
-                                       / std::max(1.0, double(std::fabs(yh.get(i)))));
+                    err = jitkc_test::policy::maxErr(
+                        err,
+                        double(std::fabs(y.get(i) - yh.get(i)))
+                            / std::max(1.0, double(std::fabs(yh.get(i)))));
                 }
             }
         }

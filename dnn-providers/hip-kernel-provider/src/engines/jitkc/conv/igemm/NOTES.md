@@ -15,7 +15,7 @@ journal.
 - Targets: MFMA gfx90a, gfx942, gfx950 (gfx950 adds 16x16x32 / 32x32x16 and the LDS DMA ring); WMMA gfx11, gfx12;
   gfx1250's native WMMA (`wmma125`, compiled only); FMA every target. gfx908 waits for std.mfma's gfx908 rows.
 - KB pages relied on: `kb/language/reference.md`, `kb/language/pitfalls.md`, `kb/gpu/gfx942.md`,
-  `kb/gpu/gfx950.md`, `kb/gpu/cdna-common.md`, the conv family notes `kernels/conv/NOTES.md`.
+  `kb/gpu/gfx950.md`, `kb/gpu/cdna-common.md`, jitKC's conv playbook `kb/playbooks/conv.md`.
 
 ## Findings
 

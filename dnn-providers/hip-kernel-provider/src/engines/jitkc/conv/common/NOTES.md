@@ -1,8 +1,8 @@
 # Conv shared helper kernels: notes
 
 Engine design docs: [ENGINES.md](ENGINES.md) indexes every family's DESIGN.md and describes the shared plumbing.
-Policy for this file: `kb/policy/notes.md`. This lane journals here; the integrator promotes findings to
-`kernels/conv/NOTES.md` at merge. No customer shapes: shape classes only.
+Policy for this file: `kb/policy/notes.md`. This lane journals here; the integrator promotes general findings to
+jitKC's conv playbook (`kb/playbooks/conv.md`) at merge. No customer shapes: shape classes only.
 
 ## Scope and members
 
