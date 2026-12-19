@@ -214,6 +214,55 @@ TEST(Bf16F32Convert, ConvertFloatToBf16Pairs_Vec4) { test_convert_float_to_bf16_
 TEST(Bf16F32Convert, ConvertFloatToBf16Pairs_Vec8) { test_convert_float_to_bf16_pairs_device<8>(); }
 
 // =====================================================================
+// Inf / overflow inputs: small must be 0, not NaN or -inf
+// =====================================================================
+
+TEST(Bf16F32Convert, ConvertFloatToBf16Pairs_InfInputs)
+{
+    // Each row: two floats packed into the vec2 kernel.
+    // FLT_MAX rounds to bf16 +inf on RNE hardware (gfx950), so it triggers the
+    // same overflow path as an explicit inf input.
+    const float test_inputs[][2] = {
+        {INFINITY, -INFINITY},
+        {FLT_MAX, 1.0f},
+    };
+
+    for(const auto& row : test_inputs)
+    {
+        std::vector<float> host_in = {row[0], row[1]};
+
+        ck_tile::DeviceMem in_buf(2 * sizeof(float));
+        ck_tile::DeviceMem out_buf(sizeof(Bf16PairsResult<2>));
+        in_buf.ToDevice(host_in.data());
+
+        kernel_convert_float_to_bf16_pairs<2>
+            <<<1, 1>>>(static_cast<const float*>(in_buf.GetDeviceBuffer()),
+                       static_cast<Bf16PairsResult<2>*>(out_buf.GetDeviceBuffer()));
+        (void)hipDeviceSynchronize();
+
+        Bf16PairsResult<2> host_out;
+        out_buf.FromDevice(&host_out);
+
+        for(int i = 0; i < 2; i++)
+        {
+            float big_f   = bf16_to_float(host_out.big[i]);
+            float small_f = bf16_to_float(host_out.small_val[i]);
+
+            if(std::isinf(big_f))
+            {
+                // When big is +/-inf, small must be 0 so big+small is +/-inf, not NaN.
+                EXPECT_EQ(small_f, 0.0f) << "input=" << host_in[i] << " big=" << big_f
+                                         << ": small should be 0 when big is inf, got " << small_f;
+                float reconstructed = big_f + small_f;
+                EXPECT_TRUE(std::isinf(reconstructed))
+                    << "input=" << host_in[i] << ": big+small should be +/-inf, got "
+                    << reconstructed;
+            }
+        }
+    }
+}
+
+// =====================================================================
 // 3x BF16 multiply-accumulate precision test
 // =====================================================================
 
