@@ -271,6 +271,24 @@ def test_a_session_counts_every_process(cache, compiler, monkeypatch):
     assert hsaco_cache.session_stats(cache, "absent").requests == 0
 
 
+def test_the_report_plugin_writes_its_session_sum(cache, compiler, monkeypatch):
+    from rocke.tests import hsaco_cache_report as report
+
+    stats_dir = cache.parent / "stats"
+    monkeypatch.setenv(report.STATS_DIR_ENV, str(stats_dir))
+    config = SimpleNamespace(stash=pytest.Stash())
+    report.pytest_configure(config)
+    session = os.environ[hsaco_cache.SESSION_ENV]
+    build()
+    build()
+    report.pytest_unconfigure(config)
+    [written] = stats_dir.glob("*.json")
+    assert written.stem == session
+    total = json.loads(written.read_text(encoding="utf-8"))
+    assert (total["requests"], total["hits"], total["misses"]) == (2, 1, 1)
+    assert not hsaco_cache.session_log(cache, session).exists()
+
+
 def test_the_fresh_compile_child_runs_uncached(tmp_path, monkeypatch):
     monkeypatch.setenv(hsaco_cache.HSACO_CACHE_ENV, str(tmp_path))
     seen = {}
