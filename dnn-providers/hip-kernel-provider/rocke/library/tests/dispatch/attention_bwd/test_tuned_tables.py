@@ -379,6 +379,9 @@ def test_every_rdna_entry_ships_its_named_finalists_knobs(arch):
         cand = Candidate.from_record(rec)
         assert cand.slice.arch == arch
         assert cand.key()[:20] == fid
+        # The record repeats its id in its own "key" field. Nothing else reads
+        # that field, so without this it could hold any value.
+        assert rec["key"] == fid
         expected[fid] = _norm_knobs(general_tuned_value(cand))
     for e in manifest["entries"]:
         key = tuple(e["key"])
