@@ -180,7 +180,9 @@ def wgmXCC(writer, kernel, tmpSgprNumWorkGroups):
     label_skipWGMXCC = Label(label="skip_WGMXCC", comment="skip WGMXCC if no enough WGs to remap")
 
     if clusterEnabled(kernel["ClusterDim"]):
-        module.add(SBranch(label_skipWGMXCC.getLabelName()))
+        # Cluster kernels take their work-group ids from the cluster remap and never run this; emit nothing
+        # rather than a block every wave branches over.
+        return Module("WGMXCC")
     if(isPersistent(kernel) and kernel["WorkGroupMappingXCC"] == -1):
         SgprWGMXCC    = writer.sgprPool.checkOut(1, tag="wgmXCC_SgprWGMXCC")
         SgprChunkSize = writer.sgprPool.checkOut(1, tag="wgmXCC_SgprChunkSize", preventOverflow=False)
@@ -390,18 +392,23 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
     module = Module("graWGMCalc")
     module.addComment0("WGM Calculation")
 
+    if clusterEnabled(kernel["ClusterDim"]):
+      # The WG-unit WGM below never runs in a cluster kernel: the cluster remap already ordered the work-groups,
+      # and only ClusterAIDRemap applies WGM, in cluster units, with tmpWGM (the decoded, signed WGM) as the band
+      # height. So emit just that, and nothing when ClusterAIDRemap is off.
+      if clusterRemapEnabled(kernel) or persistentClusterAIDRemap(kernel):
+        tmpWGM = writer.sgprPool.checkOut(1, tag="DefaultWGM_tmpWGM")
+        module.add(decodeWGM(kernel, tmpWGM, sgprWGM))
+        module.add(ClusterAIDRemap(writer, kernel, tmpWGM, sgprWGM))
+        writer.sgprPool.checkIn(tmpWGM)
+      return module
+
     # We allocate a temp sgpr and keep sgpr[WGM] untouched.
     tmpWGM = writer.sgprPool.checkOut(1, tag="DefaultWGM_tmpWGM")
     module.add(decodeWGM(kernel, tmpWGM, sgprWGM))
 
     wgmLabel         = Label(label=writer.labels.getNameInc("WGM"), comment="")
     wgmLabelPositive = Label(label=writer.labels.getNameInc("WGMPositive"), comment="")
-
-    if clusterEnabled(kernel["ClusterDim"]):
-      # tmpWGM holds the decoded, signed WGM; ClusterAIDRemap uses it as the band height in
-      # clusters, then the WG-unit WGM below is skipped so the order is not applied twice.
-      module.add(ClusterAIDRemap(writer, kernel, tmpWGM, sgprWGM))
-      module.add(SBranch(wgmLabel.getLabelName()))
 
     module.add(SCmpGtI32(src0=sgpr(tmpWGM), src1=1, comment="WGM > 1 ?"))
     module.add(SCBranchSCC1(labelName=wgmLabelPositive.getLabelName(), comment="branch if WGM > 1"))

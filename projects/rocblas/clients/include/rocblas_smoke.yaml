@@ -1329,4 +1329,15 @@ Tests:
     stride_scale: [ 1 ]
     api: [ C, C_64 ]
 
+  # Standalone suites, see standalone_gtest.yaml
+  - name: standalone
+    category: quick
+    function:
+    - quick_benchmark_timer
+    - quick_frequency_monitor
+    - rocblas_init_fills
+    - quick_rotg_special_values
+    - quick_index_helpers
+    precision: *single_precision
+
 ...
