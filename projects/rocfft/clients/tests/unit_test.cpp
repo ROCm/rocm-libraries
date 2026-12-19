@@ -1114,7 +1114,7 @@ void rtc_cache_main()
     size_t onekernel_cache_bytes = 0;
 
     // cleanup
-    LocalCleanup cleanup([=]() {
+    LocalCleanup cleanup([&]() {
         // close log file handles
         rocfft_cleanup();
         remove(rtc_cache_path.c_str());
