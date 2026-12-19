@@ -2267,9 +2267,51 @@ GFX125_D128_SCHED_M256_N128_HC4_CONSTRAINT = (
 # D128 BF16 scheduled occ=1 M128xN256 hc4 hybrid inline-ASM + TDM multicast: uses 4 wave32 waves
 # (1 wave/SIMD, 1,024 VGPRs across 4 co-located banks, 282 KiB LDS ring + bridge) with strict
 # Exact Online Softmax once per N=256, hc4 K/V multicast (workgroup_mask = 0xF), and Cluster-Aware
-# StreamOrder. Replaces BF16 M256xN128 hc4 over the same validated long-sequence crossover domain
-# (+12.6%..+13.1% vs M256 hc4/develop on 96-CU 128K Causal GQA under matched random inputs).
-GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = GFX125_D128_SCHED_M256_N128_HC4_CONSTRAINT
+# StreamOrder. Strictly expands BF16 GQA (R % 4 == 0) dispatch over M256xN128 hc4 using 2D
+# crossovers measured on gfx1250 96-CU (e21-4) and 256-CU (e15-13) BF16 prefill (2026-12-19):
+#   - unmasked Dense: >= 16384 avg K at >= 1 wave, or >= 4096 avg K at >= 2 waves (+4.1%..+11.2%
+#     at 4k while keeping 2k on 2-WG/CU M128xN128);
+#   - Causal (window_size_left < 0) or wide SWA (window_size_left >= 8192) with window_size_right == 0:
+#       (a) >= 32768 Q and avg Q/K at >= 1 wave,
+#       (b) >= 16384 Q and avg Q/K at >= 2 waves (+1.7%..+10.0% across h=8..128 and +5.8%..+8.1%
+#           on SWA8k while keeping SWA2k/4k on M128xN128),
+#       (c) >= 8192 Q and avg Q/K at >= 16 waves (get_num_blocks(256) >= 16 * num_cus: +6.7%..+9.9%
+#           on 96-CU 8k Causal h=128, +2.3% with 20/20 non-overlapping ASLR wins on 256-CU 16-wave
+#           8k Causal b=1 h=128 after <64 KiB .text compaction + Pass 0->1 overlap, while keeping
+#           low-wave 8k [96-CU h=16/32, 256-CU h<=64] and 2k / 4k on M128xN128), or
+#       (d) chunked Causal (window_size_left < 0, >= 2048 Q and avg Q, avg K - Q >= 6144 outside
+#           256-CU <= 512-M256-WG GroupWgpL2/double_q_tiles grids, +7.6%..+16.3%).
+GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = CppConstraint(
+    "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+    " && a.max_seqlen_q >= 256"
+    " && get_num_blocks(256) >= num_cus"
+    " && a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
+    " && (a.nhead_q / a.nhead_k) % 4 == 0"
+    " && ck_tile::get_max_cluster_size() >= 4"
+    " && ((t.mask_type == mask_enum::no_mask"
+    f" && ({_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    f" || ({_LL}(a.seqlen_k) >= {_LL}(4096) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(get_num_blocks(256)) >= {_LL}(2) * num_cus)))"
+    " || ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
+    " && a.window_size_right == 0"
+    " && (((a.window_size_left < 0 || a.window_size_left >= 8192)"
+    " && ((a.max_seqlen_q >= 32768"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(32768) * (t.is_group_mode ? a.batch : 1))"
+    " || (a.max_seqlen_q >= 16384"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(get_num_blocks(256)) >= {_LL}(2) * num_cus)"
+    " || (a.max_seqlen_q >= 8192"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(8192) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) >= {_LL}(8192) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(get_num_blocks(256)) >= {_LL}(16) * num_cus)))"
+    " || (a.window_size_left < 0"
+    " && a.max_seqlen_q >= 2048"
+    f" && {_LL}(a.seqlen_q) >= {_LL}(2048) * (t.is_group_mode ? a.batch : 1)"
+    f" && {_LL}(a.seqlen_k) - {_LL}(a.seqlen_q) >= {_LL}(6144) * (t.is_group_mode ? a.batch : 1)"
+    " && (num_cus != 256 || get_num_blocks(256) > 512)))))"
+)
 
 # D192 scheduled M128xN96: 129 KiB LDS fits at occupancy 2 on multi-wave group-mode dense or
 # unrestricted causal launches with >= 4096 average K prefix beyond Q (from 128 query rows).

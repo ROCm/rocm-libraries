@@ -901,7 +901,9 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_c
                                              args.sink_ptr,
                                              args.num_head_q_total,
                                              args.head_start,
-                                             s.stream_id_);
+                                             s.stream_id_,
+                                             args.batch,
+                                             args.max_seqlen_q);
         }
     }();
     if constexpr(FmhaKernel::kStoreMaxLogits)
@@ -927,6 +929,11 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args, const ck_tile::stream_c
                                           args.max_seqlen_q * (args.nhead_q / args.nhead_k),
                                           args.hdim_v,
                                           false);
+        return ck_tile::make_tuple(kargs, grids);
+    }
+    else if constexpr(FmhaKernel::kSupportsAsmDoubleQ)
+    {
+        dim3 grids = FmhaKernel::GridSize(args.batch, args.max_seqlen_q, kargs);
         return ck_tile::make_tuple(kargs, grids);
     }
     else

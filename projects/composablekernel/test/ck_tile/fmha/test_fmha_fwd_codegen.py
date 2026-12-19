@@ -5485,6 +5485,123 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 256, 128, 1),
         )
+        # Dedicated M128xN256 _hc4 crossover boundaries (BF16 GQA R % 4 == 0):
+        # - Dense: >= 4k at >= 2 waves selects M128xN256 _hc4; 2k stays on M128xN128.
+        self.assertEqual(
+            selected_m256(
+                num_cus=96, group=0, batch=1, nhead_q=128, nhead_k=16,
+                seqlen_q=2048, max_seqlen_q=2048, seqlen_k=2048, mask=0,
+            ),
+            ("qr_tdm_sched", 128, 128, 1),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=96, group=0, batch=1, nhead_q=32, nhead_k=4,
+                seqlen_q=4096, max_seqlen_q=4096, seqlen_k=4096, mask=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=1, nhead_q=32, nhead_k=4,
+                seqlen_q=4096, max_seqlen_q=4096, seqlen_k=4096, mask=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+        # - Causal: 4k stays on M128xN128; 8k dispatches at >= 16 waves (h=64/128 on 96-CU and
+        #   b=1 h=128 / b=2 h=64 on 256-CU) while keeping < 16-wave 8k (e.g. 96-CU h=32 and
+        #   256-CU b=1 h=64) on M128xN128; 16k dispatches at >= 2 waves.
+        self.assertEqual(
+            selected_m256(
+                num_cus=96, group=0, batch=1, nhead_q=128, nhead_k=16,
+                seqlen_q=4096, max_seqlen_q=4096, seqlen_k=4096, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 128, 1),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=1, nhead_q=64, nhead_k=8,
+                seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 128, 1),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=1, nhead_q=128, nhead_k=16,
+                seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=2, nhead_q=128, nhead_k=16,
+                seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=96, group=0, batch=1, nhead_q=128, nhead_k=16,
+                seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=96, group=0, batch=1, nhead_q=64, nhead_k=8,
+                seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=96, group=0, batch=1, nhead_q=32, nhead_k=4,
+                seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 128, 1),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=1, nhead_q=8, nhead_k=2,
+                seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+        # - Wide SWA: window_size_left >= 8192 selects M128xN256 _hc4; <= 4096 stays on M128xN128.
+        self.assertEqual(
+            selected_m256(
+                num_cus=96, group=0, batch=1, nhead_q=128, nhead_k=16,
+                seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
+                window_size_left=4096, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 128, 1),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=1, nhead_q=128, nhead_k=16,
+                seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
+                window_size_left=8192, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+        # - Chunked Causal: K - Q >= 6144 selects M128xN256 _hc4 on 96-CU.
+        self.assertEqual(
+            selected_m256(
+                num_cus=96, group=0, batch=1, nhead_q=32, nhead_k=4,
+                seqlen_q=2048, max_seqlen_q=2048, seqlen_k=8192, mask=2,
+                window_size_left=-1, window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+
         # Rendered M128xN256 _hc4 C++ source must emit make_cluster_kernel with dim3(4, 1, 1),
         # FmhaTdmSchedPolicyFor<..., 4>, and explicit kHeadCluster_ = 4 trait argument.
         hc4_kernels = [k for k in gen_m128n256_kernels if k.F_tile.F_head_cluster == 4]

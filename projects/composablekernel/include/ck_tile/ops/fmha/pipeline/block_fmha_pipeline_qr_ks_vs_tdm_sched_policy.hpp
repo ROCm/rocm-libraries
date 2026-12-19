@@ -593,8 +593,9 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     static constexpr index_t kLdsOffsetV2 =
         kNumKvLdsSlots == 3 ? (kLdsOffsetV1 + kVFootprintBytes) : kLdsOffsetV1;
     static constexpr index_t kLdsBridgeBytes = kUseAsmM128N256Mainloop ? 2048 : 0;
-    static constexpr index_t kLdsArenaSize =
-        (kNumKvLdsSlots == 3 ? kLdsOffsetV2 : kLdsOffsetV1) + kVFootprintBytes + kLdsBridgeBytes;
+    static constexpr index_t kLdsQBytes      = kUseAsmM128N256Mainloop ? 34816 : 0;
+    static constexpr index_t kLdsArenaSize   = (kNumKvLdsSlots == 3 ? kLdsOffsetV2 : kLdsOffsetV1) +
+                                             kVFootprintBytes + kLdsBridgeBytes + kLdsQBytes;
 
     using OutputFragments =
         FmhaTdmSchedOutputFragmentsFor<Geometry::kPvNIter / 2, Geometry::kPvMIter>;

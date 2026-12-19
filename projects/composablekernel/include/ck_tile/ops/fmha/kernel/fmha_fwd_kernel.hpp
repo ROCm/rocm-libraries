@@ -338,6 +338,9 @@ struct FmhaFwdKernel
         BiasEnum == BlockAttentionBiasEnum::NO_BIAS && !kStoreMaxLogits && !kHasDropout &&
         !kSkipMinSeqlenQ && !kMergeNumHeadGroupsSeqLenQ &&
         QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE;
+    static constexpr bool kSupportsAsmDoubleQ = detail::uses_asm_m128n256_mainloop_v<FmhaPipeline>;
+    static_assert(!(kAllowPersistentDoubleQ && kSupportsAsmDoubleQ),
+                  "kAllowPersistentDoubleQ and kSupportsAsmDoubleQ are mutually exclusive");
     static constexpr index_t kAsyncOStoreBytes          = 16;
     static constexpr index_t kAsyncOStoreVec            = kAsyncOStoreBytes / sizeof(ODataType);
     static constexpr uint64_t kAsyncOTileSpanLimitBytes = uint64_t{1} << 32;
@@ -596,6 +599,7 @@ struct FmhaFwdKernel
     struct FmhaFwdBatchWgpL2Kargs
     {
         bool enable_256cu_wgp_l2 = false;
+        bool double_q_tiles      = false;
     };
 
     struct FmhaFwdBatchModeKargs
@@ -754,7 +758,9 @@ struct FmhaFwdKernel
                   const void* sink_ptr              = nullptr,
                   ck_tile::index_t num_head_q_total = 0,
                   ck_tile::index_t head_start       = 0,
-                  LaunchStream stream               = nullptr)
+                  LaunchStream stream               = nullptr,
+                  ck_tile::index_t batch            = 0,
+                  ck_tile::index_t max_seqlen_q     = 0)
     {
         Kargs kargs{{q_ptr,
                      k_ptr,
@@ -909,13 +915,35 @@ struct FmhaFwdKernel
         if constexpr(kNeeds256Cu8XccTopologyKarg)
         {
             const auto [topo_cus, topo_xccs] = ck_tile::GetFmhaFwdCuXccTopology(stream);
-            if(FmhaFwdGroupWgpL2Config::IsTarget256Cu8XccTopology(topo_cus, topo_xccs))
+            const bool want_wgp_l2 =
+                FmhaFwdGroupWgpL2Config::IsTarget256Cu8XccTopology(topo_cus, topo_xccs);
+            const bool is_gfx125 = (want_wgp_l2 || kSupportsAsmDoubleQ)
+                                       ? ck_tile::IsFmhaFwdGfx125Supported(stream)
+                                       : false;
+            if(want_wgp_l2)
             {
-                kargs.enable_256cu_wgp_l2 = ck_tile::IsFmhaFwdGfx125Supported(stream);
+                kargs.enable_256cu_wgp_l2 = is_gfx125;
+            }
+            if constexpr(kSupportsAsmDoubleQ)
+            {
+                const index_t eff_sq = (max_seqlen_q > 0) ? max_seqlen_q : seqlen_q;
+                const index_t full_q_tiles =
+                    (eff_sq > 0) ? ck_tile::integer_divide_ceil(eff_sq, FmhaPipeline::kM0) : 0;
+                const uint64_t eff_cus = (topo_cus > 0u) ? static_cast<uint64_t>(topo_cus) : 256ull;
+                if(is_gfx125 && batch > 0 && num_head_q > 0 && hdim_v <= FmhaPipeline::kN1 &&
+                   full_q_tiles >= 2 && (full_q_tiles % 2) == 0 &&
+                   static_cast<uint64_t>(batch) * static_cast<uint64_t>(num_head_q) *
+                           static_cast<uint64_t>(full_q_tiles / 2) >=
+                       eff_cus)
+                {
+                    kargs.double_q_tiles = true;
+                }
             }
         }
 #else
         (void)stream;
+        (void)batch;
+        (void)max_seqlen_q;
 #endif
         return kargs;
     }
@@ -1408,7 +1436,7 @@ struct FmhaFwdKernel
                 FmhaFwdGroupWgpL2Config::IsTarget256Cu8XccTopology(topo_cus, topo_xccs);
             const bool want_group_xcds =
                 kSupportsGroupKvHeadSwizzle && (topo_xccs >= 1u && topo_xccs <= 255u);
-            if(want_wgp_l2 || want_group_xcds)
+            if(want_wgp_l2 || want_group_xcds || kSupportsAsmDoubleQ)
             {
                 const bool is_gfx125 = ck_tile::IsFmhaFwdGfx125Supported(stream);
                 if constexpr(kNeeds256Cu8XccTopologyKarg)
@@ -1420,6 +1448,24 @@ struct FmhaFwdKernel
                     kargs.group_num_xcds = (is_gfx125 && want_group_xcds)
                                                ? static_cast<uint8_t>(topo_xccs)
                                                : uint8_t{0};
+                }
+                if constexpr(kSupportsAsmDoubleQ)
+                {
+                    const index_t full_q_tiles =
+                        (max_seqlen_q > 0)
+                            ? ck_tile::integer_divide_ceil(max_seqlen_q, FmhaPipeline::kM0)
+                            : 0;
+                    const uint64_t eff_cus =
+                        (topo_cus > 0u) ? static_cast<uint64_t>(topo_cus) : 256ull;
+                    if(is_gfx125 && batch > 0 && kargs.num_head_q > 0 &&
+                       hdim_v <= FmhaPipeline::kN1 && kargs.seqlen_k_ptr == nullptr &&
+                       full_q_tiles >= 2 && (full_q_tiles % 2) == 0 &&
+                       static_cast<uint64_t>(batch) * static_cast<uint64_t>(kargs.num_head_q) *
+                               static_cast<uint64_t>(full_q_tiles / 2) >=
+                           eff_cus)
+                    {
+                        kargs.double_q_tiles = true;
+                    }
                 }
             }
         }
@@ -1743,7 +1789,40 @@ struct FmhaFwdKernel
                 return false;
         }
 
-        if constexpr(kIsGroupMode)
+        if constexpr(kSupportsAsmDoubleQ)
+        {
+            if(kargs.double_q_tiles)
+            {
+                if(kargs.hdim_v > FmhaPipeline::kN1)
+                    return false;
+                if constexpr(kIsGroupMode)
+                {
+                    if(kargs.seqlen_k_ptr != nullptr)
+                        return false;
+                }
+                if(grids.has_value())
+                {
+                    if(grids->x == 0u || grids->y == 0u || grids->z == 0u)
+                        return false;
+                    if constexpr(!kIsGroupMode)
+                    {
+                        const index_t full_q_tiles =
+                            ck_tile::integer_divide_ceil(kargs.seqlen_q, FmhaPipeline::kM0);
+                        if(kargs.cu_seqlen_q_ptr == nullptr)
+                        {
+                            if(full_q_tiles < 2 || (full_q_tiles % 2) != 0 ||
+                               grids->y != static_cast<uint32_t>(full_q_tiles / 2))
+                                return false;
+                        }
+                        else if(2 * static_cast<index_t>(grids->y) > full_q_tiles)
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        else if constexpr(kIsGroupMode)
         {
             if(kargs.double_q_tiles)
             {
@@ -1786,6 +1865,11 @@ struct FmhaFwdKernel
                     }
                 }
             }
+        }
+        else if constexpr(kNeeds256Cu8XccTopologyKarg)
+        {
+            if(kargs.double_q_tiles)
+                return false;
         }
 
         if constexpr(kHeadCluster > 1)
@@ -2012,20 +2096,21 @@ struct FmhaFwdKernel
         }
     }
 
-    template <bool Cond = kIsGroupMode>
+    template <bool Cond = kIsGroupMode || kSupportsAsmDoubleQ>
     CK_TILE_HOST static constexpr std::enable_if_t<Cond, dim3>
     GridSize(ck_tile::index_t batch_size_, ck_tile::index_t max_seqlen_q_, const Kargs& kargs)
     {
         const ck_tile::index_t full_q_tiles =
             ck_tile::integer_divide_ceil(max_seqlen_q_, FmhaPipeline::kM0);
-        const ck_tile::index_t grid_seqlen_q = (kAllowPersistentDoubleQ && kargs.double_q_tiles)
-                                                   ? (full_q_tiles / 2) * FmhaPipeline::kM0
-                                                   : max_seqlen_q_;
-        return GridSize(batch_size_,
-                        kargs.num_head_q,
-                        grid_seqlen_q,
-                        kargs.hdim_v,
-                        kargs.seqlen_k_ptr != nullptr);
+        const ck_tile::index_t grid_seqlen_q =
+            ((kAllowPersistentDoubleQ || kSupportsAsmDoubleQ) && kargs.double_q_tiles)
+                ? (full_q_tiles / 2) * FmhaPipeline::kM0
+                : max_seqlen_q_;
+        bool has_padded_seqlen_k = false;
+        if constexpr(kIsGroupMode)
+            has_padded_seqlen_k = kargs.seqlen_k_ptr != nullptr;
+        return GridSize(
+            batch_size_, kargs.num_head_q, grid_seqlen_q, kargs.hdim_v, has_padded_seqlen_k);
     }
 
     // Uniform sequence lengths allow locality-oriented XCD partitioning. Causal
@@ -2327,7 +2412,12 @@ struct FmhaFwdKernel
                       QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE);
         const auto [i_tile_m, i_tile_n, i_nhead, i_batch] = GetTileIndex(kargs);
         (void)i_tile_n;
-        const index_t i_m0 = i_tile_m * FmhaPipeline::kM0;
+        const bool use_double_q = kargs.double_q_tiles;
+        const index_t t_full_q  = use_double_q ? (2 * static_cast<index_t>(gridDim.y)) : 0;
+        const index_t i_m0_lo   = i_tile_m * FmhaPipeline::kM0;
+        const index_t i_m0 =
+            use_double_q ? ((t_full_q - 1 - i_tile_m) * FmhaPipeline::kM0) : i_m0_lo;
+        const index_t i_m0_second = use_double_q ? i_m0_lo : 0;
 
         long_index_t batch_offset_q   = 0;
         long_index_t batch_offset_k   = 0;
@@ -2365,7 +2455,7 @@ struct FmhaFwdKernel
                 if(kargs.seqlen_q <= kargs.min_seqlen_q)
                     return;
             }
-            if(kargs.seqlen_q <= i_m0)
+            if(kargs.seqlen_q <= i_m0_lo)
             {
                 return;
             }
@@ -2399,7 +2489,7 @@ struct FmhaFwdKernel
             {
                 kargs.seqlen_q =
                     kargs.cu_seqlen_q_ptr[i_batch + 1] - kargs.cu_seqlen_q_ptr[i_batch];
-                if(kargs.seqlen_q <= i_m0)
+                if(kargs.seqlen_q <= i_m0_lo)
                 {
                     return;
                 }
@@ -2456,7 +2546,9 @@ struct FmhaFwdKernel
                                      kargs.scale_s,
                                      window_size_left,
                                      window_size_right,
-                                     mask_type);
+                                     mask_type,
+                                     use_double_q,
+                                     i_m0_second);
     }
 
     CK_TILE_DEVICE void run_(Kargs kargs) const

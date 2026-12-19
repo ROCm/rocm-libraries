@@ -750,7 +750,9 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
                   "HeadCluster must be a power of two in [1, 16]");
     if constexpr(EnableM256StreamOrder)
     {
-        if(CanMapFmhaFwdM256StreamOrder<HasMask, HeadCluster>(features, grid, nhead_ratio_qk))
+        if(__builtin_expect(
+               CanMapFmhaFwdM256StreamOrder<HasMask, HeadCluster>(features, grid, nhead_ratio_qk),
+               1))
         {
             return FmhaFwdBroadcastTileIndex(
                 MapFmhaFwdM256StreamWorkgroup<HasMask, IsGroupMode, HeadCluster>(

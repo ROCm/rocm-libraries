@@ -2080,7 +2080,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                               float scale_s,
                                               index_t window_size_left,
                                               index_t window_size_right,
-                                              GenericAttentionMaskEnum mask_type)
+                                              GenericAttentionMaskEnum mask_type,
+                                              bool use_double_q   = false,
+                                              index_t i_m0_second = 0)
     {
         namespace asm_ns = detail::qr_tdm_m128n256_asm;
         static_assert(kUseAsmM128N256Mainloop,
@@ -2092,12 +2094,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                       "Policy LDS arena must match M128xN256 ASM layout");
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
         alignas(256) __shared__ std::uint8_t smem[asm_ns::kLdsTotalBytes];
-        const std::uint32_t tid    = static_cast<std::uint32_t>(get_thread_id());
-        const std::int32_t q_orig  = static_cast<std::int32_t>(i_m0);
-        const std::int32_t sq      = static_cast<std::int32_t>(seqlen_q);
-        const std::int32_t sk      = static_cast<std::int32_t>(seqlen_k);
-        const std::int32_t q_end   = min(q_orig + 128, sq);
-        const std::int32_t valid_q = max(std::int32_t{0}, q_end - q_orig);
+        const std::uint32_t tid = static_cast<std::uint32_t>(get_thread_id());
+        const std::int32_t sq   = static_cast<std::int32_t>(seqlen_q);
+        const std::int32_t sk   = static_cast<std::int32_t>(seqlen_k);
 
         std::int32_t left_mask_off  = -0x3FFFFFFF;
         std::int32_t right_mask_off = 0x3FFFFFFF;
@@ -2127,42 +2126,74 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             (void)mask_type;
         }
 
-        const std::int64_t min_k64 =
-            static_cast<std::int64_t>(q_orig) + static_cast<std::int64_t>(left_mask_off);
-        const std::int64_t max_k64 =
-            static_cast<std::int64_t>(q_end - 1) + static_cast<std::int64_t>(right_mask_off);
-        const std::int32_t min_k = static_cast<std::int32_t>(max(std::int64_t{0}, min_k64));
-        const std::int32_t max_k =
-            static_cast<std::int32_t>(min(static_cast<std::int64_t>(sk) - 1, max_k64));
-
         const std::uint64_t q_row_stride = static_cast<std::uint64_t>(stride_q);
         const std::uint64_t k_row_stride = static_cast<std::uint64_t>(stride_k);
         const std::uint64_t v_row_stride = static_cast<std::uint64_t>(stride_v);
         const std::uint64_t o_row_stride = static_cast<std::uint64_t>(stride_o);
+        const std::uint32_t smem_base =
+            static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(smem));
+        const std::uint32_t bridge_addr = smem_base + asm_ns::kLdsBridge;
+        constexpr std::uint16_t kWgMask =
+            (kHeadCluster > 1)
+                ? static_cast<std::uint16_t>((1u << static_cast<std::uint32_t>(kHeadCluster)) - 1u)
+                : std::uint16_t{0u};
+        constexpr std::uint32_t kCsyncMask =
+            (kHeadCluster > 1) ? (FmhaMask::IsMasking ? 0x1u : 0x0u) : 0xFFFFFFFFu;
+#if CK_TILE_FMHA_FWD_FAST_EXP2
+        const float scale_s_log2 = scale_s;
+        const float scale_s_nat  = scale_s * kInvLog2e;
+#else
+        const float scale_s_log2 = scale_s * kLog2e;
+        const float scale_s_nat  = scale_s;
+#endif
 
-        const QDataType* q_tile_ptr =
-            q_ptr + static_cast<long_index_t>(q_orig) * static_cast<long_index_t>(stride_q);
-        ODataType* o_tile_ptr =
-            o_ptr + static_cast<long_index_t>(q_orig) * static_cast<long_index_t>(stride_o);
-
-        if(valid_q <= 0 || sk <= 0 || min_k > max_k)
-        {
-            const ODataType zero_val = type_convert<ODataType>(0.0f);
+        // Check whether a Q-tile has a non-empty KV range; if valid_q > 0 and KV is empty,
+        // zero-fill O (and -inf LSE) immediately without keeping any vector O-address live.
+        auto check_or_zero_tile = [&](std::int32_t q_orig) -> bool {
+            const std::int32_t q_end   = min(q_orig + 128, sq);
+            const std::int32_t valid_q = max(std::int32_t{0}, q_end - q_orig);
+            if(valid_q <= 0)
+            {
+                return false;
+            }
+            const std::int64_t min_k64 =
+                static_cast<std::int64_t>(q_orig) + static_cast<std::int64_t>(left_mask_off);
+            const std::int64_t max_k64 =
+                static_cast<std::int64_t>(q_end - 1) + static_cast<std::int64_t>(right_mask_off);
+            const std::int32_t min_k = static_cast<std::int32_t>(max(std::int64_t{0}, min_k64));
+            const std::int32_t max_k =
+                static_cast<std::int32_t>(min(static_cast<std::int64_t>(sk) - 1, max_k64));
+            if(sk <= 0 || min_k > max_k)
+            {
+                ODataType* o_zero_ptr =
+                    o_ptr + static_cast<long_index_t>(q_orig) * static_cast<long_index_t>(stride_o);
+                const ODataType zero_val = type_convert<ODataType>(0.0f);
 #pragma nounroll
-            for(std::int32_t r = 0; r < valid_q; ++r)
-            {
-                o_tile_ptr[static_cast<long_index_t>(r) * static_cast<long_index_t>(stride_o) +
-                           static_cast<long_index_t>(tid)] = zero_val;
-            }
-            if constexpr(kStoreLSE)
-            {
-                if(static_cast<std::int32_t>(tid) < valid_q)
+                for(std::int32_t r = 0; r < valid_q; ++r)
                 {
-                    lse_ptr[static_cast<long_index_t>(q_orig) + static_cast<long_index_t>(tid)] =
-                        -numeric<float>::infinity();
+                    o_zero_ptr[static_cast<long_index_t>(r) * static_cast<long_index_t>(stride_o) +
+                               static_cast<long_index_t>(tid)] = zero_val;
                 }
+                if constexpr(kStoreLSE)
+                {
+                    if(static_cast<std::int32_t>(tid) < valid_q)
+                    {
+                        lse_ptr[static_cast<long_index_t>(q_orig) +
+                                static_cast<long_index_t>(tid)] = -numeric<float>::infinity();
+                    }
+                }
+                return false;
             }
-            else
+            return true;
+        };
+
+        const bool act0 = check_or_zero_tile(static_cast<std::int32_t>(i_m0));
+        const bool act1 =
+            use_double_q && check_or_zero_tile(static_cast<std::int32_t>(i_m0_second));
+
+        if(!act0 && !act1)
+        {
+            if constexpr(!kStoreLSE)
             {
                 (void)lse_ptr;
             }
@@ -2173,134 +2204,231 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             return;
         }
 
-        const std::int32_t first_tile = min_k / 256;
-        const std::int32_t last_tile  = max_k / 256;
-        const std::int32_t k_start    = first_tile * 256;
-        const std::int32_t num_tiles  = last_tile - first_tile + 1;
-
-        // Tile t ([k_t, k_t+255]) is fully unmasked for all rows in [q_orig, q_end-1] iff
-        // k_t >= (q_end - 1) + left_mask_off AND k_t + 255 <= min(q_orig + right_mask_off, sk - 1).
-        const std::int64_t req_left_k =
-            static_cast<std::int64_t>(q_end - 1) + static_cast<std::int64_t>(left_mask_off);
-        const std::int64_t req_right_k =
-            min(static_cast<std::int64_t>(q_orig) + static_cast<std::int64_t>(right_mask_off),
-                static_cast<std::int64_t>(sk) - 1);
-        std::int32_t steady_first = first_tile;
-        if(req_left_k > static_cast<std::int64_t>(k_start))
-        {
-            steady_first = static_cast<std::int32_t>((req_left_k + 255) / 256);
-        }
-        std::int32_t steady_last_excl = first_tile;
-        if(req_right_k >= 255)
-        {
-            steady_last_excl = static_cast<std::int32_t>((req_right_k - 255) / 256) + 1;
-        }
-        steady_first     = max(first_tile, min(last_tile + 1, steady_first));
-        steady_last_excl = max(steady_first, min(last_tile + 1, steady_last_excl));
-
-        const std::int32_t num_left_masked = steady_first - first_tile;
-        const std::int32_t num_steady      = steady_last_excl - steady_first;
-
-        const KDataType* k_start_ptr =
-            k_ptr + static_cast<long_index_t>(k_start) * static_cast<long_index_t>(stride_k);
-        const VDataType* v_start_ptr =
-            v_ptr + static_cast<long_index_t>(k_start) * static_cast<long_index_t>(stride_v);
-
-        const std::uint32_t smem_base =
-            static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(smem));
-        const std::uint32_t bridge_addr = smem_base + asm_ns::kLdsBridge;
-        constexpr std::uint16_t kWgMask =
-            (kHeadCluster > 1)
-                ? static_cast<std::uint16_t>((1u << static_cast<std::uint32_t>(kHeadCluster)) - 1u)
-                : std::uint16_t{0u};
-        constexpr std::uint32_t kCsyncMask =
-            (kHeadCluster > 1) ? (FmhaMask::IsMasking ? 0x7u : 0x0u) : 0xFFFFFFFFu;
-#if CK_TILE_FMHA_FWD_FAST_EXP2
-        const float scale_s_log2 = scale_s;
-        const float scale_s_nat  = scale_s * kInvLog2e;
-#else
-        const float scale_s_log2 = scale_s * kLog2e;
-        const float scale_s_nat  = scale_s;
-#endif
+        const bool has_two_passes       = act0 && act1;
+        const std::int32_t first_q_orig = static_cast<std::int32_t>(act0 ? i_m0 : i_m0_second);
+        const std::int32_t epilogue_q_orig =
+            has_two_passes ? static_cast<std::int32_t>(i_m0_second) : first_q_orig;
+        const std::int32_t epilogue_valid_q = min(epilogue_q_orig + 128, sq) - epilogue_q_orig;
 
         if(tid == 0u)
         {
-            auto* br = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge);
-            // K base TDM descriptor (pad_interval=5, pad_amount=3 -> stride 136 BF16)
-            asm_ns::write_tdm_2d_bf16(br + 0,
-                                      smem_base + asm_ns::kLdsK0,
-                                      reinterpret_cast<std::uintptr_t>(k_start_ptr),
-                                      128u,
-                                      static_cast<std::uint32_t>(sk - k_start),
-                                      128u,
-                                      128u,
-                                      k_row_stride,
-                                      kWgMask,
-                                      5u,
-                                      3u);
-            // V base TDM descriptor (pad_interval=5, pad_amount=7 -> stride 144 BF16)
-            asm_ns::write_tdm_2d_bf16(br + 16,
-                                      smem_base + asm_ns::kLdsV0,
-                                      reinterpret_cast<std::uintptr_t>(v_start_ptr),
-                                      128u,
-                                      static_cast<std::uint32_t>(sk - k_start),
-                                      128u,
-                                      128u,
-                                      v_row_stride,
-                                      kWgMask,
-                                      5u,
-                                      7u);
-            const std::uint64_t k_step_bytes = 128ull * k_row_stride * sizeof(KDataType);
-            const std::uint64_t v_step_bytes = 128ull * v_row_stride * sizeof(VDataType);
-            br[32]                           = static_cast<std::uint32_t>(k_step_bytes);
-            br[33]                           = static_cast<std::uint32_t>(k_step_bytes >> 32);
-            br[34]                           = static_cast<std::uint32_t>(v_step_bytes);
-            br[35]                           = static_cast<std::uint32_t>(v_step_bytes >> 32);
-            br[36]                           = static_cast<std::uint32_t>(k_start);
-            br[37]                           = static_cast<std::uint32_t>(num_tiles);
-            br[38]                           = static_cast<std::uint32_t>(num_left_masked);
-            br[39]                           = static_cast<std::uint32_t>(num_steady);
-            br[40]                           = static_cast<std::uint32_t>(sk);
-            br[41]                           = static_cast<std::uint32_t>(q_orig);
-            br[42]                           = static_cast<std::uint32_t>(left_mask_off);
-            br[43]                           = static_cast<std::uint32_t>(right_mask_off);
-            br[44]                           = bit_cast<std::uint32_t>(scale_s_log2);
-            br[45]                           = smem_base;
-            br[46]                           = kCsyncMask;
-            br[47]                           = static_cast<std::uint32_t>(sq);
-            // Q TDM descriptor staged in K2 (non-multicast, pad_interval=5, pad_amount=3).
-            asm_ns::write_tdm_2d_bf16(br + 48,
-                                      smem_base + asm_ns::kLdsK2,
-                                      reinterpret_cast<std::uintptr_t>(q_tile_ptr),
-                                      128u,
-                                      static_cast<std::uint32_t>(valid_q),
-                                      128u,
-                                      128u,
-                                      q_row_stride,
-                                      0u,
-                                      5u,
-                                      3u);
-        }
-        __syncthreads();
+            // Fire Pass 0 Q0 TDM (-> disjoint LDS_Q, non-multicast) immediately so HBM latency
+            // overlaps bridge descriptor setup, cluster_barrier(), and ASM Prologue loads!
+            const std::int32_t first_valid_q = min(first_q_orig + 128, sq) - first_q_orig;
+            {
+                const QDataType* q0_ptr = q_ptr + static_cast<long_index_t>(first_q_orig) *
+                                                      static_cast<long_index_t>(stride_q);
+                std::uint32_t q0_tdm[12];
+                asm_ns::write_tdm_2d_bf16(q0_tdm,
+                                          smem_base + asm_ns::kLdsQ,
+                                          reinterpret_cast<std::uintptr_t>(q0_ptr),
+                                          128u,
+                                          static_cast<std::uint32_t>(first_valid_q),
+                                          128u,
+                                          128u,
+                                          q_row_stride,
+                                          0u,
+                                          5u,
+                                          3u);
+                using u32x4    = std::uint32_t __attribute__((ext_vector_type(4)));
+                using u32x8    = std::uint32_t __attribute__((ext_vector_type(8)));
+                const u32x4 g0 = {q0_tdm[0], q0_tdm[1], q0_tdm[2], q0_tdm[3]};
+                const u32x8 g1 = {q0_tdm[4],
+                                  q0_tdm[5],
+                                  q0_tdm[6],
+                                  q0_tdm[7],
+                                  q0_tdm[8],
+                                  q0_tdm[9],
+                                  q0_tdm[10],
+                                  q0_tdm[11]};
+                const u32x4 z4 = {0u, 0u, 0u, 0u};
+                const u32x8 z8 = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+                __builtin_amdgcn_tensor_load_to_lds(g0, g1, z4, z4, z8, 0);
+            }
 
+            const std::int32_t num_active = has_two_passes ? 2 : 1;
+#pragma nounroll
+            for(std::int32_t ap = 0; ap < num_active; ++ap)
+            {
+                const std::int32_t q_orig =
+                    (ap == 0) ? first_q_orig : static_cast<std::int32_t>(i_m0_second);
+                const std::int32_t q_end = min(q_orig + 128, sq);
+                const std::int64_t min_k64 =
+                    static_cast<std::int64_t>(q_orig) + static_cast<std::int64_t>(left_mask_off);
+                const std::int64_t max_k64 = static_cast<std::int64_t>(q_end - 1) +
+                                             static_cast<std::int64_t>(right_mask_off);
+                const std::int32_t min_k = static_cast<std::int32_t>(max(std::int64_t{0}, min_k64));
+                const std::int32_t max_k =
+                    static_cast<std::int32_t>(min(static_cast<std::int64_t>(sk) - 1, max_k64));
+
+                const std::int32_t first_tile = min_k / 256;
+                const std::int32_t last_tile  = max_k / 256;
+                const std::int32_t k_start    = first_tile * 256;
+                const std::int32_t num_tiles  = last_tile - first_tile + 1;
+
+                // Tile t ([k_t, k_t+255]) is fully unmasked for all rows in [q_orig, q_end-1] iff
+                // k_t >= (q_end - 1) + left_mask_off AND
+                // k_t + 255 <= min(q_orig + right_mask_off, sk - 1).
+                const std::int64_t req_left_k =
+                    static_cast<std::int64_t>(q_end - 1) + static_cast<std::int64_t>(left_mask_off);
+                const std::int64_t req_right_k = min(static_cast<std::int64_t>(q_orig) +
+                                                         static_cast<std::int64_t>(right_mask_off),
+                                                     static_cast<std::int64_t>(sk) - 1);
+                std::int32_t steady_first      = first_tile;
+                if(req_left_k > static_cast<std::int64_t>(k_start))
+                {
+                    steady_first = static_cast<std::int32_t>((req_left_k + 255) / 256);
+                }
+                std::int32_t steady_last_excl = first_tile;
+                if(req_right_k >= 255)
+                {
+                    steady_last_excl = static_cast<std::int32_t>((req_right_k - 255) / 256) + 1;
+                }
+                steady_first     = max(first_tile, min(last_tile + 1, steady_first));
+                steady_last_excl = max(steady_first, min(last_tile + 1, steady_last_excl));
+
+                const std::int32_t num_left_masked = steady_first - first_tile;
+                const std::int32_t num_steady      = steady_last_excl - steady_first;
+
+                const std::uint32_t br_off =
+                    asm_ns::kLdsBridge + (ap == 0 ? 0u : asm_ns::kBridgePass1Off);
+                auto* br                  = reinterpret_cast<std::uint32_t*>(smem + br_off);
+                const KDataType* k_tp_ptr = k_ptr + static_cast<long_index_t>(k_start) *
+                                                        static_cast<long_index_t>(stride_k);
+                const VDataType* v_tp_ptr = v_ptr + static_cast<long_index_t>(k_start) *
+                                                        static_cast<long_index_t>(stride_v);
+                // K base TDM descriptor (pad_interval=5, pad_amount=3 -> stride 136 BF16)
+                asm_ns::write_tdm_2d_bf16(br + 0,
+                                          smem_base + asm_ns::kLdsK0,
+                                          reinterpret_cast<std::uintptr_t>(k_tp_ptr),
+                                          128u,
+                                          static_cast<std::uint32_t>(sk - k_start),
+                                          128u,
+                                          128u,
+                                          k_row_stride,
+                                          kWgMask,
+                                          5u,
+                                          3u);
+                // V base TDM descriptor (pad_interval=5, pad_amount=7 -> stride 144 BF16)
+                asm_ns::write_tdm_2d_bf16(br + 16,
+                                          smem_base + asm_ns::kLdsV0,
+                                          reinterpret_cast<std::uintptr_t>(v_tp_ptr),
+                                          128u,
+                                          static_cast<std::uint32_t>(sk - k_start),
+                                          128u,
+                                          128u,
+                                          v_row_stride,
+                                          kWgMask,
+                                          5u,
+                                          7u);
+                const std::uint64_t k_step_bytes = 128ull * k_row_stride * sizeof(KDataType);
+                const std::uint64_t v_step_bytes = 128ull * v_row_stride * sizeof(VDataType);
+                br[32]                           = static_cast<std::uint32_t>(k_step_bytes);
+                br[33]                           = static_cast<std::uint32_t>(k_step_bytes >> 32);
+                br[34]                           = static_cast<std::uint32_t>(v_step_bytes);
+                br[35]                           = static_cast<std::uint32_t>(v_step_bytes >> 32);
+                br[36]                           = static_cast<std::uint32_t>(k_start);
+                br[37]                           = static_cast<std::uint32_t>(num_tiles);
+                br[38]                           = static_cast<std::uint32_t>(num_left_masked);
+                br[39]                           = static_cast<std::uint32_t>(num_steady);
+                br[40]                           = static_cast<std::uint32_t>(sk);
+                br[41]                           = static_cast<std::uint32_t>(q_orig);
+                br[42]                           = static_cast<std::uint32_t>(left_mask_off);
+                br[43]                           = static_cast<std::uint32_t>(right_mask_off);
+                br[44]                           = bit_cast<std::uint32_t>(scale_s_log2);
+                br[45]                           = smem_base;
+                br[46]                           = kCsyncMask;
+                br[47]                           = static_cast<std::uint32_t>(sq);
+            }
+
+            auto* meta =
+                reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge + asm_ns::kBridgeDqMeta);
+            if(has_two_passes)
+            {
+                // Pass 1 Q1 TDM descriptor (-> disjoint LDS_Q, fired at start of Pass 0 epilogue).
+                const std::int32_t second_q_orig  = static_cast<std::int32_t>(i_m0_second);
+                const std::int32_t second_valid_q = min(second_q_orig + 128, sq) - second_q_orig;
+                const QDataType* q1_ptr = q_ptr + static_cast<long_index_t>(second_q_orig) *
+                                                      static_cast<long_index_t>(stride_q);
+                auto* br_p1 = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge +
+                                                               asm_ns::kBridgePass1Off);
+                asm_ns::write_tdm_2d_bf16(br_p1 + 48,
+                                          smem_base + asm_ns::kLdsQ,
+                                          reinterpret_cast<std::uintptr_t>(q1_ptr),
+                                          128u,
+                                          static_cast<std::uint32_t>(second_valid_q),
+                                          128u,
+                                          128u,
+                                          q_row_stride,
+                                          0u,
+                                          5u,
+                                          3u);
+
+                auto* p0_o_tdm    = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge +
+                                                                  asm_ns::kBridgeP0OTdm);
+                ODataType* o0_ptr = o_ptr + static_cast<long_index_t>(first_q_orig) *
+                                                static_cast<long_index_t>(stride_o);
+                // Pass 0 stages O0(BF16) into LDS_V[2] (36,864 B >= 34,816 B, 272-byte padded row
+                // stride for zero LDS bank conflicts) so Pass 1 Q1 TDM overlaps in disjoint LDS_Q!
+                asm_ns::write_tdm_2d_bf16(p0_o_tdm,
+                                          smem_base + asm_ns::kLdsV2,
+                                          reinterpret_cast<std::uintptr_t>(o0_ptr),
+                                          128u,
+                                          static_cast<std::uint32_t>(first_valid_q),
+                                          136u,
+                                          128u,
+                                          o_row_stride,
+                                          0u,
+                                          0u,
+                                          0u);
+                std::uint64_t p0_lse_addr = 0ull;
+                if constexpr(kStoreLSE)
+                {
+                    if(lse_ptr != nullptr)
+                    {
+                        p0_lse_addr = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(
+                            lse_ptr + static_cast<long_index_t>(first_q_orig)));
+                    }
+                }
+                meta[0] = static_cast<std::uint32_t>(p0_lse_addr);
+                meta[1] = static_cast<std::uint32_t>(p0_lse_addr >> 32);
+                meta[2] = static_cast<std::uint32_t>(first_valid_q);
+                meta[3] = bit_cast<std::uint32_t>(scale_s_nat);
+                meta[4] = 1u;
+                meta[5] = (kHeadCluster > 1) ? 1u : 0u;
+            }
+            else
+            {
+                meta[4] = 0u;
+            }
+        }
         if constexpr(kHeadCluster > 1)
         {
+            s_wait_dscnt_pinned<0>();
             cluster_barrier();
+        }
+        else
+        {
+            __syncthreads();
         }
 
         asm_ns::run_m128n256_asm_mainloop(bridge_addr, tid);
 
+        ODataType* o_tile_ptr = o_ptr + static_cast<long_index_t>(epilogue_q_orig) *
+                                            static_cast<long_index_t>(stride_o);
+
         // Epilogue: single 2D TDM tensor_store_from_lds of [valid_q x 128] BF16 from
-        // smem[0..32767].
+        // disjoint LDS_Q (136-BF16 / 272-byte padded row stride for zero LDS bank conflicts;
+        // hardware clamps DRAM writes to tensor_dim0 = 128 while stepping LDS by tile_dim0 = 136).
         if(tid == 0u)
         {
-            auto* br = reinterpret_cast<std::uint32_t*>(smem + asm_ns::kLdsBridge);
-            asm_ns::write_tdm_2d_bf16(br + 48,
-                                      smem_base,
+            std::uint32_t o_tdm[12];
+            asm_ns::write_tdm_2d_bf16(o_tdm,
+                                      smem_base + asm_ns::kLdsQ,
                                       reinterpret_cast<std::uintptr_t>(o_tile_ptr),
                                       128u,
-                                      static_cast<std::uint32_t>(valid_q),
-                                      128u,
+                                      static_cast<std::uint32_t>(epilogue_valid_q),
+                                      136u,
                                       128u,
                                       o_row_stride,
                                       0u,
@@ -2308,16 +2436,16 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                       0u);
             using u32x4    = std::uint32_t __attribute__((ext_vector_type(4)));
             using u32x8    = std::uint32_t __attribute__((ext_vector_type(8)));
-            const u32x4 g0 = {br[48], br[49], br[50], br[51]};
-            const u32x8 g1 = {br[52], br[53], br[54], br[55], br[56], br[57], br[58], br[59]};
+            const u32x4 g0 = {o_tdm[0], o_tdm[1], o_tdm[2], o_tdm[3]};
+            const u32x8 g1 = {
+                o_tdm[4], o_tdm[5], o_tdm[6], o_tdm[7], o_tdm[8], o_tdm[9], o_tdm[10], o_tdm[11]};
             const u32x4 z4 = {0u, 0u, 0u, 0u};
             const u32x8 z8 = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
             __builtin_amdgcn_tensor_store_from_lds(g0, g1, z4, z4, z8, 0);
-            s_wait_tensorcnt<0>();
         }
         if constexpr(kStoreLSE)
         {
-            if(static_cast<std::int32_t>(tid) < valid_q)
+            if(static_cast<std::int32_t>(tid) < epilogue_valid_q)
             {
                 const float* m_arr = reinterpret_cast<const float*>(smem + asm_ns::kLdsBridge +
                                                                     asm_ns::kBridgeMlOut);
@@ -2327,7 +2455,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 // Exact match to FinalizeRealTokens: m * (scale_s * kInvLog2e) + log(l).
                 const float lse = (l_val > 0.0f) ? (m_val * scale_s_nat + log(l_val))
                                                  : -numeric<float>::infinity();
-                lse_ptr[static_cast<long_index_t>(q_orig) + static_cast<long_index_t>(tid)] = lse;
+                lse_ptr[static_cast<long_index_t>(epilogue_q_orig) +
+                        static_cast<long_index_t>(tid)] = lse;
             }
         }
         else
@@ -2338,6 +2467,10 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         {
             __builtin_amdgcn_sched_barrier(0);
             cluster_barrier();
+        }
+        if(tid == 0u)
+        {
+            s_wait_tensorcnt<0>();
         }
 
         asm_ns::reserve_1024_vgprs_cold(
@@ -2359,6 +2492,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         (void)window_size_left;
         (void)window_size_right;
         (void)mask_type;
+        (void)use_double_q;
+        (void)i_m0_second;
 #endif
     }
 
